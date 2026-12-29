@@ -304,6 +304,6 @@ enum PhoneBriefing {
 
     static func compose(today: Today, waiting: Int) -> String {
         MorningBriefing.compose(events: today.events.map(\.title), tasks: today.dueTasks.map(\.title),
-                                mail: today.newMail, waiting: waiting).spoken
+                                mail: today.newMail, mailPending: today.mailProgress?.isEmpty == false, waiting: waiting).spoken
     }
 }

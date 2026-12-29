@@ -5,6 +5,23 @@ public enum VisitChange: String, Sendable, Codable {
     case travel, finish
 }
 
+public struct VisitFinishReceipt: Decodable, Sendable {
+    public let visit: VisitRecord
+
+    private enum Field: String, CodingKey, CaseIterable {
+        case visit, finish, lastFedAt, favoriteTreat, fedCount
+    }
+
+    public init(from decoder: Decoder) throws {
+        let envelope = try decoder.container(keyedBy: Field.self)
+        let stage = try envelope.nestedContainer(keyedBy: Field.self, forKey: .visit)
+        for key in Field.allCases where try stage.decodeNil(forKey: key) {
+            throw DecodingError.dataCorruptedError(forKey: key, in: stage, debugDescription: "Missing saved visit field.")
+        }
+        visit = try envelope.decode(VisitRecord.self, forKey: .visit)
+    }
+}
+
 /// How Travel, finish, and feeding move between the phone and a paired computer.
 public enum VisitSync {
     public static func newTreat(since previous: VisitRecord, in current: VisitRecord) -> VisitTreat? {

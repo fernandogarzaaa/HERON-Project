@@ -25,10 +25,23 @@ class Element {
   addEventListener() {}
   focus() { this.focused = true; }
   scrollIntoView() {}
-  showModal() { this.open = true; }
-  close() { this.open = false; this.onclose?.(); }
+  get lastChild() { return this.children.at(-1) ?? null; }
+  insertBefore(node, before) {
+    if (before == null) return this.append(node);
+    const index = this.children.indexOf(before);
+    assert.ok(index >= 0, 'Reference node must belong to this element');
+    node.parent = this;
+    this.children.splice(index, 0, node);
+    return node;
+  }
   get lastElementChild() { return this.children.at(-1); }
   prepend(child) { child.parent = this; this.children.unshift(child); }
+  showModal() { this.open = true; }
+  close() { this.open = false; this.onclose?.(); }
+  after(node) {
+    node.parent = this.parent;
+    this.parent.children.splice(this.parent.children.indexOf(this) + 1, 0, node);
+  }
   remove() { if (this.parent) this.parent.children = this.parent.children.filter(n => n !== this); }
   append(...nodes) {
     for (const n of nodes) {
@@ -57,7 +70,6 @@ class Element {
 function roomPanel() {
   class PanelElement extends Element {
     get childNodes() { return this.children; }
-    get lastChild() { return this.children.at(-1); }
     toggleAttribute(name, flag) { if (flag) this.setAttribute(name, ''); else this.removeAttribute(name); }
     contains() { return false; }
   }
@@ -113,7 +125,7 @@ test('a current design saves once and keeps text typed while waiting', async () 
   assert.equal(room.words.value, 'Add a lamp');
 });
 
-async function openApp(routes = {}, window = {}, setTimer = () => {}) {
+async function openApp(routes = {}, window = {}, setTimer = () => {}, Clock = Date) {
   const controls = new Map();
   for (const [, tag, attrs, id] of html.matchAll(/<(\w+)([^>]*\bid="([^"]+)"[^>]*)>/g)) {
     controls.set(id, Object.assign(new Element(tag), { id, hidden: /\bhidden\b/.test(attrs), disabled: /\bdisabled\b/.test(attrs) }));
@@ -123,6 +135,7 @@ async function openApp(routes = {}, window = {}, setTimer = () => {}) {
   const nav = new Element('nav'), main = new Element('main');
   const document = {
     body: new Element('body'), createElement: tag => new Element(tag), createTextNode: String, addEventListener() {},
+    createTreeWalker: () => ({ nextNode: () => false }),
     querySelector: s => s === 'nav' ? nav : s === 'main' ? main : s === '#c-cmd button' ? new Element('button')
       : s === '#u-bots tbody' ? get('u-bots').querySelector('tbody')
       : s === '.brand .av' ? { cloneNode: () => new Element('svg') } : get(s.slice(1)),
@@ -150,7 +163,7 @@ async function openApp(routes = {}, window = {}, setTimer = () => {}) {
   };
   class Observer { observe() {} }
   vm.runInNewContext(script, {
-    document, fetch, URL, URLSearchParams, location: { search: '' }, window, innerHeight: 640, AbortController, TextDecoder,
+    Date: Clock, structuredClone, document, fetch, URL, URLSearchParams, location: { search: '' }, window, innerHeight: 640, AbortController, TextDecoder, NodeFilter: { SHOW_TEXT: 4 },
     matchMedia: () => ({ matches: true }), Option: Element, MutationObserver: Observer, ResizeObserver: Observer,
     confirm: () => true, alert: s => alerts.push(s), addEventListener() {}, requestAnimationFrame() {}, setTimeout: setTimer,
     setInterval() {}, clearTimeout() {}, clearInterval() {},
@@ -451,6 +464,144 @@ test('a rename updates Today and attributes automatic runs without renaming save
   assert.deepEqual(runs.map(b => b.querySelector('span').textContent),
     ['Started by Wren $&', 'Started by Wren $&', 'Scheduled', 'Automation']);
   assert.ok(runs.every(b => b.querySelector('b').textContent === 'Heron and Pip'));
+});
+
+const reviewJob = (get, text) => get('j-file').onchange({ target: { files: [{ size: text.length, text: async () => text }] } });
+const incomingJob = name => ({
+  file: { heron: 'job', format: 1, job: { name, about: '', rules: '', steps: [
+    { text: 'Check', how: 'you', asks: false },
+    { text: 'Open [[project]]', how: 'browser', asks: true },
+    { text: 'Send [[summary]]', how: 'connected', asks: true },
+  ], inputs: [{ name: 'project', changes: false, value: '' }, { name: 'summary', changes: true, value: '' }] } },
+  check: 'read-' + name, hidden: 0, addresses: [], comparisons: [],
+});
+
+test('shared job review distinguishes a renamed job from unavailable comparisons', async () => {
+  const data = incomingJob('Monthly summary');
+  const { get, sent } = await openApp({ 'POST /shared/read': data });
+  const panel = get('j-panel');
+  await reviewJob(get, 'renamed');
+  assert.match(panel.textContent, /A renamed job can appear as new/);
+  assert.match(panel.textContent, /External actions or approvals · Steps 2, 3/);
+  assert.ok(panel.querySelectorAll('p').some(p => p.textContent === 'Remembered for future runs · project'));
+  delete data.comparisons;
+  await reviewJob(get, 'older core');
+  assert.match(panel.textContent, /No comparison is available/);
+  assert.doesNotMatch(panel.textContent, /No saved job matched/);
+  assert.match(panel.textContent, /Remembered for future runs · project/);
+  assert.deepEqual(sent('POST /shared/add'), []);
+});
+
+test('shared job review identifies each saved copy and shows removed checks and input changes before import', async () => {
+  const data = incomingJob('Summary');
+  const files = ['111111', '222222'].map(code => ({ key: 'file:' + code, at: 12, job: data.file.job }));
+  data.comparisons = files.map(({ key, at }) => ({
+    key, at, name: 'Summary', linked_bot: false, new_destinations: [], inserted_steps: [],
+    removed_steps: [], changed_inputs: [], local_inputs: [],
+  }));
+  Object.assign(data.comparisons[0], {
+    removed_steps: [{ number: 2, step: data.file.job.steps[0] }],
+    new_destinations: ['files.example'], previous_rules: 'Verify the receipt',
+    changed_inputs: [{ name: 'project', before: true, after: false }, { name: 'folder', before: false, after: null }],
+    local_inputs: ['folder'],
+  });
+  data.file.job.steps[1].text = 'Open files.example for [[project]]';
+  data.addresses = ['files.example'];
+  const { get, sent, show } = await openApp({
+    'GET /shared': { files, ready: [], shown: [] }, 'POST /shared/read': data,
+    'POST /shared/add': { error: 'The installed copies changed. Open the file again.' },
+  });
+  await show('jobs');
+  await reviewJob(get, 'updated file');
+  const panel = get('j-panel');
+  assert.match(panel.textContent, /2 possible matches by name/);
+  for (const code of ['111111', '222222']) {
+    const stamp = get('j-list').querySelectorAll('.st').find(label => label.textContent.endsWith(' · ' + code));
+    assert.ok(stamp && stamp.textContent.startsWith('Added '));
+    assert.ok(panel.textContent.includes(stamp.textContent));
+  }
+  assert.match(panel.textContent, /New destination · files\.example/);
+  assert.match(panel.textContent, /Removed step or check 2 · Check/);
+  assert.match(panel.textContent, /Rules removed or revised · Verify the receipt/);
+  assert.match(panel.textContent, /Changed from “ask each time” to “remember locally”/);
+  assert.match(panel.textContent, /Local values stay with the original/);
+  assert.ok(panel.querySelectorAll('p').some(p => p.textContent === 'folder'));
+  assert.deepEqual(sent('POST /shared/add'), []);
+  await panel.button('Save inactive copy').onclick();
+  assert.deepEqual(sent('POST /shared/add'), [{ text: 'updated file', check: 'read-Summary' }]);
+  assert.match(panel.textContent, /Open the file again/);
+});
+
+test('a late shared job review cannot replace a newer selection or its import check', async () => {
+  let finish;
+  const routes = { 'POST /shared/read': () => new Promise(resolve => { finish = resolve; }),
+    'POST /shared/add': { job: 'file:new' }, 'GET /shared': { files: [], ready: [], shown: [] } };
+  const { get, sent } = await openApp(routes);
+  const pending = reviewJob(get, 'old file');
+  await settle();
+  routes['POST /shared/read'] = incomingJob('Current');
+  await reviewJob(get, 'current file');
+  finish(incomingJob('Older'));
+  await pending;
+  const panel = get('j-panel');
+  assert.match(panel.textContent, /Current/);
+  assert.doesNotMatch(panel.textContent, /Older/);
+  await panel.button('Add this job').onclick();
+  assert.deepEqual(sent('POST /shared/add'), [{ text: 'current file', check: 'read-Current' }]);
+});
+
+test('a late shared job save leaves the next review open', async () => {
+  let finish;
+  const routes = { 'POST /shared/read': incomingJob('First'), 'GET /shared': { files: [], ready: [], shown: [] },
+    'POST /shared/add': () => new Promise(resolve => { finish = resolve; }) };
+  const { get, sent } = await openApp(routes);
+  await reviewJob(get, 'first');
+  const panel = get('j-panel');
+  const pending = panel.button('Add this job').onclick();
+  routes['POST /shared/read'] = incomingJob('Second');
+  await reviewJob(get, 'second');
+  finish({ job: 'file:one' });
+  await pending;
+  assert.match(panel.textContent, /Second/);
+  assert.deepEqual(sent('POST /shared/add'), [{ text: 'first', check: 'read-First' }]);
+});
+
+test('an earlier shared job draft cannot replace the current import review', async () => {
+  let finish;
+  const draft = { file: incomingJob('Old draft').file, removed: [] };
+  const routes = { 'GET /shared': { files: [], ready: [{ key: 'mine:old', job: draft.file.job }], shown: [] },
+    'POST /shared/read': incomingJob('Current'), 'POST /shared/draft': () => new Promise(resolve => { finish = resolve; }) };
+  const { get, show } = await openApp(routes);
+  await show('jobs');
+  const pending = get('j-list').button('Share').onclick();
+  await settle();
+  await reviewJob(get, 'current');
+  finish(draft);
+  await pending;
+  assert.match(get('j-panel').textContent, /Current/);
+  assert.doesNotMatch(get('j-panel').textContent, /Old draft/);
+});
+
+test('rechecking a shared job export leaves a newer import untouched', async () => {
+  let finish;
+  const draft = { file: incomingJob('First').file, removed: [] };
+  const routes = { 'GET /shared': { files: [], ready: [{ key: 'mine:first', job: draft.file.job }], shown: [] },
+    'POST /shared/read': incomingJob('Second'), 'POST /shared/draft': draft,
+    'POST /shared/pack': () => new Promise(resolve => { finish = resolve; }) };
+  const { get, sent, show } = await openApp(routes);
+  await show('jobs');
+  await get('j-list').button('Share').onclick();
+  const panel = get('j-panel'), form = panel.querySelector('form');
+  assert.ok(form);
+  const pending = form.onsubmit({ preventDefault() {} });
+  await settle();
+  await reviewJob(get, 'second');
+  finish({ ...draft, changed: true });
+  await pending;
+  assert.match(panel.textContent, /Second/);
+  assert.equal(sent('POST /shared/pack').length, 1);
+  await form.onsubmit({ preventDefault() {} });
+  assert.equal(sent('POST /shared/pack').length, 1);
 });
 
 test('setup, learned jobs, awareness and price watches use the saved name without rewriting a page title', async () => {
@@ -815,6 +966,37 @@ test('retrying a failed tool list replaces old choices and ignores a late respon
   assert.doesNotMatch(panel.textContent, /Connection lost/);
 });
 
+test('opening a file citation checks the saved session and never flashes the cached quote', async () => {
+  const source = { number: 1, mark: 7, name: 'terms.txt', place: 'line 1', quote: 'Old amount', path: 'private/terms.txt' };
+  let answer;
+  const routes = {
+    'GET /sessions': [{ id: 'lease', title: 'Lease', messages: 1, updated_at: 1 }],
+    'GET /sessions/lease': { title: 'Lease', messages: [{ role: 'assistant', content: 'Read [1].', sources: [source] }] },
+    'POST /files/citation': () => new Promise(resolve => { answer = resolve; }),
+  };
+  const { get, sent } = await openApp(routes);
+  await get('sessions').button('Lease').onclick();
+  const open = get('thread').querySelector('.cited').querySelector('button');
+  const box = get('sheet-in');
+  open.onclick();
+  assert.doesNotMatch(box.textContent, /Old amount|private/);
+  assert.deepEqual(sent('POST /files/citation'), [{ session_id: 'lease', mark: 7 }]);
+  answer({ status: 'moved', place: 'line 5', quote: 'Deposit 1800' });
+  await settle();
+  assert.match(box.textContent, /line 5/);
+  assert.equal(box.querySelector('blockquote').textContent, 'Deposit 1800');
+  open.onclick();
+  answer({ status: 'unavailable', quote: 'Unsafe' });
+  await settle();
+  assert.doesNotMatch(box.textContent, /Unsafe|Old amount|Deposit 1800|private/);
+  assert.match(box.textContent, /unavailable/i);
+  open.onclick();
+  get('sheet').close();
+  answer({ status: 'current', quote: 'Late reply' });
+  await settle();
+  assert.doesNotMatch(box.textContent, /Late reply/);
+});
+
 async function appPicker(signIn, answer) {
   const pages = [], ticks = [];
   const tool = { id: 'manual', name: 'Manuals', category: 'Work', about: 'Find guides', sign_in: signIn,
@@ -959,4 +1141,201 @@ test('closing sign-in drops a late poll response for the previous app', async ()
   await first;
   assert.match(again.textContent, /Connect Manuals/);
   assert.equal(sent('GET /apps/manual').length, 0);
+});
+
+test('the morning view keeps moved occurrences visible and distinguishes incomplete email', async () => {
+  const today = { events: [], due_tasks: [], new_mail: 7,
+    calendar_changes: ['Tuesday meeting moved to 15:00', 'Friday session cancelled'],
+    mail_progress: ['Catching up with the Sales inbox'] };
+  const { get } = await openApp({ 'GET /today': today });
+  const page = get('thread');
+  assert.match(page.textContent, /Tuesday meeting moved to 15:00/);
+  assert.match(page.textContent, /Friday session cancelled/);
+  assert.match(page.textContent, /Catching up with the Sales inbox/);
+  assert.doesNotMatch(page.textContent, /7 new|7 recent|Nothing is waiting/);
+  today.mail_progress = [];
+  await page.button('Refresh today').onclick();
+  assert.match(page.textContent, /7 recent email previews/);
+  assert.doesNotMatch(page.textContent, /Catching up/);
+});
+
+test('a rejected memory confirmation stays unconfirmed and explains why', async () => {
+  const waiting = { id: 7, content: 'Office location', confirmed: false, kind: 'fact', source: 'email', updated_at: 100 };
+  const app = await openApp({
+    'GET /memories': [waiting],
+    'POST /memories/7/confirm': { confirmed: false },
+  });
+  await app.show('memory');
+  const list = app.get('mem-list');
+  await list.button('Confirm').onclick();
+  assert.match(list.textContent, /couldn’t confirm|refresh before confirming/i);
+  assert.match(list.textContent, /not confirmed by you/);
+  assert.equal(app.sent('POST /memories/7/confirm').length, 1);
+});
+
+test('an expired correction in a memory response is hidden before it can be confirmed', async () => {
+  const ended = { id: 6, content: 'Office location', confirmed: false, valid_until: 1, corrects: 'Old office',
+    kind: 'fact', source: 'email', updated_at: 100 };
+  const app = await openApp({ 'GET /memories': [ended] });
+  await app.show('memory');
+  const list = app.get('mem-list');
+  assert.doesNotMatch(list.textContent, /Office location|Old office|Confirm/);
+  assert.match(list.textContent, /Nothing remembered/);
+});
+
+test('the browser removes expiring corrections without another request', async () => {
+  let deadline;
+  let now = 1800000000000;
+  class Clock extends Date { static now() { return now; } }
+  const waiting = { id: 8, content: 'New office', corrects: 'Previous office', confirmed: false,
+    valid_until: now / 1000 + 60, kind: 'fact', source: 'email', updated_at: 100 };
+  const app = await openApp({ 'GET /memories': [waiting] }, {}, (callback, delay) => {
+    if (delay === 60000) deadline = callback;
+  }, Clock);
+  await app.show('memory');
+  const list = app.get('mem-list');
+  assert.match(list.textContent, /New office/);
+  const confirm = list.button('Confirm');
+  assert.equal(typeof deadline, 'function');
+  now += 60000;
+  deadline();
+  assert.doesNotMatch(list.textContent, /New office|Previous office/);
+  await confirm.onclick();
+  assert.equal(app.sent('POST /memories/8/confirm').length, 0);
+  assert.equal(app.sent('GET /memories').length, 1);
+});
+
+test('memory and folder observations send removal to the Mac for impact review', async () => {
+  const fact = { id: 16, content: 'Temporary location', confirmed: true, kind: 'fact', source: 'user',
+    updated_at: 100, valid_until: 1900000000 };
+  const { get, show, sent } = await openApp({
+    'GET /memories': [fact],
+    'GET /awareness': { enabled: true, reflect: true, proactive: 'suggest', budget_limit: 500, budget_used: 10,
+      focus: [], insights: [fact], journal: [] },
+  });
+  for (const [view, list] of [['memory', 'mem-list'], ['awareness', 'aw-insights']]) {
+    await show(view);
+    if (view === 'memory') assert.match(get(list).textContent, /Valid through/);
+    await get(list).button('Review on Mac').onclick();
+    const box = get('sheet-in');
+    assert.match(box.textContent, /Memory on your Mac/);
+    assert.match(box.textContent, /Temporary location/);
+    assert.equal(box.button('Close').focused, true);
+    get('sheet').close();
+    await settle();
+  }
+  assert.equal(sent('GET /memories/16/impact').length, 0);
+  assert.equal(sent('DELETE /memories/16').length, 0);
+});
+
+async function openSavedService(detail, actions = {}) {
+  const routes = {
+    'GET /apps': () => ({ apps: [detail.app], vault: true }),
+    'GET /plugins': { installed: [], offered: [], suggested: [] },
+    'GET /apps/manual': () => detail, ...actions,
+  };
+  const view = await openApp(routes);
+  await view.show('plugins');
+  await view.get('p-mine').button('Open').onclick();
+  await settle();
+  return { ...view, box: view.get('sheet-in') };
+}
+
+function savedService() {
+  return { app: { id: 'manual', name: 'Manuals', url: 'https://manual.example', state: 'connected', tool_count: 1,
+    lookups: true, lookups_offered: true, lookup_count: 1 },
+    tools: [{ name: 'search', title: 'Search', looks_only: true, setting: 'ask' }], operations: [] };
+}
+
+test('a changed tool set stays paused and a conflict displays the next offer without accepting it', async () => {
+  const item = savedService();
+  item.app.changed = true;
+  item.pin = 'first';
+  item.changes = ['Removed exports', 'Search requires a workspace'];
+  const { box, sent } = await openSavedService(item, {
+    'POST /apps/manual/accept': () => {
+      item.pin = 'second'; item.changes = ['Added the locale field'];
+      return { error: 'The tools changed again.' };
+    },
+  });
+  assert.match(box.textContent, /Removed exports/);
+  assert.match(box.textContent, /Search requires a workspace/);
+  assert.match(box.textContent, /paused/);
+  assert.doesNotMatch(box.textContent, /Allowed|every use asks/);
+  assert.equal(box.button('Close').focused, true);
+  assert.equal(sent('POST /apps/manual/accept').length, 0);
+  await box.button('Accept these tools').onclick();
+  await settle();
+  assert.match(box.textContent, /Added the locale field/);
+  assert.doesNotMatch(box.textContent, /Removed exports/);
+  assert.match(box.textContent, /changed again/);
+  assert.deepEqual(sent('POST /apps/manual/accept'), [{ pin: 'first' }]);
+});
+
+test('an inactive service cannot accept new tools or advertise automatic reads', async () => {
+  for (const state of ['off', 'sign_in']) {
+    const item = savedService();
+    item.app.state = state;
+    item.app.changed = true;
+    item.pin = 'waiting';
+    item.changes = ['Added a field'];
+    const { get, box, sent } = await openSavedService(item);
+    assert.doesNotMatch(get('p-mine').textContent, /without asking/);
+    assert.doesNotMatch(box.textContent, /Allowed|without asking/);
+    assert.equal(box.button('Accept these tools').disabled, true);
+    assert.equal(sent('POST /apps/manual/accept').length, 0);
+  }
+});
+
+test('progress uses the original lookup and cancellation waits for confirmation', async () => {
+  const item = savedService();
+  const lookup = { tool: 'search', state: 'working', id: 'oa', after_ms: 0 };
+  item.operations = [lookup];
+  let requests = 0;
+  const { box, sent } = await openSavedService(item, {
+    'POST /apps/manual/operations': () => {
+      lookup.state = ++requests === 1 ? 'cancelling' : 'cancelled';
+      return { ok: true };
+    },
+  });
+  assert.equal(sent('POST /apps/manual/operations').length, 0);
+  await box.button('Request cancellation').onclick();
+  await settle();
+  assert.match(box.textContent, /Waiting for confirmation/);
+  assert.doesNotMatch(box.textContent, /Cancellation confirmed|Request cancellation/);
+  await box.button('Check progress').onclick();
+  await settle();
+  assert.match(box.textContent, /Cancellation confirmed/);
+  assert.deepEqual(sent('POST /apps/manual/operations'), [{ id: 'oa', action: 'cancel' }, { id: 'oa', action: 'poll' }]);
+  assert.equal(sent('POST /apps/connect').length, 0);
+});
+
+test('unsupported cancellation leaves one progress button and never restarts a lookup', async () => {
+  const item = savedService();
+  item.operations = [{ tool: 'search', state: 'cancel_unavailable', id: 'original', after_ms: 0 }];
+  const { box, sent } = await openSavedService(item, {
+    'POST /apps/manual/operations': () => {
+      item.operations[0].state = 'stopped';
+      return { ok: true };
+    },
+  });
+  assert.match(box.textContent, /doesn’t support cancellation/);
+  assert.doesNotMatch(box.textContent, /Request cancellation|Cancellation confirmed/);
+  await box.button('Check progress').onclick();
+  await settle();
+  assert.match(box.textContent, /Checks stopped/);
+  assert.doesNotMatch(box.textContent, /Request cancellation|Check progress|Cancellation confirmed/);
+  assert.deepEqual(sent('POST /apps/manual/operations'), [{ id: 'original', action: 'poll' }]);
+  assert.equal(sent('POST /apps/connect').length, 0);
+});
+
+test('the browser never answers a report prompt or mistakes an unconfirmed cancellation for success', async () => {
+  const item = savedService();
+  item.operations = [{ tool: 'report', state: 'month', id: 'a' }, { tool: 'search', state: 'cancel_unknown', id: 'b', after_ms: 20000 }];
+  const { box, sent } = await openSavedService(item);
+  assert.match(box.textContent, /report month.*Mac/);
+  assert.match(box.textContent, /Cancellation unconfirmed/);
+  assert.equal(box.button('Check progress').disabled, true);
+  assert.equal(box.querySelectorAll('input').filter(x => x.type !== 'checkbox').length, 0);
+  assert.equal(sent('POST /apps/manual/operations').length, 0);
 });

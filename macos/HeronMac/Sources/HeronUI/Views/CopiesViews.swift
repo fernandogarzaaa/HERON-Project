@@ -186,6 +186,7 @@ struct CopiesView: View {
 struct CopyReviewView: View {
     @Bindable var model: AppModel
     @State private var publishes = false
+    @State private var reviewing: ProjectCopy?
     @State private var discarding: ProjectCopy?
     @Environment(\.dismiss) private var dismiss
     @Environment(\.openURL) private var openURL
@@ -218,6 +219,9 @@ struct CopyReviewView: View {
         .padding(Spacing.s6)
         .frame(minWidth: 680, idealWidth: 820, minHeight: 480, idealHeight: 640)
         .task { await store.refresh() }
+        .sheet(item: $reviewing) { copy in
+            FileReviewSheet(copy: copy, client: store.client)
+        }
         .confirmationDialog("Publish this branch and open a pull request?", isPresented: $publishes) {
             Button("Publish") { Task { await store.publish() } }
             // Return cancels.
@@ -278,6 +282,7 @@ struct CopyReviewView: View {
         VStack(alignment: .leading, spacing: Spacing.s2) {
             HStack(spacing: Spacing.s3) {
                 Text(pull.stage == "merged" ? "The pull request was merged." : pull.stage == "closed" ? "The pull request was closed." : "This copy has a pull request.").foregroundStyle(theme.ink)
+                Button("Review files…") { reviewing = store.current }.buttonStyle(HButtonStyle(.secondary))
                 if let url = URL(string: pull.url), url.scheme == "https" { Button("Open it") { openURL(url) }.buttonStyle(HButtonStyle(.link)) }
             }
             if !pull.ended {

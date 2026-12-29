@@ -327,6 +327,9 @@ struct AccountRow: View {
                 Spacer(minLength: Spacing.s3)
                 trailing
             }
+            if !signedOut, let progress = account.mailProgress {
+                Text(verbatim: progress).font(HeronFont.callout).foregroundStyle(theme.ink2).fixedSize(horizontal: false, vertical: true)
+            }
             if let notice = store.accountNotices[key] {
                 Text(notice).font(HeronFont.callout).foregroundStyle(theme.ink2).fixedSize(horizontal: false, vertical: true)
             }
@@ -337,6 +340,9 @@ struct AccountRow: View {
         }
         .padding(.horizontal, Spacing.s4).padding(.vertical, 10)
         .accessibilityElement(children: .contain)
+        .task(id: reading) {
+            if reading { await store.watchAccountRefresh(account, of: provider) }
+        }
     }
 
     @ViewBuilder private var trailing: some View {
@@ -350,7 +356,12 @@ struct AccountRow: View {
                 }
                 .buttonStyle(HButtonStyle(.primary)).disabled(store.signingIn != nil)
                 .accessibilityLabel("Sign in again to \(name)")
+            } else {
+                Button("Refresh") { Task { await store.refreshAccount(account, of: provider) } }
+                    .buttonStyle(HButtonStyle(.secondary)).accessibilityLabel("Refresh mail and calendar for \(name)")
             }
+        }
+        if !busy {
             Button("Disconnect") { store.askToDisconnect(account, of: provider) }
                 .buttonStyle(HButtonStyle(.secondary)).accessibilityLabel("Disconnect \(name)")
         }

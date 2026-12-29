@@ -30,11 +30,6 @@ final class VisitCompanionTests: XCTestCase {
         client.interceptOffice { request in
             await sent.add(request)
             switch request {
-            case .keepVisit(let data, _):
-                let record = try JSONDecoder().decode(VisitRecord.self, from: data)
-                return try JSONEncoder().encode(["visit": record])
-            case .wear:
-                return Data(#"{"id":"heron","name":"Heron","look":{"hat":"crown"}}"#.utf8)
             case .feed(let treat, let at):
                 return Data(#"{"visit":{"visit":{"kind":"outdoor","id":"terrace"},"finish":"wood","lastFedAt":\#(at),"favoriteTreat":"\#(treat)","fedCount":1}}"#.utf8)
             default:
@@ -49,6 +44,7 @@ final class VisitCompanionTests: XCTestCase {
         worn.finish = .anodized
         await store.dress(worn)
         XCTAssertEqual(store.wardrobe.finish, .anodized)
+        XCTAssertEqual(store.record.visit.id, "terrace")
         await store.feed(.berryTart)
         XCTAssertEqual(store.record.favoriteTreat, "berry-tart")
         XCTAssertEqual(store.wardrobe.finish, .wood)
@@ -57,8 +53,9 @@ final class VisitCompanionTests: XCTestCase {
         XCTAssertEqual(asked.compactMap { request -> VisitChange? in
             if case let .keepVisit(_, change) = request { return change }
             return nil
-        }, [.travel, .finish])
-        XCTAssertTrue(asked.contains { if case .wear(agent: "heron", _) = $0 { true } else { false } })
+        }, [.travel])
+        XCTAssertTrue(asked.contains(.replaceFinish(expected: .satin, next: .anodized)))
+        XCTAssertTrue(asked.contains(.replaceLook(agent: "heron", expected: AgentLook(), next: worn.look)))
         XCTAssertTrue(asked.contains { if case .feed = $0 { true } else { false } })
     }
 
@@ -66,7 +63,7 @@ final class VisitCompanionTests: XCTestCase {
         let client = PreviewCoreClient(endpoint: CoreEndpoint(port: 1, token: "t", backgroundOwner: true, version: "test"), now: Date(timeIntervalSince1970: 1_795_003_200))
         client.interceptOffice { request in
             switch request {
-            case .wear:
+            case .replaceLook:
                 throw CoreError.failed("the look was not saved")
             case .keepVisit(let data, _):
                 let record = try JSONDecoder().decode(VisitRecord.self, from: data)

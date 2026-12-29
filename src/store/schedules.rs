@@ -21,6 +21,9 @@ pub struct Schedule {
     pub last_tokens: i64,
     /// The steps of an automation (JSON), or empty when the job is a plain request to the agent.
     pub workflow: String,
+    pub(crate) model_policy: crate::model_policy::ModelPolicy,
+    #[serde(skip)]
+    pub(crate) result_model_policy: crate::model_policy::ModelPolicy,
 }
 
 /// Under this and a job's id: a phone paused it.
@@ -42,6 +45,7 @@ fn new_schedule_id(db: &rusqlite::Connection) -> Result<i64> {
 
 /// Delete the webhooks that start this job.
 fn clear_schedule_bindings(db: &rusqlite::Connection, job: i64) -> rusqlite::Result<()> {
+    db.execute("DELETE FROM kv WHERE k IN (?,?)", [format!("job_model_policy:{job}"), format!("result_model_policy:{job}")])?;
     db.execute("DELETE FROM kv WHERE k GLOB 'habit_job:*' AND v=?", [job.to_string()])?;
     db.execute(
         "DELETE FROM kv WHERE k IN (?1, ?2, ?3)",
@@ -184,6 +188,19 @@ impl Store {
     }
 
 
+    pub(crate) fn set_job_model_policy(&self, id: i64, expected: crate::model_policy::ModelPolicy, policy: crate::model_policy::ModelPolicy) -> Result<bool> {
+        self.with_conn(|db| {
+            let tx = db.transaction()?;
+            let current = tx.query_row(&format!("SELECT {SCHED_COLS} FROM schedules WHERE id=?"), [id], row_to_schedule).optional()?;
+            if current.is_none_or(|job| job.model_policy != expected) {
+                return Ok(false);
+            }
+            Store::kv_set_in(&tx, &format!("job_model_policy:{id}"), &serde_json::to_string(&policy)?)?;
+            tx.commit()?;
+            Ok(true)
+        })
+    }
+
     pub fn get_schedule(&self, id: i64) -> Option<Schedule> {
         self.read().query_row(&format!("SELECT {SCHED_COLS} FROM schedules WHERE id=?"), [id], row_to_schedule).ok()
     }
@@ -302,7 +319,19 @@ impl Store {
 
 
     pub fn record_schedule_run(&self, id: i64, result: &str, tokens: u64) -> Result<()> {
-        self.db().execute("UPDATE schedules SET last_result=?, last_tokens=?, last_run=? WHERE id=?", params![result, tokens as i64, now_ts(), id])?;
+        let mut db = self.db();
+        let tx = db.transaction()?;
+        let changed = tx.execute("UPDATE schedules SET last_result=?, last_tokens=?, last_run=? WHERE id=?", params![result, tokens as i64, now_ts(), id])?;
+        if changed != 0 {
+            let key = format!("result_model_policy:{id}");
+            let policy = crate::model_policy::current();
+            if policy == crate::model_policy::ModelPolicy::Configured {
+                tx.execute("DELETE FROM kv WHERE k=?", [&key])?;
+            } else {
+                Store::kv_set_in(&tx, &key, &serde_json::to_string(&policy)?)?;
+            }
+        }
+        tx.commit()?;
         Ok(())
     }
 

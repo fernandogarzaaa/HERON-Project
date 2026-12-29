@@ -349,6 +349,17 @@ public final class PreviewCoreClient: CoreClientProtocol, @unchecked Sendable {
     // MARK: State and conversations
 
     /// Tests: answers intelligence requests before the preview does. Returning nil falls through to it.
+    private var paidTextHook: (@Sendable (PaidTextRequest) async throws -> Data)?
+
+    public func interceptPaidText(_ hook: @escaping @Sendable (PaidTextRequest) async throws -> Data) {
+        lock.withLock { paidTextHook = hook }
+    }
+
+    public func paidText(_ request: PaidTextRequest) async throws -> Data {
+        guard let hook = lock.withLock({ paidTextHook }) else { throw CoreError.failed("Paid text is off in previews.") }
+        return try await hook(request)
+    }
+
     public func interceptIntelligence(_ hook: (@Sendable (IntelligenceRequest) async throws -> Data?)?) {
         lock.withLock { intelligenceHook = hook }
     }
@@ -514,13 +525,25 @@ public final class PreviewCoreClient: CoreClientProtocol, @unchecked Sendable {
         case .room: return Data(#"{"plan":{"style":"lakeside"}}"#.utf8)
         case .arrange(let plan): return try JSONEncoder().encode(["plan": JSONDecoder().decode(IntelligenceJSON.self, from: plan)])
         case let .manner(agent, manner): return try JSONEncoder().encode(IntelligenceJSON.object(["id": .string(agent), "manner": .string(manner)]))
-        case let .wear(agent, look):
-            lock.withLock { agentLooks[agent] = look }
+        case let .wear(agent, look), let .replaceLook(agent, _, look):
+            try lock.withLock {
+                if case let .replaceLook(_, expected, _) = request, (agentLooks[agent] ?? AgentLook()) != expected {
+                    throw CoreError.lookChanged
+                }
+                agentLooks[agent] = look
+            }
             let name = try await agents().first { $0.id == agent }?.name ?? agent
             let row: IntelligenceJSON = .object(["id": .string(agent), "name": .string(name), "look": (look ?? AgentLook()).json])
             return try JSONEncoder().encode(row)
         case .visit:
             return try JSONEncoder().encode(["visit": lock.withLock { previewVisit }])
+        case let .replaceFinish(expected, next):
+            let saved = try lock.withLock {
+                guard previewVisit.finish == expected else { throw CoreError.finishChanged }
+                previewVisit.finish = next
+                return previewVisit
+            }
+            return try JSONEncoder().encode(["visit": saved])
         case let .keepVisit(data, change):
             let request = try JSONDecoder().decode(VisitRecord.self, from: data)
             let saved = lock.withLock {
@@ -690,7 +713,7 @@ public final class PreviewCoreClient: CoreClientProtocol, @unchecked Sendable {
         switch request {
         case .listRuns: return Data(#"{"runs":[]}"#.utf8)
         case .listEvals: return Data(#"{"evals":[]}"#.utf8)
-        case .run, .spans, .steps, .step, .snapshot, .replay, .otlp, .eval, .evalDiff, .runDiff, .evalReplay, .calibrate:
+        case .sharedTrial, .run, .spans, .steps, .step, .snapshot, .replay, .otlp, .eval, .evalDiff, .runDiff, .evalReplay, .calibrate:
             throw CoreError.failed("The preview keeps no debugger traces.")
         }
     }
@@ -1686,6 +1709,16 @@ public final class PreviewCoreClient: CoreClientProtocol, @unchecked Sendable {
         record.firstSyncFailure = d.firstSyncFailure
         d.firstSyncFailure = nil
         record.firstSyncPending = true
+    }
+
+    public func refreshOAuth(provider: OAuthProviderID, accountID: String) async throws {
+        try with { d in
+            guard let p = d.oauth.firstIndex(where: { $0.provider == provider }),
+                  let a = d.oauth[p].accounts.firstIndex(where: { $0.id == accountID && $0.connected && !$0.needsSignIn }) else {
+                throw CoreError.notFound
+            }
+            d.oauth[p].accounts[a].mailProgress = "Preview only. No account was read."
+        }
     }
 
     public func disconnectOAuth(provider: OAuthProviderID, accountID: String) async throws -> DisconnectResult {

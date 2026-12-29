@@ -18,6 +18,19 @@ struct AskHeronIntent: AppIntent {
     }
 }
 
+struct OpenPracticeIntent: AppIntent {
+    static let title: LocalizedStringResource = "Open Practice"
+    static let description = IntentDescription("Open your pinned rehearsal after unlocking this device. The microphone stays off.")
+    static let openAppWhenRun = true
+    static let authenticationPolicy: IntentAuthenticationPolicy = .requiresLocalDeviceAuthentication
+
+    @MainActor
+    func perform() async throws -> some IntentResult {
+        ShortcutBridge.openPractice()
+        return .result()
+    }
+}
+
 struct HeronShortcuts: AppShortcutsProvider {
     static var appShortcuts: [AppShortcut] {
         AppShortcut(
@@ -41,6 +54,12 @@ struct HeronShortcuts: AppShortcutsProvider {
             systemImageName: "sun.max"
         )
         AppShortcut(
+            intent: OpenPracticeIntent(),
+            phrases: ["Open Practice in \(.applicationName)"],
+            shortTitle: "Open Practice",
+            systemImageName: "person.wave.2"
+        )
+        AppShortcut(
             intent: CheckInboxIntent(),
             phrases: ["Check \(.applicationName) inbox", "What needs me in \(.applicationName)"],
             shortTitle: "Check Inbox",
@@ -51,6 +70,23 @@ struct HeronShortcuts: AppShortcutsProvider {
 
 /// The core the running app is talking to. A Shortcut reads it here, never from a file.
 enum ShortcutBridge {
+    @MainActor static weak var panel: QuickPanel? {
+        didSet {
+            if panel != nil && wantsPractice { openPractice() }
+        }
+    }
+    @MainActor private static var wantsPractice = false
+
+    @MainActor static func openPractice() {
+        guard let model = LivingWorldBridge.model else {
+            wantsPractice = true
+            return
+        }
+        wantsPractice = false
+        panel?.openWindow?()
+        _ = model.requestPracticeShortcut()
+    }
+
     private static let lock = NSLock()
     private static var stored: CoreEndpoint?
 

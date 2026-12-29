@@ -97,13 +97,13 @@ pub(super) async fn get_session(State(st): super::S, Path(id): Path<String>) -> 
     let interrupted = !busy && messages.last().map(|m| m.role == "tool" || m.role == "user" || !m.tool_calls.is_empty()).unwrap_or(false);
     let origin = st.app.store.session_origin(&id).unwrap_or_else(|| "user".into());
     // Reasoning stays in the sealed transcript for the next model call. Clients see the answer only.
-    let home = st.app.cfg().home.clone();
+    let cfg = st.app.cfg();
     let messages: Vec<Value> = messages
         .iter()
         .map(|m| {
             let mut shown = m.client_json();
             // The model's marks become the sources the owner can open.
-            if let Some((text, sources)) = Some(m).filter(|m| m.role == "assistant").and_then(|m| crate::my_files::cited(&home, &id, m.text())) {
+            if let Some((text, sources)) = Some(m).filter(|m| m.role == "assistant").and_then(|m| crate::my_files::cite::saved(&cfg, &id, m.text())) {
                 shown["content"] = json!(text);
                 shown["sources"] = json!(sources);
             }
@@ -127,6 +127,7 @@ pub(super) async fn delete_session(State(st): super::S, Path(id): Path<String>) 
         return Err(super::ApiError(StatusCode::CONFLICT, "This conversation has its own copy of a project. Throw the copy away first, then delete the conversation.".into()));
     }
     st.app.store.delete_session(&id)?;
+    super::continuation::forget(&st, &id);
     crate::senses::forget(&st.app.cfg(), &id);
     crate::tools::dev_server::stop_session(&id).await;
     Ok(Json(json!({"ok": true})))
@@ -436,9 +437,10 @@ pub(super) fn launch_run(st: &Arc<super::ServerState>, session: Session, message
     let events = st.app.events.subscribe(None);
     let run_id = {
         let mut running = st.running.lock().unwrap();
-        if running.contains_key(&session.id) {
+        if running.contains_key(&session.id) || (turn == Turn::Typed && st.app.unattended.contains(&session.id)) {
             return session_busy();
         }
+        super::continuation::forget(st, &session.id);
         begin(st, &mut running, session, message, turn, first)
     };
     // Dropping this response, or its falling behind, ends only the response: the run goes on, and a
@@ -520,7 +522,9 @@ pub(super) async fn run_chat(st: Arc<super::ServerState>, session: Session, mess
     let stage = Arc::new(Mutex::new(RunStage::Running));
     // A panic in the turn must still free the conversation and end its stream, or every new
     // message to it is refused as busy until Heron restarts.
-    let finished = std::panic::AssertUnwindSafe(run_chat_turn(st.clone(), session, message, run_id.clone(), stage.clone(), turn)).catch_unwind().await;
+    let privacy = crate::model_policy::ModelPolicy::session(&st.app.store, &sid);
+    let chat = run_chat_turn(st.clone(), session, message, run_id.clone(), stage.clone(), turn);
+    let finished = std::panic::AssertUnwindSafe(privacy.scope(chat)).catch_unwind().await;
     if finished.is_ok() {
         if let Some(offer) = offer {
             offer.finish();
@@ -627,7 +631,11 @@ pub(super) async fn run_chat_turn(st: Arc<super::ServerState>, mut session: Sess
     }
     // Nothing is learned from a spoken turn, a pull request's findings or a shared job: none is the owner's typing.
     if let (Ok(text), Turn::Typed | Turn::Phone | Turn::SelfStarted) = (&outcome, turn) {
-        let learned = agent.learn(&session, &message, text).await;
+        let learned = if crate::model_policy::current() == crate::model_policy::ModelPolicy::Configured {
+            agent.learn(&session, &message, text).await
+        } else {
+            Default::default()
+        };
         if !learned.is_empty() {
             st.app.events.publish(&sid, &run_id, json!({"type": "learned", "items": learned}));
         }

@@ -93,6 +93,7 @@ final class PreviewPlugins: @unchecked Sendable {
                 if setting == "never" { never.insert("\(id)/\(tool)") } else { never.remove("\(id)/\(tool)") }
                 return try encode(["tool": tool, "setting": setting])
             case .acceptTools(let id, _): return try change(id) { $0.changed = false }
+            case .operation: throw CoreError.failed("This lookup is no longer active.")
             case .disconnect(let id): return try change(id) { $0.state = "not_added"; $0.lookups = false }
             case .directory(let words):
                 return try encode(FoundApps(found: [FoundApp(name: words.capitalized, about: "A public service.", url: "https://mcp.example.com/mcp",

@@ -81,6 +81,31 @@ struct TodayView: View {
                     Text(today.greeting(now: now)).font(HeronFont.large).foregroundStyle(theme.ink).accessibilityAddTraits(.isHeader)
                     Text(today.subtitle(now: now)).foregroundStyle(theme.ink2)
                 }
+                if let progress = today.summary?.mailProgress, !progress.isEmpty {
+                    VStack(alignment: .leading, spacing: Spacing.s2) {
+                        SectionLabel("Mail summary pending")
+                        ForEach(Array(progress.enumerated()), id: \.offset) { _, message in
+                            Text(verbatim: message).foregroundStyle(theme.ink2).fixedSize(horizontal: false, vertical: true)
+                        }
+                        Button("Manage accounts") { model.openSettings(.connections); openSettings() }
+                            .buttonStyle(HButtonStyle(.link))
+                    }
+                }
+                if let changes = today.summary?.calendarChanges, !changes.isEmpty {
+                    VStack(alignment: .leading, spacing: Spacing.s2) {
+                        SectionLabel("Since your morning brief")
+                        RowGroup {
+                            ForEach(Array(changes.enumerated()), id: \.offset) { index, change in
+                                if index > 0 { RowDivider() }
+                                Text(verbatim: change)
+                                    .foregroundStyle(theme.ink)
+                                    .fixedSize(horizontal: false, vertical: true)
+                                    .padding(.horizontal, Spacing.s4).padding(.vertical, 10)
+                                    .frame(maxWidth: .infinity, alignment: .leading)
+                            }
+                        }
+                    }
+                }
                 RecapRow(model: model)
                 if let day = model.lake.day { LakePanel(store: model.lake, day: day, agentName: model.agentName) }
                 AskBar(model: model)
@@ -241,6 +266,12 @@ struct InboxView: View {
     @Environment(\.heronTheme) private var theme
 
     private var inbox: InboxStore { model.inbox }
+    @State private var loadedFollowUps = false
+
+    private var openFollowUps: [FollowUp] {
+        guard inbox.includesFollowUps, loadedFollowUps, model.followUps.loadError == nil else { return [] }
+        return model.followUps.list.open
+    }
 
     var body: some View {
         VStack(spacing: 0) {
@@ -249,62 +280,107 @@ struct InboxView: View {
                     ForEach(InboxStore.Filter.allCases, id: \.self) { Text($0.rawValue).tag($0) }
                 }
                 .pickerStyle(.segmented).labelsHidden().frame(maxWidth: 260)
+                Toggle("Group by decision", isOn: Bindable(inbox).byDecision)
+                    .toggleStyle(.checkbox)
+                    .help("Use local rules to group items. All also includes your open follow-ups.")
                 Spacer()
                 Button("Mark all as read") { Task { await inbox.markAllRead() } }.buttonStyle(HButtonStyle(.link))
                     .disabled(inbox.unreadCount == 0)
             }
             .padding(.horizontal, Spacing.s4).padding(.vertical, Spacing.s2)
+            if inbox.includesFollowUps {
+                if !loadedFollowUps {
+                    ProgressView("Checking follow-ups…").controlSize(.small)
+                } else if model.followUps.loadError != nil {
+                    HStack {
+                        Text("Couldn’t load follow-ups.").foregroundStyle(theme.danger)
+                        Button("Retry") { Task { await loadFollowUps() } }
+                    }
+                    .padding(.bottom, Spacing.s2)
+                }
+            }
             if let problem = inbox.approvals.error ?? inbox.readError {
                 Text(problem).font(HeronFont.callout).foregroundStyle(theme.danger).fixedSize(horizontal: false, vertical: true)
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .padding(.horizontal, Spacing.s4).padding(.bottom, Spacing.s2)
             }
             Rectangle().fill(theme.hairline).frame(height: 1)
-            if inbox.isEmpty && !inbox.loadState.isLoading {
+            let sections = inbox.byDecision ? inbox.decisionSections(followUps: openFollowUps) : []
+            if inbox.isEmpty && sections.isEmpty && !inbox.loadState.isLoading && (!inbox.includesFollowUps || loadedFollowUps) {
                 EmptyStateView(title: "Nothing waiting for you",
                                text: "Approvals \(model.agentName) couldn't ask about, suggestions and schedule results land here.",
                                actionTitle: "New schedule") { model.go(.schedules) }
             } else {
                 HStack(spacing: 0) {
-                    list.frame(width: 360)
+                    list(sections).frame(width: 360)
                     Rectangle().fill(theme.hairline).frame(width: 1)
                     detail.frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
                 }
             }
         }
+        .task(id: inbox.includesFollowUps) {
+            loadedFollowUps = false
+            if inbox.includesFollowUps { await loadFollowUps() }
+        }
     }
 
-    private var list: some View {
+    private func loadFollowUps() async {
+        loadedFollowUps = false
+        await model.followUps.load()
+        if !Task.isCancelled { loadedFollowUps = true }
+    }
+
+    private func list(_ sections: [InboxDecisionSection]) -> some View {
         List(selection: Bindable(inbox).selection) {
-            if inbox.showsWaiting && inbox.approvals.waitingCount > 0 {
-                Section {
-                    ForEach(inbox.approvals.live) { r in
-                        row(title: r.summary, summary: r.reason ?? r.detail, time: nil, dot: theme.waitingMark, tainted: r.tainted).tag(InboxStore.Selection.live(r.id))
-                    }
-                    ForEach(inbox.approvals.parked) { p in
-                        row(title: p.summary, summary: "From “\(p.origin)”", time: Fmt.relative(p.timestamp), dot: theme.waitingMark, tainted: p.tainted)
-                            .tag(InboxStore.Selection.parked(p.id))
-                    }
-                } header: { SectionLabel("Waiting for you") }
-            }
-            if inbox.showsDelivered && !inbox.suggestions.isEmpty {
-                Section {
-                    ForEach(inbox.suggestions) { s in
-                        row(title: s.title, summary: s.why, time: Fmt.relative(s.timestamp), dot: s.status == "new" ? theme.accent : nil)
-                            .tag(InboxStore.Selection.suggestion(s.id))
-                    }
-                } header: { SectionLabel("Suggestions") }
-            }
-            if inbox.showsDelivered && !inbox.items.isEmpty {
-                Section {
-                    ForEach(inbox.items) { i in
-                        row(title: i.title, summary: i.body, time: Fmt.relative(i.timestamp), dot: i.read ? nil : theme.accent)
-                            .tag(InboxStore.Selection.delivered(i.id))
-                    }
-                } header: { SectionLabel("Delivered") }
+            if inbox.byDecision {
+                ForEach(sections) { section in
+                    Section {
+                        ForEach(section.entries) { entry in
+                            entryRow(entry).tag(entry.id)
+                        }
+                    } header: { SectionLabel(section.decision.rawValue) }
+                }
+            } else {
+                if inbox.showsWaiting && inbox.approvals.waitingCount > 0 {
+                    Section {
+                        ForEach(inbox.approvals.live) { entryRow(.live($0)).tag(InboxStore.Selection.live($0.id)) }
+                        ForEach(inbox.approvals.parked) { entryRow(.parked($0)).tag(InboxStore.Selection.parked($0.id)) }
+                    } header: { SectionLabel("Waiting for you") }
+                }
+                if inbox.showsDelivered && !inbox.suggestions.isEmpty {
+                    Section {
+                        ForEach(inbox.suggestions) { entryRow(.suggestion($0)).tag(InboxStore.Selection.suggestion($0.id)) }
+                    } header: { SectionLabel("Suggestions") }
+                }
+                if inbox.showsDelivered && !inbox.items.isEmpty {
+                    Section {
+                        ForEach(inbox.items) { entryRow(.delivered($0)).tag(InboxStore.Selection.delivered($0.id)) }
+                    } header: { SectionLabel("Delivered") }
+                }
             }
         }
         .listStyle(.inset).scrollContentBackground(.hidden)
+    }
+
+    private func entryRow(_ entry: InboxEntry) -> some View {
+        VStack(alignment: .leading, spacing: 1) {
+            switch entry {
+            case .live(let r):
+                row(title: r.summary, summary: r.reason ?? r.detail, time: nil, dot: theme.waitingMark, tainted: r.tainted)
+            case .parked(let p):
+                row(title: p.summary, summary: "From “\(p.origin)”", time: Fmt.relative(p.timestamp), dot: theme.waitingMark, tainted: p.tainted)
+            case .suggestion(let s):
+                row(title: s.title, summary: s.why, time: Fmt.relative(s.timestamp), dot: s.status == "new" ? theme.accent : nil)
+            case .delivered(let i):
+                row(title: i.title, summary: i.body, time: Fmt.relative(i.timestamp), dot: i.read ? nil : theme.accent)
+            case .followUp(let f):
+                row(title: f.what, summary: f.who, time: f.dueText, dot: f.isDue ? theme.waitingMark : nil, tainted: true)
+            }
+            if inbox.byDecision {
+                Text(entry.choice.reason).font(HeronFont.sub).foregroundStyle(theme.ink2)
+                    .fixedSize(horizontal: false, vertical: true).padding(.leading, 8 + Spacing.s2)
+            }
+        }
     }
 
     private func row(title: String, summary: String, time: String?, dot: Color?, tainted: Bool = false) -> some View {
@@ -344,6 +420,10 @@ struct InboxView: View {
                         Text(i.body).foregroundStyle(theme.ink)
                     }.padding(Spacing.s6).textSelection(.enabled)
                 }
+            } else { placeholder }
+        case .followUp(let id):
+            if let f = openFollowUps.first(where: { $0.id == id && $0.quietUntil == nil }) {
+                HScroll { FollowUpCard(model: model, store: model.followUps, item: f, compact: true).padding(Spacing.s4) }
             } else { placeholder }
         case nil: placeholder
         }
@@ -449,6 +529,7 @@ struct MemoryView: View {
     @State private var draft = ""
     @State private var savingEdit = false
     @State private var reviewing = false
+    @State private var selectedMemory: Memory?
     @FocusState private var searchFocused: Bool
 
     private var memory: MemoryStore { model.memory }
@@ -461,7 +542,7 @@ struct MemoryView: View {
                 VStack(alignment: .leading, spacing: Spacing.s5) {
                     VStack(alignment: .leading, spacing: Spacing.s2) {
                         Text("What \(model.agentName) knows about you").font(HeronFont.title).foregroundStyle(theme.ink).accessibilityAddTraits(.isHeader)
-                        Text("It's kept in a file on this Mac. \(model.agentName) uses confirmed memories in every conversation. New ones it learned from email or the web wait here until you confirm them.")
+                        Text("Facts are saved on this Mac. Your AI provider may receive confirmed facts with your question. Use Review to renew expired facts or check new ones.")
                             .foregroundStyle(theme.ink2)
                     }
                     controls
@@ -486,6 +567,19 @@ struct MemoryView: View {
                 }
             }
         }
+        .sheet(isPresented: $reviewing, onDismiss: { Task { await memory.load() } }) {
+            MemoryReviewView(store: model.memoryReview, agentName: model.agentName, onDone: { reviewing = false })
+        }
+        .sheet(item: $selectedMemory) { entry in
+            MemoryImpactSheet(memory: entry, client: memory.client) { action in
+                Task { await memory.applied(action, to: entry) }
+            }
+        }
+        .task(id: memory.memories.compactMap(\.validUntil).min()) {
+            guard let until = memory.memories.compactMap(\.validUntil).min() else { return }
+            do { try await Task.sleep(for: .seconds(max(0, until.timeIntervalSinceNow))) } catch { return }
+            await memory.load()
+        }
     }
 
     @ViewBuilder private var emptyState: some View {
@@ -493,9 +587,16 @@ struct MemoryView: View {
             EmptyStateView(title: "No memories match “\(memory.query)”", text: "Try a shorter word, or clear the search.",
                            actionTitle: "Clear search") { Task { await memory.clearSearch() } }
         } else {
-            EmptyStateView(title: "\(model.agentName) doesn't know you yet",
-                           text: "Tell it a few things about you, your work and the people you mention, so it needs less explaining.",
-                           actionTitle: "Tell \(model.agentName) about you") { model.openSettings(.heron); openSettings() }
+            VStack {
+                EmptyStateView(title: "No active memories",
+                               text: "Share preferences or review any facts that have reached their end date.",
+                               actionTitle: "Tell \(model.agentName) about you") { model.openSettings(.heron); openSettings() }
+                Button("Review expired memories…") {
+                    model.memoryReview.scope = .expired
+                    reviewing = true
+                }
+                .buttonStyle(HButtonStyle(.secondary))
+            }
         }
     }
 
@@ -516,9 +617,6 @@ struct MemoryView: View {
             Button(memory.unconfirmedCount > 0 ? "Review \(memory.unconfirmedCount) waiting…" : "Review…") { reviewing = true }
                 .buttonStyle(HButtonStyle(.secondary))
                 .help("Review each memory \(model.agentName) keeps. Confirm, reword or forget it.")
-        }
-        .sheet(isPresented: $reviewing, onDismiss: { Task { await memory.load() } }) {
-            MemoryReviewView(store: model.memoryReview, agentName: model.agentName, onDone: { reviewing = false })
         }
     }
 
@@ -553,6 +651,10 @@ struct MemoryView: View {
                 .disabled(savingEdit)
             } else {
                 Text(m.content).foregroundStyle(theme.ink).fixedSize(horizontal: false, vertical: true)
+                if let until = m.validUntil {
+                    Text("Valid through \(until.addingTimeInterval(-1).formatted(date: .long, time: .omitted))")
+                        .font(HeronFont.sub).foregroundStyle(theme.ink2)
+                }
                 if checking, let old = m.corrects {
                     Text("Confirming replaces “\(old)”").font(HeronFont.sub).foregroundStyle(theme.ink2).fixedSize(horizontal: false, vertical: true)
                 }
@@ -563,7 +665,8 @@ struct MemoryView: View {
                     if checking { Button("Confirm") { Task { await memory.confirm(m) } }.buttonStyle(HButtonStyle(.secondary)) }
                     Button("Why?") { explanationID = m.id; showsExplanation = true }
                     Button("Edit…") { draft = m.content; editingID = m.id }.buttonStyle(HButtonStyle(.link)).disabled(savingEdit)
-                    Button("Forget") { Task { await memory.forget(m) } }.buttonStyle(HButtonStyle(.link))
+                    Button(checking ? "Forget…" : "End date or forget…") { selectedMemory = m }
+                        .buttonStyle(HButtonStyle(.link))
                 }
             }
         }
@@ -587,20 +690,24 @@ struct TasksView: View {
     @State private var showDone = false
     @State private var planningTask: Int?
     @State private var showsPlan = false
+    @State private var addingSlackTask = false
 
     private var tasks: TasksStore { model.tasks }
 
     var body: some View {
-        ScreenScaffold(loading: tasks.loadState.isLoading, failure: tasks.loadState.failureText, isEmpty: tasks.tasks.isEmpty,
-                       empty: EmptyStateView(title: "No open tasks", text: "Add one here, or ask \(model.agentName) in a conversation to keep track of something.",
-                                             actionTitle: "Add a task") { Task { await tasks.add() } }) {
+        ScreenScaffold(loading: tasks.loadState.isLoading, failure: tasks.loadState.failureText, isEmpty: tasks.tasks.isEmpty && tasks.loadState.isLoading,
+                       empty: EmptyView()) {
             let now = Date()
             VStack(alignment: .leading, spacing: Spacing.s5) {
                 if let problem = tasks.actionError {
                     Text(problem).font(HeronFont.callout).foregroundStyle(theme.danger).fixedSize(horizontal: false, vertical: true)
                 }
                 VStack(alignment: .leading, spacing: Spacing.s2) {
-                    SectionLabel("Yours")
+                    HStack {
+                        SectionLabel("Yours")
+                        Spacer()
+                        Button("Add from Slack…") { addingSlackTask = true }.buttonStyle(HButtonStyle(.link))
+                    }
                     RowGroup {
                         ForEach(Array(tasks.yours.enumerated()), id: \.element.id) { i, t in
                             if i > 0 { RowDivider() }
@@ -627,6 +734,7 @@ struct TasksView: View {
                                         if let p = t.progress { Text(p).font(HeronFont.callout).foregroundStyle(theme.ink2).monospacedDigit() }
                                     }
                                     Spacer()
+                                    SlackTaskButton(task: t, model: model)
                                     HTag("Working", tone: .accent)
                                 }.padding(.horizontal, Spacing.s4).padding(.vertical, 10)
                                 TaskArtifacts(taskID: t.id, model: model)
@@ -649,6 +757,7 @@ struct TasksView: View {
                                             .buttonStyle(.plain).accessibilityLabel("Mark \(t.title) as not done")
                                         Text(t.title).strikethrough().foregroundStyle(theme.ink3)
                                         Spacer()
+                                        SlackTaskButton(task: t, model: model)
                                     }.padding(.horizontal, Spacing.s4).padding(.vertical, 10)
                                 }
                             }
@@ -657,6 +766,7 @@ struct TasksView: View {
                 }
             }
         }
+        .sheet(isPresented: $addingSlackTask) { SlackTaskComposer(tasks: tasks) }
     }
 
     private func taskRow(_ t: TaskItem, now: Date) -> some View {
@@ -665,6 +775,7 @@ struct TasksView: View {
             Button { Task { await tasks.toggle(t) } } label: { Image(systemName: "circle").foregroundStyle(theme.ink3) }
                 .buttonStyle(.plain).accessibilityLabel("Mark \(t.title) as done")
             Text(t.title).foregroundStyle(theme.ink)
+            SlackTaskButton(task: t, model: model)
             Button("Plan…") { planningTask = t.id; showsPlan = true }
             Spacer()
             HTag(tag.title, tone: tag == .overdue ? .danger : tag == .today ? .accent : .neutral)
@@ -768,6 +879,7 @@ struct SchedulesView: View {
             VStack(alignment: .leading, spacing: 2) {
                 Text(s.name).font(HeronFont.body.weight(.semibold)).foregroundStyle(theme.ink)
                 Text("\(s.trigger) · \(s.permissionsNote)").font(HeronFont.callout).foregroundStyle(theme.ink2)
+                ScheduleModelPrivacy(schedule: s, schedules: schedules)
                 if let held = s.heldReason { Text(held).font(HeronFont.callout).foregroundStyle(theme.waiting).fixedSize(horizontal: false, vertical: true) }
                 HStack(spacing: Spacing.s3) {
                     if let last = s.lastRun { Text("Last: \(Fmt.relative(last))") }

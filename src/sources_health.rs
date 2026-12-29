@@ -63,7 +63,9 @@ pub fn as_json(store: &Store) -> Value {
 /// One sentence for the model, or nothing when every source is current. It names kinds of
 /// source and a date only.
 pub fn stale_line(store: &Store) -> Option<String> {
-    let stale: Vec<String> = problems(store).into_iter().map(|(name, since, _)| format!("{name} (not refreshed since {})", crate::util::fmt_ts(since))).collect();
+    let mut stale = crate::oauth::mail_sync::pending(store);
+    let problems: Vec<String> = problems(store).into_iter().map(|(name, since, _)| format!("{name} (not refreshed since {})", crate::util::fmt_ts(since))).collect();
+    stale.extend(problems);
     (!stale.is_empty()).then(|| format!("Could not be refreshed, so it may be out of date: {}. Say so when you answer from it.", stale.join(", ")))
 }
 

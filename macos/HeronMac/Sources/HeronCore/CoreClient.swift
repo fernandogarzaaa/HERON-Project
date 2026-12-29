@@ -111,7 +111,7 @@ public final class CoreClient: CoreClientProtocol, Sendable {
     public func shared(_ request: SharedRequest) async throws -> Data {
         let wire = request.wire
         let body = try wire.body.map { try JSONSerialization.jsonObject(with: JSONEncoder().encode($0)) as? [String: Any] } ?? nil
-        let (data, response) = try await transport(try urlRequest(wire.method, wire.path, body: body))
+        let (data, response) = try await transport(try urlRequest(wire.method, wire.path, query: request.query, body: body))
         guard (200..<300).contains(response.statusCode) else { throw Self.error(status: response.statusCode, body: data) }
         return data
     }
@@ -175,7 +175,12 @@ public final class CoreClient: CoreClientProtocol, Sendable {
     public func office(_ request: OfficeRequest) async throws -> Data {
         let wire = request.wire
         let body = try wire.body.map { try JSONSerialization.jsonObject(with: JSONEncoder().encode($0)) as? [String: Any] } ?? nil
-        return try await send(wire.method, wire.path, body: body, timeout: request.timeout)
+        let conflict: CoreError? = switch request {
+        case .replaceLook: .lookChanged
+        case .replaceFinish: .finishChanged
+        default: nil
+        }
+        return try await send(wire.method, wire.path, body: body, conflict: conflict, timeout: request.timeout)
     }
 
     public func lake(_ request: LakeRequest) async throws -> LakeDay {
@@ -193,6 +198,11 @@ public final class CoreClient: CoreClientProtocol, Sendable {
             body = nil
         }
         return try await send(wire.method, wire.path, body: body)
+    }
+
+    public func modelTrial(_ request: ModelTrialRequest) async throws -> Data {
+        let wire = request.wire
+        return try await send(wire.method, wire.path, body: wire.body, timeout: 1800)
     }
 
     public func debugger(_ request: DebuggerRequest) async throws -> Data {
@@ -327,6 +337,11 @@ public final class CoreClient: CoreClientProtocol, Sendable {
     /// `POST /api/chat` answers with the run's events as SSE. This reads only up to its `session` event and then
     /// drops the response: the run goes on without it (heron-v1.md §3), and its events reach the app once, on `events(since:)`.
     /// The core has no title field on `/api/chat`: `title` is accepted for the protocol and not sent (DESIGN-CHOICES.md).
+    public func paidText(_ request: PaidTextRequest) async throws -> Data {
+        let wire = request.wire
+        return try await send(wire.method, wire.path, query: wire.query, body: wire.body, timeout: 640)
+    }
+
     public func sendMessage(sessionID: String?, message: String, title: String?, agent: String?, attachments: [SharedItem]) async throws -> ChatStart {
         var body: [String: Any] = ["message": message]
         if let sessionID { body["session_id"] = sessionID }
@@ -508,6 +523,34 @@ public final class CoreClient: CoreClientProtocol, Sendable {
 
     // MARK: Memory, tasks, schedules, audit
 
+    public func memoryRequest(_ request: MemoryRequest) async throws -> Data {
+        switch request {
+        case .expired:
+            return try await send("GET", "/memories/expired")
+        case let .impact(id):
+            return try await send("GET", "/memories/\(id)/impact")
+        case let .change(id, revision, action):
+            var body = ["revision": revision]
+            switch action {
+            case let .validThrough(day):
+                body["action"] = "valid_through"
+                body["date"] = MemoryChange.localDay(day)
+            case .noEndDate:
+                body["action"] = "no_end_date"
+            case .forget:
+                body["action"] = "forget"
+            }
+            return try await send("POST", "/memories/\(id)/impact", body: body)
+        case let .inspect(session, position, answer):
+            var body: [String: Any] = ["action": "inspect", "answer": answer]
+            if let position { body["position"] = position }
+            return try await send("POST", "/sessions/\(segment(session))/answer-context", body: body)
+        case let .omit(session, ticket, id):
+            return try await send("POST", "/sessions/\(segment(session))/answer-context",
+                                  body: ["action": "omit", "ticket": ticket, "memory_id": id], timeout: 310)
+        }
+    }
+
     public func memories(query: String?) async throws -> [Memory] {
         let q = query?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         return try CoreWire.memories(try await send("GET", "/memories", query: q.isEmpty ? [] : [URLQueryItem(name: "q", value: q)]))
@@ -517,9 +560,21 @@ public final class CoreClient: CoreClientProtocol, Sendable {
         try identifier(try await send("POST", "/memories", body: ["content": content, "kind": kind, "source": source, "confirmed": confirmed]))
     }
 
-    public func confirmMemory(id: Int) async throws { try await send("POST", "/memories/\(id)/confirm", body: [:]) }
-    public func deleteMemory(id: Int) async throws { try await send("DELETE", "/memories/\(id)") }
-    public func restoreMemory(id: Int) async throws { try await send("POST", "/memories/\(id)/restore", body: [:]) }
+    public func confirmMemory(id: Int) async throws {
+        let result = try CoreWire.decode(SavedMemoryChange.self, try await send("POST", "/memories/\(id)/confirm", body: [:]))
+        guard result.confirmed == true else { throw CoreError.failed("This memory changed. Refresh before confirming it.") }
+    }
+
+    public func deleteMemory(id: Int) async throws {
+        let result = try CoreWire.decode(SavedMemoryChange.self, try await send("DELETE", "/memories/\(id)"))
+        guard result.deleted == true else { throw CoreError.failed("This memory changed. Refresh before forgetting it.") }
+    }
+
+    public func restoreMemory(id: Int) async throws {
+        let result = try CoreWire.decode(SavedMemoryChange.self, try await send("POST", "/memories/\(id)/restore", body: [:]))
+        guard result.id == id else { throw CoreError.failed("Couldn’t verify which memory was restored. Refresh the list.") }
+    }
+
     public func reviseMemory(id: Int, content: String) async throws -> Int {
         try identifier(try await send("POST", "/memories/\(id)/revise", body: ["content": content]))
     }
@@ -548,6 +603,14 @@ public final class CoreClient: CoreClientProtocol, Sendable {
 
     public func runDiff(id: String) async throws -> [RunFileDiff] {
         try CoreWire.runDiff(try await send("GET", "/runs/\(segment(id))/diff"))
+    }
+
+    public func addSlackTask(title: String, permalink: String) async throws -> Int {
+        try identifier(try await send("POST", "/tasks/slack", body: ["title": title, "permalink": permalink]))
+    }
+
+    public func slackTaskLink(id: Int) async throws -> URL {
+        try CoreWire.slackTaskLink(try await send("POST", "/tasks/\(id)/slack", body: [:]))
     }
 
     public func addTask(title: String, due: String?) async throws -> Int {
@@ -807,6 +870,10 @@ public final class CoreClient: CoreClientProtocol, Sendable {
 
     public func signInStatus(attempt: String) async throws -> SignInStatus {
         try CoreWire.signInStatus(try await send("GET", "/oauth/sign-ins/\(segment(attempt))"))
+    }
+
+    public func refreshOAuth(provider: OAuthProviderID, accountID: String) async throws {
+        try await send("POST", "/oauth/\(provider.rawValue)/accounts/\(segment(accountID))/sync", body: [:], timeout: 120)
     }
 
     public func disconnectOAuth(provider: OAuthProviderID, accountID: String) async throws -> DisconnectResult {

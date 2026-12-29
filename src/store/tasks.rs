@@ -18,9 +18,14 @@ pub struct Task {
     /// Its words may come from outside content, and the owner has not written or confirmed them. They
     /// are data to a model: never in its instructions, and reading them marks the conversation.
     pub outside: bool,
+    pub slack_source: bool,
 }
 
 /// In the KV store, so that it needs no new data format.
+fn slack_key(id: i64) -> String {
+    format!("task-slack:{id}")
+}
+
 fn outside_key(id: i64) -> String {
     format!("task-outside:{id}")
 }
@@ -43,11 +48,30 @@ impl Store {
 
     /// `outside`: outside content may have worded it.
     pub fn add_task_from(&self, title: &str, notes: &str, priority: i64, due: Option<&str>, outside: bool) -> Result<i64> {
+        self.insert_task(title, notes, priority, due, outside, None)
+    }
+
+    pub(crate) fn add_slack_task(&self, title: &str, link: &str) -> Result<i64> {
+        self.insert_task(title, "", 2, None, true, Some(&self.seal_text(link)?))
+    }
+
+    pub(crate) fn slack_task_source(&self, id: i64) -> Result<Option<String>> {
+        let link: Option<String> = self.read().query_row(
+            "SELECT v FROM kv WHERE k=? AND EXISTS(SELECT 1 FROM tasks WHERE id=?)",
+            params![slack_key(id), id], |r| r.get(0),
+        ).optional()?;
+        link.map(|v| self.try_open_text(&v)).transpose()
+    }
+
+    fn insert_task(&self, title: &str, notes: &str, priority: i64, due: Option<&str>, outside: bool, slack: Option<&str>) -> Result<i64> {
         let mut db = self.db();
         let tx = db.transaction()?;
         tx.execute("INSERT INTO tasks(title, notes, priority, due, created_at) VALUES (?,?,?,?,?)", params![one_line(title), notes, priority, due, now_ts()])?;
         let id = tx.last_insert_rowid();
         Self::mark_task(&tx, id, outside)?;
+        if let Some(link) = slack {
+            Self::kv_set_in(&tx, &slack_key(id), link)?;
+        }
         tx.commit()?;
         Ok(id)
     }
@@ -77,11 +101,11 @@ impl Store {
     pub fn list_tasks(&self, status: Option<&str>) -> Result<Vec<Task>> {
         let db = self.read();
         let mut st = db.prepare(
-            "SELECT id, title, notes, status, priority, due, created_at, owner, EXISTS(SELECT 1 FROM kv WHERE k='task-outside:' || tasks.id), done_at FROM tasks WHERE (?1 IS NULL OR status=?1)
+            "SELECT id, title, notes, status, priority, due, created_at, owner, EXISTS(SELECT 1 FROM kv WHERE k='task-outside:' || tasks.id), done_at, EXISTS(SELECT 1 FROM kv WHERE k='task-slack:' || tasks.id) FROM tasks WHERE (?1 IS NULL OR status=?1)
              ORDER BY status='done', priority, COALESCE(due,'9999'), id",
         )?;
         let v = st
-            .query_map(params![status], |r| Ok(Task { id: r.get(0)?, title: r.get(1)?, notes: r.get(2)?, status: r.get(3)?, priority: r.get(4)?, due: r.get(5)?, created_at: r.get(6)?, owner: r.get(7)?, outside: r.get(8)?, done_at: r.get(9)? }))?
+            .query_map(params![status], |r| Ok(Task { id: r.get(0)?, title: r.get(1)?, notes: r.get(2)?, status: r.get(3)?, priority: r.get(4)?, due: r.get(5)?, created_at: r.get(6)?, owner: r.get(7)?, outside: r.get(8)?, done_at: r.get(9)?, slack_source: r.get(10)? }))?
             .collect::<rusqlite::Result<_>>()?;
         Ok(v)
     }
@@ -131,11 +155,17 @@ impl Store {
         }
         tx.execute("DELETE FROM tasks WHERE id=?", [id])?;
         crate::changes::row_deleted(&tx, crate::store::RowTable::Tasks, id)?;
-        Self::mark_task(&tx, id, false)?;
+        Self::forget_task_metadata(&tx, id)?;
         tx.commit()?;
         Ok(Some(removed))
     }
 
+
+    pub(super) fn forget_task_metadata(db: &Connection, id: i64) -> Result<()> {
+        Self::mark_task(db, id, false)?;
+        db.execute("DELETE FROM kv WHERE k=?", [slack_key(id)])?;
+        Ok(())
+    }
 
     pub fn set_task_owner(&self, id: i64, owner: &str) -> Result<bool> {
         Ok(self.db().execute("UPDATE tasks SET owner=? WHERE id=?", params![if owner == "heron" { "heron" } else { "user" }, id])? > 0)

@@ -85,6 +85,7 @@ public final class OfficeStore {
 
     /// Something happened: look again soon, about twice a second at most.
     public func handle(_ event: CoreEvent) {
+        if case .visitChanged = event.kind { Task { await looks.load() } }
         guard isOpen else { return }
         // Who speaks reaches the page through `AgentsStore.voices`. The core's answer stays the same.
         switch event.kind {

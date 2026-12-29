@@ -1,4 +1,7 @@
 import Foundation
+#if !HERON_SHARE_EXTENSION
+import HeronInspector
+#endif
 
 // Jobs, quiet hours and "ask me first" rules, as `src/server/phone_jobs.rs` sends them.
 
@@ -34,6 +37,9 @@ public struct Jobs: Decodable, Equatable, Sendable {
         public var running: Bool
         /// Running it from here takes a signed yes: it acts without asking, or its AI waits for the owner.
         public var needsFace = false
+        #if !HERON_SHARE_EXTENSION
+        public var modelPolicy: JobModelPolicy? = nil
+        #endif
     }
 
     /// Heron starts nothing by itself. That is switched at the computer.

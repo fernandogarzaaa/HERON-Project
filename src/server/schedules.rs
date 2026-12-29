@@ -6,6 +6,32 @@ pub(super) async fn list_tasks(State(st): super::S) -> super::ApiResult {
     Ok(Json(json!(st.app.store.list_tasks(None)?)))
 }
 
+async fn add_slack_task(
+    State(st): super::S,
+    peer: Option<axum::Extension<ConnectInfo<std::net::SocketAddr>>>,
+    headers: HeaderMap,
+    Json(body): Json<Value>,
+) -> super::ApiResult {
+    super::auth::owner_at_the_computer(&st, peer.map(|p| p.0), &headers)?;
+    let title = body["title"].as_str().map(str::trim).filter(|s| !s.is_empty()).ok_or_else(|| super::bad("Give the task a title."))?;
+    let url = body["permalink"].as_str().map(str::trim).ok_or_else(|| super::bad("Choose a Slack message."))?;
+    let id = crate::slack_bot::task_link::create(&st.app, title, url).await
+        .map_err(|_| super::bad("Slack message unavailable. Check the message link and your paired Slack connection."))?;
+    Ok(Json(json!({"id": id})))
+}
+
+async fn open_slack_task(
+    State(st): super::S,
+    peer: Option<axum::Extension<ConnectInfo<std::net::SocketAddr>>>,
+    headers: HeaderMap,
+    Path(id): Path<i64>,
+) -> super::ApiResult {
+    super::auth::owner_at_the_computer(&st, peer.map(|p| p.0), &headers)?;
+    let link = crate::slack_bot::task_link::open(&st.app, id).await
+        .map_err(|_| super::ApiError(StatusCode::NOT_FOUND, "Slack message unavailable.".into()))?;
+    Ok(Json(json!({"permalink": link})))
+}
+
 pub(super) async fn add_task(State(st): super::S, Json(b): Json<Value>) -> super::ApiResult {
     let title = b.get("title").and_then(|c| c.as_str()).map(str::trim).filter(|c| !c.is_empty()).ok_or_else(|| super::bad("Give the task a title."))?;
     let id = st.app.store.add_task(title, "", 2, b.get("due").and_then(|d| d.as_str()).filter(|d| !d.is_empty()))?;
@@ -307,7 +333,10 @@ pub(super) async fn read_inbox(State(st): super::S) -> super::ApiResult {
 pub(super) fn routes() -> Router<Arc<super::ServerState>> {
     Router::new()
         .route("/tasks", get(list_tasks).post(add_task))
+        .route("/tasks/slack", post(add_slack_task))
+        .route("/tasks/{id}/slack", post(open_slack_task))
         .route("/tasks/{id}", post(update_task).delete(delete_task))
+        .merge(super::model_privacy::routes())
         .route("/schedules", get(list_schedules).post(add_schedule))
         .route("/schedules/{id}", post(update_schedule).delete(delete_schedule))
         .route("/schedules/{id}/run", post(run_schedule))

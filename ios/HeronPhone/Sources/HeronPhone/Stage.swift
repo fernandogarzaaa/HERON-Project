@@ -21,6 +21,26 @@ public final class Stage {
     /// Whom the owner asked to call from outside the app, such as with the Action button, until the phone's screen takes it.
     public var wanted: String?
     var wantsChat = false
+    private(set) var wantedPractice: UUID?
+
+    public func requestPracticeShortcut() {
+        guard model.practice != nil, !model.isDemo else {
+            model.problem = "Pair a Mac to open a rehearsal."
+            return
+        }
+        wantedPractice = model.linkSelection
+    }
+
+    func takePracticeShortcut(canPresent: Bool) -> Bool {
+        guard let selection = wantedPractice else { return false }
+        wantedPractice = nil
+        guard canPresent, selection == model.linkSelection, screens.contains(.phone), !model.usesVoices,
+              !model.callBusy(), model.practice?.requestShortcut() == true else {
+            model.problem = "Close the current activity, then open Practice again."
+            return false
+        }
+        return true
+    }
     let cards = CardKeeper()
     /// Where the owner sees the app right now.
     private(set) var screens: Set<Screen> = []
@@ -67,7 +87,10 @@ public final class Stage {
     /// When no screen is left, the app lets go of the computer, unless a call goes on.
     func hide(_ screen: Screen) {
         guard screens.remove(screen) != nil else { return }
-        if screen == .phone { model.practice?.suspend() }
+        if screen == .phone {
+            wantedPractice = nil
+            model.practice?.suspend()
+        }
         // Apple's rule for cars: nothing listens there without its screen.
         if screen == .car { call.end(nil) }
         call.isInCar = screens.contains(.car)

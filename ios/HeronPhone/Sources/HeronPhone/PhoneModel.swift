@@ -169,7 +169,9 @@ public final class PhoneModel {
     var evolutionProposals = EvolutionProposalList()
     var evolutionRevisions: [SkillEvolutionRevision] = []
     var evolutionScorecards: [SkillEvolutionScorecard] = []
+    @ObservationIgnored var evolutionExpiry: Task<Void, Never>?
     @ObservationIgnored var evolutionLoadID = UUID()
+    var evolutionRefreshID = UUID()
     var evolutionLoaded = false
     var evolutionProblem: String?
     private(set) var debugger: DebuggerStore?
@@ -258,6 +260,11 @@ public final class PhoneModel {
         try? read()
     }
 
+    var practiceDeckOwner: String {
+        guard let chosen else { return "unpaired" }
+        return computers.first { $0.id == chosen }?.practiceDeckID ?? chosen
+    }
+
     public var isDemo: Bool { chosen == Self.demoID }
     public var computerName: String { isDemo ? "Demo computer" : computers.first { $0.id == chosen }.map(label) ?? "" }
     public var busy: Bool { workers.contains(where: \.isBusy) }
@@ -293,7 +300,10 @@ public final class PhoneModel {
     /// Save a newly paired computer and switch to it. One paired again replaces its old self.
     func keep(_ made: Computer) throws {
         try read()
-        let list = [made] + computers.filter { $0.fingerprint != made.fingerprint }
+        var paired = made
+        let previous = computers.first { !$0.fingerprint.isEmpty && $0.fingerprint == made.fingerprint }
+        paired.practiceDeckID = previous.map { $0.practiceDeckID ?? $0.id }
+        let list = [paired] + computers.filter { $0.fingerprint != made.fingerprint }
         try save(list)
         for old in computers where old.fingerprint == made.fingerprint && old.id != made.id {
             signer.forget(old.id)
@@ -368,6 +378,7 @@ public final class PhoneModel {
             // Without this it would go on sending what this phone can no longer read.
             Task { try? await old?.notify(at: nil) }
         }
+        PracticeShortcut(settings: settings, owner: id).forget()
         VisitStore.forget(computer: id, settings: settings)
         settings.removeObject(forKey: VisitRetry.key(id))
         guard chosen == id else { return }
@@ -474,6 +485,7 @@ public final class PhoneModel {
         notificationSession = UUID()
         debugger = nil
         linkSelection = UUID()
+        (openID, transcript, sending, pendingSend) = (nil, nil, nil, nil)
         stopClone()
         listening?.cancel()
         pendingPickup = nil
@@ -570,6 +582,7 @@ public final class PhoneModel {
 
     /// Go to what a tapped notification is about. False when its computer is no longer paired.
     @ObservationIgnored private(set) var notificationSession = UUID()
+    @ObservationIgnored private var transcriptRequest = UUID()
 
     public func open(_ target: PushTarget) async -> Bool {
         guard !Task.isCancelled else { return false }
@@ -638,16 +651,44 @@ public final class PhoneModel {
     /// The answer to a question is dropped when another computer was chosen meanwhile.
     func isCurrent(_ asked: any HeronLink) -> Bool { link.map { ObjectIdentifier($0 as AnyObject) } == ObjectIdentifier(asked as AnyObject) }
 
+    func canShowCitation(_ source: FileCitation, in session: String, selection: UUID) -> Bool {
+        status == .awake && selection == linkSelection && session == openID && transcript?.id == session &&
+            transcript?.lines.contains(where: { $0.sources.contains(source) }) == true
+    }
+
+    func citation(_ source: FileCitation, in session: String, selection: UUID) async throws -> Data {
+        guard let link, canShowCitation(source, in: session, selection: selection) else { throw LinkError.unreachable }
+        do {
+            let result = try await link.citation(source, in: session)
+            guard canShowCitation(source, in: session, selection: selection) else { throw LinkError.unreachable }
+            return result
+        } catch LinkError.notPaired(let why) {
+            if selection == linkSelection, isCurrent(link) { noLongerPaired(why) }
+            throw LinkError.notPaired(why)
+        }
+    }
+
     private func load(_ id: String) async {
         guard let link, !Task.isCancelled else { return }
-        let selected = notificationSession
+        let selected = notificationSession, request = UUID()
+        transcriptRequest = request
+        @MainActor func current() -> Bool {
+            selected == notificationSession && isCurrent(link) && !Task.isCancelled && request == transcriptRequest && openID == id
+        }
         do {
             let read = try await link.transcript(id)
-            guard selected == notificationSession, !Task.isCancelled, isCurrent(link), openID == id else { return }
+            guard current() else { return }
+            guard read.id == id else {
+                transcript = nil
+                problem = "The computer returned a different conversation. Open this one again."
+                return
+            }
             transcript = read
             if !read.busy { live[id] = nil }
         } catch {
-            if selected == notificationSession, !Task.isCancelled, openID == id, isCurrent(link) { problem = Self.describe(error) }
+            guard current() else { return }
+            if case LinkError.notPaired(let why) = error { noLongerPaired(why) }
+            else { problem = Self.describe(error) }
         }
     }
 
@@ -852,6 +893,8 @@ public final class PhoneModel {
             if id == openID { await load(id) }
         case "team_tasks":
             await loadTeams()
+        case "memory_changed", "learned":
+            invalidateEvolutionStudio()
         case "office_changed":
             await loadWorkers()
         case "visit_changed":
@@ -871,6 +914,7 @@ public final class PhoneModel {
                 await self?.loadJobs()
             }
         case "resync":
+            invalidateEvolutionStudio()
             // The phone missed something, so what it was following is read again.
             live = [:]
             lastSeq = nil
@@ -1182,7 +1226,8 @@ public final class PhoneModel {
         #else
         let voice: (any PracticeVoice)? = nil
         #endif
-        return PracticeStore(voice: voice, paired: true) { [weak self] request in
+        let shortcut = chosen.map { PracticeShortcut(settings: settings, owner: $0) }
+        return PracticeStore(voice: voice, paired: true, shortcut: shortcut) { [weak self] request in
             guard let self else { throw CancellationError() }
             return try await self.sendPractice(request, over: link)
         }
@@ -1200,9 +1245,9 @@ public final class PhoneModel {
     private func sendPractice(_ request: PracticeRequest, over link: any HeronLink) async throws -> Data {
         let access: PracticeAccess = switch request {
         case .start: .start
-        case .say, .finish: .turn
+        case .say, .finish, .cardReply: .turn
         case .one, .room: practice?.isConnecting == true ? .setup : .history
-        case .delete, .discardEmpty: .history
+        case .prep, .compare, .delete, .discardEmpty: .history
         }
         return try await withPractice(access, over: link) { try await link.practice(request) }
     }
@@ -1237,9 +1282,94 @@ public final class PhoneModel {
         }
     }
 
-    // MARK: Looks and calls
 
+    func refreshCreator() async {
+        await pullLooks(visitSession, reportFailure: true)
+    }
+
+    func saveCreator(_ next: AgentLook, agent: String, expected: AgentLook, selection: UUID) async -> CreatorSave {
+        let moved = CreatorSave.failed("The selected computer changed. Open the look again.")
+        guard selection == visitSelection, let link, let chosen else { return moved }
+        var outcome = CreatorSave.failed("Couldn’t confirm the save. Check the connection and try again.")
+        let confirmed = await writeVisit { [self] in
+            guard selection == visitSelection, isCurrent(link) else { return false }
+            visitSession.looksRequest += 1
+            do {
+                let current = try await link.looks()
+                guard selection == visitSelection, isCurrent(link) else { return false }
+                guard let remote = current[agent] else {
+                    outcome = .failed("This character is no longer on the computer.")
+                    return false
+                }
+                guard remote == expected else {
+                    looks[agent] = remote
+                    if agent == "heron" {
+                        VisitStore.saveWardrobe(visitWardrobe, computer: chosen, settings: settings)
+                    }
+                    outcome = .changed(remote)
+                    return false
+                }
+                let actual = try await link.wearCreator(next, agent: agent, expected: expected)
+                guard selection == visitSelection, isCurrent(link), actual == next else { return false }
+                looks[agent] = actual
+                if agent == "heron" {
+                    visitRetry.outfit = nil
+                    VisitStore.saveWardrobe(visitWardrobe, computer: chosen, settings: settings)
+                }
+                visitProblem(.wear(agent), nil)
+                outcome = .saved(actual)
+                return true
+            } catch LinkError.changed {
+                guard selection == visitSelection, isCurrent(link),
+                      let remote = try? await link.looks()[agent],
+                      selection == visitSelection, isCurrent(link) else { return false }
+                looks[agent] = remote
+                if agent == "heron" {
+                    VisitStore.saveWardrobe(visitWardrobe, computer: chosen, settings: settings)
+                }
+                outcome = .changed(remote)
+                return false
+            } catch {
+                if selection == visitSelection {
+                    visitSession.needsRefresh = true
+                    if let problem = error as? LinkError, problem == .tooOld {
+                        outcome = .failed(Self.describe(problem))
+                    }
+                }
+                return false
+            }
+        }
+        guard selection == visitSelection, isCurrent(link) else { return moved }
+        if confirmed, let latest = looks[agent], latest != next { return .changed(latest) }
+        return outcome
+    }
+
+    // MARK: Looks and calls
     public func look(of agent: String) -> AgentLook { looks[agent] ?? AgentLook() }
+
+    func wearEarnedHat(_ draft: VisitDraft<AgentLook>, agent: String) async -> Bool {
+        guard draft.selection == visitSelection else { return false }
+        let jobs = finished.byAgent[agent] ?? 0
+        guard Hats.of(agent).contains(where: { $0.id == draft.choice.hat && $0.jobs <= jobs }) else {
+            visitProblem(.wear(agent), "This hat isn't unlocked for this character.")
+            return false
+        }
+        var next = draft.original
+        next.hat = draft.choice.hat
+        let changed = "The character changed on your computer. Review the new look before putting on the hat."
+        guard draft.preview(on: visitSelection, saved: look(of: agent)) == next else {
+            visitProblem(.wear(agent), changed)
+            return false
+        }
+        let result = await saveCreator(next, agent: agent, expected: draft.original, selection: draft.selection)
+        guard draft.selection == visitSelection else { return false }
+        switch result {
+        case .saved where looks[agent] == next: return true
+        case .changed, .saved: visitProblem(.wear(agent), changed)
+        case .failed(let message): visitProblem(.wear(agent), message)
+        }
+        return false
+    }
 
     @discardableResult
     public func wear(_ look: AgentLook, agent: String) async -> Bool {
@@ -1592,30 +1722,45 @@ public final class PhoneModel {
         return saved && selection === visitSession
     }
 
-    private func saveLook(_ look: AgentLook, agent: String, pendingFinish: PBRFinish? = nil) async -> Bool {
+    private func saveLook(_ look: AgentLook, agent: String, replacing base: StageWardrobe? = nil, pendingFinish: PBRFinish? = nil) async -> Bool {
         guard let link, let chosen else { return false }
         let selection = visitSession
+        let original = visitWardrobe
         selection.looksRequest += 1
         do {
-            try await link.wear(look, agent: agent)
-            guard selection === visitSession else { return false }
-            looks[agent] = look
-            if agent == "heron" {
-                visitRetry.outfit = nil
-                VisitStore.saveWardrobe(visitWardrobe, computer: chosen, settings: settings)
+            if let base {
+                let saved = try await link.wearCreator(look, agent: agent, expected: base.look)
+                guard saved == look else { throw LinkError.refused("The computer didn't confirm the outfit.") }
+            } else {
+                try await link.wear(look, agent: agent)
             }
-            visitProblem(.wear(agent), nil)
-            return true
+        } catch LinkError.changed where base != nil {
+            guard selection === visitSession else { return false }
+            let current = try? await link.looks()[agent]
+            guard selection === visitSession else { return false }
+            guard current == look else {
+                if let current {
+                    looks[agent] = current
+                    if visitRetry.outfit?.look == current {
+                        visitRetry.outfit = nil
+                    } else if visitRetry.outfit != nil {
+                        visitRetry.outfitBase = visitWardrobe
+                    }
+                    VisitStore.saveWardrobe(visitWardrobe, computer: chosen, settings: settings)
+                }
+                visitProblem(.wear(agent), "The outfit changed on your computer. Review it and try again.")
+                return false
+            }
         } catch {
             guard selection === visitSession else { return false }
             if agent == "heron", let reason = error as? LinkError, reason.isOffline {
                 looks[agent] = look
                 if let pendingFinish {
                     selection.visitRequest += 1
+                    visitRetry.keepFinish(pendingFinish, from: original.finish)
                     visitRecord.finish = pendingFinish
-                    visitRetry.finish = pendingFinish
                 }
-                visitRetry.outfit = visitWardrobe
+                visitRetry.keepOutfit(visitWardrobe, from: base ?? original)
                 VisitStore.saveWardrobe(visitWardrobe, computer: chosen, settings: settings)
                 visitProblem(.wear(agent), "Kept the outfit on this phone. Try Dress-Up again when connected.")
             } else {
@@ -1623,6 +1768,14 @@ public final class PhoneModel {
             }
             return false
         }
+        guard selection === visitSession else { return false }
+        looks[agent] = look
+        if agent == "heron" {
+            visitRetry.outfit = nil
+            VisitStore.saveWardrobe(visitWardrobe, computer: chosen, settings: settings)
+        }
+        visitProblem(.wear(agent), nil)
+        return true
     }
 
     /// Keep a phone copy even if the computer is too old or the reply is lost. Never resend a treat.
@@ -1648,7 +1801,6 @@ public final class PhoneModel {
                 return true
             }
             if issue == .travel { visitRetry.travel = next.visit }
-            if issue == .finish { visitRetry.finish = next.finish }
             let note = issue == .feed ? "Counted on this phone. Check the count on your computer before feeding again." : "Kept on this phone. Couldn't confirm the change on your computer."
             visitProblem(issue, "\(note) \(Self.describe(error))")
             return false
@@ -1677,6 +1829,46 @@ public final class PhoneModel {
         }
     }
 
+    private func saveFinish(_ next: PBRFinish, from shown: PBRFinish) async -> Bool {
+        guard let chosen, let link else { return false }
+        let selection = visitSession
+        selection.visitRequest += 1
+        do {
+            let saved: VisitRecord
+            if let expected = visitRetry.expectedFinish(for: next, from: shown) {
+                do {
+                    saved = try await link.replaceFinish(expected: expected, next: next)
+                } catch LinkError.changed {
+                    guard selection === visitSession else { return false }
+                    saved = try await link.visit()
+                }
+            } else {
+                saved = try await link.visit()
+            }
+            guard selection === visitSession else { return false }
+            confirmVisit(saved, computer: chosen)
+            visitRetry.finish = nil
+            guard saved.finish == next else {
+                visitProblem(.finish, "The finish changed on your computer. Review it and try again.")
+                return false
+            }
+            visitProblem(.finish, nil)
+            return true
+        } catch {
+            guard selection === visitSession else { return false }
+            if let reason = error as? LinkError, reason.isOffline {
+                visitRetry.keepFinish(next, from: shown)
+                var local = visitRecord
+                local.finish = next
+                storeVisit(local, computer: chosen)
+                visitProblem(.finish, "Kept the finish on this phone. Try Dress-Up again when connected.")
+            } else {
+                visitProblem(.finish, Self.describe(error))
+            }
+            return false
+        }
+    }
+
     func keepWardrobe(_ draft: StageWardrobe, from original: StageWardrobe) async -> Bool {
         let outfit = StageWardrobe.clean(draft)
         return await writeVisit { [self] in
@@ -1696,17 +1888,15 @@ public final class PhoneModel {
                 return true
             }
             if changedLook {
-                guard await saveLook(outfit.look, agent: "heron", pendingFinish: changedFinish ? outfit.finish : nil) else { return false }
+                let base = visitRetry.base(for: outfit, from: original)
+                guard await saveLook(outfit.look, agent: "heron", replacing: base, pendingFinish: changedFinish ? outfit.finish : nil) else { return false }
             }
             guard changedFinish else { return true }
             guard original.finish == visitRecord.finish else {
                 problem = "The finish changed on your computer. Review it and try again."
                 return false
             }
-            visitRetry.finish = nil
-            var next = visitRecord
-            next.finish = outfit.finish
-            return await sendVisit(next, issue: .finish) { try await $0.keepVisit(next, change: .finish) }
+            return await saveFinish(outfit.finish, from: original.finish)
         }
     }
 

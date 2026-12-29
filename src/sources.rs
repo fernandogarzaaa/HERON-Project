@@ -55,6 +55,7 @@ pub fn account_of_source(source: &str) -> Option<crate::oauth::AccountRef> {
 #[derive(Debug, Clone, PartialEq)]
 pub struct Event {
     pub uid: String,
+    pub occurrence: Option<i64>,
     pub title: String,
     pub start: i64,
     pub end: Option<i64>,
@@ -76,6 +77,11 @@ mod ics;
 /// for each coming occurrence.
 pub fn parse_ics(text: &str, now: i64) -> Vec<Event> {
     ics::parse(text, now)
+}
+
+fn calendar_reference(link: &str, event: &Event) -> String {
+    let instance = event.occurrence.or_else(|| event.uid.is_empty().then_some(event.start));
+    crate::util::sha256_hex(format!("{link}:{instance:?}:{}", event.uid).as_bytes())
 }
 
 fn when_text(e: &Event) -> String {
@@ -124,7 +130,10 @@ fn save_calendar(store: &crate::store::Store, mut rows: Vec<(String, String, Str
         let waiting: std::collections::HashSet<String> = records.into_iter().flatten().flatten().collect();
         let held = store.knowledge_of("calendar", false, 20_000)?.into_iter().filter(|k| waiting.contains(&k.reference) && !fresh.contains(&k.reference));
         rows.extend(held.map(|k| (k.reference, k.title, k.body, k.ts)));
-        store.replace_knowledge_snapshot("calendar", &rows)?;
+        let previous = store.kv_with_prefix(LINK_EVENTS)?;
+        let removed = previous.iter().any(|(key, _)| !silent.contains(key) && !answered.iter().any(|(k, _)| k == key));
+        let complete = silent.is_empty() && answered.iter().all(|(_, refs)| refs.len() < ics::MOST_EVENTS);
+        crate::brief::calendar_changes::save(store, "calendar", &rows, complete, removed, None)?;
     }
     for (key, references) in answered {
         store.kv_set(key, &serde_json::to_string(references)?)?;
@@ -149,8 +158,10 @@ pub async fn sync_calendar_links(app: &App) -> Result<(usize, Vec<anyhow::Error>
     for raw in &urls {
         match download_calendar(raw).await {
             Ok(events) => {
-                answered.push((mark(raw), events.iter().map(|e| format!("{}@{}", e.uid, e.start)).collect::<Vec<_>>()));
-                all.extend(events);
+                let link = mark(raw);
+                let refs: Vec<_> = events.iter().map(|e| calendar_reference(&link, e)).collect();
+                all.extend(refs.iter().cloned().zip(events));
+                answered.push((link, refs));
             }
             Err(e) => {
                 silent.push(mark(raw));
@@ -164,7 +175,7 @@ pub async fn sync_calendar_links(app: &App) -> Result<(usize, Vec<anyhow::Error>
     let owners = owner_emails(&app.cfg());
     let rows: Vec<(String, String, String, i64)> = all
         .iter()
-        .map(|e| {
+        .map(|(reference, e)| {
             let body = format!(
                 "When: {}{}{}{}{}",
                 when_text(e),
@@ -173,7 +184,7 @@ pub async fn sync_calendar_links(app: &App) -> Result<(usize, Vec<anyhow::Error>
                 organizer_marker(&e.organizer, &owners),
                 e.attendees.iter().find(|(who, _)| owners.contains(who)).map(|(_, answer)| reply_marker(answer)).unwrap_or_default()
             );
-            (format!("{}@{}", e.uid, e.start), e.title.clone(), body, e.start)
+            (reference.clone(), e.title.clone(), body, e.start)
         })
         .collect();
     save_calendar(&app.store, rows, &answered, &silent)?;
@@ -217,14 +228,23 @@ pub fn sync_calendar_local(app: &App, events: Vec<LocalEvent>) -> Result<usize> 
     }
     let clip = |s: &str, n: usize| s.chars().take(n).collect::<String>();
     let mut rows: Vec<(String, String, String, i64)> = vec![];
+    let mut seen = std::collections::HashSet::new();
+    let duplicate: std::collections::HashSet<_> = events.iter().filter_map(|e| (!seen.insert(&e.uid)).then_some(&e.uid)).collect();
     for e in events.iter().filter(|e| !e.uid.is_empty() && !e.title.trim().is_empty()) {
-        let event = Event { uid: clip(&e.uid, 200), title: clip(e.title.trim(), 200), start: e.start, end: e.end, all_day: e.all_day, location: preview(&e.location, 200), repeats: String::new(), organizer: String::new(), attendees: vec![] };
+        let uid = if e.uid.chars().count() > 200 || e.uid.starts_with("sha256:") {
+            format!("sha256:{}", crate::util::sha256_hex(e.uid.as_bytes()))
+        } else {
+            e.uid.clone()
+        };
+        let event = Event { uid, occurrence: None, title: clip(e.title.trim(), 200), start: e.start, end: e.end, all_day: e.all_day, location: preview(&e.location, 200), repeats: String::new(), organizer: String::new(), attendees: vec![] };
         let marker = if e.organizer_is_self { "\nOrganizer: self".to_string() } else { organizer_marker(&e.organizer, &[]) };
         let body = format!("When: {}{}{marker}{}", when_text(&event), if event.location.is_empty() { String::new() } else { format!("\nWhere: {}", event.location) }, reply_marker(&e.reply));
-        rows.push((format!("{}@{}", event.uid, event.start), event.title, body, event.start));
+        let reference = if duplicate.contains(&e.uid) { format!("{}@{}", event.uid, event.start) } else { event.uid };
+        rows.push((reference, event.title, body, event.start));
     }
     let kept = rows.len();
-    app.store.replace_knowledge_snapshot("calendar_local", &rows)?;
+    let complete = events.len() < LOCAL_EVENT_LIMIT && rows.len() == events.len() && duplicate.is_empty();
+    crate::brief::calendar_changes::save(&app.store, "calendar_local", &rows, complete, false, None)?;
     app.store.kv_set("calendar_local", "1")?;
     Ok(kept)
 }
@@ -706,13 +726,15 @@ async fn learn_one(app: &App, source: &str) -> Result<Vec<String>> {
 }
 
 /// Refresh email and calendar in the background (index only; nothing is sent anywhere). At most every 30 minutes.
+pub(crate) const REFRESH_SECONDS: i64 = 1800;
+
 pub async fn sync_due(app: &App) {
     // Folders picked before Heron kept an index of them are read at once.
     if !app.cfg().sources.folders.is_empty() && !crate::my_files::Index::is_there(&app.cfg().home) {
         let _ = sync_documents(app).await;
     }
     let last: i64 = app.store.kv_get("sources_last").and_then(|v| v.parse().ok()).unwrap_or(0);
-    if now_ts() - last < 1800 {
+    if now_ts() - last < REFRESH_SECONDS {
         return;
     }
     let _ = app.store.kv_set("sources_last", &now_ts().to_string());
@@ -903,6 +925,36 @@ mod tests {
         assert_eq!(parse_ics(monthly, ts("2026-03-05 10:00"))[0].start, ts("2026-03-31 09:00"));
     }
 
+    #[test]
+    fn calendar_changes_ics_cancellation_without_dtstart_skips_only_its_occurrence() {
+        let series = "UID:team\nSUMMARY:Team\nDTSTART;TZID=Etc/UTC:20260106T090000\nRRULE:FREQ=WEEKLY;COUNT=3";
+        let cancel = "UID:team\nRECURRENCE-ID;TZID=Etc/UTC:20260113T090000\nSTATUS:CANCELLED";
+        let other = "UID:client\nSUMMARY:Client\nDTSTART;TZID=Etc/UTC:20260113T090000";
+        let events = parse_ics(&feed(&[cancel, series, other]), utc("2026-01-05 00:00"));
+        let starts: Vec<_> = events.iter().map(|e| (e.uid.as_str(), e.start)).collect();
+        assert_eq!(starts, [
+            ("team", utc("2026-01-06 09:00")),
+            ("client", utc("2026-01-13 09:00")),
+            ("team", utc("2026-01-20 09:00")),
+        ]);
+    }
+
+    #[test]
+    fn calendar_changes_ics_exception_retains_its_original_tuesday() {
+        let rule = "UID:series\nSUMMARY:Check in\nDTSTART:20260106T090000Z\nRRULE:FREQ=WEEKLY;COUNT=3";
+        let exception = "UID:series\nSUMMARY:Check in\nRECURRENCE-ID:20260113T090000Z\nDTSTART:20260113T110000Z";
+        let now = utc("2026-01-05 00:00");
+        let before = parse_ics(&feed(&[rule]), now);
+        let after = parse_ics(&feed(&[rule, exception]), now);
+        assert_eq!((before.len(), after.len()), (3, 3));
+        let keys = |v: &[Event]| v.iter().map(|e| calendar_reference("one", e)).collect::<Vec<_>>();
+        assert_eq!(keys(&before), keys(&after));
+        assert_ne!(keys(&after)[0], keys(&after)[1]);
+        assert_eq!(after[1].start - before[1].start, 7200);
+        assert_eq!(before[2].start, after[2].start);
+        assert_ne!(calendar_reference("one", &after[1]), calendar_reference("two", &after[1]));
+    }
+
     fn feed(events: &[&str]) -> String {
         format!("BEGIN:VCALENDAR\r\n{}END:VCALENDAR", events.iter().map(|e| format!("BEGIN:VEVENT\r\n{}\r\nEND:VEVENT\r\n", e.replace('\n', "\r\n"))).collect::<String>())
     }
@@ -1034,7 +1086,8 @@ mod tests {
         )]);
         let (app, llm) = app_with(llm, dir.path()).await;
         let mut cfg = (*app.cfg()).clone();
-        cfg.sources.folders = vec![notes.to_string_lossy().to_string()];
+        let folder = crate::permissions::resolve_path(&app.workspace, notes.to_str().unwrap());
+        cfg.sources.folders = vec![folder.to_str().unwrap().to_owned()];
         app.update_config(cfg).unwrap();
         // update_config rebuilt the client from config; put the scripted model back for the test
         app.llm.swap(llm.clone());
@@ -1116,6 +1169,25 @@ mod tests {
         sync_mail_local(&app, vec![local_mail("<b@x>", "Lunch?", now, "iCloud"), local_mail("<a@x>", "Invoice", now - 60, "iCloud")]).unwrap();
         let new: Vec<String> = app.store.knowledge_after("mail_local", cursor, 50).unwrap().into_iter().map(|k| k.title).collect();
         assert_eq!(new, ["Lunch?"]);
+    }
+
+    #[tokio::test]
+    async fn mac_calendar_preserves_distinct_long_occurrence_ids_when_one_meeting_moves() {
+        let dir = tempfile::tempdir().unwrap();
+        let (app, _) = app_with(ScriptedLlm::new(vec![]), dir.path()).await;
+        let prefix = "x".repeat(200);
+        let first = format!("{prefix}a");
+        let second = format!("{prefix}b");
+        let events = |hour: i64| vec![local_event(&first, "Design", hour * 3600), local_event(&second, "Planning", 12 * 3600)];
+        sync_calendar_local(&app, events(9)).unwrap();
+        assert_eq!(app.store.knowledge_count("calendar_local"), 2);
+        let clock = crate::brief::Clock { now: 8 * 3600, day_start: 0, day_end: 86_400, day: "1970-01-01".into(), minutes: 480 };
+        let config = crate::config::AgentConfig { morning_brief: true, morning_brief_at: "08:00".into(), ..Default::default() };
+        crate::brief::due_notices(&app.store, &config, &clock, false);
+        sync_calendar_local(&app, events(10)).unwrap();
+        let changes = crate::brief::calendar_changes::lines(&app.store, &clock);
+        assert_eq!(changes.len(), 1);
+        assert!(changes[0].contains("Moved") && changes[0].contains("Design"));
     }
 
     #[tokio::test]

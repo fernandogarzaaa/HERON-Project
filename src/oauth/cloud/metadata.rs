@@ -208,7 +208,7 @@ fn original(provider: Provider, id: &str, data: &Value) -> Result<Reply, Failure
 async fn bounded_get(http: &ProviderHttp, token: &str, url: &Url) -> Result<(u16, Value), Failure> {
     #[cfg(test)]
     if let ProviderHttp::Fake(fake) = http {
-        return fake.get(token, url.as_str()).await.map_err(|_| Failure::Provider);
+        return fake.get(token, url.as_str(), &[]).await.map_err(|_| Failure::Provider);
     }
     let _ = http;
     let mut response = oauth_http().map_err(|_| Failure::Provider)?

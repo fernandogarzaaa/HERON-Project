@@ -223,6 +223,94 @@ fn consolidation_has_one_winner_when_decisions_compete() {
 }
 
 #[test]
+fn checked_forget_scrubs_a_correction_from_rejected_groups_without_losing_the_other_source() -> Result<()> {
+    let store = Store::in_memory()?;
+    let (a, b, pair) = waiting_pair(&store);
+    let original = store.insert_memory("fact", "Existing hours", "", 0.7, "user", None, true, "hash")?;
+    store.set_correction(b, original)?;
+    let reviewed = reject_memory(&store, &pair.id)?;
+    store.kv_set(&format!("memory_until:{original}"), "1")?;
+    assert!(!serde_json::to_string(&timeline::list(&store)?)?.contains("early"));
+    let impact = store.memory_impact(original)?.unwrap();
+    assert!(store.forget_memory_checked(original, Some(&impact.revision))?.is_some());
+    let saved = persist::get_memory_proposal(&store, &pair.id)?.unwrap();
+    assert_eq!(saved.status, ProposalStatus::Rejected);
+    assert_eq!(saved.decided_at, reviewed.decided_at);
+    assert_eq!(saved.detail["members"].as_array().unwrap().len(), 1);
+    assert_eq!(saved.detail["members"][0]["id"], a);
+    assert!(!serde_json::to_string(&persist::list_memory_proposals(&store)?)?.contains("early"));
+    assert!(!serde_json::to_string(&timeline::list(&store)?)?.contains("early"));
+    assert!(!store.confirm_memory(b)?);
+    assert!(store.get_memory(a)?.is_some());
+    Ok(())
+}
+
+#[test]
+fn a_removal_preview_includes_decisions_about_linked_corrections() -> Result<()> {
+    let store = Store::in_memory()?;
+    let (_, b, pair) = waiting_pair(&store);
+    let original = store.insert_memory("fact", "Existing hours", "", 0.7, "user", None, true, "hash")?;
+    store.set_correction(b, original)?;
+    let before = store.memory_impact(original)?.unwrap();
+    let report = serde_json::to_value(&before)?;
+    assert_eq!(report["proposals"][0]["id"], pair.id);
+    assert_eq!(report["proposals"][0]["status"], "pending");
+    reject_memory(&store, &pair.id)?;
+    assert!(store.forget_memory_checked(original, Some(&before.revision))?.is_none());
+    assert!(store.get_memory(original)?.is_some());
+    Ok(())
+}
+
+#[test]
+fn timelines_and_proposals_carry_the_earliest_live_deadline_and_renew_together() -> Result<()> {
+    let store = Store::in_memory()?;
+    let (a, b, pair) = waiting_pair(&store);
+    let original = store.insert_memory("fact", "Existing hours", "", 0.7, "user", None, true, "hash")?;
+    store.set_correction(b, original)?;
+    let end = crate::util::now_ts() + 3600;
+    for until in [Some(end), Some(end + 600), None] {
+        let impact = store.memory_impact(original)?.unwrap();
+        assert!(store.set_memory_deadline(original, &impact.revision, until)?);
+        let rows = timeline::list(&store)?;
+        let at = |key: String| {
+            let row = rows.iter().find(|row| row.id == key).unwrap();
+            serde_json::to_value(row).unwrap()["valid_until"].as_i64()
+        };
+        assert_eq!(at(format!("memory:{original}")), until);
+        assert_eq!(at(format!("memory:{b}")), until);
+        assert_eq!(at(format!("memory:{a}")), None);
+        assert_eq!(at(format!("memory_proposal:{}", pair.id)), until);
+        let group = persist::get_memory_proposal(&store, &pair.id)?.unwrap();
+        assert_eq!(serde_json::to_value(&group)?["valid_until"].as_i64(), until);
+        assert_eq!(persist::list_memory_proposals(&store)?, vec![group]);
+        assert!(consolidate::run(&store)?.is_empty());
+    }
+    Ok(())
+}
+
+#[test]
+fn a_retired_correction_keeps_its_read_deadline_until_the_original_is_forgotten() -> Result<()> {
+    let store = Store::in_memory()?;
+    let (a, b, pair) = waiting_pair(&store);
+    let target = store.insert_memory("fact", "Existing hours", "", 0.7, "user", None, true, "hash")?;
+    store.set_correction(b, target)?;
+    approve_memory(&store, &pair.id, Some(a))?;
+    assert!(store.correction_of(b)?.is_none());
+    assert!(!store.confirm_memory(b)?);
+    store.kv_set(&format!("memory_until:{target}"), "1")?;
+    assert!(!serde_json::to_string(&timeline::list(&store)?)?.contains("early"));
+    let impact = store.memory_impact(target)?.unwrap();
+    let preview = serde_json::to_value(&impact)?;
+    assert_eq!(preview["proposals"][0]["id"], pair.id);
+    assert_eq!(preview["corrections"], serde_json::json!([]));
+    assert!(store.forget_memory_checked(target, Some(&impact.revision))?.is_some());
+    let decision = persist::get_memory_proposal(&store, &pair.id)?.unwrap();
+    assert_eq!(decision.detail["members"].as_array().unwrap().len(), 1);
+    assert_eq!(decision.detail["members"][0]["id"], a);
+    Ok(())
+}
+
+#[test]
 fn consolidation_forgets_member_text_but_preserves_the_decision() {
     for path in ["history", "source", "undo"] {
         let store = Store::in_memory().unwrap();
@@ -621,6 +709,7 @@ fn pending_ids_are_the_sorted_union_of_waiting_groups_only() -> Result<()> {
     for (id, start) in [("later", 1_usize), ("earlier", 0)] {
         persist::insert_memory_proposal(&store, &MemoryProposal {
             id: id.into(), kind: "cluster".into(), status: ProposalStatus::Pending,
+            valid_until: None,
             memory_ids: vec![start as i64 + 1, start as i64 + 2], summary: "Review".into(),
             detail: serde_json::json!({"members": &members[start..start + 2]}),
             origin_tainted: false, outside: true, created_at: 12, decided_at: 0,

@@ -68,6 +68,7 @@ fn propose(cluster: &[&MemoryItem]) -> Option<MemoryProposal> {
         id: new_id(),
         kind: kind.into(),
         status: ProposalStatus::Pending,
+        valid_until: cluster.iter().filter_map(|item| item.valid_until).min(),
         memory_ids: ids,
         summary,
         detail: json!({

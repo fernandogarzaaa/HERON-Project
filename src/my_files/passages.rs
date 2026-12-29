@@ -46,22 +46,79 @@ fn place(first: &At, last: &At) -> String {
 }
 
 /// Cut a text longer than [`MAX`], after a sentence where there is one.
+pub(super) fn locate(blocks: &[Block], heading: &str, quote: &str) -> Option<String> {
+    let needle = quote.split_whitespace().collect::<Vec<_>>().join(" ");
+    if needle.is_empty() {
+        return None;
+    }
+    let mut found = None;
+    for group in blocks.chunk_by(together).filter(|g| g[0].heading == heading) {
+        let mut text = String::new();
+        let mut starts = Vec::new();
+        for block in group {
+            if block.text.trim().is_empty() {
+                continue;
+            }
+            starts.push((text.len(), &block.at));
+            let mut rest = block.text.as_str();
+            while !rest.is_empty() {
+                let (part, tail) = split_piece(rest);
+                for word in part.split_whitespace() {
+                    text.push_str(word);
+                    text.push(' ');
+                }
+                let word = |c: char| c.is_ascii_alphanumeric() || c == '_';
+                let in_token = (part.ends_with(word) && tail.starts_with(word))
+                    || (part.ends_with(char::is_numeric) && tail.starts_with(|c: char| !c.is_whitespace()))
+                    || (tail.starts_with(char::is_numeric) && part.ends_with(['.', ',', '+', '-', '$', '€', '£', '₱']));
+                if in_token {
+                    text.pop();
+                }
+                rest = tail;
+            }
+        }
+        let mut from = 0;
+        while let Some(offset) = text[from..].find(&needle) {
+            let i = from + offset;
+            from = i + text[i..].find(' ')? + 1;
+            let end = i + needle.len();
+            if (i > 0 && text.as_bytes()[i - 1] != b' ') || text.as_bytes()[end] != b' ' {
+                continue;
+            }
+            if found.is_some() {
+                return None;
+            }
+            let first = starts.partition_point(|(offset, _)| *offset <= i) - 1;
+            let last = starts.partition_point(|(offset, _)| *offset < end) - 1;
+            found = Some(place(starts[first].1, starts[last].1));
+        }
+    }
+    found
+}
+
+fn split_piece(text: &str) -> (&str, &str) {
+    let Some((limit, _)) = text.char_indices().nth(MAX) else { return (text, "") };
+    let head = &text[..limit];
+    let half = head.len() / 2;
+    let end = |found: Option<usize>| found.filter(|at| *at > half);
+    let cut = end(head.rfind(". ").map(|i| i + 1))
+        .or_else(|| end(head.rfind(['。', '！', '？']).map(|i| i + '。'.len_utf8())))
+        .or_else(|| end(head.rfind(char::is_whitespace)))
+        .unwrap_or(limit);
+    text.split_at(cut)
+}
+
 fn pieces(text: &str) -> Vec<&str> {
     let mut out = vec![];
     let mut rest = text;
-    while let Some((limit, _)) = rest.char_indices().nth(MAX) {
-        let head = &rest[..limit];
-        let half = head.len() / 2;
-        let end = |found: Option<usize>| found.filter(|at| *at > half);
-        let cut = end(head.rfind(". ").map(|i| i + 1))
-            .or_else(|| end(head.rfind(['。', '！', '？']).map(|i| i + '。'.len_utf8())))
-            .or_else(|| end(head.rfind(char::is_whitespace)))
-            .unwrap_or(limit);
-        out.push(rest[..cut].trim());
-        rest = &rest[cut..];
+    while !rest.is_empty() {
+        let (part, tail) = split_piece(rest);
+        let trimmed = part.trim();
+        if !trimmed.is_empty() {
+            out.push(trimmed);
+        }
+        rest = tail;
     }
-    out.push(rest.trim());
-    out.retain(|p| !p.is_empty());
     out
 }
 
@@ -108,6 +165,43 @@ fn close(open: &mut Vec<&Block>, out: &mut Vec<Passage>) {
 mod tests {
     use super::*;
     use crate::my_files::extract::{read, Kind};
+
+    #[test]
+    fn citations_find_unspaced_passages_at_sentence_and_length_breaks() {
+        for separator in ["。", "！", "？", ""] {
+            let first = "甲".repeat(if separator.is_empty() { MAX } else { 1_100 });
+            let line = format!("{first}{separator}{}。", "乙".repeat(1_000));
+            let blocks = read(Kind::Text, line.as_bytes()).unwrap();
+            let indexed = cut(&blocks);
+            assert_eq!(indexed.len(), 2);
+            for passage in indexed {
+                assert_eq!(locate(&blocks, &passage.heading, &passage.text).as_deref(), Some("line 1"));
+            }
+        }
+    }
+
+    #[test]
+    fn an_unspaced_break_cannot_hide_duplicates_or_lengthen_an_amount() {
+        let same = "語".repeat(MAX);
+        let repeated = read(Kind::Text, same.repeat(2).as_bytes()).unwrap();
+        assert_eq!(locate(&repeated, "", &same), None);
+        let before = format!("{}1800", "甲".repeat(MAX - 4));
+        for suffix in ["0", ".50", ",50", "%", "USD"] {
+            let changed = read(Kind::Text, format!("{before}{suffix}").as_bytes()).unwrap();
+            assert_eq!(locate(&changed, "", &before), None, "{suffix}");
+        }
+        let code = format!("{}AX", "乙".repeat(MAX - 2));
+        let changed = read(Kind::Text, format!("{code}Z").as_bytes()).unwrap();
+        assert_eq!(locate(&changed, "", &code), None);
+    }
+
+    #[test]
+    fn citations_require_one_whole_match_even_when_occurrences_overlap() {
+        let repeated = read(Kind::Text, b"go go\ngo").unwrap();
+        assert_eq!(locate(&repeated, "", "go go"), None);
+        let unique = read(Kind::Text, b"cargo go\ngo").unwrap();
+        assert_eq!(locate(&unique, "", "go go").as_deref(), Some("lines 1–2"));
+    }
 
     #[test]
     fn passages_keep_their_place_and_do_not_cross_a_heading() {

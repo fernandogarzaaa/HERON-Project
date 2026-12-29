@@ -29,7 +29,13 @@ public struct RootView: View {
 
     public var body: some View {
         Group {
-            if model.chosen == nil { if let why = model.unread { UnreadView(model: model, why: why) } else { PairView(model: model) } } else { LakeHome(model: model, call: call, cards: stage.cards, page: $page, showsNeeds: $showsNeeds).modifier(Around(model: model)) }
+            if model.chosen == nil {
+                if let why = model.unread { UnreadView(model: model, why: why) } else { PairView(model: model) }
+            } else {
+                LakeHome(model: model, call: call, cards: stage.cards, page: $page,
+                         showsNeeds: $showsNeeds, idleAllowed: isClear && canOpenQuickAsk)
+                    .modifier(Around(model: model))
+            }
         }
         .modifier(Rings(model: model, notifier: notifier, isClear: isClear, shows: showsRinging, pickUp: pickUp))
         .tint(Look.accent)
@@ -39,7 +45,10 @@ public struct RootView: View {
                 keeper.plan(model)
             }
             notifier.onScreen = now == .active ? model.chosen : nil
-            if now == .active { showAsked() }
+            if now == .active {
+                showAsked()
+                openPracticeIfRequested()
+            }
         }
         .onChange(of: Self.keepsScreenAwake(call: call, practice: model.practice), initial: true) { _, awake in
             UIApplication.running?.isIdleTimerDisabled = awake
@@ -71,6 +80,7 @@ public struct RootView: View {
             stage.show(.phone)
             stage.ring(agent)
         }
+        .onChange(of: stage.wantedPractice, initial: true) { _, _ in openPracticeIfRequested() }
         .onChange(of: stage.wantsChat, initial: true) { _, requested in
             if requested { openQuickAsk() }
         }
@@ -100,6 +110,12 @@ public struct RootView: View {
             page = nil
             showsNeeds = true
         }
+    }
+
+    private func openPracticeIfRequested() {
+        guard phase == .active, stage.wantedPractice != nil else { return }
+        let clear = (page == nil || page == .practice) && !showsNeeds && !offersFace && offered == nil
+        if stage.takePracticeShortcut(canPresent: clear) { page = .practice }
     }
 
     private var canOpenQuickAsk: Bool {

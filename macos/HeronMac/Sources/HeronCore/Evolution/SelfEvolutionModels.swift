@@ -9,6 +9,7 @@ public struct EvolutionTimelineItem: Decodable, Identifiable, Sendable, Equatabl
     public var title: String
     public var status: String
     public var tainted: Bool
+    public var validUntil: Int64?
 
     public init(id: String = "", kind: String = "", at: Int64 = 0, title: String = "", status: String = "", tainted: Bool = false) {
         self.id = id
@@ -27,10 +28,11 @@ public struct EvolutionTimelineItem: Decodable, Identifiable, Sendable, Equatabl
         title = try c.decodeIfPresent(String.self, forKey: .title) ?? ""
         status = try c.decodeIfPresent(String.self, forKey: .status) ?? ""
         tainted = try c.decodeIfPresent(Bool.self, forKey: .tainted) ?? false
+        validUntil = try c.decodeIfPresent(Int64.self, forKey: .validUntil)
     }
 
     private enum CodingKeys: String, CodingKey {
-        case id, kind, at, title, status, tainted
+        case id, kind, at, title, status, tainted, validUntil
     }
 
     public var isMemory: Bool { kind == "memory" || kind == "memory_proposal" }
@@ -77,6 +79,7 @@ public struct MemoryEvolutionProposal: Decodable, Identifiable, Sendable, Equata
     public var id: String
     public var kind: String
     public var status: String
+    public var validUntil: Int64?
     public var memoryIds: [Int64]
     public var summary: String
     public var keepId: Int64?
@@ -101,6 +104,7 @@ public struct MemoryEvolutionProposal: Decodable, Identifiable, Sendable, Equata
         id = try c.decodeIfPresent(String.self, forKey: .id) ?? ""
         kind = try c.decodeIfPresent(String.self, forKey: .kind) ?? ""
         status = try c.decodeIfPresent(String.self, forKey: .status) ?? ""
+        validUntil = try c.decodeIfPresent(Int64.self, forKey: .validUntil)
         memoryIds = try c.decodeIfPresent([Int64].self, forKey: .memoryIds) ?? []
         summary = try c.decodeIfPresent(String.self, forKey: .summary) ?? ""
         originTainted = try c.decodeIfPresent(Bool.self, forKey: .originTainted) ?? false
@@ -113,7 +117,7 @@ public struct MemoryEvolutionProposal: Decodable, Identifiable, Sendable, Equata
     }
 
     private enum CodingKeys: String, CodingKey {
-        case id, kind, status, memoryIds, summary, detail, originTainted, outside, createdAt, decidedAt
+        case id, kind, status, memoryIds, summary, detail, originTainted, outside, createdAt, decidedAt, validUntil
     }
 
     private struct Detail: Decodable {

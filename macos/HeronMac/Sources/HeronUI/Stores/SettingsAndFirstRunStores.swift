@@ -167,6 +167,7 @@ public final class SettingsStore {
     public private(set) var pendingDisconnect: PendingDisconnect?
     /// Google and Microsoft (`GET /api/oauth`): each provider with its accounts. One sign-in connects Email and Calendar, read-only.
     public private(set) var oauthProviders: [OAuthProviderStatus] = []
+    @ObservationIgnored private var accountRevision = 0
     /// The one sign-in that is waiting for the browser, across every provider. Nil when none is.
     public private(set) var signingIn: SigningIn?
     /// Accounts (keyed `"<provider>:<id>"`) that just signed in and are being read for the first time.
@@ -338,7 +339,7 @@ public final class SettingsStore {
             if revision != latestUnrestricted.revision { applyUnrestricted() }
             loadState = .loaded
         } catch { loadState = .failed(describe(error)) }
-        if let providers = try? await client.oauthProviders() { oauthProviders = providers }
+        await readOAuthAccounts()
         // Its own request: a core that can't list "never" rules still lets the rest of Settings load.
         do { nevers = try await client.nevers(); neverError = nil } catch { neverError = describe(error) }
         await loadToolchain()
@@ -525,11 +526,29 @@ public final class SettingsStore {
 
     public func clearSourceError(_ id: String) { sourceErrors[id] = nil }
 
+    private func readOAuthAccounts(afterSync account: (OAuthProviderID, String)? = nil) async {
+        accountRevision &+= 1
+        let revision = accountRevision
+        if let (provider, id) = account,
+           let p = oauthProviders.firstIndex(where: { $0.provider == provider }),
+           let a = oauthProviders[p].accounts.firstIndex(where: { $0.id == id }) {
+            oauthProviders[p].accounts[a].mailProgress = nil
+        }
+        do {
+            let providers = try await client.oauthProviders()
+            if accountRevision == revision { oauthProviders = providers }
+        } catch {
+            guard accountRevision == revision, !Task.isCancelled, let (provider, id) = account else { return }
+            let key = provider.accountKey(id)
+            if sourceErrors[key] == nil { sourceErrors[key] = describe(error) }
+        }
+    }
+
     /// Reads the Connections rows again, without the rest of Settings.
     @discardableResult
     public func reloadConnections() async -> Bool {
         let refreshed = await readSettings()
-        if let providers = try? await client.oauthProviders() { oauthProviders = providers }
+        await readOAuthAccounts()
         return refreshed
     }
 
@@ -657,10 +676,41 @@ public final class SettingsStore {
         if result.firstSync == .failed {
             sourceErrors[key] = SourceCopy.firstSyncFailed(result.firstSyncMessage ?? SourceCopy.signInFailedFallback)
         }
-        await reloadConnections()
+        await readSettings()
+        await readOAuthAccounts(afterSync: (provider, id))
     }
 
     /// Disconnect one account: asks first, like every source. A signed-out account can be disconnected too.
+    public func refreshAccount(_ account: OAuthAccount, of provider: OAuthProviderID) async {
+        let key = provider.accountKey(account.id)
+        guard accounts(provider).contains(where: { $0.id == account.id && $0.connected && !$0.needsSignIn }),
+              !busySources.contains(key), syncingAccounts.insert(key).inserted else { return }
+        defer { syncingAccounts.remove(key) }
+        sourceErrors[key] = nil
+        do {
+            try await client.refreshOAuth(provider: provider, accountID: account.id)
+        } catch {
+            if !Task.isCancelled { sourceErrors[key] = describe(error) }
+        }
+        await readSettings()
+        await readOAuthAccounts(afterSync: (provider, account.id))
+    }
+
+    func watchAccountRefresh(_ account: OAuthAccount, of provider: OAuthProviderID) async {
+        let key = provider.accountKey(account.id)
+        while syncingAccounts.contains(key) && !Task.isCancelled {
+            do { try await Task.sleep(for: .seconds(2)) } catch { return }
+            let revision = accountRevision
+            guard syncingAccounts.contains(key),
+                  let latest = try? await client.oauthProviders(),
+                  !Task.isCancelled, revision == accountRevision, syncingAccounts.contains(key),
+                  let p = oauthProviders.firstIndex(where: { $0.provider == provider }),
+                  let a = oauthProviders[p].accounts.firstIndex(where: { $0.id == account.id }),
+                  let row = latest.first(where: { $0.provider == provider })?.accounts.first(where: { $0.id == account.id }) else { return }
+            oauthProviders[p].accounts[a].mailProgress = row.mailProgress
+        }
+    }
+
     public func askToDisconnect(_ account: OAuthAccount, of provider: OAuthProviderID) {
         guard accounts(provider).contains(where: { $0.id == account.id }), !busySources.contains(provider.accountKey(account.id)) else { return }
         pendingDisconnect = .account(provider, account)
@@ -807,6 +857,11 @@ public final class SettingsStore {
                 // The core cancels every waiting sign-in of the provider; so does the app.
                 if signingIn?.provider == provider { cancelSignIn() }
                 _ = try await client.disconnectOAuth(provider: provider, accountID: account.id)
+                accountRevision &+= 1
+                if let p = oauthProviders.firstIndex(where: { $0.provider == provider }) {
+                    oauthProviders[p].accounts.removeAll { $0.id == account.id }
+                    oauthProviders[p].connected = oauthProviders[p].accounts.contains(where: \.connected)
+                }
             }
         } catch { sourceErrors[key] = describe(error) }
         await reloadConnections()

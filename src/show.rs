@@ -518,6 +518,7 @@ pub fn asks_first(store: &Store, session: &str) -> bool {
 
 /// Work that moves to another conversation keeps the mark. An unreadable mark is an error, never a clean start.
 pub fn carry(store: &Store, from: &str, to: &str) -> Result<()> {
+    crate::model_policy::ModelPolicy::session(store, from).max(crate::model_policy::current()).attach(store, to)?;
     match store.kv_read(&asks_key(from))?.as_deref() {
         Some(BORROWED) => mark_borrowed(store, to),
         Some(_) => ask_first(store, to),
@@ -528,7 +529,9 @@ pub fn carry(store: &Store, from: &str, to: &str) -> Result<()> {
 /// Conversations that work as one, such as a team's, share the mark: once one has it, all do.
 pub fn share(store: &Store, sessions: &[String]) -> Result<()> {
     let marks = sessions.iter().map(|sid| store.kv_read(&asks_key(sid))).collect::<Result<Vec<_>>>()?;
+    let privacy = sessions.iter().fold(crate::model_policy::current(), |active, sid| active.max(crate::model_policy::ModelPolicy::session(store, sid)));
     for sid in sessions {
+        privacy.attach(store, sid)?;
         if marks.iter().flatten().any(|m| m == BORROWED) {
             mark_borrowed(store, sid)?;
         } else if marks.iter().any(Option::is_some) {

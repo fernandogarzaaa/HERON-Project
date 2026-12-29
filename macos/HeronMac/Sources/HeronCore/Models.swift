@@ -1,4 +1,5 @@
 import Foundation
+import HeronInspector
 
 // Plain value types the views read. They are shaped after the core's API (heron-v1.md §3 and §4,
 // src/store.rs, src/server.rs) so U4b can add decoding without touching a view. U4a decodes nothing.
@@ -675,6 +676,8 @@ public struct DueTask: Sendable, Equatable, Identifiable {
 /// `GET /api/today`.
 public struct TodaySummary: Sendable, Equatable {
     public var events: [CalendarEvent]
+    public var calendarChanges: [String]
+    public var mailProgress: [String]
     public var dueTasks: [DueTask]
     public var openTasks: Int
     public var heronTasks: Int
@@ -684,8 +687,10 @@ public struct TodaySummary: Sendable, Equatable {
     public var unread: Int
     public var paused: Bool
 
-    public init(events: [CalendarEvent], dueTasks: [DueTask], openTasks: Int, heronTasks: Int, waiting: Int, unconfirmed: Int, newMail: Int, unread: Int, paused: Bool) {
+    public init(events: [CalendarEvent], dueTasks: [DueTask], openTasks: Int, heronTasks: Int, waiting: Int, unconfirmed: Int, newMail: Int, unread: Int, paused: Bool, calendarChanges: [String] = [], mailProgress: [String] = []) {
         self.events = events
+        self.calendarChanges = calendarChanges
+        self.mailProgress = mailProgress
         self.dueTasks = dueTasks
         self.openTasks = openTasks
         self.heronTasks = heronTasks
@@ -773,9 +778,11 @@ public struct Memory: Sendable, Equatable, Identifiable {
     public var outside: Bool
     /// For a waiting memory: the confirmed one that confirming it replaces.
     public var corrects: String?
+    public var validUntil: Date?
+    public var hasExpired: Bool { validUntil.map { $0 <= Date() } ?? false }
 
     public init(id: Int, kind: String, content: String, source: String, confirmed: Bool, uses: Int, createdAt: Date, outside: Bool = false,
-                corrects: String? = nil) {
+                corrects: String? = nil, validUntil: Date? = nil) {
         self.id = id
         self.kind = kind
         self.content = content
@@ -785,6 +792,7 @@ public struct Memory: Sendable, Equatable, Identifiable {
         self.createdAt = createdAt
         self.outside = outside
         self.corrects = corrects
+        self.validUntil = validUntil
     }
 }
 
@@ -882,8 +890,10 @@ public struct TaskItem: Sendable, Equatable, Identifiable {
     /// "14 of 22 receipts" for work Heron is doing.
     public var progress: String?
     public var completedAt: Date?
+    public var slackSource: Bool
 
-    public init(id: Int, title: String, notes: String, status: String, due: String?, owner: String, progress: String?, completedAt: Date?) {
+    public init(id: Int, title: String, notes: String, status: String, due: String?, owner: String, progress: String?, completedAt: Date?, slackSource: Bool = false) {
+        self.slackSource = slackSource
         self.id = id
         self.title = title
         self.notes = notes
@@ -914,8 +924,9 @@ public struct ScheduleItem: Sendable, Equatable, Identifiable {
     public var page: PageWatch?
     /// A saved automation, whose steps a dry run can list. False for a plain request.
     public var hasSteps: Bool
+    public var modelPolicy: JobModelPolicy?
 
-    public init(id: Int, name: String, prompt: String, trigger: String, enabled: Bool, nextRun: Date?, lastRun: Date?, lastResult: String?, tokens: Int, heldReason: String?, permissionsNote: String, page: PageWatch? = nil, hasSteps: Bool = false) {
+    public init(id: Int, name: String, prompt: String, trigger: String, enabled: Bool, nextRun: Date?, lastRun: Date?, lastResult: String?, tokens: Int, heldReason: String?, permissionsNote: String, page: PageWatch? = nil, hasSteps: Bool = false, modelPolicy: JobModelPolicy? = nil) {
         self.id = id
         self.name = name
         self.prompt = prompt
@@ -929,6 +940,7 @@ public struct ScheduleItem: Sendable, Equatable, Identifiable {
         self.permissionsNote = permissionsNote
         self.page = page
         self.hasSteps = hasSteps
+        self.modelPolicy = modelPolicy
     }
 }
 
@@ -1337,8 +1349,10 @@ public struct OAuthAccount: Sendable, Equatable, Identifiable {
     public var connected: Bool
     /// True when the provider stopped accepting the sign-in: the row is "Signed out" and offers Sign in again.
     public var needsSignIn: Bool
+    public var mailProgress: String?
 
-    public init(id: String, label: String? = nil, connected: Bool = true, needsSignIn: Bool = false) {
+    public init(id: String, label: String? = nil, connected: Bool = true, needsSignIn: Bool = false, mailProgress: String? = nil) {
+        self.mailProgress = mailProgress
         self.id = id; self.label = label; self.connected = connected; self.needsSignIn = needsSignIn
     }
 }
@@ -1388,7 +1402,7 @@ public struct SignInStatus: Sendable, Equatable {
 
     /// The first read of a new or renewed account's mail and calendar.
     public enum FirstSync: String, Sendable, Equatable {
-        case running, done, failed
+        case running, done, failed, pending
     }
 
     public var status: State

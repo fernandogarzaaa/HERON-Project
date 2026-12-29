@@ -14,8 +14,13 @@ struct PhonePracticeView: View {
     var body: some View {
         NavigationStack {
             VStack(spacing: 0) {
+                if !model.isPracticing, model.practice?.shown == nil {
+                    PracticeDrillsButton(store: model.status == .awake && model.aiToAllow.isEmpty && !model.isDemo ? model.practice : nil,
+                                         owner: model.practiceDeckOwner)
+                        .padding(.vertical, 8)
+                }
                 if model.isDemo {
-                    ContentUnavailableView("Pair a computer for Practice", systemImage: "desktopcomputer",
+                    ContentUnavailableView("Pair a computer for live practice", systemImage: "desktopcomputer",
                                            description: Text("The demo has no AI provider or practice history. Pair your Mac in Settings."))
                 } else {
                     AwayNote(model: model)
@@ -29,8 +34,12 @@ struct PhonePracticeView: View {
                                 .padding(.horizontal)
                         }
                         PracticeRoomView(store: store, portrait: PracticePartnerStage.portrait(for:)) { person in
-                            PracticePartnerStage(wardrobe: StageWardrobe(look: person.look, finish: .matte), still: still || showingCast) {
-                                store.mouthLevel
+                            MeasuredStage(scene: store.isActive && !showingCast ? .practice : nil) { meter in
+                                PracticePartnerStage(wardrobe: StageWardrobe(look: person.look, finish: .matte),
+                                                     still: still || showingCast,
+                                                     onRender: meter.map { clock in { @Sendable in clock.frame() } }) {
+                                    store.mouthLevel
+                                }
                             }
                         }
                         .id(ObjectIdentifier(store))
@@ -52,8 +61,8 @@ struct PhonePracticeView: View {
                 }
             }
         }
-        .interactiveDismissDisabled(model.isPracticing)
         .onChange(of: model.isPracticing) { if model.isPracticing { showingCast = false } }
+        .interactiveDismissDisabled(model.isPracticing)
         .onChange(of: model.chosen) { dismiss() }
         .modifier(Around(model: model))
         .onReceive(NotificationCenter.default.publisher(for: UIApplication.protectedDataWillBecomeUnavailableNotification)) { _ in

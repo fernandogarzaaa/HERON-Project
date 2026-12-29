@@ -13,6 +13,7 @@ struct RealityVisitStage: UIViewRepresentable {
     let wardrobe: StageWardrobe
     let night: Bool
     let still: Bool
+    var meter: StageIntervals? = nil
     var typing = false
     var sheet = false
     var feedTick = 0
@@ -25,7 +26,7 @@ struct RealityVisitStage: UIViewRepresentable {
     func makeUIView(context: Context) -> RealityVisitCanvas {
         let canvas = RealityVisitCanvas(
             visit: visit, wardrobe: wardrobe, night: night, still: still, typing: typing,
-            sheet: sheet, weather: weather, initialFeed: feedTick, tapped: tapped
+            sheet: sheet, weather: weather, initialFeed: feedTick, meter: meter, tapped: tapped
         )
         canvas.onProp = onProp
         canvas.speechLevel = speechLevel
@@ -35,6 +36,7 @@ struct RealityVisitStage: UIViewRepresentable {
     func updateUIView(_ view: RealityVisitCanvas, context: Context) {
         view.onProp = onProp
         view.speechLevel = speechLevel
+        view.measure(with: meter)
         view.show(visit: visit, wardrobe: wardrobe, night: night, still: still, typing: typing, sheet: sheet, weather: weather)
         view.serve(treat: treat, tick: feedTick)
         view.tapped = tapped
@@ -59,6 +61,7 @@ final class RealityVisitCanvas: UIView {
     private var figure = Entity()
     private var camera = Entity()
     private let post = VisitPostProcess()
+    private var meter: StageIntervals?
     private let acting = VisitActing()
     private var update: Cancellable?
     private var eye = SIMD3<Float>(0.72, 1.78, 6.45)
@@ -70,7 +73,7 @@ final class RealityVisitCanvas: UIView {
 
     init(
         visit: VisitPlace, wardrobe: StageWardrobe, night: Bool, still: Bool, typing: Bool,
-        sheet: Bool, weather: String? = nil, initialFeed: Int = 0, tapped: @escaping () -> Void
+        sheet: Bool, weather: String? = nil, initialFeed: Int = 0, meter: StageIntervals? = nil, tapped: @escaping () -> Void
     ) {
         self.tapped = tapped
         super.init(frame: .zero)
@@ -88,7 +91,7 @@ final class RealityVisitCanvas: UIView {
         view.scene.addAnchor(root)
         VisitShaders.prepare()
         view.renderCallbacks.prepareWithDevice = { [weak self] device in self?.post.prepare(device) }
-        view.renderCallbacks.postProcess = { [weak self] context in self?.post.render(context) }
+        measure(with: meter)
         addGestureRecognizer(UITapGestureRecognizer(target: self, action: #selector(onTap(_:))))
         rebuild()
         update = view.scene.subscribe(to: SceneEvents.Update.self) { [weak self] event in
@@ -98,6 +101,16 @@ final class RealityVisitCanvas: UIView {
 
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError("RealityVisitCanvas is made in code") }
+
+    func measure(with meter: StageIntervals?) {
+        guard self.meter !== meter || view.renderCallbacks.postProcess == nil else { return }
+        self.meter = meter
+        view.renderCallbacks.postProcess = { [weak self] context in
+            guard let self else { return }
+            self.post.render(context)
+            meter?.frame()
+        }
+    }
 
     func show(visit: VisitPlace, wardrobe: StageWardrobe, night: Bool, still: Bool, typing: Bool, sheet: Bool, weather: String? = nil) {
         let next = PlaceAtmosphere.live(weather: weather)

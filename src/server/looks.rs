@@ -51,6 +51,21 @@ fn whose(st: &ServerState, id: &str) -> std::result::Result<(String, Look), ApiE
     agent.map(|a| (a.name.clone(), a.look())).ok_or_else(|| ApiError(StatusCode::NOT_FOUND, "That agent is not on this computer.".into()))
 }
 
+fn complete_look(value: &Value) -> std::result::Result<Look, ApiError> {
+    serde_json::from_value::<Look>(value.clone()).ok()
+        .and_then(|look| look.checked().ok())
+        .filter(|look| json!(look) == *value)
+        .ok_or_else(|| bad("Send the complete character look."))
+}
+
+fn save_error(error: anyhow::Error) -> ApiError {
+    if error.is::<looks::LookChanged>() {
+        ApiError(StatusCode::CONFLICT, error.to_string())
+    } else {
+        error.into()
+    }
+}
+
 pub(super) async fn list(State(st): S) -> ApiResult {
     let main = crate::agents::main_agent_name(&st.app.store);
     let mut rows = vec![row("heron", &main, looks::heron(&st.app.store))];
@@ -60,16 +75,22 @@ pub(super) async fn list(State(st): S) -> ApiResult {
 
 /// Save a look. Null goes back to the first one.
 pub(super) async fn wear(State(st): S, Path(id): Path<String>, Json(b): Json<Value>) -> ApiResult {
-    let Some(look) = agents::agent_look_field(&b)? else { return Err(bad("Say which look.")) };
-    whose(&st, &id)?;
-    if id == "heron" {
-        looks::set_heron(&st.app.store, look.as_ref())?;
+    let (expected, look) = match (b.get("expected"), b.get("next"), b.get("look")) {
+        (Some(before), Some(next), None) => {
+            let replacement = if next.is_null() { None } else { Some(complete_look(next)?) };
+            (Some(complete_look(before)?), replacement)
+        }
+        (None, None, Some(_)) => (None, agents::agent_look_field(&b)?.flatten()),
+        _ => return Err(bad("Say which look.")),
+    };
+    let (name, _) = whose(&st, &id)?;
+    let saved = if id == "heron" {
+        looks::save_heron(&st.app.store, look.as_ref(), expected.as_ref()).map_err(save_error)?
     } else {
-        crate::agents::set_look(&st.app.store, &id, look)?;
-    }
-    let (name, look) = whose(&st, &id)?;
+        crate::agents::save_look(&st.app.store, &id, look, expected.as_ref()).map_err(save_error)?.look()
+    };
     notify_look(&st);
-    Ok(Json(row(&id, &name, look)))
+    Ok(Json(row(&id, &name, saved)))
 }
 
 pub(super) fn notify_look(st: &ServerState) {

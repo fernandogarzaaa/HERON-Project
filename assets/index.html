@@ -1212,12 +1212,27 @@ function cite(prose, sources) {
   for (const s of sources) { const li = el('li'), b = el('button'); b.type = 'button'; b.append(el('b', '', s.number), sourceName(s)); b.title = sourceName(s); b.onclick = open(s); li.append(b); list.append(li); }
   prose.after(list); return list;
 }
-function showSource(s, session) {
-  const d = sheet(s.name.split('/').pop(), [s.place && s.place[0].toUpperCase() + s.place.slice(1), s.heading && (/^(sheet|row)/.test(s.place) ? `Columns: ${s.heading}` : `Under “${s.heading}”`)].filter(Boolean).join('. '));
-  if (s.quote) d.add(el('blockquote', 'passage', s.quote)); else d.add(el('p', '', 'Heron no longer keeps this passage, because its folder was removed or the file is now left out.'));
-  d.add(el('p', 'where', s.path));
-  const go = button('Show in folder', false, () => working(d, go, 'Opening…', () => api('/files/reveal', { method: 'POST', body: { session_id: session, mark: s.mark } })));
-  d.end(...(s.quote ? [go] : []));
+async function showSource(s, session) {
+  const d = sheet(s.name.split('/').pop());
+  const status = el('p', 'lead', 'Checking the passage…'), body = el('div');
+  status.setAttribute('role', 'status');
+  d.add(status, body);
+  d.end();
+  const request = { method: 'POST', body: { session_id: session, mark: s.mark } };
+  const check = session && await api('/files/citation', request).catch(() => null);
+  if (!d.live()) return;
+  if (session !== current || !check) {
+    status.textContent = 'Source unavailable. Reopen the citation to check again.';
+    return;
+  }
+  if (!['current', 'moved'].includes(check.status) || !check.quote) {
+    status.textContent = check.status === 'changed' ? 'The quoted passage changed or no longer has a unique match.'
+      : check.status === 'missing' ? 'This file is missing.' : 'Source unavailable. Check the folder connection.';
+    return;
+  }
+  status.textContent = [check.status === 'moved' ? 'Passage moved' : 'Passage verified', check.place].filter(Boolean).join(' · ');
+  const go = button('Show in folder', false, () => working(d, go, 'Opening…', () => api('/files/reveal', request)));
+  body.append(el('blockquote', 'passage', check.quote), go);
 }
 async function copyText(text) {
   try { await navigator.clipboard.writeText(text); return true; } catch (e) {}
@@ -2014,9 +2029,11 @@ async function loadJobs() {
   part(namedLine('h3', 'Tasks you showed ', '', 'part'), d.shown, namedLine('p', 'Show ', ' a task once in the Mac app, and it appears here.', 'note'));
 }
 function jobHint(name) { return `Leave empty to let ${name} find it or ask`; }
+const jobStamp = row => 'Added ' + fmtTime(row.at) + ' · ' + row.key.slice(-6);
 function jobCard(r) {
   const other = r.key.startsWith('file:'), card = el('details', 'src job'), head = el('summary'), form = el('form'), err = el('div', 'fail'), ins = {}; card.dataset.key = r.key; err.hidden = true; err.setAttribute('role', 'alert');
   head.append(el('h4', '', r.job.name)); if (other) head.append(el('span', 'from-other', 'From someone else')); if (r.job.about || r.bot) head.append(el('span', 'st', [r.job.about, r.bot ? `${r.bot.name} does this one.` : ''].filter(Boolean).join(' ')));
+  if (other) head.append(el('span', 'st', jobStamp(r)));
   form.append(...jobWords(r.job, other));
   for (const i of r.job.inputs) {
     const x = ins[i.name] = el('input'); x.value = i.changes ? '' : i.value; x.maxLength = 120; x.required = !i.changes;
@@ -2035,11 +2052,19 @@ function joinJob(run, title, other) {
   if (!leave()) return; show('chat'); thread.replaceChildren(); setReadOnly(false); current = run.session_id; $('#borrowed').hidden = !other; $('#undo').hidden = false; setTitle(title); addUser(run.said); loadCopy(); refreshSessions(); input.focus();
   watch(signal => listen(signal, run.since), null, run.session_id);
 }
-function jobPanel(...parts) { const box = $('#j-panel'); say(jobErr, ''); box.replaceChildren(); if (!parts.length) return; const card = el('div', 'src'); card.append(...parts); box.append(card); box.focus({ preventScroll: true }); box.scrollIntoView({ block: 'nearest' }); }
+function jobPanel(...parts) {
+  const box = $('#j-panel'); say(jobErr, ''); box.replaceChildren(); if (!parts.length) return;
+  const card = el('div', 'src'); card.append(...parts); box.append(card); box.focus({ preventScroll: true }); box.scrollIntoView({ block: 'nearest' });
+  return () => box.lastElementChild === card;
+}
 // What goes in a file. The owner reads and changes all of it before it is saved.
 async function shareThing(what) {
   if ($('#v-jobs').hidden) show('jobs');
-  try { const [d, all] = await Promise.all([api('/shared/draft', { method: 'POST', body: what }), what.bot ? api('/shared') : null]); shareForm(d, what, all); } catch (e) { jobPanel(); say(jobErr, e.message); }
+  const isCurrent = jobPanel(el('p', 'st', 'Preparing the file…'));
+  try {
+    const [d, all] = await Promise.all([api('/shared/draft', { method: 'POST', body: what }), what.bot ? api('/shared') : null]);
+    if (isCurrent()) shareForm(d, what, all);
+  } catch (e) { if (isCurrent()) { jobPanel(); say(jobErr, e.message); } }
 }
 const areaFor = (value, rows, max) => { const t = el('textarea'); t.rows = rows; t.maxLength = max; t.value = value || ''; return t; };
 function shareForm(d, what, all, again) {
@@ -2060,17 +2085,32 @@ function shareForm(d, what, all, again) {
       more.append(el('p', 'note', 'Choosing a job starts this page again.')); form.append(more); } }
   else jobFields(thing);
   const save = el('button', 'btn', 'Save the file'), no = el('button', 'btn quiet', 'Cancel'), line = el('div', 'row'); no.type = 'button'; no.onclick = () => jobPanel(); line.append(save, no); form.append(line, err);
-  form.onsubmit = async e => { e.preventDefault(); say(err, ''); save.disabled = true;
-    try { const p = await api('/shared/pack', { method: 'POST', body: { file } }); if (p.changed) { shareForm(p, what, all, true); return; }
+  const isCurrent = jobPanel(form);
+  form.onsubmit = async e => { e.preventDefault();
+    if (!isCurrent() || save.disabled) return;
+    say(err, ''); save.disabled = true;
+    try { const p = await api('/shared/pack', { method: 'POST', body: { file } });
+      if (!isCurrent()) return;
+      if (p.changed) { shareForm(p, what, all, true); return; }
       const a = el('a'); a.href = URL.createObjectURL(new Blob([p.text], { type: 'application/json' })); a.download = p.name; a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 10000);
       jobPanel(el('h4', '', `Saved as ${p.name}`), el('p', 'st', 'It is in your downloads. Send it to anyone who has Heron. They see every step before they add it.')); }
-    catch (er) { say(err, er.message); } finally { save.disabled = false; } };
-  jobPanel(form);
+    catch (er) { if (isCurrent()) say(err, er.message); } finally { save.disabled = false; } };
 }
 // A file from someone: all of it, before anything is kept.
 $('#j-open').onclick = () => $('#j-file').click();
-$('#j-file').onchange = async e => { const f = e.target.files[0]; e.target.value = ''; if (!f) return; jobPanel(); if (f.size > 131072) { say(jobErr, 'This file is too big to be a job or a bot.'); return; }
-  try { const text = await f.text(), d = await api('/shared/read', { method: 'POST', body: { text } }); if (d.automation) { say(jobErr, `“${d.automation}” is an automation, not a job. Import it on the Schedules page of the Mac app.`); return; } reviewFile(text, d); } catch (er) { say(jobErr, er.message); } };
+$('#j-file').onchange = async e => {
+  const f = e.target.files[0]; e.target.value = ''; if (!f) return;
+  if (f.size > 131072) { jobPanel(); say(jobErr, 'This file is too big to be a job or a bot.'); return; }
+  const isCurrent = jobPanel(el('p', 'st', 'Reading the file…'));
+  try {
+    const text = await f.text();
+    if (!isCurrent()) return;
+    const d = await api('/shared/read', { method: 'POST', body: { text } });
+    if (!isCurrent()) return;
+    if (d.automation) { jobPanel(); say(jobErr, `“${d.automation}” is an automation, not a job. Import it on the Schedules page of the Mac app.`); return; }
+    reviewFile(text, d);
+  } catch (er) { if (isCurrent()) { jobPanel(); say(jobErr, er.message); } }
+};
 function reviewFile(text, d) {
   const isBot = d.file.heron === 'bot', thing = d.file[d.file.heron], head = el('h4', '', thing.name + ' '), parts = [head], err = el('div', 'fail'), name = el('input'), named = field('Another name for it', name); err.hidden = named.hidden = true; err.setAttribute('role', 'alert'); head.append(el('span', 'from-other', 'From someone else'));
   const tell = (label, t) => { if (t) parts.push(el('h5', '', label), el('p', 'words', t)); };
@@ -2078,13 +2118,47 @@ function reviewFile(text, d) {
   if (d.addresses.length) parts.push(el('p', 'heed', 'It names these addresses: ' + d.addresses.join(', ') + '. Add it only if you expect them.'));
   if (d.hidden) parts.push(el('p', 'heed', `Heron took out ${d.hidden} hidden character${d.hidden === 1 ? '' : 's'}. That is unusual in an honest file.`));
   if (isBot) { tell('Who it is', thing.title); tell('Personality', thing.personality); tell('Good at', thing.expertise.join(', ')); tell('How it works', thing.instructions); for (const j of thing.jobs) parts.push(el('h5', '', 'Job: ' + j.name), ...(j.about ? [el('p', 'words', j.about)] : []), ...jobWords(j, true)); }
-  else { tell('What it does', thing.about); parts.push(el('h5', '', 'Steps'), ...jobWords(thing, true)); }
+  else {
+    const count = d.comparisons?.length;
+    if (count == null) parts.push(el('p', 'heed', 'No comparison is available. Review every step.'));
+    else if (!count) parts.push(el('p', 'heed', 'No saved job matched by name. A renamed job can appear as new.'));
+    else parts.push(el('p', 'st', count === 1 ? 'One possible match by name. Check that it’s the copy you meant to compare.' : count + ' possible matches by name. Check each copy’s date and code.'));
+    parts.push(el('p', 'st', 'Saving adds an inactive copy. Your existing jobs, values, bot choices and permissions stay unchanged.'));
+    const external = step => step.asks || step.how === 'browser' || step.how === 'connected';
+    const steps = thing.steps.flatMap((step, index) => external(step) ? [index + 1] : []);
+    if (steps.length) parts.push(el('p', 'heed', 'External actions or approvals · ' + (steps.length === 1 ? 'Step ' : 'Steps ') + steps.join(', ')));
+    const remembered = thing.inputs.filter(i => !i.changes).map(i => i.name);
+    if (remembered.length) parts.push(el('p', 'st', 'Remembered for future runs · ' + remembered.join(', ')));
+    const mode = changes => changes ? 'ask each time' : 'remember locally';
+    for (const c of d.comparisons || []) {
+      parts.push(el('h5', '', 'Compared with “' + c.name + '” · ' + jobStamp(c)));
+      const warn = words => parts.push(el('p', 'heed', words));
+      for (const dest of c.new_destinations) warn('New destination · ' + dest);
+      for (const item of c.inserted_steps) warn((external(item.step) ? 'New external action or approval · Step ' : 'Added step ') + item.number + ' · ' + item.step.text);
+      for (const item of c.removed_steps) warn('Removed step or check ' + item.number + ' · ' + item.step.text);
+      if (c.previous_rules) warn('Rules removed or revised · ' + c.previous_rules);
+      if (c.previous_about != null) tell('Previous description', c.previous_about || 'None');
+      for (const i of c.changed_inputs) tell('Input · ' + i.name, i.after == null ? 'Removed' : i.before == null ? 'New · ' + mode(i.after) : 'Changed from “' + mode(i.before) + '” to “' + mode(i.after) + '”');
+      if (c.local_inputs.length) tell('Local values stay with the original', c.local_inputs.join(', '));
+      if (c.linked_bot) warn('The new copy has no assigned bot.');
+    }
+    tell('What it does', thing.about); parts.push(el('h5', '', 'Steps'), ...jobWords(thing, true));
+  }
   parts.push(el('p', 'note', 'Adding it allows nothing. Heron asks before every change, command and message, and before it first looks in your memories, mail or other folders. It can’t set up work for later.'));
-  const add = el('button', 'btn', isBot ? 'Add this bot' : 'Add this job'), no = el('button', 'btn quiet', 'Don’t add'), line = el('div', 'row'); no.onclick = () => jobPanel(); line.append(add, no); parts.push(named, line, err);
-  add.onclick = async () => { say(err, ''); add.disabled = true; try { const r = await api('/shared/add', { method: 'POST', body: { text, check: d.check, ...(name.value.trim() ? { name: name.value.trim() } : {}) } });
-      jobPanel(el('h4', '', `${r.bot ? r.bot.name : thing.name} is added`), el('p', 'st', r.bot ? 'You find it with your agents. Write @ and its name in a conversation to talk to it.' : 'It is in the list below.')); await loadJobs(); }
-    catch (er) { say(err, er.message); if (isBot && /name/.test(er.message)) { named.hidden = false; name.focus(); } } finally { add.disabled = false; } };
-  jobPanel(...parts);
+  const add = el('button', 'btn', isBot ? 'Add this bot' : d.comparisons?.length ? 'Save inactive copy' : 'Add this job'), no = el('button', 'btn quiet', 'Don’t add'), line = el('div', 'row'); no.onclick = () => jobPanel(); line.append(add, no); parts.push(named, line, err);
+  const isCurrent = jobPanel(...parts);
+  add.onclick = async () => {
+    if (!isCurrent() || add.disabled) return;
+    say(err, ''); add.disabled = true;
+    try {
+      const r = await api('/shared/add', { method: 'POST', body: { text, check: d.check, ...(name.value.trim() ? { name: name.value.trim() } : {}) } });
+      if (isCurrent()) jobPanel(el('h4', '', `${r.bot ? r.bot.name : thing.name} is added`), el('p', 'st', r.bot ? 'You find it with your agents. Write @ and its name in a conversation to talk to it.' : 'It is in the list below.'));
+      await loadJobs();
+    } catch (er) {
+      if (!isCurrent()) return;
+      say(err, er.message); if (isBot && /name/.test(er.message)) { named.hidden = false; name.focus(); }
+    } finally { add.disabled = false; }
+  };
 }
 
 // ----- agents -----
@@ -2740,10 +2814,18 @@ async function renderWaiting(box) {
 }
 // What deserves attention today. Put together on this computer, no AI model involved.
 async function renderToday(box, sum) {
-  let t; try { t = await api('/today'); } catch (e) { return; }
+  let t;
+  try { t = await api('/today'); }
+  catch {
+    if (sum) sum.textContent = '';
+    box.replaceChildren(el('p', 'fail', 'Couldn’t refresh today’s summary.'), button('Try again', true, () => renderToday(box, sum)));
+    return;
+  }
+  const changed = t.calendar_changes || [], pending = t.mail_progress || [];
   box.replaceChildren();
   const n = (count, one, many) => `${count} ${count === 1 ? one : many}`;
-  const parts = [t.events.length && n(t.events.length, 'event', 'events'), t.due_tasks.length && n(t.due_tasks.length, 'task due', 'tasks due'), t.waiting && n(t.waiting, 'thing', 'things') + ' waiting for you'].filter(Boolean);
+  const parts = [t.events.length && n(t.events.length, 'event', 'events'), t.due_tasks.length && n(t.due_tasks.length, 'task due', 'tasks due'), t.waiting && n(t.waiting, 'thing', 'things') + ' waiting for you',
+    changed.length && n(changed.length, 'calendar change', 'calendar changes'), pending.length && 'email still syncing'].filter(Boolean);
   if (sum) sum.textContent = new Date().toLocaleDateString([], { weekday: 'long', day: 'numeric', month: 'long' }) + '. ' + (parts.length ? parts.join(', ').replace(/, ([^,]*)$/, ' and $1') + '.' : 'Nothing is waiting for you.');
   const prep = el('div', 'prep'), words = el('div'), go = el('button', 'btn', 'Prep my day');
   const plan = el('p'); plan.append(nameLabel(), ' reads your calendar, open tasks and recent email, then suggests what to do first and what can wait.'); words.append(el('h3', '', 'Start with a plan'), plan);
@@ -2762,10 +2844,19 @@ async function renderToday(box, sum) {
       li.append(cb, el('span', '', d.title), dueTag(d.due)); ul.append(li); }
     due.append(ul); }
   else due.append(el('p', '', t.open_tasks ? `Nothing is due. ${n(t.open_tasks, 'task is', 'tasks are')} open.` : 'Nothing is due.'), link(t.open_tasks ? 'See your tasks' : 'Add a task', 'tasks'));
+  for (const [title, lines] of [['Since your morning brief', changed], ['Email sync in progress', pending]]) {
+    if (!lines.length) continue;
+    const update = panel(title), list = el('ul');
+    for (const line of lines) list.append(el('li', '', line));
+    update.append(list);
+    grid.append(update);
+  }
   grid.append(cal, due); box.append(grid);
+  const refresh = button('Refresh today', true, () => { refresh.disabled = true; return renderToday(box, sum); });
+  box.append(refresh);
   // Smaller things worth a look, each with the page it lives on.
   const more = [
-    t.new_mail && [el('span', '', `${n(t.new_mail, 'new message', 'new messages')} since yesterday`)],
+    !pending.length && t.new_mail && [el('span', '', `${n(t.new_mail, 'recent email preview', 'recent email previews')} since yesterday`)],
     t.heron_tasks && [namedLine('span', '', ` is handling ${n(t.heron_tasks, 'task', 'tasks')} for you`), 'See tasks', 'tasks'],
     t.unconfirmed && [namedLine('span', '', ` picked up ${n(t.unconfirmed, 'thing', 'things')} it would like you to confirm`), 'Check memory', 'memory'],
     t.unread && [el('span', '', `${n(t.unread, 'new result', 'new results')} from your reminders`), 'Read', 'reminders'],
@@ -2823,7 +2914,7 @@ function renderAwareness(a) {
     else if (a.demo) blank(ins, 'Demo mode cannot reflect. Connect a model to get insights.');
     else ins.append(namedLine('li', 'Nothing yet. ', ' reflects after it has seen enough activity, at most every six hours.', 'blank'));
   }
-  for (const m of a.insights) ins.append(row(m.content, 'Noticed ' + fmtTime(m.updated_at), async () => { await api('/memories/' + m.id, { method: 'DELETE' }); loadAwareness(); }, 'Forget'));
+  for (const m of a.insights) ins.append(row(m.content, 'Noticed ' + fmtTime(m.updated_at), () => reviewMemory(m), 'Review on Mac'));
   const j = $('#aw-journal'); j.replaceChildren();
   if (!a.journal.length) blank(j, a.enabled ? 'Nothing noticed yet. Changes in your folder appear here within a minute.' : 'Nothing is being recorded.');
   for (const o of a.journal.slice(0, 40)) j.append(row(o.path, 'Changed ' + fmtTime(o.ts)));
@@ -2834,13 +2925,63 @@ $('#aw-reflect').onchange = async e => renderAwareness(await api('/awareness', {
 $('#aw-pro').onchange = async e => { const v = e.target.value; if (v === 'takeover' && !confirm('Take over lets Heron create and edit files in your working folder without asking first. Every change can be undone from its conversation. Turn it on?')) return loadAwareness(); renderAwareness(await api('/awareness', { method: 'POST', body: { proactive: v } })); };
 $('#aw-clear').onclick = async () => { if (!confirm('Forget everything Heron has observed, including its conclusions? What you told it directly is kept.')) return; await api('/awareness', { method: 'DELETE' }); loadAwareness(); };
 
+function reviewMemory(item) {
+  const s = sheet('Review in Memory on your Mac', 'Choose this item to see what forgetting it will remove and what will stay in its original source.');
+  s.add(el('blockquote', '', item.content), el('p', 'note', 'You can set an end date for a confirmed memory there too. Nothing has changed.'));
+  s.end();
+  s.foot.lastElementChild.focus();
+}
+let memoryRevision = 0, memoryExpiry;
 async function loadMemory() {
-  const q = $('#mem-q').value.trim(); const items = await api('/memories' + (q ? '?q=' + encodeURIComponent(q) : '')); const list = $('#mem-list'); list.replaceChildren();
+  const request = ++memoryRevision;
+  const q = $('#mem-q').value.trim();
+  clearTimeout(memoryExpiry);
+  $('#mem-list').replaceChildren();
+  const rows = await api('/memories' + (q ? '?q=' + encodeURIComponent(q) : ''));
+  if (request === memoryRevision && q === $('#mem-q').value.trim()) renderMemories(rows, q, request);
+}
+function renderMemories(rows, q, request) {
+  if (request !== memoryRevision) return;
+  const now = Date.now();
+  const items = rows.filter(m => m.valid_until == null || m.valid_until * 1000 > now);
+  const next = items.reduce((end, m) => m.valid_until == null ? end : Math.min(end, m.valid_until * 1000), Infinity);
+  if (Number.isFinite(next)) {
+    memoryExpiry = setTimeout(() => renderMemories(items, q, request), Math.min(next - now, 2147483647));
+  }
+  const list = $('#mem-list');
+  list.replaceChildren();
   const names = { profile: 'About me', preference: 'Preference', workflow: 'How I like things done', project: 'Project', person: 'Person', fact: 'Fact' };
   if (!items.length) blank(list, q ? `Nothing in memory matches “${q}”.` : `Nothing remembered yet. Tell ${assistantName()} about yourself, or add something above.`);
   const from = { email: 'your email', calendar: 'your calendar', documents: 'your documents', observed: 'watching your folder', computer: 'looking around this computer' };
-  for (const m of items) { const li = row([el('span', 'kind', names[m.kind] || m.kind), document.createTextNode(m.content)], m.confirmed ? `${({ user: 'You added this', onboarding: 'You told Heron while getting set up', agent: 'Heron saved this during a conversation', auto: 'Heron picked this up from a conversation' })[m.source] || 'Saved'}, ${fmtTime(m.updated_at)}${m.uses === 0 && Date.now() / 1000 - m.updated_at > 30 * 86400 ? '. Not used in over a month' : ''}` : `Picked up from ${from[m.source] || 'outside'}, not confirmed by you. Heron treats it as possibly wrong.${m.corrects ? ` Confirming it replaces “${m.corrects}”.` : ''}`, async () => { await api('/memories/' + m.id, { method: 'DELETE' }); loadMemory(); refreshState(); }, 'Forget');
-    if (!m.confirmed) { const ok = el('button', 'x', 'Confirm'); ok.style.color = 'var(--ok)'; ok.onclick = async () => { await api(`/memories/${m.id}/confirm`, { method: 'POST' }); loadMemory(); }; li.insertBefore(ok, li.lastChild); }
+  for (const m of items) { const li = row([el('span', 'kind', names[m.kind] || m.kind), document.createTextNode(m.content)], m.confirmed ? `${({ user: 'You added this', onboarding: `You told ${assistantName()} while getting set up`, agent: `${assistantName()} saved this during a conversation`, auto: `${assistantName()} picked this up from a conversation` })[m.source] || 'Saved'}, ${fmtTime(m.updated_at)}${m.uses === 0 && Date.now() / 1000 - m.updated_at > 30 * 86400 ? '. Not used in over a month' : ''}` : `Picked up from ${from[m.source] || 'outside'}, not confirmed by you. ${assistantName()} treats it as possibly wrong.${m.corrects ? ` Confirming it replaces “${m.corrects}”.` : ''}`, () => reviewMemory(m), 'Review on Mac');
+    if (m.valid_until) {
+      const end = new Date(m.valid_until * 1000);
+      li.querySelector('.body').append(el('span', 'meta', 'Valid through ' + new Date(end.getTime() - 1).toLocaleDateString()));
+    }
+    if (!m.confirmed) {
+      const ok = el('button', 'x', 'Confirm');
+      ok.style.color = 'var(--ok)';
+      const note = el('span', 'meta', '');
+      note.setAttribute('role', 'alert');
+      li.querySelector('.body').append(note);
+      ok.onclick = async () => {
+        if (ok.disabled || request !== memoryRevision || (m.valid_until != null && m.valid_until * 1000 <= Date.now())) return;
+        ok.disabled = true;
+        try {
+          const result = await api(`/memories/${m.id}/confirm`, { method: 'POST' });
+          if (result.confirmed !== true) {
+            note.textContent = 'This memory changed. Refresh before confirming it.';
+            return;
+          }
+          if (request === memoryRevision) await loadMemory();
+        } catch {
+          note.textContent = 'Couldn’t confirm this memory. Refresh and try again.';
+        } finally {
+          ok.disabled = false;
+        }
+      };
+      li.insertBefore(ok, li.lastChild);
+    }
     list.append(li); }
 }
 $('#mem-add').onsubmit = async e => { e.preventDefault(); const v = $('#mem-new').value.trim(); if (!v) return $('#mem-new').focus(); await api('/memories', { method: 'POST', body: { content: v, kind: $('#mem-kind').value } }).catch(er => alert(er.message)); $('#mem-new').value = ''; loadMemory(); refreshState(); };
@@ -3055,7 +3196,7 @@ function drawPlugins() {
   const connected = apps.filter(x => x.state !== 'not_added');
   if (connected.length || pluginList.installed.length) {
     const cards = el('div', 'cards'); mine.append(el('h3', '', 'Yours'), cards);
-    for (const x of connected) cards.append(card(x.name, x.changed ? 'Its tools changed. Look at them before agents use it.' : x.lookups ? 'Looks things up without asking.' : 'Asks before every use.', button('Open', true, () => openApp(x.id)), appStates[x.state]));
+    for (const x of connected) cards.append(card(x.name, connectionSummary(x), button('Open', true, () => openApp(x.id)), appStates[x.state]));
     for (const x of pluginList.installed) cards.append(card(x.name, plural(x.skills.length, 'way') + ' of working' + (x.apps.length ? `, ${plural(x.apps.length, 'app')} suggested` : ''), button('Open', true, () => openPlugin(x)), x.enabled ? ['Added', 'now'] : ['Switched off', '']));
   }
   const offered = $('#p-offered'); offered.replaceChildren(...pluginList.offered.map(x => card(x.name, x.about, button('Add', true, () => reviewPlugin('heron:' + x.id)))));
@@ -3221,26 +3362,123 @@ function customApp(found) {
 }
 $('#p-custom').onclick = () => customApp();
 
-async function openApp(id, fresh) {
-  const turn = sheetTurn; let d; try { d = await api('/apps/' + id); } catch (e) { return alert(e.message); }
-  if (turn !== sheetTurn) return;
-  const a = d.app, s = sheet(fresh ? `${a.name} is connected` : a.name, fresh ? 'Every agent can use it from now on. Just ask for something in it.' : a.about || a.url);
+function connectionSummary(app) {
+  if (app.state === 'off') return 'Agents cannot use it while it is switched off.';
+  if (app.state !== 'connected') return 'Reconnect before using it.';
+  if (app.changed) return 'Use is paused. Review the changes first.';
+  if (app.needs_month) return 'Choose the report month on your Mac.';
+  if (app.operation_count) return 'Open to check recent lookups.';
+  if (!app.tool_count) return 'No supported tools available.';
+  return app.lookups ? 'Approved lookups can run without asking. Other actions still ask.' : 'Asks before every use.';
+}
+function showLookups(s, app, items) {
+  const status = {
+    working: 'In progress', cancelling: 'Cancellation requested. Waiting for confirmation.',
+    finishing: 'Check progress for the final result.',
+    cancel_unavailable: 'This service doesn’t support cancellation. You can still check progress.',
+    cancel_unknown: 'Cancellation unconfirmed. Check progress before trying again.',
+    cancelled: 'Cancellation confirmed', completed: 'Completed', failed: 'The lookup failed',
+    month: 'Choose the report month in Plugins on your Mac.',
+  };
+  s.add(el('h3', '', 'Recent lookups'));
+  s.add(el('p', 'meta', 'Progress is available for up to 30 minutes while this connection stays open. Restarting Heron or replacing the connection clears it.'));
+  const list = el('ul', 'list');
+  s.add(list);
+  for (const item of items) {
+    const li = el('li'), title = el('div', 'body');
+    title.append(el('b', '', item.tool), el('span', 'meta', status[item.state] || 'Checks stopped. Check the service before repeating the lookup.'));
+    if (item.message && item.state !== 'month') title.append(el('p', '', item.message));
+    li.append(title);
+    list.append(li);
+    if (!['working', 'cancelling', 'cancel_unknown', 'cancel_unavailable', 'finishing'].includes(item.state)) continue;
+    let pending = false, ready = item.after_ms <= 0;
+    const poll = button('Check progress', true, () => advance('poll'));
+    const cancel = button('Request cancellation', true, () => advance('cancel'));
+    const update = () => {
+      cancel.disabled = pending;
+      poll.disabled = pending || !ready;
+    };
+    async function advance(action) {
+      if (pending || !s.live() || (action === 'poll' && !ready)) return;
+      pending = true;
+      update();
+      s.fail('');
+      let problem;
+      try {
+        await api(`/apps/${app.id}/operations`, { method: 'POST', body: { id: item.id, action } });
+      } catch (e) { problem = e.message; }
+      if (s.live()) await openApp(app.id, false, problem);
+      else refreshPlugins();
+    }
+    update();
+    li.append(poll);
+    if (item.state === 'working') li.append(cancel);
+    if (!ready) {
+      poll.title = `Check again in ${Math.ceil(item.after_ms / 1000)} seconds`;
+      setTimeout(() => {
+        if (!s.live()) return;
+        ready = true;
+        poll.title = '';
+        update();
+      }, item.after_ms);
+    }
+  }
+}
+async function openApp(id, fresh, notice) {
+  const loading = sheet('Checking this connection…');
+  loading.end();
+  loading.foot.lastElementChild.focus();
+  let d;
+  try {
+    d = await api('/apps/' + id);
+    if (d.app?.id !== id) throw new Error('The service returned details for a different connection.');
+  } catch (e) {
+    if (loading.live()) {
+      loading.fail(e.message);
+      loading.foot.prepend(button('Try again', true, () => openApp(id)));
+    }
+    return;
+  }
+  if (!loading.live()) return;
+  const a = d.app, available = a.state === 'connected', usable = available && !a.changed && !d.pin;
+  const s = sheet(fresh && usable ? `${a.name} is connected` : a.name, connectionSummary(a));
+  s.add(el('p', 'lead', a.url));
   const save = body => api(`/apps/${id}/settings`, { method: 'POST', body });
   const toggle = (label, note, on, set) => { const l = el('label', 'switch'), i = el('input'), t = el('div'); i.type = 'checkbox'; i.checked = on; t.append(el('b', '', label), el('small', '', note)); l.append(i, t); i.onchange = async () => { s.fail(''); try { await set(i.checked); } catch (e) { i.checked = !i.checked; s.fail(e.message); } }; return l; };
   if (a.state === 'sign_in') s.add(el('p', '', `${a.name} no longer accepts Heron’s sign-in.`), button('Sign in again', false, () => connectApp(a)));
-  if (d.pin) { const f = el('div', 'offer wait'); f.append(el('h3', '', 'Its tools changed since you connected it'), el('p', 'why', 'What is new or different is marked below. It may also have dropped some. Until you accept them, every use asks you, look-ups too.'));
-    const ok = button('Accept these tools', false, () => working(s, ok, 'Saving…', async () => { await api(`/apps/${id}/accept`, { method: 'POST', body: { pin: d.pin } }); if (s.live()) openApp(id); else refreshPlugins(); })); f.append(ok); s.add(f); }
-  if (a.lookups_offered && a.lookup_count) s.add(toggle('Look things up without asking', `Agents may search and read in ${a.name} on their own. Sending or changing anything there still asks you.`, a.lookups, async on => { await save({ lookups: on }); if (s.live()) await openApp(id); $('#sheet .switch input')?.focus(); }));
-  s.add(toggle('Agents may use this app', 'Switch it off to keep the sign-in and stop every agent from using it.', a.state !== 'off', async on => { await save({ enabled: on }); }));
+  if (d.pin) {
+    const offer = el('div', 'offer wait'), changes = el('ul');
+    offer.append(el('h3', '', 'Review tool changes'), el('p', 'why', 'Use is paused until you accept this list.'));
+    for (const line of d.changes || []) changes.append(el('li', '', line));
+    if (changes.childElementCount) offer.append(changes);
+    else offer.append(el('p', '', 'The changes are unavailable. Reopen this connection to check again.'));
+    const accept = button('Accept these tools', true, async () => {
+      if (accept.disabled || !s.live()) return;
+      accept.disabled = true;
+      let problem;
+      try { await api(`/apps/${id}/accept`, { method: 'POST', body: { pin: d.pin } }); }
+      catch (e) { problem = e.message; }
+      if (s.live()) await openApp(id, false, problem);
+      else refreshPlugins();
+    });
+    accept.disabled = !available || !changes.childElementCount;
+    offer.append(accept);
+    s.add(offer);
+  }
+  if (usable && d.operations?.length) showLookups(s, a, d.operations);
+  if (usable && a.lookups_offered && a.lookup_count) s.add(toggle('Look things up without asking', `Agents may search and read in ${a.name} on their own. Sending or changing anything there still asks you.`, a.lookups, async on => { await save({ lookups: on }); if (s.live()) await openApp(id); $('#sheet .switch input')?.focus(); }));
+  s.add(toggle('Agents may use this app', 'Switch it off to keep the sign-in and stop every agent from using it.', a.state !== 'off', async on => { await save({ enabled: on }); if (s.live()) await openApp(id); else refreshPlugins(); }));
   for (const [title, list] of [['Looks things up', d.tools.filter(t => t.looks_only)], ['Sends or changes things', d.tools.filter(t => !t.looks_only)]]) {
     if (!list.length) continue; const ul = el('ul', 'list'); s.add(el('h3', '', title), ul);
     for (const t of list) { const li = el('li'), b = el('div', 'body'), sel = el('select'); b.append(el('b', '', t.title)); if (t.title !== t.name) b.append(' ', el('code', '', t.name)); if (t.changed) b.append(' ', el('span', 'kind', 'New or changed')); if (t.about) b.append(el('span', 'meta', t.about.length > 200 && !t.changed ? t.about.slice(0, 199) + '…' : t.about));
-      for (const [v, text] of [['ask', t.looks_only && a.lookups && !d.pin ? 'Allowed' : 'Asks you'], ['never', 'Never']]) { const o = el('option', '', text); o.value = v; sel.append(o); }
-      sel.value = t.setting; sel.setAttribute('aria-label', `When agents want to use ${t.title}`); sel.onchange = async () => { s.fail(''); try { await api(`/apps/${id}/tools`, { method: 'POST', body: { tool: t.name, setting: sel.value } }); t.setting = sel.value; } catch (e) { sel.value = t.setting; s.fail(e.message); } };
+      for (const [v, text] of [['ask', !usable ? 'Paused' : t.looks_only && a.lookups ? 'Allowed' : 'Asks you'], ['never', 'Never']]) { const o = el('option', '', text); o.value = v; sel.append(o); }
+      sel.disabled = !usable; sel.value = t.setting; sel.setAttribute('aria-label', `When agents want to use ${t.title}`); sel.onchange = async () => { s.fail(''); try { await api(`/apps/${id}/tools`, { method: 'POST', body: { tool: t.name, setting: sel.value } }); t.setting = sel.value; } catch (e) { sel.value = t.setting; s.fail(e.message); } };
       li.append(b, sel); ul.append(li); }
   }
   const off = button('Disconnect', true, () => { if (off.dataset.sure) return working(s, off, 'Disconnecting…', async () => { await api('/apps/' + id, { method: 'DELETE' }); if (s.live()) $('#sheet').close(); else refreshPlugins(); }); off.dataset.sure = '1'; off.textContent = `Disconnect ${a.name} and forget its sign-in`; });
   s.end(off);
+  s.foot.lastElementChild.focus();
+  if (notice) s.fail(notice);
 }
 
 async function reviewPlugin(source, plugin) {

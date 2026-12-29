@@ -30,6 +30,9 @@ public final class LooksStore {
     public private(set) var failure: Failure?
 
     @ObservationIgnored private var question = 0
+    @ObservationIgnored private var revision = 0
+    @ObservationIgnored private var creatorBusy = false
+    @ObservationIgnored private var refreshPending = false
     @ObservationIgnored private var saves = 0
     @ObservationIgnored private var lastSave: Task<Data, Error>?
 
@@ -45,13 +48,55 @@ public final class LooksStore {
 
     /// A failure keeps the looks known so far: they are not worth a message of their own.
     public func load() async {
+        guard !creatorBusy else { refreshPending = true; return }
+        revision += 1
+        let request = revision
         guard let data = try? await client.office(.looks), let answer = try? JSONDecoder().decode(AgentLooks.self, from: data) else { return }
         // A look being saved is newer than what the core just said.
-        if saves == 0, answer.looks != rows { rows = answer.looks }
+        if request == revision, saves == 0, answer.looks != rows { rows = answer.looks }
+    }
+
+
+    func saveCreator(agent: String, expected: AgentLook, next: AgentLook?) async -> CreatorSave {
+        guard !creatorBusy, saves == 0 else { return .failed("Another look is saving. Try again in a moment.") }
+        creatorBusy = true
+        revision += 1
+        defer {
+            creatorBusy = false
+            if refreshPending {
+                refreshPending = false
+                Task { await load() }
+            }
+        }
+        do {
+            let data = try await client.office(.looks)
+            let current = try JSONDecoder().decode(AgentLooks.self, from: data)
+            guard let row = current.looks.first(where: { $0.id == agent }) else {
+                return .failed("This character is no longer available.")
+            }
+            rows = current.looks
+            guard row.look == expected else { return .changed(row.look) }
+            let reply = try await client.office(.replaceLook(agent: agent, expected: expected, next: next))
+            let actual = try CreatorReceipt.read(reply, agent: agent, requested: next)
+            set(actual, for: agent)
+            if failure?.agent == agent { failure = nil }
+            return .saved(actual)
+        } catch CoreError.lookChanged {
+            guard let data = try? await client.office(.looks),
+                  let latest = try? JSONDecoder().decode(AgentLooks.self, from: data),
+                  let remote = latest.looks.first(where: { $0.id == agent }) else {
+                refreshPending = true
+                return .failed("The character changed. Reload it before saving again.")
+            }
+            rows = latest.looks
+            return .changed(remote.look)
+        } catch {
+            refreshPending = true
+            return .failed("Couldn’t confirm the save. Check the connection and try again.")
+        }
     }
 
     // MARK: Describing
-
     public func describe(_ words: String, for agent: String) async {
         let words = words.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !words.isEmpty, asking == nil else { return }
@@ -86,6 +131,8 @@ public final class LooksStore {
     /// Wears a look now, then saves it. nil goes back to the agent's first one. Returns false when it was not saved.
     @discardableResult
     public func wear(_ look: AgentLook?, agent: String) async -> Bool {
+        guard !creatorBusy else { return false }
+        revision += 1
         if preview?.agent == agent { preview = nil }
         failure = nil
         let before = self.look(of: agent)

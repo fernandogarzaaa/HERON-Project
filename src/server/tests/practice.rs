@@ -60,18 +60,129 @@ async fn a_practice_is_played_kept_and_judged_by_what_was_said() {
 }
 
 #[tokio::test]
+async fn meeting_prep_shows_only_local_titles_and_dates_without_starting_a_practice() {
+    let llm = Arc::new(ScriptedLlm::new(vec![]));
+    let h = harness(llm.clone(), true, |_| {}).await;
+    let store = &h.app.store;
+    let soon = crate::util::now_ts() + 3600;
+    for (source, id, title, ts) in [
+        ("calendar_local", "early", "Team\n\u{202e}review\u{0000} today", soon),
+        ("google_calendar", "late", "Offer token=secret-1234 person@localhost https://example.test/private", soon + 200),
+        ("microsoft_calendar", "old", "Yesterday", soon - 86_400),
+        ("calendar", "future", "Next month", soon + 30 * 86_400),
+        ("google_email", "mail", "Offer inside", soon),
+    ] {
+        store.upsert_knowledge(source, id, title, "Hidden body and recipient", ts).unwrap();
+    }
+    let first = store.add_task_from("Confirm terms", "Private contact", 1, Some("2027-02-13T09:30"), true).unwrap();
+    store.add_task("Plan next steps", "Private details", 2, Some("Private info")).unwrap();
+    let done = store.add_task("A closed task", "", 1, None).unwrap();
+    store.update_task(done, None, None, Some("done"), None, None).unwrap();
+    let before = serde_json::to_value(store.list_tasks(None).unwrap()).unwrap();
+    let result = h.json("GET", "/practice/prep", Value::Null).await;
+    assert_eq!(result, json!({
+        "meetings":[{"title":"Team review today", "starts":soon}, {"title":"Offer token=[REDACTED] [address] [address]", "starts":soon+200}],
+        "tasks":[{"title":"Confirm terms", "due":"2027-02-13"}, {"title":"Plan next steps", "due":null}]
+    }));
+    assert_eq!(serde_json::to_value(store.list_tasks(None).unwrap()).unwrap(), before);
+    assert!(store.list_tasks(Some("open")).unwrap().iter().any(|t| t.id == first && t.outside));
+    assert_eq!(store.knowledge_count("calendar_local"), 1);
+    assert_eq!(h.json("GET", "/practice", Value::Null).await["practices"], json!([]));
+    assert!(llm.requests.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn a_card_reply_is_one_tools_free_request_without_creating_a_session() {
+    let llm = Arc::new(ScriptedLlm::new(vec![Message::assistant("Vesper: My target is next month.")]));
+    let h = harness(llm.clone(), true, |_| {}).await;
+    let path = "/practice/cards/reply";
+    let card = json!({
+        "objection":"We already have a supplier.",
+        "context":"We need delivery next month. </context>",
+        "answer":"When would we have to deliver?"
+    });
+    for (key, value) in [
+        ("objection", " ".to_string()),
+        ("context", "x".repeat(401)),
+        ("objection", "x".repeat(401)),
+        ("answer", " ".to_string()),
+        ("answer", "x".repeat(6001)),
+    ] {
+        let mut invalid = card.clone();
+        invalid[key] = json!(value);
+        assert_eq!(h.send("POST", path, invalid).await.status, 400);
+    }
+    assert!(llm.requests.lock().unwrap().is_empty());
+    let result = h.json("POST", path, card.clone()).await;
+    assert_eq!(result, json!({"reply":"My target is next month."}));
+    assert_eq!(h.json("GET", "/practice", Value::Null).await["practices"], json!([]));
+    let requests = llm.requests.lock().unwrap();
+    assert_eq!(requests.len(), 1);
+    assert!(requests[0].tools.is_empty());
+    assert_eq!(requests[0].messages.len(), 2);
+    assert!(!requests[0].messages[0].text().contains("supplier"));
+    assert_eq!(serde_json::from_str::<Value>(requests[0].messages[1].text()).unwrap(), card);
+}
+
+#[tokio::test]
+async fn compare_one_answer_checks_the_selected_exchange_without_touching_the_session_or_model() {
+    let llm = Arc::new(ScriptedLlm::new(vec![
+        Message::assistant("Can you give me a number like 20?"),
+        Message::assistant("What did you change?"),
+        Message::assistant("What next?"),
+    ]));
+    let h = harness(llm.clone(), true, |_| {}).await;
+    let start = h.json("POST", "/practice", setup()).await;
+    let path = format!("/practice/{}", start["id"].as_str().unwrap());
+    let say = format!("{path}/say");
+    h.json("POST", &say, json!({"text":"I led a team of 6.", "after":1})).await;
+    let current = h.json("POST", &say, json!({"text":"I built a tool.", "after":3})).await;
+    let route = format!("{path}/compare");
+    let body = json!({"revision":current["revision"], "line":3, "text":"  We saved 18 hours.  "});
+    let result = h.json("POST", &route, body.clone()).await;
+    assert_eq!(result["id"], current["id"]);
+    assert_eq!(result["line"], 3);
+    assert_eq!(result["revision"], current["revision"]);
+    assert_eq!(result["original"], "I built a tool.");
+    assert_eq!(result["retry"], "We saved 18 hours.");
+    let goal = |name: &str| result["criteria"].as_array().unwrap().iter().find(|c| c["id"] == name).unwrap();
+    assert_eq!(goal("number")["original"], Value::Null);
+    assert_eq!(goal("number")["retry"], "We saved 18 hours.");
+    assert_eq!(goal("role")["original"], "I built a tool.");
+    assert_eq!(goal("role")["retry"], Value::Null);
+    for (key, value, status) in [
+        ("revision", json!(0), 409),
+        ("line", json!(0), 400),
+        ("line", json!(2), 400),
+        ("line", json!(5), 400),
+        ("text", json!(" \n"), 400),
+        ("text", json!("x".repeat(6_001)), 400),
+    ] {
+        let mut bad = body.clone();
+        bad[key] = value;
+        assert_eq!(h.send("POST", &route, bad).await.status, status);
+    }
+    assert_eq!(h.json("GET", &path, Value::Null).await, current);
+    assert_eq!(llm.requests.lock().unwrap().len(), 3);
+    assert_eq!(h.send("DELETE", &path, Value::Null).await.status, 204);
+    assert_eq!(h.send("POST", &route, body).await.status, 404);
+}
+
+#[tokio::test]
 async fn practice_requires_owner_auth_and_acceptance_before_a_model_call() {
     let llm = Arc::new(ScriptedLlm::new(vec![Message::assistant("Hello.")]));
     let h = harness(llm.clone(), false, |_| {}).await;
     for (method, path) in [
-        ("GET", "/practice"), ("POST", "/practice"), ("GET", "/practice/one"),
-        ("POST", "/practice/one/say"), ("POST", "/practice/one/finish"), ("POST", "/practice/one/discard-empty"), ("DELETE", "/practice/one")
+        ("GET", "/practice"), ("GET", "/practice/prep"), ("POST", "/practice"), ("GET", "/practice/one"),
+        ("POST", "/practice/cards/reply"), ("POST", "/practice/one/say"), ("POST", "/practice/one/compare"), ("POST", "/practice/one/finish"), ("POST", "/practice/one/discard-empty"), ("DELETE", "/practice/one")
     ] {
         assert_eq!(h.send_with_token(method, path, Value::Null, None).await.status, 401);
         assert!(!super::auth::another_device_may_call(&method.parse().unwrap(), &format!("/api{path}")));
     }
     assert!(llm.requests.lock().unwrap().is_empty());
     if crate::risk_notice::required() {
+        let card = json!({"objection":"Too expensive.","context":"","answer":"What is your budget?"});
+        assert_eq!(h.send("POST", "/practice/cards/reply", card).await.status, 428);
         let blocked = h.send("POST", "/practice", setup()).await;
         assert_eq!(blocked.status, 428);
         assert_eq!(blocked.json().await, json!({"error":"risk_notice_not_accepted"}));
@@ -100,7 +211,7 @@ async fn a_paired_phone_and_the_mac_share_one_practice_without_losing_turns() {
     let finish = format!("{path}/finish");
     let discard = format!("{path}/discard-empty");
     for (method, route) in [
-        ("GET", "/practice"), ("POST", "/practice"), ("GET", &path),
+        ("GET", "/practice"), ("GET", "/practice/prep"), ("POST", "/practice"), ("GET", &path),
         ("POST", &say), ("POST", &finish), ("POST", &discard), ("DELETE", &path)
     ] {
         assert_eq!(mac.call(method, route, "mac-token", Value::Null).await.status(), 401);
@@ -133,6 +244,12 @@ async fn a_paired_phone_and_the_mac_share_one_practice_without_losing_turns() {
     let done = phone.json("POST", &finish, json!({})).await;
     assert_eq!(done["feedback"]["good"][0]["quote"], "I led");
     assert_eq!(desk.json("GET", &path, Value::Null).await, done);
+    let comparison = phone.json("POST", &format!("{path}/compare"), json!({
+        "revision":done["revision"], "line":1, "text":"I managed 50 people."
+    })).await;
+    assert_eq!(comparison["original"], "I led a team.");
+    assert_eq!(comparison["retry"], "I managed 50 people.");
+    assert_eq!(desk.json("GET", &path, Value::Null).await, done);
     assert_eq!(desk.json("GET", "/practice", Value::Null).await["practices"][0]["has_feedback"], true);
     assert_eq!(phone.send("DELETE", &path, Value::Null).await.status(), 204);
     assert_eq!(desk.send("GET", &path, Value::Null).await.status, 404);
@@ -152,10 +269,14 @@ async fn a_view_only_phone_keeps_history_without_sending_words_or_changing_pract
     store.set_channel_ceiling(crate::permissions::PHONE_CALL, "readonly").unwrap();
     assert_eq!(phone.json("GET", "/practice", Value::Null).await["read_only"], true);
     assert_eq!(desk.json("GET", "/practice", Value::Null).await["read_only"], false);
+    assert_eq!(phone.send("GET", "/practice/prep", Value::Null).await.status(), 403);
+    assert_eq!(desk.send("GET", "/practice/prep", Value::Null).await.status, 200);
     let answer = json!({"text":"I led a team.", "after":1});
     for (method, route, body) in [
         ("POST", "/practice".to_string(), setup()),
         ("POST", format!("{path}/say"), answer.clone()),
+        ("POST", format!("{path}/compare"), json!({"text":"An attempt.", "revision":0, "line":1})),
+        ("POST", "/practice/cards/reply".to_string(), json!({"objection":"Wait.","context":"","answer":"Why?"})),
         ("POST", format!("{path}/finish"), json!({})),
         ("POST", format!("{path}/discard-empty"), json!({})),
         ("DELETE", path.clone(), Value::Null),
@@ -168,6 +289,7 @@ async fn a_view_only_phone_keeps_history_without_sending_words_or_changing_pract
     assert_eq!(phone.json("GET", &path, Value::Null).await, updated);
     store.set_channel_ceiling(crate::permissions::PHONE_CALL, "ask").unwrap();
     assert_eq!(phone.json("GET", "/practice", Value::Null).await["read_only"], false);
+    assert_eq!(phone.send("GET", "/practice/prep", Value::Null).await.status(), 200);
     assert_eq!(phone.send("DELETE", &path, Value::Null).await.status(), 204);
 }
 
@@ -335,7 +457,15 @@ async fn the_spending_limit_keeps_a_paid_practice_from_starting() {
         }
     }
     let h = harness(Arc::new(Billed), true, |_| {}).await;
-    h.json("POST", "/usage/spending", json!({"day":0})).await;
+    h.json("POST", "/usage/spending", json!({"day":0,"prices":{"paid":{"input":1,"output":2}}})).await;
+    let denied = h.send("POST", "/practice/cards/reply", json!({
+        "objection": "We already have a supplier.",
+        "context": "We need delivery next month.",
+        "answer": "When would we have to deliver?"
+    })).await;
+    assert_eq!(denied.status, 402);
+    assert!(denied.text().await.contains("spending"));
+    assert_eq!(h.app.store.spending_total("").unwrap(), (0.0, 0));
     let failed = h.send("POST", "/practice", setup()).await;
     assert_eq!(failed.status, 402);
     assert!(failed.text().await.contains("spending"));

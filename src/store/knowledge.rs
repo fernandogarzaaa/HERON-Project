@@ -96,6 +96,57 @@ impl Store {
     pub fn replace_knowledge_snapshot(&self, source: &str, records: &[(String, String, String, i64)]) -> Result<()> {
         let mut db = self.db();
         let tx = db.transaction()?;
+        Self::replace_knowledge_in(&tx, source, records)?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    pub(crate) fn checkpoint_sources(&self) -> Result<Vec<String>> {
+        let db = self.read();
+        let mut query = db.prepare("SELECT substr(k, 13) FROM kv WHERE k GLOB 'source-sync:*' ORDER BY k")?;
+        let keys = query.query_map([], |row| row.get(0))?.collect::<rusqlite::Result<_>>()?;
+        Ok(keys)
+    }
+
+    pub(crate) fn mail_progress_sources(&self) -> Result<Vec<String>> {
+        let db = self.read();
+        let mut query = db.prepare("SELECT substr(k, 13) FROM kv WHERE k GLOB 'source-sync:*'
+            UNION SELECT source FROM knowledge WHERE source GLOB 'google_email:*' OR source GLOB 'microsoft_email:*'")?;
+        let keys = query.query_map([], |row| row.get(0))?.collect::<rusqlite::Result<_>>()?;
+        Ok(keys)
+    }
+
+    pub(crate) fn checkpoint<T: serde::de::DeserializeOwned>(&self, source: &str) -> Result<Option<T>> {
+        self.read_checkpoint(&self.read(), source)
+    }
+
+    fn read_checkpoint<T: serde::de::DeserializeOwned>(&self, db: &Connection, source: &str) -> Result<Option<T>> {
+        let raw: Option<String> = db.query_row("SELECT v FROM kv WHERE k=?", [format!("source-sync:{source}")], |row| row.get(0)).optional()?;
+        raw.map(|text| {
+            let opened = self.try_open_text(&text)?;
+            Ok(serde_json::from_str(&opened)?)
+        }).transpose()
+    }
+
+    pub(crate) fn update_checkpoint<T: Serialize + serde::de::DeserializeOwned>(
+        &self,
+        source: &str,
+        records: Option<&[(String, String, String, i64)]>,
+        change: impl FnOnce(Option<T>) -> Option<T>,
+    ) -> Result<()> {
+        let mut db = self.db();
+        let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        let Some(next) = change(self.read_checkpoint(&tx, source)?) else { return Ok(()) };
+        let sealed = self.seal_text(&serde_json::to_string(&next)?)?;
+        if let Some(records) = records {
+            Self::replace_knowledge_in(&tx, source, records)?;
+        }
+        Self::kv_set_in(&tx, &format!("source-sync:{source}"), &sealed)?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    fn replace_knowledge_in(tx: &Connection, source: &str, records: &[(String, String, String, i64)]) -> Result<()> {
         for (reference, title, body, ts) in records {
             tx.execute(
                 "INSERT INTO knowledge(source,ref,title,body,ts,digested)
@@ -119,7 +170,6 @@ impl Store {
         for id in gone {
             tx.execute("DELETE FROM knowledge WHERE id=?1", [id])?;
         }
-        tx.commit()?;
         Ok(())
     }
 
@@ -262,7 +312,12 @@ impl Store {
     }
 
     pub fn clear_knowledge(&self, source: &str) -> Result<usize> {
-        Ok(self.db().execute("DELETE FROM knowledge WHERE source=?", [source])?)
+        let mut db = self.db();
+        let tx = db.transaction()?;
+        tx.execute("DELETE FROM kv WHERE k=?", [format!("source-sync:{source}")])?;
+        let count = tx.execute("DELETE FROM knowledge WHERE source=?", [source])?;
+        tx.commit()?;
+        Ok(count)
     }
 
 

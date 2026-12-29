@@ -51,6 +51,7 @@ fn timeline_preserves_nested_details_taint_rollback_and_cross_kind_ties() -> Res
     skills(&store)?;
     let memory = MemoryProposal {
         id: "b".into(), kind: "duplicate".into(), status: ProposalStatus::Rejected,
+        valid_until: None,
         memory_ids: vec![4, 9], summary: "Older notes".into(),
         detail: json!({"keep_id": 4, "nested": {"labels": ["one", "two"], "source": "outside"}}),
         origin_tainted: false, outside: true, created_at: 12, decided_at: 14,
@@ -68,11 +69,13 @@ fn timeline_preserves_nested_details_taint_rollback_and_cross_kind_ties() -> Res
     assert_eq!(items[0], TimelineItem {
         id: "skill_proposal:r".into(), kind: "skill_proposal".into(), at: 15,
         title: "Daily".into(), status: "rolled_back".into(), tainted: true,
+        valid_until: None,
         detail: json!({"proposal_id": "r", "name": "daily", "diff": "+daily"}),
     });
     assert_eq!(items[1], TimelineItem {
         id: "memory_proposal:b".into(), kind: "memory_proposal".into(), at: 12,
         title: "Older notes".into(), status: "rejected".into(), tainted: true,
+        valid_until: None,
         detail: json!({"proposal": memory}),
     });
     assert!(!items[3].tainted);

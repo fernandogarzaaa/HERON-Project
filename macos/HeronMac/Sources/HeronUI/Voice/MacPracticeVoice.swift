@@ -16,13 +16,13 @@ final class MacPracticeVoice: PracticeVoice {
         self.audio = audio
     }
 
-    func open(for person: PracticePerson, receive: @escaping @MainActor (PracticeVoiceEvent) -> Void) async throws {
+    func open(for person: PracticePerson, listening: PracticeListening = .init(), receive: @escaping @MainActor (PracticeVoiceEvent) -> Void) async throws {
         guard voice.canRehearse else { throw CoreError.failed("End Talk or your call before using the microphone here.") }
         self.receive = receive
         name = person.name
         hearing = .listening
         audio.beginPractice()
-        guard await voice.openPractice(self) else {
+        guard await voice.openPractice(self, listening: listening) else {
             throw CoreError.failed(voice.block?.message ?? "The microphone didn’t open. You can practice in text.")
         }
     }
@@ -66,9 +66,9 @@ final class MacPracticeVoice: PracticeVoice {
             return
         }
         if CallWords.hangsUp(phrase.words, agent: name) {
-            receive?(.goodbye(phrase.words))
+            receive?(.goodbye(phrase.words, cutIn: hearing == .interrupted, marks: phrase.marks))
         } else {
-            receive?(.phrase(phrase.words, cutIn: hearing == .interrupted))
+            receive?(.phrase(phrase.words, cutIn: hearing == .interrupted, marks: phrase.marks))
         }
     }
 

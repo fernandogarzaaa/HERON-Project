@@ -10,12 +10,14 @@ public protocol CoreClientProtocol: Sendable {
     /// Evolution v1 candidates and v2 timeline, proposals, revisions, scorecards, and desktop passes (`EvolutionRequest` names the routes).
     func evolution(_ request: EvolutionRequest) async throws -> Data
     /// Recorded runs, stored evals and judge calibration.
+    func modelTrial(_ request: ModelTrialRequest) async throws -> Data
     func debugger(_ request: DebuggerRequest) async throws -> Data
     /// Bot teams and the model accounts they run on (`TeamRequest` names the routes).
     func teams(_ request: TeamRequest) async throws -> Data
     /// Agents in video calls (`CallRequest` names the routes).
     func calls(_ request: CallRequest) async throws -> Data
     func practice(_ request: PracticeRequest) async throws -> Data
+    func livePracticeChannel() async throws -> LivePracticeChannel
     /// The Passwords page (`PasswordRequest` names the routes).
     func passwords(_ request: PasswordRequest) async throws -> Data
     /// What the bots made and keep (`ArtifactRequest` names the routes).
@@ -69,6 +71,7 @@ public protocol CoreClientProtocol: Sendable {
     /// then arrive on `events(since:)`. Throws `CoreError.sessionBusy` (409) or `.riskNoticeNotAccepted` (428).
     /// `attachments` are shared with the message; each agent gets them in the form its model takes.
     /// `agent` is the composer chip. Nil leaves the field off, so the core keeps the thread's agent.
+    func paidText(_ request: PaidTextRequest) async throws -> Data
     func sendMessage(sessionID: String?, message: String, title: String?, agent: String?, attachments: [SharedItem]) async throws -> ChatStart
     /// `POST /api/chat` with `while_busy`: a message for a conversation that is still replying. Files can't wait, so there are none.
     func sendWhileBusy(sessionID: String, message: String, when: WaitingMessage.When) async throws -> BusySend
@@ -108,6 +111,7 @@ public protocol CoreClientProtocol: Sendable {
     func answerSuggestion(id: Int, answer: SuggestionAnswer) async throws -> String?    // POST /api/suggestions/{id}
 
     // Memory, tasks, schedules, audit
+    func memoryRequest(_ request: MemoryRequest) async throws -> Data
     func memories(query: String?) async throws -> [Memory]                   // GET /api/memories
     func addMemory(content: String, kind: String, source: String, confirmed: Bool) async throws -> Int  // POST /api/memories
     func confirmMemory(id: Int) async throws                                 // POST /api/memories/{id}/confirm
@@ -119,6 +123,8 @@ public protocol CoreClientProtocol: Sendable {
     func reviseMemory(id: Int, content: String) async throws -> Int          // POST /api/memories/{id}/revise
     /// `GET /api/memories/{id}/history`: the earlier wordings, newest first.
     func memoryHistory(id: Int) async throws -> [String]                     // GET /api/memories/{id}/history
+    func addSlackTask(title: String, permalink: String) async throws -> Int
+    func slackTaskLink(id: Int) async throws -> URL
     func tasks() async throws -> [TaskItem]                                  // GET /api/tasks
     func addTask(title: String, due: String?) async throws -> Int            // POST /api/tasks
     func setTaskDone(id: Int, done: Bool) async throws                       // POST /api/tasks/{id}
@@ -221,6 +227,7 @@ public protocol CoreClientProtocol: Sendable {
     /// `GET /api/oauth`: Google and Microsoft, each with its accounts, whether this build can sign in to it, the cap,
     /// and whether the upgrade from the single-account layout is still pending.
     func oauthProviders() async throws -> [OAuthProviderStatus]
+    func refreshOAuth(provider: OAuthProviderID, accountID: String) async throws
     /// `POST /api/oauth/{provider}/start`: the consent URL to open in the system browser, and the `attempt` handle.
     /// `accountID` is the account to sign in again (Sign in again); nil adds an account. The core finishes the sign-in
     /// itself when the browser reaches its loopback callback; the app polls `signInStatus(attempt:)` for the result.
@@ -337,6 +344,10 @@ public extension CoreClientProtocol {
         throw CoreError.failed("This client does not support evolution.")
     }
 
+    func modelTrial(_ request: ModelTrialRequest) async throws -> Data {
+        throw CoreError.failed("Model comparisons need a connected Mac core.")
+    }
+
     func debugger(_ request: DebuggerRequest) async throws -> Data {
         throw CoreError.failed("This client does not support the agent debugger.")
     }
@@ -351,6 +362,10 @@ public extension CoreClientProtocol {
     func deleteLogin(id: String) async throws -> [SavedLogin] { throw CoreError.failed("This client does not support saved logins.") }
 
     /// The owner's conversations, without the ones a schedule made.
+    func paidText(_ request: PaidTextRequest) async throws -> Data {
+        throw CoreError.failed("This client cannot submit paid text requests.")
+    }
+
     func sessions() async throws -> [SessionSummary] { try await sessions(includeScheduled: false) }
 
     /// A memory the owner writes themselves.
@@ -410,6 +425,10 @@ public extension CoreClientProtocol {
         throw CoreError.failed("This client does not support saved passwords.")
     }
 
+    func livePracticeChannel() async throws -> LivePracticeChannel {
+        throw CoreError.failed("Live rehearsal is unavailable in this client.")
+    }
+
     func practice(_ request: PracticeRequest) async throws -> Data {
         throw CoreError.failed("This computer doesn’t have Practice Room yet.")
     }
@@ -421,6 +440,10 @@ public extension CoreClientProtocol {
     func artifacts(_ request: ArtifactRequest) async throws -> Data {
         throw CoreError.failed("This client keeps no artifacts.")
     }
+
+    func refreshOAuth(provider: OAuthProviderID, accountID: String) async throws { throw CoreError.failed("Account refresh unavailable.") }
+    func addSlackTask(title: String, permalink: String) async throws -> Int { throw CoreError.failed("Slack message unavailable.") }
+    func slackTaskLink(id: Int) async throws -> URL { throw CoreError.failed("Slack message unavailable.") }
 
     func followUps(_ request: FollowUpRequest) async throws -> Data {
         throw CoreError.failed("This client does not keep follow-ups.")

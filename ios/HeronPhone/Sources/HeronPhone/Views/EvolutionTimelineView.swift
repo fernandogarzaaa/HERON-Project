@@ -5,6 +5,12 @@ import SwiftUI
 struct EvolutionTimelineView: View {
     let model: PhoneModel
     @State private var filter = Filter.all
+    @Environment(\.scenePhase) private var phase
+
+    private struct Load: Equatable {
+        let computer: String?
+        let revision: UUID
+    }
 
     private enum Filter: String, CaseIterable, Identifiable {
         case all, memory, evolution
@@ -41,7 +47,11 @@ struct EvolutionTimelineView: View {
         }
         .navigationTitle("Memory & Evolution")
         .navigationBarTitleDisplayMode(.inline)
-        .task(id: model.chosen) { await model.loadEvolutionStudio() }
+        .task(id: phase == .active ? Load(computer: model.chosen, revision: model.evolutionRefreshID) : nil) {
+            guard !Task.isCancelled else { return }
+            if phase == .active { await model.loadEvolutionStudio() }
+            else { model.clearEvolutionStudio() }
+        }
         .refreshable { await model.loadEvolutionStudio() }
     }
 

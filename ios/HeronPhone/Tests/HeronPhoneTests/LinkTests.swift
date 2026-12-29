@@ -99,6 +99,21 @@ final class LinkTests: XCTestCase {
         XCTAssertNil(old.lakeWeather)
     }
 
+    func testTodayMarksAnIncompleteMailRefreshInTheBrief() throws {
+        let day = try Wire.decode(Today.self, Data(#"{"events":[],"due_tasks":[],"new_mail":0,"paused":false,"mail_progress":["2 pages checked, more pending"]}"#.utf8))
+        XCTAssertEqual(day.mailProgress, ["2 pages checked, more pending"])
+        let spoken = PhoneBriefing.compose(today: day, waiting: 0)
+        XCTAssertTrue(spoken.contains("Mail is still catching up"))
+        XCTAssertFalse(spoken.contains("inbox is quiet"))
+        XCTAssertFalse(spoken.contains("mail preview"))
+    }
+
+    func testTodayReadsCalendarChangesBesideMeetings() throws {
+        let day = try Wire.decode(Today.self, Data(#"{"events":[],"due_tasks":[],"new_mail":0,"paused":false,"calendar_changes":["Moved lunch","Added meeting"]}"#.utf8))
+        XCTAssertEqual(day.calendarChanges, ["Moved lunch", "Added meeting"])
+        XCTAssertTrue(day.events.isEmpty)
+    }
+
     func testTodayIsReadWithItsMeetings() throws {
         let today = try Wire.decode(Today.self, Data("""
         {"events":["(invite) [Google Calendar] Design review — Thu 14:00","[Draft] Lunch — 12:30","Walk"],"due_tasks":[{"id":3,"title":"Write the invoice","due":"2026-12-24","overdue":false}],
@@ -112,6 +127,7 @@ final class LinkTests: XCTestCase {
             XCTAssertEqual(due.isOwn, own)
         }
         XCTAssertEqual(today.newMail, 2)
+        XCTAssertTrue(PhoneBriefing.compose(today: today, waiting: 0).contains("2 recent mail previews"))
     }
 
     func testAnEventStreamIsSplitOnlyAtNewLines() {

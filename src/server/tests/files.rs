@@ -69,3 +69,138 @@ async fn a_reply_comes_with_the_passages_it_cites() {
     // The folders are this computer's, not a paired phone's.
     assert!(!super::super::auth::another_device_may_call(&axum::http::Method::GET, "/api/files"));
 }
+
+const VERIFY: &str = "/files/citation";
+
+async fn cited_lease(app: &Arc<App>) -> (std::path::PathBuf, String) {
+    let dir = dunce::canonicalize(app.cfg().home.parent().unwrap()).unwrap().join("Letters");
+    std::fs::create_dir(&dir).unwrap();
+    std::fs::write(dir.join("terms.txt"), "Deposit 1800").unwrap();
+    assert!(super::super::files::add_folder(app, dir.to_str().unwrap()).is_ok());
+    super::super::files::read_folders(app).await.unwrap().unwrap();
+    let id = app.store.create_session("", "user").unwrap();
+    let hits = crate::my_files::search(&app.store, &app.cfg(), &id, "deposit", 1).unwrap().unwrap();
+    assert!(hits.contains("[f1]"));
+    app.store.append_message(&id, &Message::assistant("See the deposit [f1].")).unwrap();
+    (dir, id)
+}
+
+#[tokio::test]
+async fn memory_context_uses_the_citations_shown_across_one_assistant_reply() {
+    let h = harness(scripted(vec![]), true, |_| {}).await;
+    let (_, id) = cited_lease(&h.app).await;
+    let store = &h.app.store;
+    let memory = store.insert_memory("profile", "Use euros", "", 1.0, "user", None, true, "").unwrap();
+    let fact = store.get_memory(memory).unwrap().unwrap();
+    let mut step = ScriptedLlm::tool_call("search_knowledge", json!({"query":"deposit"}));
+    step.content = Some("First check [f1].".into());
+    let result = Message::tool(step.tool_calls[0].id.clone(), "Deposit 1800");
+    for message in [Message::user("How much?"), step, result, Message::assistant("The amount is 1,800 [f1].")] {
+        store.append_message(&id, &message).unwrap();
+    }
+    let reply = store.load_messages(&id).unwrap();
+    store.record_answer(&id, &reply, None, vec![(&fact).into()]).unwrap();
+    for message in [Message::user("Next?"), Message::assistant("Check the terms [f1].")] {
+        store.append_message(&id, &message).unwrap();
+    }
+    let route = format!("/sessions/{id}/answer-context");
+    let inspect = |answer: &str| json!({"action":"inspect","position":2,"answer":answer});
+    let shown = "First check [1].\n\nThe amount is 1,800 [2].";
+    let view = h.json("POST", &route, inspect(shown)).await;
+    assert_eq!(view["supplied"][0]["id"], memory);
+    assert_eq!(h.send("POST", &route, inspect("The amount is 1,800 [1].")).await.status, 409);
+    assert_eq!(h.send("POST", &route, inspect("Check the terms [1].")).await.status, 409);
+}
+
+#[tokio::test]
+async fn a_reindexed_change_keeps_the_original_quote_out_of_phone_history() {
+    let mac = crate::server::phones::tests::mac(vec![], |_| {}).await;
+    let app = &mac.st.app;
+    let (dir, id) = cited_lease(app).await;
+    let phone = mac.pair().await;
+    let history = format!("/sessions/{id}");
+    let original = phone.json("GET", &history, Value::Null).await;
+    assert_eq!(original["messages"][0]["sources"][0]["quote"], "Deposit 1800");
+
+    std::fs::write(dir.join("terms.txt"), "Deposit 18000").unwrap();
+    super::super::files::read_folders(app).await.unwrap().unwrap();
+    assert_eq!(phone.json("POST", VERIFY, json!({"session_id":id,"mark":1})).await, json!({"status":"changed"}));
+    let saved = phone.json("GET", &history, Value::Null).await;
+    let source = &saved["messages"][0]["sources"][0];
+    assert_eq!(source["mark"], 1);
+    for field in ["quote", "heading", "path"] {
+        assert_eq!(source[field], "", "{field}");
+    }
+
+    std::fs::write(dir.join("terms.txt"), "Deposit 1800").unwrap();
+    super::super::files::read_folders(app).await.unwrap().unwrap();
+    let restored = phone.json("GET", &history, Value::Null).await;
+    assert_eq!(restored["messages"][0]["sources"], original["messages"][0]["sources"]);
+}
+
+#[tokio::test]
+async fn a_moved_passage_gets_a_new_mark_without_rewriting_the_old_one() {
+    let h = harness(scripted(vec![]), true, |_| {}).await;
+    let (dir, id) = cited_lease(&h.app).await;
+    std::fs::write(dir.join("terms.txt"), "\nDeposit 1800").unwrap();
+    super::super::files::read_folders(&h.app).await.unwrap().unwrap();
+    let hits = crate::my_files::search(&h.app.store, &h.app.cfg(), &id, "deposit", 1).unwrap().unwrap();
+    assert!(hits.contains("[f2] terms.txt, line 2"), "{hits}");
+    assert_eq!(crate::my_files::search(&h.app.store, &h.app.cfg(), &id, "deposit", 1).unwrap().unwrap(), hits);
+    h.app.store.append_message(&id, &Message::assistant("Look again [f2].")).unwrap();
+    for (mark, status) in [(1, "moved"), (2, "current")] {
+        let result = h.json("POST", VERIFY, json!({"session_id":id, "mark":mark})).await;
+        assert_eq!(result, json!({"status":status,"place":"line 2","quote":"Deposit 1800"}));
+    }
+    let saved = h.json("GET", &format!("/sessions/{id}"), Value::Null).await;
+    assert_eq!(saved["messages"][0]["sources"][0]["quote"], "");
+    assert_eq!(saved["messages"][1]["sources"][0]["quote"], "Deposit 1800");
+}
+
+#[tokio::test]
+async fn a_citation_follows_an_inserted_paragraph_but_distrusts_a_changed_number() {
+    let h = harness(scripted(vec![]), true, |_| {}).await;
+    let (dir, id) = cited_lease(&h.app).await;
+    let body = json!({"session_id":id, "mark":1});
+    let file = dir.join("terms.txt");
+    assert_eq!(h.json("POST", VERIFY, body.clone()).await, json!({"status":"current","place":"line 1","quote":"Deposit 1800"}));
+    std::fs::write(&file, "Title\n\nDeposit 1800\nOther terms").unwrap();
+    assert_eq!(h.json("POST", VERIFY, body.clone()).await, json!({"status":"moved","place":"line 3","quote":"Deposit 1800"}));
+    for text in ["Title\n\nDeposit 1801\nOther terms", "Deposit 18000", "Deposit 1800\nDeposit 1800"] {
+        std::fs::write(&file, text).unwrap();
+        assert_eq!(h.json("POST", VERIFY, body.clone()).await, json!({"status":"changed"}));
+    }
+    std::fs::remove_file(&file).unwrap();
+    assert_eq!(h.json("POST", VERIFY, body.clone()).await, json!({"status":"missing"}));
+    std::fs::rename(&dir, dir.with_file_name("Offline")).unwrap();
+    assert_eq!(h.json("POST", VERIFY, body).await, json!({"status":"unavailable"}));
+    let stored = h.json("GET", &format!("/sessions/{id}"), Value::Null).await;
+    assert_eq!(stored["messages"][0]["sources"][0]["quote"], "");
+    assert_eq!(stored["messages"][0]["sources"][0]["path"], "");
+    assert_eq!(h.app.store.load_messages(&id).unwrap()[0].text(), "See the deposit [f1].");
+}
+
+#[tokio::test]
+async fn a_paired_citation_is_bound_to_a_real_reply_and_an_active_folder() {
+    let mac = crate::server::phones::tests::mac(vec![], |_| {}).await;
+    let app = &mac.st.app;
+    let (dir, id) = cited_lease(app).await;
+    let body = json!({"session_id":id,"mark":1});
+    assert_eq!(mac.call("POST", VERIFY, "no-such-key", body.clone()).await.status(), 401);
+    let phone = mac.pair().await;
+    assert_eq!(phone.json("POST", VERIFY, body.clone()).await, json!({"status":"current","place":"line 1","quote":"Deposit 1800"}));
+    let other = app.store.create_session("", "user").unwrap();
+    crate::my_files::search(&app.store, &app.cfg(), &other, "deposit", 1).unwrap().unwrap();
+    app.store.append_message(&other, &Message::user("See [f1]")).unwrap();
+    app.store.append_message(&other, &Message::assistant("Example code only: '[f9]' and `[f1]`.")).unwrap();
+    assert_eq!(phone.json("POST", VERIFY, json!({"session_id":other,"mark":1})).await, json!({"status":"unavailable"}));
+    assert_eq!(phone.json("POST", VERIFY, json!({"session_id":id,"mark":2})).await, json!({"status":"unavailable"}));
+    assert_eq!(phone.send("POST", "/files/reveal", body.clone()).await.status(), 404);
+    let path = dir.join("terms.txt");
+    std::fs::write(&path, "Deposit 1800\nDetails to follow").unwrap();
+    assert_eq!(phone.json("POST", VERIFY, body.clone()).await["quote"], "Deposit 1800");
+    app.update_config(crate::app::ConfigChange::edit(|cfg| cfg.sources.folders.clear())).unwrap();
+    assert_eq!(phone.json("POST", VERIFY, body).await, json!({"status":"unavailable"}));
+    let saved = phone.json("GET", &format!("/sessions/{id}"), Value::Null).await;
+    assert_eq!(saved["messages"][0]["sources"][0]["quote"], "");
+}

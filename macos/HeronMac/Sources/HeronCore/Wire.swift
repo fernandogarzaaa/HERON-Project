@@ -1,4 +1,5 @@
 import Foundation
+import HeronInspector
 
 /// Decoding of the core's wire formats (heron-v1.md §3 and §4, `src/server.rs`, `src/store.rs`,
 /// `src/events.rs`) into the plain models the views read.
@@ -241,6 +242,8 @@ public enum CoreWire {
     public static func today(_ data: Data) throws -> TodaySummary {
         struct Due: Decodable { var id: Int; var title: String; var due: String?; var overdue: Bool }
         struct DTO: Decodable {
+            var calendarChanges: [String]?
+            var mailProgress: [String]?
             var events: [String]; var dueTasks: [Due]; var openTasks: Int; var heronTasks: Int; var waiting: Int
             var unconfirmed: Int; var newMail: Int; var unread: Int; var paused: Bool
         }
@@ -248,7 +251,7 @@ public enum CoreWire {
         return TodaySummary(events: d.events.enumerated().map { calendarEvent(line: $0.element, index: $0.offset) },
                             dueTasks: d.dueTasks.map { DueTask(id: $0.id, title: $0.title, due: $0.due, overdue: $0.overdue) },
                             openTasks: d.openTasks, heronTasks: d.heronTasks, waiting: d.waiting, unconfirmed: d.unconfirmed,
-                            newMail: d.newMail, unread: d.unread, paused: d.paused)
+                            newMail: d.newMail, unread: d.unread, paused: d.paused, calendarChanges: d.calendarChanges ?? [], mailProgress: d.mailProgress ?? [])
     }
 
     /// The core serves a calendar line as text, `"Title — When: tomorrow 10:00"` (`sources::upcoming`), not as
@@ -310,9 +313,9 @@ public enum CoreWire {
     }
 
     public static func memories(_ data: Data) throws -> [Memory] {
-        struct DTO: Decodable { var id: Int; var kind: String; var content: String; var source: String; var confirmed: Bool; var uses: Int; var createdAt: Int; var outside: Bool?; var corrects: String? }
+        struct DTO: Decodable { var id: Int; var kind: String; var content: String; var source: String; var confirmed: Bool; var uses: Int; var createdAt: Int; var outside: Bool?; var corrects: String?; var validUntil: Int? }
         return try decode([DTO].self, data).map {
-            Memory(id: $0.id, kind: $0.kind, content: $0.content, source: $0.source, confirmed: $0.confirmed, uses: $0.uses, createdAt: date($0.createdAt), outside: $0.outside ?? false, corrects: $0.corrects)
+            Memory(id: $0.id, kind: $0.kind, content: $0.content, source: $0.source, confirmed: $0.confirmed, uses: $0.uses, createdAt: date($0.createdAt), outside: $0.outside ?? false, corrects: $0.corrects, validUntil: $0.validUntil.map(date))
         }
     }
 
@@ -349,11 +352,20 @@ public enum CoreWire {
         }
     }
 
+    static func slackTaskLink(_ data: Data) throws -> URL {
+        struct Reply: Decodable { let permalink: String }
+        let raw = try decode(Reply.self, data).permalink
+        let pattern = #"\Ahttps://[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.slack\.com/archives/([CGD][A-Z0-9]{1,63})/p[0-9]{16}(?:\?thread_ts=[0-9]{10}\.[0-9]{6}&cid=\1)?\z"#
+        guard raw.utf8.count <= 512, raw.range(of: pattern, options: .regularExpression) != nil,
+              let url = URL(string: raw) else { throw CoreError.failed("Slack message unavailable.") }
+        return url
+    }
+
     public static func tasks(_ data: Data) throws -> [TaskItem] {
-        struct DTO: Decodable { var id: Int; var title: String; var notes: String; var status: String; var due: String?; var owner: String; var doneAt: Int? }
+        struct DTO: Decodable { var id: Int; var title: String; var notes: String; var status: String; var due: String?; var owner: String; var doneAt: Int?; var slackSource: Bool? }
         return try decode([DTO].self, data).map {
             TaskItem(id: $0.id, title: $0.title, notes: $0.notes, status: $0.status, due: $0.due, owner: $0.owner, progress: nil,
-                     completedAt: $0.status == "done" ? $0.doneAt.map(date) : nil)
+                     completedAt: $0.status == "done" ? $0.doneAt.map(date) : nil, slackSource: $0.slackSource ?? false)
         }
     }
 
@@ -362,11 +374,12 @@ public enum CoreWire {
             var id: Int; var name: String; var cron: String; var prompt: String; var enabled: Bool
             var nextRun: Int?; var lastRun: Int?; var lastResult: String?; var allow: String; var lastTokens: Int; var trigger: String?; var outline: String?
             var page: PageWatchDTO?
+            var modelPolicy: JobModelPolicy?
         }
         return try decode([DTO].self, data).map {
             ScheduleItem(id: $0.id, name: $0.name, prompt: $0.prompt, trigger: triggerText(trigger: $0.trigger, cron: $0.cron, nextRun: $0.nextRun),
                          enabled: $0.enabled, nextRun: $0.nextRun.map(date), lastRun: $0.lastRun.map(date), lastResult: $0.lastResult,
-                         tokens: $0.lastTokens, heldReason: nil, permissionsNote: permissionsNote(allow: $0.allow), page: $0.page?.watch, hasSteps: $0.outline != nil)
+                         tokens: $0.lastTokens, heldReason: nil, permissionsNote: permissionsNote(allow: $0.allow), page: $0.page?.watch, hasSteps: $0.outline != nil, modelPolicy: $0.modelPolicy)
         }
     }
 
@@ -760,7 +773,7 @@ public enum CoreWire {
     /// `GET /api/oauth`: `{"providers": [one entry per provider]}`. An unknown provider is skipped.
     /// Every key of an entry is present (an empty optional is `null`); a missing one fails loudly.
     public static func oauthProviders(_ data: Data) throws -> [OAuthProviderStatus] {
-        struct Account: Decodable { var id: String; var label: String?; var connected: Bool; var needsSignIn: Bool }
+        struct Account: Decodable { var id: String; var label: String?; var connected: Bool; var needsSignIn: Bool; var mailProgress: String? }
         struct Entry: Decodable {
             var provider: String; var clientConfigured: Bool; var readOnly: Bool; var connected: Bool
             var maxAccounts: Int; var upgradePending: Bool; var accounts: [Account]
@@ -770,7 +783,7 @@ public enum CoreWire {
             guard let provider = OAuthProviderID(rawValue: e.provider) else { return nil }
             return OAuthProviderStatus(provider: provider, clientConfigured: e.clientConfigured, readOnly: e.readOnly, connected: e.connected,
                                        maxAccounts: e.maxAccounts, upgradePending: e.upgradePending,
-                                       accounts: e.accounts.map { OAuthAccount(id: $0.id, label: $0.label, connected: $0.connected, needsSignIn: $0.needsSignIn) })
+                                       accounts: e.accounts.map { OAuthAccount(id: $0.id, label: $0.label, connected: $0.connected, needsSignIn: $0.needsSignIn, mailProgress: $0.mailProgress) })
         }
     }
 

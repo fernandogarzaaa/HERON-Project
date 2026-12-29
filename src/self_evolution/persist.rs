@@ -13,7 +13,13 @@ const MEMORY_SELECT: &str = "SELECT id, kind, status, memory_ids, summary, detai
 /// A pending review is all or nothing. Older decisions can outlive a forgotten member,
 /// including decisions made before Forget removed the corresponding proposal text.
 fn visible_group(current: &CurrentMembers, proposal: &mut MemoryProposal) -> Result<bool> {
-    visible_members(current, proposal.status, &proposal.memory_ids, &mut proposal.detail)
+    if !visible_members(current, proposal.status, &proposal.memory_ids, &mut proposal.detail)? {
+        return Ok(false);
+    }
+    proposal.valid_until = proposal.detail["members"].as_array().into_iter().flatten()
+        .filter_map(|member| current.get(&member["id"].as_i64()?)?.as_ref().ok()?.valid_until)
+        .min();
+    Ok(true)
 }
 
 fn visible_members(current: &CurrentMembers, status: ProposalStatus, ids: &[i64], detail: &mut Value) -> Result<bool> {
@@ -48,6 +54,7 @@ type CurrentMembers = HashMap<i64, rusqlite::Result<MemberState>>;
 struct MemberState {
     content: String,
     source: String,
+    valid_until: Option<i64>,
     waiting: bool,
 }
 
@@ -58,6 +65,7 @@ fn current_members<'a>(db: &Connection, details: impl Iterator<Item = &'a Value>
         Ok(MemberState {
             content: row.get(1)?,
             source: row.get(2)?,
+            valid_until: row.get(5)?,
             waiting: !confirmed && retired.is_none(),
         })
     }
@@ -66,10 +74,12 @@ fn current_members<'a>(db: &Connection, details: impl Iterator<Item = &'a Value>
     if ids.is_empty() {
         return Ok(HashMap::new());
     }
-    let mut st = db.prepare(
-        "SELECT id, content, source, confirmed, invalid_at FROM memories
-         WHERE id IN (SELECT value FROM json_each(?1))",
-    )?;
+    let mut st = db.prepare(&format!(
+        "SELECT id, content, source, confirmed, invalid_at, valid_until FROM (
+         SELECT {}, invalid_at FROM memories
+         WHERE id IN (SELECT value FROM json_each(?1)) AND id NOT IN ({}))",
+        crate::store::MEM_COLS, crate::store::memory_lifecycle::EXPIRED
+    ))?;
     let rows = st.query_map([serde_json::to_string(&ids)?], |row| Ok((row.get::<_, i64>(0)?, state(row))))?;
     rows.collect::<rusqlite::Result<_>>().map_err(Into::into)
 }
@@ -220,7 +230,6 @@ pub(super) fn decide_memory(store: &Store, id: &str, decision: MemoryDecision) -
                     if changed != 1 {
                         bail!(STALE_GROUP);
                     }
-                    tx.execute("DELETE FROM kv WHERE k='corrects:' || ?1", [member])?;
                     retired.push(member);
                 }
                 ProposalStatus::Approved
@@ -473,6 +482,7 @@ fn memory_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<MemoryProposal> 
         id: row.get(0)?,
         kind: row.get(1)?,
         status: ProposalStatus::parse(&row.get::<_, String>(2)?).unwrap_or(ProposalStatus::Pending),
+        valid_until: None,
         memory_ids: memory_ids_from_row(row, 3)?,
         summary: row.get(4)?,
         detail: memory_detail_from_row(row, 5)?,

@@ -1,6 +1,7 @@
 import Foundation
 import Observation
 import HeronCore
+import HeronInspector
 
 /// The Jobs page: ready-made jobs, and jobs and bots that are sent or received as files.
 @MainActor
@@ -75,9 +76,9 @@ public final class JobsStore {
     }
 
     /// Starts a job, and answers with its conversation.
-    public func run(_ row: SharedRow, values: [String: String]) async -> String? {
+    public func run(_ row: SharedRow, values: [String: String], policy: JobModelPolicy? = nil) async -> String? {
         var session: String?
-        await busy { session = try await self.client.startJob(key: row.key, values: values) }
+        await busy { session = try await self.client.startJob(key: row.key, values: values, policy: policy) }
         return session
     }
 
@@ -158,6 +159,9 @@ public final class JobsStore {
         incoming = nil
         let known = name.isEmpty ? new.arrival.file.name : name
         note = new.arrival.file.isBot ? "\(known) is added. You find it on the Agents page." : "“\(new.arrival.file.name)” is added."
+        if new.arrival.isRevision {
+            note = "Saved an inactive copy of “\(known)”. Your earlier jobs and their settings are unchanged."
+        }
         await load()
         return true
     }

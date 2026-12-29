@@ -1,5 +1,6 @@
 import XCTest
 import HeronCore
+import HeronPractice
 @testable import HeronUI
 
 /// Talk, the voice choice, and the rule that speech never approves and never writes audio.
@@ -225,6 +226,8 @@ final class FakeTalkCapture: TalkCapture, @unchecked Sendable {
     private var running = false
     private var heard: (@Sendable (HeardPhrase) -> Void)?
     private var words: (@Sendable (String) -> Void)?
+    private var preference: PracticeListening?
+    var practiceInput: PracticeListening? { lock.withLock { preference } }
     private var mutes: [Bool] = []
     var muteChanges: [Bool] { lock.withLock { mutes } }
     var started: Bool { lock.withLock { running } }
@@ -256,12 +259,13 @@ final class FakeTalkCapture: TalkCapture, @unchecked Sendable {
         lock.withLock { words }?(text)
     }
 
-    func startCall(onWords: @escaping @Sendable (String) -> Void, onUtterance: @escaping @Sendable (HeardPhrase) -> Void,
+    func startCall(practice: PracticeListening?, onWords: @escaping @Sendable (String) -> Void, onUtterance: @escaping @Sendable (HeardPhrase) -> Void,
                    onProblem: @escaping @Sendable (String) -> Void) throws {
         if let startFailure { throw startFailure }
         lock.withLock {
             running = true
             startCount += 1
+            preference = practice
             heard = onUtterance
             words = onWords
         }

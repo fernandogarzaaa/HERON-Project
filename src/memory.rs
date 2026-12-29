@@ -38,7 +38,10 @@ pub fn is_outside(source: &str) -> bool {
 fn other_account(save_source: &str, row_source: &str) -> bool {
     match (crate::sources::account_of_source(save_source), crate::sources::account_of_source(row_source)) {
         (Some(a), Some(b)) => a != b,
-        _ => false,
+        _ => {
+            let provider = |s: &str| crate::oauth::Provider::of_base(crate::sources::base_of(s));
+            matches!((provider(save_source), provider(row_source)), (Some(a), Some(b)) if a != b)
+        }
     }
 }
 
@@ -308,6 +311,10 @@ impl Memory {
         // `auto` is model-written but starts unconfirmed. It still must not confirm or retire
         // an outside memory, the same as `agent` and `about`.
         let model_save = matches!(source, "agent" | "auto" | "about");
+        if self.store.expired_memories()?.iter().any(|m| !other_account(source, &m.source)
+            && (replaces == Some(m.id) || same_words(&content, &m.content))) {
+            anyhow::bail!("That memory expired. Renew it in Memories on the Mac before using it again.");
+        }
         let (emb, embedder) = self.embed(&content).await;
         // Meaning-based vectors put paraphrases close together, so "same fact" needs a stricter bar there.
         let threshold = if embedder == crate::embed::HASH_TAG { DEDUPE_THRESHOLD } else { 0.93 };
@@ -434,8 +441,7 @@ impl Memory {
                 }
                 return Ok(Saved::settled(SaveOutcome::Updated(old.id)));
             }
-            let id = self.store.insert_memory(kind, &content, &merged_tags, old.importance.max(importance), source, Some(&to_blob(&emb)), confirmed, embedder)?;
-            self.store.supersede_memory(old.id, id)?;
+            let id = self.store.replace_memory(old.id, kind, &content, &merged_tags, old.importance.max(importance), source, Some(&to_blob(&emb)), confirmed, embedder)?;
             return Ok(Saved::settled(SaveOutcome::Updated(id)));
         }
         let id = self.store.insert_memory(kind, &content, tags, importance, source, Some(&to_blob(&emb)), confirmed, embedder)?;
@@ -526,7 +532,7 @@ impl Memory {
         let now = now_ts();
         let mut out = Vec::new();
         for (id, (base, matched)) in fused {
-            if let Some(mut m) = self.store.get_memory(id)? {
+            if let Some(mut m) = self.store.get_memory(id)?.filter(|row| confirmed.is_none_or(|wanted| row.confirmed == wanted)) {
                 // Whole days: a fact saved a second later is not "more recent" in any way that should
                 // decide between two equally good matches (and would make rankings depend on timing).
                 let age_days = ((now - m.updated_at).max(0) / 86_400) as f64;

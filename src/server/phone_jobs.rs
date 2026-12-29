@@ -63,7 +63,7 @@ fn needs_face(st: &super::ServerState, job: &crate::store::Schedule) -> bool {
 }
 
 /// Everything at work now, and every job that is still to come.
-fn phone_read_only(st: &super::ServerState) -> bool {
+pub(super) fn phone_read_only(st: &super::ServerState) -> bool {
     st.app.channel_policy(crate::permissions::PHONE_CALL).mode() == Mode::ReadOnly
 }
 
@@ -105,7 +105,7 @@ pub(super) async fn list_jobs(State(st): super::S) -> super::ApiResult {
                 c if c.starts_with('@') => ("event", crate::schedule::describe_trigger(c)),
                 c => ("repeats", crate::schedule::describe_repeat(c)),
             };
-            json!({"id": s.id, "name": s.name, "kind": kind, "when": when, "on": s.enabled, "next": s.next_run.filter(|_| s.enabled), "last": s.last_run, "result": s.last_result,
+            json!({"id": s.id, "name": s.name, "model_policy": s.model_policy, "kind": kind, "when": when, "on": s.enabled, "next": s.next_run.filter(|_| s.enabled), "last": s.last_run, "result": s.last_result,
                 "may_resume": !read_only && !s.enabled && paused_here.contains(&s.id), "running": running.iter().any(|(id, _)| *id == s.id), "needs_face": needs_face(&st, s)})
         })
         .collect();

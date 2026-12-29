@@ -4,6 +4,18 @@ import XCTest
 @MainActor
 final class JobsTests: XCTestCase {
     /// As `list_jobs` in src/server/phone_jobs.rs answers.
+    func testModelPolicyDistinguishesOldAndUnknownJobs() throws {
+        let jobs = try Wire.decode(Jobs.self, Data(#"""
+        {"paused":false,"now":[],"jobs":[
+          {"id":1,"name":"Receipts","kind":"repeats","when":"Daily","on":true,"may_resume":false,"running":false,"needs_face":false,"model_policy":"local_only"},
+          {"id":2,"name":"Draft","kind":"once","when":"Once","on":false,"may_resume":false,"running":false,"needs_face":false,"model_policy":"future_policy"},
+          {"id":3,"name":"Older","kind":"event","when":"Mail arrives","on":true,"may_resume":false,"running":false,"needs_face":false}]}
+        """#.utf8))
+        XCTAssertEqual(jobs.jobs[0].modelPolicy?.title, "This Mac only")
+        XCTAssertEqual(jobs.jobs[1].modelPolicy, .unavailable)
+        XCTAssertNil(jobs.jobs[2].modelPolicy)
+    }
+
     func testJobsAreReadAndPutInOrder() throws {
         let jobs = try Wire.decode(Jobs.self, Data(#"""
         {"paused":false,"now":[{"session_id":"s","title":"Fix the menu","agent":"willow","job":null},{"session_id":"t","title":"News","agent":"heron","job":1}],

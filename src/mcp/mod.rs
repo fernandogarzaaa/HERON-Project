@@ -9,7 +9,7 @@ mod budget;
 mod http;
 mod oauth;
 
-pub(crate) use http::{is_loopback, plain_line, public_client};
+pub(crate) use http::{app_tools, is_loopback, plain_line, public_client, OperationRequest};
 #[cfg(test)]
 pub(crate) use http::tool_name_ok;
 pub use http::AskedTurn;

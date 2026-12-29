@@ -42,6 +42,10 @@ impl Store {
         let mut db = self.db();
         let tx = db.transaction()?;
         tx.execute("INSERT INTO sessions(id,title,created_at,updated_at,origin) VALUES (?,'Work plan',?,?,'automation')", params![execution.session_id,now,now])?;
+        let privacy = crate::model_policy::current();
+        if privacy != crate::model_policy::ModelPolicy::Configured {
+            Store::kv_set_in(&tx, &format!("session_model_policy:{}", execution.session_id), &serde_json::to_string(&privacy)?)?;
+        }
         if let Some(id) = project_id {
             let raw: String = tx.query_row("SELECT payload FROM projects WHERE id=?", [id], |r| r.get(0))?;
             let project: Project = self.open_intelligence(&raw)?;
@@ -423,6 +427,7 @@ impl Store {
         let definition_hash = hash_fields(&[&serde_json::to_string(workflow)?, &serde_json::to_string(&inputs)?, &serde_json::to_string(criteria)?]);
         let execution = Execution { id, task_id, project_id: None, schedule_id: Some(trigger_id), session_id, phase: ExecutionPhase::Ready, workflow: workflow.clone(), inputs, criteria: criteria.to_vec(), definition_hash, created_at: now, updated_at: now };
         tx.execute("INSERT INTO sessions(id,title,created_at,updated_at,origin) VALUES (?,'Triggered work',?,?,'automation')", params![execution.session_id, now, now])?;
+        tx.execute("INSERT INTO kv(k,v) SELECT ?, v FROM kv WHERE k=?", params![format!("session_model_policy:{}", execution.session_id), format!("job_model_policy:{trigger_id}")])?;
         // What set the trigger off is outside content: the run's conversation starts tainted.
         tx.execute("INSERT INTO kv(k,v) VALUES (?,'1') ON CONFLICT(k) DO UPDATE SET v=excluded.v", [format!("tainted:{}", execution.session_id)])?;
         tx.execute("INSERT INTO executions(id,task_id,project_id,phase,payload) VALUES (?,?,NULL,'ready',?)", params![execution.id, task_id, self.seal_intelligence(&execution)?])?;

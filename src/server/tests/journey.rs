@@ -546,6 +546,34 @@ async fn unreadable_habits_report_a_problem_on_load_and_at_the_end_of_the_turn()
 }
 
 #[tokio::test]
+async fn forgetting_a_fact_invalidates_the_phone_timeline_without_sending_its_text() {
+    let (mac, router) = mac_and_router(scripted(vec![]), "test-token", |_| {}).await;
+    let h = serve_router(tempfile::tempdir().unwrap(), mac.st.app.clone(), router);
+    let phone = mac.pair().await;
+    let fact = "The local rehearsal is on Thursday";
+    let memory = h.json("POST", "/memories", json!({"content":fact})).await;
+    let id = memory["id"].as_i64().unwrap();
+    let before = phone.json("GET", "/memory/timeline", Value::Null).await;
+    assert!(before["items"].as_array().unwrap().iter().any(|v| v["title"] == fact));
+    let since = phone.json("GET", "/phone", Value::Null).await["events_since"].as_u64().unwrap();
+    let path = format!("/memories/{id}");
+    assert_eq!(h.json("DELETE", &path, Value::Null).await["deleted"], true);
+    let response = phone.send("GET", &format!("/events?since={since}"), Value::Null).await;
+    assert_eq!(response.status(), 200);
+    let mut stream = PhoneEvents { response, bytes: Vec::new() };
+    let notice = tokio::time::timeout(std::time::Duration::from_secs(3), stream.until("memory_changed"))
+        .await.expect("paired timeline missed the change");
+    let seq = notice["seq"].as_u64().unwrap();
+    assert!(seq > since);
+    assert_eq!(notice, json!({"type":"memory_changed","seq":seq,"session_id":"","run_id":""}));
+    let after = phone.json("GET", "/memory/timeline", Value::Null).await;
+    assert!(!after.to_string().contains(fact));
+    let cursor = h.app.events.last_seq();
+    assert_eq!(h.json("DELETE", &path, Value::Null).await["deleted"], false);
+    assert_eq!(h.app.events.last_seq(), cursor);
+}
+
+#[tokio::test]
 async fn reconnecting_replays_room_outfit_and_treat_after_the_phone_cursor() {
     let (mac, router) = mac_and_router(scripted(vec![]), "test-token", |_| {}).await;
     let h = serve_router(tempfile::tempdir().unwrap(), mac.st.app.clone(), router);
@@ -573,6 +601,122 @@ async fn reconnecting_replays_room_outfit_and_treat_after_the_phone_cursor() {
     assert_eq!(seen["visit"]["fedCount"], 2);
     assert_eq!(seen["visit"]["favoriteTreat"], "berry-tart");
     assert_eq!(phone.json("GET", "/looks", Value::Null).await["looks"][0], look);
+}
+
+#[tokio::test]
+async fn simultaneous_finish_saves_keep_one_winner_and_publish_one_refresh() {
+    tokio::time::timeout(std::time::Duration::from_secs(30), async {
+        let (mac, router) = mac_and_router(scripted(vec![]), "test-token", |_| {}).await;
+        let h = serve_router(tempfile::tempdir().unwrap(), mac.st.app.clone(), router);
+        let phone = mac.pair().await;
+        h.json("POST", "/visit", json!({
+            "visit": {"visit": {"kind": "office", "id": "loft"}}, "change": "travel"
+        })).await;
+        let fed = h.json("POST", "/visit/feed", json!({"treat": "golden-fish", "at": 10})).await;
+        let mut mobile = PhoneEvents::open(&phone).await;
+        let mut desktop = h.send("GET", "/events", Value::Null).await.events();
+        let change = |next: &str| json!({"replaceFinish": {"expected": "satin", "next": next}});
+        let (a, b) = tokio::join!(
+            h.send("POST", "/visit", change("glass")),
+            phone.send("POST", "/visit", change("matte")),
+        );
+        let mut status = [a.status, b.status().as_u16()];
+        status.sort_unstable();
+        assert_eq!(status, [200, 409]);
+        let mut wanted = fed;
+        wanted["visit"]["finish"] = json!(if a.status == 200 { "glass" } else { "matte" });
+        let winner = if a.status == 200 { a.json().await } else { b.json::<Value>().await.unwrap() };
+        assert_eq!(winner, wanted);
+        assert_eq!(phone.send("POST", "/visit", change("wood")).await.status(), 409);
+        for malformed in [
+            json!({"replaceFinish": {"next": "glass"}}),
+            json!({"replaceFinish": {"expected": "neon", "next": "glass"}}),
+            change("neon"),
+            json!({"replaceFinish": null, "visit": {"finish": "glass"}}),
+            json!({"replaceFinish": {"expected": "satin", "next": "wood"}, "visit": {"finish": "wood"}}),
+        ] {
+            assert_eq!(phone.send("POST", "/visit", malformed).await.status(), 400);
+        }
+        assert_eq!(h.json("GET", "/visit", Value::Null).await, winner);
+        let marker = h.json("POST", "/visit/feed", json!({"treat": "berry-tart", "at": 20})).await;
+        for state in [&winner, &marker] {
+            assert_eq!(mobile.until("visit_changed").await["visit"], state["visit"]);
+            assert_eq!(desktop.until("visit_changed").await.last().unwrap()["visit"], state["visit"]);
+        }
+    }).await.expect("a paired finish edit stalled");
+}
+
+#[tokio::test]
+async fn simultaneous_character_saves_accept_one_writer_and_publish_one_refresh() {
+    tokio::time::timeout(std::time::Duration::from_secs(30), async {
+        let (mac, router) = mac_and_router(scripted(vec![]), "test-token", |_| {}).await;
+        let h = serve_router(tempfile::tempdir().unwrap(), mac.st.app.clone(), router);
+        let phone = mac.pair().await;
+        let teammate = h.json("POST", "/agents", json!({"name": "Linden"})).await;
+        let mut previous = h.json("POST", "/visit/feed", json!({"treat": "golden-fish", "at": 10})).await;
+        let mut mobile = PhoneEvents::open(&phone).await;
+        let mut desktop = h.send("GET", "/events", Value::Null).await.events();
+        for (index, id) in ["heron", teammate["id"].as_str().unwrap()].into_iter().enumerate() {
+            let path = format!("/looks/{id}");
+            let before = phone.json("GET", "/looks", Value::Null).await;
+            let original = before["looks"].as_array().unwrap().iter().find(|row| row["id"] == id).unwrap();
+            let expected = &original["look"];
+            let mut first = expected.clone();
+            first["hat"] = json!("chef");
+            let mut second = expected.clone();
+            second["hat"] = json!("graduate");
+            let (a, b) = tokio::join!(
+                h.send("POST", &path, json!({"expected": expected, "next": first})),
+                phone.send("POST", &path, json!({"expected": expected, "next": second})),
+            );
+            let mut status = [a.status, b.status().as_u16()];
+            status.sort_unstable();
+            assert_eq!(status, [200, 409], "{path}");
+            let mac_won = a.status == 200;
+            let winner = if mac_won { a.json().await } else { b.json::<Value>().await.unwrap() };
+            assert_eq!(winner["id"], id);
+            assert_eq!(winner["look"], if mac_won { first } else { second });
+            let stale = json!({"expected": expected, "next": null});
+            assert_eq!(phone.send("POST", &path, stale).await.status(), 409);
+            let rows = h.json("GET", "/looks", Value::Null).await;
+            assert!(rows["looks"].as_array().unwrap().contains(&winner));
+            let marker = h.json("POST", "/visit/feed", json!({"treat": "berry-tart", "at": 20 + index})).await;
+            for state in [&previous, &marker] {
+                assert_eq!(mobile.until("visit_changed").await["visit"], state["visit"]);
+                assert_eq!(desktop.until("visit_changed").await.last().unwrap()["visit"], state["visit"]);
+            }
+            let reset = phone.json("POST", &path, json!({"expected": winner["look"], "next": null})).await;
+            assert_eq!(reset, *original);
+            assert_eq!(phone.json("GET", "/looks", Value::Null).await, before);
+            assert_eq!(mobile.until("visit_changed").await["visit"], marker["visit"]);
+            assert_eq!(desktop.until("visit_changed").await.last().unwrap()["visit"], marker["visit"]);
+            previous = marker;
+        }
+    }).await.expect("a paired character edit stalled");
+}
+
+#[tokio::test]
+async fn malformed_character_replacements_never_fall_back_to_an_unchecked_save() {
+    let (mac, router) = mac_and_router(scripted(vec![]), "test-token", |_| {}).await;
+    let h = serve_router(tempfile::tempdir().unwrap(), mac.st.app.clone(), router);
+    let phone = mac.pair().await;
+    let before = h.json("GET", "/looks", Value::Null).await;
+    let expected = &before["looks"][0]["look"];
+    for invalid in [
+        json!({"expected": {}, "look": {"hat": "chef"}}),
+        json!({"expected": null, "next": expected}),
+        json!({"expected": {"body": "heron"}, "next": expected}),
+        json!({"expected": expected, "next": {"hat": "chef"}}),
+        json!({"expected": expected, "next": null, "look": null}),
+        json!({"next": expected}),
+        json!({"expected": expected}),
+    ] {
+        assert_eq!(h.send("POST", "/looks/heron", invalid.clone()).await.status, 400, "{invalid}");
+        assert_eq!(phone.json("GET", "/looks", Value::Null).await, before);
+    }
+    let dressed = phone.json("POST", "/looks/heron", json!({"look": {"body": "cat", "hat": "beanie"}})).await;
+    assert_eq!(dressed["look"]["hat"], "beanie");
+    assert_eq!(h.json("GET", "/looks", Value::Null).await["looks"][0], dressed);
 }
 
 #[tokio::test]

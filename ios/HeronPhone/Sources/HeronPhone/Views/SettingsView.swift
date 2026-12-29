@@ -1,5 +1,6 @@
 #if os(iOS)
 import AppIntents
+import HeronInspector
 import SwiftUI
 
 /// The computers this phone knows, and how it behaves.
@@ -13,6 +14,7 @@ struct SettingsView: View {
     @AppStorage(CardChoice.work) private var showsWork = true
     @AppStorage(CardChoice.names) private var showsNames = false
     @State private var approves = false
+    @State private var readingScan = false
     @State private var forgets: Computer?
     @Environment(\.dismiss) private var dismiss
 
@@ -35,6 +37,7 @@ struct SettingsView: View {
                 }
                 Section {
                     NavigationLink { HistoryView(model: model, read: read) } label: { Label("Conversations", systemImage: "bubble.left") }
+                    Button { readingScan = true } label: { Label("Read a scan on this iPhone", systemImage: "text.viewfinder") }
                     if !model.isDemo {
                         Button { approves = true } label: {
                             LabeledContent { Text(approving) } label: { Label("Allow things from here", systemImage: "faceid").foregroundStyle(Look.ink) }
@@ -46,6 +49,9 @@ struct SettingsView: View {
                         NavigationLink { ReachView(model: model, computer: id) } label: { Label("What Heron can reach", systemImage: "iphone") }
                     }
                     Toggle(isOn: $buzzes) { Label("Vibrations", systemImage: "hand.tap") }
+                    NavigationLink { StageReportView() } label: {
+                        Label("Animation performance", systemImage: "gauge.with.dots.needle.50percent")
+                    }
                 }
                 Section {
                     Text("Hold the Action button to call Heron: in the iPhone's Settings app, open Action Button, choose Shortcut, then Call Heron.")
@@ -99,6 +105,7 @@ struct SettingsView: View {
             .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } } }
         }
         .modifier(Around(model: model))
+        .sheet(isPresented: $readingScan) { ScanReviewView() }
         .sheet(isPresented: $approves) { ApproveSetup(model: model) }
         .forgetting($forgets, model)
     }

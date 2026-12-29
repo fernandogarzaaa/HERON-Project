@@ -55,7 +55,7 @@ public protocol TalkCapture: Sendable {
     func start(onUtterance: @escaping @Sendable (HeardPhrase) -> Void) throws
     /// Start listening for a whole call: one phrase after another until `stop()`. `onWords` gets the phrase under way as it
     /// grows, `onUtterance` each finished one, and `onProblem` says why listening ended by itself.
-    func startCall(onWords: @escaping @Sendable (String) -> Void, onUtterance: @escaping @Sendable (HeardPhrase) -> Void,
+    func startCall(practice: PracticeListening?, onWords: @escaping @Sendable (String) -> Void, onUtterance: @escaping @Sendable (HeardPhrase) -> Void,
                    onProblem: @escaping @Sendable (String) -> Void) throws
     /// While muted, what the microphone hears is dropped before anything listens to it.
     func setMuted(_ on: Bool)
@@ -69,7 +69,7 @@ public protocol TalkCapture: Sendable {
 public extension TalkCapture {
     var echoCancellationProblem: String? { nil }
     var level: Float { 0 }
-    func startCall(onWords: @escaping @Sendable (String) -> Void, onUtterance: @escaping @Sendable (HeardPhrase) -> Void,
+    func startCall(practice: PracticeListening?, onWords: @escaping @Sendable (String) -> Void, onUtterance: @escaping @Sendable (HeardPhrase) -> Void,
                    onProblem: @escaping @Sendable (String) -> Void) throws { throw VoiceSessionError.unavailable }
     func setMuted(_ on: Bool) {}
 }
@@ -101,7 +101,8 @@ public final class VoiceStore {
     private let watcher: any SessionWatching
     @ObservationIgnored private weak var rehearsal: MacPracticeVoice?
     @ObservationIgnored var practiceActive: @MainActor () -> Bool = { false }
-    var isPracticing: Bool { rehearsal != nil }
+    private var liveRehearsal: UUID?
+    var isPracticing: Bool { rehearsal != nil || liveRehearsal != nil }
     var canRehearse: Bool { !microphoneIsOn && opening == nil && !isPracticing }
     private let clock: @Sendable () -> Int64
     /// Host time Talk last heard a phrase end, or when it opened: the earliest the next phrase can have started.
@@ -181,10 +182,10 @@ public final class VoiceStore {
         if isOnCall && !isPracticing { end() }
     }
 
-    func openPractice(_ owner: MacPracticeVoice) async -> Bool {
+    func openPractice(_ owner: MacPracticeVoice, listening: PracticeListening) async -> Bool {
         guard canRehearse else { return false }
         rehearsal = owner
-        await open(call: true)
+        await open(call: true, practice: listening)
         return rehearsal === owner && microphoneIsOn
     }
 
@@ -201,6 +202,21 @@ public final class VoiceStore {
     }
 
     // Resuming can wait for the Mac to read the saved session before open(call:) takes over.
+    func claimLivePractice(_ id: UUID, onLock: @escaping @MainActor () -> Void) -> Bool {
+        guard canRehearse, !practiceActive() else { return false }
+        liveRehearsal = id
+        watcher.start { [weak self] locked in
+            if locked, self?.liveRehearsal == id { onLock() }
+        }
+        return liveRehearsal == id
+    }
+
+    func releaseLivePractice(_ id: UUID) {
+        guard liveRehearsal == id else { return }
+        liveRehearsal = nil
+        watcher.stop()
+    }
+
     func watchPracticeStart(_ room: PracticeStore) {
         guard canRehearse else { return }
         guard room.isVoice else { watcher.stop(); return }
@@ -209,7 +225,7 @@ public final class VoiceStore {
         }
     }
 
-    private func open(call: Bool) async {
+    private func open(call: Bool, practice: PracticeListening? = nil) async {
         openings += 1
         let id = openings
         opening = (id, call)
@@ -239,7 +255,7 @@ public final class VoiceStore {
                     }
                 }
                 if call {
-                    try capture.startCall(onWords: { [weak self] words in
+                    try capture.startCall(practice: practice, onWords: { [weak self] words in
                         Task { @MainActor in
                             guard let self, self.openings == id else { return }
                             if let rehearsal = self.rehearsal { rehearsal.hears(words) }

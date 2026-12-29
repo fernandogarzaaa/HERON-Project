@@ -2,6 +2,39 @@ import Foundation
 
 /// Jobs, quiet hours and "ask me first" rules at the chosen computer.
 extension PhoneModel {
+    struct JobQuestion: Equatable {
+        let computerSession: UUID
+        let agent: String
+        let need: Need
+    }
+
+    func jobQuestion(_ need: Need) -> JobQuestion {
+        JobQuestion(computerSession: visitSelection, agent: asker(need)?.id ?? "heron", need: need)
+    }
+
+    func checkJobQuestion(_ question: JobQuestion) async -> Bool {
+        guard question.computerSession == visitSelection, !Task.isCancelled else { return false }
+        let loaded = await loadNeeds()
+        guard question.computerSession == visitSelection, !Task.isCancelled else { return false }
+        guard loaded, status == .awake else {
+            problem = "Couldn’t check this question. Try again."
+            return false
+        }
+        guard questions(of: question.agent, first: question.need) != nil else {
+            problem = "That question changed or was answered. Check the current list."
+            return false
+        }
+        return true
+    }
+
+    func questions(of agent: String, first selected: Need?) -> [Need]? {
+        var items = needs(of: agent)
+        guard let selected else { return items }
+        guard let index = items.firstIndex(of: selected) else { return nil }
+        let current = items.remove(at: index)
+        items.insert(current, at: 0)
+        return items
+    }
     // MARK: Jobs
 
     /// A computer that is too old for this has no list, and nothing is said about it.

@@ -15,6 +15,8 @@ pub struct TimelineItem {
     pub title: String,
     pub status: String,
     pub tainted: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub valid_until: Option<i64>,
     pub detail: Value,
 }
 
@@ -28,6 +30,7 @@ pub fn list(store: &Store) -> Result<Vec<TimelineItem>> {
             title: signal.summary.clone(),
             status: signal.kind.as_str().into(),
             tainted: signal.origin_tainted,
+            valid_until: None,
             detail: json!({ "signal": signal }),
         });
     }
@@ -39,6 +42,7 @@ pub fn list(store: &Store) -> Result<Vec<TimelineItem>> {
             title: candidate.title.clone(),
             status: candidate.status.as_str().into(),
             tainted: candidate.origin_tainted || candidate.research_tainted,
+            valid_until: None,
             detail: json!({ "candidate_id": candidate.id, "files_touched": candidate.files_touched }),
         });
     }
@@ -53,6 +57,7 @@ pub fn list(store: &Store) -> Result<Vec<TimelineItem>> {
             title: proposal.summary,
             status: proposal.status.as_str().into(),
             tainted: proposal.origin_tainted || proposal.outside,
+            valid_until: proposal.valid_until,
             detail,
         });
     }
@@ -71,6 +76,7 @@ pub fn list(store: &Store) -> Result<Vec<TimelineItem>> {
                 title: row.get(3)?,
                 status: status.as_str().into(),
                 tainted: row.get::<_, i64>(5)? != 0,
+                valid_until: None,
                 detail: json!({ "proposal_id": id, "name": name, "diff": diff }),
             });
         }
@@ -84,6 +90,7 @@ pub fn list(store: &Store) -> Result<Vec<TimelineItem>> {
             title: memory.content.clone(),
             status: if memory.confirmed { "confirmed".into() } else { "waiting".into() },
             tainted: memory.outside,
+            valid_until: memory.valid_until,
             detail: json!({ "memory": memory }),
         });
     }

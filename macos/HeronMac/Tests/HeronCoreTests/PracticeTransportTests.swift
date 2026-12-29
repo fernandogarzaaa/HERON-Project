@@ -11,9 +11,12 @@ final class PracticeTransportTests: XCTestCase {
         let setup = PracticeSetup(kind: "pitch", person: "iris", about: "A project", minutes: 5)
         let cases: [(PracticeRequest, String, String, TimeInterval)] = [
             (.room, "GET", "", 60),
+            (.prep, "GET", "/prep", 60),
             (.start(setup), "POST", "", 75),
             (.one("p"), "GET", "/p", 60),
             (.say("p", text: "Our project", after: 3, cutIn: true, turnID: turn, revision: 2), "POST", "/p/say", 75),
+            (.compare("p", line: 1, text: "A better answer.", revision: 3), "POST", "/p/compare", 60),
+            (.cardReply(objection: "Too late.", context: "Friday.", answer: "When?"), "POST", "/cards/reply", 75),
             (.finish("p", revision: 3), "POST", "/p/finish", 200),
             (.discardEmpty("p"), "POST", "/p/discard-empty", 60),
             (.delete("p"), "DELETE", "/p", 60),

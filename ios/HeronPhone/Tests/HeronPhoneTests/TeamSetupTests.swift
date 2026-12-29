@@ -23,6 +23,17 @@ class TeamPhoneTestCase: XCTestCase {
 }
 
 final class TeamSetupTests: TeamPhoneTestCase {
+    func testOnlyExactTeamNoticesNameTheMainBotWithoutARoster() async throws {
+        let team = TeamChat(sessionId: "t", title: nil, status: .done, busy: false, members: [])
+        let body = "Heron restarted.\n\n**Heron** stays here."
+        let post = try XCTUnwrap(team.post("**Heron**\n\n" + body))
+        XCTAssertEqual(post.speaker(in: team.members, mainName: "Pip *[QA]*").name, "Pip *[QA]*")
+        XCTAssertEqual(post.text, body)
+        XCTAssertNil(team.post("**Heron**\nQuoted heading"))
+        XCTAssertNil(team.post("**Heron** · reviewer · m\n\nLooks good."))
+        XCTAssertNil(team.post("**Heron**"))
+    }
+
     func testTeamNoticeUsesCurrentNameWithoutChangingMemberOrMessageText() async throws {
         let model = phone(TeamLink())
         await model.take(HeronEvent("office_changed"))
@@ -45,6 +56,17 @@ final class TeamSetupTests: TeamPhoneTestCase {
         XCTAssertEqual(member.about, "builder · m")
         XCTAssertEqual(member.text, "Ask Heron.")
         XCTAssertNil(team.post("**Heron** is in the message."))
+    }
+
+    func testAWaitingTeamNoticeBelongsOnlyToTheOpenTranscript() {
+        var transcript = Transcript(id: "t", title: "Team", messages: [], busy: true, team: true)
+        let text = "**Heron**\n\nTurn paused."
+        XCTAssertEqual(transcript.teamNotice(text, openID: "t")?.text, "Turn paused.")
+        XCTAssertNil(transcript.teamNotice(text, openID: "other"))
+        XCTAssertNil(transcript.teamNotice(text, openID: nil))
+        XCTAssertNil(transcript.teamNotice("**Heron** · member\n\nUpdate", openID: "t"))
+        transcript.team = false
+        XCTAssertNil(transcript.teamNotice(text, openID: "t"))
     }
 
     func testTeamAndCallNamesFollowSettingsCacheAndReconnection() async throws {

@@ -9,6 +9,7 @@ struct MemoryReviewView: View {
     let onDone: () -> Void
     @Environment(\.heronTheme) private var theme
     @State private var confirmingAll = false
+    @State private var selected: Memory?
 
     var body: some View {
         VStack(alignment: .leading, spacing: Spacing.s4) {
@@ -18,10 +19,11 @@ struct MemoryReviewView: View {
                 Picker("Show", selection: Bindable(store).scope) {
                     ForEach(MemoryReviewStore.Scope.allCases, id: \.self) { Text($0.rawValue).tag($0) }
                 }
-                .pickerStyle(.segmented).labelsHidden().frame(width: 200)
+                .pickerStyle(.segmented).labelsHidden().fixedSize().disabled(store.isWorking)
                 .onChange(of: store.scope) { Task { await store.start() } }
             }
-            Text(MemoryReviewCopy.intro(agentName: agentName)).foregroundStyle(theme.ink2).fixedSize(horizontal: false, vertical: true)
+            Text(store.scope == .expired ? "These facts have expired. They stay here until you renew or forget them." : MemoryReviewCopy.intro(agentName: agentName))
+                .foregroundStyle(theme.ink2).fixedSize(horizontal: false, vertical: true)
             if let message = store.error {
                 Text(message).foregroundStyle(theme.danger).fixedSize(horizontal: false, vertical: true)
                     .accessibilityLabel("Couldn't change this memory. \(message)")
@@ -45,6 +47,16 @@ struct MemoryReviewView: View {
         .frame(width: 560, alignment: .leading)
         .background(theme.surface)
         .task { await store.start() }
+        .task(id: store.nextExpiry) {
+            guard let until = store.nextExpiry else { return }
+            do { try await Task.sleep(for: .seconds(max(0, until.timeIntervalSinceNow))) } catch { return }
+            await store.start()
+        }
+        .sheet(item: $selected) { memory in
+            MemoryImpactSheet(memory: memory, client: store.client) { _ in
+                Task { await store.start() }
+            }
+        }
         .confirmationDialog("Confirm \(store.waitingCount) memories?", isPresented: $confirmingAll, titleVisibility: .visible) {
             Button("Confirm all") { Task { await store.confirmAllWaiting() } }
             // Return cancels.
@@ -61,6 +73,10 @@ struct MemoryReviewView: View {
                 Text("\(MemoryReviewCopy.source(m, agentName: agentName)) · \(m.kind)").font(HeronFont.sub).foregroundStyle(theme.ink3)
                 Spacer()
                 Text("\(store.remaining) left").font(HeronFont.sub).foregroundStyle(theme.ink3).monospacedDigit()
+            }
+            if let until = m.validUntil {
+                let last = until.addingTimeInterval(-1).formatted(date: .long, time: .omitted)
+                Text(store.scope == .expired ? "Expired after \(last)" : "Valid through \(last)").font(HeronFont.sub).foregroundStyle(theme.ink2)
             }
             if store.isEditing {
                 TextField("Memory", text: Bindable(store).draft, axis: .vertical).textFieldStyle(.roundedBorder)
@@ -90,10 +106,13 @@ struct MemoryReviewView: View {
             }
             if !store.isEditing {
                 HStack(spacing: Spacing.s2) {
-                    Button(m.confirmed ? "Keep" : "Confirm") { Task { await store.confirm() } }
-                        .buttonStyle(HButtonStyle(.primary)).disabled(store.isWorking)
-                    Button("Edit…") { store.beginEdit() }.buttonStyle(HButtonStyle(.secondary))
-                    Button("Forget") { Task { await store.forget() } }.buttonStyle(HButtonStyle(.danger)).disabled(store.isWorking)
+                    if store.scope != .expired {
+                        Button(m.confirmed ? "Keep" : "Confirm") { Task { await store.confirm() } }
+                            .buttonStyle(HButtonStyle(.primary)).disabled(store.isWorking)
+                        Button("Edit…") { store.beginEdit() }.buttonStyle(HButtonStyle(.secondary)).disabled(store.isWorking)
+                    }
+                    Button(store.scope == .expired ? "Renew or forget…" : (m.confirmed ? "End date or forget…" : "Forget…")) { selected = m }
+                        .buttonStyle(HButtonStyle(.secondary)).disabled(store.isWorking)
                     Spacer()
                     Button("Skip") { Task { await store.skip() } }.buttonStyle(HButtonStyle(.link))
                 }
@@ -108,7 +127,7 @@ struct MemoryReviewView: View {
 /// The review sheet's words. Public so tests check them directly.
 public enum MemoryReviewCopy {
     public static func intro(agentName: String) -> String {
-        "\(agentName) uses confirmed memories in every conversation. Ones it learned from email, documents or the web wait until you confirm them. Rewording one keeps the old wording, and keeps it waiting."
+        "\(agentName) uses confirmed memories when they are relevant. Facts from email, documents or the web wait for your approval. Editing one keeps the previous wording and leaves it waiting."
     }
 
     public static func confirmAllLabel(waiting: Int, outside: Int) -> String {

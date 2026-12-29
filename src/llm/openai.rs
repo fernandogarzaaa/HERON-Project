@@ -17,6 +17,7 @@ use std::time::Duration;
 
 pub struct HttpLlm {
     client: LazyClient,
+    use_for: super::retry::ModelUse,
     base_url: String,
     /// The settings the key is read from, on the first request. Reading it in
     /// `from_config` asked the macOS Keychain during startup, on the main thread,
@@ -38,11 +39,16 @@ fn host_is_gemini(base_url: &str) -> bool {
 
 impl HttpLlm {
     pub fn from_config(cfg: &Config) -> Result<Self> {
-        let client = super::retry::model_client(cfg.llm.request_timeout_secs);
+        Self::configured(cfg, super::retry::ModelUse::Standard)
+    }
+
+    pub(super) fn configured(cfg: &Config, use_for: super::retry::ModelUse) -> Result<Self> {
+        let client = super::retry::model_client(cfg.llm.request_timeout_secs, &cfg.llm.base_url);
         let mut models = vec![cfg.llm.model.clone()];
         models.extend(cfg.llm.fallback_models.iter().cloned());
         Ok(HttpLlm {
             client,
+            use_for,
             base_url: cfg.llm.base_url.trim_end_matches('/').to_string(),
             cfg: cfg.clone(),
             api_key: std::sync::OnceLock::new(),
@@ -53,7 +59,7 @@ impl HttpLlm {
         })
     }
 
-    fn key(&self) -> Option<&str> {
+    pub(super) fn key(&self) -> Option<&str> {
         self.api_key.get_or_init(|| self.cfg.api_key()).as_deref()
     }
 
@@ -116,7 +122,7 @@ impl HttpLlm {
         body
     }
 
-    async fn chat_once(&self, model: &str, req: &ChatRequest, on_delta: DeltaFn<'_>) -> Result<ChatResponse, CallError> {
+    async fn chat_once(&self, model: &str, req: &ChatRequest, on_delta: DeltaFn<'_>, acc: &mut StreamAccumulator) -> Result<(), CallError> {
         super::cut::clear();
         let body = self.chat_body(model, req);
         let request = self.post("/chat/completions").await.map_err(|e| CallError::retryable(e.to_string()))?;
@@ -135,7 +141,6 @@ impl HttpLlm {
 
         // Some servers ignore `stream` and answer with one plain JSON document instead of events.
         let plain_json = resp.headers().get("content-type").and_then(|v| v.to_str().ok()).map(|c| c.to_lowercase().contains("application/json")).unwrap_or(false);
-        let mut acc = StreamAccumulator::default();
         let mut stream = resp.bytes_stream();
         let mut buf: Vec<u8> = Vec::new();
         let cut_off = |acc: &StreamAccumulator, what: String| {
@@ -143,7 +148,7 @@ impl HttpLlm {
             if acc.is_empty() { CallError::retryable(what) } else { CallError::fatal(what, 0) }
         };
         while let Some(chunk) = stream.next().await {
-            let chunk = chunk.map_err(|e| cut_off(&acc, format!("stream interrupted: {e}")))?;
+            let chunk = chunk.map_err(|e| cut_off(acc, format!("stream interrupted: {e}")))?;
             buf.extend_from_slice(&chunk);
             if plain_json {
                 if buf.len() > MAX_PLAIN_BODY {
@@ -158,7 +163,7 @@ impl HttpLlm {
             }
             // A "line" that never ends is a broken or hostile server, not a reply: stop reading it.
             if buf.len() > MAX_EVENT_LINE {
-                return Err(cut_off(&acc, "the model's server sent a line too long to be a reply".into()));
+                return Err(cut_off(acc, "the model's server sent a line too long to be a reply".into()));
             }
         }
         if plain_json {
@@ -168,7 +173,7 @@ impl HttpLlm {
             let line = String::from_utf8_lossy(&buf).to_string();
             acc.feed_line(line.trim_end(), on_delta).map_err(|e| CallError::fatal(e.to_string(), 0))?;
         }
-        if acc.is_empty() {
+        if acc.is_empty() && !(self.use_for == super::retry::ModelUse::Comparison && acc.explicit_stop) {
             // Thinking arrived but no answer: asking again the same way would end the same way.
             if acc.thought() {
                 return Err(CallError::fatal("the model used its whole reply allowance on thinking and gave no answer. Raise max_tokens in Settings, or choose a model that thinks less".into(), 0));
@@ -180,13 +185,18 @@ impl HttpLlm {
         if !acc.is_complete() {
             return Err(CallError::fatal("the model's reply was cut off before it finished".into(), 0));
         }
-        Ok(acc.finish(model))
+        self.use_for.check_usage(acc.complete_usage())?;
+        Ok(())
     }
 }
 
 /// Assembles a streamed chat completion (SSE `data:` lines) into a single message.
 #[derive(Default)]
 pub struct StreamAccumulator {
+    reported: String,
+    have_input: bool,
+    have_output: bool,
+    comparison: bool,
     content: String,
     calls: Vec<ToolCall>,
     /// Gemini's signature for the call at each position.
@@ -197,6 +207,7 @@ pub struct StreamAccumulator {
     done: bool,
     /// The model sent its thinking (which is not shown or kept).
     reasoned: bool,
+    explicit_stop: bool,
 }
 
 impl StreamAccumulator {
@@ -233,13 +244,52 @@ impl StreamAccumulator {
             let text = err.get("message").and_then(|m| m.as_str()).map(|m| m.to_string()).unwrap_or_else(|| err.to_string());
             bail!("provider error: {}", crate::util::preview(&text, 400));
         }
-        if let Some(u) = v.get("usage").filter(|u| u.is_object()) {
-            self.usage.prompt_tokens = u["prompt_tokens"].as_u64().unwrap_or(0);
-            self.usage.completion_tokens = u["completion_tokens"].as_u64().unwrap_or(0);
-            // Part of the prompt that was charged at the lower cache price.
-            self.usage.cache_read_tokens = u["prompt_tokens_details"]["cached_tokens"].as_u64().unwrap_or(0).min(self.usage.prompt_tokens);
+        if let Some(reported) = v.get("model").and_then(|m| m.as_str()).filter(|m| !m.trim().is_empty()) {
+            let name = crate::spending::routes::identifier(reported);
+            if !self.reported.is_empty() && self.reported != name {
+                self.reported = "[unrecognized model]".into();
+            } else {
+                self.reported = name;
+            }
         }
-        let Some(choice) = v.get("choices").and_then(|c| c.get(0)) else { return Ok(()) };
+        let choice = v.get("choices").and_then(|c| c.get(0));
+        let mut usage = v.get("usage").filter(|u| u.is_object());
+        let terminal = choice.is_some_and(|c| c["finish_reason"].is_string() || c["message"].is_object());
+        let trailing_usage = choice.is_none() && (self.saw_any || self.explicit_stop);
+        if choice.is_some() && !terminal {
+            self.have_output = false;
+        }
+        if let Some(choice) = choice {
+            self.explicit_stop = choice["finish_reason"].as_str().is_some_and(|reason| !reason.is_empty());
+        }
+        if self.comparison && (choice.is_some() || usage.is_some()) {
+            self.usage = Usage::default();
+            self.have_input = false;
+            self.have_output = false;
+            let trailer = (self.saw_any || self.explicit_stop) && v["choices"].as_array().is_some_and(Vec::is_empty);
+            if !terminal && !trailer {
+                usage = None;
+            }
+        }
+        if let Some(u) = usage {
+            if let Some(input) = u["prompt_tokens"].as_u64() {
+                self.usage.prompt_tokens = input;
+                self.have_input = true;
+            }
+            if let Some(output) = u["completion_tokens"].as_u64() {
+                self.usage.completion_tokens = output;
+                self.have_output = terminal || trailing_usage;
+            }
+            // Part of the prompt that was charged at the lower cache price.
+            let details = &u["prompt_tokens_details"];
+            if let Some(read) = details["cached_tokens"].as_u64() {
+                self.usage.cache_read_tokens = read;
+            }
+            if let Some(written) = details["cache_write_tokens"].as_u64() {
+                self.usage.cache_creation_tokens = written;
+            }
+        }
+        let Some(choice) = choice else { return Ok(()) };
         // Non-streaming shape (some servers ignore `stream`): choices[0].message
         if choice.get("finish_reason").map(|f| !f.is_null()).unwrap_or(false) || choice.get("message").is_some() {
             self.done = true;
@@ -295,7 +345,20 @@ impl StreamAccumulator {
         Ok(())
     }
 
+    fn valid_cache(&self) -> bool {
+        self.usage.cache_read_tokens.checked_add(self.usage.cache_creation_tokens).is_some_and(|total| total <= self.usage.prompt_tokens)
+    }
+
+    fn complete_usage(&self) -> bool {
+        self.have_input && self.have_output && self.valid_cache()
+    }
+
     pub fn finish(mut self, model: &str) -> ChatResponse {
+        let complete = self.complete_usage();
+        if !self.valid_cache() {
+            self.usage.cache_read_tokens = 0;
+            self.usage.cache_creation_tokens = 0;
+        }
         // Ids first: a signature is kept by its call's id, and dropping a nameless call moves positions.
         for (i, c) in self.calls.iter_mut().enumerate() {
             if c.id.is_empty() {
@@ -307,6 +370,8 @@ impl StreamAccumulator {
         }
         let thinking = self.signatures.into_iter().filter_map(|(i, s)| self.calls.get(i).map(|c| super::ThinkingBlock::gemini(c.id.clone(), s))).collect();
         self.calls.retain(|c| !c.function.name.is_empty());
+        let tokens = super::meter::ReportedTokens { input: self.have_input, output: self.have_output };
+        super::meter::received(&self.reported, tokens, complete);
         ChatResponse {
             message: Message {
                 role: "assistant".into(),
@@ -318,7 +383,7 @@ impl StreamAccumulator {
                 images: vec![],
             },
             usage: self.usage,
-            model: model.to_string(),
+            model: if self.reported.is_empty() { model.to_string() } else { self.reported },
         }
     }
 }
@@ -327,6 +392,7 @@ impl StreamAccumulator {
 impl Llm for HttpLlm {
     async fn chat(&self, req: ChatRequest, on_delta: DeltaFn<'_>) -> Result<ChatResponse> {
         // With no key this provider can only refuse: say so now, not after the retries.
+        crate::model_policy::check_client(self)?;
         if self.key().is_none() {
             if let Some(said) = super::explain::no_key(&self.base_url) {
                 return Err(anyhow!(said));
@@ -347,12 +413,16 @@ impl Llm for HttpLlm {
         for (index, model) in models.iter().enumerate() {
             let max_retries = super::standby::retries(self.max_retries);
             for attempt in 0..=max_retries {
-                if index != 0 || attempt != 0 {
-                    super::before_retry(model)?;
-                }
-                match self.chat_once(model, &req, &forward).await {
-                    Ok(r) => return Ok(r),
+                super::meter::starting(model, index != 0 || attempt != 0)?;
+                let mut acc = StreamAccumulator {
+                    comparison: self.use_for == super::retry::ModelUse::Comparison,
+                    ..Default::default()
+                };
+                match self.chat_once(model, &req, &forward, &mut acc).await {
+                    Ok(()) => return Ok(acc.finish(self.use_for.missing_identity(model))),
                     Err(e) => {
+                        let terminal = self.use_for == super::retry::ModelUse::Standard && acc.explicit_stop;
+                        super::meter::failed(terminal.then(|| acc.finish(model)))?;
                         last_err = format!("[{model}] {}", e.msg);
                         // Auth errors will fail identically on every model: stop immediately.
                         if e.status == 401 || e.status == 403 {
@@ -375,6 +445,7 @@ impl Llm for HttpLlm {
     }
 
     async fn embed(&self, texts: &[String]) -> Result<Vec<Vec<f32>>> {
+        crate::model_policy::check_client(self)?;
         if self.embedding_model.is_empty() {
             bail!("no embedding model configured");
         }
@@ -402,6 +473,23 @@ impl Llm for HttpLlm {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn comparison_never_substitutes_the_request_for_a_missing_or_conflicting_identity() {
+        let fallback = crate::llm::retry::ModelUse::Comparison.missing_identity("trial");
+        for (ids, expected) in [
+            (vec![], "[unrecognized model]"),
+            (vec!["trial"], "trial"),
+            (vec!["shift"], "shift"),
+            (vec!["trial", "shift", "trial"], "[unrecognized model]"),
+        ] {
+            let mut stream = StreamAccumulator::default();
+            for id in ids {
+                stream.feed_value(&json!({"model":id,"choices":[{"delta":{"content":"ok"}}]}), &|_| {}).unwrap();
+            }
+            assert_eq!(stream.finish(fallback).model, expected);
+        }
+    }
+
     use super::*;
     use crate::llm::ThinkingBlock;
 
@@ -417,6 +505,34 @@ mod tests {
         assert!(!llm.client.initialized());
         assert!(llm.embed(&["offline".into()]).await.is_err());
         assert!(!llm.client.initialized());
+    }
+
+    #[tokio::test]
+    async fn normal_paid_transport_does_not_forward_a_request_after_a_redirect() -> Result<()> {
+        use axum::{http::StatusCode, response::Redirect, routing::{any, post}, Router};
+        use std::sync::{Arc, atomic::{AtomicUsize, Ordering}};
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+        let endpoint = format!("http://{}", listener.local_addr()?);
+        let forwarded = Arc::new(AtomicUsize::new(0));
+        let calls = forwarded.clone();
+        let router = Router::new()
+            .route("/temporary", post(|| async { Redirect::temporary("/other") }))
+            .route("/permanent", post(|| async { Redirect::permanent("/other") }))
+            .route("/other", any(move || async move {
+                calls.fetch_add(1, Ordering::SeqCst);
+                StatusCode::OK
+            }));
+        let serving = tokio::spawn(async move { axum::serve(listener, router).await });
+        let model = http_llm("https://models.invalid/v1");
+        let client = model.client.get().await?;
+        for (path, status) in [("temporary", StatusCode::TEMPORARY_REDIRECT), ("permanent", StatusCode::PERMANENT_REDIRECT)] {
+            let response = client.post(format!("{endpoint}/{path}")).body("synthetic input").send().await?;
+            assert_eq!(response.status(), status);
+        }
+        assert_eq!(forwarded.load(Ordering::SeqCst), 0);
+        serving.abort();
+        Ok(())
     }
 
     #[tokio::test]
@@ -556,6 +672,17 @@ mod tests {
         let r = whole.finish("m");
         assert_eq!(r.message.content.as_deref(), Some("All at once."));
         assert_eq!(r.usage.completion_tokens, 4);
+    }
+
+    #[test]
+    fn cached_reads_and_writes_are_subsets_of_prompt_usage_even_across_repeated_chunks() {
+        let mut acc = StreamAccumulator::default();
+        let data = json!({"usage": {"prompt_tokens": 800, "completion_tokens": 100,
+            "prompt_tokens_details": {"cached_tokens": 300, "cache_write_tokens": 400}}});
+        acc.feed_value(&data, &|_| {}).unwrap();
+        acc.feed_value(&data, &|_| {}).unwrap();
+        let usage = acc.finish("m").usage;
+        assert_eq!(usage, Usage { prompt_tokens: 800, completion_tokens: 100, cache_read_tokens: 300, cache_creation_tokens: 400 });
     }
 
     #[test]

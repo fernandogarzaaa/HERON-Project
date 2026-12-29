@@ -1,14 +1,15 @@
 //! Memories, embeddings, and history.
 
 use super::*;
+use super::memory_lifecycle::{EXPIRED, rotate_revision};
 
 pub(super) fn page_sql() -> String {
-    format!("SELECT {MEM_COLS} FROM memories WHERE invalid_at IS NULL AND (?1 IS NULL OR kind=?1) AND (?2 IS NULL OR confirmed=?2) ORDER BY importance DESC, updated_at DESC, id LIMIT ?3")
+    format!("SELECT {MEM_COLS} FROM memories WHERE invalid_at IS NULL AND id NOT IN ({EXPIRED}) AND (?1 IS NULL OR kind=?1) AND (?2 IS NULL OR confirmed=?2) ORDER BY importance DESC, updated_at DESC, id LIMIT ?3")
 }
 
 pub(super) fn confirmed_sql(kinds: usize, limit: usize) -> String {
     let marks = vec!["?"; kinds].join(",");
-    format!("SELECT {MEM_COLS} FROM memories WHERE invalid_at IS NULL AND confirmed=1 AND kind IN ({marks}) ORDER BY importance DESC, updated_at DESC, id LIMIT {}", limit as i64)
+    format!("SELECT {MEM_COLS} FROM memories WHERE invalid_at IS NULL AND id NOT IN ({EXPIRED}) AND confirmed=1 AND kind IN ({marks}) ORDER BY importance DESC, updated_at DESC, id LIMIT {}", limit as i64)
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -25,6 +26,10 @@ pub struct MemoryItem {
     pub source: String,
     /// False for facts taken from outside material that the user has not vouched for yet.
     pub confirmed: bool,
+    #[serde(skip)]
+    pub(crate) valid_until: Option<i64>,
+    #[serde(skip)]
+    pub(super) nonce: String,
     /// Whether `source` is outside content, by the core's own rule ([`crate::memory::is_outside`]).
     pub outside: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -39,7 +44,16 @@ pub struct MemoryItem {
 pub struct ForgottenMemory {
     ids: Vec<i64>,
     columns: Vec<String>,
+    deadlines: Vec<(i64, i64)>,
+    removed: Vec<String>,
+    correction: Option<ForgottenCorrection>,
     rows: Vec<Vec<rusqlite::types::Value>>,
+}
+
+struct ForgottenCorrection {
+    waiting: i64,
+    target: i64,
+    revision: String,
 }
 
 impl Store {
@@ -53,7 +67,12 @@ impl Store {
     pub(crate) fn cached_embeddings(&self, embedder: &str, confirmed: Option<bool>, dims: usize, generation: u64) -> Option<EmbeddingSnapshot> {
         let cache = self.embed_cache.lock().unwrap_or_else(|e| e.into_inner());
         let slot = cache.get(&Self::embed_key(embedder, confirmed, dims))?;
-        if slot.generation == generation { Some(slot.rows.clone()) } else { None }
+        if slot.generation != generation {
+            return None;
+        }
+        let rows = slot.rows.clone();
+        drop(cache);
+        self.without_expired(rows)
     }
 
 
@@ -134,10 +153,13 @@ impl Store {
     #[allow(clippy::too_many_arguments)]
     pub fn update_memory(&self, id: i64, content: &str, tags: &str, importance: f64, embedding: Option<&[u8]>, confirmed: bool, embedder: &str) -> Result<()> {
         let db = self.db();
-        db.execute(
-            "UPDATE memories SET content=?, tags=?, importance=?, embedding=?, confirmed=?, embedder=?, updated_at=? WHERE id=?",
+        let changed = db.execute(
+            &format!("UPDATE memories SET content=?, tags=?, importance=?, embedding=?, confirmed=?, embedder=?, updated_at=? WHERE id=? AND invalid_at IS NULL AND id NOT IN ({EXPIRED})"),
             params![content, tags, importance, embedding, confirmed as i64, embedder, now_ts(), id],
         )?;
+        if changed == 0 {
+            bail!("This memory changed. Reload and try again.");
+        }
         self.note_memory_ids(&db, &[id]);
         Ok(())
     }
@@ -146,7 +168,7 @@ impl Store {
     /// Current facts whose vector was made by a different embedder than `embedder` (or is missing).
     pub fn memories_to_reindex(&self, embedder: &str, limit: usize) -> Result<Vec<(i64, String)>> {
         let db = self.read();
-        let mut st = db.prepare("SELECT id, content FROM memories WHERE invalid_at IS NULL AND (embedding IS NULL OR embedder<>?) ORDER BY id LIMIT ?")?;
+        let mut st = db.prepare(&format!("SELECT id, content FROM memories WHERE invalid_at IS NULL AND id NOT IN ({EXPIRED}) AND (embedding IS NULL OR embedder<>?) ORDER BY id LIMIT ?"))?;
         let v = st.query_map(params![embedder, limit as i64], |r| Ok((r.get(0)?, r.get(1)?)))?.collect::<rusqlite::Result<_>>()?;
         Ok(v)
     }
@@ -172,10 +194,17 @@ impl Store {
 
     /// Retire a fact in favour of a newer one.
     pub fn supersede_memory(&self, old_id: i64, new_id: i64) -> Result<()> {
-        let db = self.db();
-        db.execute("UPDATE memories SET invalid_at=?, superseded_by=? WHERE id=? AND invalid_at IS NULL", params![now_ts(), new_id, old_id])?;
-        self.note_memory_ids(&db, &[old_id]);
-        self.settle_correction(&db, old_id, new_id)
+        self.transact_memories(|tx| {
+            let changed = tx.execute(
+                "UPDATE memories SET invalid_at=?1, superseded_by=?2 WHERE id=?3 AND id<>?2 AND invalid_at IS NULL
+                 AND EXISTS(SELECT 1 FROM memories WHERE id=?2 AND invalid_at IS NULL)",
+                params![now_ts(), new_id, old_id],
+            )?;
+            if changed == 0 {
+                return Ok(((), Vec::new()));
+            }
+            Ok(((), Self::settle_correction(tx, old_id, new_id)?))
+        })
     }
 
 
@@ -183,19 +212,27 @@ impl Store {
     /// user confirms the new one.
     pub fn set_correction(&self, waiting_id: i64, corrects_id: i64) -> Result<()> {
         // The times say which rows were meant, should an id ever be used again.
-        self.db().execute(
-            "INSERT OR REPLACE INTO kv(k,v) SELECT 'corrects:' || w.id, c.id || ':' || c.created_at || ':' || w.created_at FROM memories w, memories c
-             WHERE w.id=?1 AND c.id=?2 AND w.confirmed=0 AND c.confirmed=1 AND c.invalid_at IS NULL",
-            [waiting_id, corrects_id],
-        )?;
+        Self::link_correction(&self.db(), waiting_id, corrects_id)?;
         Ok(())
+    }
+
+    fn link_correction(db: &Connection, waiting: i64, target: i64) -> Result<usize> {
+        Ok(db.execute(
+            "INSERT OR REPLACE INTO kv(k,v) SELECT 'corrects:' || w.id, c.id || ':' || c.created_at || ':' || w.created_at
+             FROM memories w, memories c WHERE w.id=?1 AND c.id=?2 AND w.confirmed=0 AND c.confirmed=1
+             AND w.invalid_at IS NULL AND c.invalid_at IS NULL",
+            [waiting, target],
+        )?)
     }
 
 
     /// The confirmed memory that confirming `waiting_id` would replace, if it is still current.
     pub fn correction_of(&self, waiting_id: i64) -> Result<Option<MemoryItem>> {
-        let target = Self::correction_target(&self.read(), waiting_id)?;
-        target.map_or(Ok(None), |id| self.get_memory(id))
+        let Some(target) = Self::correction_target(&self.read(), waiting_id)? else { return Ok(None) };
+        if self.get_memory(waiting_id)?.is_none() {
+            return Ok(None);
+        }
+        self.get_memory(target)
     }
 
 
@@ -213,20 +250,50 @@ impl Store {
 
     /// `now` holds what the waiting memory `was` said (the same row, or the one that took its place). Once
     /// it is confirmed, the memory it corrects is retired. Until then the link goes with it.
-    fn settle_correction(&self, db: &Connection, was: i64, now: i64) -> Result<()> {
-        let Some(target) = Self::correction_target(db, was)?.filter(|t| *t != now) else { return Ok(()) };
-        db.execute(
-            "INSERT OR REPLACE INTO kv(k,v) SELECT 'corrects:' || w.id, c.id || ':' || c.created_at || ':' || w.created_at FROM memories w, memories c WHERE w.id=?1 AND c.id=?2 AND w.confirmed=0",
-            [now, target],
-        )?;
-        let retired = db.execute("UPDATE memories SET invalid_at=?1, superseded_by=?2 WHERE id=?3 AND (SELECT confirmed FROM memories WHERE id=?2)=1", params![now_ts(), now, target])? > 0;
-        if retired || was != now {
+    fn settle_correction(db: &Connection, was: i64, now: i64) -> Result<Vec<i64>> {
+        let mut retired = Vec::new();
+        if was != now {
+            memory_lifecycle::inherit_deadline(db, was, now)?;
+            retired.push(was);
+        }
+        if let Some(target) = Self::correction_target(db, was)?.filter(|t| *t != now) {
+            let accepted = db.execute(
+                "UPDATE memories SET invalid_at=?1, superseded_by=?2 WHERE id=?3
+                 AND (SELECT confirmed FROM memories WHERE id=?2)=1", params![now_ts(), now, target],
+            )?;
+            if accepted == 1 {
+                memory_lifecycle::inherit_deadline(db, target, now)?;
+                retired.push(target);
+            } else {
+                Self::link_correction(db, now, target)?;
+            }
             db.execute("DELETE FROM kv WHERE k='corrects:' || ?1", [was])?;
         }
-        if retired {
-            self.note_memory_ids(db, &[target]);
+        let mut affected = Self::retire_corrections(db, &retired)?;
+        affected.extend(retired);
+        affected.push(now);
+        Ok(affected)
+    }
+
+    fn retire_corrections(db: &Connection, targets: &[i64]) -> Result<Vec<i64>> {
+        if targets.is_empty() {
+            return Ok(Vec::new());
         }
-        Ok(())
+        let removed = serde_json::to_string(targets)?;
+        let retired = db.prepare(
+            "UPDATE memories SET invalid_at=coalesce(invalid_at, ?1) WHERE id IN (
+                SELECT w.id FROM kv link
+                JOIN memories w ON w.id=CAST(substr(link.k,10) AS INTEGER)
+                JOIN memories c ON c.id=CAST(link.v AS INTEGER)
+                WHERE link.k GLOB 'corrects:*' AND link.k='corrects:' || w.id
+                  AND c.id IN (SELECT value FROM json_each(?2)) AND w.confirmed=0
+                  AND link.v=c.id || ':' || c.created_at || ':' || w.created_at
+            ) RETURNING id",
+        )?.query_map(params![now_ts(), removed], |row| row.get(0))?.collect::<rusqlite::Result<Vec<i64>>>()?;
+        db.execute("DELETE FROM kv WHERE k GLOB 'corrects:*' AND
+            CAST(v AS INTEGER) IN (SELECT value FROM json_each(?1))", [&removed])?;
+        Self::scrub_proposal_text(db, &retired)?;
+        Ok(retired)
     }
 
 
@@ -242,23 +309,28 @@ impl Store {
             params![kind, content, tags, importance, source, now, now, embedding, confirmed as i64, embedder],
         )?;
         let new_id = tx.last_insert_rowid();
-        let retired = tx.execute("UPDATE memories SET invalid_at=?, superseded_by=? WHERE id=? AND invalid_at IS NULL", params![now, new_id, old_id])?;
+        let retired = tx.execute(&format!(
+            "UPDATE memories SET invalid_at=?, superseded_by=? WHERE id=? AND invalid_at IS NULL AND id NOT IN ({EXPIRED})"
+        ), params![now, new_id, old_id])?;
         if retired == 0 {
             return Err(anyhow::anyhow!("This memory changed; reload and try again."));
         }
-        self.settle_correction(&tx, old_id, new_id)?;
+        let affected = Self::settle_correction(&tx, old_id, new_id)?;
         tx.commit()?;
-        self.note_memory_ids(&db, &[old_id, new_id]);
+        self.note_memory_ids(&db, &affected);
         Ok(new_id)
     }
 
 
     /// Retire a fact the owner removed, without naming a replacement.
     pub fn retire_memory(&self, id: i64) -> Result<()> {
-        let db = self.db();
-        db.execute("UPDATE memories SET invalid_at=? WHERE id=? AND invalid_at IS NULL", params![now_ts(), id])?;
-        self.note_memory_ids(&db, &[id]);
-        Ok(())
+        self.transact_memories(|tx| {
+            tx.execute("UPDATE memories SET invalid_at=? WHERE id=? AND invalid_at IS NULL", params![now_ts(), id])?;
+            tx.execute("DELETE FROM kv WHERE k='corrects:' || ?1", [id])?;
+            let mut affected = Self::retire_corrections(tx, &[id])?;
+            affected.push(id);
+            Ok(((), affected))
+        })
     }
 
 
@@ -266,12 +338,12 @@ impl Store {
     pub fn memory_history(&self, id: i64) -> Result<Vec<String>> {
         let db = self.read();
         let mut out = vec![];
-        if db.query_row("SELECT COUNT(*) FROM memories WHERE id=?", [id], |r| r.get::<_, i64>(0))? == 0 {
+        if db.query_row(&format!("SELECT COUNT(*) FROM memories WHERE id=? AND id NOT IN ({EXPIRED})"), [id], |r| r.get::<_, i64>(0))? == 0 {
             return Ok(out);
         }
         let mut cur = id;
         for _ in 0..20 {
-            let prev: Option<(i64, String)> = db.query_row("SELECT id, content FROM memories WHERE superseded_by=? ORDER BY id DESC LIMIT 1", [cur], |r| Ok((r.get(0)?, r.get(1)?))).optional()?;
+            let prev: Option<(i64, String)> = db.query_row(&format!("SELECT id, content FROM memories WHERE superseded_by=? AND id NOT IN ({EXPIRED}) ORDER BY id DESC LIMIT 1"), [cur], |r| Ok((r.get(0)?, r.get(1)?))).optional()?;
             match prev {
                 Some((pid, content)) => {
                     out.push(content);
@@ -300,13 +372,13 @@ impl Store {
     pub fn confirm_memory(&self, id: i64) -> Result<bool> {
         let mut db = self.db();
         let tx = db.transaction()?;
-        let changed = tx.execute("UPDATE memories SET confirmed=1, importance=MAX(importance, 0.7) WHERE id=? AND invalid_at IS NULL", [id])? > 0;
+        let changed = tx.execute(&format!("UPDATE memories SET confirmed=1, importance=MAX(importance, 0.7) WHERE id=? AND invalid_at IS NULL AND id NOT IN ({EXPIRED})"), [id])? > 0;
         if !changed {
             return Ok(false);
         }
-        self.settle_correction(&tx, id, id)?;
+        let affected = Self::settle_correction(&tx, id, id)?;
         tx.commit()?;
-        self.note_memory_ids(&db, &[id]);
+        self.note_memory_ids(&db, &affected);
         Ok(true)
     }
 
@@ -319,6 +391,22 @@ impl Store {
 
     /// Keep the decision, but erase the forgotten wording before its row id can be reused.
     pub(super) fn forget_proposal_members(db: &Connection, ids: &[i64]) -> Result<()> {
+        if ids.is_empty() {
+            return Ok(());
+        }
+        let mut affected = Self::retire_corrections(db, ids)?;
+        affected.extend_from_slice(ids);
+        let removed = serde_json::to_string(&affected)?;
+        db.execute("UPDATE kv SET v='forgotten' WHERE k GLOB 'evolution-memory:*' AND
+            CAST(v AS INTEGER) IN (SELECT value FROM json_each(?1))", [&removed])?;
+        for id in &affected {
+            db.execute("DELETE FROM kv WHERE k IN ('memory_until:' || ?1, 'corrects:' || ?1)", [id])?;
+            rotate_revision(db, *id)?;
+        }
+        Self::scrub_proposal_text(db, ids)
+    }
+
+    fn scrub_proposal_text(db: &Connection, ids: &[i64]) -> Result<()> {
         if ids.is_empty() {
             return Ok(());
         }
@@ -337,9 +425,20 @@ impl Store {
 
     /// As `delete_memory`, handing back what was deleted so it can be put back. None when there was nothing.
     pub fn forget_memory(&self, id: i64) -> Result<Option<ForgottenMemory>> {
+        self.forget_memory_checked(id, None)
+    }
+
+    pub(crate) fn forget_memory_checked(&self, id: i64, revision: Option<&str>) -> Result<Option<ForgottenMemory>> {
         let mut db = self.db();
-        let tx = db.transaction()?;
-        let mut st = tx.prepare("WITH RECURSIVE chain(id) AS (SELECT id FROM memories WHERE id=?1 UNION SELECT m.id FROM memories m JOIN chain c ON m.superseded_by=c.id) SELECT id FROM chain")?;
+        let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        if let Some(revision) = revision {
+            if memory_lifecycle::impact(&tx, id)?.is_none_or(|impact| impact.revision != revision) {
+                return Ok(None);
+            }
+        } else if tx.query_row(&format!("SELECT ?1 IN ({EXPIRED})"), [id], |r| r.get::<_, bool>(0))? {
+            return Ok(None);
+        }
+        let mut st = tx.prepare(&format!("{} SELECT id FROM chain", memory_lifecycle::CHAIN))?;
         let ids: Vec<i64> = st.query_map([id], |row| row.get(0))?.collect::<rusqlite::Result<_>>()?;
         drop(st);
         let marks = vec!["?"; ids.len()].join(",");
@@ -349,20 +448,25 @@ impl Store {
             .query_map(rusqlite::params_from_iter(&ids), |row| (0..columns.len()).map(|i| row.get(i)).collect::<rusqlite::Result<Vec<rusqlite::types::Value>>>())?
             .collect::<rusqlite::Result<Vec<_>>>()?;
         drop(st);
-        let changed = tx.execute(
-            "WITH RECURSIVE chain(id) AS (SELECT id FROM memories WHERE id=?1 UNION SELECT m.id FROM memories m JOIN chain c ON m.superseded_by=c.id)
-             DELETE FROM memories WHERE id IN (SELECT id FROM chain)",
-            [id],
-        )? > 0;
+        let deadlines = tx.prepare(&format!("SELECT id, CAST(v AS INTEGER) FROM memories JOIN kv ON k='memory_until:' || id WHERE id IN ({marks})"))?
+            .query_map(rusqlite::params_from_iter(&ids), |row| Ok((row.get(0)?, row.get(1)?)))?
+            .collect::<rusqlite::Result<_>>()?;
+        let correction = if let Some(target) = Self::correction_target(&tx, id)? {
+            let original = tx.query_row(&format!("SELECT {MEM_COLS} FROM memories WHERE id=?"), [target], row_to_memory)?;
+            Some(ForgottenCorrection { waiting: id, target, revision: original.policy_revision() })
+        } else {
+            None
+        };
         Self::forget_proposal_members(&tx, &ids)?;
-        for id in &ids {
-            tx.execute("DELETE FROM kv WHERE k='corrects:' || ?1", [id])?;
-        }
+        let removed = ids.iter().map(|id| tx.query_row("SELECT v FROM kv WHERE k='memory_revision:' || ?1",
+            [id], |r| r.get(0))).collect::<rusqlite::Result<_>>()?;
+        let changed = tx.execute(&format!("DELETE FROM memories WHERE id IN ({marks})"), rusqlite::params_from_iter(&ids))? > 0;
         tx.commit()?;
         if changed {
-            self.note_memory_ids(&db, &ids);
+            self.clear_embed_cache();
+            self.hash_cache.lock().unwrap_or_else(|e| e.into_inner()).clear();
         }
-        Ok(changed.then_some(ForgottenMemory { ids, columns, rows }))
+        Ok(changed.then_some(ForgottenMemory { ids, columns, rows, deadlines, removed, correction }))
     }
 
 
@@ -376,9 +480,33 @@ impl Store {
         if taken > 0 {
             return Ok(false);
         }
+        for (id, nonce) in gone.ids.iter().zip(&gone.removed) {
+            let matches: bool = tx.query_row("SELECT EXISTS(SELECT 1 FROM kv WHERE k='memory_revision:' || ?1 AND v=?2)",
+                params![id, nonce], |r| r.get(0))?;
+            if !matches {
+                return Ok(false);
+            }
+        }
         let marks = vec!["?"; gone.columns.len()].join(",");
         for row in &gone.rows {
             tx.execute(&format!("INSERT INTO memories({}) VALUES ({marks})", gone.columns.join(",")), rusqlite::params_from_iter(row))?;
+        }
+        for (id, until) in &gone.deadlines {
+            tx.execute("INSERT OR REPLACE INTO kv(k,v) VALUES('memory_until:' || ?1,?2)", [id, until])?;
+        }
+        if let Some(link) = &gone.correction {
+            let target = tx.query_row(
+                &format!("SELECT {MEM_COLS} FROM memories WHERE id=? AND invalid_at IS NULL AND confirmed=1"),
+                [link.target], row_to_memory,
+            ).optional()?;
+            let Some(item) = target else { return Ok(false) };
+            if item.valid_until.is_some_and(|at| at <= now_ts()) || item.policy_revision() != link.revision
+                || Self::link_correction(&tx, link.waiting, link.target)? != 1 {
+                return Ok(false);
+            }
+        }
+        for id in &gone.ids {
+            rotate_revision(&tx, *id)?;
         }
         tx.commit()?;
         self.note_memory_ids(&db, &gone.ids);
@@ -387,7 +515,7 @@ impl Store {
 
 
     pub fn get_memory(&self, id: i64) -> Result<Option<MemoryItem>> {
-        Ok(self.read().query_row(&format!("SELECT {MEM_COLS} FROM memories WHERE id=? AND invalid_at IS NULL"), [id], row_to_memory).optional()?)
+        Ok(self.read().query_row(&format!("SELECT {MEM_COLS} FROM memories WHERE id=? AND invalid_at IS NULL AND id NOT IN ({EXPIRED})"), [id], row_to_memory).optional()?)
     }
 
 
@@ -425,7 +553,7 @@ impl Store {
     /// As `memory_embeddings`, keeping only confirmed (`Some(true)`) or only unconfirmed (`Some(false)`) facts.
     pub fn memory_embeddings_where(&self, embedder: &str, confirmed: Option<bool>) -> Result<Vec<(i64, Vec<u8>)>> {
         let db = self.read();
-        let mut st = db.prepare("SELECT id, embedding FROM memories WHERE embedding IS NOT NULL AND invalid_at IS NULL AND embedder=?1 AND (?2 IS NULL OR confirmed=?2)")?;
+        let mut st = db.prepare(&format!("SELECT id, embedding FROM memories WHERE embedding IS NOT NULL AND invalid_at IS NULL AND id NOT IN ({EXPIRED}) AND embedder=?1 AND (?2 IS NULL OR confirmed=?2)"))?;
         let v = st.query_map(params![embedder, confirmed.map(|c| c as i64)], |r| Ok((r.get(0)?, r.get(1)?)))?.collect::<rusqlite::Result<_>>()?;
         Ok(v)
     }
@@ -442,7 +570,7 @@ impl Store {
     pub fn fts_memories_where(&self, match_expr: &str, limit: usize, confirmed: Option<bool>) -> Result<Vec<i64>> {
         let db = self.read();
         let mut st = db.prepare(
-            "SELECT f.rowid FROM memories_fts f JOIN memories m ON m.id=f.rowid WHERE memories_fts MATCH ?1 AND m.invalid_at IS NULL AND (?3 IS NULL OR m.confirmed=?3) ORDER BY bm25(memories_fts) LIMIT ?2",
+            &format!("SELECT f.rowid FROM memories_fts f JOIN memories m ON m.id=f.rowid WHERE memories_fts MATCH ?1 AND m.invalid_at IS NULL AND m.id NOT IN ({EXPIRED}) AND (?3 IS NULL OR m.confirmed=?3) ORDER BY bm25(memories_fts) LIMIT ?2"),
         )?;
         let v = st.query_map(params![match_expr, limit as i64, confirmed.map(|c| c as i64)], |r| r.get(0))?.collect::<rusqlite::Result<_>>()?;
         Ok(v)
@@ -459,18 +587,18 @@ impl Store {
 
 
     pub fn memory_count(&self) -> i64 {
-        self.read().query_row("SELECT COUNT(*) FROM memories WHERE invalid_at IS NULL", [], |r| r.get(0)).unwrap_or(0)
+        self.read().query_row(&format!("SELECT COUNT(*) FROM memories WHERE invalid_at IS NULL AND id NOT IN ({EXPIRED})"), [], |r| r.get(0)).unwrap_or(0)
     }
 
 
     pub fn unconfirmed_memory_count(&self) -> i64 {
-        self.read().query_row("SELECT COUNT(*) FROM memories WHERE confirmed=0 AND invalid_at IS NULL", [], |r| r.get(0)).unwrap_or(0)
+        self.read().query_row(&format!("SELECT COUNT(*) FROM memories WHERE confirmed=0 AND invalid_at IS NULL AND id NOT IN ({EXPIRED})"), [], |r| r.get(0)).unwrap_or(0)
     }
 
 
     pub fn memories_by_source(&self, source: &str, limit: usize) -> Result<Vec<MemoryItem>> {
         let db = self.read();
-        let mut st = db.prepare(&format!("SELECT {MEM_COLS} FROM memories WHERE source=? AND invalid_at IS NULL ORDER BY updated_at DESC LIMIT ?"))?;
+        let mut st = db.prepare(&format!("SELECT {MEM_COLS} FROM memories WHERE source=? AND invalid_at IS NULL AND id NOT IN ({EXPIRED}) ORDER BY updated_at DESC LIMIT ?"))?;
         let v = st.query_map(params![source, limit as i64], row_to_memory)?.collect::<rusqlite::Result<_>>()?;
         Ok(v)
     }
@@ -502,12 +630,14 @@ impl Store {
                 tx.execute("UPDATE memories SET superseded_by=? WHERE id=?", params![successor, id])?;
             }
         }
-        let deleted = tx.execute("DELETE FROM memories WHERE source=?", [source])?;
-        let mut touched: Vec<i64> = next.into_keys().collect();
+        let touched: Vec<i64> = next.into_keys().collect();
         Self::forget_proposal_members(&tx, &touched)?;
+        let deleted = tx.execute("DELETE FROM memories WHERE source=?", [source])?;
         tx.commit()?;
-        touched.extend(revived);
-        self.note_memory_ids(&db, &touched);
+        if deleted > 0 || !revived.is_empty() {
+            self.clear_embed_cache();
+            self.hash_cache.lock().unwrap_or_else(|e| e.into_inner()).clear();
+        }
         Ok(deleted)
     }
 

@@ -141,6 +141,17 @@ impl Index {
         Ok(self.db.query_row("SELECT stamp FROM files WHERE path=?", [path], |r| r.get(0)).optional()?)
     }
 
+    pub(super) fn matches_passage(&self, expected: &Hit, stamp: &str) -> Result<bool> {
+        let current = self.db.query_row(
+            "SELECT f.path, f.folder, f.name, p.number, p.place, p.heading, p.body
+             FROM files f JOIN passages p ON p.file=f.id
+             WHERE f.path=? AND p.number=? AND f.stamp=?",
+            params![expected.path, expected.number as i64, stamp],
+            hit,
+        ).optional()?;
+        Ok(current.as_ref() == Some(expected))
+    }
+
     /// Put a file's passages in place of what the index had for it.
     pub fn put(&mut self, folder: &str, path: &str, name: &str, stamp: &str, passages: &[Passage]) -> Result<()> {
         let tx = self.db.transaction()?;
@@ -283,7 +294,12 @@ impl Index {
     pub fn mark(&mut self, session: &str, hit: &Hit) -> Result<i64> {
         let tx = self.db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
         let same: Option<i64> = tx
-            .query_row("SELECT mark FROM shown WHERE session=? AND path=? AND number=? AND quote=?", params![session, hit.path, hit.number as i64, hit.text], |r| r.get(0))
+            .query_row(
+                "SELECT mark FROM shown WHERE session=? AND path=? AND folder=? AND name=?
+                 AND number=? AND place=? AND heading=? AND quote=?",
+                params![session, hit.path, hit.folder, hit.name, hit.number as i64, hit.place, hit.heading, hit.text],
+                |r| r.get(0),
+            )
             .optional()?;
         if let Some(mark) = same {
             return Ok(mark);

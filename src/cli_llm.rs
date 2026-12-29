@@ -2397,6 +2397,7 @@ pub fn override_for_provider<'a>(spec_id: &str, selected: &str, cli_command: &'a
 #[async_trait]
 impl Llm for CliLlm {
     async fn chat(&self, req: ChatRequest, on_delta: DeltaFn<'_>) -> Result<ChatResponse> {
+        crate::model_policy::check_client(self)?;
         refuses_images(self.spec.id, &req)?;
         let result = self.turn(req, on_delta).await;
         if result.is_err() {

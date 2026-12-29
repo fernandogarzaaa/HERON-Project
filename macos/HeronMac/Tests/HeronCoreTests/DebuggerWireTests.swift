@@ -2,6 +2,49 @@ import XCTest
 @testable import HeronInspector
 
 final class DebuggerWireTests: XCTestCase {
+    func testRunBillCountsCacheWritesAndReadsOnceAndKeepsRetryUncertainty() throws {
+        let json = """
+        {"id":"turn:bill","otel_trace_id":"abc","session_id":"s","title":"","status":"done",
+         "started_ms":10,"ended_ms":40,"input_tokens":103000,"output_tokens":500,"span_count":0,"step_count":0,
+         "steps":[],"spans":[],
+         "model_attempts":[
+          {"provider":"first","requested":"model","elapsed_ms":6,"status":"failed"},
+          {"provider":"next","requested":"fallback","reported":"provider-snapshot","billable":"provider-snapshot",
+           "usage":{"prompt_tokens":103000,"completion_tokens":500,"cache_creation_tokens":2000,"cache_read_tokens":100000},
+           "elapsed_ms":23,"status":"priced","estimate_micros":44000}
+         ]}
+        """
+        var run = try DebuggerWire.run(Data(json.utf8))
+        let bill = ModelBill(run)
+        XCTAssertEqual(bill.attempts.count, 2)
+        let answer = try XCTUnwrap(bill.attempts.last)
+        XCTAssertEqual(answer.freshTokens, 1000)
+        XCTAssertEqual(answer.elapsedMs, 23)
+        XCTAssertEqual(answer.billable, "provider-snapshot")
+        XCTAssertEqual(bill.estimate, "US$0.044 (partial)")
+        XCTAssertTrue(bill.partial)
+        run.modelAttempts = [answer]
+        XCTAssertEqual(ModelBill(run).estimate, "US$0.044")
+        run.modelAttempts = nil
+        XCTAssertEqual(ModelBill(run).estimate, "No attempt details")
+    }
+
+    func testUnpricedAndIncompleteUsageDoNotLookFree() throws {
+        let json = """
+        {"provider":"test","requested":"owner","reported":"unknown","billable":null,"elapsed_ms":2,
+         "usage":{"prompt_tokens":100,"completion_tokens":22,"cache_creation_tokens":20,"cache_read_tokens":70},
+         "status":"unpriced"}
+        """
+        var receipt = try JSONDecoder().decode(DebuggerModelAttempt.self, from: Data(json.utf8))
+        XCTAssertEqual(receipt.freshTokens, 10)
+        XCTAssertEqual(receipt.unpricedTokens, 122)
+        XCTAssertEqual(receipt.costLabel, "Price unknown")
+        receipt.status = "missing_usage"
+        XCTAssertEqual(receipt.costLabel, "Incomplete token count")
+        receipt.usage?.cacheReadTokens = .max
+        XCTAssertNil(receipt.freshTokens)
+    }
+
     func testRunSummaryDecodesLiveRustShape() throws {
         let json = """
         {"runs":[{

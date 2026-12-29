@@ -1,6 +1,7 @@
 import AVFoundation
 import Foundation
 import HeronCore
+import HeronPractice
 import Speech
 
 /// The Mac's microphone and on-device speech recognition.
@@ -32,17 +33,17 @@ public final class SystemTalkCapture: TalkCapture, @unchecked Sendable {
     }
 
     public func start(onUtterance: @escaping @Sendable (HeardPhrase) -> Void) throws {
-        try startCall(onWords: { _ in }, onUtterance: onUtterance, onProblem: { _ in })
+        try startCall(practice: nil, onWords: { _ in }, onUtterance: onUtterance, onProblem: { _ in })
     }
 
-    public func startCall(onWords: @escaping @Sendable (String) -> Void, onUtterance: @escaping @Sendable (HeardPhrase) -> Void,
+    public func startCall(practice: PracticeListening?, onWords: @escaping @Sendable (String) -> Void, onUtterance: @escaping @Sendable (HeardPhrase) -> Void,
                           onProblem: @escaping @Sendable (String) -> Void) throws {
         guard let recognizer = SFSpeechRecognizer(), recognizer.supportsOnDeviceRecognition else {
             throw VoiceSessionError.unavailable
         }
         // One listener at a time: whatever was open closes first.
         if lock.withLock({ self.ears }) != nil { stop() }
-        let ears = CallEars(recognizer: recognizer, onWords: onWords, onUtterance: onUtterance, onProblem: onProblem)
+        let ears = CallEars(recognizer: recognizer, practice: practice, onWords: onWords, onUtterance: onUtterance, onProblem: onProblem)
         let engine = try openMicrophone(onProblem: onProblem) { ears.hear($0) }
         ears.open()
         lock.withLock {

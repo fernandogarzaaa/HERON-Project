@@ -27,6 +27,91 @@ final class VisitCompanionTests: XCTestCase {
     }
 
     @MainActor
+    func testSavedBuildSurvivesBreathingTravelAndReducedMotion() throws {
+        let builds: [(String, SIMD3<Float>)] = [
+            ("small", [0.86, 0.84, 0.86]), ("tall", [0.96, 1.13, 0.96]), ("round", [1.15, 0.97, 1.13])
+        ]
+        for body in ["bear", "fox"] {
+            let acting = VisitActing()
+            let world = Entity()
+            for (build, proportions) in builds {
+                var saved = wardrobe(.bear)
+                saved.look.body = body
+                saved.look.build = build
+                let figure = acting.makeFigure(saved)
+                world.addChild(figure)
+                let shadow = try XCTUnwrap(figure.findEntity(named: "contact-shadow"))
+                XCTAssertLessThan(simd_distance(figure.scale, proportions), 0.0001, build)
+                acting.reduceMotion(false)
+                acting.place(figure, in: VisitPlace(kind: .office, id: "lakeside"))
+                for _ in 0..<8 { acting.tick(dt: 1 / 60) }
+                XCTAssertGreaterThan(figure.scale.y, proportions.y)
+                XCTAssertEqual(figure.scale.x * figure.scale.y, proportions.x * proportions.y, accuracy: 0.0001)
+                XCTAssertEqual(shadow.position(relativeTo: world).y, 0.034, accuracy: 0.0002)
+                acting.place(figure, in: VisitPlace(kind: .outdoor, id: "terrace"))
+                acting.reduceMotion(true)
+                acting.tick(dt: 1 / 60)
+                XCTAssertLessThan(simd_distance(figure.scale, proportions), 0.0001, build)
+                XCTAssertEqual(shadow.position(relativeTo: world).y, 0.004, accuracy: 0.0002)
+            }
+        }
+    }
+
+    @MainActor
+    func testFacialDetailsTurnWithTheHeadWhileBadgesStayOnTheChest() throws {
+        let faces = ["freckles", "blush", "moustache", "beard"]
+        let marks = ["star", "heart", "bolt", "moon", "leaf"]
+        for (index, body) in AgentLook.bodies.enumerated() {
+            let acting = VisitActing()
+            var saved = wardrobe(.heron)
+            saved.look.body = body
+            saved.look.face = faces[index % faces.count]
+            saved.look.mark = marks[index % marks.count]
+            saved.look.wear = index.isMultiple(of: 2) ? "tie" : "bowtie"
+            let root = acting.makeFigure(saved)
+            acting.bind(root)
+            let face = try XCTUnwrap(root.findEntity(named: "face:" + saved.look.face), body)
+            let badge = try XCTUnwrap(root.findEntity(named: "mark:" + saved.look.mark), body)
+            let cheeks = face.visualBounds(relativeTo: root)
+            let pin = badge.visualBounds(relativeTo: root)
+            XCTAssertGreaterThan(cheeks.extents.x, 0.08, body)
+            XCTAssertGreaterThan(pin.extents.x, 0.02, body)
+            XCTAssertGreaterThan(pin.center.z, 0.07, body)
+            XCTAssertGreaterThan(cheeks.center.y, pin.center.y + 0.08, body)
+            let before = face.transformMatrix(relativeTo: root)
+            let fixed = badge.transformMatrix(relativeTo: root)
+            acting.lookToward([1, 0.35])
+            acting.tick(dt: 0.05)
+            XCTAssertGreaterThan(difference(before, face.transformMatrix(relativeTo: root)), 0.01, body)
+            XCTAssertLessThan(difference(fixed, badge.transformMatrix(relativeTo: root)), 0.0001, body)
+        }
+    }
+
+    @MainActor
+    func testPersonKeepsIndependentHairShirtAndSkinColours() throws {
+        let space = try XCTUnwrap(CGColorSpace(name: CGColorSpace.sRGB))
+        let skins: [UInt32] = [0xF6D7C0, 0xE6B48F, 0xC68B62, 0x96613F, 0x5F3B28]
+        for (i, skin) in skins.enumerated() {
+            var saved = wardrobe(.bear)
+            saved.look.body = "person"
+            saved.look.color = "#412D22"
+            saved.look.outfit = "#128A93"
+            saved.look.skin = "s" + String(i + 1)
+            let figure = VisitActing().makeFigure(saved)
+            let parts: [(String, UInt32)] = [("body", 0x128A93), ("belly", 0x128A93), ("hair", 0x412D22), ("headMesh", skin), ("armL", skin)]
+            for (part, rgb) in parts {
+                let mesh = try XCTUnwrap(figure.findEntity(named: part) as? ModelEntity)
+                let coat = try XCTUnwrap(mesh.model?.materials.first as? PhysicallyBasedMaterial)
+                let displayed = try XCTUnwrap(coat.baseColor.tint.cgColor.converted(
+                    to: space, intent: .defaultIntent, options: nil
+                )?.components)
+                let expected = [rgb >> 16, (rgb >> 8) & 255, rgb & 255, 255]
+                XCTAssertEqual(displayed.map { Int(($0 * 255).rounded()) }, expected.map(Int.init), part)
+            }
+        }
+    }
+
+    @MainActor
     func testEyeReflectionsFollowTheSkullAndHideDuringBlinks() throws {
         for body in CompanionBody.allCases {
             let actor = try XCTUnwrap(VisitCompanion(wardrobe(body)))

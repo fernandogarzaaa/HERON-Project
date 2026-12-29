@@ -1,6 +1,43 @@
 import XCTest
+import os
 import HeronCore
 @testable import HeronUI
+
+private final class MailStatusReplies: URLProtocol, @unchecked Sendable {
+    static let initial = OSAllocatedUnfairLock(initialState: true)
+    override class func canInit(with request: URLRequest) -> Bool { true }
+    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+
+    override func startLoading() {
+        guard let url = request.url else { return }
+        let json: String
+        switch (request.httpMethod, url.path) {
+        case ("GET", "/api/oauth") where Self.initial.withLock({ first in
+            defer { first = false }
+            return first
+        }):
+            json = #"""
+            {"providers":[{"provider":"google","client_configured":true,"read_only":true,"connected":true,
+              "max_accounts":5,"upgrade_pending":false,"accounts":[
+                {"id":"one","connected":true,"needs_sign_in":false,"mail_progress":"Earlier check"},
+                {"id":"two","connected":true,"needs_sign_in":false,"mail_progress":"Second inbox"}]}]}
+            """#
+        case ("POST", "/api/oauth/google/accounts/one/sync"):
+            json = #"{"mail_current":false,"emails":null,"events":0}"#
+        case ("DELETE", "/api/oauth/google/accounts/one"):
+            json = #"{"removed_items":1,"removed_memories":0}"#
+        default:
+            client?.urlProtocol(self, didFailWithError: URLError(.notConnectedToInternet))
+            return
+        }
+        let response = HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: nil)!
+        client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+        client?.urlProtocol(self, didLoad: Data(json.utf8))
+        client?.urlProtocolDidFinishLoading(self)
+    }
+
+    override func stopLoading() {}
+}
 
 /// Settings › Connections with several accounts per provider (heron-multi-account.md §5, §5a, §8, §10), against the
 /// `PreviewCoreClient` stub. An extension of `ScreenStoreTests` so it shares its helpers (`makeClient`, `signInStore`, `Opened`).
@@ -24,6 +61,43 @@ extension ScreenStoreTests {
             OAuthAccount(id: googleID("sam@gmail.com"), label: "sam@gmail.com", connected: true, needsSignIn: false),
             OAuthAccount(id: googleID("sam@northwind.example"), label: "sam@northwind.example", connected: true, needsSignIn: false),
         ])
+    }
+
+    func testMailResumeRefreshUsesOnlyTheSelectedSignedInAccount() async throws {
+        let client = try await makeClient()
+        let one = OAuthAccount(id: googleID("one@example.com"))
+        let two = OAuthAccount(id: googleID("two@example.com"), connected: false, needsSignIn: true)
+        client.seedOAuthAccounts(.google, [one, two])
+        let store = await signInStore(client)
+        await store.refreshAccount(two, of: .google)
+        XCTAssertEqual(store.accounts(.google), [one, two])
+        await store.refreshAccount(one, of: .google)
+        XCTAssertEqual(store.accounts(.google).first?.mailProgress, "Preview only. No account was read.")
+        XCTAssertEqual(store.accounts(.google).last, two)
+        XCTAssertTrue(store.syncingAccounts.isEmpty)
+        XCTAssertTrue(client.oauthStartRequests.isEmpty)
+    }
+
+    func testMailResumeDoesNotKeepOldProgressOrDisconnectedRowsWhenStatusIsOffline() async throws {
+        let config = URLSessionConfiguration.ephemeral
+        config.protocolClasses = [MailStatusReplies.self]
+        let session = URLSession(configuration: config)
+        defer { session.invalidateAndCancel() }
+        MailStatusReplies.initial.withLock { $0 = true }
+        let client = CoreClient(endpoint: .init(port: 9, token: "test", backgroundOwner: true, version: "test"), session: session)
+        let store = SettingsStore(client: client)
+        await store.reloadConnections()
+        let account = try XCTUnwrap(store.accounts(.google).first)
+        XCTAssertEqual(account.mailProgress, "Earlier check")
+        await store.refreshAccount(account, of: .google)
+        XCTAssertEqual(store.accounts(.google).map(\.id), ["one", "two"])
+        XCTAssertNil(store.accounts(.google).first?.mailProgress)
+        XCTAssertNotNil(store.sourceErrors[OAuthProviderID.google.accountKey(account.id)])
+        store.askToDisconnect(account, of: .google)
+        await store.confirmDisconnect()
+        XCTAssertEqual(store.accounts(.google).map(\.id), ["two"])
+        XCTAssertEqual(store.accounts(.google).first?.mailProgress, "Second inbox")
+        XCTAssertTrue(store.provider(.google).connected)
     }
 
     func testSignInOpensTheConsentPagePollsUntilAddedThenFollowsTheFirstRead() async throws {

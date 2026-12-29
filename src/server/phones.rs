@@ -14,7 +14,7 @@ const FIRST_PORT: u16 = if cfg!(test) { 0 } else { 7879 };
 /// app's own work orders (computer use, virtual machines, speech) are not among them.
 const PHONE_EVENTS: &[&str] = &[
     "text", "tool_start", "tool_end", "call_card", "notice", "message_taken", "model", "usage", "session", "run_end", "done", "error", "cancelled", "waiting", "approval", "approval_resolved", "approval_parked", "learned", "notification", "team_message",
-    "team_said", "team_tasks", "team_turn", "agent_voice", "artifact_changed", "office_changed", "visit_changed", "unrestricted_changed", "phone_paired", "phone_removed", "ring", "ring_end",
+    "team_said", "team_tasks", "team_turn", "agent_voice", "artifact_changed", "office_changed", "visit_changed", "memory_changed", "unrestricted_changed", "phone_paired", "phone_removed", "ring", "ring_end",
 ];
 
 struct Open {
@@ -315,6 +315,7 @@ fn router(st: Arc<super::ServerState>) -> Router {
         .route("/ring/{id}", post(super::owner_call::end_at_phone))
         .route("/sessions", get(super::chat::list_sessions))
         .route("/sessions/{id}", get(super::chat::get_session))
+        .merge(super::files::citation_routes())
         .merge(super::debug::phone_routes())
         .route("/events", get(events))
         .route("/chat", post(chat).layer(axum::extract::DefaultBodyLimit::max(crate::senses::MAX_BODY_BYTES)))

@@ -40,9 +40,12 @@ public final class VisitCompanionStore {
     }
 
     private func show(_ data: Data) throws {
-        let home = try JSONDecoder().decode(VisitHome.self, from: data)
+        show(try JSONDecoder().decode(VisitHome.self, from: data).visit)
+    }
+
+    private func show(_ saved: VisitRecord) {
         let earlier = record
-        record = VisitRecord.clean(home.visit)
+        record = VisitRecord.clean(saved)
         if liveChange, hasRecord, let treat = VisitSync.newTreat(since: earlier, in: record) {
             lastTreat = treat
             feedTick += 1
@@ -103,23 +106,64 @@ public final class VisitCompanionStore {
         }
     }
 
-    public func dress(_ next: StageWardrobe) async {
+    private func replaceLook(_ look: AgentLook, from original: AgentLook) async throws {
+        let receipt: AgentLook?
+        do {
+            let data = try await client.office(.replaceLook(agent: "heron", expected: original, next: look))
+            receipt = try CreatorReceipt.read(data, agent: "heron", requested: look)
+        } catch CoreError.lookChanged {
+            receipt = nil
+        } catch CoreError.failed("Say which look.") {
+            throw CoreError.failed("Update Heron on this Mac to change this outfit.")
+        }
+        let current: AgentLook
+        if let receipt, pendingLook == nil || pendingLook == receipt {
+            current = receipt
+        } else {
+            guard let data = try? await client.office(.looks),
+                  let rows = try? JSONDecoder().decode(AgentLooks.self, from: data),
+                  let confirmed = rows.looks.first(where: { $0.id == "heron" }) else {
+                throw CoreError.lookChanged
+            }
+            current = confirmed.look
+        }
+        lookRevision += 1
+        pendingLook = nil
+        wardrobe.look = current
+        guard current == look else { throw CoreError.lookChanged }
+    }
+
+    private func replaceFinish(_ next: PBRFinish, from expected: PBRFinish) async throws {
+        let data: Data
+        do {
+            data = try await client.office(.replaceFinish(expected: expected, next: next))
+        } catch CoreError.finishChanged {
+            data = try await client.office(.visit)
+        } catch CoreError.failed("That visit is not one Heron can keep.") {
+            throw CoreError.failed("Update Heron on this Mac to change this finish.")
+        }
+        let saved = try JSONDecoder().decode(VisitFinishReceipt.self, from: data).visit
+        show(saved)
+        guard saved.finish == next else { throw CoreError.finishChanged }
+    }
+
+    public func dress(_ next: StageWardrobe, from original: StageWardrobe? = nil) async {
+        let before = original ?? wardrobe
         let wanted = StageWardrobe.clean(next)
         await save {
-            if wanted.look != wardrobe.look {
+            if wanted.look != before.look, wanted.look != wardrobe.look {
+                guard before.look == wardrobe.look else { throw CoreError.lookChanged }
                 do {
-                    _ = try await client.office(.wear(agent: "heron", wanted.look))
-                    lookRevision += 1
-                    pendingLook = nil
-                    wardrobe.look = wanted.look
+                    try await replaceLook(wanted.look, from: before.look)
+                } catch CoreError.lookChanged {
+                    throw CoreError.lookChanged
                 } catch {
                     writeFailure = describe(error)
                 }
             }
-            if wanted.finish != record.finish {
-                var next = record
-                next.finish = wanted.finish
-                try await keep(next, change: .finish)
+            if wanted.finish != before.finish, wanted.finish != record.finish {
+                guard before.finish == record.finish else { throw CoreError.finishChanged }
+                try await replaceFinish(wanted.finish, from: before.finish)
             }
         }
     }

@@ -19,6 +19,25 @@ final class VisitSyncTests: XCTestCase {
         }
     }
 
+    func testFinishUpdateOnlyContainsTheOriginalAndRequestedFinish() {
+        let request = OfficeRequest.replaceFinish(expected: .wood, next: .ceramic).wire
+        XCTAssertEqual(request.method, "POST")
+        XCTAssertEqual(request.path, "/visit")
+        XCTAssertEqual(request.body, .object(["replaceFinish": .object([
+            "expected": .string("wood"), "next": .string("ceramic")
+        ])]))
+    }
+
+    func testIncompleteVisitCannotConfirmDefaultFinish() throws {
+        let decoder = JSONDecoder()
+        for incomplete in [#"{"visit":{}}"#, #"{"visit":{"finish":"satin"}}"#, #"{"visit":{"finish":null}}"#] {
+            XCTAssertThrowsError(try decoder.decode(VisitFinishReceipt.self, from: Data(incomplete.utf8)))
+        }
+        let record = VisitRecord()
+        let data = try JSONEncoder().encode(["visit": record])
+        XCTAssertEqual(try decoder.decode(VisitFinishReceipt.self, from: data).visit, record)
+    }
+
     func test_visitChangedIsReadFromTheEventStream() throws {
         let events = try CoreWire.events(jsonLines: #"{"seq":4,"type":"visit_changed"}"#)
         XCTAssertEqual(events.map(\.kind), [.visitChanged])

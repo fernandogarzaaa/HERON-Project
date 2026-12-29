@@ -38,12 +38,21 @@ pub fn search(store: &Store, cfg: &Config, session: &str, query: &str, limit: us
     let mut found = index.search(query, limit * 6)?;
     // A passage is used only while its file still says it. One more look is enough: what changed is
     // now read, and what is gone has been dropped.
-    if sync::refresh(store, cfg, &mut index, found.iter().map(|h| h.path.as_str()))? {
+    for _ in 0..2 {
+        if !sync::refresh(store, cfg, &mut index, found.iter().map(|h| h.path.as_str()))? {
+            break;
+        }
         found = index.search(query, limit * 6)?;
     }
     let mut kept: Vec<index::Hit> = vec![];
     let mut spare = vec![];
     for hit in found {
+        if kept.len() == limit {
+            break;
+        }
+        if !sync::available(cfg, &index, &hit) {
+            continue;
+        }
         if kept.iter().filter(|h| h.path == hit.path).count() < PER_FILE { kept.push(hit) } else { spare.push(hit) }
     }
     kept.extend(spare);

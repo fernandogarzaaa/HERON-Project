@@ -88,6 +88,7 @@ enum CharacterSurface {
 
     static func material(_ name: String, bends: Bool, film: Bool, cuts: Bool) -> SCNMaterial {
         let kind = kinds[name] ?? Kind(), m = SCNMaterial()
+        m.name = name
         m.lightingModel = kind.lit ? .physicallyBased : .constant
         m.diffuse.contents = kind.map.flatMap(picture) ?? PlatformColor.white
         m.roughness.contents = NSNumber(value: kind.rough)

@@ -13,18 +13,23 @@ final class PracticeEchoTests: XCTestCase {
     private lazy var audio = AudioOut(client: client, engine: speaker, system: FakeSystemVoice(), clock: { 1_000 })
     private lazy var voice = MacPracticeVoice(voice: VoiceStore(capture: capture, watcher: FakeSessionWatcher()), audio: audio)
     private var heard: [String] = []
+    private var goodbye: (cutIn: Bool, marks: [SpeechMark])?
 
     private func hold(_ line: String) async throws -> Task<Void, Error> {
         let json = #"{"id":"quill","name":"Quill","manner":"Precise","voice":{"engine":"kokoro","voiceId":"bm_george"},"look":{"body":"owl"}}"#
         let person = try JSONDecoder().decode(PracticePerson.self, from: Data(json.utf8))
-        try await voice.open(for: person) { [weak self] event in
+        let preferences = PracticeListening(terms: ["Maple"], reportPace: true)
+        try await voice.open(for: person, listening: preferences) { [weak self] event in
             switch event {
             case .partial(let words): if !words.isEmpty { self?.heard.append("partial \(words)") }
-            case .phrase(let words, let cut): self?.heard.append(cut ? "interrupted \(words)" : words)
-            case .goodbye(let words): self?.heard.append("end \(words)")
+            case .phrase(let words, let cut, _): self?.heard.append(cut ? "interrupted \(words)" : words)
+            case .goodbye(let words, let cutIn, let marks):
+                self?.goodbye = (cutIn, marks)
+                self?.heard.append("end \(words)")
             case .lost(let reason): XCTFail(reason)
             }
         }
+        XCTAssertEqual(capture.practiceInput, preferences)
         speaker.holdPlayback()
         let began = expectation(description: "Character started speaking")
         withObservationTracking { _ = audio.saying } onChange: { began.fulfill() }
@@ -40,8 +45,11 @@ final class PracticeEchoTests: XCTestCase {
         defer { voice.close() }
         voice.hears("Goodbye")
         XCTAssertFalse(audio.isSpeaking)
-        voice.takes(HeardPhrase(words: "Goodbye Quill"))
+        let mark = try XCTUnwrap(SpeechMark(words: "Goodbye Quill", start: 200, duration: 600))
+        voice.takes(HeardPhrase(words: "Goodbye Quill", marks: [mark]))
         XCTAssertEqual(heard, ["partial Goodbye", "end Goodbye Quill"])
+        XCTAssertEqual(goodbye?.cutIn, true)
+        XCTAssertEqual(goodbye?.marks, [mark])
         speaker.releaseHeld()
         try await playback.value
     }

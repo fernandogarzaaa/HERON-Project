@@ -86,9 +86,81 @@ pub struct Step {
     pub output: Option<Value>,
     pub span_id: Option<String>,
     pub error: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub actions: Option<RecordedActions>,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+enum ToolCategory {
+    ReadFile,
+    ListDir,
+    FindFiles,
+    SearchFiles,
+    WriteFile,
+    EditFile,
+    WebSearch,
+    Shell,
+    Other,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub struct RecordedActions {
+    replies: usize,
+    attempted: Vec<ToolCategory>,
+    answered: bool,
+}
+
+impl RecordedActions {
+    pub(crate) fn attempt(&mut self, name: &str) {
+        let category = match name {
+            "read_file" => ToolCategory::ReadFile,
+            "list_dir" => ToolCategory::ListDir,
+            "find_files" => ToolCategory::FindFiles,
+            "search_files" => ToolCategory::SearchFiles,
+            "write_file" => ToolCategory::WriteFile,
+            "edit_file" => ToolCategory::EditFile,
+            "web_search" => ToolCategory::WebSearch,
+            "shell" | "vm_exec" => ToolCategory::Shell,
+            _ => ToolCategory::Other,
+        };
+        if !self.attempted.contains(&category) {
+            self.attempted.push(category);
+        }
+    }
+
+    pub(crate) fn reply(&mut self, message: &crate::llm::Message, primary: bool) {
+        self.replies += 1;
+        for call in &message.tool_calls {
+            self.attempt(&call.function.name);
+        }
+        if primary {
+            self.answered = message.role == "assistant" && message.tool_calls.is_empty() && !message.text().trim().is_empty();
+        }
+    }
 }
 
 /// A whole run, as listed and as snapshotted.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct ModelAttempt {
+    pub provider: String,
+    pub requested: Option<String>,
+    pub reported: Option<String>,
+    pub billable: Option<String>,
+    pub usage: Option<UsageView>,
+    pub elapsed_ms: u64,
+    pub status: String,
+    pub estimate_micros: Option<u64>,
+}
+
+pub(crate) fn note_attempt(store: &Store, run_id: &str, attempt: ModelAttempt) {
+    let _ = store::update(store, run_id, |trace| {
+        if trace.ended_ms.is_none() {
+            trace.model_attempts.push(attempt);
+        }
+    });
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct RunTrace {
     pub id: String,
@@ -107,6 +179,8 @@ pub struct RunTrace {
     pub step_count: usize,
     pub spans: Vec<Span>,
     pub steps: Vec<Step>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub model_attempts: Vec<ModelAttempt>,
 }
 
 impl RunTrace {
@@ -128,6 +202,7 @@ impl RunTrace {
             output_tokens: 0,
             span_count: 1,
             step_count: 1,
+            model_attempts: Vec::new(),
             spans: vec![Span {
                 id: root_span_id.clone(),
                 otel_span_id,
@@ -167,6 +242,7 @@ impl RunTrace {
                 output: None,
                 span_id: Some(root_span_id),
                 error: None,
+                actions: None,
             }],
         }
     }
@@ -210,6 +286,7 @@ impl RunTrace {
             "input_tokens": self.input_tokens,
             "output_tokens": self.output_tokens,
             "steps": self.steps,
+            "model_attempts": self.model_attempts,
             "spans": self.spans,
         })
     }
@@ -245,10 +322,12 @@ pub fn identify(store: &Store, run_id: &str, session_id: &str) {
 }
 
 pub fn end_run(store: &Store, run_id: &str, status: &str) {
-    finish_run(store, run_id, status, None, false);
+    finish_run(store, run_id, status, None, false, None);
 }
 
-pub(crate) fn finish_run(store: &Store, run_id: &str, status: &str, verification: Option<String>, tainted: bool) {
+pub(crate) fn finish_run(
+    store: &Store, run_id: &str, status: &str, verification: Option<String>, tainted: bool, actions: Option<RecordedActions>,
+) {
     let now = now_ms();
     let status = match status {
         "cancelled" => "cancelled",
@@ -305,6 +384,7 @@ pub(crate) fn finish_run(store: &Store, run_id: &str, status: &str, verification
             output: None,
             span_id: rec.spans.first().map(|s| s.id.clone()),
             error: None,
+            actions,
         });
         rec.step_count = rec.steps.len();
         rec.span_count = rec.spans.len();
@@ -368,6 +448,7 @@ pub fn note_policy(store: &Store, session_id: &str, tool: &str, decision: &str, 
                 output: Some(json!({"decision": decision, "tainted": tainted})),
                 span_id: Some(span_id),
                 error: None,
+                actions: None,
             });
             rec.span_count = rec.spans.len();
             rec.step_count = rec.steps.len();
@@ -431,6 +512,7 @@ pub(crate) fn begin_routed_model(store: &Store, session_id: &str, model: &str, p
             output: None,
             span_id: Some(span_id.clone()),
             error: None,
+            actions: None,
         });
         rec.span_count = rec.spans.len();
         rec.step_count = rec.steps.len();
@@ -552,6 +634,7 @@ pub(crate) fn start_tool<'a>(store: &'a Store, session_id: &str, call_id: &str, 
                 output: None,
                 span_id: Some(span_id),
                 error: None,
+                actions: None,
             });
             rec.span_count = rec.spans.len();
             rec.step_count = rec.steps.len();
@@ -631,6 +714,9 @@ fn configured_endpoint() -> String {
 
 /// After a run ends, export only when an endpoint is named.
 pub async fn export_if_opted_in(store: &Store, run_id: &str) {
+    if crate::model_policy::current() != crate::model_policy::ModelPolicy::Configured {
+        return;
+    }
     let Some(endpoint) = otel::export_endpoint(&configured_endpoint()) else { return };
     let Ok(Some(trace)) = store::load(store, run_id) else { return };
     if let Err(e) = otel::export(&endpoint, &trace).await {
@@ -647,6 +733,16 @@ mod tests {
     use super::*;
     use crate::agent::{in_run, null_sink, RunFrame};
     use crate::llm::Usage;
+
+    #[test]
+    fn a_vm_command_counts_as_a_command_even_when_rejected_before_execution() {
+        let mut actions = RecordedActions::default();
+        actions.attempt("vm_exec");
+        assert_eq!(serde_json::to_value(&actions).unwrap()["attempted"], serde_json::json!(["shell"]));
+        actions.attempt("shell");
+        actions.attempt("unlisted_tool");
+        assert_eq!(actions.attempted, [ToolCategory::Shell, ToolCategory::Other]);
+    }
 
     #[tokio::test]
     async fn a_run_records_model_tool_and_policy_without_secrets() {

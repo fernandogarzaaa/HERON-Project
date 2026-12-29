@@ -6,9 +6,10 @@ struct JobsView: View {
     let model: PhoneModel
     let read: (String) -> Void
     /// Shows an agent's question on the lake.
-    let ask: (String) -> Void
+    let ask: (PhoneModel.JobQuestion) -> Void
     @Environment(\.dismiss) private var dismiss
     @State private var loading = true
+    @State private var opening: PhoneModel.JobQuestion?
 
     var body: some View {
         NavigationStack {
@@ -20,8 +21,12 @@ struct JobsView: View {
                 if model.status == .awake, !model.needs.isEmpty {
                     Section("Waits for you") {
                         ForEach(model.needs) { need in
-                            Button { ask(model.asker(need)?.id ?? "heron") } label: {
-                                row(need.title(who: model.who(need)), need.summary) { Image(systemName: "exclamationmark.circle.fill").foregroundStyle(Look.waitingMark) }
+                            let question = model.jobQuestion(need)
+                            Button { opening = question } label: {
+                                row(need.title(who: model.who(need)), need.summary) {
+                                    if opening == question { ProgressView() }
+                                    else { Image(systemName: "exclamationmark.circle.fill").foregroundStyle(Look.waitingMark) }
+                                }
                             }
                         }
                     }
@@ -31,6 +36,14 @@ struct JobsView: View {
                 } else if model.status == .awake {
                     Button("Couldn't load jobs. Try again") { Task { await load() } }
                 }
+            }
+            .disabled(opening != nil)
+            .task(id: opening) {
+                guard let question = opening else { return }
+                let current = await model.checkJobQuestion(question)
+                guard !Task.isCancelled, opening == question else { return }
+                opening = nil
+                if current, model.visitSelection == question.computerSession { ask(question) }
             }
             .navigationTitle("Your jobs").navigationBarTitleDisplayMode(.inline)
             .navigationDestination(for: Int.self) { JobView(model: model, id: $0, read: read) }
@@ -152,6 +165,12 @@ private struct JobView: View {
     private func show(_ job: Jobs.Job) -> some View {
         Text(job.name).font(Look.panelTitle).accessibilityAddTraits(.isHeader)
         Text(job.running ? "Running now" : job.on ? JobWords.when(job) : "Paused. \(job.when).").foregroundStyle(Look.ink2)
+        if let policy = job.modelPolicy {
+            Label("AI privacy · \(policy.title)", systemImage: "lock.shield")
+                .font(.subheadline.weight(.semibold)).foregroundStyle(Look.ink2)
+            Text("Applies to AI requests and fallback models. Change this setting on your Mac.")
+                .font(.footnote).foregroundStyle(Look.ink2)
+        }
         if job.running, let session = model.jobs?.now.first(where: { $0.job == id })?.sessionId {
             Button("Read along") { read(session) }.fontWeight(.semibold).frame(minHeight: 44)
         }

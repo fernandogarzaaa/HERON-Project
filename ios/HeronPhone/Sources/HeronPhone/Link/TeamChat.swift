@@ -66,13 +66,28 @@ public struct TeamChat: Decodable, Equatable, Identifiable, Sendable {
     }
 
     /// Reads the first line of a post, "**Willow** · builder · model". Nil when no member's name is in it.
+    static func notice(_ whole: String) -> Post? {
+        let heading = "**Heron**\n\n"
+        guard whole.hasPrefix(heading) else { return nil }
+        return Post(name: "Heron", about: "", text: whole.dropFirst(heading.count).trimmingCharacters(in: .whitespacesAndNewlines))
+    }
+
     public func post(_ whole: String) -> Post? {
+        if let notice = Self.notice(whole) { return notice }
         guard whole.hasPrefix("**") else { return nil }
         let inner = whole.dropFirst(2)
         guard let end = inner.range(of: "**") else { return nil }
         let name = String(inner[..<end.lowerBound]), rest = inner[end.upperBound...], head = rest.prefix { $0 != "\n" }
-        guard name == "Heron" || members.contains(where: { $0.name == name }), head.isEmpty || head.hasPrefix(" · ") else { return nil }
+        guard members.contains(where: { $0.name == name }), head.isEmpty || head.hasPrefix(" · ") else { return nil }
+        if name == "Heron", head.dropFirst(3).isEmpty { return nil }
         return Post(name: name, about: String(head.dropFirst(3)), text: rest.dropFirst(head.count).trimmingCharacters(in: .whitespacesAndNewlines))
+    }
+}
+
+extension Transcript {
+    func teamNotice(_ text: String, openID: String?) -> TeamChat.Post? {
+        guard team, id == openID else { return nil }
+        return TeamChat.notice(text)
     }
 }
 

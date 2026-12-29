@@ -170,13 +170,17 @@ fn agent_for(app: &App, execution: &Execution) -> Agent {
 
 /// Carry an execution the caller has already claimed through to its next resting phase.
 pub async fn drive(app: &App, id: &str, attended: bool) -> Result<ExecutionPhase> {
-    let frame = crate::agent::RunFrame::new(id.to_string(), app.workspace.clone(), app.store.clone(), crate::agent::null_sink());
-    crate::agent::in_run(frame, drive_owned(app, id, attended)).await
-}
-
-async fn drive_owned(app: &App, id: &str, attended: bool) -> Result<ExecutionPhase> {
     let owner = crate::journal::proc_id();
-    let result = run_claimed(app, id, attended, owner).await;
+    let result = async {
+        let execution = app.store.execution(id)?.ok_or_else(|| anyhow!("execution not found"))?;
+        let original = crate::model_policy::ModelPolicy::session(&app.store, &execution.session_id);
+        let privacy = execution.schedule_id.map(|job| crate::model_policy::ModelPolicy::schedule(&app.store, job)).unwrap_or_default().max(original);
+        if privacy != original {
+            privacy.attach(&app.store, &execution.session_id)?;
+        }
+        let frame = crate::agent::RunFrame::new(id.to_string(), app.workspace.clone(), app.store.clone(), crate::agent::null_sink());
+        privacy.scope(crate::agent::in_run(frame, run_claimed(app, id, attended, owner, execution))).await
+    }.await;
     if result.is_err() {
         // This process is alive, so nothing else would ever recover an execution left Running.
         let _ = app.store.finish_execution(id, owner, ExecutionPhase::Failed, &[]);
@@ -191,8 +195,7 @@ async fn cancel_requested(app: &App, id: &str) {
     }
 }
 
-async fn run_claimed(app: &App, id: &str, attended: bool, owner: &str) -> Result<ExecutionPhase> {
-    let execution = app.store.execution(id)?.ok_or_else(|| anyhow!("execution not found"))?;
+async fn run_claimed(app: &App, id: &str, attended: bool, owner: &str, execution: Execution) -> Result<ExecutionPhase> {
     let cursor: Cursor = match app.store.execution_checkpoint(id)? {
         Some(state) => serde_json::from_value(state)?,
         None => crate::workflow::prepare(&execution.workflow, crate::workflow::initial_context(&execution.inputs, execution.inputs.get("event").and_then(Value::as_str))),

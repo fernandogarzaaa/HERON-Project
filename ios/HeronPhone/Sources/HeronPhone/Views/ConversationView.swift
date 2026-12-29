@@ -20,6 +20,7 @@ final class PhoneDrafts {
 }
 
 #if os(iOS)
+import HeronInspector
 import SwiftUI
 
 /// One conversation, to read along and to go on with it. Opens over the lake.
@@ -29,10 +30,24 @@ struct ConversationView: View {
     @FocusState private var typing: Bool
     @Environment(\.dismiss) private var dismiss
 
+    private struct OpenCitation: Identifiable {
+        let id = UUID()
+        let source: FileCitation
+        let session: String
+        let selection: UUID
+    }
+
+    @State private var citation: OpenCitation?
+    @State private var readingScan = false
     @State private var atEnd = true
 
     private var working: Bool { model.transcript?.busy == true || model.sending != nil }
     private var team: TeamChat? { model.team(model.openID) }
+
+    private func teamPost(_ text: String) -> TeamChat.Post? {
+        if let team { return team.post(text) }
+        return model.transcript?.teamNotice(text, openID: model.openID)
+    }
     private var worker: Worker? { model.workers.first { $0.sessionId == model.openID } }
 
     var body: some View {
@@ -55,10 +70,35 @@ struct ConversationView: View {
             .foregroundStyle(Look.ink)
             .safeAreaInset(edge: .bottom, spacing: 0) { composer }
             .navigationTitle(model.transcript.map { PageWish.short($0.title) }.flatMap { $0.isEmpty ? nil : $0 } ?? (model.openID == nil ? "Ask \(model.mainName)" : "Conversation")).navigationBarTitleDisplayMode(.inline)
-            .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } } }
+            .toolbar {
+                ToolbarItem(placement: .topBarLeading) {
+                    Button { typing = false; readingScan = true } label: {
+                        Label("Read a scan on this iPhone", systemImage: "text.viewfinder")
+                    }
+                }
+                ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } }
+            }
         }
         .modifier(Around(model: model))
         .onAppear { typing = model.openID == nil }
+        .sheet(isPresented: $readingScan) { ScanReviewView() }
+        .sheet(item: $citation) { selected in
+            NavigationStack {
+                Group {
+                    if model.canShowCitation(selected.source, in: selected.session, selection: selected.selection) {
+                        CitationReader(name: selected.source.fileName) {
+                            try await model.citation(selected.source, in: selected.session, selection: selected.selection)
+                        }
+                    } else {
+                        ContentUnavailableView("Source unavailable", systemImage: "doc.badge.ellipsis")
+                    }
+                }
+                .navigationTitle("File source")
+                .navigationBarTitleDisplayMode(.inline)
+                .toolbar { Button("Done") { citation = nil } }
+            }
+            .presentationDetents([.medium, .large])
+        }
     }
 
     private var talk: some View {
@@ -68,15 +108,30 @@ struct ConversationView: View {
                     CallCardView(card: card, look: .chat).padding(.leading, 44)
                 } else if line.mine {
                     mine(line.text)
-                } else if let post = team?.post(line.text) {
+                } else if let post = teamPost(line.text) {
                     theirs(post)
                 } else {
                     theirs(line.text, line.steps)
                 }
+                if let session = model.transcript?.id, !line.sources.isEmpty {
+                    VStack(alignment: .leading, spacing: 4) {
+                        ForEach(line.sources) { source in
+                            Button {
+                                citation = OpenCitation(source: source, session: session, selection: model.linkSelection)
+                            } label: {
+                                Label("[\(source.number)] \(source.fileName)", systemImage: "doc.text")
+                                    .font(.subheadline).lineLimit(2).truncationMode(.middle)
+                                    .frame(minHeight: 44)
+                            }
+                            .accessibilityLabel("Source \(source.number), \(source.fileName)")
+                        }
+                    }
+                    .padding(.leading, 44)
+                }
             }
             if let text = model.sending, model.transcript?.lines.last?.text != text { mine(text) }
             if working {
-                if let text = model.incoming { if let post = team?.post(text) { theirs(post) } else { theirs(text, 0) } }
+                if let text = model.incoming { if let post = teamPost(text) { theirs(post) } else { theirs(text, 0) } }
                 HStack(spacing: 10) {
                     ProgressView()
                     Text(model.openID.flatMap { model.live[$0]?.doing } ?? team?.speaker.map { "\($0.name) has the word" } ?? "Working on it").foregroundStyle(Look.ink2).lineLimit(1)

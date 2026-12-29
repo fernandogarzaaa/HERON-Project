@@ -105,6 +105,10 @@ pub(crate) fn stays_on_chosen() -> bool {
     CHOSEN_ONLY.try_with(|_| ()).is_ok()
 }
 
+pub(crate) fn answered_elsewhere() -> bool {
+    matches!(super::answered(), Some(Answer::Account(_) | Answer::Fallback(_)))
+}
+
 fn rule() -> Rule {
     RUN.try_with(|r| r.rule).unwrap_or_default()
 }
@@ -205,7 +209,7 @@ fn fingerprint(cfg: &Config) -> String {
 /// limit stopped it, and another account would not help or must not be asked.
 fn trouble(e: &anyhow::Error, cfg: &Config) -> Option<Trouble> {
     let text = format!("{e:#}");
-    if crate::spending::is_stop(e) || e.downcast_ref::<crate::risk_notice::RiskNoticeNotAccepted>().is_some() || crate::link::look::is_vision_rejection(&text) {
+    if e.is::<crate::model_policy::Blocked>() || crate::spending::is_stop(e) || e.downcast_ref::<crate::risk_notice::RiskNoticeNotAccepted>().is_some() || crate::link::look::is_vision_rejection(&text) {
         return None;
     }
     let now = crate::util::now_ts();
@@ -420,6 +424,7 @@ pub(super) async fn chat(home: &dyn Llm, chosen: Chosen<'_>, req: ChatRequest, o
                 }
             },
         };
+        crate::model_policy::check_client(client)?;
         let same = fitted(&req, chosen.cfg, &cfg);
         match TRYING.scope((), QUICK.scope((), client.chat(same, &forward))).await {
             Ok(resp) if matches!(super::answered(), Some(Answer::Fallback(_))) => return Ok(resp),

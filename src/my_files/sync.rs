@@ -96,31 +96,77 @@ fn extension(path: &Path) -> String {
 
 /// Read one file into the index, or note why not. The knowledge row beside it is what "Learn from
 /// it" reads, so it follows the same rules.
-fn take(store: &Store, cfg: &Config, index: &mut Index, folder: &str, seen: &Seen) -> Result<bool> {
+fn read_blocks(cfg: &Config, folder: &str, seen: &Seen) -> std::result::Result<Vec<extract::Block>, &'static str> {
     let path = Path::new(&seen.path);
     let ext = extension(path);
-    let text = || -> std::result::Result<Vec<extract::Block>, &'static str> {
-        match classify_path(path, Path::new(folder), cfg, false) {
-            Effect::Refused | Effect::SensitiveRead => return Err(secrets::IN_PLACE),
-            _ => {}
-        }
-        if secrets::in_name(&seen.name) {
-            return Err(secrets::IN_NAME);
-        }
-        let kind = Kind::of(&ext).ok_or(NOT_READ)?;
-        if seen.in_cloud {
-            return Err(IN_CLOUD);
-        }
-        if seen.size > kind.max_bytes() {
-            return Err(TOO_LARGE);
-        }
-        let bytes = std::fs::read(path).map_err(|_| NO_ACCESS)?;
-        let blocks = extract::read_apart(kind, &ext, bytes).map_err(|why| why.words())?;
+    match classify_path(path, Path::new(folder), cfg, false) {
+        Effect::Refused | Effect::SensitiveRead => return Err(secrets::IN_PLACE),
+        _ => {}
+    }
+    if secrets::in_name(&seen.name) {
+        return Err(secrets::IN_NAME);
+    }
+    let kind = Kind::of(&ext).ok_or(NOT_READ)?;
+    if seen.in_cloud {
+        return Err(IN_CLOUD);
+    }
+    if seen.size > kind.max_bytes() {
+        return Err(TOO_LARGE);
+    }
+    let bytes = std::fs::read(path).map_err(|_| NO_ACCESS)?;
+    let blocks = extract::read_apart(kind, &ext, bytes).map_err(|why| why.words())?;
         // Looked at as one text: a table's column names stand rows above its passwords.
-        let whole = blocks.iter().map(|b| b.text.as_str()).collect::<Vec<_>>().join("\n");
-        if secrets::in_text(&whole) { Err(secrets::IN_TEXT) } else { Ok(blocks) }
-    };
-    match text() {
+    let whole = blocks.iter().map(|b| b.text.as_str()).collect::<Vec<_>>().join("\n");
+    if secrets::in_text(&whole) { Err(secrets::IN_TEXT) } else { Ok(blocks) }
+}
+
+#[derive(serde::Serialize)]
+#[serde(tag = "status", rename_all = "snake_case")]
+pub enum Citation {
+    Current { place: String, quote: String },
+    Moved { place: String, quote: String },
+    Changed,
+    Missing,
+    Unavailable,
+}
+
+pub(super) fn available(cfg: &Config, index: &Index, hit: &super::index::Hit) -> bool {
+    let path = Path::new(&hit.path);
+    let folder = Path::new(&hit.folder);
+    if !cfg.sources.folders.contains(&hit.folder) || dunce::canonicalize(path).ok().as_deref() != Some(path) {
+        return false;
+    }
+    look(folder, path).is_some_and(|seen| {
+        !seen.in_cloud
+            && !matches!(classify_path(path, folder, cfg, false), Effect::Refused | Effect::SensitiveRead)
+            && index.matches_passage(hit, &seen.stamp).unwrap_or(false)
+    })
+}
+
+pub fn check_citation(cfg: &Config, hit: &super::index::Hit) -> Citation {
+    let folder = Path::new(&hit.folder);
+    let path = Path::new(&hit.path);
+    if hit.text.is_empty() || !cfg.sources.folders.contains(&hit.folder) || !path.starts_with(folder) || !folder.is_dir() {
+        return Citation::Unavailable;
+    }
+    if std::fs::symlink_metadata(path).is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound) {
+        return Citation::Missing;
+    }
+    let stable = || dunce::canonicalize(path).ok().as_deref() == Some(path);
+    let Some(seen) = look(folder, path).filter(|_| stable()) else { return Citation::Unavailable };
+    let Ok(blocks) = read_blocks(cfg, &hit.folder, &seen) else { return Citation::Unavailable };
+    if !stable() || look(folder, path).is_none_or(|after| after.stamp != seen.stamp) {
+        return Citation::Unavailable;
+    }
+    match passages::locate(&blocks, &hit.heading, &hit.text) {
+        None => Citation::Changed,
+        Some(place) if place == hit.place => Citation::Current { place, quote: hit.text.clone() },
+        Some(place) => Citation::Moved { place, quote: hit.text.clone() },
+    }
+}
+
+fn take(store: &Store, cfg: &Config, index: &mut Index, folder: &str, seen: &Seen) -> Result<bool> {
+    match read_blocks(cfg, folder, seen) {
         Ok(blocks) => {
             index.put(folder, &seen.path, &seen.name, &seen.stamp, &passages::cut(&blocks))?;
             let mut excerpt = String::new();

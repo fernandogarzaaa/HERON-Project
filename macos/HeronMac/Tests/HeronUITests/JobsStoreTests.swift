@@ -26,7 +26,8 @@ final class JobsStoreTests: XCTestCase {
                 case .list, .remove:
                     let files = request == .list ? #"{"key":"file:1","job":\#(Self.job),"at":1,"bot":null}"# : ""
                     return Data(#"{"ready":[{"key":"ready:a","job":\#(Self.job)}],"files":[\#(files)],"shown":[]}"#.utf8)
-                case .run: return Data(#"{"session_id":"s1","run_id":"r","said":"Do it"}"#.utf8)
+                case .modelReview, .setModelPolicy: throw CoreError.failed("Missing privacy response.")
+                case .run, .policyRun: return Data(#"{"session_id":"s1","run_id":"r","said":"Do it"}"#.utf8)
                 case .draftJob: return Data(#"{"file":\#(aJob),"removed":[{"what":"email address","count":2}],"look_at":["Jansen"]}"#.utf8)
                 case .draftBot: return Data(#"{"file":\#(aBot),"removed":[],"look_at":[]}"#.utf8)
                 case let .pack(thing):
@@ -46,6 +47,14 @@ final class JobsStoreTests: XCTestCase {
         let core = FakeCore(), client = PreviewCoreClient()
         client.interceptShared { try core.answer($0) }
         return (JobsStore(client: client), core)
+    }
+
+    func testRestrictedJobAttachesThePolicyToTheRun() async {
+        let (store, core) = makeStore()
+        await store.load()
+        let id = await store.run(store.all[1], values: ["bill": "May"], policy: .zeroRetention)
+        XCTAssertEqual(id, "s1")
+        XCTAssertEqual(core.requests.last, .policyRun(key: "ready:a", values: ["bill": "May"], policy: .zeroRetention))
     }
 
     func test_aJobStartsInItsOwnConversation() async {

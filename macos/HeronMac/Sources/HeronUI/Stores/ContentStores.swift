@@ -85,7 +85,7 @@ public final class TodayStore {
 public final class InboxStore {
     public enum Filter: String, CaseIterable, Sendable { case all = "All", waiting = "Waiting", delivered = "Delivered" }
     public enum Selection: Hashable, Sendable {
-        case parked(Int), suggestion(Int), delivered(Int), live(String)
+        case parked(Int), suggestion(Int), delivered(Int), live(String), followUp(String)
     }
 
     public let client: any CoreClientProtocol
@@ -98,6 +98,7 @@ public final class InboxStore {
     public private(set) var readError: String?
     public var filter: Filter = .all
     public var selection: Selection?
+    public var byDecision = false
     public private(set) var loadState: LoadState = .idle
 
     public init(client: any CoreClientProtocol, approvals: ApprovalsStore) {
@@ -169,6 +170,7 @@ public final class MemoryStore {
     public private(set) var loadState: LoadState = .idle
     /// The memory just forgotten, so the view can offer Undo for 5 seconds.
     public private(set) var lastForgotten: Memory?
+    @ObservationIgnored private var memoryLoad = 0
     /// Counts failed Undos, so each one gives the owner another few seconds to press it again.
     public private(set) var failedUndos = 0
     /// Why the last change failed, shown on the Memory screen until the next one succeeds.
@@ -178,12 +180,24 @@ public final class MemoryStore {
 
     public func load() async {
         loadState = .loading
-        do { memories = try await client.memories(query: query.isEmpty ? nil : query); loadState = .loaded } catch { loadState = .failed(describe(error)) }
+        memoryLoad += 1
+        let generation = memoryLoad
+        memories.removeAll { $0.hasExpired }
+        do {
+            let rows = try await client.memories(query: query.isEmpty ? nil : query)
+            guard generation == memoryLoad else { return }
+            memories = rows.filter { !$0.hasExpired }
+            loadState = .loaded
+        } catch {
+            guard generation == memoryLoad else { return }
+            loadState = .failed(describe(error))
+        }
     }
 
     public var visible: [Memory] {
         memories.filter { m in
-            switch filter {
+            guard !m.hasExpired else { return false }
+            return switch filter {
             case .all: true
             case .toCheck: !m.confirmed
             case .aboutMe: m.kind == "fact"
@@ -202,7 +216,7 @@ public final class MemoryStore {
     public func confirm(_ m: Memory) async {
         do {
             try await client.confirmMemory(id: m.id)
-            if let i = memories.firstIndex(where: { $0.id == m.id }) { memories[i].confirmed = true }
+            await load()
             actionError = nil
         } catch { actionError = "That memory isn't confirmed yet. \(describe(error))" }
     }
@@ -213,13 +227,23 @@ public final class MemoryStore {
             memories.removeAll { $0.id == m.id }
             lastForgotten = m
             actionError = nil
+            await load()
         } catch { actionError = "That memory is still saved. \(describe(error))" }
+    }
+
+    public func applied(_ action: MemoryChange, to memory: Memory) async {
+        if action == .forget {
+            memories.removeAll { $0.id == memory.id }
+            lastForgotten = memory
+        }
+        actionError = nil
+        await load()
     }
 
     public func undoForget() async {
         guard let m = lastForgotten else { return }
         do {
-            try await restore(m)
+            try await client.restoreMemory(id: m.id)
             if lastForgotten?.id == m.id { lastForgotten = nil }
             actionError = nil
         } catch {
@@ -254,12 +278,7 @@ public final class MemoryStore {
 
     /// The core puts back the row it just deleted, with its dates, uses and history. One it no longer has (the core
     /// restarted) is saved again with its source and standing, so a fact still waiting for the owner keeps waiting.
-    private func restore(_ m: Memory) async throws {
-        do { try await client.restoreMemory(id: m.id) } catch CoreError.notFound {
-            let id = try await client.addMemory(content: m.content, kind: m.kind, source: m.source, confirmed: m.confirmed)
-            if m.confirmed { try await client.confirmMemory(id: id) }
-        }
-    }
+
 
     public func add(_ content: String, kind: String = "fact") async {
         let text = content.trimmingCharacters(in: .whitespacesAndNewlines)

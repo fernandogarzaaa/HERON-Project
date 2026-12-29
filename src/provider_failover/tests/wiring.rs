@@ -346,6 +346,332 @@ async fn model_retry(f: &PaidBackup, provider: &str, path: RetryPath, request: C
 }
 
 #[tokio::test]
+async fn a_local_job_stops_before_an_external_primary_backup_and_embedding() {
+    use crate::model_policy::{Blocked, ModelPolicy};
+    let f = PaidBackup::new();
+    let cfg = f.settings.read().unwrap().clone();
+    let chain = config(&f.store).unwrap();
+    ModelPolicy::LocalOnly.scope(async {
+        let stopped = f.llm.chat(req(), &|_| {}).await.unwrap_err();
+        assert!(stopped.is::<Blocked>());
+        assert!(f.llm.embed(&["text".into()]).await.unwrap_err().is::<Blocked>());
+        let attempt = run_chain(&f.store, &cfg, "http:localhost", req(), &|_| {}, "http_429", &chain).await;
+        assert!(attempt.unwrap_err().is::<Blocked>());
+    }).await;
+    assert_eq!(f.primary.hits.load(Ordering::SeqCst), 0);
+    f.check_bills(0);
+}
+
+#[tokio::test]
+async fn concurrent_jobs_do_not_share_or_downgrade_destination_constraints() {
+    use crate::model_policy::{check, ModelPolicy};
+    let restricted = ModelPolicy::LocalOnly.scope(async {
+        tokio::task::yield_now().await;
+        for host in ["http:127.0.0.1", "anthropic:[::1]", "http:localhost."] {
+            check(host).unwrap();
+        }
+        for host in ["http:localhost.invalid", "http:192.168.0.2", "claude-cli", "unknown"] {
+            assert!(check(host).is_err());
+        }
+        ModelPolicy::Configured.scope(async { assert!(check("http:external.invalid").is_err()) }).await;
+        ModelPolicy::ZeroRetention.scope(async { assert!(check("http:localhost").is_err()) }).await;
+        check("http:localhost").unwrap();
+    });
+    let ordinary = async {
+        tokio::task::yield_now().await;
+        check("http:external.invalid").unwrap();
+    };
+    tokio::join!(restricted, ordinary);
+    check("http:external.invalid").unwrap();
+}
+
+#[tokio::test]
+async fn known_redirect_quotes_and_charges_only_the_documented_host() {
+    let f = PaidBackup::new();
+    let mut cfg = (**f.settings.read().unwrap()).clone();
+    cfg.llm.provider = "http".into();
+    cfg.llm.account = "fixture".into();
+    cfg.llm.base_url = "https://generativelanguage.googleapis.com/v1beta/openai".into();
+    cfg.llm.model = "gemini-4-argon".into();
+    let preview = crate::spending::report(&f.store, &cfg).unwrap();
+    let change = &preview.model_changes[0];
+    assert_eq!(change.requested, "gemini-4-argon");
+    assert_eq!(change.reported, None);
+    assert_eq!(change.billable.as_deref(), Some("gemini-4-carbon"));
+    assert_eq!((change.input_per_million, change.output_per_million, change.read_per_million), (Some(4.0), Some(20.0), Some(0.2)));
+    assert!(preview.unpriced.is_empty());
+    let provider = "http:generativelanguage.googleapis.com";
+    crate::spending::routes::observe(&f.store, provider, &cfg.llm.model, &cfg.llm.model).unwrap();
+    let observed = crate::spending::report(&f.store, &cfg).unwrap();
+    assert_eq!(observed.model_changes[0].reported.as_deref(), Some("gemini-4-argon"));
+    assert_eq!(observed.model_changes[0].billable.as_deref(), Some("gemini-4-carbon"));
+    crate::spending::routes::before(&f.store, provider, &cfg.llm.model).unwrap();
+    let reply = ChatResponse {
+        message: Message::assistant("answer"),
+        model: cfg.llm.model.clone(),
+        usage: crate::llm::Usage { prompt_tokens: 1_000_000, completion_tokens: 10_000, cache_read_tokens: 200_000, ..Default::default() },
+    };
+    crate::spend_guardrails::note_reply(&f.store, provider, Some(&cfg.llm.model), &reply);
+    assert_eq!(f.store.spending_total("").unwrap(), (3.44, 0));
+    assert_eq!(crate::spend_guardrails::report(&f.store).unwrap().utc.usd, 3.44);
+    cfg.llm.base_url = "https://models.invalid/v1".into();
+    let other = crate::spending::report(&f.store, &cfg).unwrap();
+    assert_eq!(other.unpriced, ["gemini-4-argon"]);
+    assert!(other.model_changes.is_empty());
+    assert!(crate::spending::routes::before(&f.store, "http:models.invalid", &cfg.llm.model).is_err());
+}
+
+#[test]
+fn an_unrelated_namespace_cannot_claim_a_published_or_free_rate_after_routing() {
+    let store = Store::in_memory().unwrap();
+    for unexpected in ["example/gemini-4-carbon", "example/zero:FREE", "https://models.invalid/anything", "[unrecognized model]"] {
+        let quote = crate::spending::routes::verified_price(&store, "gemini-4-carbon", unexpected).unwrap();
+        assert!(quote.is_none());
+    }
+}
+
+#[tokio::test]
+async fn unrecognized_answer_blocks_the_next_capped_call_before_transport() {
+    let f = PaidBackup::new();
+    let mut cfg = (**f.settings.read().unwrap()).clone();
+    cfg.enroll_test_vault();
+    cfg.llm.account = "fixture".into();
+    cfg.llm.provider = "http".into();
+    cfg.llm.model = "gemini-4-carbon".into();
+    cfg.llm.fallback_models.clear();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    cfg.llm.base_url = format!("http://{}/v1", listener.local_addr().unwrap());
+    let sent = Arc::new(AtomicUsize::new(0));
+    let seen = sent.clone();
+    let server = Router::new().route("/v1/chat/completions", post(move || {
+        seen.fetch_add(1, Ordering::SeqCst);
+        async {
+            Json(json!({
+                "model":"unlisted-snapshot",
+                "choices":[{"message":{"content":"ok"},"finish_reason":"stop"}],
+                "usage":{"prompt_tokens":100_000,"completion_tokens":20_000,"prompt_tokens_details":{"cached_tokens":30_000}}
+            }))
+        }
+    }));
+    let running = tokio::spawn(async move { axum::serve(listener, server).await });
+    let transport = Arc::new(crate::llm::HttpLlm::from_config(&cfg).unwrap());
+    f.llm.swap(Arc::new(PaidLoopback { transport, identity: "http:models.invalid".into() }));
+    let request = ChatRequest { model: Some(cfg.llm.model.clone()), ..req() };
+    let frame = crate::agent::RunFrame::new("turn:unfamiliar".into(), f._dir.path().into(), f.store.clone(), null_sink());
+    let reply = crate::agent::in_run(frame, f.llm.chat(request.clone(), &|_| {})).await.unwrap();
+    assert_eq!(reply.model, "unlisted-snapshot");
+    let trace = crate::trace::get(&f.store, "turn:unfamiliar").unwrap().unwrap();
+    let [attempt] = trace.model_attempts.as_slice() else { panic!("one attempt expected") };
+    assert_eq!(attempt.status, "unpriced");
+    assert_eq!(attempt.requested.as_deref(), Some("gemini-4-carbon"));
+    assert_eq!(attempt.reported.as_deref(), Some("unlisted-snapshot"));
+    assert_eq!((attempt.billable.as_deref(), attempt.estimate_micros), (None, None));
+    assert_eq!(attempt.usage.as_ref().unwrap().cache_read_tokens, 30_000);
+    assert_eq!(f.store.spending_total("").unwrap(), (0.0, 1));
+    let stopped = f.llm.chat(request.clone(), &|_| {}).await.unwrap_err();
+    assert!(crate::spending::is_stop(&stopped));
+    assert_eq!(sent.load(Ordering::SeqCst), 1);
+    cfg.llm.base_url = "https://models.invalid/v1".into();
+    let warning = crate::spending::report(&f.store, &cfg).unwrap();
+    assert_eq!(warning.unpriced, ["unlisted-snapshot"]);
+    assert_eq!(warning.model_changes[0].reported.as_deref(), Some("unlisted-snapshot"));
+    let prices = json!({"prices":{"unlisted-snapshot":{"input":3,"output":5}}});
+    crate::spending::change(&f.store, serde_json::from_value(prices).unwrap()).unwrap();
+    f.llm.chat(request, &|_| {}).await.unwrap();
+    running.abort();
+    assert_eq!(sent.load(Ordering::SeqCst), 2);
+    assert_eq!(f.store.spending_total("").unwrap(), (0.4, 1));
+}
+
+async fn rejected_retry(provider: &str, mode: &str, cap: Option<f64>, backup: bool) {
+    use axum::http::{header::CONTENT_TYPE, HeaderMap};
+
+    let f = PaidBackup::new();
+    f.configure(true, crate::config::OnLimit::Auto);
+    let prices = json!({"day":cap,"prices":{"reported-first":{"input":1,"output":1},"retry-next":{"input":1,"output":1}}});
+    crate::spending::change(&f.store, serde_json::from_value(prices).unwrap()).unwrap();
+    let mut cfg = (**f.settings.read().unwrap()).clone();
+    cfg.enroll_test_vault();
+    cfg.llm.account = "offline-fixture".into();
+    cfg.llm.api_key_env = "HERON_REJECTED_FIXTURE_UNUSED".into();
+    cfg.llm.provider = provider.into();
+    cfg.llm.model = "remote-ollama".into();
+    cfg.llm.fallback_models = vec!["retry-next".into()];
+    cfg.llm.max_retries = u32::from(mode == "empty");
+    if mode == "last" { cfg.llm.fallback_models.clear(); }
+    if mode == "write-failure" {
+        f.store.execute_batch_for_test("CREATE TRIGGER reject_charge BEFORE INSERT ON spending BEGIN SELECT RAISE(ABORT, 'fixture'); END;");
+    }
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    cfg.llm.base_url = format!("http://{}/v1", listener.local_addr().unwrap());
+    assert!(cfg.api_key().is_none());
+    let incomplete = mode == "partial";
+    let final_count = (!incomplete).then_some(12);
+    if incomplete {
+        let rate = crate::spend_guardrails::TokenPrice { input: 1.0, output: 1.0 };
+        crate::spend_guardrails::save_price(&f.store, "reported-first", Some(rate)).unwrap();
+    }
+    let (endpoint, mut frames, answer, transport): (_, _, _, Arc<dyn Llm>) = if provider == "anthropic" {
+        ("/v1/messages", vec![
+            json!({"type":"message_start","message":{"model":"reported-first","usage":{"input_tokens":7,"output_tokens":1}}}),
+            json!({"type":"content_block_start","index":0,"content_block":{"type":"thinking","thinking":"private fixture"}}),
+            json!({"type":"content_block_stop","index":0}),
+            json!({"type":"message_delta","delta":{"stop_reason":"max_tokens"},"usage":{"output_tokens":final_count}}),
+            json!({"type":"message_stop"}),
+        ], json!({"type":"message","model":"retry-next","content":[{"type":"text","text":"ok"}],
+                  "stop_reason":"end_turn","usage":{"input_tokens":2,"output_tokens":1}}),
+            Arc::new(crate::llm::AnthropicLlm::from_config(&cfg).unwrap()))
+    } else {
+        ("/v1/chat/completions", vec![
+            json!({"model":"reported-first","choices":[{"delta":{"reasoning_content":"private fixture"}}],
+                   "usage":{"prompt_tokens":7,"completion_tokens":1}}),
+            json!({"choices":[{"delta":{},"finish_reason":"length"}]}),
+            json!({"choices":[],"usage":{"prompt_tokens":7,"completion_tokens":final_count}}),
+        ], json!({"model":"retry-next","choices":[{"message":{"role":"assistant","content":"ok"},"finish_reason":"stop"}],
+                  "usage":{"prompt_tokens":2,"completion_tokens":1}}),
+            Arc::new(crate::llm::HttpLlm::from_config(&cfg).unwrap()))
+    };
+    if mode == "empty" {
+        if provider == "anthropic" {
+            frames.retain(|v| !v["type"].as_str().unwrap().starts_with("content_block"));
+        } else {
+            frames[0]["choices"][0]["delta"] = json!({});
+        }
+    }
+    if mode == "late-error" {
+        frames.push(json!({"type":"error","error":{"message":"stream interrupted after final counts"}}));
+    }
+    let stream = frames.into_iter().map(|v| format!("data: {v}\n\n")).collect::<String>();
+    let sent = Arc::new(Mutex::new(Vec::new()));
+    let seen = sent.clone();
+    let app = Router::new().route(endpoint, post(move |headers: HeaderMap, Json(body): Json<Value>| {
+        assert!(!headers.contains_key("authorization") && !headers.contains_key("x-api-key"));
+        let mut requests = seen.lock().unwrap();
+        requests.push(body["model"].as_str().unwrap().to_owned());
+        let response = if requests.len() == 1 {
+            ([(CONTENT_TYPE, "text/event-stream")], stream.clone())
+        } else {
+            ([(CONTENT_TYPE, "application/json")], answer.to_string())
+        };
+        async move { response }
+    }));
+    let server = tokio::spawn(async move { axum::serve(listener, app).await });
+    let identity = format!("{provider}:rejected-{}.invalid", uuid::Uuid::new_v4().simple());
+    let client = Arc::new(PaidLoopback { transport, identity: identity.clone() });
+    if backup {
+        test_hops::set(&f.url, client);
+    } else {
+        f.llm.swap(client);
+    }
+    let frame = crate::agent::RunFrame::new("turn:rejected".into(), f._dir.path().into(), f.store.clone(), null_sink());
+    let shown = Mutex::new(String::new());
+    let mut request = req();
+    if mode == "last" { request.model = Some("remote-ollama".into()); }
+    let reply = crate::agent::in_run(frame, f.llm.chat(request, &|text| shown.lock().unwrap().push_str(text))).await;
+    server.abort();
+    let stopped = matches!(mode, "last" | "write-failure") || cap.is_some_and(|limit| incomplete || limit <= 0.000019);
+    let sent = sent.lock().unwrap().clone();
+    let trace = crate::trace::get(&f.store, "turn:rejected").unwrap().unwrap();
+    let attempts: Vec<_> = trace.model_attempts.iter().filter(|a| a.provider == identity).collect();
+    assert!(!serde_json::to_string(&attempts).unwrap().contains("private fixture"));
+    if stopped {
+        assert_eq!(sent, ["remote-ollama"]);
+        let error = reply.unwrap_err();
+        assert_eq!(crate::spending::is_stop(&error), mode != "last");
+        assert!(!error.to_string().contains("private fixture"));
+        assert_eq!(shown.into_inner().unwrap(), "");
+    } else {
+        assert_eq!(sent, ["remote-ollama", "retry-next"]);
+        assert_eq!(reply.unwrap().message.text(), "ok");
+        assert_eq!(shown.into_inner().unwrap(), "ok");
+    }
+    assert_eq!(attempts.len(), sent.len());
+    assert_eq!(attempts[0].requested.as_deref(), Some("remote-ollama"));
+    assert_eq!(attempts[0].reported.as_deref(), Some("reported-first"));
+    let first = attempts[0].usage.as_ref().unwrap();
+    let output = if incomplete { 0 } else { 12 };
+    assert_eq!((first.prompt_tokens, first.completion_tokens), (7, output));
+    let status = if incomplete { "missing_usage" } else { "priced" };
+    assert_eq!(attempts[0].status, status);
+    assert_eq!(attempts[0].estimate_micros, (!incomplete).then_some(19));
+    if mode == "write-failure" {
+        assert_eq!(f.store.spending_total("").unwrap(), (0.0, 0));
+        return;
+    }
+    let extra = if stopped { 0 } else { 3 };
+    let subtotal = if incomplete { 0 } else { 19 };
+    let expected = (subtotal + extra) as f64 / 1e6;
+    let day = crate::spend_guardrails::report(&f.store).unwrap().utc;
+    assert_eq!(f.store.spending_total("").unwrap(), (expected, u64::from(incomplete)));
+    assert_eq!((day.calls, day.tokens, day.unpriced_calls), (sent.len() as u64, 7 + output + extra, u64::from(incomplete)));
+    assert!((day.usd - expected).abs() < 1e-12);
+    let mut usage = f.store.usage_per_model("").unwrap();
+    usage.sort();
+    let mut totals = vec![("reported-first".to_owned(), 7, output, 1)];
+    if !stopped { totals.push(("retry-next".to_owned(), 2, 1, 1)); }
+    assert_eq!(usage, totals);
+}
+
+#[tokio::test]
+async fn reasoning_only_charges_stop_the_next_model_at_the_hard_cap() {
+    for provider in ["http", "anthropic"] {
+        for backup in [false, true] {
+            rejected_retry(provider, "thinking", Some(0.000019), backup).await;
+            rejected_retry(provider, "late-error", Some(0.000019), backup).await;
+        }
+    }
+}
+
+#[tokio::test]
+async fn rejected_attempts_and_following_answers_are_billed_once_each() {
+    for provider in ["http", "anthropic"] {
+        for backup in [false, true] {
+            rejected_retry(provider, "thinking", Some(0.0001), backup).await;
+        }
+    }
+}
+
+#[tokio::test]
+async fn incomplete_thinking_usage_stays_unknown_and_blocks_only_capped_retries() {
+    for provider in ["http", "anthropic"] {
+        rejected_retry(provider, "partial", Some(1.0), false).await;
+        rejected_retry(provider, "partial", None, false).await;
+    }
+}
+
+#[tokio::test]
+async fn a_final_empty_attempt_preserves_errors_and_checks_billing_before_same_model_retry() {
+    for provider in ["http", "anthropic"] {
+        rejected_retry(provider, "last", Some(1.0), false).await;
+        rejected_retry(provider, "write-failure", Some(1.0), false).await;
+        rejected_retry(provider, "empty", Some(0.000019), false).await;
+    }
+}
+
+#[tokio::test]
+async fn a_retried_answer_has_separate_receipts_and_a_single_charge() {
+    for provider in ["http", "anthropic"] {
+        let f = PaidBackup::new();
+        let prices = json!({"prices":{"retry-timeout":{"input":3,"output":5},"provider-snapshot":{"input":2,"output":3}}});
+        crate::spending::change(&f.store, serde_json::from_value(prices).unwrap()).unwrap();
+        let frame = crate::agent::RunFrame::new("turn:retry".into(), f._dir.path().into(), f.store.clone(), null_sink());
+        let (reply, sent) = crate::agent::in_run(frame, model_retry(&f, provider, RetryPath::NextModel, req())).await;
+        assert_eq!(reply.unwrap().message.text(), "ok");
+        assert_eq!(sent, ["remote-ollama", "retry-timeout"]);
+        let trace = crate::trace::get(&f.store, "turn:retry").unwrap().unwrap();
+        let [first, last] = trace.model_attempts.as_slice() else { panic!("two receipts expected") };
+        assert_eq!((first.status.as_str(), first.estimate_micros, first.usage.as_ref()), ("failed", None, None));
+        assert_eq!(first.requested.as_deref(), Some("remote-ollama"));
+        assert_eq!(last.requested.as_deref(), Some("retry-timeout"));
+        let (expected, reported) = if provider == "anthropic" { (5, Some("provider-snapshot")) } else { (8, None) };
+        assert_eq!(last.reported.as_deref(), reported);
+        assert_eq!(last.estimate_micros, Some(expected * 1_000_000));
+        assert_eq!(f.store.spending_total("").unwrap(), (expected as f64, 0));
+        assert_eq!(crate::spend_guardrails::report(&f.store).unwrap().utc.calls, 1);
+    }
+}
+
+#[tokio::test]
 async fn model_retry_stops_before_an_unpriced_request_without_changing_provider() {
     for provider in ["http", "anthropic"] {
         let f = PaidBackup::new();
@@ -360,9 +686,188 @@ async fn model_retry_stops_before_an_unpriced_request_without_changing_provider(
     }
 }
 
+#[derive(Clone, Copy)]
+enum CounterReply {
+    Message,
+    Start,
+    Trailer,
+}
+
+async fn check_reply_counts(provider: &str, backup: bool, input: Option<u64>, output: Option<u64>) {
+    check_wire_counts(provider, backup, input, output, CounterReply::Message).await;
+}
+
+async fn check_wire_counts(provider: &str, backup: bool, input: Option<u64>, output: Option<u64>, kind: CounterReply) {
+    let f = PaidBackup::new();
+    f.configure(true, crate::config::OnLimit::Auto);
+    let mut cfg = (**f.settings.read().unwrap()).clone();
+    cfg.enroll_test_vault();
+    cfg.llm.account = "offline-fixture".into();
+    cfg.llm.provider = provider.into();
+    cfg.llm.model = "remote-ollama".into();
+    cfg.llm.max_retries = 0;
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    cfg.llm.base_url = format!("http://{}/v1", listener.local_addr().unwrap());
+    let text = "The full answer is here.";
+    let (endpoint, mut reply, transport): (_, _, Arc<dyn Llm>) = if provider == "anthropic" {
+        ("/v1/messages", json!({"type":"message", "content":[{"type":"text","text":text}], "stop_reason":"end_turn"}),
+            Arc::new(crate::llm::AnthropicLlm::from_config(&cfg).unwrap()))
+    } else {
+        ("/v1/chat/completions", json!({"choices":[{"message":{"role":"assistant","content":text},"finish_reason":"stop"}]}),
+            Arc::new(crate::llm::HttpLlm::from_config(&cfg).unwrap()))
+    };
+    reply["model"] = json!("remote-ollama");
+    reply["usage"] = json!({});
+    if let Some(n) = input {
+        reply["usage"][if provider == "anthropic" { "input_tokens" } else { "prompt_tokens" }] = json!(n);
+    }
+    if let Some(n) = output {
+        reply["usage"][if provider == "anthropic" { "output_tokens" } else { "completion_tokens" }] = json!(n);
+    }
+    let (content_type, body) = match kind {
+        CounterReply::Message => ("application/json", reply.to_string()),
+        CounterReply::Start | CounterReply::Trailer => {
+            let begin = json!({"input_tokens":input, "output_tokens":0});
+            let stop = if matches!(kind, CounterReply::Start) { json!({}) } else { json!({"output_tokens":output}) };
+            let mut frames = if provider == "anthropic" {
+                vec![
+                    json!({"type":"message_start","message":{"model":"remote-ollama","usage":begin}}),
+                    json!({"type":"content_block_start","index":0,"content_block":{"type":"text","text":""}}),
+                    json!({"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":text}}),
+                    json!({"type":"content_block_stop","index":0}),
+                    json!({"type":"message_delta","delta":{"stop_reason":"end_turn"},"usage":stop}),
+                    json!({"type":"message_stop"}),
+                ]
+            } else {
+                vec![
+                    json!({"model":"remote-ollama","choices":[{"delta":{"role":"assistant"}}],
+                        "usage":{"prompt_tokens":input,"completion_tokens":0}}),
+                    json!({"choices":[{"delta":{"content":text}}]}),
+                    json!({"choices":[{"delta":{},"finish_reason":"stop"}]}),
+                ]
+            };
+            if provider != "anthropic" && matches!(kind, CounterReply::Trailer) {
+                frames.push(json!({"choices":[],"usage":{"completion_tokens":output}}));
+            }
+            ("text/event-stream", frames.into_iter().map(|value| format!("data: {value}\n\n")).collect::<String>())
+        }
+    };
+    let app = Router::new().route(endpoint, post(move || async move {
+        ([(axum::http::header::CONTENT_TYPE, content_type)], body)
+    }));
+    let server = tokio::spawn(async move { axum::serve(listener, app).await });
+    let identity = format!("{provider}:counters-{}.invalid", uuid::Uuid::new_v4().simple());
+    let client = Arc::new(PaidLoopback { transport, identity });
+    if backup {
+        test_hops::set(&f.url, client);
+    } else {
+        f.llm.swap(client);
+    }
+    let frame = crate::agent::RunFrame::new("turn:counter".into(), f._dir.path().into(), f.store.clone(), null_sink());
+    let response = crate::agent::in_run(frame, f.llm.chat(req(), &|_| {})).await;
+    server.abort();
+    let response = response.unwrap();
+    assert_eq!(response.message.text(), text);
+    let sent = input.unwrap_or_else(|| req().estimated_prompt_tokens() as u64);
+    let received = output.unwrap_or_else(|| crate::util::estimate_tokens(text) as u64);
+    assert_eq!((response.usage.prompt_tokens, response.usage.completion_tokens), (sent, received),
+        "{provider} backup={backup} input={input:?} output={output:?}");
+    let price = (sent + 2 * received) as f64 / 1_000_000.0;
+    assert_eq!(f.store.spending_total("").unwrap(), (price, 0));
+    let day = crate::spend_guardrails::report(&f.store).unwrap().utc;
+    assert_eq!((day.calls, day.tokens, day.unpriced_calls, day.usd), (1, sent + received, 0, price));
+    let trace = crate::trace::get(&f.store, "turn:counter").unwrap().unwrap();
+    let last = trace.model_attempts.last().unwrap();
+    if input.is_none() || output.is_none() {
+        assert_eq!((last.status.as_str(), last.estimate_micros), ("missing_usage", None));
+    } else {
+        assert!(last.usage.is_some());
+        assert_eq!((last.status.as_str(), last.estimate_micros), ("priced", Some(sent + 2 * received)));
+    }
+    let observed = last.usage.as_ref().map(|u| (u.prompt_tokens, u.completion_tokens)).unwrap_or_default();
+    assert_eq!(observed, (input.unwrap_or(0), output.unwrap_or(0)));
+}
+
+#[tokio::test]
+async fn streaming_preserves_split_input_and_only_accepts_final_output_counts() {
+    for provider in ["http", "anthropic"] {
+        for backup in [false, true] {
+            check_wire_counts(provider, backup, Some(0), None, CounterReply::Start).await;
+            check_wire_counts(provider, backup, Some(101), None, CounterReply::Start).await;
+            check_wire_counts(provider, backup, Some(101), Some(0), CounterReply::Trailer).await;
+            check_wire_counts(provider, backup, Some(101), Some(13), CounterReply::Trailer).await;
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_paid_primary_estimates_only_the_missing_output_count() {
+    for provider in ["http", "anthropic"] {
+        check_reply_counts(provider, false, Some(100), None).await;
+        check_reply_counts(provider, false, Some(0), None).await;
+    }
+}
+
+#[tokio::test]
+async fn a_paid_backup_estimates_only_the_missing_input_count() {
+    for provider in ["http", "anthropic"] {
+        check_reply_counts(provider, true, None, Some(13)).await;
+        check_reply_counts(provider, true, None, Some(0)).await;
+    }
+}
+
+#[tokio::test]
+async fn an_explicit_zero_is_distinct_from_an_absent_counter() {
+    for provider in ["http", "anthropic"] {
+        for backup in [false, true] {
+            check_reply_counts(provider, backup, Some(0), Some(0)).await;
+            check_reply_counts(provider, backup, Some(12), Some(0)).await;
+            check_reply_counts(provider, backup, None, None).await;
+            check_reply_counts(provider, backup, Some(11), Some(17)).await;
+        }
+    }
+}
+
+#[tokio::test]
+async fn an_unknown_fallback_destination_never_inherits_the_quoted_alias_price() {
+    let f = PaidBackup::new();
+    let prices = json!({"prices":{"asked-alias":{"input":1,"output":2},"remote-ollama":null}});
+    crate::spending::change(&f.store, serde_json::from_value(prices).unwrap()).unwrap();
+    crate::spend_guardrails::save_price(&f.store, "asked-alias", Some(crate::spend_guardrails::TokenPrice {
+        input: 2.0, output: 3.0,
+    })).unwrap();
+    let mut saved = config(&f.store).unwrap();
+    saved.chain[0].model = "asked-alias".into();
+    save_config(&f.store, saved).unwrap();
+    f.configure(true, crate::config::OnLimit::Auto);
+    let frame = crate::agent::RunFrame::new("turn:fallback-alias".into(), f._dir.path().into(), f.store.clone(), null_sink());
+    let reply = crate::agent::in_run(frame, f.llm.chat(req(), &|_| {})).await.unwrap();
+    assert_eq!(reply.model, "remote-ollama");
+    let trace = crate::trace::get(&f.store, "turn:fallback-alias").unwrap().unwrap();
+    let last = trace.model_attempts.last().unwrap();
+    assert_eq!(last.requested.as_deref(), Some("asked-alias"));
+    assert_eq!(last.reported.as_deref(), Some("remote-ollama"));
+    assert_eq!((last.status.as_str(), last.billable.as_deref(), last.estimate_micros), ("unpriced", None, None));
+    let denied = f.llm.chat(req(), &|_| {}).await.unwrap_err();
+    assert!(crate::spending::is_stop(&denied));
+    assert_eq!(f.primary.hits.load(Ordering::SeqCst), 1);
+    assert_eq!(f.backup.hits.load(Ordering::SeqCst), 1);
+    assert_eq!(f.store.spending_total("").unwrap(), (0.0, 1));
+    let day = crate::spend_guardrails::report(&f.store).unwrap().utc;
+    assert_eq!((day.calls, day.tokens, day.unpriced_calls, day.usd), (1, 2_000_000, 1, 0.0));
+
+    let rates = json!({"prices":{"remote-ollama":{"input":2,"output":4}}});
+    crate::spending::change(&f.store, serde_json::from_value(rates).unwrap()).unwrap();
+    f.llm.chat(req(), &|_| {}).await.unwrap();
+    assert_eq!(f.backup.hits.load(Ordering::SeqCst), 2);
+    assert_eq!(f.store.spending_total("").unwrap(), (6.0, 1));
+    let day = crate::spend_guardrails::report(&f.store).unwrap().utc;
+    assert_eq!((day.calls, day.unpriced_calls, day.usd), (2, 1, 6.0));
+}
+
 #[tokio::test]
 async fn model_retry_prices_the_accepted_request_even_under_a_server_alias() {
-    for provider in ["http", "anthropic"] {
+    for (provider, expected, unpriced) in [("http", 8.0, 0), ("anthropic", 0.0, 1)] {
         let f = PaidBackup::new();
         let prices = json!({"prices":{"retry-timeout":{"input":3,"output":5}}});
         crate::spending::change(&f.store, serde_json::from_value(prices).unwrap()).unwrap();
@@ -371,9 +876,9 @@ async fn model_retry_prices_the_accepted_request_even_under_a_server_alias() {
         let reply = reply.unwrap();
         assert_eq!(sent, ["remote-ollama", "retry-timeout"]);
         assert_eq!(reply.model, if provider == "anthropic" { "provider-snapshot" } else { "retry-timeout" });
-        assert_eq!(f.store.spending_total("").unwrap(), (8.0, 0));
+        assert_eq!(f.store.spending_total("").unwrap(), (expected, unpriced));
         let day = crate::spend_guardrails::report(&f.store).unwrap().utc;
-        assert_eq!((day.calls, day.tokens, day.unpriced_calls, day.usd), (1, 2_000_000, 0, 8.0));
+        assert_eq!((day.calls, day.tokens, day.unpriced_calls, day.usd), (1, 2_000_000, unpriced, expected));
         let row: (String, String) = f.store.with_conn(|db| Ok(db.query_row(
             "SELECT provider, model FROM spend_events", [], |r| Ok((r.get(0)?, r.get(1)?))
         )?)).unwrap();

@@ -8,9 +8,12 @@ final class PhonePracticeTransportTests: XCTestCase {
         let setup = PracticeSetup(kind: "interview", person: "maple", about: "A design job", minutes: 10)
         let requests: [(PracticeRequest, String, String, TimeInterval)] = [
             (.room, "GET", "", 60),
+            (.prep, "GET", "/prep", 60),
             (.one("a/b"), "GET", "/a%2Fb", 60),
             (.start(setup), "POST", "", 75),
             (.say("a/b", text: "My answer?", after: 1, cutIn: true, turnID: "one"), "POST", "/a%2Fb/say", 75),
+            (.compare("a/b", line: 1, text: "A better answer.", revision: 12), "POST", "/a%2Fb/compare", 60),
+            (.cardReply(objection: "Too late.", context: "Friday.", answer: "When?"), "POST", "/cards/reply", 75),
             (.finish("a/b"), "POST", "/a%2Fb/finish", 200),
             (.discardEmpty("a/b"), "POST", "/a%2Fb/discard-empty", 60),
             (.delete("a/b"), "DELETE", "/a%2Fb", 60),
@@ -32,6 +35,12 @@ final class PhonePracticeTransportTests: XCTestCase {
                         XCTAssertEqual(body["text"] as? String, "My answer?")
                         XCTAssertEqual(body["cut_in"] as? Bool, true)
                         XCTAssertEqual(body["after"] as? Int, 1)
+                    case .cardReply:
+                        XCTAssertEqual(body as? [String: String], ["objection":"Too late.", "context":"Friday.", "answer":"When?"])
+                    case .compare:
+                        XCTAssertEqual(body["line"] as? Int, 1)
+                        XCTAssertEqual(body["text"] as? String, "A better answer.")
+                        XCTAssertEqual(body["revision"] as? Int, 12)
                     case .start: XCTAssertEqual(body["about"] as? String, "A design job")
                     default: XCTAssertTrue(body.isEmpty)
                     }
@@ -133,6 +142,7 @@ private actor RehearsalLink: HeronLink {
         case .start: return Self.session(answered: false)
         case .say: return Self.session(answered: true)
         case .one, .finish: return Self.session(answered: true, finished: true)
+        case .prep, .compare, .cardReply: throw LinkError.tooOld
         case .delete, .discardEmpty: return Data()
         }
     }
@@ -175,6 +185,34 @@ final class PhonePracticeTests: XCTestCase {
         store.about = "A design job"
         return store
     }
+
+    #if os(iOS)
+    func testOpenPracticeRequiresTheSelectedPhoneAndNeverStartsAudio() async throws {
+        let link = RehearsalLink()
+        let model = phone(link)
+        let stage = Stage(model: model)
+        defer { stage.hide(.phone) }
+        stage.requestPracticeShortcut()
+        XCTAssertFalse(stage.takePracticeShortcut(canPresent: true))
+        stage.show(.phone)
+        let store = try await ready(model)
+        let before = await link.requests
+        stage.requestPracticeShortcut()
+        XCTAssertFalse(stage.takePracticeShortcut(canPresent: false))
+        stage.requestPracticeShortcut()
+        XCTAssertTrue(stage.takePracticeShortcut(canPresent: true))
+        XCTAssertFalse(stage.takePracticeShortcut(canPresent: true))
+        XCTAssertFalse(store.isActive)
+        XCTAssertFalse(stage.call.isOn)
+        let after = await link.requests
+        XCTAssertEqual(before, after)
+        stage.requestPracticeShortcut()
+        model.choose(PhoneModel.demoID)
+        XCTAssertFalse(stage.takePracticeShortcut(canPresent: true))
+        stage.requestPracticeShortcut()
+        XCTAssertNil(stage.wantedPractice)
+    }
+    #endif
 
     func testOnlyTheSelectedCharactersVoiceIsRequestedOverThePairedRoute() async throws {
         let model = phone(RehearsalLink())
@@ -860,6 +898,7 @@ import SwiftUI
 
 @MainActor
 private final class RehearsalAudio: PhonePracticeAudio {
+    private(set) var preferences: PracticeListening?
     var receive: (@MainActor (PracticeInput) -> Void)?
     var beforeOpening: (() async -> Void)?
     var duringPlayback: (() -> Void)?
@@ -870,8 +909,9 @@ private final class RehearsalAudio: PhonePracticeAudio {
     var playing = false
     var muted = false
 
-    func open(check: @MainActor () throws -> Void, authorize: @MainActor () async throws -> Void,
+    func open(listening: PracticeListening, check: @MainActor () throws -> Void, authorize: @MainActor () async throws -> Void,
               receive: @escaping @MainActor (PracticeInput) -> Void) async throws {
+        preferences = listening
         await beforeOpening?()
         try check()
         try await authorize()
@@ -987,12 +1027,14 @@ extension PhonePracticeTests {
         let receive: @MainActor (PracticeVoiceEvent) -> Void = { event in
             switch event {
             case .partial(let text): if !text.isEmpty { heard.append("partial \(text)") }
-            case .phrase(let text, let cut): heard.append(cut ? "cut \(text)" : text)
-            case .goodbye(let text): heard.append("end \(text)")
+            case .phrase(let text, let cut, _): heard.append(cut ? "cut \(text)" : text)
+            case .goodbye(let text, _, _): heard.append("end \(text)")
             case .lost: heard.append("lost")
             }
         }
-        try await voice.open(for: character, receive: receive)
+        let preferences = PracticeListening(terms: ["Laurel"], reportPace: true)
+        try await voice.open(for: character, listening: preferences, receive: receive)
+        XCTAssertEqual(first.preferences, preferences)
         first.duringPlayback = { [unowned first, unowned voice] in
             XCTAssertEqual(voice.mouthLevel, 0.75)
             first.receive?(.words("What have you"))
@@ -1018,6 +1060,33 @@ extension PhonePracticeTests {
         second.receive?(.lost("Interrupted"))
         XCTAssertEqual(heard, ["partial Wait", "cut Wait for my example.", "end Goodbye Maple", "lost"])
         XCTAssertTrue(second.closed)
+    }
+
+    func testPhoneGoodbyeKeepsMarksAndInterruptsPlayback() async throws {
+        let model = phone(RehearsalLink())
+        defer { model.pause() }
+        let store = try await ready(model)
+        let person = try XCTUnwrap(store.person)
+        let audio = RehearsalAudio()
+        audio.cancelsEcho = false
+        let voice = PhonePracticeVoice(check: {}, authorize: {}, render: { _, _ in Data([0, 64]) }, makeAudio: { audio })
+        let mark = try XCTUnwrap(SpeechMark(words: "Hang up", start: 200, duration: 600))
+        var endings: [String] = []
+        try await voice.open(for: person, listening: PracticeListening(reportPace: true)) { event in
+            if case .goodbye(let words, let cutIn, let marks) = event {
+                endings.append(words)
+                XCTAssertTrue(cutIn)
+                XCTAssertEqual(marks, [mark])
+            }
+        }
+        defer { voice.close() }
+        audio.duringPlayback = { [unowned audio] in
+            XCTAssertTrue(audio.playing)
+            audio.receive?(.phrase(HeardPhrase(words: "Hang up", marks: [mark])))
+            XCTAssertFalse(audio.playing)
+        }
+        try await voice.speak("What was the result?", as: person)
+        XCTAssertEqual(endings, ["Hang up"])
     }
 
     func testCorrectedPartialGoodbyeDoesNotEndThePracticeOnPhone() async throws {

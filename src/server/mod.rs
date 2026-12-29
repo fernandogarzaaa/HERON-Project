@@ -8,15 +8,20 @@ mod team;
 mod looks;
 mod office;
 mod practice;
+mod live_practice;
 mod opinions;
 mod auth;
 mod chat;
+mod continuation;
+mod paid_text;
+mod document_reviews;
 mod clones;
 mod computers;
 mod copies;
 mod crash_reports;
 mod look_after;
 mod memory;
+mod answer_context;
 mod move_backup;
 mod approvals;
 mod phone_away;
@@ -37,6 +42,7 @@ mod settings;
 mod share;
 mod show;
 mod schedules;
+mod model_privacy;
 mod agents;
 mod oauth;
 mod cloud;
@@ -132,6 +138,9 @@ pub struct ServerState {
     logins: crate::cli_login::Logins,
     skill_checks: team::SkillChecks,
     opinions: opinions::Running,
+    shared_trial: Mutex<debug::TrialShare>,
+    continuations: Arc<Mutex<HashMap<String, continuation::Offer>>>,
+    review_quotes: Mutex<HashMap<String, document_reviews::Approval>>,
     /// Shared things a team's bots have not had a turn to take yet, by the bot's own conversation.
     shared: Mutex<HashMap<String, Vec<crate::senses::Share>>>,
     /// The door paired phones come in by.
@@ -144,7 +153,7 @@ impl ServerState {
         if let Err(e) = app.store.hold_all_waiting() {
             eprintln!("could not hold the waiting messages: {e:#}");
         }
-        Arc::new(ServerState { app, token, loopback_only, listens_on: Default::default(), hooks_running: Default::default(), approvals: Default::default(), oauth_pending: Default::default(), oauth_transition: Default::default(), oauth_http, cloud: Default::default(), running: Default::default(), spoken: Default::default(), pieces: Default::default(), forgotten: Default::default(), installs: crate::install::Installs::real(), voice_packs: Default::default(), studio: Default::default(), logins: Default::default(), skill_checks: Default::default(), opinions: Default::default(), shared: Default::default(), phones: Default::default() })
+        Arc::new(ServerState { app, token, loopback_only, listens_on: Default::default(), hooks_running: Default::default(), approvals: Default::default(), oauth_pending: Default::default(), oauth_transition: Default::default(), oauth_http, running: Default::default(), spoken: Default::default(), pieces: Default::default(), forgotten: Default::default(), installs: crate::install::Installs::real(), voice_packs: Default::default(), studio: Default::default(), logins: Default::default(), skill_checks: Default::default(), opinions: Default::default(), shared_trial: Default::default(), continuations: Default::default(), review_quotes: Default::default(), cloud: Default::default(), shared: Default::default(), phones: Default::default() })
     }
 
     /// The run is over: clear its entry. False when a cancel got there first, in which case the
@@ -234,6 +243,8 @@ fn build(app: Arc<App>, token: String, loopback_only: bool, http: crate::oauth::
         .merge(settings::routes())
         .merge(crash_reports::routes())
         .merge(chat::routes())
+        .merge(continuation::routes())
+        .merge(document_reviews::routes())
         .merge(copies::routes())
         .merge(files::routes())
         .route("/files/cloud", post(cloud::handle))
@@ -254,6 +265,7 @@ fn build(app: Arc<App>, token: String, loopback_only: bool, http: crate::oauth::
         .merge(visit::routes())
         .merge(office::routes())
         .merge(practice::routes())
+        .merge(live_practice::routes())
         .merge(schedules::routes())
         .merge(recap::routes())
         .merge(if crate::webhook::offered() { schedules::hook_routes() } else { Router::new() })

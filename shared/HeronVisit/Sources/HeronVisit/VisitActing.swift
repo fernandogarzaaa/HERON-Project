@@ -14,6 +14,7 @@ public final class VisitActing {
     private var hopVel: Float = 0
     private var look = SIMD2<Float>(0, 0)
     private var standY: Float = 0
+    private var build = SIMD3<Float>(repeating: 1)
     private var headY: Float = 0
     private var mouth: RealityBodies.PracticeMouth?
     private var eat: Float = 0
@@ -46,7 +47,9 @@ public final class VisitActing {
 
     public func bind(_ figure: Entity) {
         if self.figure === figure, practiceVoice != nil, mouth != nil { return }
+        if self.figure !== figure { build = figure.scale }
         self.figure = figure
+        figure.scale = build
         let head = figure.findEntity(named: "head")
         if practiceVoice != nil, let head {
             figure.position = SIMD3(0, 0.90 - head.position(relativeTo: figure).y, 3.3)
@@ -55,6 +58,7 @@ public final class VisitActing {
         }
         standY = figure.position.y
         shadow = figure.findEntity(named: "contact-shadow")
+        shadow?.position.y = 0.004 / build.y
         time = 0
         blink = 0
         headY = head?.position.y ?? 0
@@ -89,6 +93,19 @@ public final class VisitActing {
         let clean = StageWardrobe.clean(wardrobe)
         companion = VisitCompanion(clean)
         let root = companion?.root ?? RealityFigure.make(clean)
+        if companion == nil {
+            RealityAccessories.details(clean.look, head: root.findEntity(named: "head"), torso: root)
+        }
+        switch clean.look.build {
+        case "small": root.scale = [0.86, 0.84, 0.86]
+        case "tall": root.scale = [0.96, 1.13, 0.96]
+        case "round": root.scale = [1.15, 0.97, 1.13]
+        default: break
+        }
+        if let contact = root.findEntity(named: "contact-shadow") {
+            contact.position.y /= root.scale.y
+            contact.scale.y /= root.scale.y
+        }
         let targets = root.children.compactMap { child -> ShapeResource? in
             guard child.name != "contact-shadow" else { return nil }
             let box = child.visualBounds(relativeTo: root)
@@ -123,9 +140,9 @@ public final class VisitActing {
         eat = 0
         curious = 0
         look = .zero
-        shadow?.position.y = 0.004
+        shadow?.position.y = 0.004 / build.y
         figure?.position.y = standY
-        figure?.scale = SIMD3(repeating: 1)
+        figure?.scale = build
     }
 
     public func lookToward(_ point: SIMD2<Float>) {
@@ -143,9 +160,9 @@ public final class VisitActing {
         hop += hopVel * dt
         let bounce: Float = eat > 0 ? sin((1 - eat) * 18) * 0.04 * eat : 0
         let breath: Float = 1 + sin(time * 2.1) * 0.018 + bounce
-        figure.scale = SIMD3(1 / breath, breath, 1 / breath)
+        figure.scale = build * SIMD3(1 / breath, breath, 1 / breath)
         figure.position.y = standY + max(0, hop) * 0.12 + max(0, bounce) * 0.4
-        shadow?.position.y = (standY + 0.004 - figure.position.y) / breath
+        shadow?.position.y = (standY + 0.004 - figure.position.y) / figure.scale.y
 
         if let companion, companion.root === figure {
             companion.animate(time: time, dt: dt, gazeTarget: look, typing: typing,

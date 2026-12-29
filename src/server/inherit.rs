@@ -191,6 +191,7 @@ pub(super) async fn run_turn(st: &Arc<ServerState>, agent: &Agent, session: &mut
         let Some(to) = route::next(&cfg, store, &Out::account(&cfg, store, &from)?, attended)? else {
             return Err(error.context(format!("{from_name} has reached its usage limit, and no other model account can take over now")));
         };
+        crate::model_policy::before_handoff(store, &cfg, &to.id)?;
         if !may_move(st, session, run_id, &from_name, &to).await {
             return Err(error.context(format!("{from_name} has reached its usage limit. The conversation was not moved to {}", to.name)));
         }

@@ -212,6 +212,21 @@ public struct CoreAudioProcessList: AudioProcessListing {
         }
     }
 
+    func microphoneIsExclusive(to ownPID: Int32) -> Bool {
+        Self.microphoneIsExclusive(to: ownPID, objects: processObjects(),
+                                   input: { number($0, kAudioProcessPropertyIsRunningInput) },
+                                   pid: { number($0, kAudioProcessPropertyPID) })
+    }
+
+    static func microphoneIsExclusive(to ownPID: Int32, objects: [AudioObjectID]?,
+                                      input: (AudioObjectID) -> UInt32?, pid: (AudioObjectID) -> Int32?) -> Bool {
+        guard let objects else { return false }
+        return objects.allSatisfy { object in
+            guard let running = input(object) else { return false }
+            return running == 0 || pid(object) == ownPID
+        }
+    }
+
     private func address(_ selector: AudioObjectPropertySelector) -> AudioObjectPropertyAddress {
         AudioObjectPropertyAddress(mSelector: selector, mScope: kAudioObjectPropertyScopeGlobal, mElement: kAudioObjectPropertyElementMain)
     }
@@ -231,7 +246,8 @@ public struct CoreAudioProcessList: AudioProcessListing {
         var property = address(selector)
         var value: T = 0
         var size = UInt32(MemoryLayout<T>.size)
-        guard AudioObjectGetPropertyData(object, &property, 0, nil, &size, &value) == noErr else { return nil }
+        guard AudioObjectGetPropertyData(object, &property, 0, nil, &size, &value) == noErr,
+              size == UInt32(MemoryLayout<T>.size) else { return nil }
         return value
     }
 

@@ -36,7 +36,12 @@ fn supplied_name<'de, D: serde::Deserializer<'de>>(value: D) -> Result<Option<St
 fn snapshot(st: &ServerState) -> std::result::Result<Value, ApiError> {
     let cfg = st.app.cfg();
     let usage = crate::usage::report(&st.app.store, &cfg, st.app.background_budget().0);
-    let spending = crate::spending::report(&st.app.store, &cfg)?;
+    let mut spending = crate::spending::report(&st.app.store, &cfg)?;
+    for change in &mut spending.model_changes {
+        change.requested = shown(&change.requested).to_owned();
+        change.reported = change.reported.as_deref().map(shown).map(str::to_owned);
+        change.billable = change.billable.as_deref().map(shown).map(str::to_owned);
+    }
     let days: Vec<Value> = usage
         .days
         .iter()
@@ -76,6 +81,7 @@ fn snapshot(st: &ServerState) -> std::result::Result<Value, ApiError> {
                 "unpriced_calls": spending.unpriced_calls,
                 "day_limit": spending.day_limit,
                 "month_limit": spending.month_limit,
+                "model_changes": spending.model_changes,
             },
         },
     }))
@@ -163,15 +169,18 @@ mod tests {
             cfg.agent.name = "Heron".into();
             let _ = cfg.store_api_key("sk-super-secret-key");
             cfg.llm.base_url = "https://private.internal.example/v1".into();
+            cfg.llm.model = "vendor/custom-model".into();
             cfg.conversations.expire_after_days = 30;
             cfg.agent.read_replies_aloud = true;
             cfg.agent.auto_memory = false;
         })
         .await;
         let phone = mac.pair().await;
+        crate::spending::routes::observe(&mac.st.app.store, "http:private.internal.example", "vendor/custom-model", "vendor/other-model").unwrap();
 
         let got = phone.json("GET", "/computer-settings", Value::Null).await;
         assert_eq!(got["persona"]["name"], "Heron");
+        assert_eq!(got["usage"]["spending"]["model_changes"][0]["reported"], crate::accounts::shown("vendor/other-model"));
         assert!(got["persona"]["max"].as_u64().unwrap_or(0) >= 500);
         assert_eq!(got["general"]["conversations_expire_after_days"], 30);
         assert_eq!(got["general"]["read_replies_aloud"], true);

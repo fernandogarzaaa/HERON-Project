@@ -1,5 +1,6 @@
 #if os(iOS)
 import HeronAvatar
+import HeronInspector
 import SwiftUI
 
 private struct SettingsLoad: View {
@@ -363,6 +364,9 @@ struct MacUsageView: View {
                     LabeledContent("This month") {
                         Text(usage.spending.monthEstimate).monospacedDigit()
                     }
+                    if let changes = usage.spending.modelChanges {
+                        ForEach(changes.indices, id: \.self) { ModelChangeNotice(changes[$0]) }
+                    }
                     if let cap = usage.spending.dayLimit {
                         LabeledContent("Daily cap") {
                             Text(ComputerSettings.Usage.Spending.currency(cap)).monospacedDigit().foregroundStyle(Look.ink2)
@@ -432,18 +436,8 @@ struct MacLookSettingsView: View {
 
     var body: some View {
         ScrollView {
-            LookEditor(
-                model: model,
-                agent: "heron",
-                tryOn: { _ in },
-                keep: { look in
-                    Task { [selection = model.visitSelection] in
-                        guard selection == model.visitSelection else { return }
-                        await model.wear(look, agent: "heron")
-                    }
-                }
-            )
-            .padding()
+            LookEditor(model: model, agent: "heron", tryOn: { _ in }, didSave: {})
+                .padding()
         }
         .background(Look.window.ignoresSafeArea())
         .navigationTitle("Look")

@@ -109,12 +109,48 @@ async fn speak(st: &ServerState, p: &Practice, said: Option<&Line>) -> std::resu
 }
 
 async fn list(State(st): S, phone: Option<axum::Extension<crate::phones::Phone>>) -> ApiResult {
-    let read_only = phone.is_some() && phone_read_only(&st);
+    let read_only = phone.is_some() && super::phone_jobs::phone_read_only(&st);
     let kinds: Vec<Value> = practice::KINDS.iter().map(|k| json!({"id": k.id, "title": k.title, "ask": k.ask, "example": k.example})).collect();
     let people: Vec<Value> = practice::PEOPLE.iter().map(practice::Person::json).collect();
     let (saved, unavailable) = st.app.store.practices().map_err(record_error)?;
     let practices: Vec<Value> = saved.iter().map(Practice::summary).collect();
     Ok(Json(json!({"kinds": kinds, "people": people, "practices": practices, "unavailable": unavailable, "read_only": read_only})))
+}
+
+fn prep_title(title: &str) -> String {
+    let title: String = crate::hidden_text::strip(title).0.chars().map(|c| if c.is_control() { ' ' } else { c }).collect();
+    let cleaned = crate::util::redact_secrets(&title);
+    let visible = cleaned.split_whitespace().map(|part| {
+        if part.contains("://") || part.starts_with("www.") || (part.len() > 1 && part.contains('@')) { "[address]" } else { part }
+    }).collect::<Vec<_>>().join(" ");
+    crate::util::preview(&visible, 100)
+}
+
+async fn prep(State(st): S, phone: Option<axum::Extension<crate::phones::Phone>>) -> ApiResult {
+    if phone.is_some() && super::phone_jobs::phone_read_only(&st) {
+        return Err(ApiError(StatusCode::FORBIDDEN, "Choose a meeting on your Mac.".into()));
+    }
+    let store = &st.app.store;
+    let now = crate::util::now_ts();
+    let mut events = Vec::new();
+    for base in crate::sources::CALENDAR_BASES {
+        for event in store.knowledge_between_family(base, now, now + 7 * 86_400, 32).map_err(record_error)? {
+            let title = prep_title(&event.title);
+            if !title.is_empty() {
+                events.push((event.ts, title));
+            }
+        }
+    }
+    events.sort();
+    events.dedup();
+    let meetings: Vec<_> = events.into_iter().take(32).map(|(starts, title)| json!({"title":title, "starts":starts})).collect();
+    let tasks: Vec<_> = store.list_tasks(Some("open")).map_err(record_error)?.into_iter().filter_map(|task| {
+        let title = prep_title(&task.title);
+        let due = task.due.as_deref().and_then(|d| d.get(..10))
+            .and_then(|date| chrono::NaiveDate::parse_from_str(date, "%Y-%m-%d").ok());
+        (!title.is_empty()).then(|| json!({"title":title, "due":due.map(|d| d.to_string())}))
+    }).take(50).collect();
+    Ok(Json(json!({"meetings":meetings, "tasks":tasks})))
 }
 
 async fn one(State(st): S, Path(id): Path<String>) -> ApiResult {
@@ -209,6 +245,47 @@ async fn say(State(st): S, Path(id): Path<String>, phone: Option<axum::Extension
 }
 
 #[derive(Deserialize)]
+struct Card {
+    objection: String,
+    context: String,
+    answer: String,
+}
+
+async fn card_reply(State(st): S, Json(card): Json<Card>) -> ApiResult {
+    let (objection, context, answer) = (card.objection.trim(), card.context.trim(), card.answer.trim());
+    if objection.is_empty() || objection.chars().count() > 400 || context.chars().count() > 400 {
+        return Err(bad("Write an objection and optional context of up to 400 characters each."));
+    }
+    if answer.is_empty() || answer.chars().count() > MAX_SAID {
+        return Err(bad(&format!("Write an answer, up to {MAX_SAID} characters.")));
+    }
+    let request = practice::card_request(st.app.cfg().fast_model(), objection, context, answer);
+    let words = ask(&st, ANSWER_PATIENCE, Ok(request)).await?;
+    let reply = practice::card_answer(&words).ok_or_else(|| ApiError::new(StatusCode::BAD_GATEWAY, "The character did not answer. Try again."))?;
+    Ok(Json(json!({"reply":reply})))
+}
+
+#[derive(Deserialize)]
+struct Compare {
+    revision: u64,
+    line: usize,
+    text: String,
+}
+
+async fn compare(State(st): S, Path(id): Path<String>, Json(body): Json<Compare>) -> ApiResult {
+    let retry = body.text.trim();
+    if retry.is_empty() || retry.chars().count() > MAX_SAID {
+        return Err(bad(&format!("Write an answer, up to {MAX_SAID} characters.")));
+    }
+    let session = find(&st, &id)?;
+    if body.revision != session.revision {
+        return Err(stale());
+    }
+    let comparison = session.compare_answer(body.line, retry).ok_or_else(|| bad("Choose one of your answers."))?;
+    Ok(Json(comparison))
+}
+
+#[derive(Deserialize)]
 struct Finish {
     revision: Option<u64>,
 }
@@ -259,17 +336,13 @@ async fn remove(State(st): S, Path(id): Path<String>) -> std::result::Result<Sta
     Ok(StatusCode::NO_CONTENT)
 }
 
-fn phone_read_only(st: &ServerState) -> bool {
-    st.app.channel_policy(crate::permissions::PHONE_CALL).mode() == Mode::ReadOnly
-}
-
 pub(super) fn phone_routes(st: Arc<ServerState>) -> Router<Arc<ServerState>> {
     routes().route_layer(middleware::from_fn_with_state(st, phone_access))
 }
 
 async fn phone_access(State(st): S, request: Request, next: Next) -> Response {
     use axum::http::Method;
-    if !matches!(*request.method(), Method::GET | Method::HEAD) && phone_read_only(&st) {
+    if !matches!(*request.method(), Method::GET | Method::HEAD) && super::phone_jobs::phone_read_only(&st) {
         return ApiError(StatusCode::FORBIDDEN, "This phone can only view practices. Use your Mac to make changes.".into()).into_response();
     }
     next.run(request).await
@@ -278,8 +351,11 @@ async fn phone_access(State(st): S, request: Request, next: Next) -> Response {
 pub(super) fn routes() -> Router<Arc<ServerState>> {
     Router::new()
         .route("/practice", get(list).post(start))
+        .route("/practice/prep", get(prep))
+        .route("/practice/cards/reply", post(card_reply))
         .route("/practice/{id}", get(one).delete(remove))
         .route("/practice/{id}/say", post(say))
+        .route("/practice/{id}/compare", post(compare))
         .route("/practice/{id}/finish", post(finish))
         .route("/practice/{id}/discard-empty", post(discard_empty))
 }

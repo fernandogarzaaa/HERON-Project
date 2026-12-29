@@ -278,14 +278,38 @@ pub(crate) fn choices() -> String {
     )
 }
 
+#[derive(Debug)]
+pub(crate) struct LookChanged;
+
+impl std::fmt::Display for LookChanged {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("The character changed. Review the latest look and try again.")
+    }
+}
+
+impl std::error::Error for LookChanged {}
+
 pub fn heron(store: &Store) -> Look {
     store.kv_get(HERON_KEY).and_then(|raw| serde_json::from_str(&raw).ok()).unwrap_or_default()
 }
 
 /// Save Heron's look. None puts back the first one.
 pub fn set_heron(store: &Store, look: Option<&Look>) -> Result<()> {
+    save_heron(store, look, None).map(drop)
+}
+
+pub(crate) fn save_heron(store: &Store, look: Option<&Look>, expected: Option<&Look>) -> Result<Look> {
     let look = look.cloned().unwrap_or_default().checked()?;
-    store.kv_set(HERON_KEY, &serde_json::to_string(&look)?)
+    store.try_kv_update(HERON_KEY, |raw| {
+        if let Some(expected) = expected {
+            let current = raw.as_deref().map(serde_json::from_str::<Look>).transpose()?.unwrap_or_default();
+            if current != *expected {
+                return Err(LookChanged.into());
+            }
+        }
+        Ok(serde_json::to_string(&look)?)
+    })?;
+    Ok(look)
 }
 
 #[cfg(test)]

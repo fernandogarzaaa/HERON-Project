@@ -616,6 +616,48 @@ final class DebuggerStoreTests: XCTestCase {
         XCTAssertNil(previous.exportError)
     }
 
+    func testRegressionRecordingRejectsLateSameRunChangedComputerAndMismatchedReplies() async throws {
+        let pending = PendingDebugger()
+        let store = DebuggerStore { request in try await pending.fetch(request) }
+        func next() async throws -> PendingDebugger.Pending {
+            for _ in 0..<100 {
+                if let request = await pending.nextIfAvailable() { return request }
+                try await Task.sleep(for: .milliseconds(20))
+            }
+            throw URLError(.timedOut)
+        }
+        func select() async throws {
+            let selection = Task { await store.selectRun("turn:dbg") }
+            defer { selection.cancel() }
+            let response = try await next()
+            response.succeed()
+            await selection.value
+        }
+        try await select()
+        for change in ["refresh", "different reply", "disconnect"] {
+            let check = Task { try await store.regressionRecording(for: "turn:dbg") }
+            defer { check.cancel() }
+            let request = try await next()
+            XCTAssertEqual(request.request, .run("turn:dbg"))
+            switch change {
+            case "refresh":
+                try await select()
+                request.succeed()
+            case "different reply":
+                request.reply.resume(returning: Data(FakeDebugger.runJSON.replacingOccurrences(of: "turn:dbg", with: "other").utf8))
+            default:
+                store.invalidate()
+                request.succeed()
+            }
+            do {
+                _ = try await check.value
+                XCTFail("Accepted obsolete recording after \(change)")
+            } catch {
+                XCTAssertEqual(store.selectedRun?.id, change == "disconnect" ? nil : "turn:dbg")
+            }
+        }
+    }
+
     func testUnexpectedResponseIDsNeverReplaceSelectedDataOrReachExports() async {
         let store = DebuggerStore(fetch: { request in
             switch request {
@@ -688,6 +730,10 @@ private actor PendingDebugger {
         }
     }
 
+    func nextIfAvailable() -> Pending? {
+        pending.isEmpty ? nil : pending.removeFirst()
+    }
+
     func next() async -> Pending {
         if !pending.isEmpty { return pending.removeFirst() }
         return await withCheckedContinuation { waiting = $0 }
@@ -735,6 +781,7 @@ private enum FakeDebugger {
             """#.utf8)
         case .evalReplay(let id):
             return Data(#"{"id":"\#(id)","replayed":true,"results":[{"item_id":"a","passed":false,"scores":[],"latency_ms":4}]}"#.utf8)
+        case .sharedTrial: throw CoreError.notFound
         case .calibrate:
             return Data(#"""
             {"n":1,"agreement":0,"recall":0,"precision":null,"true_positive_rate":0,"true_negative_rate":null,

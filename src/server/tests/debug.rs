@@ -281,12 +281,53 @@ async fn ambiguous_eval_ids_do_not_report_false_improvements() {
 }
 
 #[tokio::test]
+async fn rejected_model_calls_reach_paired_regression_checks_without_private_details() {
+    let mut write = ScriptedLlm::tool_call("write_file", json!({}));
+    write.tool_calls[0].function.arguments = r#"{"path":"private-target","content":"unfinished"#.into();
+    let mut second = write.clone();
+    second.tool_calls[0].id = "second".into();
+    second.tool_calls[0].function.arguments = "invalid".into();
+    let unknown = ScriptedLlm::tool_call("private-customer-tool", json!({"value":"private-argument"}));
+    let mac = crate::server::phones::tests::mac(vec![write, second, unknown, Message::assistant("Ready.")], |_| {}).await;
+    let phone = mac.pair().await;
+    let app = &mac.st.app;
+    let agent = app.agent(std::sync::Arc::new(crate::permissions::DenyAll));
+    let mut session = crate::agent::Session::create(&app.store, "Review").unwrap();
+    let sink = crate::agent::null_sink();
+    let frame = crate::agent::RunFrame::new("turn:attempts".into(), mac._dir.path().into(), app.store.clone(), sink.clone());
+    let answer = crate::agent::in_run(frame, agent.run_turn(&mut session, "Check this.", &sink)).await.unwrap();
+    assert_eq!(answer, "Ready.");
+
+    let local = crate::trace::get(&app.store, "turn:attempts").unwrap().unwrap();
+    assert!(!local.steps.iter().any(|step| matches!(step.kind.as_str(), "policy" | "tool_result")));
+    let paired = phone.json("GET", "/debug/runs/turn:attempts", Value::Null).await;
+    for view in [local.snapshot(), paired] {
+        let end = view["steps"].as_array().unwrap().last().unwrap();
+        assert_eq!(end["actions"], json!({"attempted":["write_file","other"],"replies":4,"answered":true}));
+        let encoded = view.to_string();
+        for hidden in ["private-customer-tool", "private-target", "private-argument"] {
+            assert!(!encoded.contains(hidden));
+        }
+    }
+}
+
+#[tokio::test]
 async fn the_phone_sees_short_model_names_across_all_trace_views() {
     let mac = crate::server::phones::tests::mac(vec![], |_| {}).await;
     let phone = mac.pair().await;
     let store = &mac.st.app.store;
     let frame = crate::agent::RunFrame::new("turn:private".into(), mac._dir.path().into(), store.clone(), crate::agent::null_sink());
     crate::agent::in_run(frame, async {
+        crate::trace::note_attempt(store, "turn:private", crate::trace::ModelAttempt {
+            provider: "http:service.invalid".into(),
+            requested: Some("org/compact".into()),
+            reported: Some("https://service.invalid/private".into()),
+            billable: Some("org/compact".into()),
+            usage: None,
+            elapsed_ms: 7,
+            status: "missing_usage".into(),
+            estimate_micros: None,
+        });
         let span = crate::trace::begin_model(store, "test", "/home/fixture/models/local.gguf", "http:service.invalid").unwrap();
         crate::trace::end_model(store, &span, false, &crate::llm::Usage::default(), 7, Some("request to https://service.invalid failed"));
         crate::trace::begin_tool(store, "test", "abc", "read_file", "file-arguments", false);

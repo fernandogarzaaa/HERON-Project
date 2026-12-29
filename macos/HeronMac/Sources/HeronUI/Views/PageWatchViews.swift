@@ -130,6 +130,7 @@ struct PageWatchRow: View {
                 Text(schedule.name).font(HeronFont.body.weight(.semibold)).foregroundStyle(theme.ink)
                 Text(Self.plan(schedule, page)).font(HeronFont.callout).foregroundStyle(theme.ink2).fixedSize(horizontal: false, vertical: true)
                 Text(Self.status(schedule, page)).font(HeronFont.sub).foregroundStyle(theme.ink3).monospacedDigit()
+                if !page.tellsOnly { ScheduleModelPrivacy(schedule: schedule, schedules: schedules) }
                 if !page.problem.isEmpty, schedule.enabled {
                     Text("Heron could not check it: \(page.problem). It tries again by itself.")
                         .font(HeronFont.callout).foregroundStyle(theme.danger).fixedSize(horizontal: false, vertical: true)

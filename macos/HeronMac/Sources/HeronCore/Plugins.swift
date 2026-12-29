@@ -10,6 +10,7 @@ public enum PluginsRequest: Sendable, Equatable {
     case appEnabled(String, Bool), appLookups(String, Bool)
     case appTool(String, tool: String, setting: String)
     case acceptTools(String, pin: String)
+    case operation(String, id: String, action: AppOperationAction)
     case disconnect(String)
     case directory(String)
     case plugins
@@ -30,6 +31,17 @@ public enum PluginsRequest: Sendable, Equatable {
         case let .appLookups(id, on): return ("POST", "/apps/\(segment(id))/settings", [], ["lookups": on])
         case let .appTool(id, tool, setting): return ("POST", "/apps/\(segment(id))/tools", [], ["tool": tool, "setting": setting])
         case let .acceptTools(id, pin): return ("POST", "/apps/\(segment(id))/accept", [], ["pin": pin])
+        case let .operation(app, id, action):
+            var fields: [String: Any] = ["id": id]
+            switch action {
+            case .poll: fields["action"] = "poll"
+            case .cancel: fields["action"] = "cancel"
+            case .decline: fields["action"] = "decline"
+            case .month(let month):
+                fields["action"] = "month"
+                fields["month"] = month
+            }
+            return ("POST", "/apps/\(segment(app))/operations", [], fields)
         case .disconnect(let id): return ("DELETE", "/apps/\(segment(id))", [], nil)
         case .directory(let words): return ("GET", "/apps/directory", [URLQueryItem(name: "q", value: words)], nil)
         case .plugins: return ("GET", "/plugins", [], nil)
@@ -65,6 +77,8 @@ public struct AppCard: Codable, Sendable, Equatable, Identifiable {
     public var toolCount: Int
     public var lookupCount: Int
     public var changed: Bool
+    public var operationCount: Int?
+    public var needsMonth: Bool?
 
     public init(id: String, name: String, about: String = "", category: String = "", url: String, signIn: String = "browser", keyUrl: String = "",
                 state: String = "not_added", lookupsOffered: Bool = false, lookups: Bool = false, toolCount: Int = 0, lookupCount: Int = 0,
@@ -119,16 +133,59 @@ public struct AppTool: Codable, Sendable, Equatable, Identifiable {
     }
 }
 
+public enum AppOperationAction: Equatable, Sendable {
+    case poll, cancel, decline, month(String)
+}
+
+public struct AppOperation: Codable, Sendable, Equatable, Identifiable {
+    public var id: String
+    public var tool: String
+    public var state: String
+    public var message: String
+    public var afterMs: Int
+
+    public init(id: String, tool: String, state: String, message: String, afterMs: Int) {
+        self.id = id
+        self.tool = tool
+        self.state = state
+        self.message = message
+        self.afterMs = afterMs
+    }
+
+    public var canPoll: Bool { state == "working" || state == "cancelling" || state == "cancel_unknown" || state == "cancel_unavailable" || state == "finishing" }
+    public var canCancel: Bool { state == "working" }
+
+    public var status: String {
+        switch state {
+        case "working": "In progress"
+        case "month": "Choose the report month"
+        case "resuming": "Month selected. Waiting for the lookup to continue."
+        case "checking": "Waiting for the latest lookup status."
+        case "cancelling": "Cancellation requested. Waiting for confirmation."
+        case "finishing": "Check progress for the final result."
+        case "cancel_unavailable": "This service doesn’t support cancellation. You can still check progress."
+        case "cancel_unknown": "Cancellation unconfirmed. Check progress before trying again."
+        case "completed": "Completed"
+        case "failed": "The lookup failed"
+        case "cancelled": "Cancellation confirmed"
+        default: "Checks stopped. Check the service before repeating the lookup."
+        }
+    }
+}
+
 public struct AppDetail: Codable, Sendable, Equatable {
     public var app: AppCard
     public var tools: [AppTool]
     /// Names the changed tools shown here, for the owner to accept; empty when nothing changed.
     public var pin: String
+    public var changes: [String]?
+    public var operations: [AppOperation]?
 
-    public init(app: AppCard, tools: [AppTool], pin: String = "") {
+    public init(app: AppCard, tools: [AppTool], pin: String = "", changes: [String]? = nil) {
         self.app = app
         self.tools = tools
         self.pin = pin
+        self.changes = changes
     }
 }
 

@@ -26,6 +26,9 @@ struct PracticeView: View {
                     Label("Using the Mac’s voice for this line.", systemImage: "speaker.wave.2").font(.callout)
                 }
             }
+            if !model.practice.isActive && !snapshotMode {
+                LivePracticeEntry(model: model)
+            }
             PracticeRoomView(store: model.practice, portrait: PracticePartnerStage.portrait(for:)) { person in
                 if snapshotMode || !AvatarPicture.canDraw {
                     if let image = PracticePartnerStage.portrait(for: person.look) {

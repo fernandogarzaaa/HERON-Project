@@ -786,11 +786,18 @@ pub fn set_harness(store: &Store, id: &str, harness: Harness) -> Result<NamedAge
 
 /// Dress one saved agent. None puts back the look worked out from its id.
 pub fn set_look(store: &Store, id: &str, look: Option<crate::looks::Look>) -> Result<NamedAgent> {
+    save_look(store, id, look, None)
+}
+
+pub(crate) fn save_look(store: &Store, id: &str, look: Option<crate::looks::Look>, expected: Option<&crate::looks::Look>) -> Result<NamedAgent> {
     if id == "heron" {
         bail!("default_agent");
     }
     let look = look.map(crate::looks::Look::checked).transpose()?;
     edit_one(store, id, |agent| {
+        if expected.is_some_and(|before| before != &agent.look()) {
+            return Err(crate::looks::LookChanged.into());
+        }
         agent.look = look;
         Ok(())
     })

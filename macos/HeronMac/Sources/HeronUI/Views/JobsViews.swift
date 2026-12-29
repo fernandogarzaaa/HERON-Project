@@ -2,6 +2,7 @@ import AppKit
 import SwiftUI
 import UniformTypeIdentifiers
 import HeronCore
+import HeronInspector
 
 /// The Jobs page: start a ready-made job, share one, or open a file from someone else.
 struct JobsView: View {
@@ -75,6 +76,10 @@ struct JobsView: View {
                 HStack(spacing: Spacing.s2) {
                     Text(row.job.name).foregroundStyle(theme.ink).lineLimit(2)
                     if row.isBorrowed { FromOtherTag() }
+                }
+                if row.isBorrowed, let at = row.at {
+                    Text("Added \(Date(timeIntervalSince1970: at).formatted()) · \(String(row.key.suffix(6)))")
+                        .font(HeronFont.callout).foregroundStyle(theme.ink2)
                 }
                 if !row.job.about.isEmpty {
                     Text(row.job.about).font(HeronFont.callout).foregroundStyle(theme.ink2).fixedSize(horizontal: false, vertical: true)
@@ -170,6 +175,8 @@ private struct StartJobSheet: View {
     let onClose: () -> Void
     @Environment(\.heronTheme) private var theme
     @State private var values: [String: String] = [:]
+    @State private var policy: JobModelPolicy = .configured
+    @State private var review: JobModelReview?
 
     private var store: JobsStore { model.jobs }
 
@@ -177,6 +184,8 @@ private struct StartJobSheet: View {
         JobSheetFrame(title: row.job.name, isBorrowed: row.isBorrowed, error: store.error) {
             if !row.job.about.isEmpty { Text(verbatim: row.job.about).foregroundStyle(theme.ink2) }
             JobWords(job: row.job, isBorrowed: row.isBorrowed)
+            JobModelPrivacy(client: model.client, schedule: nil, selection: $policy, review: $review)
+                .disabled(store.isBusy)
             ForEach(row.job.inputs) { input in
                 VStack(alignment: .leading, spacing: Spacing.s1) {
                     Text(verbatim: input.name.prefix(1).uppercased() + input.name.dropFirst()).foregroundStyle(theme.ink)
@@ -185,7 +194,7 @@ private struct StartJobSheet: View {
             }
         } buttons: {
             Button("Cancel", action: onClose).buttonStyle(HButtonStyle(.secondary)).keyboardShortcut(.cancelAction)
-            Button("Start") { start() }.buttonStyle(HButtonStyle(.primary)).keyboardShortcut(.defaultAction).disabled(store.isBusy || isMissingOne)
+            Button("Start") { start() }.buttonStyle(HButtonStyle(.primary)).keyboardShortcut(.defaultAction).disabled(store.isBusy || isMissingOne || review == nil || policy == .unavailable)
         }
     }
 
@@ -200,7 +209,8 @@ private struct StartJobSheet: View {
 
     private func start() {
         let all = Dictionary(row.job.inputs.map { ($0.name, text($0).trimmingCharacters(in: .whitespaces)) }, uniquingKeysWith: { $1 })
-        Task { if await model.startJob(row, values: all) { onClose() } }
+        guard review != nil, policy != .unavailable else { return }
+        Task { if await model.startJob(row, values: all, policy: policy) { onClose() } }
     }
 }
 
@@ -308,6 +318,58 @@ private struct ShareSheet: View {
 }
 
 /// A file from someone: all of it, before anything is kept.
+private struct JobComparisonDetails: View {
+    let change: SharedJobComparison
+    let job: SharedJob
+    @Environment(\.heronTheme) private var theme
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: Spacing.s2) {
+            Text("Compared with “\(change.name)”").font(.headline)
+            Text("Added \(Date(timeIntervalSince1970: change.at).formatted()) · \(String(change.key.suffix(6)))")
+                .font(HeronFont.callout).foregroundStyle(theme.ink2)
+            if change.samePlan { Text("The steps, rules, description and inputs match.") }
+            ForEach(change.newDestinations, id: \.self) { destination in
+                risk("New destination · \(destination)")
+            }
+            ForEach(change.insertedSteps, id: \.number) { addition in
+                if addition.external {
+                    risk("New external action or approval · Step \(addition.number) · \(addition.step.text)")
+                } else {
+                    Text(verbatim: "Added step \(addition.number) · \(addition.step.text)")
+                }
+            }
+            ForEach(change.removedSteps, id: \.number) { removal in
+                risk("Removed step or check \(removal.number) · \(removal.step.text)")
+            }
+            if let earlier = change.previousRules {
+                if !earlier.isEmpty { risk("Rules removed or revised · \(earlier)") }
+                if !job.rules.isEmpty { Text(verbatim: "New rules · \(job.rules)") }
+            }
+            if let earlier = change.previousAbout {
+                Text(verbatim: "Previous description · \(earlier.isEmpty ? "None" : earlier)")
+            }
+            ForEach(change.changedInputs, id: \.name) { input in
+                Text(verbatim: input.summary)
+            }
+            if !change.localInputs.isEmpty {
+                Text(verbatim: "Local values stay here · \(change.localInputs.joined(separator: ", "))")
+            }
+            if change.linkedBot { Text("The earlier copy keeps its bot. The new one has no assigned bot.") }
+        }
+        .fixedSize(horizontal: false, vertical: true)
+        .padding(Spacing.s3)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(theme.outsideSoft, in: RoundedRectangle(cornerRadius: 10))
+        .accessibilityElement(children: .contain)
+    }
+
+    private func risk(_ message: String) -> some View {
+        Label { Text(verbatim: message) } icon: { Image(systemName: "exclamationmark.triangle") }
+            .foregroundStyle(theme.danger)
+    }
+}
+
 private struct ArrivalSheet: View {
     let store: JobsStore
     @Environment(\.heronTheme) private var theme
@@ -316,7 +378,8 @@ private struct ArrivalSheet: View {
         if let new = store.incoming {
             let thing = new.arrival.file
             JobSheetFrame(title: thing.name, isBorrowed: true, error: store.error) {
-                Text(thing.isBot ? "A bot. Read what it is told to do before you add it." : "A job. Read its steps before you add it.").foregroundStyle(theme.ink2)
+                Text(thing.isBot ? "A bot. Read what it is told to do before you add it." : "Saving adds an inactive copy. Your existing jobs, values, bot choices and permissions stay unchanged.")
+                    .foregroundStyle(theme.ink2).fixedSize(horizontal: false, vertical: true)
                 if !new.arrival.addresses.isEmpty {
                     warning("It names these addresses: \(new.arrival.addresses.joined(separator: ", ")). Add it only if you expect them.")
                 }
@@ -324,6 +387,22 @@ private struct ArrivalSheet: View {
                     warning("Heron took out \(new.arrival.hidden) hidden \(new.arrival.hidden == 1 ? "character" : "characters"). That is unusual in an honest file.")
                 }
                 if let job = thing.job {
+                    if let notice = new.arrival.comparisonNotice {
+                        Text(notice).fixedSize(horizontal: false, vertical: true)
+                    }
+                    let steps = new.arrival.stepsToReview
+                    if !steps.isEmpty {
+                        let label = steps.count == 1 ? "Step" : "Steps"
+                        warning("External actions or approvals · \(label) \(steps.map(String.init).joined(separator: ", "))")
+                    }
+                    let remembered = new.arrival.rememberedInputNames
+                    if !remembered.isEmpty {
+                        Text(verbatim: "This Mac will remember values you enter when you run the job · \(remembered.joined(separator: ", "))")
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                    ForEach(new.arrival.comparisons ?? []) { difference in
+                        JobComparisonDetails(change: difference, job: job)
+                    }
                     tell("What it does", job.about)
                     SectionLabel("Steps")
                     JobWords(job: job, isBorrowed: true)
@@ -349,7 +428,7 @@ private struct ArrivalSheet: View {
             } buttons: {
                 // Return adds nothing: it has to be chosen.
                 Button("Don't add") { store.incoming = nil }.buttonStyle(HButtonStyle(.secondary)).keyboardShortcut(.cancelAction)
-                Button(thing.isBot ? "Add this bot" : "Add this job") { Task { _ = await store.add() } }.buttonStyle(HButtonStyle(.primary)).disabled(store.isBusy)
+                Button(new.arrival.isRevision ? "Save inactive copy" : (thing.isBot ? "Add this bot" : "Add this job")) { Task { _ = await store.add() } }.buttonStyle(HButtonStyle(.primary)).disabled(store.isBusy)
             }
         }
     }

@@ -88,6 +88,7 @@ fn seed_history(store: &Store) -> Result<()> {
         persist::insert_memory_proposal(store, &MemoryProposal {
             id: format!("1{n:031x}"), kind: "cluster".into(),
             status: if pending { ProposalStatus::Pending } else { ProposalStatus::Rejected },
+            valid_until: None,
             memory_ids: vec![a, a + 1], summary: "Two waiting memories look related.".into(),
             detail: json!({"keep_id": a, "members": members, "never_auto_confirm": true, "outside": true}),
             origin_tainted: true, outside: true, created_at, decided_at: if pending { 0 } else { created_at + 60 },

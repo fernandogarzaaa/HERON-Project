@@ -1,5 +1,6 @@
 import SwiftUI
 import HeronCore
+import HeronInspector
 
 /// Settings › Usage: what the models cost this month, and the owner's limits, per bot and in total.
 struct SpendingSection: View {
@@ -29,6 +30,9 @@ struct SpendingSection: View {
                     RowDivider()
                     row("\(bot.name), per month", spent: bot.monthEstimate, text: limit(of: bot.id))
                 }
+            }
+            if let changes = spending.modelChanges {
+                ForEach(changes.indices, id: \.self) { ModelChangeNotice(changes[$0]) }
             }
             if !draft.prices.isEmpty { prices }
             note(estimate)

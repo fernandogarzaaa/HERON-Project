@@ -124,6 +124,7 @@ public final class ManagedCoreClient: CoreClientProtocol, @unchecked Sendable {
     public func intelligence(_ request: IntelligenceRequest) async throws -> Data { try await current().intelligence(request) }
 
     public func evolution(_ request: EvolutionRequest) async throws -> Data { try await current().evolution(request) }
+    public func modelTrial(_ request: ModelTrialRequest) async throws -> Data { try await current().modelTrial(request) }
     public func debugger(_ request: DebuggerRequest) async throws -> Data { try await current().debugger(request) }
     public func office(_ request: OfficeRequest) async throws -> Data { try await current().office(request) }
     public func lake(_ request: LakeRequest) async throws -> LakeDay { try await current().lake(request) }
@@ -132,6 +133,7 @@ public final class ManagedCoreClient: CoreClientProtocol, @unchecked Sendable {
     public func passwords(_ request: PasswordRequest) async throws -> Data { try await current().passwords(request) }
     public func artifacts(_ request: ArtifactRequest) async throws -> Data { try await current().artifacts(request) }
     public func practice(_ request: PracticeRequest) async throws -> Data { try await current().practice(request) }
+    public func livePracticeChannel() async throws -> LivePracticeChannel { try await current().livePracticeChannel() }
     public func calls(_ request: CallRequest) async throws -> Data { try await current().calls(request) }
     public func followUps(_ request: FollowUpRequest) async throws -> Data { try await current().followUps(request) }
     public func bills(_ request: BillRequest) async throws -> Data { try await current().bills(request) }
@@ -165,6 +167,8 @@ public final class ManagedCoreClient: CoreClientProtocol, @unchecked Sendable {
     public func updateSession(id: String, title: String?, pinned: Bool?, archived: Bool?) async throws {
         try await current().updateSession(id: id, title: title, pinned: pinned, archived: archived)
     }
+    public func paidText(_ request: PaidTextRequest) async throws -> Data { try await current().paidText(request) }
+
     public func sendMessage(sessionID: String?, message: String, title: String?, agent: String?, attachments: [SharedItem]) async throws -> ChatStart {
         try await currentStartingIfStopped().sendMessage(sessionID: sessionID, message: message, title: title, agent: agent, attachments: attachments)
     }
@@ -186,6 +190,7 @@ public final class ManagedCoreClient: CoreClientProtocol, @unchecked Sendable {
     public func suggestions() async throws -> [Suggestion] { try await current().suggestions() }
     @discardableResult
     public func answerSuggestion(id: Int, answer: SuggestionAnswer) async throws -> String? { try await current().answerSuggestion(id: id, answer: answer) }
+    public func memoryRequest(_ request: MemoryRequest) async throws -> Data { try await current().memoryRequest(request) }
     public func memories(query: String?) async throws -> [Memory] { try await current().memories(query: query) }
     public func addMemory(content: String, kind: String, source: String, confirmed: Bool) async throws -> Int {
         try await current().addMemory(content: content, kind: kind, source: source, confirmed: confirmed)
@@ -195,6 +200,8 @@ public final class ManagedCoreClient: CoreClientProtocol, @unchecked Sendable {
     public func restoreMemory(id: Int) async throws { try await current().restoreMemory(id: id) }
     public func reviseMemory(id: Int, content: String) async throws -> Int { try await current().reviseMemory(id: id, content: content) }
     public func memoryHistory(id: Int) async throws -> [String] { try await current().memoryHistory(id: id) }
+    public func addSlackTask(title: String, permalink: String) async throws -> Int { try await current().addSlackTask(title: title, permalink: permalink) }
+    public func slackTaskLink(id: Int) async throws -> URL { try await current().slackTaskLink(id: id) }
     public func tasks() async throws -> [TaskItem] { try await current().tasks() }
     public func addTask(title: String, due: String?) async throws -> Int { try await current().addTask(title: title, due: due) }
     public func setTaskDone(id: Int, done: Bool) async throws { try await current().setTaskDone(id: id, done: done) }
@@ -280,6 +287,9 @@ public final class ManagedCoreClient: CoreClientProtocol, @unchecked Sendable {
         try await current().startOAuth(provider: provider, accountID: accountID)
     }
     public func signInStatus(attempt: String) async throws -> SignInStatus { try await current().signInStatus(attempt: attempt) }
+    public func refreshOAuth(provider: OAuthProviderID, accountID: String) async throws {
+        try await current().refreshOAuth(provider: provider, accountID: accountID)
+    }
     public func disconnectOAuth(provider: OAuthProviderID, accountID: String) async throws -> DisconnectResult {
         try await current().disconnectOAuth(provider: provider, accountID: accountID)
     }

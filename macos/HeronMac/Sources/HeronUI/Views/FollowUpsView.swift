@@ -81,11 +81,16 @@ private func moment(_ at: Int) -> String {
     Date(timeIntervalSince1970: TimeInterval(at)).formatted(date: .abbreviated, time: .shortened)
 }
 
-private struct FollowUpCard: View {
+struct FollowUpCard: View {
     let model: AppModel
     @Bindable var store: FollowUpsStore
     let item: FollowUp
     @Environment(\.heronTheme) private var theme
+
+    var compact = false
+    private var actions: AnyLayout {
+        compact ? AnyLayout(VStackLayout(alignment: .leading, spacing: Spacing.s2)) : AnyLayout(HStackLayout(spacing: Spacing.s2))
+    }
 
     private var isBusy: Bool { store.busy.contains(item.id) }
 
@@ -112,7 +117,7 @@ private struct FollowUpCard: View {
             if item.maybeMe {
                 Text("Was this you? Someone in the call had your name.").foregroundStyle(theme.ink)
             }
-            HStack(spacing: Spacing.s2) {
+            actions {
                 if item.maybeMe {
                     Button("Yes, that was me") { Task { await store.setMe(item, true) } }.buttonStyle(HButtonStyle(.primary))
                     Button("No") { Task { await store.setMe(item, false) } }.buttonStyle(HButtonStyle(.secondary))
@@ -146,7 +151,7 @@ private struct FollowUpCard: View {
         return VStack(alignment: .leading, spacing: Spacing.s2) {
             Text("A nudge for \(item.who). Change it as you like; you send it.").font(HeronFont.callout).foregroundStyle(theme.ink2)
             TextField("Nudge", text: text, axis: .vertical).lineLimit(3...10).textFieldStyle(.roundedBorder).accessibilityLabel("The nudge")
-            HStack(spacing: Spacing.s2) {
+            actions {
                 if let link = item.mailLink(text: text.wrappedValue) {
                     Button("Open in Mail") { model.urlOpener.open(link) }.buttonStyle(HButtonStyle(.primary))
                 }

@@ -76,7 +76,7 @@ private final class TestMicrophone: TalkCapture, @unchecked Sendable {
     var session: SharedAudioEngine.Capture? { lock.withLock { current } }
     func prepare() async -> TalkReadiness { .ready }
     func start(onUtterance: @escaping @Sendable (HeardPhrase) -> Void) throws { XCTFail("Expected a call") }
-    func startCall(onWords: @escaping @Sendable (String) -> Void, onUtterance: @escaping @Sendable (HeardPhrase) -> Void,
+    func startCall(practice: PracticeListening?, onWords: @escaping @Sendable (String) -> Void, onUtterance: @escaping @Sendable (HeardPhrase) -> Void,
                    onProblem: @escaping @Sendable (String) -> Void) throws {
         lock.withLock { current = .init(handler: { _ in }, onProblem: onProblem) }
     }

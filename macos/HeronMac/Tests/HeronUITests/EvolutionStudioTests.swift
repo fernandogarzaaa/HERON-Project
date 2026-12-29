@@ -4,6 +4,31 @@ import XCTest
 
 @MainActor
 final class EvolutionStudioTests: XCTestCase {
+    func testStudioDropsExpiredItemsAndDoesNotRestoreForgottenTitlesFromAnEarlierTimeline() async {
+        let store = EvolutionStore(fetch: { request in
+            switch request {
+            case .signals: return Data(#"{"signals":[]}"#.utf8)
+            case .candidates: return Data(#"{"candidates":[]}"#.utf8)
+            case .history: return Data(#"{"history":[]}"#.utf8)
+            case .timeline:
+                return Data(#"{"items":[{"kind":"memory","id":"memory:2","title":"Forgotten"},{"kind":"evolution_signal","id":"s","title":"Signal","at":8},{"kind":"memory_proposal","id":"memory_proposal:old","title":"Old proposal","valid_until":1}]}"#.utf8)
+            case .memoryTimeline:
+                return Data(#"{"items":[{"kind":"memory","id":"memory:1","title":"Expired","valid_until":1},{"kind":"memory","id":"memory:3","title":"Current","valid_until":4102444800}]}"#.utf8)
+            case .proposals:
+                return Data(#"{"memory":[{"id":"old","status":"pending","valid_until":1,"detail":{"members":[{"id":1,"content":"Expired correction"}]}},{"id":"keep","status":"pending","valid_until":4102444800}]}"#.utf8)
+            default: return Data("{}".utf8)
+            }
+        })
+        await store.load()
+        XCTAssertEqual(store.filteredTimeline.map(\.title), ["Signal", "Current"])
+        XCTAssertEqual(store.memoryProposals.map(\.id), ["keep"])
+        XCTAssertEqual(store.pendingProposalCount, 1)
+        store.expireStudioMemories(at: Date(timeIntervalSince1970: 4_102_444_800))
+        XCTAssertEqual(store.filteredTimeline.map(\.title), ["Signal"])
+        XCTAssertTrue(store.memoryProposals.isEmpty)
+        XCTAssertEqual(store.pendingProposalCount, 0)
+    }
+
     func testRefreshLoadsTimelineProposalsRevisionsAndScorecards() async {
         let state = StudioState()
         let store = EvolutionStore(fetch: { @Sendable request in try await state.handle(request) })

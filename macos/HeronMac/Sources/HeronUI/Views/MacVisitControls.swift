@@ -55,29 +55,29 @@ struct MacVisitControls: View {
             labeled("Hat", AgentLook.hats, store.wardrobe.look.hat) { value in
                 var next = store.wardrobe
                 next.look.hat = value
-                Task { await store.dress(next) }
+                Task { [original = store.wardrobe] in await store.dress(next, from: original) }
             }
             labeled("Glasses", AgentLook.glassesKinds, store.wardrobe.look.glasses) { value in
                 var next = store.wardrobe
                 next.look.glasses = value
-                Task { await store.dress(next) }
+                Task { [original = store.wardrobe] in await store.dress(next, from: original) }
             }
             labeled("Wear", AgentLook.wears, store.wardrobe.look.wear) { value in
                 var next = store.wardrobe
                 next.look.wear = value
-                Task { await store.dress(next) }
+                Task { [original = store.wardrobe] in await store.dress(next, from: original) }
             }
             labeled("Colour", AgentLook.colors, store.wardrobe.look.color) { value in
                 var next = store.wardrobe
                 next.look.color = value
-                Task { await store.dress(next) }
+                Task { [original = store.wardrobe] in await store.dress(next, from: original) }
             }
             HStack {
                 ForEach(PBRFinish.allCases, id: \.self) { finish in
                     Button(finish.title) {
                         var next = store.wardrobe
                         next.finish = finish
-                        Task { await store.dress(next) }
+                        Task { [original = store.wardrobe] in await store.dress(next, from: original) }
                     }
                     .buttonStyle(HButtonStyle(store.wardrobe.finish == finish ? .primary : .secondary))
                 }

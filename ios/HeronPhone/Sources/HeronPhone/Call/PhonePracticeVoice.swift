@@ -15,7 +15,7 @@ protocol PhonePracticeAudio: AnyObject {
     var playing: Bool { get }
     var mouthLevel: Float { get }
     var cancelsEcho: Bool { get }
-    func open(check: @MainActor () throws -> Void, authorize: @MainActor () async throws -> Void,
+    func open(listening: PracticeListening, check: @MainActor () throws -> Void, authorize: @MainActor () async throws -> Void,
               receive: @escaping @MainActor (PracticeInput) -> Void) async throws
     func play(_ samples: [Float]) async throws
     func setMuted(_ on: Bool)
@@ -54,7 +54,7 @@ final class PhonePracticeVoice: PracticeVoice {
 
     var mouthLevel: Float { audio?.mouthLevel ?? 0 }
 
-    func open(for person: PracticePerson, receive: @escaping @MainActor (PracticeVoiceEvent) -> Void) async throws {
+    func open(for person: PracticePerson, listening: PracticeListening = .init(), receive: @escaping @MainActor (PracticeVoiceEvent) -> Void) async throws {
         close()
         try check()
         let source = makeAudio()
@@ -66,7 +66,7 @@ final class PhonePracticeVoice: PracticeVoice {
             try self.check()
         }
         do {
-            try await source.open(check: current, authorize: authorize) { [weak self, weak source] input in
+            try await source.open(listening: listening, check: current, authorize: authorize) { [weak self, weak source] input in
                 guard let self, let source, self.audio === source else { return }
                 if case .lost(let reason) = input {
                     self.close()
@@ -108,8 +108,13 @@ final class PhonePracticeVoice: PracticeVoice {
         case .interrupt: stopSpeaking()
         case .hear: break
         }
-        if final, CallWords.hangsUp(words, agent: name) { return .goodbye(words) }
-        return final ? .phrase(words, cutIn: hearing == .interrupted) : .partial(words)
+        if case .phrase(let phrase) = input {
+            if CallWords.hangsUp(words, agent: name) {
+                return .goodbye(words, cutIn: hearing == .interrupted, marks: phrase.marks)
+            }
+            return .phrase(words, cutIn: hearing == .interrupted, marks: phrase.marks)
+        }
+        return .partial(words)
     }
 
     func setMuted(_ on: Bool) {
@@ -172,14 +177,14 @@ final class PracticeMicrophone: PhonePracticeAudio {
     var mouthLevel: Float { heard.map { $0.motion.mouth(at: CACurrentMediaTime() - $0.from).open } ?? 0 }
     var cancelsEcho: Bool { sound.cancelsEcho }
 
-    func open(check: @MainActor () throws -> Void, authorize: @MainActor () async throws -> Void,
+    func open(listening: PracticeListening, check: @MainActor () throws -> Void, authorize: @MainActor () async throws -> Void,
               receive: @escaping @MainActor (PracticeInput) -> Void) async throws {
         guard AppSound.isFree else { throw LinkError.refused("Finish using audio, then try voice practice again.") }
         let recognizer = try await PhoneCall.recognizer()
         try check()
         try await authorize()
         try check()
-        let ears = CallEars(recognizer: recognizer,
+        let ears = CallEars(recognizer: recognizer, practice: listening,
                             onWords: { text in Task { @MainActor in receive(.words(text)) } },
                             onUtterance: { phrase in Task { @MainActor in receive(.phrase(phrase)) } },
                             onProblem: { _ in Task { @MainActor in receive(.lost("Speech recognition stopped. Try text practice.")) } })

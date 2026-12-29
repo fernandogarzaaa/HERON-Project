@@ -121,6 +121,42 @@ async fn pause_after_write(cancel: bool) {
 }
 
 #[tokio::test]
+async fn an_invalid_direct_tool_call_counts_before_policy_even_without_a_model_request() {
+    let dir = tempfile::tempdir().unwrap();
+    let (agent, _) = agent_with(ScriptedLlm::new(vec![]), Mode::Auto, Arc::new(DenyAll), dir.path());
+    let session = Session::create(&agent.store, "checks").unwrap();
+    let ctx = agent.tool_ctx(&session.id);
+    let frame = RunFrame::new("turn:direct".into(), dir.path().into(), agent.store.clone(), null_sink());
+    let message = ScriptedLlm::tool_call("edit_file", Value::Null);
+    let result = in_run(frame, agent.execute_typed(&message.tool_calls[0], &ctx, &null_sink())).await;
+    assert!(matches!(result.settled, crate::agent::Settled::Failed));
+    let trace = latest(&agent);
+    assert_eq!(trace.steps.len(), 2);
+    assert_eq!(trace.snapshot()["steps"][1]["actions"], json!({"attempted":["edit_file"],"replies":0,"answered":false}));
+}
+
+#[tokio::test]
+async fn requests_in_the_closing_reply_are_attempts_even_without_dispatch() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut closing = ScriptedLlm::tool_call("write_file", json!({"path":"no-file", "content":"unwritten"}));
+    closing.content = Some("I will do that.".into());
+    let model = ScriptedLlm::new(vec![
+        ScriptedLlm::tool_call("list_dir", json!({"path":"."})),
+        closing,
+    ]);
+    let (mut agent, _) = agent_with(model, Mode::Auto, Arc::new(DenyAll), dir.path());
+    Arc::make_mut(&mut agent.cfg).agent.max_steps = 1;
+    let mut session = Session::create(&agent.store, "checks").unwrap();
+    agent.run_turn(&mut session, "Review this folder.", &null_sink()).await.unwrap();
+    let trace = latest(&agent);
+    assert_eq!(trace.status, "done");
+    assert!(!dir.path().join("no-file").exists());
+    assert!(!trace.steps.iter().any(|step| step.name == "write_file"));
+    let end = serde_json::to_value(trace.steps.last().unwrap()).unwrap();
+    assert_eq!(end["actions"], json!({"attempted":["list_dir","write_file"],"replies":2,"answered":false}));
+}
+
+#[tokio::test]
 async fn each_model_call_records_its_route_and_the_answering_model() {
     let dir = tempfile::tempdir().unwrap();
     let model = ScriptedLlm::new(vec![

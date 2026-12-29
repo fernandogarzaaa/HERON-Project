@@ -106,17 +106,37 @@ struct Shown {
 
 /// Show a source in its folder, for a client that cannot do that itself. It takes the mark, never a
 /// path, and only shows the file: opening one would let a document run what it holds.
+fn checked(app: &App, request: Shown) -> anyhow::Result<(sync::Citation, Option<String>)> {
+    use sync::Citation;
+    let cfg = app.cfg();
+    let session = &request.session_id;
+    let unavailable = || (Citation::Unavailable, None);
+    let Some(index) = Index::existing(&cfg.home)? else { return Ok(unavailable()) };
+    let Some(hit) = index.marked(session, request.mark)? else { return Ok(unavailable()) };
+    if !crate::my_files::cite::was_cited(&index, session, request.mark, &app.store.load_messages(session)?) {
+        return Ok(unavailable());
+    }
+    let result = sync::check_citation(&cfg, &hit);
+    if !Arc::ptr_eq(&cfg, &app.cfg()) || index.marked(session, request.mark)?.as_ref() != Some(&hit) {
+        return Ok(unavailable());
+    }
+    let path = matches!(result, Citation::Current { .. } | Citation::Moved { .. }).then_some(hit.path);
+    Ok((result, path))
+}
+
+async fn citation(State(st): super::S, Json(b): Json<Shown>) -> super::ApiResult {
+    let (result, _) = tokio::task::spawn_blocking(move || checked(&st.app, b)).await??;
+    Ok(Json(json!(result)))
+}
+
+pub(super) fn citation_routes() -> Router<Arc<super::ServerState>> {
+    Router::new().route("/files/citation", post(citation).layer(axum::extract::DefaultBodyLimit::max(4096)))
+}
+
 async fn reveal(State(st): super::S, Json(b): Json<Shown>) -> super::ApiResult {
     let gone = || super::ApiError(StatusCode::NOT_FOUND, "That file has moved or is no longer one Heron uses.".into());
-    let home = st.app.cfg().home.clone();
-    let path = tokio::task::spawn_blocking(move || -> anyhow::Result<Option<String>> {
-        let Some(index) = Index::existing(&home)? else { return Ok(None) };
-        let Some(hit) = index.marked(&b.session_id, b.mark)? else { return Ok(None) };
-        Ok(index.is_ready(&hit.path)?.then_some(hit.path))
-    })
-    .await??
-    .filter(|p| std::path::Path::new(p).is_file())
-    .ok_or_else(gone)?;
+    let (_, path) = tokio::task::spawn_blocking(move || checked(&st.app, b)).await??;
+    let path = path.ok_or_else(gone)?;
     #[cfg(not(test))]
     show_in_folder(&path).map_err(|_| super::bad("Heron couldn't open the folder."))?;
     Ok(Json(json!({"shown": path})))
@@ -134,6 +154,7 @@ fn show_in_folder(path: &str) -> std::io::Result<()> {
 
 pub(super) fn routes() -> Router<Arc<super::ServerState>> {
     Router::new()
+        .merge(citation_routes())
         .route("/files", get(list))
         .route("/files/folders", post(add))
         .route("/files/folders/remove", post(remove))

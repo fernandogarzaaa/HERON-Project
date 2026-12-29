@@ -6,8 +6,9 @@ import SwiftUI
 /// What comes up from the bottom of the lake: a bot, its question, its outfits, a finished job, or the book of them.
 struct PanelView: View {
     enum Act {
-        case close, show(LakeHome.Panel), open(LakeHome.Page), call(String), read(String), keep(PhoneModel.Catch), readCatch(PhoneModel.Catch), wear(AgentLook, String)
-        case tryOn(AgentLook, String), keepLook(AgentLook, String), tryPlace(HeronPlace), keepPlace(HeronPlace), hired(String)
+        case close, show(LakeHome.Panel), open(LakeHome.Page), call(String), read(String), keep(PhoneModel.Catch), readCatch(PhoneModel.Catch)
+        case wear(PhoneModel.Catch, VisitDraft<AgentLook>)
+        case tryOn(AgentLook, String), lookSaved(String), tryPlace(HeronPlace), keepPlace(HeronPlace), hired(String)
         case tryVisit(VisitPlace), keepVisit(VisitPlace), tryWardrobe(StageWardrobe), keepWardrobe(StageWardrobe), feed(VisitTreat)
         /// Whom the next message in a team's chat is for, and who is picked for a new one.
         case callOn(String?), gather([String])
@@ -26,6 +27,10 @@ struct PanelView: View {
     var savingOutfit = false
     let act: (Act) -> Void
 
+    private var selectedQuestionID: String? {
+        if case .ask(_, let selected) = panel { selected?.id } else { nil }
+    }
+
     var body: some View {
         AsTallAsNeeded(most: most) {
             if panel == .travel {
@@ -33,6 +38,7 @@ struct PanelView: View {
                             localOnly: model.visitsLocalOnly, show: { act(.tryVisit($0)) }, keep: { act(.keepVisit($0)) }, most: most)
             } else if panel == .dressUp {
                 DressUpPanel(wardrobe: model.visitWardrobe, worn: wardrobe, retry: model.visitRetry.wardrobe(over: model.visitWardrobe),
+                             jobs: model.finished.byAgent["heron"] ?? 0,
                              localOnly: model.visitsLocalOnly, onVisitStage: visit.usesReality, most: most, saving: savingOutfit,
                              tryOn: { act(.tryWardrobe($0)) }, keep: { act(.keepWardrobe($0)) })
                     .disabled(savingOutfit)
@@ -46,6 +52,7 @@ struct PanelView: View {
                         .padding(EdgeInsets(top: 20, leading: 16, bottom: 8, trailing: 16))
                 }
                 .scrollBounceBehavior(.basedOnSize)
+                .id(selectedQuestionID)
             }
         }
         .frame(maxWidth: .infinity)
@@ -61,9 +68,9 @@ struct PanelView: View {
     private var content: some View {
         switch panel {
         case .bot(let id): bot(id)
-        case .ask(let id): ask(id)
+        case .ask(let id, let selected): ask(id, first: selected)
         case .voice(let id): VoicePicker(model: model, agent: id)
-        case .outfits(let id): LookEditor(model: model, agent: id, tryOn: { act(.tryOn($0, id)) }, keep: { act(.keepLook($0, id)) })
+        case .outfits(let id): LookEditor(model: model, agent: id, tryOn: { act(.tryOn($0, id)) }, didSave: { act(.lookSaved(id)) })
         case .caught(let done): caught(done)
         case .hat(let done): hat(done)
         case .book: book
@@ -132,10 +139,14 @@ struct PanelView: View {
     // MARK: A question
 
     @ViewBuilder
-    private func ask(_ id: String) -> some View {
-        let needs = model.needs(of: id)
-        head("\(model.name(of: id)) needs your answer", needs.first.flatMap { model.title(of: $0.sessionId) } ?? "The work waits until you answer.")
-        ForEach(needs) { NeedCard(model: model, need: $0) }
+    private func ask(_ id: String, first selected: Need?) -> some View {
+        let questions = model.questions(of: id, first: selected)
+        if let questions {
+            head("\(model.name(of: id)) needs your answer", questions.first.flatMap { model.title(of: $0.sessionId) } ?? "The work waits until you answer.")
+        } else {
+            head("That question changed or was answered", "These are the current questions from \(model.name(of: id)).")
+        }
+        ForEach(questions ?? model.needs(of: id)) { NeedCard(model: model, need: $0) }
         RuleOfferCard(model: model)
     }
 
@@ -159,20 +170,19 @@ struct PanelView: View {
     @ViewBuilder
     private func hat(_ done: PhoneModel.Catch) -> some View {
         if let hat = done.hat {
-            let id = done.job.agent, look = model.look(of: id).with(hat: hat.id)
+            let id = done.job.agent, original = model.look(of: id)
+            let draft = VisitDraft(selection: model.visitSelection, original: original, choice: original.with(hat: hat.id))
             head("\(model.name(of: id)) earned a hat!", "\(jobs(model.finished.byAgent[id] ?? hat.jobs)) finished.")
             HStack(spacing: 16) {
-                AvatarStill(look: look, framing: .portrait, pixels: 300).frame(width: 96, height: 96).background(Look.raised, in: .rect(cornerRadius: 24)).accessibilityHidden(true)
+                AvatarStill(look: draft.choice, framing: .portrait, pixels: 300).frame(width: 96, height: 96).background(Look.raised, in: .rect(cornerRadius: 24)).accessibilityHidden(true)
                 Text(hat.name).font(.headline)
             }
             HStack(spacing: 10) {
                 Button("Not today") { act(.close) }.buttonStyle(WideButton(quiet: true))
-                Button("Put it on") {
-                    act(.wear(look, id))
-                    act(.show(.bot(id)))
-                }
-                .buttonStyle(WideButton())
+                Button(savingOutfit ? "Saving…" : "Put it on") { act(.wear(done, draft)) }
+                    .buttonStyle(WideButton())
             }
+            .disabled(savingOutfit)
         }
     }
 

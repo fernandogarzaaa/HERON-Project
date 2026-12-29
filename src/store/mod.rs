@@ -6,6 +6,8 @@ mod pool;
 mod practice;
 mod messages;
 mod memory;
+pub(crate) mod memory_lifecycle;
+pub(crate) mod answer_context;
 mod tasks;
 mod approvals;
 mod schedules;
@@ -106,6 +108,7 @@ pub struct Store {
     /// The app that owns this store (see [`Store::live_app`]).
     live_app: Arc<std::sync::RwLock<std::sync::Weak<crate::app::App>>>,
     pub(crate) active_traces: Arc<Mutex<HashSet<String>>>,
+    pub(crate) unpriced_activity: Arc<tokio::sync::Mutex<()>>,
     /// Bumped when a fact's vector or visibility changes. Shared by every clone of this store.
     embed_generation: Arc<AtomicU64>,
     /// Decoded embedding rows for one embedder, confirmed-filter, and vector length.
@@ -339,11 +342,21 @@ fn row_to_memory(r: &rusqlite::Row) -> rusqlite::Result<MemoryItem> {
         outside: crate::memory::is_outside(&source),
         source,
         confirmed: r.get::<_, i64>(9)? != 0,
+        valid_until: r.get(10)?,
+        nonce: r.get(11)?,
         score: None,
         matched: Vec::new(),
     })
 }
-const MEM_COLS: &str = "id, kind, content, tags, importance, created_at, updated_at, uses, source, confirmed";
+pub(crate) const MEM_COLS: &str = "id, kind, content, tags, importance, created_at, updated_at, uses, source, confirmed,
+    CASE WHEN confirmed=1 THEN (SELECT CAST(v AS INTEGER) FROM kv WHERE k='memory_until:' || memories.id)
+ ELSE (SELECT MIN(CAST(v AS INTEGER)) FROM kv WHERE k IN (
+   'memory_until:' || memories.id,
+   (SELECT 'memory_until:' || c.id FROM kv link JOIN memories c ON c.id=CAST(link.v AS INTEGER)
+     WHERE link.k='corrects:' || memories.id AND c.invalid_at IS NULL AND c.confirmed=1
+       AND link.v=c.id || ':' || c.created_at || ':' || memories.created_at)
+ )) END AS valid_until,
+    COALESCE((SELECT v FROM kv WHERE k='memory_revision:' || memories.id), '')";
 
 fn row_to_schedule(r: &rusqlite::Row) -> rusqlite::Result<Schedule> {
     Ok(Schedule {
@@ -359,9 +372,11 @@ fn row_to_schedule(r: &rusqlite::Row) -> rusqlite::Result<Schedule> {
         quiet: r.get::<_, i64>(9)? != 0,
         last_tokens: r.get(10)?,
         workflow: r.get(11)?,
+        model_policy: crate::model_policy::ModelPolicy::stored(r.get::<_, Option<String>>(12)?.as_deref()),
+        result_model_policy: crate::model_policy::ModelPolicy::stored(r.get::<_, Option<String>>(13)?.as_deref()),
     })
 }
-const SCHED_COLS: &str = "id, name, cron, prompt, enabled, next_run, last_run, last_result, allow, quiet, last_tokens, workflow";
+const SCHED_COLS: &str = "id, name, cron, prompt, enabled, next_run, last_run, last_result, allow, quiet, last_tokens, workflow, (SELECT v FROM kv WHERE k='job_model_policy:' || schedules.id), (SELECT v FROM kv WHERE k='result_model_policy:' || schedules.id)";
 
 
 impl Store {
@@ -645,7 +660,7 @@ impl Store {
         tx.execute("DELETE FROM kv WHERE k=?", [format!("tainted:{id}")])?;
         // Its folder grants and marks, and what it parked or saved, go with it. The egress ledger
         // stays beside the activity log: the database refuses changes to it.
-        for key in ["grants", "egress-gate:secret-read", "session_from", "script_only", "session_account", "session_covering", "team", "team_phone", "team_member", "waiting", "copy_of", "piece", "words_outside", "asks_first", "opened_here", "harness", "check", "check_result"] {
+        for key in ["answer_context", "answer_ticket", "memory_summary", "grants", "egress-gate:secret-read", "session_from", "script_only", "session_model_policy", "session_account", "session_covering", "team", "team_phone", "team_member", "waiting", "copy_of", "piece", "words_outside", "asks_first", "opened_here", "harness", "check", "check_result"] {
             tx.execute("DELETE FROM kv WHERE k=?", [format!("{key}:{id}")])?;
         }
         let opinions = opinions::about(id);
@@ -689,7 +704,7 @@ impl Store {
         let mut out = Vec::new();
         for chunk in ids.chunks(200) {
             let marks = vec!["?"; chunk.len()].join(",");
-            let sql = format!("SELECT id, embedder, confirmed, embedding FROM memories WHERE invalid_at IS NULL AND embedding IS NOT NULL AND id IN ({marks})");
+            let sql = format!("SELECT id, embedder, confirmed, embedding FROM memories WHERE invalid_at IS NULL AND embedding IS NOT NULL AND id IN ({marks}) AND id NOT IN ({})", memory_lifecycle::EXPIRED);
             let mut st = db.prepare(&sql)?;
             let rows = st.query_map(rusqlite::params_from_iter(chunk), |row| {
                 Ok(CachedVector { id: row.get(0)?, embedder: row.get(1)?, confirmed: row.get::<_, i64>(2)? != 0, vector: Self::embedding_floats(&row.get::<_, Vec<u8>>(3)?) })

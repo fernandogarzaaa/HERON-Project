@@ -89,6 +89,7 @@ struct HeronApp: App {
         updates = AppUpdates.startIfConfigured()
         showPill = ShowPillPanel(store: model.show)
         quickPanel = QuickPanel(model: model)
+        ShortcutBridge.panel = quickPanel
     }
 
     /// Without the menu bar item, closing the window quits the app. So it stays while Heron keeps working, whatever the

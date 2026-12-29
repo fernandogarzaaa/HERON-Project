@@ -15,6 +15,7 @@ public final class EvolutionStore {
     public private(set) var progress: String = ""
     public private(set) var notices: [EvolutionReadyNotice] = []
 
+    @ObservationIgnored private var evolutionExpiry: Task<Void, Never>?
     public private(set) var evolutionTimeline: [EvolutionTimelineItem] = []
     public private(set) var memoryTimeline: [EvolutionTimelineItem] = []
     public private(set) var memoryProposals: [MemoryEvolutionProposal] = []
@@ -90,6 +91,29 @@ public final class EvolutionStore {
         self.init(fetch: { try await client.evolution($0) }, poster: poster)
     }
 
+    func expireStudioMemories(at now: Date = .now) {
+        evolutionExpiry?.cancel()
+        evolutionExpiry = nil
+        var next: TimeInterval?
+        func expired(_ until: Int64?) -> Bool {
+            guard let until else { return false }
+            let delay = Double(until) - now.timeIntervalSince1970
+            if delay <= 0 { return true }
+            next = min(next ?? delay, delay)
+            return false
+        }
+        evolutionTimeline.removeAll { expired($0.validUntil) }
+        memoryTimeline.removeAll { expired($0.validUntil) }
+        memoryProposals.removeAll { expired($0.validUntil) }
+        guard let delay = next else { return }
+        evolutionExpiry = Task { [weak self] in
+            do { try await Task.sleep(for: .seconds(min(delay, 31_536_000))) }
+            catch { return }
+            guard !Task.isCancelled else { return }
+            self?.expireStudioMemories()
+        }
+    }
+
     public func load() async {
         guard inFlight == nil else { return }
         await reload()
@@ -131,9 +155,10 @@ public final class EvolutionStore {
         self.signals = signals ?? []
         self.candidates = candidates ?? []
         self.history = history ?? []
-        evolutionTimeline = timeline ?? []
-        memoryTimeline = memories ?? []
+        evolutionTimeline = (timeline ?? []).filter { $0.kind != "memory" }
+        memoryTimeline = (memories ?? []).filter { $0.kind == "memory" }
         memoryProposals = proposals?.memory ?? []
+        expireStudioMemories()
         skillProposals = proposals?.skills ?? []
         self.revisions = revisions ?? []
         self.scorecards = scorecards ?? []
@@ -163,6 +188,7 @@ public final class EvolutionStore {
     }
 
     public func approveMemory(_ proposal: MemoryEvolutionProposal, keepId: Int64? = nil) async {
+        expireStudioMemories()
         guard current(proposal.isPending && memoryProposals.contains(proposal)) else { return }
         guard let chosen = keepId ?? proposal.keepId else {
             actionError = "Choose which memory to keep."
@@ -181,6 +207,7 @@ public final class EvolutionStore {
     }
 
     public func rejectMemory(_ proposal: MemoryEvolutionProposal) async {
+        expireStudioMemories()
         guard current(proposal.isPending && memoryProposals.contains(proposal)) else { return }
         await perform(.rejectProposal(proposal.id), busy: "reject:\(proposal.id)", note: "Rejected.")
     }

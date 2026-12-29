@@ -10,6 +10,120 @@ final class VisitRecoveryTests: XCTestCase {
         PreviewCoreClient(endpoint: CoreEndpoint(port: 1, token: "test", backgroundOwner: true, version: "test"))
     }
 
+    func testDressUpCannotReplaceAnUnseenFinishAndReloadsTheWinner() async {
+        let client = core()
+        let mac = VisitCompanionStore(client: client)
+        let paired = VisitCompanionStore(client: client)
+        let original = mac.wardrobe
+        var local = original
+        local.finish = .glass
+        var remote = original
+        remote.finish = .wood
+        await paired.travel(VisitPlace(kind: .office, id: "loft"))
+        await paired.feed(.berryTart)
+        await paired.dress(remote)
+        XCTAssertNil(paired.failure)
+        await mac.dress(local, from: original)
+        XCTAssertNotNil(mac.failure)
+        XCTAssertEqual(mac.wardrobe.finish, .wood)
+        XCTAssertEqual(mac.record, paired.record)
+        await paired.load()
+        XCTAssertEqual(paired.wardrobe.finish, .wood)
+        await mac.dress(local, from: mac.wardrobe)
+        XCTAssertNil(mac.failure)
+        await paired.load()
+        XCTAssertEqual(paired.wardrobe.finish, .glass)
+        XCTAssertEqual(paired.record.visit.id, "loft")
+        XCTAssertEqual(paired.record.fedCount, 1)
+    }
+
+    func testDressUpCannotReportSuccessOnAnIncompleteFinishReceipt() async {
+        let client = core()
+        client.interceptOffice { _ in Data(#"{"visit":{}}"#.utf8) }
+        let store = VisitCompanionStore(client: client)
+        var draft = store.wardrobe
+        draft.finish = .wood
+        await store.dress(draft)
+        XCTAssertNotNil(store.failure)
+        XCTAssertEqual(store.record.finish, .satin)
+    }
+
+    func testDressUpCannotReplaceAnUnseenCreatorEdit() async throws {
+        let client = core()
+        let store = VisitCompanionStore(client: client)
+        var draft = store.wardrobe
+        draft.look.hat = "crown"
+        draft.finish = .wood
+        var other = AgentLook()
+        other.mark = "leaf"
+        other.build = "tall"
+        let editor = LooksStore(client: client)
+        let saved = await editor.saveCreator(agent: "heron", expected: AgentLook(), next: other)
+        XCTAssertEqual(saved, .saved(other))
+        await store.dress(draft)
+        XCTAssertEqual(store.wardrobe.look, other)
+        XCTAssertEqual(store.record.finish, .satin)
+        XCTAssertNotNil(store.failure)
+        await editor.load()
+        XCTAssertEqual(editor.look(of: "heron"), other)
+        var reviewed = store.wardrobe
+        reviewed.look.hat = "crown"
+        await store.dress(reviewed)
+        await editor.load()
+        XCTAssertEqual(editor.look(of: "heron"), reviewed.look)
+        XCTAssertNil(store.failure)
+    }
+
+    func testDressUpDoesNotAcceptAnEmptySaveReceipt() async {
+        let client = core()
+        let store = VisitCompanionStore(client: client)
+        client.interceptOffice { _ in Data("{}".utf8) }
+        var draft = store.wardrobe
+        draft.look.hat = "graduate"
+        await store.dress(draft)
+        XCTAssertEqual(store.wardrobe.look, AgentLook())
+        XCTAssertNotNil(store.failure)
+    }
+
+    func testPhoneEditAfterDressCommitSurvivesADelayedReply() async throws {
+        let client = core()
+        let office = OfficeStore(client: client)
+        var draft = office.visit.wardrobe
+        draft.look.hat = "chef"
+        var other = draft.look
+        other.wear = "cape"
+        client.interceptOffice { [weak client, weak office, other] request in
+            guard let client else { return nil }
+            client.interceptOffice(nil)
+            let accepted = try await client.office(request)
+            _ = try await client.office(.wear(agent: "heron", other))
+            await office?.load()
+            return accepted
+        }
+        await office.visit.dress(draft)
+        XCTAssertEqual(office.now.agents.first?.look, other)
+        XCTAssertEqual(office.visit.wardrobe.look, other)
+        XCTAssertNotNil(office.visit.failure)
+    }
+
+    func testFinishTapCannotRestoreAnOutdatedLookBeforeDispatch() async throws {
+        let client = core()
+        let office = OfficeStore(client: client)
+        let original = office.visit.wardrobe
+        var draft = original
+        draft.finish = .wood
+        var newer = original.look
+        newer.hat = "chef"
+        _ = try await client.office(.wear(agent: "heron", newer))
+        await office.load()
+        await office.visit.dress(draft, from: original)
+        XCTAssertEqual(office.visit.wardrobe.look, newer)
+        XCTAssertEqual(office.visit.record.finish, .wood)
+        XCTAssertNil(office.visit.failure)
+        await office.load()
+        XCTAssertEqual(office.now.agents.first?.look, newer)
+    }
+
     func testRoomEditingKeepsThePlanVisibleAcrossPhoneTravel() async {
         let client = core()
         let office = OfficeStore(client: client)
@@ -107,8 +221,11 @@ final class VisitRecoveryTests: XCTestCase {
             var phone = AgentLook()
             phone.hat = "beanie"
             _ = try await client.office(.wear(agent: "heron", phone))
+            let oldRead = try await client.office(.now)
+            if !rejected { _ = try await client.office(.wear(agent: "heron", AgentLook())) }
             client.interceptOffice { [weak office] request in
-                if case .wear = request {
+                if case .now = request { return oldRead }
+                if case .replaceLook = request {
                     await office?.load()
                     if rejected { throw CoreError.failed("Look refused") }
                 }
@@ -168,8 +285,8 @@ final class VisitRecoveryTests: XCTestCase {
         let client = core()
         client.interceptOffice { request in
             switch request {
-            case .wear: throw CoreError.failed("Could not save the hat.")
-            case .keepVisit: throw CoreError.failed("Could not save the finish.")
+            case .replaceLook: throw CoreError.failed("Could not save the hat.")
+            case .replaceFinish: throw CoreError.failed("Could not save the finish.")
             default: return nil
             }
         }
@@ -189,6 +306,7 @@ final class VisitRecoveryTests: XCTestCase {
         let client = core()
         client.interceptOffice { request in
             if case .keepVisit = request { throw CoreError.failed("Unexpected stage change.") }
+            if case .replaceFinish = request { throw CoreError.failed("Unexpected finish change.") }
             return nil
         }
         let store = VisitCompanionStore(client: client)

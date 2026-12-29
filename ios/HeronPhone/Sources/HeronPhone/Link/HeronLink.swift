@@ -15,6 +15,7 @@ public protocol HeronLink: Sendable {
     func workers() async throws -> [Worker]
     func conversations() async throws -> [Conversation]
     func transcript(_ id: String) async throws -> Transcript
+    func citation(_ source: FileCitation, in session: String) async throws -> Data
     func needs() async throws -> [Need]
     func answer(_ need: Need, allow: Bool) async throws
     /// Offer the computer the key this phone will sign with. It counts once the six digits are typed there.
@@ -28,6 +29,7 @@ public protocol HeronLink: Sendable {
     /// How every agent looks, by id.
     func looks() async throws -> [String: AgentLook]
     func wear(_ look: AgentLook, agent: String) async throws
+    func wearCreator(_ look: AgentLook, agent: String, expected: AgentLook) async throws -> AgentLook
     func describe(_ words: String, agent: String, from look: AgentLook) async throws -> Fitting
     /// Where everyone lives, as the computer keeps it.
     func place() async throws -> HeronPlace
@@ -35,6 +37,7 @@ public protocol HeronLink: Sendable {
     /// Travel, Dress-Up finish, and feeding, as the computer keeps them.
     func visit() async throws -> VisitRecord
     func keepVisit(_ record: VisitRecord) async throws -> VisitRecord
+    func replaceFinish(expected: PBRFinish, next: PBRFinish) async throws -> VisitRecord
     func keepVisit(_ record: VisitRecord, change: VisitChange) async throws -> VisitRecord
     func feed(_ treat: VisitTreat, at: Double) async throws -> VisitRecord
     func practice(_ request: PracticeRequest) async throws -> Data
@@ -140,6 +143,9 @@ public protocol HeronLink: Sendable {
 public extension HeronLink {
     func rest() async {}
     #if !HERON_SHARE_EXTENSION
+    func wearCreator(_ look: AgentLook, agent: String, expected: AgentLook) async throws -> AgentLook { throw LinkError.tooOld }
+
+    func citation(_ source: FileCitation, in session: String) async throws -> Data { throw LinkError.tooOld }
     func ringing() async throws -> Ringing? { nil }
     func endRing(_ id: String, _ how: Ringing.End) async throws -> Opening { throw LinkError.refused("This call is already over.") }
     func jobs() async throws -> Jobs { throw LinkError.tooOld }
@@ -167,6 +173,7 @@ public extension HeronLink {
     func visit() async throws -> VisitRecord { throw LinkError.tooOld }
     /// Today's lake weather name, such as `rain` or `clouds`. Nil when the computer is too old to say.
     func keepVisit(_ record: VisitRecord) async throws -> VisitRecord { throw LinkError.tooOld }
+    func replaceFinish(expected: PBRFinish, next: PBRFinish) async throws -> VisitRecord { throw LinkError.tooOld }
     func keepVisit(_ record: VisitRecord, change: VisitChange) async throws -> VisitRecord { try await keepVisit(record) }
     func feed(_ treat: VisitTreat, at: Double) async throws -> VisitRecord { throw LinkError.tooOld }
     func start(_ job: PlaceJob) async throws { _ = try await send(Outgoing(job.words, agent: job.agent == "heron" ? nil : job.agent)) }
@@ -352,9 +359,12 @@ public actor ComputerLink: HeronLink {
         guard !(200..<300).contains(status) else { return }
         let why = (try? Wire.decode(Refusal.self, body))?.error
         switch status {
+        case 400 where response.url?.path.hasPrefix("/api/looks/") == true && why == "Say which look.": throw LinkError.tooOld
         case 401: throw LinkError.notPaired(why ?? "This phone is not paired with this computer.")
         case 403 where response.url?.path == "/api/practice" || response.url?.path.hasPrefix("/api/practice/") == true:
             throw PracticeViewOnly()
+        case 409 where response.url?.path == "/api/visit": throw LinkError.changed
+        case 409 where response.url?.path.hasPrefix("/api/looks/") == true: throw LinkError.changed
         case 409 where response.url?.path.hasPrefix("/api/artifacts/") == true: throw LinkError.changed
         case 409: throw response.url?.path == "/api/chat" ? LinkError.busy : LinkError.refused(why ?? "This changed. Look at it again.")
         case 428: throw LinkError.refused("Open Heron on your computer and read its notice first.")
@@ -418,6 +428,10 @@ public actor ComputerLink: HeronLink {
     public func workers() async throws -> [Worker] { try await get(Office.self, "/office").agents }
     public func conversations() async throws -> [Conversation] { try await get([Conversation].self, "/sessions") }
     public func transcript(_ id: String) async throws -> Transcript { try await get(Transcript.self, "/sessions/\(id)") }
+
+    public func citation(_ source: FileCitation, in session: String) async throws -> Data {
+        try await call("/files/citation", body: source.request(in: session))
+    }
 
     public func needs() async throws -> [Need] {
         async let live = get([Need].self, "/approvals/live")
@@ -532,6 +546,15 @@ public actor ComputerLink: HeronLink {
         _ = try await call("/looks/\(agent)", body: JSONEncoder().encode(["look": look.fields]))
     }
 
+    static func creatorBody(_ look: AgentLook, expected: AgentLook) throws -> Data {
+        try JSONEncoder().encode(["expected": expected.fields, "next": look.fields])
+    }
+
+    public func wearCreator(_ look: AgentLook, agent: String, expected: AgentLook) async throws -> AgentLook {
+        let reply = try await call("/looks/\(agent)", body: Self.creatorBody(look, expected: expected))
+        return try CreatorReceipt.read(reply, agent: agent, requested: look)
+    }
+
     private struct Wish: Encodable { var words: String; var look: [String: String] }
 
     public func describe(_ words: String, agent: String, from look: AgentLook) async throws -> Fitting {
@@ -567,6 +590,19 @@ public actor ComputerLink: HeronLink {
     public func keepVisit(_ record: VisitRecord, change: VisitChange) async throws -> VisitRecord {
         try await saveVisit(VisitHome(visit: VisitRecord.clean(record), change: change))
     }
+    static func finishBody(expected: PBRFinish, next: PBRFinish) throws -> Data {
+        try JSONEncoder().encode(["replaceFinish": ["expected": expected, "next": next]])
+    }
+
+    public func replaceFinish(expected: PBRFinish, next: PBRFinish) async throws -> VisitRecord {
+        do {
+            let reply = try await call("/visit", body: Self.finishBody(expected: expected, next: next))
+            return try Wire.decode(VisitFinishReceipt.self, reply).visit
+        } catch LinkError.refused("That visit is not one Heron can keep.") {
+            throw LinkError.tooOld
+        }
+    }
+
     private func saveVisit(_ request: VisitHome) async throws -> VisitRecord {
         try Wire.decode(VisitHome.self, try await call("/visit", body: JSONEncoder().encode(request))).visit
     }

@@ -3,10 +3,18 @@ import HeronAvatar
 
 /// Routes under /api. Both apps supply their own authenticated transport.
 public enum PracticeRequest: Sendable, Equatable {
-    case room, one(String)
+    case room, prep, one(String)
     case start(PracticeSetup)
+    case compare(String, line: Int, text: String, revision: UInt64)
+    case cardReply(objection: String, context: String, answer: String)
     case say(String, text: String, after: Int, cutIn: Bool, turnID: String, revision: UInt64? = nil)
     case finish(String, revision: UInt64? = nil), discardEmpty(String), delete(String)
+
+    private struct Comparison: Encodable {
+        let line: Int
+        let text: String
+        let revision: UInt64
+    }
 
     private struct Say: Encodable {
         let text: String
@@ -26,11 +34,18 @@ public enum PracticeRequest: Sendable, Equatable {
             }
             switch self {
             case .room: return ("GET", "/practice", nil)
+            case .prep: return ("GET", "/practice/prep", nil)
             case .one(let id): return ("GET", try path(id), nil)
             case .start(let setup):
                 let encoder = JSONEncoder()
                 encoder.keyEncodingStrategy = .convertToSnakeCase
                 return ("POST", "/practice", try encoder.encode(setup))
+            case let .cardReply(objection, context, answer):
+                let body = ["objection": objection, "context": context, "answer": answer]
+                return ("POST", "/practice/cards/reply", try JSONEncoder().encode(body))
+            case let .compare(id, line, text, revision):
+                let body = Comparison(line: line, text: text, revision: revision)
+                return ("POST", try path(id) + "/compare", try JSONEncoder().encode(body))
             case let .say(id, text, after, cutIn, turnID, revision):
                 let encoder = JSONEncoder()
                 encoder.keyEncodingStrategy = .convertToSnakeCase
@@ -48,9 +63,9 @@ public enum PracticeRequest: Sendable, Equatable {
     /// The core waits up to a minute for an answer and three minutes for feedback.
     public var timeout: TimeInterval {
         switch self {
-        case .start, .say: 75
+        case .start, .say, .cardReply: 75
         case .finish: 200
-        case .room, .one, .discardEmpty, .delete: 60
+        case .room, .prep, .one, .compare, .discardEmpty, .delete: 60
         }
     }
 }
@@ -182,14 +197,14 @@ public enum PracticeMode: Sendable, Equatable {
 
 public enum PracticeVoiceEvent: Sendable {
     case partial(String)
-    case phrase(String, cutIn: Bool)
-    case goodbye(String)
+    case phrase(String, cutIn: Bool, marks: [SpeechMark] = [])
+    case goodbye(String, cutIn: Bool = false, marks: [SpeechMark] = [])
     case lost(String)
 }
 
 /// The app filters echo and nods and reports interruptions. Closing stops capture and playback.
 @MainActor public protocol PracticeVoice: AnyObject {
-    func open(for person: PracticePerson, receive: @escaping @MainActor (PracticeVoiceEvent) -> Void) async throws
+    func open(for person: PracticePerson, listening: PracticeListening, receive: @escaping @MainActor (PracticeVoiceEvent) -> Void) async throws
     func setMuted(_ on: Bool)
     func stopSpeaking()
     func close()

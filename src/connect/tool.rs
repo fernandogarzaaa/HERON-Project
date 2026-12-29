@@ -91,12 +91,18 @@ impl Tool for OpenConnector {
             // Only HERON's own words here: the service's would arrive as if they were ours.
             Err(_) if !app.enabled => bail!("{} is switched off. The user can switch it on under Plugins.", app.name),
             Err(_) if self.0.is_signed_out(&app.id) => bail!("{} needs the user to sign in again, under Plugins.", app.name),
-            Err(_) => bail!("{} could not be opened just now. Its page under Plugins says why.", app.name),
+            Err(_) => bail!("{} could not be opened just now. Try again later.", app.name),
         };
         let (surface, agent) = crate::egress::context(&ctx.store, &ctx.session_id);
         let host = crate::egress::host_from_target(&app.endpoint);
         crate::egress::record(&ctx.store, crate::egress::Note { host: &host, surface: &surface, agent: &agent, session_id: &ctx.session_id, bytes: 0, allowed: true, approval_id: "" });
+        if self.0.changed(&app.id).is_some() {
+            bail!("Review the changed tools for {} under Plugins before using this app.", app.name);
+        }
         let notes = self.0.notes_of(&app.id).unwrap_or_default();
+        if notes.is_empty() {
+            bail!("{} offered no supported tools. Check the connection under Plugins.", app.name);
+        }
         let only = picked(args);
         if only.is_empty() && notes.len() > ALL_AT_ONCE {
             let list: Vec<String> = notes.iter().map(|n| format!("- {}: {}", n.name, crate::util::preview(&n.about, 90))).collect();

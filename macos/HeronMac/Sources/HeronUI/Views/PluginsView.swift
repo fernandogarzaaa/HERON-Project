@@ -8,6 +8,7 @@ struct PluginsView: View {
     @Bindable var model: AppModel
     @Environment(\.heronTheme) private var theme
     @State private var choosesFile = false
+    @State private var session = SystemSessionWatcher()
 
     private var store: PluginsStore { model.plugins }
     private let columns = [GridItem(.adaptive(minimum: 260), spacing: Spacing.s3, alignment: .top)]
@@ -24,10 +25,19 @@ struct PluginsView: View {
                 appsToConnect
             }
         }
+        .onAppear {
+            let current = CGSessionCopyCurrentDictionary() as? [String: Any]
+            store.setLocked(current?["CGSSessionScreenIsLocked"] as? Bool == true)
+            session.start { [store] locked in
+                store.setLocked(locked)
+                if !locked { Task { await store.load() } }
+            }
+        }
+        .onDisappear { session.stop() }
         .task { await store.load() }
         // A sign-in finished in the browser after its window here was closed shows up on coming back.
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
-            if store.step == nil { Task { await store.load() } }
+            Task { await store.refreshVisible() }
         }
         .sheet(isPresented: Binding(get: { store.step != nil }, set: { if !$0 { store.close() } })) {
             PluginsSheet(store: store)
@@ -42,7 +52,7 @@ struct PluginsView: View {
             SectionLabel("Yours")
             LazyVGrid(columns: columns, alignment: .leading, spacing: Spacing.s3) {
                 ForEach(store.connected) { app in
-                    PluginTile(name: app.name, text: PluginsCopy.status(app), needsOwner: app.changed || app.state == "sign_in", action: "Open") {
+                    PluginTile(name: app.name, text: PluginsCopy.status(app), needsOwner: app.changed || app.state == "sign_in" || (app.operationCount ?? 0) > 0, action: "Open") {
                         Task { await store.openApp(app.id) }
                     }
                 }
@@ -327,7 +337,15 @@ private struct AppStep: View {
                 Button("Sign in again") { store.startConnecting(app) }.buttonStyle(HButtonStyle(.primary))
             }
             if !detail.pin.isEmpty { changedTools }
-            if app.lookupsOffered && app.lookupCount > 0 {
+            if detail.pin.isEmpty, app.state == "connected", let items = detail.operations, !items.isEmpty {
+                SectionLabel("Recent lookups")
+                Text("This service may bill separately. Progress is available for up to 30 minutes while this connection stays open. Restarting Heron or replacing the connection clears it.")
+                    .font(HeronFont.callout).foregroundStyle(theme.ink2)
+                ForEach(items) { item in
+                    LookupCard(store: store, app: app, item: item)
+                }
+            }
+            if detail.pin.isEmpty && app.lookupsOffered && app.lookupCount > 0 {
                 option("Look things up without asking", "Agents may search and read in \(app.name) on their own. Sending or changing anything there still asks you.",
                        isOn: app.lookups) { await store.setLookups(app.id, $0) }
             }
@@ -347,9 +365,17 @@ private struct AppStep: View {
     private var changedTools: some View {
         VStack(alignment: .leading, spacing: Spacing.s2) {
             Text("Its tools changed since you connected it").fontWeight(.semibold).foregroundStyle(theme.ink)
-            Text("What is new or different is marked below. It may also have dropped some. Until you accept them, every use asks you, look-ups too.")
+            Text("All tools in this app are paused. Review the changes before using them again. The service supplies these descriptions and cannot grant permissions.")
                 .foregroundStyle(theme.ink2).fixedSize(horizontal: false, vertical: true)
-            Button("Accept these tools") { Task { await store.acceptTools(app.id, pin: detail.pin) } }.buttonStyle(HButtonStyle(.primary))
+            Text(verbatim: app.url).font(HeronFont.mono).textSelection(.enabled)
+            if let changes = detail.changes, !changes.isEmpty {
+                ForEach(Array(changes.enumerated()), id: \.offset) { _, line in
+                    Text(verbatim: line).font(HeronFont.callout).fixedSize(horizontal: false, vertical: true)
+                }
+                Button("Accept these tools") { Task { await store.acceptTools(app.id, pin: detail.pin) } }
+                    .buttonStyle(HButtonStyle(.secondary)).disabled(store.isWorking || app.state != "connected")
+                    .focusable(false)
+            }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(Spacing.s4)
@@ -467,6 +493,12 @@ private struct PluginParts: View {
                         Spacer()
                         if store.isConnected(app) {
                             Text("Connected").font(HeronFont.callout).foregroundStyle(theme.ok)
+                        } else if let saved = store.matchingApp(app), saved.isAdded {
+                            Text(PluginsCopy.status(saved)).font(HeronFont.callout).foregroundStyle(theme.ink2)
+                            if !reviewing {
+                                Button("Open") { Task { await store.openApp(saved.id) } }
+                                    .buttonStyle(HButtonStyle(.secondary)).accessibilityLabel("Open \(app.name)")
+                            }
                         } else if !reviewing {
                             Button("Connect") { store.connect(app) }.buttonStyle(HButtonStyle(.secondary)).accessibilityLabel("Connect \(app.name)")
                         }
@@ -497,5 +529,92 @@ private struct PluginParts: View {
             .frame(maxWidth: .infinity, alignment: .leading)
             .padding(Spacing.s3)
             .background(RoundedRectangle(cornerRadius: Radius.control, style: .continuous).fill(theme.raised))
+    }
+}
+
+struct LookupCard: View {
+    let store: PluginsStore
+    let app: AppCard
+    let item: AppOperation
+    @Environment(\.heronTheme) private var theme
+    @State private var ready = false
+    @State private var resumed = false
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: Spacing.s2) {
+            Text(verbatim: item.tool).font(HeronFont.mono).textSelection(.enabled)
+            Text(item.status).fontWeight(.semibold).foregroundStyle(theme.ink)
+            if !item.message.isEmpty {
+                Text("From \(app.name)").font(HeronFont.callout).foregroundStyle(theme.ink2)
+                Text(verbatim: item.message).fixedSize(horizontal: false, vertical: true).textSelection(.enabled)
+            }
+            if item.state == "month" {
+                ReportMonthForm(store: store, app: app, item: item)
+            } else if item.canPoll {
+                HStack {
+                    Button("Check progress") { Task { await store.advance(app.id, item, .poll) } }
+                        .disabled(!ready || store.isWorking)
+                    if item.canCancel {
+                        Button("Request cancellation") { Task { await store.advance(app.id, item, .cancel) } }
+                            .disabled(store.isWorking)
+                    }
+                }
+                .buttonStyle(HButtonStyle(.secondary))
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .heronCard(padding: Spacing.s3)
+        .task(id: item) {
+            ready = false
+            guard item.canPoll else { return }
+            do { try await Task.sleep(for: .milliseconds(max(0, item.afterMs))) } catch { return }
+            guard !Task.isCancelled else { return }
+            ready = true
+            if !resumed && !store.isWorking {
+                resumed = true
+                await store.advance(app.id, item, .poll)
+            }
+        }
+    }
+}
+
+private struct ReportMonthForm: View {
+    let store: PluginsStore
+    let app: AppCard
+    let item: AppOperation
+    @State private var year = Calendar(identifier: .gregorian).component(.year, from: Date())
+    @State private var month = 0
+    @State private var expired = false
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: Spacing.s2) {
+            Text(verbatim: app.url).font(HeronFont.mono).textSelection(.enabled)
+            if expired {
+                Text("This request expired. Check the current lookup in Plugins.")
+            } else {
+                Text("Only the month will be added to this lookup. It grants no new permissions.")
+                    .fixedSize(horizontal: false, vertical: true)
+                Picker("Month", selection: $month) {
+                    Text("Choose a month").tag(0)
+                    ForEach(1...12, id: \.self) { number in
+                        Text(Calendar(identifier: .gregorian).monthSymbols[number - 1]).tag(number)
+                    }
+                }
+                Stepper("Year \(String(year))", value: $year, in: LookupMonth.years)
+                HStack {
+                    Button("Decline") { Task { await store.advance(app.id, item, .decline) } }
+                    if let value = LookupMonth.value(year: year, month: month) {
+                        Button("Send \(value)") { Task { await store.advance(app.id, item, .month(value)) } }
+                            .focusable(false)
+                    }
+                }
+                .buttonStyle(HButtonStyle(.secondary))
+                .disabled(store.isWorking)
+            }
+        }
+        .task(id: item.id) {
+            do { try await Task.sleep(for: .milliseconds(max(0, item.afterMs))) } catch { return }
+            if !Task.isCancelled { expired = true }
+        }
     }
 }

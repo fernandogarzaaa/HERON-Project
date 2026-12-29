@@ -15,6 +15,8 @@ use crate::store::{KnowledgeItem, Store};
 use chrono::{Local, TimeZone, Timelike};
 
 /// How far ahead a meeting is still "next", and how long after it starts we still note it once.
+pub(crate) mod calendar_changes;
+
 const PREP_BEFORE_SECS: i64 = 45 * 60;
 const PREP_AFTER_SECS: i64 = 5 * 60;
 const DAY_SECS: i64 = 86_400;
@@ -79,7 +81,11 @@ impl Clock {
             now: local.timestamp(),
             day: local.format("%Y-%m-%d").to_string(),
             day_start,
-            day_end: day_start.saturating_add(DAY_SECS),
+            day_end: date.succ_opt()
+                .and_then(|next| next.and_hms_opt(0, 0, 0))
+                .and_then(|midnight| Local.from_local_datetime(&midnight).earliest())
+                .map(|t| t.timestamp())
+                .unwrap_or_else(|| day_start.saturating_add(DAY_SECS)),
             minutes: (local.hour() as u16)
                 .saturating_mul(60)
                 .saturating_add(local.minute() as u16),
@@ -124,6 +130,7 @@ pub fn due_notices(store: &Store, agent: &AgentConfig, clock: &Clock, hold: bool
     if agent.morning_brief {
         push_brief(&mut out, store, agent, clock);
     }
+    calendar_changes::poll(store, agent, clock, &mut out);
     if agent.watch_next_meeting {
         push_meetings(&mut out, store, clock);
     }
@@ -206,7 +213,18 @@ pub fn mail_to_triage(store: &Store, agent: &AgentConfig, clock: &Clock) -> Vec<
 
 /// Mail young enough to be news, newest first.
 pub fn recent_mail(store: &Store, clock: &Clock) -> Vec<KnowledgeItem> {
-    mail_between(store, clock.now.saturating_sub(SPEAK_MAIL_WITHIN_SECS), clock.now.saturating_add(3600), QUERY_LIMIT)
+    alert_mail(store, clock, SPEAK_MAIL_WITHIN_SECS)
+}
+
+fn alert_mail(store: &Store, clock: &Clock, age: i64) -> Vec<KnowledgeItem> {
+    let mut items = mail_between(store, clock.now.saturating_sub(age), clock.now.saturating_add(3600), QUERY_LIMIT);
+    let mut current = std::collections::HashMap::new();
+    items.retain(|item| *current.entry(item.source.clone()).or_insert_with(|| {
+        crate::sources::account_of_source(&item.source).is_none_or(|account| {
+            matches!(crate::oauth::mail_sync::progress(store, &account), Some((true, _)))
+        })
+    }));
+    items
 }
 
 /// Longer events are a kind of day ("Office", "On call"), not a meeting.
@@ -400,11 +418,18 @@ fn push_brief(out: &mut Vec<Notice>, store: &Store, agent: &AgentConfig, clock: 
         clock.now,
         QUERY_LIMIT,
     );
+    let progress = crate::oauth::mail_sync::pending(store);
+    let mail_line = if progress.is_empty() {
+        let unit = if mail.len() == 1 { "mail preview" } else { "mail previews" };
+        format!("{} {unit} from the past 24 hours", mail.len())
+    } else {
+        format!("Mail summary pending. {}", progress.join(" "))
+    };
     let mut lines = vec![
         format!("Open tasks: {}", tasks.len()),
         format!("Due today or overdue: {}", due.len()),
         format!("Events today: {}", events.len()),
-        format!("Mail since yesterday: {}", mail.len()),
+        mail_line,
         String::new(),
         "Calendar and task text is shown as data. Nothing was opened, joined, or sent.".into(),
     ];
@@ -424,6 +449,7 @@ fn push_brief(out: &mut Vec<Notice>, store: &Store, agent: &AgentConfig, clock: 
         let when = first_clock(&event.body).unwrap_or_else(|| "scheduled".into());
         lines.push(format!("- {when} {}", quoted(&event.title, 120)));
     }
+    calendar_changes::capture(store, clock, &events);
     mark(store, &key);
     out.push(Notice {
         title: "Morning brief".into(),
@@ -507,9 +533,8 @@ fn push_conflicts(out: &mut Vec<Notice>, store: &Store, clock: &Clock) {
 }
 
 fn push_mail(out: &mut Vec<Notice>, store: &Store, clock: &Clock) {
-    let from = clock.now.saturating_sub(DAY_SECS);
     let mut sent = 0;
-    for item in mail_between(store, from, clock.now.saturating_add(3600), QUERY_LIMIT) {
+    for item in alert_mail(store, clock, DAY_SECS) {
         if sent >= MAIL_CAP {
             break;
         }
@@ -782,11 +807,25 @@ mod tests {
         assert!(brief.body.contains("Open tasks: 1"));
         assert!(brief.body.contains("Due today or overdue: 1"));
         assert!(brief.body.contains("Events today: 2"));
-        assert!(brief.body.contains("Mail since yesterday: 2"));
+        assert!(brief.body.contains("2 mail previews from the past 24 hours"));
         assert!(brief.body.contains("\"Pay the invoice\""));
         assert!(store.kv_get("daemon:brief:2026-12-06").as_deref() == Some("1"));
         let again = due_notices(&store, &cfg, &clock(9 * 60), false);
         assert!(again.iter().all(|n| n.title != "Morning brief"));
+    }
+
+    #[test]
+    fn mail_resume_waits_for_a_checkpoint_before_reporting_migrated_previews() {
+        let store = store();
+        let at = clock(8 * 60);
+        let source = format!("google_email:{}", "a".repeat(32));
+        store.upsert_knowledge(&source, "one", "Private subject", "", at.now - 60).unwrap();
+        let notes = due_notices(&store, &enabled(), &at, false);
+        let brief = notes.iter().find(|n| n.title == "Morning brief").unwrap();
+        assert!(brief.body.contains("Mail summary pending"));
+        assert!(!brief.body.contains("1 mail preview"));
+        assert!(!brief.body.contains(&source));
+        assert!(!brief.body.contains("Private subject"));
     }
 
     #[test]

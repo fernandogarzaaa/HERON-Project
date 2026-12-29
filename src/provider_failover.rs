@@ -312,15 +312,29 @@ fn hop_transport(provider: &str) -> &str {
     }
 }
 
-pub(crate) fn billed_fallbacks(store: &Store, cfg: &crate::config::Config) -> Vec<String> {
+pub(crate) fn preview_provider(base: &crate::config::Config, hop: &FallbackTarget) -> String {
+    let provider = hop.provider.trim().to_ascii_lowercase();
+    let transport = hop_transport(&provider);
+    if !matches!(transport, "http" | "anthropic") {
+        return if crate::cli_llm::is_cli_provider(transport) { transport.into() } else { "unknown".into() };
+    }
+    let mut cfg = base.clone();
+    cfg.llm.provider = transport.into();
+    cfg.llm.base_url = hop_base_url(base, hop);
+    crate::model_policy::provider(&cfg)
+}
+
+pub(crate) fn billed_fallbacks(store: &Store, cfg: &crate::config::Config) -> Vec<(String, String)> {
     let Some(failover) = eligible_chain(store, cfg) else { return Vec::new() };
     failover.chain.into_iter().filter_map(|hop| {
-        if !matches!(hop_transport(&hop.provider.trim().to_ascii_lowercase()), "http" | "anthropic") {
+        let transport = hop.provider.trim().to_ascii_lowercase();
+        if !matches!(hop_transport(&transport), "http" | "anthropic") {
             return None;
         }
         let endpoint = url::Url::parse(&hop_base_url(cfg, &hop)).ok()?;
         let host = endpoint.host_str()?;
-        (!crate::spend_guardrails::is_local_model(&format!("http:{host}"), &hop.model)).then_some(hop.model)
+        let provider = format!("{}:{host}", hop_transport(&transport));
+        (!crate::spend_guardrails::is_local_model(&provider, &hop.model)).then_some((provider, hop.model))
     }).collect()
 }
 
@@ -514,9 +528,10 @@ async fn run_chain(
             }
         };
         let identity = client.audit_identity();
+        crate::model_policy::check(&identity.0)?;
         let mut billed = crate::spend_guardrails::bills_dollars(&identity.0, &hop.model).then(|| hop.model.clone());
         if let Some(model) = &billed {
-            if let Err(e) = crate::spending::before(store, model) {
+            if let Err(e) = crate::spending::routes::before(store, &identity.0, model) {
                 last = e;
                 continue;
             }
@@ -528,11 +543,11 @@ async fn run_chain(
             shown.store(true, std::sync::atomic::Ordering::Relaxed);
             on_delta(text);
         };
-        match crate::llm::price_retries(Some(store), &mut billed, client.chat(next, &forward)).await {
-            Ok(mut resp) => {
+        match crate::llm::price_retries(Some(store), &identity.0, &mut billed, client.chat(next, &forward)).await {
+            Ok((mut resp, counts)) => {
                 let answered = client.audit_identity();
-                if resp.model != "demo" {
-                    resp.estimate_usage_if_missing(|| req.estimated_prompt_tokens());
+                if answered.0 != "demo" {
+                    resp.estimate_usage_if_missing(counts, || req.estimated_prompt_tokens());
                     crate::spend_guardrails::note_reply(store, &answered.0, billed.as_deref(), &resp);
                 }
                 let _ = record_event(
@@ -603,6 +618,7 @@ pub async fn call_chain(
             shown.store(true, std::sync::atomic::Ordering::Relaxed);
             on_delta(text);
         };
+        crate::model_policy::check_client(hop.inner.as_ref())?;
         match hop.inner.chat(req.clone(), &forward).await {
             Ok(resp) => {
                 if i > 0 {
@@ -821,7 +837,21 @@ mod tests {
 
     #[tokio::test]
     async fn an_unmetered_token_count_on_a_paid_hop_still_costs_one_estimate() {
-        struct NoUsage;
+        check_estimated_hop("alias-from-provider", true).await;
+    }
+
+    #[tokio::test]
+    async fn an_estimate_cannot_price_an_unknown_destination() {
+        check_estimated_hop("unpriced-alias", false).await;
+    }
+
+    #[tokio::test]
+    async fn a_paid_fallback_named_demo_still_reports_estimated_usage() {
+        check_estimated_hop("demo", true).await;
+    }
+
+    async fn check_estimated_hop(reported: &'static str, priced: bool) {
+        struct NoUsage(&'static str);
 
         #[async_trait]
         impl Llm for NoUsage {
@@ -829,7 +859,7 @@ mod tests {
                 assert_eq!(request.model.as_deref(), Some("priced-hop"));
                 Ok(ChatResponse {
                     message: Message::assistant("Estimated reply."),
-                    model: "alias-from-provider".into(),
+                    model: self.0.into(),
                     usage: Usage::default(),
                 })
             }
@@ -843,13 +873,16 @@ mod tests {
         cfg.ensure_home().unwrap();
         let store = Store::in_memory().unwrap();
         crate::risk_notice::accept_current(&store).unwrap();
-        let prices = serde_json::json!({"day": 10, "prices": {"priced-hop": {"input": 1, "output": 2}}});
+        let mut prices = serde_json::json!({"day": 10, "prices": {"priced-hop": {"input": 3, "output": 5}}});
+        if priced {
+            prices["prices"][reported] = serde_json::json!({"input": 1, "output": 2});
+        }
         crate::spending::change(&store, serde_json::from_value(prices).unwrap()).unwrap();
         let id = uuid::Uuid::new_v4().simple().to_string();
         let url = format!("https://{id}.example/v1");
         let target = FallbackTarget { provider: format!("fixture-{id}"), model: "priced-hop".into(), base_url: url.clone() };
         save_config(&store, FailoverConfig { enabled: true, chain: vec![target], ..Default::default() }).unwrap();
-        super::test_hops::set(&url, Arc::new(NoUsage));
+        super::test_hops::set(&url, Arc::new(NoUsage(reported)));
         let primary = Arc::new(BusyThenOk { hits: AtomicUsize::new(0), identity: format!("http:{id}.example") });
         let llm = live_client(&store, &cfg, primary);
         let response = llm.chat(req(), &|_| {}).await.unwrap();
@@ -858,13 +891,16 @@ mod tests {
         let output = crate::util::estimate_tokens("Estimated reply.") as u64;
         assert_eq!((response.usage.prompt_tokens, response.usage.completion_tokens), (input, output));
         let charge = crate::spending::report(&store, &cfg).unwrap();
-        assert_eq!(charge.unpriced_calls, 0);
-        assert!((charge.today - (input + 2 * output) as f64 / 1_000_000.0).abs() < f64::EPSILON);
+        assert_eq!(response.model, reported);
+        let unpriced = u64::from(!priced);
+        assert_eq!(charge.unpriced_calls, unpriced);
+        let amount = if priced { (input + 2 * output) as f64 / 1_000_000.0 } else { 0.0 };
+        assert!((charge.today - amount).abs() < f64::EPSILON);
         let day = crate::spend_guardrails::report(&store).unwrap().utc;
-        assert_eq!((day.calls, day.unpriced_calls, day.usd), (1, 0, charge.today));
+        assert_eq!((day.calls, day.unpriced_calls, day.usd), (1, unpriced, charge.today));
         let rows: (i64, i64, i64) = store.with_conn(|db| Ok(db.query_row(
-            "SELECT count(*), sum(input_tokens), sum(output_tokens) FROM spend_events WHERE model='alias-from-provider'",
-            [], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?))
+            "SELECT count(*), sum(input_tokens), sum(output_tokens) FROM spend_events WHERE model=?1",
+            [reported], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?))
         )?)).unwrap();
         assert_eq!(rows, (1, input as i64, output as i64));
     }
@@ -1113,7 +1149,10 @@ mod tests {
         cfg.ensure_home().unwrap();
         let store = Store::in_memory().unwrap();
         crate::risk_notice::accept_current(&store).unwrap();
-        let price = serde_json::json!({"day": 6, "prices": {"asked-alias": {"input": 1, "output": 2}}});
+        let price = serde_json::json!({"day": 6, "prices": {
+            "asked-alias": {"input": 0.5, "output": 0.5},
+            "remote-ollama": {"input": 1, "output": 2}
+        }});
         crate::spending::change(&store, serde_json::from_value(price).unwrap()).unwrap();
         let id = uuid::Uuid::new_v4().simple().to_string();
         let url = format!("https://{id}.example/v1");

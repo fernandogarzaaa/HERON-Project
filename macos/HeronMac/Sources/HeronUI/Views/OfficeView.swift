@@ -144,7 +144,9 @@ struct OfficeView: View {
                 }
                 if agent.saved { character(agent) }
                 if agent.saved {
-                    LookEditor(store: store.looks, agent: agent.id, look: agent.look) { look in Task { await store.wear(look) } }
+                    LookEditor(store: store.looks, agent: agent.id, name: agent.name, fallback: agent.look) {
+                        await store.load()
+                    }
                         .id(agent.id)
                 } else {
                     Text("This is a model on its own, not a saved agent, so its look can't be changed.")

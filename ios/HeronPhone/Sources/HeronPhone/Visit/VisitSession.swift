@@ -40,10 +40,36 @@ struct VisitDraft<Value: Equatable> {
 
 struct VisitRetry: Codable, Equatable {
     var travel: VisitPlace?
-    var outfit: StageWardrobe?
-    var finish: PBRFinish?
+    var outfit: StageWardrobe? {
+        didSet { if outfit == nil { outfitBase = nil } }
+    }
+    var outfitBase: StageWardrobe?
+    var finish: PBRFinish? {
+        didSet { if finish == nil { finishBase = nil } }
+    }
+    private(set) var finishBase: PBRFinish?
     /// Some computers can keep Travel but have no feed route. A treat is never retried.
     var careIsLocal = false
+
+    mutating func keepOutfit(_ next: StageWardrobe, from original: StageWardrobe) {
+        outfit = next
+        outfitBase = original
+    }
+
+    func base(for next: StageWardrobe, from shown: StageWardrobe) -> StageWardrobe {
+        guard let outfit, next.look == outfit.look || shown.look == outfit.look else { return shown }
+        return outfitBase ?? outfit
+    }
+
+    func expectedFinish(for next: PBRFinish, from shown: PBRFinish) -> PBRFinish? {
+        guard let finish, next == finish || shown == finish else { return shown }
+        return finishBase
+    }
+
+    mutating func keepFinish(_ next: PBRFinish, from shown: PBRFinish) {
+        finishBase = expectedFinish(for: next, from: shown)
+        finish = next
+    }
 
     func wardrobe(over current: StageWardrobe) -> StageWardrobe? {
         guard outfit != nil || finish != nil else { return nil }

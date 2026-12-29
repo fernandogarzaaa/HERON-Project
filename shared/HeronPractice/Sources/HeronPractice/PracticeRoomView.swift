@@ -5,6 +5,7 @@ import SwiftUI
 @MainActor
 public struct PracticeRoomView<Stage: View>: View {
     @Bindable private var store: PracticeStore
+    @Environment(\.scenePhase) private var phase
     private let portrait: @MainActor (AgentLook) -> Image?
     private let stage: (PracticePerson) -> Stage
 
@@ -19,11 +20,19 @@ public struct PracticeRoomView<Stage: View>: View {
     public var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 20) {
-                if store.isActive {
+                if store.isTestingWords {
+                    Label("Checking your words", systemImage: "mic.fill").font(.headline)
+                    Text(store.hearing.isEmpty ? "Say a name or phrase." : store.hearing)
+                        .privacySensitive()
+                    Button("Stop listening") { store.finishCheck() }
+                } else if store.isActive {
                     PracticeConversation(store: store, stage: stage)
                 } else if let practice = store.shown {
                     PracticeReview(store: store, practice: practice)
+                        .privacySensitive()
                         .id(practice.id)
+                } else if store.choosingDraft {
+                    draftChooser
                 } else {
                     setup
                 }
@@ -33,15 +42,39 @@ public struct PracticeRoomView<Stage: View>: View {
             .frame(maxWidth: .infinity)
         }
         .safeAreaInset(edge: .bottom, spacing: 0) {
-            if store.isConnecting || store.isOn { PracticeControls(store: store) }
+            if !store.isTestingWords && (store.isConnecting || store.isOn) { PracticeControls(store: store) }
         }
         .id(store.practice?.id ?? store.shown?.id ?? "setup")
-        .task {
-            if store.room.kinds.isEmpty && !store.isLoading { await store.load() }
+        .task(id: phase == .active ? store.shortcutRequest : nil) {
+            if store.shortcutRequest != nil {
+                if phase == .active { await store.revealShortcut() }
+            } else if !store.choosingDraft && store.room.kinds.isEmpty && !store.isLoading {
+                await store.load()
+            }
+        }
+    }
+
+    @ViewBuilder private var draftChooser: some View {
+        Button { store.close() } label: { Label("All practices", systemImage: "chevron.left") }
+        Text("Open an unfinished practice").font(.title2.bold()).accessibilityAddTraits(.isHeader)
+        if store.isReadOnly {
+            Text("The microphone stays off. You can read saved practices on this phone.").foregroundStyle(.secondary)
+        } else {
+            Text("The microphone stays off. Choose a draft and pin it to change which draft the shortcut opens on this device.")
+                .foregroundStyle(.secondary)
+        }
+        if let note = store.note { Text(note).foregroundStyle(.secondary) }
+        if store.isLoading || store.shortcutRequest != nil {
+            ProgressView("Checking your drafts…")
+        } else {
+            PracticeHistory(store: store, unfinishedOnly: true).privacySensitive()
         }
     }
 
     @ViewBuilder private var setup: some View {
+        #if os(macOS)
+        PracticeDrillsButton(store: store)
+        #endif
         if let note = store.note {
             Text(note).foregroundStyle(.secondary).textSelection(.enabled)
         }
@@ -75,6 +108,7 @@ private struct PracticeChoices<Stage: View>: View {
             scenarios.pickerStyle(.segmented).labelsHidden().fixedSize()
             scenarios.pickerStyle(.menu)
         }
+        if store.canPrepareMeeting { MeetingPrepButton(store: store) }
         if let kind = store.kind {
             VStack(alignment: .leading, spacing: 6) {
                 Text(kind.ask).font(.headline)
@@ -100,7 +134,8 @@ private struct PracticeChoices<Stage: View>: View {
             .fixedSize(horizontal: false, vertical: true)
         Text("Your AI provider receives the topic and the words you practice. The last 100 conversations are saved on your Mac. Audio isn’t saved. The characters can’t use tools.")
             .font(.callout).foregroundStyle(.secondary)
-        PracticeModes(resuming: false) { mode in await store.start(mode) }
+        if store.acceptsVocabulary { VocabularyView(store: store) }
+        PracticeModes(store: store, resuming: false) { mode in await store.start(mode) }
             .disabled(!store.canStart)
     }
 
@@ -156,11 +191,27 @@ extension View {
     }
 }
 
+@MainActor
 struct PracticeModes: View {
+    @Bindable var store: PracticeStore
     let resuming: Bool
     let begin: (PracticeMode) async -> Void
 
     var body: some View {
+        if store.acceptsVocabulary {
+            Toggle("Measure my speaking pace", isOn: $store.reportPace)
+            Text("Uses timing from on-device speech recognition. Only the latest rehearsal stays in memory. Turn this off to clear it.")
+                .font(.footnote).foregroundStyle(.secondary)
+            if store.reportPace {
+                Text("You can pause for up to six seconds between phrases. Tap to finish your answer sooner.")
+                    .font(.footnote).foregroundStyle(.secondary)
+            }
+        }
+        Toggle("Review voice answers before sending", isOn: $store.reviewBeforeSending)
+        if store.reviewBeforeSending {
+            Text("After each answer, the microphone mutes. Edit the words, send or discard them, then unmute when you’re ready.")
+                .font(.callout).foregroundStyle(.secondary)
+        }
         ViewThatFits(in: .horizontal) {
             HStack { choices }.fixedSize()
             VStack(alignment: .leading) { choices }
@@ -183,10 +234,13 @@ struct PracticeModes: View {
 @MainActor
 private struct PracticeHistory: View {
     let store: PracticeStore
+    var unfinishedOnly = false
+
+    private var items: [PracticeSummary] { unfinishedOnly ? store.drafts : store.room.practices }
 
     var body: some View {
         HStack {
-            Text("Past practices").font(.headline).accessibilityAddTraits(.isHeader)
+            Text(unfinishedOnly ? "Unfinished practices" : "Past practices").font(.headline).accessibilityAddTraits(.isHeader)
             Spacer()
             Button { Task { await store.load() } } label: {
                 Label("Refresh practices", systemImage: "arrow.clockwise").labelStyle(.iconOnly)
@@ -197,13 +251,13 @@ private struct PracticeHistory: View {
             Text("Couldn’t open \(unavailable) saved practices. Check the Mac and refresh.")
                 .foregroundStyle(.secondary)
         }
-        if store.room.practices.isEmpty {
-            Text("When you’ve answered, you can return here to read the conversation and your feedback.")
+        if items.isEmpty {
+            Text(unfinishedOnly ? "No unfinished practices available." : "When you’ve answered, you can return here to read the conversation and your feedback.")
                 .foregroundStyle(.secondary)
         }
         LazyVStack(alignment: .leading, spacing: 12) {
-            ForEach(store.room.practices) { item in
-                Button { Task { await store.open(item.id) } } label: {
+            ForEach(items) { item in
+                Button { Task { await store.open(item.id, unfinishedOnly: unfinishedOnly) } } label: {
                     HStack {
                         VStack(alignment: .leading, spacing: 4) {
                             Text("\(store.title(ofKind: item.kind)) with \(store.person(item.person)?.name ?? "a character")")

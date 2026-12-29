@@ -1,6 +1,7 @@
 import Foundation
 #if !HERON_SHARE_EXTENSION
 import HeronAvatar
+import HeronInspector
 #endif
 
 // What the computer sends. Every type reads only what the phone shows and forgives anything new.
@@ -197,6 +198,8 @@ public struct Today: Decodable, Equatable, Sendable {
     }
     public var events: [Event]
     public var lakeWeather: String?
+    public var calendarChanges: [String]?
+    public var mailProgress: [String]?
     public var dueTasks: [Due]
     public var newMail: Int
     public var paused: Bool
@@ -245,6 +248,7 @@ public struct Transcript: Decodable, Equatable, Sendable {
         public var role: String
         public var content: String?
         public var toolCalls: [Call]?
+        public var sources: [FileCitation]?
         /// The call that this message is the result of.
         public var toolCallId: String?
 
@@ -271,7 +275,7 @@ public struct Transcript: Decodable, Equatable, Sendable {
             }
             guard m.role == "user" || m.role == "assistant", let text = m.content?.trimmingCharacters(in: .whitespacesAndNewlines), !text.isEmpty else { continue }
             let mine = m.role == "user"
-            out.append(ChatLine(id: "\(i)", mine: mine, text: text, steps: mine ? 0 : steps))
+            out.append(ChatLine(id: "\(i)", mine: mine, text: text, steps: mine ? 0 : steps, sources: mine ? [] : (m.sources ?? [])))
             steps = 0
         }
         return out
@@ -286,6 +290,7 @@ public struct ChatLine: Equatable, Identifiable, Sendable {
     public var steps = 0
     /// Something the agent showed on a call. `text` is then its title.
     public var card: CallCard?
+    public var sources: [FileCitation] = []
 }
 
 /// Something Heron may not do without the owner.
@@ -442,6 +447,9 @@ public struct ComputerSettings: Decodable, Equatable, Sendable {
             public var monthLimit: Double?
             public var todayUnpricedCalls: Int?
             public var unpricedCalls: Int?
+            #if !HERON_SHARE_EXTENSION
+            public var modelChanges: [ModelChange]?
+            #endif
 
             var todayEstimate: String { estimate(today, todayUnpricedCalls) }
             var monthEstimate: String { estimate(month, unpricedCalls) }

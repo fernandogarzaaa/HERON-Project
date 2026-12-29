@@ -137,7 +137,7 @@ final class LivingWorldMacTests: XCTestCase {
         XCTAssertEqual(model.selection, .office)
         XCTAssertEqual(model.briefingNote, words)
         XCTAssertTrue(words.contains("Sam"))
-        XCTAssertTrue(words.contains("4 new mails"))
+        XCTAssertTrue(words.contains("4 recent mail previews"))
         XCTAssertFalse(words.contains("needs your answer"))
         XCTAssertFalse(client.speakRequests.isEmpty)
     }

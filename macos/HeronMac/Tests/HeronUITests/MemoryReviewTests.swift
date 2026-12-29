@@ -63,6 +63,65 @@ final class MemoryReviewTests: XCTestCase {
         XCTAssertEqual(store.current?.content, "Maria leads procurement at Northwind")
     }
 
+    func testConfirmationRefreshesTheListWhenItReplacesAnOlderFact() async throws {
+        let client = try await client()
+        let store = MemoryStore(client: client)
+        await store.load()
+        let earlier = try XCTUnwrap(store.confirmed.first)
+        let waiting = try XCTUnwrap(store.toCheck.first)
+        try await client.deleteMemory(id: earlier.id)
+        await store.confirm(waiting)
+        XCTAssertNil(store.actionError)
+        XCTAssertEqual(store.confirmed.map(\.id), [waiting.id])
+    }
+
+    func testReviewAdvancesPastRetiredMemoriesWithoutCountingThem() async throws {
+        let client = try await client()
+        let store = MemoryReviewStore(client: client)
+        store.scope = .everything
+        await store.start()
+        XCTAssertEqual(store.queue.count, 3)
+        let kept = try XCTUnwrap(store.queue.last)
+        let superseded = try XCTUnwrap(store.queue.dropFirst().first)
+        try await client.deleteMemory(id: superseded.id)
+        await store.confirm()
+        XCTAssertNil(store.error)
+        XCTAssertEqual(store.current, kept)
+        XCTAssertEqual(store.draft, kept.content)
+        XCTAssertEqual(store.reviewed, 1)
+        XCTAssertEqual(store.remaining, 1)
+        XCTAssertEqual(store.waitingCount, 0)
+    }
+
+    func testRetiringEveryRemainingCardFinishesTheReview() async throws {
+        let client = try await client()
+        let store = MemoryReviewStore(client: client)
+        store.scope = .everything
+        await store.start()
+        for item in store.queue.dropFirst() { try await client.deleteMemory(id: item.id) }
+        await store.confirm()
+        XCTAssertNil(store.error)
+        XCTAssertTrue(store.isFinished)
+        XCTAssertEqual(store.reviewed, 1)
+        XCTAssertTrue(store.draft.isEmpty)
+        XCTAssertTrue(store.history.isEmpty)
+    }
+
+    func testRejectedConfirmationKeepsTheCurrentMemoryAndStopsBulkReview() async throws {
+        let client = try await client()
+        let store = MemoryReviewStore(client: client)
+        await store.start()
+        let first = try XCTUnwrap(store.current)
+        client.failWrites(with: .failed("Refresh before continuing."))
+        await store.confirm()
+        XCTAssertNotNil(store.error)
+        XCTAssertEqual(store.current?.id, first.id)
+        await store.confirmAllWaiting()
+        XCTAssertTrue(store.current?.confirmed == false)
+        XCTAssertEqual(store.reviewed, 0)
+        XCTAssertEqual(store.waitingCount, 2)
+    }
+
     func testConfirmAllConfirmsOnlyWhatIsWaitingAndEverythingScopeListsConfirmedToo() async throws {
         let client = try await client()
         let store = MemoryReviewStore(client: client)

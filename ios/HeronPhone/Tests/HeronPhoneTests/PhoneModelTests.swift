@@ -361,6 +361,26 @@ final class PhoneModelTests: XCTestCase {
     }
     #endif
 
+    func testPairingTheSameComputerAgainKeepsOnlyItsOwnDeck() throws {
+        let vault = MemoryVault([computer("first"), computer("another", "B")])
+        let phone = offlinePhone(vault)
+        XCTAssertEqual(phone.practiceDeckOwner, "first")
+        try phone.keep(computer("second"))
+        XCTAssertEqual(phone.chosen, "second")
+        XCTAssertEqual(phone.practiceDeckOwner, "first")
+
+        let saved = try JSONEncoder().encode(vault.load())
+        let restored = offlinePhone(MemoryVault(try JSONDecoder().decode([Computer].self, from: saved)))
+        XCTAssertEqual(restored.practiceDeckOwner, "first")
+        restored.choose("another")
+        XCTAssertEqual(restored.practiceDeckOwner, "another")
+        try restored.keep(computer("third"))
+        XCTAssertEqual(restored.practiceDeckOwner, "first")
+        restored.forget("third")
+        try restored.keep(computer("new"))
+        XCTAssertEqual(restored.practiceDeckOwner, "new")
+    }
+
     func testAComputerPairedAgainReplacesItselfAndAnotherIsAdded() throws {
         let vault = MemoryVault()
         let model = offlinePhone(vault)

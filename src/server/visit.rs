@@ -22,11 +22,36 @@ struct Update {
     change: Option<visit::Change>,
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct FinishUpdate {
+    expected: String,
+    next: String,
+}
+
 pub(super) async fn set_visit(State(st): S, Json(b): Json<Value>) -> ApiResult {
-    let Update { visit: stage, change } = serde_json::from_value(b)
-        .map_err(|_| bad("That visit is not one Heron can keep."))?;
-    let stage = stage.checked().map_err(|_| bad("Choose a room and finish from the list."))?;
-    let saved = visit::save(&st.app.store, stage, change).map_err(|_| save_error())?;
+    let saved = if let Some(change) = b.get("replaceFinish") {
+        if b.get("visit").is_some() || b.get("change").is_some() {
+            return Err(bad("Send only the finish change."));
+        }
+        let FinishUpdate { expected, next } = serde_json::from_value(change.clone())
+            .map_err(|_| bad("Send both the original and new finish."))?;
+        if !visit::FINISHES.contains(&expected.as_str()) || !visit::FINISHES.contains(&next.as_str()) {
+            return Err(bad("Choose a finish from the list."));
+        }
+        visit::replace_finish(&st.app.store, &expected, next).map_err(|error| {
+            if error.is::<visit::FinishChanged>() {
+                ApiError(StatusCode::CONFLICT, error.to_string())
+            } else {
+                save_error()
+            }
+        })?
+    } else {
+        let Update { visit: stage, change } = serde_json::from_value(b)
+            .map_err(|_| bad("That visit is not one Heron can keep."))?;
+        let stage = stage.checked().map_err(|_| bad("Choose a room and finish from the list."))?;
+        visit::save(&st.app.store, stage, change).map_err(|_| save_error())?
+    };
     told(&st, &saved);
     Ok(Json(json!({ "visit": saved })))
 }

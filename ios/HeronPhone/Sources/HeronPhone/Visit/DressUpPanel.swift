@@ -7,6 +7,7 @@ struct DressUpPanel: View {
     let wardrobe: StageWardrobe
     let worn: StageWardrobe
     let retry: StageWardrobe?
+    let jobs: Int
     let localOnly: Bool
     var onVisitStage = false
     var most: CGFloat = 420
@@ -30,7 +31,15 @@ struct DressUpPanel: View {
                     title("Outfit")
                     chips(AgentLook.colors, worn.look.outfit) { next in change { $0.look.outfit = next } }
                     title("Hat")
-                    chips(AgentLook.hats, worn.look.hat) { next in change { $0.look.hat = next } }
+                    PanelRow(spacing: 8) {
+                        ForEach(Hats.choices(for: "heron", jobs: jobs, saved: wardrobe.look.hat), id: \.id) { hat in
+                            Chip(text: [hat.id.capitalized, hat.requirement].compactMap { $0 }.joined(separator: " · "),
+                                 isOn: worn.look.hat == hat.id) {
+                                change { $0.look.hat = hat.id }
+                            }
+                            .disabled(hat.requirement != nil)
+                        }
+                    }
                     title("Glasses")
                     chips(AgentLook.glassesKinds, worn.look.glasses) { next in change { $0.look.glasses = next } }
                     title("Wear")
@@ -67,10 +76,15 @@ struct DressUpPanel: View {
         tryOn(StageWardrobe.clean(next))
     }
 
+    static func values(_ choices: [String], selected: String) -> [String] {
+        if choices == AgentLook.colors, AgentLook.hex(selected) != nil { return choices + [selected] }
+        return choices
+    }
+
     private func chips(_ all: [String], _ on: String, pick: @escaping (String) -> Void) -> some View {
         PanelRow(spacing: 8) {
-            ForEach(all, id: \.self) { value in
-                Chip(text: value == "none" ? "None" : value.capitalized, isOn: on == value) { pick(value) }
+            ForEach(Self.values(all, selected: on), id: \.self) { value in
+                Chip(text: value.hasPrefix("#") ? value : value.capitalized, isOn: on == value) { pick(value) }
             }
         }
     }

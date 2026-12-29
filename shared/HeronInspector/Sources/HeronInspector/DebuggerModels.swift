@@ -170,6 +170,7 @@ public struct DebuggerStep: Codable, Equatable, Sendable, Identifiable {
     public var output: DebuggerJSON?
     public var spanId: String?
     public var error: String?
+    public var actions: DebuggerActions?
 
     enum CodingKeys: String, CodingKey {
         case id, seq, kind, name
@@ -178,8 +179,14 @@ public struct DebuggerStep: Codable, Equatable, Sendable, Identifiable {
         case latencyMs = "latency_ms"
         case status, tainted, decision, model, provider, usage, input, output
         case spanId = "span_id"
-        case error
+        case error, actions
     }
+}
+
+public struct DebuggerActions: Codable, Equatable, Sendable {
+    public let replies: Int
+    public let attempted: [String]
+    public let answered: Bool
 }
 
 /// Full run record from `GET /api/debug/runs/{id}` (`RunTrace`).
@@ -198,8 +205,10 @@ public struct DebuggerRunTrace: Codable, Equatable, Sendable, Identifiable {
     public var verification: String?
     public var spans: [DebuggerSpan]
     public var steps: [DebuggerStep]
+    public var modelAttempts: [DebuggerModelAttempt]?
 
     enum CodingKeys: String, CodingKey {
+        case modelAttempts = "model_attempts"
         case id
         case otelTraceId = "otel_trace_id"
         case sessionId = "session_id"
@@ -543,6 +552,7 @@ public enum DebuggerRequest: Sendable, Equatable {
     case runDiff(id: String, baseline: String)
     case otlp(String)
     case listEvals
+    case sharedTrial
     case eval(String)
     case evalDiff(id: String, baseline: String)
     case evalReplay(String)
@@ -566,6 +576,7 @@ public enum DebuggerRequest: Sendable, Equatable {
         case .runDiff(let id, let baseline):
             return ("GET", "/debug/runs/\(segment(id))/diff", [URLQueryItem(name: "baseline", value: baseline)])
         case .otlp(let id): return ("GET", "/traces/\(segment(id))/otlp", [])
+        case .sharedTrial: return ("GET", "/evals/model-trial/latest", [])
         case .listEvals: return ("GET", "/evals", [])
         case .eval(let id): return ("GET", "/evals/\(segment(id))", [])
         case .evalReplay(let id): return ("GET", "/evals/\(segment(id))/replay", [])

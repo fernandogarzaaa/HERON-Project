@@ -14,6 +14,7 @@ struct LakeStage: View {
     let place: HeronPlace
     let still: Bool
     var visit: VisitPlace = .lake
+    var meter: StageIntervals? = nil
     let tapped: (String?) -> Void
 
     var body: some View {
@@ -33,7 +34,7 @@ struct LakeStage: View {
             }
             // The next place comes up through the last one.
             .id(place).transition(.opacity)
-            if let world { LakeCanvasHost(world: world, still: still, tapped: tapped).accessibilityHidden(true) }
+            if let world { LakeCanvasHost(world: world, still: still, meter: meter, tapped: tapped).accessibilityHidden(true) }
             PlaceAir(place.air, still: still)
         }
         .animation(still ? nil : .easeInOut(duration: 0.45), value: place)
@@ -61,12 +62,14 @@ struct LakePaced<Content: View>: View {
 private struct LakeCanvasHost: UIViewRepresentable {
     let world: LakeWorld
     let still: Bool
+    let meter: StageIntervals?
     let tapped: (String?) -> Void
 
-    func makeUIView(context: Context) -> LakeCanvas { LakeCanvas(world) }
+    func makeUIView(context: Context) -> LakeCanvas { LakeCanvas(world, meter: meter) }
 
     func updateUIView(_ view: LakeCanvas, context: Context) {
         view.tapped = tapped
+        view.meter = meter
         world.still = still
         world.isStale = true
     }
@@ -77,6 +80,7 @@ private struct LakeCanvasHost: UIViewRepresentable {
 /// Moves the world on for each picture while it can be seen, and has it drawn.
 final class LakeCanvas: UIView {
     private let world: LakeWorld
+    var meter: StageIntervals?
     private var screen: LakeScreen?
     private var link: CADisplayLink?
     private var last: CFTimeInterval = 0
@@ -88,8 +92,9 @@ final class LakeCanvas: UIView {
 
     override class var layerClass: AnyClass { CAMetalLayer.self }
 
-    init(_ world: LakeWorld) {
+    init(_ world: LakeWorld, meter: StageIntervals? = nil) {
         self.world = world
+        self.meter = meter
         super.init(frame: .zero)
         backgroundColor = .clear
         if let layer = layer as? CAMetalLayer {
@@ -167,7 +172,7 @@ final class LakeCanvas: UIView {
         last = link.timestamp
         world.step(Float(max(0, min(0.05, passed))), at: link.targetTimestamp)
         world.isStale = false
-        screen.draw(at: link.targetTimestamp)
+        screen.draw(at: link.targetTimestamp, meter: meter)
     }
 
     @objc private func tap(_ touch: UITapGestureRecognizer) {
@@ -239,15 +244,15 @@ final class LakeScreen: @unchecked Sendable {
     @MainActor
     func warm(_ node: SCNNode) { renderer.prepare([node], completionHandler: nil) }
 
-    func draw(at time: CFTimeInterval) {
+    func draw(at time: CFTimeInterval, meter: StageIntervals?) {
         state.withLock { $0.isBusy = true }
         queue.async { [self] in
-            autoreleasepool { paint(time) }
+            autoreleasepool { paint(time, meter: meter) }
             state.withLock { $0.isBusy = false }
         }
     }
 
-    private func paint(_ time: CFTimeInterval) {
+    private func paint(_ time: CFTimeInterval, meter: StageIntervals?) {
         guard let drawable = layer.nextDrawable(), let buffer = commands.makeCommandBuffer() else { return }
         let picture = drawable.texture
         if smooth?.width != picture.width || smooth?.height != picture.height {
@@ -265,6 +270,13 @@ final class LakeScreen: @unchecked Sendable {
         pass.depthAttachment.clearDepth = 1
         pass.depthAttachment.storeAction = .dontCare
         renderer.render(atTime: time, viewport: CGRect(x: 0, y: 0, width: picture.width, height: picture.height), commandBuffer: buffer, passDescriptor: pass)
+        #if !targetEnvironment(simulator)
+        if let meter {
+            drawable.addPresentedHandler { shown in
+                if shown.presentedTime > 0 { meter.frame(at: shown.presentedTime) }
+            }
+        }
+        #endif
         buffer.present(drawable)
         buffer.addCompletedHandler { [weak self] in self?.note($0.gpuEndTime - $0.gpuStartTime) }
         buffer.commit()

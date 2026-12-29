@@ -1,4 +1,5 @@
 import Foundation
+import HeronInspector
 
 /// What Heron's models cost, and the owner's limits (`spending` in `GET /api/usage`). US dollars, worked out by the
 /// core from the providers' published prices, so every amount is an estimate.
@@ -47,6 +48,7 @@ public struct Spending: Sendable, Equatable, Decodable {
     public var ownPrices: [OwnPrice]
     /// The day the published prices were read, such as `2026-12-24`.
     public var pricesRead: String
+    public var modelChanges: [ModelChange]?
 
     public init(today: Double, month: Double, dayLimit: Double? = nil, monthLimit: Double? = nil, bots: [Bot] = [],
                 unpriced: [String] = [], unpricedCalls: Int = 0, ownPrices: [OwnPrice] = [], pricesRead: String = "") {

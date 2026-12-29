@@ -206,6 +206,8 @@ pub struct DueTaskWire {
 #[derive(Serialize, JsonSchema)]
 pub struct TodaySummaryWire {
     pub events: Vec<String>,
+    pub calendar_changes: Vec<String>,
+    pub mail_progress: Vec<String>,
     pub due_tasks: Vec<DueTaskWire>,
     pub open_tasks: i64,
     pub heron_tasks: i64,
@@ -251,6 +253,7 @@ pub struct MemoryWire {
     pub outside: bool,
     /// What a waiting memory replaces once it is confirmed.
     pub corrects: Option<String>,
+    pub valid_until: Option<i64>,
 }
 
 #[derive(Serialize, JsonSchema)]
@@ -288,6 +291,7 @@ pub struct RunSummaryWire {
 #[derive(Serialize, JsonSchema)]
 pub struct TaskItemWire {
     pub id: i64,
+    pub slack_source: bool,
     pub title: String,
     pub notes: String,
     pub status: String,
@@ -308,6 +312,7 @@ pub struct ScheduleItemWire {
     pub last_run: Option<i64>,
     pub last_result: Option<String>,
     pub last_tokens: i64,
+    pub model_policy: Option<String>,
     /// The watched page and its state, for a page watch only (`App::page_summary`).
     pub page: Option<serde_json::Value>,
     /// The steps in words, for a saved automation.
@@ -499,6 +504,7 @@ pub struct LocalMailMessageWire {
 #[derive(Serialize, JsonSchema)]
 pub struct OAuthAccountWire {
     pub id: String,
+    pub mail_progress: Option<String>,
     pub label: Option<String>,
     pub connected: bool,
     pub needs_sign_in: bool,

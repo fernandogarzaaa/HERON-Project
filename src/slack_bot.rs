@@ -17,6 +17,8 @@ use std::sync::Arc;
 use std::time::Duration;
 use tokio_tungstenite::tungstenite::Message as Frame;
 
+pub(crate) mod task_link;
+
 const API: &str = "https://slack.com/api";
 /// Slack takes up to 40,000 characters but advises keeping a message under 4,000.
 const MAX_CHARS: usize = 3500;

@@ -20,8 +20,14 @@ struct PracticeReview: View {
         if store.isReadOnly {
             Label("Viewing only", systemImage: "eye").foregroundStyle(.secondary)
         }
+        PracticePaceView(timing: store.timings(for: practice))
+        if store.canPinDraft {
+            Toggle("Pin this draft for Open Practice", isOn: Binding(get: { store.isPinned }, set: { store.setPinned($0) }))
+            Text("The shortcut opens your pinned draft on this device after unlock. You choose when to resume or turn on the microphone.")
+                .font(.callout).foregroundStyle(.secondary)
+        }
         if store.canResume {
-            PracticeModes(resuming: true) { mode in await store.resume(mode) }
+            PracticeModes(store: store, resuming: true) { mode in await store.resume(mode) }
         }
         if let feedback = practice.feedback {
             Text(feedback.summary).font(.title3).textSelection(.enabled)
@@ -47,6 +53,10 @@ struct PracticeReview: View {
             }
         }
         PracticeScore(rubric: practice.rubric)
+        if !store.isReadOnly, !practice.retryChoices.isEmpty {
+            PracticeRetryPicker(store: store, practice: practice)
+                .disabled(store.isWritingFeedback)
+        }
         counts
         PracticeTranscript(practice: practice, name: name)
         Button("Practice this again") { store.repeatShown() }

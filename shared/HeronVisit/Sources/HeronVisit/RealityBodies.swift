@@ -15,7 +15,7 @@ enum RealityBodies {
         switch look.body {
         case "robot": robot(root, skin, cream, wardrobe)
         case "cat": cat(root, skin, cream, wardrobe)
-        case "person": person(root, skin, cream, wardrobe)
+        case "person": person(root, skin, wardrobe)
         case "dog": dog(root, skin, cream, wardrobe)
         case "fox": fox(root, skin, cream, wardrobe)
         case "bear": bear(root, skin, cream, wardrobe)
@@ -73,13 +73,14 @@ enum RealityBodies {
         feet(root, wardrobe, gold: false)
     }
 
-    private static func person(_ root: Entity, _ skin: PhysicallyBasedMaterial, _ cream: PhysicallyBasedMaterial, _ wardrobe: StageWardrobe) {
-        let flesh = paint(skinColor(wardrobe.look.skin), wardrobe.finish)
-        root.addChild(ball("body", 0.24, SIMD3(1.05, 1.35, 0.85), SIMD3(0, 0.52, 0.02), skin))
-        root.addChild(ball("belly", 0.16, SIMD3(0.9, 1.0, 0.55), SIMD3(0, 0.48, 0.14), cream))
+    private static func person(_ root: Entity, _ hairColour: PhysicallyBasedMaterial, _ wardrobe: StageWardrobe) {
+        let flesh = paint(OfficeColor.skin(wardrobe.look.skin), wardrobe.finish)
+        let shirt = paint(OfficeColor.named(wardrobe.look.outfit), wardrobe.finish)
+        root.addChild(ball("body", 0.24, SIMD3(1.05, 1.35, 0.85), SIMD3(0, 0.52, 0.02), shirt))
+        root.addChild(ball("belly", 0.16, SIMD3(0.9, 1.0, 0.55), SIMD3(0, 0.48, 0.14), shirt))
         let head = Entity(); head.name = "head"; head.position = SIMD3(0, 1.05, 0.04)
         head.addChild(ball("headMesh", 0.18, SIMD3(1.0, 1.08, 0.98), .zero, flesh))
-        hair(head, wardrobe.look.hair, skin)
+        hair(head, wardrobe.look.hair, hairColour)
         face(head, flesh)
         root.addChild(head)
         root.addChild(ball("armL", 0.07, SIMD3(0.7, 1.8, 0.7), SIMD3(-0.26, 0.55, 0.02), flesh))
@@ -266,16 +267,6 @@ enum RealityBodies {
         for side: Float in [-1, 1] {
             let tag = side < 0 ? "L" : "R"
             root.addChild(ball("foot\(tag)", 0.06, SIMD3(1.1, 0.4, 1.4), SIMD3(side * 0.12, 0.04, 0.08), material))
-        }
-    }
-
-    private static func skinColor(_ skin: String) -> OfficeColor {
-        switch skin {
-        case "s1": OfficeColor(0xF3D2B5)
-        case "s3": OfficeColor(0xC68642)
-        case "s4": OfficeColor(0x8D5524)
-        case "s5": OfficeColor(0x5C3317)
-        default: OfficeColor(0xE0AC69)
         }
     }
 

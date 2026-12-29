@@ -26,8 +26,12 @@ use std::net::IpAddr;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use url::Url;
+
+mod catalog;
+mod operations;
+pub(crate) use operations::OperationRequest;
 
 pub const PROTOCOL_VERSION: &str = "2026-07-28";
 const SUPPORTED: &[&str] = &[PROTOCOL_VERSION, "2025-11-25", "2025-06-18", "2025-03-26"];
@@ -87,6 +91,7 @@ enum RpcError {
     /// The server answered, and the answer was a refusal that no 2026-07-28 server gives. An older
     /// server says this to `server/discover`, so it is the cue to try `initialize`.
     Refused(String),
+    TaskRejected(i64),
     /// An older server dropped the session it had given out.
     SessionGone,
     Message(String),
@@ -99,6 +104,7 @@ impl From<RpcError> for anyhow::Error {
             RpcError::Unsupported { supported } => {
                 anyhow!("unsupported protocol version: {}", supported.join(", "))
             }
+            RpcError::TaskRejected(_) => anyhow!("The service declined the lookup request."),
             RpcError::SessionGone => anyhow!("MCP session is gone"),
             RpcError::Message(message) | RpcError::Refused(message) => anyhow!("{message}"),
         }
@@ -152,6 +158,11 @@ pub struct HttpMcpClient {
     next_id: AtomicU64,
     budgets: Book,
     schemas: Mutex<HashMap<String, Value>>,
+    pub(crate) catalog_lock: tokio::sync::Mutex<()>,
+    catalog_until: Mutex<Option<Instant>>,
+    account_epoch: AtomicU64,
+    operations: Mutex<BTreeMap<String, operations::Pending>>,
+    month: Mutex<Option<operations::MonthRequest>>,
     skills: AtomicBool,
     home: PathBuf,
     expires_at: Mutex<i64>,
@@ -278,10 +289,7 @@ fn with_meta(mut params: Value, version: &str) -> Value {
         "io.modelcontextprotocol/clientInfo".into(),
         json!({"name": "heron", "version": env!("CARGO_PKG_VERSION")}),
     );
-    meta.insert(
-        "io.modelcontextprotocol/clientCapabilities".into(),
-        json!({}),
-    );
+    meta.entry("io.modelcontextprotocol/clientCapabilities").or_insert_with(|| json!({}));
     params
 }
 
@@ -709,6 +717,11 @@ impl HttpMcpClient {
             next_id: AtomicU64::new(1),
             budgets: Book::new(Limits::from_server(server)),
             schemas: Mutex::new(HashMap::new()),
+            catalog_lock: Default::default(),
+            catalog_until: Default::default(),
+            account_epoch: AtomicU64::new(0),
+            operations: Default::default(),
+            month: Default::default(),
             skills: AtomicBool::new(false),
             home: home.to_path_buf(),
             expires_at: Mutex::new(0),
@@ -720,6 +733,7 @@ impl HttpMcpClient {
     /// the app, and must not go out afterwards.
     pub(crate) fn close(&self) {
         self.closed.store(true, Ordering::SeqCst);
+        self.clear_operations();
     }
 
     /// Wait for a refresh that is under way, and hold back the next one. Whoever holds this may
@@ -753,6 +767,9 @@ impl HttpMcpClient {
     }
 
     fn apply_token(&self, token: &TokenSet) {
+        self.account_epoch.fetch_add(1, Ordering::SeqCst);
+        self.clear_operations();
+        *self.catalog_until.lock().unwrap_or_else(|e| e.into_inner()) = None;
         *self.access.lock().unwrap_or_else(|e| e.into_inner()) =
             Some(token.access_token.clone()).filter(|value| token_ok(value));
         *self.refresh.lock().unwrap_or_else(|e| e.into_inner()) =
@@ -845,7 +862,12 @@ impl HttpMcpClient {
         {
             request = request.header("x-posthog-mcp-mode", "cli").header("x-posthog-read-only", "true");
         }
-        if let Some(name) = mcp_name(params) {
+        let name = if rpc_method.starts_with("tasks/") {
+            params["taskId"].as_str().map(str::to_string)
+        } else {
+            mcp_name(params)
+        };
+        if let Some(name) = name {
             request = request.header("Mcp-Name", encode_header_value(&name));
         }
         if rpc_method == "tools/call" {
@@ -958,7 +980,7 @@ impl HttpMcpClient {
             .and_then(|v| v.to_str().ok())
             .unwrap_or("")
             .to_ascii_lowercase();
-        let cap = if method == "tools/call" || method == "resources/read" {
+        let cap = if matches!(method, "tools/call" | "resources/read" | "tasks/get") {
             self.budgets
                 .limits()
                 .max_output_bytes
@@ -986,6 +1008,22 @@ impl HttpMcpClient {
                 }
             }
         };
+        if matches!(method, "tasks/cancel" | "tasks/get") {
+            let unconfirmed = || RpcError::Message("The service did not confirm this lookup request.".into());
+            if status >= 500 || status == 408 || value["jsonrpc"] != "2.0" || value["id"].as_u64() != Some(id) {
+                return Err(unconfirmed());
+            }
+            if let Some(err) = value.get("error") {
+                if value.get("result").is_some() || !err["message"].is_string() {
+                    return Err(unconfirmed());
+                }
+                let code = err["code"].as_i64().ok_or_else(unconfirmed)?;
+                return Err(RpcError::TaskRejected(code));
+            }
+            if refused {
+                return Err(unconfirmed());
+            }
+        }
         if let Some(err) = value.get("error") {
             let code = err.get("code").and_then(|c| c.as_i64()).unwrap_or(0);
             if code == UNSUPPORTED {
@@ -1017,6 +1055,9 @@ impl HttpMcpClient {
             return Err(RpcError::Refused(format!(
                 "MCP server returned HTTP {status}"
             )));
+        }
+        if value.get("result").is_some() && !json_id_matches(&value, id) {
+            return Err(RpcError::Message("The reply was for a different request.".into()));
         }
         Ok(value.get("result").cloned().unwrap_or(Value::Null))
     }
@@ -1523,19 +1564,27 @@ impl HttpMcpClient {
     }
 
     pub async fn list_tools(&self) -> Result<Vec<Value>> {
+        self.read_catalog(false).await
+    }
+
+    async fn read_catalog(&self, connected: bool) -> Result<Vec<Value>> {
+        *self.catalog_until.lock().unwrap_or_else(|e| e.into_inner()) = None;
         let mut cursor = None;
         let mut tools = Vec::new();
+        let mut schemas = HashMap::new();
+        let mut pages = catalog::Pages::default();
         for _ in 0..8 {
             let mut params = json!({});
             if let Some(cursor) = &cursor {
                 params["cursor"] = json!(cursor);
             }
             let result = self.call_method("tools/list", params).await?;
+            pages.receive(&result, self.account_epoch.load(Ordering::SeqCst))?;
             let page = result
                 .get("tools")
                 .and_then(|t| t.as_array())
                 .cloned()
-                .unwrap_or_default();
+                .ok_or_else(|| anyhow!("The service did not return a tool list."))?;
             for tool in page {
                 let Some(name) = tool.get("name").and_then(|n| n.as_str()) else {
                     continue;
@@ -1552,11 +1601,13 @@ impl HttpMcpClient {
                     );
                     continue;
                 }
-                self.schemas
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner())
-                    .insert(name.to_string(), schema);
+                if schemas.insert(name.to_string(), schema).is_some() {
+                    bail!("The service returned two tools with the same name.");
+                }
                 tools.push(tool);
+                if connected && tools.len() > APP_TOOLS {
+                    bail!("this app has more tools than Heron will take on");
+                }
             }
             cursor = result
                 .get("nextCursor")
@@ -1567,6 +1618,13 @@ impl HttpMcpClient {
                 break;
             }
         }
+        if cursor.is_some() {
+            bail!("The service did not finish its tool list.");
+        }
+        *self.schemas.lock().unwrap_or_else(|e| e.into_inner()) = schemas;
+        if !self.legacy.load(Ordering::SeqCst) {
+            *self.catalog_until.lock().unwrap_or_else(|e| e.into_inner()) = pages.until();
+        }
         Ok(tools)
     }
 
@@ -1575,8 +1633,20 @@ impl HttpMcpClient {
         let result = self
             .call_method("tools/call", json!({"name": name, "arguments": args}))
             .await?;
-        let text = tool_text(&result);
+        self.read_tool_result(&result)
+    }
+
+    fn completed_tool_text(&self, result: &Value) -> Result<String> {
+        if result.get("resultType").is_some_and(|kind| kind != "complete") || !result["content"].is_array() {
+            bail!("The app did not return a completed tool result.");
+        }
+        let text = tool_text(result);
         self.budgets.output_allowed(text.len())?;
+        Ok(text)
+    }
+
+    fn read_tool_result(&self, result: &Value) -> Result<String> {
+        let text = self.completed_tool_text(result)?;
         if result
             .get("isError")
             .and_then(|e| e.as_bool())
@@ -1751,6 +1821,7 @@ struct HttpTool {
 
 /// What the owner allowed one connected app, read on every call so a switch takes effect at once.
 pub struct AppRules {
+    pub(crate) hub: std::sync::Weak<crate::connect::Hub>,
     pub label: String,
     pub host: String,
     /// Tools that may run without asking: ones that only look things up, in an app whose look-ups the
@@ -1820,6 +1891,15 @@ impl AppRules {
             && AskedTurn::is_on(&ctx.session_id)
             && only_known_addresses(args, &ctx.seen_urls)
             && !crate::egress::gate::holds_secret(ctx)
+    }
+}
+
+impl HttpTool {
+    async fn invoke(&self, args: &Value, ctx: &ToolCtx) -> Result<String> {
+        let Some(app) = &self.app else {
+            return self.client.call_tool(&self.tool_name, args).await;
+        };
+        self.connected_call(app, args, ctx).await
     }
 }
 
@@ -1904,7 +1984,7 @@ impl Tool for HttpTool {
             }
         }
         let raw = match self.kind {
-            ToolKind::Remote => match self.client.call_tool(&self.tool_name, args).await {
+            ToolKind::Remote => match self.invoke(args, ctx).await {
                 Ok(text) => text,
                 Err(err) => match &self.app {
                     Some(app) if needs_sign_in(&err) => {
@@ -1968,6 +2048,8 @@ pub struct ToolNote {
     pub digest: String,
     /// The service says this tool only looks things up.
     pub looks_only: bool,
+    #[serde(default)]
+    pub(crate) declaration: catalog::Declaration,
 }
 
 /// What a tool's name may be, as the protocol has it.
@@ -1995,16 +2077,13 @@ fn app_tool_name(app: &str, tool: &str) -> String {
 }
 
 /// List an app's tools over a client that is already open.
-pub(super) async fn app_tools(
+pub(crate) async fn app_tools(
     client: Arc<HttpMcpClient>,
     app: &str,
     rules: Arc<AppRules>,
 ) -> Result<AppTools> {
-    let listed = client.list_tools().await?;
-    if listed.len() > APP_TOOLS {
-        bail!("this app has more tools than Heron will take on");
-    }
-    let fingerprint = fingerprint_remote(&listed, &[]);
+    let listed = client.read_catalog(true).await?;
+    let fingerprint = catalog::signature(&client.endpoint, &listed);
     let (mut tools, mut notes): (Vec<Arc<dyn Tool>>, Vec<ToolNote>) = (Vec::new(), Vec::new());
     for tool in &listed {
         let text = |key: &str| tool.get(key).and_then(|v| v.as_str()).unwrap_or("");
@@ -2035,7 +2114,8 @@ pub(super) async fn app_tools(
             name: name.to_string(),
             title: crate::util::preview(&plain_line(title), 80),
             about: crate::util::preview(&plain_line(&about), 900),
-            digest: fingerprint_remote(std::slice::from_ref(tool), &[]),
+            digest: catalog::signature(&client.endpoint, std::slice::from_ref(tool)),
+            declaration: catalog::Declaration::from_tool(tool),
             looks_only: hint("readOnlyHint") == Some(true) && hint("destructiveHint") != Some(true),
         });
         let mut schema = tool

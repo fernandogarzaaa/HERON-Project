@@ -139,6 +139,7 @@ pub mod sources;
 pub mod sources_health;
 pub mod speech;
 pub mod spending;
+mod model_policy;
 pub mod spend_guardrails;
 pub mod provider_failover;
 pub mod skill_export;

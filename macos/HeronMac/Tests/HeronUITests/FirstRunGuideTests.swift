@@ -118,6 +118,37 @@ final class FirstRunGuideTests: XCTestCase {
         XCTAssertEqual(InheritView(model: model).mainModelTitle, "Pip's model")
     }
 
+    func testTeamNoticesKeepTheMainNameWhenTheRosterIsUnavailable() async throws {
+        let (model, client, _) = try await makeModel()
+        model.firstRun.botName = "Pip *[QA]*"
+        let kept = await model.keepBotName()
+        XCTAssertTrue(kept)
+        client.seedTeamChat(id: "t")
+        let chat = model.chat
+        await chat.open(id: "t")
+        XCTAssertNil(chat.team)
+        XCTAssertEqual(chat.composerPlaceholder, "Message the team, or @name")
+        XCTAssertEqual(chat.replyAgentName, "the team")
+        XCTAssertFalse(chat.acceptsTextRequest)
+        let body = "Heron restarted. **Heron** stays here."
+        let text = "**Heron**\n\n" + body
+        let saved = ChatMessage(id: "history", role: .assistant, text: text, steps: [], finished: true, error: nil)
+        XCTAssertEqual(chat.teamNotice(for: saved)?.name, "Pip *[QA]*")
+        XCTAssertEqual(chat.teamNotice(for: saved)?.body, body)
+        let member = "**Heron** · builder\n\nUpdate\n\n"
+        chat.handle(CoreEvent(seq: 1, sessionID: "t", runID: "r", kind: .text(member)))
+        chat.handle(CoreEvent(seq: 2, sessionID: "t", runID: "r", kind: .teamTasks))
+        chat.handle(CoreEvent(seq: 3, sessionID: "t", runID: "r", kind: .text(text)))
+        let last = try XCTUnwrap(chat.messages.last)
+        XCTAssertEqual(chat.teamNotice(for: last)?.memberPost, member)
+        XCTAssertEqual(chat.teamNotice(for: last)?.name, "Pip *[QA]*")
+        XCTAssertEqual(last.text, member + text)
+        client.seedSession(id: "personal", title: "Notes", origin: "user")
+        await chat.open(id: "personal")
+        XCTAssertNil(chat.teamNotice(for: saved))
+        XCTAssertEqual(chat.replyAgentName, "Pip *[QA]*")
+    }
+
     func testOnlyTeamNoticeHeadingsUseTheLiteralMainName() async throws {
         let (model, client, _) = try await makeModel()
         model.firstRun.botName = "Pip *[QA]*"

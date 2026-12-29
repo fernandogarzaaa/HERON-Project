@@ -24,7 +24,7 @@ fn listing_matches_details_without_showing_the_recording() {
         run.steps[0].output = Some(json!({"preview": "private result"}));
         run.spans[0].preview = Some("private preview".into());
     }).unwrap();
-    finish_run(&db, "latest", "done", Some("unverified".into()), false);
+    finish_run(&db, "latest", "done", Some("unverified".into()), false, None);
 
     let latest = get(&db, "latest").unwrap().unwrap();
     let rows = list(&db).unwrap();

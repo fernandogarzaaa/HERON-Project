@@ -532,17 +532,32 @@ impl ProviderHttp {
                 let mut request = http.get(url).bearer_auth(token).query(params);
                 if url.starts_with("https://graph.microsoft.com/") {
                     // Graph DateTimeTimeZone fields are otherwise returned in account-local time.
-                    request = request.header("Prefer", "outlook.timezone=\"UTC\"");
+                    let prefer = if url.split('?').next().is_some_and(|path| path.ends_with("/messages/delta")) {
+                        "odata.maxpagesize=100"
+                    } else {
+                        "outlook.timezone=\"UTC\""
+                    };
+                    request = request.header("Prefer", prefer);
                 }
                 let result = request.send().await?;
                 let status = result.status().as_u16();
                 if !result.status().is_success() {
-                    return Ok((status, Value::Null));
+                    let retry = result.headers().get(reqwest::header::RETRY_AFTER).and_then(|v| v.to_str().ok()).and_then(|value| {
+                        value.parse::<i64>().ok().or_else(|| DateTime::parse_from_rfc2822(value).ok().map(|d| d.timestamp().saturating_sub(now_ts())))
+                    });
+                    let details = if matches!(status, 400 | 403 | 404) && result.content_length().is_some_and(|n| n <= 65_536) {
+                        result.json::<Value>().await.unwrap_or(Value::Null)
+                    } else {
+                        Value::Null
+                    };
+                    let expired = details["error"]["code"].as_str().is_some_and(|v| v.eq_ignore_ascii_case("syncStateNotFound"));
+                    let limited = matches!(details["error"]["errors"][0]["reason"].as_str(), Some("rateLimitExceeded" | "userRateLimitExceeded"));
+                    return Ok((status, serde_json::json!({"expired": expired, "limited": limited, "retry_seconds": retry})));
                 }
                 Ok((status, result.json().await?))
             }
             #[cfg(test)]
-            ProviderHttp::Fake(fake) => fake.get(token, url).await,
+            ProviderHttp::Fake(fake) => fake.get(token, url, params).await,
         }
     }
 }
@@ -550,11 +565,16 @@ impl ProviderHttp {
 /// A scripted provider for tests: token replies keyed by the refresh token or code sent, API replies
 /// keyed by (access token, URL), and holds that pause a call until the test releases it.
 #[cfg(test)]
+type ScriptedReplies = HashMap<(String, String), std::collections::VecDeque<(u16, Value)>>;
+
+#[cfg(test)]
 type FakeApiReplies = HashMap<(String, String), (u16, Value)>;
 
 #[cfg(test)]
 #[derive(Default)]
 pub struct FakeProvider {
+    pages: Mutex<ScriptedReplies>,
+    requests: Mutex<Vec<(String, HashMap<String, String>)>>,
     tokens: Mutex<HashMap<String, (u16, Value)>>,
     apis: Mutex<FakeApiReplies>,
     holds: Mutex<HashMap<String, Arc<Hold>>>,
@@ -611,8 +631,21 @@ impl FakeProvider {
         let reply = self.tokens.lock().unwrap().get(&key).cloned();
         Ok(reply.unwrap_or((400, serde_json::json!({"error": "invalid_request"}))))
     }
-    async fn get(&self, token: &str, url: &str) -> Result<(u16, Value)> {
+    fn pages(&self, access: &str, url: &str, replies: Vec<(u16, Value)>) {
+        self.pages.lock().unwrap().insert((access.to_string(), url.to_string()), replies.into());
+    }
+
+    fn requests_for(&self, url: &str) -> Vec<HashMap<String, String>> {
+        self.requests.lock().unwrap().iter().filter(|(address, _)| address == url).map(|(_, params)| params.clone()).collect()
+    }
+
+    async fn get(&self, token: &str, url: &str, params: &[(&str, &str)]) -> Result<(u16, Value)> {
+        self.requests.lock().unwrap().push((url.to_string(), params.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect()));
         self.wait_if_held(token).await;
+        self.wait_if_held(url).await;
+        if let Some(reply) = self.pages.lock().unwrap().get_mut(&(token.to_string(), url.to_string())).and_then(|p| p.pop_front()) {
+            return Ok(reply);
+        }
         let reply = self.apis.lock().unwrap().get(&(token.to_string(), url.to_string())).cloned();
         Ok(reply.unwrap_or_else(|| (200, serde_json::json!({}))))
     }
@@ -1133,82 +1166,49 @@ fn string(v: &Value, key: &str) -> String {
 }
 pub(crate) const GMAIL_MESSAGES: &str = "https://gmail.googleapis.com/gmail/v1/users/me/messages";
 pub(crate) const GOOGLE_EVENTS: &str = "https://www.googleapis.com/calendar/v3/calendars/primary/events";
-async fn google_mail(http: &ProviderHttp, token: &str) -> Result<Vec<Record>> {
-    let list = get_json(http, token, GMAIL_MESSAGES, &[("maxResults", "25"), ("labelIds", "INBOX")]).await?;
-    let mut out = vec![];
-    for item in list["messages"].as_array().into_iter().flatten().take(25) {
-        let id = string(item, "id");
-        if id.is_empty() || !id.bytes().all(|c| c.is_ascii_alphanumeric()) { continue; }
-        let msg = get_json(http, token, &format!("{GMAIL_MESSAGES}/{id}"),
-            &[("format", "metadata"), ("metadataHeaders", "From"), ("metadataHeaders", "Subject")]).await?;
-        let header = |name: &str| {
-            msg["payload"]["headers"].as_array().into_iter().flatten()
-                .find(|v| v["name"].as_str().map(|n| n.eq_ignore_ascii_case(name)).unwrap_or(false))
-                .and_then(|v| v["value"].as_str()).unwrap_or_default().to_string()
-        };
-        let title = header("Subject");
-        let from = header("From");
-        let ts = msg["internalDate"].as_str().and_then(|v| v.parse::<i64>().ok()).map(|v| v / 1000).unwrap_or_else(now_ts);
-        out.push(Record {id, title: preview(&title, 250), body: format!("From: {}\nPreview: {}", preview(&from, 300), preview(msg["snippet"].as_str().unwrap_or_default(), 700)), timestamp: ts});
-    }
-    Ok(out)
+pub(crate) mod mail_sync;
+mod calendar;
+
+struct ReadSession<'a> {
+    app: &'a App,
+    account: &'a AccountRef,
+    http: &'a ProviderHttp,
+    token: &'a str,
+    epoch: &'a str,
 }
-async fn google_calendar(http: &ProviderHttp, token: &str) -> Result<Vec<Record>> {
-    let since = Utc::now().to_rfc3339();
-    let list = get_json(http, token, GOOGLE_EVENTS,
-        &[("timeMin", &since), ("maxResults", "50"), ("singleEvents", "true"), ("orderBy", "startTime")]).await?;
-    let mut out = vec![];
-    for item in list["items"].as_array().into_iter().flatten().take(50) {
-        let id = string(item, "id"); if id.is_empty() { continue; }
-        let start = item["start"]["dateTime"].as_str().or_else(|| item["start"]["date"].as_str()).unwrap_or_default();
-        let organizer = &item["organizer"];
-        let marker = if organizer["self"].as_bool().unwrap_or(false) {
-            "\nOrganizer: self".to_string()
-        } else {
-            crate::sources::organizer_marker(organizer["email"].as_str().unwrap_or(""), &[])
-        };
-        let me = item["attendees"].as_array().into_iter().flatten().find(|a| a["self"].as_bool() == Some(true));
-        let reply = crate::sources::reply_marker(me.and_then(|a| a["responseStatus"].as_str()).unwrap_or(""));
-        out.push(Record {id, title: preview(&string(item, "summary"), 250),
-            body: format!("When: {}\nWhere: {}\nNotes: {}{marker}{reply}", start, preview(&string(item, "location"), 300), preview(&string(item, "description"), 1000)),
-            timestamp: parse_time(start)});
+
+impl ReadSession<'_> {
+    fn generation(&self) -> String {
+        crate::util::sha256_hex(self.epoch.as_bytes())
     }
-    Ok(out)
-}
-async fn microsoft_mail(http: &ProviderHttp, token: &str) -> Result<Vec<Record>> {
-    let list = get_json(http, token, "https://graph.microsoft.com/v1.0/me/mailFolders/inbox/messages",
-        &[("$top", "25"), ("$select", "id,subject,from,receivedDateTime,bodyPreview"), ("$orderby", "receivedDateTime desc")]).await?;
-    let mut out = vec![];
-    for item in list["value"].as_array().into_iter().flatten().take(25) {
-        let id = string(item, "id"); if id.is_empty() {continue;}
-        out.push(Record {id, title: preview(&string(item, "subject"), 250),
-            body: format!("From: {}\nPreview: {}", preview(item["from"]["emailAddress"]["address"].as_str().unwrap_or_default(), 300), preview(&string(item,"bodyPreview"), 700)),
-            timestamp: parse_time(&string(item, "receivedDateTime"))});
+
+    fn current(&self) -> Result<MutexGuard<'static, ()>> {
+        let guard = source_writes();
+        let current = read_record(&self.app.cfg(), self.account)?;
+        if !current.is_some_and(|r| r.epoch == self.epoch && r.connected()) {
+            bail!("Account was disconnected or changed while the sync was running.");
+        }
+        Ok(guard)
     }
-    Ok(out)
-}
-async fn microsoft_calendar(http: &ProviderHttp, token: &str) -> Result<Vec<Record>> {
-    let from = Utc::now();
-    let until = from + ChronoDuration::days(30);
-    let start = from.to_rfc3339();
-    let end = until.to_rfc3339();
-    let list = get_json(http, token, "https://graph.microsoft.com/v1.0/me/calendarView",
-        &[("startDateTime", &start), ("endDateTime", &end), ("$top", "50"), ("$select", "id,subject,start,end,location,isOrganizer,organizer,responseStatus")]).await?;
-    let mut out = vec![];
-    for item in list["value"].as_array().into_iter().flatten().take(50) {
-        let id = string(item, "id"); if id.is_empty() { continue; }
-        let when = item["start"]["dateTime"].as_str().unwrap_or_default();
-        let marker = if item["isOrganizer"].as_bool().unwrap_or(false) {
-            "\nOrganizer: self".to_string()
-        } else {
-            crate::sources::organizer_marker(item["organizer"]["emailAddress"]["address"].as_str().unwrap_or(""), &[])
-        };
-        let reply = crate::sources::reply_marker(item["responseStatus"]["response"].as_str().unwrap_or(""));
-        out.push(Record {id, title: preview(&string(item, "subject"), 250),
-            body: format!("When: {} ({})\nWhere: {}{marker}{reply}", when, item["start"]["timeZone"].as_str().unwrap_or("UTC"), preview(item["location"]["displayName"].as_str().unwrap_or_default(), 300)),
-            timestamp: parse_time(when)});
+
+    async fn get(&self, url: &str, params: &[(&str, &str)]) -> Result<(u16, Value)> {
+        drop(self.current()?);
+        let reply = self.http.get(self.token, url, params).await
+            .map_err(|_| anyhow::anyhow!("Unable to read the account. Refresh to try again."))?;
+        drop(self.current()?);
+        if matches!(reply.0, 429 | 503) || reply.1["limited"] == true {
+            return Err(mail_sync::Throttled(reply.1["retry_seconds"].as_i64()).into());
+        }
+        Ok(reply)
     }
-    Ok(out)
+
+    async fn page(&self, url: &str, params: &[(&str, &str)]) -> Result<Value> {
+        let (status, value) = self.get(url, params).await?;
+        if status != 200 {
+            bail!("Account refresh failed (HTTP {status}).");
+        }
+        Ok(value)
+    }
 }
 
 pub(crate) mod cloud;
@@ -1232,31 +1232,41 @@ pub async fn sync_with(app: &App, http: &ProviderHttp, account: &AccountRef) -> 
     // the same account must not rotate the refresh token during this network request.
     let lock = sync_lock(account);
     let _sync_guard = lock.lock().await;
+    let mut mail = mail_sync::begin(app, account)?;
+    let result = sync_pages(app, http, account, &mut mail).await;
+    if let Err(error) = &result {
+        mail_sync::pause(app, account, &mail, error);
+    }
+    result
+}
+
+async fn sync_pages(app: &App, http: &ProviderHttp, account: &AccountRef, mail: &mut mail_sync::State) -> Result<(usize, usize)> {
     let cfg = app.cfg();
     // Bind the fetched data to the epoch that issued this access token. A disconnect or a new
     // sign-in during the fetch must never write old data into the account's sources.
     let (token, epoch_at_start) = access_token_with_generation(&cfg, http, account).await?;
-    let (email, calendar) = match account.provider {
-        Provider::Google => (google_mail(http, &token).await?, google_calendar(http, &token).await?),
-        Provider::Microsoft => (microsoft_mail(http, &token).await?, microsoft_calendar(http, &token).await?),
-    };
-    let _guard = source_writes();
-    let current = read_record(&app.cfg(), account)?;
-    if !current.is_some_and(|r| r.epoch == epoch_at_start && r.connected()) {
-        bail!("Account was disconnected or changed while the sync was running.");
-    }
+    let session = ReadSession { app, http, account, token: &token, epoch: &epoch_at_start };
+    let email = mail_sync::read(&session, mail).await?;
     let rows = |items: &[Record]| -> Vec<(String, String, String, i64)> {
         items.iter().map(|rec| (rec.id.clone(), rec.title.clone(), rec.body.clone(), rec.timestamp)).collect()
     };
-    app.store.replace_knowledge_snapshot(&account.mail_source(), &rows(&email))?;
+    {
+        let _guard = session.current()?;
+        let mail_rows = email.as_deref().map(rows);
+        mail_sync::commit(&session, mail, mail_rows.as_deref())?;
     // Smart triage reads who sent each mail. These APIs give no authentication results here, so
     // DMARC stays unknown.
-    for rec in &email {
-        let sender = crate::mail::sender_address(crate::brief::mail_from(&rec.body));
-        app.store.set_mail_auth(&account.mail_source(), &rec.id, sender.as_deref(), None)?;
+        for rec in email.iter().flatten() {
+            let sender = crate::mail::sender_address(crate::brief::mail_from(&rec.body));
+            app.store.set_mail_auth(&account.mail_source(), &rec.id, sender.as_deref(), None)?;
+        }
     }
-    app.store.replace_knowledge_snapshot(&account.calendar_source(), &rows(&calendar))?;
-    Ok((email.len(), calendar.len()))
+    let calendar = calendar::read(&session).await?;
+    let _guard = session.current()?;
+    crate::brief::calendar_changes::save(
+        &app.store, &account.calendar_source(), &rows(&calendar.records), calendar.complete, calendar.reset, calendar.cursor,
+    )?;
+    Ok((app.store.knowledge_count(&account.mail_source()).max(0) as usize, calendar.records.len()))
 }
 
 /// Tests only: the tenant in [`test_id_claims`] for Microsoft.

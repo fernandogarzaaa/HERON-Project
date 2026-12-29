@@ -66,6 +66,8 @@ pub struct MemoryProposal {
     pub id: String,
     pub kind: String,
     pub status: ProposalStatus,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub valid_until: Option<i64>,
     pub memory_ids: Vec<i64>,
     pub summary: String,
     pub detail: Value,

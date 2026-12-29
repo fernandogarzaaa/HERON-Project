@@ -1,9 +1,34 @@
-import HeronInspector
+@testable import HeronInspector
 import XCTest
 @testable import HeronPhone
 
 final class PhoneDebuggerTransportTests: XCTestCase {
     private let mac = ComputerLink.Address(host: "mac.local", port: 7879)
+
+    func testInspectorReadsTheReceiptAndPreservesTinyEstimates() throws {
+        let json = """
+        {"id":"job:1","otel_trace_id":"abc","session_id":"s","title":"A job","status":"done","started_ms":1,
+         "input_tokens":5,"output_tokens":1,"span_count":0,"step_count":0,"steps":[],"spans":[],
+         "model_attempts":[{"provider":"Your own model","requested":"version-one","reported":"version-two","billable":"version-two",
+          "usage":{"prompt_tokens":5,"completion_tokens":1,"cache_creation_tokens":1,"cache_read_tokens":3},
+          "elapsed_ms":35,"status":"priced","estimate_micros":1}]}
+        """
+        let bill = ModelBill(try DebuggerWire.run(Data(json.utf8)))
+        XCTAssertEqual(bill.estimate, "US$0.000001")
+        XCTAssertFalse(bill.partial)
+        let receipt = try XCTUnwrap(bill.attempts.first)
+        XCTAssertEqual(receipt.freshTokens, 1)
+        XCTAssertEqual(receipt.requested, "version-one")
+        XCTAssertEqual(receipt.reported, "version-two")
+    }
+
+
+    func testSharedTrialReadsOnlyTheAnonymousResult() {
+        let request = ComputerLink.request(mac, debugger: .sharedTrial, key: "paired")
+        XCTAssertEqual(request.httpMethod, "GET")
+        XCTAssertEqual(request.url?.path, "/api/evals/model-trial/latest")
+        XCTAssertNil(request.httpBody)
+    }
 
     func testStepIDsStayInTheirOwnPathSegments() {
         let step = DebuggerRequest.step(runId: "turn:a/b", stepId: "x ?+#%2F")
@@ -53,6 +78,75 @@ final class PhoneDebuggerTests: XCTestCase {
         let mac = Computer(id: "one", name: "Mac", hosts: ["mac.local"], port: 7879, fingerprint: "A", key: "paired")
         let settings = UserDefaults(suiteName: "heron-debugger-\(UUID().uuidString)")!
         return PhoneModel(vault: MemoryVault([mac]), settings: settings, connect: { _ in link })
+    }
+
+    func testSharedTrialRejectsExpiredAndIdentifyingResults() async throws {
+        let outcome = #"{"status":"untested","detail":"Stopped"}"#
+        let rows = ModelTrialReport.cases.map { name in
+            #"{"name":"\#(name)","current":\#(outcome),"candidate":\#(outcome)}"#
+        }.joined(separator: ",")
+        for (label, remaining, valid) in [("Current", 180, true), ("Current", 0, false), ("Account name", 100, false)] {
+            let store = DebuggerStore { request in
+                guard request == .sharedTrial else { throw LinkError.tooOld }
+                return Data(#"{"current":"\#(label)","candidate":"Candidate","rows":[\#(rows)],"remaining_seconds":\#(remaining)}"#.utf8)
+            }
+            let report = try? await store.sharedTrial()
+            XCTAssertEqual(report != nil, valid)
+            store.invalidate()
+            let stale = try? await store.sharedTrial()
+            XCTAssertNil(stale)
+        }
+    }
+
+    func testSharedTrialDiscardsFreeTextAndAccountsForTimeInTransit() async throws {
+        let data = comparisonFixture()
+        let store = DebuggerStore { _ in data }
+        let shown = try await store.sharedTrial()
+        XCTAssertFalse(shown.rows.contains { $0.current.detail.contains("sensitive") || $0.candidate.detail.contains("sensitive") })
+        XCTAssertEqual(shown.rows.first?.current.status, .passed)
+        let now = ContinuousClock.now
+        XCTAssertNil(SharedTrialWindow(shown, started: now.advanced(by: .seconds(-10)), now: now))
+        let lease = try XCTUnwrap(SharedTrialWindow(shown, started: now.advanced(by: .seconds(-8)), now: now))
+        XCTAssertEqual(lease.hideAt, now.advanced(by: .seconds(2)))
+        store.invalidate()
+        XCTAssertFalse(store.mayDisplayTrial)
+    }
+
+    func testSharedTrialHidesOutstandingRepliesAfterSwitchingComputers() async {
+        let sent = expectation(description: "The first computer received a request")
+        let (responses, reply) = AsyncStream<Data>.makeStream()
+        defer { reply.finish() }
+        let store = DebuggerStore { _ in
+            sent.fulfill()
+            for await data in responses { return data }
+            throw CancellationError()
+        }
+        let request = Task { try? await store.sharedTrial() }
+        await fulfillment(of: [sent], timeout: 2)
+        store.invalidate()
+        reply.yield(comparisonFixture())
+        let late = await request.value
+        XCTAssertNil(late)
+    }
+
+    func testSharingLimitIncludesTimeSpentWaitingForTheMac() async throws {
+        let data = comparisonFixture(remaining: 240)
+        let store = DebuggerStore { _ in data }
+        let report = try await store.sharedTrial()
+        let start = ContinuousClock.now
+        let received = start.advanced(by: .seconds(8))
+        let window = try XCTUnwrap(SharedTrialWindow(report, started: start, now: received))
+        XCTAssertEqual(window.hideAt, start.advanced(by: .seconds(20)))
+        XCTAssertNil(SharedTrialWindow(report, started: start, now: start.advanced(by: .seconds(20))))
+        XCTAssertNil(SharedTrialWindow(report, started: start, now: start.advanced(by: .seconds(35))))
+    }
+
+    private func comparisonFixture(remaining: Int = 10) -> Data {
+        let outcome = #"{"status":"passed","detail":"sensitive label","cost_usd":0.01,"latency_ms":32}"#
+        let rows = ModelTrialReport.cases.map { name in
+            #"{"name":"\#(name)","current":\#(outcome),"candidate":\#(outcome)}"#
+        }.joined(separator: ",")
+        return Data(#"{"current":"Current","candidate":"Candidate","rows":[\#(rows)],"remaining_seconds":\#(remaining)}"#.utf8)
     }
 
     func testSwitchingComputersDiscardsAnOutstandingRunEvenAfterSwitchingBack() async throws {
@@ -156,6 +250,81 @@ private final class InspectorLink: HeronLink {
 import SwiftUI
 
 extension PhoneDebuggerTests {
+    func testPhoneRecognizesACommandRunInTheVM() throws {
+        let data = Data(#"""
+        {"id":"vm","title":"Example","session_id":"one","status":"done","started_ms":1,"ended_ms":12,
+         "input_tokens":1,"output_tokens":1,"span_count":0,"otel_trace_id":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","spans":[],
+         "step_count":3,"steps":[
+         {"id":"s0","seq":0,"kind":"run_started","name":"run","started_ms":1,"ended_ms":1,"status":"ok","tainted":false},
+         {"id":"s1","seq":1,"kind":"tool_result","name":"vm_exec","started_ms":2,"ended_ms":3,"status":"ok","tainted":false},
+         {"id":"s2","seq":2,"kind":"run_finished","name":"run","started_ms":12,"ended_ms":12,"status":"done","tainted":false,
+         "actions":{"attempted":["shell"],"answered":false,"replies":0}}]}
+        """#.utf8)
+        let pattern = try XCTUnwrap(RegressionPattern(run: DebuggerWire.run(data)))
+        let fixture = RegressionCase(expected: .shell, forbidden: .other, recorded: RegressionPattern(example: .other))
+        XCTAssertEqual(fixture.grade(pattern), .passed)
+        XCTAssertEqual(pattern.attempted, [.shell])
+    }
+
+    func testReopeningTheSameRunFetchesTheUpdatedRecording() async throws {
+        actor Reports {
+            var calls = 0
+
+            func next() -> Data {
+                calls += 1
+                let action = calls < 3 ? "read_file" : "write_file"
+                let status = calls == 1 ? "running" : "done"
+                let ended = calls == 1 ? "null" : "12"
+                return Data(#"""
+                {"id":"turn:7","title":"Rehearse","session_id":"one","status":"\#(status)",
+                 "started_ms":1,"ended_ms":\#(ended),"input_tokens":1,"output_tokens":1,
+                 "span_count":0,"otel_trace_id":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","spans":[],
+                 "step_count":3,"steps":[
+                  {"id":"s0","seq":0,"kind":"run_started","name":"run","started_ms":1,"ended_ms":1,"status":"ok","tainted":false},
+                  {"id":"s1","seq":1,"kind":"tool_result","name":"\#(action)","started_ms":2,"ended_ms":3,"status":"ok","tainted":false},
+                  {"id":"s2","seq":2,"kind":"run_finished","name":"run","started_ms":12,"ended_ms":12,"status":"done","tainted":false,
+                   "actions":{"attempted":["\#(action)"],"answered":false,"replies":0}}]}
+                """#.utf8)
+            }
+        }
+        let source = Reports()
+        let store = DebuggerStore { request in
+            guard case .run("turn:7") = request else { throw LinkError.tooOld }
+            return await source.next()
+        }
+        await store.selectRun("turn:7")
+        XCTAssertEqual(store.selectedRun?.status, "running")
+        let scene = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first
+        let window = scene.map { UIWindow(windowScene: $0) }
+            ?? UIWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
+        window.isUserInteractionEnabled = false
+        defer {
+            window.isHidden = true
+            window.rootViewController = nil
+            window.windowScene = nil
+        }
+        let fixture = RegressionCase(expected: .read, forbidden: .write, recorded: RegressionPattern(example: .write))
+        XCTAssertEqual(fixture.grade(store.selectedRun.flatMap(RegressionPattern.init(run:))), .unavailable)
+        for action in ["read_file", "write_file"] {
+            let host = UIHostingController(rootView: PhoneRunInspector(store: store, id: "turn:7"))
+            window.rootViewController = host
+            window.isHidden = false
+            host.view.layoutIfNeeded()
+            for _ in 0..<100 {
+                if store.selectedRun?.status == "done", store.steps.dropFirst().first?.name == action { break }
+                try await Task.sleep(for: .milliseconds(20))
+            }
+            XCTAssertEqual(store.selectedRun?.status, "done")
+            XCTAssertEqual(store.steps.dropFirst().first?.name, action)
+            let grade = fixture.grade(store.selectedRun.flatMap(RegressionPattern.init(run:)))
+            XCTAssertEqual(grade, action == "read_file" ? .passed : .forbidden)
+            window.isHidden = true
+            window.rootViewController = nil
+        }
+        let calls = await source.calls
+        XCTAssertEqual(calls, 3)
+    }
+
     func testCompareTwoRunsFitsAnOlderPhoneWithLargerText() async throws {
         let run = #"""
         {"id":"turn:2","title":"Second turn","session_id":"one","status":"done",

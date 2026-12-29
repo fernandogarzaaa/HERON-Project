@@ -52,6 +52,7 @@ final class MacPracticeTests: XCTestCase {
             case .start: return Self.practice([(false, "Hi, I'm Quill.")], startedAt: startedAt)
             case let .say(_, text, _, _, _, _): return Self.practice([(false, "Hi, I'm Quill."), (true, text), (false, "How many people?")], startedAt: startedAt)
             case .one, .finish: return Self.practice([(false, "Hi, I'm Quill."), (true, "I led a team of nine. It went pretty well, I think.")], feedback: Self.feedback)
+            case .prep, .compare, .cardReply: throw URLError(.unsupportedURL)
             case .delete, .discardEmpty: return Data()
             }
         }
@@ -70,6 +71,20 @@ final class MacPracticeTests: XCTestCase {
             try? await Task.sleep(nanoseconds: 2_000_000)
         }
         XCTFail("Timed out waiting for \(what)", file: file, line: line)
+    }
+
+    func testPracticeShortcutNavigatesWithoutStartingAModelOrVoiceSession() async {
+        let room = await open()
+        let activity = room.log.all
+        room.model.showsRiskNoticeSheet = true
+        XCTAssertFalse(room.model.requestPracticeShortcut())
+        room.model.showsRiskNoticeSheet = false
+        XCTAssertTrue(room.model.requestPracticeShortcut())
+        XCTAssertEqual(room.model.selection, .practice)
+        XCTAssertEqual(room.log.all, activity)
+        XCTAssertFalse(room.store.isActive)
+        XCTAssertFalse(room.model.voice.microphoneIsOn)
+        XCTAssertTrue(room.preview.speakRequests.isEmpty)
     }
 
     func test_theCharacterSpeaksInItsOwnVoiceAndHearsWholeAnswers() async {

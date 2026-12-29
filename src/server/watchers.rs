@@ -99,15 +99,24 @@ pub(super) async fn get_today(State(st): super::S) -> super::ApiResult {
     let due: Vec<&crate::store::Task> = tasks.iter().filter(|t| t.due.as_deref().map(|d| d.get(..10).unwrap_or(d) <= today.as_str()).unwrap_or(false)).collect();
     let due = due.into_iter().take(6).map(|t| json!({"id": t.id, "title": t.title, "due": t.due, "overdue": t.due.as_deref().map(|d| d.get(..10).unwrap_or(d) < today.as_str()).unwrap_or(false), "outside": t.outside})).collect::<Vec<_>>();
     let now = crate::util::now_ts();
-    let new_mail = store.knowledge_between("email", now - 86_400, now + 3600, 200)?.len();
+    let mail_progress = crate::oauth::mail_sync::pending(store);
+    let new_mail = if mail_progress.is_empty() {
+        crate::sources::mail_between(store, now - 86_400, now + 3600, 200).len()
+    } else {
+        0
+    };
     Ok(Json(json!({
         "events": crate::sources::upcoming(store, 24, 6),
+        "calendar_changes": if st.app.cfg().agent.morning_brief {
+            crate::brief::calendar_changes::lines(store, &crate::brief::Clock::local_now())
+        } else { Vec::new() },
         "due_tasks": due,
         "open_tasks": tasks.iter().filter(|t| t.owner != "heron").count(),
         "heron_tasks": tasks.iter().filter(|t| t.owner == "heron").count(),
         "waiting": store.pending_approvals()?.len(),
         "unconfirmed": store.unconfirmed_memory_count(),
         "new_mail": new_mail,
+        "mail_progress": mail_progress,
         "unread": store.inbox(true, 100)?.len(),
         "paused": st.app.paused(),
     })))

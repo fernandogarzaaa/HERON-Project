@@ -195,6 +195,12 @@ public actor DemoLink: HeronLink {
     }
 
     public func looks() -> [String: AgentLook] { clothes }
+    public func wearCreator(_ look: AgentLook, agent: String, expected: AgentLook) throws -> AgentLook {
+        guard clothes[agent] == expected else { throw LinkError.changed }
+        clothes[agent] = look
+        return look
+    }
+
     public func wear(_ look: AgentLook, agent: String) { clothes[agent] = look }
 
     public func describe(_ words: String, agent: String, from look: AgentLook) -> Fitting {
@@ -209,6 +215,11 @@ public actor DemoLink: HeronLink {
     public func visit() async throws -> VisitRecord { stage }
     public func keepVisit(_ record: VisitRecord) async throws -> VisitRecord {
         stage = VisitRecord.clean(record)
+        return stage
+    }
+    public func replaceFinish(expected: PBRFinish, next: PBRFinish) throws -> VisitRecord {
+        guard stage.finish == expected else { throw LinkError.changed }
+        stage.finish = next
         return stage
     }
     public func keepVisit(_ record: VisitRecord, change: VisitChange) async throws -> VisitRecord {

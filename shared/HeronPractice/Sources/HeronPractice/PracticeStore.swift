@@ -10,10 +10,11 @@ public final class PracticeStore {
     }
 
     /// A longer answer after a pause is the same turn. A confirmed answer ends that identity.
-    private struct Turn {
+    private struct Turn: Equatable {
         let id = UUID().uuidString
         var words: String
         var cutIn: Bool
+        var marks: [SpeechMark] = []
         var submitted = false
     }
 
@@ -36,12 +37,66 @@ public final class PracticeStore {
     private let availability: @MainActor () -> String?
     private let activityChanged: @MainActor (PracticeStore) -> Void
     private var turn: Turn?
+    private enum VoiceReview: Equatable {
+        case automatic, waiting, editing(Turn)
+    }
+    private var review = VoiceReview.automatic
+    public var reviewBeforeSending: Bool {
+        get { review != .automatic }
+        set {
+            guard phase == .idle else { return }
+            review = newValue ? .waiting : .automatic
+        }
+    }
+    public var isReviewingVoice: Bool {
+        if case .editing = review { return true }
+        return false
+    }
+    var canUnmute: Bool {
+        !isReviewingVoice && !(reviewBeforeSending && turn?.submitted == true)
+    }
+    var hasUnsentDraft: Bool {
+        !draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ||
+            (isVoice && reviewBeforeSending && (turn?.submitted == false || !hearing.isEmpty))
+    }
+    private let shortcut: PracticeShortcut?
+    private var pinned: String?
+    private(set) var shortcutRequest: UUID?
+    private(set) var choosingDraft = false
     private var loadProblem: String?
     private var notice: String?
     @ObservationIgnored private var opening: String?
     @ObservationIgnored private var callID: UUID?
     @ObservationIgnored private var quietCheck: Task<Void, Never>?
     @ObservationIgnored private var lastSound = Date.distantPast
+    private var wordCheck: UUID?
+    private var scenarioWords: [String: String] = [:]
+    private var trial: (kind: String, heard: String)?
+    private var measuredSession: String?
+    private var measurements: [Int: (index: Int, text: String, timing: RehearsalTiming)] = [:]
+    private var paceEnabled = false
+    var reportPace: Bool {
+        get { paceEnabled }
+        set {
+            guard phase == .idle, !isReadOnly else { return }
+            paceEnabled = newValue
+            if !newValue { clearPace() }
+        }
+    }
+
+    private func clearPace() {
+        measurements = [:]
+        measuredSession = nil
+    }
+
+    private func clearListening() {
+        scenarioWords = [:]
+        trial = nil
+        wordCheck = nil
+        paceEnabled = false
+        clearPace()
+    }
+
     private let voice: (any PracticeVoice)?
     private let now: () -> Date
     private let sleep: @Sendable (Duration) async throws -> Void
@@ -65,7 +120,10 @@ public final class PracticeStore {
                 paired: Bool = false,
                 availability: @escaping @MainActor () -> String? = { nil },
                 activityChanged: @escaping @MainActor (PracticeStore) -> Void = { _ in },
+                shortcut: PracticeShortcut? = nil,
                 fetch: @escaping @Sendable (PracticeRequest) async throws -> Data) {
+        self.shortcut = shortcut
+        self.pinned = shortcut?.selection
         self.paired = paired
         self.availability = availability
         self.activityChanged = activityChanged
@@ -87,7 +145,9 @@ public final class PracticeStore {
     public var isActive: Bool { phase.active }
     public var mouthLevel: Float { isSpeaking ? (voice?.mouthLevel ?? 0) : 0 }
     public var pending: String { turn?.words ?? "" }
-    public var note: String? { notice ?? loadProblem }
+    var canRetryAnswer: Bool { turn?.submitted == true && !isSending && hearing.isEmpty && problem != nil }
+    private static let expiredDraftNotice = "Time is up. You can read the draft or practice again."
+    public var note: String? { notice ?? loadProblem ?? (draftExpired && !isReadOnly ? Self.expiredDraftNotice : nil) }
     public var kind: PracticeKind? { room.kinds.first { $0.id == kindID } }
     public var person: PracticePerson? { isConnecting ? castPreviewPerson : person(personID) }
     public var castPreviewPerson: PracticePerson? { person(shown?.person ?? personID) }
@@ -98,15 +158,22 @@ public final class PracticeStore {
     private var subject: String { about.trimmingCharacters(in: .whitespacesAndNewlines) }
 
     public var canStart: Bool {
-        phase == .idle && !isReadOnly && shown == nil && !isWritingFeedback && kind != nil && person != nil &&
+        phase == .idle && !isReadOnly && shown == nil && !choosingDraft && !isWritingFeedback && kind != nil && person != nil &&
             !subject.isEmpty && subject.unicodeScalars.count <= 4_000 && (3...30).contains(minutes)
     }
 
-    public var canResume: Bool {
+    private var canManageDraft: Bool {
         guard let shown else { return false }
         return phase == .idle && !isReadOnly && !isWritingFeedback && jobs[.remove(shown.id)] == nil &&
             shown.endedAt == nil && shown.feedback == nil && person(shown.person) != nil
     }
+
+    private var draftExpired: Bool {
+        guard let shown, shown.endedAt == nil, shown.feedback == nil else { return false }
+        return now() >= shown.timeIsUpAt
+    }
+
+    public var canResume: Bool { canManageDraft && !draftExpired }
 
     // MARK: Requests
 
@@ -149,6 +216,7 @@ public final class PracticeStore {
     private func stopWriting() {
         for job in Array(jobs.keys) where job != .room && job != .details { cancel(job) }
         retryStart = nil
+        clearListening()
         if isActive { leaveSession() }
     }
 
@@ -169,6 +237,77 @@ public final class PracticeStore {
 
     // MARK: Connecting
 
+    var vocabulary: String {
+        get { scenarioWords[kindID] ?? "" }
+        set {
+            scenarioWords[kindID] = String(newValue.prefix(2_400))
+            trial = nil
+        }
+    }
+
+    var trialText: String? { trial?.kind == kindID ? trial?.heard : nil }
+    var isTestingWords: Bool { wordCheck != nil }
+    var acceptsVocabulary: Bool { voice != nil && !isReadOnly }
+
+    func checkWords() async {
+        guard phase == .idle, !isReadOnly, let voice, let character = person, kind != nil,
+              shown == nil, !choosingDraft, !isLoading, !isWritingFeedback,
+              !PracticeVocabulary(vocabulary).terms.isEmpty else { return }
+        if let error = availability() { notice = error; return }
+        let id = UUID()
+        let scenario = kindID
+        wordCheck = id
+        callID = id
+        phase = .connecting(.voice)
+        trial = nil
+        notice = nil
+        let listening = PracticeListening(terms: PracticeVocabulary(vocabulary).terms)
+        await launch(.connect) { store in
+            do {
+                try await store.checkPairedAccess()
+                try await voice.open(for: character, listening: listening) { [weak store] event in
+                    guard let store, store.callID == id, store.wordCheck == id else { return }
+                    switch event {
+                    case .partial(let words): store.hearing = words
+                    case .phrase(let words, _, _), .goodbye(let words, _, _):
+                        store.trial = (scenario, words)
+                        store.finishCheck()
+                    case .lost(let reason):
+                        store.notice = reason
+                        store.finishCheck()
+                    }
+                }
+                guard store.callID == id, !Task.isCancelled else {
+                    if store.callID == nil { voice.close() }
+                    return
+                }
+                try await store.sleep(.seconds(10))
+                guard store.callID == id else { return }
+                store.notice = "No complete phrase heard. Try again in a quieter place."
+                store.finishCheck()
+            } catch {
+                guard store.callID == id else { return }
+                store.notice = message(error)
+                store.finishCheck()
+            }
+        }.value
+    }
+
+    func finishCheck() {
+        guard wordCheck != nil else { return }
+        cancel(.connect)
+        leaveSession()
+    }
+
+    func timings(for item: Practice) -> [Int: RehearsalTiming] {
+        guard !isReadOnly, measuredSession == item.id else { return [:] }
+        return measurements.compactMapValues { sample in
+            guard item.lines.indices.contains(sample.index), item.lines[sample.index].you,
+                  item.lines[sample.index].text == sample.text else { return nil }
+            return sample.timing
+        }
+    }
+
     public func start(_ mode: PracticeMode) async {
         guard canStart, let person else { return }
         let setup = PracticeSetup(kind: kindID, person: person.id, about: subject, minutes: minutes)
@@ -176,7 +315,11 @@ public final class PracticeStore {
     }
 
     public func resume(_ mode: PracticeMode) async {
-        guard canResume, let shown, let character = person(shown.person) else { return }
+        guard canManageDraft, let shown, let character = person(shown.person) else { return }
+        guard !draftExpired else {
+            notice = Self.expiredDraftNotice
+            return
+        }
         await connect(mode, .resume(shown.id), character: character)
     }
 
@@ -209,7 +352,7 @@ public final class PracticeStore {
                     let latest = try await store.detail(id)
                     guard !Task.isCancelled else { return }
                     store.shown = latest
-                    guard latest.endedAt == nil, latest.feedback == nil else {
+                    guard latest.endedAt == nil, latest.feedback == nil, !store.draftExpired else {
                         store.phase = .idle
                         return
                     }
@@ -220,7 +363,14 @@ public final class PracticeStore {
                     guard let voice = store.voice else { throw PracticeError.noVoice }
                     let call = UUID()
                     store.callID = call
-                    try await voice.open(for: character) { [weak store] event in
+                    let kind: String
+                    switch connection {
+                    case .resume: kind = store.shown?.kind ?? ""
+                    case .start(let setup): kind = setup.kind
+                    }
+                    let hints = PracticeVocabulary(store.scenarioWords[kind] ?? "")
+                    let listening = PracticeListening(terms: hints.terms, reportPace: store.reportPace)
+                    try await voice.open(for: character, listening: listening) { [weak store] event in
                         guard let store, store.callID == call else { return }
                         store.receive(event)
                     }
@@ -234,6 +384,10 @@ public final class PracticeStore {
                 switch connection {
                 case .resume(let id):
                     guard let latest = store.shown, latest.id == id else { throw PracticeError.mismatch }
+                    guard !store.draftExpired else {
+                        store.leaveSession()
+                        return
+                    }
                     session = latest
                 case .start(var setup):
                     if store.retryStart?.setup != setup { store.retryStart = (setup, UUID().uuidString) }
@@ -248,6 +402,7 @@ public final class PracticeStore {
                     }
                 }
                 store.retryStart = nil
+                if store.measuredSession != session.id { store.clearPace() }
                 store.select(session)
                 store.shown = nil
                 store.practice = session
@@ -272,7 +427,7 @@ public final class PracticeStore {
     // MARK: Listening and answering
 
     public func setMuted(_ on: Bool) {
-        guard phase == .live(.voice), on != isMuted else { return }
+        guard phase == .live(.voice), on != isMuted, on || canUnmute else { return }
         isMuted = on
         if on, !hearing.isEmpty {
             hearing = ""
@@ -294,16 +449,13 @@ public final class PracticeStore {
             hearing = words.trimmingCharacters(in: .whitespacesAndNewlines)
             if hearing.isEmpty { waitThenSend() }
             else { keepListening() }
-        case .phrase(let words, let cutIn):
+        case .phrase(let words, let cutIn, let marks), .goodbye(let words, let cutIn, let marks):
             hearing = ""
             keepListening()
-            append(words, cutIn: cutIn)
-            waitThenSend()
-        case .goodbye(let words):
-            hearing = ""
-            keepListening()
-            append(words)
-            beginEnding(nil)
+            append(words, cutIn: cutIn, marks: reportPace ? marks : [])
+            if case .phrase = event { waitThenSend() }
+            else if reviewBeforeSending { openVoiceReview() }
+            else { beginEnding(nil) }
         case .lost: break
         }
     }
@@ -317,30 +469,61 @@ public final class PracticeStore {
         }
     }
 
-    private func append(_ text: String, cutIn: Bool = false) {
+    private func append(_ text: String, cutIn: Bool = false, marks: [SpeechMark] = []) {
         let words = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !words.isEmpty else { return }
         if var earlier = turn {
+            if !earlier.marks.isEmpty && !marks.isEmpty && earlier.marks.count + marks.count <= 6_000 {
+                earlier.marks.append(contentsOf: marks)
+            } else { earlier.marks = [] }
             earlier.words += " " + words
             earlier.cutIn = earlier.cutIn || cutIn
             turn = earlier
         } else {
-            turn = Turn(words: words, cutIn: cutIn)
+            turn = Turn(words: words, cutIn: cutIn, marks: marks)
         }
     }
 
     private func waitThenSend() {
         guard turn != nil, !isSending, hearing.isEmpty else { return }
         launch(.pause) { store in
-            do { try await store.sleep(.milliseconds(1_200)) }
+            do { try await store.sleep(store.reportPace ? .seconds(6) : .milliseconds(1_200)) }
             catch { return }
             guard !Task.isCancelled else { return }
-            store.send()
+            store.finishVoiceAnswer()
         }
+    }
+
+    var canFinishVoiceAnswer: Bool {
+        phase == .live(.voice) && jobs[.pause] != nil && turn != nil && !isSending && hearing.isEmpty
+    }
+
+    func finishVoiceAnswer() {
+        guard canFinishVoiceAnswer else { return }
+        cancel(.pause)
+        if reviewBeforeSending { openVoiceReview() }
+        else { send() }
+    }
+
+    private func openVoiceReview() {
+        guard phase == .live(.voice), review == .waiting, let turn, !turn.submitted else { return }
+        review = .editing(turn)
+        draft = turn.words
+        self.turn = nil
+        problem = nil
+        setMuted(true)
+    }
+
+    public func cancelVoiceReview() {
+        guard isReviewingVoice else { return }
+        review = .waiting
+        draft = ""
+        problem = nil
     }
 
     public func continueInText() {
         guard phase == .live(.voice) else { return }
+        let edited = isReviewingVoice ? draft : nil
         stopVoice()
         phase = .live(.text)
         append(hearing)
@@ -350,7 +533,7 @@ public final class PracticeStore {
                 problem = "Check your answer and try saving it again."
             }
         } else {
-            draft = turn?.words ?? ""
+            draft = edited ?? turn?.words ?? ""
             turn = nil
             problem = nil
         }
@@ -358,7 +541,7 @@ public final class PracticeStore {
     }
 
     public func sendText() async {
-        guard phase == .live(.text), !isSending, turn == nil else { return }
+        guard phase == .live(.text) || isReviewingVoice, !isSending, turn == nil else { return }
         let text = draft.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty else { return }
         guard text.unicodeScalars.count <= 6_000 else {
@@ -366,12 +549,17 @@ public final class PracticeStore {
             return
         }
         draft = ""
-        append(text)
+        if case .editing(let original) = review {
+            review = .waiting
+            append(text, cutIn: original.cutIn, marks: text == original.words ? original.marks : [])
+        } else {
+            append(text)
+        }
         await send()?.value
     }
 
     public func retryTurn() async {
-        guard turn != nil, !isSending, hearing.isEmpty else { return }
+        guard turn?.submitted == true, !isSending, hearing.isEmpty else { return }
         cancel(.pause)
         await send()?.value
     }
@@ -390,6 +578,12 @@ public final class PracticeStore {
                 guard next.id == practice.id, next.lines.count == after + 2,
                       next.lines.starts(with: practice.lines), next.lines[after].you, next.lines[after].text == turn.words,
                       !next.lines[after + 1].you else { throw PracticeError.mismatch }
+                if store.reportPace, !turn.marks.isEmpty,
+                   PracticeVocabulary.key(turn.words) == PracticeVocabulary.key(turn.marks.map(\.words).joined(separator: " ")),
+                   let pace = RehearsalTiming(turn.marks, overlap: turn.cutIn) {
+                    store.measuredSession = next.id
+                    store.measurements[after] = (after, turn.words, pace)
+                }
                 store.practice = next
                 store.turn = nil
                 store.lastSound = store.now()
@@ -454,11 +648,28 @@ public final class PracticeStore {
         guard phase == .live(.voice) else { return }
         if isSpeaking || isSending { lastSound = now() }
         if now().timeIntervalSince(lastSound) >= 300 {
+            if isReviewingVoice {
+                continueInText()
+                return
+            }
             await end(because: "Your practice ended because nobody spoke for five minutes.")
         }
     }
 
     // MARK: Hanging up
+
+    var canSaveDraft: Bool {
+        isOn && !isReadOnly && practice?.hasSpoken == true && (!isVoice || isMuted) &&
+            !isSending && turn == nil && hearing.isEmpty && !hasUnsentDraft && !isReviewingVoice
+    }
+
+    func saveDraft() async {
+        guard canSaveDraft, let practice else { return }
+        leaveSession()
+        shown = practice
+        notice = "Draft saved on your Mac. The original timer keeps running. You can read it or practice again after time runs out."
+        await load()
+    }
 
     public func requireAIConsent() {
         if isConnecting {
@@ -469,7 +680,7 @@ public final class PracticeStore {
     }
 
     public func suspend() {
-        if phase == .idle, opening != nil { close() }
+        if phase == .idle, opening != nil || shortcutRequest != nil { close() }
         guard isVoice else { return }
         beginEnding("The microphone closed because the practice was interrupted.")
     }
@@ -489,7 +700,11 @@ public final class PracticeStore {
                 leaveSession()
                 return nil
             }
-            append(hearing)
+            if isVoice && reviewBeforeSending {
+                if turn?.submitted == false { turn = nil }
+            } else {
+                append(hearing)
+            }
             hearing = ""
             draft = ""
             stopVoice()
@@ -505,6 +720,8 @@ public final class PracticeStore {
         quietCheck = nil
         guard callID != nil else { return }
         callID = nil
+        wordCheck = nil
+        if isReviewingVoice { review = .waiting }
         cancel(.pause)
         cancel(.speech)
         lastSound = .distantPast
@@ -574,31 +791,142 @@ public final class PracticeStore {
         }
     }
 
-    public func open(_ id: String) async {
+    var canPinDraft: Bool { shortcut != nil && canManageDraft }
+
+    var isPinned: Bool {
+        guard let shown else { return false }
+        return pinned == PracticeShortcut.digest(shown.id)
+    }
+
+    func setPinned(_ on: Bool) {
+        guard canPinDraft, let shown else { return }
+        if on {
+            pinned = shortcut?.select(shown.id)
+        } else if isPinned {
+            forgetPin()
+        }
+    }
+
+    private func forgetPin() {
+        shortcut?.forget()
+        pinned = nil
+    }
+
+    var drafts: [PracticeSummary] {
+        guard loadProblem == nil else { return [] }
+        return room.practices.filter { $0.endedAt == nil && !$0.hasFeedback }
+    }
+
+    @discardableResult
+    public func requestShortcut() -> Bool {
+        guard phase == .idle, !isWritingFeedback else { return false }
+        close()
+        notice = nil
+        choosingDraft = true
+        shortcutRequest = UUID()
+        return true
+    }
+
+    func revealShortcut() async {
+        guard let request = shortcutRequest else { return }
+        await load()
+        guard request == shortcutRequest, phase == .idle, !Task.isCancelled else { return }
+        shortcutRequest = nil
+        guard !isLoading, loadProblem == nil, let pinned else { return }
+        guard let item = drafts.first(where: { PracticeShortcut.digest($0.id) == pinned }) else {
+            if (room.unavailable ?? 0) == 0 { forgetPin() }
+            notice = "The saved draft is unavailable or finished. Choose another unfinished practice."
+            return
+        }
+        await open(item.id, unfinishedOnly: true)
+    }
+
+    public func open(_ id: String, unfinishedOnly: Bool = false) async {
         guard phase == .idle, jobs[.remove(id)] == nil else { return }
         close()
+        choosingDraft = unfinishedOnly
         opening = id
         notice = nil
         await launch(.details) { store in
             do {
                 let item = try await store.detail(id)
                 guard !Task.isCancelled else { return }
-                store.shown = item
+                if unfinishedOnly && (item.endedAt != nil || item.feedback != nil) {
+                    if store.pinned == PracticeShortcut.digest(id) { store.forgetPin() }
+                    store.notice = "That draft has finished. Choose another unfinished practice."
+                    await store.load()
+                } else {
+                    store.choosingDraft = false
+                    store.shown = item
+                }
             } catch {
                 guard !Task.isCancelled else { return }
                 store.notice = message(error)
+                if unfinishedOnly { await store.load() }
             }
-            store.opening = nil
+            if !Task.isCancelled { store.opening = nil }
         }.value
     }
 
     public func close() {
         guard phase == .idle else { return }
+        shortcutRequest = nil
+        choosingDraft = false
         cancel(.details)
         cancel(.feedback)
         opening = nil
         shown = nil
         feedbackProblem = nil
+    }
+
+    var canAskAboutCards: Bool {
+        room.readOnly == false && phase == .idle && shown == nil && !choosingDraft && !room.kinds.isEmpty
+    }
+
+    var canPrepareMeeting: Bool {
+        room.readOnly == false && phase == .idle && shown == nil && !choosingDraft && !isWritingFeedback &&
+            room.kinds.contains { $0.id == "hard_talk" }
+    }
+
+    func meetingOptions() async throws -> PracticePreparation {
+        guard canPrepareMeeting else { throw PracticeError.mismatch }
+        let options: PracticePreparation = try await read(.prep)
+        try Task.checkCancellation()
+        guard canPrepareMeeting else { throw PracticeError.mismatch }
+        return options
+    }
+
+    func useMeeting(_ reviewed: String) -> Bool {
+        let text = reviewed.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard canPrepareMeeting, !text.isEmpty, text.unicodeScalars.count <= 4_000 else { return false }
+        kindID = "hard_talk"
+        about = text
+        return true
+    }
+
+    func askAboutCard(_ card: ObjectionCard, answer: String) async throws -> String {
+        struct Reply: Decodable { let reply: String }
+        guard canAskAboutCards else { throw PracticeError.cardUnavailable }
+        let text = answer.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard card.valid, !text.isEmpty, text.unicodeScalars.count <= 6_000 else { throw PracticeError.invalidAnswer }
+        let result: Reply = try await read(.cardReply(objection: card.objection, context: card.context, answer: text))
+        try Task.checkCancellation()
+        let reply = result.reply.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard canAskAboutCards, !reply.isEmpty else { throw PracticeError.cardUnavailable }
+        return reply
+    }
+
+    func compare(_ question: PracticeRetry, answer: String) async throws -> PracticeComparison {
+        let text = answer.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !text.isEmpty, text.unicodeScalars.count <= 6_000 else { throw PracticeError.invalidAnswer }
+        guard phase == .idle, !isReadOnly, !isWritingFeedback, let shown, shown.retryChoices.contains(question) else {
+            throw PracticeError.mismatch
+        }
+        let result: PracticeComparison = try await read(.compare(shown.id, line: question.line, text: text, revision: question.revision))
+        try Task.checkCancellation()
+        guard self.shown == shown, phase == .idle, !isReadOnly,
+              result.matches(question, text: text, rubric: shown.rubric) else { throw PracticeError.mismatch }
+        return result
     }
 
     public func repeatShown() {
@@ -622,7 +950,9 @@ public final class PracticeStore {
                 _ = try await store.fetch(onlyIfEmpty ? .discardEmpty(id) : .delete(id))
                 guard !Task.isCancelled else { return }
                 if store.shown?.id == id { store.close() }
+                if store.measuredSession == id { store.clearPace() }
                 store.room.practices.removeAll { $0.id == id }
+                if store.pinned == PracticeShortcut.digest(id) { store.forgetPin() }
             } catch {
                 guard !Task.isCancelled else { return }
                 if store.phase == .idle, store.shown?.id == selection { store.notice = message(error) }
@@ -639,6 +969,11 @@ public final class PracticeStore {
         leaveSession()
         retryStart = nil
         phase = .invalid
+        clearListening()
+        review = .automatic
+        pinned = nil
+        shortcutRequest = nil
+        choosingDraft = false
         room = PracticeRoom()
         kindID = "interview"
         personID = "maple"
@@ -653,10 +988,12 @@ public final class PracticeStore {
 }
 
 private enum PracticeError: LocalizedError {
-    case permission, mismatch, noVoice
+    case permission, mismatch, noVoice, invalidAnswer, cardUnavailable
 
     var errorDescription: String? {
         switch self {
+        case .cardUnavailable: "This card can’t use a live partner right now. Try an offline reply."
+        case .invalidAnswer: "Write an answer of up to 6,000 characters."
         case .permission: "Check Practice access on your Mac and refresh before continuing."
         case .mismatch: "This practice changed. Open it again to see the latest words."
         case .noVoice: "The microphone is unavailable. Try practicing by text."

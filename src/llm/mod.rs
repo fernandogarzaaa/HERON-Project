@@ -5,13 +5,17 @@
 //! Streaming, tool calls, retries with backoff, and model fallback are shared.
 
 pub mod cut;
+pub(crate) mod resumption;
 pub mod explain;
 mod anthropic;
 mod openai;
 mod retry;
+mod meter;
+pub(crate) use meter::price_retries;
 pub mod standby;
 
 pub use anthropic::{request_json, AnthropicLlm};
+pub(crate) use anthropic::anthropic_model_id;
 pub use openai::{HttpLlm, StreamAccumulator};
 
 use crate::config::Config;
@@ -205,10 +209,14 @@ impl ChatRequest {
 }
 
 impl ChatResponse {
-    pub(crate) fn estimate_usage_if_missing(&mut self, prompt: impl FnOnce() -> usize) {
-        if self.usage.prompt_tokens == 0 && self.usage.completion_tokens == 0 && self.model != "demo" {
-            self.usage.prompt_tokens = prompt() as u64;
-            self.usage.completion_tokens = self.message.estimated_tokens() as u64;
+    pub(crate) fn estimate_usage_if_missing(&mut self, reported: Option<meter::ReportedTokens>, prompt: impl FnOnce() -> usize) {
+        let any = self.usage.prompt_tokens != 0 || self.usage.completion_tokens != 0;
+        let fields = reported.unwrap_or(meter::ReportedTokens { input: any, output: any });
+        if !fields.input {
+            self.usage.prompt_tokens = self.usage.prompt_tokens.max(prompt() as u64);
+        }
+        if !fields.output {
+            self.usage.completion_tokens = self.usage.completion_tokens.max(self.message.estimated_tokens() as u64);
         }
     }
 }
@@ -244,30 +252,6 @@ pub trait Llm: Send + Sync {
 tokio::task_local! {
     /// The answering `(provider, cli_version)` of the turn or call on this task.
     static ANSWERED: std::cell::RefCell<Option<standby::Answer>>;
-    static RETRY_PRICE: Option<(crate::store::Store, std::cell::Cell<String>)>;
-}
-
-pub(crate) async fn price_retries(
-    store: Option<&crate::store::Store>,
-    billed: &mut Option<String>,
-    call: impl std::future::Future<Output = Result<ChatResponse>>,
-) -> Result<ChatResponse> {
-    let price = store.zip(billed.take()).map(|(store, model)| (store.clone(), std::cell::Cell::new(model)));
-    RETRY_PRICE.scope(price, async {
-        let response = call.await?;
-        *billed = RETRY_PRICE.with(|price| price.as_ref().map(|(_, model)| model.take()));
-        Ok(response)
-    }).await
-}
-
-fn before_retry(model: &str) -> Result<()> {
-    RETRY_PRICE.try_with(|price| {
-        if let Some((store, asked)) = price {
-            crate::spending::before(store, model)?;
-            asked.set(model.to_owned());
-        }
-        Ok(())
-    }).unwrap_or(Ok(()))
 }
 
 /// Run `work` with its own answering identity, so overlapping turns cannot share one slot.
@@ -344,7 +328,9 @@ impl Llm for SwappableLlm {
         if let Some(store) = self.1.get() {
             crate::risk_notice::check(store)?;
         }
-        self.current().embed(texts).await
+        let current = self.current();
+        crate::model_policy::check_client(current.as_ref())?;
+        current.embed(texts).await
     }
     fn requested_provider(&self) -> String {
         self.current().requested_provider()
@@ -366,11 +352,12 @@ impl SwappableLlm {
         let rough_prompt = req.estimated_prompt_tokens();
             // The tool descriptions and their parameter schemas are part of what is sent.
         let current = self.current();
+        let provider = current.requested_provider();
+        crate::model_policy::check(&provider)?;
         let mut billed = current.billed_model().map(|own| req.model.clone().unwrap_or_else(|| own.to_string()));
         if let (Some(store), Some(model)) = (self.1.get(), &billed) {
-            crate::spending::before(store, model)?;
+            crate::spending::routes::before(store, &provider, model)?;
         }
-        let provider = current.requested_provider();
         let shown = std::sync::atomic::AtomicBool::new(false);
         let forward = |text: &str| {
             shown.store(true, std::sync::atomic::Ordering::Relaxed);
@@ -378,16 +365,16 @@ impl SwappableLlm {
         };
         // A named model, or a second opinion, stays on the client the owner picked.
         let pinned = req.model.as_deref().is_some_and(|m| !m.trim().is_empty()) || standby::stays_on_chosen();
-        let (mut resp, fallback) = match (pinned, self.1.get(), self.2.get()) {
+        let (mut resp, reported, fallback) = match (pinned, self.1.get(), self.2.get()) {
             (false, Some(store), Some(settings)) => {
                 let cfg = settings.read().unwrap().clone();
                 match crate::provider_failover::try_skip_cooling_primary(store, &cfg, &provider, req.clone(), &forward).await {
                     Some(result) => {
                         let (response, identity) = result?;
-                        (response, Some(identity))
+                        (response, None, Some(identity))
                     }
-                    None => match price_retries(Some(store), &mut billed, current.chat(req.clone(), &forward)).await {
-                        Ok(response) => (response, None),
+                    None => match price_retries(Some(store), &provider, &mut billed, current.chat(req.clone(), &forward)).await {
+                        Ok((response, counts)) => (response, counts, None),
                         Err(error) => {
                             if crate::spending::is_stop(&error) || shown.load(std::sync::atomic::Ordering::Relaxed) {
                                 return Err(error);
@@ -396,12 +383,15 @@ impl SwappableLlm {
                                 return Err(error);
                             };
                             let (response, identity) = result?;
-                            (response, Some(identity))
+                            (response, None, Some(identity))
                         }
                     },
                 }
             }
-            _ => (price_retries(self.1.get(), &mut billed, current.chat(req, on_delta)).await?, None),
+            _ => {
+                let (reply, counts) = price_retries(self.1.get(), &provider, &mut billed, current.chat(req, on_delta)).await?;
+                (reply, counts, None)
+            }
         };
         // CLI clients fill in their version during the call. Read it again after a primary answer.
         let charge_primary = fallback.is_none();
@@ -409,17 +399,16 @@ impl SwappableLlm {
         // Callers enforce their own limits from the figures on the reply, so an estimate has to be
         // put there as well as in the record; otherwise a provider that reports nothing is never
         // counted against the background allowance.
-        resp.estimate_usage_if_missing(|| rough_prompt);
-        if let Some(store) = self.1.get().filter(|_| resp.model != "demo") {
+        if charge_primary && answered_by != "demo" {
+            resp.estimate_usage_if_missing(reported, || rough_prompt);
+        }
+        if let Some(store) = self.1.get().filter(|_| answered_by != "demo") {
             let (prompt, completion) = (resp.usage.prompt_tokens, resp.usage.completion_tokens);
             let _ = store.record_usage(&crate::usage::day_key(chrono::Local::now().date_naive()), &resp.model, prompt, completion);
             if charge_primary {
                 crate::spend_guardrails::note_reply(store, &answered_by, billed.as_deref(), &resp);
             }
-            if let Some(host) = answered_by.strip_prefix("http:").or_else(|| answered_by.strip_prefix("anthropic:")) {
-                let bytes = (rough_prompt.saturating_mul(4) + resp.message.text().len()) as i64;
-                crate::egress::record(store, crate::egress::Note { host, surface: "model", agent: "", session_id: "", bytes, allowed: true, approval_id: "" });
-            }
+            record_model_egress(store, &answered_by, rough_prompt, &resp);
         }
         let identity = (answered_by, answered_cli);
         note_answered(Some(if charge_primary { standby::Answer::Provider(identity) } else { standby::Answer::Fallback(identity) }));
@@ -434,6 +423,37 @@ impl SwappableLlm {
 /// `[llm] provider` selects a subscription CLI instead of the HTTP endpoint
 /// (see `cli_llm`); "http" is the default. With HERON_CASSETTE set, model calls
 /// are recorded to (or replayed from) that file.
+pub(crate) fn record_model_egress(store: &crate::store::Store, provider: &str, rough_prompt: usize, resp: &ChatResponse) {
+    if let Some(host) = provider.strip_prefix("http:").or_else(|| provider.strip_prefix("anthropic:")) {
+        let bytes = (rough_prompt.saturating_mul(4) + resp.message.text().len()) as i64;
+        crate::egress::record(store, crate::egress::Note { host, surface: "model", agent: "", session_id: "", bytes, allowed: true, approval_id: "" });
+    }
+}
+
+pub(crate) fn comparison_client(cfg: &Config, approved: Option<&str>) -> Result<std::sync::Arc<dyn Llm>> {
+    let usage = retry::ModelUse::Comparison;
+    if !matches!(cfg.llm.provider.trim(), "" | "http" | "anthropic") || is_demo(cfg)
+        || !cfg.llm.fallback_models.is_empty() || cfg.llm.switch_accounts || cfg.llm.max_retries != 0
+    {
+        bail!("Choose a single available HTTP model before running a comparison.");
+    }
+    let verify = |key: Option<&str>| -> Result<()> {
+        if key.map(|k| crate::util::sha256_hex(k.as_bytes())).as_deref() != approved {
+            bail!("The approved account changed. Preview a fresh comparison.");
+        }
+        Ok(())
+    };
+    if uses_anthropic(cfg) {
+        let client = AnthropicLlm::configured(cfg, usage)?;
+        verify(client.key())?;
+        Ok(std::sync::Arc::new(client))
+    } else {
+        let client = HttpLlm::configured(cfg, usage)?;
+        verify(client.key())?;
+        Ok(std::sync::Arc::new(client))
+    }
+}
+
 pub fn build(cfg: &Config) -> Result<std::sync::Arc<dyn Llm>> {
     build_with_store(cfg, None)
 }
@@ -577,7 +597,7 @@ pub fn is_demo(cfg: &Config) -> bool {
         && !cfg.llm.provider.trim().eq_ignore_ascii_case("anthropic")
 }
 
-fn uses_anthropic(cfg: &Config) -> bool {
+pub(crate) fn uses_anthropic(cfg: &Config) -> bool {
     let provider = cfg.llm.provider.trim();
     if provider.eq_ignore_ascii_case("anthropic") {
         return true;

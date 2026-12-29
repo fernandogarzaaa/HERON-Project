@@ -17,8 +17,8 @@ use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::sync::OnceLock;
 
-const CONFIG: &str = "spend_guardrails";
-const PRICES: &str = "spend_price_overrides";
+pub(crate) const CONFIG: &str = "spend_guardrails";
+pub(crate) const PRICES: &str = "spend_price_overrides";
 const DEFAULT_WARN: f64 = 80.0;
 const MOST_USD: f64 = 1_000_000.0;
 const MOST_TOKENS: u64 = 1_000_000_000_000;
@@ -205,12 +205,19 @@ fn own_prices(store: &Store) -> Result<BTreeMap<String, TokenPrice>> {
 
 /// Estimated dollars for `input` and `output` tokens. Local models are zero. Unknown models are
 /// also recorded as zero; the event status then says `unpriced`.
+pub(crate) fn daily_override(store: &Store, provider: &str, model: &str) -> Result<Option<TokenPrice>> {
+    if !bills_dollars(provider, model) {
+        return Ok(None);
+    }
+    Ok(own_prices(store)?.remove(model.trim()))
+}
+
 pub fn estimate_cost(store: &Store, provider: &str, model: &str, input: u64, output: u64) -> Result<(f64, bool)> {
     estimate(store, provider, model, input, output, None)
 }
 
 struct Charge<'a> {
-    asked: &'a str,
+    billable: &'a str,
     micros: Option<u64>,
 }
 
@@ -221,7 +228,7 @@ fn estimate(store: &Store, provider: &str, model: &str, input: u64, output: u64,
     let mut prices = own_prices(store)?;
     let price = match charge {
         Some(charge) => {
-            let price = prices.remove(model.trim()).or_else(|| prices.remove(charge.asked.trim()));
+            let price = prices.remove(charge.billable.trim());
             if price.is_none() {
                 return Ok((charge.micros.unwrap_or_default() as f64 / 1_000_000.0, charge.micros.is_some()));
             }
@@ -341,7 +348,7 @@ fn record_with_charge(store: &Store, mut event: UsageEvent, charge: Option<Charg
     if event.status.trim().is_empty() {
         event.status = "ok".into();
     }
-    if event.estimated_cost_usd == 0.0 {
+    if event.estimated_cost_usd == 0.0 && event.status != "unpriced" {
         let (cost, priced) = estimate(store, &event.provider, &event.model, event.input_tokens, event.output_tokens, charge)?;
         event.estimated_cost_usd = cost;
         if !priced && event.status == "ok" {
@@ -377,13 +384,37 @@ pub fn note_call(store: &Store, provider: &str, model: &str, input: u64, output:
     let _ = record(store, call_event(provider, model, input, output, status));
 }
 
+fn reply_charge<'a>(store: &Store, provider: &str, asked: &'a str, reply: &'a crate::llm::ChatResponse) -> Result<Charge<'a>> {
+    let billable = crate::spending::routes::destination(provider, asked, &reply.model);
+    let asked = crate::spending::routes::destination(provider, asked, asked);
+    let micros = crate::spending::charge(store, asked, billable, &reply.usage)?;
+    Ok(Charge { billable, micros })
+}
+
 pub(crate) fn note_reply(store: &Store, provider: &str, asked: Option<&str>, reply: &crate::llm::ChatResponse) {
     let usage = &reply.usage;
-    let charge = asked.and_then(|asked| {
-        crate::spending::charge(store, asked, &reply.model, usage).ok().map(|micros| Charge { asked, micros })
-    });
+    let charge = asked.and_then(|model| reply_charge(store, provider, model, reply).ok());
     let event = call_event(provider, &reply.model, usage.prompt_tokens, usage.completion_tokens, "ok");
     let _ = record_with_charge(store, event, charge);
+}
+
+pub(crate) fn note_unanswered(
+    store: &Store, provider: &str, asked: &str, reply: &crate::llm::ChatResponse, complete: bool,
+) -> Result<Option<u64>> {
+    let usage = &reply.usage;
+    let day = crate::usage::day_key(Local::now().date_naive());
+    let mut event = call_event(provider, &reply.model, usage.prompt_tokens, usage.completion_tokens, "ok");
+    let charge = if complete {
+        Some(reply_charge(store, provider, asked, reply)?)
+    } else {
+        event.status = "unpriced".into();
+        store.record_spending(&day, &event.bot_id, None)?;
+        None
+    };
+    let micros = charge.as_ref().and_then(|c| c.micros);
+    record_with_charge(store, event, charge)?;
+    store.record_usage(&day, &reply.model, usage.prompt_tokens, usage.completion_tokens)?;
+    Ok(micros)
 }
 
 fn call_event(provider: &str, model: &str, input: u64, output: u64, status: &str) -> UsageEvent {

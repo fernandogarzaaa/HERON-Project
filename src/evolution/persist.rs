@@ -113,7 +113,11 @@ fn write_memory(store: &Store, signal: &LimitationSignal) -> Result<()> {
     let bytes: Vec<u8> = vector.iter().flat_map(|n| n.to_le_bytes()).collect();
     let key = memory_key(&signal.id);
     let tags = if signal.origin_tainted { "evolution,tainted" } else { "evolution" };
-    if let Some(id) = store.kv_get(&key).and_then(|s| s.parse::<i64>().ok()) {
+    let saved = store.kv_get(&key);
+    if saved.as_deref() == Some("forgotten") {
+        return Ok(());
+    }
+    if let Some(id) = saved.and_then(|s| s.parse::<i64>().ok()) {
         store.update_memory(id, &content, tags, 0.4, Some(&bytes), false, crate::embed::HASH_TAG)?;
         return Ok(());
     }

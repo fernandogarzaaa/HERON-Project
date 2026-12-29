@@ -164,7 +164,8 @@ fn item(store: &Store, runs: &[Ended], rows: &[AuditEntry]) -> Value {
 /// None when it said nothing, or that there was nothing to say: words from another turn would be
 /// about other work.
 fn last_words(store: &Store, run: &Ended) -> Option<String> {
-    let messages = store.messages_between(&run.session, run.started, run.ended).ok()?;
+    let mut messages = store.messages_between(&run.session, run.started, run.ended).ok()?;
+    store.memory_mask(&run.session).ok()?.filter_history(&mut messages);
     let text = messages.iter().rev().find(|m| m.role == "assistant" && !m.text().trim().is_empty())?.text();
     // Before it is cut, so that no half of a secret is left at the end.
     let (text, _) = crate::hidden_text::strip(text);

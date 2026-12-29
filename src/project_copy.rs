@@ -474,7 +474,7 @@ impl ProjectCopy {
         })
     }
 
-    fn head(&self) -> Result<String> {
+    pub(crate) fn head(&self) -> Result<String> {
         self.git_text(&["rev-parse", "--verify", &format!("{}^{{commit}}", self.branch_ref())])
     }
 

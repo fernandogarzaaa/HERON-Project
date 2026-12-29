@@ -19,7 +19,7 @@ const EVERY_OCCURRENCE_DAYS: i64 = 35;
 const AHEAD_DAYS: i64 = 120;
 const BACK_DAYS: i64 = 7;
 /// The most events one feed gives.
-const MOST_EVENTS: usize = 5000;
+pub(super) const MOST_EVENTS: usize = 5000;
 /// The most days one rule is followed for. A rule older than this many days shows nothing new.
 const MOST_DAYS: i64 = 366 * 60;
 /// The most days all the rules of one feed are followed for together. A feed that needs more
@@ -270,7 +270,10 @@ pub(super) fn parse(feed: &str, now: i64) -> Vec<Event> {
             continue;
         }
         if line == "END:VEVENT" {
-            raws.extend(cur.take().filter(|e| e.start.is_some() && (!e.title.is_empty() || e.cancelled)));
+            raws.extend(cur.take().filter(|e| {
+                (e.start.is_some() && !e.title.is_empty() && !e.cancelled)
+                    || (e.cancelled && !e.uid.is_empty() && e.replaces.is_some())
+            }));
             continue;
         }
         let Some(e) = cur.as_mut() else { continue };
@@ -306,7 +309,7 @@ pub(super) fn parse(feed: &str, now: i64) -> Vec<Event> {
             Some(at) => format!("{} ({}, time zone unknown)", e.title, at.format("%H:%M")),
             None => e.title.clone(),
         };
-        let one = |moment: i64, repeats: &str| Event { uid: e.uid.clone(), title: title.clone(), start: moment, end: length.map(|l| moment + l), all_day: start.all_day, location: e.location.clone(), repeats: repeats.to_string(), organizer: e.organizer.clone(), attendees: e.attendees.clone() };
+        let one = |moment: i64, repeats: &str| Event { uid: e.uid.clone(), occurrence: e.replaces.or_else(|| (!repeats.is_empty()).then_some(moment)), title: title.clone(), start: moment, end: length.map(|l| moment + l), all_day: start.all_day, location: e.location.clone(), repeats: repeats.to_string(), organizer: e.organizer.clone(), attendees: e.attendees.clone() };
         match rule(&e.rule, start.zone).filter(|_| e.replaces.is_none()) {
             Some(r) => {
                 let mut without: HashSet<i64> = e.without.iter().copied().collect();

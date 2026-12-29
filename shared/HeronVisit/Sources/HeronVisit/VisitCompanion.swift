@@ -124,6 +124,7 @@ final class VisitCompanion {
             custom.insert(accessory)
         }
         let outfit = OfficeColor.named(look.outfit)
+        RealityAccessories.details(look, head: head, torso: clothes, body: body)
         let anchors = body.binding
         if look.hat != "none", !custom.contains(.cowboy) {
             let hat = RealityAccessories.hat(look.hat, outfit: outfit)

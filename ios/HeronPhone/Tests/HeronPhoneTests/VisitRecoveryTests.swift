@@ -208,7 +208,13 @@ actor VisitTestLink: HeronLink {
     func before(_ request: Request, _ action: @escaping @Sendable () async -> Void) { pending[request] = action }
     func fail(_ request: Request, _ error: LinkError) { failures[request] = error }
     func setRecord(_ next: VisitRecord) { record = next }
-    func setLook(_ look: AgentLook) { clothes["heron"] = look }
+    private var completed: Finished?
+    func setFinished(_ jobs: Finished) { completed = jobs }
+    func finished() async throws -> Finished {
+        guard let completed else { throw LinkError.unreachable }
+        return completed
+    }
+    func setLook(_ look: AgentLook, agent: String = "heron") { clothes[agent] = look }
     private func reply(_ request: Request) async throws {
         let failure = failures.removeValue(forKey: request)
         if let action = pending.removeValue(forKey: request) { await action() }
@@ -220,6 +226,16 @@ actor VisitTestLink: HeronLink {
         try await reply(.visit)
         return snapshot
     }
+    func replaceFinish(expected: PBRFinish, next: PBRFinish) async throws -> VisitRecord {
+        var attempt = record
+        attempt.finish = next
+        records.append(attempt)
+        try await reply(.save)
+        guard record.finish == expected else { throw LinkError.changed }
+        record.finish = next
+        return record
+    }
+
     func keepVisit(_ next: VisitRecord) async throws -> VisitRecord {
         records.append(next)
         try await reply(.save)
@@ -230,6 +246,13 @@ actor VisitTestLink: HeronLink {
         let snapshot = clothes
         try await reply(.looks)
         return snapshot
+    }
+    func wearCreator(_ look: AgentLook, agent: String, expected: AgentLook) async throws -> AgentLook {
+        outfits.append(look)
+        try await reply(.wear)
+        guard clothes[agent] == expected else { throw LinkError.changed }
+        clothes[agent] = look
+        return look
     }
     func wear(_ look: AgentLook, agent: String) async throws {
         outfits.append(look)

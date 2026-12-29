@@ -67,6 +67,20 @@ struct SettingsMirrorTests {
         #expect(other.monthEstimate == "Cost unknown")
     }
 
+    @Test func decodesTheReplacementModelAndItsLocalRate() throws {
+        let json = """
+        {"today":0,"month":0,"model_changes":[{"requested":"first","reported":"second","billable":"second",
+         "input_per_million":3,"output_per_million":9,"owner_price":true}]}
+        """
+        let spending = try Wire.decode(ComputerSettings.Usage.Spending.self, Data(json.utf8))
+        let change = try #require(spending.modelChanges?.first)
+        #expect(change.summary.contains("first"))
+        #expect(change.summary.contains("second"))
+        #expect(change.quote.contains("US$3"))
+        #expect(change.quote.contains("US$9"))
+        #expect(change.ownerPrice)
+    }
+
     @Test func aSubcentLimitIsNeverPresentedAsZero() {
         typealias Spending = ComputerSettings.Usage.Spending
         #expect(Spending.currency(0.004) == "Less than one US cent")

@@ -2081,7 +2081,21 @@ impl App {
     /// A refusal that is waiting for approval counts as done. `run` is the job's `job_runs` row,
     /// when it has one; all of the job's work runs inside its run frame.
     async fn run_job(&self, job: &crate::store::Schedule, run: Option<i64>, event: Option<String>, attended: bool) -> RunStatus {
-        crate::spend_guardrails::as_routine(format!("schedule:{}", job.id), self.run_job_scoped(job, run, event, attended)).await
+        let mut privacy = job.model_policy.max(crate::model_policy::ModelPolicy::schedule(&self.store, job.id));
+        let mut event = event;
+        let context = crate::job_opts::JobOpts::from_stored(&job.workflow).context_from;
+        if let Some(source) = context.filter(|id| *id != job.id).and_then(|id| self.store.get_schedule(id)) {
+            if let Some(earlier) = source.last_result {
+                privacy = privacy.max(source.model_policy).max(source.result_model_policy);
+                let block = crate::util::wrap_untrusted("earlier-job", &earlier);
+                event = Some(match event {
+                    Some(have) => format!("{have}\n\n{block}"),
+                    None => block,
+                });
+            }
+        }
+        let work = crate::spend_guardrails::as_routine(format!("schedule:{}", job.id), self.run_job_scoped(job, run, event, attended));
+        privacy.scope(work).await
     }
 
     async fn run_job_scoped(&self, job: &crate::store::Schedule, run: Option<i64>, event: Option<String>, attended: bool) -> RunStatus {
@@ -2135,16 +2149,6 @@ impl App {
             if crate::job_opts::check_model_pin(&pin).is_ok() {
                 agent.cfg = std::sync::Arc::new(crate::job_opts::apply_pin(&agent.cfg, &pin));
                 agent.model_pin = Some(pin);
-            }
-        }
-        let mut event = event;
-        if let Some(source) = opts.context_from.filter(|id| *id != job.id) {
-            if let Some(earlier) = self.store.get_schedule(source).and_then(|s| s.last_result) {
-                let block = crate::util::wrap_untrusted("earlier-job", &earlier);
-                event = Some(match event {
-                    Some(have) => format!("{have}\n\n{block}"),
-                    None => block,
-                });
             }
         }
         if crate::job_opts::runs_as_automation(&job.workflow) {
@@ -2437,9 +2441,11 @@ impl App {
     /// [`App::run_parked`], when the request still has the card (`ParkedApproval::card`) that was allowed,
     /// for a yes that may have come from another device.
     pub async fn run_parked_as_shown(&self, id: i64, card: Option<&str>, by: By) -> Result<String> {
-        let folder = self.store.get_approval(id).and_then(|a| self.folder_for(&a.session_id).ok()).unwrap_or_else(|| self.workspace.clone());
+        let approval = self.store.get_approval(id);
+        let privacy = approval.as_ref().map(|a| crate::model_policy::ModelPolicy::session(&self.store, &a.session_id)).unwrap_or_default();
+        let folder = approval.and_then(|a| self.folder_for(&a.session_id).ok()).unwrap_or_else(|| self.workspace.clone());
         let frame = crate::agent::RunFrame::new(crate::journal::parked_run_id(id), folder, self.store.clone(), crate::agent::null_sink());
-        crate::agent::in_run(frame, self.carry_out_parked(id, card, by)).await
+        privacy.scope(crate::agent::in_run(frame, self.carry_out_parked(id, card, by))).await
     }
 
     async fn carry_out_parked(&self, id: i64, card: Option<&str>, by: By) -> Result<String> {

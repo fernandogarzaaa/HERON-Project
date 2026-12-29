@@ -6,6 +6,9 @@ import HeronCore
 /// Local agent-run debugger: recorded runs, step timeline, span waterfall, replay, OTLP export, and eval inspection.
 struct DebuggerView: View {
     @Bindable var model: AppModel
+    @State private var comparingModels = false
+    @State private var caseRun: DebuggerRunTrace?
+    @State private var handoffRun: DebuggerRunTrace?
     @Environment(\.heronTheme) private var theme
 
     private var store: DebuggerStore { model.debugger }
@@ -66,6 +69,17 @@ struct DebuggerView: View {
         if let run = store.selectedRun {
             VStack(alignment: .leading, spacing: Spacing.s4) {
                 DebuggerRunHeader(run: run)
+                ModelBillView(run: run)
+                HStack {
+                    Button("Regression cases…") { caseRun = run }
+                    Button("Prepare handoff…") { handoffRun = run }
+                }
+                .sheet(item: $caseRun) { selected in
+                    RegressionCaseSheet(store: store, runID: selected.id)
+                }
+                .sheet(item: $handoffRun) { selected in
+                    RunHandoffSheet(run: selected, client: model.client).id(selected.id)
+                }
                 DebuggerExportBar(store: store)
                 DebuggerComparisonView(store: store)
                 Picker("Inspector", selection: Bindable(store).inspectorPane) {
@@ -98,6 +112,8 @@ struct DebuggerView: View {
         }
         HSplit(leading: { evalList }, trailing: {
             VStack(alignment: .leading, spacing: Spacing.s4) {
+                Button("Compare models…") { comparingModels = true }
+                    .sheet(isPresented: $comparingModels) { ModelTrialSheet(client: model.client) }
                 DebuggerCalibrationView(store: store)
                 evalInspector
             }

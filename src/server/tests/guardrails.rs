@@ -203,17 +203,45 @@ async fn save_run_as_skill_and_export_round_trip() {
 }
 
 #[tokio::test]
-async fn a_live_routine_run_records_spend_against_that_routine() {
+async fn demo_routines_never_record_a_paid_event() {
     let h = harness(scripted(vec![Message::assistant("Reminder: stretch.")]), true, |_| {}).await;
+    h.app.store.add_schedule("stretch", "", "remind me to stretch", 1, "").unwrap();
+    assert_eq!(h.app.run_due_schedules().await, 1);
+    assert_eq!(crate::spend_guardrails::report(&h.app.store).unwrap().utc.calls, 0);
+    assert_eq!(h.app.store.spending_total("").unwrap(), (0.0, 0));
+}
+
+#[tokio::test]
+async fn a_live_routine_run_records_spend_against_that_routine() {
+    struct MeteredReminder;
+    #[async_trait]
+    impl Llm for MeteredReminder {
+        async fn chat(&self, _: ChatRequest, _: DeltaFn<'_>) -> anyhow::Result<ChatResponse> {
+            Ok(ChatResponse {
+                message: Message::assistant("Reminder: stretch."),
+                model: "reminder".into(),
+                usage: crate::llm::Usage { prompt_tokens: 100, completion_tokens: 50, ..Default::default() },
+            })
+        }
+        fn audit_identity(&self) -> (String, String) {
+            ("anthropic:reminder.invalid".into(), String::new())
+        }
+        fn billed_model(&self) -> Option<&str> { Some("reminder") }
+    }
+    let h = harness(Arc::new(MeteredReminder), true, |cfg| cfg.llm.model = "reminder".into()).await;
+    let prices = json!({"prices":{"reminder":{"input":1,"output":2}}});
+    crate::spending::change(&h.app.store, serde_json::from_value(prices).unwrap()).unwrap();
     let id = h.app.store.add_schedule("stretch", "", "remind me to stretch", 1, "").unwrap();
     assert_eq!(h.app.run_due_schedules().await, 1);
     let report = crate::spend_guardrails::report(&h.app.store).unwrap();
     let routine = format!("schedule:{id}");
-    assert!(report.by_routine.iter().any(|row| row.id == routine && row.calls >= 1), "{report:?}");
+    let usage = report.by_routine.iter().find(|row| row.id == routine).expect("scheduled usage");
+    assert_eq!((usage.calls, usage.tokens, usage.unpriced_calls, usage.usd), (1, 150, 0, 0.0002));
+    assert_eq!(h.app.store.spending_total("").unwrap(), (0.0002, 0));
     let stored: i64 = h
         .app
         .store
         .with_conn(|conn| Ok(conn.query_row("SELECT COUNT(*) FROM spend_events WHERE routine_id=?", [&routine], |r| r.get(0))? ))
         .unwrap();
-    assert!(stored >= 1, "routine_id {routine} missing from spend_events");
+    assert_eq!(stored, 1, "routine_id {routine} must be charged exactly once");
 }

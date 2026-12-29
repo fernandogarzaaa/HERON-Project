@@ -4,6 +4,13 @@ import XCTest
 @testable import HeronPhone
 
 final class VisitIntentTests: VisitPhoneTestCase {
+    func testConditionalFinishCannotBeDecodedAsAnUnconditionalSave() throws {
+        let data = try ComputerLink.finishBody(expected: .satin, next: .glass)
+        let fields = try JSONDecoder().decode([String: [String: String]].self, from: data)
+        XCTAssertEqual(fields, ["replaceFinish": ["expected": "satin", "next": "glass"]])
+        XCTAssertThrowsError(try JSONDecoder().decode(ComputerLink.VisitHome.self, from: data))
+    }
+
     func testTravelAndFinishSendOnlyTheirIntentBesideACompleteVisit() throws {
         let record = VisitRecord(visit: deck, finish: .ceramic, care: VisitCare(lastFedAt: 3, favoriteTreat: "berry-tart", fedCount: 4))
         let intents: [(VisitChange?, String?)] = [(.travel, "travel"), (.finish, "finish"), (nil, nil)]
@@ -32,6 +39,246 @@ final class VisitIntentTests: VisitPhoneTestCase {
                 XCTAssertNotEqual(status, 401)
             }
         }
+    }
+
+    func testAComputerFinishChangeDuringSaveKeepsTheWinningVisit() async throws {
+        let model = phone()
+        let remote = VisitRecord(visit: loft, finish: .wood, care: VisitCare(lastFedAt: 1, favoriteTreat: "golden-fish", fedCount: 1))
+        await link.before(.save) { [link] in await link.setRecord(remote) }
+        let kept = await model.keepWardrobe(StageWardrobe(finish: .glass), from: model.visitWardrobe)
+        XCTAssertFalse(kept)
+        XCTAssertNotNil(model.problem)
+        XCTAssertEqual(model.visitRecord, remote)
+        XCTAssertEqual(phone().visitRecord, remote)
+        let after = try await link.visit()
+        XCTAssertEqual(after, remote)
+        let reviewed = await model.keepWardrobe(StageWardrobe(finish: .glass), from: model.visitWardrobe)
+        XCTAssertTrue(reviewed)
+        XCTAssertEqual(model.visitRecord.care, remote.care)
+        XCTAssertEqual(model.visitRecord.visit, loft)
+        XCTAssertNil(model.problem)
+    }
+
+    func testOfflineFinishKeepsTheObservedValueAcrossReopeningAndRefresh() async throws {
+        let model = phone()
+        await link.fail(.save, .unreachable)
+        let queued = await model.keepWardrobe(StageWardrobe(finish: .matte), from: model.visitWardrobe)
+        XCTAssertFalse(queued)
+        let remote = VisitRecord(visit: deck, finish: .wood)
+        await link.setRecord(remote)
+        let reopened = phone()
+        await reopened.pullVisit()
+        let draft = try XCTUnwrap(reopened.visitRetry.wardrobe(over: reopened.visitWardrobe))
+        XCTAssertEqual(draft.finish, .matte)
+        let saved = await reopened.keepWardrobe(draft, from: reopened.visitWardrobe)
+        XCTAssertFalse(saved)
+        XCTAssertNotNil(reopened.problem)
+        let after = try await link.visit()
+        XCTAssertEqual(after, remote)
+        XCTAssertEqual(phone().visitRecord, remote)
+    }
+
+    func testOfflineLookAlsoKeepsTheOriginalFinishWhenRetried() async throws {
+        let model = phone()
+        var draft = model.visitWardrobe
+        draft.look.hat = "flower"
+        draft.finish = .wood
+        await link.fail(.wear, .unreachable)
+        let saved = await model.keepWardrobe(draft, from: model.visitWardrobe)
+        XCTAssertFalse(saved)
+        let remote = VisitRecord(visit: loft, finish: .ceramic)
+        await link.setRecord(remote)
+        let reopened = phone()
+        let pending = try XCTUnwrap(reopened.visitRetry.wardrobe(over: reopened.visitWardrobe))
+        let kept = await reopened.keepWardrobe(pending, from: reopened.visitWardrobe)
+        XCTAssertFalse(kept)
+        XCTAssertEqual(reopened.visitRecord, remote)
+        let after = try await link.visit()
+        XCTAssertEqual(after, remote)
+        XCTAssertNil(reopened.visitRetry.outfit)
+        XCTAssertEqual(reopened.visitWardrobe.look, draft.look)
+    }
+
+    func testLegacyFinishWithoutAnOriginalCannotReplaceTheMacFinish() async throws {
+        var pending = VisitRetry()
+        pending.finish = .glass
+        pending.save(mac.id, settings: settings)
+        VisitStore.saveWardrobe(StageWardrobe(finish: .glass), computer: mac.id, settings: settings)
+        let remote = VisitRecord(visit: loft, finish: .wood)
+        await link.setRecord(remote)
+        let reopened = phone()
+        let draft = try XCTUnwrap(reopened.visitRetry.wardrobe(over: reopened.visitWardrobe))
+        let saved = await reopened.keepWardrobe(draft, from: reopened.visitWardrobe)
+        XCTAssertFalse(saved)
+        XCTAssertEqual(reopened.visitRecord, remote)
+        let after = try await link.visit()
+        XCTAssertEqual(after, remote)
+    }
+
+    func testLostFinishReplyReadsBackTheConfirmedVisitAfterAConflict() async {
+        let model = phone()
+        let remote = VisitRecord(visit: deck, finish: .wood)
+        await link.before(.save) { [link] in await link.setRecord(remote) }
+        await link.fail(.save, .unreachable)
+        let queued = await model.keepWardrobe(StageWardrobe(finish: .wood), from: model.visitWardrobe)
+        XCTAssertFalse(queued)
+        let reopened = phone()
+        await link.fail(.save, .changed)
+        let kept = await reopened.keepWardrobe(StageWardrobe(finish: .wood), from: reopened.visitWardrobe)
+        XCTAssertTrue(kept)
+        XCTAssertNil(reopened.problem)
+        XCTAssertNil(phone().visitRetry.finish)
+        XCTAssertEqual(reopened.visitRecord, remote)
+        let attempts = await link.records
+        XCTAssertEqual(attempts.count, 2)
+    }
+
+    func testAnOldComputerCannotDowngradeAConditionalFinishSave() async throws {
+        let model = phone()
+        await link.fail(.save, .tooOld)
+        let kept = await model.keepWardrobe(StageWardrobe(finish: .wood), from: model.visitWardrobe)
+        XCTAssertFalse(kept)
+        XCTAssertNotNil(model.problem)
+        XCTAssertEqual(model.visitWardrobe.finish, .satin)
+        let after = try await link.visit()
+        XCTAssertEqual(after.finish, .satin)
+        let attempts = await link.records
+        XCTAssertEqual(attempts.count, 1)
+    }
+
+    func testVisitConflictIsTypedForFinishReconciliation() throws {
+        let url = try XCTUnwrap(URL(string: "https://computer.invalid/api/visit"))
+        let response = try XCTUnwrap(HTTPURLResponse(url: url, statusCode: 409, httpVersion: nil, headerFields: nil))
+        XCTAssertThrowsError(try ComputerLink.check(response, Data())) { error in
+            XCTAssertEqual(error as? LinkError, .changed)
+        }
+    }
+
+    func testDressUpStopsWhenTheComputerChangesTheCharacterDuringSave() async {
+        let model = phone()
+        var draft = model.visitWardrobe
+        draft.look.hat = "graduate"
+        draft.finish = .glass
+        var remote = AgentLook()
+        remote.mark = "leaf"
+        await link.before(.wear) { [link, remote] in await link.setLook(remote) }
+        let saved = await model.keepWardrobe(draft, from: model.visitWardrobe)
+        XCTAssertFalse(saved)
+        XCTAssertNotNil(model.problem)
+        XCTAssertEqual(model.visitWardrobe.look, remote)
+        XCTAssertEqual(phone().visitWardrobe.look, remote)
+        let computer = try? await link.looks()
+        XCTAssertEqual(computer?["heron"], remote)
+        let visits = await link.records
+        XCTAssertTrue(visits.isEmpty)
+        var reviewed = model.visitWardrobe
+        reviewed.look.hat = "graduate"
+        let again = await model.keepWardrobe(reviewed, from: model.visitWardrobe)
+        XCTAssertTrue(again)
+        XCTAssertEqual(model.visitWardrobe, reviewed)
+        XCTAssertNil(model.problem)
+    }
+
+    func testOfflineOutfitKeepsItsOriginalAcrossReopeningAndRefresh() async throws {
+        let model = phone()
+        let original = model.visitWardrobe
+        var local = original
+        local.look.hat = "crown"
+        await link.fail(.wear, .unreachable)
+        let queued = await model.keepWardrobe(local, from: original)
+        XCTAssertFalse(queued)
+        var remote = original.look
+        remote.build = "tall"
+        remote.face = "freckles"
+        await link.setLook(remote)
+        let reopened = phone()
+        await reopened.take(HeronEvent("visit_changed"))
+        XCTAssertEqual(reopened.visitWardrobe.look, remote)
+        let draft = try XCTUnwrap(reopened.visitRetry.wardrobe(over: reopened.visitWardrobe))
+        XCTAssertEqual(draft, local)
+        let kept = await reopened.keepWardrobe(draft, from: reopened.visitWardrobe)
+        XCTAssertFalse(kept)
+        let computer = try await link.looks()
+        XCTAssertEqual(computer["heron"], remote)
+        XCTAssertEqual(phone().visitWardrobe.look, remote)
+        XCTAssertNotNil(reopened.problem)
+        XCTAssertEqual(reopened.visitRetry.wardrobe(over: reopened.visitWardrobe), local)
+        let discard = await reopened.keepWardrobe(reopened.visitWardrobe, from: reopened.visitWardrobe)
+        XCTAssertTrue(discard)
+        XCTAssertNil(phone().visitRetry.wardrobe(over: StageWardrobe()))
+    }
+
+    func testLegacyRetryWithoutAnOriginalCannotRewriteTheMacLook() async {
+        var pending = VisitRetry()
+        var old = StageWardrobe()
+        old.look.glasses = "shades"
+        pending.outfit = old
+        pending.save(mac.id, settings: settings)
+        VisitStore.saveWardrobe(old, computer: mac.id, settings: settings)
+        var remote = AgentLook()
+        remote.hat = "wizard"
+        await link.setLook(remote)
+        let reopened = phone()
+        let kept = await reopened.keepWardrobe(old, from: reopened.visitWardrobe)
+        XCTAssertFalse(kept)
+        let after = try? await link.looks()
+        XCTAssertEqual(after?["heron"], remote)
+        XCTAssertEqual(reopened.visitWardrobe.look, remote)
+    }
+
+    func testLostDressReplyAcceptsAnAlreadyConfirmedLookBeforeSavingFinish() async throws {
+        let model = phone()
+        var local = model.visitWardrobe
+        local.look.glasses = "round"
+        local.finish = .ceramic
+        await link.before(.wear) { [link, local] in await link.setLook(local.look) }
+        await link.fail(.wear, .unreachable)
+        let queued = await model.keepWardrobe(local, from: model.visitWardrobe)
+        XCTAssertFalse(queued)
+        let reopened = phone()
+        let retry = try XCTUnwrap(reopened.visitRetry.wardrobe(over: reopened.visitWardrobe))
+        await link.fail(.wear, .changed)
+        let kept = await reopened.keepWardrobe(retry, from: reopened.visitWardrobe)
+        XCTAssertTrue(kept)
+        XCTAssertNil(reopened.problem)
+        XCTAssertNil(reopened.visitRetry.wardrobe(over: reopened.visitWardrobe))
+        let records = await link.records
+        XCTAssertEqual(records.map(\.finish), [.ceramic])
+        XCTAssertEqual(reopened.visitWardrobe, local)
+    }
+
+    func testAnOfflineRetryWithoutARefreshCanStillSaveTheOutfitAfterRelaunch() async throws {
+        let model = phone()
+        var draft = model.visitWardrobe
+        draft.look.hat = "chef"
+        await link.fail(.wear, .unreachable)
+        let queued = await model.keepWardrobe(draft, from: model.visitWardrobe)
+        XCTAssertFalse(queued)
+        let reopened = phone()
+        let pending = try XCTUnwrap(reopened.visitRetry.wardrobe(over: reopened.visitWardrobe))
+        let kept = await reopened.keepWardrobe(pending, from: reopened.visitWardrobe)
+        XCTAssertTrue(kept)
+        XCTAssertNil(phone().visitRetry.outfit)
+        let saved = try await link.looks()
+        XCTAssertEqual(saved["heron"], draft.look)
+    }
+
+    func testOldComputerCannotDowngradeAConditionalOutfitSave() async throws {
+        let model = phone()
+        var draft = model.visitWardrobe
+        draft.look.hat = "chef"
+        await link.fail(.wear, .tooOld)
+        let conditional = await model.keepWardrobe(draft, from: model.visitWardrobe)
+        XCTAssertFalse(conditional)
+        XCTAssertNotNil(model.problem)
+        XCTAssertEqual(model.visitWardrobe, StageWardrobe())
+        XCTAssertNil(model.visitRetry.outfit)
+        let before = try await link.looks()
+        XCTAssertEqual(before["heron"], AgentLook())
+        let legacy = await model.wear(draft.look, agent: "heron")
+        XCTAssertTrue(legacy)
+        let after = try await link.looks()
+        XCTAssertEqual(after["heron"], draft.look)
     }
 
     func testTravelPreservesALaterMacFinishAndFeedAndStayingTwiceSavesOnce() async {

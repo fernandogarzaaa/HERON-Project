@@ -200,8 +200,11 @@ public final class AppModel {
     public var coreStatus: CoreStatus = .running {
         didSet {
             switch coreStatus {
-            case .stopped, .restarted: practice.suspend()
-            case .starting, .upgrading, .running: break
+            case .stopped, .restarted:
+                practice.suspend()
+                plugins.invalidate()
+            case .starting: plugins.invalidate()
+            case .upgrading, .running: break
             }
         }
     }
@@ -306,7 +309,7 @@ public final class AppModel {
         }, activityChanged: { [weak voice] room in
             voice?.watchPracticeStart(room)
             desk.talkOpened(room.isActive)
-        }) { try await client.practice($0) }
+        }, shortcut: PracticeShortcut(settings: preferences.defaults, owner: "thisMac")) { try await client.practice($0) }
         self.urlOpener = urlOpener
         settings = SettingsStore(client: client)
         keepWorking = KeepWorkingStore(client: client, system: keepWorkingSystem)
@@ -356,7 +359,7 @@ public final class AppModel {
             case .resume(let id): try await client.setOrganismPaused(id, false)
             }
         }
-        incoming.isTalking = { [weak self] in self.map { $0.voice.microphoneIsOn || $0.call.isOn || $0.call.isConnecting || $0.practice.isActive } ?? false }
+        incoming.isTalking = { [weak self] in self.map { $0.voice.microphoneIsOn || $0.voice.isPracticing || $0.call.isOn || $0.call.isConnecting || $0.practice.isActive } ?? false }
         incoming.onAnswer = { [weak self] answered in await self?.pickedUp(answered) }
         voice.practiceActive = { [weak practice] in practice?.isActive == true }
         voice.playback = voiceOut
@@ -668,6 +671,7 @@ public final class AppModel {
     /// The core runs, or runs again. An app that opened without it now shows what it would have shown.
     public func coreAnswers() async {
         if startUnread { await refreshState() }
+        if selection == .plugins { await plugins.refreshVisible() }
     }
 
     public func startEvents() {
@@ -705,6 +709,7 @@ public final class AppModel {
         if case .notification(let title, let body, let kind, _, let suggestion) = event.kind {
             postNotification(seq: event.seq, title: title, body: body, suggestion: suggestion)
             if kind == "suggestion" { Task { await inbox.loadSuggestions(); await refreshState() } }
+            if kind == "connector_month", selection == .plugins { Task { await plugins.refreshVisible() } }
             return
         }
         // What the core says about the desk, and what Heron should say unasked, belong to no conversation and no avatar state.
@@ -769,6 +774,7 @@ public final class AppModel {
             link.resynchronized()
             Task { await incoming.catchUp() }
             Task { await resynchronize() }
+            if selection == .plugins { Task { await plugins.refreshVisible() } }
             Task { await refreshOffice() }
         case .runEnd, .approvalParked:
             chat.handle(event)
@@ -999,6 +1005,14 @@ public final class AppModel {
 
     // MARK: Actions
 
+    @discardableResult
+    public func requestPracticeShortcut() -> Bool {
+        guard !link.isLocked, (!hasBootstrapped || !showsSetup), !showsRiskNoticeSheet, !incoming.isTalking(),
+              incoming.ringing == nil, practice.requestShortcut() else { return false }
+        selection = .practice
+        return true
+    }
+
     public func go(_ destination: Destination) {
         guard !practice.isActive else { return }
         selection = destination
@@ -1127,6 +1141,7 @@ public final class AppModel {
             events: summary.events.map(\.title),
             tasks: summary.dueTasks.map(\.title),
             mail: summary.newMail,
+            mailPending: !summary.mailProgress.isEmpty,
             waiting: summary.waiting + live
         )
         guard !incoming.isTalking() else {
@@ -1214,8 +1229,8 @@ public final class AppModel {
     }
 
     /// Jobs › Start: opens the conversation the job is in. False when it did not start.
-    public func startJob(_ row: SharedRow, values: [String: String]) async -> Bool {
-        guard let id = await jobs.run(row, values: values) else { return false }
+    public func startJob(_ row: SharedRow, values: [String: String], policy: JobModelPolicy? = nil) async -> Bool {
+        guard let id = await jobs.run(row, values: values, policy: policy) else { return false }
         await openTeam(id)
         return true
     }

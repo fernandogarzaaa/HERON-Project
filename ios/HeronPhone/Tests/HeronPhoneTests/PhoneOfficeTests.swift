@@ -161,6 +161,97 @@ final class PhoneOfficeTests: VisitPhoneTestCase {
         XCTAssertEqual(timer.lastSnapshot.waiting, 0)
     }
 
+    func testJobsOpensTheSelectedQuestionFirstWithoutChangingTheQueueOrPermissions() async {
+        let office = OfficeLink()
+        let model = await connected(office)
+        defer { model.pause() }
+        let first = Need(kind: .live("8"), tool: "write_file", summary: "Change", sessionId: "a", phoneMayAllow: true)
+        let other = Need(kind: .live("9"), tool: "read", summary: "Another bot", sessionId: "b", phoneMayAllow: false)
+        let signed = Need(kind: .live("10"), tool: "shell", summary: "Change", tainted: true, sessionId: "a",
+                          phoneMayAllow: false, phoneMaySign: true)
+        var selected = Need(kind: .parked(8), tool: "propose_team_bot", summary: "Change", sessionId: "a", phoneMayAllow: false)
+        selected.card = "exact-card"
+        let all = [first, other, signed, selected]
+        await office.update(all)
+        await model.loadNeeds()
+        let request = model.jobQuestion(selected)
+        let opened = await model.checkJobQuestion(request)
+        XCTAssertTrue(opened)
+        XCTAssertEqual(request.agent, "reed")
+        XCTAssertEqual(model.questions(of: request.agent, first: request.need), [selected, first, signed])
+        XCTAssertEqual(model.questions(of: "reed", first: nil), [first, signed, selected])
+        XCTAssertNil(model.questions(of: "heron", first: selected))
+        XCTAssertEqual(model.needs, all)
+        XCTAssertEqual(model.focusWaiting, 4)
+        XCTAssertEqual(timer.lastSnapshot.waiting, 4)
+        XCTAssertFalse(request.need.phoneMayAllow)
+        XCTAssertFalse(request.need.phoneMaySign)
+        XCTAssertTrue(model.answering.isEmpty)
+        XCTAssertNil(model.askedFor)
+    }
+
+    func testJobsCannotSubstituteAnUpdatedOrExpiredQuestion() async {
+        let office = OfficeLink()
+        let model = await connected(office)
+        defer { model.pause() }
+        let first = Need(kind: .live("a"), tool: "read", summary: "Another question", sessionId: "a", phoneMayAllow: false)
+        var selected = Need(kind: .parked(3), tool: "shell", summary: "Change", sessionId: "a", phoneMayAllow: false)
+        selected.card = "shown"
+        await office.update([first, selected])
+        await model.loadNeeds()
+        let request = model.jobQuestion(selected)
+        var changed = selected
+        changed.phoneMayAllow = true
+        await office.update([first, changed])
+        let newPermission = await model.checkJobQuestion(request)
+        XCTAssertFalse(newPermission)
+        XCTAssertNil(model.questions(of: "reed", first: selected))
+        XCTAssertTrue(model.answering.isEmpty)
+        model.problem = nil
+        changed = selected
+        changed.card = "replacement"
+        await office.update([first, changed])
+        let replaced = await model.checkJobQuestion(request)
+        XCTAssertFalse(replaced)
+        XCTAssertNotNil(model.problem)
+        XCTAssertNil(model.questions(of: "reed", first: selected))
+        XCTAssertEqual(model.needs, [first, changed])
+        model.problem = nil
+        let updated = model.jobQuestion(changed)
+        await office.update([first])
+        let expired = await model.checkJobQuestion(updated)
+        XCTAssertFalse(expired)
+        XCTAssertNotNil(model.problem)
+        XCTAssertNil(model.questions(of: "reed", first: changed))
+        XCTAssertEqual(model.needs, [first])
+        XCTAssertEqual(timer.lastSnapshot.waiting, 1)
+        XCTAssertTrue(model.answering.isEmpty)
+    }
+
+    func testJobsRequiresAFreshQuestionFromTheSameComputer() async {
+        let office = OfficeLink()
+        let model = await connected(office)
+        defer { model.pause() }
+        let waiting = Need(kind: .live("1"), tool: "read", summary: "Folder", sessionId: "a", phoneMayAllow: false)
+        await office.update([waiting])
+        await model.loadNeeds()
+        let request = model.jobQuestion(waiting)
+        await office.update(nil)
+        let cached = await model.checkJobQuestion(request)
+        XCTAssertFalse(cached)
+        XCTAssertNotNil(model.problem)
+        XCTAssertEqual(model.needs, [waiting])
+        model.problem = nil
+        await office.update([waiting])
+        await office.duringNeeds { model.choose(PhoneModel.demoID) }
+        let switched = await model.checkJobQuestion(request)
+        XCTAssertFalse(switched)
+        XCTAssertEqual(model.chosen, PhoneModel.demoID)
+        XCTAssertTrue(model.needs.isEmpty)
+        XCTAssertTrue(model.answering.isEmpty)
+        XCTAssertNil(model.problem)
+    }
+
     func testAComputerSwitchDuringTheBriefingDropsTheOldWordsAndInbox() async {
         let office = OfficeLink()
         let model = await connected(office)
@@ -236,8 +327,13 @@ private actor OfficeLink: HeronLink {
         await callback?()
         return Transcript(id: id, title: "", messages: [], busy: false, team: false)
     }
-    func needs() throws -> [Need] {
+    private var onNeeds: (@MainActor @Sendable () -> Void)?
+    func duringNeeds(_ action: @escaping @MainActor @Sendable () -> Void) { onNeeds = action }
+    func needs() async throws -> [Need] {
         guard let questions else { throw LinkError.unreachable }
+        let action = onNeeds
+        onNeeds = nil
+        await action?()
         return questions
     }
     func answer(_ need: Need, allow: Bool) { XCTFail("Opening an inbox cannot answer a request") }

@@ -255,6 +255,7 @@ fn cache_count(value: &Value) -> usize {
 
 pub struct AnthropicLlm {
     client: LazyClient,
+    use_for: super::retry::ModelUse,
     base_url: String,
     cfg: Config,
     api_key: std::sync::OnceLock<Option<String>>,
@@ -266,18 +267,22 @@ pub struct AnthropicLlm {
 
 impl AnthropicLlm {
     pub fn from_config(cfg: &Config) -> Result<Self> {
+        Self::configured(cfg, super::retry::ModelUse::Standard)
+    }
+
+    pub(super) fn configured(cfg: &Config, use_for: super::retry::ModelUse) -> Result<Self> {
         let cfg = prepare(cfg);
-        let client = super::retry::model_client(cfg.llm.request_timeout_secs);
+        let client = super::retry::model_client(cfg.llm.request_timeout_secs, &cfg.llm.base_url);
         let mut models = vec![cfg.llm.model.clone()];
         models.extend(cfg.llm.fallback_models.iter().cloned());
         let thinking = thinking_on(&cfg.llm.thinking);
         let max_tokens = cfg.llm.max_tokens;
         let max_retries = cfg.llm.max_retries;
         let base_url = cfg.llm.base_url.clone();
-        Ok(AnthropicLlm { client, base_url, cfg, api_key: std::sync::OnceLock::new(), models, max_tokens, max_retries, thinking })
+        Ok(AnthropicLlm { client, use_for, base_url, cfg, api_key: std::sync::OnceLock::new(), models, max_tokens, max_retries, thinking })
     }
 
-    fn key(&self) -> Option<&str> {
+    pub(super) fn key(&self) -> Option<&str> {
         self.api_key.get_or_init(|| self.cfg.api_key()).as_deref()
     }
 
@@ -297,7 +302,7 @@ impl AnthropicLlm {
         Ok(rb)
     }
 
-    async fn chat_once(&self, model: &str, req: &ChatRequest, on_delta: DeltaFn<'_>) -> Result<ChatResponse, CallError> {
+    async fn chat_once(&self, model: &str, req: &ChatRequest, on_delta: DeltaFn<'_>, acc: &mut AnthropicAccumulator) -> Result<(), CallError> {
         super::cut::clear();
         let body = self.request_body(model, req);
         let request = self.post().await.map_err(|e| CallError::retryable(e.to_string()))?;
@@ -310,7 +315,6 @@ impl AnthropicLlm {
             return Err(if status_is_retryable(status) { CallError { retry_after, ..CallError::retryable(msg) } } else { CallError::fatal(msg, status.as_u16()) });
         }
         let plain_json = resp.headers().get("content-type").and_then(|v| v.to_str().ok()).map(|c| c.to_lowercase().contains("application/json") && !c.to_lowercase().contains("event-stream")).unwrap_or(false);
-        let mut acc = AnthropicAccumulator::default();
         let mut stream = resp.bytes_stream();
         let mut buf: Vec<u8> = Vec::new();
         let cut_off = |acc: &AnthropicAccumulator, what: String| {
@@ -321,7 +325,7 @@ impl AnthropicLlm {
             }
         };
         while let Some(chunk) = stream.next().await {
-            let chunk = chunk.map_err(|e| cut_off(&acc, format!("stream interrupted: {e}")))?;
+            let chunk = chunk.map_err(|e| cut_off(acc, format!("stream interrupted: {e}")))?;
             buf.extend_from_slice(&chunk);
             if plain_json {
                 if buf.len() > MAX_PLAIN_BODY {
@@ -335,7 +339,7 @@ impl AnthropicLlm {
                 acc.feed_line(line.trim_end(), on_delta).map_err(|e| CallError::fatal(e.to_string(), 0))?;
             }
             if buf.len() > MAX_EVENT_LINE {
-                return Err(cut_off(&acc, "the model's server sent a line too long to be a reply".into()));
+                return Err(cut_off(acc, "the model's server sent a line too long to be a reply".into()));
             }
         }
         if plain_json {
@@ -345,7 +349,7 @@ impl AnthropicLlm {
             let line = String::from_utf8_lossy(&buf).to_string();
             acc.feed_line(line.trim_end(), on_delta).map_err(|e| CallError::fatal(e.to_string(), 0))?;
         }
-        if acc.is_empty() {
+        if acc.is_empty() && !(self.use_for == super::retry::ModelUse::Comparison && acc.explicit_stop) {
             if acc.thought() {
                 return Err(CallError::fatal("the model used its whole reply allowance on thinking and gave no answer. Raise max_tokens in Settings, or choose a model that thinks less".into(), 0));
             }
@@ -354,7 +358,8 @@ impl AnthropicLlm {
         if !acc.is_complete() {
             return Err(CallError::fatal("the model's reply was cut off before it finished".into(), 0));
         }
-        Ok(acc.finish(model))
+        self.use_for.check_usage(acc.usage.have_input && acc.usage.final_output)?;
+        Ok(())
     }
 }
 
@@ -384,6 +389,8 @@ struct Block {
 
 #[derive(Default)]
 struct RawUsage {
+    have_input: bool,
+    final_output: bool,
     input: u64,
     output: u64,
     cache_creation: u64,
@@ -391,15 +398,18 @@ struct RawUsage {
 }
 
 impl RawUsage {
-    fn apply(&mut self, u: &Value) {
+    fn apply(&mut self, u: &Value, final_counts: bool) {
         if let Some(n) = u.get("input_tokens").and_then(|n| n.as_u64()) {
             self.input = n;
+            self.have_input = true;
         } else if let Some(n) = u.get("prompt_tokens").and_then(|n| n.as_u64()) {
             self.input = n;
+            self.have_input = true;
         }
-        if let Some(n) = u.get("output_tokens").and_then(|n| n.as_u64()) {
-            self.output = n;
-        } else if let Some(n) = u.get("completion_tokens").and_then(|n| n.as_u64()) {
+        let output = u.get("output_tokens").and_then(Value::as_u64)
+            .or_else(|| u.get("completion_tokens").and_then(Value::as_u64));
+        self.final_output = final_counts && output.is_some();
+        if let Some(n) = output {
             self.output = n;
         }
         if let Some(n) = u.get("cache_creation_input_tokens").and_then(|n| n.as_u64()) {
@@ -414,7 +424,7 @@ impl RawUsage {
         Usage {
             // `input_tokens` does not include the cache. The sum is the whole prompt, which is what
             // a context limit has to see. The cache split stays on its own fields.
-            prompt_tokens: self.input + self.cache_creation + self.cache_read,
+            prompt_tokens: self.input.saturating_add(self.cache_creation).saturating_add(self.cache_read),
             completion_tokens: self.output,
             cache_creation_tokens: self.cache_creation,
             cache_read_tokens: self.cache_read,
@@ -429,11 +439,21 @@ pub struct AnthropicAccumulator {
     usage: RawUsage,
     saw_any: bool,
     reasoned: bool,
+    explicit_stop: bool,
     done: bool,
     model: String,
 }
 
 impl AnthropicAccumulator {
+    fn observe_model(&mut self, model: &str) {
+        let id = crate::spending::routes::identifier(model);
+        if self.model.is_empty() {
+            self.model = id;
+        } else if self.model != id {
+            self.model = "[unrecognized model]".into();
+        }
+    }
+
     pub fn is_empty(&self) -> bool {
         !self.saw_any
     }
@@ -466,17 +486,20 @@ impl AnthropicAccumulator {
         if let Some(text) = provider_error(v) {
             bail!("provider error: {}", crate::util::preview(&text, 400));
         }
-        match v.get("type").and_then(|t| t.as_str()) {
+        let kind = v.get("type").and_then(Value::as_str);
+        if matches!(kind, Some("content_block_start" | "content_block_delta")) {
+            self.usage.final_output = false;
+            self.explicit_stop = false;
+        }
+        match kind {
             Some("message_start") => {
                 if let Some(message) = v.get("message") {
                     if let Some(model) = message.get("model").and_then(|m| m.as_str()) {
                         if !model.is_empty() {
-                            self.model = model.to_string();
+                            self.observe_model(model);
                         }
                     }
-                    if let Some(u) = message.get("usage") {
-                        self.usage.apply(u);
-                    }
+                    self.usage.apply(&message["usage"], false);
                 }
                 Ok(())
             }
@@ -484,13 +507,11 @@ impl AnthropicAccumulator {
             Some("content_block_delta") => self.delta_block(v, on_delta),
             Some("content_block_stop") | Some("ping") => Ok(()),
             Some("message_delta") => {
-                if let Some(u) = v.get("usage") {
-                    self.usage.apply(u);
-                }
-                if v.get("delta").and_then(|d| d.get("stop_reason")).and_then(|s| s.as_str()).is_some() {
-                    self.done = true;
-                }
-                if v.get("delta").and_then(|d| d.get("stop_reason")).and_then(|s| s.as_str()) == Some("max_tokens") {
+                let reason = v["delta"]["stop_reason"].as_str();
+                self.explicit_stop = reason.is_some_and(|value| !value.is_empty());
+                self.usage.apply(&v["usage"], self.explicit_stop);
+                self.done |= reason.is_some();
+                if reason == Some("max_tokens") {
                     super::cut::mark();
                 }
                 Ok(())
@@ -601,12 +622,11 @@ impl AnthropicAccumulator {
     fn whole_message(&mut self, v: &Value, on_delta: DeltaFn<'_>) -> Result<()> {
         if let Some(model) = v.get("model").and_then(|m| m.as_str()) {
             if !model.is_empty() {
-                self.model = model.to_string();
+                self.observe_model(model);
             }
         }
-        if let Some(u) = v.get("usage") {
-            self.usage.apply(u);
-        }
+        self.explicit_stop = v["stop_reason"].as_str().is_some_and(|value| !value.is_empty());
+        self.usage.apply(&v["usage"], true);
         if v.get("stop_reason").and_then(|s| s.as_str()).is_some() || v.get("content").is_some() {
             self.done = true;
         }
@@ -662,7 +682,9 @@ impl AnthropicAccumulator {
                 _ => {}
             }
         }
-        let model = if self.model.is_empty() { requested_model.to_string() } else { self.model };
+        let tokens = super::meter::ReportedTokens { input: self.usage.have_input, output: self.usage.final_output };
+        super::meter::received(&self.model, tokens, tokens.input && tokens.output);
+        let model = if self.model.is_empty() { requested_model.to_string() } else { crate::spending::routes::identifier(&self.model) };
         ChatResponse {
             message: Message { role: "assistant".into(), content: if content.is_empty() { None } else { Some(content) }, tool_calls: calls, tool_call_id: None, thinking, cache_prefix: None, images: vec![] },
             usage: self.usage.finish(),
@@ -683,6 +705,7 @@ fn provider_error(v: &Value) -> Option<String> {
 impl super::Llm for AnthropicLlm {
     async fn chat(&self, req: ChatRequest, on_delta: DeltaFn<'_>) -> Result<ChatResponse> {
         // With no key this provider can only refuse: say so now, not after the retries.
+        crate::model_policy::check_client(self)?;
         if self.key().is_none() {
             if let Some(said) = super::explain::no_key(&self.base_url) {
                 return Err(anyhow!(said));
@@ -701,12 +724,13 @@ impl super::Llm for AnthropicLlm {
         for (index, model) in models.iter().enumerate() {
             let max_retries = super::standby::retries(self.max_retries);
             for attempt in 0..=max_retries {
-                if index != 0 || attempt != 0 {
-                    super::before_retry(model)?;
-                }
-                match self.chat_once(model, &req, &forward).await {
-                    Ok(r) => return Ok(r),
+                super::meter::starting(model, index != 0 || attempt != 0)?;
+                let mut acc = AnthropicAccumulator::default();
+                match self.chat_once(model, &req, &forward, &mut acc).await {
+                    Ok(()) => return Ok(acc.finish(self.use_for.missing_identity(model))),
                     Err(e) => {
+                        let terminal = self.use_for == super::retry::ModelUse::Standard && acc.explicit_stop;
+                        super::meter::failed(terminal.then(|| acc.finish(model)))?;
                         last_err = format!("[{model}] {}", e.msg);
                         if e.status == 401 || e.status == 403 {
                             return Err(anyhow!("{last_err}\nCheck your API key (see `heron doctor`).{}", super::explain::found_key_line(&self.cfg)));
@@ -738,6 +762,23 @@ impl super::Llm for AnthropicLlm {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn comparison_never_substitutes_the_request_for_a_missing_or_conflicting_identity() {
+        let fallback = crate::llm::retry::ModelUse::Comparison.missing_identity("trial");
+        for (ids, expected) in [
+            (vec![], "[unrecognized model]"),
+            (vec!["trial"], "trial"),
+            (vec!["shift"], "shift"),
+            (vec!["trial", "shift", "trial"], "[unrecognized model]"),
+        ] {
+            let mut stream = AnthropicAccumulator::default();
+            for id in ids {
+                stream.feed_value(&json!({"type":"message_start","message":{"model":id}}), &|_| {}).unwrap();
+            }
+            assert_eq!(stream.finish(fallback).model, expected);
+        }
+    }
+
     use super::*;
     use crate::config::Config;
     use crate::llm::Llm;

@@ -235,11 +235,24 @@ public final class DebuggerStore {
         guard active else { return }
         clearRunDetail()
         selectedRunId = id
-        await run.load {
-            let trace = try DebuggerWire.run(await fetch(.run(id)))
-            guard trace.id == id else { throw InspectorError.mismatch }
-            return trace
-        }
+        await run.load { try await fetchRun(id) }
+    }
+
+    private func fetchRun(_ id: String) async throws -> DebuggerRunTrace {
+        let trace = try DebuggerWire.run(await fetch(.run(id)))
+        guard trace.id == id else { throw InspectorError.mismatch }
+        return trace
+    }
+
+    var recordingRevision: UUID { run.ticket }
+
+    func regressionRecording(for id: String) async throws -> DebuggerRunTrace {
+        guard active, selectedRun?.id == id else { throw CancellationError() }
+        let revision = run.ticket
+        let trace = try await fetchRun(id)
+        try Task.checkCancellation()
+        guard active, run.ticket == revision, selectedRun?.id == id else { throw CancellationError() }
+        return trace
     }
 
     public func selectStep(_ id: String) async {
@@ -437,6 +450,18 @@ public final class DebuggerStore {
 
     public func isCurrent(_ export: DebuggerExport) -> Bool {
         active && !Task.isCancelled && pendingExport?.id == export.id
+    }
+
+    public var mayDisplayTrial: Bool { active }
+
+    public func sharedTrial() async throws -> ModelTrialReport {
+        guard active else { throw CancellationError() }
+        try Task.checkCancellation()
+        let report = try ModelTrialReport.decode(await fetch(.sharedTrial))
+        try Task.checkCancellation()
+        guard active, report.current == "Current", report.candidate == "Candidate",
+              let remaining = report.remainingSeconds, (1...300).contains(remaining) else { throw InspectorError.mismatch }
+        return report.anonymous()
     }
 
     public func loadSnapshot() async throws -> String { try await export(.snapshot).text }

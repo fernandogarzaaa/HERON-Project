@@ -5,8 +5,11 @@ import SwiftUI
 @MainActor
 public struct PracticePartnerStage: View {
     private let standard: PracticeStage
+    private let onRender: (@Sendable () -> Void)?
 
-    public init(wardrobe: StageWardrobe, still: Bool, voice: @escaping () -> Float) {
+    public init(wardrobe: StageWardrobe, still: Bool, onRender: (@Sendable () -> Void)? = nil,
+                voice: @escaping () -> Float) {
+        self.onRender = onRender
         standard = PracticeStage(wardrobe: wardrobe, still: still, voice: voice)
     }
 
@@ -14,7 +17,7 @@ public struct PracticePartnerStage: View {
 
     public var body: some View {
         if usesStudio {
-            StudioRehearsal(fallback: standard)
+            StudioRehearsal(fallback: standard, onRender: onRender)
                 .id(standard.wardrobe.look.body)
         } else {
             standard
@@ -25,11 +28,13 @@ public struct PracticePartnerStage: View {
 @MainActor
 private struct StudioRehearsal: View {
     let fallback: PracticeStage
+    let onRender: (@Sendable () -> Void)?
     @StateObject private var cast: StudioCast
     @Environment(\.scenePhase) private var phase
     @State private var inViewport = true
 
-    init(fallback: PracticeStage) {
+    init(fallback: PracticeStage, onRender: (@Sendable () -> Void)?) {
+        self.onRender = onRender
         self.fallback = fallback
         _cast = StateObject(wrappedValue: StudioCast(look: fallback.wardrobe.look, size: .zero, immediate: false))
     }
@@ -53,7 +58,7 @@ private struct StudioRehearsal: View {
             fallback
         case .ready:
             let stopped = fallback.still || phase != .active || !inViewport
-            Rehearsal(cast: cast, motion: stopped ? .rest : .play(fallback.voice))
+            Rehearsal(cast: cast, motion: stopped ? .rest : .play(fallback.voice), onRender: onRender)
                 .overlay { if !cast.hasFrame { loading } }
                 .allowsHitTesting(false)
                 .onGeometryChange(for: Bool.self) { geometry in
@@ -74,6 +79,7 @@ struct Rehearsal {
 
     let cast: StudioCast
     let motion: Motion
+    var onRender: (@Sendable () -> Void)? = nil
 }
 
 #if os(macOS)
@@ -124,8 +130,23 @@ final class PracticePlayback: NSObject {
     }
 }
 
+private final class PracticeFrames: NSObject, SCNSceneRendererDelegate {
+    let sceneID: ObjectIdentifier
+    let record: @Sendable () -> Void
+
+    init(scene: SCNScene, record: @escaping @Sendable () -> Void) {
+        sceneID = ObjectIdentifier(scene)
+        self.record = record
+    }
+
+    func renderer(_ renderer: any SCNSceneRenderer, didRenderScene scene: SCNScene, atTime time: TimeInterval) {
+        if ObjectIdentifier(scene) == sceneID { record() }
+    }
+}
+
 @MainActor
 final class PracticeCanvas: SCNView, SCNSceneRendererDelegate {
+    private var frames: PracticeFrames?
     private(set) var playback: PracticePlayback?
     private var stageLink: CADisplayLink?
     private var motion = Rehearsal.Motion.rest
@@ -153,6 +174,7 @@ final class PracticeCanvas: SCNView, SCNSceneRendererDelegate {
 
     func show(_ rehearsal: Rehearsal) {
         motion = rehearsal.motion
+        frames = rehearsal.onRender.map { PracticeFrames(scene: rehearsal.cast.scene, record: $0) }
         if rehearsal.cast !== playback?.cast {
             stop()
             playback = PracticePlayback(rehearsal.cast)
@@ -168,7 +190,7 @@ final class PracticeCanvas: SCNView, SCNSceneRendererDelegate {
         let rendered = ObjectIdentifier(scene)
         Task { @MainActor [weak self] in
             guard let self, let cast = self.playback?.cast, ObjectIdentifier(cast.scene) == rendered else { return }
-            self.delegate = nil
+            self.delegate = self.stageLink == nil ? nil : self.frames
             cast.didRender()
         }
     }
@@ -176,6 +198,7 @@ final class PracticeCanvas: SCNView, SCNSceneRendererDelegate {
     func dismantle() {
         stop()
         delegate = nil
+        frames = nil
         motion = .rest
         playback = nil
         pointOfView = nil
@@ -192,6 +215,7 @@ final class PracticeCanvas: SCNView, SCNSceneRendererDelegate {
         guard convert(bounds, to: window).intersects(window.bounds) else { return stop() }
         #endif
         playback.play(voice)
+        if playback.cast.hasFrame { delegate = frames }
         guard stageLink == nil else { return }
         #if os(macOS)
         let link = displayLink(target: playback, selector: #selector(PracticePlayback.tick(_:)))
@@ -206,6 +230,7 @@ final class PracticeCanvas: SCNView, SCNSceneRendererDelegate {
     private func stop(holding: Bool = false) {
         stageLink?.invalidate()
         stageLink = nil
+        if playback?.cast.hasFrame == true { delegate = nil }
         playback?.pause(holding: holding)
     }
 

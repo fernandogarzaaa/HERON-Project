@@ -88,6 +88,39 @@ impl Store {
 
     /// The transcript of one conversation. A message that is encrypted and cannot be opened is an
     /// error, never a gap: a caller that took the gap for the truth would later write it back.
+    pub(crate) fn save_text_answer(&self, id: &str, expected: &[Message], new_question: Option<&str>, answer: &Message) -> Result<()> {
+        let mut db = self.db();
+        let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        let mut last = None;
+        {
+            let mut query = tx.prepare("SELECT id,json FROM messages WHERE session_id=? ORDER BY id")?;
+            let mut rows = query.query([id])?;
+            for message in expected {
+                let row = rows.next()?.ok_or_else(|| anyhow!("The conversation changed."))?;
+                let text = self.try_open_text(&row.get::<_, String>(1)?)?;
+                anyhow::ensure!(&serde_json::from_str::<Message>(&text)? == message, "The conversation changed.");
+                last = Some(row.get::<_, i64>(0)?);
+            }
+            anyhow::ensure!(rows.next()?.is_none(), "The conversation changed.");
+        }
+        let now = now_ts();
+        let saved = self.seal_text(&serde_json::to_string(answer)?)?;
+        if let Some(text) = new_question {
+            let question = self.seal_text(&serde_json::to_string(&Message::user(text))?)?;
+            tx.execute("INSERT INTO messages(session_id,json,created_at) VALUES (?1,?2,?3),(?1,?4,?3)",
+                params![id, question, now, saved])?;
+        } else {
+            let earlier = expected.last().filter(|m| m.role == "assistant").ok_or_else(|| anyhow!("The original answer is missing."))?;
+            anyhow::ensure!(answer.text().starts_with(earlier.text()) && answer.text().len() > earlier.text().len(),
+                "The continued answer does not match.");
+            anyhow::ensure!(tx.execute("UPDATE messages SET json=? WHERE session_id=? AND id=?", params![saved,id,last])? == 1,
+                "The original answer is missing.");
+        }
+        anyhow::ensure!(tx.execute("UPDATE sessions SET updated_at=? WHERE id=?", params![now,id])? == 1, "The conversation is gone.");
+        tx.commit()?;
+        Ok(())
+    }
+
     pub fn load_messages(&self, session_id: &str) -> Result<Vec<Message>> {
         let db = self.read();
         let mut st = db.prepare("SELECT json FROM messages WHERE session_id=? ORDER BY id")?;
@@ -116,6 +149,10 @@ impl Store {
     /// out are replaced: a row that cannot be opened stops the rewrite before anything is removed,
     /// and a row this build cannot parse stays where it is.
     pub fn replace_messages(&self, session_id: &str, msgs: &[Message]) -> Result<()> {
+        self.replace_after_compaction(session_id, msgs, 0)
+    }
+
+    pub(crate) fn replace_after_compaction(&self, session_id: &str, msgs: &[Message], removed: usize) -> Result<()> {
         let sealed = msgs.iter().map(|m| self.seal_text(&serde_json::to_string(m)?)).collect::<Result<Vec<_>>>()?;
         let mut db = self.db();
         let tx = db.transaction()?;
@@ -136,6 +173,7 @@ impl Store {
         if kept > 0 {
             eprintln!("heron: kept {kept} stored message(s) of conversation {session_id} that this version cannot read");
         }
+        answer_context::rebase(&tx, session_id, msgs, removed)?;
         for json in &sealed {
             tx.execute("INSERT INTO messages(session_id, json, created_at) VALUES (?,?,?)", params![session_id, json, now_ts()])?;
         }
@@ -184,13 +222,14 @@ impl Store {
 
 
     pub fn set_session_summary(&self, id: &str, summary: &str) -> Result<()> {
-        self.db().execute("UPDATE sessions SET summary=? WHERE id=?", params![summary, id])?;
-        Ok(())
+        self.set_compacted_summary(id, summary, &answer_context::Mask::default())
     }
 
 
     pub fn session_summary(&self, id: &str) -> Option<String> {
-        self.read().query_row("SELECT summary FROM sessions WHERE id=?", [id], |r| r.get(0)).ok().flatten()
+        let db = self.read();
+        let summary: String = db.query_row("SELECT summary FROM sessions WHERE id=?", [id], |r| r.get(0)).ok()?;
+        answer_context::mask(&db, id).ok()?.summary_visible(&summary).then_some(summary)
     }
 
 
@@ -203,10 +242,20 @@ impl Store {
             "SELECT s.id, s.title, COALESCE(s.summary,''), CASE WHEN k.v='1' THEN 1 ELSE 0 END
              FROM sessions s LEFT JOIN kv k ON k.k = 'tainted:' || s.id
              WHERE COALESCE(s.summary,'') LIKE ?1 ESCAPE '\\'
-             ORDER BY s.updated_at DESC LIMIT ?2",
+             ORDER BY s.updated_at DESC",
         )?;
-        let v = st.query_map(params![pattern, limit as i64], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get::<_, i64>(3)? != 0)))?.collect::<rusqlite::Result<_>>()?;
-        Ok(v)
+        let rows = st.query_map([pattern], |r| Ok((r.get::<_, String>(0)?, r.get(1)?, r.get::<_, String>(2)?, r.get::<_, i64>(3)? != 0)))?;
+        let mut out = Vec::new();
+        for row in rows {
+            if out.len() >= limit {
+                break;
+            }
+            let row = row?;
+            if answer_context::mask(&db, &row.0)?.summary_visible(&row.2) {
+                out.push(row);
+            }
+        }
+        Ok(out)
     }
 
 

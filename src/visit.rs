@@ -13,7 +13,7 @@ const OFFICES: &[&str] = &[
     "lakeside", "cabin", "loft", "garden", "seaside", "space", "snowday",
 ];
 const OUTDOORS: &[&str] = &["terrace", "deck", "plaza", "lawn", "sand", "snowfield"];
-const FINISHES: &[&str] = &["matte", "satin", "wood", "ceramic", "anodized", "glass"];
+pub(crate) const FINISHES: &[&str] = &["matte", "satin", "wood", "ceramic", "anodized", "glass"];
 pub const TREATS: &[&str] = &[
     "golden-fish",
     "espresso-bean",
@@ -137,6 +137,27 @@ pub fn save(store: &Store, stage: VisitStage, change: Option<Change>) -> Result<
         if !matches!(change, Some(Change::Travel)) {
             current.finish = stage.finish;
         }
+        current.checked()
+    })
+}
+
+#[derive(Debug)]
+pub(crate) struct FinishChanged;
+
+impl std::fmt::Display for FinishChanged {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("The finish changed. Review it before saving again.")
+    }
+}
+
+impl std::error::Error for FinishChanged {}
+
+pub(crate) fn replace_finish(store: &Store, expected: &str, next: String) -> Result<VisitStage> {
+    update(store, |mut current| {
+        if current.finish != expected {
+            return Err(FinishChanged.into());
+        }
+        current.finish = next;
         current.checked()
     })
 }

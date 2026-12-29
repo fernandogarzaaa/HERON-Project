@@ -99,12 +99,19 @@ pub(super) async fn get_oauth_status(State(st): super::S) -> super::ApiResult {
     for p in crate::oauth::Provider::ALL {
         let accounts = crate::oauth::accounts(&cfg, p).map_err(vault_aware)?;
         let client_configured = crate::oauth::bundled_client_id(&cfg, p).is_some() || crate::oauth::stored_client_id(&cfg, p).map_err(vault_aware)?.is_some();
+        let summaries: Vec<_> = accounts.iter().map(|entry| {
+            let mut summary = json!(entry);
+            if let Some((_, progress)) = crate::oauth::mail_sync::progress(&st.app.store, &entry.account) {
+                summary["mail_progress"] = json!(progress);
+            }
+            summary
+        }).collect();
         providers.push(json!({
             "provider": p.name(), "client_configured": client_configured, "read_only": true,
             "connected": accounts.iter().any(|a| a.connected),
             "max_accounts": crate::oauth::MAX_ACCOUNTS_PER_PROVIDER,
             "upgrade_pending": crate::oauth::upgrade_pending(&cfg, p).map_err(vault_aware)?,
-            "accounts": accounts,
+            "accounts": summaries,
         }));
     }
     Ok(Json(json!({"providers": providers})))
@@ -246,7 +253,10 @@ pub(super) async fn oauth_callback(State(st): super::S, Path(provider): Path<Str
                 update_sign_in(&st2, &attempt, |s| {
                     if let SignInPhase::Done(done) = &mut s.phase {
                         match outcome {
-                            Ok(_) => done.first_sync = Some("done"),
+                            Ok(_) => {
+                                let pending = crate::oauth::mail_sync::progress(&st2.app.store, &account).is_some_and(|(current, _)| !current);
+                                done.first_sync = Some(if pending { "pending" } else { "done" });
+                            }
                             Err(e) => {
                                 done.first_sync = Some("failed");
                                 done.first_sync_message = Some(e.to_string());
@@ -263,6 +273,20 @@ pub(super) async fn oauth_callback(State(st): super::S, Path(provider): Path<Str
 
 /// Kept for the Slint app: sync every connected account of the provider in turn. If any fails, the
 /// first error is returned after every account was tried; the ones that succeeded keep their data.
+async fn sync_account(
+    State(st): super::S,
+    Path((provider, id)): Path<(String, String)>,
+    peer: Option<axum::Extension<ConnectInfo<std::net::SocketAddr>>>,
+    headers: HeaderMap,
+) -> super::ApiResult {
+    super::auth::owner_at_the_computer(&st, peer.map(|p| p.0), &headers)?;
+    let provider = crate::oauth::Provider::parse(&provider)?;
+    let account = listed_account(&st.app.cfg(), provider, &id)?;
+    let (emails, events) = crate::oauth::sync_with(&st.app, &st.oauth_http, &account).await.map_err(vault_aware)?;
+    let (current, progress) = crate::oauth::mail_sync::progress(&st.app.store, &account).ok_or_else(unknown_account)?;
+    Ok(Json(json!({"mail_current":current, "mail_progress":progress, "emails":current.then_some(emails), "events":events})))
+}
+
 pub(super) async fn sync_oauth(State(st): super::S, Path(provider): Path<String>) -> super::ApiResult {
     let provider = crate::oauth::Provider::parse(&provider)?;
     let accounts = crate::oauth::connected_accounts(&st.app.cfg(), provider).map_err(vault_aware)?;
@@ -280,6 +304,11 @@ pub(super) async fn sync_oauth(State(st): super::S, Path(provider): Path<String>
     }
     if let Some(e) = first_error {
         return Err(vault_aware(e));
+    }
+    let waiting: Vec<_> = accounts.iter().filter_map(|a| crate::oauth::mail_sync::progress(&st.app.store, a))
+        .filter_map(|(current, text)| (!current).then_some(text)).collect();
+    if !waiting.is_empty() {
+        return Ok(Json(json!({"provider":provider.name(), "emails":null, "events":events, "mail_current":false, "mail_progress":waiting})));
     }
     Ok(Json(json!({"provider": provider.name(), "emails": emails, "events": events})))
 }
@@ -500,6 +529,7 @@ pub(super) fn routes() -> Router<Arc<super::ServerState>> {
         .route("/oauth/{provider}/start", post(start_oauth))
         .route("/oauth/{provider}/sync", post(sync_oauth))
         .route("/oauth/{provider}/accounts/{id}", delete(disconnect_account))
+        .route("/oauth/{provider}/accounts/{id}/sync", post(sync_account))
         .route("/oauth/{provider}", delete(disconnect_oauth))
         .route("/sources/{name}", post(connect_source).delete(disconnect_source))
         .route("/sources/{name}/learn", post(learn_source))

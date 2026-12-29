@@ -1,5 +1,6 @@
 import XCTest
 import SwiftUI
+import os
 @testable import HeronCore
 @testable import HeronUI
 
@@ -14,6 +15,69 @@ private final class MissingSignInStatus: URLProtocol, @unchecked Sendable {
         }
         let response = HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: nil)!
         let data = Data(#"{"status":"sign_in","url":"https://example.com/authorize","attempt":"one","message":""}"#.utf8)
+        client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+        client?.urlProtocol(self, didLoad: data)
+        client?.urlProtocolDidFinishLoading(self)
+    }
+    override func stopLoading() {}
+}
+
+private final class ConnectorReplies: URLProtocol, @unchecked Sendable {
+    static let attempts = OSAllocatedUnfairLock(initialState: 0)
+    static let monthRequests = OSAllocatedUnfairLock(initialState: [String]())
+    static let pending = OSAllocatedUnfairLock<ConnectorReplies?>(initialState: nil)
+    override class func canInit(with request: URLRequest) -> Bool { true }
+    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+    override func startLoading() {
+        if request.url?.path == "/api/apps/previous" {
+            Self.pending.withLock { $0 = self }
+        } else {
+            reply()
+        }
+    }
+    func reply() {
+        guard let url = request.url else { return }
+        let accepting = request.httpMethod == "POST" && url.path == "/api/apps/notes/accept"
+        let count = Self.attempts.withLock { attempts in
+            if accepting { attempts += 1 }
+            return attempts
+        }
+        let data: Data
+        if url.path.hasPrefix("/api/apps/reports") {
+            let count = Self.monthRequests.withLock { requests in
+                requests.append("\(request.httpMethod ?? "") \(url.path)")
+                return requests.count
+            }
+            if count == 3 && url.lastPathComponent == "reportsInterrupted" {
+                client?.urlProtocol(self, didFailWithError: URLError(.notConnectedToInternet))
+                return
+            }
+            if request.httpMethod == "POST" {
+                data = Data(#"{"ok":true}"#.utf8)
+            } else {
+                let app = AppCard(id: url.lastPathComponent, name: "Reports", url: "https://reports.example", state: "connected")
+                var detail = AppDetail(app: app, tools: [])
+                let state = count == 1 ? "month" : (count < 5 || url.lastPathComponent == "reportsPending") ? "resuming" : "working"
+                detail.operations = [AppOperation(id: state == "working" ? "task" : "form", tool: "search",
+                                                  state: state, message: "", afterMs: 90000)]
+                let encoder = JSONEncoder()
+                encoder.keyEncodingStrategy = .convertToSnakeCase
+                do { data = try encoder.encode(detail) } catch { client?.urlProtocol(self, didFailWithError: error); return }
+            }
+        } else if accepting {
+            data = Data(#"{"message":"The tools changed again."}"#.utf8)
+        } else {
+            let app = AppCard(id: url.lastPathComponent, name: "Notes", url: "https://notes.example", state: "connected", changed: true)
+            var detail = AppDetail(app: app, tools: [], pin: count == 0 ? "old" : "new",
+                                   changes: [count == 0 ? "Removed search" : "Removed export"])
+            if app.id == "previous" {
+                detail.operations = [AppOperation(id: "local", tool: "search", state: "completed", message: "Old account", afterMs: 0)]
+            }
+            let encoder = JSONEncoder()
+            encoder.keyEncodingStrategy = .convertToSnakeCase
+            do { data = try encoder.encode(detail) } catch { client?.urlProtocol(self, didFailWithError: error); return }
+        }
+        let response = HTTPURLResponse(url: url, statusCode: accepting ? 409 : 200, httpVersion: nil, headerFields: nil)!
         client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
         client?.urlProtocol(self, didLoad: data)
         client?.urlProtocolDidFinishLoading(self)
@@ -61,6 +125,34 @@ final class PluginsTests: XCTestCase {
         XCTAssertTrue(PluginsCopy.how(target, needsKey: needsKey).contains("sent to that service"))
         XCTAssertTrue(opener.recorded.isEmpty)
         XCTAssertFalse(store.connected.contains { $0.id == card.id })
+    }
+
+    func testSavedConnectionMustMatchThePluginDestination() async throws {
+        let (store, _, opener) = await loaded()
+        let saved = try XCTUnwrap(store.connected.first)
+        var app = PluginApp(name: saved.name, url: saved.url, id: saved.id)
+        XCTAssertTrue(store.isConnected(app))
+        app.url += "/other"
+        XCTAssertFalse(store.isConnected(app))
+        store.connect(app)
+        XCTAssertNotNil(store.error)
+        XCTAssertNil(store.step)
+        XCTAssertTrue(opener.recorded.isEmpty)
+        app.id = ""
+        store.connect(app)
+        XCTAssertEqual(store.step, .address(name: app.name, url: app.url))
+    }
+
+    func testAPluginCannotUseASwitchedOffConnection() async throws {
+        let (store, _, _) = await loaded()
+        let saved = try XCTUnwrap(store.connected.first)
+        let app = PluginApp(name: saved.name, url: saved.url, id: saved.id)
+        XCTAssertTrue(store.isConnected(app))
+        await store.openApp(saved.id)
+        await store.setEnabled(saved.id, false)
+        await store.load()
+        XCTAssertFalse(store.isConnected(app))
+        XCTAssertEqual(try XCTUnwrap(store.connected.first).state, "off")
     }
 
     func testAServiceListedAsPublicCannotTriggerSignIn() async throws {
@@ -127,6 +219,9 @@ final class PluginsTests: XCTestCase {
         app.state = "connected"
         app.changed = false
         XCTAssertEqual(PluginsCopy.connectionSummary(app), PluginsCopy.eachUseAsks)
+        app.operationCount = 2
+        app.needsMonth = true
+        XCTAssertEqual(PluginsCopy.status(app), "Choose a report month")
     }
 
     func testHelpScoutExplainsTheBrowserAndAccountRequirement() {
@@ -175,6 +270,16 @@ final class PluginsTests: XCTestCase {
         XCTAssertEqual(store.notice, "That app is not connected.")
         await store.openApp("notion")
         XCTAssertEqual(try detail(store).app.id, "notion")
+    }
+
+    func testRefreshingAForgottenAppClosesItsOldSheet() async throws {
+        let (store, client, _) = await loaded()
+        await store.openApp("notion")
+        _ = try await client.plugins(.disconnect("notion"))
+        await store.refreshVisible()
+        XCTAssertNil(store.step)
+        XCTAssertTrue(store.connected.isEmpty)
+        XCTAssertEqual(store.notice, "That app is not connected.")
     }
 
     func testAKeyIsSentOnceAndAWrongOneIsExplained() async throws {
@@ -281,5 +386,216 @@ final class PluginsTests: XCTestCase {
             .frame(width: size.width, height: size.height, alignment: .topLeading).background(theme.window)
         let image = try Snapshot.render(themed, width: size.width, height: size.height)
         XCTAssertGreaterThan(image.width, 0)
+    }
+}
+
+extension PluginsTests {
+    private func connectorSession() -> URLSession {
+        let config = URLSessionConfiguration.ephemeral
+        config.protocolClasses = [ConnectorReplies.self]
+        return URLSession(configuration: config)
+    }
+
+    func testALateLookupCannotReopenALockedOrReplacedSession() async throws {
+        let session = connectorSession()
+        defer { session.invalidateAndCancel() }
+        let client = CoreClient(endpoint: .init(port: 9, token: "test", backgroundOwner: true, version: "test"), session: session)
+        let store = PluginsStore(client: client, open: { _ in false })
+        for locked in [true, false] {
+            store.setLocked(false)
+            let opening = Task { await store.openApp("previous") }
+            for _ in 0..<200 {
+                if ConnectorReplies.pending.withLock({ $0 != nil }) { break }
+                try await Task.sleep(for: .milliseconds(5))
+            }
+            let previous = try XCTUnwrap(ConnectorReplies.pending.withLock { item in
+                defer { item = nil }
+                return item
+            })
+            if locked { store.setLocked(true) } else { store.invalidate() }
+            await store.openApp("notes")
+            previous.reply()
+            await opening.value
+            if locked {
+                XCTAssertNil(store.step)
+                XCTAssertTrue(store.apps.isEmpty)
+            } else {
+                XCTAssertEqual(try detail(store).app.id, "notes")
+                XCTAssertNil(try detail(store).operations)
+            }
+        }
+    }
+
+    func testAConflictingReviewShowsTheNewOfferWithoutAcceptingIt() async throws {
+        ConnectorReplies.attempts.withLock { $0 = 0 }
+        let session = connectorSession()
+        defer { session.invalidateAndCancel() }
+        let client = CoreClient(endpoint: .init(port: 9, token: "test", backgroundOwner: true, version: "test"), session: session)
+        let store = PluginsStore(client: client, open: { _ in false })
+        await store.openApp("notes")
+        let first = try detail(store)
+        XCTAssertEqual(first.pin, "old")
+        await store.acceptTools(first.app.id, pin: first.pin)
+        XCTAssertEqual(store.error, "The tools changed again.")
+        XCTAssertEqual(try detail(store).pin, "new")
+        XCTAssertEqual(try detail(store).changes, ["Removed export"])
+        XCTAssertEqual(ConnectorReplies.attempts.withLock { $0 }, 1)
+    }
+
+    func testAPendingMonthStopsCheckingAndNeverResubmits() async throws {
+        ConnectorReplies.monthRequests.withLock { $0 = [] }
+        let session = connectorSession()
+        defer { session.invalidateAndCancel() }
+        let client = CoreClient(endpoint: .init(port: 9, token: "test", backgroundOwner: true, version: "test"), session: session)
+        let store = PluginsStore(client: client, open: { _ in false })
+        store.pollInterval = .milliseconds(5)
+        await store.openApp("reportsPending")
+        let form = try XCTUnwrap(detail(store).operations?.first)
+        await store.advance("reportsPending", form, .month("2026-04"))
+        for _ in 0..<200 {
+            if store.error != nil { break }
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        XCTAssertTrue(store.error?.contains("Reopen") == true)
+        let reads = ConnectorReplies.monthRequests.withLock { $0 }
+        XCTAssertEqual(reads.filter { $0.hasPrefix("POST ") }, ["POST /api/apps/reportsPending/operations"])
+        XCTAssertEqual(reads.filter { $0 == "GET /api/apps/reportsPending" }.count, 10)
+        let pending = try XCTUnwrap(detail(store).operations?.first)
+        XCTAssertEqual(pending.state, "resuming")
+        XCTAssertFalse(pending.canCancel || pending.canPoll)
+    }
+
+    func testSubmittedMonthFollowsTheLookupUsingOnlyLocalDetailReads() async throws {
+        for app in ["reports", "reportsInterrupted"] {
+            ConnectorReplies.monthRequests.withLock { $0 = [] }
+            let session = connectorSession()
+            defer { session.invalidateAndCancel() }
+            let client = CoreClient(endpoint: .init(port: 9, token: "test", backgroundOwner: true, version: "test"), session: session)
+            let store = PluginsStore(client: client, open: { _ in false })
+            store.pollInterval = .milliseconds(5)
+            await store.openApp(app)
+            let form = try XCTUnwrap(detail(store).operations?.first)
+            await store.advance(app, form, .month("2026-04"))
+            let pending = try XCTUnwrap(detail(store).operations?.first)
+            XCTAssertEqual(pending.state, app == "reports" ? "resuming" : "checking")
+            XCTAssertFalse(pending.canCancel || pending.canPoll)
+            XCTAssertTrue(pending.status.contains("Waiting"))
+            await store.advance(app, form, .month("2026-04"))
+            for _ in 0..<200 {
+                if try detail(store).operations?.first?.state == "working" { break }
+                try await Task.sleep(for: .milliseconds(5))
+            }
+            let task = try XCTUnwrap(detail(store).operations?.first)
+            XCTAssertEqual(task.id, "task")
+            XCTAssertTrue(task.canPoll)
+            XCTAssertEqual(ConnectorReplies.monthRequests.withLock { $0 }, [
+                "GET /api/apps/\(app)", "POST /api/apps/\(app)/operations",
+                "GET /api/apps/\(app)", "GET /api/apps/\(app)", "GET /api/apps/\(app)"
+            ])
+        }
+    }
+
+    func testAMonthNoticeRefreshesTheOpenAppWithoutSubmittingAnAnswer() async throws {
+        let client = PreviewCoreClient()
+        let model = AppModel(client: client, preferences: DisplayPreferences(defaults: TestDefaults.make()), userFirstName: "Sam")
+        defer { TestDefaults.removeAll() }
+        model.selection = .plugins
+        await model.plugins.openApp("notion")
+        _ = try await client.plugins(.appEnabled("notion", false))
+        model.route(CoreEvent(kind: .notification(title: "Lookup", body: "", kind: "connector_month")))
+        for _ in 0..<200 {
+            if try detail(model.plugins).app.state == "off" { break }
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        XCTAssertEqual(try detail(model.plugins).app.state, "off")
+        XCTAssertFalse(client.pluginsRequests.contains { if case .operation = $0 { true } else { false } })
+        model.coreStatus = .stopped(details: "Disconnected")
+        XCTAssertNil(model.plugins.step)
+    }
+
+    func testCatalogReviewKeepsTheOfferedVersionAndShowsRemovedTools() throws {
+        let detail = AppDetail(
+            app: AppCard(id: "notes", name: "Notes", url: "https://notes.example", state: "connected", changed: true),
+            tools: [], pin: "offer", changes: ["Removed search"]
+        )
+        let encoder = JSONEncoder()
+        encoder.keyEncodingStrategy = .convertToSnakeCase
+        let decoded = try CoreWire.decoder().decode(AppDetail.self, from: encoder.encode(detail))
+        XCTAssertEqual(decoded.changes, ["Removed search"])
+        let wire = PluginsRequest.acceptTools(decoded.app.id, pin: decoded.pin).wire
+        XCTAssertEqual(wire.path, "/apps/notes/accept")
+        XCTAssertEqual(wire.body?["pin"] as? String, "offer")
+    }
+}
+
+extension PluginsTests {
+    func testConnectorTaskRendersPendingCancellationAndChecksOnlyThatOperation() async throws {
+        let (store, _, _) = await loaded()
+        let app = try XCTUnwrap(store.connected.first)
+        let json = #"{"id":"local","tool":"search","state":"cancelling","message":"Still working","after_ms":4000}"#
+        var item = try CoreWire.decoder().decode(AppOperation.self, from: Data(json.utf8))
+        XCTAssertEqual(item.afterMs, 4000)
+        XCTAssertTrue(item.canPoll)
+        XCTAssertFalse(item.canCancel)
+        XCTAssertTrue(item.status.contains("Waiting for confirmation"))
+        try render(LookupCard(store: store, app: app, item: item), CGSize(width: 420, height: 280), false)
+        let wire = PluginsRequest.operation(app.id, id: item.id, action: .poll).wire
+        XCTAssertEqual(wire.path, "/apps/notion/operations")
+        XCTAssertEqual(wire.body as? [String: String], ["id":"local", "action":"poll"])
+        item.state = "completed"
+        XCTAssertFalse(item.canPoll)
+        XCTAssertFalse(item.canCancel)
+        let before = store.step
+        await store.advance(app.id, item, .cancel)
+        XCTAssertEqual(store.step, before)
+    }
+}
+
+extension PluginsTests {
+    func testUnavailableCancellationKeepsTheOriginalLookupCheckable() async throws {
+        let (store, _, _) = await loaded()
+        let app = try XCTUnwrap(store.connected.first)
+        let json = #"{"id":"original","tool":"search","state":"cancel_unavailable","message":"","after_ms":5000}"#
+        var item = try CoreWire.decoder().decode(AppOperation.self, from: Data(json.utf8))
+        XCTAssertTrue(item.canPoll)
+        XCTAssertFalse(item.canCancel)
+        XCTAssertTrue(item.status.contains("doesn’t support cancellation"))
+        try render(LookupCard(store: store, app: app, item: item), CGSize(width: 420, height: 320), false)
+        item.state = "finishing"
+        XCTAssertTrue(item.canPoll)
+        XCTAssertFalse(item.canCancel)
+        item.state = "stopped"
+        XCTAssertFalse(item.canPoll)
+        XCTAssertFalse(item.canCancel)
+    }
+
+    func testAnUncertainCancellationNeedsAProgressCheckBeforeAnotherRequest() throws {
+        let json = #"{"id":"local","tool":"search","state":"cancel_unknown","message":"","after_ms":3000}"#
+        var item = try CoreWire.decoder().decode(AppOperation.self, from: Data(json.utf8))
+        XCTAssertTrue(item.canPoll)
+        XCTAssertFalse(item.canCancel)
+        XCTAssertTrue(item.status.contains("Check progress"))
+        item.state = "working"
+        XCTAssertTrue(item.canCancel)
+        item.state = "cancelled"
+        XCTAssertFalse(item.canCancel)
+        XCTAssertFalse(item.canPoll)
+    }
+
+    func testConnectorMonthFormSendsOnlyTheSelectedMonthToOneLookup() async throws {
+        let (store, _, _) = await loaded()
+        let app = try XCTUnwrap(store.connected.first)
+        let item = AppOperation(id: "local", tool: "search", state: "month", message: "", afterMs: 90000)
+        XCTAssertFalse(item.canPoll)
+        XCTAssertFalse(item.canCancel)
+        XCTAssertNil(LookupMonth.value(year: 2026, month: 0))
+        XCTAssertNil(LookupMonth.value(year: 2026, month: 13))
+        XCTAssertNil(LookupMonth.value(year: 9999, month: 12))
+        let month = try XCTUnwrap(LookupMonth.value(year: 2026, month: 4))
+        let wire = PluginsRequest.operation(app.id, id: item.id, action: .month(month)).wire
+        XCTAssertEqual(wire.body as? [String: String], ["id":"local", "action":"month", "month":"2026-04"])
+        let decline = PluginsRequest.operation(app.id, id: item.id, action: .decline).wire
+        XCTAssertEqual(decline.body as? [String: String], ["id":"local", "action":"decline"])
+        try render(LookupCard(store: store, app: app, item: item), CGSize(width: 390, height: 380), true)
     }
 }

@@ -13,6 +13,8 @@
     mod move_backup;
     mod debug;
     mod guardrails;
+    mod model_privacy;
+    mod paid_text_routes;
     use super::*;
 use super::channels::TELEGRAM_CREDENTIAL_TRANSITION;
 use super::voice::MAX_SPEAK_CHARS;
@@ -27,6 +29,8 @@ use super::voice::MAX_SPEAK_CHARS;
     mod artifacts;
     mod plugins;
     mod practice;
+    mod answer_context;
+    mod slack_task;
     mod self_evolution;
 
     #[test]
@@ -453,6 +457,36 @@ use super::voice::MAX_SPEAK_CHARS;
     }
 
     #[tokio::test]
+    async fn mail_resume_scopes_refresh_to_the_native_owner_and_redacts_progress() {
+        let (h, fake) = oauth_harness().await;
+        let a = add_google_account(&h, "user-1", "refresh-a", None);
+        let b = add_google_account(&h, "user-2", "refresh-b", None);
+        let route = format!("/oauth/google/accounts/{}/sync", a.id);
+        let web = h.request("POST", &format!("/api{route}"), json!({}), "x-heron-token: test-token\r\nSec-Fetch-Site: same-origin\r\n").await;
+        assert_eq!(web.status, 403);
+        assert_eq!(h.send_with_token("POST", &route, json!({}), None).await.status, 401);
+        assert_eq!(fake.token_request_count(), 0);
+        fake.token("refresh-a", 200, json!({"access_token":"access-a"}));
+        fake.api("access-a", crate::oauth::mail_sync::GMAIL_PROFILE, json!({"historyId":"123456789"}));
+        fake.api("access-a", crate::oauth::GMAIL_MESSAGES, json!({"resultSizeEstimate":0}));
+        fake.api("access-a", crate::oauth::GOOGLE_EVENTS, json!({"items":[]}));
+        let synced = h.json("POST", &route, json!({})).await;
+        assert_eq!(synced["mail_current"], true);
+        assert!(h.app.store.kv_get(&format!("source-sync:{}", b.mail_source())).is_none());
+        fake.api("access-a", crate::oauth::mail_sync::GMAIL_HISTORY, json!({"nextPageToken":"opaque-secret","history":[{"id":"123456790"}]}));
+        assert_eq!(h.send("POST", &route, json!({})).await.status, 400);
+        let today = h.json("GET", "/today", Value::Null).await;
+        assert_eq!(today["new_mail"], 0);
+        assert_eq!(today["mail_progress"].as_array().unwrap().len(), 1);
+        let status = h.json("GET", "/oauth", Value::Null).await;
+        assert!(status["providers"][0]["accounts"][0]["mail_progress"].is_string());
+        let exposed = format!("{status} {today}");
+        for hidden in ["access-a","refresh-a","opaque-secret","123456789","123456790"] {
+            assert!(!exposed.contains(hidden));
+        }
+    }
+
+    #[tokio::test]
     async fn i7_oauth_status_lists_accounts_without_secrets() {
         let (h, _) = oauth_harness().await;
         let a = add_google_account(&h, "user-1", "refresh-a", Some("you@gmail.com"));
@@ -515,6 +549,7 @@ use super::voice::MAX_SPEAK_CHARS;
         // One account: it syncs, and the delete disconnects it.
         let a = add_google_account(&h, "user-1", "refresh-a", None);
         fake.token("refresh-a", 200, json!({"access_token": "access-a"}));
+        fake.api("access-a", crate::oauth::mail_sync::GMAIL_PROFILE, json!({"historyId":"100"}));
         fake.api("access-a", crate::oauth::GMAIL_MESSAGES, json!({"messages": [{"id": "m1"}]}));
         fake.api("access-a", &format!("{}/m1", crate::oauth::GMAIL_MESSAGES), json!({"payload": {"headers": [{"name": "Subject", "value": "Invoice"}]}, "snippet": "Pay", "internalDate": "1000000"}));
         fake.api("access-a", crate::oauth::GOOGLE_EVENTS, json!({"items": [{"id": "e1", "summary": "Review", "start": {"dateTime": "2030-01-01T10:00:00Z"}}]}));
@@ -533,6 +568,11 @@ use super::voice::MAX_SPEAK_CHARS;
     #[tokio::test]
     async fn sign_in_records_report_added_renewed_and_failed() {
         let (h, fake) = oauth_harness().await;
+        for access in ["access-a", "access-a2"] {
+            fake.api(access, crate::oauth::mail_sync::GMAIL_PROFILE, json!({"historyId":"100"}));
+            fake.api(access, crate::oauth::GMAIL_MESSAGES, json!({"resultSizeEstimate":0}));
+            fake.api(access, crate::oauth::GOOGLE_EVENTS, json!({"items":[]}));
+        }
         // Waiting.
         let (attempt, state, _) = start_sign_in(&h, "google", json!({"client_id": "cid"})).await;
         let waiting = poll(&h, &attempt).await;

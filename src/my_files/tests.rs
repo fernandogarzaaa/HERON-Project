@@ -214,6 +214,32 @@ fn a_changed_file_is_read_again_and_a_deleted_one_is_gone() {
 }
 
 #[test]
+fn a_replacement_search_hit_uses_the_edited_amount_in_its_answer_and_quote() {
+    let desk = Desk::new();
+    desk.write("first.txt", "Lease deposit 600").write("annex.txt", "Sublease deposit 700");
+    assert_eq!(desk.index(), 2);
+    std::fs::remove_file(desk.folder.join("first.txt")).unwrap();
+    desk.write("annex.txt", "Sublease deposit 1250");
+
+    let found = desk.ask("lease").unwrap();
+    assert_eq!(found, "[f1] annex.txt, line 1\nSublease deposit 1250");
+    assert_eq!(desk.cited("See [f1].").unwrap().1[0].quote, "Sublease deposit 1250");
+}
+
+#[test]
+fn a_replacement_search_hit_cannot_come_from_a_removed_folder() {
+    let mut desk = Desk::new();
+    for n in 1..=13 {
+        desk.write(&format!("paper-{n}.txt"), "Lease deposit 600");
+    }
+    assert_eq!(desk.index(), 13);
+    desk.cfg.sources.folders.clear();
+
+    assert_eq!(search(&desk.store, &desk.cfg, "s1", "lease", 1).unwrap(), None);
+    assert_eq!(desk.cited("See [f1]."), None);
+}
+
+#[test]
 fn a_removed_folder_takes_its_passages_and_quotes_along() {
     let mut desk = Desk::new();
     desk.write("rent.md", "The rent is 900 euros");

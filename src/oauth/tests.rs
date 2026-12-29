@@ -1,4 +1,7 @@
 use super::*;
+mod calendar_changes;
+mod mail_resume;
+
 use crate::config::VaultOp;
 use crate::llm::ScriptedLlm;
 use crate::store::Store;
@@ -78,6 +81,8 @@ fn titles(app: &App, source: &str) -> Vec<String> {
 /// Script one account's token refresh and its mail and calendar reads.
 fn script(fake: &FakeProvider, refresh: &str, access: &str, next_refresh: Option<&str>, subject: &str) {
     fake.token(refresh, 200, json!({"access_token": access, "refresh_token": next_refresh}));
+    fake.api(access, mail_sync::GMAIL_PROFILE, json!({"historyId":"100"}));
+    fake.api(access, mail_sync::GMAIL_HISTORY, json!({"historyId":"100"}));
     let id = format!("m{subject}");
     fake.api(access, GMAIL_MESSAGES, json!({"messages": [{"id": id}]}));
     fake.api(access, &format!("{GMAIL_MESSAGES}/{id}"), json!({"payload": {"headers": [{"name": "Subject", "value": subject}]}, "snippet": "hello", "internalDate": "1000000"}));
@@ -1093,7 +1098,12 @@ async fn what_the_owner_answered_to_an_invite_comes_with_it() {
     ]}));
     let http = ProviderHttp::Fake(fake);
     let is = [Attendance::Going, Attendance::Invited, Attendance::Going, Attendance::Declined, Attendance::Unknown];
-    for events in [google_calendar(&http, "g").await.unwrap(), microsoft_calendar(&http, "m").await.unwrap()] {
+    let google = get_json(&http, "g", GOOGLE_EVENTS, &[]).await.unwrap();
+    let graph = get_json(&http, "m", "https://graph.microsoft.com/v1.0/me/calendarView", &[]).await.unwrap();
+    for events in [
+        google["items"].as_array().unwrap().iter().map(calendar::google_record).collect::<Result<Vec<_>>>().unwrap(),
+        graph["value"].as_array().unwrap().iter().map(calendar::microsoft_record).collect::<Result<Vec<_>>>().unwrap(),
+    ] {
         assert_eq!(events.iter().map(|e| attendance(&e.body)).collect::<Vec<_>>(), is);
     }
 }
