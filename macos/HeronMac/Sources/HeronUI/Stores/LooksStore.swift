@@ -33,8 +33,6 @@ public final class LooksStore {
     @ObservationIgnored private var revision = 0
     @ObservationIgnored private var creatorBusy = false
     @ObservationIgnored private var refreshPending = false
-    @ObservationIgnored private var saves = 0
-    @ObservationIgnored private var lastSave: Task<Data, Error>?
 
     public init(client: any CoreClientProtocol) { self.client = client }
 
@@ -53,12 +51,12 @@ public final class LooksStore {
         let request = revision
         guard let data = try? await client.office(.looks), let answer = try? JSONDecoder().decode(AgentLooks.self, from: data) else { return }
         // A look being saved is newer than what the core just said.
-        if request == revision, saves == 0, answer.looks != rows { rows = answer.looks }
+        if request == revision, answer.looks != rows { rows = answer.looks }
     }
 
 
     func saveCreator(agent: String, expected: AgentLook, next: AgentLook?) async -> CreatorSave {
-        guard !creatorBusy, saves == 0 else { return .failed("Another look is saving. Try again in a moment.") }
+        guard !creatorBusy else { return .failed("Another look is saving. Try again in a moment.") }
         creatorBusy = true
         revision += 1
         defer {
@@ -130,34 +128,22 @@ public final class LooksStore {
 
     /// Wears a look now, then saves it. nil goes back to the agent's first one. Returns false when it was not saved.
     @discardableResult
-    public func wear(_ look: AgentLook?, agent: String) async -> Bool {
-        guard !creatorBusy else { return false }
-        revision += 1
+    public func wear(_ look: AgentLook?, agent: String, from shown: AgentLook? = nil) async -> Bool {
+        guard let expected = shown ?? self.look(of: agent) else { return false }
         if preview?.agent == agent { preview = nil }
         failure = nil
-        let before = self.look(of: agent)
-        if let look { set(look, for: agent) }
-        saves += 1
-        let previous = lastSave
-        let save = Task { [client] in
-            // One at a time, in order, so the last choice is the one that stays.
-            _ = await previous?.result
-            return try await client.office(.wear(agent: agent, look))
+        // One at a time, in order, so the last choice is the one that stays.
+        let result = await saveCreator(agent: agent, expected: expected, next: look)
+        switch result {
+        case .saved:
+            return true
+        // A newer choice may be on its way already.
+        case .changed:
+            failure = Failure(agent: agent, text: "The look was not saved. The saved look changed. Review it before saving again.")
+        case .failed(let text):
+            failure = Failure(agent: agent, text: "The look was not saved. " + text)
         }
-        lastSave = save
-        var saved = true
-        do {
-            let data = try await save.value
-            // A newer choice may be on its way already.
-            if saves == 1, let row = try? JSONDecoder().decode(AgentLooks.Row.self, from: data) { set(row.look, for: agent) }
-        } catch {
-            saved = false
-            failure = Failure(agent: agent, text: "The look was not saved. " + error.localizedDescription)
-            if let before { set(before, for: agent) }
-        }
-        saves -= 1
-        if !saved, saves == 0 { await load() }
-        return saved
+        return false
     }
 
     private func set(_ look: AgentLook, for agent: String) {

@@ -899,6 +899,7 @@ public final class PhoneModel {
             await loadWorkers()
         case "visit_changed":
             await refreshVisit()
+            await loadTeams()
         case "run_end":
             if id == openID { await load(id) }
             if team(id) != nil { await loadTeams() }
@@ -1373,7 +1374,11 @@ public final class PhoneModel {
 
     @discardableResult
     public func wear(_ look: AgentLook, agent: String) async -> Bool {
-        await writeVisit { [self] in await saveLook(look, agent: agent) }
+        await writeVisit { [self] in
+            var base = visitWardrobe
+            base.look = self.look(of: agent)
+            return await saveLook(look, agent: agent, replacing: base)
+        }
     }
 
     /// `look` is the one being tried on, when it isn't the saved one.
@@ -1722,19 +1727,15 @@ public final class PhoneModel {
         return saved && selection === visitSession
     }
 
-    private func saveLook(_ look: AgentLook, agent: String, replacing base: StageWardrobe? = nil, pendingFinish: PBRFinish? = nil) async -> Bool {
+    private func saveLook(_ look: AgentLook, agent: String, replacing base: StageWardrobe, pendingFinish: PBRFinish? = nil) async -> Bool {
         guard let link, let chosen else { return false }
         let selection = visitSession
         let original = visitWardrobe
         selection.looksRequest += 1
         do {
-            if let base {
-                let saved = try await link.wearCreator(look, agent: agent, expected: base.look)
-                guard saved == look else { throw LinkError.refused("The computer didn't confirm the outfit.") }
-            } else {
-                try await link.wear(look, agent: agent)
-            }
-        } catch LinkError.changed where base != nil {
+            let saved = try await link.wearCreator(look, agent: agent, expected: base.look)
+            guard saved == look else { throw LinkError.refused("The computer didn't confirm the outfit.") }
+        } catch LinkError.changed {
             guard selection === visitSession else { return false }
             let current = try? await link.looks()[agent]
             guard selection === visitSession else { return false }
@@ -1760,7 +1761,7 @@ public final class PhoneModel {
                     visitRetry.keepFinish(pendingFinish, from: original.finish)
                     visitRecord.finish = pendingFinish
                 }
-                visitRetry.keepOutfit(visitWardrobe, from: base ?? original)
+                visitRetry.keepOutfit(visitWardrobe, from: base)
                 VisitStore.saveWardrobe(visitWardrobe, computer: chosen, settings: settings)
                 visitProblem(.wear(agent), "Kept the outfit on this phone. Try Dress-Up again when connected.")
             } else {

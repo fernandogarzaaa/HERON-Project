@@ -81,6 +81,51 @@ final class CreatorStoreTests: XCTestCase {
         XCTAssertEqual(store.look(of: "heron"), mine)
     }
 
+    func testWearCannotReplaceALookTheStoreHasNotSeen() async throws {
+        let core = client()
+        let store = LooksStore(client: core)
+        await store.load()
+        let original = try XCTUnwrap(store.look(of: "heron"))
+        var remote = original
+        remote.hat = "chef"
+        var mine = original
+        mine.hat = "graduate"
+        _ = try await core.office(.wear(agent: "heron", remote))
+        let saved = await store.wear(mine, agent: "heron")
+        XCTAssertFalse(saved)
+        XCTAssertNotNil(store.failure(for: "heron"))
+        XCTAssertEqual(store.look(of: "heron"), remote)
+        let reopened = LooksStore(client: core)
+        await reopened.load()
+        XCTAssertEqual(reopened.look(of: "heron"), remote)
+    }
+
+    func testRemoteLookDuringWearSurvivesTheReply() async throws {
+        let core = client()
+        let store = LooksStore(client: core)
+        await store.load()
+        let original = try XCTUnwrap(store.look(of: "heron"))
+        var remote = original
+        remote.hat = "chef"
+        var mine = original
+        mine.hat = "graduate"
+        core.interceptOffice { [weak core, remote] request in
+            guard let core, request != .looks else { return nil }
+            core.interceptOffice(nil)
+            _ = try await core.office(.wear(agent: "heron", remote))
+            await store.load()
+            return nil
+        }
+        let saved = await store.wear(mine, agent: "heron")
+        XCTAssertFalse(saved)
+        XCTAssertEqual(store.look(of: "heron"), remote)
+        await store.load()
+        XCTAssertEqual(store.look(of: "heron"), remote)
+        let reopened = LooksStore(client: core)
+        await reopened.load()
+        XCTAssertEqual(reopened.look(of: "heron"), remote)
+    }
+
     func testMissingReceiptLeavesConfirmedRowIntact() async throws {
         let core = client()
         core.interceptOffice { $0 == .looks ? Self.list : Data("{}".utf8) }

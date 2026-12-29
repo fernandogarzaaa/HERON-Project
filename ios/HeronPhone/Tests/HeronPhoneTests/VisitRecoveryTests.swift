@@ -65,6 +65,37 @@ final class VisitRecoveryTests: VisitPhoneTestCase {
         XCTAssertEqual(model.look(of: "heron"), next)
     }
 
+    func testLookEventRefreshesTeamMemberFaces() async {
+        let model = phone()
+        let plain = TeamChat.Member(name: "Ada", character: "ada", look: AgentLook(), roles: [])
+        await link.setTeams([TeamChat(sessionId: "t", title: nil, status: .done, busy: false, members: [plain])])
+        await model.take(HeronEvent("team_tasks"))
+        XCTAssertEqual(model.team("t")?.members.first?.look, AgentLook())
+        var look = AgentLook()
+        look.hat = "beanie"
+        var dressed = plain
+        dressed.look = look
+        await link.setLook(look, agent: "ada")
+        await link.setTeams([TeamChat(sessionId: "t", title: nil, status: .done, busy: false, members: [dressed])])
+        await model.take(HeronEvent("visit_changed"))
+        XCTAssertEqual(model.look(of: "ada"), look)
+        XCTAssertEqual(model.team("t")?.members.first?.look, look)
+    }
+
+    func testWearCannotReplaceALookThePhoneHasNotSeen() async throws {
+        let model = phone()
+        var remote = AgentLook()
+        remote.glasses = "round"
+        await link.setLook(remote)
+        var look = AgentLook()
+        look.hat = "crown"
+        let worn = await model.wear(look, agent: "heron")
+        XCTAssertFalse(worn)
+        let after = try await link.looks()
+        XCTAssertEqual(after["heron"], remote)
+        XCTAssertEqual(model.look(of: "heron"), remote)
+    }
+
     func testFailedLookReadLeavesTheLastOutfitButStillShowsNewTravel() async {
         let model = phone()
         var look = AgentLook()
@@ -215,6 +246,9 @@ actor VisitTestLink: HeronLink {
         return completed
     }
     func setLook(_ look: AgentLook, agent: String = "heron") { clothes[agent] = look }
+    private var crews: [TeamChat] = []
+    func setTeams(_ next: [TeamChat]) { crews = next }
+    func teams() async throws -> [TeamChat] { crews }
     private func reply(_ request: Request) async throws {
         let failure = failures.removeValue(forKey: request)
         if let action = pending.removeValue(forKey: request) { await action() }

@@ -90,7 +90,7 @@ public final class OfficeStore {
         // Who speaks reaches the page through `AgentsStore.voices`. The core's answer stays the same.
         switch event.kind {
         case .agentVoice, .teamSaid: return
-        case .visitChanged:
+        case .visitChanged, .resync:
             Task {
                 await visit.load(live: true)
                 await load()
@@ -117,9 +117,10 @@ public final class OfficeStore {
     /// Dresses the chosen agent now, then saves. nil goes back to its first look.
     public func wear(_ look: AgentLook?) async {
         guard let id = pickedID, let index = now.agents.firstIndex(where: { $0.id == id }), now.agents[index].saved else { return }
+        let shown = now.agents[index].look
         if let look { now.agents[index].look = look }
         saves += 1
-        await looks.wear(look, agent: id)
+        await looks.wear(look, agent: id, from: shown)
         saves -= 1
         if saves == 0 { await load() }
     }
