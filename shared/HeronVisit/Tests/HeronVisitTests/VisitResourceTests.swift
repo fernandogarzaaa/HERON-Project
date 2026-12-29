@@ -3,6 +3,12 @@ import RealityKit
 import XCTest
 @testable import HeronVisit
 
+@MainActor
+func sameTexture(_ lhs: TextureResource, _ rhs: TextureResource) -> Bool {
+    if #available(macOS 15, iOS 18, *) { return lhs == rhs }
+    return lhs === rhs
+}
+
 final class VisitResourceTests: XCTestCase {
     @MainActor
     func testVisitsShareTheSculptedMeshButKeepIndependentPosesAndFinishes() throws {
@@ -70,14 +76,21 @@ final class VisitResourceTests: XCTestCase {
         }
         let top = walnut(0.02)
         let leg = walnut(0.08)
+        func checkMap(_ name: String, _ first: TextureResource?, _ second: TextureResource?) throws {
+            let cached = try XCTUnwrap(VisitAssets.texture(name))
+            XCTAssertTrue(cached === VisitAssets.texture(name), name)
+            XCTAssertTrue(sameTexture(cached, try XCTUnwrap(first)), name)
+            XCTAssertTrue(sameTexture(cached, try XCTUnwrap(second)), name)
+        }
+        try checkMap("desk_walnut_albedo.jpg", top.baseColor.texture?.resource, leg.baseColor.texture?.resource)
+        try checkMap("desk_walnut_normal.jpg", top.normal.texture?.resource, leg.normal.texture?.resource)
+        try checkMap("desk_walnut_roughness.jpg", top.roughness.texture?.resource, leg.roughness.texture?.resource)
         let color = try XCTUnwrap(top.baseColor.texture?.resource)
         let normal = try XCTUnwrap(top.normal.texture?.resource)
         let roughness = try XCTUnwrap(top.roughness.texture?.resource)
-        XCTAssertTrue(color === leg.baseColor.texture?.resource)
-        XCTAssertTrue(normal === leg.normal.texture?.resource)
-        XCTAssertTrue(roughness === leg.roughness.texture?.resource)
-        XCTAssertFalse(color === normal)
-        XCTAssertFalse(roughness === normal)
+        XCTAssertFalse(sameTexture(color, normal))
+        XCTAssertFalse(sameTexture(roughness, normal))
+        XCTAssertFalse(sameTexture(color, roughness))
         XCTAssertEqual(top.metallic.scale, 0.02, accuracy: 0.001)
         XCTAssertEqual(leg.metallic.scale, 0.08, accuracy: 0.001)
     }

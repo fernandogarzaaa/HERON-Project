@@ -222,11 +222,14 @@ final class VisitCompanionTests: XCTestCase {
                 let slots = kind == .bear
                     ? [["Body", "CocoaNap", "CocoaLid"], ["Outfit", "KnitNap"]]
                     : [["Body", "BodyNap"], ["Crest", "CrestNap"]]
+                let body = try XCTUnwrap(material(slots[0][0], 1).baseColor.texture?.resource)
+                let accent = try XCTUnwrap(material(slots[1][0], 1).baseColor.texture?.resource)
+                XCTAssertFalse(sameTexture(body, accent))
                 for group in slots {
                     let first = try XCTUnwrap(material(group[0], 1).baseColor.texture?.resource)
                     for slot in group.dropFirst() {
                         let next = try XCTUnwrap(material(slot, 1).baseColor.texture?.resource)
-                        XCTAssertTrue(first === next, slot)
+                        XCTAssertTrue(sameTexture(first, next), slot)
                     }
                 }
             }
@@ -234,18 +237,19 @@ final class VisitCompanionTests: XCTestCase {
                 let original = try material(name, 0)
                 let paint = try material(name, 1)
                 let last = try material(name, 2)
-                XCTAssertNotNil(paint.normal.texture)
-                XCTAssertNotNil(paint.baseColor.texture)
-                XCTAssertTrue(original.baseColor.texture?.resource === last.baseColor.texture?.resource)
-                XCTAssertTrue(original.normal.texture?.resource === paint.normal.texture?.resource)
+                let plain = try XCTUnwrap(original.baseColor.texture?.resource)
+                let painted = try XCTUnwrap(paint.baseColor.texture?.resource)
+                let normal = try XCTUnwrap(original.normal.texture?.resource)
+                XCTAssertTrue(sameTexture(plain, try XCTUnwrap(last.baseColor.texture?.resource)), name)
+                XCTAssertTrue(sameTexture(normal, try XCTUnwrap(paint.normal.texture?.resource)), name)
                 if name == "Body" {
                     if #available(macOS 15, iOS 18, *) {
-                        XCTAssertFalse(original.baseColor.texture?.resource === paint.baseColor.texture?.resource)
+                        XCTAssertFalse(sameTexture(plain, painted), name)
                     } else {
                         XCTAssertNotEqual(original.baseColor.tint, paint.baseColor.tint)
                     }
                 } else {
-                    XCTAssertTrue(original.baseColor.texture?.resource === paint.baseColor.texture?.resource)
+                    XCTAssertTrue(sameTexture(plain, painted), name)
                 }
             }
         }
