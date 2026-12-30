@@ -249,7 +249,7 @@ impl Store {
         }
         // Whatever a phone paused before, this choice at the Mac now stands.
         db.execute("DELETE FROM kv WHERE k=?", [phone_paused(id)])?;
-        Ok(db.execute("UPDATE schedules SET enabled=? WHERE id=?", params![enabled as i64, id])? > 0)
+        Ok(db.execute("UPDATE schedules SET enabled=?1 WHERE id=?2 AND (?1=0 OR cron<>'' OR next_run IS NOT NULL)", params![enabled as i64, id])? > 0)
     }
 
 
@@ -292,7 +292,7 @@ impl Store {
         if tx.execute("DELETE FROM kv WHERE k=?", [phone_paused(id)])? != 1 {
             return Ok(false);
         }
-        let cron: Option<String> = tx.query_row("SELECT cron FROM schedules WHERE id=? AND enabled=0", [id], |r| r.get(0)).optional()?;
+        let cron: Option<String> = tx.query_row("SELECT cron FROM schedules WHERE id=? AND enabled=0 AND (cron<>'' OR next_run IS NOT NULL)", [id], |r| r.get(0)).optional()?;
         let Some(cron) = cron else { return Ok(false) };
         if let Some(next) = crate::schedule::next_run(&cron, chrono::Local::now()) {
             tx.execute("UPDATE schedules SET next_run=? WHERE id=?", params![next, id])?;

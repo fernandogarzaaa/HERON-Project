@@ -175,6 +175,9 @@ pub(super) async fn update_schedule(State(st): super::S, Path(id): Path<i64>, Js
             crate::page_watch::room(&st.app.store).map_err(|e| super::bad(&e.to_string()))?;
         }
         if !st.app.store.set_schedule_enabled(id, enabled)? {
+            if enabled && st.app.store.get_schedule(id).is_some_and(|job| job.cron.is_empty() && job.next_run.is_none()) {
+                return Err(super::ApiError(StatusCode::CONFLICT, "This one-time job has finished. Choose a new time.".into()));
+            }
             return Err(super::ApiError(StatusCode::NOT_FOUND, "That job no longer exists.".into()));
         }
         st.app.wake_idle();
