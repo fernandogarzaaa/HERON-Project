@@ -91,6 +91,22 @@ The job is an ordinary conversation, so you find it in the sidebar afterwards.
 To see the steps again, open Settings › General and choose **Run setup again**.
 Nothing is reset.
 
+## Choose which features to use
+
+At the end of setup, open **Feature tour**. You can replay it from **Help → Feature
+Tour** or **Settings → General**. In the browser, use **Feature tour** in the sidebar
+or in Settings. Choose a goal or use **Next** to see them in order.
+
+- To ask about a document, start with **Search my files**. The tour explains which
+  text can go to your model and where to remove a folder.
+- To limit model use, open **Choose AI and costs**. Review the account and spending
+  limits. AI runs on your own provider account. Heron includes no credits.
+- To review actions first, open **Control actions**. Check the current mode and what
+  changes when you allow more automation.
+
+Browsing the guide leaves your choices alone. If a setting is **Unknown**, open its
+controls to check it. You can skip the tour and come back at any time.
+
 ## 4. Ask for something else
 
 Type in the box on Today or at the bottom of Chat and press Return, or press

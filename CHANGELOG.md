@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- The optional Feature tour explains which controls to use on Mac, iPhone and the web. Pick a goal, see what it uses, then open its settings or leave it off. The iPhone welcome page scrolls at larger text sizes.
+- In the browser, opening Reminders keeps unread messages unread until you choose **Mark all messages as read**.
+
 - Browse connected apps from Mac Settings. The Mac and browser catalogs add 18 services across work, customer accounts, files and developer documentation. Each connection stays off until you choose it.
 - Search Mac Mail by sender or subject, including older messages and other mailboxes. Review each search before running it. The regular inbox sync stays at up to 300 messages from the past 14 days.
 - Connections now labels the information saved by **This Mac** as a system profile. **Your files** shows the folders and files indexed separately.

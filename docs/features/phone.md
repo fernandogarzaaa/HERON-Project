@@ -15,6 +15,15 @@ On the phone you can:
 - let Heron use your calendar, reminders, contacts and location, each only if you switch it on.
 - see a red notice while unrestricted mode is on at the Mac, including how long it has left when the computer says. Turning it off stays on the Mac.
 
+## Explore before pairing
+
+On the welcome screen, choose **Feature tour**. Pick a goal such as **Connect my
+iPhone** or **Choose what my phone shares**. You can read the steps before pairing or
+granting access. Close the tour to pair, or leave the phone disconnected.
+
+Open **Settings → Feature tour** to come back later. Some controls require a connection
+to a Mac. If the guide says **Check on Mac**, follow the directions on that page.
+
 ## The lake
 
 Home is a lake. Heron and your agents stand in it as the 3D characters they have at the Mac, and each does only
