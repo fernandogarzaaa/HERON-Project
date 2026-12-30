@@ -7,6 +7,7 @@ private final class AwarenessReplies: URLProtocol, @unchecked Sendable {
     struct Script {
         var replies: [(Int, String)] = []
         var requests: [String] = []
+        var resumeRevision: String?
     }
 
     static let script = OSAllocatedUnfairLock(initialState: Script())
@@ -17,6 +18,13 @@ private final class AwarenessReplies: URLProtocol, @unchecked Sendable {
 
     override func startLoading() {
         let reply: (Int, String) = Self.script.withLock { script in
+            if request.url?.path == "/api/pause" {
+                let stream = request.httpBodyStream ?? InputStream(data: request.httpBody ?? Data())
+                stream.open()
+                defer { stream.close() }
+                let body = try? JSONSerialization.jsonObject(with: stream) as? [String: Any]
+                if body?["paused"] as? Bool == false { script.resumeRevision = body?["expected_revision"] as? String }
+            }
             script.requests.append("\(request.httpMethod ?? "") \(request.url?.path ?? "")")
             return script.replies.isEmpty ? (500, "{}") : script.replies.removeFirst()
         }
@@ -30,31 +38,77 @@ private final class AwarenessReplies: URLProtocol, @unchecked Sendable {
 @MainActor
 final class AwarenessSettingsTests: XCTestCase {
     func settings(_ replies: [(Int, String)]) -> SettingsStore {
+        SettingsStore(client: makeStatusClient(replies))
+    }
+
+    private func makeStatusClient(_ replies: [(Int, String)]) -> CoreClient {
         AwarenessReplies.script.withLock { $0 = .init(replies: replies) }
         let configuration = URLSessionConfiguration.ephemeral
         configuration.protocolClasses = [AwarenessReplies.self]
         let session = URLSession(configuration: configuration)
         addTeardownBlock { session.invalidateAndCancel() }
         let endpoint = CoreEndpoint(port: 9, token: "fixture", backgroundOwner: true, version: "test")
-        return SettingsStore(client: CoreClient(endpoint: endpoint, session: session))
+        return CoreClient(endpoint: endpoint, session: session)
     }
 
     var requests: [String] { AwarenessReplies.script.withLock { $0.requests } }
 
     func status(enabled: Bool = true, age: Int = 0, cleared: Bool = false,
-                reflection: Bool = false, revision: String = "reviewed") -> (Int, String) {
+                reflection: Bool = false, revision: String = "reviewed", paused: Bool = false) -> (Int, String) {
         let now = Int(Date().timeIntervalSince1970) - age
         let files = cleared ? #"{"count":0,"last_at":null}"# : #"{"count":5,"last_at":\#(now - 30)}"#
         let scan = cleared ? #"{"result":"never","attempted_at":null,"recorded":null}"# :
             #"{"result":"success","attempted_at":\#(now - 10),"recorded":1}"#
         return (200, #"""
         {"enabled":\#(enabled),"settings_revision":"\#(revision)","evidence":{
-          "as_of":\#(now),"paused":false,"background_owner":true,"background_eligible":\#(enabled),
+          "as_of":\#(now),"paused":\#(paused),"background_owner":true,"background_eligible":\#(enabled && !paused),
           "files":\#(files),"chats":{"count":0,"last_at":null},"scan":\#(scan),
           "reflection_enabled":\#(reflection),"reflection_attempted_at":null,
           "pending_memories":{"count":0,"last_at":null},"confirmed_memories":0
         }}
         """#)
+    }
+
+    func testGlobalResumeChecksTheCurrentSharingChoiceBeforeWriting() async {
+        let client = makeStatusClient([status(paused: true), status(reflection: true, revision: "new", paused: true)])
+        let model = AppModel(client: client, preferences: DisplayPreferences(defaults: TestDefaults.make()))
+        await model.settings.refreshAwareness()
+        XCTAssertEqual(model.settings.awarenessStatus?.evidence?.reflectionEnabled, false)
+        await model.setPaused(false)
+        XCTAssertEqual(requests.filter { $0 == "GET /api/awareness" }.count, 2)
+        XCTAssertFalse(requests.contains("POST /api/pause"))
+    }
+
+    func testGlobalResumeWillNotGuessAtUnavailableSharingSettings() async {
+        for unavailable in [(503, #"{"error":"private.file"}"#), (200, #"{"enabled":true}"#),
+                            status(age: 7200, paused: true), status(revision: "", paused: true)] {
+            let client = makeStatusClient([unavailable])
+            let model = AppModel(client: client, preferences: DisplayPreferences(defaults: TestDefaults.make()))
+            await model.setPaused(false)
+            XCTAssertFalse(requests.contains("POST /api/pause"))
+            XCTAssertNotNil(model.actionError)
+            XCTAssertFalse(model.actionError?.contains("private.file") ?? true)
+        }
+    }
+
+    func testGlobalResumeWithoutSharingUsesTheReviewedSettingsRevision() async {
+        for current in [status(paused: true), status(enabled: false, reflection: true, paused: true)] {
+            let client = makeStatusClient([current, (200, #"{"paused":false}"#)])
+            let model = AppModel(client: client, preferences: DisplayPreferences(defaults: TestDefaults.make()))
+            await model.setPaused(false)
+            XCTAssertEqual(AwarenessReplies.script.withLock { $0.resumeRevision }, "reviewed")
+            XCTAssertEqual(requests.filter { $0 == "POST /api/pause" }.count, 1)
+            XCTAssertNil(model.actionError)
+        }
+    }
+
+    func testGlobalResumeReportsAConcurrentSettingsChangeWithoutRetrying() async {
+        let client = makeStatusClient([status(paused: true), (409, #"{"error":"private.file"}"#)])
+        let model = AppModel(client: client, preferences: DisplayPreferences(defaults: TestDefaults.make()))
+        await model.setPaused(false)
+        XCTAssertEqual(requests.filter { $0 == "POST /api/pause" }.count, 1)
+        XCTAssertNotNil(model.actionError)
+        XCTAssertFalse(model.actionError?.contains("private.file") ?? true)
     }
 
     func testAwarenessReadFailureIsUnknownAndRetryPreservesTheLastSnapshot() async {

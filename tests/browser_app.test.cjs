@@ -1246,6 +1246,85 @@ test('Disabling working-folder Awareness preserves independent task suggestions'
   assert.equal(get('aw-source-tasks').checked, true);
 });
 
+test('Resuming from Conversation requires one fresh choice about background memory sharing', async () => {
+  let paused = true, accept = false;
+  const questions = [];
+  const { get, sent } = await openApp({
+    'GET /state': () => ({ name: 'Pip', paused, mode: 'ask', onboarded: true, model_ready: true, usage: {} }),
+    'GET /awareness': () => awarenessReport({ settings_revision: 'current' }, { paused, background_eligible: !paused }),
+    'POST /pause': () => { paused = false; return { paused }; },
+  }, { confirm: question => { questions.push(question); return accept; } });
+  const button = get('thread').button('Resume');
+  await button.onclick();
+  assert.equal(questions.length, 1);
+  for (const detail of [/file/i, /folder/i, /branch/i, /memories/i, /model/i, /paid/i]) assert.match(questions[0], detail);
+  assert.deepEqual(sent('POST /pause'), []);
+  assert.equal(button.disabled, false);
+  accept = true;
+  await button.onclick();
+  assert.equal(questions.length, 2);
+  assert.deepEqual(sent('POST /pause'), [{ paused: false, expected_revision: 'current' }]);
+  assert.doesNotMatch(get('thread').textContent, /background work is paused/i);
+});
+
+test('Conversation keeps background work paused when the current sharing preference is unknown', async () => {
+  for (const result of [{ error: 'offline' }, awarenessReport({ reflect: null }, { paused: true, background_eligible: false })]) {
+    const { get, sent } = await openApp({
+      'GET /state': { name: 'Pip', paused: true, mode: 'ask', onboarded: true, model_ready: true, usage: {} },
+      'GET /awareness': result,
+      'POST /pause': { paused: false },
+    });
+    const button = get('thread').button('Resume');
+    await button.onclick();
+    assert.deepEqual(sent('POST /pause'), []);
+    assert.match(get('thread').querySelector('.paused').textContent, /could not|couldn’t|try again/i);
+    assert.equal(button.disabled, false);
+  }
+});
+
+test('Resuming from Awareness rechecks changes from another window and includes the reviewed revision', async () => {
+  let paused = true, reflect = false;
+  const questions = [];
+  const { get, show, sent } = await openApp({
+    'GET /state': () => ({ name: 'Pip', paused, mode: 'ask', onboarded: true, model_ready: true, usage: {} }),
+    'GET /awareness': () => awarenessReport({ reflect, settings_revision: reflect ? 'new' : 'old' }, {
+      paused, reflection_enabled: reflect, background_eligible: !paused,
+    }),
+    'POST /pause': () => { paused = false; return { paused }; },
+  }, { confirm: question => { questions.push(question); return true; } });
+  await show('awareness');
+  const field = get('aw-pause');
+  reflect = true;
+  field.checked = false;
+  await field.onchange({ target: field });
+  assert.deepEqual(sent('POST /pause'), []);
+  assert.equal(field.checked, true);
+  assert.equal(get('aw-reflect').checked, true);
+  assert.match(get('aw-failure').textContent, /settings changed/i);
+  field.checked = false;
+  await field.onchange({ target: field });
+  assert.equal(questions.length, 1);
+  assert.deepEqual(sent('POST /pause'), [{ paused: false, expected_revision: 'new' }]);
+  assert.equal(field.checked, false);
+});
+
+test('Resuming without active sharing starts work without an irrelevant model prompt', async () => {
+  for (const [enabled, reflect] of [[true, false], [false, true]]) {
+    let paused = true;
+    const questions = [];
+    const { get, sent } = await openApp({
+      'GET /state': () => ({ name: 'Pip', paused, mode: 'ask', onboarded: true, model_ready: true, usage: {} }),
+      'GET /awareness': () => awarenessReport({ enabled, reflect }, {
+        paused, reflection_enabled: reflect, background_eligible: enabled && !paused,
+      }),
+      'POST /pause': () => { paused = false; return { paused }; },
+    }, { confirm: question => { questions.push(question); return false; } });
+    await get('thread').button('Resume').onclick();
+    assert.deepEqual(questions, []);
+    assert.deepEqual(sent('POST /pause'), [{ paused: false }]);
+  }
+});
+
 test('A paused service is confirmed by a fresh readback and does not look like a successful scan', async () => {
   let paused = false;
   const { get, show, sent } = await openApp({
