@@ -78,6 +78,15 @@ async fn begin(st: &Arc<ServerState>, key: &str, start: Start<'_>) -> std::resul
     let brief = inherit::brief(&detail);
     let changed = crate::util::sha256_hex(brief.as_bytes());
     let marker = record_key(key);
+    let check_account = |id: &str| {
+        if id != SETTINGS {
+            let chosen = crate::accounts::get(store, id).map_err(|_| ApiError(StatusCode::NOT_FOUND, "That account is not on this computer.".into()))?;
+            if let Some(why) = crate::accounts::blocker(&chosen) {
+                return Err(ApiError(StatusCode::CONFLICT, why));
+            }
+        }
+        Ok(())
+    };
     let save_failed = || ApiError::new(StatusCode::INTERNAL_SERVER_ERROR, "The session could not be saved. Refresh your suggestions and try again.");
     let record = |sid: &str| -> std::result::Result<bool, ApiError> {
         let value = format!("{changed} {sid}");
@@ -90,7 +99,17 @@ async fn begin(st: &Arc<ServerState>, key: &str, start: Start<'_>) -> std::resul
     if let Some((at, sid)) = store.kv_read(&marker)?.as_deref().and_then(|v| v.split_once(' ')) {
         let legacy = at.parse::<i64>().ok() == Some(detail.found.last_activity);
         if (at == changed || legacy) && store.session_exists(sid) {
-            let account = route::name(store, &route::current(store, sid)?);
+            let current = route::current(store, sid)?;
+            if let Some(id) = account {
+                check_account(id)?;
+                if id != current {
+                    return Err(ApiError::new(StatusCode::CONFLICT, "This conversation already uses another account. Choose Continue to reopen it with that account."));
+                }
+            }
+            if copy && !matches!(crate::project_copy::of(store, sid), Ok(Some(c)) if c.session_id == sid && c.state == crate::project_copy::State::Open && c.path.is_dir()) {
+                return Err(ApiError::new(StatusCode::CONFLICT, "This conversation has no usable project copy. Choose Continue to see its history, or start a new conversation in a copy."));
+            }
+            let account = route::name(store, &current);
             if (legacy || matches!(start, Start::Card(_))) && !record(sid)? {
                 return Ok(Continuation::StaleCard);
             }
@@ -109,12 +128,7 @@ async fn begin(st: &Arc<ServerState>, key: &str, start: Start<'_>) -> std::resul
     }
     let to = match account {
         Some(id) => {
-            if id != SETTINGS {
-                let chosen = crate::accounts::get(store, id).map_err(|_| ApiError(StatusCode::NOT_FOUND, "That account is not on this computer.".into()))?;
-                if let Some(why) = crate::accounts::blocker(&chosen) {
-                    return Err(ApiError(StatusCode::CONFLICT, why));
-                }
-            }
+            check_account(id)?;
             id.to_string()
         }
         None if limited => match route::next(&st.app.cfg(), store, &Out::tool(detail.found.provider), turn != Turn::SelfStarted)? {
