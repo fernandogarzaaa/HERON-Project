@@ -2,18 +2,39 @@
 
 use super::*;
 
-pub(super) async fn get_awareness(State(st): super::S) -> super::ApiResult {
+fn awareness_revision(cfg: &Config) -> String {
+    let a = &cfg.agent;
+    let choices = json!([a.ambient_context, a.reflect, a.proactive, a.proactive_sources, cfg.inherit.enabled]);
+    crate::util::sha256_hex(choices.to_string().as_bytes())
+}
+
+pub(super) async fn get_awareness(State(st): super::S, Query(q): Query<HashMap<String, String>>) -> super::ApiResult {
     let cfg = st.app.cfg();
-    let (store, ws) = (st.app.store.clone(), st.app.workspace.clone());
-    let seen = tokio::task::spawn_blocking(move || crate::ambient::awareness(&store, &ws)).await?;
+    let enabled = cfg.agent.ambient_context;
+    let reflection = cfg.agent.reflect;
+    let owner = st.app.holds_background_work();
+    let store = st.app.store.clone();
+    let evidence = tokio::task::spawn_blocking(move || store.awareness_evidence(enabled, reflection, owner)).await?;
+    if q.get("evidence").is_some_and(|value| value == "true") {
+        let evidence = evidence.map_err(|_| super::bad("Awareness activity is unavailable."))?;
+        return Ok(Json(json!({"enabled": enabled, "settings_revision": awareness_revision(&cfg), "evidence": evidence})));
+    }
+    let seen = if enabled && !st.app.paused() {
+        let (store, ws) = (st.app.store.clone(), st.app.workspace.clone());
+        tokio::task::spawn_blocking(move || crate::ambient::awareness(&store, &ws)).await?
+    } else {
+        crate::ambient::Awareness::default()
+    };
     let journal: Vec<Value> = st.app.store.observations_since(0, 60)?.into_iter().filter(|(_, k, _)| k == "file").map(|(ts, _, subject)| json!({"ts": ts, "path": subject})).collect();
     Ok(Json(json!({
-        "enabled": cfg.agent.ambient_context, "reflect": cfg.agent.reflect, "proactive": cfg.agent.proactive,
+        "enabled": enabled, "reflect": reflection, "settings_revision": awareness_revision(&cfg), "evidence": evidence.ok(), "proactive": cfg.agent.proactive,
         "budget_used": st.app.background_budget().0, "budget_limit": st.app.background_budget().1, "demo": crate::llm::is_demo(&cfg),
         "focus": seen.focus, "active_hours": seen.active_hours, "branch": seen.branch, "journal": journal,
         "insights": st.app.store.memories_by_source("observed", 20)?, "workspace": st.app.workspace.display().to_string(),
         "proactive_status": st.app.store.kv_get("proactive_last_status").unwrap_or_else(|| "not_checked".to_string()),
         "proactive_status_at": st.app.store.kv_get("proactive_last_status_at").and_then(|v| v.parse::<i64>().ok()).unwrap_or(0),
+        "legacy_work": crate::proactive::Scope::of(&cfg.agent) == crate::proactive::Scope::LegacyWork,
+        "sessions_enabled": cfg.inherit.enabled,
         "sources": cfg.agent.proactive_sources.iter().filter(|s| crate::proactive::evidence::Source::SETTINGS.contains(&s.as_str())).collect::<Vec<_>>(),
         "cards_last_pass": st.app.store.kv_get("proactive_cards_last_pass").and_then(|v| serde_json::from_str::<Value>(&v).ok()),
     })))
@@ -32,27 +53,50 @@ pub(super) fn apply_awareness(b: &Value, cfg: &mut Config) {
     }
 }
 
-pub(super) async fn set_awareness(State(st): super::S, Json(b): Json<Value>) -> super::ApiResult {
+pub(super) async fn set_awareness(State(st): super::S, query: Query<HashMap<String, String>>, Json(b): Json<Value>) -> super::ApiResult {
     let proactive = b.get("proactive").and_then(|v| v.as_str());
     if proactive.is_some_and(|v| !["off", "suggest", "prepare", "takeover"].contains(&v)) {
         return Err(super::bad("Unknown proactivity level."));
     }
     let sources = b.get("sources").map(cards::parse_sources).transpose()?;
-    st.app.update_config(ConfigChange::edit(|cfg| {
+    let mut stale = false;
+    let saved = st.app.update_config(ConfigChange::try_edit(|cfg| {
+        if let Some(expected) = b.get("expected_revision") {
+            if expected.as_str() != Some(awareness_revision(cfg).as_str()) {
+                stale = true;
+                anyhow::bail!("Suggestion settings changed.");
+            }
+        }
+        let resume_legacy = !cfg.agent.ambient_context
+            && b["enabled"] == true
+            && crate::proactive::Scope::of(&cfg.agent) == crate::proactive::Scope::LegacyWork;
         apply_awareness(&b, cfg);
+        if resume_legacy && proactive.is_none() {
+            cfg.agent.proactive = "off".into();
+        }
         if let Some(v) = &sources {
+            if v.is_empty() {
+                cfg.agent.proactive = "off".into();
+            }
             cfg.agent.proactive_sources = v.clone();
         }
-    }))?;
-    get_awareness(State(st)).await
+        Ok(())
+    }));
+    if stale {
+        return Err(ApiError(StatusCode::CONFLICT, "Settings changed. Reload to review the current choices.".into()));
+    }
+    saved?;
+    get_awareness(State(st), query).await
 }
 
 pub(super) async fn clear_awareness(State(st): super::S) -> super::ApiResult {
-    let removed = st.app.store.clear_observations()?;
-    for m in st.app.store.memories_by_source("observed", 500)? {
-        st.app.store.delete_memory(m.id)?;
+    let store = st.app.store.clone();
+    let (removed, memories_removed) = tokio::task::spawn_blocking(move || store.clear_awareness()).await?
+        .map_err(|_| super::bad("Awareness activity could not be cleared."))?;
+    if memories_removed > 0 {
+        super::memory::memory_changed(&st);
     }
-    Ok(Json(json!({"removed": removed})))
+    Ok(Json(json!({"removed": removed, "memories_removed": memories_removed})))
 }
 
 /// The owner takes the browser window. Heron stops driving it; nothing else is paused.

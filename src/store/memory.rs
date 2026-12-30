@@ -1,6 +1,7 @@
 //! Memories, embeddings, and history.
 
 use super::*;
+use super::awareness::AwarenessEpoch;
 use super::memory_lifecycle::{EXPIRED, rotate_revision};
 
 pub(super) fn live_memories(db: &Connection, ids: &[i64], confirmed: Option<bool>) -> Result<HashMap<i64, MemoryItem>> {
@@ -125,15 +126,33 @@ impl Store {
 
     #[allow(clippy::too_many_arguments)]
     pub fn insert_memory(&self, kind: &str, content: &str, tags: &str, importance: f64, source: &str, embedding: Option<&[u8]>, confirmed: bool, embedder: &str) -> Result<i64> {
-        let now = now_ts();
+        self.insert_memory_checked(kind, content, tags, importance, source, embedding, confirmed, embedder, None)
+    }
+
+    fn write_one_memory(&self, epoch: Option<AwarenessEpoch>, write: impl FnOnce(&Connection) -> Result<i64>) -> Result<i64> {
+        if let Some(epoch) = epoch {
+            return self.transact_memories(|tx| {
+                epoch.check(self, tx, true)?;
+                let id = write(tx)?;
+                Ok((id, vec![id]))
+            });
+        }
         let db = self.db();
-        db.execute(
-            "INSERT INTO memories(kind, content, tags, importance, source, created_at, updated_at, embedding, confirmed, embedder) VALUES (?,?,?,?,?,?,?,?,?,?)",
-            params![kind, content, tags, importance, source, now, now, embedding, confirmed as i64, embedder],
-        )?;
-        let id = db.last_insert_rowid();
+        let id = write(&db)?;
         self.note_memory_ids(&db, &[id]);
         Ok(id)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn insert_memory_checked(&self, kind: &str, content: &str, tags: &str, importance: f64, source: &str, embedding: Option<&[u8]>, confirmed: bool, embedder: &str, epoch: Option<AwarenessEpoch>) -> Result<i64> {
+        self.write_one_memory(epoch, |db| {
+            let now = now_ts();
+            db.execute(
+                "INSERT INTO memories(kind, content, tags, importance, source, created_at, updated_at, embedding, confirmed, embedder) VALUES (?,?,?,?,?,?,?,?,?,?)",
+                params![kind, content, tags, importance, source, now, now, embedding, confirmed as i64, embedder],
+            )?;
+            Ok(db.last_insert_rowid())
+        })
     }
 
 
@@ -170,15 +189,21 @@ impl Store {
 
     #[allow(clippy::too_many_arguments)]
     pub fn update_memory(&self, id: i64, content: &str, tags: &str, importance: f64, embedding: Option<&[u8]>, confirmed: bool, embedder: &str) -> Result<()> {
-        let db = self.db();
-        let changed = db.execute(
-            &format!("UPDATE memories SET content=?, tags=?, importance=?, embedding=?, confirmed=?, embedder=?, updated_at=? WHERE id=? AND invalid_at IS NULL AND id NOT IN ({EXPIRED})"),
-            params![content, tags, importance, embedding, confirmed as i64, embedder, now_ts(), id],
-        )?;
-        if changed == 0 {
-            bail!("This memory changed. Reload and try again.");
-        }
-        self.note_memory_ids(&db, &[id]);
+        self.update_memory_checked(id, content, tags, importance, embedding, confirmed, embedder, None)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn update_memory_checked(&self, id: i64, content: &str, tags: &str, importance: f64, embedding: Option<&[u8]>, confirmed: bool, embedder: &str, epoch: Option<AwarenessEpoch>) -> Result<()> {
+        self.write_one_memory(epoch, |db| {
+            let changed = db.execute(
+                &format!("UPDATE memories SET content=?, tags=?, importance=?, embedding=?, confirmed=?, embedder=?, updated_at=? WHERE id=? AND invalid_at IS NULL AND id NOT IN ({EXPIRED})"),
+                params![content, tags, importance, embedding, confirmed as i64, embedder, now_ts(), id],
+            )?;
+            if changed == 0 {
+                bail!("This memory changed. Reload and try again.");
+            }
+            Ok(id)
+        })?;
         Ok(())
     }
 
@@ -319,9 +344,17 @@ impl Store {
     /// nothing is stored and the caller gets an error.
     #[allow(clippy::too_many_arguments)]
     pub fn replace_memory(&self, old_id: i64, kind: &str, content: &str, tags: &str, importance: f64, source: &str, embedding: Option<&[u8]>, confirmed: bool, embedder: &str) -> Result<i64> {
+        self.replace_memory_checked(old_id, kind, content, tags, importance, source, embedding, confirmed, embedder, None)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn replace_memory_checked(&self, old_id: i64, kind: &str, content: &str, tags: &str, importance: f64, source: &str, embedding: Option<&[u8]>, confirmed: bool, embedder: &str, epoch: Option<AwarenessEpoch>) -> Result<i64> {
         let now = now_ts();
         let mut db = self.db();
-        let tx = db.transaction()?;
+        let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        if let Some(epoch) = epoch {
+            epoch.check(self, &tx, true)?;
+        }
         tx.execute(
             "INSERT INTO memories(kind, content, tags, importance, source, created_at, updated_at, embedding, confirmed, embedder) VALUES (?,?,?,?,?,?,?,?,?,?)",
             params![kind, content, tags, importance, source, now, now, embedding, confirmed as i64, embedder],
@@ -640,8 +673,13 @@ impl Store {
     /// Erase everything one source taught. A fact it retired comes back, unless a fact from another
     /// source later replaced it: then that later fact stays the current version.
     pub fn delete_memories_by_source(&self, source: &str) -> Result<usize> {
+        Ok(self.delete_source_with(source, |_| Ok(()))?.1)
+    }
+
+    pub(super) fn delete_source_with<T>(&self, source: &str, clear: impl FnOnce(&Connection) -> Result<T>) -> Result<(T, usize)> {
         let mut db = self.db();
-        let tx = db.transaction()?;
+        let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        let removed = clear(&tx)?;
         let next: HashMap<i64, Option<i64>> = tx
             .prepare("SELECT id, superseded_by FROM memories WHERE source=?")?
             .query_map([source], |r| Ok((r.get(0)?, r.get(1)?)))?
@@ -671,7 +709,7 @@ impl Store {
             self.clear_embed_cache();
             self.hash_cache.lock().unwrap_or_else(|e| e.into_inner()).clear();
         }
-        Ok(deleted)
+        Ok((removed, deleted))
     }
 
 

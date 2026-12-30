@@ -103,6 +103,26 @@ final class FeatureTourTests: XCTestCase {
         XCTAssertNil(model.settings.memoryIssue)
     }
 
+    func testAChangedAwarenessSettingNeedsARefreshBeforeTheTourUsesIt() async throws {
+        let client = PreviewCoreClient()
+        let model = makeModel(client)
+        var current = ProactivitySettings(level: "off")
+        current.settingsRevision = "first"
+        client.seedOffers([], settings: current)
+        await model.settings.load()
+        await model.settings.refreshAwareness()
+        let tour = FeatureTour(model: model)
+        let status = try XCTUnwrap(model.settings.awarenessStatus)
+        XCTAssertNotNil(tour.page(.suggestions).readings.last?.value)
+        current.settingsRevision = "external"
+        client.seedOffers([], settings: current)
+        await model.settings.setAwareness(!status.enabled)
+        XCTAssertNotNil(model.settings.awarenessIssue)
+        XCTAssertNil(tour.page(.suggestions).readings.last?.value)
+        await model.settings.refreshAwareness()
+        XCTAssertEqual(tour.page(.suggestions).readings.last?.value, status.enabled ? "On" : "Off")
+    }
+
     func testMissingFailedAndExplicitlyOffAreDistinct() async throws {
         let client = PreviewCoreClient()
         let model = makeModel(client)

@@ -479,6 +479,14 @@ div>.blank{padding-left:0}
 .choices input{margin-top:4px;accent-color:var(--slate)}
 .choices b{display:block;font-weight:500}
 .choices span{color:var(--muted);font-size:14px}
+#v-awareness .choices label>div{min-width:0;overflow-wrap:anywhere}
+#v-awareness .aw-readback{display:flex;align-items:center;gap:12px;flex-wrap:wrap;margin:0 0 10px}
+#aw-status{flex:1;min-width:min(100%,15em);margin:0;overflow-wrap:anywhere}
+#aw-evidence{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,260px),1fr));gap:1px;background:var(--line);margin-bottom:16px}
+#aw-evidence li{background:var(--surface);border:0}
+#aw-evidence li.blank{grid-column:1/-1}
+#v-awareness .btn{max-width:100%;white-space:normal}
+#aw-pro-note,#aw-mode-info{overflow-wrap:anywhere}
 .presets{display:flex;gap:6px;flex-wrap:wrap;margin:-8px 0 16px}
 .presets button{font-size:13px;padding:3px 10px}
 .saved{color:var(--ok);font-weight:500;margin-left:10px}
@@ -908,7 +916,7 @@ td,.meta,.note,#hint,.usage{font-variant-numeric:tabular-nums}
 
   <section class="view page" id="v-onboarding" hidden><div class="col">
     <h2>Help <bdi data-assistant>Heron</bdi> get to know you</h2>
-    <p>Choose the sources you want <bdi data-assistant>Heron</bdi> to use. The index stays on this computer. When you ask, relevant passages can go to your AI model with the conversation. “Learn from it” can also send excerpts for memory suggestions.</p>
+    <p>Choose what to share. <bdi data-assistant>Heron</bdi> indexes connected files, calendars and email on this computer. When you ask about them, relevant passages can go to your AI model with the conversation. “Learn from it” can also send excerpts for memory suggestions. Review each app’s permissions in Plugins.</p>
     <button class="btn quiet" id="intro-tour" aria-haspopup="dialog">Take the feature tour</button>
     <ol class="steps">
       <li id="ob-model"><h3>Connect an AI model</h3><p id="ob-model-st"></p><div class="row" id="ob-model-row" style="display:flex;gap:8px;flex-wrap:wrap"></div></li>
@@ -925,42 +933,53 @@ td,.meta,.note,#hint,.usage{font-variant-numeric:tabular-nums}
           <button class="btn">Save what I wrote</button><span class="saved" id="ab-saved" role="status"></span>
         </form></li>
       <li id="ob-world"><h3>Connect your world</h3><p>Each connection lets <bdi data-assistant>Heron</bdi> look things up for you. Connect as many or as few as you like.</p><div id="ob-sources"></div></li>
-      <li id="ob-pro"><h3>Decide how much <bdi data-assistant>Heron</bdi> does on its own</h3><p>You can change this at any time under Awareness.</p>
-        <div class="choices" id="ob-level">
-          <label><input type="radio" name="obpro" value="off"><div><b>Only when I ask</b><span><bdi data-assistant>Heron</bdi> stays aware but waits for you.</span></div></label>
-          <label><input type="radio" name="obpro" value="suggest"><div><b>Suggest work</b><span><bdi data-assistant>Heron</bdi> offers to take things off your hands. It does nothing until you say so.</span></div></label>
-          <label><input type="radio" name="obpro" value="prepare"><div><b>Prepare ahead</b><span><bdi data-assistant>Heron</bdi> also does the groundwork in advance without changing anything.</span></div></label>
-          <label><input type="radio" name="obpro" value="takeover"><div><b>Take over</b><span><bdi data-assistant>Heron</bdi> does the work itself: it may create and edit files in your working folder, and nothing beyond that.</span></div></label>
-        </div>
+      <li id="ob-pro"><h3>Choose how <bdi data-assistant>Heron</bdi> can help between conversations</h3>
+        <p>Open Awareness to check what is active, review saved activity and choose sources for suggestions. You can finish setup without changing anything.</p>
+        <button class="btn quiet" id="ob-level">Review Awareness</button>
         <button class="btn" id="ob-finish">Finish setup</button></li>
     </ol>
   </div></section>
 
   <section class="view page" id="v-awareness" hidden><div class="col">
     <h2>Awareness</h2>
-    <p>While Heron is open, it quietly watches your working folder so it already knows what you are in the middle of. It sees file names and times, never what is inside, and never passwords or key files. What it notices stays on this computer, unless you turn on an option below that says it uses your AI model.</p>
+    <p>Choose whether <bdi data-assistant>Heron</bdi> can notice file changes in your working folder and record when you chat. These checks use names and times. They don’t record your screen, typing or file contents.</p>
+    <div class="aw-readback">
+      <p class="note" role="status" id="aw-status"></p>
+      <button class="btn quiet" id="aw-refresh">Refresh activity</button>
+    </div>
+    <div class="fail" role="alert" id="aw-failure" hidden></div>
+    <ul class="list" aria-label="Activity and memories" id="aw-evidence"></ul>
     <div class="choices">
-      <label><input type="checkbox" id="aw-pause"><div><b>Pause everything <bdi data-assistant>Heron</bdi> does on its own</b><span>Reminders, watches, suggestions and background checks all stop until you switch this off. From your phone, send /pause or /resume.</span></div></label>
-      <label><input type="checkbox" id="aw-on"><div><b>Watch my folder in the background</b><span id="aw-ws"></span></div></label>
-      <label><input type="checkbox" id="aw-reflect"><div><b>Think about what it notices</b><span>A few times a day, <bdi data-assistant>Heron</bdi> asks your AI model what the activity says about your projects and habits, and remembers the answer. This sends file names (not contents) to the model service.</span></div></label>
+      <label><input type="checkbox" id="aw-pause" disabled><div><b>Pause background work</b><span>Pause reminders, watches, suggestions and background checks. Switch this off to resume them.</span></div></label>
+      <label><input type="checkbox" id="aw-on" disabled><div><b>Notice changes in my working folder and chat activity</b><span id="aw-ws"></span></div></label>
+      <label><input type="checkbox" id="aw-reflect" disabled><div><b>Suggest memories from activity</b><span>When Awareness is on, your AI model can receive activity details such as file names to suggest patterns. This can use paid tokens.</span></div></label>
     </div>
-    <h3>How much <bdi data-assistant>Heron</bdi> does on its own</h3>
-    <div class="choices" id="aw-pro">
-      <label><input type="radio" name="pro" value="off"><div><b>Only when I ask</b><span><bdi data-assistant>Heron</bdi> stays aware but waits for you.</span></div></label>
-      <label><input type="radio" name="pro" value="suggest"><div><b>Suggest work</b><span><bdi data-assistant>Heron</bdi> offers to take things off your hands, based on what it sees you doing. It does nothing until you say so.</span></div></label>
-      <label><input type="radio" name="pro" value="prepare"><div><b>Prepare ahead</b><span><bdi data-assistant>Heron</bdi> also does the groundwork in advance (reading, researching, drafting) without changing anything, so the result is waiting for you.</span></div></label>
-      <label><input type="radio" name="pro" value="takeover"><div><b>Take over</b><span><bdi data-assistant>Heron</bdi> carries the work out itself: it may create and edit files in your working folder. It cannot run commands, touch anything outside the folder, or do anything risky, and every change can be undone from its conversation.</span></div></label>
+    <h3>Work suggestions</h3>
+    <p id="aw-mode-info" class="note">Choose sources, then select Suggest work. Turning off every source stops suggestions.</p>
+    <div id="aw-sources" class="choices" role="group" aria-label="Sources for work suggestions">
+      <label><input type="checkbox" id="aw-source-mail" disabled><div><b>Mail</b><span>Subjects and previews from connected accounts</span></div></label>
+      <label><input type="checkbox" id="aw-source-calendar" disabled><div><b>Calendar</b><span>Upcoming events from connected calendars</span></div></label>
+      <label><input type="checkbox" id="aw-source-tasks" disabled><div><b>Tasks</b><span>Items on your task list</span></div></label>
+      <label><input type="checkbox" id="aw-source-code" disabled><div><b>Code</b><span>Repository activity in your working folder</span></div></label>
+      <label><input type="checkbox" id="aw-source-sessions" disabled><div><b>AI sessions</b><span id="aw-sessions-info"></span></div></label>
     </div>
-    <p class="note" id="aw-pro-note">Suggesting, preparing and taking over send what <bdi data-assistant>Heron</bdi> noticed (file names, your tasks and what it knows about you) to your AI model about every half hour while there is new activity, which uses tokens.</p>
-    <h3><bdi data-assistant>Heron</bdi> suggests</h3>
+    <div class="choices" id="aw-pro" role="radiogroup" aria-label="How to handle work suggestions">
+      <label><input type="radio" name="pro" id="aw-level-off" value="off" disabled><div><b>Off</b><span>Stop new work suggestions. Keep any selected sources for later.</span></div></label>
+      <label><input type="radio" name="pro" id="aw-level-suggest" value="suggest" disabled><div><b>Suggest work</b><span>Wait for my approval before starting a suggested task.</span></div></label>
+      <label id="aw-prepare" hidden><input type="radio" name="pro" id="aw-level-prepare" value="prepare" disabled><div><b>Prepare ahead</b><span>Research or draft in advance without making changes.</span></div></label>
+      <label id="aw-takeover" hidden><input type="radio" name="pro" id="aw-level-takeover" value="takeover" disabled><div><b>Take over</b><span>Allow <bdi data-assistant>Heron</bdi> to create and edit files in your working folder without asking first.</span></div></label>
+    </div>
+    <p class="note" id="aw-pro-note"></p>
+    <h3>Folder suggestions</h3>
     <div id="aw-offers"></div>
-    <h3>Right now</h3>
+    <h3>Working patterns</h3>
     <ul class="list" id="aw-now"></ul>
-    <h3>What <bdi data-assistant>Heron</bdi> has concluded</h3>
+    <h3>Memories from activity</h3>
     <ul class="list" id="aw-insights"></ul>
-    <h3>Recently noticed</h3>
+    <h3>Saved file changes</h3>
     <ul class="list" id="aw-journal"></ul>
-    <p style="margin-top:22px"><button class="btn quiet" id="aw-clear">Forget everything observed</button></p>
+    <p class="note">Clearing these records leaves your conversations, files, other memories and settings in place. To stop new folder and chat activity, turn off “Notice changes” above. Work suggestions and connected apps have separate controls.</p>
+    <button class="btn quiet" id="aw-clear" disabled>Clear activity and related memories…</button>
   </div></section>
 
   <section class="view page" id="v-tasks" hidden><div class="col">
@@ -2983,7 +3002,7 @@ async function myFiles() {
   s.end(again); await load();
 }
 async function loadOnboarding() {
-  const [info, aw] = await Promise.all([api('/sources'), api('/awareness')]);
+  const info = await api('/sources');
   const ready = info.has_model && !info.demo;
   $('#ob-model').className = ready ? 'ok' : ''; const mrow = $('#ob-model-row'); mrow.replaceChildren();
   const model = $('#ob-model-st');
@@ -3000,16 +3019,18 @@ async function loadOnboarding() {
   }
   const box = $('#ob-sources'); box.replaceChildren();
   for (const name of ['computer', 'documents', 'calendar', 'email']) box.append(sourceCard(name, info[name], info));
-  const more = el('div', 'src'); more.append(el('h4', '', 'Other apps'), el('p', 'st', 'Heron can use any app that offers an MCP connector, such as Slack, Notion, GitHub or Google Drive. Add the connector to the settings file in your Heron folder and its tools appear here after a restart.')); box.append(more);
+  const more = el('div', 'src');
+  more.append(el('h4', '', 'Other apps'), el('p', 'st', 'Browse work apps, customer tools, cloud files and developer guides in Plugins. You can also add an MCP server by address. Browsing won’t connect any accounts.'),
+    button('Browse apps', true, () => show('plugins')));
+  box.append(more);
   $('#ob-world').className = ['computer', 'documents', 'calendar', 'email'].some(n => info[n].connected) ? 'ok' : '';
-  document.querySelectorAll('#ob-level input').forEach(r => r.checked = r.value === aw.proactive);
   $('#ob-pro').className = info.onboarded ? 'ok' : ''; $('#ob-finish').textContent = info.onboarded ? 'Back to the conversation' : 'Finish setup';
 }
 $('#ob-about-form').onsubmit = async e => { e.preventDefault(); const v = id => $('#ab-' + id).value; const out = $('#ab-saved'); out.textContent = '';
   try { const r = await api('/sources/about', { method: 'POST', body: { name: v('name'), work: v('work'), goals: v('goals'), style: v('style'), people: v('people'), notes: v('notes') } });
     out.textContent = r.saved.length || v('notes').trim() ? 'Saved to memory' : 'Fill in at least one field first'; await loadOnboarding(); refreshState(); }
   catch (er) { out.textContent = er.message; } };
-$('#ob-level').onchange = async e => { const v = e.target.value; if (v === 'takeover' && !confirm('Take over lets Heron create and edit files in your working folder without asking first. Every change can be undone from its conversation. Turn it on?')) return loadOnboarding(); await api('/awareness', { method: 'POST', body: { proactive: v } }); };
+$('#ob-level').onclick = () => show('awareness');
 $('#ob-finish').onclick = async () => { await api('/onboarded', { method: 'POST' }); await refreshState(); startNew(); };
 
 // Things Heron wanted to do while you were away. Nothing here has been done yet.
@@ -3086,9 +3107,20 @@ function dueTag(due) {
   tag.title = 'Due ' + due; return tag;
 }
 async function renderOffers(box, compact) {
-  let items = []; try { items = await api('/suggestions'); } catch (e) {}
+  const request = awRequest;
+  if (!compact) box.replaceChildren();
+  let items;
+  try { items = await api('/suggestions'); } catch { items = null; }
+  if (!compact && request !== awRequest) return;
   box.replaceChildren();
-  if (!items.length) { if (!compact) box.append(namedLine('p', 'No suggestions right now. When ', ' sees something it could take off your hands, it appears here.', 'blank')); return; }
+  if (!Array.isArray(items)) {
+    if (!compact) box.append(el('p', 'blank', 'Folder suggestions unavailable. Refresh activity to try again.'));
+    return;
+  }
+  if (!items.length) {
+    if (!compact) box.append(el('p', 'blank', 'No folder suggestions to review.'));
+    return;
+  }
   if (compact) { const title = el('p', 'offers-h'); title.append(nameLabel(), ' suggests'); box.append(title); }
   const answer = (id, action) => api('/suggestions/' + id, { method: 'POST', body: { action } });
   for (const s of items.slice(0, compact ? 3 : 20)) {
@@ -3102,43 +3134,304 @@ async function renderOffers(box, compact) {
     c.append(row, err); box.append(c);
   }
 }
-$('#aw-pause').onchange = async e => { await api('/pause', { method: 'POST', body: { paused: e.target.checked } }); refreshState(); };
-function renderAwareness(a) {
-  $('#aw-pause').checked = !!state.paused;
-  document.querySelectorAll('#aw-pro input').forEach(r => { r.checked = r.value === a.proactive; r.disabled = !a.enabled; });
-  const note = $('#aw-pro-note');
-  if (a.demo && a.proactive !== 'off') note.textContent = 'Demo mode cannot come up with suggestions. Connect a model in Settings.';
-  else note.replaceChildren('Suggesting, preparing and taking over send what ', nameLabel(), ' noticed (file names, your tasks and what it knows about you) to your AI model about every half hour while there is new activity, which uses tokens.');
-  if (a.budget_limit && a.proactive !== 'off') note.append(' Today ', nameLabel(), ` has used ${a.budget_used.toLocaleString()} of its ${a.budget_limit.toLocaleString()} token allowance for work it starts itself${a.budget_used >= a.budget_limit ? ', so it is paused until tomorrow' : ''}.`);
-  renderOffers($('#aw-offers'), false);
-  $('#aw-on').checked = a.enabled; $('#aw-reflect').checked = a.reflect; $('#aw-reflect').disabled = !a.enabled;
-  $('#aw-ws').textContent = `Watching ${a.workspace}`;
-  const now = $('#aw-now'); now.replaceChildren();
-  if (!a.enabled) now.append(namedLine('li', 'Background watching is off. ', ' only knows what you tell it.', 'blank'));
-  else {
-    if (a.focus.length) now.append(row('Your focus this week', a.focus.map(([area, n]) => `${area} (${n} change${n === 1 ? '' : 's'})`).join(', ')));
-    if (a.branch) now.append(row('Git branch', a.branch));
-    const hours = a.active_hours ? el('span', 'meta', `Mostly active between ${a.active_hours[0]}:00 and ${a.active_hours[1]}:00`)
-      : namedLine('span', 'Not enough history yet. ', ' needs a few days before it says anything about your habits.', 'meta');
-    now.append(row(['Your usual hours', hours]));
-    if (!a.focus.length) now.append(row('Your focus this week', 'Nothing has changed in the folder yet.'));
+const awSourceNames = { mail: 'Mail', calendar: 'Calendar', tasks: 'Tasks', code: 'Code', sessions: 'AI sessions' };
+const awLevels = ['off', 'suggest', 'prepare', 'takeover'];
+const awCount = n => Number.isSafeInteger(n) && n >= 0;
+const awTime = ts => Number.isSafeInteger(ts) && ts > 0 && ts <= 8640000000000;
+const awNumber = (n, one, many = one + 's') => n.toLocaleString() + ' ' + (n === 1 ? one : many);
+let awReport = null, awRequest = 0, awSaving = false;
+
+function activityEvidence(a) {
+  const e = a.evidence;
+  if (!e || !awTime(e.as_of) || typeof e.paused !== 'boolean' || typeof e.background_owner !== 'boolean' ||
+      e.background_eligible !== (a.enabled && !e.paused && e.background_owner) ||
+      typeof e.reflection_enabled !== 'boolean' || e.reflection_enabled !== a.reflect || !awCount(e.confirmed_memories)) return null;
+  const timestamp = ts => awTime(ts) && ts <= e.as_of;
+  for (const record of [e.files, e.chats, e.pending_memories]) {
+    if (!awCount(record?.count) || !(record.count ? timestamp(record.last_at) : record.last_at === null)) return null;
   }
-  const ins = $('#aw-insights'); ins.replaceChildren();
-  if (!a.insights.length) {
-    if (!a.reflect) ins.append(namedLine('li', 'Turn on “Think about what it notices” to let ', ' draw conclusions.', 'blank'));
-    else if (a.demo) blank(ins, 'Demo mode cannot reflect. Connect a model to get insights.');
-    else ins.append(namedLine('li', 'Nothing yet. ', ' reflects after it has seen enough activity, at most every six hours.', 'blank'));
-  }
-  for (const m of a.insights) ins.append(row(m.content, 'Noticed ' + fmtTime(m.updated_at), () => reviewMemory(m), 'Review on Mac'));
-  const j = $('#aw-journal'); j.replaceChildren();
-  if (!a.journal.length) blank(j, a.enabled ? 'Nothing noticed yet. Changes in your folder appear here within a minute.' : 'Nothing is being recorded.');
-  for (const o of a.journal.slice(0, 40)) j.append(row(o.path, 'Changed ' + fmtTime(o.ts)));
+  if (e.reflection_attempted_at !== null && !timestamp(e.reflection_attempted_at)) return null;
+  const s = e.scan;
+  if (!s) return null;
+  if (s.result === 'never') return s.attempted_at === null && s.recorded === null ? e : null;
+  if (!timestamp(s.attempted_at)) return null;
+  if (['success', 'partial'].includes(s.result)) return awCount(s.recorded) ? e : null;
+  return ['error', 'unknown'].includes(s.result) && s.recorded === null ? e : null;
 }
-async function loadAwareness() { renderAwareness(await api('/awareness')); }
-$('#aw-on').onchange = async e => renderAwareness(await api('/awareness', { method: 'POST', body: { enabled: e.target.checked } }));
-$('#aw-reflect').onchange = async e => renderAwareness(await api('/awareness', { method: 'POST', body: { reflect: e.target.checked } }));
-$('#aw-pro').onchange = async e => { const v = e.target.value; if (v === 'takeover' && !confirm('Take over lets Heron create and edit files in your working folder without asking first. Every change can be undone from its conversation. Turn it on?')) return loadAwareness(); renderAwareness(await api('/awareness', { method: 'POST', body: { proactive: v } })); };
-$('#aw-clear').onclick = async () => { if (!confirm('Forget everything Heron has observed, including its conclusions? What you told it directly is kept.')) return; await api('/awareness', { method: 'DELETE' }); loadAwareness(); };
+
+function renderActivityEvidence(a, e) {
+  const report = $('#aw-evidence');
+  report.replaceChildren();
+  const folder = a.workspace ? ' · ' + a.workspace : '';
+  $('#aw-ws').textContent = !a.enabled ? 'Off. Previously saved activity stays here.'
+    : !e ? 'On. Background status unavailable.'
+    : e.paused ? 'On, but background work is paused.'
+    : !e.background_owner ? 'On. Waiting for the background service.'
+    : 'On for your working folder' + folder;
+  if (!e) {
+    blank(report, 'Activity details unavailable. Refresh activity to check again.');
+    return;
+  }
+  const scan = e.scan;
+  const result = { never: 'No scan recorded', unknown: 'Outcome unknown', error: 'Scan failed',
+    partial: 'Partial scan', success: 'Scan complete' }[scan.result];
+  const count = scan.recorded === null ? '' : ' · ' + awNumber(scan.recorded, 'new change');
+  const latest = item => item.last_at ? 'Latest ' + fmtTime(item.last_at) : 'None saved';
+  const reflection = e.reflection_attempted_at ? 'Last reflection attempt ' + fmtTime(e.reflection_attempted_at)
+    : 'No reflection attempt recorded';
+  report.append(
+    row(result + count, scan.attempted_at ? 'Folder check ' + fmtTime(scan.attempted_at) : 'No saved folder check'),
+    row(awNumber(e.files.count, 'file change'), latest(e.files)),
+    row(awNumber(e.chats.count, 'chat activity record'), latest(e.chats)),
+    row('Memories · ' + e.pending_memories.count + ' pending · ' + e.confirmed_memories + ' confirmed',
+        reflection + (e.pending_memories.last_at ? ' · Latest proposal ' + fmtTime(e.pending_memories.last_at) : ''))
+  );
+}
+
+function renderSavedActivity(a, e) {
+  const now = $('#aw-now'), ins = $('#aw-insights'), journal = $('#aw-journal');
+  now.replaceChildren();
+  if (!e?.background_eligible) {
+    const reason = !a.enabled ? 'Folder checks are off.' : !e ? 'Folder status unavailable.'
+      : e.paused ? 'Background work is paused.' : 'The background service is unavailable.';
+    now.append(namedLine('li', reason + ' ', ' may still show activity saved earlier.', 'blank'));
+  } else {
+    if (a.focus?.length) now.append(row('Your focus this week',
+      a.focus.map(([area, n]) => area + ' (' + awNumber(n, 'change') + ')').join(', ')));
+    if (a.branch) now.append(row('Git branch', a.branch));
+    if (a.active_hours) now.append(row('Your usual hours', 'Mostly active between ' + a.active_hours[0] + ':00 and ' + a.active_hours[1] + ':00'));
+    else now.append(namedLine('li', '', ' needs more activity to estimate your usual hours.', 'blank'));
+  }
+  ins.replaceChildren();
+  if (!Array.isArray(a.insights)) blank(ins, 'Saved memories unavailable.');
+  else if (!a.insights.length) {
+    const message = !a.reflect ? ' has no saved memories from activity. Memory suggestions are off.'
+      : a.demo ? ' can suggest memories when you connect a model.'
+      : ' has no saved memories from activity to show yet.';
+    ins.append(namedLine('li', '', message, 'blank'));
+  } else for (const m of a.insights) {
+    const state = typeof m.confirmed === 'boolean' ? (m.confirmed ? 'Confirmed' : 'Pending review') : 'Saved';
+    ins.append(row(m.content, state + ' · ' + fmtTime(m.updated_at),
+      () => reviewMemory(m), 'Review on Mac'));
+  }
+  journal.replaceChildren();
+  if (!Array.isArray(a.journal)) blank(journal, 'File change history unavailable.');
+  else if (!a.journal.length) blank(journal, 'No file changes in the recent journal.');
+  else for (const item of a.journal.slice(0, 40)) journal.append(row(item.path, 'Changed ' + fmtTime(item.ts)));
+}
+
+function suggestionCheck(a) {
+  const pass = a.legacy_work ? { status: a.proactive_status, ts: a.proactive_status_at } : a.cards_last_pass;
+  if (!awTime(pass?.ts)) return 'No check recorded yet.';
+  const label = {
+    disabled: 'Disabled', not_checked: 'Not checked', suggestions_created: 'Suggestions created',
+    scanned_no_proposals: 'Checked, no suggestions', no_new_evidence: 'No new activity',
+    all_dropped: 'No suggestions to keep', cooldown: 'Waiting before the next check',
+    capped: 'Limit reached', suggestion_backlog: 'Review earlier suggestions', waiting_for_quiet: 'Waiting for quiet',
+    paused: 'Paused', held_subscription: 'Subscription access needed', held_provider: 'Provider unavailable',
+    demo_mode: 'Demo mode', budget_exhausted: 'Budget used up', risk_notice_not_accepted: 'Review the safety notice',
+    model_error: 'Model failed', skipped_after_failures: 'Skipped after repeated errors',
+  }[pass.status];
+  return 'Last check ' + fmtTime(pass.ts) + ' · ' + (typeof label === 'string' ? label : 'Outcome unknown') + '.';
+}
+
+function awSelectionsKnown(a) {
+  return Array.isArray(a?.sources) && new Set(a.sources).size === a.sources.length &&
+    a.sources.every(key => typeof key === 'string' && Object.hasOwn(awSourceNames, key)) &&
+    typeof a.legacy_work === 'boolean' && awLevels.includes(a.proactive);
+}
+
+function workSuggestionsOn(a) {
+  return a.proactive !== 'off' && (a.sources.length > 0 || (a.enabled && a.legacy_work));
+}
+
+function renderSuggestionControls(a, e) {
+  const known = awSelectionsKnown(a);
+  const sources = known ? a.sources : [];
+  const legacy = known && a.legacy_work && a.enabled && !sources.length;
+  const on = known && workSuggestionsOn(a);
+  const available = sources.some(key => key !== 'sessions' || a.sessions_enabled === true);
+  for (const key of Object.keys(awSourceNames)) {
+    const field = $('#aw-source-' + key);
+    field.indeterminate = !known;
+    field.checked = sources.includes(key);
+    field.disabled = !known || (key === 'sessions' && a.sessions_enabled !== true && !field.checked);
+  }
+  $('#aw-sessions-info').textContent = a.sessions_enabled === true ? 'Unfinished sessions from other AI tools'
+    : 'Needs session discovery on your Mac. This switch cannot enable it.';
+  for (const level of awLevels) {
+    const field = $('#aw-level-' + level);
+    field.indeterminate = false;
+    field.checked = known && level === (on ? (legacy ? a.proactive : 'suggest') : 'off');
+    field.disabled = level === 'off' ? !awLevels.includes(a.proactive)
+      : level === 'suggest' ? !available && !legacy : !legacy;
+  }
+  $('#aw-prepare').hidden = $('#aw-takeover').hidden = !legacy;
+  $('#aw-mode-info').textContent = !known ? 'The saved selection is unavailable. Check your settings on your Mac.'
+    : legacy ? 'Working-folder mode is on. Choosing a source replaces this mode. You can still turn off suggestions below.'
+    : on ? 'Selection changes take effect immediately. Removing the last source stops suggestions.'
+    : 'Choose sources, then select Suggest work. Choosing a source does not connect an account.';
+  const note = $('#aw-pro-note');
+  note.replaceChildren(nameLabel(), ' can send selected details to your AI model for suggestions. This may cost money.');
+  if (!known) return;
+  if (!on) {
+    note.append(' Work suggestions are off.');
+    if (!a.enabled && a.proactive !== 'off') note.append(' Turning Awareness back on will leave work suggestions off.');
+    return;
+  }
+  if (legacy) note.append(' Working-folder mode can use file names, tasks and memories.');
+  else {
+    note.append(' Selected sources include ' + sources.map(key => awSourceNames[key]).join(', ') + '. Review suggestions in the Inbox on your Mac.');
+    if (sources.includes('sessions') && a.sessions_enabled !== true) note.append(' AI sessions are unavailable.');
+  }
+  if (e?.paused) note.append(' Background work is paused.');
+  else if (a.demo) note.append(' Connect a model to get suggestions.');
+  note.append(' ' + suggestionCheck(a));
+  if (awCount(a.budget_used) && awCount(a.budget_limit) && a.budget_limit) {
+    note.append(' Today’s background token use is ' + a.budget_used.toLocaleString() + ' of ' + a.budget_limit.toLocaleString() + '.');
+  }
+}
+
+const awFields = ['aw-on', 'aw-reflect', 'aw-pause', 'aw-clear', ...awLevels.map(key => 'aw-level-' + key),
+  ...Object.keys(awSourceNames).map(key => 'aw-source-' + key)];
+
+function resetAwareness() {
+  awReport = null;
+  for (const id of awFields) {
+    const field = $('#' + id);
+    field.disabled = true;
+    field.checked = false;
+    field.indeterminate = true;
+  }
+  for (const id of ['aw-ws', 'aw-evidence', 'aw-mode-info', 'aw-pro-note', 'aw-sessions-info',
+    'aw-offers', 'aw-now', 'aw-insights', 'aw-journal']) $('#' + id).replaceChildren();
+  $('#aw-prepare').hidden = $('#aw-takeover').hidden = true;
+}
+
+function renderAwareness(a, message = '') {
+  if (typeof a?.enabled !== 'boolean') throw new Error('Missing Awareness preference');
+  const e = activityEvidence(a);
+  for (const [id, value] of [['aw-pause', e?.paused], ['aw-on', a.enabled], ['aw-reflect', a.reflect]]) {
+    const field = $('#' + id);
+    field.indeterminate = typeof value !== 'boolean';
+    field.checked = value === true;
+    field.disabled = field.indeterminate || (id === 'aw-reflect' && !a.enabled && !field.checked);
+  }
+  $('#aw-clear').disabled = !e;
+  $('#aw-status').textContent = message + (e ? 'Updated ' + fmtTime(e.as_of) : 'Activity details unavailable.');
+  renderActivityEvidence(a, e);
+  renderSavedActivity(a, e);
+  renderSuggestionControls(a, e);
+  awReport = a;
+  renderOffers($('#aw-offers'), false);
+}
+
+function sameAwarenessChoice(before, after) {
+  return awSelectionsKnown(before) && awSelectionsKnown(after) && before.proactive === after.proactive &&
+    before.legacy_work === after.legacy_work && before.sessions_enabled === after.sessions_enabled &&
+    before.enabled === after.enabled && before.reflect === after.reflect && before.sources.length === after.sources.length &&
+    before.sources.every(key => after.sources.includes(key));
+}
+
+async function loadAwareness(change) {
+  if (awSaving || (change && !awReport)) return;
+  const request = ++awRequest;
+  awSaving = !!change;
+  $('#aw-refresh').disabled = true;
+  $('#aw-status').textContent = awSaving ? 'Saving…' : 'Checking activity…';
+  say($('#aw-failure'), '');
+  if (awSaving) {
+    for (const id of awFields) $('#' + id).disabled = true;
+  } else resetAwareness();
+  try {
+    let page, message = '';
+    if (change?.clear) {
+      const saved = await api('/awareness', { method: 'DELETE' });
+      if (!awCount(saved?.removed) || !awCount(saved?.memories_removed)) throw new Error('Unconfirmed deletion');
+      resetAwareness();
+      message = 'Cleared ' + awNumber(saved.removed, 'activity record') + ' and ' + awNumber(saved.memories_removed, 'memory', 'memories') + '. ';
+    } else if (change && 'paused' in change) {
+      const saved = await api('/pause', { method: 'POST', body: change });
+      if (saved?.paused !== change.paused) throw new Error('Unconfirmed pause');
+      await refreshState();
+    } else if (change) {
+      if (change.enabled || 'sources' in change || (change.proactive && change.proactive !== 'off')) {
+        const current = await api('/awareness');
+        if (!sameAwarenessChoice(awReport, current)) {
+          renderAwareness(current);
+          say($('#aw-failure'), 'Your settings changed. Review the current choices before trying again.');
+          return;
+        }
+      }
+      const revision = awReport.settings_revision;
+      const body = typeof revision === 'string' ? { ...change, expected_revision: revision } : change;
+      page = await api('/awareness', { method: 'POST', body });
+      for (const [key, value] of Object.entries(change)) {
+        if (key === 'sources' ? !Array.isArray(page[key]) || page[key].length !== value.length ||
+          !value.every(source => page[key].includes(source)) : page[key] !== value) throw new Error('Unconfirmed change');
+      }
+    }
+    if (!page) page = await api('/awareness');
+    if (request !== awRequest) return;
+    if (change && 'paused' in change && activityEvidence(page)?.paused !== change.paused) throw new Error('Pause changed');
+    renderAwareness(page, message);
+  } catch {
+    if (request !== awRequest) return;
+    resetAwareness();
+    $('#aw-status').textContent = 'Current activity unknown.';
+    say($('#aw-failure'), (change ? 'Could not confirm the change.' : 'Could not check Awareness.') + ' Refresh activity to try again.');
+  } finally {
+    if (request === awRequest) {
+      awSaving = false;
+      $('#aw-refresh').disabled = false;
+    }
+  }
+}
+
+$('#aw-refresh').onclick = () => loadAwareness();
+$('#aw-pause').onchange = e => loadAwareness({ paused: e.target.checked });
+$('#aw-on').onchange = e => {
+  if (!awReport || e.target.disabled) return;
+  const enabled = e.target.checked;
+  if (enabled && awReport.reflect && !confirm('Memory suggestions are on. Resume sharing activity details such as file names with your AI model?')) {
+    e.target.checked = false;
+    return;
+  }
+  const change = { enabled };
+  if (enabled && !awReport.sources?.length && awReport.proactive !== 'off') change.proactive = 'off';
+  return loadAwareness(change);
+};
+$('#aw-reflect').onchange = e => loadAwareness({ reflect: e.target.checked });
+$('#aw-clear').onclick = () => {
+  if (confirm('Clear saved file and chat activity, plus all memories that came from it, including confirmed memories? This keeps your settings, files, chats and other memories.')) {
+    return loadAwareness({ clear: true });
+  }
+};
+for (const key of Object.keys(awSourceNames)) {
+  const field = $('#aw-source-' + key);
+  field.onchange = () => {
+    if (!awReport || field.disabled) return;
+    if (awReport.legacy_work && !confirm('Replace working-folder mode with suggestions based on your selected sources?')) {
+      field.checked = false;
+      return;
+    }
+    const sources = Object.keys(awSourceNames).filter(id => $('#aw-source-' + id).checked);
+    return loadAwareness({ proactive: sources.length && workSuggestionsOn(awReport) ? 'suggest' : 'off', sources });
+  };
+}
+for (const proactive of awLevels) {
+  const field = $('#aw-level-' + proactive);
+  field.onchange = () => {
+    if (!awReport || field.disabled || !field.checked) return;
+    if (proactive === 'takeover' && !confirm('Allow ' + assistantName() + ' to create and edit files in your working folder without asking first?')) {
+      renderSuggestionControls(awReport, activityEvidence(awReport));
+      return;
+    }
+    const change = { proactive };
+    if (proactive === 'suggest' && !awReport.legacy_work) change.sources = awReport.sources;
+    return loadAwareness(change);
+  };
+}
 
 function reviewMemory(item) {
   const s = sheet('Review in Memory on your Mac', 'Choose this item to see what forgetting it will remove and what will stay in its original source.');

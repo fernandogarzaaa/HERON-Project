@@ -985,8 +985,90 @@ public final class SettingsStore {
         do { try await client.setSwitchAccounts(on); settings?.switchAccounts = on } catch { self.error = describe(error) }
     }
 
+    private(set) var awarenessStatus: AwarenessStatus?
+    private(set) var awarenessIssue: String?
+    private(set) var awarenessBusy = false
+    private(set) var awarenessCleared = false
+    private var awarenessReadAt: Date?
+    private var awarenessEndpoint: CoreEndpoint?
+
+    func awarenessIsStale(at now: Date) -> Bool {
+        guard let readAt = awarenessReadAt, awarenessIssue == nil, awarenessEndpoint == client.endpoint else { return true }
+        let snapshot = awarenessStatus?.evidence.map { Date(timeIntervalSince1970: TimeInterval($0.asOf)) } ?? readAt
+        return abs(now.timeIntervalSince(snapshot)) > 90
+    }
+
+    func refreshAwareness() async {
+        guard !awarenessBusy else { return }
+        awarenessBusy = true
+        awarenessCleared = false
+        defer { awarenessBusy = false }
+        await readAwareness()
+    }
+
+    private func readAwareness() async {
+        let endpoint = client.endpoint
+        do {
+            let snapshot = try await client.awarenessStatus()
+            try Task.checkCancellation()
+            let current = client.endpoint
+            guard endpoint.port == 0 || endpoint == current else {
+                awarenessStatus = nil
+                awarenessIssue = "The core changed. Refresh Awareness."
+                return
+            }
+            awarenessStatus = snapshot
+            awarenessEndpoint = current
+            awarenessReadAt = Date()
+            awarenessIssue = nil
+            if !awarenessIsStale(at: Date()) { settings?.awareness = snapshot.enabled }
+        } catch is CancellationError {
+            return
+        } catch {
+            awarenessIssue = "Heron couldn't load the latest Awareness activity."
+        }
+    }
+
     public func setAwareness(_ enabled: Bool) async {
-        do { try await client.setAwareness(enabled); settings?.awareness = enabled; error = nil } catch { self.error = describe(error) }
+        guard !awarenessBusy, awarenessIssue == nil, awarenessStatus == nil || !awarenessIsStale(at: Date()) else { return }
+        awarenessBusy = true
+        awarenessCleared = false
+        defer { awarenessBusy = false }
+        do {
+            try await client.setAwareness(enabled, expectedRevision: awarenessStatus?.settingsRevision)
+            await readAwareness()
+            guard !awarenessIsStale(at: Date()), awarenessStatus?.enabled == enabled else {
+                awarenessIssue = "Heron couldn't verify the Awareness setting. Refresh before trying again."
+                return
+            }
+        } catch {
+            awarenessIssue = "Heron couldn't verify the Awareness setting. Refresh before trying again."
+        }
+    }
+
+    func clearAwareness() async {
+        guard !awarenessBusy, let previous = awarenessStatus, previous.evidence != nil, !awarenessIsStale(at: Date()) else { return }
+        awarenessBusy = true
+        awarenessCleared = false
+        defer { awarenessBusy = false }
+        do {
+            try await client.clearAwareness()
+            awarenessStatus = nil
+            await readAwareness()
+            guard let evidence = awarenessStatus?.evidence, !awarenessIsStale(at: Date()),
+                  awarenessStatus?.enabled == previous.enabled else {
+                awarenessIssue = "Heron couldn't verify the deletion. Refresh to check what remains."
+                return
+            }
+            awarenessCleared = evidence.files.count == 0 && evidence.chats.count == 0
+                && evidence.pendingMemories.count == 0 && evidence.confirmedMemories == 0
+                && evidence.scan.result == .never && evidence.reflectionAttemptedAt == nil
+            if !awarenessCleared {
+                awarenessIssue = "Activity is still present. Refresh to check for new records before clearing again."
+            }
+        } catch {
+            awarenessIssue = "Heron couldn't verify the deletion. Refresh to check what remains."
+        }
     }
 }
 

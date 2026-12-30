@@ -254,14 +254,21 @@ public final class ManagedCoreClient: CoreClientProtocol, @unchecked Sendable {
         try await current().saveAPIKeyModel(baseURL: baseURL, model: model, apiKey: apiKey, use: use, resetEndpointModels: resetEndpointModels)
     }
     public func removeAPIKey() async throws { try await current().removeAPIKey() }
-    public func setAwareness(_ enabled: Bool) async throws { try await current().setAwareness(enabled) }
+    public func awarenessStatus() async throws -> AwarenessStatus { try await current().awarenessStatus() }
+    public func clearAwareness() async throws {
+        let before = endpoint
+        let active = try await current()
+        guard active.endpoint == before else { throw CoreError.failed("The core changed. Refresh Awareness.") }
+        try await active.clearAwareness()
+    }
+    public func setAwareness(_ enabled: Bool, expectedRevision: String? = nil) async throws { try await current().setAwareness(enabled, expectedRevision: expectedRevision) }
     public func watching() async throws -> WatchSettings { try await current().watching() }
     public func setWatching(_ change: WatchChange) async throws -> WatchSettings { try await current().setWatching(change) }
     public func forgetWatched() async throws -> WatchSettings { try await current().forgetWatched() }
     public func sendVisits(_ visits: [WatchVisit]) async throws { try await current().sendVisits(visits) }
     public func proactivity() async throws -> ProactivitySettings { try await current().proactivity() }
-    public func setProactivity(level: String, sources: [OfferSource]) async throws -> ProactivitySettings {
-        try await current().setProactivity(level: level, sources: sources)
+    public func setProactivity(level: String, sources: [OfferSource], expectedRevision: String? = nil) async throws -> ProactivitySettings {
+        try await current().setProactivity(level: level, sources: sources, expectedRevision: expectedRevision)
     }
     public func browserWaiting() async throws -> BrowserWaiting? { try await current().browserWaiting() }
     public func handBrowserBack() async throws { try await current().handBrowserBack() }

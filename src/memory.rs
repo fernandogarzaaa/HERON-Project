@@ -6,6 +6,7 @@
 
 use crate::llm::{ChatRequest, Llm, Message};
 use crate::store::{EmbeddingSnapshot, MemoryItem, Store};
+use crate::store::awareness::AwarenessEpoch;
 use crate::util::{now_ts, redact_secrets};
 use anyhow::Result;
 use std::collections::HashMap;
@@ -304,6 +305,15 @@ impl Memory {
     /// As `save_replacing`, also saying whether the fact was kept unconfirmed because an outside memory is
     /// close to it, so the caller can tell the user instead of reporting it as learned.
     pub async fn save_detailed(&self, content: &str, kind: &str, tags: &str, importance: f64, source: &str, replaces: Option<i64>) -> Result<Saved> {
+        self.save_checked(content, kind, tags, importance, source, replaces, None).await
+    }
+
+    pub(crate) async fn save_reflection(&self, content: &str, kind: &str, epoch: AwarenessEpoch) -> Result<SaveOutcome> {
+        Ok(self.save_checked(content, kind, "noticed", 0.4, "observed", None, Some(epoch)).await?.outcome)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn save_checked(&self, content: &str, kind: &str, tags: &str, importance: f64, source: &str, replaces: Option<i64>, epoch: Option<AwarenessEpoch>) -> Result<Saved> {
         let content = redact_secrets(content.trim());
         let importance = importance.clamp(0.0, 1.0);
         let confirmed = TRUSTED_SOURCES.contains(&source);
@@ -404,7 +414,7 @@ impl Memory {
                     waits_for(waiting.id)?;
                     return Ok(Saved::settled(SaveOutcome::Unchanged(waiting.id)));
                 }
-                let id = self.store.insert_memory(kind, &content, tags, importance, source, Some(&to_blob(&emb)), false, embedder)?;
+                let id = self.store.insert_memory_checked(kind, &content, tags, importance, source, Some(&to_blob(&emb)), false, embedder, epoch)?;
                 waits_for(id)?;
                 return Ok(Saved::settled(SaveOutcome::Created(id)));
             }
@@ -427,7 +437,7 @@ impl Memory {
             if same(&old.content) == same(&content) {
                 // Only the user's own save (or one written during onboarding), or the confirm route,
                 // vouches for an outside memory. Nothing else unconfirms a confirmed one.
-                self.store.update_memory(old.id, &content, &merged_tags, old.importance.max(importance), Some(&to_blob(&emb)), old.confirmed || vouches, embedder)?;
+                self.store.update_memory_checked(old.id, &content, &merged_tags, old.importance.max(importance), Some(&to_blob(&emb)), old.confirmed || vouches, embedder, epoch)?;
                 if vouches && is_outside(&old.source) {
                     self.store.set_memory_source(old.id, source)?;
                 }
@@ -441,10 +451,10 @@ impl Memory {
                 }
                 return Ok(Saved::settled(SaveOutcome::Updated(old.id)));
             }
-            let id = self.store.replace_memory(old.id, kind, &content, &merged_tags, old.importance.max(importance), source, Some(&to_blob(&emb)), confirmed, embedder)?;
+            let id = self.store.replace_memory_checked(old.id, kind, &content, &merged_tags, old.importance.max(importance), source, Some(&to_blob(&emb)), confirmed, embedder, epoch)?;
             return Ok(Saved::settled(SaveOutcome::Updated(id)));
         }
-        let id = self.store.insert_memory(kind, &content, tags, importance, source, Some(&to_blob(&emb)), confirmed, embedder)?;
+        let id = self.store.insert_memory_checked(kind, &content, tags, importance, source, Some(&to_blob(&emb)), confirmed, embedder, epoch)?;
         Ok(Saved::settled(SaveOutcome::Created(id)))
     }
 

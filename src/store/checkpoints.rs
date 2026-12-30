@@ -94,7 +94,11 @@ impl Store {
 
     /// Record that something was noticed. Repeats of the same thing within 30 minutes collapse into one row.
     pub fn observe(&self, kind: &str, subject: &str, ts: i64) -> bool {
-        self.db().execute("INSERT OR IGNORE INTO observations(ts, kind, subject, bucket) VALUES (?,?,?,?)", params![ts, kind, subject, ts / 1800]).map(|n| n > 0).unwrap_or(false)
+        Self::observe_in(&self.db(), kind, subject, ts).unwrap_or(false)
+    }
+
+    pub(super) fn observe_in(db: &Connection, kind: &str, subject: &str, ts: i64) -> Result<bool> {
+        Ok(db.execute("INSERT OR IGNORE INTO observations(ts, kind, subject, bucket) VALUES (?,?,?,?)", params![ts, kind, subject, ts / 1800])? > 0)
     }
 
 
@@ -120,8 +124,13 @@ impl Store {
 
     /// Files Heron itself changed since `since` (absolute paths).
     pub fn checkpoint_paths_since(&self, since: i64) -> Vec<String> {
+        self.try_checkpoint_paths_since(since).unwrap_or_default()
+    }
+
+    pub(crate) fn try_checkpoint_paths_since(&self, since: i64) -> Result<Vec<String>> {
         let db = self.read();
-        let Ok(mut st) = db.prepare("SELECT DISTINCT path FROM checkpoints WHERE ts>=?") else { return vec![] };
-        st.query_map([since], |r| r.get(0)).map(|rows| rows.flatten().collect()).unwrap_or_default()
+        let mut st = db.prepare("SELECT DISTINCT path FROM checkpoints WHERE ts>=?")?;
+        let paths = st.query_map([since], |r| r.get(0))?.collect::<rusqlite::Result<_>>()?;
+        Ok(paths)
     }
 }

@@ -684,7 +684,7 @@ const MOVES: &[&str] = &[
     "followups:", "money:", "deny_rules", "deny_rules_last_good", "deny_rules_damaged", "paused", "onboarded", "named_agents", "model_accounts", "heron_look", "harness_heron", "office_room", "place", "visit", "lake_choices", "focus", "manner:", "show_learned", "asks_first:", "shared_jobs", "shared_job_values", "watch:", "spending_", "spend_guardrails", "spend_price_overrides", "provider_failover", "skill_card:", "corrects:", "habits",
     // How far a job has read, and what was already said or counted.
     "account_limit:", "account_trouble:", "alert:", "axiom:", "bg_tokens:", "daemon:", "evolution-memory:", "gap:", "hermes_proposals", "work_kinds:", "observer_last", "page_watch:", "proactive_", "reflect_last",
-    "recap:", "skill_check:", "skill_used:", "self_evolution:", "sources_last", "trigger_cursor:", "trigger_cursor_v2:",
+    "awareness:", "recap:", "skill_check:", "skill_used:", "self_evolution:", "sources_last", "trigger_cursor:", "trigger_cursor_v2:",
 ];
 /// Names that only tests use.
 const MADE_UP: &[&str] = &["", "first", "kept", "mcpXpin:", "not_a_switch", "reject", "xyzzy"];

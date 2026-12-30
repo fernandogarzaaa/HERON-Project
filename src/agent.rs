@@ -1474,6 +1474,11 @@ impl Agent {
         crate::permissions::check_workspace(&self.workspace, &self.cfg)?;
         // Before anything is written: no turn runs until the risk notice is accepted (B2).
         crate::risk_notice::check(&self.store)?;
+        let awareness = if self.depth == 0 && session.persist && self.cfg.agent.ambient_context {
+            self.store.active_awareness_epoch().ok().flatten()
+        } else {
+            None
+        };
         // An agent that someone else wrote brings their words into every prompt.
         if self.depth == 0 && crate::agents::runs_borrowed(&self.store, &session.id) {
             session.tainted.store(true, std::sync::atomic::Ordering::SeqCst);
@@ -1502,8 +1507,8 @@ impl Agent {
         let mut saved = crate::axiom::ledger::Saved { history: self.axiom_trim_history(session).await, ..Default::default() };
         let message = self.with_shared(session, input, sink);
         self.push_or_stop(session, message)?;
-        if self.depth == 0 && session.persist && self.cfg.agent.ambient_context {
-            self.store.observe("chat", &session.id, crate::util::now_ts()); // when the user is active, not what they said
+        if let Some(epoch) = awareness {
+            let _ = self.store.observe_chat(epoch, &session.id); // when the user is active, not what they said
         }
         let (system, cache_prefix, mut supplied) = self.system_prompt(session, input).await;
         self.reopen_apps(session).await;

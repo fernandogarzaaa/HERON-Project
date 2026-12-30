@@ -1226,7 +1226,30 @@ public final class AppModel {
 
     /// Unfinished sessions are ticked as a source of offers, but Heron may not look for them yet.
     public var offersNeedSessions: Bool {
-        (offers.settings?.sources.contains(.sessions) ?? false) && inherit.found?.enabled == false
+        !offers.needsReload && offers.settings?.selectedSources.contains(.sessions) == true && offerSessionAccess == false
+    }
+
+    var offerSessionAccess: Bool? {
+        guard inherit.error == nil else { return nil }
+        switch inherit.loadState {
+        case .idle: return offers.needsReload ? nil : offers.settings?.sessionsEnabled
+        case .loaded: return inherit.found?.enabled
+        case .loading, .failed: return nil
+        }
+    }
+
+    private var offerAwareness: Bool? {
+        guard settings.awarenessIssue == nil else { return nil }
+        guard let status = settings.awarenessStatus else { return offers.settings?.awareness }
+        return settings.awarenessIsStale(at: Date()) ? nil : status.enabled
+    }
+
+    var canShowOfferStatus: Bool {
+        !offers.needsReload && (offers.settings?.usesLegacyWork != true || offerAwareness == true)
+    }
+
+    var offerSourceSummary: String? {
+        offers.summary(agentName: agentName, awareness: offerAwareness, sessionsEnabled: offerSessionAccess)
     }
 
     /// AI sessions › Continue: goes on with the session in a new conversation and opens it.

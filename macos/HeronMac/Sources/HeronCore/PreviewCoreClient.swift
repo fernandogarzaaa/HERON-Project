@@ -1495,7 +1495,19 @@ public final class PreviewCoreClient: CoreClientProtocol, @unchecked Sendable {
     public func setUnattendedSubscription(_ allowed: Bool) async throws { with { $0.allowSubscriptionUnattended = allowed } }
     public func setSwitchAccounts(_ on: Bool) async throws { with { $0.switchAccounts = on } }
     public func setCLIModel(_ model: String) async throws { with { $0.cliModel = model } }
-    public func setAwareness(_ enabled: Bool) async throws { with { $0.awareness = enabled } }
+    public func awarenessStatus() async throws -> AwarenessStatus {
+        with { AwarenessStatus(enabled: $0.awareness, settingsRevision: $0.proactivity.settingsRevision, evidence: nil) }
+    }
+    public func clearAwareness() async throws { throw CoreError.notFound }
+    public func setAwareness(_ enabled: Bool, expectedRevision: String? = nil) async throws {
+        try with { d in
+            if let expectedRevision, d.proactivity.settingsRevision != expectedRevision {
+                throw CoreError.failed("Awareness changed. Refresh and try again.")
+            }
+            d.awareness = enabled
+            d.proactivity.settingsRevision = UUID().uuidString
+        }
+    }
     public func watching() async throws -> WatchSettings { with { $0.watching } }
     public func failNextWatchChange(with error: CoreError) { with { $0.watchChangeFailure = error } }
     public func setWatching(_ change: WatchChange) async throws -> WatchSettings {
@@ -1517,8 +1529,12 @@ public final class PreviewCoreClient: CoreClientProtocol, @unchecked Sendable {
     }
     public func sendVisits(_ visits: [WatchVisit]) async throws { with { $0.watching.held += visits.count } }
     public func proactivity() async throws -> ProactivitySettings { with { $0.proactivity } }
-    public func setProactivity(level: String, sources: [OfferSource]) async throws -> ProactivitySettings {
-        with { d in
+    public func setProactivity(level: String, sources: [OfferSource], expectedRevision: String? = nil) async throws -> ProactivitySettings {
+        try with { d in
+            if let expectedRevision, d.proactivity.settingsRevision != expectedRevision {
+                throw CoreError.failed("Suggestion settings changed. Reload and try again.")
+            }
+            d.proactivity.settingsRevision = UUID().uuidString
             d.proactivity.level = level
             d.proactivity.sources = sources
             return d.proactivity

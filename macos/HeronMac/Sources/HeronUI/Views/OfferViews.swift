@@ -31,7 +31,7 @@ struct OffersPanel: View {
     private var offers: [Suggestion] { model.inbox.suggestions }
 
     var body: some View {
-        if model.offers.settings != nil || !offers.isEmpty {
+        if model.offers.settings != nil || model.offers.error != nil || !offers.isEmpty {
             VStack(alignment: .leading, spacing: Spacing.s2) {
                 SectionLabel("\(model.agentName) can do these for you")
                 if !offers.isEmpty {
@@ -44,16 +44,23 @@ struct OffersPanel: View {
                     if offers.count > 5 {
                         Button("See all \(offers.count) in the Inbox") { model.selection = .inbox }.buttonStyle(HButtonStyle(.link))
                     }
-                } else if !model.offers.isOn {
-                    turnOn
-                } else if let line = model.offers.statusLine {
+                }
+                if let summary = model.offerSourceSummary {
                     HStack(spacing: Spacing.s3) {
-                        Text(line).foregroundStyle(theme.ink2).fixedSize(horizontal: false, vertical: true)
-                        if model.offers.needsSubscriptionConsent {
-                            Button("Review in Settings") { model.openSettings(.connections); openSettings() }.buttonStyle(HButtonStyle(.link))
+                        VStack(alignment: .leading, spacing: Spacing.s1) {
+                            Text(summary)
+                            if offers.isEmpty, model.canShowOfferStatus, let line = model.offers.statusLine { Text(line) }
                         }
+                        .font(HeronFont.callout).foregroundStyle(theme.ink2).fixedSize(horizontal: false, vertical: true)
+                        Spacer(minLength: Spacing.s3)
+                        Button(model.offers.isOn ? "Review in Settings" : "Choose sources") {
+                            model.openSettings(.connections)
+                            openSettings()
+                        }
+                        .buttonStyle(HButtonStyle(.link))
                     }
                 }
+                OfferSettingsError(offers: model.offers)
                 ForEach(model.startedOffers) { started in
                     HStack {
                         Text("Started: \(started.title)").font(HeronFont.callout).foregroundStyle(theme.ink2).lineLimit(1)
@@ -82,18 +89,20 @@ struct OffersPanel: View {
         .padding(.horizontal, Spacing.s4).padding(.vertical, 10)
         .accessibilityElement(children: .contain)
     }
+}
 
-    private var turnOn: some View {
-        HStack(spacing: Spacing.s4) {
-            VStack(alignment: .leading, spacing: Spacing.s1) {
-                Text("Let \(model.agentName) find work it can do").font(HeronFont.title3).foregroundStyle(theme.ink)
-                Text("\(model.agentName) looks through your email, calendar, open tasks and unfinished code, and brings you tasks to approve. What it reads goes to your model provider. Nothing starts until you approve it.")
-                    .font(HeronFont.callout).foregroundStyle(theme.ink2).fixedSize(horizontal: false, vertical: true)
+private struct OfferSettingsError: View {
+    let offers: OffersStore
+    @Environment(\.heronTheme) private var theme
+
+    var body: some View {
+        if let error = offers.error {
+            HStack(spacing: Spacing.s2) {
+                Text(error).font(HeronFont.callout).foregroundStyle(theme.danger).fixedSize(horizontal: false, vertical: true)
+                Button("Reload") { Task { await offers.load() } }.buttonStyle(HButtonStyle(.link))
+                    .disabled(offers.saving)
             }
-            Spacer(minLength: Spacing.s4)
-            Button("Bring me tasks") { Task { await model.offers.setOn(true) } }.buttonStyle(HButtonStyle(.primary))
         }
-        .heronCard()
     }
 }
 
@@ -106,37 +115,54 @@ struct OffersSettings: View {
     var body: some View {
         let offers = model.offers
         VStack(alignment: .leading, spacing: Spacing.s2) {
-            Toggle("Bring me tasks to approve", isOn: Binding(get: { offers.isOn }, set: { on in Task { await offers.setOn(on) } }))
-                .disabled(offers.settings == nil)
-            Text("\(model.agentName) looks for work it can do and offers it on Today and in a notification. What it reads goes to your model provider. Nothing starts until you approve it.")
-                .font(HeronFont.callout).foregroundStyle(theme.ink2).fixedSize(horizontal: false, vertical: true)
-            if offers.isOn {
+            if let settings = offers.settings, !offers.needsReload {
+                Toggle(settings.usesLegacyWork ? "Legacy work" : "Bring me tasks to approve",
+                       isOn: Binding(get: { offers.isOn }, set: { on in Task { await offers.setOn(on) } }))
+                    .disabled(offers.saving || (!offers.isOn && settings.sources.isEmpty))
+                if let summary = model.offerSourceSummary {
+                    Text(summary).font(HeronFont.callout).foregroundStyle(theme.ink).fixedSize(horizontal: false, vertical: true)
+                }
+                if settings.usesLegacyWork {
+                    Text("Choosing a source replaces legacy work with suggestions for your approval.")
+                        .font(HeronFont.callout).foregroundStyle(theme.ink2).fixedSize(horizontal: false, vertical: true)
+                }
+                Text("\(model.agentName) can send details from selected sources, saved preferences and earlier suggestions to your model provider. Review suggestions on Today or in the Inbox.")
+                    .font(HeronFont.callout).foregroundStyle(theme.ink2).fixedSize(horizontal: false, vertical: true)
                 ForEach(OfferSource.allCases) { source in
+                    let selected = settings.selectedSources.contains(source)
+                    let needsAccess = source == .sessions && model.offerSessionAccess != true
                     VStack(alignment: .leading, spacing: 1) {
-                        Toggle(OffersStore.title(source), isOn: Binding(get: { offers.settings?.sources.contains(source) ?? false },
+                        Toggle(OffersStore.title(source), isOn: Binding(get: { selected },
                                                                         set: { on in Task { await offers.set(source, on) } }))
+                            .disabled(offers.saving || (needsAccess && !selected))
                         Text(OffersStore.explanation(source)).font(HeronFont.callout).foregroundStyle(theme.ink2)
                             .fixedSize(horizontal: false, vertical: true)
-                        if source == .sessions, model.offersNeedSessions {
-                            Button("Turn on in AI sessions") { model.go(.sessions); openWindow(id: "main") }.buttonStyle(HButtonStyle(.link))
+                        if needsAccess {
+                            Text(model.offerSessionAccess == false ? "AI session access is off." : "AI session access is unconfirmed.")
+                                .font(HeronFont.callout).foregroundStyle(theme.ink2)
+                            Button("Review AI sessions") {
+                                SettingsMainAction.sessions.perform(on: model) { openWindow(id: $0) }
+                            }
+                            .buttonStyle(HButtonStyle(.link))
                         }
                     }
                     .padding(.leading, Spacing.s4)
                 }
-                if let line = offers.statusLine {
+                if model.canShowOfferStatus, let line = offers.statusLine {
                     Text(line).font(HeronFont.callout).foregroundStyle(theme.ink).fixedSize(horizontal: false, vertical: true)
+                    if let check = settings.lastCheck {
+                        LabeledContent("Last recorded check") { Text(check.formatted(date: .abbreviated, time: .shortened)) }
+                            .font(HeronFont.callout).foregroundStyle(theme.ink2)
+                    }
                 }
-                if offers.needsSubscriptionConsent, model.settings.settings?.allowSubscriptionUnattended == false {
-                    Button("Let Heron use my subscription for this") { Task { await model.settings.setUnattended(true) } }
+                if model.canShowOfferStatus, offers.needsSubscriptionConsent, model.settings.settings?.allowSubscriptionUnattended == false {
+                    Button("Let \(model.agentName) use my subscription for this") { Task { await model.settings.setUnattended(true) } }
                         .buttonStyle(HButtonStyle(.secondary))
                     Text("This also lets schedules use it. Check your provider's terms first.").font(HeronFont.callout).foregroundStyle(theme.ink2)
                 }
             }
-            if let error = offers.error { Text(error).font(HeronFont.callout).foregroundStyle(theme.danger) }
+            OfferSettingsError(offers: offers)
         }
-        .task {
-            await offers.load()
-            await model.inherit.load()
-        }
+        .task { await offers.load() }
     }
 }

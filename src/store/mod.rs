@@ -14,6 +14,7 @@ mod schedules;
 mod inbox;
 mod audit;
 mod changes;
+pub(crate) mod awareness;
 mod checkpoints;
 mod knowledge;
 mod suggestions;

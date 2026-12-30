@@ -4,7 +4,7 @@
 
 use super::App;
 use crate::llm::Llm;
-use crate::proactive::{catalog::Kind, code, evidence, offer, parse, session};
+use crate::proactive::{catalog::Kind, code, evidence, offer, parse, session, Scope};
 use anyhow::Result;
 
 /// kv keys this pass owns.
@@ -26,8 +26,13 @@ fn from_observation(card: &crate::store::Card) -> bool {
 impl App {
     /// Whether suggestion cards are on: a proactivity level other than off, and at least one card source.
     pub fn cards_enabled(&self) -> bool {
-        let cfg = self.cfg();
-        matches!(cfg.agent.proactive.as_str(), "suggest" | "prepare" | "takeover") && cfg.agent.proactive_sources.iter().any(|s| evidence::Source::SETTINGS.contains(&s.as_str()))
+        Scope::of(&self.cfg().agent) == Scope::Cards
+    }
+
+    fn same_card_sources(&self, cfg: &crate::config::Config) -> bool {
+        let current = self.cfg();
+        Scope::of(&current.agent) == Scope::Cards
+            && cfg.agent.proactive_sources == current.agent.proactive_sources && !self.paused()
     }
 
     /// One pass of the card proposer. Returns the ids of new cards. Cards are only ever offered:
@@ -49,11 +54,14 @@ impl App {
     /// Offer one session another AI tool left unfinished, and take down such cards that are out of date.
     async fn session_card(&self) -> Result<Option<i64>> {
         let cfg = self.cfg();
-        if self.paused() || !self.cards_enabled() || !cfg.agent.proactive_sources.iter().any(|s| s == evidence::Source::Session.as_str()) {
+        if !self.same_card_sources(&cfg) || !cfg.agent.proactive_sources.iter().any(|s| s == evidence::Source::Session.as_str()) {
             return Ok(None);
         }
         let read = cfg.clone();
         let found = tokio::task::spawn_blocking(move || crate::inherit::unfinished(&read)).await??;
+        if !self.same_card_sources(&cfg) || self.cfg().inherit.enabled != cfg.inherit.enabled {
+            return Ok(None);
+        }
         session::retire(&self.store, &found)?;
         let now = crate::util::now_ts();
         if crate::risk_notice::blocks(&self.store) || offer::room(&self.store, &cfg, now)? == 0 {
@@ -112,6 +120,9 @@ impl App {
         } else {
             vec![]
         };
+        if !self.same_card_sources(&cfg) {
+            return Ok(vec![]);
+        }
         let (local, shown) = evidence::gather_local(&self.store, &cfg.agent.proactive_sources, &unfinished, &recent, now, &ruleset);
         let fresh = !local.is_empty() || items.iter().any(|e| e.source == evidence::Source::Mail || !recent.iter().any(|c| c.evidence.to_string().contains(&format!("\"{}\"", e.reference))));
         items.extend(local);
@@ -122,14 +133,29 @@ impl App {
             return Ok(vec![]);
         }
         self.store.kv_set(LAST, &now.to_string())?;
-        let memories = self.memory.core(15)?.iter().map(|m| format!("- [{}] {}", m.kind, m.content)).collect::<Vec<_>>().join("\n");
+        recent.retain(|card| {
+            let Some(items) = card.evidence.as_array() else { return false };
+            Kind::parse(&card.kind).is_some_and(|kind| Kind::PROPOSED.contains(&kind))
+                && !items.is_empty()
+                && items.iter().all(|item| {
+                    let Some(source) = item["source"].as_str() else { return false };
+                    evidence::Source::SETTINGS.contains(&source) && cfg.agent.proactive_sources.iter().any(|s| s == source)
+                })
+        });
+        let memories = self.memory.core(15)?.iter().filter(|m| m.source != "observed").map(|m| format!("- [{}] {}", m.kind, m.content)).collect::<Vec<_>>().join("\n");
         let answers = self.store.card_answers(30)?;
         let input = parse::PassInput { evidence: &items, rules: &ruleset, recent: &recent, answers: &answers, memories: &memories, room, now };
         // No tools, outside any conversation: nothing the items say can reach a tool.
         let req = crate::llm::ChatRequest { messages: vec![crate::llm::Message::user(parse::prompt(&input))], tools: vec![], model: Some(cfg.fast_model().to_string()), max_tokens: Some(900) };
+        if !self.same_card_sources(&cfg) {
+            return Ok(vec![]);
+        }
         let reply = match self.llm.chat(req, &|_| {}).await {
             Ok(r) => r,
             Err(e) => {
+                if !self.same_card_sources(&cfg) {
+                    return Ok(vec![]);
+                }
                 let refused = super::is_risk_notice_refusal(&e);
                 let fails = if refused { 0 } else { self.count_failure(cursor) };
                 if fails >= MAX_FAILS {
@@ -143,8 +169,11 @@ impl App {
                 return Err(e);
             }
         };
-        let _ = self.store.kv_set(FAILS, "");
         self.spend_background(&reply.usage);
+        if !self.same_card_sources(&cfg) {
+            return Ok(vec![]);
+        }
+        let _ = self.store.kv_set(FAILS, "");
         let (cards, drops) = parse::validate(reply.message.text(), &input);
         let mut ids = vec![];
         for card in &cards {

@@ -2768,3 +2768,38 @@ test('memory opens even if the event connection stalls, then catches up when it 
   assert.equal(sent('GET /memories').length, 2);
   await show('chat');
 });
+
+test('Suggestion receipts keep a local session result beside the current model outcome', async () => {
+  const mixed = {
+    proactive: 'suggest', sources: ['sessions', 'calendar'], sessions_enabled: true, settings_revision: 'current',
+    cards_last_pass: { ts: 810, status: 'held_subscription', settings_revision: 'current' },
+    sessions_last_pass: { ts: 805, status: 'suggestions_created', settings_revision: 'current' },
+  };
+  let report = awarenessReport(mixed);
+  const { get, show } = await openApp({ 'GET /awareness': () => report });
+  await show('awareness');
+  const note = () => get('aw-pro-note').textContent;
+  assert.match(note(), /subscription access needed/i);
+  assert.match(note(), /local session check.*suggestion created/i);
+  report = awarenessReport({ ...mixed, settings_revision: 'different' });
+  await get('aw-refresh').onclick();
+  assert.doesNotMatch(note(), /subscription access needed|suggestion created/i);
+  assert.match(note(), /no .*check recorded/i);
+  report = awarenessReport({ ...mixed, sessions_enabled: false });
+  await get('aw-refresh').onclick();
+  assert.match(note(), /sessions are unavailable/i);
+  assert.doesNotMatch(note(), /suggestion created/i);
+});
+
+test('Suggestion receipts show local check failures without model or billing prompts for sessions alone', async () => {
+  const { get, show } = await openApp({ 'GET /awareness': awarenessReport({
+    proactive: 'suggest', sources: ['sessions'], sessions_enabled: true, settings_revision: 'local', demo: true,
+    cards_last_pass: { ts: 750, status: 'held_subscription', settings_revision: 'local' },
+    sessions_last_pass: { ts: 760, status: 'session_error', settings_revision: 'local' },
+    budget_used: 5, budget_limit: 100,
+  }) });
+  await show('awareness');
+  const note = get('aw-pro-note').textContent;
+  assert.match(note, /local session check.*failed/i);
+  assert.doesNotMatch(note, /subscription|connect a model|cost money|token use|send selected details|no new/i);
+});

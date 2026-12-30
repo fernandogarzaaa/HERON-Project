@@ -507,7 +507,6 @@ private struct PermissionsTab: View {
 
 private struct ConnectionsTab: View {
     @Bindable var model: AppModel
-    @Environment(\.heronTheme) private var theme
 
     var body: some View {
         let store = model.settings
@@ -516,11 +515,7 @@ private struct ConnectionsTab: View {
             ConnectionsPanel(store: store)
             OffersSettings(model: model)
             WatchSettingsView(watch: model.watch)
-            VStack(alignment: .leading, spacing: Spacing.s1) {
-                Toggle("Awareness", isOn: Binding(get: { store.settings?.awareness ?? false }, set: { v in Task { await store.setAwareness(v) } }))
-                Text("Heron uses recent file changes in your working folder to suggest tasks in the Inbox.")
-                    .font(HeronFont.callout).foregroundStyle(theme.ink2)
-            }
+            AwarenessPanel(model: model)
         }
     }
 }

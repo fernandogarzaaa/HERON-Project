@@ -751,7 +751,7 @@ public final class CoreClient: CoreClientProtocol, Sendable {
     public func settings() async throws -> CoreSettings {
         async let main = send("GET", "/settings")
         async let sources = try? send("GET", "/sources")
-        async let awareness = try? send("GET", "/awareness")
+        async let awareness = try? send("GET", "/awareness", query: Self.awarenessQuery)
         async let telegram = try? send("GET", "/telegram")
         return try CoreWire.settings(try await main, sources: await sources, awareness: await awareness, telegram: await telegram)
     }
@@ -797,11 +797,28 @@ public final class CoreClient: CoreClientProtocol, Sendable {
 
     public func proactivity() async throws -> ProactivitySettings { try CoreWire.proactivity(try await send("GET", "/awareness")) }
 
-    public func setProactivity(level: String, sources: [OfferSource]) async throws -> ProactivitySettings {
-        try CoreWire.proactivity(try await send("POST", "/awareness", body: ["proactive": level, "sources": sources.map(\.rawValue)]))
+    public func setProactivity(level: String, sources: [OfferSource], expectedRevision: String? = nil) async throws -> ProactivitySettings {
+        var body: [String: Any] = ["proactive": level, "sources": sources.map(\.rawValue)]
+        body["expected_revision"] = expectedRevision
+        return try CoreWire.proactivity(try await send("POST", "/awareness", body: body))
     }
 
-    public func setAwareness(_ enabled: Bool) async throws { try await send("POST", "/awareness", body: ["enabled": enabled]) }
+    private static let awarenessQuery = [URLQueryItem(name: "evidence", value: "true")]
+
+    public func awarenessStatus() async throws -> AwarenessStatus {
+        try CoreWire.awarenessStatus(try await send("GET", "/awareness", query: Self.awarenessQuery, timeout: 10))
+    }
+
+    public func setAwareness(_ enabled: Bool, expectedRevision: String? = nil) async throws {
+        var body: [String: Any] = ["enabled": enabled]
+        body["expected_revision"] = expectedRevision
+        try await send("POST", "/awareness", query: Self.awarenessQuery, body: body)
+    }
+
+    public func clearAwareness() async throws {
+        try CoreWire.verifyAwarenessClear(try await send("DELETE", "/awareness"))
+    }
+
     public func browserWaiting() async throws -> BrowserWaiting? { try CoreWire.browserWaiting(try await send("GET", "/browser/waiting")) }
     public func handBrowserBack() async throws { try await send("POST", "/browser/release", body: [:]) }
     @discardableResult

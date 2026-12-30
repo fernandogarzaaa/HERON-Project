@@ -142,7 +142,12 @@ async fn recent_activity(_args: &Value, ctx: &ToolCtx) -> Result<String> {
         return Ok("Ambient observation is off.".into());
     }
     let (store, ws) = (ctx.store.clone(), ctx.workspace.clone());
-    let seen = tokio::task::spawn_blocking(move || crate::ambient::awareness(&store, &ws)).await?;
+    let result = tokio::task::spawn_blocking(move || -> Result<_> {
+        let Some(epoch) = store.active_awareness_epoch()? else { return Ok(None) };
+        let seen = crate::ambient::awareness(&store, &ws);
+        Ok((store.active_awareness_epoch()? == Some(epoch)).then_some(seen))
+    }).await??;
+    let Some(seen) = result else { return Ok("Awareness is paused, off or was cleared.".into()) };
     let text = crate::ambient::describe(&seen);
     Ok(if text.trim().is_empty() { "Nothing has been noticed in the working folder yet.".into() } else { text.trim().to_string() })
 }

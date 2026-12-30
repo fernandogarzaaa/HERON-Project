@@ -2389,6 +2389,9 @@ impl App {
         let now = crate::util::now_ts();
         let mut fired = 0;
         for job in self.store.triggers().unwrap_or_default() {
+            if job.cron.starts_with("@file:") && !self.cfg().agent.ambient_context {
+                continue;
+            }
             if crate::intelligence::runner::trigger_task(&job).is_some() {
                 fired += crate::intelligence::runner::run_trigger(self, &job).await;
                 continue;
@@ -2758,15 +2761,17 @@ impl App {
         let cfg = self.cfg();
         let now = crate::util::now_ts();
         let last: i64 = self.store.kv_get("reflect_last").and_then(|v| v.parse().ok()).unwrap_or(0);
-        if !cfg.agent.reflect || crate::llm::is_demo(&cfg) || now - last < 6 * 3600 || !self.background_budget_left() || self.blocks_unattended_model(false) {
+        if !cfg.agent.ambient_context || !cfg.agent.reflect || self.paused() || crate::llm::is_demo(&cfg)
+            || now.saturating_sub(last) < 6 * 3600 || !self.background_budget_left() || self.blocks_unattended_model(false)
+        {
             return Ok(vec![]);
         }
+        let epoch = self.store.awareness_epoch()?;
         let fresh = self.store.observations_since(last.max(now - 7 * 86_400), 400)?;
         let files: Vec<&str> = fresh.iter().filter(|(_, k, _)| k == "file").map(|(_, _, s)| s.as_str()).collect();
         if files.len() < 15 {
             return Ok(vec![]);
         }
-        self.store.kv_set("reflect_last", &now.to_string())?;
         let seen = crate::ambient::awareness(&self.store, &self.workspace);
         let known = self.store.memories_by_source("observed", 20)?.iter().map(|m| format!("- {}", m.content)).collect::<Vec<_>>().join("\n");
         let mut names = files.clone();
@@ -2787,8 +2792,15 @@ impl App {
             crate::util::wrap_untrusted("names of files, folders and the git branch", &noticed)
         );
         let req = crate::llm::ChatRequest { messages: vec![crate::llm::Message::user(prompt)], tools: vec![], model: Some(cfg.fast_model().to_string()), max_tokens: Some(400) };
+        if !self.store.begin_reflection(epoch, now)? {
+            return Ok(vec![]);
+        }
         let reply = self.llm.chat(req, &|_| {}).await?;
         self.spend_background(&reply.usage);
+        let current = self.cfg();
+        if !current.agent.ambient_context || !current.agent.reflect || self.paused() || self.store.awareness_epoch()? != epoch {
+            return Ok(vec![]);
+        }
         let text = reply.message.text();
         let Some(span) = crate::util::json_array_span(text) else { return Ok(vec![]) };
         let items: Vec<serde_json::Value> = serde_json::from_str(span).unwrap_or_default();
@@ -2797,7 +2809,7 @@ impl App {
             let Some(content) = it["content"].as_str().filter(|c| c.len() > 12) else { continue };
             let kind = if it["kind"] == "workflow" { "workflow" } else { "project" };
             // Insights from observation rank below anything the user said directly.
-            if let Ok(crate::memory::SaveOutcome::Created(_)) = self.memory.save(content, kind, "noticed", 0.4, "observed").await {
+            if let Ok(crate::memory::SaveOutcome::Created(_)) = self.memory.save_reflection(content, kind, epoch).await {
                 insights.push(content.to_string());
             }
         }
@@ -2845,7 +2857,7 @@ impl App {
         let last: i64 = self.store.kv_get("proactive_last").and_then(|v| v.parse().ok()).unwrap_or(0);
         let reason = if self.paused() {
             Some("paused")
-        } else if !matches!(level, "suggest" | "prepare" | "takeover") {
+        } else if !cfg.agent.ambient_context || crate::proactive::Scope::of(&cfg.agent) != crate::proactive::Scope::LegacyWork {
             Some("disabled")
         } else if crate::llm::is_demo(&cfg) {
             Some("demo_mode")
@@ -2867,6 +2879,13 @@ impl App {
             return Ok(vec![]);
         }
         // Only think when there is something new to think about, and never pile up unanswered offers.
+        let epoch = self.store.awareness_epoch()?;
+        let still_allowed = || -> Result<bool> {
+            let current = self.cfg();
+            Ok(current.agent.ambient_context && current.agent.proactive == level
+                && crate::proactive::Scope::of(&current.agent) == crate::proactive::Scope::LegacyWork
+                && !self.paused() && self.store.awareness_epoch()? == epoch)
+        };
         let fresh = self.store.observations_since(last.max(now - 86_400), 200)?;
         let tasks = self.store.list_tasks(Some("open"))?;
         let open = self.store.list_suggestions(true, 50)?;
@@ -2914,6 +2933,9 @@ impl App {
             list(&["dismissed"]),
         );
         let req = crate::llm::ChatRequest { messages: vec![crate::llm::Message::user(prompt)], tools: vec![], model: Some(cfg.fast_model().to_string()), max_tokens: Some(700) };
+        if !still_allowed()? {
+            return Ok(vec![]);
+        }
         let reply = match self.llm.chat(req, &|_| {}).await {
             Ok(r) => r,
             Err(e) => {
@@ -2939,11 +2961,14 @@ impl App {
             {
                 continue;
             }
+            if !still_allowed()? {
+                return Ok(ids);
+            }
             let id = self.store.add_suggestion(&preview(title, 80), it["why"].as_str().unwrap_or(""), task)?;
             ids.push(id);
             // The allowance is checked again before every piece of work, not once for the whole pass:
             // the first job may have used it up. What is not done stays as a suggestion.
-            if level != "suggest" && self.background_budget_left() {
+            if level != "suggest" && self.background_budget_left() && still_allowed()? {
                 self.act_on_suggestion(id, level == "takeover").await;
             }
         }

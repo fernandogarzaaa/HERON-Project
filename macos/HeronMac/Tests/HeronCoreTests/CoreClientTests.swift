@@ -684,6 +684,20 @@ final class CoreClientTests: XCTestCase {
         XCTAssertEqual(try body(seen[2]) as NSDictionary, ["action": "snooze"] as NSDictionary)
     }
 
+    func testAwarenessEditsCarryTheRevisionShownAtReview() async throws {
+        let client = makeClient { _ in
+            .init(200, json: #"{"enabled":true,"proactive":"off","sources":[],"settings_revision":"latest"}"#)
+        }
+        let settings = try await client.proactivity()
+        let status = try await client.awarenessStatus()
+        _ = try await client.setProactivity(level: "suggest", sources: [.mail], expectedRevision: settings.settingsRevision)
+        try await client.setAwareness(false, expectedRevision: status.settingsRevision)
+        let sent = StubProtocol.seen
+        XCTAssertEqual(sent.count, 4)
+        XCTAssertEqual(try body(sent[2])["expected_revision"] as? String, "latest")
+        XCTAssertEqual(try body(sent[3])["expected_revision"] as? String, "latest")
+    }
+
     func testProactivityIsReadAndSavedThroughAwareness() async throws {
         let client = makeClient { _ in .init(200, json: #"{"enabled":false,"proactive":"suggest","sources":["mail","code","later"],"cards_last_pass":{"ts":1795000000,"status":"held_subscription","items":0,"cards":0}}"#) }
         let saved = try await client.setProactivity(level: "suggest", sources: [.mail, .code])
