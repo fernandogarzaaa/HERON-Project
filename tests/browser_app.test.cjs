@@ -1128,30 +1128,46 @@ test('chat attachments stay with the composer that selected them', async () => {
   assert.deepEqual(sent('POST /chat')[0].attachments.map(item => item.name), ['here.txt']);
 });
 
+async function pendingChatSetup(mode) {
+  let finish;
+  const pending = () => new Promise(resolve => { finish = resolve; });
+  const { get, sent } = await openApp({
+    'GET /sessions': chatList, 'GET /sessions/A': transcript('Selected'),
+    'GET /agents/heron/work': { harnesses: [{ id: 'local', name: 'Local' }] },
+    'POST /sessions': pending, 'POST /copies': pending,
+    'POST /sessions/setup/work': {}, 'POST /sessions/A/work': {}, 'POST /chat': { error: 'Offline' },
+  });
+  if (mode === 'copy') {
+    const choice = get('thread').querySelector('.owncopy').querySelector('input');
+    choice.checked = true;
+    choice.onchange();
+  } else {
+    await get('work').onclick();
+    const form = get('sheet-in').querySelector('form');
+    form.querySelector('select').value = 'local';
+    await form.onsubmit(submit);
+  }
+  get('input').value = 'Start in a fresh session';
+  get('send').onsubmit(submit);
+  assert.equal(typeof finish, 'function');
+  return { get, sent, finish };
+}
+
 for (const mode of ['copy', 'work']) {
+  const created = mode === 'copy' ? { session_id: 'setup', title: 'Fresh' } : { id: 'setup' };
+  test('chat setup sends to the created ' + mode + ' session when still selected', async () => {
+    const { sent, finish } = await pendingChatSetup(mode);
+    finish(created);
+    await settle();
+    if (mode === 'work') assert.deepEqual(sent('POST /sessions/setup/work'), [{ harness: 'local', check: null }]);
+    assert.deepEqual(sent('POST /chat'), [{ session_id: 'setup', message: 'Start in a fresh session', attachments: [] }]);
+  });
+
   test('chat setup does not redirect a delayed ' + mode + ' to another conversation', async () => {
-    let finish;
-    const pending = () => new Promise(resolve => { finish = resolve; });
-    const { get, sent } = await openApp({
-      'GET /sessions': chatList, 'GET /sessions/A': transcript('Selected'),
-      'GET /agents/heron/work': { harnesses: [{ id: 'local', name: 'Local' }] },
-      'POST /sessions': pending, 'POST /copies': pending,
-      'POST /sessions/setup/work': {}, 'POST /sessions/A/work': {}, 'POST /chat': { error: 'Offline' },
-    });
-    if (mode === 'copy') {
-      const choice = get('thread').querySelector('.owncopy').querySelector('input');
-      choice.checked = true;
-      choice.onchange();
-    } else {
-      await get('work').onclick();
-      await get('sheet-in').querySelector('form').onsubmit(submit);
-    }
-    get('input').value = 'Start in a fresh session';
-    get('send').onsubmit(submit);
-    assert.equal(typeof finish, 'function');
+    const { get, sent, finish } = await pendingChatSetup(mode);
     await get('sessions').button('Chat A').onclick();
     get('input').value = 'Newer draft';
-    finish({ id: 'setup', session_id: 'setup', title: 'Fresh' });
+    finish(created);
     await settle();
     assert.deepEqual(sent('POST /sessions/A/work'), []);
     assert.deepEqual(sent('POST /chat'), []);
@@ -1161,13 +1177,7 @@ for (const mode of ['copy', 'work']) {
 }
 
 test('chat setup ignores copy errors after a new conversation starts', async () => {
-  let finish;
-  const { get } = await openApp({ 'POST /copies': () => new Promise(resolve => { finish = resolve; }) });
-  const choice = get('thread').querySelector('.owncopy').querySelector('input');
-  choice.checked = true;
-  choice.onchange();
-  get('input').value = 'Old request';
-  get('send').onsubmit(submit);
+  const { get, finish } = await pendingChatSetup('copy');
   get('new').onclick();
   get('input').value = 'New request';
   finish({ error: 'Old copy failed' });
