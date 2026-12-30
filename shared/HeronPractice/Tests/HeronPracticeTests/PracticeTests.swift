@@ -1641,6 +1641,116 @@ final class PracticeTests: XCTestCase {
         XCTAssertFalse(room.requests.contains(.finish("p1")))
     }
 
+    func testPracticeReloadDismissesDeletedHistoryOnlyWhenComplete() async {
+        for paired in [false, true] {
+            let room = Room()
+            room.paired = paired
+            let store = room.store
+            await store.load()
+            await store.open("p0")
+            await store.load()
+            XCTAssertEqual(store.shown?.id, "p0")
+            store.suspend()
+            room.intercept = { request in
+                guard case .room = request else { return nil }
+                return Data(#"{"kinds":[],"people":[],"unavailable":1,"practices":[]}"#.utf8)
+            }
+            await store.load()
+            XCTAssertEqual(store.shown?.id, "p0")
+            room.intercept = nil
+            room.deleted = true
+            await store.load()
+            XCTAssertTrue(store.room.practices.isEmpty)
+            XCTAssertNil(store.shown)
+            XCTAssertFalse(store.canResume)
+            store.invalidate()
+        }
+    }
+
+    func testPracticeReloadCancelsDeletedDetailsButKeepsLiveDraft() async {
+        let room = await Room.ready()
+        let store = room.store
+        let held = Hold()
+        room.intercept = { request in
+            if case .one("p0") = request { await held.wait() }
+            return nil
+        }
+        let opening = Task { await store.open("p0") }
+        await until { held.waiting }
+        room.deleted = true
+        await store.load()
+        held.release()
+        await opening.value
+        XCTAssertNil(store.shown)
+        store.close()
+        await store.start(.text)
+        store.draft = "Still writing."
+        await store.load()
+        XCTAssertTrue(store.isOn)
+        XCTAssertEqual(store.draft, "Still writing.")
+        store.invalidate()
+    }
+
+    func testSpokenAnswerLimitCountsJoinedScalarsAndAllowsCorrection() async {
+        let first = String(repeating: "a", count: 3_000)
+        let second = String(repeating: "b", count: 2_999)
+        for suffix in ["", "\u{301}"] {
+            let room = await Room.ready()
+            let store = room.store
+            await store.start(.voice)
+            room.voice.emit(.phrase(first, cutIn: true))
+            room.voice.emit(.phrase(second + suffix, cutIn: false))
+            store.finishVoiceAnswer()
+            await until { !store.isSending }
+            let answer = first + " " + second + suffix
+            if suffix.isEmpty {
+                XCTAssertEqual(room.said.map(\.text), [answer])
+            } else {
+                XCTAssertTrue(room.said.isEmpty)
+                XCTAssertTrue(store.isOn)
+                XCTAssertFalse(room.voice.live)
+                XCTAssertFalse(store.canRetryAnswer)
+                XCTAssertTrue(store.pending.isEmpty)
+                XCTAssertEqual(store.draft, answer)
+                XCTAssertNotNil(store.problem)
+                await store.sendText()
+                XCTAssertTrue(room.said.isEmpty)
+                store.draft = "Shorter."
+                await store.sendText()
+                XCTAssertEqual(room.said.map(\.text), ["Shorter."])
+                XCTAssertEqual(room.said.first?.cutIn, true)
+            }
+            store.invalidate()
+        }
+    }
+
+    func testSpokenAnswerLimitKeepsAnUnconfirmedTurnsIdentityWhenEdited() async {
+        let room = await Room.ready()
+        let store = room.store
+        await store.start(.voice)
+        room.intercept = { request in
+            if case .say = request { throw Failure.offline }
+            return nil
+        }
+        room.voice.emit(.phrase("First.", cutIn: true))
+        await until { store.canRetryAnswer }
+        let firstID = room.said.first?.id
+        let tail = String(repeating: "a", count: 6_000)
+        room.voice.emit(.goodbye(tail))
+        await until { !store.isSending }
+        XCTAssertEqual(room.said.count, 1)
+        XCTAssertEqual(store.draft, "First. " + tail)
+        XCTAssertFalse(store.canRetryAnswer)
+        XCTAssertTrue(store.isOn)
+        room.intercept = nil
+        store.draft = "First. Then this."
+        await store.sendText()
+        XCTAssertEqual(room.said.last?.id, firstID)
+        XCTAssertEqual(room.said.last?.text, "First. Then this.")
+        XCTAssertEqual(room.said.last?.cutIn, true)
+        store.invalidate()
+    }
+
     func testOlderSelectionAndDeletedDetailsNeverReappear() async {
         let room = await Room.ready()
         let store = room.store

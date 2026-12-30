@@ -254,6 +254,28 @@ fn a_replacement_search_hit_cannot_come_from_a_removed_folder() {
 }
 
 #[test]
+fn removing_either_overlapping_folder_keeps_the_other_searchable_on_the_same_pass() {
+    for keep_child in [true, false] {
+        for child_first in [true, false] {
+            let mut desk = Desk::new();
+            desk.write("Receipts/parcel.txt", "Delivery Wednesday morning");
+            let parent = desk.folder.to_string_lossy().into_owned();
+            let child = desk.folder.join("Receipts").to_string_lossy().into_owned();
+            let (retired, kept) = if keep_child { (&parent, &child) } else { (&child, &parent) };
+            desk.cfg.sources.folders = vec![retired.clone()];
+            assert_eq!(desk.index(), 1);
+            desk.cfg.sources.folders = if child_first { vec![child.clone(), parent.clone()] } else { vec![parent.clone(), child.clone()] };
+            assert_eq!(desk.index(), 0);
+            desk.cfg.sources.folders = vec![kept.clone()];
+            desk.index();
+            assert!(desk.ask("Delivery").unwrap().contains("Wednesday"));
+            assert_eq!(desk.store.knowledge_refs(SOURCE).unwrap().len(), 1);
+            assert_eq!(desk.index(), 0);
+        }
+    }
+}
+
+#[test]
 fn a_removed_folder_takes_its_passages_and_quotes_along() {
     let mut desk = Desk::new();
     desk.write("rent.md", "The rent is 900 euros");

@@ -433,6 +433,60 @@ fn cl_error(text: &str) -> Value {
     cl("assistant", json!({"type": "text", "text": text}), json!({"displayOnly": true, "displayRole": "error"}))
 }
 
+fn share_index_root(cfg: &Config, source: &str, root: &std::path::Path) {
+    use std::io::Write;
+    let mut file = std::fs::OpenOptions::new().append(true).open(cfg.home.join(directive::OVERRIDE_FILE)).unwrap();
+    writeln!(file, "[[source]]\nid = {source:?}\nroots = [{root:?}]").unwrap();
+}
+
+#[test]
+fn cline_lists_a_shared_transcript_once_and_keeps_independent_copies() {
+    let (dir, cfg) = setup();
+    let root = dir.path().join("cline");
+    share_index_root(&cfg, "cline-db", &root);
+    let other = tempfile::tempdir().unwrap();
+    let write = |dir: &tempfile::TempDir, id: &str| write_cline(dir, id, "completed", false, json!([cl_asks()]));
+    write(&dir, "implicit");
+    write(&dir, "copy");
+    let explicit = write(&dir, "explicit");
+    let copy = write(&other, "copy");
+    std::fs::create_dir_all(root.join("db")).unwrap();
+    let db = rusqlite::Connection::open(root.join("db/sessions.db")).unwrap();
+    db.execute_batch("CREATE TABLE sessions (session_id TEXT PRIMARY KEY, updated_at TEXT, is_subagent INTEGER, parent_session_id TEXT,
+                      messages_path TEXT, cwd TEXT, model TEXT, provider TEXT, prompt TEXT, status TEXT, interactive INTEGER);").unwrap();
+    let updated = chrono::DateTime::from_timestamp(now_ts(), 0).unwrap().to_rfc3339();
+    for (id, file) in [("implicit", None), ("explicit", explicit.to_str()), ("copy", copy.to_str()), ("db_only", None)] {
+        db.execute("INSERT INTO sessions VALUES (?1, ?2, 0, NULL, ?3, '', '', '', 'Add a cart page', 'completed', 0)",
+                   rusqlite::params![id, updated, file]).unwrap();
+    }
+    drop(db);
+
+    for _ in 0..2 {
+        let mut keys = list(&cfg).unwrap().into_iter().map(|f| f.key).collect::<Vec<_>>();
+        keys.sort();
+        assert_eq!(keys, ["cline-db:copy", "cline-db:db_only", "cline:copy", "cline:explicit", "cline:implicit"]);
+    }
+    assert!(find(&cfg, "cline-db:implicit").unwrap().is_some());
+}
+
+#[test]
+fn muse_lists_a_shared_transcript_once_and_keeps_the_index_key_readable() {
+    let (dir, cfg) = setup();
+    let root = dir.path().join("muse");
+    share_index_root(&cfg, "muse-index", &root);
+    let folder = root.join("sessions/2026/12/25/muse-1");
+    std::fs::create_dir_all(&folder).unwrap();
+    std::fs::write(folder.join("session.jsonl"), lines(&[
+        json!({"stream":{"kind":"session","id":"muse-1"},"payload_type":"runtime.session","payload":{"kind":"run","event":{"kind":"started","prompt":"Inspect the cart"}}}),
+    ])).unwrap();
+    let db = rusqlite::Connection::open(root.join("session-index.db")).unwrap();
+    db.execute_batch("CREATE TABLE sessions (id TEXT PRIMARY KEY, updated_at INTEGER NOT NULL);").unwrap();
+    db.execute("INSERT INTO sessions VALUES ('muse-1', ?1)", [now_ts()]).unwrap();
+    drop(db);
+    assert_eq!(only(&cfg).key, "muse:muse-1");
+    assert!(find(&cfg, "muse-index:muse-1").unwrap().is_some());
+}
+
 #[test]
 fn a_cline_session_is_read_from_its_two_files() {
     let (dir, cfg) = setup();

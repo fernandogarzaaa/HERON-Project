@@ -7609,6 +7609,39 @@ use super::voice::MAX_SPEAK_CHARS;
     }
 
     #[tokio::test]
+    async fn completed_one_time_job_cannot_turn_on_again_without_a_new_time() {
+        let h = harness(scripted(vec![]), true, |_| {}).await;
+        let store = &h.app.store;
+        let due = crate::util::now_ts() + 3600;
+        let id = store.add_schedule("Once", "", "Check the mailbox", due, "").unwrap();
+        let path = format!("/schedules/{id}");
+        h.json("POST", &path, json!({"enabled": false})).await;
+        h.json("POST", &path, json!({"enabled": true})).await;
+        assert_eq!(store.get_schedule(id).unwrap().next_run, Some(due));
+        store.advance_schedule(id, None).unwrap();
+        let reply = h.send("POST", &path, json!({"enabled": true})).await;
+        assert_eq!(reply.status, 409);
+        assert!(!store.get_schedule(id).unwrap().enabled);
+        assert!(!store.set_schedule_enabled(id, true).unwrap());
+        let trigger = store.add_trigger("Event", "hook:sample", "Look for updates", "").unwrap();
+        assert!(store.set_schedule_enabled(trigger, false).unwrap());
+        assert!(store.set_schedule_enabled(trigger, true).unwrap());
+    }
+
+    #[tokio::test]
+    async fn completed_one_time_job_cannot_resume_from_a_late_phone_pause() {
+        let h = harness(scripted(vec![]), true, |_| {}).await;
+        let store = &h.app.store;
+        let id = store.add_schedule("Once", "", "Check the mailbox", crate::util::now_ts() + 3600, "").unwrap();
+        assert!(store.pause_from_phone(id).unwrap());
+        assert!(store.resume_from_phone(id).unwrap());
+        assert!(store.pause_from_phone(id).unwrap());
+        store.advance_schedule(id, None).unwrap();
+        assert!(!store.resume_from_phone(id).unwrap());
+        assert!(!store.get_schedule(id).unwrap().enabled);
+    }
+
+    #[tokio::test]
     async fn a_dry_run_lists_each_step_and_does_none_of_them() {
         let h = harness(scripted(vec![]), true, |_| {}).await;
         let steps = json!([
