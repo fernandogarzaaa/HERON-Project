@@ -239,6 +239,9 @@ at a time. Say what to do with it, or leave the box empty and Heron tells you wh
 - The share sheet reads the paired computers from a Keychain group that only it and the app are in. The key that signs
   a yes is not in that group.
 
+If you stop allowing a provider while shares are going out, the remaining items wait.
+Switching computers keeps each item with the computer you chose when sharing it.
+
 ## Point and ask
 
 Tap the camera in the writing box and take a picture of a bill, a letter or an error, or choose a photo. "Explain
@@ -330,6 +333,9 @@ be awake with Heron open for both:
   it learns the new address.
 
 ## Notifications
+
+If Apple changes the phone’s notification token, Heron registers the new one for
+the connected computer. If the connection drops, the app can retry when it returns.
 
 Each notification also carries how many agents work and how many questions wait, sealed with the rest, for the widgets. The phone is told when Heron waits for your answer, when a job you gave from the phone is done, and what Heron would also notify you about at the Mac. A question answered at the Mac within 15 seconds is not sent. During quiet hours (`quiet_hours`) ordinary news arrives without a sound; questions and urgent news still sound.
 

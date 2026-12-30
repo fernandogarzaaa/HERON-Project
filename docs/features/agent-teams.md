@@ -98,6 +98,10 @@ Each agent also has a look, and you can watch them all work in [the office](offi
 
 ## Teams
 
+When a teammate starts a turn from another client, the Mac shows who is working.
+**Stop** applies to that run. Switching conversations while you wait for a response
+doesn’t stop the conversation you open.
+
 Pick two to four bots (agents, accounts, or the model in Settings), say what they
 should do, and start. Heron opens a chat that all of them write in.
 

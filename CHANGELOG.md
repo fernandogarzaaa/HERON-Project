@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- Review schedule suggestions in the Mac Inbox. Confirm saves a disabled job. Dismiss creates no job.
+- Reopening an imported conversation checks the account and project copy you selected. The Mac tracks the current team speaker and Stop action during remote turns. Browser chats show when a backup model answers.
+- Memory views refresh after proposal decisions. The Mac and iPhone character editors check for paired changes during a save or reset.
+- The phone checks consent before each queued send and renews notification delivery after a token change.
+- Debugger comparisons distinguish evaluations with similar names. Mac handoffs distinguish a recorded project copy commit from the current pull request head.
+
 - The browser submits each task or reminder once while a save is pending and keeps newer edits. Paused one-time jobs can resume. Completed ones need a new time. Connected reports show when a lookup resumes.
 - Practice Room closes deleted transcripts on refresh and keeps long spoken answers available to edit on Mac and iPhone.
 - AI sessions list a Cline or Muse transcript once when two sources point to the same file. File search keeps documents under a folder you still share.

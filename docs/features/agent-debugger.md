@@ -11,6 +11,14 @@ Open **Debugger** in the Mac sidebar. On a paired iPhone, open **Settings → He
 
 Use **Snapshot** for the recorded steps and spans or **OTLP** for an OpenTelemetry viewer. The debugger filters credentials, but a preview can still contain personal text. Review files before sharing them.
 
+When comparing evaluations with similar names, use the ID in the picker to tell
+them apart. VoiceOver reads the full ID.
+
+For a new run in a managed project copy, the Mac records the starting commit when
+it can verify the copy. The handoff shows that commit separately from the current
+pull request. Checks on a different commit do not count as evidence for the run.
+An older run without a recorded commit stays marked as unknown.
+
 ## Check a judge
 
 Open **Evals** and select a saved result. Compare it with an earlier eval to find items that started passing or failing. Each item needs a unique ID. If an ID contains a credential, replace it with a short label before scoring the examples again. **Replay saved scores** steps through the recorded items, scores, reasons and times in order.

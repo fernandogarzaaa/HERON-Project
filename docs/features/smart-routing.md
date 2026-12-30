@@ -29,6 +29,9 @@ Saving token limits in the browser preserves routing when only a deep model is s
 The cheaper-model switch becomes available when you enter a fast model different
 from the main one.
 
+In browser chats, including team chats, a note identifies the model when a backup
+provider answers. The note leaves out the provider’s connection address.
+
 ## Harnesses
 
 Heron's own agent stays the default. Set a conversation or Heron itself to **Auto**, and a hard clean typed turn may go to Claude Code or Codex when that harness matches the signed-in account. Outside content and jobs stay on Heron's own agent. A harness that cannot use the current account falls back to Heron, as before.

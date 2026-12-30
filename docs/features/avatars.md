@@ -37,6 +37,10 @@ Gold and violet have a meaning in Heron ("waiting for you" and "outside
 content"), so a colour very close to one of them becomes the nearest yellow or
 plum.
 
+If another device changes the same character while you save, review the newer look
+before saving again. Your edits stay in the preview. If the saved look changes while
+**Restore original** is open, review it and choose **Restore original** again.
+
 ## Cost
 
 A moving avatar draws only while it is on screen, and rests when Heron does. Small

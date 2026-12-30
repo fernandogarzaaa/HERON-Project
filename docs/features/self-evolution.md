@@ -34,6 +34,12 @@ before deciding if that happens. A stale choice cannot retire another memory.
 
 A limitation or a correction that happens more than once can become a skill or preference proposal, with a diff. You approve it at the computer. Each applied revision can be rolled back. Scorecards count uses, `done_check` pass and fail, and Undo.
 
+## Updates from another window
+
+When you accept or reject a proposal on the Mac, open memory views refresh.
+Your search and any text you have started typing stay in place. A paired iPhone
+can read the updated timeline. Decisions still happen on the Mac.
+
 ## Timeline
 
 `GET /api/evolution/timeline` and `GET /api/memory/timeline` list the same items for the Mac and, on a paired phone, for reading. The Mac app's Evolution page shows the timeline, proposals, revisions, and scorecards, and can approve, reject, roll back, or start an idle pass, consolidation, distillation, or persistent run. A paired iPhone shows the same lists from Settings › Memory & Evolution and cannot approve, reject, or roll back. Approve, reject, and rollback stay at the Mac.
