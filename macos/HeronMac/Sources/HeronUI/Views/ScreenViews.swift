@@ -615,8 +615,7 @@ struct MemoryView: View {
                     if !memory.confirmed.isEmpty { section("Confirmed", memory.confirmed, checking: false) }
                 }
             }
-            if let editing, !savingEdit, !memory.loadState.isLoading,
-               memory.loadState.failureText != nil || !memory.visible.contains(editing) {
+            if let editing, !savingEdit, !memory.loadState.isLoading, !memory.canSaveEdit(editing) {
                 MemoryDraftRecovery(text: $draft) { self.editing = nil }
                     .padding(Spacing.s4)
             }
@@ -707,7 +706,7 @@ struct MemoryView: View {
 
     private func memoryRow(_ m: Memory, checking: Bool) -> some View {
         VStack(alignment: .leading, spacing: Spacing.s1) {
-            if editing == m {
+            if let original = editing, m.canApplyEdit(from: original) {
                 TextField("Memory", text: $draft, axis: .vertical).textFieldStyle(.roundedBorder)
                     .disabled(savingEdit)
                 HStack {
@@ -716,7 +715,7 @@ struct MemoryView: View {
                         savingEdit = true
                         Task {
                             defer { savingEdit = false }
-                            if await memory.edit(m, content: draft) { editing = nil }
+                            if await memory.edit(original, content: draft) { editing = nil }
                         }
                     }.buttonStyle(HButtonStyle(.primary)).disabled(memory.loadState.isLoading)
                     Button("Cancel") { editing = nil }.buttonStyle(HButtonStyle(.secondary))

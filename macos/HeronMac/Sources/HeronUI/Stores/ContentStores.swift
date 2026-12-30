@@ -328,11 +328,15 @@ public final class MemoryStore {
 
     public func clearUndo() { lastForgotten = nil }
 
+    func canSaveEdit(_ original: Memory) -> Bool {
+        loadState == .loaded && visible.contains { $0.canApplyEdit(from: original) }
+    }
+
     /// New wording through `POST /api/memories/{id}/revise`: the old wording is kept as history, and a memory
     /// still waiting for the owner keeps waiting, with its source. A failure is kept in `actionError`.
     @discardableResult
     public func edit(_ m: Memory, content: String) async -> Bool {
-        guard loadState == .loaded, visible.contains(m) else {
+        guard canSaveEdit(m) else {
             actionError = "This memory changed. Review it before saving."
             return false
         }

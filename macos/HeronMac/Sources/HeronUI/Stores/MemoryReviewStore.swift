@@ -2,6 +2,15 @@ import Foundation
 import Observation
 import HeronCore
 
+extension Memory {
+    func canApplyEdit(from original: Memory) -> Bool {
+        guard !hasExpired else { return false }
+        var snapshot = original
+        snapshot.uses = uses
+        return self == snapshot
+    }
+}
+
 /// Memory review: one memory at a time, the ones still waiting for the owner first, then (on request) every
 /// confirmed one. For each the owner confirms, rewords, forgets or skips it, and sees its earlier wordings.
 /// Nothing is confirmed without a press: "Confirm all" asks first (the view shows a confirmation).
@@ -22,7 +31,11 @@ public final class MemoryReviewStore {
     public var draft = ""
     private var editing: Memory?
     public var isEditing: Bool { editing != nil }
-    var draftDetached: Bool { isEditing && editing != current }
+    private var editTarget: Memory? {
+        guard let editing, let current, current.canApplyEdit(from: editing) else { return nil }
+        return current
+    }
+    var draftDetached: Bool { isEditing && editTarget == nil }
     @ObservationIgnored private var isOpen = false
     @ObservationIgnored private var refreshPending = false
 
@@ -193,7 +206,7 @@ public final class MemoryReviewStore {
 
     /// Saves the new wording with its standing kept: a waiting memory stays waiting until Confirm.
     public func saveEdit() async {
-        guard !isWorking, let m = editing, current == m, scope != .expired, !m.hasExpired else { return }
+        guard !isWorking, scope != .expired, let m = editTarget else { return }
         let text = draft.trimmingCharacters(in: .whitespacesAndNewlines)
         guard text.count >= 3 else { error = "Write at least 3 characters."; return }
         guard text != m.content else { cancelEdit(); return }
