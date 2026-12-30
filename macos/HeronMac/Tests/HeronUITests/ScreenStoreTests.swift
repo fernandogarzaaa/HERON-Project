@@ -883,6 +883,15 @@ final class ScreenStoreTests: XCTestCase {
         XCTAssertEqual(store.settings?.connections.first { $0.id == "calendar" }?.connected, true)
     }
 
+    func testMailScopeDistinguishesInboxSyncAndReviewedSearch() {
+        XCTAssertTrue(SourceCopy.accountsIntro.contains("Google or Microsoft"))
+        XCTAssertTrue(SourceCopy.accountsIntro.contains("read-only"))
+        XCTAssertTrue(SourceCopy.localMailSentence.contains("300"))
+        XCTAssertTrue(SourceCopy.localMailSentence.contains("14 days"))
+        XCTAssertTrue(SourceCopy.localMailSentence.contains("sender or subject"))
+        XCTAssertTrue(SourceCopy.localMailSentence.contains("each search"))
+    }
+
     func testDisconnectCopySaysWhatHeronForgets() {
         let row = ConnectionInfo(id: "email", name: "Email", connected: true, detail: "sam@example.com")
         XCTAssertTrue(SourceCopy.forgetSentence(row).contains("app password"))
