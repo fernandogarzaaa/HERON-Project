@@ -8,24 +8,46 @@ use anyhow::Result;
 use std::path::Path;
 
 /// Sessions listed in `~/.cline/data/db/sessions.db`. Subagents are left out.
-pub fn sessions_db(path: &Path, since: i64) -> Result<Vec<SessionFile>> {
+pub(super) fn sessions_db(path: &Path, since: i64, scan: &mut Scan) -> Result<Vec<SessionFile>> {
     let db = open(path)?;
     if !sqlite::has_table(&db, "sessions") {
         return Ok(vec![]);
     }
-    let mut rows = db.prepare("SELECT session_id, CAST(updated_at AS TEXT), is_subagent, parent_session_id FROM sessions")?;
+    let mut rows = db.prepare("SELECT session_id, CAST(updated_at AS TEXT), is_subagent, parent_session_id, messages_path FROM sessions")?;
     let mut out = vec![];
-    let found = rows.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1).unwrap_or_default(), r.get::<_, i64>(2).unwrap_or(0), r.get::<_, Option<String>>(3).ok().flatten())))?;
-    for row in found.flatten() {
-        if row.2 != 0 || row.3.as_deref().is_some_and(|p| !p.is_empty()) {
+    let found = rows.query_map([], |r| {
+        Ok((
+            r.get::<_, String>(0)?,
+            r.get::<_, String>(1).unwrap_or_default(),
+            r.get::<_, i64>(2).unwrap_or(0),
+            r.get::<_, Option<String>>(3)?,
+            r.get::<_, Option<String>>(4)?,
+        ))
+    })?;
+    let logs = scan.cline_logs.entry(path.to_owned()).or_default();
+    for row in found {
+        let Ok((id, updated, subagent, parent, messages)) = row else {
+            scan.limited = true;
+            continue;
+        };
+        if subagent != 0 || parent.is_some_and(|p| !p.is_empty()) {
             continue;
         }
-        let changed = super::read::timestamp(&row.1).unwrap_or(0);
+        let changed = super::read::timestamp(&updated).unwrap_or(0);
         if changed == 0 || changed >= since {
-            out.push(SessionFile { path: path.to_path_buf(), session: row.0, changed, size: changed.max(0) as u64 });
+            if let Some(log) = messages_file(path, &id, messages) {
+                logs.insert(id.clone(), log);
+            }
+            out.push(SessionFile { path: path.to_path_buf(), session: id, changed, size: changed.max(0) as u64 });
         }
     }
     Ok(out)
+}
+
+fn messages_file(path: &Path, id: &str, messages: Option<String>) -> Option<std::path::PathBuf> {
+    messages.filter(|p| !p.is_empty()).map(std::path::PathBuf::from).or_else(|| {
+        path.parent().and_then(Path::parent).map(|root| root.join("sessions").join(id).join(format!("{id}.messages.json")))
+    }).filter(|p| !super::guard::secret(p))
 }
 
 pub(super) fn read_db(path: &Path, id: &str, scan: &mut Scan) -> Result<Option<Parsed>> {
@@ -39,10 +61,7 @@ pub(super) fn read_db(path: &Path, id: &str, scan: &mut Scan) -> Result<Option<P
     if sub != 0 {
         return Ok(None);
     }
-    let file = messages.filter(|p| !p.is_empty()).map(std::path::PathBuf::from).or_else(|| {
-        path.parent().and_then(Path::parent).map(|root| root.join("sessions").join(id).join(format!("{id}.messages.json")))
-    });
-    if let Some(file) = file.filter(|p| super::guard::regular_file(p) && !super::guard::secret(p)) {
+    if let Some(file) = messages_file(path, id, messages).filter(|p| super::guard::regular_file(p)) {
         if let Some(mut parsed) = read(&file, scan)? {
             if parsed.cwd.is_empty() {
                 parsed.cwd = cwd;
@@ -66,12 +85,16 @@ pub(super) fn read_db(path: &Path, id: &str, scan: &mut Scan) -> Result<Option<P
 }
 
 /// `path` is the file with the messages. None for a subagent's.
+pub(super) fn metadata_path(path: &Path) -> std::path::PathBuf {
+    let name = path.to_string_lossy();
+    std::path::PathBuf::from(format!("{}.json", name.strip_suffix(".messages.json").unwrap_or(&name)))
+}
+
 pub(super) fn read(path: &Path, scan: &mut Scan) -> Result<Option<Parsed>> {
     if path.extension().is_some_and(|e| e == "db") {
         anyhow::bail!("use read_db");
     }
-    let name = path.to_string_lossy();
-    let metadata = std::path::PathBuf::from(format!("{}.json", name.strip_suffix(".messages.json").unwrap_or(&name)));
+    let metadata = metadata_path(path);
     if scan.searching() {
         for input in [path, metadata.as_path()] {
             let Some((_, size)) = super::guard::stamp(input) else {

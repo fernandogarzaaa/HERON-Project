@@ -6,6 +6,7 @@ use super::directive::{Format, Source};
 use super::read::{self, Parsed};
 use super::SessionFile;
 use anyhow::Result;
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
 pub(super) const PROBE_FILES: usize = super::MAX_FILES + 1;
@@ -16,6 +17,7 @@ pub(super) struct Scan {
     pub limited: bool,
     remaining: Option<u64>,
     batch: Option<Batch>,
+    pub(super) cline_logs: HashMap<PathBuf, HashMap<String, PathBuf>>,
 }
 
 enum Batch {
@@ -109,7 +111,7 @@ pub(super) fn sessions(source: &Source, format: Format, since: i64, scan: &mut S
             Format::T3 => super::t3::sessions(path, since),
             Format::Qodo => Ok(super::qodo::sessions(path, since, scan)),
             Format::Copilot if path.extension().is_some_and(|e| e == "db") => super::copilot::sessions(path, since),
-            Format::Cline if path.extension().is_some_and(|e| e == "db") => super::cline::sessions_db(path, since),
+            Format::Cline if path.extension().is_some_and(|e| e == "db") => super::cline::sessions_db(path, since, scan),
             Format::Muse if path.extension().is_some_and(|e| e == "db") => super::muse::sessions_db(path, since, &mut scan.limited),
             Format::Cursor if path.is_file() || path.join("globalStorage").is_dir() || path.join("workspaceStorage").is_dir() => {
                 super::cursor::sessions(path, since, &mut scan.limited)
@@ -157,7 +159,7 @@ pub(super) fn read(file: &SessionFile, format: Format, scan: &mut Scan) -> Resul
         scan.limited |= input.partial;
         return parsed;
     }
-    let database = !file.session.is_empty() && file.path.extension().is_some_and(|e| matches!(e.to_str(), Some("db" | "sqlite" | "vscdb")));
+    let database = file.is_database();
     if !database && !matches!(format, Format::Aider | Format::Qodo | Format::Cline) && !scan.reserve(file.size) {
         return Ok(None);
     }
@@ -188,7 +190,10 @@ pub(super) fn read(file: &SessionFile, format: Format, scan: &mut Scan) -> Resul
             }
         }
     }
-    read::finish(found)
+    let incomplete = found.as_ref().is_some_and(|p| p.partial);
+    let finished = read::finish(found)?;
+    scan.limited |= incomplete && finished.is_none();
+    Ok(finished)
 }
 
 #[cfg(test)]

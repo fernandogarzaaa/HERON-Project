@@ -5,7 +5,13 @@ use super::read::{self, s, text_of, End, Parsed};
 use super::{SessionFile, Stop, TurnText, MAX_ENTRIES};
 use anyhow::Result;
 use serde_json::Value;
-use std::path::Path;
+use std::path::{Path, PathBuf};
+
+pub(super) fn inputs(dir: &Path) -> impl Iterator<Item = PathBuf> + '_ {
+    ["updates.jsonl", "summary.json", "chat_history.jsonl"].into_iter()
+        .map(|name| dir.join(name))
+        .chain(dir.parent().map(|group| group.join(".cwd")))
+}
 
 pub fn sessions(root: &Path, since: i64, limited: &mut bool) -> Vec<SessionFile> {
     if super::guard::regular_file(root) && (root.file_name().is_some_and(|n| n == "data.sqlite") || root.extension().is_some_and(|e| e == "sqlite")) {

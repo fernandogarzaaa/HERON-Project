@@ -69,7 +69,12 @@ async fn begin(st: &Arc<ServerState>, key: &str, start: Start<'_>) -> std::resul
         return Err(ApiError(StatusCode::CONFLICT, "Review your AI session settings before continuing.".into()));
     }
     let started = cfg.inherit.clone();
-    let detail = tokio::task::spawn_blocking(move || inherit::find(&cfg, &wanted)).await.map_err(anyhow::Error::from)??;
+    let reference = match start {
+        Start::Manual { session_ref, .. } => session_ref.map(str::to_owned),
+        _ => None,
+    };
+    let detail = tokio::task::spawn_blocking(move || inherit::find_reviewed(&cfg, &wanted, reference.as_deref()))
+        .await.map_err(anyhow::Error::from)??;
     check_scan(&started, &st.app.cfg().inherit)?;
     let Some(detail) = detail else {
         return Err(ApiError(StatusCode::NOT_FOUND, "That session is no longer on this computer.".into()));

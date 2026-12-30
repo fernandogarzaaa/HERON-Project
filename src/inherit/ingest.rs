@@ -6,7 +6,7 @@
 //! existing key-value table. Nothing here confirms a memory.
 
 use super::read::Parsed;
-use super::{find, list};
+use super::{find_reviewed, list};
 use crate::config::Config;
 use crate::store::Store;
 use anyhow::Result;
@@ -63,7 +63,8 @@ pub fn run(store: &Store, cfg: &Config) -> Result<Report> {
         if remaining == 0 {
             break;
         }
-        let Some(detail) = find(cfg, &found.key)? else {
+        let Some(detail) = find_reviewed(cfg, &found.key, Some(&found.session_ref))?
+            .filter(|detail| detail.found.session_ref == found.session_ref) else {
             continue;
         };
         let body = session_text(&detail.parsed);

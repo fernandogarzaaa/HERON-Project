@@ -219,15 +219,56 @@ fn file_revision(path: &Path) -> Option<String> {
     }
 }
 
-fn session_ref(source: &Source, file: &SessionFile, parsed: &read::Parsed) -> String {
+impl SessionFile {
+    fn is_database(&self) -> bool {
+        !self.session.is_empty()
+            && self.path.extension().is_some_and(|e| matches!(e.to_str(), Some("db" | "sqlite" | "vscdb")))
+    }
+
+    fn revision(&self, format: Format, scan: &registry::Scan) -> Option<String> {
+        let input = if self.is_database() {
+            scan.cline_logs.get(&self.path)?.get(&self.session)?
+        } else {
+            &self.path
+        };
+        transcript_revision(format, input)
+    }
+}
+
+fn companion_file(format: Format, path: &Path) -> Option<PathBuf> {
+    match format {
+        Format::Cline => Some(cline::metadata_path(path)),
+        Format::Gemini => path.parent().and_then(Path::parent).map(|p| p.join(".project_root")),
+        _ => None,
+    }
+}
+
+fn transcript_revision(format: Format, path: &Path) -> Option<String> {
+    if format == Format::Grok {
+        let mut revision = String::new();
+        for input in grok::inputs(path) {
+            revision.push('|');
+            revision.push_str(&file_revision(&input).unwrap_or_default());
+        }
+        return Some(revision);
+    }
+    let mut revision = file_revision(path)?;
+    if let Some(extra) = companion_file(format, path) {
+        revision.push('|');
+        revision.push_str(&file_revision(&extra).unwrap_or_default());
+    }
+    Some(revision)
+}
+
+fn session_ref(source: &Source, format: Format, file: &SessionFile, id: &str, transcript: Option<&Path>) -> String {
     let stamp = (file.changed, file.size);
-    let (scope, path, (changed, size)) = match (shared_source(source), parsed.transcript.as_deref()) {
+    let (scope, path, (changed, size)) = match (shared_source(source), transcript) {
         (Some(scope), Some(path)) => (scope, path, guard::stamp(path).unwrap_or(stamp)),
         _ => (source.id.as_str(), file.path.as_path(), stamp),
     };
-    let mut bytes = format!("{scope}\0{}\0{changed}\0{size}\0", parsed.id).into_bytes();
-    let transcript = file.session.is_empty() || parsed.transcript.is_some();
-    if let Some(revision) = transcript.then(|| file_revision(path)).flatten() {
+    let mut bytes = format!("{scope}\0{id}\0{changed}\0{size}\0").into_bytes();
+    let local = !file.is_database() || transcript.is_some();
+    if let Some(revision) = local.then(|| transcript_revision(format, path)).flatten() {
         bytes.extend_from_slice(revision.as_bytes());
         bytes.push(0);
     }
@@ -284,7 +325,7 @@ pub fn discover(cfg: &Config, all: bool) -> Result<(Vec<ToolStatus>, Vec<Found>)
             let stamp = Stamp {
                 source: source.id.clone(), label: source.name.clone(), format,
                 path: file.path.clone(), session: file.session.clone(), changed: file.changed, size: file.size,
-                revision: if file.session.is_empty() || format == Format::Muse { file_revision(&file.path) } else { None },
+                revision: file.revision(format, &scan),
             };
             let listing = match seen.remove(&stamp) {
                 Some(kept) if kept.as_ref().is_none_or(|item| item.found.stop != Stop::Running) => kept,
@@ -315,6 +356,10 @@ pub fn unfinished(cfg: &Config) -> Result<Vec<Found>> {
 
 /// One session by its key, read again from its file.
 pub fn find(cfg: &Config, key: &str) -> Result<Option<Detail>> {
+    find_reviewed(cfg, key, None)
+}
+
+pub(crate) fn find_reviewed(cfg: &Config, key: &str, reference: Option<&str>) -> Result<Option<Detail>> {
     if !cfg.inherit.enabled {
         bail!("Session inheritance is off.");
     }
@@ -328,7 +373,8 @@ pub fn find(cfg: &Config, key: &str) -> Result<Option<Detail>> {
         let Some(format) = source.format else { continue };
         // A tool with a file for each session puts the id in its name. Gemini keeps only the first
         // eight characters of the id in the file name.
-        for file in registry::sessions(&source, format, 0, &mut scan).into_iter().filter(|f| {
+        let files = registry::sessions(&source, format, 0, &mut scan);
+        for file in files.iter().filter(|f| {
             if !f.session.is_empty() {
                 f.session == id
             } else if format == Format::Axiom {
@@ -344,8 +390,19 @@ pub fn find(cfg: &Config, key: &str) -> Result<Option<Detail>> {
                 })
             }
         }) {
-            if let Some(detail) = open(&source, format, &file, now, &mut scan).filter(|d| d.found.key == key) {
+            if let Some(detail) = open(&source, format, file, now, &mut scan).filter(|d| d.found.key == key) {
                 return Ok(Some(detail));
+            }
+        }
+        let Some(expected) = reference else { continue };
+        let cutoff = since(cfg, now);
+        for file in files.iter().take(MAX_FILES) {
+            if file.changed < cutoff || file.is_database() {
+                continue;
+            }
+            let transcript = shared_source(&source).and_then(|_| dunce::canonicalize(&file.path).ok());
+            if session_ref(&source, format, file, id, transcript.as_deref()) == expected {
+                return Ok(open(&source, format, file, now, &mut scan).filter(|d| d.found.key == key));
             }
         }
     }
@@ -391,7 +448,7 @@ pub(crate) fn walk(dir: &Path, source: &Source, since: i64, limited: &mut bool) 
             } else if kind.is_file() && (level == source.depth || (source.id == "cursor" && source.depth == 4
                 && level == 3 && dir.file_name().is_some_and(|n| n == "agent-transcripts"))) {
                 let name = entry.file_name().to_string_lossy().into_owned();
-                if guard::secret(&entry.path()) {
+                if (source.format == Some(Format::Continue) && name == "sessions.json") || guard::secret(&entry.path()) {
                     continue;
                 }
                 if !name.starts_with(&source.prefix) || (!source.suffixes.is_empty() && !source.suffixes.iter().any(|s| name.ends_with(s.as_str()))) {
@@ -436,7 +493,7 @@ fn open(source: &Source, format: Format, file: &SessionFile, now: i64, scan: &mu
     };
     let found = Found {
         key: format!("{}:{}", source.id, parsed.id),
-        session_ref: session_ref(source, file, &parsed),
+        session_ref: session_ref(source, format, file, &parsed.id, parsed.transcript.as_deref()),
         tool: source.name.clone(),
         provider: format.provider(&parsed.vendor),
         title: parsed.title.clone(),
