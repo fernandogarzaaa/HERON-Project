@@ -58,6 +58,15 @@ struct SettingsTabContent: View {
     }
 }
 
+extension AppModel {
+    var sessionNavigationIssue: String? {
+        if link.isLocked { return "Unlock this Mac before opening AI sessions." }
+        if showsSetup { return "Finish setup before opening AI sessions." }
+        if inherit.busy { return "Wait for the current session action to finish." }
+        return TourLink.page(.sessions).unavailableReason(in: self)
+    }
+}
+
 enum SettingsMainAction {
     case setup, sessions, questions, tour(Destination)
 
@@ -69,6 +78,7 @@ enum SettingsMainAction {
         case .setup:
             Task { await model.runSetupAgain() }
         case .sessions:
+            guard model.sessionNavigationIssue == nil else { return }
             model.go(.sessions)
         case .tour(let page):
             if model.showsSetup {
@@ -179,7 +189,8 @@ private struct GeneralTab: View {
                 Button("Import past AI sessions") {
                     SettingsMainAction.sessions.perform(on: model) { openWindow(id: $0) }
                 }.buttonStyle(HButtonStyle(.secondary))
-                Text("Find sessions from other AI tools on this Mac and continue them here.")
+                .disabled(model.sessionNavigationIssue != nil)
+                Text(model.sessionNavigationIssue ?? "Find sessions from other AI tools on this Mac and continue them here.")
                     .font(HeronFont.callout).foregroundStyle(theme.ink2)
             }
             group("Phone connection") {

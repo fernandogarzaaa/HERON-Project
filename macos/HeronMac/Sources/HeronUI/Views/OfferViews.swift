@@ -145,7 +145,10 @@ struct OffersSettings: View {
                             Button("Review AI sessions") {
                                 SettingsMainAction.sessions.perform(on: model) { openWindow(id: $0) }
                             }
-                            .buttonStyle(HButtonStyle(.link))
+                            .buttonStyle(HButtonStyle(.link)).disabled(model.sessionNavigationIssue != nil)
+                            if let issue = model.sessionNavigationIssue {
+                                Text(issue).font(HeronFont.callout).foregroundStyle(theme.ink2)
+                            }
                         }
                     }
                     .padding(.leading, Spacing.s4)

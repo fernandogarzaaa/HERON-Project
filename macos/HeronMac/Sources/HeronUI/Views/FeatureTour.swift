@@ -218,8 +218,8 @@ struct FeatureTour {
                 links: [.settings(.connections)]
             )
         case .apps:
-            let apps = model.plugins
-            let added = apps.loadState == .loaded && apps.error == nil ? apps.connected : nil
+            let plugins = model.plugins
+            let added = plugins.loadState == .loaded && plugins.error == nil ? plugins.apps.filter(\.isAdded) : nil
             return TourPage(
                 heading: "Use an app you already work in",
                 choice: "Browse apps in Connections for documents, customer records or developer guides. Add only the services you need. Check the provider and address before signing in.",

@@ -58,9 +58,9 @@ struct LibrarySection: View {
                             appRevision: model.plugins.accessRevision,
                             paused: model.paused, changingApps: model.plugins.isWorking, locked: sessionLocked || model.link.isLocked || scenePhase == .background)
         let poll = !access.locked && scenePhase == .active && store.status?.state == .scanning
-        let canReveal = !access.locked && !model.practice.isActive && !model.inherit.busy
-        LibraryPanel(store: store, agentName: model.agentName, canRevealSession: canReveal, openSessions: { match in
-            guard !access.locked, !model.practice.isActive, match == nil || !model.inherit.busy else { return }
+        let sessionIssue = access.locked ? "Unlock this Mac before opening AI sessions." : model.sessionNavigationIssue
+        LibraryPanel(store: store, agentName: model.agentName, sessionIssue: sessionIssue, openSessions: { match in
+            guard !access.locked, model.sessionNavigationIssue == nil else { return }
             model.inherit.focusLibraryResult(match)
             SettingsMainAction.sessions.perform(on: model) { openWindow(id: $0) }
         }, draft: { text in
@@ -108,18 +108,18 @@ struct LibrarySection: View {
 struct LibraryPanel: View {
     @Bindable var store: LibraryStore
     let agentName: String
-    let canRevealSession: Bool
+    let sessionIssue: String?
     let openSessions: (LibraryMatch?) -> Void
     let draft: @MainActor (String) -> Bool
     @Environment(\.heronTheme) private var theme
     @State private var expanded: Bool
 
-    init(store: LibraryStore, expanded: Bool = false, agentName: String = "Heron", canRevealSession: Bool = true,
+    init(store: LibraryStore, expanded: Bool = false, agentName: String = "Heron", sessionIssue: String? = nil,
          openSessions: @escaping (LibraryMatch?) -> Void = { _ in },
          draft: @escaping @MainActor (String) -> Bool = { _ in false }) {
         self.store = store
         self.agentName = agentName
-        self.canRevealSession = canRevealSession
+        self.sessionIssue = sessionIssue
         self.openSessions = openSessions
         self.draft = draft
         _expanded = State(initialValue: expanded)
@@ -164,13 +164,18 @@ struct LibraryPanel: View {
                     }
                 case let .available(status):
                     summary(status)
+                    if let sessionIssue, expanded || hasSessionMatches {
+                        Text(sessionIssue).font(HeronFont.callout).foregroundStyle(theme.ink2)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
                     if status.enabled {
                         search
                         results
                     }
                     RowDivider()
                     DisclosureGroup(isExpanded: $expanded) {
-                        LibraryDetails(status: status, store: store, agentName: agentName, openSessions: { openSessions(nil) }, draft: draft)
+                        LibraryDetails(status: status, store: store, agentName: agentName,
+                                       openSessions: sessionIssue == nil ? { openSessions(nil) } : nil, draft: draft)
                             .padding(.top, Spacing.s3)
                     } label: {
                         Text(status.enabled ? "Coverage and sources" : "Sources and access")
@@ -295,6 +300,11 @@ struct LibraryPanel: View {
         }
     }
 
+    private var hasSessionMatches: Bool {
+        guard case let .found(page) = store.results else { return false }
+        return page.matches.contains { $0.kind == .history }
+    }
+
     @ViewBuilder
     private var results: some View {
         switch store.results {
@@ -307,7 +317,7 @@ struct LibraryPanel: View {
             Text("Heron couldn’t finish this search. Try again or check the source below.")
                 .font(HeronFont.callout).foregroundStyle(theme.danger)
         case let .found(page):
-            LibraryResultsView(page: page, openSessions: canRevealSession ? openSessions : nil)
+            LibraryResultsView(page: page, openSessions: sessionIssue == nil ? openSessions : nil)
         }
     }
 }

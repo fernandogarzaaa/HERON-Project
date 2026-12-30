@@ -114,8 +114,8 @@ fn discover_mac(cfg: &Config, mounts: Mounts, home: Option<PathBuf>, disk: &Path
     use std::os::unix::fs::MetadataExt;
     let mut result = Roots { mounts, ..Roots::default() };
     let mut candidates = Vec::new();
-    if let Some(home) = home {
-        if result.mounts.local(&home) && fs::symlink_metadata(&home).is_ok_and(|meta| meta.is_dir()) {
+    if let Some(home) = home.as_ref() {
+        if result.mounts.local(home) && fs::symlink_metadata(home).is_ok_and(|meta| meta.is_dir()) {
             'cloud: for suffix in ["Library/CloudStorage", "Library/Mobile Documents/com~apple~CloudDocs"] {
                 let mut path = home.clone();
                 for component in Path::new(suffix) {
@@ -135,7 +135,7 @@ fn discover_mac(cfg: &Config, mounts: Mounts, home: Option<PathBuf>, disk: &Path
                 candidates.push(path);
             }
         }
-        candidates.push(home);
+        candidates.push(home.clone());
     }
     candidates.push(disk.join("Users/Shared"));
     if let Ok(entries) = fs::read_dir(disk) {
@@ -190,12 +190,17 @@ fn discover_mac(cfg: &Config, mounts: Mounts, home: Option<PathBuf>, disk: &Path
             continue;
         }
         let Ok(meta) = fs::symlink_metadata(&path) else {
-            result.unavailable += 1;
+            if home.as_ref() != Some(&path) {
+                result.unavailable += 1;
+            }
             continue;
         };
         if directory_ok(&path, &path, &meta) && seen.insert((meta.dev(), meta.ino())) {
             result.dirs.push(path);
         }
+    }
+    if !home.is_some_and(|path| result.dirs.contains(&path)) {
+        result.unavailable += 1;
     }
     result
 }
@@ -281,6 +286,7 @@ fn ignored_directory(root: &Path, path: &Path, name: &str) -> bool {
             | "Suggestions"
     ) && path
         .ancestors()
+        .take_while(|p| p.starts_with(root))
         .any(|p| p.file_name().is_some_and(|n| n.eq_ignore_ascii_case("Library")))
     {
         return true;

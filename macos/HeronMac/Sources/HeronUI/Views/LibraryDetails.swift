@@ -6,7 +6,7 @@ struct LibraryDetails: View {
     let status: LibraryStatus
     let store: LibraryStore
     let agentName: String
-    let openSessions: () -> Void
+    let openSessions: (() -> Void)?
     let draft: @MainActor (String) -> Bool
     @Environment(\.heronTheme) private var theme
 
@@ -79,7 +79,8 @@ struct LibraryDetails: View {
             }
             Spacer(minLength: Spacing.s1)
             if source.id == "history" {
-                Button("AI sessions", action: openSessions).buttonStyle(HButtonStyle(.secondary))
+                Button("AI sessions") { openSessions?() }
+                    .buttonStyle(HButtonStyle(.secondary)).disabled(openSessions == nil)
                     .accessibilityLabel("Open AI sessions")
             } else if status.enabled && source.canAskInChat {
                 Button(store.drafting == source.id ? "Checking access…" : "Review in chat") { store.prepareDraft(for: source, using: draft) }
