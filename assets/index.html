@@ -101,7 +101,12 @@ nav [data-view="settings"]{--i:url("data:image/svg+xml,%3Csvg xmlns='http://www.
 /* looking back and setting up sit apart from the day's work */
 nav [data-view="usage"]{margin-top:12px}
 #tour-open{--i:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-linecap='round' stroke-linejoin='round' stroke-width='1.8'%3E%3Cpath d='M3 6l6-3 6 3 6-3v15l-6 3-6-3-6 3zM9 3v15m6-12v15'/%3E%3C/svg%3E")}
-#feature-tour .in{overflow-wrap:anywhere}
+#feature-tour .in{overflow-wrap:anywhere;display:flex;flex-direction:column;max-height:calc(min(86vh,900px) - 2px)}
+#feature-tour .tour-top,#feature-tour .foot,#feature-tour progress{flex:none}
+#feature-tour .tour-body{min-height:min(7rem,35vh);overflow:auto;overscroll-behavior:contain;padding:0 3px 4px;margin:0 -3px}
+#feature-tour .tour-body:focus-visible{outline:2px solid var(--slate);outline-offset:-2px}
+#feature-tour .foot{border-top:1px solid var(--line);padding-top:12px;margin-top:8px}
+#feature-tour .tour-body>.tour-open{margin-bottom:2px}
 #feature-tour button{min-height:42px}
 #feature-tour .tour-topic{display:flex;align-items:center;justify-content:space-between;gap:8px;text-align:left;background:none;color:var(--ink);font:500 15px var(--sans);padding:7px 2px;border:0;border-bottom:1px solid var(--line)}
 #feature-tour .tour-topic::after{content:"›";color:var(--slate);font-size:20px}
@@ -122,7 +127,7 @@ nav [data-view="usage"]{margin-top:12px}
   .tour-index{grid-template-columns:minmax(0,1fr)}
   #feature-tour .in{padding:14px 16px 18px}
   #feature-tour .tour-top{font-size:14px}
-  #feature-tour .foot button{min-height:44px}
+  #feature-tour .foot button{min-height:44px;padding-inline:10px}
 }
 .count{margin-left:auto;font-size:12.5px;font-weight:500;color:var(--ink2);font-variant-numeric:tabular-nums}
 #wait-n{font-weight:600;background:var(--talon-soft);color:var(--talon-ink);border-radius:9px;padding:0 7px;line-height:18px}
@@ -3590,6 +3595,10 @@ function openFeatureTour() {
     const title = el('h2', '', item ? item.goal : 'What can ' + assistantName() + ' do?');
     title.id = 'tour-title';
     title.tabIndex = -1;
+    const content = el('div', 'tour-body');
+    content.setAttribute('role', 'region');
+    content.setAttribute('aria-labelledby', title.id);
+    content.tabIndex = 0;
     box.append(top);
     if (item) {
       const progress = el('progress');
@@ -3597,7 +3606,8 @@ function openFeatureTour() {
       progress.value = index + 1;
       progress.setAttribute('aria-hidden', 'true');
       const why = el('p', '', item.why), note = el('p', '', item.choice);
-      box.append(progress, title, why);
+      box.append(progress);
+      content.append(title, why);
       const choice = el('div', 'tour-choice');
       choice.append(el('h3', '', 'Your choice'), note);
       const status = item.status ? el('p', 'tour-current', item.status) : null;
@@ -3624,10 +3634,11 @@ function openFeatureTour() {
       foot.append(action('All topics', true, () => draw()));
       if (index) foot.append(action('Back', true, () => draw(index - 1)));
       foot.append(index + 1 < topics.length ? action('Next', false, () => draw(index + 1)) : action('Done', false, close));
-      box.append(choice, visit, foot);
+      content.append(choice, visit);
+      box.append(content, foot);
     } else {
       updateOpenTour = () => { title.textContent = 'What can ' + assistantName() + ' do?'; };
-      box.append(title, el('p', 'lead', 'Pick a goal or take the tour in order. Browsing does not change any settings.'),
+      content.append(title, el('p', 'lead', 'Pick a goal or take the tour in order. Browsing does not change any settings.'),
         action('Start tour', false, () => draw(0)), el('h3', '', 'Choose a goal'));
       const list = el('div', 'tour-index');
       topics.forEach((step, i) => {
@@ -3635,7 +3646,8 @@ function openFeatureTour() {
         topic.className = 'tour-topic';
         list.append(topic);
       });
-      box.append(list);
+      content.append(list);
+      box.append(content);
     }
     dialog.replaceChildren(box);
     if (!dialog.open) dialog.showModal();
