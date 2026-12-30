@@ -60,6 +60,15 @@ final class FeatureTourTests: XCTestCase {
         XCTAssertEqual(tour.page(.appearance).readings.map(\.value), ["Mira"])
     }
 
+    func testMemoryTourNamesTheAutomaticChoiceAndLimitsReviewToLoadedRows() {
+        let page = FeatureTour(model: makeModel()).page(.memory)
+        XCTAssertTrue(page.links.contains(.settings(.general)))
+        XCTAssertTrue(page.choice.contains("Learn about me from conversations"))
+        XCTAssertTrue(page.boundary.contains("existing memories"))
+        XCTAssertTrue(page.readings.contains(TourReading("Learn about me from conversations", nil)))
+        XCTAssertTrue(page.readings.contains(TourReading("To review in loaded memories", nil)))
+    }
+
     func testMissingFailedAndExplicitlyOffAreDistinct() async throws {
         let client = PreviewCoreClient()
         let model = makeModel(client)

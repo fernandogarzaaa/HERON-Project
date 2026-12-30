@@ -125,7 +125,7 @@ test('a current design saves once and keeps text typed while waiting', async () 
   assert.equal(room.words.value, 'Add a lamp');
 });
 
-async function openApp(routes = {}, window = {}, setTimer = () => {}, Clock = Date) {
+async function openApp(routes = {}, window = {}, setTimer = () => {}, Clock = Date, repeat = () => {}) {
   const controls = new Map();
   for (const [, tag, attrs, id] of html.matchAll(/<(\w+)([^>]*\bid="([^"]+)"[^>]*)>/g)) {
     controls.set(id, Object.assign(new Element(tag), { id, hidden: /\bhidden\b/.test(attrs), disabled: /\bdisabled\b/.test(attrs) }));
@@ -166,7 +166,7 @@ async function openApp(routes = {}, window = {}, setTimer = () => {}, Clock = Da
     Date: Clock, FileReader: window.FileReader, structuredClone, document, fetch, URL, URLSearchParams, location: { search: '' }, window, innerHeight: 640, AbortController, TextDecoder, NodeFilter: { SHOW_TEXT: 4 },
     matchMedia: () => ({ matches: true }), Option: Element, MutationObserver: Observer, ResizeObserver: Observer,
     confirm: () => true, alert: s => alerts.push(s), addEventListener() {}, requestAnimationFrame() {}, setTimeout: setTimer,
-    setInterval() {}, clearTimeout() {}, clearInterval() {},
+    setInterval: repeat, clearTimeout() {}, clearInterval() {},
   });
   await settle();
   const show = async view => {
@@ -276,6 +276,52 @@ test('a tour explains the current mode without assuming an unavailable setting i
     dialog.button('Skip tour').onclick();
     assert.equal(dialog.textContent, '');
   }
+});
+
+test('tour keeps focus and reports permission changes, unreadable settings and recovery', async () => {
+  const initial = { name: 'Finch', mode: 'auto', unrestricted: false, sandbox: 'seatbelt', model_ready: true, onboarded: true, usage: {} };
+  const routes = { 'GET /state': initial };
+  let refresh;
+  const { get, requests } = await openApp(routes, {}, undefined, Date, (fn, ms) => { if (ms === 30000) refresh = fn; });
+  const dialog = get('feature-tour');
+  get('tour-open').onclick();
+  dialog.button('Decide when to ask').onclick();
+  const status = () => dialog.querySelector('.tour-current').textContent;
+  const update = async state => { routes['GET /state'] = state; refresh(); await settle(); };
+  const next = dialog.button('Next');
+  next.focus();
+  assert.match(status(), /Auto/);
+  await update({ ...initial, unrestricted: true });
+  assert.equal(status(), 'Last known mode · Unrestricted');
+  assert.match(dialog.textContent, /without the sandbox/);
+  assert.equal(dialog.button('Next'), next);
+  await update({ error: 'offline' });
+  assert.equal(status(), 'Last known mode · Unknown');
+  next.onclick();
+  dialog.button('Back').onclick();
+  assert.equal(status(), 'Last known mode · Unknown');
+  await update({ ...initial, os: 'windows', mode: 'ask', sandbox: 'none', name: 'Teal' });
+  assert.equal(status(), 'Last known mode · Ask first');
+  assert.match(dialog.textContent, /Teal/);
+  assert.match(dialog.textContent, /no command sandbox/i);
+  assert.doesNotMatch(dialog.textContent, /retain sandbox protections/);
+  dialog.button('Back').onclick();
+  dialog.button('Next').onclick();
+  assert.equal(status(), 'Last known mode · Ask first');
+  assert.ok(requests().every(x => x.startsWith('GET ')));
+});
+
+test('the tour points to the real memory controls and keeps unreported sandbox support unknown', async () => {
+  const { get } = await openApp();
+  get('tour-open').onclick();
+  const dialog = get('feature-tour');
+  dialog.button('Decide when to ask').onclick();
+  assert.doesNotMatch(dialog.textContent, /retain sandbox protections/);
+  assert.match(dialog.textContent, /check.*sandbox/i);
+  dialog.button('All topics').onclick();
+  dialog.button('Review memories').onclick();
+  assert.match(dialog.textContent, /Learn about me from conversations/);
+  assert.match(dialog.textContent, /[Ee]dit or forget.*Mac/);
 });
 
 async function openSpending(overrides = {}, usageOverrides = {}) {

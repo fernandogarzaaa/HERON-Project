@@ -57,7 +57,7 @@ final class PhoneFeatureTourTests: XCTestCase {
     func testUnknownSettingsAreDistinctFromOffAndReadOnlyStaysVisible() {
         var tour = PhoneFeatureTour(name: "Pip", connection: .connected)
         XCTAssertEqual(tour.step(.memory).status, "Check on Mac")
-        XCTAssertEqual(tour.step(.quiet).status, "Check on Mac")
+        XCTAssertEqual(tour.step(.quiet).status, "Check in Quiet hours")
         XCTAssertEqual(tour.step(.chat).status, "Check on Mac")
         XCTAssertEqual(tour.step(.phoneData).status, "All phone data switches off")
         XCTAssertTrue(tour.step(.schedules).destinations.isEmpty)
