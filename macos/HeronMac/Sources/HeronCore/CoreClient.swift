@@ -490,6 +490,14 @@ public final class CoreClient: CoreClientProtocol, Sendable {
     public func setUnrestricted(_ on: Bool) async throws { try await send("POST", "/unrestricted", body: ["on": on, "understood": on]) }
     public func setPaused(_ paused: Bool) async throws { try await send("POST", "/pause", body: ["paused": paused]) }
 
+    public func resumeBackgroundWork(expectedRevision: String, endpoint: CoreEndpoint) async throws {
+        guard self.endpoint == endpoint else { throw CoreError.failed("The core changed. Review your settings and try again.") }
+        struct Reply: Decodable { let paused: Bool }
+        let data = try await send("POST", "/pause", body: ["paused": false, "expected_revision": expectedRevision])
+        let reply = try CoreWire.decode(Reply.self, data)
+        guard !reply.paused else { throw CoreError.failed("Background work is still paused.") }
+    }
+
     public func setOrganismPaused(_ id: String, _ paused: Bool) async throws {
         let path = paused ? "/organism/runs/\(id)/pause" : "/organism/runs/\(id)/resume"
         _ = try await send("POST", path, body: [:])

@@ -100,6 +100,7 @@ public protocol CoreClientProtocol: Sendable {
     /// `POST /api/unrestricted`: only after the owner read what it does and proved it's them.
     func setUnrestricted(_ on: Bool) async throws
     func setPaused(_ paused: Bool) async throws                              // POST /api/pause
+    func resumeBackgroundWork(expectedRevision: String, endpoint: CoreEndpoint) async throws
 
     // Today and inbox
     func today() async throws -> TodaySummary                                // GET /api/today

@@ -982,6 +982,16 @@ public final class PreviewCoreClient: CoreClientProtocol, @unchecked Sendable {
         if let failure = lock.withLock({ writeFailure }) { throw failure }
         with { $0.paused = paused }
     }
+
+    public func resumeBackgroundWork(expectedRevision: String, endpoint: CoreEndpoint) async throws {
+        if let failure = lock.withLock({ writeFailure }) { throw failure }
+        try with { d in
+            guard self.endpoint == endpoint, (d.proactivity.settingsRevision ?? "preview") == expectedRevision else {
+                throw CoreError.failed("Awareness changed. Refresh and try again.")
+            }
+            d.paused = false
+        }
+    }
     public func setOrganismPaused(_ id: String, _ paused: Bool) async throws { _ = (id, paused) }
 
     public func today() async throws -> TodaySummary {
@@ -1498,7 +1508,7 @@ public final class PreviewCoreClient: CoreClientProtocol, @unchecked Sendable {
     public func awarenessStatus() async throws -> AwarenessStatus {
         try with { d in
             let json = #"""
-            {"as_of":\#(Int(Date().timeIntervalSince1970)),"paused":false,"background_owner":true,"background_eligible":\#(d.awareness),
+            {"as_of":\#(Int(Date().timeIntervalSince1970)),"paused":\#(d.paused),"background_owner":true,"background_eligible":\#(d.awareness && !d.paused),
              "files":{"count":0,"last_at":null},"chats":{"count":0,"last_at":null},
              "scan":{"result":"never","attempted_at":null,"recorded":null},
              "reflection_enabled":\#(d.reflection),"reflection_attempted_at":null,

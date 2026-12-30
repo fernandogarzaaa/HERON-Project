@@ -1562,7 +1562,28 @@ function showEmpty() {
     const d = el('button', 'btn quiet', 'Try the demo first'); d.onclick = async () => { await api('/settings', { method: 'POST', body: { base_url: 'demo' } }); await refreshState(); showEmpty(); input.focus(); };
     banner('Your assistant needs an AI model before it can reply. Add an API key, or point it at a model running on this computer.', connect('btn'), d);
   }
-  if (state.paused) { const c = el('div', 'paused'); c.append(el('p', '', 'Background work is paused. Your assistant starts nothing on its own until you resume it. You can still ask it for things here.')); const b = el('button', 'btn quiet', 'Resume'); b.onclick = async () => { await api('/pause', { method: 'POST', body: { paused: false } }); await refreshState(); showEmpty(); }; c.append(b); box.append(c); }
+  if (state.paused) {
+    const banner = el('div', 'paused'), button = el('button', 'btn quiet', 'Resume');
+    const note = el('p', 'note');
+    note.setAttribute('role', 'alert');
+    note.hidden = true;
+    button.onclick = async () => {
+      if (button.disabled) return;
+      button.disabled = true;
+      say(note, '');
+      try {
+        if (!await resumeBackground()) return;
+        if (!await refreshState() || state.paused !== false) throw new Error('Resume unconfirmed');
+        banner.remove();
+      } catch {
+        say(note, 'Could not confirm that work resumed. Check Awareness and try again.');
+      } finally {
+        button.disabled = false;
+      }
+    };
+    banner.append(el('p', '', 'Background work is paused. Your assistant starts nothing on its own until you resume it. You can still ask it for things here.'), button, note);
+    box.append(banner);
+  }
   const waiting = el('div'); box.append(waiting); renderWaiting(waiting);
   const today = el('div'); box.append(today); renderToday(today, sum);
   const offers = el('div'); box.append(offers); renderOffers(offers, true);
@@ -3356,6 +3377,28 @@ function sameAwarenessChoice(before, after) {
     before.sources.every(key => after.sources.includes(key));
 }
 
+async function resumeBackground(reviewed) {
+  const current = await api('/awareness');
+  const evidence = activityEvidence(current);
+  if (typeof current.enabled !== 'boolean' || !evidence) throw new Error('Unknown sharing settings');
+  const revision = current.settings_revision;
+  if (reviewed && (!sameAwarenessChoice(reviewed, current) || reviewed.settings_revision !== revision)) {
+    renderAwareness(current);
+    say($('#aw-failure'), 'Your settings changed. Review the current choices before trying again.');
+    return false;
+  }
+  if (!evidence.paused) return true;
+  if (current.enabled && current.reflect && !confirmReflection()) {
+    if (reviewed) renderAwareness(current);
+    return false;
+  }
+  const body = { paused: false };
+  if (typeof revision === 'string' && revision.trim()) body.expected_revision = revision;
+  const saved = await api('/pause', { method: 'POST', body });
+  if (saved?.paused !== false) throw new Error('Resume unconfirmed');
+  return true;
+}
+
 async function loadAwareness(change) {
   if (awSaving || (change && !awReport)) return;
   const request = ++awRequest;
@@ -3374,8 +3417,10 @@ async function loadAwareness(change) {
       resetAwareness();
       message = 'Cleared ' + awNumber(saved.removed, 'activity record') + ' and ' + awNumber(saved.memories_removed, 'memory', 'memories') + '. ';
     } else if (change && 'paused' in change) {
-      const saved = await api('/pause', { method: 'POST', body: change });
-      if (saved?.paused !== change.paused) throw new Error('Unconfirmed pause');
+      if (change.paused) {
+        const saved = await api('/pause', { method: 'POST', body: change });
+        if (saved?.paused !== true) throw new Error('Unconfirmed pause');
+      } else if (!await resumeBackground(awReport)) return;
       await refreshState();
     } else if (change) {
       if (change.enabled || change.reflect || 'sources' in change || (change.proactive && change.proactive !== 'off')) {
@@ -3414,14 +3459,12 @@ async function loadAwareness(change) {
 $('#aw-refresh').onclick = () => loadAwareness();
 function confirmReflection(field) {
   if (confirm('Share file and folder names, your Git branch and previous Awareness memories with your AI model? This can use paid tokens. Review suggestions in Memory.')) return true;
-  field.checked = !field.checked;
+  if (field) field.checked = !field.checked;
   return false;
 }
 $('#aw-pause').onchange = e => {
   if (!awReport || e.target.disabled) return;
-  const paused = e.target.checked;
-  if (!paused && awReport.enabled && awReport.reflect && !confirmReflection(e.target)) return;
-  return loadAwareness({ paused });
+  return loadAwareness({ paused: e.target.checked });
 };
 $('#aw-on').onchange = e => {
   if (!awReport || e.target.disabled) return;

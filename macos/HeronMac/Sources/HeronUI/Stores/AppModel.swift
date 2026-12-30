@@ -1337,11 +1337,38 @@ public final class AppModel {
     public private(set) var actionError: String?
     public func dismissActionError() { actionError = nil }
 
+    @ObservationIgnored public var confirmResumeSharing: @MainActor () -> Bool = { false }
+    @ObservationIgnored private var pauseRequest = 0
+
     public func setPaused(_ paused: Bool) async {
+        pauseRequest += 1
+        let request = pauseRequest
         do {
-            try await client.setPaused(paused)
+            if paused {
+                try await client.setPaused(true)
+            } else {
+                let endpoint = client.endpoint
+                let snapshot = try await client.awarenessStatus()
+                guard request == pauseRequest, !Task.isCancelled else { return }
+                guard endpoint == client.endpoint, let evidence = snapshot.evidence,
+                      let revision = snapshot.settingsRevision, !revision.isEmpty,
+                      abs(Date().timeIntervalSince1970 - Double(evidence.asOf)) <= 90 else {
+                    actionError = "Check Awareness in Connections before resuming background work."
+                    return
+                }
+                if evidence.paused {
+                    if snapshot.enabled && evidence.reflectionEnabled && !confirmResumeSharing() { return }
+                    guard request == pauseRequest, !Task.isCancelled else { return }
+                    try await client.resumeBackgroundWork(expectedRevision: revision, endpoint: endpoint)
+                }
+            }
+            guard request == pauseRequest else { return }
             actionError = nil
-        } catch { actionError = "Heron couldn't be \(paused ? "paused" : "resumed"). \(describe(error))" }
+        } catch {
+            guard request == pauseRequest else { return }
+            actionError = paused ? "Heron couldn't be paused. \(describe(error))"
+                : "Heron couldn't verify the resume. Check Awareness in Connections and try again."
+        }
         await refreshState()
         await today.load()
     }

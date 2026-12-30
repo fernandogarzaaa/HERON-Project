@@ -81,6 +81,14 @@ struct HeronApp: App {
         let model = AppModel(client: runtime.client, preferences: DisplayPreferences(defaults: HeronHome.defaults()), notifier: poster,
                              showProbe: SystemShowProbe(), quickSource: SystemQuickSource(), callDesk: SystemCallDesk(), urlOpener: URLOpener { NSWorkspace.shared.open($0) }, keepWorkingSystem: MacKeepWorking())
         poster?.onOffer = { id, answer in Task { await model.answerNotification(suggestion: id, answer) } }
+        model.confirmResumeSharing = {
+            let alert = NSAlert()
+            alert.messageText = "Resume background work and share activity with your AI model?"
+            alert.informativeText = "Memory suggestions are on. Your model can receive file and folder names, your Git branch and earlier Awareness memories, including suggestions awaiting review. This can use paid tokens. Turn off memory suggestions in Connections to resume without sharing this activity."
+            alert.addButton(withTitle: "Resume and share").keyEquivalent = ""
+            alert.addButton(withTitle: "Cancel").keyEquivalent = "\u{1b}"
+            return alert.runModal() == .alertFirstButtonReturn
+        }
         runtime.start(model: model)
         TalkHotKeyInstaller.install { Task { await model.voice.toggle() } }
         LivingWorldBridge.model = model
