@@ -139,6 +139,113 @@ final class TeamsStoreTests: XCTestCase {
         XCTAssertTrue(chat.isRunning)
     }
 
+    func test_remoteTeamTurnOwnsTheStopButtonUntilItsReplyFinishes() async throws {
+        let client = makeClient()
+        client.seedTeamChat(id: "t")
+        client.interceptTeams { _ in
+            Data(#"{"session_id":"t","status":"stopped","busy":false,"members":[{"name":"Maker","roles":["builder"],"model":"m","account_name":"A","standing_in":false}],"tasks":[]}"#.utf8)
+        }
+        let chat = ChatStore(client: client)
+        await chat.open(id: "t")
+        chat.handle(CoreEvent(sessionID: "t", runID: "old", kind: .session(id: "t", runID: "old")))
+        chat.handle(CoreEvent(sessionID: "t", runID: "old", kind: .error(message: "Failed", code: nil, provider: nil, version: nil)))
+        let failed = try XCTUnwrap(chat.messages.last)
+        XCTAssertNotNil(failed.error)
+
+        chat.handle(CoreEvent(sessionID: "t", runID: "new", kind: .teamTurn(bot: "Maker")))
+        chat.handle(CoreEvent(sessionID: "t", runID: "old", kind: .runEnd))
+        XCTAssertTrue(chat.isRunning)
+        XCTAssertEqual(chat.team?.busy, true)
+        XCTAssertEqual(chat.runStatusLine, "Maker is working. Esc stops the team.")
+        XCTAssertEqual(chat.messages.dropLast().last, failed)
+        XCTAssertEqual(chat.messages.last?.finished, false)
+        XCTAssertNil(chat.messages.last?.error)
+        client.failCancels(with: .failed("Offline"))
+        await chat.stop()
+        XCTAssertEqual(chat.composerError?.actions, [.stopReply])
+        XCTAssertTrue(chat.isRunning)
+        chat.handle(CoreEvent(sessionID: "t", runID: "new", kind: .text("Finished.")))
+        chat.handle(CoreEvent(sessionID: "t", runID: "new", kind: .done(text: "Finished.", title: nil)))
+        XCTAssertFalse(chat.isRunning)
+        XCTAssertEqual(chat.team?.busy, false)
+        XCTAssertEqual(chat.messages.last?.text, "Finished.")
+        XCTAssertEqual(chat.messages.last?.finished, true)
+    }
+
+    func test_remoteTeamTurnKeepsTeamSendsSeparateFromOrdinaryReplies() async {
+        let client = makeClient()
+        client.seedSession(id: "t", title: "Team", origin: "user")
+        client.seedBusySession(id: "s")
+        let chat = ChatStore(client: client)
+        await chat.open(id: "t")
+        chat.handle(CoreEvent(sessionID: "t", runID: "team", kind: .teamTurn(bot: "Maker")))
+        chat.composer = "Check this"
+        XCTAssertFalse(chat.addsToReply)
+        XCTAssertEqual(chat.replyAgentName, "the team")
+        chat.share([SharedItem(kind: .document, name: "note.txt", text: "Draft")])
+        XCTAssertTrue(chat.canSend)
+        XCTAssertFalse(chat.filesWaitForTheReply)
+        await chat.stop()
+        XCTAssertFalse(chat.isRunning)
+        XCTAssertEqual(chat.composer, "Check this")
+
+        await chat.open(id: "s")
+        chat.handle(CoreEvent(sessionID: "s", runID: "ordinary", kind: .text("First")))
+        chat.handle(CoreEvent(sessionID: "t", runID: "team", kind: .teamTurn(bot: "Maker")))
+        XCTAssertTrue(chat.addsToReply)
+        XCTAssertFalse(chat.hasTeamTranscript)
+        chat.handle(CoreEvent(sessionID: "s", runID: "ordinary", kind: .done(text: "First and last", title: nil)))
+        XCTAssertEqual(chat.messages.last?.text, "First and last")
+        XCTAssertFalse(chat.isRunning)
+    }
+
+    func test_remoteTeamTurnWhileOpeningSurvivesAMissingRosterAndReportsFailure() async {
+        let client = makeClient()
+        client.seedTeamChat(id: "t")
+        client.simulateCoreRestart()
+        let chat = ChatStore(client: client)
+        client.runBeforeSessionReturns { id in
+            await MainActor.run {
+                chat.handle(CoreEvent(sessionID: id, runID: "new", kind: .session(id: id, runID: "new")))
+                chat.handle(CoreEvent(sessionID: id, runID: "new", kind: .teamTurn(bot: "Maker")))
+                chat.handle(CoreEvent(sessionID: id, runID: "new", kind: .text("Started.")))
+            }
+        }
+        await chat.open(id: "t")
+        XCTAssertTrue(chat.isRunning)
+        XCTAssertEqual(chat.messages.last?.text, "Started.")
+        XCTAssertNil(chat.messages.last?.error)
+        chat.handle(CoreEvent(sessionID: "t", runID: "new", kind: .error(message: "Failed", code: nil, provider: nil, version: nil)))
+        XCTAssertFalse(chat.isRunning)
+        XCTAssertEqual(chat.messages.last?.error?.title, "Failed")
+        XCTAssertEqual(chat.messages.last?.finished, true)
+    }
+
+    func test_remoteTeamTurnAlreadyInTheSnapshotIsShownOnce() async {
+        let client = makeClient()
+        client.seedTeamChat(id: "t")
+        client.interceptTeams { _ in
+            Data(#"{"session_id":"t","status":"working","busy":true,"turn":0,"turn_text":"One two","seq":7,"members":[],"tasks":[]}"#.utf8)
+        }
+        let chat = ChatStore(client: client)
+        client.runBeforeSessionReturns { id in
+            await MainActor.run {
+                chat.handle(CoreEvent(seq: 5, sessionID: id, runID: "r", kind: .teamTurn(bot: "Maker")))
+                chat.handle(CoreEvent(seq: 6, sessionID: id, runID: "r", kind: .text("One")))
+            }
+        }
+        await chat.open(id: "t")
+        XCTAssertEqual(chat.messages.last?.text, "One two")
+        chat.handle(CoreEvent(seq: 7, sessionID: "t", runID: "r", kind: .text(" two")))
+        chat.handle(CoreEvent(seq: 8, sessionID: "t", runID: "r", kind: .text(" three")))
+        chat.handle(CoreEvent(seq: 9, sessionID: "t", runID: "r", kind: .teamTurn(bot: "Gem")))
+        chat.handle(CoreEvent(seq: 10, sessionID: "t", runID: "r", kind: .text("Four")))
+        XCTAssertEqual(chat.messages.filter { $0.role == .assistant }.map(\.text), ["One two three", "Four"])
+        chat.handle(CoreEvent(seq: 11, sessionID: "t", runID: "r", kind: .cancelled))
+        XCTAssertFalse(chat.isRunning)
+        XCTAssertEqual(chat.team?.busy, false)
+    }
+
     func test_eachBotsTurnIsAMessageOfItsOwn() async {
         let client = makeClient()
         client.seedSession(id: "t", title: "Team", origin: "user")

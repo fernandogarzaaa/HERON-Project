@@ -4108,6 +4108,68 @@ use super::voice::MAX_SPEAK_CHARS;
     }
 
     #[tokio::test]
+    async fn continuing_an_unchanged_import_checks_the_selected_account() {
+        let other = Arc::new(ScriptedLlm::new(vec![]));
+        let chosen = Arc::new(ScriptedLlm::new(vec![Message::assistant("Ready.")]));
+        let h = inherit_harness(other.clone(), at_the_limit()).await;
+        let [gpt, gemini] = team_accounts(&h, other.clone(), chosen.clone()).await;
+        let path = "/inherit/continue";
+        let request = json!({"key": "codex:s1", "account": gemini});
+        let first = h.json("POST", path, request.clone()).await;
+        assert!(first["run_id"].is_string());
+        asked(&chosen, 1).await;
+
+        for (account, status) in [(gpt.as_str(), 409), ("settings", 409), ("missing", 404)] {
+            let reply = h.send("POST", path, json!({"key": "codex:s1", "account": account})).await;
+            assert_eq!(reply.status, status, "{account}");
+            assert!(reply.json().await["error"].is_string());
+        }
+        for body in [request, json!({"key": "codex:s1"})] {
+            let again = h.json("POST", path, body).await;
+            assert_eq!(again, json!({"session_id": first["session_id"], "account": "Gemini", "run_id": null}));
+        }
+        assert_eq!(h.app.store.list_sessions(10, true).unwrap().len(), 1);
+        assert_eq!(chosen.requests.lock().unwrap().len(), 1);
+        assert!(other.requests.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn continuing_an_unchanged_import_requires_the_requested_project_copy() {
+        let model = Arc::new(ScriptedLlm::new(vec![]));
+        let h = inherit_harness(model.clone(), at_the_limit()).await;
+        let store = &h.app.store;
+        let sid = store.create_session("Existing conversation", "user").unwrap();
+        let listed = h.json("GET", "/inherit", Value::Null).await;
+        let stamp = listed["sessions"][0]["last_activity"].as_i64().unwrap();
+        store.kv_set("inherit:codex:s1", &format!("{stamp} {sid}")).unwrap();
+        let path = "/inherit/continue";
+        let request = json!({"key": "codex:s1", "copy": true});
+        assert_eq!(h.send("POST", path, request.clone()).await.status, 409);
+        let open = h.json("POST", path, json!({"key": "codex:s1"})).await;
+        assert_eq!(open["session_id"], sid);
+        assert!(open["run_id"].is_null());
+
+        let key = format!("copy:{sid}");
+        let mut record = json!({
+            "session_id": sid, "project": "/work/shop", "path": h.app.workspace, "git_dir": "metadata",
+            "branch": "copy", "from_branch": "main", "base": "start", "state": "open", "created_at": 1
+        });
+        store.kv_set(&key, &record.to_string()).unwrap();
+        assert_eq!(h.json("POST", path, request.clone()).await, open);
+        record["state"] = json!("discarded");
+        store.kv_set(&key, &record.to_string()).unwrap();
+        assert_eq!(h.send("POST", path, request.clone()).await.status, 409);
+        record["state"] = json!("open");
+        record["path"] = json!(h.dir.path().join("missing-copy"));
+        store.kv_set(&key, &record.to_string()).unwrap();
+        let missing = h.send("POST", path, request).await;
+        assert_eq!(missing.status, 409);
+        assert!(!missing.text().await.contains("missing-copy"));
+        assert_eq!(store.list_sessions(10, true).unwrap().len(), 1);
+        assert!(model.requests.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test]
     async fn an_unfinished_session_is_listed_and_continued_once() {
         let h = inherit_harness(scripted(vec![]), at_the_limit()).await;
         let listed = h.json("GET", "/inherit", Value::Null).await;

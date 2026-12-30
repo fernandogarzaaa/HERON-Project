@@ -1379,6 +1379,36 @@ test('the morning view keeps moved occurrences visible and distinguishes incompl
   assert.doesNotMatch(page.textContent, /Catching up/);
 });
 
+test('a proposal decision refreshes the open memory search once and preserves the draft', async () => {
+  let deliver;
+  const read = () => new Promise(resolve => { deliver = resolve; });
+  const routes = {
+    'GET /events': { ok: true, body: { getReader: () => ({ read }) } },
+    'GET /memories?q=studio': [{ id: 6, content: 'The studio opens early', confirmed: false, kind: 'fact', source: 'email', updated_at: 100 }],
+  };
+  const { get, show, sent } = await openApp(routes);
+  get('mem-q').value = 'studio';
+  await show('memory');
+  assert.match(get('mem-list').textContent, /The studio opens early/);
+  get('mem-new').value = 'Keep this draft';
+  get('mem-kind').value = 'preference';
+  routes['GET /memories?q=studio'] = [];
+  assert.equal(typeof deliver, 'function');
+  const event = { done: false, value: new TextEncoder().encode('data: {"type":"memory_changed","seq":7,"session_id":"","run_id":""}\n\n') };
+  deliver(event);
+  await settle();
+  assert.doesNotMatch(get('mem-list').textContent, /The studio opens early/);
+  assert.equal(get('mem-q').value, 'studio');
+  assert.equal(get('mem-new').value, 'Keep this draft');
+  assert.equal(get('mem-kind').value, 'preference');
+  assert.equal(sent('GET /memories?q=studio').length, 2);
+  assert.equal(sent('GET /events').length, 1);
+  await show('chat');
+  deliver(event);
+  await settle();
+  assert.equal(sent('GET /memories?q=studio').length, 2);
+});
+
 test('a rejected memory confirmation stays unconfirmed and explains why', async () => {
   const waiting = { id: 7, content: 'Office location', confirmed: false, kind: 'fact', source: 'email', updated_at: 100 };
   const app = await openApp({

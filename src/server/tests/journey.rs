@@ -546,6 +546,54 @@ async fn unreadable_habits_report_a_problem_on_load_and_at_the_end_of_the_turn()
 }
 
 #[tokio::test]
+async fn proposal_decisions_refresh_the_paired_timeline_once_without_sending_content() {
+    for action in ["approve", "reject"] {
+        let (mac, router) = mac_and_router(scripted(vec![]), "test-token", |_| {}).await;
+        let h = serve_router(tempfile::tempdir().unwrap(), mac.st.app.clone(), router);
+        let phone = mac.pair().await;
+        for text in ["The studio opens every weekday morning", "The studio opens every weekday morning early"] {
+            h.app.store.insert_memory("fact", text, "", 0.5, "outside", None, false, "hash").unwrap();
+            h.json("POST", "/evolution/signals", json!({
+                "kind": "UserReported", "location": "calendar", "summary": "Always offer a 15 minute buffer before meetings"
+            })).await;
+        }
+        let groups = h.json("POST", "/evolution/consolidate", json!({})).await;
+        let skills = h.json("POST", "/evolution/distill", json!({})).await;
+        let mut stream = PhoneEvents::open(&phone).await;
+        let mut desktop = h.send("GET", "/events", Value::Null).await.events();
+        for (kind, proposals, accepted) in [("memory", &groups, "approved"), ("skill", &skills, "applied")] {
+            let id = proposals["proposals"][0]["id"].as_str().unwrap();
+            let path = format!("/evolution/proposals/{id}");
+            let change = format!("{path}/{action}");
+            let since = h.app.events.last_seq();
+            assert_eq!(phone.json("GET", &path, Value::Null).await["proposal"]["status"], "pending");
+            assert_eq!(phone.send("POST", &change, json!({})).await.status(), 404);
+            let web = h.request("POST", &format!("/api{change}"), json!({}), "x-heron-token: test-token\r\nsec-fetch-site: same-origin\r\n").await;
+            assert_eq!(web.status, 403);
+            assert_eq!(h.app.events.last_seq(), since);
+            #[cfg(windows)]
+            if kind == "skill" && action == "approve" {
+                assert_eq!(h.send("POST", &change, json!({})).await.status, 400);
+                assert_eq!(h.app.events.last_seq(), since);
+                continue;
+            }
+            let expected = if action == "approve" { accepted } else { "rejected" };
+            assert_eq!(h.json("POST", &change, json!({})).await["proposal"]["status"], expected);
+            assert_eq!(h.app.events.last_seq(), since + 1, "{kind} {action}");
+            let notice = tokio::time::timeout(std::time::Duration::from_secs(3), stream.until("memory_changed"))
+                .await.expect("paired timeline missed the proposal decision");
+            assert_eq!(notice, json!({"type":"memory_changed","seq":since + 1,"session_id":"","run_id":""}));
+            assert_eq!(desktop.next().await, Some(notice));
+            let timeline = phone.json("GET", "/memory/timeline", Value::Null).await;
+            let item = format!("{kind}_proposal:{id}");
+            assert!(timeline["items"].as_array().unwrap().iter().any(|v| v["id"] == item && v["status"] == expected));
+            assert_eq!(h.send("POST", &change, json!({})).await.status, 400);
+            assert_eq!(h.app.events.last_seq(), since + 1);
+        }
+    }
+}
+
+#[tokio::test]
 async fn forgetting_a_fact_invalidates_the_phone_timeline_without_sending_its_text() {
     let (mac, router) = mac_and_router(scripted(vec![]), "test-token", |_| {}).await;
     let h = serve_router(tempfile::tempdir().unwrap(), mac.st.app.clone(), router);

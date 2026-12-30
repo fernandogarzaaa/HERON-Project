@@ -31,7 +31,9 @@ final class EvolutionOrderingTests: XCTestCase {
         let model = studio(TimelineLink(expiring: true))
         await model.loadEvolutionStudio()
         XCTAssertEqual(model.evolutionProposals.memory.map(\.id), ["keep"])
+        let revision = model.evolutionRefreshID
         await model.take(HeronEvent("memory_changed"))
+        XCTAssertNotEqual(model.evolutionRefreshID, revision)
         XCTAssertTrue(model.evolutionStudioItems.isEmpty)
         XCTAssertTrue(model.evolutionProposals.memory.isEmpty)
         XCTAssertNil(model.evolutionExpiry)
