@@ -153,7 +153,8 @@ async fn awareness_off_prevents_file_jobs_from_processing_retained_activity() {
     let now = crate::util::now_ts();
     let before = (now - 5).to_string();
     store.kv_set(&cursor, &before).unwrap();
-    assert!(store.observe("file", "notes/plan.md", now));
+    assert!(store.observe("file", "notes/plan.md", now - 1));
+    add_busy_chat_activity(store, now);
     assert_eq!(h.app.run_triggers().await, 0);
     assert!(model.requests.lock().unwrap().is_empty());
     assert_eq!(store.kv_get(&cursor), Some(before));
@@ -218,6 +219,36 @@ async fn awareness_evidence_is_private_uncapped_and_distinguishes_attempts_from_
     assert_eq!(paused["evidence"]["background_eligible"], false);
     assert_eq!(paused["evidence"]["files"]["count"], 80);
     assert!(h.app.paused());
+}
+
+fn add_busy_chat_activity(store: &crate::store::Store, now: i64) {
+    store.with_conn(|db| {
+        db.execute(
+            "WITH RECURSIVE chats(n) AS (SELECT 1 UNION ALL SELECT n+1 FROM chats WHERE n<5001)
+             INSERT INTO observations(ts, kind, subject, bucket) SELECT ?1, 'chat', 'chat-'||n, ?1/1800 FROM chats",
+            [now],
+        )?;
+        Ok(())
+    }).unwrap();
+}
+
+#[tokio::test]
+async fn awareness_keeps_the_file_journal_and_weekly_focus_when_chats_are_busy() {
+    let h = harness(scripted(vec![]), true, |c| c.agent.ambient_context = true).await;
+    let now = crate::util::now_ts();
+    assert!(h.app.store.observe("file", "drafts/outline.md", now - 60));
+    h.app.store.with_conn(|db| {
+        db.execute(
+            "WITH RECURSIVE chats(n) AS (SELECT 1 UNION ALL SELECT n+1 FROM chats WHERE n<5001)
+             INSERT INTO observations(ts, kind, subject, bucket) SELECT ?1, 'chat', 'chat-'||n, ?1/1800 FROM chats",
+            [now],
+        )?;
+        Ok(())
+    }).unwrap();
+    let activity = h.json("GET", "/awareness", Value::Null).await;
+    assert_eq!(activity["evidence"]["chats"]["count"], 5001);
+    assert_eq!(activity["journal"], json!([{"ts":now-60,"path":"drafts/outline.md"}]));
+    assert_eq!(activity["focus"], json!([["drafts", 1]]));
 }
 
 #[tokio::test]
@@ -342,6 +373,52 @@ impl Llm for DelayedReflection {
         self.entered.notify_one();
         self.release.notified().await;
         Ok(vec![vec![1.0, 0.0]])
+    }
+}
+
+#[tokio::test]
+async fn awareness_busy_chats_do_not_prevent_reflection_on_recent_files() {
+    let model = Arc::new(ScriptedLlm::new(vec![Message::assistant("[]")]));
+    let h = harness(model.clone(), true, |c| {
+        c.agent.ambient_context = true;
+        c.agent.reflect = true;
+    }).await;
+    let now = crate::util::now_ts();
+    for i in 0..15 {
+        assert!(h.app.store.observe("file", &format!("note-{i}"), now - 60));
+    }
+    add_busy_chat_activity(&h.app.store, now);
+    h.app.reflect_if_due().await.unwrap();
+    assert_eq!(model.requests.lock().unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn awareness_revoking_reflection_discards_the_pending_reply_even_after_reenabling() {
+    for wait_for_embedding in [false, true] {
+        let model = Arc::new(DelayedReflection { wait_for_embedding, ..Default::default() });
+        let h = harness(model.clone(), true, |c| {
+            c.agent.ambient_context = true;
+            c.agent.reflect = true;
+            c.agent.neural_memory = false;
+            c.llm.embedding_model = if wait_for_embedding { "fixture".into() } else { String::new() };
+        }).await;
+        for i in 0..15 {
+            assert!(h.app.store.observe("file", &format!("note-{i}"), crate::util::now_ts()));
+        }
+        let pending = {
+            let app = h.app.clone();
+            tokio::spawn(async move { app.reflect_if_due().await })
+        };
+        tokio::time::timeout(Duration::from_secs(5), model.entered.notified()).await.unwrap();
+        let epoch = h.app.store.active_awareness_epoch().unwrap().unwrap();
+        for value in [false, true] {
+            let saved = h.json("POST", STATUS, json!({"reflect": value})).await;
+            assert_eq!(saved["evidence"]["reflection_enabled"], value);
+        }
+        h.app.store.observe_chat(epoch, "still-active").unwrap();
+        model.release.notify_one();
+        assert!(pending.await.unwrap().unwrap().is_empty());
+        assert_eq!(h.app.store.memory_count(), 0);
     }
 }
 
