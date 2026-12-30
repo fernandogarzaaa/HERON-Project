@@ -1647,7 +1647,15 @@ function thinking(label) { const t = el('div', 'thinking'); t.setAttribute('role
 async function send(text, shared = []) {
   if (openingChat || readOnly) return;
   const opening = chatRevision;
-  if (copyNext.on && !current || workNext) try { if (!current && copyNext.on) await startCopy(text); if (workNext) await startWork(); } catch (e) { input.value = text; grow(); shares = shared; renderShares(); $('#hint').textContent = e.message; return; }
+  try {
+    if (!current && copyNext.on) await startCopy(text, opening);
+    if (opening !== chatRevision) return;
+    if (workNext) await startWork(opening);
+    if (opening !== chatRevision) return;
+  } catch (e) {
+    if (opening !== chatRevision) return;
+    input.value = text; grow(); shares = shared; renderShares(); $('#hint').textContent = e.message; return;
+  }
   addUser([text, shared.map(s => `[Shared: ${s.name}]`).join('\n')].filter(Boolean).join('\n\n'));
   await watch(signal => fetch('/api/chat', { method: 'POST', signal, headers: { 'content-type': 'application/json', 'x-heron-token': token || '' }, body: JSON.stringify({ session_id: current, message: text, attachments: shared }) })
     .then(r => { if (!r.ok && opening === chatRevision) { shares = shared; renderShares(); } return r; }));
@@ -1739,13 +1747,21 @@ $('#work').onclick = async () => {
   f.onsubmit = async e => { e.preventDefault(); s.fail(''); save.disabled = true; try { if (id) await api(`/sessions/${id}/work`, { method: 'POST', body: w.body() }); else workNext = w.body(); if (s.live()) $('#sheet').close(); } catch (er) { s.fail(er.message); } save.disabled = false; };
 };
 // A first message's conversation is made before it is sent, so the choice holds from the first word.
-async function startWork() {
-  const made = current ? null : (await api('/sessions', { method: 'POST' })).id, id = current || made;
-  try { await api(`/sessions/${id}/work`, { method: 'POST', body: workNext }); } catch (e) { if (made) await api('/sessions/' + made, { method: 'DELETE' }).catch(() => {}); throw e; }
-  workNext = null; current = id; $('#undo').hidden = false; }
-async function startCopy(words) {
-  const made = await api('/copies', { method: 'POST', body: { folder: copyNext.folder.trim() || null, name: words } }); copyNext.on = false; current = made.session_id; setTitle(made.title || 'Conversation'); $('#undo').hidden = false;
-  await loadCopy(); if (copy && made.uncommitted) { copy.note = `${count(made.uncommitted, 'file in the project was', 'files in the project were')} not committed, so ${made.uncommitted === 1 ? 'it is' : 'they are'} not in this copy.`; renderCopy(); }
+async function startWork(opening) {
+  const prior = current, work = workNext;
+  const made = prior ? null : (await api('/sessions', { method: 'POST' })).id;
+  if (opening !== chatRevision) return;
+  const id = prior || made;
+  try { await api(`/sessions/${id}/work`, { method: 'POST', body: work }); } catch (e) { if (made) await api('/sessions/' + made, { method: 'DELETE' }).catch(() => {}); throw e; }
+  if (opening !== chatRevision) return;
+  workNext = null; current = id; $('#undo').hidden = false;
+}
+async function startCopy(words, opening) {
+  const made = await api('/copies', { method: 'POST', body: { folder: copyNext.folder.trim() || null, name: words } });
+  if (opening !== chatRevision) return;
+  copyNext.on = false; current = made.session_id; setTitle(made.title || 'Conversation'); $('#undo').hidden = false;
+  await loadCopy();
+  if (opening === chatRevision && copy && made.uncommitted) { copy.note = `${count(made.uncommitted, 'file in the project was', 'files in the project were')} not committed, so ${made.uncommitted === 1 ? 'it is' : 'they are'} not in this copy.`; renderCopy(); }
 }
 // Reads the copy of the open conversation again; words about the last action stay.
 async function loadCopy() {
