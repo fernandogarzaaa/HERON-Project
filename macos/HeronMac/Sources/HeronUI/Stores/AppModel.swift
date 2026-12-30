@@ -335,6 +335,9 @@ public final class AppModel {
             self.chat.keepSelection(among: rows)
         }
         watch.onForgotten = { [weak self] in await self?.inbox.loadSuggestions() }
+        settings.onAwarenessRefresh = { [weak self] revision in
+            await self?.offers.reconcileAwarenessRevision(revision)
+        }
         offers.onSave = { [weak self] in
             guard let self, settings.awarenessStatus != nil else { return }
             await settings.refreshAwareness()

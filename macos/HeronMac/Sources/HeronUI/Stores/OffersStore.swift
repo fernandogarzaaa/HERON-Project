@@ -20,6 +20,12 @@ public final class OffersStore {
 
     public var isOn: Bool { settings?.isOn ?? false }
 
+    func reconcileAwarenessRevision(_ current: String) async {
+        guard !saving, let previous = settings, previous.settingsRevision != current else { return }
+        settings = nil
+        await load()
+    }
+
     public func load() async {
         guard !saving else { return }
         revision += 1

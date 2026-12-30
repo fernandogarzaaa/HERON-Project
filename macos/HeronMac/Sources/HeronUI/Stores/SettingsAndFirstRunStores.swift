@@ -991,6 +991,7 @@ public final class SettingsStore {
     private(set) var awarenessCleared = false
     private var awarenessReadAt: Date?
     private var awarenessEndpoint: CoreEndpoint?
+    @ObservationIgnored var onAwarenessRefresh: (@MainActor (String) async -> Void)?
 
     func awarenessIsStale(at now: Date) -> Bool {
         guard let readAt = awarenessReadAt, awarenessIssue == nil, awarenessEndpoint == client.endpoint else { return true }
@@ -1004,6 +1005,9 @@ public final class SettingsStore {
         awarenessCleared = false
         defer { awarenessBusy = false }
         await readAwareness()
+        if !awarenessIsStale(at: Date()), let revision = awarenessStatus?.settingsRevision, !revision.isEmpty {
+            await onAwarenessRefresh?(revision)
+        }
     }
 
     private func readAwareness() async {
