@@ -130,7 +130,7 @@ public final class PhoneModel {
     // A status-only read must not supersede an approval reply, or the other way around.
     private struct Reads {
         let session = UUID()
-        var notice, approval, needs, ringing: UUID?
+        var notice, approval, needs, ringing, teams: UUID?
         var approvalCycle = UUID()
     }
     @ObservationIgnored private var reads = Reads() {
@@ -790,7 +790,10 @@ public final class PhoneModel {
     }
 
     private func loadTeams() async {
-        guard let link, let now = try? await link.teams(), isCurrent(link) else { return }
+        guard let link, !Task.isCancelled else { return }
+        let request = UUID()
+        reads.teams = request
+        guard let now = try? await link.teams(), reads.teams == request, isCurrent(link), !Task.isCancelled else { return }
         teams = now
     }
 
@@ -879,6 +882,7 @@ public final class PhoneModel {
             // A turn's words stand by themselves: those before it are saved.
             live[id] = Live()
             if var now = teams, let i = now.firstIndex(where: { $0.id == id }), let who = now[i].members.firstIndex(where: { $0.name == event.bot }) {
+                reads.teams = nil
                 (now[i].turn, now[i].busy, now[i].status) = (who, true, .working)
                 teams = now
             } else { await loadTeams() }
@@ -1742,12 +1746,14 @@ public final class PhoneModel {
             guard current == look else {
                 if let current {
                     looks[agent] = current
-                    if visitRetry.outfit?.look == current {
-                        visitRetry.outfit = nil
-                    } else if visitRetry.outfit != nil {
-                        visitRetry.outfitBase = visitWardrobe
+                    if agent == "heron" {
+                        if visitRetry.outfit?.look == current {
+                            visitRetry.outfit = nil
+                        } else if visitRetry.outfit != nil {
+                            visitRetry.outfitBase = visitWardrobe
+                        }
+                        VisitStore.saveWardrobe(visitWardrobe, computer: chosen, settings: settings)
                     }
-                    VisitStore.saveWardrobe(visitWardrobe, computer: chosen, settings: settings)
                 }
                 visitProblem(.wear(agent), "The outfit changed on your computer. Review it and try again.")
                 return false

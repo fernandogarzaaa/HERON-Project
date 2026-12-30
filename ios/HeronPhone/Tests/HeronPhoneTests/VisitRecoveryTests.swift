@@ -82,6 +82,81 @@ final class VisitRecoveryTests: VisitPhoneTestCase {
         XCTAssertEqual(model.team("t")?.members.first?.look, look)
     }
 
+    func testAnOlderTeamsReplyOrErrorCannotUndoANewerFace() async {
+        let model = phone()
+        let plain = TeamChat.Member(name: "Ada", character: "ada", look: AgentLook(), roles: [])
+        let original = TeamChat(sessionId: "t", title: nil, status: .done, busy: false, members: [plain])
+        for lateError in [false, true] {
+            var dressed = original
+            dressed.members[0].look.hat = lateError ? "cap" : "beanie"
+            await link.setTeams([original])
+            if lateError { await link.fail(.teams, .refused("Late team read")) }
+            await link.before(.teams) { [link, dressed] in
+                await link.setLook(dressed.members[0].look, agent: "ada")
+                await link.setTeams([dressed])
+                await model.take(HeronEvent("visit_changed"))
+            }
+            await model.refresh()
+            XCTAssertEqual(model.look(of: "ada"), dressed.members[0].look)
+            XCTAssertEqual(model.team("t"), dressed)
+            XCTAssertFalse(model.problem?.contains("Late team read") == true)
+        }
+    }
+
+    func testAFailedNewTeamsReadKeepsTheLastConfirmedRoster() async {
+        let model = phone()
+        let ada = TeamChat.Member(name: "Ada", character: "ada", look: AgentLook(), roles: [])
+        let team = TeamChat(sessionId: "t", title: nil, status: .done, busy: false, members: [ada])
+        await link.setTeams([team])
+        await model.take(HeronEvent("team_tasks"))
+        await link.setTeams([])
+        await link.before(.teams) { [link] in
+            await link.fail(.teams, .unreachable)
+            await model.take(HeronEvent("visit_changed"))
+        }
+        await model.refresh()
+        XCTAssertEqual(model.teams, [team])
+    }
+
+    func testAnOlderTeamsReplyCannotUndoALiveTurn() async {
+        let model = phone()
+        let ada = TeamChat.Member(name: "Ada", character: "ada", look: AgentLook(), roles: [])
+        let team = TeamChat(sessionId: "t", title: nil, status: .done, busy: false, members: [ada])
+        await link.setTeams([team])
+        await model.take(HeronEvent("team_tasks"))
+        await link.before(.teams) {
+            var event = HeronEvent("team_turn", session: "t")
+            event.bot = "Ada"
+            await model.take(event)
+        }
+        await model.refresh()
+        XCTAssertEqual(model.team("t")?.speaker?.name, "Ada")
+    }
+
+    func testNamedWearConflictLeavesTheCompanionsPendingOutfitAndBaseIntact() async {
+        let model = phone()
+        let original = model.visitWardrobe
+        var local = original
+        local.look.hat = "beanie"
+        await link.fail(.wear, .unreachable)
+        let queued = await model.keepWardrobe(local, from: original)
+        XCTAssertFalse(queued)
+        XCTAssertEqual(model.visitRetry.outfit, local)
+        var other = AgentLook()
+        other.glasses = "round"
+        var wanted = AgentLook()
+        wanted.hat = "cap"
+        for remote in [other, local.look] {
+            await link.setLook(remote, agent: "ada")
+            let worn = await model.wear(wanted, agent: "ada")
+            XCTAssertFalse(worn)
+            XCTAssertEqual(model.look(of: "ada"), remote)
+            XCTAssertEqual(model.visitRetry.outfitBase, original)
+            XCTAssertEqual(model.visitRetry.outfit, local)
+            XCTAssertEqual(phone().visitRetry.outfit, local)
+        }
+    }
+
     func testWearCannotReplaceALookThePhoneHasNotSeen() async throws {
         let model = phone()
         var remote = AgentLook()
@@ -227,7 +302,7 @@ private struct NoVisitKeys: PushKeys {
 }
 
 actor VisitTestLink: HeronLink {
-    enum Request { case visit, looks, save, feed, wear }
+    enum Request { case visit, looks, save, feed, wear, teams }
     private var pending: [Request: @Sendable () async -> Void] = [:]
     private var failures: [Request: LinkError] = [:]
     private var record = VisitRecord()
@@ -248,7 +323,11 @@ actor VisitTestLink: HeronLink {
     func setLook(_ look: AgentLook, agent: String = "heron") { clothes[agent] = look }
     private var crews: [TeamChat] = []
     func setTeams(_ next: [TeamChat]) { crews = next }
-    func teams() async throws -> [TeamChat] { crews }
+    func teams() async throws -> [TeamChat] {
+        let snapshot = crews
+        try await reply(.teams)
+        return snapshot
+    }
     private func reply(_ request: Request) async throws {
         let failure = failures.removeValue(forKey: request)
         if let action = pending.removeValue(forKey: request) { await action() }
