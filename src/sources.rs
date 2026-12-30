@@ -730,11 +730,11 @@ pub(crate) const REFRESH_SECONDS: i64 = 1800;
 
 pub async fn sync_due(app: &App) {
     // Folders picked before Heron kept an index of them are read at once.
-    if !app.cfg().sources.folders.is_empty() && !crate::my_files::Index::is_there(&app.cfg().home) {
-        let _ = sync_documents(app).await;
-    }
     let last: i64 = app.store.kv_get("sources_last").and_then(|v| v.parse().ok()).unwrap_or(0);
     if now_ts() - last < REFRESH_SECONDS {
+        if crate::my_files::sync::startup_scan_due(&app.cfg()).await {
+            let _ = crate::sources_health::note(&app.store, "documents", sync_documents(app).await);
+        }
         return;
     }
     let _ = app.store.kv_set("sources_last", &now_ts().to_string());

@@ -10,6 +10,7 @@ use anyhow::Result;
 use std::collections::{HashMap, HashSet};
 use std::io::Read;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, LazyLock, Mutex};
 
 /// The most files taken from one folder.
@@ -29,6 +30,7 @@ pub struct Progress {
 
 #[derive(Default)]
 struct State {
+    startup_checked: AtomicBool,
     pass: Mutex<()>,
     progress: Mutex<Option<Progress>>,
 }
@@ -39,6 +41,19 @@ fn state(home: &Path) -> Arc<State> {
 }
 
 /// The pass that is running, if one is.
+pub(crate) async fn startup_scan_due(cfg: &Config) -> bool {
+    if cfg.sources.folders.is_empty() || state(&cfg.home).startup_checked.swap(true, Ordering::Relaxed) {
+        return false;
+    }
+    let (home, folders) = (cfg.home.clone(), cfg.sources.folders.clone());
+    tokio::task::spawn_blocking(move || match Index::existing(&home) {
+        Ok(Some(index)) => index.pending_scan(&folders).unwrap_or(true),
+        _ => true,
+    })
+    .await
+    .unwrap_or(true)
+}
+
 pub fn progress(home: &Path) -> Option<Progress> {
     state(home).progress.lock().unwrap_or_else(|e| e.into_inner()).clone()
 }
@@ -275,6 +290,20 @@ enum FileResult {
     Inaccessible,
 }
 
+fn save_summary(store: &Store, seen: &Seen, blocks: &[extract::Block]) -> Result<()> {
+    let mut excerpt = String::new();
+    for block in blocks {
+        excerpt.push_str(&block.text);
+        excerpt.push('\n');
+        if excerpt.len() > 16_000 {
+            break;
+        }
+    }
+    let excerpt: String = excerpt.trim_end().chars().take(4_000).collect();
+    store.upsert_knowledge(SOURCE, &seen.path, &seen.name, &excerpt, seen.modified)?;
+    Ok(())
+}
+
 fn take(store: &Store, cfg: &Config, index: &mut Index, folder: &str, seen: &Seen) -> Result<FileResult> {
     match read_blocks(cfg, folder, seen) {
         Ok(blocks) => {
@@ -282,17 +311,10 @@ fn take(store: &Store, cfg: &Config, index: &mut Index, folder: &str, seen: &See
             if !in_place(index, root, path) || look(root, path).is_none_or(|after| after.stamp != seen.stamp) {
                 return Ok(FileResult::Inaccessible);
             }
-            index.put(folder, &seen.path, &seen.name, &seen.stamp, &passages::cut(&blocks))?;
-            let mut excerpt = String::new();
-            for block in &blocks {
-                excerpt.push_str(&block.text);
-                excerpt.push('\n');
-                if excerpt.len() > 16_000 {
-                    break;
-                }
-            }
-            let excerpt: String = excerpt.trim_end().chars().take(4_000).collect();
-            store.upsert_knowledge(SOURCE, &seen.path, &seen.name, &excerpt, seen.modified)?;
+            let pending = format!("pending:{}", seen.stamp);
+            index.put(folder, &seen.path, &seen.name, &pending, &passages::cut(&blocks))?;
+            save_summary(store, seen, &blocks)?;
+            index.confirm_summary(&seen.path, &pending, &seen.stamp)?;
             Ok(FileResult::Ready)
         }
         Err(why) => {
@@ -342,12 +364,48 @@ pub fn refresh<'a>(store: &Store, cfg: &Config, index: &mut Index, paths: impl I
     Ok(changed)
 }
 
+fn reconcile_summaries(store: &Store, cfg: &Config, index: &Index, folders: &dyn Fn() -> Vec<String>, away: &[String]) -> Result<()> {
+    let mut after = String::new();
+    loop {
+        let summaries = store.knowledge_refs_after(SOURCE, &after)?;
+        let files = index.ready_after(&after)?;
+        let Some(last) = summaries.last().into_iter().chain(files.last()).min() else { return Ok(()) };
+        after.clone_from(last);
+        if files == summaries {
+            continue;
+        }
+        let selected = folders();
+        let missing: Vec<_> = summaries.iter().take_while(|path| *path <= &after)
+            .filter(|path| files.binary_search(path).is_err())
+            .filter(|path| !away.iter().any(|f| selected.contains(f) && Path::new(path).starts_with(f)))
+            .cloned().collect();
+        store.remove_knowledge_refs(SOURCE, &missing)?;
+        for path in files.iter().take_while(|path| *path <= &after).filter(|path| summaries.binary_search(path).is_err()) {
+            let Some((folder, _)) = index.place_of(path)? else { continue };
+            if !selected.contains(&folder) || away.contains(&folder) {
+                continue;
+            }
+            let Some(seen) = look(Path::new(&folder), Path::new(path)) else { continue };
+            if index.matching_owner(path, &seen.stamp)?.as_ref() != Some(&folder) || !in_place(index, Path::new(&folder), Path::new(path)) {
+                continue;
+            }
+            let Ok(blocks) = read_blocks(cfg, &folder, &seen) else { continue };
+            if folders().contains(&folder) && current_document(cfg, index, &folder, path).as_ref() == Some(&seen.stamp) && index.is_ready(path)? {
+                save_summary(store, &seen, &blocks)?;
+            }
+        }
+    }
+}
+
 /// Make the index like the folders in the settings. `folders` is asked again as it goes, so one the
 /// owner removes meanwhile is not read further. Returns how many files were read or read again.
 pub fn run(store: &Store, cfg: &Config, folders: &dyn Fn() -> Vec<String>) -> Result<usize> {
     let state = state(&cfg.home);
     let _pass = state.pass.lock().unwrap_or_else(|e| e.into_inner());
     let selected = folders();
+    if !selected.is_empty() {
+        state.startup_checked.store(true, Ordering::Relaxed);
+    }
     if selected.is_empty() && Index::existing(&cfg.home)?.is_none() {
         store.clear_knowledge(SOURCE)?;
         return Ok(0);
@@ -434,15 +492,7 @@ pub fn run(store: &Store, cfg: &Config, folders: &dyn Fn() -> Vec<String>) -> Re
         index.drop_folder(&folder)?;
     }
     // What "Learn from it" may read is what the index has, and nothing older.
-    let mut after = String::new();
-    loop {
-        let paths = store.knowledge_refs_after(SOURCE, &after)?;
-        let Some(last) = paths.last() else { break };
-        after.clone_from(last);
-        let mut missing = index.unindexed(&paths)?;
-        missing.retain(|path| !away.iter().any(|f| now.contains(f) && Path::new(path).starts_with(f)));
-        store.remove_knowledge_refs(SOURCE, &missing)?;
-    }
+    reconcile_summaries(store, cfg, &index, folders, &away)?;
     // A conversation deletes its own marks. This catches any that ended another way.
     for session in index.sessions_before(crate::util::now_ts() - 7 * 86_400)? {
         if store.session_origin(&session).is_none() {

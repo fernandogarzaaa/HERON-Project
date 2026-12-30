@@ -59,7 +59,7 @@ async fn view(st: &Arc<ServerState>) -> super::ApiResult {
                 _ => std::fs::read_dir(root).is_ok(),
             };
             let mut row = json!({"path": path, "name": name, "files": counts.files, "left_out": counts.left_out, "found": found});
-            if counts.incomplete && reading.is_none() {
+            if (index.is_none() || counts.incomplete) && reading.is_none() {
                 row["incomplete"] = json!(true);
             }
             folders.push(row);

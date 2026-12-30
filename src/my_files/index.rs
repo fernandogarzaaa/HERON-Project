@@ -226,11 +226,16 @@ impl Index {
 
     pub(crate) fn bind_folder(&self, folder: &str, real: &Path) -> Result<bool> {
         let Some(target) = real.to_str() else { return Ok(false) };
-        self.db.execute(
+        let tx = self.db.unchecked_transaction()?;
+        let added = tx.execute(
             "INSERT OR IGNORE INTO folder_targets(folder, target)
              VALUES (?1, CASE WHEN EXISTS(SELECT 1 FROM files WHERE folder=?1) THEN ?1 ELSE ?2 END)",
             params![folder, target],
         )?;
+        if added > 0 {
+            tx.execute("INSERT OR IGNORE INTO unfinished_scans(folder) VALUES (?)", [folder])?;
+        }
+        tx.commit()?;
         self.is_target(Path::new(folder), real)
     }
 
@@ -272,12 +277,14 @@ impl Index {
         Ok(st.exists([path])?)
     }
 
-    pub(super) fn unindexed(&self, paths: &[String]) -> Result<Vec<String>> {
-        let mut st = self.db.prepare(
-            "SELECT p.value FROM json_each(?1) p
-             WHERE NOT EXISTS(SELECT 1 FROM files f WHERE f.path=p.value AND f.left_out IS NULL)",
-        )?;
-        let rows = st.query_map([serde_json::to_string(paths)?], |r| r.get(0))?.collect::<rusqlite::Result<_>>()?;
+    pub(super) fn confirm_summary(&self, path: &str, pending: &str, stamp: &str) -> Result<()> {
+        self.db.prepare("UPDATE files SET stamp=? WHERE path=? AND stamp=?")?.execute(params![stamp, path, pending])?;
+        Ok(())
+    }
+
+    pub(super) fn ready_after(&self, after: &str) -> Result<Vec<String>> {
+        let mut st = self.db.prepare("SELECT path FROM files WHERE path>? AND left_out IS NULL ORDER BY path LIMIT 256")?;
+        let rows = st.query_map([after], |r| r.get(0))?.collect::<rusqlite::Result<_>>()?;
         Ok(rows)
     }
 
@@ -286,9 +293,21 @@ impl Index {
         Ok(self.db.query_row("SELECT folder, name FROM files WHERE path=?", [path], |r| Ok((r.get(0)?, r.get(1)?))).optional()?)
     }
 
+    pub(super) fn pending_scan(&self, folders: &[String]) -> Result<bool> {
+        Ok(self.db.query_row(
+            "SELECT EXISTS(SELECT 1 FROM json_each(?1) AS f
+             WHERE f.value IN (SELECT folder FROM unfinished_scans)
+                OR NOT EXISTS (SELECT 1 FROM folder_targets WHERE folder=f.value))",
+            [serde_json::to_string(folders)?],
+            |row| row.get(0),
+        )?)
+    }
+
     pub fn counts(&self, folder: &str) -> Result<Counts> {
         Ok(self.db.query_row(
-            "SELECT count(*) - count(left_out), count(left_out), EXISTS(SELECT 1 FROM unfinished_scans WHERE folder=?1) FROM files WHERE folder=?1",
+            "SELECT count(*) - count(left_out), count(left_out),
+             EXISTS(SELECT 1 FROM unfinished_scans WHERE folder=?1) OR NOT EXISTS(SELECT 1 FROM folder_targets WHERE folder=?1)
+             FROM files WHERE folder=?1",
             [folder],
             |r| Ok(Counts { files: r.get(0)?, left_out: r.get(1)?, incomplete: r.get(2)? }),
         )?)
