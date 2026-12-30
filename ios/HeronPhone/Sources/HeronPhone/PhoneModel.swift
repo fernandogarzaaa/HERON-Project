@@ -1327,7 +1327,7 @@ public final class PhoneModel {
         let moved = CreatorSave.failed("The selected computer changed. Open the look again.")
         guard selection == visitSelection, let link, let chosen else { return moved }
         var outcome = CreatorSave.failed("Couldn’t confirm the save. Check the connection and try again.")
-        let confirmed = await writeVisit { [self] in
+        _ = await writeVisit { [self] in
             guard selection == visitSelection, isCurrent(link) else { return false }
             visitSession.looksRequest += 1
             do {
@@ -1376,8 +1376,7 @@ public final class PhoneModel {
             }
         }
         guard selection == visitSelection, isCurrent(link) else { return moved }
-        if confirmed, let latest = looks[agent], latest != next { return .changed(latest) }
-        return outcome
+        return outcome.checked(against: looks[agent])
     }
 
     // MARK: Looks and calls

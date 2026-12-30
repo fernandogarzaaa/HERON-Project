@@ -4,6 +4,12 @@ public enum CreatorSave: Equatable, Sendable {
     case saved(AgentLook)
     case changed(AgentLook)
     case failed(String)
+
+    public func checked(against latest: AgentLook?) -> Self {
+        if case .failed = self { return self }
+        guard let latest else { return .failed("This character is no longer available.") }
+        return self == .saved(latest) ? self : .changed(latest)
+    }
 }
 
 public struct CreatorHat: Sendable {
@@ -68,20 +74,31 @@ struct CreatorDraft {
     private(set) var look: AgentLook
     private(set) var conflict = false
     private(set) var question: UUID?
-    private(set) var saving = false
+    private struct PendingSave {
+        var latest: AgentLook?
+    }
+    private var pending: PendingSave?
 
     init(_ initial: AgentLook) { saved = initial; look = initial }
 
     var dirty: Bool { look != saved }
+    var saving: Bool { pending != nil }
 
-    mutating func beginSave() { saving = true }
+    mutating func beginSave() { pending = PendingSave() }
 
-    mutating func finishSave(_ result: CreatorSave) -> CreatorSave {
-        saving = false
+    mutating func finishSave(_ reply: CreatorSave) -> CreatorSave {
+        let latest = pending?.latest
+        pending = nil
+        var result = reply
+        if case .saved = reply, let latest { result = reply.checked(against: latest) }
         switch result {
-        case .saved(let actual): self = CreatorDraft(actual)
-        case .changed(let current): receive(current)
-        case .failed: break
+        case .saved(let actual):
+            self = CreatorDraft(actual)
+        case .changed(let current):
+            receive(current)
+            conflict = dirty
+        case .failed:
+            if let latest { receive(latest) }
         }
         return result
     }
@@ -93,6 +110,10 @@ struct CreatorDraft {
     }
 
     mutating func receive(_ incoming: AgentLook) {
+        if saving {
+            pending?.latest = incoming
+            return
+        }
         guard incoming != saved else { return }
         let keep = dirty && incoming != look
         saved = incoming

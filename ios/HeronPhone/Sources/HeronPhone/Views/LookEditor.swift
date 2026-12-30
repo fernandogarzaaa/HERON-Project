@@ -140,16 +140,16 @@ struct LookEditor: View {
         VStack(alignment: .leading, spacing: 12) {
             PanelHead(name, done == 1 ? "1 job finished" : "\(done) jobs finished")
             // Four more than the named ones. None is close to gold or violet, which mean something in Heron.
-            LookStudio(name: name, saved: current, hats: options, preview: tryOn) { words, start in
+            LookStudio(name: name, saved: current, hats: options, didSave: {
+                if visible, selection == model.visitSelection { didSave() }
+            }, preview: tryOn) { words, start in
                 guard selection == model.visitSelection,
                       let reply = await model.describe(words, agent: agent, from: start),
                       selection == model.visitSelection else { return nil }
                 return (reply.look, reply.note ?? "")
             } save: { expected, next in
                 guard let next else { return .failed("Choose a look first.") }
-                let result = await model.saveCreator(next, agent: agent, expected: expected, selection: selection)
-                if case .saved = result, visible, selection == model.visitSelection { didSave() }
-                return result
+                return await model.saveCreator(next, agent: agent, expected: expected, selection: selection)
             }
             .id(selection)
         }

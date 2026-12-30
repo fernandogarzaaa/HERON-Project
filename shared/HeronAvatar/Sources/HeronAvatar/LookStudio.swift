@@ -27,6 +27,7 @@ public struct LookStudio: View {
     private let saved: AgentLook
     private let hats: [CreatorHat]
     private let preview: (AgentLook) -> Void
+    private let didSave: @MainActor () -> Void
     private let describe: @MainActor (String, AgentLook) async -> (AgentLook, String)?
     private let save: @MainActor (AgentLook, AgentLook?) async -> CreatorSave
     private let canReset: Bool
@@ -36,7 +37,6 @@ public struct LookStudio: View {
     @State private var detail = false
     @State private var words = ""
     @State private var message = ""
-    private var saving: Bool { draft.saving }
     @State private var confirming = false
     @State private var wide = false
     @FocusState private var typing: Bool
@@ -44,7 +44,8 @@ public struct LookStudio: View {
     @ScaledMetric private var tile: CGFloat = 107
 
     public init(name: String, saved: AgentLook, hats: [CreatorHat] = AgentLook.hats.map { CreatorHat($0) },
-                canReset: Bool = false, preview: @escaping (AgentLook) -> Void = { _ in },
+                canReset: Bool = false, didSave: @escaping @MainActor () -> Void = {},
+                preview: @escaping (AgentLook) -> Void = { _ in },
                 describe: @escaping @MainActor (String, AgentLook) async -> (AgentLook, String)?,
                 save: @escaping @MainActor (AgentLook, AgentLook?) async -> CreatorSave) {
         self.name = name
@@ -52,12 +53,14 @@ public struct LookStudio: View {
         self.hats = hats
         self.canReset = canReset
         self.preview = preview
+        self.didSave = didSave
         self.describe = describe
         self.save = save
         _draft = State(initialValue: CreatorDraft(saved))
     }
 
     private var look: AgentLook { draft.look }
+    private var saving: Bool { draft.saving }
     private var selected: String { look[keyPath: part.field] }
     private var parts: [CreatorPart] { CreatorPart.available(look) }
     private var query: String { words.trimmingCharacters(in: .whitespacesAndNewlines) }
@@ -91,7 +94,7 @@ public struct LookStudio: View {
             if conflict { AccessibilityNotification.Announcement(conflictMessage).post() }
         }
         .onChange(of: saved) { _, next in
-            guard next != draft.saved else { return }
+            guard saving || next != draft.saved else { return }
             draft.receive(next)
             if !saving { message = "" }
         }
@@ -346,6 +349,7 @@ public struct LookStudio: View {
             switch draft.finishSave(result) {
             case .saved:
                 message = "Look saved."
+                didSave()
             case .changed:
                 message = draft.conflict ? "" : "The saved look changed. Review it before saving again."
             case .failed(let reason):
