@@ -282,8 +282,8 @@ final class ArtifactsTests: XCTestCase {
             """, baseURL: nil)
         let deadline = ContinuousClock.now + .seconds(10)
         try await Task.sleep(for: .seconds(2))
-        let ready = "document.readyState === 'complete' && document.getElementById('own')?.complete === true"
-        while try await view.evaluateJavaScript(ready) as? Bool != true {
+        let imageReady = "document.readyState === 'complete' && document.getElementById('own')?.complete === true"
+        while try await view.evaluateJavaScript(imageReady) as? Bool != true {
             guard ContinuousClock.now < deadline else {
                 XCTFail("The local page and its embedded picture did not finish loading")
                 break
