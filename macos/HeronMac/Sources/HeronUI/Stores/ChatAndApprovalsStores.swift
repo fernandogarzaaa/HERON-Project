@@ -172,6 +172,7 @@ public final class ChatStore {
     public private(set) var attachments: [SharedItem] = []
     /// Files being read now.
     public private(set) var readingAttachments = 0
+    @ObservationIgnored private var attachmentBatch = 0
     public private(set) var attachmentError: String?
     /// What the owner sent while Heron was replying and Heron has not read yet, oldest first.
     public private(set) var waiting: [WaitingMessage] = []
@@ -589,6 +590,7 @@ public final class ChatStore {
             projectError = projectProblem
             if !detail.busy { dropHeldEventsOfFinishedRun(in: id) }
             opened = (id, detail.title, detail.isTeam)
+            if currentSessionID != id || detail.isScheduledRun || readOnly == true { share([]) }
             currentSessionID = id
             chosenWork = nil
             currentRunID = nil
@@ -676,8 +678,7 @@ public final class ChatStore {
         readOnlyTranscript = false
         composerError = nil
         composer = ""
-        attachments = []
-        attachmentError = nil
+        share([])
     }
 
     // MARK: Attachments
@@ -699,22 +700,27 @@ public final class ChatStore {
     private func attach(_ read: () async throws -> [SharedItem]) async {
         guard !readOnlyTranscript else { return }
         attachmentError = nil
+        let batch = attachmentBatch
         readingAttachments += 1
-        defer { readingAttachments -= 1 }
+        defer { if batch == attachmentBatch { readingAttachments -= 1 } }
         do {
             let items = try await read()
+            guard batch == attachmentBatch else { return }
             guard attachments.count + items.count <= AttachmentReader.maxItems else {
                 attachmentError = "Share at most \(AttachmentReader.maxItems) things at a time."
                 return
             }
             attachments += items
         } catch {
+            guard batch == attachmentBatch else { return }
             attachmentError = describe(error)
         }
     }
 
     /// Puts `items` with the next message, in place of what was there.
     func share(_ items: [SharedItem]) {
+        attachmentBatch += 1
+        readingAttachments = 0
         attachments = items
         attachmentError = nil
     }

@@ -1593,12 +1593,27 @@ $('#v-chat').addEventListener('scroll', () => { following = nearEnd($('#v-chat')
 $('#latest').onclick = () => scroll(true);
 
 // A team works on without being watched: leaving its chat only closes this page's view of it.
-function leave() { if (busy && !team) return false; if (busy) { abortCtl?.abort(); abortCtl = null; setBusy(false); } team = null; renderTeam(); waits = []; renderWaits(); copy = null; renderCopy(); return true; }
+let chatRevision = 0, openingChat = false;
+function leave(next) {
+  if (busy && !team) return false;
+  chatRevision++; openingChat = false;
+  abortCtl?.abort(); abortCtl = null;
+  if (busy) setBusy(false);
+  if (current !== next) takeShares();
+  team = null; renderTeam(); waits = []; renderWaits(); copy = null; renderCopy(); return true;
+}
 async function openSession(id) {
-  if (!leave()) return;
-  show('chat'); current = id; workNext = null;
-  try { const s = await api('/sessions/' + id); if (current !== id) return; $('#borrowed').hidden = !s.borrowed;
-    if (s.team) { await loadTeam(id); setReadOnly(false); setTitle(s.title || 'Team'); $('#undo').hidden = false; renderHistory(s.messages); show('chat'); loadCopy(); if (s.busy) follow(id); refreshSessions(); document.body.classList.remove('nav-open'); return; }
+  if (!leave(id)) return;
+  const opening = chatRevision;
+  openingChat = true; current = id; workNext = null;
+  setTitle('Opening conversation…'); thread.replaceChildren(); $('#borrowed').hidden = true; show('chat');
+  try {
+    const s = await api('/sessions/' + id);
+    if (opening !== chatRevision) return;
+    if (s.team) await loadTeam(id);
+    if (opening !== chatRevision) return;
+    openingChat = false; $('#composer').hidden = $('#v-chat').hidden; $('#borrowed').hidden = !s.borrowed;
+    if (s.team) { setReadOnly(false); setTitle(s.title || 'Team'); $('#undo').hidden = false; renderHistory(s.messages); show('chat'); loadCopy(); if (s.busy) follow(id); refreshSessions(); document.body.classList.remove('nav-open'); return; }
     setTitle(s.title || 'Conversation'); $('#undo').hidden = false;
     for (const m of s.messages) if (m.role === 'user' && m.content?.startsWith('[shared job] ')) m.content = m.content.slice(13);
     // The brief Heron adds in front of a job is for the model; the job's own words are what the owner wants to read.
@@ -1608,14 +1623,17 @@ async function openSession(id) {
     // Heron is still replying here (the page was reloaded, or opened while a reply ran): show it, with Stop and anything it asks.
     if (s.busy && !readOnly) { rejoin(id); refreshSessions(); document.body.classList.remove('nav-open'); return; }
     if (s.interrupted && !readOnly) { const t = newTurn(); t.note('This reply was cut short.'); const b = el('button', 'btn quiet', 'Continue from here'); b.onclick = () => { t.el.remove(); send('Continue from where you left off.'); }; t.el.append(b); scroll(true); } }
-  catch (e) { current = null; setReadOnly(false); showEmpty(); }
+  catch (e) {
+    if (opening !== chatRevision) return;
+    startNew(); $('#hint').textContent = 'Could not open that conversation. ' + e.message; return;
+  }
   refreshSessions(); document.body.classList.remove('nav-open'); (readOnly ? $('#ro-new') : input).focus();
 }
 // A scheduled run's conversation can be read but not added to, as in the Mac app, so a message never mixes into the job's history.
 let readOnly = false;
 function setReadOnly(on) { readOnly = on; thread.classList.toggle('ro', on); $('#send').hidden = on; $('#hint').hidden = on; $('#ro').hidden = !on; offerWork(); if (on) takeShares(); }
 $('#ro-new').onclick = () => startNew();
-function startNew() { if (!leave()) return; current = null; workNext = null; setReadOnly(false); setTitle('New conversation'); takeShares(); $('#undo').hidden = true; show('chat'); showEmpty(); refreshSessions(); refreshState().catch(() => {}); document.body.classList.remove('nav-open'); input.focus(); }
+function startNew() { if (!leave()) return; current = null; workNext = null; setReadOnly(false); setTitle('New conversation'); $('#undo').hidden = true; show('chat'); showEmpty(); refreshSessions(); refreshState().catch(() => {}); document.body.classList.remove('nav-open'); input.focus(); }
 
 // ----- sending -----
 function setBusy(b) {
@@ -1627,10 +1645,12 @@ function setBusy(b) {
 }
 function thinking(label) { const t = el('div', 'thinking'); t.setAttribute('role', 'status'); t.append(el('i'), el('i'), el('i'), el('span', '', label || 'Thinking…')); return t; }
 async function send(text, shared = []) {
+  if (openingChat || readOnly) return;
+  const opening = chatRevision;
   if (copyNext.on && !current || workNext) try { if (!current && copyNext.on) await startCopy(text); if (workNext) await startWork(); } catch (e) { input.value = text; grow(); shares = shared; renderShares(); $('#hint').textContent = e.message; return; }
   addUser([text, shared.map(s => `[Shared: ${s.name}]`).join('\n')].filter(Boolean).join('\n\n'));
   await watch(signal => fetch('/api/chat', { method: 'POST', signal, headers: { 'content-type': 'application/json', 'x-heron-token': token || '' }, body: JSON.stringify({ session_id: current, message: text, attachments: shared }) })
-    .then(r => { if (!r.ok) { shares = shared; renderShares(); } return r; }));
+    .then(r => { if (!r.ok && opening === chatRevision) { shares = shared; renderShares(); } return r; }));
 }
 
 // ----- messages sent while Heron is still replying -----
@@ -1708,7 +1728,7 @@ function workFields(d, bots) {
 // What was chosen before a conversation has its first message.
 let workNext = null;
 // Each bot of a team has its own choice, and a scheduled run's conversation can only be read.
-function offerWork() { $('#work').hidden = $('#v-chat').hidden || !!team || readOnly; }
+function offerWork() { $('#work').hidden = openingChat || $('#v-chat').hidden || !!team || readOnly; }
 const checked = r => ({ passed: `Checked: ${r.command} passed.`, failed: `Not done yet: ${r.command} failed.`, not_run: `Not checked: ${r.command} was not run.` })[r.outcome];
 $('#work').onclick = async () => {
   const id = current, s = sheet('How this conversation works', 'Claude Code and Codex lead with their own way of working. They use Heron’s tools, so your permissions and approvals stay the same.');
@@ -1778,7 +1798,7 @@ function renderCopy() {
 }
 
 // ----- sharing pictures, recordings and text with a message -----
-let shares = [];
+let shares = [], shareBatch = 0;
 const MAX_SHARES = 6, MAX_SHARE_BYTES = 15 * 1024 * 1024;
 function renderShares() { $('#shares').replaceChildren(...shares.map(s => { const c = el('span'), x = el('button', '', '✕'); x.type = 'button'; x.setAttribute('aria-label', 'Remove ' + s.name); x.onclick = () => { shares = shares.filter(o => o !== s); renderShares(); input.focus(); }; c.append(el('b', '', s.name), x); return c; })); offerAdd(); if (busy && !team && shares.length) $('#hint').textContent = FILES_WAIT; }
 const base64 = blob => new Promise((ok, no) => { const r = new FileReader(); r.onload = () => ok(r.result.slice(r.result.indexOf(',') + 1)); r.onerror = () => no(new Error('The file could not be read.')); r.readAsDataURL(blob); });
@@ -1787,14 +1807,17 @@ async function smaller(file) { let img; try { img = await createImageBitmap(file
   const k = Math.min(1, 2048 / Math.max(img.width, img.height)), c = el('canvas'); c.width = Math.max(1, Math.round(img.width * k)); c.height = Math.max(1, Math.round(img.height * k));
   const g = c.getContext('2d'); g.fillStyle = '#fff'; g.fillRect(0, 0, c.width, c.height); g.drawImage(img, 0, 0, c.width, c.height); return new Promise((ok, no) => c.toBlob(b => b ? ok(b) : no(new Error(`Heron can't open ${file.name}.`)), 'image/jpeg', .85)); }
 async function share(files) {
-  const hint = $('#hint');
+  if (openingChat || readOnly) return;
+  const hint = $('#hint'), batch = shareBatch;
   try { for (const f of files) {
     if (shares.length >= MAX_SHARES) throw new Error(`Share at most ${MAX_SHARES} things at a time.`);
     const picture = f.type.startsWith('image/') && f.type !== 'image/svg+xml';
     if (!picture && f.size > MAX_SHARE_BYTES) throw new Error(`${f.name} is too large to share.`);
-    const data = await base64(picture ? await smaller(f) : f); if (!data) throw new Error(`${f.name} is empty.`);
+    const data = await base64(picture ? await smaller(f) : f);
+    if (batch !== shareBatch) return;
+    if (!data) throw new Error(`${f.name} is empty.`);
     shares.push({ name: f.name || 'Pasted picture', data }); renderShares(); } }
-  catch (e) { hint.textContent = e.message; }
+  catch (e) { if (batch !== shareBatch) return; hint.textContent = e.message; }
   input.focus();
 }
 $('#attach').onclick = () => $('#files').click();
@@ -1803,7 +1826,7 @@ $('#composer').addEventListener('dragover', e => { if (e.dataTransfer.types.incl
 $('#composer').addEventListener('dragleave', () => $('#composer').classList.remove('drop'));
 $('#composer').addEventListener('drop', e => { $('#composer').classList.remove('drop'); if (e.dataTransfer.files.length) { e.preventDefault(); if (!readOnly) share([...e.dataTransfer.files]); } });
 input.addEventListener('paste', e => { if (e.clipboardData.files.length) { e.preventDefault(); share([...e.clipboardData.files]); } });
-const takeShares = () => { const taken = shares; shares = []; renderShares(); return taken; };
+const takeShares = () => { const taken = shares; shareBatch++; shares = []; renderShares(); return taken; };
 // Joins the run a team is already on, from now on.
 const follow = id => watch(signal => fetch('/api/events', { signal, headers: { 'x-heron-token': token || '' } }), id);
 // The same for one ordinary conversation whose reply is already under way.
@@ -1822,14 +1845,27 @@ async function showRiskNotice(turn) {
 // Shows one run as it streams. `only`: the stream carries every conversation, and this one is meant.
 // `next`: the same, for the reply to a message that waited in that conversation.
 async function watch(open, only, next, joined) {
+  const opening = chatRevision;
   let turn = newTurn(); const waiting = thinking(); turn.el.append(waiting); scroll(true); setBusy(true);
   const requestCtl = new AbortController(); abortCtl = requestCtl; let finished = false, answered = false, stopped = false, begun = !next || !!joined, seq = 0, dropped = false; const asked = new Set();
   try {
     const res = await open(requestCtl.signal);
     // It may have ended between reading the conversation and listening to it.
-    if (only && !(await loadTeam(only, true))?.busy) { requestCtl.abort(); waiting.remove(); if (abortCtl === requestCtl) { abortCtl = null; setBusy(false); } renderHistory((await api('/sessions/' + only)).messages); return; }
-    if (only) { const m = team.members[team.turn]; if (m) { m.state = 'working'; if (team.turn_text) turn.text(team.turn_text, true); $('span', waiting).textContent = `${m.name} is working…`; renderTeam(); }
-      for (const a of (await api('/approvals/live')).filter(a => a.session_id === only)) { asked.add(a.id); waiting.remove(); turn.ask(a); teamWaits(a.bot, true); } }
+    if (opening !== chatRevision) return;
+    if (only) {
+      const live = await loadTeam(only, true);
+      if (opening !== chatRevision) return;
+      if (!live?.busy) {
+        const s = await api('/sessions/' + only);
+        if (opening !== chatRevision) return;
+        requestCtl.abort(); waiting.remove();
+        if (abortCtl === requestCtl) { abortCtl = null; setBusy(false); renderHistory(s.messages); }
+        return;
+      }
+      const m = team.members[team.turn]; if (m) { m.state = 'working'; if (team.turn_text) turn.text(team.turn_text, true); $('span', waiting).textContent = `${m.name} is working…`; renderTeam(); }
+      const approvals = await api('/approvals/live');
+      if (opening !== chatRevision) return;
+      for (const a of approvals.filter(a => a.session_id === only)) { asked.add(a.id); waiting.remove(); turn.ask(a); teamWaits(a.bot, true); } }
     if (!res.ok) { const d = await res.json().catch(() => ({})); if (d.error === 'risk_notice_not_accepted') { waiting.remove(); turn.done(); await showRiskNotice(turn); finished = true; throw Object.assign(new Error(''), { name: 'AbortError' }); } throw new Error(d.message || d.error || `Request failed (${res.status})`); }
     // Joining a reply that is under way: it may have ended meanwhile, and what it asked before is shown again.
     if (joined) { const s = await api('/sessions/' + next); if (!s.busy) { requestCtl.abort(); waiting.remove(); turn.el.remove(); if (abortCtl === requestCtl) { abortCtl = null; setBusy(false); } if (current === next) renderHistory(s.messages); return; }
@@ -1837,7 +1873,9 @@ async function watch(open, only, next, joined) {
     const reader = res.body.getReader(), dec = new TextDecoder(); let buf = '';
     const maxSseFrameChars = 4 * 1024 * 1024;
     for (;;) {
-      const { done, value } = await reader.read(); if (done) break;
+      const { done, value } = await reader.read();
+      if (opening !== chatRevision) return;
+      if (done) break;
       buf += dec.decode(value, { stream: true }); let i;
       while ((i = buf.indexOf('\n\n')) >= 0) {
         // Reject oversized frames rather than keeping an arbitrary amount
@@ -1885,12 +1923,13 @@ async function watch(open, only, next, joined) {
     // Also abort the underlying fetch on parse/size failures, so the
     // server's response-owned drop guard cancels the abandoned run.
     requestCtl.abort();
+    if (opening !== chatRevision) return;
     turn.done(); if (e.name !== 'AbortError') turn.fail(e.message);
   }
   waiting.remove();
   if (team && abortCtl === requestCtl) { await loadTeam(current);
     // The turn that was under way when this page joined was shown in part.
-    if (only && answered && current === only) await api('/sessions/' + only).then(s => { if (current === only) renderHistory(s.messages); }, () => {}); }
+    if (only && answered && opening === chatRevision) await api('/sessions/' + only).then(s => { if (opening === chatRevision && abortCtl === requestCtl) renderHistory(s.messages); }, () => {}); }
   // An old stream can remain open after its "done" event while a newer
   // turn is already running. Its late EOF/error must not clear the newer
   // turn's busy state, steal focus or abort its controller.
@@ -1899,7 +1938,9 @@ async function watch(open, only, next, joined) {
     setBusy(false); refreshState().catch(() => {}); input.focus();
     if (!turn.el.childElementCount) turn.el.remove();
     // The stream ended but the reply may not have: listen again while Heron is still at it, otherwise show what it wrote.
-    if (dropped && current && !team) { const id = current, s = await api('/sessions/' + id).catch(() => null); turn.done();
+    if (dropped && current && !team) { const id = current, s = await api('/sessions/' + id).catch(() => null);
+      if (opening !== chatRevision) return;
+      turn.done();
       if (s && current === id && s.busy && rejoins++ < 5) return rejoin(id);
       if (s && current === id && !s.busy) { rejoins = 0; renderHistory(s.messages); await loadWaits(); await loadCopy(); return; }
       newTurn().note('The connection to Heron closed before the reply finished.'); }
@@ -1911,7 +1952,7 @@ async function watch(open, only, next, joined) {
 }
 async function stop() { if (current) await api('/cancel', { method: 'POST', body: { session_id: current } }).catch(() => {}); else abortCtl?.abort(); }
 function grow() { input.style.height = 'auto'; input.style.height = Math.min(input.scrollHeight + 2, innerHeight * .38) + 'px'; }
-$('#send').onsubmit = e => { e.preventDefault(); if (busy) return stop(); const t = input.value.trim(); if (!t && !shares.length) return; input.value = ''; grow(); send(t, takeShares()); };
+$('#send').onsubmit = e => { e.preventDefault(); if (openingChat || readOnly) return; if (busy) return stop(); const t = input.value.trim(); if (!t && !shares.length) return; input.value = ''; grow(); send(t, takeShares()); };
 input.addEventListener('keydown', e => { if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) { e.preventDefault(); if (busy && team && (input.value.trim() || shares.length)) tellTeam(); else if (busy && !team) add('now'); else if (!busy) $('#send').requestSubmit(); } });
 input.addEventListener('input', () => { grow(); offerAdd(); });
 document.addEventListener('keydown', e => { if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'n' && !e.shiftKey) { e.preventDefault(); startNew(); } if (e.key === 'Escape') { if (document.body.classList.contains('nav-open')) document.body.classList.remove('nav-open'); else if (busy) stop(); } });
@@ -1976,7 +2017,7 @@ function show(name) {
   const order = [...document.querySelectorAll('nav button')], was = order.findIndex(b => b.getAttribute('aria-current')), to = order.findIndex(b => b.dataset.view === section);
   $('main').style.setProperty('--from', to < was ? '-8px' : '8px');
   order.forEach(b => b.dataset.view === section ? b.setAttribute('aria-current', 'page') : b.removeAttribute('aria-current'));
-  $('#composer').hidden = name !== 'chat'; $('#modes').hidden = name !== 'chat'; $('#undo').hidden = name !== 'chat' || !current; offerWork();
+  $('#composer').hidden = name !== 'chat' || openingChat; $('#modes').hidden = name !== 'chat'; $('#undo').hidden = name !== 'chat' || !current || openingChat; offerWork();
   $('#title').textContent = name === 'chat' ? curTitle : '';
   document.body.classList.remove('nav-open'); loaders[name]?.().catch(e => alert(e.message));
 }
@@ -1989,7 +2030,7 @@ const blank = (list, text) => { const li = el('li', 'blank', text); list.append(
 
 // ----- the team in a team chat -----
 const roleNames = r => r.join(' and ');
-async function loadTeam(id, from) { try { const joined = team?.joined; const t = await api('/teams/' + id); if (current !== id) return null; team = t; if (from) team.joined = t.seq; else team.joined = joined; } catch (e) { return null; } renderTeam(); return team; }
+async function loadTeam(id, from) { try { const joined = team?.joined, opening = chatRevision; const t = await api('/teams/' + id); if (current !== id || opening !== chatRevision) return null; team = t; if (from) team.joined = t.seq; else team.joined = joined; } catch (e) { return null; } renderTeam(); return team; }
 function renderTeam() {
   const box = $('#team'); box.hidden = !team; box.replaceChildren(); composerName(); if (!team) return;
   const wrap = el('div', 'team'), bots = el('ul', 'bots'); bots.setAttribute('aria-label', 'The team');
@@ -2005,9 +2046,9 @@ function renderTeam() {
 function teamTurn(ev) { if (!team) return; team.busy = true; for (const m of team.members) { m.state = m.name === ev.bot ? 'working' : null; if (m.name === ev.bot) { m.model = ev.model; m.account = ev.account; } } renderTeam(); }
 function teamWaits(bot, on) { if (!team) return; for (const m of team.members) if (m.state) m.state = on && (!bot || m.name === bot) ? 'waiting' : 'working'; renderTeam(); }
 // The answer to this request is the run already on screen, so only its start is read.
-async function tellTeam() { const text = input.value.trim(), shared = takeShares(); input.value = ''; grow(); const ctl = new AbortController();
+async function tellTeam() { const opening = chatRevision, text = input.value.trim(), shared = takeShares(); input.value = ''; grow(); const ctl = new AbortController();
   try { const r = await fetch('/api/chat', { method: 'POST', signal: ctl.signal, headers: { 'content-type': 'application/json', 'x-heron-token': token || '' }, body: JSON.stringify({ session_id: current, message: text, attachments: shared }) }); if (!r.ok) throw new Error((await r.json().catch(() => ({}))).error || 'The message was not sent.'); }
-  catch (e) { input.value = text; shares = shared; renderShares(); $('#hint').textContent = e.message; } ctl.abort(); }
+  catch (e) { if (opening === chatRevision) { input.value = text; shares = shared; renderShares(); $('#hint').textContent = e.message; } } ctl.abort(); }
 
 // ----- jobs -----
 // A step names a value as [[value]].
