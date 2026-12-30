@@ -231,6 +231,49 @@ async fn mac_library_finds_deep_folders_filenames_code_and_file_contents_without
 }
 
 #[tokio::test]
+async fn mac_library_separates_readable_documents_from_locked_and_image_only_files() {
+    let h = harness(scripted(vec![]), true, |_| {}).await;
+    let root = mac(&h);
+    let samples = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/documents");
+    for file in [
+        "manual.pdf", "lease.docx", "lease.odt", "plan.pptx", "budget.xls", "budget.xlsx",
+        "budget.ods", "scan.pdf", "locked.pdf",
+    ] {
+        std::fs::copy(samples.join(file), root.join(file)).unwrap();
+    }
+    std::fs::write(root.join("sales.tsv"), "Item\tUnits\nClementines\t10\n").unwrap();
+    std::fs::write(root.join("agenda.html"), "<p>Plenary meeting</p><script>concealedKeyword()</script>").unwrap();
+    let report = finish(&h, "enable").await;
+    assert_eq!(report["state"], "partial", "{report}");
+    assert_eq!(report["files"], 11);
+    assert_eq!(report["content"], 9);
+    assert_eq!(report["unreadable"], 1);
+    for (query, expected) in [
+        ("eight seconds", vec!["manual.pdf"]),
+        ("deposit", vec!["lease.docx", "lease.odt"]),
+        ("boiler", vec!["budget.ods", "budget.xls", "budget.xlsx"]),
+        ("willow", vec!["plan.pptx"]),
+        ("clementines", vec!["sales.tsv"]),
+        ("plenary", vec!["agenda.html"]),
+        ("concealedKeyword", vec![]),
+        ("scan.pdf", vec!["scan.pdf"]),
+        ("locked.pdf", vec!["locked.pdf"]),
+    ] {
+        let hits = find(&h, query, "mac").await;
+        let mut files: Vec<_> = hits.iter().map(|hit| hit["title"].as_str().unwrap()).collect();
+        files.sort_unstable();
+        assert_eq!(files, expected, "{query}");
+    }
+
+    std::fs::remove_file(root.join("locked.pdf")).unwrap();
+    let recovered = finish(&h, "refresh").await;
+    assert_eq!(recovered["state"], "complete", "{recovered}");
+    assert_eq!(recovered["files"], 10);
+    assert_eq!(recovered["content"], 9);
+    assert!(find(&h, "locked.pdf", "mac").await.is_empty());
+}
+
+#[tokio::test]
 async fn mac_library_keeps_results_across_batches_and_drops_replaced_files() {
     use std::time::Instant;
 

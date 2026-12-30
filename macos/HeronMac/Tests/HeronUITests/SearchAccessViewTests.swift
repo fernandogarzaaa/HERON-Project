@@ -26,6 +26,35 @@ final class SearchAccessViewTests: XCTestCase {
         return data
     }
 
+    func testSessionLinksFromConnectionsWaitUntilTheMainPageCanBeShown() async throws {
+        let client = PreviewCoreClient()
+        try await client.acceptRiskNotice(version: 3)
+        let model = AppModel(client: client, preferences: DisplayPreferences(defaults: TestDefaults.make()), userFirstName: "Sam")
+        model.firstRun.step = .next
+        model.selection = .today
+        TourLink.settings(.connections).open(on: model, settings: {}, window: { _ in XCTFail("Opened main") })
+        XCTAssertEqual(model.settingsTab, .connections)
+        XCTAssertTrue(model.showsSetup)
+        var windows: [String] = []
+        func openSessions() {
+            SettingsMainAction.sessions.perform(on: model, existing: { nil }) { windows.append($0) }
+        }
+        openSessions()
+        XCTAssertTrue(windows.isEmpty)
+        XCTAssertTrue(model.showsSetup)
+        XCTAssertEqual(model.selection, .today)
+        await model.finishFirstRun(opening: .chat)
+        await model.recap.openNow()
+        XCTAssertTrue(model.recap.isOpen)
+        openSessions()
+        XCTAssertTrue(windows.isEmpty)
+        XCTAssertEqual(model.selection, .chat)
+        await model.recap.close()
+        openSessions()
+        XCTAssertEqual(windows, ["main"])
+        XCTAssertEqual(model.selection, .sessions)
+    }
+
     func testShowingTheControlsDoesNotEnableSearchOrStartAnAppLookup() async throws {
         let client = PreviewCoreClient()
         let model = AppModel(client: client, preferences: DisplayPreferences(defaults: TestDefaults.make()), userFirstName: "Sam")

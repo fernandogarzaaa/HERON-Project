@@ -160,6 +160,20 @@ final class FeatureTourTests: XCTestCase {
         XCTAssertEqual(tour.page(.permissions).readings.map(\.value), ["Read only", "Off"])
     }
 
+    func testAppTourCountsSavedConnectionsEvenWhenThePluginSearchHidesThem() async throws {
+        let client = PreviewCoreClient()
+        let model = makeModel(client)
+        _ = try await client.plugins(.appLookups("notion", true))
+        await model.plugins.load()
+        model.plugins.search = "unrelated"
+        XCTAssertTrue(model.plugins.connected.isEmpty)
+        let requests = client.pluginsRequests
+        let page = FeatureTour(model: model).page(.apps)
+        XCTAssertEqual(page.readings.map(\.value), ["1", "1"])
+        XCTAssertEqual(model.plugins.search, "unrelated")
+        XCTAssertEqual(client.pluginsRequests, requests)
+    }
+
     func testTheTourDistinguishesLocalSearchFromTheProfileWithoutStartingAScan() async throws {
         let client = PreviewCoreClient()
         let model = makeModel(client)

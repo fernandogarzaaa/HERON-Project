@@ -37,6 +37,8 @@ final class FirstRunGuideTests: XCTestCase {
 
     func testSettingsRestoresTheMainSceneAtTheRequestedDestination() async throws {
         let (model, client, _) = try await makeModel()
+        await model.finishFirstRun(opening: .chat)
+        XCTAssertFalse(model.showsSetup)
         let other = try await client.addAgent(name: "Mango")
         model.chat.select(other)
         model.selection = .inbox

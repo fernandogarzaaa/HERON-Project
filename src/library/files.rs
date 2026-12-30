@@ -103,15 +103,18 @@ pub(super) fn roots(cfg: &Config) -> Roots {
 
 #[cfg(target_os = "macos")]
 fn mac_roots(cfg: &Config) -> Roots {
-    use std::os::unix::fs::MetadataExt;
-    let mut result = Roots::default();
     let Ok(mounts) = Mounts::snapshot() else {
-        result.unavailable = 1;
-        return result;
+        return Roots { unavailable: 1, ..Roots::default() };
     };
-    result.mounts = mounts;
+    discover_mac(cfg, mounts, dirs::home_dir(), Path::new("/"))
+}
+
+#[cfg(target_os = "macos")]
+fn discover_mac(cfg: &Config, mounts: Mounts, home: Option<PathBuf>, disk: &Path) -> Roots {
+    use std::os::unix::fs::MetadataExt;
+    let mut result = Roots { mounts, ..Roots::default() };
     let mut candidates = Vec::new();
-    if let Some(home) = dirs::home_dir() {
+    if let Some(home) = home {
         if result.mounts.local(&home) && fs::symlink_metadata(&home).is_ok_and(|meta| meta.is_dir()) {
             'cloud: for suffix in ["Library/CloudStorage", "Library/Mobile Documents/com~apple~CloudDocs"] {
                 let mut path = home.clone();
@@ -134,8 +137,8 @@ fn mac_roots(cfg: &Config) -> Roots {
         }
         candidates.push(home);
     }
-    candidates.push(Path::new("/Users").join("Shared"));
-    if let Ok(entries) = fs::read_dir("/") {
+    candidates.push(disk.join("Users/Shared"));
+    if let Ok(entries) = fs::read_dir(disk) {
         for item in entries {
             let Ok(entry) = item else {
                 result.unavailable += 1;
@@ -175,8 +178,9 @@ fn mac_roots(cfg: &Config) -> Roots {
     } else {
         result.unavailable += 1;
     }
+    let volumes = disk.join("Volumes");
     for (path, local) in &result.mounts.0 {
-        if *local && path.parent() == Some(Path::new("/Volumes")) {
+        if *local && path.parent() == Some(volumes.as_path()) {
             candidates.push(path.clone());
         }
     }
@@ -640,6 +644,54 @@ mod tests {
         fs::hard_link(&path, cfg.home.join("copy.txt")).unwrap();
         assert!(cached(&root, &path, &cfg).is_none());
         assert!(entry.read().is_err());
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn mac_library_reports_an_unavailable_home_even_when_shared_files_are_readable() {
+        let (_dir, cfg, disk) = fixture();
+        let shared = disk.join("Users/Shared");
+        let home = disk.join("Users/Owner");
+        let alias = disk.join("Users/Linked");
+        let network = disk.join("Users/Remote");
+        for dir in [&shared, &home, &network] {
+            fs::create_dir_all(dir).unwrap();
+        }
+        std::os::unix::fs::symlink(&home, &alias).unwrap();
+        let discover = |owner| {
+            let mounts = Mounts(HashMap::from([(network.clone(), false)]));
+            discover_mac(&cfg, mounts, owner, &disk)
+        };
+        let ready = discover(Some(home.clone()));
+        assert_eq!(ready.unavailable, 0);
+        assert!(ready.dirs.contains(&home) && ready.dirs.contains(&shared));
+        for owner in [None, Some(alias), Some(network.clone()), Some(disk.join("Users/Missing"))] {
+            let partial = discover(owner.clone());
+            assert_eq!(partial.dirs.as_slice(), std::slice::from_ref(&shared));
+            assert_eq!(partial.unavailable, 1, "{owner:?}");
+        }
+    }
+
+    #[test]
+    fn mac_library_indexes_synced_project_folders_without_including_nested_private_stores() {
+        let (_dir, cfg, home) = fixture();
+        for suffix in ["Library/CloudStorage", "Library/Mobile Documents/com~apple~CloudDocs"] {
+            let root = home.join(suffix);
+            let invoice = root.join("Work/Accounts/Invoice.txt");
+            let private = root.join("Work/Library/Accounts/Data.txt");
+            for file in [&invoice, &private] {
+                fs::create_dir_all(file.parent().unwrap()).unwrap();
+                fs::write(file, "Receipt").unwrap();
+            }
+            let files: Vec<_> = walk(&root, &cfg)
+                .filter_map(|entry| entry.unwrap())
+                .filter(|entry| entry.mode == Mode::Content)
+                .map(|entry| entry.name)
+                .collect();
+            assert_eq!(files, ["Invoice.txt"], "{suffix}");
+            assert!(cached(&root, &invoice, &cfg).is_some());
+            assert!(cached(&root, &private, &cfg).is_none());
+        }
     }
 
     #[test]
