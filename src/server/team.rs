@@ -287,8 +287,10 @@ async fn run(st: Arc<super::ServerState>, chat: String, run_id: String, away: Op
     let frame = crate::agent::RunFrame::new(crate::agent::turn_run_id(&run_id), folder, st.app.store.clone(), sink.clone());
     st.app.snapshot_run(&run_id).await;
     // The whole team's work is one run, filed under the chat the owner sees.
-    let _ = crate::runs::identify(&st.app.store, &crate::agent::turn_run_id(&run_id), &chat);
-    let turns = crate::agent::in_run(frame, turns_through_sleep(&st, &chat, &run_id, &sink, away));
+    let turns = crate::agent::in_run(frame, async {
+        let _ = crate::runs::identify(&st.app.store, &crate::agent::turn_run_id(&run_id), &chat);
+        turns_through_sleep(&st, &chat, &run_id, &sink, away).await
+    });
     let outcome = std::panic::AssertUnwindSafe(turns).catch_unwind().await.unwrap_or_else(|_| Err(anyhow::anyhow!("Heron hit an internal error while the team was working. Write a message to let it go on.")));
     // On success the run is already freed, under the lock that owner messages take.
     if outcome.is_err() {

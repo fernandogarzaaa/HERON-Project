@@ -25,7 +25,7 @@ pub(crate) fn for_session(store: &Store, session: &str) -> Result<Value> {
     let current = active_copy(store, session)?;
     ensure!(copy.session_id == current.session_id && copy.project == current.project && copy.branch == current.branch,
             "The active copy changed. Refresh to try again.");
-    let local_head = current.head().ok().and_then(|s| sha(&Value::String(s)));
+    let local_head = current.checked_out_head();
     Ok(json!({"local_head":local_head, "pull":pull}))
 }
 
