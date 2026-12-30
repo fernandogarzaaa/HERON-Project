@@ -23,7 +23,7 @@ async fn project_copy_commit_is_recorded_once_and_never_backfilled() {
     let project = dir.path().join("project");
     let now = crate::util::now_ts();
     checkout(&project, now - 60);
-    let model = ScriptedLlm::new(vec![Message::assistant("Done."); 6]);
+    let model = ScriptedLlm::new(vec![Message::assistant("Done."); 7]);
     let (mut agent, _) = agent_with(model, Mode::Ask, Arc::new(DenyAll), dir.path());
     Arc::make_mut(&mut agent.cfg).agent.copies_dir = dir.path().join("copies").display().to_string();
     let mut session = Session::create(&agent.store, "review").unwrap();
@@ -45,6 +45,9 @@ async fn project_copy_commit_is_recorded_once_and_never_backfilled() {
     agent.store.kv_set("trace:job:old", &serde_json::to_string(&legacy).unwrap()).unwrap();
     in_run(frame("job:old"), agent.run_turn(&mut session, "Resume old work", &null_sink())).await.unwrap();
     assert_eq!(recorded("job:old"), Value::Null);
+    crate::runs::begin(&agent.store, "job:without-trace").unwrap();
+    in_run(frame("job:without-trace"), agent.run_turn(&mut session, "Missing history", &null_sink())).await.unwrap();
+    assert_eq!(recorded("job:without-trace"), Value::Null);
     let other = RunFrame::new("job:other".into(), agent.workspace.clone(), agent.store.clone(), null_sink());
     in_run(other, agent.run_turn(&mut session, "Other folder", &null_sink())).await.unwrap();
     assert_eq!(recorded("job:other"), Value::Null);

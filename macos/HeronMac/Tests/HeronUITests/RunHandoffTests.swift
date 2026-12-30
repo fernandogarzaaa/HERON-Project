@@ -381,6 +381,34 @@ final class RunHandoffTests: XCTestCase {
         XCTAssertTrue(updated.contains("More may be waiting"))
     }
 
+    func testRefreshRejectsAReplacementRecordingWithTheSameRunAndSessionIDs() async throws {
+        let config = URLSessionConfiguration.ephemeral
+        config.protocolClasses = [ResumeOnApproval.self]
+        let session = URLSession(configuration: config)
+        defer { session.invalidateAndCancel() }
+        let endpoint = CoreEndpoint(port: 9, token: "fixture", backgroundOwner: true, version: "preview")
+        let client = CoreClient(endpoint: endpoint, session: session)
+        var selected = sample().run
+        selected.steps[0].id = "\(selected.id):start"
+        selected.steps[0].kind = "run_started"
+        selected.steps[0].input = .object(["original_commit": .string(String(repeating: "a", count: 40))])
+        var changedCommit = selected
+        changedCommit.steps[0].input = .object(["original_commit": .string(String(repeating: "b", count: 40))])
+        var changedStart = selected
+        changedStart.startedMs += 1
+        changedStart.steps[0].startedMs = changedStart.startedMs
+        for replacement in [changedCommit, changedStart] {
+            let data = try JSONEncoder().encode(replacement)
+            ResumeOnApproval.replies.withLock { $0 = .init(original: data, resumed: data) }
+            do {
+                _ = try await RunHandoff.load(selected, client: client)
+                XCTFail("A different recording replaced the run selected for handoff.")
+            } catch CoreError.failed(let message) {
+                XCTAssertTrue(message.contains("selected run changed"))
+            }
+        }
+    }
+
     func testOriginalCopyCommitSurvivesLaterChangesAndIsShortenedForSharing() throws {
         let current = String(repeating: "a", count: 40)
         let source = sample(local: current)
