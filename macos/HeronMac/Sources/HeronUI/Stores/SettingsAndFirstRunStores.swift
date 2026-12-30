@@ -184,7 +184,9 @@ public final class SettingsStore {
     /// What the user asked to disconnect, a source or one account; the confirm sheet shows while it is set.
     public private(set) var pendingDisconnect: PendingDisconnect?
     /// Google and Microsoft (`GET /api/oauth`): each provider with its accounts. One sign-in connects Email and Calendar, read-only.
-    public private(set) var oauthProviders: [OAuthProviderStatus] = []
+    private var cachedOAuthProviders: [OAuthProviderStatus] = []
+    private(set) var oauthStatusUnavailable = false
+    public var oauthProviders: [OAuthProviderStatus] { oauthStatusUnavailable ? [] : cachedOAuthProviders }
     @ObservationIgnored private var accountRevision = 0
     /// The one sign-in that is waiting for the browser, across every provider. Nil when none is.
     public private(set) var signingIn: SigningIn?
@@ -623,17 +625,27 @@ public final class SettingsStore {
         accountRevision &+= 1
         let revision = accountRevision
         if let (provider, id) = account,
-           let p = oauthProviders.firstIndex(where: { $0.provider == provider }),
-           let a = oauthProviders[p].accounts.firstIndex(where: { $0.id == id }) {
-            oauthProviders[p].accounts[a].mailProgress = nil
+           let p = cachedOAuthProviders.firstIndex(where: { $0.provider == provider }),
+           let a = cachedOAuthProviders[p].accounts.firstIndex(where: { $0.id == id }) {
+            cachedOAuthProviders[p].accounts[a].mailProgress = nil
         }
         do {
             let providers = try await client.oauthProviders()
-            if accountRevision == revision { oauthProviders = providers }
+            guard accountRevision == revision, !Task.isCancelled else { return }
+            cachedOAuthProviders = providers
+            oauthStatusUnavailable = false
         } catch {
-            guard accountRevision == revision, !Task.isCancelled, let (provider, id) = account else { return }
-            let key = provider.accountKey(id)
-            if sourceErrors[key] == nil { sourceErrors[key] = describe(error) }
+            guard accountRevision == revision, !Task.isCancelled else { return }
+            if let (provider, id) = account {
+                let key = provider.accountKey(id)
+                if sourceErrors[key] == nil { sourceErrors[key] = describe(error) }
+                return
+            }
+            oauthStatusUnavailable = true
+        }
+        if case let .account(provider, previous) = pendingDisconnect,
+           !canDisconnect(previous, of: provider) {
+            pendingDisconnect = nil
         }
     }
 
@@ -655,8 +667,12 @@ public final class SettingsStore {
     // MARK: Sign in with Google or Microsoft
 
     /// The provider's state, or "unknown, so try it" when the core didn't list it: no accounts, a configured client, five at most.
+    func hasOAuthStatus(_ provider: OAuthProviderID) -> Bool {
+        oauthProviders.contains { $0.provider == provider }
+    }
+
     public func provider(_ provider: OAuthProviderID) -> OAuthProviderStatus {
-        oauthProviders.first { $0.provider == provider }
+        cachedOAuthProviders.first { $0.provider == provider }
             ?? OAuthProviderStatus(provider: provider, clientConfigured: true, readOnly: true, connected: false,
                                    maxAccounts: defaultMaxOAuthAccounts, upgradePending: false, accounts: [])
     }
@@ -683,6 +699,7 @@ public final class SettingsStore {
     /// Returns the running task so a caller (or a test) can wait for it. Only one sign-in runs at a time.
     @discardableResult
     public func beginSignIn(_ provider: OAuthProviderID, accountID: String? = nil, open: @escaping @MainActor (URL) -> Bool) -> Task<Void, Never> {
+        guard hasOAuthStatus(provider) else { return Task {} }
         cancelSignIn()
         let task = Task { await signIn(provider, accountID: accountID, open: open) }
         signInTask = task
@@ -699,6 +716,7 @@ public final class SettingsStore {
     }
 
     private func signIn(_ provider: OAuthProviderID, accountID: String?, open: @MainActor (URL) -> Bool) async {
+        guard !Task.isCancelled, hasOAuthStatus(provider) else { return }
         let line = provider.rawValue
         sourceErrors[line] = nil
         for key in accountNotices.keys where key.hasPrefix(line + ":") { accountNotices[key] = nil }
@@ -777,7 +795,7 @@ public final class SettingsStore {
     /// Disconnect one account: asks first, like every source. A signed-out account can be disconnected too.
     public func refreshAccount(_ account: OAuthAccount, of provider: OAuthProviderID) async {
         let key = provider.accountKey(account.id)
-        guard accounts(provider).contains(where: { $0.id == account.id && $0.connected && !$0.needsSignIn }),
+        guard hasOAuthStatus(provider), accounts(provider).contains(where: { $0.id == account.id && $0.connected && !$0.needsSignIn }),
               !busySources.contains(key), syncingAccounts.insert(key).inserted else { return }
         defer { syncingAccounts.remove(key) }
         sourceErrors[key] = nil
@@ -801,12 +819,16 @@ public final class SettingsStore {
                   let p = oauthProviders.firstIndex(where: { $0.provider == provider }),
                   let a = oauthProviders[p].accounts.firstIndex(where: { $0.id == account.id }),
                   let row = latest.first(where: { $0.provider == provider })?.accounts.first(where: { $0.id == account.id }) else { return }
-            oauthProviders[p].accounts[a].mailProgress = row.mailProgress
+            cachedOAuthProviders[p].accounts[a].mailProgress = row.mailProgress
         }
     }
 
+    private func canDisconnect(_ account: OAuthAccount, of provider: OAuthProviderID) -> Bool {
+        hasOAuthStatus(provider) && accounts(provider).contains { $0.id == account.id && $0.label == account.label }
+    }
+
     public func askToDisconnect(_ account: OAuthAccount, of provider: OAuthProviderID) {
-        guard accounts(provider).contains(where: { $0.id == account.id }), !busySources.contains(provider.accountKey(account.id)) else { return }
+        guard canDisconnect(account, of: provider), !busySources.contains(provider.accountKey(account.id)) else { return }
         pendingDisconnect = .account(provider, account)
     }
 
@@ -949,12 +971,13 @@ public final class SettingsStore {
                 try await client.disconnectSource(id: row.id)
             case .account(let provider, let account):
                 // The core cancels every waiting sign-in of the provider; so does the app.
+                guard canDisconnect(account, of: provider) else { return }
                 if signingIn?.provider == provider { cancelSignIn() }
                 _ = try await client.disconnectOAuth(provider: provider, accountID: account.id)
                 accountRevision &+= 1
-                if let p = oauthProviders.firstIndex(where: { $0.provider == provider }) {
-                    oauthProviders[p].accounts.removeAll { $0.id == account.id }
-                    oauthProviders[p].connected = oauthProviders[p].accounts.contains(where: \.connected)
+                if let p = cachedOAuthProviders.firstIndex(where: { $0.provider == provider }) {
+                    cachedOAuthProviders[p].accounts.removeAll { $0.id == account.id }
+                    cachedOAuthProviders[p].connected = cachedOAuthProviders[p].accounts.contains(where: \.connected)
                 }
             }
         } catch { sourceErrors[key] = describe(error) }

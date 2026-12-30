@@ -155,7 +155,8 @@ struct ConnectionsPanel: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: Spacing.s4) {
-            if SourceCopy.sourceNames.keys.contains(where: { store.reportedConnection($0) == nil }) {
+            if SourceCopy.sourceNames.keys.contains(where: { store.reportedConnection($0) == nil })
+                || OAuthProviderID.allCases.contains(where: { !store.hasOAuthStatus($0) }) {
                 HStack {
                     Text("Heron couldn’t check every connection.").foregroundStyle(theme.ink2)
                     Spacer()
@@ -231,6 +232,15 @@ struct ProviderSection: View {
     private var atCap: Bool { store.isAtCap(provider) }
 
     var body: some View {
+        if store.hasOAuthStatus(provider) {
+            accountSection
+        } else {
+            UnavailableSourceRow(id: provider.displayName)
+            if waiting { footer }
+        }
+    }
+
+    private var accountSection: some View {
         VStack(spacing: 0) {
             header
             ForEach(status.accounts) { account in
