@@ -156,6 +156,7 @@ public final class PhoneModel {
     /// Every job at the chosen computer. Nil until it said so, and from one too old to say.
     var jobs: Jobs?
     var quietHours: QuietHours?
+    var quietPhase = QuietPhase.idle
     var askRules: AskRules?
     var computerSettings: ComputerSettings?
     var computerSettingsProblem: String?
@@ -213,7 +214,12 @@ public final class PhoneModel {
     /// Conversations started from the lake, and who works in them.
     @ObservationIgnored private var given: [String: String] = [:]
     @ObservationIgnored private let connect: @Sendable (Computer) -> any HeronLink
-    private(set) var linkSelection = UUID()
+    private(set) var linkSelection = UUID() {
+        didSet {
+            quietHours = nil
+            quietPhase = .idle
+        }
+    }
     @ObservationIgnored private var link: (any HeronLink)? {
         didSet {
             officeRequest += 1
@@ -353,7 +359,7 @@ public final class PhoneModel {
         (approving, digits) = (.off, nil)
         pages.follow(link)
         (voices, chosenVoices, cloning, packs) = ([], [:], nil, nil)
-        (jobs, quietHours, askRules, ruleOffer, computerSettings) = (nil, nil, nil, nil, nil)
+        (jobs, askRules, ruleOffer, computerSettings) = (nil, nil, nil, nil)
         (unrestricted, unrestrictedUntil, noticeUnavailable) = (false, nil, false)
         clearEvolutionStudio()
         ring(nil)

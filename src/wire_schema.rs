@@ -576,6 +576,7 @@ pub struct CoreSettingsWire {
     pub organism_max_iterations: i64,
     pub model_trouble: Option<String>,
     pub switch_accounts: bool,
+    pub auto_memory: bool,
 }
 
 #[derive(Serialize, JsonSchema)]

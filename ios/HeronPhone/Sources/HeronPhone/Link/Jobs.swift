@@ -64,6 +64,21 @@ public struct QuietHours: Decodable, Equatable, Sendable {
     public var readOnly: Bool? = nil
 
     public init(from: String?, to: String?, utcOffset: Int? = nil) { (self.from, self.to, self.utcOffset) = (from, to, utcOffset) }
+
+    static let viewOnlyMessage = "Quiet hours are view only here. Your Mac controls access. Only phones with permission to make changes can edit this schedule."
+
+    private enum CodingKeys: String, CodingKey { case from, to, utcOffset, readOnly }
+
+    public init(from decoder: Decoder) throws {
+        let data = try decoder.container(keyedBy: CodingKeys.self)
+        from = try data.decode(String?.self, forKey: .from)
+        to = try data.decode(String?.self, forKey: .to)
+        utcOffset = try data.decodeIfPresent(Int.self, forKey: .utcOffset)
+        readOnly = try data.decodeIfPresent(Bool.self, forKey: .readOnly)
+        guard (from == nil && to == nil) || QuietDay(self) != nil else {
+            throw DecodingError.dataCorruptedError(forKey: .from, in: data, debugDescription: "Invalid quiet hours.")
+        }
+    }
 }
 
 /// Quiet hours on a bar that begins at four in the morning, so a usual night is at both of its ends.
@@ -90,9 +105,10 @@ struct QuietDay: Equatable, Sendable {
     }
 
     private static func minutes(_ text: String) -> Int? {
-        let parts = text.split(separator: ":").compactMap { Int($0) }
-        guard parts.count == 2, (0..<24).contains(parts[0]), (0..<60).contains(parts[1]) else { return nil }
-        return parts[0] * 60 + parts[1]
+        let parts = text.split(separator: ":", omittingEmptySubsequences: false)
+        guard parts.count == 2, parts.allSatisfy({ $0.count == 2 && $0.allSatisfy { $0.isASCII && $0.isNumber } }),
+              let hour = Int(parts[0]), hour < 24, let minute = Int(parts[1]), minute < 60 else { return nil }
+        return hour * 60 + minute
     }
 
     /// The parts of the bar in which Heron may make a sound.

@@ -5,37 +5,72 @@ import SwiftUI
 struct QuietView: View {
     let model: PhoneModel
     /// What is on the bar while it is dragged and until the computer has it.
-    @State private var day: QuietDay?
-    @State private var saving = false
+    @State private var draft: QuietDay?
+    @State private var checked: UUID?
+    @Environment(\.scenePhase) private var scenePhase
+
+    private var active: UUID? {
+        guard scenePhase == .active, model.isDemo || model.status == .awake else { return nil }
+        return model.linkSelection
+    }
+
+    private var canEdit: Bool {
+        active != nil && checked == active && model.canEditQuietHours
+    }
 
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 22) {
-                if let hours = model.quietHours { content(hours) } else if model.status == .awake {
-                    HStack(spacing: 10) { ProgressView(); Text("Asking your computer").foregroundStyle(Look.ink2) }
-                }
+                if active != nil { status }
+                if let hours = model.quietHours { content(hours) }
                 AwayNote(model: model)
             }
             .frame(maxWidth: .infinity, alignment: .leading).padding(20)
         }
         .foregroundStyle(Look.ink).background(Look.window)
         .navigationTitle("Quiet hours").navigationBarTitleDisplayMode(.inline)
-        .task {
-            await model.loadQuietHours()
-            day = model.quietHours.flatMap(QuietDay.init)
+        .task(id: active) { await refresh() }
+    }
+
+    private func refresh() async {
+        draft = nil
+        checked = nil
+        guard let current = active else { return }
+        await model.loadQuietHours()
+        if !Task.isCancelled { checked = current }
+    }
+
+    @ViewBuilder
+    private var status: some View {
+        switch model.quietPhase {
+        case .saving: ProgressView("Saving quiet hours…")
+        case .idle, .checking: ProgressView("Checking quiet hours…")
+        case .failed(let message):
+            Text(message).foregroundStyle(Look.danger)
+            if model.quietHours != nil {
+                Text("Showing the last schedule your Mac confirmed.").foregroundStyle(Look.ink2)
+            }
+            Button("Refresh quiet hours") { Task { await refresh() } }
+        case .ready: EmptyView()
         }
     }
 
     @ViewBuilder
     private func content(_ hours: QuietHours) -> some View {
+        let day = draft ?? QuietDay(hours)
         if hours.readOnly == true {
-            Label("You can view quiet hours here. Make changes on your Mac.", systemImage: "eye")
+            Label(QuietHours.viewOnlyMessage, systemImage: "eye")
                 .font(.subheadline).foregroundStyle(Look.ink2)
         }
-        Toggle("Quiet hours", isOn: Binding { day != nil } set: { save($0 ? .usual : nil) }).fontWeight(.semibold).disabled(saving || hours.readOnly == true)
+        Toggle("Quiet hours", isOn: Binding { day != nil } set: { save($0 ? .usual : nil) })
+            .fontWeight(.semibold)
+            .disabled(!canEdit)
         if let day {
             Text("Quiet from \(QuietDay.words(day.sleep)) to \(QuietDay.words(day.wake))").font(Look.panelTitle).monospacedDigit().contentTransition(.numericText())
-            QuietBar(day: day, move: { self.day = $0 }, done: { save(self.day) }).disabled(saving || hours.readOnly == true)
+            QuietBar(day: day, move: { if canEdit { draft = $0 } }, done: {
+                if let draft { save(draft) }
+            })
+            .disabled(!canEdit)
         }
         VStack(alignment: .leading, spacing: 8) {
             Text("In quiet hours, news arrives without a sound and no agent calls you.")
@@ -48,13 +83,12 @@ struct QuietView: View {
     }
 
     private func save(_ new: QuietDay?) {
-        day = new
-        saving = true
+        guard canEdit, let selection = active else { return }
         Task {
+            guard selection == active, canEdit else { return }
             // What the computer has is what is shown, also when it didn't take the new hours.
             await model.setQuiet(new)
-            day = model.quietHours.flatMap(QuietDay.init)
-            saving = false
+            if selection == active { draft = nil }
         }
     }
 }

@@ -244,13 +244,15 @@ struct FeatureTour {
             )
         case .memory:
             let memory = model.memory
-            let count = memory.loadState == .loaded && memory.query.isEmpty ? String(memory.unconfirmedCount) : nil
+            let count = memory.loadState == .loaded && memory.query.isEmpty
+                ? String(memory.memories.lazy.filter { !$0.confirmed && !$0.hasExpired }.count) : nil
             return TourPage(
                 heading: "Choose what belongs in future answers",
-                choice: "\(name) can propose memories from chats and connected sources. In Memory, confirm useful facts, edit mistakes, set an end date or forget them. To introduce yourself, open Settings › Heron.",
-                boundary: "Automatic suggestions wait for your confirmation. Confirmed memories can go into model prompts. Forgetting a fact leaves past chats and provider records in place.",
-                readings: [TourReading("Memories to review", count)],
-                links: [.page(.memory), .settings(.heron)]
+                choice: "In Settings › General, turn “Learn about me from conversations” on to let \(name) suggest memories from chats. In Memory, confirm, edit or forget facts.",
+                boundary: "Off stops automatic suggestions from new chats. It keeps existing memories. Suggestions can use your model account. Confirmed facts can go into future prompts.",
+                readings: [TourReading("Learn about me from conversations", enabled: model.settings.automaticMemory),
+                           TourReading("To review in loaded memories", count)],
+                links: [.page(.memory), .settings(.general)]
             )
         case .teach:
             let show = model.show

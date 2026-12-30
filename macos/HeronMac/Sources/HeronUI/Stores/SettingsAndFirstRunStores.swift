@@ -148,6 +148,13 @@ public final class SettingsStore {
     public let client: any CoreClientProtocol
     public private(set) var state: CoreState?
     public private(set) var settings: CoreSettings?
+    @ObservationIgnored private var memoryRead = 0
+    private(set) var savingMemory = false
+    private(set) var memoryIssue: String?
+    private var memoryValue: Bool?
+    var automaticMemory: Bool? {
+        loadState == .loaded && !savingMemory ? memoryValue : nil
+    }
     public private(set) var providers: [ProviderStatus] = []
     public private(set) var grants: [Grant] = []
     /// Every "never" rule (`GET /api/nevers`), listed in Settings › Permissions.
@@ -215,7 +222,9 @@ public final class SettingsStore {
     public internal(set) var voiceListing: VoiceListing?
     /// Heron's own voice, as the core has it.
     public internal(set) var voice: AgentVoice = .kokoroDefault
-    public internal(set) var readRepliesAloud = false
+    public private(set) var readRepliesAloud = false
+    @ObservationIgnored var speechRevision = 0
+    @ObservationIgnored var savingSpeechPreference = false
     /// The espeak-ng the owner confirmed, as an absolute path. Empty is off.
     public internal(set) var espeakPath = ""
     /// An espeak-ng that Find located and the owner has not confirmed yet.
@@ -300,12 +309,37 @@ public final class SettingsStore {
         }
     }
 
+    func beginSpeechRead() -> Int? {
+        guard !savingSpeechPreference else { return nil }
+        speechRevision += 1
+        return speechRevision
+    }
+
+    func applySpeechRead(_ fresh: CoreSettings, at revision: Int?) {
+        let reported = revision == speechRevision && !fresh.unreported.contains(.readRepliesAloud)
+        updateSpeechPreference(reported ? fresh.readRepliesAloud : readRepliesAloud)
+    }
+
+    func updateSpeechPreference(_ enabled: Bool) {
+        readRepliesAloud = enabled
+        if let settings, !settings.unreported.contains(.readRepliesAloud), settings.readRepliesAloud != enabled {
+            self.settings?.readRepliesAloud = enabled
+        }
+    }
+
     @discardableResult
     private func readSettings() async -> Bool {
+        let memoryStamp = beginMemoryRead()
         let revision = latestUnrestricted.revision
-        guard let fresh = try? await client.settings() else { return false }
+        let speechRead = beginSpeechRead()
+        guard let fresh = try? await client.settings() else {
+            acceptMemory(nil, at: memoryStamp)
+            return false
+        }
         settings = fresh
+        applySpeechRead(fresh, at: speechRead)
         if revision != latestUnrestricted.revision { applyUnrestricted() }
+        acceptMemory(fresh.autoMemory, at: memoryStamp)
         return true
     }
 
@@ -315,6 +349,41 @@ public final class SettingsStore {
     }
 
     /// Turns unrestricted mode on, once the Mac has confirmed its owner.
+    private func beginMemoryRead() -> Int? {
+        guard !savingMemory else { return nil }
+        memoryRead += 1
+        return memoryRead
+    }
+
+    private func acceptMemory(_ value: Bool?, at read: Int?) {
+        guard read == memoryRead else {
+            settings?.autoMemory = memoryValue
+            return
+        }
+        memoryValue = value
+        memoryIssue = value == nil ? "Couldn’t confirm whether conversation memory is on." : nil
+    }
+
+    func setAutomaticMemory(_ enabled: Bool) async {
+        guard let current = automaticMemory, current != enabled else { return }
+        savingMemory = true
+        memoryRead += 1
+        memoryIssue = nil
+        defer { savingMemory = false }
+        do {
+            try await client.setAutomaticMemory(enabled)
+            let confirmed = try await client.settings().autoMemory
+            memoryValue = confirmed
+            if confirmed != enabled {
+                memoryIssue = "The change wasn’t confirmed. Check the current setting before trying again."
+            }
+        } catch {
+            memoryValue = nil
+            memoryIssue = "Couldn’t verify the change. Check conversation memory again."
+        }
+        settings?.autoMemory = memoryValue
+    }
+
     public func turnOnUnrestricted() async {
         unrestrictedError = nil
         switch await confirmOwner(UnrestrictedCopy.reason) {
@@ -329,14 +398,18 @@ public final class SettingsStore {
     public func load() async {
         loadState = .loading
         do {
+            let memoryStamp = beginMemoryRead()
             let revision = latestUnrestricted.revision
+            let speechRead = beginSpeechRead()
             async let s = client.state()
             async let st = client.settings()
             async let p = client.providers()
             async let g = client.grants()
             async let u = client.usage()
             (state, settings, providers, grants, usage) = try await (s, st, p, g, u)
+            if let settings { applySpeechRead(settings, at: speechRead) }
             if revision != latestUnrestricted.revision { applyUnrestricted() }
+            acceptMemory(settings?.autoMemory, at: memoryStamp)
             loadState = .loaded
         } catch { loadState = .failed(describe(error)) }
         await readOAuthAccounts()

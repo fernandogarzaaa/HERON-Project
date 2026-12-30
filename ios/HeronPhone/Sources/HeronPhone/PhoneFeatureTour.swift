@@ -55,6 +55,7 @@ struct PhoneFeatureTour {
     var aiAllowed: Bool?
     var autoMemory: Bool?
     var quietHours: QuietHours?
+    var quietRefreshFailed = false
     var jobsReadOnly: Bool?
     var jobsPaused: Bool?
 
@@ -80,6 +81,7 @@ struct PhoneFeatureTour {
             else if !model.aiAllowed.isEmpty { tour.aiAllowed = true }
             if model.computerSettingsProblem == nil { tour.autoMemory = model.computerSettings?.general.autoMemory }
             tour.quietHours = model.quietHours
+            if case .failed = model.quietPhase { tour.quietRefreshFailed = true }
             tour.jobsReadOnly = model.jobs?.readOnly
             tour.jobsPaused = model.jobs?.paused
         }
@@ -97,11 +99,13 @@ struct PhoneFeatureTour {
     }
 
     private var quietStatus: String {
-        guard let hours = quietHours else { return checkMac }
+        let check = connection == .connected ? "Check in Quiet hours" : connection.rawValue
+        if quietRefreshFailed { return "Refresh in Quiet hours" }
+        guard let hours = quietHours else { return check }
         let state: String
         if QuietDay(hours) != nil { state = "On at last check" }
         else if hours.from == nil && hours.to == nil { state = "Off at last check" }
-        else { state = checkMac }
+        else { state = check }
         return hours.readOnly == true ? "\(state) · View only" : state
     }
 
@@ -176,7 +180,7 @@ struct PhoneFeatureTour {
                         benefit: "Quiet hours silence routine news and prevent calls. Urgent news and questions waiting for approval can still sound.",
                         data: "The schedule uses your Mac’s time zone. It applies to alerts, so scheduled jobs can still run.",
                         choice: quietHours?.readOnly == true
-                            ? "You can review Quiet hours here. Change the schedule from a paired phone with permission to edit it."
+                            ? QuietHours.viewOnlyMessage
                             : "In Quiet hours, set the start and end times or switch it off. Only a paired phone with permission can change the schedule here.",
                         destinations: active ? [.quiet] : [])
         case .team:

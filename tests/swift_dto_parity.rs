@@ -114,7 +114,11 @@ fn swift_structs(source: &str) -> BTreeMap<String, BTreeSet<String>> {
             depth -= raw.matches('}').count() as i32;
             let trimmed = raw.trim();
             if let Some(decl) = trimmed.strip_prefix("public var ").or_else(|| trimmed.strip_prefix("public let ")) {
-                if !trimmed.contains('{') {
+                let observed = trimmed.split_once('{').is_some_and(|(_, rest)| {
+                    let body = std::iter::once(rest).chain(lines[i + 1..].iter().copied()).map(str::trim).find(|s| !s.is_empty());
+                    matches!(body.and_then(|s| s.split([' ', '{', '(']).next()), Some("willSet" | "didSet"))
+                });
+                if !trimmed.contains('{') || observed {
                     if let Some(name) = decl.split(':').next() {
                         let name = name.trim();
                         if !name.is_empty() && !name.contains(' ') {

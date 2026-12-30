@@ -182,6 +182,7 @@ struct PreviewData {
     /// `GET /api/schedules/{id}/runs`, by schedule id.
     var scheduleRuns: [Int: [ScheduleRun]] = [:]
     var conversationsExpireAfterDays = 0
+    var autoMemory = true
     var keepWorking = false
     var audit: [AuditEntry] = []
     var egressLog: [EgressEntry] = []

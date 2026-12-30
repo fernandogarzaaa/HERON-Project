@@ -654,6 +654,7 @@ public enum CoreWire {
             var agentLink: Bool?; var urgentSenders: [String]?
             var provider: String?; var baseUrl: String?; var model: String?; var keySource: String?
             var conversationsExpireAfterDays: Int?
+            var autoMemory: Bool?
             var keepWorking: Bool?
             var modelContextLimit: Int?
             var handoffThreshold: Double?
@@ -682,6 +683,7 @@ public enum CoreWire {
                             modelContextLimit: d.modelContextLimit ?? 0, handoffThreshold: d.handoffThreshold ?? 0.82,
                             organismMaxIterations: d.organismMaxIterations ?? 8)
         settings.modelTrouble = d.modelTrouble
+        settings.autoMemory = d.autoMemory
         settings.switchAccounts = d.switchAccounts
         settings.workFolders = d.workFolders ?? []
         settings.askOutsideSandbox = d.askOutsideSandbox ?? false

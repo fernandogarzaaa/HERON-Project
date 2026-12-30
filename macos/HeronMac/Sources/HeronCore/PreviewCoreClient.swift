@@ -1462,6 +1462,7 @@ public final class PreviewCoreClient: CoreClientProtocol, @unchecked Sendable {
                          provider: d.providers.first(where: \.isActive)?.id ?? "http", baseURL: d.baseURL, model: d.httpModel,
                          keySource: d.apiKeySaved ? "saved" : "none",
                          conversationsExpireAfterDays: d.conversationsExpireAfterDays, keepWorking: d.keepWorking)
+            settings.autoMemory = d.autoMemory
             settings.switchAccounts = d.switchAccounts
             settings.workFolders = d.workFolders
             settings.askOutsideSandbox = d.askOutsideSandbox
@@ -1942,6 +1943,7 @@ public final class PreviewCoreClient: CoreClientProtocol, @unchecked Sendable {
     public func publishSpeak(kind: String, key: String, text: String) { publish("", "", .speak(kind: kind, key: key, text: text)) }
     public func publishPresence(faces: Int, owner: Bool) { publish("", "", .presence(faces: faces, owner: owner)) }
 
+    public func setAutomaticMemory(_ on: Bool) async throws { with { $0.autoMemory = on } }
     public func setKeepWorking(_ on: Bool) async throws { with { $0.keepWorking = on } }
 
     /// As the core does: 0, 7, 30 or 90, and anything else is refused with nothing changed.

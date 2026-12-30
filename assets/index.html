@@ -1328,15 +1328,26 @@ function showName() {
   $('#add').title = `${name} reads this at its next step (Enter)`;
   $('#waits').setAttribute('aria-label', `Messages waiting for ${name}`);
 }
-let stateRequest = 0;
+let stateRequest = 0, stateAvailable = false, updateOpenTour = null;
 async function refreshState(refreshPersona = false) {
-  const request = ++stateRequest, next = await api('/state');
-  if (request !== stateRequest) return false;
-  if (!next?.usage || (state.unrestricted && typeof next.unrestricted !== 'boolean')) {
-    throw new Error('Check the connection to this computer.');
+  const request = ++stateRequest;
+  let next;
+  try {
+    next = await api('/state');
+    if (request !== stateRequest) return false;
+    if (!next?.usage || (state.unrestricted && typeof next.unrestricted !== 'boolean')) {
+      throw new Error('Check the connection to this computer.');
+    }
+  } catch (error) {
+    if (request !== stateRequest) return false;
+    stateAvailable = false;
+    updateOpenTour?.();
+    throw error;
   }
   const renamed = state.name !== next.name;
   state = next;
+  stateAvailable = true;
+  updateOpenTour?.();
   document.querySelectorAll('#modes button').forEach(b => b.setAttribute('aria-pressed', !state.unrestricted && b.dataset.mode === state.mode));
   $('#unrestricted').hidden = !state.unrestricted;
   const until = state.unrestricted_mode?.expires_at;
@@ -3508,16 +3519,22 @@ $('#u-money').onsubmit = async e => { e.preventDefault(); const err = $('#u-mone
 let apps = [], pluginList = null, sheetTurn = 0;
 const plural = (n, one, many) => `${n} ${n === 1 ? one : many || one + 's'}`;
 const button = (text, quiet, fn) => { const b = el('button', 'btn' + (quiet ? ' quiet' : ''), text); b.type = 'button'; b.onclick = fn; return b; };
+function tourCommandNote() {
+  if (stateAvailable && state.unrestricted) return 'Unrestricted runs local chat commands without the sandbox. Choose a mode to end it.';
+  if (!stateAvailable || !state.sandbox) return 'Check Settings for command sandbox availability.';
+  if (state.sandbox === 'none') return 'There is no command sandbox here. Use Read only or Ask first.';
+  return 'Keep Unrestricted off to retain sandbox protections.';
+}
 function featureTopics() {
   const name = assistantName();
-  const mode = state.unrestricted ? 'Unrestricted' : ({ readonly: 'Read only', ask: 'Ask first', auto: 'Auto', yolo: 'Don’t ask' })[state.mode];
+  const mode = stateAvailable && (state.unrestricted ? 'Unrestricted' : ({ readonly: 'Read only', ask: 'Ask first', auto: 'Auto', yolo: 'Don’t ask' })[state.mode]);
   return [
     { goal: 'Ask a question', view: 'chat', place: 'Conversation',
       why: 'Ask ' + name + ' to summarize a note or turn an idea into a plan.',
       choice: 'Paste just the text you need. You can leave every file and mail source disconnected. Your chosen model receives what you send and the relevant conversation.' },
     { goal: 'Decide when to ask', view: 'chat', place: 'Conversation',
       why: 'Use the mode buttons above a conversation to decide how much ' + name + ' can do on your behalf.',
-      choice: 'Choose Read only to research without making changes. Choose Ask first to review changes and commands. Auto and Don’t ask allow more actions. Keep Unrestricted off to retain sandbox protections.',
+      choice: 'Choose Read only to research without making changes. Choose Ask first to review changes and commands. Auto and Don’t ask allow more actions. ' + tourCommandNote(),
       status: 'Last known mode · ' + (mode || 'Unknown') },
     { goal: 'Choose a model', view: 'settings', place: 'Settings',
       why: 'Pick the account and AI model that will receive your requests. You use your own provider account. Heron includes no AI credits.',
@@ -3542,7 +3559,7 @@ function featureTopics() {
       choice: 'Leave this check off to keep financial details out of automatic reviews. If you enable it, lines about money can reach your model. Verify each amount in the original message.' },
     { goal: 'Review memories', view: 'memory', place: 'Memory',
       why: 'Review the facts ' + name + ' might use in future answers.',
-      choice: 'Check proposed memories before you confirm them. Edit or forget incorrect details. Forgetting a fact leaves earlier conversations in place.' },
+      choice: 'Turn “Learn about me from conversations” on or off in Settings under Memory and files. Review proposals before confirming them. Edit or forget facts on your Mac. Earlier conversations stay in place.' },
     { goal: 'Understand suggestions', view: 'awareness', place: 'Awareness',
       why: 'Decide whether to use recent changes in your working folder and which tasks to suggest.',
       choice: 'Turn off Awareness to stop using new folder activity. Review suggestions separately. Selected information can go to your model and incur charges.' },
@@ -3561,8 +3578,8 @@ function featureTopics() {
 function openFeatureTour() {
   const dialog = $('#feature-tour');
   if (dialog.open) return;
-  const topics = featureTopics();
   function draw(index) {
+    const topics = featureTopics();
     const item = topics[index], box = el('div', 'in'), top = el('div', 'tour-top');
     const action = (text, quiet, fn) => button(text, quiet, () => {
       if (dialog.open && dialog.lastElementChild === box) fn();
@@ -3579,10 +3596,21 @@ function openFeatureTour() {
       progress.max = topics.length;
       progress.value = index + 1;
       progress.setAttribute('aria-hidden', 'true');
-      box.append(progress, title, el('p', '', item.why));
+      const why = el('p', '', item.why), note = el('p', '', item.choice);
+      box.append(progress, title, why);
       const choice = el('div', 'tour-choice');
-      choice.append(el('h3', '', 'Your choice'), el('p', '', item.choice));
-      if (item.status) choice.append(el('p', 'tour-current', item.status));
+      choice.append(el('h3', '', 'Your choice'), note);
+      const status = item.status ? el('p', 'tour-current', item.status) : null;
+      if (status) {
+        status.setAttribute('role', 'status');
+        choice.append(status);
+      }
+      updateOpenTour = () => {
+        const latest = featureTopics()[index];
+        if (why.textContent !== latest.why) why.textContent = latest.why;
+        if (note.textContent !== latest.choice) note.textContent = latest.choice;
+        if (status && status.textContent !== latest.status) status.textContent = latest.status;
+      };
       const visit = action('Open ' + item.place, true, () => {
         close();
         const target = $('#v-' + item.view);
@@ -3598,6 +3626,7 @@ function openFeatureTour() {
       foot.append(index + 1 < topics.length ? action('Next', false, () => draw(index + 1)) : action('Done', false, close));
       box.append(choice, visit, foot);
     } else {
+      updateOpenTour = () => { title.textContent = 'What can ' + assistantName() + ' do?'; };
       box.append(title, el('p', 'lead', 'Pick a goal or take the tour in order. Browsing does not change any settings.'),
         action('Start tour', false, () => draw(0)), el('h3', '', 'Choose a goal'));
       const list = el('div', 'tour-index');
@@ -3613,7 +3642,11 @@ function openFeatureTour() {
     dialog.scrollTop = 0;
     title.focus({ preventScroll: true });
   }
-  dialog.onclose = () => { if (!dialog.open) dialog.replaceChildren(); };
+  dialog.onclose = () => {
+    if (dialog.open) return;
+    updateOpenTour = null;
+    dialog.replaceChildren();
+  };
   draw();
 }
 for (const entry of ['#tour-open', '#intro-tour', '#settings-tour']) $(entry).onclick = openFeatureTour;

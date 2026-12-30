@@ -76,27 +76,50 @@ extension PhoneModel {
 
     // MARK: Quiet hours
 
+    enum QuietPhase: Equatable {
+        case idle, checking(UUID), ready, saving, failed(String)
+    }
+
+    var canEditQuietHours: Bool {
+        guard quietPhase == .ready, let quietHours else { return false }
+        return quietHours.readOnly != true
+    }
+
     func loadQuietHours() async {
-        guard let link = line else { return }
+        guard let link = line, quietPhase != .saving, !Task.isCancelled else { return }
+        let request = QuietPhase.checking(UUID())
+        quietPhase = request
         do {
-            let now = try await link.quietHours()
-            if isCurrent(link) { quietHours = now }
-        } catch { if isCurrent(link) { problem = Self.describe(error) } }
+            let hours = try await link.quietHours()
+            guard quietPhase == request else { return }
+            try Task.checkCancellation()
+            quietHours = hours
+            quietPhase = .ready
+        } catch {
+            guard quietPhase == request else { return }
+            quietPhase = Task.isCancelled ? .idle : .failed("Couldn’t refresh quiet hours. \(Self.describe(error))")
+        }
     }
 
     /// Nil for none. False when the computer didn't take them.
     @discardableResult
     func setQuiet(_ day: QuietDay?) async -> Bool {
-        guard quietHours?.readOnly != true, let link = line else { return false }
+        guard canEditQuietHours, let link = line, !Task.isCancelled else { return false }
+        let selection = linkSelection
+        quietPhase = .saving
         do {
             let now = try await link.setQuietHours(from: day?.from, to: day?.to)
-            guard isCurrent(link) else { return false }
+            guard selection == linkSelection else { return false }
             quietHours = now
+            guard now.from == day?.from, now.to == day?.to else {
+                quietPhase = .failed("The Mac returned different quiet hours. Check the schedule before trying again.")
+                return false
+            }
+            quietPhase = .ready
             return true
         } catch {
-            if isCurrent(link) {
-                problem = Self.describe(error)
-                await loadQuietHours()
+            if selection == linkSelection {
+                quietPhase = .failed("Couldn’t confirm this change. Refresh before trying again. \(Self.describe(error))")
             }
             return false
         }

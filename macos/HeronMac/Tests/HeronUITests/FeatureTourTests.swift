@@ -69,6 +69,40 @@ final class FeatureTourTests: XCTestCase {
         XCTAssertTrue(page.readings.contains(TourReading("To review in loaded memories", nil)))
     }
 
+    func testMemoryChoiceIsReadBackAcrossWindowsWithoutChangingFolderAwareness() async throws {
+        let client = PreviewCoreClient()
+        let model = makeModel(client)
+        let tour = FeatureTour(model: model)
+        await model.settings.load()
+        let original = try XCTUnwrap(model.settings.automaticMemory)
+        let awareness = model.settings.settings?.awareness
+        await model.settings.setAutomaticMemory(!original)
+        XCTAssertEqual(tour.page(.memory).readings.first?.value, original ? "Off" : "On")
+        XCTAssertNil(model.settings.memoryIssue)
+        let next = makeModel(client)
+        await next.settings.load()
+        XCTAssertEqual(next.settings.automaticMemory, !original)
+        XCTAssertEqual(next.settings.settings?.awareness, awareness)
+        await next.settings.setAutomaticMemory(original)
+        await model.settings.reloadSettings()
+        XCTAssertEqual(model.settings.automaticMemory, original)
+    }
+
+    func testUnconfirmedMemoryChangeShowsUnknownAndRecoversOnReload() async throws {
+        let client = PreviewCoreClient()
+        let model = makeModel(client)
+        await model.settings.load()
+        let original = try XCTUnwrap(model.settings.automaticMemory)
+        client.failNextSettingsRead(with: .failed("Unavailable"))
+        await model.settings.setAutomaticMemory(!original)
+        XCTAssertNotNil(model.settings.memoryIssue)
+        XCTAssertNil(model.settings.automaticMemory)
+        XCTAssertNil(FeatureTour(model: model).page(.memory).readings.first?.value)
+        await model.settings.reloadSettings()
+        XCTAssertEqual(model.settings.automaticMemory, !original)
+        XCTAssertNil(model.settings.memoryIssue)
+    }
+
     func testMissingFailedAndExplicitlyOffAreDistinct() async throws {
         let client = PreviewCoreClient()
         let model = makeModel(client)

@@ -141,6 +141,25 @@ private struct GeneralTab: View {
                 Text("After half an hour away, Heron shows what ended and what waits for you. Switched off, it is a line on Today instead.")
                     .font(HeronFont.callout).foregroundStyle(theme.ink2)
             }
+            group("Conversation memory") {
+                let settings = model.settings
+                if let current = settings.automaticMemory {
+                    Toggle("Learn about me from conversations", isOn: Binding(
+                        get: { current }, set: { value in Task { await settings.setAutomaticMemory(value) } }
+                    ))
+                    .disabled(settings.savingMemory)
+                } else if settings.loadState == .loading || settings.savingMemory {
+                    Text("Checking conversation memory…").foregroundStyle(theme.ink2)
+                } else {
+                    Button("Check conversation memory again") { Task { await settings.load() } }
+                        .buttonStyle(HButtonStyle(.secondary))
+                }
+                Text("After a chat, your model can suggest facts for you to review in Memory. Provider charges may apply. Turning this off keeps existing memories and leaves folder activity settings alone.")
+                    .font(HeronFont.callout).foregroundStyle(theme.ink2).fixedSize(horizontal: false, vertical: true)
+                if let issue = settings.memoryIssue {
+                    Text(issue).font(HeronFont.callout).foregroundStyle(theme.danger)
+                }
+            }
             group("Conversations") {
                 Picker("Delete old conversations", selection: Binding(get: { model.settings.conversationExpiryDays },
                                                                      set: { days in Task { await model.settings.setConversationExpiry(days: days) } })) {

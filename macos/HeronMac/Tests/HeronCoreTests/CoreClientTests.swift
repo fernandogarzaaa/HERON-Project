@@ -745,6 +745,20 @@ final class CoreClientTests: XCTestCase {
         XCTAssertLessThan(seen[1].timeout, 30 * 60, "other requests keep the short timeout")
     }
 
+    func testAutomaticMemoryOnlySendsItsOwnSettingAndDistinguishesMissing() async throws {
+        let client = makeClient { _ in .init(200, json: "{}") }
+        try await client.setAutomaticMemory(false)
+        let request = try XCTUnwrap(StubProtocol.seen.first)
+        XCTAssertEqual(request.path, "/api/settings")
+        let patch = try body(request)
+        XCTAssertEqual(patch.count, 1)
+        XCTAssertEqual(patch["auto_memory"] as? Bool, false)
+        let reported = #"{"workspace":"Demo","mode":"ask","rule_notices":[],"allow_unattended_subscription":false,"auto_memory":false}"#
+        XCTAssertEqual(try CoreWire.settings(Data(reported.utf8)).autoMemory, false)
+        let missing = reported.replacingOccurrences(of: #","auto_memory":false"#, with: "")
+        XCTAssertNil(try CoreWire.settings(Data(missing.utf8)).autoMemory)
+    }
+
     func testSettingsRoutes() async throws {
         let client = makeClient { _ in .init(200, json: "{}") }
         try await client.selectProvider(id: "codex-cli")
