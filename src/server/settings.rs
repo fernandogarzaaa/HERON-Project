@@ -659,8 +659,16 @@ pub(super) async fn reset_persona(State(st): super::S) -> super::ApiResult {
 }
 
 pub(super) async fn set_pause(State(st): super::S, Json(b): Json<Value>) -> super::ApiResult {
-    st.app.try_set_paused(b.get("paused").and_then(|p| p.as_bool()).unwrap_or(true))
-        .map_err(|_| super::bad("The pause setting could not be saved."))?;
+    let paused = b.get("paused").and_then(|p| p.as_bool()).unwrap_or(true);
+    let failed = |_| super::bad("The pause setting could not be saved.");
+    if let (false, Some(expected)) = (paused, b.get("expected_revision")) {
+        let revision = expected.as_str().ok_or_else(|| super::bad("Refresh the current choices before resuming."))?;
+        if !st.app.resume_if_unchanged(revision).map_err(failed)? {
+            return Err(ApiError(StatusCode::CONFLICT, "Settings changed. Review them before resuming.".into()));
+        }
+    } else {
+        st.app.try_set_paused(paused).map_err(failed)?;
+    }
     Ok(Json(json!({"paused": st.app.paused()})))
 }
 

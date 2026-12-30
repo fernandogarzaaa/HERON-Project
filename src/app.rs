@@ -1956,6 +1956,17 @@ impl App {
         }
     }
 
+    pub(crate) fn resume_if_unchanged(&self, expected_revision: &str) -> Result<bool> {
+        off_async(|| {
+            let _guard = self.lock_config_seen();
+            if Self::awareness_revision(&self.cfg()) != expected_revision {
+                return Ok(false);
+            }
+            self.try_set_paused(false)?;
+            Ok(true)
+        })
+    }
+
     pub(crate) fn try_set_paused(&self, paused: bool) -> Result<()> {
         self.store.save_pause(paused)?;
         self.wake_idle();
