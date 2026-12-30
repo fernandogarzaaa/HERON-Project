@@ -81,6 +81,51 @@ final class ConnectionDirectoryTests: XCTestCase {
 }
 
 extension ConnectionDirectoryTests {
+    func testOwnerEditsReachTheDirectoryWithoutReopeningAnInactiveWindow() async throws {
+        let client = PreviewCoreClient()
+        let owner = PluginsStore(client: client, open: { _ in false })
+        let directory = owner.connectionsDirectory()
+        for store in [owner, directory] {
+            await store.load()
+            await store.openApp("notion")
+        }
+        await owner.setEnabled("notion", false)
+        let before = client.pluginsRequests
+        await directory.setLookups("notion", true)
+        await directory.setTool("notion", "search", "never")
+        XCTAssertEqual(client.pluginsRequests, before)
+        XCTAssertEqual(directory.connected.first?.state, "off")
+
+        await owner.setEnabled("notion", true)
+        XCTAssertEqual(directory.connected.first?.state, "connected")
+        await directory.openApp("notion")
+        await owner.setTool("notion", "search", "never")
+        guard case .app(let current, _) = directory.step else { return XCTFail("Expected the refreshed app") }
+        XCTAssertEqual(current.tools.first { $0.name == "search" }?.setting, "never")
+        directory.invalidate()
+        let requests = client.pluginsRequests
+        await owner.setTool("notion", "search", "ask")
+        XCTAssertEqual(client.pluginsRequests, requests + [.appTool("notion", tool: "search", setting: "ask"), .app("notion")])
+        XCTAssertTrue(directory.apps.isEmpty)
+        XCTAssertEqual(directory.loadState, .idle)
+    }
+
+    func testDismissedOrUnrelatedControlsCannotSwitchOrDisconnectAnApp() async {
+        let client = PreviewCoreClient()
+        let store = PluginsStore(client: client, open: { _ in false })
+        await store.load()
+        await store.openApp("notion")
+        let before = client.pluginsRequests
+        await store.setEnabled("linear", false)
+        await store.disconnect("linear")
+        XCTAssertEqual(client.pluginsRequests, before)
+        store.invalidate()
+        await store.setEnabled("notion", true)
+        await store.disconnect("notion")
+        XCTAssertEqual(client.pluginsRequests, before)
+        XCTAssertNil(store.step)
+    }
+
     func testDirectoryAndOpenOwnerStopAcceptingToolEditsWhenSwitchedOff() async throws {
         let client = PreviewCoreClient()
         let owner = PluginsStore(client: client, open: { _ in XCTFail("Unexpected sign-in"); return false })

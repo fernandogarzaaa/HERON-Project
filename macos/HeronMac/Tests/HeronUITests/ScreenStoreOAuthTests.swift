@@ -163,6 +163,42 @@ extension ScreenStoreTests {
         }
     }
 
+    func testFailedSyncAndRemovalStayVisibleWhenAccountStatusIsUnavailable() async throws {
+        for removing in [false, true] {
+            let store = SettingsStore(client: OAuthStatusReplies.makeClient(in: self))
+            OAuthStatusReplies.providers.withLock { $0 = nil }
+            await store.reloadConnections()
+            let plain = try Snapshot.render(ProviderSection(provider: .google, store: store), width: 680, height: 0)
+            OAuthStatusReplies.providers.withLock { $0 = OAuthStatusReplies.connected }
+            await store.reloadConnections()
+            let account = try XCTUnwrap(store.accounts(.google).first)
+            OAuthStatusReplies.providers.withLock { $0 = nil }
+            OAuthStatusReplies.syncReply.withLock { $0 = removing ? "{}" : nil }
+            await store.refreshAccount(account, of: .google)
+            if removing {
+                store.askToDisconnect(account, of: .google)
+                XCTAssertNotNil(store.pendingDisconnect)
+                await store.confirmDisconnect()
+                XCTAssertEqual(OAuthStatusReplies.writes.withLock { $0.last }, "/api/oauth/google/accounts/one")
+            }
+            XCTAssertTrue(store.oauthProviders.isEmpty)
+            XCTAssertNil(store.pendingDisconnect)
+            let failure = try Snapshot.render(ProviderSection(provider: .google, store: store), width: 680, height: 0)
+            XCTAssertGreaterThan(Snapshot.difference(plain, failure).ratio, 0)
+            let other = try Snapshot.render(ProviderSection(provider: .microsoft, store: store), width: 680, height: 0)
+            OAuthStatusReplies.providers.withLock { $0 = OAuthStatusReplies.connected }
+            await store.reloadConnections()
+            OAuthStatusReplies.syncReply.withLock { $0 = "{}" }
+            await store.refreshAccount(account, of: .google)
+            OAuthStatusReplies.providers.withLock { $0 = nil }
+            await store.reloadConnections()
+            let restored = try Snapshot.render(ProviderSection(provider: .google, store: store), width: 680, height: 0)
+            XCTAssertEqual(Snapshot.difference(plain, restored).ratio, 0)
+            let unchanged = try Snapshot.render(ProviderSection(provider: .microsoft, store: store), width: 680, height: 0)
+            XCTAssertEqual(Snapshot.difference(other, unchanged).ratio, 0)
+        }
+    }
+
     func testFailedOAuthReloadWithdrawsActionsAndRetryRestoresKnownAccounts() async throws {
         let store = SettingsStore(client: OAuthStatusReplies.makeClient(in: self))
         await store.reloadConnections()

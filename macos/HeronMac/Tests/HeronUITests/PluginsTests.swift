@@ -457,6 +457,24 @@ extension PluginsTests {
         XCTAssertEqual(ConnectorReplies.attempts.withLock { $0 }, 1)
     }
 
+    func testOnlyTheLatestDisplayedToolOfferCanBeAccepted() async throws {
+        ConnectorReplies.attempts.withLock { $0 = 0 }
+        let session = connectorSession()
+        defer { session.invalidateAndCancel() }
+        let client = CoreClient(endpoint: .init(port: 9, token: "test", backgroundOwner: true, version: "test"), session: session)
+        let store = PluginsStore(client: client, open: { _ in false })
+        await store.openApp("notes")
+        let first = try detail(store)
+        await store.acceptTools("notes", pin: first.pin)
+        XCTAssertEqual(try detail(store).pin, "new")
+        await store.acceptTools("notes", pin: first.pin)
+        XCTAssertEqual(ConnectorReplies.attempts.withLock { $0 }, 1)
+        XCTAssertEqual(try detail(store).pin, "new")
+        store.invalidate()
+        await store.acceptTools("notes", pin: "new")
+        XCTAssertEqual(ConnectorReplies.attempts.withLock { $0 }, 1)
+    }
+
     func testAPendingMonthStopsCheckingAndNeverResubmits() async throws {
         ConnectorReplies.monthRequests.withLock { $0 = [] }
         let session = connectorSession()
@@ -618,6 +636,7 @@ extension PluginsTests {
 private final class PluginRefreshReplies: URLProtocol, @unchecked Sendable {
     struct Scenario: Sendable {
         var failure: String?
+        var delay: String?
         var state = "connected"
         var detailID = "notes"
         var pin = ""
@@ -626,6 +645,7 @@ private final class PluginRefreshReplies: URLProtocol, @unchecked Sendable {
     }
 
     static let scenario = OSAllocatedUnfairLock(initialState: Scenario())
+    static let pending = OSAllocatedUnfairLock<(@Sendable () -> Void)?>(initialState: nil)
 
     override class func canInit(with request: URLRequest) -> Bool { true }
     override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
@@ -669,6 +689,14 @@ private final class PluginRefreshReplies: URLProtocol, @unchecked Sendable {
             client?.urlProtocol(self, didFailWithError: error)
             return
         }
+        if snapshot.delay == url.path {
+            Self.pending.withLock { $0 = { self.send(data, url: url) } }
+            return
+        }
+        send(data, url: url)
+    }
+
+    private func send(_ data: Data, url: URL) {
         let response = HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: nil)!
         client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
         client?.urlProtocol(self, didLoad: data)
@@ -677,6 +705,51 @@ private final class PluginRefreshReplies: URLProtocol, @unchecked Sendable {
 }
 
 extension PluginsTests {
+    private func heldPluginReply() async throws -> @Sendable () -> Void {
+        for _ in 0..<200 {
+            if let resume = PluginRefreshReplies.pending.withLock({ pending in
+                defer { pending = nil }
+                return pending
+            }) {
+                PluginRefreshReplies.scenario.withLock { $0.delay = nil }
+                return resume
+            }
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        throw CoreError.failed("The fixture did not receive the expected request.")
+    }
+
+    func testAConnectedDetailCannotUndoANewerSignedOutList() async throws {
+        let store = refreshStore()
+        await store.load()
+        PluginRefreshReplies.scenario.withLock { $0.delay = "/api/apps/notes" }
+        let opening = Task { await store.openApp("notes") }
+        let resume = try await heldPluginReply()
+        PluginRefreshReplies.scenario.withLock { $0.state = "sign_in" }
+        await store.load()
+        resume()
+        await opening.value
+        XCTAssertEqual(store.connected.first?.state, "sign_in")
+        await store.setTool("notes", "search", "never")
+        await store.setLookups("notes", true)
+        XCTAssertTrue(PluginRefreshReplies.scenario.withLock { $0.posts.isEmpty })
+    }
+
+    func testListStartedBeforeASavedEditCannotRestoreTheOldSwitch() async throws {
+        let store = refreshStore()
+        await store.load()
+        await store.openApp("notes")
+        PluginRefreshReplies.scenario.withLock { $0.delay = "/api/apps" }
+        let refreshing = Task { await store.load() }
+        let resume = try await heldPluginReply()
+        await store.setLookups("notes", true)
+        resume()
+        await refreshing.value
+        XCTAssertEqual(store.connected.first?.lookups, true)
+        XCTAssertTrue(try detail(store).app.lookups)
+        XCTAssertEqual(PluginRefreshReplies.scenario.withLock { $0.posts }, ["/api/apps/notes/settings"])
+    }
+
     private func refreshStore() -> PluginsStore {
         PluginRefreshReplies.scenario.withLock { $0 = .init() }
         let config = URLSessionConfiguration.ephemeral

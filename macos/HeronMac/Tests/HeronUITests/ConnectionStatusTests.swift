@@ -6,6 +6,12 @@ import HeronCore
 @testable import HeronUI
 
 private final class SourceStatusReplies: URLProtocol, @unchecked Sendable {
+    struct Pending {
+        var path: String?
+        var started: XCTestExpectation?
+        var request: SourceStatusReplies?
+    }
+    static let pending = OSAllocatedUnfairLock(initialState: Pending())
     static let sources = OSAllocatedUnfairLock(initialState: String?.none)
     static let accounts = OSAllocatedUnfairLock(initialState: String?.none)
     override class func canInit(with request: URLRequest) -> Bool { true }
@@ -14,6 +20,12 @@ private final class SourceStatusReplies: URLProtocol, @unchecked Sendable {
 
     override func startLoading() {
         guard let url = request.url else { return }
+        if Self.pending.withLock({ state in
+            guard state.path == url.path, state.request == nil else { return false }
+            state.request = self
+            state.started?.fulfill()
+            return true
+        }) { return }
         let body: String?
         switch url.path {
         case "/api/settings":
@@ -25,6 +37,11 @@ private final class SourceStatusReplies: URLProtocol, @unchecked Sendable {
         default:
             body = nil
         }
+        answer(body)
+    }
+
+    func answer(_ body: String?) {
+        guard let url = request.url else { return }
         let response = HTTPURLResponse(url: url, statusCode: body == nil ? 503 : 200, httpVersion: nil, headerFields: nil)!
         client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
         client?.urlProtocol(self, didLoad: Data((body ?? "{}").utf8))
@@ -134,6 +151,57 @@ final class ConnectionStatusTests: XCTestCase {
             await reload(store, sources: clear, accounts: noAccounts)
             store.askToDisconnect(id)
             XCTAssertEqual(store.pendingDisconnect?.id, id)
+            store.cancelDisconnect()
+        }
+    }
+
+    func testReplacingAMailboxRequiresANewDisconnectConfirmation() async throws {
+        let store = makeStore()
+        let original = #"{"email":{"imap_connected":true,"address":"one@example.invalid","imap_host":"mail.example.invalid"},"oauth_accounts_listed":false}"#
+        let replacement = original.replacingOccurrences(of: "one@", with: "two@")
+        await reload(store, sources: original)
+        store.askToDisconnect("email")
+        let first = try XCTUnwrap(store.pendingDisconnect)
+        await reload(store, sources: original)
+        XCTAssertEqual(store.pendingDisconnect, first)
+        await reload(store, sources: replacement)
+        XCTAssertNil(store.pendingDisconnect)
+        store.askToDisconnect("email")
+        guard case .source(let current) = store.pendingDisconnect else { return XCTFail("Expected a new confirmation") }
+        XCTAssertEqual(current.detail, "two@example.invalid")
+        XCTAssertNotEqual(first, .source(current))
+    }
+
+    func testALateSettingsOrSourceReadCannotRestoreConnectionsAfterRetry() async throws {
+        let store = makeStore()
+        let connected = #"{"email":{"imap_connected":true},"oauth_accounts_listed":false}"#
+        let disconnected = #"{"email":{"imap_connected":false},"oauth_accounts_listed":false}"#
+        await reload(store, sources: connected)
+        let cases: [(String, Bool, String, String?)] = [
+            ("/api/sources", false, disconnected, connected),
+            ("/api/sources", true, disconnected, connected),
+            ("/api/settings", false, connected, nil)
+        ]
+        for (path, settingsOnly, latest, older) in cases {
+            let started = expectation(description: "First read waiting for \(path)")
+            SourceStatusReplies.pending.withLock { $0 = .init(path: path, started: started) }
+            defer { SourceStatusReplies.pending.withLock { $0 = .init() } }
+            let earlier = Task {
+                if settingsOnly { await store.reloadSettings() }
+                else { _ = await store.reloadConnections() }
+            }
+            defer { earlier.cancel() }
+            let result = await XCTWaiter.fulfillment(of: [started], timeout: 3)
+            XCTAssertEqual(result, .completed)
+            let held = try XCTUnwrap(SourceStatusReplies.pending.withLock { $0.request })
+            await reload(store, sources: latest)
+            SourceStatusReplies.accounts.withLock { $0 = OAuthStatusReplies.connected }
+            held.answer(older)
+            await earlier.value
+            XCTAssertEqual(store.reportedConnection("email")?.connected, latest == connected)
+            XCTAssertTrue(store.oauthProviders.isEmpty)
+            store.askToDisconnect("email")
+            XCTAssertEqual(store.pendingDisconnect?.id, latest == connected ? "email" : nil)
             store.cancelDisconnect()
         }
     }
