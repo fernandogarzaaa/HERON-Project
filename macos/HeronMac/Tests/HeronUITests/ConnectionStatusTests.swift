@@ -33,13 +33,17 @@ private final class SourceStatusReplies: URLProtocol, @unchecked Sendable {
 
 @MainActor
 final class ConnectionStatusTests: XCTestCase {
-    private func makeStore() -> SettingsStore {
+    private func makeClient() -> CoreClient {
         let config = URLSessionConfiguration.ephemeral
         config.protocolClasses = [SourceStatusReplies.self]
         let session = URLSession(configuration: config)
         addTeardownBlock { session.invalidateAndCancel() }
         let endpoint = CoreEndpoint(port: 9, token: "fixture", backgroundOwner: true, version: "test")
-        return SettingsStore(client: CoreClient(endpoint: endpoint, session: session))
+        return CoreClient(endpoint: endpoint, session: session)
+    }
+
+    private func makeStore() -> SettingsStore {
+        SettingsStore(client: makeClient())
     }
 
     private func reload(_ store: SettingsStore, sources: String?) async {
@@ -113,6 +117,27 @@ final class ConnectionStatusTests: XCTestCase {
                 XCTAssertEqual(store.pendingDisconnect?.id, reported ? id : nil)
                 store.cancelDisconnect()
             }
+        }
+    }
+
+    func testSetupAndTourAgreeWhenOnlyAnAggregateConnectionIsReported() async {
+        let suite = TestDefaults.makeNamed()
+        defer { suite.defaults.removePersistentDomain(forName: suite.name) }
+        let model = AppModel(client: makeClient(), preferences: DisplayPreferences(defaults: suite.defaults), userFirstName: "Sam")
+        let tour = FeatureTour(model: model)
+        for (source, flag, label) in [
+            ("email", "imap_connected", "App password mailbox"),
+            ("calendar", "ics_connected", "Calendar link"),
+        ] {
+            await reload(model.settings, sources: #"{"\#(source)":{"connected":true}}"#)
+            XCTAssertTrue(model.openNextSteps.contains(.sources), source)
+            XCTAssertTrue(tour.page(.accounts).readings.contains(TourReading(label, nil)))
+            await reload(model.settings, sources: #"{"\#(source)":{"connected":true,"\#(flag)":true}}"#)
+            XCTAssertFalse(model.openNextSteps.contains(.sources), source)
+            XCTAssertTrue(tour.page(.accounts).readings.contains(TourReading(label, "Connected")))
+            await reload(model.settings, sources: #"{"\#(source)":{"connected":true,"\#(flag)":false}}"#)
+            XCTAssertTrue(model.openNextSteps.contains(.sources), source)
+            XCTAssertTrue(tour.page(.accounts).readings.contains(TourReading(label, "Not connected")))
         }
     }
 
