@@ -219,35 +219,52 @@ fn documents(cfg: &Config) -> Result<Status> {
             "The folder index is not available yet.",
         ));
     };
-    let (files, issue) = selected_coverage(&index, &cfg.sources.folders)?;
+    let coverage = selected_coverage(&index, &cfg.sources.folders)?;
     Ok(Status::new(
         id,
         title,
-        if issue.is_some() { "partial" } else { "indexed" },
-        Some(files),
-        issue.unwrap_or("Your existing folder choices stay separate from Search this Mac."),
+        if coverage.issue.is_some() { "partial" } else { "indexed" },
+        Some(coverage.files),
+        coverage.issue.unwrap_or("Your existing folder choices stay separate from Search this Mac."),
     ))
 }
 
-fn selected_coverage(index: &Index, folders: &[String]) -> Result<(usize, Option<&'static str>)> {
+struct SelectedCoverage {
+    available: Vec<String>,
+    files: usize,
+    issue: Option<&'static str>,
+}
+
+fn selected_coverage(index: &Index, folders: &[String]) -> Result<SelectedCoverage> {
+    let mut available = Vec::new();
     let mut files = 0;
     let mut incomplete = false;
     let mut omitted = false;
     for folder in folders {
         check_active()?;
+        if !crate::my_files::sync::folder_found(Some(index), std::path::Path::new(folder))? {
+            continue;
+        }
+        available.push(folder.clone());
         let counts = index.counts(folder)?;
         files += counts.files;
         incomplete |= counts.incomplete;
         omitted |= counts.left_out > 0;
     }
-    let issue = if incomplete {
+    let issue = if available.len() < folders.len() {
+        Some("A selected folder is unavailable. Only accessible folders are counted and searched. Check Your files.")
+    } else if incomplete {
         Some("A selected folder scan is incomplete. Check its progress in Your files.")
     } else if omitted {
         Some("Some selected files were left out. See Your files for details.")
     } else {
         None
     };
-    Ok((files.try_into()?, issue))
+    Ok(SelectedCoverage {
+        available,
+        files: files.try_into()?,
+        issue,
+    })
 }
 
 pub(super) fn status(app: &App, cfg: &Config) -> Vec<Status> {
@@ -382,13 +399,14 @@ pub(super) fn search(app: &App, cfg: &Config, kind: Source, text: &str, expr: &s
                     page.limited = true;
                     return Ok(page);
                 };
-                if let (_, Some(issue)) = selected_coverage(&index, &cfg.sources.folders)? {
+                let coverage = selected_coverage(&index, &cfg.sources.folders)?;
+                if let Some(issue) = coverage.issue {
                     page.issues.push(issue.into());
                     page.limited = true;
                 }
                 let mut paths = HashSet::new();
                 let mut stale = false;
-                let found = index.search_if(text, Some(&cfg.sources.folders), limit + 1, |row| {
+                let found = index.search_if(text, Some(&coverage.available), limit + 1, |row| {
                     check_active()?;
                     if paths.contains(&row.path) {
                         return Ok(false);

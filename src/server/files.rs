@@ -88,11 +88,7 @@ async fn view(st: &Arc<ServerState>) -> super::ApiResult {
             left_out += counts.left_out;
             let root = std::path::Path::new(path);
             let name = root.file_name().map_or_else(|| path.clone(), |n| n.to_string_lossy().into_owned());
-            let found = match (&index, dunce::canonicalize(root)) {
-                (_, Err(_)) => false,
-                (Some(i), Ok(real)) if !i.is_target(root, &real)? => false,
-                _ => std::fs::read_dir(root).is_ok(),
-            };
+            let found = sync::folder_found(index.as_ref(), root)?;
             let mut row = json!({"path": path, "name": name, "files": counts.files, "left_out": counts.left_out, "found": found});
             if (index.is_none() || counts.incomplete) && reading.is_none() {
                 row["incomplete"] = json!(true);

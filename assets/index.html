@@ -2960,6 +2960,7 @@ const SOURCES = {
 };
 const MAIL_HOSTS = { 'gmail.com': 'imap.gmail.com', 'googlemail.com': 'imap.gmail.com', 'icloud.com': 'imap.mail.me.com', 'me.com': 'imap.mail.me.com', 'fastmail.com': 'imap.fastmail.com', 'yahoo.com': 'imap.mail.yahoo.com' };
 const obMessages = {};
+const folderSearchNote = 'If Mac-wide search is on, it can still find these files. To stop it, turn off “Search across this Mac and connected accounts” in Connections on your Mac.';
 function sourceCard(name, st, info) {
   const def = SOURCES[name]; const on = st.connected; const c = el('div', 'src' + (on ? ' on' : '')); c.append(el('h4', '', def.title));
   const status = el('p', 'st');
@@ -2991,7 +2992,7 @@ function sourceCard(name, st, info) {
   const busy = async (btn, text, fn) => { const old = btn.textContent; btn.disabled = true; btn.textContent = text; delete obMessages[name]; try { obMessages[name] = { ok: await fn() }; } catch (e) { obMessages[name] = { err: e.message }; } btn.textContent = old; btn.disabled = false; loadOnboarding(); refreshState(); };
   form.onsubmit = e => { e.preventDefault(); const body = {}; for (const k in inputs) body[k] = inputs[k].value; busy(form.querySelector('button'), 'Connecting…', async () => { const r = await api('/sources/' + name, { method: 'POST', body }); return r.learned?.length ? r.learned : null; }); };
   if (on && name !== 'computer') { const learn = el('button', 'btn' + (name === 'documents' ? ' quiet' : ''), 'Learn from it'); learn.type = 'button'; learn.disabled = info.demo || !info.has_model && !info.demo; learn.title = learn.disabled ? 'Connect an AI model first' : ''; learn.onclick = () => busy(learn, 'Reading…', async () => { const r = await api(`/sources/${name}/learn`, { method: 'POST' }); return r.learned.length ? r.learned : ['Nothing new worth remembering.']; }); row.append(learn); }
-  if (on) { const off = el('button', 'btn quiet', 'Disconnect and forget'); off.type = 'button'; off.onclick = () => { if (confirm(`Disconnect ${def.title.toLowerCase()} and forget everything Heron indexed and learned from it?`)) busy(off, 'Removing…', async () => { await api('/sources/' + name, { method: 'DELETE' }); return null; }); }; row.append(off); }
+  if (on) { const off = el('button', 'btn quiet', 'Disconnect and forget'); off.type = 'button'; off.onclick = () => { if (confirm(name === 'documents' ? `Disconnect Your files and forget the index and facts learned from selected folders? ${folderSearchNote}` : `Disconnect ${def.title.toLowerCase()} and forget everything Heron indexed and learned from it?`)) busy(off, 'Removing…', async () => { await api('/sources/' + name, { method: 'DELETE' }); return null; }); }; row.append(off); }
   form.append(row); c.append(form);
   if (name === 'documents' && !on) c.append(namedLine('small', 'Adding a folder sends nothing anywhere. When you ask about your files, the passages ', ' uses go to your AI model.'));
   if (on && name !== 'computer') c.append(namedLine('small', 'Learning sends excerpts to your AI model, which picks out lasting facts about people, projects and commitments. Without it, ', ' still looks things up here when a request needs it, and what it finds goes to your AI model.'));
@@ -3018,7 +3019,7 @@ async function myFiles() {
         ? el('small', '', count)
         : namedLine('small', '', ' can’t open this folder right now. It may be on a disk that isn’t connected.'));
       const off = button('Remove', true, () => {
-        if (confirm(`Stop using ${f.name}? Heron forgets what it read there. Your files stay where they are.`)) {
+        if (confirm(`Remove ${f.name} from Your files? This stops indexing it through Your files. The files stay where they are. ${folderSearchNote}`)) {
           return update(off, 'Removing…', '/files/folders/remove', { path: f.path });
         }
       });

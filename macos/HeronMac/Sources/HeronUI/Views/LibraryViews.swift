@@ -300,6 +300,9 @@ struct LibraryPanel: View {
         switch store.results {
         case .idle: EmptyView()
         case .searching: progress("Searching local sources…")
+        case .scanUpdated:
+            Label("The Mac scan has changed. Search again for current results.", systemImage: "arrow.clockwise")
+                .font(HeronFont.callout).foregroundStyle(theme.ink2).fixedSize(horizontal: false, vertical: true)
         case .failed:
             Text("Heron couldn’t finish this search. Try again or check the source below.")
                 .font(HeronFont.callout).foregroundStyle(theme.danger)

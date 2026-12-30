@@ -8,23 +8,16 @@ use anyhow::Result;
 use rusqlite::{params, Connection, OptionalExtension};
 use std::collections::HashSet;
 
-fn expression(text: &str) -> String {
-    token_query(text, 1).0
-}
-
-fn token_query(text: &str, min_prefix: usize) -> (String, bool) {
+fn token_query(text: &str, min_prefix: usize) -> String {
     let text: String = text.chars().filter(|c| !matches!(*c, '\u{0300}'..='\u{036f}')).collect();
-    let mut words = text.split(|c: char| !c.is_alphanumeric()).filter(|s| !s.is_empty());
-    let query = words
-        .by_ref()
-        .take(32)
+    text.split(|c: char| !c.is_alphanumeric())
+        .filter(|s| !s.is_empty())
         .map(|s| {
             let wildcard = if s.chars().count() >= min_prefix { "*" } else { "" };
             format!("\"{s}\"{wildcard}")
         })
         .collect::<Vec<_>>()
-        .join(" AND ");
-    (query, words.next().is_some())
+        .join(" AND ")
 }
 
 fn excerpt(body: &str, term: &regex::Regex) -> String {
@@ -65,7 +58,10 @@ const BY_TERMS: &str = "SELECT rowid FROM terms WHERE terms MATCH ?1 AND EXISTS(
 const DETAILS: &str = "SELECT e.root,e.path,e.stamp,e.mode FROM entries e JOIN visible v ON v.id=e.id WHERE e.id=?";
 
 fn local(cfg: &Config, db: &Connection, scan: &Scan, text: &str, limit: usize) -> Result<Page> {
-    let mut page = Page::default();
+    let mut page = Page {
+        mac_scan_in_progress: scan.progress.state == State::Scanning,
+        ..Page::default()
+    };
     if scan.progress.state != State::Complete {
         page.issues.push("Mac results cover only the locations indexed so far.".into());
     }
@@ -77,11 +73,7 @@ fn local(cfg: &Config, db: &Connection, scan: &Scan, text: &str, limit: usize) -
     let cap = (limit + 1) * 3;
     let key = index::name_key(text);
     let quote = |s: &str| format!("\"{}\"", s.replace('"', "\"\""));
-    let (terms, truncated) = token_query(text, 3);
-    if truncated {
-        page.limited = true;
-        page.issues.push("Only the first 32 words were used to search file text.".into());
-    }
+    let terms = token_query(text, 3);
     let lookups = [
         (BY_NAME, quote(&key)),
         (BY_NAME, quote(key.trim_end_matches(index::EDGE))),
@@ -158,6 +150,7 @@ fn interleave(pages: Vec<Page>, limit: usize) -> Page {
     let mut groups = Vec::new();
     for page in pages {
         combined.limited |= page.limited;
+        combined.mac_scan_in_progress |= page.mac_scan_in_progress;
         for issue in page.issues {
             if !combined.issues.contains(&issue) {
                 combined.issues.push(issue);
@@ -196,7 +189,7 @@ pub(super) fn across(
     anyhow::ensure!(query.valid(), "Enter a valid search query.");
     let text = query.query.trim();
     let limit = query.limit.unwrap_or(20);
-    let expr = expression(text);
+    let expr = token_query(text, 1);
     let mut pages = Vec::new();
     for (source, label) in [
         (Source::Mac, "Mac files"),
@@ -238,8 +231,12 @@ pub(super) fn for_chat(page: Page) -> String {
         .matches
         .into_iter()
         .map(|hit| {
+            let activity = match (hit.kind, hit.updated_at) {
+                ("history", Some(ts)) => format!("\nLast activity: {}", crate::util::fmt_ts(ts)),
+                _ => String::new(),
+            };
             let display = format!(
-                "{} · {}\n{}\n{}",
+                "{} · {}\n{}{activity}\n{}",
                 hit.kind,
                 clean_preview(&hit.title, 160),
                 clean_preview(&hit.location, 500),

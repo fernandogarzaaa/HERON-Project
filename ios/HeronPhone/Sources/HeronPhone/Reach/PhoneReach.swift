@@ -71,10 +71,15 @@ public final class PhoneReach {
     }
 
     /// Switched on here, and refused by iOS. For places also when iOS allowed Always once and doesn't any more.
-    public func isBlocked(_ kind: ReachKind, for computer: String) -> Bool {
-        guard isOn(kind, for: computer) else { return false }
+    func switchAccess(_ kind: ReachKind, for computer: String) -> Access? {
+        guard isOn(kind, for: computer) else { return nil }
         let access = data.access(kind)
-        return access == .no || kind == .places && access != .yes && !places.jobs(for: computer).isEmpty
+        if kind == .places, access != .yes, !places.jobs(for: computer).isEmpty { return .no }
+        return access
+    }
+
+    public func isBlocked(_ kind: ReachKind, for computer: String) -> Bool {
+        switchAccess(kind, for: computer) == .no
     }
 
     private func set(_ kind: ReachKind, _ value: Bool, for computer: String) {

@@ -141,6 +141,7 @@ struct Hit {
 struct Page {
     matches: Vec<Hit>,
     limited: bool,
+    mac_scan_in_progress: bool,
     issues: Vec<String>,
     #[serde(skip)]
     off: bool,

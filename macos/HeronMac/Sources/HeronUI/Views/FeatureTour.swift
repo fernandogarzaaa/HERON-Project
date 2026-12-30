@@ -200,13 +200,20 @@ struct FeatureTour {
                 links: [.settings(.connections)]
             )
         case .files:
+            let wideSearch = settings == nil ? nil : model.settings.library.status?.enabled
+            let control = "Search across this Mac and connected accounts"
+            let choice = switch wideSearch {
+            case .some(true): "For narrower coverage, turn off \(control) in Connections."
+            case .some(false): "For wider coverage, turn on \(control) in Connections."
+            case nil: "In Connections, check \(control) to see whether it’s on and what it can find."
+            }
             return TourPage(
                 heading: "Choose where to search",
-                choice: "Use Your files for specific folders. For wider coverage, turn on Search across this Mac and connected accounts in Connections. Review what each source can find and turn it off there.",
+                choice: "Use Your files for specific folders. \(choice)",
                 boundary: "This Mac saves a system profile. Mac-wide search indexes accessible files locally and includes synced mail, calendars and allowed AI sessions. Chat can send matching passages to your model.",
                 readings: [
                     source("documents", "Your files"), source("computer", "This Mac"),
-                    TourReading("Mac-wide search", enabled: settings == nil ? nil : model.settings.library.status?.enabled)
+                    TourReading("Mac-wide search", enabled: wideSearch)
                 ],
                 links: [.settings(.connections)]
             )
@@ -273,13 +280,21 @@ struct FeatureTour {
             )
         case .suggestions:
             let offers = model.offers.error == nil ? model.offers.settings : nil
+            let legacy = offers?.usesLegacyWork == true
+            let awareness = flag(.awareness)
+            let choice: String
+            if legacy, let summary = model.offers.summary(agentName: name, awareness: awareness, sessionsEnabled: model.offerSessionAccess) {
+                choice = "\(summary) In Connections, turn off Legacy work to stop it, or choose a source to switch to suggestions you approve."
+            } else {
+                choice = "In Connections, choose a source to start suggestions. Use Bring me tasks to approve to pause or resume them. AI sessions also need session discovery."
+            }
             return TourPage(
-                heading: "Get offers of work to review",
-                choice: "In Connections, choose a source to start suggestions. Use Bring me tasks to approve to pause or resume them. AI sessions also need session discovery.",
+                heading: legacy ? "Choose how work starts" : "Get offers of work to review",
+                choice: choice,
                 boundary: "Work checks can cost money before you approve a task. Awareness tracks folder and chat activity separately. “Suggest memories from activity” can send file names to your model and use paid tokens.",
                 readings: [
-                    TourReading("Bring me tasks to approve", enabled: offers?.isOn),
-                    TourReading("Awareness", enabled: flag(.awareness))
+                    TourReading(legacy ? "Legacy work" : "Bring me tasks to approve", enabled: offers?.isOn),
+                    TourReading("Awareness", enabled: awareness)
                 ],
                 links: [.settings(.connections), .page(.inbox)]
             )

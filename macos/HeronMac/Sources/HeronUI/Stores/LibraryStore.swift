@@ -18,7 +18,7 @@ final class LibraryStore {
     }
 
     enum Results: Equatable {
-        case idle, searching, found(LibraryResults), failed
+        case idle, searching, found(LibraryResults), scanUpdated, failed
     }
 
     typealias Send = @MainActor (LibraryRequest) async throws -> LibraryResponse
@@ -98,6 +98,7 @@ final class LibraryStore {
                 guard request == revision, !Task.isCancelled else { return false }
                 if status?.enabled != fresh.enabled || status?.scopeRevision != fresh.scopeRevision { reset() }
                 phase = .available(fresh)
+                if case let .found(page) = results { show(page) }
                 return true
             } catch {
                 guard request == revision, !Task.isCancelled else { return false }
@@ -186,13 +187,17 @@ final class LibraryStore {
                     phase = .unknown("Search access changed. Check the current status before searching again.")
                     return
                 }
-                results = .found(page)
+                show(page)
             } catch {
                 guard !Task.isCancelled else { return }
                 results = .failed
                 await load()
             }
         }
+    }
+
+    private func show(_ page: LibraryResults) {
+        results = page.macScanInProgress == true && status?.state != .scanning ? .scanUpdated : .found(page)
     }
 
     func clearResults() {

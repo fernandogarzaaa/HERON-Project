@@ -6,6 +6,7 @@ struct PhoneFeatureTourView<Control: View>: View {
     @ViewBuilder let control: @MainActor (PhoneFeatureTour.Destination) -> Control
     @State private var current: PhoneFeatureTour.Goal?
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.scenePhase) private var phase
     @AccessibilityFocusState private var focused: Bool
 
     init(model: PhoneModel, start: PhoneFeatureTour.Goal? = nil,
@@ -18,7 +19,7 @@ struct PhoneFeatureTourView<Control: View>: View {
     private var goals: [PhoneFeatureTour.Goal] { PhoneFeatureTour.Goal.allCases }
 
     var body: some View {
-        let tour = PhoneFeatureTour.current(model)
+        let tour = PhoneFeatureTour.current(model, checkPhoneAccess: current == .phoneData && phase == .active)
         List {
             if let goal = current {
                 let step = tour.step(goal)

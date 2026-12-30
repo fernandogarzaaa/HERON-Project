@@ -98,6 +98,7 @@ public struct LibraryResults: Codable, Sendable, Equatable {
     public let matches: [LibraryMatch]
     public let issues: [String]
     public let limited: Bool
+    public let macScanInProgress: Bool?
 }
 
 public enum LibraryResponse: Sendable, Equatable {

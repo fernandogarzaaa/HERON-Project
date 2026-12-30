@@ -51,7 +51,9 @@ struct PhoneFeatureTour {
 
     let name: String
     let connection: Connection
-    var phoneSwitches: [ReachKind] = []
+    var phoneSwitches: [ReachKind]? = []
+    var blockedSwitches: [ReachKind] = []
+    var pendingSwitches: [ReachKind] = []
     var aiAllowed: Bool?
     var autoMemory: Bool?
     var quietHours: QuietHours?
@@ -60,7 +62,7 @@ struct PhoneFeatureTour {
     var jobsPaused: Bool?
 
     @MainActor
-    static func current(_ model: PhoneModel) -> Self {
+    static func current(_ model: PhoneModel, checkPhoneAccess: Bool = true) -> Self {
         let name = model.mainName
         guard let computer = model.chosen else { return Self(name: name, connection: .unpaired) }
         let connection: Connection
@@ -75,7 +77,18 @@ struct PhoneFeatureTour {
             }
         }
         var tour = Self(name: name, connection: connection)
-        tour.phoneSwitches = ReachKind.allCases.filter { model.reach.isOn($0, for: computer) }
+        if checkPhoneAccess && connection != .demo {
+            for kind in ReachKind.allCases {
+                switch model.reach.switchAccess(kind, for: computer) {
+                case .yes: tour.phoneSwitches?.append(kind)
+                case .no: tour.blockedSwitches.append(kind)
+                case .notAsked: tour.pendingSwitches.append(kind)
+                case nil: break
+                }
+            }
+        } else {
+            tour.phoneSwitches = nil
+        }
         if connection == .connected {
             if !model.aiToAllow.isEmpty { tour.aiAllowed = false }
             else if !model.aiAllowed.isEmpty { tour.aiAllowed = true }
@@ -93,8 +106,12 @@ struct PhoneFeatureTour {
         case .unpaired, .revoked: return connection.rawValue
         case .demo: return "Demo switches only"
         default:
-            if phoneSwitches.isEmpty { return "All phone data switches off" }
-            return "Switched on here · \(phoneSwitches.map(\.name).formatted(.list(type: .and)))"
+            guard let phoneSwitches else { return "Check in What Heron can reach" }
+            let groups = [("Blocked by iOS", blockedSwitches), ("Needs iOS permission", pendingSwitches), ("Switched on here", phoneSwitches)]
+            let lines: [String] = groups.compactMap { label, kinds in
+                kinds.isEmpty ? nil : "\(label) · \(kinds.map(\.name).formatted(.list(type: .and)))"
+            }
+            return lines.isEmpty ? "All phone data switches off" : lines.joined(separator: "\n")
         }
     }
 
@@ -145,7 +162,7 @@ struct PhoneFeatureTour {
             return Step(title: "Choose what my phone shares", symbol: "iphone", status: phoneStatus,
                         benefit: "Let \(name) check your calendar or reminders, find a contact or use your approximate location. You confirm new events and reminders.",
                         data: "Requested details go to your Mac and its AI. Places can send job text when you arrive or leave. After you force quit, reopen the app to resume. Saved coordinates stay on this phone.",
-                        choice: "In What Heron can reach, turn on only the switches you need for this computer. iOS permissions also apply. Turning off Places removes its saved jobs. Leave all switches off to type details yourself.",
+                        choice: "In What Heron can reach, turn on only what you need for this computer. Review blocked permissions in iPhone Settings. Turning off Places removes its saved jobs. Leave all switches off to type details yourself.",
                         destinations: local ? [.reach] : [])
         case .approvals:
             return Step(title: "Ask before taking action", symbol: "hand.raised", status: mac,
@@ -236,7 +253,7 @@ struct PhoneFeatureTour {
             return Step(title: "Catch follow-ups and bills", symbol: "checklist", status: mac,
                         benefit: "Review suggested tasks so a reply or bill doesn’t slip past you.",
                         data: "Suggestions use connected information such as mail. Check the source and due date before approving a task.",
-                        choice: "On your Mac, open Follow-ups or Bills to enable or stop each check. For suggested tasks go to Settings, Connections, then Bring me tasks to approve.",
+                        choice: "On your Mac, open Follow-ups or Bills to start or stop each check. In Settings › Connections, choose Bring me tasks to approve. If you see Legacy work, turn it off to stop tasks from starting automatically. Choose a source to switch to suggestions that require approval.",
                         destinations: [])
         }
     }

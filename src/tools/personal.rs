@@ -362,11 +362,13 @@ async fn search_knowledge(args: &Value, ctx: &ToolCtx) -> Result<String> {
     let elsewhere = if source.is_some() {
         crate::sources::NOTHING_FOUND.to_string()
     } else if let Some(items)=crate::library::extra(ctx,&query,None,limit).await? {
-        let mut groups=vec![items];
-        for profile in ["about","computer"] {
-            groups.push(crate::sources::search(&ctx.store,&query,Some(profile),limit)?);
+        let mut groups = vec![items];
+        if !crate::memory::tokenize(&query).is_empty() {
+            for profile in ["about", "computer"] {
+                groups.push(crate::sources::search(&ctx.store, &query, Some(profile), limit)?);
+            }
         }
-        groups.retain(|s| s!=crate::sources::NOTHING_FOUND);
+        groups.retain(|s| s != crate::sources::NOTHING_FOUND);
         if groups.is_empty(){crate::sources::NOTHING_FOUND.to_owned()}else{groups.join("\n---\n")}
     } else {
         crate::sources::search(&ctx.store,&query,None,limit)?
@@ -892,7 +894,7 @@ pub fn tools() -> Vec<FnTool> {
         },
         FnTool {
             name: "search_knowledge",
-            description: "Search what the user connected in Settings › Connections: their email (recent inbox), calendar, and files in selected folders. When Search across this Mac is on, direct Mac chats can also find local paths and readable text (mac), plus allowed local AI sessions (history). Read-only. Use it for questions like 'what did Maria say about Friday', 'when is my dentist appointment', 'what does my lease say about the deposit', or 'find my notes on the Acme project'. A passage from a file starts with a mark such as [f3]: put it right after what you take from that passage.",
+            description: "Search connected sources by keyword. Email and calendar cover synced items only. For older mail, the user can review a separate lookup in Connections under Mac Mail. For selected folders (documents), cite the supplied mark such as [f3] after each passage you use. When Search across this Mac is on, a direct Mac chat can also locate paths and readable text (mac) or find allowed AI sessions in other tools (history). Use a short phrase from the session, title or project. Give the returned location without inventing a citation. Read-only.",
             parameters: schema(json!({"query": {"type": "string"}, "source": {"type": "string", "enum": ["all", "email", "calendar", "documents", "mac", "history", "about", "computer"]}, "limit": {"type": "integer"}}), &["query"]),
             summary: |a| field("query")(a),
             risk: safe,
@@ -915,7 +917,7 @@ pub fn tools() -> Vec<FnTool> {
         },
         FnTool {
             name: "session_search",
-            description: "Search earlier conversations by the summary stored on this computer. It does not call a model. A summary from a conversation that read outside content is marked tainted, and that taints this turn.",
+            description: "Search earlier conversations in this app by the summary stored on this computer. For allowed sessions from other AI apps, use `search_knowledge` with source `history` in a direct Mac chat. This summary search does not call a model. A summary from a conversation that read outside content is marked tainted, and that taints this turn.",
             parameters: schema(json!({"query": {"type": "string"}, "limit": {"type": "integer"}}), &["query"]),
             summary: |a| field("query")(a),
             risk: safe,

@@ -41,7 +41,8 @@ struct PreviewLibrary {
                     [match.title, match.location, match.excerpt].contains { $0.localizedCaseInsensitiveContains(query.text) }
             }.map { $0.1 }
             let issues = source == .all || source == .email ? ["Email needs sign-in."] : []
-            return try encoder.encode(LibraryResults(scopeRevision: revision, matches: matches, issues: issues, limited: false))
+            return try encoder.encode(LibraryResults(scopeRevision: revision, matches: matches, issues: issues, limited: false,
+                                                    macScanInProgress: false))
         }
         let enabled = state != .off
         let unfinished = state == .scanning || state == .stopped

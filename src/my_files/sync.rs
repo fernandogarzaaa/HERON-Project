@@ -250,6 +250,14 @@ pub(super) fn current_document(cfg: &Config, index: &Index, folder: &str, path: 
     Some(seen.stamp)
 }
 
+pub(crate) fn folder_found(index: Option<&Index>, root: &Path) -> Result<bool> {
+    Ok(match (index, dunce::canonicalize(root)) {
+        (_, Err(_)) => false,
+        (Some(i), Ok(real)) if !i.is_target(root, &real)? => false,
+        _ => std::fs::read_dir(root).is_ok(),
+    })
+}
+
 pub(crate) fn available(cfg: &Config, index: &Index, hit: &super::index::Hit) -> bool {
     current_document(cfg, index, &hit.folder, &hit.path).is_some_and(|stamp| index.matches_passage(hit, &stamp).unwrap_or(false))
 }
