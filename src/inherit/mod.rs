@@ -164,6 +164,7 @@ struct Stamp {
     session: String,
     changed: i64,
     size: u64,
+    revision: Option<String>,
 }
 #[derive(Clone)]
 struct Listing {
@@ -188,6 +189,25 @@ fn shared_source(source: &Source) -> Option<&'static str> {
     }
 }
 
+fn file_revision(path: &Path) -> Option<String> {
+    let meta = std::fs::symlink_metadata(path).ok().filter(|m| m.is_file())?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        Some(format!("{}:{}:{}:{}", meta.dev(), meta.ino(), meta.ctime(), meta.ctime_nsec()))
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        Some(format!("{}:{}", meta.creation_time(), meta.last_write_time()))
+    }
+    #[cfg(not(any(unix, windows)))]
+    {
+        let modified = meta.modified().ok()?.duration_since(std::time::UNIX_EPOCH).ok()?;
+        Some(modified.as_nanos().to_string())
+    }
+}
+
 fn session_ref(source: &Source, file: &SessionFile, parsed: &read::Parsed) -> String {
     let stamp = (file.changed, file.size);
     let (scope, path, (changed, size)) = match (shared_source(source), parsed.transcript.as_deref()) {
@@ -195,6 +215,11 @@ fn session_ref(source: &Source, file: &SessionFile, parsed: &read::Parsed) -> St
         _ => (source.id.as_str(), file.path.as_path(), stamp),
     };
     let mut bytes = format!("{scope}\0{}\0{changed}\0{size}\0", parsed.id).into_bytes();
+    let transcript = file.session.is_empty() || parsed.transcript.is_some();
+    if let Some(revision) = transcript.then(|| file_revision(path)).flatten() {
+        bytes.extend_from_slice(revision.as_bytes());
+        bytes.push(0);
+    }
     bytes.extend_from_slice(path.as_os_str().as_encoded_bytes());
     crate::util::sha256_hex(&bytes)
 }
@@ -237,6 +262,7 @@ pub fn list(cfg: &Config) -> Result<Vec<Found>> {
             let stamp = Stamp {
                 source: source.id.clone(), label: source.name.clone(), format,
                 path: file.path.clone(), session: file.session.clone(), changed: file.changed, size: file.size,
+                revision: if file.session.is_empty() || format == Format::Muse { file_revision(&file.path) } else { None },
             };
             let listing = match seen.remove(&stamp) {
                 Some(kept) if kept.as_ref().is_none_or(|item| item.found.stop != Stop::Running) => kept,

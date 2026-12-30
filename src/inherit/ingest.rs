@@ -22,6 +22,7 @@ struct Mark {
     changed: i64,
     size: u64,
     hash: String,
+    session_ref: Option<String>,
 }
 
 /// What one ingest pass did.
@@ -51,7 +52,9 @@ pub fn run(store: &Store, cfg: &Config) -> Result<Report> {
         );
         if let Some(raw) = store.kv_read(&wm_key)? {
             if let Ok(mark) = serde_json::from_str::<Mark>(&raw) {
-                if mark.changed == found.last_activity && mark.size == found.size {
+                if mark.changed == found.last_activity && mark.size == found.size
+                    && mark.session_ref.as_deref() == Some(found.session_ref.as_str())
+                {
                     report.skipped += 1;
                     continue;
                 }
@@ -74,6 +77,7 @@ pub fn run(store: &Store, cfg: &Config) -> Result<Report> {
         let mark = serde_json::to_string(&Mark {
             changed: detail.found.last_activity,
             size: detail.found.size,
+            session_ref: Some(detail.found.session_ref),
             hash,
         })?;
         if store.record_inherited_once(&body, &tags, &hash_key, &wm_key, &mark)? {

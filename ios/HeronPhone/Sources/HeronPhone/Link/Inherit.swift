@@ -26,6 +26,7 @@ public struct InheritedSession: Sendable, Equatable, Decodable, Identifiable {
     }
 
     public var key: String
+    public var sessionRef: String?
     public var tool: String
     public var title: String
     public var folder: String

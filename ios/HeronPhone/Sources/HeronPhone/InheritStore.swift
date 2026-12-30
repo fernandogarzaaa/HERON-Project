@@ -100,6 +100,8 @@ final class PhoneInheritStore {
             error = problem
         } catch {
             guard request == revision, isCurrent else { return }
+            complete = false
+            snapshot?.sessions = []
             self.error = problem ?? PhoneModel.describe(error)
         }
     }
@@ -152,7 +154,7 @@ final class PhoneInheritStore {
         defer { continuing = nil }
         error = nil
         do {
-            let result = try await link.continueInherited(key: session.key, account: nil, copy: false)
+            let result = try await link.continueInherited(key: session.key, account: nil, copy: false, sessionRef: session.sessionRef)
             return isCurrent ? result.sessionId : nil
         } catch {
             if isCurrent { self.error = PhoneModel.describe(error) }
@@ -170,14 +172,17 @@ final class PhoneInheritStore {
         }
         error = nil
         summary = nil
-        if discovered == nil { await refresh() }
+        guard discovered != nil else {
+            await refresh()
+            return
+        }
         guard let selected = selection(source) else { return }
         var imported = 0
         for session in selected.sessions where session.canContinue {
             guard isCurrent, model.mayTalk() else { return }
             continuing = session.key
             do {
-                _ = try await link.continueInherited(key: session.key, account: nil, copy: false)
+                _ = try await link.continueInherited(key: session.key, account: nil, copy: false, sessionRef: session.sessionRef)
                 imported += 1
             } catch {
                 guard isCurrent else { return }

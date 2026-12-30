@@ -124,6 +124,7 @@ public protocol HeronLink: Sendable {
     func setInherit(enabled: Bool?, onLimit: InheritedSessions.OnLimit?) async throws -> InheritSwitch
     /// Continues a session in a new conversation. `account` is a model account's id, or "settings".
     func continueInherited(key: String, account: String?, copy: Bool) async throws -> ContinuedSession
+    func continueInherited(key: String, account: String?, copy: Bool, sessionRef: String?) async throws -> ContinuedSession
     /// Say how to notify this phone, or with nil that it takes no notifications.
     func notify(at address: PushAddress?) async throws
     /// Say how to keep this phone's Lock Screen card up to date, or with nil that there is none.
@@ -166,6 +167,10 @@ public extension HeronLink {
     func inheritedSessions(all: Bool) async throws -> InheritedSessions { throw LinkError.tooOld }
     func setInherit(enabled: Bool?, onLimit: InheritedSessions.OnLimit?) async throws -> InheritSwitch { throw LinkError.tooOld }
     func continueInherited(key: String, account: String?, copy: Bool) async throws -> ContinuedSession { throw LinkError.tooOld }
+    func continueInherited(key: String, account: String?, copy: Bool, sessionRef: String?) async throws -> ContinuedSession {
+        guard sessionRef == nil else { throw LinkError.tooOld }
+        return try await continueInherited(key: key, account: account, copy: copy)
+    }
     func follow(card: CardAddress?) async throws {}
     func report(_ answer: PhoneAnswer) async throws {}
     func practice(_ request: PracticeRequest) async throws -> Data { throw LinkError.tooOld }
@@ -806,11 +811,21 @@ extension ComputerLink {
         return try Wire.decode(InheritSwitch.self, try await call("/inherit", body: data))
     }
 
-    public func continueInherited(key: String, account: String?, copy: Bool) async throws -> ContinuedSession {
+    static func continueBody(key: String, account: String?, copy: Bool, sessionRef: String?) throws -> Data {
         var body: [String: Any] = ["key": key]
+        if let sessionRef { body["session_ref"] = sessionRef }
         if let account { body["account"] = account }
         if copy { body["copy"] = true }
-        return try Wire.decode(ContinuedSession.self, try await call("/inherit/continue", body: try JSONSerialization.data(withJSONObject: body)))
+        return try JSONSerialization.data(withJSONObject: body)
+    }
+
+    public func continueInherited(key: String, account: String?, copy: Bool) async throws -> ContinuedSession {
+        try await continueInherited(key: key, account: account, copy: copy, sessionRef: nil)
+    }
+
+    public func continueInherited(key: String, account: String?, copy: Bool, sessionRef: String?) async throws -> ContinuedSession {
+        let data = try Self.continueBody(key: key, account: account, copy: copy, sessionRef: sessionRef)
+        return try Wire.decode(ContinuedSession.self, try await call("/inherit/continue", body: data))
     }
 
     public func saveComputerSettings(_ patch: ComputerSettingsPatch) async throws -> ComputerSettings {

@@ -227,7 +227,10 @@ public final class InheritStore {
         }
         error = nil
         summary = nil
-        if discovered == nil { await refresh() }
+        guard discovered != nil else {
+            await refresh()
+            return
+        }
         guard let selected = selection(source) else { return }
         var imported = 0
         for session in selected.sessions where session.canContinue {
