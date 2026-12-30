@@ -15,7 +15,9 @@ When comparing evaluations with similar names, use the ID in the picker to tell
 them apart. VoiceOver reads the full ID.
 
 For a new run in a managed project copy, the Mac records the starting commit when
-it can verify the copy. The handoff shows that commit separately from the current
+it can verify the copy. This includes a team working in one shared copy. The
+current commit is the one checked out in that copy, even if the branch points
+elsewhere. The handoff shows the starting commit separately from the current
 pull request. Checks on a different commit do not count as evidence for the run.
 An older run without a recorded commit stays marked as unknown.
 

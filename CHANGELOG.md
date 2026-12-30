@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Browser chats prevent duplicate setup requests and keep unsent drafts separate. A model change keeps the reply's citations and actions available.
+- A schedule receipt in the browser points to the current status in Reminders. On Mac, an open memory review keeps your draft if another window changes the original.
+- Team runs record the starting commit of a shared project copy when available. Handoffs report the checked-out commit even if it differs from the branch.
+
 - Review schedule suggestions in the Mac Inbox. Confirm saves a disabled job. Dismiss creates no job.
 - Reopening an imported conversation checks the account and project copy you selected. The Mac tracks the current team speaker and Stop action during remote turns. Browser chats show when a backup model answers.
 - Memory views refresh after proposal decisions. The Mac and iPhone character editors check for paired changes during a save or reset.

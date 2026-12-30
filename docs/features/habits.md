@@ -7,7 +7,8 @@ When you type the same request three times, Heron offers to make a job of it. Th
   If the note cannot be saved, the next matching request can try again. A failed refresh shows an error with a retry option.
 - Confirming the proposal saves the job **off**, in one step. You turn it on from Schedules when you want it to run. Confirming again does not make a second job. Dismissing it creates nothing, and the same request is not offered again.
 - On Mac, open **Inbox** and select **All** or **Delivered**. Turn off **Group by decision** to see **Schedule suggestions** as its own section. Choose **Confirm** or **Dismiss**. After confirming, choose **Show in Schedules** to check the job. New jobs appear under **Held**.
-- In the browser, use **Confirm** or **Dismiss** in Inbox. Use **Turn on** in Schedules when you want the job to run.
+- When the Mac shows schedule suggestions, choose **Refresh suggestions** to check for changes.
+- In the browser, open **Reminders**. Under **Delivered**, choose **Confirm** or **Dismiss**. Check the job in **Reminders** to see its current status. Choose **Turn on** when you want it to run.
 - Use the Mac or the browser to review a suggestion. A paired phone can’t confirm one.
 - `GET /api/habits` lists open proposals. `POST /api/habits/{id}/confirm` and `POST /api/habits/{id}/dismiss` answer one.
 

@@ -31,6 +31,8 @@ from the main one.
 
 In browser chats, including team chats, a note identifies the model when a backup
 provider answers. The note leaves out the provider’s connection address.
+You can still use **Copy** and open file citations after a model change.
+For an individual chat, **Second opinion** stays available on eligible replies.
 
 ## Harnesses
 
