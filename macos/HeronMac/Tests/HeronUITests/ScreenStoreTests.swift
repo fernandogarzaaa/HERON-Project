@@ -1039,6 +1039,8 @@ final class ScreenStoreTests: XCTestCase {
         XCTAssertTrue(ok, "it did connect")
         XCTAssertEqual(store.settings?.connections.first { $0.id == "mail_local" }?.connected, true)
         XCTAssertEqual(store.sourceErrors["mail_local"], SourceCopy.mailWasEmpty)
+        await store.reloadConnections()
+        XCTAssertEqual(store.sourceErrors["mail_local"], SourceCopy.mailWasEmpty)
         XCTAssertTrue(SourceCopy.mailWasEmpty.contains("no inbox messages from the last 14 days") && SourceCopy.mailWasEmpty.contains("finished downloading"))
     }
 
@@ -1049,6 +1051,10 @@ final class ScreenStoreTests: XCTestCase {
         let ok = await store.connectLocalMail()
         XCTAssertTrue(ok)
         XCTAssertEqual(store.sourceErrors["mail_local"], SourceCopy.connectedButCouldNotRefresh, "the list still says Not connected, so the row explains")
+        XCTAssertEqual(client.sourceRequests.count, 1)
+        await store.reloadConnections()
+        XCTAssertEqual(store.settings?.connections.first { $0.id == "mail_local" }?.connected, true)
+        XCTAssertNil(store.sourceErrors["mail_local"])
         XCTAssertEqual(client.sourceRequests.count, 1)
     }
 

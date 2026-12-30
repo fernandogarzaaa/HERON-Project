@@ -491,6 +491,37 @@ final class FirstRunGuideTests: XCTestCase {
 
     // MARK: Later
 
+    func testConnectedGoogleOrMicrosoftCompletesSourcesAndLeavesNoReminderOnToday() async throws {
+        for provider in [OAuthProviderID.google, .microsoft] {
+            let (model, client, defaults) = try await makeModel()
+            try await client.disconnectSource(id: "email")
+            try await client.disconnectSource(id: "calendar")
+            client.seedOAuthAccounts(provider, [OAuthAccount(id: "active")])
+            await model.settings.reloadConnections()
+
+            XCTAssertTrue(model.isDone(.sources), provider.displayName)
+            await model.finishFirstRun()
+            XCTAssertFalse(model.preferences.setupLeftovers.contains(.sources), provider.displayName)
+            let saved = DisplayPreferences(defaults: defaults).setupLeftovers
+            XCTAssertFalse(saved.contains(.sources), provider.displayName)
+            XCTAssertTrue(saved.contains(.phone), provider.displayName)
+        }
+    }
+
+    func testSignedOutAndUnavailableProvidersLeaveSourcesOnToday() async throws {
+        let (model, client, defaults) = try await makeModel()
+        try await client.disconnectSource(id: "email")
+        try await client.disconnectSource(id: "calendar")
+        client.seedOAuthAccounts(.google, [OAuthAccount(id: "expired", connected: false, needsSignIn: true)])
+        client.setOAuthConfigured(.microsoft, false)
+        await model.settings.reloadConnections()
+
+        XCTAssertFalse(model.isDone(.sources))
+        await model.finishFirstRun()
+        XCTAssertTrue(model.preferences.setupLeftovers.contains(.sources))
+        XCTAssertTrue(DisplayPreferences(defaults: defaults).setupLeftovers.contains(.sources))
+    }
+
     func testStepsLeftOpenStayOnToday() async throws {
         let (model, _, defaults) = try await makeModel()
         await model.bootstrap()

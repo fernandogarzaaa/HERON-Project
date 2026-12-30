@@ -55,6 +55,80 @@ final class SearchAccessViewTests: XCTestCase {
         XCTAssertEqual(model.selection, .sessions)
     }
 
+    func testReviewInChatWaitsForSetupAndRecapThenOpensAnUnsentDraft() async throws {
+        let client = PreviewCoreClient()
+        try await client.acceptRiskNotice(version: 3)
+        let model = AppModel(client: client, preferences: DisplayPreferences(defaults: TestDefaults.make()), userFirstName: "Sam")
+        model.firstRun.step = .next
+        model.selection = .inbox
+        _ = try await client.library(.change(.enable))
+        let store = model.settings.library
+        await store.load()
+        let app = try XCTUnwrap(store.status?.sources.first { $0.id == "app:gitlab" })
+        store.query = "budget"
+        func review() async {
+            store.prepareDraft(for: app, using: model.prepareLibraryDraft)
+            await store.draftTask?.value
+        }
+
+        XCTAssertTrue(model.showsSetup)
+        await review()
+        XCTAssertEqual(model.selection, .inbox)
+        XCTAssertTrue(model.chat.composer.isEmpty)
+        XCTAssertEqual(store.query, "budget")
+        await model.finishFirstRun(opening: .inbox)
+        XCTAssertFalse(model.showsSetup)
+        await model.recap.openNow()
+        XCTAssertTrue(model.recap.isOpen)
+        await review()
+        XCTAssertEqual(model.selection, .inbox)
+        XCTAssertTrue(model.chat.composer.isEmpty)
+        XCTAssertTrue(model.recap.isOpen)
+        XCTAssertEqual(store.query, "budget")
+        await model.recap.close()
+        model.chat.composer = "Keep my draft"
+        await review()
+        XCTAssertEqual(model.chat.composer, "Keep my draft")
+        XCTAssertEqual(model.selection, .inbox)
+        model.chat.composer = ""
+        await review()
+        XCTAssertEqual(model.selection, .chat)
+        XCTAssertTrue(model.chat.composer.contains("GitLab"))
+        XCTAssertTrue(model.chat.composer.contains("budget"))
+        XCTAssertNil(store.draftProblem)
+        XCTAssertTrue(client.sentMessages.isEmpty)
+    }
+
+    func testReviewInChatRechecksTheMainPageAfterVerifyingAccess() async throws {
+        let client = PreviewCoreClient()
+        try await client.acceptRiskNotice(version: 3)
+        let model = AppModel(client: client, preferences: DisplayPreferences(defaults: TestDefaults.make()), userFirstName: "Sam")
+        await model.finishFirstRun(opening: .inbox)
+        _ = try await client.library(.change(.enable))
+        var duringRead: (@MainActor () async -> Void)?
+        let store = LibraryStore { request in
+            if request == .status { await duringRead?() }
+            return try await client.library(request)
+        }
+        await store.load()
+        let app = try XCTUnwrap(store.status?.sources.first { $0.id == "app:gitlab" })
+        store.query = "budget"
+        duringRead = { await model.runSetupAgain() }
+        store.prepareDraft(for: app, using: model.prepareLibraryDraft)
+        await store.draftTask?.value
+        XCTAssertTrue(model.showsSetup)
+        XCTAssertEqual(model.selection, .inbox)
+        XCTAssertTrue(model.chat.composer.isEmpty)
+        model.cancelSetupAgain()
+        duringRead = { await model.recap.openNow() }
+        store.prepareDraft(for: app, using: model.prepareLibraryDraft)
+        await store.draftTask?.value
+        XCTAssertTrue(model.recap.isOpen)
+        XCTAssertEqual(model.selection, .inbox)
+        XCTAssertTrue(model.chat.composer.isEmpty)
+        XCTAssertTrue(client.sentMessages.isEmpty)
+    }
+
     func testShowingTheControlsDoesNotEnableSearchOrStartAnAppLookup() async throws {
         let client = PreviewCoreClient()
         let model = AppModel(client: client, preferences: DisplayPreferences(defaults: TestDefaults.make()), userFirstName: "Sam")

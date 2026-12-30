@@ -1,0 +1,152 @@
+import AppKit
+import XCTest
+import SwiftUI
+import os
+import HeronCore
+@testable import HeronUI
+
+private final class SourceStatusReplies: URLProtocol, @unchecked Sendable {
+    static let sources = OSAllocatedUnfairLock(initialState: String?.none)
+    override class func canInit(with request: URLRequest) -> Bool { true }
+    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+    override func stopLoading() {}
+
+    override func startLoading() {
+        guard let url = request.url else { return }
+        let body: String?
+        switch url.path {
+        case "/api/settings":
+            body = #"{"workspace":"Desk","mode":"ask","rule_notices":[],"allow_unattended_subscription":false}"#
+        case "/api/sources":
+            body = Self.sources.withLock { $0 }
+        case "/api/oauth":
+            body = #"{"providers":[]}"#
+        default:
+            body = nil
+        }
+        let response = HTTPURLResponse(url: url, statusCode: body == nil ? 503 : 200, httpVersion: nil, headerFields: nil)!
+        client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+        client?.urlProtocol(self, didLoad: Data((body ?? "{}").utf8))
+        client?.urlProtocolDidFinishLoading(self)
+    }
+}
+
+@MainActor
+final class ConnectionStatusTests: XCTestCase {
+    private func makeStore() -> SettingsStore {
+        let config = URLSessionConfiguration.ephemeral
+        config.protocolClasses = [SourceStatusReplies.self]
+        let session = URLSession(configuration: config)
+        addTeardownBlock { session.invalidateAndCancel() }
+        let endpoint = CoreEndpoint(port: 9, token: "fixture", backgroundOwner: true, version: "test")
+        return SettingsStore(client: CoreClient(endpoint: endpoint, session: session))
+    }
+
+    private func reload(_ store: SettingsStore, sources: String?) async {
+        SourceStatusReplies.sources.withLock { $0 = sources }
+        await store.reloadConnections()
+        XCTAssertEqual(store.settings?.workspace, "Desk")
+    }
+
+    private func render(_ id: String, in store: SettingsStore) throws -> CGImage {
+        switch id {
+        case "mail_local": try Snapshot.render(LocalMailRow(store: store), width: 680, height: 0)
+        case "calendar_local": try Snapshot.render(LocalCalendarRow(store: store), width: 680, height: 0)
+        default: try Snapshot.render(SourceRows(store: store, ids: [id], onSheet: { _ in }), width: 680, height: 0)
+        }
+    }
+
+    func testRetryDistinguishesUnavailableLocalSourcesFromBothReportedStates() async throws {
+        let store = makeStore()
+        for id in ["mail_local", "calendar_local"] {
+            await reload(store, sources: nil)
+            let unavailable = try render(id, in: store)
+            await reload(store, sources: #"{"\#(id)":{"connected":false}}"#)
+            let off = try render(id, in: store)
+            XCTAssertGreaterThan(Snapshot.difference(unavailable, off).ratio, 0, id)
+            store.askToDisconnect(id)
+            XCTAssertNil(store.pendingDisconnect, id)
+            await reload(store, sources: #"{"\#(id)":{"connected":true,"indexed":3}}"#)
+            let on = try render(id, in: store)
+            XCTAssertGreaterThan(Snapshot.difference(unavailable, on).ratio, 0, id)
+            XCTAssertGreaterThan(Snapshot.difference(off, on).ratio, 0, id)
+            store.askToDisconnect(id)
+            XCTAssertEqual(store.pendingDisconnect?.id, id)
+            store.cancelDisconnect()
+        }
+    }
+
+    func testLosingStatusDismissesTheOpenDisconnectUntilRetryConfirmsItAgain() async {
+        let store = makeStore()
+        let connected = #"{"email":{"imap_connected":true}}"#
+        await reload(store, sources: connected)
+        store.askToDisconnect("email")
+        XCTAssertEqual(store.pendingDisconnect?.id, "email")
+        await reload(store, sources: nil)
+        XCTAssertNil(store.pendingDisconnect)
+        await reload(store, sources: connected)
+        XCTAssertNil(store.pendingDisconnect)
+        store.askToDisconnect("email")
+        XCTAssertEqual(store.pendingDisconnect?.id, "email")
+    }
+
+    func testOnlyIndividualSourceFlagsEnableActionsAndOtherRowsRemainAvailable() async throws {
+        let store = makeStore()
+        for (id, field) in [("email", "imap_connected"), ("calendar", "ics_connected")] {
+            await reload(store, sources: nil)
+            let unavailable = try render(id, in: store)
+            for aggregate in [true, false] {
+                await reload(store, sources: #"{"\#(id)":{"connected":\#(aggregate)},"documents":{"connected":true},"computer":{}}"#)
+                XCTAssertEqual(Snapshot.difference(unavailable, try render(id, in: store)).ratio, 0, id)
+                for unknown in [id, "computer"] {
+                    store.askToDisconnect(unknown)
+                    XCTAssertNil(store.pendingDisconnect, unknown)
+                }
+                store.askToDisconnect("documents")
+                XCTAssertEqual(store.pendingDisconnect?.id, "documents")
+                store.cancelDisconnect()
+            }
+            for reported in [false, true] {
+                await reload(store, sources: #"{"\#(id)":{"connected":\#(!reported),"\#(field)":\#(reported)}}"#)
+                XCTAssertGreaterThan(Snapshot.difference(unavailable, try render(id, in: store)).ratio, 0, id)
+                store.askToDisconnect(id)
+                XCTAssertEqual(store.pendingDisconnect?.id, reported ? id : nil)
+                store.cancelDisconnect()
+            }
+        }
+    }
+
+    func testConnectionsDistinguishOneSystemProfileFromAFileScanAfterRetry() async throws {
+        let store = makeStore()
+        let scope = #"{"calendar":{"ics_connected":false},"email":{"imap_connected":false},"calendar_local":{"connected":true,"indexed":12},"mail_local":{"connected":true,"indexed":42},"documents":{"connected":true,"folders":["Samples"],"indexed":20485,"left_out":3,"scan":"incomplete"},"computer":{"connected":true,"indexed":1}}"#
+        await reload(store, sources: nil)
+        let missing = try capture(store, name: "sources-unavailable")
+        await reload(store, sources: scope)
+        let rows = try XCTUnwrap(store.settings?.connections)
+        XCTAssertEqual(rows.first { $0.id == "computer" }?.detail, "1 system profile saved")
+        let files = try XCTUnwrap(rows.first { $0.id == "documents" }?.detail)
+        XCTAssertTrue(files.contains("3 left out"))
+        XCTAssertTrue(files.contains("Incomplete scan"))
+        XCTAssertNotEqual(missing, try capture(store, name: "sources-restored"))
+    }
+
+    private func capture(_ store: SettingsStore, name: String) throws -> Data {
+        let theme = HeronTheme.resolve(theme: .dusk, accent: .system, isDark: true)
+        let page = ConnectionsPanel(store: store).padding(20)
+            .environment(\.colorScheme, .dark)
+            .environment(\.heronTheme, theme)
+            .environment(\.heronSnapshotMode, true)
+            .frame(width: 710, alignment: .topLeading)
+            .fixedSize(horizontal: false, vertical: true).background(theme.surface)
+        let height = NSHostingView(rootView: page).fittingSize.height.rounded(.up)
+        XCTAssertGreaterThan(height, 260)
+        let image = try Snapshot.renderHosted(page, size: CGSize(width: 710, height: height), dark: true)
+        let data = try Snapshot.pngData(image)
+        if let output = ProcessInfo.processInfo.environment["HERON_PROOF_DIR"], !output.isEmpty {
+            let directory = URL(fileURLWithPath: output, isDirectory: true)
+            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+            try data.write(to: directory.appendingPathComponent("search-\(name).png"))
+        }
+        return data
+    }
+}

@@ -595,6 +595,8 @@ final class LibraryStoreTests: XCTestCase {
         let client = PreviewCoreClient()
         let store = try await enabled(client)
         let model = AppModel(client: client, preferences: DisplayPreferences(defaults: TestDefaults.make()), userFirstName: "Sam")
+        try await client.acceptRiskNotice(version: 3)
+        await model.finishFirstRun(opening: .inbox)
         client.seedSession(id: "existing", title: "Existing conversation", origin: SessionSummary.typedOrigin)
         await model.chat.open(id: "existing")
         XCTAssertEqual(model.chat.currentSessionID, "existing")
@@ -707,9 +709,11 @@ final class LibraryStoreTests: XCTestCase {
         XCTAssertEqual(client.filesRequests, reads + [.library(.status)])
     }
 
-    func testHandoffLeavesAnAttachmentThatIsStillBeingReadAlone() async {
+    func testHandoffLeavesAnAttachmentThatIsStillBeingReadAlone() async throws {
         let client = PreviewCoreClient()
         let model = AppModel(client: client, preferences: DisplayPreferences(defaults: TestDefaults.make()), userFirstName: "Sam")
+        try await client.acceptRiskNotice(version: 3)
+        await model.finishFirstRun(opening: .inbox)
         model.chat.readAttachment = { [weak model] url in
             let accepted = await model?.prepareLibraryDraft("Search GitLab for budget")
             XCTAssertEqual(accepted, false)
