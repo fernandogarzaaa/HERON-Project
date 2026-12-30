@@ -30,6 +30,20 @@ async fn folders_are_picked_listed_and_removed() {
 }
 
 #[tokio::test]
+async fn removing_a_folder_hides_omitted_names_even_before_cleanup_finishes() {
+    let h = harness(scripted(vec![]), true, |_| {}).await;
+    let folder = papers(&h);
+    assert!(super::super::files::add_folder(&h.app, &folder).is_ok());
+    super::super::files::read_folders(&h.app).await.unwrap().unwrap();
+    let page = h.json("GET", "/files", Value::Null).await;
+    assert_eq!(page["left_out_files"][0]["name"], "passwords.txt");
+    h.app.update_config(crate::app::ConfigChange::edit(|cfg| cfg.sources.folders.clear())).unwrap();
+    let after = h.json("GET", "/files", Value::Null).await;
+    assert_eq!(after["left_out"], 0);
+    assert_eq!(after["left_out_files"], json!([]));
+}
+
+#[tokio::test]
 async fn a_reply_comes_with_the_passages_it_cites() {
     let llm = Arc::new(ScriptedLlm::new(vec![
         ScriptedLlm::tool_call("search_knowledge", json!({"query": "deposit"})),

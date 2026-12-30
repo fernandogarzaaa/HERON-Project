@@ -2954,3 +2954,38 @@ test('Suggestion receipts show local check failures without model or billing pro
   assert.match(note, /local session check.*failed/i);
   assert.doesNotMatch(note, /subscription|connect a model|cost money|token use|send selected details|no new/i);
 });
+
+test('folder progress and incomplete coverage stay visible until the folder is removed', async () => {
+  const info = { about: {}, computer: {}, documents: { connected: true, indexed: 23, folders: ['/Papers'] }, calendar: {}, email: {} };
+  const papers = { path: '/Papers', name: 'Papers', files: 23, found: true, left_out: 2 };
+  const page = {
+    folders: [papers], left_out: 2, left_out_files: [{ name: 'old.doc', why: 'Unsupported file' }],
+    model: 'local', model_is_local: true, reading: { done: 23, total: 0 },
+  };
+  let finish;
+  const timers = [];
+  const routes = {
+    'GET /sources': info, 'GET /awareness': { enabled: false }, 'GET /files': page,
+    'POST /files/refresh': { ...page, reading: null, folders: [{ ...papers, incomplete: true }] },
+    'POST /files/folders/remove': { ...page, reading: null, folders: [], left_out: 0, left_out_files: [] },
+  };
+  const { get, show, sent } = await openApp(routes, {}, (fn, delay) => timers.push({ fn, delay }));
+  await show('onboarding');
+  await get('ob-sources').button('Folders and files').onclick();
+  const sheet = get('sheet-in');
+  assert.match(sheet.textContent, /Checked 23 files so far/);
+  routes['GET /files'] = () => new Promise(resolve => { finish = resolve; });
+  timers.filter(timer => timer.delay === 1000).at(-1).fn();
+  await settle();
+  assert.equal(typeof finish, 'function');
+  await sheet.button('Look for changes').onclick();
+  await settle();
+  assert.match(sheet.textContent, /Incomplete scan.*23 files indexed, 2 left out/);
+  assert.doesNotMatch(sheet.textContent, /23 files ready/);
+  sheet.button('Remove').onclick();
+  await settle();
+  assert.deepEqual(sent('POST /files/folders/remove'), [{ path: '/Papers' }]);
+  finish(page);
+  await settle();
+  assert.doesNotMatch(sheet.textContent, /Papers|old\.doc|23 files|Incomplete scan/);
+});

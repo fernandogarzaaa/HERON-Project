@@ -209,6 +209,44 @@ fn a_folder_picked_through_a_link_still_answers_and_cites() {
 }
 
 #[test]
+fn selected_folders_reach_deep_documents_and_still_skip_ignored_trees() {
+    let desk = Desk::new();
+    let nested = "shelf/".repeat(20);
+    desk.write(&format!("{nested}finch.md"), "An orchard near the mill")
+        .write(".ignore", "private/\n")
+        .write(&format!("{nested}private/hidden.txt"), "Invisible orchard")
+        .write(&format!("{nested}.hidden/hidden.txt"), "Invisible orchard")
+        .write(&format!("{nested}node_modules/hidden.txt"), "Invisible orchard")
+        .write(&format!("{nested}Tools.app/hidden.txt"), "Invisible orchard")
+        .write(&format!("{nested}picture.png"), "Invisible orchard");
+    assert_eq!(desk.index(), 1);
+    assert!(desk.ask("orchard").unwrap().contains("near the mill"));
+    assert!(desk.ask("Invisible").is_none());
+    assert_eq!(desk.index(), 0);
+    desk.write(".ignore", "private/\nfinch.md\n");
+    assert_eq!(desk.index(), 0);
+    assert!(desk.ask("orchard").is_none());
+    assert!(desk.store.knowledge_refs(SOURCE).unwrap().is_empty());
+}
+
+#[test]
+fn selected_folders_cover_more_than_twenty_thousand_documents() {
+    let desk = Desk::new();
+    for n in 0..20_001 {
+        std::fs::write(desk.folder.join(format!("paper-{n}.txt")), "An orchard by the mill").unwrap();
+    }
+    assert_eq!(desk.index(), 20_001);
+    assert_eq!(desk.store.knowledge_count(SOURCE), 20_001);
+    assert!(desk.ask("orchard").unwrap().contains("by the mill"));
+    std::fs::rename(&desk.folder, desk._dir.path().join("archive")).unwrap();
+    std::fs::create_dir(&desk.folder).unwrap();
+    desk.write("new.txt", "A stone bridge");
+    assert_eq!(desk.index(), 1);
+    assert_eq!(desk.store.knowledge_refs(SOURCE).unwrap(), [desk.folder.join("new.txt").to_string_lossy()]);
+    assert!(desk.ask("orchard").is_none());
+}
+
+#[test]
 fn a_changed_file_is_read_again_and_a_deleted_one_is_gone() {
     let desk = Desk::new();
     desk.write("rent.md", "The rent is 900 euros").write("old.md", "The rent was 700 euros");
@@ -290,6 +328,61 @@ fn a_removed_folder_takes_its_passages_and_quotes_along() {
         let bytes = std::fs::read(desk.cfg.home.join(part)).unwrap_or_default();
         assert!(!bytes.windows(9).any(|w| w == b"900 euros"), "{part} still holds the text");
     }
+}
+
+#[test]
+fn missing_summary_is_removed_during_passage_refresh() {
+    let desk = Desk::new();
+    desk.write("april.md", "Garden membership fees");
+    assert_eq!(desk.index(), 1);
+    std::fs::remove_file(desk.folder.join("april.md")).unwrap();
+    assert!(desk.ask("membership").is_none());
+    assert_eq!(desk.store.knowledge_count(SOURCE), 0);
+}
+
+#[test]
+fn ambiguous_file_names_do_not_include_unselected_or_missing_documents() {
+    let mut desk = Desk::new();
+    desk.write("open/ledger.md", "Approved balance")
+        .write("private/ledger.md", "Closed balance")
+        .write("open/old/ledger.md", "Prior balance");
+    desk.cfg.sources.folders = ["open", "private"].map(|name| desk.folder.join(name).to_string_lossy().into_owned()).to_vec();
+    assert_eq!(desk.index(), 3);
+    desk.cfg.sources.folders.pop();
+    std::fs::remove_file(desk.folder.join("open/old/ledger.md")).unwrap();
+    let answer = read_file(&desk, "ledger.md", None).unwrap();
+    assert!(answer.contains("Approved balance"), "{answer}");
+    assert!(!answer.contains("Closed") && !answer.contains("Prior"), "{answer}");
+    desk.cfg.sources.folders.clear();
+    assert!(read_file(&desk, "ledger.md", None).is_err());
+}
+
+#[test]
+fn an_exact_filename_precedes_the_partial_match_limit() {
+    let desk = Desk::new();
+    for n in 0..201 {
+        desk.write(&format!("archive-{n}-report.md"), "Archived statement");
+    }
+    desk.write("report.md", "Current statement");
+    assert_eq!(desk.index(), 202);
+    let answer = read_file(&desk, "report.md", None).unwrap();
+    assert!(answer.contains("Current statement") && !answer.contains("Archived"), "{answer}");
+}
+
+#[cfg(unix)]
+#[test]
+fn selected_folders_skip_a_document_with_another_name_outside_the_folder() {
+    let desk = Desk::new();
+    desk.write("one.md", "Ordinary account statements");
+    let other = desk.cfg.home.join("unshared.md");
+    std::fs::hard_link(desk.folder.join("one.md"), &other).unwrap();
+    assert_eq!(desk.index(), 0);
+    assert_eq!(desk.store.knowledge_count(SOURCE), 0);
+    assert!(desk.ask("statements").is_none());
+    assert_eq!(desk.left_out().len(), 1);
+    std::fs::remove_file(other).unwrap();
+    assert_eq!(desk.index(), 1);
+    assert!(desk.ask("statements").is_some());
 }
 
 #[test]
