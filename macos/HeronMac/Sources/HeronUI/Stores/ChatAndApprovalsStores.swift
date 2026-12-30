@@ -229,6 +229,7 @@ public final class ChatStore {
     private var readyToSubmit: Bool { submitting != openings && openingID == nil }
     /// A reply that was under way when its conversation was opened: the words so far are missing.
     @ObservationIgnored private var joined: JoinedReply?
+    @ObservationIgnored private var teamSnapshotThrough = 0
     private struct JoinedReply {
         /// What the transcript already had of the reply.
         var base: String
@@ -616,6 +617,7 @@ public final class ChatStore {
             waiting = detail.waiting
             sentToTeam = []
             team = nil
+            teamSnapshotThrough = 0
             isRunning = detail.busy
             joined = detail.busy && !detail.isTeam ? JoinedReply(base: loaded.last?.text ?? "") : nil
             isOutsideContent = detail.tainted
@@ -647,7 +649,7 @@ public final class ChatStore {
         heldEvents.removeAll { event in
             guard event.sessionID == id, !begun else { return false }
             switch event.kind {
-            case .session, .messageTaken: begun = true; return false
+            case .session, .messageTaken, .teamTurn: begun = true; return false
             case .runEnd: return false
             default: return true
             }
@@ -671,6 +673,7 @@ public final class ChatStore {
         messages = []
         waiting = []
         team = nil
+        teamSnapshotThrough = 0
         isRunning = false
         isOutsideContent = false
         isBorrowed = false
@@ -972,19 +975,10 @@ public final class ChatStore {
     /// and those that text already covers are dropped.
     private func joinTeam() async {
         let session = currentSessionID
-        heldEvents.removeAll { event in
-            guard event.sessionID == session else { return false }
-            if case .approval = event.kind { return false }
-            return true
-        }
         await loadTeam()
-        if let text = team?.turnText, let seq = team?.seq {
-            mutateAssistant { if !$0.finished { $0.text = text } }
-            heldEvents.removeAll { event in
-                if case .text = event.kind { return event.seq <= seq }
-                return false
-            }
-        }
+        guard session == currentSessionID, isRunning, let text = team?.turnText, let seq = team?.seq else { return }
+        mutateAssistant { if !$0.finished { $0.text = text } }
+        teamSnapshotThrough = seq
     }
 
     /// Reads the open team chat's bots and tasks.
@@ -1087,6 +1081,8 @@ public final class ChatStore {
     /// The reply is over: the composer is free and the reply shows as finished.
     private func endRun() {
         isRunning = false
+        team?.busy = false
+        team?.turn = nil
         liveApproval = nil
         mutateAssistant { $0.finished = true }
     }
@@ -1133,12 +1129,14 @@ public final class ChatStore {
             return
         }
         if event.isRunEnding, let run = event.runID, let current = currentRunID, run != current { return }
+        let inTeamSnapshot = event.seq > 0 && event.seq <= teamSnapshotThrough
         switch event.kind {
         case .session(let id, let runID):
             if currentSessionID == nil { currentSessionID = id }
             currentRunID = runID
             isRunning = true
         case .text(let chunk):
+            if inTeamSnapshot { break }
             mutateAssistant { $0.text += chunk }
         case .toolStart(let id, let name, let summary, _):
             stepStarts[id] = now()
@@ -1235,11 +1233,20 @@ public final class ChatStore {
             beginTurn(after: text)
             isRunning = true
         case .teamTurn(let bot):
+            if inTeamSnapshot {
+                currentRunID = currentRunID ?? event.runID
+                break
+            }
+            if let id = event.sessionID, !hasTeamTranscript { opened = (id, title, true) }
+            currentRunID = event.runID ?? currentRunID
+            joined = nil
             isRunning = true
+            team?.busy = true
+            team?.status = "working"
             let turn = team?.members.firstIndex { $0.name == bot }
             team?.turn = turn
             // A reply that is still empty is this bot's.
-            if let last = messages.last, last.role == .assistant, last.text.isEmpty, last.steps.isEmpty { break }
+            if let last = messages.last, last.role == .assistant, !last.finished, last.text.isEmpty, last.steps.isEmpty { break }
             mutateAssistant { $0.finished = true }
             messages.append(ChatMessage(id: "team-\(messages.count)", role: .assistant, text: "", steps: [], finished: false, error: nil))
         case .teamMessage(let words):
