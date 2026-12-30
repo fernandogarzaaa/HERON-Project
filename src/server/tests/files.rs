@@ -30,6 +30,38 @@ async fn folders_are_picked_listed_and_removed() {
 }
 
 #[tokio::test]
+async fn a_new_folder_waiting_for_its_first_scan_is_not_marked_complete() {
+    let h = harness(scripted(vec![]), true, |_| {}).await;
+    let folder = papers(&h);
+    assert!(super::super::files::add_folder(&h.app, &folder).is_ok());
+    let status = h.json("GET", "/files", Value::Null).await;
+    assert_eq!(status["files"], 0);
+    assert_eq!(status["folders"][0]["incomplete"], true);
+    super::super::files::read_folders(&h.app).await.unwrap().unwrap();
+    assert!(super::super::files::add_folder(&h.app, &folder).is_ok());
+    let finished = h.json("GET", "/files", Value::Null).await;
+    assert_eq!(finished["files"], 1);
+    assert!(finished["folders"][0].get("incomplete").is_none());
+}
+
+#[tokio::test]
+async fn the_first_sync_after_restart_retries_a_queued_folder_even_when_sources_are_current() {
+    let h = harness(scripted(vec![]), true, |_| {}).await;
+    let folder = papers(&h);
+    assert!(super::super::files::add_folder(&h.app, &folder).is_ok());
+    let now = crate::util::now_ts().to_string();
+    h.app.store.kv_set("sources_last", &now).unwrap();
+    crate::sources::sync_due(&h.app).await;
+    let status = h.json("GET", "/files", Value::Null).await;
+    assert_eq!(status["files"], 1);
+    assert!(status["folders"][0].get("incomplete").is_none());
+    std::fs::write(std::path::Path::new(&folder).join("extra.md"), "Another note").unwrap();
+    crate::sources::sync_due(&h.app).await;
+    assert_eq!(h.json("GET", "/files", Value::Null).await["files"], 1);
+    assert_eq!(h.app.store.kv_get("sources_last").as_ref(), Some(&now));
+}
+
+#[tokio::test]
 async fn an_interrupted_folder_scan_stays_visible_until_a_successful_retry() {
     let h = harness(scripted(vec![]), true, |_| {}).await;
     let folder = papers(&h);

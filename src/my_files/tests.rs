@@ -440,6 +440,71 @@ fn a_removed_folder_takes_its_passages_and_quotes_along() {
     }
 }
 
+fn recover_interrupted_summary(edit: bool) {
+    let mut desk = Desk::new();
+    let db = desk.cfg.home.join("sample.db");
+    desk.store = Store::open(&db).unwrap();
+    desk.write("other.md", "Account statement");
+    if edit {
+        desk.write("lease.md", "Lease deposit 600");
+    }
+    desk.index();
+    desk.write("lease.md", "Lease deposit 1250");
+    let action = if edit { "UPDATE" } else { "INSERT" };
+    desk.store.execute_batch_for_test(&format!(
+        "CREATE TEMP TRIGGER interrupt_summary BEFORE {action} ON knowledge
+         WHEN NEW.source='documents' AND NEW.title='lease.md' BEGIN SELECT RAISE(ABORT, 'interrupted'); END;"
+    ));
+    assert!(sync::run(&desk.store, &desk.cfg, &|| desk.cfg.sources.folders.clone()).is_err());
+    assert!(Index::open(&desk.cfg.home).unwrap().counts(&desk.cfg.sources.folders[0]).unwrap().incomplete);
+    drop(desk.store);
+    desk.store = Store::open(&db).unwrap();
+    desk.index();
+    let counts = Index::open(&desk.cfg.home).unwrap().counts(&desk.cfg.sources.folders[0]).unwrap();
+    assert!(!counts.incomplete);
+    assert_eq!(counts.files, 2);
+    assert_eq!(desk.store.knowledge_count(SOURCE), 2);
+    let summaries = desk.store.knowledge_of(SOURCE, false, 3).unwrap();
+    let lease = summaries.iter().find(|row| row.title == "lease.md").unwrap();
+    assert_eq!(lease.body, "Lease deposit 1250");
+    assert!(desk.ask("deposit").unwrap().contains("1250"));
+    assert_eq!(desk.index(), 0);
+}
+
+#[test]
+fn interrupted_summary_insert_recovers_after_restart() {
+    recover_interrupted_summary(false);
+}
+
+#[test]
+fn interrupted_summary_edit_recovers_after_restart() {
+    recover_interrupted_summary(true);
+}
+
+#[test]
+fn rescanning_repairs_missing_summaries_across_pages() {
+    let desk = Desk::new();
+    for n in 0..260 {
+        desk.write(&format!("paper-{n:03}.md"), format!("Statement number {n}"));
+    }
+    desk.write("unreadable.pages", "No summary");
+    assert_eq!(desk.index(), 260);
+    for n in [0, 256, 259] {
+        let path = desk.folder.join(format!("paper-{n:03}.md"));
+        desk.store.remove_knowledge(SOURCE, path.to_str().unwrap()).unwrap();
+    }
+    assert_eq!(desk.store.knowledge_count(SOURCE), 257);
+    desk.index();
+    assert_eq!(desk.store.knowledge_count(SOURCE), 260);
+    let rows = desk.store.knowledge_of(SOURCE, false, 261).unwrap();
+    for n in [0, 256, 259] {
+        let name = format!("paper-{n:03}.md");
+        let row = rows.iter().find(|r| r.title == name).unwrap();
+        assert_eq!(row.body, format!("Statement number {n}"));
+    }
+    assert_eq!(desk.index(), 0);
+}
+
 #[test]
 fn pruning_many_summaries_keeps_selected_files_and_other_sources() {
     let desk = Desk::new();
