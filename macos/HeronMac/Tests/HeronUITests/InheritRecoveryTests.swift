@@ -329,6 +329,62 @@ final class InheritRecoveryTests: XCTestCase {
         XCTAssertEqual(store.error, "Try again later.")
     }
 
+    func testSearchSelectionKeepsOnlyTheLatestDiscoveryInEitherOrder() async throws {
+        let results = try CoreWire.libraryResults(Data(#"""
+        {"scope_revision":"sample","matches":[{"kind":"history","title":"Plan","location":"Codex","excerpt":"","updated_at":2,"session_ref":"selected"}],"issues":[],"limited":false}
+        """#.utf8))
+        let match = try XCTUnwrap(results.matches.first)
+        func page(_ name: String) -> Data {
+            Data(#"""
+            {"enabled":true,"days":14,"on_limit":"ask","tools":[],"sessions":[
+                {"key":"work:1","tool":"Codex","title":"Plan","folder":"/Projects/\#(name)/Forecast","branch":"","model":"","stop":{"why":"finished"},"last_activity":2,"session_ref":"selected"}
+            ]}
+            """#.utf8)
+        }
+        let north = page("North")
+        let south = page("South")
+        for oldFirst in [true, false] {
+            let client = PreviewCoreClient()
+            let store = InheritStore(client: client)
+            store.focusLibraryResult(match)
+            let loading = expectation(description: "Initial search request sent")
+            let discovering = expectation(description: "View discovery sent")
+            let first = AsyncStream<Void>.makeStream()
+            let second = AsyncStream<Void>.makeStream()
+            client.interceptInherit { request in
+                XCTAssertEqual(request, .sessions(all: true))
+                loading.fulfill()
+                for await _ in first.stream {}
+                return north
+            }
+            let initial = Task { await store.load() }
+            await fulfillment(of: [loading], timeout: 5)
+            client.interceptInherit { request in
+                XCTAssertEqual(request, .sessions(all: true))
+                discovering.fulfill()
+                for await _ in second.stream {}
+                return south
+            }
+            let refresh = Task { await store.discover() }
+            await fulfillment(of: [discovering], timeout: 5)
+            if oldFirst {
+                first.continuation.finish()
+                await initial.value
+                XCTAssertNil(store.discovered)
+                XCTAssertTrue(store.sessions.isEmpty)
+            }
+            second.continuation.finish()
+            await refresh.value
+            XCTAssertEqual(store.sessions.map(\.folder), ["/Projects/South/Forecast"])
+            if !oldFirst {
+                first.continuation.finish()
+                await initial.value
+            }
+            XCTAssertEqual(store.sessions.map(\.folder), ["/Projects/South/Forecast"])
+            XCTAssertTrue(store.showingLibraryResult)
+        }
+    }
+
     func testAnOverlappingSettingsReadCannotDropSourcePreviews() async {
         client.interceptInherit { [store, client, list] _ in
             client.interceptInherit { request in
