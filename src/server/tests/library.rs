@@ -699,3 +699,78 @@ async fn mac_library_selected_coverage_checks_folder_access_even_without_a_match
     assert_eq!(coverage(status(&h).await), (json!("indexed"), json!(2)));
     assert_eq!(find(&h, "orchard", "documents").await.len(), 2);
 }
+
+#[tokio::test]
+async fn mac_library_distinguishes_identical_history_rows_without_exposing_session_keys() {
+    let h = harness(scripted(vec![]), true, |cfg| cfg.inherit.enabled = true).await;
+    let first = write_unfinished_session(&h, json!({"type":"task_complete"}));
+    let second = first.with_file_name("rollout-2026-12-22T09-00-00-s2.jsonl");
+    let text = std::fs::read_to_string(&first).unwrap();
+    std::fs::write(&second, text.replace("\"s1\"", "\"s2\"")).unwrap();
+    let stamp = std::fs::metadata(&first).unwrap().modified().unwrap();
+    std::fs::File::options().write(true).open(&second).unwrap().set_modified(stamp).unwrap();
+    std::fs::write(mac(&h).join("Apricot.md"), "Weekly planning").unwrap();
+    finish(&h, "enable").await;
+
+    let hits = find(&h, "cart page", "history").await;
+    assert_eq!(hits.len(), 2);
+    for field in ["title", "location", "updated_at", "excerpt"] {
+        assert_eq!(hits[0][field], hits[1][field]);
+    }
+    let rows = h.json("GET", "/inherit?all=true", Value::Null).await;
+    let sessions = rows["sessions"].as_array().unwrap();
+    assert_eq!(sessions.len(), 2);
+    assert_ne!(hits[0]["session_ref"], hits[1]["session_ref"]);
+    for hit in &hits {
+        assert!(hit["session_ref"].as_str().is_some_and(|r| !r.is_empty()));
+        assert_eq!(sessions.iter().filter(|s| s["session_ref"] == hit["session_ref"]).count(), 1);
+        let json = hit.to_string();
+        assert!(!json.contains("codex:s") && !json.contains("rollout-") && !json.contains("/work/"));
+    }
+    assert!(find(&h, "Apricot", "mac").await[0].get("session_ref").is_none());
+
+    let llm = Arc::new(ScriptedLlm::new(vec![Message::assistant("Ready.")]));
+    h.app.llm.swap(llm.clone());
+    let wrong = json!({"key":sessions[0]["key"],"session_ref":sessions[1]["session_ref"]});
+    assert_eq!(h.send("POST", "/inherit/continue", wrong).await.status, 409);
+    assert!(llm.requests.lock().unwrap().is_empty());
+    let right = json!({"key":sessions[0]["key"],"session_ref":sessions[0]["session_ref"]});
+    let resumed = h.json("POST", "/inherit/continue", right).await;
+    assert!(resumed["session_id"].is_string());
+    asked(&llm, 1).await;
+    let request = serde_json::to_string(&llm.requests.lock().unwrap()[0].messages).unwrap();
+    assert!(request.contains("Add a cart page"));
+    assert!(!request.contains(sessions[0]["session_ref"].as_str().unwrap()));
+}
+
+#[tokio::test]
+async fn mac_library_uses_one_reference_for_the_same_muse_log_seen_via_a_newer_index() {
+    let h = inherit_harness(scripted(vec![]), at_the_limit()).await;
+    let root = h.dir.path().join("muse");
+    let folder = root.join("sessions/2026/12/25/m1");
+    std::fs::create_dir_all(&folder).unwrap();
+    let file = folder.join("session.jsonl");
+    let row = json!({"stream":{"kind":"session","id":"m1"},"payload_type":"runtime.session","payload":{"kind":"run","event":{"kind":"started","prompt":"Apricot in Muse"}}});
+    std::fs::write(&file, row.to_string()).unwrap();
+    let changed = std::time::SystemTime::now() - std::time::Duration::from_secs(3600);
+    std::fs::File::options().write(true).open(&file).unwrap().set_modified(changed).unwrap();
+    {
+        let db = rusqlite::Connection::open(root.join("session-index.db")).unwrap();
+        db.execute_batch("CREATE TABLE sessions (id TEXT PRIMARY KEY, updated_at INTEGER NOT NULL);").unwrap();
+        db.execute("INSERT INTO sessions VALUES ('m1', ?1)", [crate::util::now_ts()]).unwrap();
+    }
+    let path = h.app.cfg().home.join(crate::inherit::directive::OVERRIDE_FILE);
+    let mut config = std::fs::read_to_string(&path).unwrap();
+    for id in ["muse", "muse-index"] {
+        config.push_str(&format!("[[source]]\nid = {id:?}\nroots = [{:?}]\n", root.to_string_lossy()));
+    }
+    std::fs::write(path, config).unwrap();
+    mac(&h);
+    finish(&h, "enable").await;
+    let hits = find(&h, "Apricot", "history").await;
+    assert_eq!(hits.len(), 1);
+    let all = h.json("GET", "/inherit?all=true", Value::Null).await;
+    let listed = all["sessions"].as_array().unwrap().iter().find(|s| s["key"] == "muse:m1").unwrap();
+    assert!(hits[0]["session_ref"].is_string());
+    assert_eq!(hits[0]["session_ref"], listed["session_ref"]);
+}

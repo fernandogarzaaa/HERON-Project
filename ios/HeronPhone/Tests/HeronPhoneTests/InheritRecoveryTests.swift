@@ -48,6 +48,65 @@ final class InheritRecoveryTests: XCTestCase {
         XCTAssertNil(store.error)
     }
 
+    func testContinueAndBatchImportUseTheReviewedSessionReferences() async throws {
+        func session(_ key: String, _ revision: String) throws -> InheritedSession {
+            try Wire.decode(InheritedSession.self, Data(#"""
+            {"key":"\#(key)","session_ref":"\#(revision)","tool":"Codex","title":"Plan","folder":"","branch":"",
+             "model":"","stop":{"why":"interrupted"},"last_activity":5}
+            """#.utf8))
+        }
+        let store = PhoneInheritStore(model: paired())
+        link.list.sessions = [try session("work:1", "earlier"), try session("home:1", "home")]
+        await store.discover()
+        let earlier = try XCTUnwrap(store.sessions.first)
+        link.list.sessions[0] = try session("work:1", "current")
+        await store.discover()
+        let stale = await store.resume(earlier)
+        XCTAssertNil(stale)
+        XCTAssertTrue(link.started.isEmpty)
+        let current = try XCTUnwrap(store.sessions.first)
+        let opened = await store.resume(current)
+        XCTAssertEqual(opened, "new")
+        await store.importSessions()
+        XCTAssertEqual(link.started, ["work:1", "work:1", "home:1"])
+        XCTAssertEqual(link.reviewed, ["current", "current", "home"])
+    }
+
+    func testFailedRefreshRetiresImportAndContinueWithoutBlockingTurnOff() async throws {
+        let store = PhoneInheritStore(model: paired())
+        await store.discover()
+        let prior = try XCTUnwrap(store.sessions.first)
+        link.readError = .refused("Try again later.")
+        await store.discover()
+        XCTAssertNil(store.discovered)
+        XCTAssertTrue(store.sessions.isEmpty)
+        XCTAssertTrue(store.importable(from: "work").isEmpty)
+        XCTAssertTrue(store.importable(from: nil).isEmpty)
+        XCTAssertTrue(store.isOn)
+        let stale = await store.resume(prior)
+        XCTAssertNil(stale)
+        XCTAssertTrue(link.started.isEmpty)
+        XCTAssertEqual(store.error, "Try again later.")
+        await store.setOn(false)
+        XCTAssertFalse(link.list.enabled)
+        XCTAssertFalse(store.isOn)
+    }
+
+    func testRecoveryRequiresReviewBeforeImportingNewlyDiscoveredSessions() async {
+        let store = PhoneInheritStore(model: paired())
+        await store.discover()
+        link.readError = .unreachable
+        await store.discover()
+        link.readError = nil
+        link.list.sessions[0].key = "work:2"
+        await store.importSessions(from: "work")
+        XCTAssertTrue(link.started.isEmpty)
+        XCTAssertNil(store.summary)
+        XCTAssertEqual(store.importable(from: "work").map(\.key), ["work:2"])
+        await store.importSessions(from: "work")
+        XCTAssertEqual(link.started, ["work:2"])
+    }
+
     func testChangingComputersStopsTheBatchAndDropsTheOldSelection() async throws {
         let model = paired()
         let store = PhoneInheritStore(model: model)
@@ -121,6 +180,7 @@ private final class SessionComputer: HeronLink {
         .init(key: "home:1", tool: "Codex", title: "Home", folder: "", branch: "", model: "", stop: .init(why: "finished"), lastActivity: 1),
     ])
     var started: [String] = []
+    var reviewed: [String?] = []
     var onStart: (() -> Void)?
     var duringRead: (() async -> Void)?
     var readError: LinkError?
@@ -137,6 +197,10 @@ private final class SessionComputer: HeronLink {
         if let enabled { list.enabled = enabled }
         if let onLimit { list.onLimit = onLimit }
         return InheritSwitch(enabled: list.enabled, onLimit: list.onLimit)
+    }
+    func continueInherited(key: String, account: String?, copy: Bool, sessionRef: String?) async throws -> ContinuedSession {
+        reviewed.append(sessionRef)
+        return try await continueInherited(key: key, account: account, copy: copy)
     }
     func continueInherited(key: String, account: String?, copy: Bool) async throws -> ContinuedSession {
         started.append(key)

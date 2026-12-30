@@ -1,5 +1,5 @@
 import XCTest
-import HeronCore
+@testable import HeronCore
 @testable import HeronUI
 
 @MainActor
@@ -16,6 +16,91 @@ final class InheritRecoveryTests: XCTestCase {
         {"key":"work:2","tool":"Codex","title":"Busy","folder":"","branch":"","model":"","stop":{"why":"running"},"last_activity":1}
     ]}
     """#.utf8)
+
+    func testLibraryResultKeepsOneExactSessionWhenLabelsAndTimestampsCollide() async throws {
+        let page = try CoreWire.libraryResults(Data(#"""
+        {"scope_revision":"current","matches":[{"kind":"history","title":"Plan","location":"Codex","excerpt":"May delivery","updated_at":2,"session_ref":"selected"}],"issues":[],"limited":false}
+        """#.utf8))
+        let match = try XCTUnwrap(page.matches.first)
+        let available = Data(#"""
+        {"enabled":true,"days":14,"on_limit":"ask","tools":[],"sessions":[
+            {"key":"work:1","tool":"Codex","title":"Plan","folder":"","branch":"","model":"","stop":{"why":"finished"},"last_activity":2,"session_ref":"other"},
+            {"key":"home:1","tool":"Codex","title":"Plan","folder":"","branch":"","model":"","stop":{"why":"finished"},"last_activity":2,"session_ref":"selected"}
+        ]}
+        """#.utf8)
+        client.interceptInherit { request in
+            if case .resume = request {
+                XCTAssertEqual(request.wire.body, .object(["key": .string("home:1"), "session_ref": .string("selected")]))
+                return Data(#"{"session_id":"new","account":"Example"}"#.utf8)
+            }
+            return available
+        }
+        store.focusLibraryResult(match)
+        await store.load()
+        XCTAssertEqual(store.sessions.map(\.key), ["home:1"])
+        let selected = try XCTUnwrap(store.sessions.first { $0.key == "home:1" })
+        let resumed = await store.resume(selected)
+        XCTAssertEqual(resumed, "new")
+
+        client.interceptInherit { request in
+            XCTAssertEqual(request, .sessions(all: true))
+            return Data(#"""
+            {"enabled":true,"days":14,"on_limit":"ask","tools":[],"sessions":[
+                {"key":"work:1","tool":"Codex","title":"Plan","folder":"","branch":"","model":"","stop":{"why":"finished"},"last_activity":2,"session_ref":"other"}
+            ]}
+            """#.utf8)
+        }
+        store.focusLibraryResult(match)
+        await store.load()
+        XCTAssertTrue(store.sessions.isEmpty)
+        XCTAssertTrue(store.showingLibraryResult)
+        let stale = await store.resume(selected)
+        XCTAssertNil(stale)
+    }
+
+    func testDiscoveryFailureRetiresEarlierImportAndContinueChoicesUntilRetry() async throws {
+        client.interceptInherit { [list] _ in list }
+        await store.discover()
+        let prior = try XCTUnwrap(store.sessions.first)
+        XCTAssertEqual(store.importable(from: "work").count, 1)
+        client.interceptInherit { request in
+            XCTAssertEqual(request, .sessions(all: true))
+            throw CoreError.failed("Unavailable")
+        }
+        await store.discover()
+        XCTAssertNil(store.discovered)
+        XCTAssertTrue(store.sessions.isEmpty)
+        XCTAssertTrue(store.importable(from: "work").isEmpty)
+        XCTAssertTrue(store.importable(from: nil).isEmpty)
+        XCTAssertTrue(store.isOn)
+        XCTAssertEqual(store.error, "Unavailable")
+        let stale = await store.resume(prior)
+        XCTAssertNil(stale)
+        await store.importSessions()
+        XCTAssertNil(store.summary)
+        client.interceptInherit { [list] _ in list }
+        await store.discover()
+        XCTAssertNil(store.error)
+        XCTAssertEqual(store.sessions.map(\.key), ["work:1"])
+        XCTAssertEqual(store.importable(from: "home").map(\.key), ["home:1"])
+    }
+
+    func testImportSendsEachSelectedSessionRevision() async {
+        client.interceptInherit { request in
+            if case .resume = request {
+                XCTAssertEqual(request.wire.body, .object(["key": .string("work:1"), "session_ref": .string("current")]))
+                return Data(#"{"session_id":"new","account":"Example"}"#.utf8)
+            }
+            return Data(#"""
+            {"enabled":true,"days":14,"on_limit":"ask","tools":[{"id":"work","name":"Codex","present":true,"readable":true}],"sessions":[
+                {"key":"work:1","tool":"Codex","title":"Plan","folder":"","branch":"","model":"","stop":{"why":"finished"},"last_activity":2,"session_ref":"current"}
+            ]}
+            """#.utf8)
+        }
+        await store.discover()
+        await store.importSessions(from: "work")
+        XCTAssertEqual(store.summary?.imported, 1)
+    }
 
     func testLibraryResultRevealsTheFinishedSessionBelowTheShortListWithoutContinuing() async throws {
         let page = try CoreWire.libraryResults(Data(#"""

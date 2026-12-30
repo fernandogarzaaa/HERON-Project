@@ -1555,3 +1555,24 @@ fn history_search_copilot_normalizes_row_dates_without_inheriting_database_time(
     assert_eq!(only(&cfg).key, "copilot-chat:recent");
     assert!(find(&cfg, "copilot-chat:unknown").unwrap().is_some());
 }
+
+#[test]
+fn history_search_reopens_journal_and_desktop_names_after_id_normalization() {
+    let (dir, cfg) = setup();
+    let journal = dir.path().join("axiom/journal");
+    std::fs::create_dir_all(&journal).unwrap();
+    let notes = lines(&[json!({"role":"user", "text":"Apricot project"}), json!({"role":"assistant", "text":"Reviewed."})]);
+    std::fs::write(journal.join("My Apricot notes.jsonl"), notes).unwrap();
+    let desktop = dir.path().join("claude-desktop/claude-code-sessions/org/user");
+    std::fs::create_dir_all(&desktop).unwrap();
+    let task = json!({"initialMessage":"Apricot project", "title":"Planning"});
+    std::fs::write(desktop.join("local_a.b.json"), task.to_string()).unwrap();
+    assert_eq!(search(&cfg, "Apricot", 5).unwrap().total, 2);
+    let listed = list(&cfg).unwrap();
+    assert_eq!(listed.len(), 2);
+    for session in listed {
+        let reopened = find(&cfg, &session.key).unwrap().expect("a listed session should reopen");
+        assert_eq!(reopened.found.key, session.key);
+        assert!(brief(&reopened).contains("Apricot project"));
+    }
+}
