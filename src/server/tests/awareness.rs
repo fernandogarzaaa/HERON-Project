@@ -702,6 +702,30 @@ async fn awareness_resume_honors_overlapping_pause_and_disable() {
 }
 
 #[tokio::test]
+async fn awareness_global_resume_rechecks_the_sharing_choice_without_blocking_pause() {
+    let h = harness(scripted(vec![]), true, |c| {
+        c.agent.ambient_context = true;
+        c.agent.reflect = false;
+    }).await;
+    let first = h.json("GET", STATUS, Value::Null).await;
+    let original = &first["settings_revision"];
+    let stopped = h.json("POST", "/pause", json!({"paused":true})).await;
+    assert_eq!(stopped["paused"], true);
+    let latest = h.json("POST", STATUS, json!({"reflect":true})).await;
+    assert_ne!(latest["settings_revision"], *original);
+    let stale = h.send("POST", "/pause", json!({"paused":false, "expected_revision":original})).await;
+    assert_eq!(stale.status, 409);
+    assert!(h.app.paused());
+    let invalid = h.send("POST", "/pause", json!({"paused":false, "expected_revision":null})).await;
+    assert!(invalid.status >= 400);
+    assert!(h.app.paused());
+    let resumed = h.json("POST", "/pause", json!({"paused":false, "expected_revision":latest["settings_revision"]})).await;
+    assert_eq!(resumed["paused"], false);
+    let stopped = h.json("POST", "/pause", json!({"paused":true, "expected_revision":original})).await;
+    assert_eq!(stopped["paused"], true);
+}
+
+#[tokio::test]
 async fn awareness_resume_does_not_report_success_when_storage_rejects_the_change() {
     let h = harness(scripted(vec![]), true, |c| c.agent.ambient_context = true).await;
     h.json("POST", "/awareness", json!({"enabled":false})).await;
