@@ -701,6 +701,26 @@ async fn mac_library_selected_coverage_checks_folder_access_even_without_a_match
 }
 
 #[tokio::test]
+async fn mac_library_continue_matches_the_reviewed_export_even_when_its_name_differs() {
+    let h = harness(scripted(vec![]), true, |cfg| cfg.inherit.enabled = true).await;
+    let path = write_unfinished_session(&h, json!({"type":"task_complete"}));
+    let export = path.with_file_name("rollout-2026-12-22T09-00-00-export.jsonl");
+    std::fs::rename(path, &export).unwrap();
+    let rows = h.json("GET", "/inherit?all=true", Value::Null).await;
+    let session = &rows["sessions"][0];
+    assert_eq!(session["key"], "codex:s1");
+    let selection = json!({"key":session["key"],"session_ref":session["session_ref"]});
+    let llm = Arc::new(ScriptedLlm::new(vec![Message::assistant("Ready.")]));
+    h.app.llm.swap(llm.clone());
+    let resumed = h.json("POST", "/inherit/continue", selection).await;
+    assert!(resumed["session_id"].is_string());
+    asked(&llm, 1).await;
+    let request = serde_json::to_string(&llm.requests.lock().unwrap()[0].messages).unwrap();
+    assert!(request.contains("Add a cart page"));
+    assert!(!request.contains("export.jsonl"));
+}
+
+#[tokio::test]
 async fn mac_library_distinguishes_identical_history_rows_without_exposing_session_keys() {
     let h = harness(scripted(vec![]), true, |cfg| cfg.inherit.enabled = true).await;
     let first = write_unfinished_session(&h, json!({"type":"task_complete"}));

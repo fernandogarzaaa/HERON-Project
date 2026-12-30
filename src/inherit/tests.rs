@@ -932,6 +932,216 @@ fn ingest_reloads_a_replaced_transcript_with_the_same_size_and_modification_time
     assert!(store.list_memories(None, 10).unwrap().iter().any(|m| m.content.contains("pear project")));
 }
 
+#[cfg(any(unix, windows))]
+fn recheck_local_log(dir: &tempfile::TempDir, cfg: &Config, path: &Path, changed: &str) {
+    let first = only(cfg);
+    let store = crate::store::Store::in_memory().unwrap();
+    assert_eq!(ingest(&store, cfg).unwrap().saved, 1);
+    let replacement = dir.path().join("replacement");
+    std::fs::write(&replacement, changed).unwrap();
+    replace_log(path, &replacement);
+    let current = only(cfg);
+    assert_eq!((current.last_activity, current.size), (first.last_activity, first.size));
+    assert_ne!(current.session_ref, first.session_ref);
+    assert_eq!(find(cfg, &current.key).unwrap().unwrap().found.session_ref, current.session_ref);
+    assert_eq!(ingest(&store, cfg).unwrap().saved, 1);
+    assert_eq!(ingest(&store, cfg).unwrap().skipped, 1);
+    assert!(store.list_memories(None, 10).unwrap().iter().any(|m| m.content.contains("pear")));
+}
+
+#[cfg(any(unix, windows))]
+#[test]
+fn aider_rechecks_the_chat_at_the_same_line_in_a_replaced_history() {
+    let (dir, cfg) = setup();
+    let path = dir.path().join("aider/.aider.chat.history.md");
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    let now = now_ts();
+    std::fs::write(&path, aider_chat(now, "Remember the lime project")).unwrap();
+    recheck_local_log(&dir, &cfg, &path, &aider_chat(now, "Remember the pear project"));
+}
+
+#[cfg(any(unix, windows))]
+#[test]
+fn qodo_rechecks_the_same_thread_in_a_replaced_history() {
+    let (dir, cfg) = setup();
+    let path = dir.path().join("qodo/history/notes.json");
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    let now = now_ts();
+    let chat = |title: &str| json!({
+        "threads": [{"id": "q1", "updatedAt": now}],
+        "messages": [
+            {"threadID":"q1", "role":"user", "userInput":title},
+            {"threadID":"q1", "role":"assistant", "content":"Done."}
+        ]
+    }).to_string();
+    std::fs::write(&path, chat("Remember the lime project")).unwrap();
+    recheck_local_log(&dir, &cfg, &path, &chat("Remember the pear project"));
+}
+
+#[cfg(any(unix, windows))]
+#[test]
+fn opencode_rechecks_a_replaced_list_of_changed_files() {
+    let (dir, cfg) = setup();
+    drop(opencode_db(&dir, "opencode/opencode.db"));
+    let path = dir.path().join("opencode/storage/session_diff/ses_1.json");
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    let changes = |name: &str| json!([{"file":name}]).to_string();
+    std::fs::write(&path, changes("src/lime.rs")).unwrap();
+    recheck_local_log(&dir, &cfg, &path, &changes("src/pear.rs"));
+}
+
+#[cfg(any(unix, windows))]
+#[test]
+fn gemini_rechecks_the_project_file_without_requiring_a_new_message() {
+    let (dir, cfg) = setup();
+    let root = dir.path().join("gemini/tmp/shop");
+    std::fs::create_dir_all(root.join("chats")).unwrap();
+    let cwd = root.join(".project_root");
+    std::fs::write(&cwd, "/work/lime").unwrap();
+    std::fs::write(root.join("chats/session-2026-12-25T14-01-abcd1234.jsonl"), lines(&[
+        json!({"sessionId":"abcd1234-aaaa-bbbb-cccc-ddddeeeeffff","kind":"main"}),
+        json!({"id":"1","type":"user","content":[{"text":"Prepare the budget"}]}),
+        json!({"id":"2","type":"gemini","content":[{"text":"Ready."}]}),
+    ])).unwrap();
+    let first = only(&cfg);
+    assert_eq!(first.folder, "/work/lime");
+    let replacement = dir.path().join("replacement");
+    std::fs::write(&replacement, "/work/pear").unwrap();
+    replace_log(&cwd, &replacement);
+    let current = only(&cfg);
+    assert_eq!(current.folder, "/work/pear");
+    assert_ne!(current.session_ref, first.session_ref);
+    assert_eq!(current.session_ref, find(&cfg, &current.key).unwrap().unwrap().found.session_ref);
+}
+
+#[cfg(any(unix, windows))]
+#[test]
+fn cline_rechecks_the_project_metadata_beside_a_conversation() {
+    let (dir, cfg) = setup();
+    let log = write_cline(&dir, "notes", "completed", false, json!([cl_asks()]));
+    let metadata = log.with_file_name("notes.json");
+    let first = only(&cfg);
+    assert_eq!(first.folder, "/work/shop");
+    let replacement = dir.path().join("replacement");
+    std::fs::write(&replacement, std::fs::read_to_string(&metadata).unwrap().replace("/work/shop", "/work/ship")).unwrap();
+    replace_log(&metadata, &replacement);
+    let current = only(&cfg);
+    assert_eq!(current.folder, "/work/ship");
+    assert_ne!(current.session_ref, first.session_ref);
+    assert_eq!(current.session_ref, find(&cfg, &current.key).unwrap().unwrap().found.session_ref);
+}
+
+#[cfg(any(unix, windows))]
+#[test]
+fn cline_rechecks_an_external_log_even_if_the_catalog_date_stays_fixed() {
+    let (dir, cfg) = setup();
+    let other = tempfile::tempdir().unwrap();
+    let log = write_cline(&other, "notes", "completed", false, json!([cl_text("user", "Remember the lime project")]));
+    let root = dir.path().join("cline-db/db");
+    std::fs::create_dir_all(&root).unwrap();
+    let db = rusqlite::Connection::open(root.join("sessions.db")).unwrap();
+    db.execute_batch("CREATE TABLE sessions (session_id TEXT PRIMARY KEY, updated_at TEXT, is_subagent INTEGER, parent_session_id TEXT,
+                      messages_path TEXT, cwd TEXT, model TEXT, provider TEXT, prompt TEXT, status TEXT, interactive INTEGER);").unwrap();
+    let updated = chrono::DateTime::from_timestamp(now_ts(), 0).unwrap().to_rfc3339();
+    db.execute("INSERT INTO sessions VALUES ('notes', ?1, 0, NULL, ?2, '', '', '', '', 'completed', 0)",
+               rusqlite::params![updated, log.to_str().unwrap()]).unwrap();
+    drop(db);
+    let changed = std::fs::read_to_string(&log).unwrap().replace("lime", "pear");
+    recheck_local_log(&dir, &cfg, &log, &changed);
+}
+
+#[test]
+fn axiom_distinguishes_a_damaged_journal_from_an_empty_one() {
+    let (dir, cfg) = setup();
+    let path = dir.path().join("axiom/journal/notes.jsonl");
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    let partial = || {
+        let (tools, found) = discover(&cfg, true).unwrap();
+        assert!(found.is_empty());
+        tools.into_iter().find(|s| s.id == "axiom").unwrap().partial
+    };
+    std::fs::write(&path, b"{broken\n").unwrap();
+    assert!(partial());
+    std::fs::write(path, b"{}\n").unwrap();
+    assert!(!partial());
+}
+
+#[cfg(any(unix, windows))]
+#[test]
+fn grok_rechecks_a_replaced_conversation_before_ingestion() {
+    let (dir, cfg) = setup();
+    let folder = dir.path().join("grok/sessions/group/shop");
+    std::fs::create_dir_all(&folder).unwrap();
+    let log = folder.join("chat_history.jsonl");
+    let chat = |request: &str| lines(&[
+        json!({"role":"user","content":request}),
+        json!({"role":"assistant","content":"Done."}),
+    ]);
+    std::fs::write(&log, chat("Remember the lime project")).unwrap();
+    let first = only(&cfg);
+    std::fs::write(folder.join("unrelated.txt"), "notes").unwrap();
+    assert_eq!(first.session_ref, only(&cfg).session_ref);
+    recheck_local_log(&dir, &cfg, &log, &chat("Remember the pear project"));
+}
+
+#[cfg(any(unix, windows))]
+#[test]
+fn grok_reviews_the_project_folder_that_belongs_to_the_current_log() {
+    let (dir, cfg) = setup();
+    let group = dir.path().join("grok/sessions/group");
+    let folder = group.join("forecast");
+    std::fs::create_dir_all(&folder).unwrap();
+    let cwd = group.join(".cwd");
+    std::fs::write(&cwd, "/North/Forecast").unwrap();
+    std::fs::write(folder.join("updates.jsonl"), lines(&[
+        json!({"role":"user","content":"Prepare the budget"}),
+        json!({"role":"assistant","content":"Ready."}),
+    ])).unwrap();
+    let first = only(&cfg);
+    assert_eq!(first.folder, "/North/Forecast");
+    let replacement = dir.path().join("replacement");
+    std::fs::write(&replacement, "/South/Forecast").unwrap();
+    replace_log(&cwd, &replacement);
+
+    let current = only(&cfg);
+    assert_eq!(current.folder, "/South/Forecast");
+    assert_ne!(current.session_ref, first.session_ref);
+    assert_eq!(current.session_ref, find(&cfg, &current.key).unwrap().unwrap().found.session_ref);
+}
+
+#[test]
+fn continue_keeps_a_full_page_of_sessions_without_counting_the_index_file() {
+    let (dir, cfg) = setup();
+    let folder = dir.path().join("continue/sessions");
+    std::fs::create_dir_all(&folder).unwrap();
+    std::fs::write(folder.join("sessions.json"), "[]").unwrap();
+    for i in 0..MAX_FILES {
+        let id = format!("task-{i}");
+        let doc = json!({"sessionId":id, "history":[{"message":{"role":"user","content":"Continue this work"}}]});
+        std::fs::write(folder.join(format!("{id}.json")), doc.to_string()).unwrap();
+    }
+    let (tools, found) = discover(&cfg, true).unwrap();
+    assert_eq!(found.len(), MAX_FILES);
+    assert!(!tools.iter().find(|t| t.id == "continue").unwrap().partial);
+}
+
+#[test]
+fn ingest_finds_an_export_whose_filename_is_not_its_session_id() {
+    let (dir, cfg) = setup();
+    let folder = dir.path().join("continue/sessions");
+    std::fs::create_dir_all(&folder).unwrap();
+    let session = json!({
+        "sessionId":"original-7",
+        "history":[{"message":{"role":"user","content":"Remember the pear shipment"}}]
+    });
+    std::fs::write(folder.join("export.json"), session.to_string()).unwrap();
+    assert_eq!(only(&cfg).key, "continue:original-7");
+    let store = crate::store::Store::in_memory().unwrap();
+    assert_eq!(ingest(&store, &cfg).unwrap().saved, 1);
+    assert_eq!(ingest(&store, &cfg).unwrap().skipped, 1);
+    assert!(store.list_memories(None, 10).unwrap()[0].content.contains("pear shipment"));
+}
+
 #[test]
 fn ingest_rereads_a_session_appended_in_the_same_second() {
     let (dir, cfg) = setup();
