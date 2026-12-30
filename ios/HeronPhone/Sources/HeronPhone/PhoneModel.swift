@@ -237,9 +237,16 @@ public final class PhoneModel {
     @ObservationIgnored private var lastSeq: Int?
 
     /// Where the chosen computer's notifications go through. Nil when it sends none.
-    public private(set) var pushRelay: URL?
+    public private(set) var pushRelay: URL? {
+        didSet { if oldValue != pushRelay { clearPushRoute() } }
+    }
     /// This phone's push token, once the owner allowed notifications.
-    public var pushToken: String? { didSet { Task { await enrol() } } }
+    public var pushToken: String? {
+        didSet {
+            if oldValue != pushToken { clearPushRoute() }
+            Task { await enrol() }
+        }
+    }
     @ObservationIgnored private let pushKeys: any PushKeys
     @ObservationIgnored private let register: @Sendable (URL, String) async throws -> String
     @ObservationIgnored private let registerCard: @Sendable (URL, String, String) async throws -> String
@@ -247,6 +254,7 @@ public final class PhoneModel {
     private(set) var address: String?
     /// The computers that know how to notify this phone, since the app started.
     @ObservationIgnored private var enrolled: Set<String> = []
+    @ObservationIgnored private var enrolling = false
 
     /// What agents may ask of this phone.
     public let reach: PhoneReach
@@ -562,13 +570,32 @@ public final class PhoneModel {
 
     /// Tell the chosen computer how to notify this phone. When it fails, the next connection tries again.
     private func enrol() async {
-        guard let id = chosen, let link, let relay = pushRelay, let token = pushToken, enrolled.insert(id).inserted else { return }
-        do {
-            let key = try pushKeys.key(for: id)
-            let address = try await register(relay, token)
-            if isCurrent(link) { self.address = address }
-            try await link.notify(at: PushAddress(address: address, key: key))
-        } catch { enrolled.remove(id) }
+        guard !enrolling else { return }
+        enrolling = true
+        defer { enrolling = false }
+        while listening != nil, status == .awake, let id = chosen, let link, let relay = pushRelay,
+              let token = pushToken, !enrolled.contains(id) {
+            let session = notificationSession, selection = linkSelection
+            @MainActor func current() -> Bool {
+                session == notificationSession && selection == linkSelection && relay == pushRelay && token == pushToken
+            }
+            do {
+                let key = try pushKeys.key(for: id)
+                let address = try await register(relay, token)
+                guard current() else { continue }
+                try await link.notify(at: PushAddress(address: address, key: key))
+                guard current() else { continue }
+                self.address = address
+                enrolled.insert(id)
+            } catch {
+                if current() { return }
+            }
+        }
+    }
+
+    private func clearPushRoute() {
+        address = nil
+        if let chosen { enrolled.remove(chosen) }
     }
 
     /// Have the computer keep the card on the Lock Screen up to date. False when it doesn't; the next change tries again.
