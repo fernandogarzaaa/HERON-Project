@@ -3,6 +3,8 @@
 ## Unreleased
 
 - The optional Feature tour explains which controls to use on Mac, iPhone and the web. Pick a goal, see what it uses, then open its settings or leave it off. The iPhone welcome page scrolls at larger text sizes.
+- On Mac, **Settings → General** now lets you turn automatic learning from chats on or off. Settings also refreshes the choice to read replies aloud after a change on iPhone.
+- iPhone waits for a confirmed schedule before editing Quiet hours and explains when the phone has view-only access.
 - In the browser, opening Reminders keeps unread messages unread until you choose **Mark all messages as read**.
 
 - Browse connected apps from Mac Settings. The Mac and browser catalogs add 18 services across work, customer accounts, files and developer documentation. Each connection stays off until you choose it.

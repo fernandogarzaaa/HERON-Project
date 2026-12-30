@@ -101,6 +101,10 @@ or in Settings. Choose a goal or use **Next** to see them in order.
   text can go to your model and where to remove a folder.
 - To limit model use, open **Choose AI and costs**. Review the account and spending
   limits. AI runs on your own provider account. Heron includes no credits.
+- To change what your assistant learns from chats, open **Review memories**. In
+  **Settings → General**, use **Learn about me from conversations**. Turning it off
+  stops automatic suggestions from new chats. Review or remove saved facts in
+  **Memory**. Folder activity has its own setting.
 - To review actions first, open **Control actions**. Check the current mode and what
   changes when you allow more automation.
 

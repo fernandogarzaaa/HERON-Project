@@ -24,6 +24,10 @@ granting access. Close the tour to pair, or leave the phone disconnected.
 Open **Settings → Feature tour** to come back later. Some controls require a connection
 to a Mac. If the guide says **Check on Mac**, follow the directions on that page.
 
+For fewer interruptions, choose **Limit interruptions**. Open **Quiet hours**
+to check the schedule in your Mac’s time zone. Wait for the current hours to
+load before editing. With view-only access you can still see the schedule.
+
 ## The lake
 
 Home is a lake. Heron and your agents stand in it as the 3D characters they have at the Mac, and each does only
