@@ -1835,3 +1835,34 @@ test('browser lookup retries a failed status refresh and ignores a late response
   assert.doesNotMatch(box.textContent, /Check progress/);
   assert.deepEqual(sent('POST /apps/manual/operations'), []);
 });
+
+for (const team of [false, true]) {
+  test('model notices name the answering model in a ' + (team ? 'team' : 'regular') + ' chat', async () => {
+    const events = [
+      { type: 'session', id: 'A' },
+      { type: 'model', name: 'quick', why: 'simple question' },
+      { type: 'model', name: 'remote-ollama', why: 'a backup provider answered' },
+      { type: 'done' },
+    ];
+    const data = new TextEncoder().encode(events.map(event => 'data: ' + JSON.stringify(event) + '\n\n').join(''));
+    let pending = true;
+    const read = async () => {
+      if (!pending) return { done: true };
+      pending = false;
+      return { done: false, value: data };
+    };
+    const { get, sent } = await openApp({
+      'GET /sessions': chatList,
+      'GET /sessions/A': { ...transcript('First'), team },
+      'GET /teams/A': { seq: 0, members: [], tasks: [] },
+      'POST /chat': { ok: true, body: { getReader: () => ({ read }) } },
+    });
+    await get('sessions').button('Chat A').onclick();
+    get('input').value = 'Continue';
+    get('send').onsubmit(submit);
+    await settle();
+    assert.equal(sent('POST /chat').length, 1);
+    assert.match(get('thread').textContent, /quick.*simple question.*remote-ollama.*backup provider/);
+    assert.equal(get('thread').textContent.match(/remote-ollama/g).length, 1);
+  });
+}

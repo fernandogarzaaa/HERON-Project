@@ -1504,6 +1504,40 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_provider_fallback_tells_the_chat_which_model_answered_without_the_endpoint() {
+        use crate::agent::{tests::agent_with, Event, EventSink, Session};
+        use crate::permissions::{DenyAll, Mode};
+        let dir = tempfile::tempdir().unwrap();
+        let (mut agent, _) = agent_with(crate::llm::ScriptedLlm::new(vec![]), Mode::Ask, Arc::new(DenyAll), dir.path());
+        agent.cfg.ensure_home().unwrap();
+        let id = uuid::Uuid::new_v4().simple().to_string();
+        let url = format!("https://{id}.example/v1");
+        let primary = Arc::new(BusyThenOk { hits: AtomicUsize::new(0), identity: format!("http:primary-{id}") });
+        let backup = Arc::new(RemoteHop { hits: AtomicUsize::new(0), identity: format!("http:{id}.example"), cli_version: "internal".into() });
+        super::test_hops::set(&url, backup.clone());
+        let target = FallbackTarget { provider: "http".into(), model: "remote-ollama".into(), base_url: url.clone() };
+        save_config(&agent.store, FailoverConfig { enabled: true, chain: vec![target], ..Default::default() }).unwrap();
+        agent.llm = Arc::new(live_client(&agent.store, &agent.cfg, primary));
+        let mut session = Session::create(&agent.store, "test").unwrap();
+        let choices = Arc::new(Mutex::new(Vec::new()));
+        let log = choices.clone();
+        let sink: EventSink = Arc::new(move |e| {
+            if let Event::Model { name, why } = e {
+                log.lock().unwrap().push((name, why));
+            }
+        });
+        let reply = agent.run_turn(&mut session, "Answer briefly", &sink).await;
+        super::test_hops::clear(&url);
+        assert_eq!(reply.unwrap(), "from remote ollama");
+        assert_eq!(backup.hits.load(Ordering::SeqCst), 1);
+        let log = choices.lock().unwrap();
+        let answers = log.iter().filter(|(model, _)| model == "remote-ollama").collect::<Vec<_>>();
+        assert_eq!(answers.len(), 1);
+        assert!(answers[0].1.contains("backup provider"));
+        assert!(!answers[0].1.contains(&id) && !answers[0].1.contains("internal"));
+    }
+
+    #[tokio::test]
     async fn overlapping_turns_keep_their_own_answering_provider_and_model() {
         let dir = tempfile::tempdir().unwrap();
         let cfg = crate::config::Config { home: dir.path().join("home"), ..Default::default() };
