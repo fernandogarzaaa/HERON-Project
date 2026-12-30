@@ -101,6 +101,7 @@ struct MainView: View {
             .toolbar { toolbar }
         }
         .frame(minWidth: WindowMinimum.main.width, minHeight: WindowMinimum.main.height)
+        .onDisappear { model.inherit.focusLibraryResult(nil) }
         .disabled(model.practice.isActive)
         .accessibilityHidden(model.practice.isActive)
         .overlay {

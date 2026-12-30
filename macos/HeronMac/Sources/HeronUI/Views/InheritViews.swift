@@ -46,7 +46,6 @@ struct InheritView: View {
             await model.teams.load()
             if model.settings.settings == nil { await model.settings.load() }
         }
-        .onDisappear { store.focusLibraryResult(nil) }
         .sheet(isPresented: Bindable(store).isAsking) {
             InheritConsentView(onCancel: { store.isAsking = false }, onContinue: { Task { await store.confirm() } })
         }

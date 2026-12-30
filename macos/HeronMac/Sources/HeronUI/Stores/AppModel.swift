@@ -173,6 +173,9 @@ public final class AppModel {
 
     public var selection: Destination = .today {
         didSet {
+            if oldValue == .sessions, selection != .sessions {
+                inherit.focusLibraryResult(nil)
+            }
             if oldValue == .practice, selection != .practice, !practice.isActive {
                 practice.suspend()
             }
