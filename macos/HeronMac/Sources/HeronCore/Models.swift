@@ -1255,9 +1255,9 @@ public enum SourceConnection: Sendable, Equatable, CustomStringConvertible {
     /// Scans this Mac (the apps and files Heron may read).
     case computer
     /// Events the app read from the Mac's Calendar app (EventKit); each sync replaces the last.
-    case localCalendar(events: [LocalCalendarEvent])
+    case localCalendar(events: [LocalCalendarEvent], refreshRevision: String? = nil)
     /// Inbox messages the app read from the Mac's Mail app (Apple Events); each sync replaces the last.
-    case localMail(messages: [LocalMailMessage])
+    case localMail(messages: [LocalMailMessage], refreshRevision: String? = nil)
 
     /// iCloud Mail is the `email` IMAP source with iCloud's server filled in: imap.mail.me.com, port 993, TLS,
     /// and the full address as the username. The app-specific password goes to the core once, as any IMAP password does.
@@ -1283,8 +1283,8 @@ public enum SourceConnection: Sendable, Equatable, CustomStringConvertible {
     public var description: String {
         switch self {
         case .email(let host, let username, _, _, _): "email(\(username)@\(host), password hidden)"
-        case .localCalendar(let events): "calendar_local(\(events.count) events)"
-        case .localMail(let messages): "mail_local(\(messages.count) messages)"
+        case .localCalendar(let events, _): "calendar_local(\(events.count) events)"
+        case .localMail(let messages, _): "mail_local(\(messages.count) messages)"
         default: sourceID
         }
     }
@@ -1444,6 +1444,7 @@ public struct ConnectionInfo: Sendable, Equatable, Identifiable {
     public var connected: Bool
     public internal(set) var connectionReported = true
     public internal(set) var oauthAccountsListed: Bool?
+    public internal(set) var localRefreshRevision: String?
     public var detail: String
 
     public init(id: String, name: String, connected: Bool, detail: String) {

@@ -885,14 +885,16 @@ public final class CoreClient: CoreClientProtocol, Sendable {
             if let port { body["port"] = port }
             if let tls { body["tls"] = tls }
         case .computer: break
-        case .localCalendar(let events):
+        case .localCalendar(let events, let revision):
+            if let revision { body["refresh_revision"] = revision }
             body["events"] = events.map { e -> [String: Any] in
                 var o: [String: Any] = ["uid": e.uid, "title": e.title, "start": e.start, "all_day": e.allDay, "location": e.location]
                 if let end = e.end { o["end"] = end }
                 if !e.reply.isEmpty { o["reply"] = e.reply }
                 return o
             }
-        case .localMail(let messages):
+        case .localMail(let messages, let revision):
+            if let revision { body["refresh_revision"] = revision }
             body["messages"] = messages.map { m -> [String: Any] in
                 ["id": m.id, "from": m.from, "subject": m.subject, "date": m.date, "account": m.account, "body": m.body]
             }

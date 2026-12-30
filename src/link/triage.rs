@@ -131,6 +131,12 @@ pub fn resting(store: &Store, fingerprint: &str, now: i64) -> bool {
     store.kv_get(&cache_key(fingerprint)).and_then(|value| waiting(&value)).is_some_and(|(_, at)| now < at)
 }
 
+pub(crate) fn pending_alert(store: &Store, fingerprint: &str, now: i64) -> bool {
+    store.kv_get(&cache_key(fingerprint)).is_none_or(|value| {
+        value == "1" || waiting(&value).is_some_and(|(_, at)| now >= at)
+    })
+}
+
 /// Whether `mail` is urgent enough to speak. Each mail is decided once: the bool is kept under
 /// `link:triage:<fp>`. While the model is held or the background budget is spent, known senders fall
 /// back to a subject that says urgent, and any other mail waits for the model. A call that fails is

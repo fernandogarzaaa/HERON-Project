@@ -208,7 +208,15 @@ pub fn mail_to_triage(store: &Store, agent: &AgentConfig, clock: &Clock) -> Vec<
     if !agent.watch_urgent_mail {
         return Vec::new();
     }
-    recent_mail(store, clock).into_iter().filter(|item| !speak_first::was_spoken(store, &urgent_key(item))).take(SPEAK_MAIL_CAP).collect()
+    recent_mail(store, clock)
+        .into_iter()
+        .filter(|item| {
+            let fingerprint = mail_fingerprint(item);
+            crate::link::triage::pending_alert(store, &fingerprint, clock.now)
+                && !speak_first::was_spoken(store, &urgent_key(&fingerprint))
+        })
+        .take(SPEAK_MAIL_CAP)
+        .collect()
 }
 
 /// Mail young enough to be news, newest first.
@@ -361,8 +369,8 @@ pub fn mail_fingerprint(item: &KnowledgeItem) -> String {
     crate::alerts::fingerprint(&item.source, &item.reference)
 }
 
-fn urgent_key(item: &KnowledgeItem) -> String {
-    format!("urgent:{}", mail_fingerprint(item))
+fn urgent_key(fingerprint: &str) -> String {
+    format!("urgent:{fingerprint}")
 }
 
 /// The text of a stored mail, without the header lines its source put first. Sources that leave
@@ -384,7 +392,7 @@ pub fn mail_from(body: &str) -> &str {
 pub fn urgent_alert(item: &KnowledgeItem) -> Alert {
     let name = crate::mail::sender_display(mail_from(&item.body));
     let name = if name.is_empty() { "an unknown sender".to_string() } else { spoken(&name) };
-    Alert { kind: Kind::Urgent, key: urgent_key(item), line: "You have an urgent email.".into(), details: format!("From {name}: {}.", spoken(&item.title)) }
+    Alert { kind: Kind::Urgent, key: urgent_key(&mail_fingerprint(item)), line: "You have an urgent email.".into(), details: format!("From {name}: {}.", spoken(&item.title)) }
 }
 
 /// Outside text made fit to say: one line, no control or hidden characters, at most 80 characters.

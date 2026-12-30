@@ -921,9 +921,9 @@ public final class SettingsStore {
     /// Events change after the first sync, so a connected Mac Calendar is read again when the app starts. Silent:
     /// it never prompts, and a failure leaves what the core already holds.
     public func refreshLocalCalendarIfConnected() async {
-        await refreshLocalIfConnected("calendar_local") {
+        await refreshLocalIfConnected("calendar_local") { revision in
             guard localCalendar.authorization() == .granted else { return nil }
-            return .localCalendar(events: try await localCalendar.events())
+            return .localCalendar(events: try await localCalendar.events(), refreshRevision: revision)
         }
     }
 
@@ -970,26 +970,28 @@ public final class SettingsStore {
     /// it only reads a Mail that is already open (Apple Events would open it), never prompts, and a failure leaves
     /// what the core already holds.
     public func refreshLocalMailIfConnected() async {
-        await refreshLocalIfConnected("mail_local") {
+        await refreshLocalIfConnected("mail_local") { revision in
             guard localMail.isMailRunning() else { return nil }
-            return .localMail(messages: try await localMail.messages())
+            return .localMail(messages: try await localMail.messages(), refreshRevision: revision)
         }
     }
 
-    private func refreshLocalIfConnected(_ id: String, read: @MainActor () async throws -> SourceConnection?) async {
+    private func refreshLocalIfConnected(_ id: String, read: @MainActor (String?) async throws -> SourceConnection?) async {
         guard !busySources.contains(id), localRefreshes[id] == nil else { return }
         let refresh = LocalRefresh()
         localRefreshes[id] = refresh
         defer {
             if localRefreshes[id] === refresh { localRefreshes[id] = nil }
         }
+        if settings == nil { await reloadConnections() }
+        let revision = reportedConnection(id)?.localRefreshRevision
         @MainActor func current() -> Bool {
-            !Task.isCancelled && localRefreshes[id] === refresh && !busySources.contains(id) &&
-                pendingDisconnect?.id != id && reportedConnection(id)?.connected == true
+            guard let row = reportedConnection(id), row.connected, row.localRefreshRevision == revision else { return false }
+            return !Task.isCancelled && localRefreshes[id] === refresh && !busySources.contains(id) &&
+                pendingDisconnect?.id != id
         }
 
-        if settings == nil { await reloadConnections() }
-        guard current(), let snapshot = try? await read(), current() else { return }
+        guard current(), let snapshot = try? await read(revision), current() else { return }
         let post = Task<Void, Never> {
             guard current() else { return }
             try? await client.connectSource(snapshot)

@@ -323,14 +323,22 @@ pub(super) fn parse(feed: &str, now: i64) -> Vec<Event> {
                 let begun = found.iter().copied().rfind(|m| *m < now && still_on(*m));
                 events.extend(begun.into_iter().chain(found.iter().copied().filter(|m| *m >= now)).map(|m| one(m, &repeats)));
             }
-            None => events.push(one(start.moment, "")),
+            None if (from..=to).contains(&start.moment) => events.push(one(start.moment, "")),
+            None => {}
         }
-        if events.len() > MOST_EVENTS {
-            break;
+        if events.len() >= 2 * MOST_EVENTS {
+            keep_nearest(&mut events, now);
         }
     }
-    events.retain(|e| e.start >= from && e.start <= to);
+    events.retain(|e| (from..=to).contains(&e.start));
+    keep_nearest(&mut events, now);
     events.sort_by_key(|e| e.start);
-    events.truncate(MOST_EVENTS);
     events
+}
+
+fn keep_nearest(events: &mut Vec<Event>, now: i64) {
+    if events.len() > MOST_EVENTS {
+        events.sort_by_key(|e| (e.end.unwrap_or(e.start) < now, e.start.abs_diff(now)));
+        events.truncate(MOST_EVENTS);
+    }
 }

@@ -373,6 +373,15 @@ pub(super) async fn get_sources(State(st): super::S) -> super::ApiResult {
     let listed = !google_accounts.is_empty() || !microsoft_accounts.is_empty();
     let google = google_accounts.iter().any(|account| account.connected);
     let microsoft = microsoft_accounts.iter().any(|account| account.connected);
+    let local_status = |name: &str| st.app.search_access.with_local_revision(name, |revision| {
+        let connected = store.kv_get(name).as_deref() == Some("1");
+        json!({
+            "connected": connected,
+            "indexed": store.knowledge_count(name),
+            "learned": learned(name),
+            "refresh_revision": connected.then(|| revision.to_string()),
+        })
+    });
     let family = |bases: &[&str]| bases.iter().map(|b| store.knowledge_count_family(b)).sum::<i64>();
     let oauth_email_count = family(&["google_email", "microsoft_email"]);
     let oauth_calendar_count = family(&["google_calendar", "microsoft_calendar"]);
@@ -387,16 +396,33 @@ pub(super) async fn get_sources(State(st): super::S) -> super::ApiResult {
         "calendar": {"connected": !hosts.is_empty() || google || microsoft, "hosts": hosts, "indexed": store.knowledge_count("calendar") + oauth_calendar_count, "learned": learned("calendar"),
             // The link-based calendar on its own: Google/Microsoft accounts are separate sources with their own state.
             "ics_connected": !hosts.is_empty(), "ics_indexed": store.knowledge_count("calendar")},
-        "calendar_local": {"connected": store.kv_get("calendar_local").is_some(), "indexed": store.knowledge_count("calendar_local"), "learned": learned("calendar_local")},
+        "calendar_local": local_status("calendar_local"),
         "email": {"connected": cfg.sources.email.is_some() || google || microsoft, "address": cfg.sources.email.as_ref().map(|e| e.username.clone()), "indexed": store.knowledge_count("email") + oauth_email_count, "learned": learned("email"),
             // The password-based mailbox (iCloud, or any IMAP server) on its own, independent of the Google/Microsoft accounts.
             "imap_connected": cfg.sources.email.is_some(), "imap_host": cfg.sources.email.as_ref().map(|e| e.host.clone()), "imap_indexed": store.knowledge_count("email")},
-        "mail_local": {"connected": store.kv_get("mail_local").is_some(), "indexed": store.knowledge_count("mail_local"), "learned": learned("mail_local")},
+        "mail_local": local_status("mail_local"),
         "oauth": {"google": google, "microsoft": microsoft},
         "oauth_accounts_listed": listed,
         // Sources the last background refresh could not reach, with the time of the first failure.
         "problems": crate::sources_health::as_json(store),
     })))
+}
+
+fn write_local_snapshot(app: &crate::app::App, source: &str, body: &Value, save: impl FnOnce() -> anyhow::Result<usize>) -> super::ApiResult {
+    app.search_access.with_local_revision(source, |current| {
+        let expected = body.get("refresh_revision");
+        if let Some(revision) = expected {
+            let local = current.to_string();
+            if revision.as_str() != Some(local.as_str()) || app.store.kv_read(source)?.as_deref() != Some("1") {
+                return Err(super::ApiError(StatusCode::CONFLICT, "This connection changed. Check its status before refreshing.".into()));
+            }
+        }
+        let indexed = save()?;
+        if expected.is_none() {
+            *current = uuid::Uuid::new_v4();
+        }
+        Ok(Json(json!({"indexed": indexed})))
+    })
 }
 
 pub(super) async fn connect_source(State(st): super::S, Path(name): Path<String>, Json(b): Json<Value>) -> super::ApiResult {
@@ -442,13 +468,13 @@ pub(super) async fn connect_source(State(st): super::S, Path(name): Path<String>
         "calendar_local" => {
             let events: Vec<crate::sources::LocalEvent> = serde_json::from_value(b.get("events").cloned().unwrap_or(Value::Null))
                 .map_err(|_| super::bad("The calendar events were not in the expected format."))?;
-            json!({"indexed": crate::sources::sync_calendar_local(app, events)?})
+            return write_local_snapshot(app, &name, &b, || crate::sources::sync_calendar_local(app, events));
         }
         // Messages the Mac app read from the Mail app over Apple Events. Outside content, like every email source.
         "mail_local" => {
             let mail: Vec<crate::sources::LocalMail> = serde_json::from_value(b.get("messages").cloned().unwrap_or(Value::Null))
                 .map_err(|_| super::bad("The messages were not in the expected format."))?;
-            json!({"indexed": crate::sources::sync_mail_local(app, mail)?})
+            return write_local_snapshot(app, &name, &b, || crate::sources::sync_mail_local(app, mail));
         }
         _ => return Err(super::ApiError(StatusCode::NOT_FOUND, "Unknown source.".into())),
     };
@@ -506,19 +532,28 @@ pub(super) async fn disconnect_source(State(st): super::S, Path(name): Path<Stri
         "documents" => c.sources.folders.clear(),
         _ => {}
     }))?;
+    let clear = || {
+        crate::followups::forget_origin(&st.app.store, &name)?;
+        crate::money::forget_origin(&st.app.store, &name)?;
+        st.app.store.clear_knowledge(&name)
+    };
+    let finish = |items| -> super::ApiResult {
+        let memories = st.app.store.delete_memories_by_source(&name)?;
+        Ok(Json(json!({"removed_items": items, "removed_memories": memories})))
+    };
     if name == "calendar_local" || name == "mail_local" {
-        st.app.store.kv_delete(&name)?;
-        st.app.search_access.reset(&name);
+        return st.app.search_access.with_local_revision(&name, |current| {
+            st.app.store.kv_delete(&name)?;
+            *current = uuid::Uuid::new_v4();
+            finish(clear()?)
+        });
     }
-    crate::followups::forget_origin(&st.app.store, &name)?;
-    crate::money::forget_origin(&st.app.store, &name)?;
-    let items = st.app.store.clear_knowledge(&name)?;
+    let items = clear()?;
     if name == crate::my_files::SOURCE {
         // With no folders left, this empties the index and what conversations quoted from it.
         super::files::read_folders(&st.app).await??;
     }
-    let memories = st.app.store.delete_memories_by_source(&name)?;
-    Ok(Json(json!({"removed_items": items, "removed_memories": memories})))
+    finish(items)
 }
 
 pub(super) async fn set_onboarded(State(st): super::S) -> super::ApiResult {

@@ -1668,9 +1668,9 @@ public final class PreviewCoreClient: CoreClientProtocol, @unchecked Sendable {
                 detail = username
             case .computer:
                 detail = "1 system profile saved"
-            case .localCalendar(let events):
+            case .localCalendar(let events, _):
                 detail = "\(countPhrase(events.count, "event")) indexed"
-            case .localMail(let messages):
+            case .localMail(let messages, _):
                 detail = "\(countPhrase(messages.count, "message")) indexed"
             }
             guard let i = d.connections.firstIndex(where: { $0.id == source.sourceID }) else { throw CoreError.notFound }

@@ -47,7 +47,7 @@ private final class SourceStatusReplies: URLProtocol, @unchecked Sendable {
                         data.append(buffer, count: count)
                     }
                 }
-                Self.pending.withLock { $0.posts.append(data) }
+                Self.pending.withLock { [data] state in state.posts.append(data) }
             }
             body = "{}"
         case "/api/sources":

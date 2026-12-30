@@ -761,6 +761,17 @@ public enum CoreWire {
             let text = connected ? (detail?(entry) ?? "\(countPhrase(indexed, "item")) indexed") : "Not connected"
             var row = ConnectionInfo(id: key, name: name, connected: connected, detail: text)
             row.connectionReported = own.map { entry[$0.connected] is Bool } ?? (reported != nil)
+            if connected && (key == "calendar_local" || key == "mail_local") {
+                if let raw = entry["refresh_revision"] {
+                    guard let revision = raw as? String, !revision.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+                        row.connectionReported = false
+                        return row
+                    }
+                    row.localRefreshRevision = revision
+                } else {
+                    row.localRefreshRevision = ""
+                }
+            }
             if own != nil, let listed = object["oauth_accounts_listed"] as? NSNumber,
                CFGetTypeID(listed) == CFBooleanGetTypeID() {
                 row.oauthAccountsListed = listed.boolValue

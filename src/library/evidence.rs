@@ -16,7 +16,7 @@ pub(crate) struct Access {
     accounts: Mutex<HashMap<AccountRef, String>>,
     pub(crate) email: Feed,
     pub(crate) calendar: Feed,
-    local: Mutex<[Uuid; 2]>,
+    local: [Mutex<Uuid>; 2],
 }
 
 #[derive(Clone)]
@@ -156,12 +156,21 @@ impl Access {
         self.accounts.lock().unwrap_or_else(|e| e.into_inner()).remove(account);
     }
 
+    pub(crate) fn with_local_revision<T>(&self, source: &str, apply: impl FnOnce(&mut Uuid) -> T) -> T {
+        let slot = &self.local[usize::from(source == "calendar_local")];
+        let mut revision = slot.lock().unwrap_or_else(|e| e.into_inner());
+        if revision.is_nil() {
+            *revision = Uuid::new_v4();
+        }
+        apply(&mut revision)
+    }
+
     pub(crate) fn reset(&self, source: &str) {
         match source {
             "email" => self.email.reset(),
             "calendar" => self.calendar.reset(),
             "mail_local" | "calendar_local" => {
-                self.local.lock().unwrap_or_else(|e| e.into_inner())[usize::from(source == "calendar_local")] = Uuid::new_v4();
+                self.with_local_revision(source, |current| *current = Uuid::new_v4());
             }
             _ => {}
         }
@@ -171,10 +180,11 @@ impl Access {
 pub(super) fn grants(app: &App, cfg: &Config) -> Result<BTreeMap<String, Grant>> {
     let evidence = &app.search_access;
     let mut result = BTreeMap::new();
-    let local = *evidence.local.lock().unwrap_or_else(|e| e.into_inner());
-    for (name, generation) in ["mail_local", "calendar_local"].into_iter().zip(local) {
-        if app.store.kv_read(name)?.as_deref() == Some("1") {
-            result.insert(name.into(), Grant::whole(generation.to_string()));
+    for name in ["mail_local", "calendar_local"] {
+        if let Some(grant) = evidence.with_local_revision(name, |revision| -> Result<_> {
+            Ok((app.store.kv_read(name)?.as_deref() == Some("1")).then(|| Grant::whole(revision.to_string())))
+        })? {
+            result.insert(name.into(), grant);
         }
     }
     if let Some(grant) = email_id(cfg)?.and_then(|id| evidence.email.verified(&id)) {

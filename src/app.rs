@@ -3295,8 +3295,12 @@ impl App {
         }
         let mut undecided = 0;
         for item in crate::brief::mail_to_triage(&self.store, &cfg.agent, clock) {
-            if self.is_urgent(&item, false, clock.now, &mut undecided).await {
-                self.speak_first_at(&crate::brief::urgent_alert(&item), &presence, clock);
+            let urgent = self.is_urgent(&item, false, clock.now, &mut undecided).await;
+            if !self.cfg().agent.watch_urgent_mail {
+                return;
+            }
+            if urgent {
+                self.speak_first(&crate::brief::urgent_alert(&item));
             }
         }
     }
