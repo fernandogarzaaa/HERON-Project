@@ -812,6 +812,64 @@ async fn catalog_owner_can_answer_a_month_or_check_a_long_lookup_after_opting_in
 }
 
 #[tokio::test]
+async fn connector_month_accepts_an_answer_or_decline_while_another_lookup_is_waiting() {
+    for accept in [true, false] {
+        let h = harness(scripted(vec![]), true, |_| {}).await;
+        let mock = start(Options { auth: true, modern: true, ..Default::default() }).await;
+        let (id, ctx, tool) = lookup_context(&h, &mock).await;
+        let _asked = crate::mcp::AskedTurn::begin(&ctx.session_id);
+        {
+            let mut seen = mock.seen.lock().unwrap();
+            seen.tasks = true;
+            seen.replies.extend([
+                month_form(),
+                json!({"resultType":"complete","content":[{"type":"text","text":"Other report"}]}),
+                json!({"resultType":"complete","content":[{"type":"text","text":"April report"}]}),
+            ]);
+        }
+        let args = json!({"query":"monthly"});
+        let mut waiting = Box::pin(crate::capability_gate::harness_call(tool.as_ref(), &args, &ctx));
+        let local = tokio::select! {
+            result = &mut waiting => panic!("Expected a month request, got {result:?}"),
+            local = pending_form(&h, &id) => local,
+        };
+        let pause = Arc::new(tokio::sync::Barrier::new(2));
+        mock.seen.lock().unwrap().pause_call = Some(pause.clone());
+        let endpoint = format!("/apps/{id}/operations");
+        let action = if accept { json!({"id":local,"action":"month","month":"2026-04"}) }
+            else { json!({"id":local,"action":"decline"}) };
+        let answer = async {
+            pause.wait().await;
+            let reply = tokio::time::timeout(std::time::Duration::from_secs(5), h.send("POST", &endpoint, action)).await;
+            pause.wait().await;
+            reply
+        };
+        let query = json!({"query":"other"});
+        let (other, reply) = tokio::time::timeout(std::time::Duration::from_secs(10), async {
+            tokio::join!(crate::capability_gate::harness_call(tool.as_ref(), &query, &ctx), answer)
+        }).await.expect("The unrelated lookup did not reach and leave the mock");
+        assert_eq!(other.unwrap(), "Other report");
+        assert_eq!(reply.expect("The month response waited for the unrelated lookup").status, 200);
+        let result = tokio::time::timeout(std::time::Duration::from_secs(5), waiting).await
+            .expect("The original lookup did not settle after the month response");
+        if accept {
+            assert_eq!(result.unwrap(), "April report");
+        } else {
+            assert!(result.is_err());
+        }
+        let seen = mock.seen.lock().unwrap();
+        let calls: Vec<_> = seen.requests.iter().filter(|(method, _, _)| method == "tools/call").collect();
+        assert_eq!(calls.len(), if accept { 3 } else { 2 });
+        assert_eq!(calls[1].2["params"]["arguments"], query);
+        assert!(calls[1].2["params"].get("inputResponses").is_none());
+        if accept {
+            assert_eq!(calls[2].2["params"]["arguments"], args);
+            assert_eq!(calls[2].2["params"]["inputResponses"]["requested-month"]["content"]["month"], "2026-04");
+        }
+    }
+}
+
+#[tokio::test]
 async fn connector_month_keeps_the_last_task_slot_until_an_answer_or_decline() {
     for accept in [true, false] {
         let h = harness(scripted(vec![]), true, |_| {}).await;

@@ -461,7 +461,7 @@ impl Hub {
 
     pub(crate) async fn advance(&self, id: &str, request: crate::mcp::OperationRequest) -> Result<()> {
         let client = self.client_of(id).ok_or_else(|| anyhow!("The original connection is no longer available."))?;
-        let _catalog = client.catalog_lock.lock().await;
+        let _catalog = if request.supplies_input() { None } else { Some(client.catalog_lock.lock().await) };
         client.advance(self, id, request).await
             .inspect_err(|err| self.note_auth_failure(id, &client, err))
     }
