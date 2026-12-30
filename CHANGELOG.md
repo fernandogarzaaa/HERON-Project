@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- On Mac, you can opt into wider local search across accessible files, synced mail and calendars, saved chat summaries and allowed AI sessions. Review coverage and connected app lookups in Connections. You can stop the scan or remove its index at any time.
+
 - The **Your files** panel shows counts from the file index and flags incomplete scans. Heron now scans beyond 20,000 documents and repairs missing summaries on refresh.
 
 - Check the last working-folder scan, new changes and memory suggestions in Awareness. Review what goes to the model before sharing activity. Turn suggestions off without clearing your history.

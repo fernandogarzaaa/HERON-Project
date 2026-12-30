@@ -153,9 +153,12 @@ carefully, as the next section explains.
 
 ## What Heron asks before doing
 
-Reading a file outside the working folder now asks you first.
+When you add a folder or turn on **Search across this Mac and connected
+accounts**, you allow indexing within that scope. See [Choose the scope on
+Mac](features/ask-my-files.md#choose-the-scope-on-mac) for the differences.
+A direct request to open a file follows your separate action permissions.
 
-That is new in v1: earlier versions let every mode read anywhere. In detail:
+Check your mode in **Settings → Permissions**.
 
 - **Inside the working folder,** Heron reads without asking. Writes and
   commands ask in Ask mode, the default.

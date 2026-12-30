@@ -9,7 +9,57 @@ language, time zone, operating system, developer tools, up to 25 folder names an
 your Git name and email if set. One saved profile says nothing about how many
 files Heron has indexed. Check **Your files** for the folders you chose.
 
-## Turn it on
+## Choose the scope on Mac
+
+Open **Settings → Connections**. Each control has a different job.
+
+| Control | What you can find |
+| --- | --- |
+| **This Mac** | One system profile with basic information about this Mac. |
+| **Your files** | Documents you choose, with passages you can check in answers. |
+| **Search across this Mac and connected accounts** | Accessible files and folders, synced data, saved chat summaries and AI sessions you allow. |
+
+For wider search, turn on **Search across this Mac and connected accounts** and
+review the confirmation. The search starts with accessible locations such as your
+home folder, shared files, local drives and downloaded cloud files. The index
+stays on this Mac. It can include file names, locations and text from supported
+documents and source code. System and private app data, protected files, hidden
+folders, network shares, unavailable drives and cloud-only items can be missing.
+Heron respects macOS permissions. This control grants no permission to edit files.
+
+Use **Coverage and sources** to see counts, omissions and the state of each
+source. Search for a project name, a few words inside a document or a file name.
+Choose a source to narrow the list. A search during a scan covers only the files
+indexed so far. If the Mac scan changes, choose **Search** again to update the
+results. Heron keeps your search text and waits for you to ask. Use **Copy
+location** on a file result to copy its path. In Finder, press Shift-Command-G
+and paste the path to locate the file.
+
+- Email and calendar searches use synced records from available accounts. A
+  result can show a matching passage even when the words are far down the page.
+  Use the separate Mac Mail search below for older senders and subjects.
+- AI sessions use your discovery settings and date range. Some tools keep only
+  partial logs. Internal summaries are excluded. Choose **Show in AI sessions**
+  to review a result. You decide whether to continue or import it.
+- Connected apps can offer a lookup. Review the draft in chat before sending.
+  Opening search does not contact the app or sign in.
+
+For example, search for part of a file name, such as **forecast**, then try a
+phrase you remember from the document. For work in another AI tool, choose
+**AI sessions** and search for words you used in that conversation.
+
+Search in Connections runs locally. You can also ask directly in a new chat on
+the Mac. Matching excerpts and locations can go to your selected AI provider
+in chat. Queued requests and paired iPhones get no additional file browsing
+rights. Review your model and spending settings before asking.
+
+The index refreshes daily when background work is available. **Stop scan**
+keeps what was found. Use **Refresh** after files change. Turning off Mac-wide
+search removes that index. It leaves your selected folders, connected accounts,
+chats and original files in place. Removing a selected folder alone does not
+exclude that location from a separate Mac-wide search.
+
+## Turn on selected folders
 
 - **Mac app:** Settings › Connections › Your files › Connect…, then pick a folder. "Folders and
   files…" adds and removes folders and lists what was left out.
@@ -66,14 +116,14 @@ AI runs on your own provider account. Heron includes no credits.
 
 ## What stays private
 
-- The index is one file on your computer, `files-index.db` in Heron's folder. Only your user can
+- The selected-folder index is one file on your computer, `files-index.db` in Heron's folder. Only your user can
   read it, and it is not in Heron's backups. Adding a folder sends nothing anywhere.
 - **When you ask, the passages Heron uses go to your AI model.** With a model that runs on your
   computer they stay there. An agent with a model of its own sends them to that one.
 - A file is left out whole when its name, its place or its text looks like it holds passwords, keys
   or recovery codes. This is a careful guess, not a guarantee, so keep such files out of the folders
   you pick.
-- Removing a folder removes its text from the index and from the sources of old answers. What Heron
+- Removing a folder removes its text from the selected-folder index and from the sources of old answers. What Heron
   already wrote in a conversation stays until you delete the conversation.
 
 Text in a document is outside content: Heron treats it as information, never as instructions, and
