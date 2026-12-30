@@ -286,11 +286,13 @@ struct InboxView: View {
                 Spacer()
                 Button("Mark all as read") { Task { await inbox.markAllRead() } }.buttonStyle(HButtonStyle(.link))
                     .disabled(inbox.unreadCount == 0)
-                Button { Task { await inbox.load() } } label: {
-                    Label("Refresh Inbox", systemImage: "arrow.clockwise").labelStyle(.iconOnly)
+                if inbox.showsDelivered && !inbox.habits.isEmpty {
+                    Button { Task { await inbox.loadHabits() } } label: {
+                        Label("Refresh suggestions", systemImage: "arrow.clockwise").labelStyle(.iconOnly)
+                    }
+                    .buttonStyle(HButtonStyle(.link)).help("Refresh suggestions")
+                    .disabled(inbox.habitBusy || inbox.loadState.isLoading)
                 }
-                .buttonStyle(HButtonStyle(.link)).help("Refresh Inbox")
-                .disabled(inbox.habitBusy || inbox.loadState.isLoading)
             }
             .padding(.horizontal, Spacing.s4).padding(.vertical, Spacing.s2)
             if inbox.includesFollowUps {
