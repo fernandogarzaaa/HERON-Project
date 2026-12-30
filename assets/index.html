@@ -2996,7 +2996,12 @@ async function openMemory() {
   if (document.hidden) return;
   if (memoryStream) return loadMemory();
   const ctl = memoryStream = new AbortController();
-  const refresh = () => loadMemory().catch(e => { if (!ctl.signal.aborted) alert(e.message); });
+  const refresh = () => {
+    clearTimeout(fallback);
+    if (!ctl.signal.aborted) loadMemory().catch(e => { if (!ctl.signal.aborted) alert(e.message); });
+  };
+  const fallback = setTimeout(refresh, 300);
+  ctl.signal.addEventListener('abort', () => clearTimeout(fallback), { once: true });
   listenPage(ctl.signal, refresh, ev => {
     if (ev.type === 'memory_changed' || ev.type === 'resync') refresh();
   });
