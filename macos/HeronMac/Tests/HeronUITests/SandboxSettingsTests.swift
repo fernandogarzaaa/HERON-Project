@@ -209,6 +209,24 @@ final class SandboxSettingsTests: XCTestCase {
         XCTAssertEqual(model.settings.state?.unrestricted, false)
     }
 
+    func test_workFolderEditsSurviveFailedReadsBetweenSaves() async throws {
+        let (store, client) = await loadedStore()
+        client.failNextSettingsRead(with: .failed("Offline"))
+        let added = await store.addWorkFolder("/Projects/Code")
+        XCTAssertTrue(added)
+        XCTAssertEqual(store.settings?.workFolders, ["/Projects/Code"])
+        await store.addWorkFolder("/Projects/Notes")
+        let afterAdding = try await client.settings()
+        XCTAssertEqual(afterAdding.workFolders, ["/Projects/Code", "/Projects/Notes"])
+
+        client.failNextSettingsRead(with: .failed("Offline"))
+        await store.removeWorkFolder("/Projects/Code")
+        XCTAssertEqual(store.settings?.workFolders, ["/Projects/Notes"])
+        await store.addWorkFolder("/Projects/Design")
+        let afterRemoval = try await client.settings()
+        XCTAssertEqual(afterRemoval.workFolders, ["/Projects/Notes", "/Projects/Design"])
+    }
+
     func test_workFoldersAndCommandsOutsideTheSandboxRoundTrip() async throws {
         let (store, client) = await loadedStore()
         let added = await store.addWorkFolder("/Users/x/Code")

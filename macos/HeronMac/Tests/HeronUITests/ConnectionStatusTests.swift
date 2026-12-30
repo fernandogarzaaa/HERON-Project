@@ -10,6 +10,9 @@ private final class SourceStatusReplies: URLProtocol, @unchecked Sendable {
         var path: String?
         var started: XCTestExpectation?
         var request: SourceStatusReplies?
+        var completedChanges: [String] = []
+        var unexpectedDelete: XCTestExpectation?
+        var settings: String?
     }
     static let pending = OSAllocatedUnfairLock(initialState: Pending())
     static let sources = OSAllocatedUnfairLock(initialState: String?.none)
@@ -29,7 +32,9 @@ private final class SourceStatusReplies: URLProtocol, @unchecked Sendable {
         let body: String?
         switch url.path {
         case "/api/settings":
-            body = #"{"workspace":"Desk","mode":"ask","rule_notices":[],"allow_unattended_subscription":false}"#
+            body = Self.pending.withLock { $0.settings } ?? #"{"workspace":"Desk","mode":"ask","rule_notices":[],"allow_unattended_subscription":false}"#
+        case "/api/sources/mail_local", "/api/sources/calendar_local":
+            body = "{}"
         case "/api/sources":
             body = Self.sources.withLock { $0 }
         case "/api/oauth":
@@ -42,10 +47,42 @@ private final class SourceStatusReplies: URLProtocol, @unchecked Sendable {
 
     func answer(_ body: String?) {
         guard let url = request.url else { return }
+        if body != nil, url.path.hasPrefix("/api/sources/"), let method = request.httpMethod {
+            Self.pending.withLock { state in
+                state.completedChanges.append(method)
+                if method == "DELETE" { state.unexpectedDelete?.fulfill() }
+            }
+            Self.sources.withLock { $0 = #"{"\#(url.lastPathComponent)":{"connected":\#(method == "POST")}}"# }
+        }
         let response = HTTPURLResponse(url: url, statusCode: body == nil ? 503 : 200, httpVersion: nil, headerFields: nil)!
         client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
         client?.urlProtocol(self, didLoad: Data((body ?? "{}").utf8))
         client?.urlProtocolDidFinishLoading(self)
+    }
+}
+
+private actor PausedLocalReader: LocalMailAccess, LocalCalendarAccess {
+    private var firstRead: (@Sendable () async -> Void)?
+
+    init(_ firstRead: @escaping @Sendable () async -> Void) { self.firstRead = firstRead }
+
+    nonisolated func isMailRunning() -> Bool { true }
+    nonisolated func authorization() -> CalendarAuthorization { .granted }
+    func requestAccess() async -> CalendarAuthorization { .granted }
+
+    private func snapshotID() async -> String {
+        guard let firstRead else { return "new" }
+        self.firstRead = nil
+        await firstRead()
+        return "old"
+    }
+
+    func messages() async throws -> [LocalMailMessage] {
+        [LocalMailMessage(id: await snapshotID(), date: 1_795_100_000)]
+    }
+
+    func events() async throws -> [LocalCalendarEvent] {
+        [LocalCalendarEvent(uid: await snapshotID(), title: "Meeting", start: 1_795_100_000)]
     }
 }
 
@@ -76,6 +113,140 @@ final class ConnectionStatusTests: XCTestCase {
         case "mail_local": try Snapshot.render(LocalMailRow(store: store), width: 680, height: 0)
         case "calendar_local": try Snapshot.render(LocalCalendarRow(store: store), width: 680, height: 0)
         default: try Snapshot.render(SourceRows(store: store, ids: [id], onSheet: { _ in }), width: 680, height: 0)
+        }
+    }
+
+    func testDisconnectDiscardsLateLocalCalendarAndMailReads() async throws {
+        try await checkLateLocalReads(.disconnect)
+    }
+
+    func testReconnectingBeforeAnOldLocalReadReturnsKeepsTheNewSnapshot() async throws {
+        try await checkLateLocalReads(.reconnect)
+    }
+
+    func testObservedDisconnectAndReconnectAlsoDiscardAnOldLocalRead() async throws {
+        try await checkLateLocalReads(.reconnectElsewhere)
+    }
+
+    private enum WhileReading { case disconnect, reconnect, reconnectElsewhere }
+
+    private func checkLateLocalReads(_ action: WhileReading) async throws {
+        for initial in [SourceConnection.localCalendar(events: []), .localMail(messages: [])] {
+            let id = initial.sourceID
+            let client = PreviewCoreClient()
+            try await client.connectSource(initial)
+            let started = expectation(description: "Reading \(id)")
+            let (wait, release) = AsyncStream<Void>.makeStream()
+            defer { release.finish() }
+            let reader = PausedLocalReader {
+                started.fulfill()
+                for await _ in wait {}
+            }
+            let store = SettingsStore(client: client, localCalendar: reader, localMail: reader)
+            await store.reloadConnections()
+            let refresh = Task {
+                if id == "mail_local" { await store.refreshLocalMailIfConnected() }
+                else { await store.refreshLocalCalendarIfConnected() }
+            }
+            let waiting = await XCTWaiter.fulfillment(of: [started], timeout: 3)
+            XCTAssertEqual(waiting, .completed)
+            if action == .reconnectElsewhere {
+                try await client.disconnectSource(id: id)
+                await store.reloadConnections()
+                XCTAssertEqual(store.reportedConnection(id)?.connected, false)
+                try await client.connectSource(initial)
+                await store.reloadConnections()
+            } else {
+                store.askToDisconnect(id)
+                XCTAssertEqual(store.pendingDisconnect?.id, id)
+                let disconnected = expectation(description: "Disconnect without waiting on \(id)")
+                let removal = Task {
+                    await store.confirmDisconnect()
+                    disconnected.fulfill()
+                }
+                let result = await XCTWaiter.fulfillment(of: [disconnected], timeout: 3)
+                if result != .completed { release.finish() }
+                XCTAssertEqual(result, .completed)
+                await removal.value
+                XCTAssertEqual(store.reportedConnection(id)?.connected, false)
+                if action == .reconnect {
+                    if id == "mail_local" { await store.connectLocalMail() }
+                    else { await store.connectLocalCalendar() }
+                }
+            }
+            let expected = client.sourceRequests
+            XCTAssertEqual(expected.count, action == .disconnect ? 1 : 2)
+            release.finish()
+            await refresh.value
+            XCTAssertEqual(client.sourceRequests, expected, id)
+            XCTAssertEqual(store.reportedConnection(id)?.connected, action != .disconnect, id)
+            XCTAssertFalse(store.isBusy(source: id))
+            if action == .reconnect {
+                if id == "mail_local" { await store.refreshLocalMailIfConnected() }
+                else { await store.refreshLocalCalendarIfConnected() }
+                XCTAssertEqual(client.sourceRequests.count, 3)
+                XCTAssertEqual(client.sourceRequests.last, expected.last)
+            }
+        }
+    }
+
+    func testDisconnectFinishesAfterAnInFlightLocalSnapshotWrite() async throws {
+        for id in ["mail_local", "calendar_local"] {
+            let store = SettingsStore(client: makeClient(), localCalendar: FakeCalendar(), localMail: FakeMail(result: .success([])))
+            await reload(store, sources: #"{"\#(id)":{"connected":true}}"#)
+            let started = expectation(description: "Uploading \(id)")
+            SourceStatusReplies.pending.withLock { $0 = .init(path: "/api/sources/\(id)", started: started) }
+            defer { SourceStatusReplies.pending.withLock { $0 = .init() } }
+            let refresh = Task {
+                if id == "mail_local" { await store.refreshLocalMailIfConnected() }
+                else { await store.refreshLocalCalendarIfConnected() }
+            }
+            defer { refresh.cancel() }
+            let waiting = await XCTWaiter.fulfillment(of: [started], timeout: 3)
+            XCTAssertEqual(waiting, .completed)
+            let held = try XCTUnwrap(SourceStatusReplies.pending.withLock { $0.request })
+            store.askToDisconnect(id)
+            XCTAssertEqual(store.pendingDisconnect?.id, id)
+            let early = expectation(description: "Disconnect must not finish before \(id) upload")
+            early.isInverted = true
+            SourceStatusReplies.pending.withLock { $0.unexpectedDelete = early }
+            let removal = Task { await store.confirmDisconnect() }
+            let ordering = await XCTWaiter.fulfillment(of: [early], timeout: 0.1)
+            XCTAssertEqual(ordering, .completed)
+            SourceStatusReplies.pending.withLock { $0.unexpectedDelete = nil }
+            XCTAssertTrue(store.isBusy(source: id))
+            held.answer("{}")
+            await refresh.value
+            await removal.value
+            XCTAssertEqual(SourceStatusReplies.pending.withLock { $0.completedChanges }, ["POST", "DELETE"])
+            XCTAssertEqual(store.reportedConnection(id)?.connected, false)
+            XCTAssertFalse(store.isBusy(source: id))
+        }
+    }
+
+    func testFailedSettingsReadCannotLeaveADeletedLocalSourceEligibleForRefresh() async throws {
+        for id in ["mail_local", "calendar_local"] {
+            let store = SettingsStore(client: makeClient(), localCalendar: FakeCalendar(), localMail: FakeMail(result: .success([])))
+            await reload(store, sources: #"{"\#(id)":{"connected":true}}"#)
+            store.askToDisconnect(id)
+            let started = expectation(description: "Reading settings after deleting \(id)")
+            SourceStatusReplies.pending.withLock { $0 = .init(path: "/api/settings", started: started, settings: "{}") }
+            defer { SourceStatusReplies.pending.withLock { $0 = .init() } }
+            let removal = Task { await store.confirmDisconnect() }
+            defer { removal.cancel() }
+            let waiting = await XCTWaiter.fulfillment(of: [started], timeout: 3)
+            XCTAssertEqual(waiting, .completed)
+            let held = try XCTUnwrap(SourceStatusReplies.pending.withLock { $0.request })
+            await store.reloadSettings()
+            held.answer(#"{"workspace":"Desk","mode":"ask","rule_notices":[],"allow_unattended_subscription":false}"#)
+            await removal.value
+            XCTAssertNotEqual(store.reportedConnection(id)?.connected, true)
+            SourceStatusReplies.pending.withLock { $0.settings = nil }
+            if id == "mail_local" { await store.refreshLocalMailIfConnected() }
+            else { await store.refreshLocalCalendarIfConnected() }
+            await store.reloadConnections()
+            XCTAssertEqual(SourceStatusReplies.pending.withLock { $0.completedChanges }, ["DELETE"])
+            XCTAssertEqual(store.reportedConnection(id)?.connected, false)
         }
     }
 
@@ -170,6 +341,26 @@ final class ConnectionStatusTests: XCTestCase {
         guard case .source(let current) = store.pendingDisconnect else { return XCTFail("Expected a new confirmation") }
         XCTAssertEqual(current.detail, "two@example.invalid")
         XCTAssertNotEqual(first, .source(current))
+    }
+
+    func testLateSettingsReadCannotUndoANewerWorkFolderSave() async throws {
+        let store = makeStore()
+        await reload(store, sources: nil)
+        let started = expectation(description: "Reading the old folder list")
+        let fresh = #"{"workspace":"Desk","mode":"ask","rule_notices":[],"allow_unattended_subscription":false,"work_folders":["/Projects/Code"]}"#
+        SourceStatusReplies.pending.withLock { $0 = .init(path: "/api/settings", started: started, settings: fresh) }
+        defer { SourceStatusReplies.pending.withLock { $0 = .init() } }
+        let old = Task { await store.reloadSettings() }
+        defer { old.cancel() }
+        let waiting = await XCTWaiter.fulfillment(of: [started], timeout: 3)
+        XCTAssertEqual(waiting, .completed)
+        let held = try XCTUnwrap(SourceStatusReplies.pending.withLock { $0.request })
+        let added = await store.addWorkFolder("/Projects/Code")
+        XCTAssertTrue(added)
+        XCTAssertEqual(store.settings?.workFolders, ["/Projects/Code"])
+        held.answer(#"{"workspace":"Desk","mode":"ask","rule_notices":[],"allow_unattended_subscription":false,"work_folders":[]}"#)
+        await old.value
+        XCTAssertEqual(store.settings?.workFolders, ["/Projects/Code"])
     }
 
     func testALateSettingsOrSourceReadCannotRestoreConnectionsAfterRetry() async throws {
