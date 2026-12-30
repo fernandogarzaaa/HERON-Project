@@ -1124,6 +1124,7 @@ td,.meta,.note,#hint,.usage{font-variant-numeric:tabular-nums}
   <dialog class="sheet" id="sheet" aria-labelledby="sheet-h"><div class="in" id="sheet-in"></div></dialog>
 
   <div class="composer" id="composer">
+    <div class="waits" id="unsent" role="group" aria-live="polite" aria-label="Earlier drafts"></div>
     <div class="waits" id="waits" role="group" aria-label="Messages waiting for Heron"></div>
     <div class="shares" id="shares" aria-label="Shared with your next message"></div>
     <div id="ro" hidden><span>This is a scheduled run, so it is read-only.</span><button class="btn quiet" id="ro-new" type="button">Start a new chat</button></div>
@@ -1594,10 +1595,17 @@ $('#v-chat').addEventListener('scroll', () => { following = nearEnd($('#v-chat')
 $('#latest').onclick = () => scroll(true);
 
 // A team works on without being watched: leaving its chat only closes this page's view of it.
-let chatRevision = 0, openingChat = false;
+let chatRevision = 0, openingChat = false, preparingChat = false;
+function prepareChat(on) {
+  preparingChat = on;
+  $('#go').disabled = $('#work').disabled = on;
+  $('#go').textContent = on ? 'Preparing…' : 'Send';
+}
 function leave(next) {
   if (busy && !team) return false;
   chatRevision++; openingChat = false;
+  if (preparingChat) prepareChat(false);
+  $('#unsent').replaceChildren();
   abortCtl?.abort(); abortCtl = null;
   if (busy) setBusy(false);
   if (current !== next) takeShares();
@@ -1645,21 +1653,47 @@ function setBusy(b) {
   offerAdd(); renderCopy();
 }
 function thinking(label) { const t = el('div', 'thinking'); t.setAttribute('role', 'status'); t.append(el('i'), el('i'), el('i'), el('span', '', label || 'Thinking…')); return t; }
+function recoverDraft(text, files) {
+  const opening = chatRevision;
+  const empty = () => !input.value && !shares.length && !shareBatch.reading;
+  const restore = () => { input.value = text; grow(); shares = files; renderShares(); input.focus(); };
+  if (empty()) return restore();
+  const line = el('div'), recover = el('button', 'link', 'Restore draft'), discard = el('button', 'link', 'Discard');
+  const help = el('small', '', 'Earlier draft. Restore it before leaving this conversation.');
+  recover.onclick = () => {
+    if (opening !== chatRevision || readOnly) return;
+    if (!empty()) { help.textContent = 'Send or clear your current draft before restoring this one.'; return; }
+    line.remove(); restore();
+  };
+  discard.onclick = () => line.remove();
+  line.append(el('p', '', [text, ...files.map(f => f.name)].filter(Boolean).join(' · ')), recover, discard, help);
+  $('#unsent').append(line);
+}
 async function send(text, shared = []) {
-  if (openingChat || readOnly) return;
+  if (openingChat || preparingChat || readOnly || busy) return;
   const opening = chatRevision;
   try {
+    if ((!current && copyNext.on) || workNext) prepareChat(true);
     if (!current && copyNext.on) await startCopy(text, opening);
     if (opening !== chatRevision) return;
     if (workNext) await startWork(opening);
     if (opening !== chatRevision) return;
   } catch (e) {
     if (opening !== chatRevision) return;
-    input.value = text; grow(); shares = shared; renderShares(); $('#hint').textContent = e.message; return;
+    recoverDraft(text, shared); $('#hint').textContent = e.message; return;
+  } finally {
+    if (opening === chatRevision && preparingChat) prepareChat(false);
   }
   addUser([text, shared.map(s => `[Shared: ${s.name}]`).join('\n')].filter(Boolean).join('\n\n'));
-  await watch(signal => fetch('/api/chat', { method: 'POST', signal, headers: { 'content-type': 'application/json', 'x-heron-token': token || '' }, body: JSON.stringify({ session_id: current, message: text, attachments: shared }) })
-    .then(r => { if (!r.ok && opening === chatRevision) { shares = shared; renderShares(); } return r; }));
+  await watch(async signal => {
+    let response;
+    try {
+      response = await fetch('/api/chat', { method: 'POST', signal, headers: { 'content-type': 'application/json', 'x-heron-token': token || '' }, body: JSON.stringify({ session_id: current, message: text, attachments: shared }) });
+      return response;
+    } finally {
+      if (!response?.ok && !signal.aborted && opening === chatRevision) recoverDraft(text, shared);
+    }
+  });
 }
 
 // ----- messages sent while Heron is still replying -----
@@ -1668,30 +1702,48 @@ let waits = [];
 const FILES_WAIT = 'Files can’t be added to a reply. Send this message when the reply is done.';
 function offerAdd() { const on = busy && !team && !readOnly && !!current && !!input.value.trim() && !shares.length; $('#add').hidden = $('#later').hidden = !on; }
 function renderWaits() {
-  const act = (text, fn) => { const b = el('button', 'link', text); b.type = 'button'; b.onclick = async () => { b.disabled = true; try { await fn(); } catch (e) { $('#hint').textContent = e.message; } await loadWaits(); input.focus(); }; return b; };
+  const opening = chatRevision, session = current;
+  const selected = () => opening === chatRevision && session === current;
+  const act = (text, fn) => {
+    const b = el('button', 'link', text); b.type = 'button';
+    b.onclick = async () => {
+      if (!selected() || b.disabled) return;
+      b.disabled = true;
+      try { await fn(); } catch (e) { if (selected()) $('#hint').textContent = e.message; }
+      if (!selected()) return;
+      await loadWaits();
+      if (selected()) input.focus();
+    };
+    return b;
+  };
   $('#waits').replaceChildren(...waits.map(w => {
     const line = el('div'), at = `/sessions/${current}/waiting/${w.id}`, when = v => api(at, { method: 'POST', body: { when: v } }); const words = el('p', '', w.text); words.title = w.text; line.append(words);
     if (w.held) line.append(act('Send', () => busy ? when('now') : release(at)));
     else line.append(w.when === 'now' ? act('After this reply', () => when('next')) : act('Read it now', () => when('now')));
-    line.append(act('Edit', async () => { const r = await api(at, { method: 'DELETE' }); input.value = [input.value, r.removed.text].filter(Boolean).join('\n'); grow(); offerAdd(); }), act('Remove', () => api(at, { method: 'DELETE' })),
+    line.append(act('Edit', async () => { const r = await api(at, { method: 'DELETE' }); if (selected()) recoverDraft(r.removed.text, []); }), act('Remove', () => api(at, { method: 'DELETE' })),
       w.held ? el('small', '', 'Not sent: the reply it waited for ended early') : namedLine('small', '', w.when === 'now' ? ' reads this at its next step' : ' answers this after its reply'));
     return line; }));
   if (waits.length) scroll();
 }
-async function loadWaits() { const id = current, r = id && !team ? await api(`/sessions/${id}/waiting`).catch(() => null) : { waiting: [] }; if (r && current === id) { waits = r.waiting; renderWaits(); } }
+async function loadWaits() {
+  const opening = chatRevision, id = current;
+  const r = id && !team ? await api(`/sessions/${id}/waiting`).catch(() => null) : { waiting: [] };
+  if (r && opening === chatRevision && current === id) { waits = r.waiting; renderWaits(); }
+}
 const listen = (signal, since) => fetch('/api/events' + (since != null ? '?since=' + since : ''), { signal, headers: { 'x-heron-token': token || '' } });
 // Listening starts before the message is let go, so nothing its reply says is missed.
 function release(at) { watch(async signal => { const r = await listen(signal); await api(at, { method: 'POST', body: { when: 'now' } }); return r; }, null, current); }
 async function add(when) {
+  const opening = chatRevision;
   const text = input.value.trim(), id = current; if (!text || !id) return; if (shares.length) { $('#hint').textContent = FILES_WAIT; return; }
   input.value = ''; grow(); offerAdd(); const ctl = new AbortController();
   try {
     const r = await fetch('/api/chat', { method: 'POST', signal: ctl.signal, headers: { 'content-type': 'application/json', 'x-heron-token': token || '' }, body: JSON.stringify({ session_id: id, message: text, while_busy: when }) });
-    if (r.status === 202) { const kept = (await r.json()).waiting; if (current === id && !waits.some(w => w.id === kept.id) && !taken.has(kept.id)) { waits.push(kept); renderWaits(); } return; }
+    if (r.status === 202) { const kept = (await r.json()).waiting; if (opening === chatRevision && current === id && !waits.some(w => w.id === kept.id) && !taken.has(kept.id)) { waits.push(kept); renderWaits(); } return; }
     if (!r.ok) throw new Error((await r.json().catch(() => ({}))).error || `Request failed (${r.status})`);
     // The reply had just ended, so this message started one of its own.
-    if (current !== id) { ctl.abort(); return; } abortCtl?.abort(); addUser(text); await watch(() => Promise.resolve(r));
-  } catch (e) { if (current === id) { input.value = [text, input.value].filter(Boolean).join('\n'); grow(); } $('#hint').textContent = e.message; }
+    if (opening !== chatRevision || current !== id) { ctl.abort(); return; } abortCtl?.abort(); addUser(text); await watch(() => Promise.resolve(r));
+  } catch (e) { if (opening === chatRevision && current === id) { recoverDraft(text, []); $('#hint').textContent = e.message; } }
 }
 const taken = new Set();
 $('#add').onclick = () => { add('now'); input.focus(); };
@@ -1815,7 +1867,7 @@ function renderCopy() {
 }
 
 // ----- sharing pictures, recordings and text with a message -----
-let shares = [], shareBatch = 0;
+let shares = [], shareBatch = { reading: 0 };
 const MAX_SHARES = 6, MAX_SHARE_BYTES = 15 * 1024 * 1024;
 function renderShares() { $('#shares').replaceChildren(...shares.map(s => { const c = el('span'), x = el('button', '', '✕'); x.type = 'button'; x.setAttribute('aria-label', 'Remove ' + s.name); x.onclick = () => { shares = shares.filter(o => o !== s); renderShares(); input.focus(); }; c.append(el('b', '', s.name), x); return c; })); offerAdd(); if (busy && !team && shares.length) $('#hint').textContent = FILES_WAIT; }
 const base64 = blob => new Promise((ok, no) => { const r = new FileReader(); r.onload = () => ok(r.result.slice(r.result.indexOf(',') + 1)); r.onerror = () => no(new Error('The file could not be read.')); r.readAsDataURL(blob); });
@@ -1826,6 +1878,7 @@ async function smaller(file) { let img; try { img = await createImageBitmap(file
 async function share(files) {
   if (openingChat || readOnly) return;
   const hint = $('#hint'), batch = shareBatch;
+  batch.reading++;
   try { for (const f of files) {
     if (shares.length >= MAX_SHARES) throw new Error(`Share at most ${MAX_SHARES} things at a time.`);
     const picture = f.type.startsWith('image/') && f.type !== 'image/svg+xml';
@@ -1835,6 +1888,7 @@ async function share(files) {
     if (!data) throw new Error(`${f.name} is empty.`);
     shares.push({ name: f.name || 'Pasted picture', data }); renderShares(); } }
   catch (e) { if (batch !== shareBatch) return; hint.textContent = e.message; }
+  finally { batch.reading--; }
   input.focus();
 }
 $('#attach').onclick = () => $('#files').click();
@@ -1843,7 +1897,7 @@ $('#composer').addEventListener('dragover', e => { if (e.dataTransfer.types.incl
 $('#composer').addEventListener('dragleave', () => $('#composer').classList.remove('drop'));
 $('#composer').addEventListener('drop', e => { $('#composer').classList.remove('drop'); if (e.dataTransfer.files.length) { e.preventDefault(); if (!readOnly) share([...e.dataTransfer.files]); } });
 input.addEventListener('paste', e => { if (e.clipboardData.files.length) { e.preventDefault(); share([...e.clipboardData.files]); } });
-const takeShares = () => { const taken = shares; shareBatch++; shares = []; renderShares(); return taken; };
+const takeShares = () => { const taken = shares; shareBatch = { reading: 0 }; shares = []; renderShares(); return taken; };
 // Joins the run a team is already on, from now on.
 const follow = id => watch(signal => fetch('/api/events', { signal, headers: { 'x-heron-token': token || '' } }), id);
 // The same for one ordinary conversation whose reply is already under way.
@@ -1969,7 +2023,7 @@ async function watch(open, only, next, joined) {
 }
 async function stop() { if (current) await api('/cancel', { method: 'POST', body: { session_id: current } }).catch(() => {}); else abortCtl?.abort(); }
 function grow() { input.style.height = 'auto'; input.style.height = Math.min(input.scrollHeight + 2, innerHeight * .38) + 'px'; }
-$('#send').onsubmit = e => { e.preventDefault(); if (openingChat || readOnly) return; if (busy) return stop(); const t = input.value.trim(); if (!t && !shares.length) return; input.value = ''; grow(); send(t, takeShares()); };
+$('#send').onsubmit = e => { e.preventDefault(); if (openingChat || preparingChat || readOnly) return; if (busy) return stop(); const t = input.value.trim(); if (!t && !shares.length) return; input.value = ''; grow(); send(t, takeShares()); };
 input.addEventListener('keydown', e => { if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) { e.preventDefault(); if (busy && team && (input.value.trim() || shares.length)) tellTeam(); else if (busy && !team) add('now'); else if (!busy) $('#send').requestSubmit(); } });
 input.addEventListener('input', () => { grow(); offerAdd(); });
 document.addEventListener('keydown', e => { if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'n' && !e.shiftKey) { e.preventDefault(); startNew(); } if (e.key === 'Escape') { if (document.body.classList.contains('nav-open')) document.body.classList.remove('nav-open'); else if (busy) stop(); } });
@@ -1979,8 +2033,10 @@ new MutationObserver(() => $('#menu').setAttribute('aria-expanded', document.bod
 async function undoLast(confirmed) {
   // "Restore anyway" answers a question about one change in one conversation: it carries both, so
   // switching conversations (or Heron changing another file) meanwhile cannot redirect it.
-  const session = confirmed ? confirmed.session : current;
+  const session = confirmed ? confirmed.session : current, opening = chatRevision;
+  if (!session || session !== current) return;
   const r = await api('/undo', { method: 'POST', body: confirmed ? { session_id: session, force: true, checkpoint: confirmed.checkpoint } : { session_id: session } }).catch(e => ({ failed: e.message }));
+  if (opening !== chatRevision || session !== current) return;
   const t = newTurn();
   if (r.conflict) {
     // The file is not as Heron left it. Say so, and let the person decide; their version is kept if they go ahead.
@@ -1988,7 +2044,7 @@ async function undoLast(confirmed) {
     box.append(el('h3', '', 'Undo would overwrite newer changes'), el('p', 'warn', r.conflict), el('p', 'why', 'If you restore anyway, the version that is there now is saved beside the file first, so nothing is lost.'));
     const row = el('div', 'row'), keep = el('button', 'btn', 'Leave the file as it is'), go = el('button', 'btn quiet', 'Restore anyway');
     keep.onclick = () => box.replaceWith(el('p', 'note', 'Left as it is. Nothing was undone.'));
-    go.onclick = () => { box.remove(); undoLast({ session, checkpoint: r.checkpoint }); };
+    go.onclick = () => { if (opening !== chatRevision) return; box.remove(); undoLast({ session, checkpoint: r.checkpoint }); };
     row.append(keep, go); box.append(row); t.el.append(box); keep.focus();
   } else t.note(r.failed ? 'Could not undo: ' + r.failed : r.stale ? r.stale : r.undone ? 'Undone: ' + r.undone : 'Nothing to undo in this conversation.');
   scroll(true);
@@ -2066,7 +2122,7 @@ function teamWaits(bot, on) { if (!team) return; for (const m of team.members) i
 // The answer to this request is the run already on screen, so only its start is read.
 async function tellTeam() { const opening = chatRevision, text = input.value.trim(), shared = takeShares(); input.value = ''; grow(); const ctl = new AbortController();
   try { const r = await fetch('/api/chat', { method: 'POST', signal: ctl.signal, headers: { 'content-type': 'application/json', 'x-heron-token': token || '' }, body: JSON.stringify({ session_id: current, message: text, attachments: shared }) }); if (!r.ok) throw new Error((await r.json().catch(() => ({}))).error || 'The message was not sent.'); }
-  catch (e) { if (opening === chatRevision) { input.value = text; shares = shared; renderShares(); $('#hint').textContent = e.message; } } ctl.abort(); }
+  catch (e) { if (opening === chatRevision) { recoverDraft(text, shared); $('#hint').textContent = e.message; } } ctl.abort(); }
 
 // ----- jobs -----
 // A step names a value as [[value]].
