@@ -187,15 +187,37 @@ final class LibraryStoreTests: XCTestCase {
         _ = try await client.library(.change(.enable))
         _ = try await other.library(.change(.enable))
         _ = try await other.library(.change(.refresh))
+        let query = try XCTUnwrap(LibraryQuery("budget"))
+        let reply = try await other.library(.search(query: query, source: .all))
+        guard case let .results(page) = reply else { return XCTFail("Expected a search page") }
+        XCTAssertFalse(page.matches.isEmpty)
         let store = LibraryStore { request in
-            if case .search = request { return try await other.library(request) }
+            if case .search = request { return reply }
             return try await client.library(request)
         }
         await store.load()
-        store.query = "budget"
+        XCTAssertNotEqual(store.status?.scopeRevision, page.scopeRevision)
+        store.query = query.text
         store.search()
         await store.searchTask?.value
-        if case .found = store.results { XCTFail("A page with mismatched access was visible") }
+        guard case .unknown = store.phase else { return XCTFail("Expected an access check") }
+        XCTAssertEqual(store.results, .idle)
+        XCTAssertTrue(store.query.isEmpty)
+    }
+
+    func testRejectedSearchReloadsTheRevisionAndDropsTheSupersededQuery() async throws {
+        let client = PreviewCoreClient()
+        _ = try await client.library(.change(.enable))
+        let store = LibraryStore { try await client.library($0) }
+        await store.load()
+        let previous = try XCTUnwrap(store.status?.scopeRevision)
+        store.query = "budget"
+        _ = try await client.library(.change(.refresh))
+        store.search()
+        await store.searchTask?.value
+        let current = try XCTUnwrap(store.status?.scopeRevision)
+        XCTAssertNotEqual(previous, current)
+        XCTAssertEqual(store.results, .idle)
         XCTAssertTrue(store.query.isEmpty)
     }
 
