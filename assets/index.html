@@ -2961,13 +2961,24 @@ const SOURCES = {
 const MAIL_HOSTS = { 'gmail.com': 'imap.gmail.com', 'googlemail.com': 'imap.gmail.com', 'icloud.com': 'imap.mail.me.com', 'me.com': 'imap.mail.me.com', 'fastmail.com': 'imap.fastmail.com', 'yahoo.com': 'imap.mail.yahoo.com' };
 const obMessages = {};
 const folderSearchNote = 'If Mac-wide search is on, it can still find these files. To stop it, turn off “Search across this Mac and connected accounts” in Connections on your Mac.';
+function statusRetry(view, load) {
+  const retry = button('Retry', true, async () => {
+    const page = $('#v-' + view);
+    if (!await load() || page.hidden || $('#feature-tour').open || $('#sheet').open) return;
+    const focus = document.activeElement;
+    if (focus && focus !== document.body && focus !== retry) return;
+    page.tabIndex = -1;
+    page.focus();
+  });
+  return retry;
+}
 function sourceCard(name, st, info) {
   const def = SOURCES[name];
   const on = name === 'email' ? st?.imap_connected : name === 'calendar' ? st?.ics_connected : st?.connected;
   const c = el('div', 'src' + (on === true ? ' on' : ''));
   c.append(el('h4', '', def.title));
   if (typeof on !== 'boolean') {
-    const retry = button('Retry', true, loadOnboarding);
+    const retry = statusRetry('onboarding', loadOnboarding);
     retry.setAttribute('aria-label', 'Retry checking ' + def.title);
     c.append(el('p', 'st', 'Connection status unavailable.'), retry);
     return c;
@@ -3128,8 +3139,8 @@ async function loadOnboarding() {
     $('#ob-model-st').textContent = 'Model status unavailable.';
     $('#ob-model-row').replaceChildren();
     $('#ob-world').className = '';
-    box.replaceChildren(el('p', 'fail', 'Connection status unavailable.'), button('Retry', true, loadOnboarding));
-    return;
+    box.replaceChildren(el('p', 'fail', 'Connection status unavailable.'), statusRetry('onboarding', loadOnboarding));
+    return true;
   }
   if (request !== onboardingRequest) return;
   const ready = info.has_model && !info.demo;
@@ -3155,7 +3166,7 @@ async function loadOnboarding() {
     box.append(el('p', 'note', 'A signed out Google or Microsoft account is still listed. Check Settings › Connections on your Mac before removing a mailbox or calendar link.'));
   } else if (info.oauth_accounts_listed !== false && (info.calendar?.ics_connected || info.email?.imap_connected)) {
     box.append(el('p', 'note', 'Check Google and Microsoft account status before removing a mailbox or calendar link.'),
-      button('Retry', true, loadOnboarding));
+      statusRetry('onboarding', loadOnboarding));
   }
   const more = el('div', 'src');
   more.append(el('h4', '', 'Other apps'), el('p', 'st', 'Browse work apps, customer tools, cloud files and developer guides in Plugins. You can also add an MCP server by address. Browsing won’t connect any accounts.'),
@@ -3165,6 +3176,7 @@ async function loadOnboarding() {
     info.mail_local?.connected, info.calendar_local?.connected];
   $('#ob-world').className = providers.length || connected.includes(true) ? 'ok' : '';
   $('#ob-pro').className = info.onboarded ? 'ok' : ''; $('#ob-finish').textContent = info.onboarded ? 'Back to the conversation' : 'Finish setup';
+  return true;
 }
 $('#ob-about-form').onsubmit = async e => { e.preventDefault(); const v = id => $('#ab-' + id).value; const out = $('#ab-saved'); out.textContent = '';
   try { const r = await api('/sources/about', { method: 'POST', body: { name: v('name'), work: v('work'), goals: v('goals'), style: v('style'), people: v('people'), notes: v('notes') } });
@@ -4168,12 +4180,13 @@ async function loadPlugins() {
     pluginList = null;
     $('#p-vault').hidden = true;
     for (const id of ['p-offered', 'p-suggested', 'p-apps']) $('#' + id).replaceChildren();
-    $('#p-mine').replaceChildren(el('p', 'fail', 'App status unavailable.'), button('Retry', true, loadPlugins));
-    return;
+    $('#p-mine').replaceChildren(el('p', 'fail', 'App status unavailable.'), statusRetry('plugins', loadPlugins));
+    return true;
   }
   if (request !== pluginRequest) return;
   apps = a.apps; pluginList = p; drawPlugins();
   $('#p-vault').hidden = a.vault; $('#p-vault').textContent = a.vault ? '' : 'This computer has no keychain Heron can use, so only apps without a sign-in can be connected here.';
+  return true;
 }
 function card(name, about, action, status) {
   const c = el('div', 'card'), g = el('span', 'glyph', [...name][0]?.toUpperCase() || '?'), t = el('div', 'txt'); g.setAttribute('aria-hidden', 'true');

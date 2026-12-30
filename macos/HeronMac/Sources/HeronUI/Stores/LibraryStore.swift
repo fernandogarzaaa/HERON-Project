@@ -260,13 +260,24 @@ extension AppModel {
         return nil
     }
 
+    var newChatDraftIssue: String? {
+        if link.isLocked { return "Unlock this Mac before starting a chat." }
+        if let libraryDraftIssue { return libraryDraftIssue }
+        if let issue = TourLink.page(.chat).unavailableReason(in: self) { return issue }
+        if incoming.isTalking() || incoming.ringing != nil { return "Finish the call before starting a chat." }
+        if chat.isRunning || chat.isStopping || chat.isHoldingEvents || chat.loadState == .loading
+            || !chat.waiting.isEmpty || chat.textPending || chat.readingAttachments > 0 {
+            return "Wait for the current chat action to finish."
+        }
+        if !chat.composer.isEmpty || !chat.attachments.isEmpty || chat.textPreview != nil || chat.chosenWork != nil {
+            return "Send or clear your draft and attachments in Chat first."
+        }
+        if chat.currentSessionID == nil && chat.projectID != nil { return "Finish the project draft in Chat first." }
+        return nil
+    }
+
     func prepareLibraryDraft(_ message: String) -> Bool {
-        guard !link.isLocked, libraryDraftIssue == nil, !showsRiskNoticeSheet,
-              !practice.isActive, !incoming.isTalking(), incoming.ringing == nil,
-              !chat.isRunning, !chat.isStopping, !chat.isHoldingEvents, chat.liveApproval == nil,
-              chat.loadState != .loading, chat.waiting.isEmpty, !chat.textPending, chat.textPreview == nil,
-              chat.composer.isEmpty, chat.attachments.isEmpty, chat.readingAttachments == 0,
-              chat.chosenWork == nil, chat.currentSessionID != nil || chat.projectID == nil else { return false }
+        guard newChatDraftIssue == nil else { return false }
         newConversation()
         chat.selectMainAgent()
         chat.composer = message

@@ -39,31 +39,48 @@ extension PhoneModel {
 
     /// A computer that is too old for this has no list, and nothing is said about it.
     func loadJobs() async {
-        guard let link = line, let now = try? await link.jobs(), isCurrent(link) else { return }
+        guard let link = line, !Task.isCancelled else { return }
+        if case .notPaired = status { return }
+        jobsRequest += 1
+        let request = jobsRequest
+        guard let now = try? await link.jobs(), isCurrent(link), request == jobsRequest, !Task.isCancelled else { return }
         jobs = now
+    }
+
+    private func canChangeJob(_ job: Jobs.Job) -> Bool {
+        guard let jobs, jobs.readOnly != true, !Task.isCancelled else { return false }
+        return jobs.jobs.contains { $0.id == job.id }
     }
 
     /// Pause a job, or go on with it.
     func turn(_ job: Jobs.Job, on: Bool) async {
-        guard jobs?.readOnly != true, let link = line else { return }
+        guard canChangeJob(job), let link = line else { return }
+        jobsRequest += 1
+        let request = jobsRequest
         do {
             let now = try await link.turn(job: job.id, on: on)
-            if isCurrent(link) { jobs = now }
+            guard isCurrent(link), request == jobsRequest, !Task.isCancelled else { return }
+            jobs = now
         } catch {
-            if isCurrent(link) { problem = Self.describe(error) }
+            guard isCurrent(link), request == jobsRequest, !Task.isCancelled else { return }
+            problem = Self.describe(error)
             await loadJobs()
         }
     }
 
     /// Run a job once now, after `confirm` had the owner say so. True when it began.
     func run(_ job: Jobs.Job, confirm: () async -> Bool) async -> Bool {
-        guard jobs?.readOnly != true, let link = line, await confirm(), isCurrent(link), jobs?.readOnly != true else { return false }
+        let selection = linkSelection
+        guard canChangeJob(job), let link = line, await confirm(),
+              selection == linkSelection, isCurrent(link), canChangeJob(job) else { return false }
         do {
             try await link.run(job: job.id)
-            if isCurrent(link) { began(job) }
+            guard selection == linkSelection, isCurrent(link) else { return false }
+            began(job)
             return true
         } catch {
-            if isCurrent(link) { problem = Self.describe(error) }
+            guard selection == linkSelection, isCurrent(link), !Task.isCancelled else { return false }
+            problem = Self.describe(error)
             await loadJobs()
             return false
         }

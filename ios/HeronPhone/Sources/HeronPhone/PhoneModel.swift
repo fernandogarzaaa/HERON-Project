@@ -154,6 +154,7 @@ public final class PhoneModel {
     var canPickUp: Bool { !usesVoices && !callBusy() }
     @ObservationIgnored private var ringsUntil: Task<Void, Never>?
     /// Every job at the chosen computer. Nil until it said so, and from one too old to say.
+    @ObservationIgnored var jobsRequest = 0
     var jobs: Jobs?
     var quietHours: QuietHours?
     var quietPhase = QuietPhase.idle
@@ -216,6 +217,8 @@ public final class PhoneModel {
     @ObservationIgnored private let connect: @Sendable (Computer) -> any HeronLink
     private(set) var linkSelection = UUID() {
         didSet {
+            jobsRequest += 1
+            jobs = nil
             quietHours = nil
             quietPhase = .idle
         }
@@ -359,7 +362,7 @@ public final class PhoneModel {
         (approving, digits) = (.off, nil)
         pages.follow(link)
         (voices, chosenVoices, cloning, packs) = ([], [:], nil, nil)
-        (jobs, askRules, ruleOffer, computerSettings) = (nil, nil, nil, nil)
+        (askRules, ruleOffer, computerSettings) = (nil, nil, nil)
         (unrestricted, unrestrictedUntil, noticeUnavailable) = (false, nil, false)
         clearEvolutionStudio()
         ring(nil)

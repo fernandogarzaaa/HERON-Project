@@ -88,10 +88,10 @@ enum SettingsMainAction {
                 model.go(page)
             }
         case .questions:
-            model.chat.startNewConversation()
+            guard model.newChatDraftIssue == nil else { return }
+            model.newConversation()
             model.chat.selectMainAgent()
             model.chat.composer = "Ask me a few questions so you can get to know me. One at a time, and remember what I tell you."
-            model.selection = .chat
         }
         if let window = existing() {
             window.makeKeyAndOrderFront(nil)
@@ -286,6 +286,10 @@ private struct PersonaTab: View {
                 Button("Start the questions") {
                     SettingsMainAction.questions.perform(on: model) { openWindow(id: $0) }
                 }.buttonStyle(HButtonStyle(.secondary))
+                    .disabled(model.newChatDraftIssue != nil)
+                if let issue = model.newChatDraftIssue {
+                    Text(issue).font(HeronFont.callout).foregroundStyle(theme.ink2).fixedSize(horizontal: false, vertical: true)
+                }
             }
         }
     }
