@@ -63,15 +63,20 @@ impl State {
     fn resume(&mut self) -> Result<()> {
         ensure!(self.retry_at <= now_ts(), "The mail provider asked Heron to wait. Try again later.");
         self.stalled = false;
-        if self.step.is_none() {
-            self.pages = 0;
-            self.changes = 0;
-            self.step = Some(match self.confirmed.clone() {
-                Some(Cursor::Google { history }) => Step::Google { last: history_number(&history)?, history, page: None },
-                Some(Cursor::Microsoft { folder, delta }) => Step::Microsoft { folder, link: Some(delta) },
-                None => Step::Start,
-            });
-        }
+        let cursor = match (&self.step, &self.partial) {
+            (None, _) => {
+                self.changes = 0;
+                self.confirmed.clone()
+            }
+            (Some(Step::Snapshot(cursor)), Some(_)) => Some(cursor.clone()),
+            _ => return Ok(()),
+        };
+        self.pages = 0;
+        self.step = Some(match cursor {
+            Some(Cursor::Google { history }) => Step::Google { last: history_number(&history)?, history, page: None },
+            Some(Cursor::Microsoft { folder, delta }) => Step::Microsoft { folder, link: Some(delta) },
+            None => Step::Start,
+        });
         Ok(())
     }
 
@@ -208,7 +213,10 @@ async fn gmail_step(session: &ReadSession<'_>, state: &mut State, history: Strin
         *state = State::fresh(state.generation.clone());
         return Ok(Step::Start);
     }
-    ensure!(status == 200 && value.is_object(), "Gmail history could not be refreshed (HTTP {status}).");
+    ensure!(
+        status == 200 && value.is_object(),
+        super::PageError { status, message: "Gmail history could not be refreshed" }
+    );
     let mut highest = last;
     if let Some(entries) = value.get("history") {
         for entry in entries.as_array().context("Gmail returned invalid history.")? {
@@ -268,7 +276,10 @@ async fn graph_step(session: &ReadSession<'_>, state: &mut State, folder: String
         *state = State::fresh(state.generation.clone());
         return Ok(Step::Start);
     }
-    ensure!(status == 200, "Microsoft inbox history could not be refreshed (HTTP {status}).");
+    ensure!(
+        status == 200,
+        super::PageError { status, message: "Microsoft inbox history could not be refreshed" }
+    );
     let entries = data["value"].as_array().context("Missing Microsoft inbox history page.")?;
     ensure!(entries.iter().all(|v| v["id"].as_str().is_some_and(|id| !id.is_empty())), "Invalid Microsoft inbox history page.");
     let step = match (data.get("@odata.nextLink"), data.get("@odata.deltaLink")) {
@@ -316,6 +327,7 @@ pub(super) async fn read(session: &ReadSession<'_>, state: &mut State) -> Result
         }
         let id = sha256_hex(&serde_json::to_vec(&step)?);
         ensure!(seen.insert(id), "The provider repeated a mail page.");
+        let previous_changes = state.changes;
         let next = match step {
             Step::Start => start(session).await?,
             Step::Google { history, page, last } => {
@@ -349,6 +361,9 @@ pub(super) async fn read(session: &ReadSession<'_>, state: &mut State) -> Result
                 return Ok(email);
             }
         };
+        if state.changes != previous_changes {
+            state.partial = None;
+        }
         state.step = Some(next);
         state.save(session)?;
     }
@@ -425,7 +440,10 @@ async fn google_previews(session: &ReadSession<'_>, state: &mut State, full: boo
         if status == 404 {
             continue;
         }
-        ensure!(status == 200 && msg["id"].as_str().is_none_or(|actual| actual == id), "Gmail preview could not be refreshed (HTTP {status}).");
+        ensure!(
+            status == 200 && msg["id"].as_str().is_none_or(|actual| actual == id),
+            super::PageError { status, message: "Gmail preview could not be refreshed" }
+        );
         let header = |name: &str| {
             msg["payload"]["headers"].as_array().into_iter().flatten()
                 .find(|v| v["name"].as_str().is_some_and(|n| n.eq_ignore_ascii_case(name)))

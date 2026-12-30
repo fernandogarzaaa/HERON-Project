@@ -1170,6 +1170,20 @@ pub(crate) const GOOGLE_EVENTS: &str = "https://www.googleapis.com/calendar/v3/c
 pub(crate) mod mail_sync;
 mod calendar;
 
+#[derive(Debug)]
+struct PageError {
+    status: u16,
+    message: &'static str,
+}
+
+impl std::fmt::Display for PageError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{} (HTTP {}).", self.message, self.status)
+    }
+}
+
+impl std::error::Error for PageError {}
+
 struct ReadSession<'a> {
     app: &'a App,
     account: &'a AccountRef,
@@ -1197,8 +1211,10 @@ impl ReadSession<'_> {
         let reply = self.http.get(self.token, url, params).await
             .map_err(|_| anyhow::anyhow!("Unable to read the account. Refresh to try again."))?;
         drop(self.current()?);
-        if matches!(reply.0, 429 | 503) || reply.1["limited"] == true {
-            return Err(mail_sync::Throttled(reply.1["retry_seconds"].as_i64()).into());
+        let retry = reply.1["retry_seconds"].as_i64();
+        let server_delay = (500..600).contains(&reply.0) && retry.is_some();
+        if matches!(reply.0, 429 | 503) || reply.1["limited"] == true || server_delay {
+            return Err(mail_sync::Throttled(retry).into());
         }
         Ok(reply)
     }
@@ -1206,7 +1222,7 @@ impl ReadSession<'_> {
     async fn page(&self, url: &str, params: &[(&str, &str)]) -> Result<Value> {
         let (status, value) = self.get(url, params).await?;
         if status != 200 {
-            bail!("Account refresh failed (HTTP {status}).");
+            bail!(PageError { status, message: "Account refresh failed" });
         }
         Ok(value)
     }
@@ -1248,9 +1264,15 @@ async fn sync_pages(app: &App, http: &ProviderHttp, account: &AccountRef, mail: 
     // sign-in during the fetch must never write old data into the account's sources.
     let (token, epoch_at_start) = access_token_with_generation(&cfg, http, account).await?;
     let session = ReadSession { app, http, account, token: &token, epoch: &epoch_at_start };
-    let email = mail_sync::read(&session, mail).await?;
-    let rows = |items: &[Record]| -> Vec<(String, String, String, i64)> {
-        items.iter().map(|rec| (rec.id.clone(), rec.title.clone(), rec.body.clone(), rec.timestamp)).collect()
+    let email = match mail_sync::read(&session, mail).await {
+        Err(error) if error.downcast_ref::<PageError>().is_some_and(|e| (500..600).contains(&e.status)) => {
+            if let Err(calendar) = sync_calendar(&session).await {
+                let message = format!("{error} Calendar refresh also failed. {calendar}");
+                return Err(error.context(message));
+            }
+            return Err(error);
+        }
+        result => result?,
     };
     {
         let _guard = session.current()?;
@@ -1264,7 +1286,16 @@ async fn sync_pages(app: &App, http: &ProviderHttp, account: &AccountRef, mail: 
         }
     }
     *mail_read = true;
-    let calendar = calendar::read(&session).await?;
+    sync_calendar(&session).await
+}
+
+fn rows(items: &[Record]) -> Vec<(String, String, String, i64)> {
+    items.iter().map(|rec| (rec.id.clone(), rec.title.clone(), rec.body.clone(), rec.timestamp)).collect()
+}
+
+async fn sync_calendar(session: &ReadSession<'_>) -> Result<(usize, usize)> {
+    let (app, account) = (session.app, session.account);
+    let calendar = calendar::read(session).await?;
     let _guard = session.current()?;
     crate::brief::calendar_changes::save(
         &app.store, &account.calendar_source(), &rows(&calendar.records), calendar.complete, calendar.reset, calendar.cursor,

@@ -49,6 +49,104 @@ async fn mail_resume_gmail_paginates_before_one_bounded_snapshot_then_skips_the_
 }
 
 #[tokio::test]
+async fn mail_resume_busy_sparse_inbox_withholds_partial_mail_until_the_latest_pages_agree() {
+    let t = test_app().await;
+    let a = sign_in(&t.app, SUB_A, "refresh", None, None).unwrap().account;
+    let (fake, http) = google_setup();
+    let sync = || sync_with(&t.app, &http, &a);
+    assert_eq!(sync().await.unwrap(), (1, 1));
+    for generation in 101..=103 {
+        let marker = generation.to_string();
+        fake.api("access", GMAIL_HISTORY, json!({"history":[{"id":marker}],"historyId":marker}));
+        let pages = (1..=mail_sync::PAGE_BUDGET).map(|n| {
+            let ids = if n == 1 { json!([{"id":format!("m{generation}")}]) } else { json!([]) };
+            (200, json!({"messages":ids,"nextPageToken":format!("r{generation}p{n}")}))
+        }).collect();
+        fake.pages("access", GMAIL_MESSAGES, pages);
+        let before = fake.requests_for(GMAIL_MESSAGES).len();
+        assert_eq!(sync().await.unwrap(), (1, 1));
+        let requests = fake.requests_for(GMAIL_MESSAGES);
+        assert_eq!(requests.len() - before, mail_sync::PAGE_BUDGET);
+        assert!(!requests[before].contains_key("pageToken"));
+        assert_eq!(titles(&t.app, &a.mail_source()), ["Initial"]);
+        assert_eq!(pending(&t.app.store).len(), 1);
+    }
+    fake.api("access", GMAIL_HISTORY, json!({"historyId":"103"}));
+    fake.api("access", GMAIL_MESSAGES, json!({"messages":[]}));
+    fake.api("access", &format!("{GMAIL_MESSAGES}/m103"), json!({
+        "id":"m103","internalDate":"1200000","payload":{"headers":[{"name":"Subject","value":"Current"}]}
+    }));
+    assert_eq!(sync().await.unwrap(), (1, 1));
+    assert_eq!(titles(&t.app, &a.mail_source()), ["Current"]);
+    assert!(pending(&t.app.store).is_empty());
+    assert!(fake.requests_for(&format!("{GMAIL_MESSAGES}/m101")).is_empty());
+    assert!(fake.requests_for(&format!("{GMAIL_MESSAGES}/m102")).is_empty());
+    assert_eq!(fake.requests_for(GMAIL_MESSAGES).last().unwrap()["pageToken"], format!("r103p{}", mail_sync::PAGE_BUDGET));
+}
+
+#[tokio::test]
+async fn mail_resume_sparse_google_drops_an_archived_preview_before_marking_mail_current() {
+    let t = test_app().await;
+    let a = sign_in(&t.app, SUB_A, "refresh", None, None).unwrap().account;
+    let (fake, http) = google_setup();
+    let sync = || sync_with(&t.app, &http, &a);
+    assert_eq!(sync().await.unwrap(), (1, 1));
+    fake.api("access", GMAIL_HISTORY, json!({"history":[{"id":"101"}],"historyId":"101"}));
+    let mut pages = Vec::new();
+    for n in 1..=mail_sync::PAGE_BUDGET {
+        let messages = if n == 1 { json!([{"id":"mInitial"}]) } else { json!([]) };
+        pages.push((200, json!({"messages":messages,"nextPageToken":format!("old{n}")})));
+    }
+    fake.pages("access", GMAIL_MESSAGES, pages);
+    assert_eq!(sync().await.unwrap(), (1, 1));
+    assert_eq!(pending(&t.app.store).len(), 1);
+    fake.api("access", GMAIL_HISTORY, json!({"history":[{"id":"102"}],"historyId":"102"}));
+    fake.api("access", GMAIL_MESSAGES, json!({"messages":[]}));
+    assert_eq!(sync().await.unwrap(), (0, 1));
+    assert!(titles(&t.app, &a.mail_source()).is_empty());
+    assert!(pending(&t.app.store).is_empty());
+    assert!(!fake.requests_for(GMAIL_MESSAGES).last().unwrap().contains_key("pageToken"));
+    assert_eq!(fake.requests_for(GMAIL_HISTORY).last().unwrap()["startHistoryId"], "101");
+}
+
+#[tokio::test]
+async fn mail_resume_sparse_graph_drops_a_removed_preview_before_marking_mail_current() {
+    let t = test_app().await;
+    let a = install(&t.app.cfg(), M, "cid", &ms_token("ms-refresh", "user8"), None).unwrap().account;
+    let (fake, http) = graph_setup();
+    let sync = || sync_with(&t.app, &http, &a);
+    let inbox = format!("{GRAPH_INBOX}/messages");
+    let first = format!("{GRAPH_DELTA}?$deltatoken=first");
+    let second = format!("{GRAPH_DELTA}?$deltatoken=second");
+    fake.api("ms-access", GRAPH_DELTA, json!({"value":[],"@odata.deltaLink":first}));
+    assert_eq!(sync().await.unwrap(), (1, 0));
+    fake.api("ms-access", &first, json!({"value":[{"id":"two"}],"@odata.deltaLink":second}));
+    let page = |n| format!("{inbox}?$top=25&$select=id,subject,from,receivedDateTime,bodyPreview&$orderby=receivedDateTime%20desc&$skip={n}");
+    for n in 0..mail_sync::PAGE_BUDGET {
+        let url = if n == 0 { inbox.clone() } else { page(n) };
+        let items = if n == 0 {
+            json!([{"id":"two","subject":"Deleted before resume","receivedDateTime":"2026-01-01T03:00:00Z"}])
+        } else { json!([]) };
+        fake.api("ms-access", &url, json!({"value":items,"@odata.nextLink":page(n + 1)}));
+    }
+    assert_eq!(sync().await.unwrap(), (1, 0));
+    assert_eq!(titles(&t.app, &a.mail_source()), ["Only once"]);
+    assert_eq!(pending(&t.app.store).len(), 1);
+    let last = page(mail_sync::PAGE_BUDGET);
+    fake.api("ms-access", &last, json!({"value":[]}));
+    fake.api("ms-access", &second, json!({
+        "value":[{"id":"two","@removed":{"reason":"deleted"}}],
+        "@odata.deltaLink":format!("{GRAPH_DELTA}?$deltatoken=third")
+    }));
+    fake.api("ms-access", &inbox, json!({"value":[]}));
+    assert_eq!(sync().await.unwrap(), (0, 0));
+    assert!(titles(&t.app, &a.mail_source()).is_empty());
+    assert!(pending(&t.app.store).is_empty());
+    assert!(fake.requests_for(&last).is_empty());
+    assert_eq!(fake.requests_for(&second).len(), 1);
+}
+
+#[tokio::test]
 async fn mail_resume_sparse_google_inbox_waits_for_page_nine_before_showing_new_mail() {
     let t = test_app().await;
     let a = sign_in(&t.app, SUB_A, "refresh", None, None).unwrap().account;
@@ -72,13 +170,18 @@ async fn mail_resume_sparse_google_inbox_waits_for_page_nine_before_showing_new_
     assert!(fake.requests_for(&detail).is_empty());
     assert_eq!(pending(&t.app.store).len(), 1);
     assert_eq!(fake.requests_for(GMAIL_MESSAGES).len(), 1 + mail_sync::PAGE_BUDGET);
+    assert_eq!(fake.requests_for(GMAIL_HISTORY).len(), 1);
+    fake.api("access", GMAIL_HISTORY, json!({"historyId":"101"}));
     assert_eq!(sync().await.unwrap(), (2, 1));
     assert!(pending(&t.app.store).is_empty());
     assert_eq!(titles(&t.app, &a.mail_source()), ["Initial", "New"]);
     let lists = fake.requests_for(GMAIL_MESSAGES);
     assert_eq!(lists.len(), 2 + mail_sync::PAGE_BUDGET);
     assert_eq!(lists.last().unwrap()["pageToken"], format!("resume{}", mail_sync::PAGE_BUDGET));
-    assert_eq!(fake.requests_for(GMAIL_HISTORY).len(), 1);
+    let history = fake.requests_for(GMAIL_HISTORY);
+    assert_eq!(history.len(), 2);
+    assert_eq!(history[0]["startHistoryId"], "100");
+    assert_eq!(history[1]["startHistoryId"], "101");
     assert_eq!(fake.requests_for(&detail).len(), 1);
 }
 
@@ -107,12 +210,125 @@ async fn mail_resume_sparse_graph_inbox_reuses_the_saved_link_and_only_publishes
     assert_eq!(titles(&t.app, &a.mail_source()), ["Only once"]);
     assert_eq!(pending(&t.app.store).len(), 1);
     assert!(fake.requests_for(&last).is_empty());
+    let second = format!("{GRAPH_DELTA}?$deltatoken=second");
+    let check = format!("{GRAPH_DELTA}?$skiptoken=recheck");
+    fake.api("ms-access", &second, json!({"value":[],"@odata.nextLink":check}));
+    fake.api("ms-access", &check, json!({"value":[],"@odata.deltaLink":format!("{GRAPH_DELTA}?$deltatoken=third")}));
     assert_eq!(sync().await.unwrap(), (2, 0));
+    assert_eq!(fake.requests_for(&second).len(), 1);
+    assert_eq!(fake.requests_for(&check).len(), 1);
     assert!(pending(&t.app.store).is_empty());
     assert_eq!(titles(&t.app, &a.mail_source()), ["New", "Only once"]);
     assert_eq!(fake.requests_for(&last).len(), 1);
     assert_eq!(fake.requests_for(&inbox).len(), 2);
     assert_eq!(fake.requests_for(&end).len(), 1);
+}
+
+#[tokio::test]
+async fn mail_resume_calendar_cancellation_reaches_reminders_when_mail_history_fails() {
+    use crate::brief::{due_notices, spoken_meetings, Clock, NoticeKind};
+    use crate::config::AgentConfig;
+
+    let t = test_app().await;
+    let a = sign_in(&t.app, SUB_A, "refresh", None, None).unwrap().account;
+    let (fake, http) = google_setup();
+    let sync = || sync_with(&t.app, &http, &a);
+    let clock = Clock::local_now();
+    let cfg = AgentConfig { watch_next_meeting: true, ..AgentConfig::default() };
+    let start = DateTime::<Utc>::from_timestamp(clock.now + 180, 0).unwrap().to_rfc3339();
+    let event = |id: &str, title: &str| json!({"id":id, "summary":title, "start":{"dateTime":start}});
+    fake.pages("access", GOOGLE_EVENTS, vec![
+        (200, json!({"items":[event("old", "Budget review")], "nextSyncToken":"before"})),
+        (200, json!({"items":[{"id":"old","status":"cancelled"}, event("new", "Project update")], "nextSyncToken":"after"})),
+    ]);
+    assert_eq!(sync().await.unwrap(), (1, 1));
+    let spoken = || spoken_meetings(&t.app.store, &cfg, &clock);
+    assert!(spoken()[0].details.contains("Budget review"));
+
+    fake.pages("access", GMAIL_HISTORY, vec![(502, Value::Null)]);
+    assert!(sync().await.is_err());
+    assert_eq!(titles(&t.app, &a.mail_source()), ["Initial"]);
+    assert_eq!(pending(&t.app.store).len(), 1);
+    let notices = due_notices(&t.app.store, &cfg, &clock, false).into_iter()
+        .filter(|n| n.kind == NoticeKind::Meeting).collect::<Vec<_>>();
+    assert_eq!(notices.len(), 1);
+    assert!(!notices[0].body.contains("Budget review"), "cancelled meeting still announced: {}", notices[0].body);
+    assert!(notices[0].body.contains("Project update"));
+    let alerts = spoken();
+    assert_eq!(alerts.len(), 1);
+    assert!(alerts[0].details.contains("Project update"));
+    assert_eq!(titles(&t.app, &a.calendar_source()), ["Project update"]);
+}
+
+#[tokio::test]
+async fn mail_resume_a_provider_retry_after_keeps_the_calendar_on_hold() {
+    let t = test_app().await;
+    let a = sign_in(&t.app, SUB_A, "refresh", None, None).unwrap().account;
+    let (fake, http) = google_setup();
+    let sync = || sync_with(&t.app, &http, &a);
+    assert_eq!(sync().await.unwrap(), (1, 1));
+
+    fake.pages("access", GMAIL_HISTORY, vec![(503, json!({"retry_seconds":300}))]);
+    assert!(sync().await.is_err());
+    let tokens = fake.token_request_count();
+    assert!(sync().await.is_err());
+    assert_eq!(fake.token_request_count(), tokens);
+    assert_eq!(fake.requests_for(GMAIL_HISTORY).len(), 1);
+    assert_eq!(fake.requests_for(GOOGLE_EVENTS).len(), 1);
+    assert_eq!(pending(&t.app.store).len(), 1);
+}
+
+#[tokio::test]
+async fn mail_resume_rejected_credentials_keep_calendar_on_hold() {
+    let t = test_app().await;
+    let a = sign_in(&t.app, SUB_A, "refresh", None, None).unwrap().account;
+    let (fake, http) = google_setup();
+    let sync = || sync_with(&t.app, &http, &a);
+    assert_eq!(sync().await.unwrap(), (1, 1));
+    fake.pages("access", GMAIL_HISTORY, vec![(401, Value::Null), (403, Value::Null)]);
+    for status in [401, 403] {
+        let error = sync().await.unwrap_err();
+        assert_eq!(error.to_string(), format!("Gmail history could not be refreshed (HTTP {status})."));
+        assert_eq!(fake.requests_for(GOOGLE_EVENTS).len(), 1);
+    }
+}
+
+#[tokio::test]
+async fn mail_resume_server_error_with_retry_after_stops_further_requests() {
+    let t = test_app().await;
+    let a = sign_in(&t.app, SUB_A, "refresh", None, None).unwrap().account;
+    let (fake, http) = google_setup();
+    let sync = || sync_with(&t.app, &http, &a);
+    assert_eq!(sync().await.unwrap(), (1, 1));
+    fake.pages("access", GMAIL_HISTORY, vec![(502, json!({"retry_seconds":300}))]);
+    assert!(sync().await.is_err());
+    let tokens = fake.token_request_count();
+    assert!(sync().await.is_err());
+    assert_eq!(fake.token_request_count(), tokens);
+    assert_eq!(fake.requests_for(GMAIL_HISTORY).len(), 1);
+    assert_eq!(fake.requests_for(GOOGLE_EVENTS).len(), 1);
+}
+
+#[tokio::test]
+async fn mail_resume_calendar_backoff_during_mail_failure_still_allows_mail_recovery() {
+    let t = test_app().await;
+    let a = sign_in(&t.app, SUB_A, "refresh", None, None).unwrap().account;
+    let (fake, http) = google_setup();
+    let sync = || sync_with(&t.app, &http, &a);
+    assert_eq!(sync().await.unwrap(), (1, 1));
+    let tokens = fake.token_request_count();
+    fake.pages("access", GMAIL_HISTORY, vec![(502, Value::Null)]);
+    fake.pages("access", GOOGLE_EVENTS, vec![(429, json!({"retry_seconds":300}))]);
+    let error = sync().await.unwrap_err().to_string();
+    assert!(error.contains("Gmail history could not be refreshed (HTTP 502)."), "{error}");
+    assert!(error.contains("provider asked Heron to wait"), "{error}");
+    assert_eq!(fake.token_request_count(), tokens + 1);
+    assert_eq!(pending(&t.app.store).len(), 1);
+    assert_eq!(fake.requests_for(GOOGLE_EVENTS).len(), 2);
+    assert!(sync().await.is_err());
+    assert_eq!(fake.requests_for(GMAIL_HISTORY).len(), 2);
+    assert_eq!(fake.requests_for(GOOGLE_EVENTS).len(), 2);
+    assert!(pending(&t.app.store).is_empty());
 }
 
 #[tokio::test]
@@ -344,6 +560,28 @@ fn graph_setup() -> (Arc<FakeProvider>, ProviderHttp) {
     fake.api("ms-access", &format!("{GRAPH_INBOX}/messages"), json!({"value":[{"id":"one","subject":"Only once","receivedDateTime":"2026-01-01T02:00:00Z"}]}));
     let http = ProviderHttp::Fake(fake.clone());
     (fake, http)
+}
+
+#[tokio::test]
+async fn mail_resume_graph_refreshes_the_calendar_after_an_inbox_server_error() {
+    let t = test_app().await;
+    let a = install(&t.app.cfg(), M, "cid", &ms_token("ms-refresh", "user8"), None).unwrap().account;
+    let (fake, http) = graph_setup();
+    let sync = || sync_with(&t.app, &http, &a);
+    let end = format!("{GRAPH_DELTA}?$deltatoken=last");
+    fake.api("ms-access", GRAPH_DELTA, json!({"value":[], "@odata.deltaLink": end}));
+    assert_eq!(sync().await.unwrap(), (1, 0));
+
+    let view = "https://graph.microsoft.com/v1.0/me/calendarView";
+    let start = (Utc::now() + chrono::Duration::minutes(10)).to_rfc3339();
+    fake.api("ms-access", view, json!({"value":[{"id":"lunch","subject":"Lunch","start":{"dateTime":start}}]}));
+    fake.pages("ms-access", &end, vec![(500, Value::Null)]);
+    let error = sync().await.unwrap_err().to_string();
+    assert_eq!(error, "Microsoft inbox history could not be refreshed (HTTP 500).");
+    assert_eq!(titles(&t.app, &a.mail_source()), ["Only once"]);
+    assert_eq!(titles(&t.app, &a.calendar_source()), ["Lunch"]);
+    assert_eq!(fake.requests_for(view).len(), 2);
+    assert_eq!(pending(&t.app.store).len(), 1);
 }
 
 #[tokio::test]
