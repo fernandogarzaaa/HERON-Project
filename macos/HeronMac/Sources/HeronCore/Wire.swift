@@ -774,7 +774,19 @@ public enum CoreWire {
                 other.name = "Mailbox (\(host))"
                 return other
             },
-            row("documents", "Your files") { "\(countPhrase(($0["folders"] as? [String])?.count ?? 0, "folder")), \(countPhrase($0["indexed"] as? Int ?? 0, "file")) indexed" },
+            row("documents", "Your files") { entry in
+                let folders = countPhrase((entry["folders"] as? [String])?.count ?? 0, "folder")
+                guard let files = entry["indexed"] as? Int else {
+                    return "\(folders). File count unavailable. Check Folders and files."
+                }
+                let left = entry["left_out"] as? Int ?? 0
+                let counts = "\(folders), \(countPhrase(files, "file")) indexed" + (left > 0 ? ", \(left) left out" : "")
+                switch entry["scan"] as? String {
+                case "reading": return "\(counts). Scan in progress at last check. Open Folders and files for live progress."
+                case "incomplete": return "\(counts). Incomplete scan. Open Folders and files to retry."
+                default: return counts
+                }
+            },
             row("computer", "This Mac") { entry in
                 guard let count = entry["indexed"] as? Int, count > 0 else { return "Profile count unavailable" }
                 return "\(countPhrase(count, "system profile")) saved"

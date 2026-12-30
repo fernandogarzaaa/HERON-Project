@@ -358,9 +358,13 @@ pub(super) async fn disconnect_oauth(State(st): super::S, Path(provider): Path<S
 // ---------- onboarding & context sources ----------
 
 pub(super) async fn get_sources(State(st): super::S) -> super::ApiResult {
+    let mut documents = super::files::source_summary(&st.app).await;
     let cfg = st.app.cfg();
     let store = &st.app.store;
     let learned = |source: &str| store.memories_by_source(source, 500).map(|m| m.len()).unwrap_or(0);
+    if documents["connected"] == true {
+        documents["learned"] = json!(learned("documents"));
+    }
     let hosts: Vec<String> = crate::sources::calendar_links(&cfg).iter().filter_map(|l| url::Url::parse(&crate::sources::normalize_calendar_url(l)).ok()).filter_map(|u| u.host_str().map(String::from)).collect();
     // Any account connected; counts add up every account's sources by family.
     let google = !crate::oauth::connected_accounts(&cfg, crate::oauth::Provider::Google).map_err(vault_aware)?.is_empty();
@@ -375,7 +379,7 @@ pub(super) async fn get_sources(State(st): super::S) -> super::ApiResult {
         "model": cfg.llm.model,
         "about": {"saved": learned("onboarding"), "indexed": store.knowledge_count("about"), "learned": learned("about")},
         "computer": {"connected": store.knowledge_count("computer") > 0, "indexed": store.knowledge_count("computer"), "learned": learned("computer")},
-        "documents": {"connected": !cfg.sources.folders.is_empty(), "folders": cfg.sources.folders, "indexed": store.knowledge_count("documents"), "learned": learned("documents")},
+        "documents": documents,
         "calendar": {"connected": !hosts.is_empty() || google || microsoft, "hosts": hosts, "indexed": store.knowledge_count("calendar") + oauth_calendar_count, "learned": learned("calendar"),
             // The link-based calendar on its own: Google/Microsoft accounts are separate sources with their own state.
             "ics_connected": !hosts.is_empty(), "ics_indexed": store.knowledge_count("calendar")},

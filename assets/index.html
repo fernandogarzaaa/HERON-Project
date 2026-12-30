@@ -2967,7 +2967,15 @@ function sourceCard(name, st, info) {
     status.append(el('b', '', 'Connected. '));
     if (name === 'computer') status.append(nameLabel(), ' saved a system profile. Choose file search separately in Connections on your Mac.');
     else {
-      status.append(`${st.indexed} ${name === 'email' ? 'recent messages' : name === 'calendar' ? 'events' : 'files'} indexed on this computer${st.address ? ' from ' + st.address : ''}${st.folders?.length ? ' from ' + st.folders.join(', ') : ''}${st.hosts?.length ? ' from ' + st.hosts.join(', ') : ''}.`);
+      if (name === 'documents') {
+        if (Number.isInteger(st.indexed)) {
+          const left = st.left_out ? `, ${st.left_out.toLocaleString()} left out` : '';
+          status.append(`${st.indexed.toLocaleString()} file${st.indexed === 1 ? '' : 's'} indexed${left}.`);
+          if (st.scan === 'reading') status.append(' Scan in progress at last check. Open Folders and files for live progress.');
+          if (st.scan === 'incomplete') status.append(' Incomplete scan. Open Folders and files to retry.');
+        } else status.append('File count unavailable. Check Folders and files.');
+        if (st.folders?.length) status.append(` Folders: ${st.folders.join(', ')}.`);
+      } else status.append(`${st.indexed} ${name === 'email' ? 'recent messages' : 'events'} indexed on this computer${st.address ? ' from ' + st.address : ''}${st.hosts?.length ? ' from ' + st.hosts.join(', ') : ''}.`);
       if (st.learned) status.append(' ', nameLabel(), ` learned ${st.learned} thing${st.learned === 1 ? '' : 's'} from it.`);
     }
   } else status.append(...def.off());

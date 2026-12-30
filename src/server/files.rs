@@ -39,6 +39,41 @@ pub(super) fn read_folders(app: &Arc<App>) -> tokio::task::JoinHandle<anyhow::Re
     })
 }
 
+pub(super) async fn source_summary(app: &App) -> Value {
+    let cfg = app.cfg();
+    let disconnected = || json!({"connected": false, "folders": [], "indexed": 0, "left_out": 0, "learned": 0});
+    if cfg.sources.folders.is_empty() {
+        return disconnected();
+    }
+    let reading = sync::progress(&cfg.home).is_some();
+    let selected = cfg.clone();
+    let counts = tokio::task::spawn_blocking(move || {
+        let index = Index::for_search(&selected.home).ok()??;
+        let mut totals = crate::my_files::index::Counts::default();
+        for path in &selected.sources.folders {
+            let row = index.counts(path).ok()?;
+            totals.files += row.files;
+            totals.left_out += row.left_out;
+            totals.incomplete |= row.incomplete;
+        }
+        Some(totals)
+    })
+    .await
+    .ok()
+    .flatten();
+
+    let current = app.cfg();
+    let folders = &current.sources.folders;
+    if folders.is_empty() {
+        return disconnected();
+    }
+    let Some(counts) = counts.filter(|_| folders == &cfg.sources.folders) else {
+        return json!({"connected": true, "folders": folders, "indexed": null, "scan": "unavailable"});
+    };
+    let scan = if reading { "reading" } else if counts.incomplete { "incomplete" } else { "complete" };
+    json!({"connected": true, "folders": folders, "indexed": counts.files, "left_out": counts.left_out, "scan": scan})
+}
+
 async fn view(st: &Arc<ServerState>) -> super::ApiResult {
     let app = st.app.clone();
     let shown = tokio::task::spawn_blocking(move || -> anyhow::Result<Value> {

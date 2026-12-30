@@ -84,6 +84,17 @@ impl Index {
     }
 
     /// The index if there is one. Asking never makes one.
+    pub(crate) fn for_search(home: &Path) -> Result<Option<Index>> {
+        if !Self::is_there(home) {
+            return Ok(None);
+        }
+        let db = crate::test_isolation::open_connection_with_flags(
+            Self::path(home),
+            rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_NOFOLLOW,
+        )?;
+        Ok(Some(Index { db }))
+    }
+
     pub fn existing(home: &Path) -> Result<Option<Index>> {
         if Self::is_there(home) { Self::open(home).map(Some) } else { Ok(None) }
     }
