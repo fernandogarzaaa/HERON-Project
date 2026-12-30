@@ -7,6 +7,7 @@ import HeronCore
 
 private final class SourceStatusReplies: URLProtocol, @unchecked Sendable {
     static let sources = OSAllocatedUnfairLock(initialState: String?.none)
+    static let accounts = OSAllocatedUnfairLock(initialState: String?.none)
     override class func canInit(with request: URLRequest) -> Bool { true }
     override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
     override func stopLoading() {}
@@ -20,7 +21,7 @@ private final class SourceStatusReplies: URLProtocol, @unchecked Sendable {
         case "/api/sources":
             body = Self.sources.withLock { $0 }
         case "/api/oauth":
-            body = #"{"providers":[]}"#
+            body = Self.accounts.withLock { $0 }
         default:
             body = nil
         }
@@ -46,7 +47,8 @@ final class ConnectionStatusTests: XCTestCase {
         SettingsStore(client: makeClient())
     }
 
-    private func reload(_ store: SettingsStore, sources: String?) async {
+    private func reload(_ store: SettingsStore, sources: String?, accounts: String? = nil) async {
+        SourceStatusReplies.accounts.withLock { $0 = accounts }
         SourceStatusReplies.sources.withLock { $0 = sources }
         await store.reloadConnections()
         XCTAssertEqual(store.settings?.workspace, "Desk")
@@ -146,7 +148,8 @@ final class ConnectionStatusTests: XCTestCase {
         let scope = #"{"calendar":{"ics_connected":false},"email":{"imap_connected":false},"calendar_local":{"connected":true,"indexed":12},"mail_local":{"connected":true,"indexed":42},"documents":{"connected":true,"folders":["Samples"],"indexed":20485,"left_out":3,"scan":"incomplete"},"computer":{"connected":true,"indexed":1}}"#
         await reload(store, sources: nil)
         let missing = try capture(store, name: "sources-unavailable")
-        await reload(store, sources: scope)
+        await reload(store, sources: scope, accounts: OAuthStatusReplies.connected)
+        XCTAssertTrue(OAuthProviderID.allCases.allSatisfy { store.hasOAuthStatus($0) })
         let rows = try XCTUnwrap(store.settings?.connections)
         XCTAssertEqual(rows.first { $0.id == "computer" }?.detail, "1 system profile saved")
         let files = try XCTUnwrap(rows.first { $0.id == "documents" }?.detail)
