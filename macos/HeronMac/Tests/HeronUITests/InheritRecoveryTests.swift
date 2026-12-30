@@ -213,6 +213,22 @@ final class InheritRecoveryTests: XCTestCase {
         XCTAssertEqual(store.sessions.map(\.key), ["axiom:one"])
     }
 
+    func testASourceThatCouldNotBeCheckedStillAppearsWithAnIncompleteScan() async {
+        client.interceptInherit { _ in
+            Data(#"""
+            {"enabled":true,"days":14,"on_limit":"ask","tools":[
+              {"id":"editor","name":"Orbit","present":false,"readable":true,"partial":true},
+              {"id":"absent","name":"Paper","present":false,"readable":true}
+            ],"sessions":[]}
+            """#.utf8)
+        }
+        await store.discover()
+        XCTAssertEqual(store.sources.map(\.id), ["editor"])
+        XCTAssertTrue(store.toolsLine(agentName: "Mango").contains("Orbit"))
+        XCTAssertEqual(store.emptySessionsLine, "The scan was incomplete. Some sessions may be missing.")
+        XCTAssertTrue(store.importable(from: "editor").isEmpty)
+    }
+
     func testUnavailableSourcesNeverCountAsZeroSessions() async {
         client.interceptInherit { _ in
             Data(#"""

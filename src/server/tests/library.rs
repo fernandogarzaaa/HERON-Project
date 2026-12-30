@@ -774,3 +774,69 @@ async fn mac_library_uses_one_reference_for_the_same_muse_log_seen_via_a_newer_i
     assert!(hits[0]["session_ref"].is_string());
     assert_eq!(hits[0]["session_ref"], listed["session_ref"]);
 }
+
+#[tokio::test]
+async fn mac_library_session_counts_report_an_incomplete_source_until_a_clean_retry() {
+    let h = harness(scripted(vec![]), true, |cfg| cfg.inherit.enabled = true).await;
+    let first = write_unfinished_session(&h, json!({"type":"task_complete"}));
+    let broken = first.with_file_name("rollout-2026-12-22T09-00-00-s2.jsonl");
+    std::fs::write(&broken, "{broken\n").unwrap();
+    for _ in 0..2 {
+        let listing = h.json("GET", "/inherit?all=true", Value::Null).await;
+        let tools = listing["tools"].as_array().unwrap();
+        assert_eq!(listing["sessions"].as_array().unwrap().len(), 1);
+        assert_eq!(tools.iter().find(|t| t["id"] == "codex").unwrap()["partial"], true);
+        assert!(tools.iter().filter(|t| t["id"] != "codex").all(|t| t["partial"] != true));
+    }
+    let text = std::fs::read_to_string(&first).unwrap();
+    std::fs::write(&broken, text.replace("\"s1\"", "\"s2\"")).unwrap();
+    let listing = h.json("GET", "/inherit?all=true", Value::Null).await;
+    assert_eq!(listing["sessions"].as_array().unwrap().len(), 2);
+    assert!(listing["tools"].as_array().unwrap().iter().all(|t| t["partial"] != true));
+}
+
+#[tokio::test]
+async fn mac_library_session_counts_mark_an_older_in_window_session_outside_the_list() {
+    let h = harness(scripted(vec![]), true, |cfg| cfg.inherit.enabled = true).await;
+    let first = write_unfinished_session(&h, json!({"type":"task_complete"}));
+    let text = std::fs::read_to_string(&first).unwrap();
+    for index in 2..=crate::inherit::MAX_FILES + 1 {
+        let next = first.with_file_name(format!("rollout-2026-12-22T09-00-00-s{index}.jsonl"));
+        std::fs::write(&next, text.replace("\"s1\"", &format!("\"s{index}\""))).unwrap();
+    }
+    let file = std::fs::File::options().write(true).open(&first).unwrap();
+    file.set_modified(std::time::SystemTime::now() - std::time::Duration::from_secs(3600)).unwrap();
+    let listing = h.json("GET", "/inherit?all=true", Value::Null).await;
+    let sessions = listing["sessions"].as_array().unwrap();
+    assert_eq!(sessions.len(), crate::inherit::MAX_FILES);
+    assert!(!sessions.iter().any(|s| s["key"] == "codex:s1"));
+    assert_eq!(listing["tools"].as_array().unwrap().iter().find(|t| t["id"] == "codex").unwrap()["partial"], true);
+    let unfinished = h.json("GET", "/inherit", Value::Null).await;
+    assert_eq!(unfinished["sessions"], json!([]));
+    assert_eq!(unfinished["tools"], listing["tools"]);
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn mac_library_session_search_reports_unread_roots_and_the_configured_window() {
+    let h = harness(scripted(vec![]), true, |cfg| {
+        cfg.inherit.enabled = true;
+        cfg.inherit.days = 27;
+    }).await;
+    write_unfinished_session(&h, json!({"type":"task_complete"}));
+    let sessions = h.dir.path().join("codex/sessions");
+    let moved = h.dir.path().join("saved-history");
+    std::fs::rename(&sessions, &moved).unwrap();
+    std::os::unix::fs::symlink(&moved, &sessions).unwrap();
+    mac(&h);
+    let status = finish(&h, "enable").await;
+    let history = status["sources"].as_array().unwrap().iter().find(|s| s["id"] == "history").unwrap();
+    assert!(history["detail"].as_str().unwrap().contains("27 days"));
+    let search = h.json("POST", "/library/search", json!({"source":"history","query":"cart"})).await;
+    assert_eq!(search["matches"], json!([]));
+    assert_eq!(search["limited"], true);
+    assert!(!search["issues"].as_array().unwrap().is_empty());
+    let listing = h.json("GET", "/inherit?all=true", Value::Null).await;
+    assert_eq!(listing["sessions"], json!([]));
+    assert_eq!(listing["tools"].as_array().unwrap().iter().find(|s| s["id"] == "codex").unwrap()["partial"], true);
+}

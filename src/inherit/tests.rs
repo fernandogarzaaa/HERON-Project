@@ -1218,6 +1218,17 @@ fn a_cursor_search_database_lists_integer_conversation_ids() {
 }
 
 #[test]
+fn history_list_when_off_does_not_open_the_directive() {
+    let (_dir, mut cfg) = setup();
+    std::fs::write(cfg.home.join(directive::OVERRIDE_FILE), "[[broken").unwrap();
+    cfg.inherit.enabled = false;
+    assert!(list(&cfg).unwrap().is_empty());
+    assert!(unfinished(&cfg).unwrap().is_empty());
+    cfg.inherit.enabled = true;
+    assert!(list(&cfg).is_err());
+}
+
+#[test]
 fn history_search_disabled_or_blank_does_not_open_the_directive() {
     let (_dir, mut cfg) = setup();
     std::fs::write(cfg.home.join(directive::OVERRIDE_FILE), "[[broken").unwrap();

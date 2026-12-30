@@ -12,6 +12,23 @@ final class InheritRecoveryTests: XCTestCase {
         return PhoneModel(vault: MemoryVault([one]), signer: OpenSigner(), settings: settings, outbox: outbox, connect: { [link] _ in link })
     }
 
+    func testThePhoneKeepsAnIncompleteSourceVisibleUntilTheNextScan() async throws {
+        let store = PhoneInheritStore(model: paired())
+        link.list = try Wire.decode(InheritedSessions.self, Data(#"""
+        {"enabled":true,"days":14,"on_limit":"ask","tools":[
+          {"id":"editor","name":"Orbit","present":false,"readable":true,"partial":true},
+          {"id":"absent","name":"Paper","present":false,"readable":true}
+        ],"sessions":[]}
+        """#.utf8))
+        await store.discover()
+        XCTAssertEqual(store.sources.map(\.id), ["editor"])
+        XCTAssertTrue(store.importable(from: "editor").isEmpty)
+        link.list.tools = []
+        await store.discover()
+        XCTAssertTrue(store.sources.isEmpty)
+        XCTAssertTrue(link.started.isEmpty)
+    }
+
     func testAskFirstDoesNotEnableDiscoveryBeforeConsent() async {
         link.list.enabled = false
         let store = PhoneInheritStore(model: paired())
