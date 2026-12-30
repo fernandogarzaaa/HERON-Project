@@ -6,6 +6,60 @@ use super::directive::{Format, Source};
 use super::read::{self, Parsed};
 use super::SessionFile;
 use anyhow::Result;
+use std::path::{Path, PathBuf};
+
+pub(super) const PROBE_FILES: usize = super::MAX_FILES + 1;
+const MAX_DOCUMENT: u64 = 16 * 1024 * 1024;
+
+#[derive(Default)]
+pub(super) struct Scan {
+    pub limited: bool,
+    remaining: Option<u64>,
+    batch: Option<Batch>,
+}
+
+enum Batch {
+    Aider(PathBuf, Vec<super::aider::Chat>),
+    Qodo(PathBuf, serde_json::Value),
+}
+
+impl Scan {
+    pub fn bounded() -> Self {
+        Self { remaining: Some(64 * 1024 * 1024), ..Self::default() }
+    }
+
+    pub fn searching(&self) -> bool {
+        self.remaining.is_some()
+    }
+
+    pub fn reserve(&mut self, bytes: u64) -> bool {
+        let Some(remaining) = &mut self.remaining else { return true };
+        if bytes > MAX_DOCUMENT || bytes > *remaining {
+            self.limited = true;
+            return false;
+        }
+        *remaining -= bytes;
+        true
+    }
+
+    pub fn aider(&mut self, path: &Path, size: u64) -> Result<&[super::aider::Chat]> {
+        if !matches!(&self.batch, Some(Batch::Aider(p, _)) if p == path) {
+            anyhow::ensure!(self.reserve(size), "history scan limit");
+            self.batch = Some(Batch::Aider(path.into(), super::aider::blocks(path)?));
+        }
+        let Some(Batch::Aider(_, blocks)) = &self.batch else { unreachable!() };
+        Ok(blocks)
+    }
+
+    pub fn qodo(&mut self, path: &Path, size: u64) -> Result<&serde_json::Value> {
+        if !matches!(&self.batch, Some(Batch::Qodo(p, _)) if p == path) {
+            anyhow::ensure!(self.reserve(size), "history scan limit");
+            self.batch = Some(Batch::Qodo(path.into(), read::json_file(path)?));
+        }
+        let Some(Batch::Qodo(_, doc)) = &self.batch else { unreachable!() };
+        Ok(doc)
+    }
+}
 
 /// Every format the directive may name.
 #[cfg(test)]
@@ -30,60 +84,107 @@ pub const ALL: &[Format] = &[
 ];
 
 /// Session files (or database rows) changed since `since`, newest first.
-pub fn sessions(source: &Source, format: Format, since: i64) -> Vec<SessionFile> {
+pub(super) fn sessions(source: &Source, format: Format, since: i64, scan: &mut Scan) -> Vec<SessionFile> {
     let mut out = vec![];
     for path in &source.sessions {
-        match format {
-            Format::OpenCode => out.extend(super::opencode::sessions(path, since).unwrap_or_default()),
-            Format::Zed => out.extend(super::zed::sessions(path, since).unwrap_or_default()),
-            Format::Grok => out.extend(super::grok::sessions(path, since)),
-            Format::Aider => out.extend(super::aider::sessions(path, since)),
-            Format::T3 => out.extend(super::t3::sessions(path, since).unwrap_or_default()),
-            Format::Qodo => out.extend(super::qodo::sessions(path, since)),
-            Format::Copilot if path.extension().is_some_and(|e| e == "db") => out.extend(super::copilot::sessions(path, since).unwrap_or_default()),
-            Format::Cline if path.extension().is_some_and(|e| e == "db") => out.extend(super::cline::sessions_db(path, since).unwrap_or_default()),
-            Format::Muse if path.extension().is_some_and(|e| e == "db") => out.extend(super::muse::sessions_db(path, since).unwrap_or_default()),
+        if super::guard::secret(path) {
+            continue;
+        }
+        match std::fs::symlink_metadata(path) {
+            Ok(meta) if meta.is_symlink() => continue,
+            Err(e) => {
+                scan.limited |= e.kind() != std::io::ErrorKind::NotFound;
+                continue;
+            }
+            _ => {}
+        }
+        let files = match format {
+            Format::OpenCode => super::opencode::sessions(path, since, &mut scan.limited),
+            Format::Zed => super::zed::sessions(path, since),
+            Format::Grok => Ok(super::grok::sessions(path, since, &mut scan.limited)),
+            Format::Aider => super::aider::sessions(path, since, scan),
+            Format::T3 => super::t3::sessions(path, since),
+            Format::Qodo => Ok(super::qodo::sessions(path, since, scan)),
+            Format::Copilot if path.extension().is_some_and(|e| e == "db") => super::copilot::sessions(path, since),
+            Format::Cline if path.extension().is_some_and(|e| e == "db") => super::cline::sessions_db(path, since),
+            Format::Muse if path.extension().is_some_and(|e| e == "db") => super::muse::sessions_db(path, since, &mut scan.limited),
             Format::Cursor if path.is_file() || path.join("globalStorage").is_dir() || path.join("workspaceStorage").is_dir() => {
-                out.extend(super::cursor::sessions(path, since).unwrap_or_default());
+                super::cursor::sessions(path, since, &mut scan.limited)
             }
             Format::Codex | Format::Claude | Format::Desktop | Format::Cline | Format::Cursor | Format::Muse | Format::Copilot | Format::Axiom | Format::Gemini | Format::Windsurf | Format::Continue => {
-                out.extend(super::walk(path, source, since));
+                Ok(super::walk(path, source, since, &mut scan.limited))
             }
+        };
+        match files {
+            Ok(files) => out.extend(files),
+            Err(_) => scan.limited = true,
         }
     }
-    out.retain(|f| !super::guard::secret(&f.path));
+    out.retain(|f| {
+        if super::guard::secret(&f.path) {
+            return false;
+        }
+        scan.limited |= since > 0 && f.changed == 0;
+        since == 0 || f.changed >= since
+    });
     out.sort_by_key(|f| std::cmp::Reverse(f.changed));
-    if since > 0 {
+    if since > 0 && out.len() > super::MAX_FILES {
+        scan.limited = true;
         out.truncate(super::MAX_FILES);
     }
     out
 }
 
 /// One session. None when it is not one the owner had.
-pub fn read(file: &SessionFile, format: Format) -> Result<Option<Parsed>> {
+pub(super) fn read(file: &SessionFile, format: Format, scan: &mut Scan) -> Result<Option<Parsed>> {
     if super::guard::secret(&file.path) {
         return Ok(None);
     }
+    if scan.remaining == Some(0) && !matches!(format, Format::Aider | Format::Qodo) {
+        scan.limited = true;
+        return Ok(None);
+    }
+    if matches!(format, Format::Codex | Format::Claude) {
+        let budget = scan.remaining.map(|left| left.min(MAX_DOCUMENT));
+        let mut input = read::lines_with_limit(&file.path, budget)?;
+        let parsed = read::jsonl(&mut input, format);
+        if let Some(remaining) = &mut scan.remaining {
+            *remaining = remaining.saturating_sub(input.consumed());
+        }
+        scan.limited |= input.partial;
+        return parsed;
+    }
+    let database = !file.session.is_empty() && file.path.extension().is_some_and(|e| matches!(e.to_str(), Some("db" | "sqlite" | "vscdb")));
+    if !database && !matches!(format, Format::Aider | Format::Qodo | Format::Cline) && !scan.reserve(file.size) {
+        return Ok(None);
+    }
     let found = match format {
-        Format::Codex | Format::Claude => return read::jsonl(&file.path, format),
+        Format::Codex | Format::Claude => unreachable!(),
         Format::Desktop => super::desktop::read(&file.path)?,
         Format::OpenCode => super::opencode::read(&file.path, &file.session)?,
-        Format::Cline if file.path.extension().is_some_and(|e| e == "db") => super::cline::read_db(&file.path, &file.session)?,
-        Format::Cline => super::cline::read(&file.path)?,
-        Format::Cursor => super::cursor::read(&file.path, &file.session)?,
+        Format::Cline if file.path.extension().is_some_and(|e| e == "db") => super::cline::read_db(&file.path, &file.session, scan)?,
+        Format::Cline => super::cline::read(&file.path, scan)?,
+        Format::Cursor => super::cursor::read(&file.path, &file.session, scan.searching())?,
         Format::Grok => super::grok::read(&file.path, &file.session)?,
-        Format::Muse if file.path.extension().is_some_and(|e| e == "db") => super::muse::read_db(&file.path, &file.session)?,
         Format::Muse => super::muse::read(&file.path)?,
         Format::Copilot => super::copilot::read(&file.path, &file.session)?,
         Format::T3 => super::t3::read(&file.path, &file.session)?,
-        Format::Qodo => super::qodo::read(&file.path, &file.session)?,
+        Format::Qodo => super::qodo::read(scan.qodo(&file.path, file.size)?, &file.session)?,
         Format::Axiom => super::axiom::read(&file.path)?,
         Format::Gemini => super::gemini::read(&file.path)?,
-        Format::Aider => super::aider::read(&file.path, &file.session)?,
+        Format::Aider => super::aider::read(&file.path, &file.session, scan.aider(&file.path, file.size)?)?,
         Format::Windsurf => super::windsurf::read(&file.path)?,
         Format::Continue => super::continuedev::read(&file.path)?,
         Format::Zed => super::zed::read(&file.path, &file.session)?,
     };
+    if database && format != Format::Cline {
+        if let Some(parsed) = &found {
+            let bytes = parsed.turns.iter().map(|turn| turn.text.len() as u64).sum();
+            if !scan.reserve(bytes) {
+                return Ok(None);
+            }
+        }
+    }
     read::finish(found)
 }
 

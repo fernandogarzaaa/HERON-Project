@@ -146,6 +146,7 @@ public enum SettingsTab: String, CaseIterable, Sendable, Identifiable {
 @Observable
 public final class SettingsStore {
     public let client: any CoreClientProtocol
+    let library: LibraryStore
     public private(set) var state: CoreState?
     public private(set) var settings: CoreSettings?
     @ObservationIgnored private var memoryRead = 0
@@ -245,6 +246,7 @@ public final class SettingsStore {
                 localMail: any LocalMailAccess = SystemMailAccess(),
                 sleep: (@Sendable (Duration) async throws -> Void)? = nil) {
         self.client = client
+        self.library = LibraryStore(client: client)
         self.localCalendar = localCalendar
         self.localMail = localMail
         self.sleep = sleep

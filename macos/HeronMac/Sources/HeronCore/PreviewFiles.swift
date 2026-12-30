@@ -4,6 +4,7 @@ import Foundation
 final class PreviewFiles: @unchecked Sendable {
     private let lock = NSLock()
     private var state = FileFolders(folders: [], model: "claude-sonnet")
+    private var library = PreviewLibrary()
     private var seen: [FilesRequest] = []
 
     /// Every request so far, in order (test hook).
@@ -17,6 +18,7 @@ final class PreviewFiles: @unchecked Sendable {
             // A reading is over by the time anyone asks again.
             var reading: ReadingProgress?
             switch request {
+            case let .library(operation): return try library.answer(operation, folders: state)
             case .cloud: throw CloudFilesIssue.registration
             case .list, .refresh: break
             case .add(let path):

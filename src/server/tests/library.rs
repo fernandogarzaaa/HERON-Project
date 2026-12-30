@@ -3,6 +3,32 @@ use super::*;
 mod evidence;
 
 #[tokio::test]
+async fn mac_library_explicit_off_sources_explain_what_to_connect() {
+    let h = harness(scripted(vec![]), true, |_| {}).await;
+    std::fs::write(mac(&h).join("Manual.md"), "Summer schedule").unwrap();
+    finish(&h, "enable").await;
+    for source in ["email", "calendar", "documents"] {
+        let page = h.json("POST", "/library/search", json!({"query":"summer", "source":source})).await;
+        assert_eq!(page["matches"], json!([]));
+        let issues = page["issues"].as_array().unwrap();
+        assert_eq!(issues.len(), 1, "{source}");
+        assert!(issues[0].as_str().unwrap().contains("Connections"), "{source}");
+    }
+    let all = h.json("POST", "/library/search", json!({"query":"summer","source":"all"})).await;
+    assert_eq!(all["issues"], json!([]));
+    assert_eq!(all["matches"][0]["title"], "Manual.md");
+    assert!(h.app.cfg().sources.folders.is_empty());
+    for (source, local) in [("email", "mail_local"), ("calendar", "calendar_local")] {
+        assert!(h.app.store.kv_get(local).is_none());
+        h.app.store.kv_set(local, "1").unwrap();
+        h.app.store.upsert_knowledge(local, "test", "Winter", "December", 42).unwrap();
+        let page = h.json("POST", "/library/search", json!({"query":"summer", "source":source})).await;
+        assert_eq!(page["matches"], json!([]));
+        assert_eq!(page["issues"], json!([]));
+    }
+}
+
+#[tokio::test]
 async fn mac_library_checks_the_access_revision_before_reading_a_query() {
     let h = harness(scripted(vec![]), true, |_| {}).await;
     assert!(status(&h).await["scope_revision"].is_null());
@@ -31,6 +57,50 @@ async fn mac_library_checks_the_access_revision_before_reading_a_query() {
     let again = finish(&h, "enable").await;
     assert_ne!(again["scope_revision"], adjusted["scope_revision"]);
     assert_eq!(h.send("POST", "/library/search", request).await.status, 403);
+}
+
+#[tokio::test]
+async fn mac_library_follow_up_search_keeps_current_grants_without_broadening_file_access() {
+    for source in ["all", "email", "calendar"] {
+        let llm = Arc::new(ScriptedLlm::new(vec![
+            ScriptedLlm::tool_call("search_knowledge", json!({"query":"hazelnut","source":"email"})),
+            Message::assistant("Found the first note."),
+            ScriptedLlm::tool_call("search_knowledge", json!({"query":"walnut","source":source})),
+            Message::assistant("Checked the follow-up."),
+        ]));
+        let h = harness(llm.clone(), true, |_| {}).await;
+        std::fs::write(mac(&h).join("walnut.md"), "Outside the follow-up scope").unwrap();
+        let store = &h.app.store;
+        store.kv_set("mail_local", "1").unwrap();
+        store.kv_set("calendar_local", "1").unwrap();
+        store.upsert_knowledge("mail_local", "first", "Hazelnut", "First meeting", 100).unwrap();
+        for (base, body) in [
+            ("mail_local", "Available mail"),
+            ("calendar_local", "Available calendar"),
+            ("google_email", "Former mail"),
+            ("microsoft_calendar", "Former calendar"),
+        ] {
+            store.upsert_knowledge(base, "second", "Walnut", body, 101).unwrap();
+        }
+        assert_eq!(finish(&h, "enable").await["content"], 1);
+        h.app.llm.swap(llm.clone());
+        let id = store.create_session("Follow up", "user").unwrap();
+        for message in ["Find my hazelnut note.", "Now check walnut."] {
+            let body = json!({"session_id":id, "message":message});
+            let reply = h.send("POST", "/chat", body).await;
+            assert_eq!(reply.status, 200);
+            let _ = reply.text().await;
+            assert_eq!(store.kv_get(&format!("tainted:{id}")).as_deref(), Some("1"));
+        }
+        let requests = std::mem::take(&mut *llm.requests.lock().unwrap());
+        assert!(requests.len() >= 4);
+        let text = serde_json::to_string(&requests.last().unwrap().messages).unwrap();
+        assert!(text.contains("First meeting"));
+        assert_eq!(text.contains("Available mail"), source != "calendar");
+        assert_eq!(text.contains("Available calendar"), source != "email");
+        assert!(!text.contains("Former calendar") && !text.contains("Former mail"));
+        assert!(!text.contains("Outside the follow-up scope") && !text.contains("walnut.md"));
+    }
 }
 
 #[tokio::test]
@@ -301,6 +371,44 @@ async fn mac_library_does_not_expand_web_or_outside_turns() {
         let seen = serde_json::to_string(&asked.last().unwrap().messages).unwrap();
         assert!(!seen.contains("Kitchen Notes.md") && !seen.contains("red-and-gold"));
     }
+}
+
+#[tokio::test]
+async fn mac_library_refresh_while_paused_keeps_completed_results_until_resumed() {
+    let h = harness(scripted(vec![]), true, |_| {}).await;
+    let root = mac(&h);
+    std::fs::write(root.join("Morning.txt"), "Orchid inventory").unwrap();
+    let ready = finish(&h, "enable").await;
+    assert_eq!(ready["content"], 1);
+    h.app.set_paused(true);
+    std::fs::write(root.join("Evening.txt"), "Orchid collection").unwrap();
+    let held = finish(&h, "refresh").await;
+    assert_eq!(held["content"], 1);
+    assert_eq!(held["background_paused"], true);
+    assert_eq!(held["scope_revision"], ready["scope_revision"]);
+    assert_eq!(find(&h, "orchid", "mac").await.len(), 1);
+    h.app.set_paused(false);
+    assert_eq!(finish(&h, "refresh").await["content"], 2);
+    assert_eq!(find(&h, "orchid", "mac").await.len(), 2);
+}
+
+#[tokio::test]
+async fn mac_library_removing_a_selected_folder_keeps_only_independent_mac_results() {
+    let h = harness(scripted(vec![]), true, |_| {}).await;
+    let root = mac(&h);
+    std::fs::write(root.join("Morning.txt"), "Orchid inventory").unwrap();
+    let folder = root.to_string_lossy().into_owned();
+    h.app.update_config(ConfigChange::edit(|cfg| cfg.sources.folders = vec![folder.clone()])).unwrap();
+    let cfg = h.app.cfg();
+    crate::my_files::sync::run(&h.app.store, &cfg, &|| vec![folder.clone()]).unwrap();
+    let combined = finish(&h, "enable").await;
+    assert_eq!(find(&h, "orchid", "documents").await.len(), 1);
+    h.app.update_config(ConfigChange::edit(|cfg| cfg.sources.folders.clear())).unwrap();
+    assert_ne!(status(&h).await["scope_revision"], combined["scope_revision"]);
+    assert!(find(&h, "orchid", "documents").await.is_empty());
+    assert_eq!(find(&h, "orchid", "mac").await.len(), 1);
+    assert_eq!(finish(&h, "disable").await["enabled"], false);
+    assert!(root.join("Morning.txt").is_file());
 }
 
 #[tokio::test]

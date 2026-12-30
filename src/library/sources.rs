@@ -1,0 +1,396 @@
+#[cfg(test)]
+mod tests;
+
+use super::{evidence, Hit, Page, Source};
+use crate::{
+    app::App,
+    config::Config,
+    my_files::Index,
+    sources::{self, base_of},
+    util::clean_preview,
+};
+use anyhow::Result;
+use serde::Serialize;
+use std::collections::{BTreeMap, HashSet};
+
+#[derive(Serialize)]
+pub(super) struct Status {
+    id: String,
+    name: String,
+    status: &'static str,
+    count: Option<usize>,
+    updated_at: Option<i64>,
+    detail: &'static str,
+}
+
+impl Status {
+    fn new(id: &str, name: &str, status: &'static str, count: Option<usize>, detail: &'static str) -> Self {
+        Self {
+            id: id.into(),
+            name: name.into(),
+            status,
+            count,
+            updated_at: None,
+            detail,
+        }
+    }
+}
+
+fn family(kind: Source) -> (&'static str, &'static str, &'static [&'static str]) {
+    match kind {
+        Source::Email => ("email", "Email", sources::EMAIL_BASES),
+        Source::Calendar => ("calendar", "Calendars", sources::CALENDAR_BASES),
+        _ => unreachable!(),
+    }
+}
+
+struct SavedSources {
+    grants: BTreeMap<String, evidence::Grant>,
+    counts: Vec<(String, usize)>,
+}
+
+impl SavedSources {
+    fn read(app: &App, cfg: &Config) -> Result<Self> {
+        Ok(Self {
+            grants: evidence::grants(app, cfg)?,
+            counts: app.store.knowledge_sources()?,
+        })
+    }
+
+    fn status(&self, app: &App, cfg: &Config, kind: Source) -> Result<Status> {
+        let (id, title, bases) = family(kind);
+        let belongs = |source: &str| bases.contains(&base_of(source));
+        let enabled = self.grants.keys().any(|source| belongs(source));
+        let configured = if kind == Source::Email {
+            cfg.sources.email.is_some()
+        } else {
+            !cfg.sources.calendars.is_empty()
+        };
+        let mut excluded = configured && !self.grants.contains_key(id);
+        let mut older = false;
+        let mut count = 0;
+        for (source, total) in &self.counts {
+            if !belongs(source) {
+                continue;
+            }
+            let Some(grant) = self.grants.get(source) else {
+                excluded = true;
+                continue;
+            };
+            let visible = match &grant.references {
+                Some(references) => app.store.count_references(source, references)?,
+                None => *total,
+            };
+            count += visible;
+            older |= visible < *total;
+        }
+        let failed = crate::sources_health::problems(&app.store)
+            .iter()
+            .any(|(name, _, _)| *name == id || matches!(*name, "microsoft" | "google"));
+        let (status, detail) = if excluded || failed || older {
+            let detail = if excluded {
+                "Some saved items are excluded until their connection is verified. Refresh in Connections."
+            } else if failed {
+                "Sync is incomplete. Check Connections for details."
+            } else {
+                "Only items in the latest verified sync are searchable. Older saved items are excluded."
+            };
+            (if enabled { "partial" } else { "unavailable" }, detail)
+        } else if !enabled {
+            ("off", "No saved items here. Check your accounts in Connections.")
+        } else if count == 0 {
+            (
+                "ready",
+                "No items are saved here yet. Refresh in Connections to check for new items.",
+            )
+        } else if kind == Source::Email {
+            (
+                "indexed",
+                "Only messages already synced to this Mac. Older mail and other folders may be missing.",
+            )
+        } else {
+            (
+                "indexed",
+                "Only events already synced to this Mac. Dates outside the sync window may be missing.",
+            )
+        };
+        Ok(Status::new(id, title, status, Some(count), detail))
+    }
+}
+
+fn apps(app: &App) -> Result<(Vec<Status>, BTreeMap<String, String>)> {
+    let mut result = Vec::new();
+    let mut approved = BTreeMap::new();
+    let Some(hub) = app.tools.apps() else {
+        return Ok((result, approved));
+    };
+    let mut seen = HashSet::new();
+    for app in hub.list()? {
+        anyhow::ensure!(seen.insert(app.id.clone()), "An app identity was listed twice.");
+        let (status, detail) = if !app.enabled {
+            ("off", "This app is off.")
+        } else if hub.is_signed_out(&app.id) {
+            ("needs_sign_in", "Reconnect this app before looking anything up.")
+        } else if hub.changed(&app.id).is_some() || app.pin.len() != 64 || !app.pin.bytes().all(|b| b.is_ascii_hexdigit()) {
+            ("unavailable", "Review this app’s changes in Connections first.")
+        } else if app.lookups && app.may_offer_lookups() && app.tools.iter().any(|tool| app.looks_only(tool)) {
+            approved.insert(app.id.clone(), app.pin.clone());
+            (
+                "on_request",
+                "Local search sends nothing to this app. You can review a separate question in chat.",
+            )
+        } else {
+            ("unavailable", "No approved read-only lookup here. Review this app in Connections.")
+        };
+        result.push(Status::new(
+            &format!("app:{}", app.id),
+            &clean_preview(&app.name, 80),
+            status,
+            None,
+            detail,
+        ));
+    }
+    Ok((result, approved))
+}
+
+pub(super) fn access_identity(app: &App, cfg: &Config) -> Result<serde_json::Value> {
+    let accounts: BTreeMap<_, _> = evidence::grants(app, cfg)?
+        .into_iter()
+        .map(|(key, grant)| (key, grant.revision))
+        .collect();
+    let approved = apps(app).ok().map(|(_, ids)| ids);
+    Ok(serde_json::json!({ "accounts": accounts, "apps": approved }))
+}
+
+fn documents(cfg: &Config) -> Result<Status> {
+    let id = "documents";
+    let title = "Selected folders";
+    if cfg.sources.folders.is_empty() {
+        return Ok(Status::new(id, title, "off", None, "No folders selected."));
+    }
+    let Some(index) = Index::for_search(&cfg.home)? else {
+        return Ok(Status::new(
+            id,
+            title,
+            "unavailable",
+            None,
+            "The folder index is not available yet.",
+        ));
+    };
+    let (files, issue) = selected_coverage(&index, &cfg.sources.folders)?;
+    Ok(Status::new(
+        id,
+        title,
+        if issue.is_some() { "partial" } else { "indexed" },
+        Some(files),
+        issue.unwrap_or("Your existing folder choices stay separate from Search this Mac."),
+    ))
+}
+
+fn selected_coverage(index: &Index, folders: &[String]) -> Result<(usize, Option<&'static str>)> {
+    let mut files = 0;
+    let mut incomplete = false;
+    let mut omitted = false;
+    for folder in folders {
+        let counts = index.counts(folder)?;
+        files += counts.files;
+        incomplete |= counts.incomplete;
+        omitted |= counts.left_out > 0;
+    }
+    let issue = if incomplete {
+        Some("A selected folder scan is incomplete. Check its progress in Your files.")
+    } else if omitted {
+        Some("Some selected files were left out. See Your files for details.")
+    } else {
+        None
+    };
+    Ok((files.try_into()?, issue))
+}
+
+pub(super) fn status(app: &App, cfg: &Config) -> Vec<Status> {
+    let sources = SavedSources::read(app, cfg).ok();
+    let saved = |kind| {
+        sources
+            .as_ref()
+            .and_then(|data| data.status(app, cfg, kind).ok())
+            .unwrap_or_else(|| {
+                let (id, title, _) = family(kind);
+                Status::new(id, title, "unavailable", None, "Could not read the local index.")
+            })
+    };
+    let history = if cfg.inherit.enabled {
+        Status::new(
+            "history",
+            "AI sessions",
+            "ready",
+            None,
+            "Looks for matching local conversations within your AI session settings when you search.",
+        )
+    } else {
+        Status::new("history", "AI sessions", "off", None, "Review AI sessions before including them.")
+    };
+    let mut result = vec![
+        saved(Source::Email),
+        saved(Source::Calendar),
+        documents(cfg).unwrap_or_else(|_| {
+            Status::new(
+                "documents",
+                "Selected folders",
+                "unavailable",
+                None,
+                "Could not check selected folders.",
+            )
+        }),
+        history,
+        Status::new(
+            "chats",
+            "Chats",
+            "ready",
+            None,
+            "Searches visible saved conversation summaries. Some chats have no summary.",
+        ),
+    ];
+    match apps(app) {
+        Ok((connections, _)) => result.extend(connections),
+        Err(_) => result.push(Status::new(
+            "apps",
+            "Connected apps",
+            "unavailable",
+            None,
+            "Could not check apps on this Mac.",
+        )),
+    }
+    result
+}
+
+fn synced(app: &App, cfg: &Config, kind: Source, expr: &str, limit: usize) -> Result<Page> {
+    let (id, name, bases) = family(kind);
+    let mut result = Page::default();
+    let saved = SavedSources::read(app, cfg)?;
+    let info = saved.status(app, cfg, kind)?;
+    if matches!(info.status, "partial" | "unavailable") {
+        result.issues.push(format!("{name} may be incomplete. {}", info.detail));
+        result.limited = true;
+    }
+    for (source, _) in &saved.counts {
+        if !bases.contains(&base_of(source)) {
+            continue;
+        }
+        let Some(grant) = saved.grants.get(source) else {
+            continue;
+        };
+        let rows = match &grant.references {
+            Some(references) => app.store.search_references(expr, source, references, limit + 1)?,
+            None => app.store.search_knowledge(expr, Some(source), limit + 1)?,
+        };
+        for row in rows {
+            let location = match base_of(&row.source) {
+                "mail_local" => "Mac Mail",
+                "calendar_local" => "Mac Calendar",
+                "google_email" | "google_calendar" => "Google",
+                "microsoft_email" | "microsoft_calendar" => "Microsoft",
+                _ => name,
+            };
+            result.matches.push(Hit {
+                kind: id,
+                title: clean_preview(&row.title, 180),
+                location: location.into(),
+                excerpt: clean_preview(&row.body, 400),
+                updated_at: Some(row.ts),
+            });
+        }
+    }
+    result.matches.sort_by_key(|item| std::cmp::Reverse(item.updated_at));
+    Ok(result)
+}
+
+pub(super) fn search(app: &App, cfg: &Config, kind: Source, text: &str, expr: &str, limit: usize) -> Result<Page> {
+    let mut page = Page::default();
+    match kind {
+        Source::Email | Source::Calendar => return synced(app, cfg, kind, expr, limit),
+        Source::Chats => {
+            let rows = crate::session_search::search(&app.store, text, limit + 1)?;
+            page.limited = rows.len() == 20;
+            for row in rows {
+                page.matches.push(Hit {
+                    kind: "chat",
+                    title: clean_preview(&row.title, 180),
+                    location: "Saved chat summary".into(),
+                    excerpt: clean_preview(&row.summary, 400),
+                    updated_at: None,
+                });
+            }
+        }
+        Source::Documents => {
+            if !cfg.sources.folders.is_empty() {
+                let Some(index) = Index::for_search(&cfg.home)? else {
+                    page.issues.push("The selected folder index is not available yet.".into());
+                    page.limited = true;
+                    return Ok(page);
+                };
+                if let (_, Some(issue)) = selected_coverage(&index, &cfg.sources.folders)? {
+                    page.issues.push(issue.into());
+                    page.limited = true;
+                }
+                let cap = (limit + 1) * 4;
+                let found = index.search(text, cap)?;
+                page.limited |= found.len() == cap;
+                let mut paths = HashSet::new();
+                let mut stale = false;
+                for row in found {
+                    if !cfg.sources.folders.contains(&row.folder) || paths.contains(&row.path) {
+                        continue;
+                    }
+                    if crate::my_files::sync::available(cfg, &index, &row) {
+                        paths.insert(row.path.clone());
+                        page.matches.push(Hit {
+                            kind: "document",
+                            title: clean_preview(&row.label(), 180),
+                            location: row.path,
+                            excerpt: clean_preview(&row.text, 400),
+                            updated_at: None,
+                        });
+                    } else {
+                        stale = true;
+                    }
+                }
+                if stale {
+                    page.limited = true;
+                    page.issues.push("Some selected files changed or became unavailable. Refresh Your files to update them.".into());
+                }
+            }
+        }
+        Source::History => return history(cfg, text, limit),
+        _ => unreachable!(),
+    }
+    Ok(page)
+}
+
+pub(super) fn history(cfg: &Config, text: &str, limit: usize) -> Result<Page> {
+    let mut page = Page::default();
+    if !cfg.inherit.enabled {
+        page.issues.push("AI sessions are off. Review them before searching.".into());
+        return Ok(page);
+    }
+    let found = crate::inherit::search(cfg, text, limit + 1)?;
+    page.limited = found.limited || found.total > limit;
+    if found.limited {
+        page.issues
+            .push("Some AI sessions were outside the search limits or could not be read.".into());
+    }
+    for row in found.matches {
+        let location = if row.folder.is_empty() {
+            row.tool
+        } else {
+            format!("{} · {}", row.tool, row.folder)
+        };
+        page.matches.push(Hit {
+            kind: "history",
+            title: row.title,
+            location,
+            excerpt: row.excerpt,
+            updated_at: Some(row.last_activity),
+        });
+    }
+    Ok(page)
+}

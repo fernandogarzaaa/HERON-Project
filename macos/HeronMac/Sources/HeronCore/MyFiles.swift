@@ -11,6 +11,7 @@ public enum FilesRequest: Sendable, Equatable {
     case reveal(session: String, mark: Int)
     case citation(session: String, mark: Int)
     case cloud(CloudFilesRequest)
+    case library(LibraryRequest)
 
     var wire: (method: String, path: String, body: [String: Any]?) {
         switch self {
@@ -21,6 +22,7 @@ public enum FilesRequest: Sendable, Equatable {
         case let .reveal(session, mark): return ("POST", "/files/reveal", ["session_id": session, "mark": mark])
         case let .citation(session, mark): return ("POST", "/files/citation", ["session_id": session, "mark": mark])
         case let .cloud(request): return ("POST", "/files/cloud", request.body)
+        case let .library(request): return request.wire
         }
     }
 }

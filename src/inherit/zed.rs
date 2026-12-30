@@ -3,7 +3,7 @@
 
 use super::read::{s, End, Parsed};
 use super::sqlite;
-use super::{SessionFile, Stop, TurnText, MAX_FILES};
+use super::{SessionFile, Stop, TurnText};
 use anyhow::Result;
 use rusqlite::OptionalExtension;
 use serde_json::Value;
@@ -12,22 +12,18 @@ use std::path::Path;
 
 pub fn sessions(path: &Path, since: i64) -> Result<Vec<SessionFile>> {
     let db = sqlite::open(path)?;
-    let mut rows = db.prepare("SELECT id, updated_at, parent_id FROM threads")?;
+    let mut rows = db.prepare("SELECT id, CAST(updated_at AS TEXT), parent_id FROM threads")?;
     let mut out = vec![];
-    let found = rows.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, Option<String>>(2)?)));
+    let found = rows.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, Option<String>>(1)?.unwrap_or_default(), r.get::<_, Option<String>>(2)?)));
     let Ok(found) = found else { return Ok(out) };
     for row in found.flatten() {
         if row.2.as_deref().is_some_and(|p| !p.is_empty()) {
             continue;
         }
-        let changed = chrono::DateTime::parse_from_rfc3339(&row.1).map(|t| t.timestamp()).unwrap_or(0);
-        if changed >= since {
+        let changed = super::read::timestamp(&row.1).unwrap_or(0);
+        if changed == 0 || changed >= since {
             out.push(SessionFile { path: path.to_path_buf(), session: row.0, changed, size: changed.max(0) as u64 });
         }
-    }
-    out.sort_by_key(|f| std::cmp::Reverse(f.changed));
-    if since > 0 {
-        out.truncate(MAX_FILES);
     }
     Ok(out)
 }

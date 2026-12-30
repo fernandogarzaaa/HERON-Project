@@ -268,14 +268,39 @@ impl Serialize for AccountSummary {
 /// Every listed account of the provider, in the order added. A listed account with no readable
 /// record is signed out.
 pub fn accounts(cfg: &Config, provider: Provider) -> Result<Vec<AccountSummary>> {
+    read_accounts(cfg, provider, |_, _| {})
+}
+
+fn read_accounts(cfg: &Config, provider: Provider, mut seen: impl FnMut(&AccountRef, &AccountRecord)) -> Result<Vec<AccountSummary>> {
     let mut out = vec![];
     for id in read_registry(cfg, provider)? {
         let account = AccountRef::new(provider, id);
         let record = read_record(cfg, &account)?;
-        let connected = record.as_ref().is_some_and(AccountRecord::connected);
+        let verified = record.as_ref().filter(|r| r.connected());
+        if let Some(r) = verified {
+            seen(&account, r);
+        }
+        let connected = verified.is_some();
         out.push(AccountSummary { label: record.and_then(|r| r.label), connected, needs_sign_in: !connected, account });
     }
     Ok(out)
+}
+
+pub(crate) fn source_accounts(app: &App, provider: Provider) -> Result<Vec<AccountSummary>> {
+    let _guard = source_writes();
+    let mut verified = HashMap::new();
+    let accounts = read_accounts(&app.cfg(), provider, |account, record| {
+        verified.insert(account.clone(), crate::util::sha256_hex(record.epoch.as_bytes()));
+    });
+    if accounts.is_err() {
+        verified.clear();
+    }
+    app.search_access.replace_accounts(provider, verified);
+    accounts
+}
+
+pub(crate) fn connected_sources(app: &App, provider: Provider) -> Result<Vec<AccountRef>> {
+    Ok(source_accounts(app, provider)?.into_iter().filter(|a| a.connected).map(|a| a.account).collect())
 }
 
 /// The provider's connected accounts: the ones that can sync.
@@ -963,7 +988,8 @@ pub(crate) fn install(cfg: &Config, provider: Provider, client_id: &str, token: 
 /// An access token for the account, and the epoch it was issued under. A rotated refresh token is
 /// saved only if the record is unchanged. A refresh the provider rejects with `invalid_grant` signs
 /// the account out, but only if the record still holds the rejected token and the same epoch.
-async fn access_token_with_generation(cfg: &Config, http: &ProviderHttp, account: &AccountRef) -> Result<(String, String)> {
+async fn access_token_with_generation(app: &App, http: &ProviderHttp, account: &AccountRef) -> Result<(String, String)> {
+    let cfg = &app.cfg();
     let provider = account.provider;
     let record = read_record(cfg, account)?;
     let Some(record) = record.filter(AccountRecord::connected) else {
@@ -983,6 +1009,7 @@ async fn access_token_with_generation(cfg: &Config, http: &ProviderHttp, account
             let _guard = source_writes();
             if let Some(mut current) = read_record(cfg, account)? {
                 if current.refresh_token.as_deref() == Some(refresh.as_str()) && current.epoch == epoch {
+                    app.search_access.revoke(account);
                     current.needs_sign_in = true;
                     write_record(cfg, account, &current)?;
                 }
@@ -1022,6 +1049,7 @@ fn clear_sources(app: &App, sources: &[&str]) -> Result<(usize, usize)> {
 pub fn disconnect(app: &App, account: &AccountRef) -> Result<(usize, usize)> {
     let _guard = source_writes();
     let cfg = app.cfg();
+    app.search_access.revoke(account);
     cfg.delete_vault_only_secret(&account.record_key())?;
     let (mut items, mut memories) = clear_sources(app, &[&account.mail_source(), &account.calendar_source()])?;
     crate::followups::forget_origin(&app.store, &account.mail_source())?;
@@ -1259,10 +1287,9 @@ pub async fn sync_with(app: &App, http: &ProviderHttp, account: &AccountRef) -> 
 }
 
 async fn sync_pages(app: &App, http: &ProviderHttp, account: &AccountRef, mail: &mut mail_sync::State, mail_read: &mut bool) -> Result<(usize, usize)> {
-    let cfg = app.cfg();
     // Bind the fetched data to the epoch that issued this access token. A disconnect or a new
     // sign-in during the fetch must never write old data into the account's sources.
-    let (token, epoch_at_start) = access_token_with_generation(&cfg, http, account).await?;
+    let (token, epoch_at_start) = access_token_with_generation(app, http, account).await?;
     let session = ReadSession { app, http, account, token: &token, epoch: &epoch_at_start };
     let email = match mail_sync::read(&session, mail).await {
         Err(error) if error.downcast_ref::<PageError>().is_some_and(|e| (500..600).contains(&e.status)) => {

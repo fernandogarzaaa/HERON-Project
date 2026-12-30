@@ -150,7 +150,9 @@ fn save_calendar(store: &crate::store::Store, mut rows: Vec<(String, String, Str
 /// Refresh every linked calendar, each on its own: one link that does not answer no longer keeps
 /// the others from being refreshed. Returns how many events are kept and what failed.
 pub async fn sync_calendar_links(app: &App) -> Result<(usize, Vec<anyhow::Error>)> {
-    let urls = calendar_links(&app.cfg());
+    let generation = app.search_access.calendar.generation();
+    let cfg = app.cfg();
+    let urls = calendar_links(&cfg);
     let (mut all, mut failed) = (vec![], vec![]);
     // Which events came from which link, by a mark that does not give the link away.
     let mark = |raw: &str| format!("{LINK_EVENTS}{}", &crate::util::sha256_hex(normalize_calendar_url(raw).as_bytes())[..16]);
@@ -187,7 +189,11 @@ pub async fn sync_calendar_links(app: &App) -> Result<(usize, Vec<anyhow::Error>
             (reference.clone(), e.title.clone(), body, e.start)
         })
         .collect();
+    let mut batch = app.search_access.calendar.commit(generation)?;
     save_calendar(&app.store, rows, &answered, &silent)?;
+    if failed.is_empty() {
+        batch.calendar(&cfg, &answered)?;
+    }
     Ok((all.len(), failed))
 }
 
@@ -470,10 +476,14 @@ pub fn upcoming_listing_is_untrusted(text: &str) -> bool {
 // ---------------- email ----------------
 
 pub async fn sync_email(app: &App) -> Result<usize> {
+    let generation = app.search_access.email.generation();
     let cfg = app.cfg();
     let Some(email) = cfg.sources.email.clone() else { bail!("No email account is connected.") };
-    let password = cfg.secret("email_password").ok_or_else(|| anyhow!("The saved email password is missing. Connect the account again."))?;
-    let mail = crate::mail::fetch_recent(&email.host, email.port, email.tls, &email.username, &password, 60).await?;
+    let mail = async {
+        let password = cfg.secret("email_password").ok_or_else(|| anyhow!("The saved email password is missing. Connect the account again."))?;
+        crate::mail::fetch_recent(&email.host, email.port, email.tls, &email.username, &password, 60).await
+    }.await.inspect_err(|_| app.search_access.email.failed(generation))?;
+    let mut batch = app.search_access.email.commit(generation)?;
     let mut changed = 0;
     for m in &mail {
         let body = format!("From: {}\nTo: {}\nDate: {}\n\n{}", m.from, m.to, m.date, m.text);
@@ -484,6 +494,7 @@ pub async fn sync_email(app: &App) -> Result<usize> {
         let dmarc = crate::mail::dmarc_pass(&m.auth_results, &[email.authserv_id.as_str()], &m.sender);
         app.store.set_mail_auth("email", &m.id, Some(m.sender.as_str()).filter(|s| !s.is_empty()), dmarc)?;
     }
+    batch.email(&cfg, &mail.iter().map(|m| m.id.as_str()).collect::<Vec<_>>())?;
     Ok(changed)
 }
 
@@ -754,7 +765,7 @@ pub async fn sync_due(app: &App) {
     // account in turn. Signed-out accounts aren't connected. A vault read error skips this cycle.
     for provider in crate::oauth::Provider::ALL {
         let name = if matches!(provider, crate::oauth::Provider::Google) { "google" } else { "microsoft" };
-        match crate::oauth::connected_accounts(&cfg, provider) {
+        match crate::oauth::connected_sources(app, provider) {
             Ok(accounts) => {
                 // One account that fails marks the provider; the others are still refreshed.
                 let mut outcome = Ok(());

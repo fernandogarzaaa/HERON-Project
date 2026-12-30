@@ -53,6 +53,7 @@ mod organism;
 mod evolution;
 mod self_evolution;
 mod files;
+mod library;
 mod followups;
 mod habits;
 mod inherit;
@@ -247,6 +248,7 @@ fn build(app: Arc<App>, token: String, loopback_only: bool, http: crate::oauth::
         .merge(document_reviews::routes())
         .merge(copies::routes())
         .merge(files::routes())
+        .merge(library::routes())
         .route("/files/cloud", post(cloud::handle))
         .merge(artifacts::routes())
         .merge(move_backup::routes())

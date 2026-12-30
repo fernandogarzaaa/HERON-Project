@@ -344,16 +344,34 @@ async fn search_knowledge(args: &Value, ctx: &ToolCtx) -> Result<String> {
     let source = opt_str(args, "source").filter(|s| *s != "all");
     let query = arg_str(args, "query")?.to_string();
     let limit = opt_i64(args, "limit").unwrap_or(6).clamp(1, 20) as usize;
-    let elsewhere = match source {
-        Some(crate::my_files::SOURCE) => crate::sources::NOTHING_FOUND.to_string(),
-        _ => crate::sources::search(&ctx.store, &query, source, limit)?,
-    };
-    if !matches!(source, None | Some(crate::my_files::SOURCE)) {
-        return Ok(elsewhere);
+    if !matches!(source,None|Some("mac"|"history"|"email"|"calendar"|"computer"|"about"|crate::my_files::SOURCE)){
+        anyhow::bail!("Choose an available knowledge source.");
     }
-    // A file that changed since it was indexed is read again first, which can take a moment.
+    if !matches!(source,None|Some(crate::my_files::SOURCE)){
+        if let Some(items)=crate::library::extra(ctx,&query,source,limit).await? {
+            return Ok(items);
+        }
+        if matches!(source,Some("mac"|"history")){
+            return Ok("No matching items available in this chat. Check Search across this Mac in Connections.".into());
+        }
+        return crate::sources::search(&ctx.store,&query,source,limit);
+    }
     let (store, cfg, session) = (ctx.store.clone(), ctx.cfg.clone(), ctx.session_id.clone());
-    let files = tokio::task::spawn_blocking(move || crate::my_files::search(&store, &cfg, &session, &query, limit)).await??;
+    let document_query=query.clone();
+    let files = tokio::task::spawn_blocking(move || crate::my_files::search(&store, &cfg, &session, &document_query, limit)).await??;
+    let elsewhere = if source.is_some() {
+        crate::sources::NOTHING_FOUND.to_string()
+    } else if let Some(items)=crate::library::extra(ctx,&query,None,limit).await? {
+        let mut groups=vec![items];
+        for profile in ["about","computer"] {
+            groups.push(crate::sources::search(&ctx.store,&query,Some(profile),limit)?);
+        }
+        groups.retain(|s| s!=crate::sources::NOTHING_FOUND);
+        if groups.is_empty(){crate::sources::NOTHING_FOUND.to_owned()}else{groups.join("\n---\n")}
+    } else {
+        crate::sources::search(&ctx.store,&query,None,limit)?
+    };
+    // A file that changed since it was indexed is read again first, which can take a moment.
     Ok(match files {
         None => elsewhere,
         Some(files) if elsewhere == crate::sources::NOTHING_FOUND => files,
@@ -874,8 +892,8 @@ pub fn tools() -> Vec<FnTool> {
         },
         FnTool {
             name: "search_knowledge",
-            description: "Search what the user connected in Settings › Connections: their email (recent inbox), calendar, and the files in the folders they picked (PDF, Word, slides, spreadsheets, notes). Read-only. Use it for questions like 'what did Maria say about Friday', 'when is my dentist appointment', 'what does my lease say about the deposit', or 'find my notes on the Acme project'. A passage from a file starts with a mark such as [f3]: put it right after what you take from that passage.",
-            parameters: schema(json!({"query": {"type": "string"}, "source": {"type": "string", "enum": ["all", "email", "calendar", "documents", "about", "computer"]}, "limit": {"type": "integer"}}), &["query"]),
+            description: "Search what the user connected in Settings › Connections: their email (recent inbox), calendar, and files in selected folders. When Search across this Mac is on, direct Mac chats can also find local paths and readable text (mac), plus allowed local AI sessions (history). Read-only. Use it for questions like 'what did Maria say about Friday', 'when is my dentist appointment', 'what does my lease say about the deposit', or 'find my notes on the Acme project'. A passage from a file starts with a mark such as [f3]: put it right after what you take from that passage.",
+            parameters: schema(json!({"query": {"type": "string"}, "source": {"type": "string", "enum": ["all", "email", "calendar", "documents", "mac", "history", "about", "computer"]}, "limit": {"type": "integer"}}), &["query"]),
             summary: |a| field("query")(a),
             risk: safe,
             detail: None,

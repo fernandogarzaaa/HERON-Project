@@ -55,7 +55,7 @@ pub(crate) async fn answered(app: &App, http: &ProviderHttp, account: &AccountRe
 pub(super) async fn token(app: &App, http: &ProviderHttp, account: &AccountRef) -> Result<String> {
     let lock = sync_lock(account);
     let _guard = lock.lock().await;
-    Ok(access_token_with_generation(&app.cfg(), http, account).await?.0)
+    Ok(access_token_with_generation(app, http, account).await?.0)
 }
 
 pub(super) fn header(message: &Value, name: &str) -> String {

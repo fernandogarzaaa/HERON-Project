@@ -145,9 +145,16 @@ pub(crate) fn pending(store: &Store) -> Vec<String> {
 
 pub(super) fn begin(app: &App, account: &AccountRef) -> Result<State> {
     let _guard = source_writes();
-    let record = read_record(&app.cfg(), account)?.filter(|r| r.connected())
-        .context("This account is signed out. Sign in again to refresh it.")?;
+    let cfg = app.cfg();
+    let record = read_record(&cfg, account).and_then(|record| record.filter(|r| r.connected())
+        .context("This account is signed out. Sign in again to refresh it."))
+        .inspect_err(|_| app.search_access.revoke(account))?;
     let generation = sha256_hex(record.epoch.as_bytes());
+    if super::is_listed(&cfg, account).unwrap_or(false) {
+        app.search_access.confirm(account, generation.clone());
+    } else {
+        app.search_access.revoke(account);
+    }
     let source = account.mail_source();
     let mut state = app.store.checkpoint::<State>(&source)?.filter(|s| s.generation == generation)
         .unwrap_or_else(|| State::fresh(generation));

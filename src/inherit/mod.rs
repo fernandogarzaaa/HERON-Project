@@ -24,12 +24,14 @@ mod read;
 mod redact;
 mod registry;
 pub mod route;
+mod search;
 mod sqlite;
 mod t3;
 mod windsurf;
 mod zed;
 
 pub use ingest::{run as ingest, Report as IngestReport};
+pub(crate) use search::search;
 
 use crate::config::Config;
 use crate::util::now_ts;
@@ -120,6 +122,22 @@ pub struct Detail {
     parsed: read::Parsed,
 }
 
+#[derive(Debug, Default)]
+pub(crate) struct HistorySearch {
+    pub total: usize,
+    pub limited: bool,
+    pub matches: Vec<HistoryMatch>,
+}
+
+#[derive(Debug)]
+pub(crate) struct HistoryMatch {
+    pub tool: String,
+    pub title: String,
+    pub folder: String,
+    pub excerpt: String,
+    pub last_activity: i64,
+}
+
 /// A tool in the directive, and whether its session folder is on this computer.
 #[derive(Debug, Clone, Serialize)]
 pub struct ToolStatus {
@@ -154,6 +172,30 @@ struct Listing {
 type Seen = HashMap<Stamp, Option<Listing>>;
 static SEEN: Mutex<Option<Seen>> = Mutex::new(None);
 
+#[derive(Default)]
+struct SessionIds {
+    keys: HashSet<String>,
+    transcripts: HashSet<(Format, PathBuf)>,
+}
+
+impl SessionIds {
+    fn include(&mut self, source: &Source, format: Format, key: &str, transcript: Option<&PathBuf>) -> bool {
+        if self.keys.contains(key) {
+            return false;
+        }
+        if matches!(source.id.as_str(), "cline" | "cline-db" | "muse" | "muse-index")
+            && transcript.is_some_and(|path| !self.transcripts.insert((format, path.clone())))
+        {
+            return false;
+        }
+        self.keys.insert(key.to_owned())
+    }
+}
+
+fn since(cfg: &Config, now: i64) -> i64 {
+    (now - i64::from(cfg.inherit.days) * 86_400).max(1)
+}
+
 /// Every session changed in the last `[inherit] days` days, newest first. Empty while inheritance is off.
 pub fn list(cfg: &Config) -> Result<Vec<Found>> {
     if !cfg.inherit.enabled {
@@ -163,12 +205,13 @@ pub fn list(cfg: &Config) -> Result<Vec<Found>> {
     let mut held = SEEN.lock().unwrap_or_else(|e| e.into_inner());
     let mut seen = held.take().unwrap_or_default();
     let mut still = HashMap::new();
-    let since = now - i64::from(cfg.inherit.days) * 86_400;
+    let since = since(cfg, now);
     let mut out: Vec<Found> = vec![];
-    let mut transcripts = HashSet::new();
+    let mut ids = SessionIds::default();
+    let mut scan = registry::Scan::default();
     for source in directive::load(&cfg.home)? {
         let Some(format) = source.format else { continue };
-        for file in registry::sessions(&source, format, since) {
+        for file in registry::sessions(&source, format, since, &mut scan) {
             // An open turn turns from running to interrupted with time alone, so it is read again.
             let stamp = Stamp {
                 source: source.id.clone(), label: source.name.clone(), format,
@@ -176,17 +219,15 @@ pub fn list(cfg: &Config) -> Result<Vec<Found>> {
             };
             let listing = match seen.remove(&stamp) {
                 Some(kept) if kept.as_ref().is_none_or(|item| item.found.stop != Stop::Running) => kept,
-                _ => open(&source, format, &file, now).map(|d| Listing { found: d.found, transcript: d.parsed.transcript }),
+                _ => open(&source, format, &file, now, &mut scan).map(|d| Listing { found: d.found, transcript: d.parsed.transcript }),
             };
             still.insert(stamp, listing.clone());
             // A rewound session has a second file with the same id. Files come newest first.
-            let Some(item) = listing.filter(|i| !out.iter().any(|o| o.key == i.found.key)) else { continue };
-            if matches!(source.id.as_str(), "cline" | "cline-db" | "muse" | "muse-index")
-                && item.transcript.is_some_and(|path| !transcripts.insert((format, path)))
-            {
-                continue;
+            if let Some(item) = listing {
+                if ids.include(&source, format, &item.found.key, item.transcript.as_ref()) {
+                    out.push(item.found);
+                }
             }
-            out.push(item.found);
         }
     }
     *held = Some(still);
@@ -209,11 +250,12 @@ pub fn find(cfg: &Config, key: &str) -> Result<Option<Detail>> {
         return Ok(None);
     }
     let now = now_ts();
+    let mut scan = registry::Scan::default();
     for source in directive::load(&cfg.home)?.into_iter().filter(|s| s.id == source_id) {
         let Some(format) = source.format else { continue };
         // A tool with a file for each session puts the id in its name. Gemini keeps only the first
         // eight characters of the id in the file name.
-        for file in registry::sessions(&source, format, 0).into_iter().filter(|f| {
+        for file in registry::sessions(&source, format, 0, &mut scan).into_iter().filter(|f| {
             if !f.session.is_empty() {
                 f.session == id
             } else if format == Format::Muse {
@@ -225,7 +267,7 @@ pub fn find(cfg: &Config, key: &str) -> Result<Option<Detail>> {
                 })
             }
         }) {
-            if let Some(detail) = open(&source, format, &file, now).filter(|d| d.found.key == key) {
+            if let Some(detail) = open(&source, format, &file, now, &mut scan).filter(|d| d.found.key == key) {
                 return Ok(Some(detail));
             }
         }
@@ -242,21 +284,32 @@ pub(crate) struct SessionFile {
 }
 
 /// Session files under `dir` changed since `since`. Links are not followed.
-pub(crate) fn walk(dir: &Path, source: &Source, since: i64) -> Vec<SessionFile> {
-    fn step(dir: &Path, level: usize, source: &Source, since: i64, left: &mut usize, out: &mut Vec<SessionFile>) {
-        let Ok(entries) = std::fs::read_dir(dir) else { return };
-        let mut entries: Vec<_> = entries.flatten().collect();
+pub(crate) fn walk(dir: &Path, source: &Source, since: i64, limited: &mut bool) -> Vec<SessionFile> {
+    fn step(dir: &Path, level: usize, source: &Source, since: i64, left: &mut usize, out: &mut Vec<SessionFile>, limited: &mut bool) {
+        let entries = match std::fs::read_dir(dir) {
+            Ok(entries) => entries,
+            Err(e) => {
+                *limited |= e.kind() != std::io::ErrorKind::NotFound;
+                return;
+            }
+        };
+        let mut entries: Vec<_> = entries.take(*left + 1).filter_map(|e| {
+            *limited |= e.is_err();
+            e.ok()
+        }).collect();
         // Codex's dated folders come newest first, so running out of entries drops the oldest.
         entries.sort_by_key(|e| std::cmp::Reverse(e.file_name()));
         for entry in entries {
             if *left == 0 {
+                *limited = true;
                 return;
             }
             *left -= 1;
             let Ok(kind) = entry.file_type() else { continue };
-            if kind.is_dir() && level < source.depth {
-                step(&entry.path(), level + 1, source, since, left, out);
-            } else if kind.is_file() && level == source.depth {
+            if kind.is_dir() && level < source.depth && !guard::secret(&entry.path()) {
+                step(&entry.path(), level + 1, source, since, left, out, limited);
+            } else if kind.is_file() && (level == source.depth || (source.id == "cursor" && source.depth == 4
+                && level == 3 && dir.file_name().is_some_and(|n| n == "agent-transcripts"))) {
                 let name = entry.file_name().to_string_lossy().into_owned();
                 if guard::secret(&entry.path()) {
                     continue;
@@ -274,13 +327,19 @@ pub(crate) fn walk(dir: &Path, source: &Source, since: i64) -> Vec<SessionFile> 
     }
     let mut out = vec![];
     let mut left = MAX_ENTRIES;
-    step(dir, 1, source, since, &mut left, &mut out);
+    step(dir, 1, source, since, &mut left, &mut out, limited);
     out
 }
 
 /// A file that cannot be read, or is not one of the owner's sessions, is None.
-fn open(source: &Source, format: Format, file: &SessionFile, now: i64) -> Option<Detail> {
-    let parsed = registry::read(file, format).ok()??;
+fn open(source: &Source, format: Format, file: &SessionFile, now: i64, scan: &mut registry::Scan) -> Option<Detail> {
+    let parsed = match registry::read(file, format, scan) {
+        Ok(parsed) => parsed?,
+        Err(_) => {
+            scan.limited = true;
+            return None;
+        }
+    };
     // Heron's own model calls through a CLI are not sessions the owner had.
     if Path::new(&parsed.cwd).file_name().is_some_and(|n| n.to_string_lossy().starts_with("heron-cli-")) {
         return None;

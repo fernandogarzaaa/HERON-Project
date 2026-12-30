@@ -66,6 +66,7 @@ pub mod focus;
 pub mod lake;
 pub mod levels;
 pub mod link;
+mod library;
 pub mod llm;
 pub mod login_broker;
 pub mod login_fill;

@@ -184,6 +184,22 @@ impl Store {
 
 
     /// Items of a source, newest first. `undigested_only` = not yet learned from.
+    pub(crate) fn search_references(&self, expr: &str, source: &str, references: &str, limit: usize) -> Result<Vec<KnowledgeItem>> {
+        self.knowledge_rows(
+            "SELECT k.id, k.source, k.ref, k.title, k.body, k.ts FROM knowledge_fts f JOIN knowledge k ON k.id=f.rowid
+             WHERE knowledge_fts MATCH ?1 AND k.source=?2 AND k.ref IN (SELECT value FROM json_each(?3))
+             ORDER BY bm25(knowledge_fts) LIMIT ?4",
+            &[&expr, &source, &references, &(limit as i64)],
+        )
+    }
+
+    pub(crate) fn count_references(&self, source: &str, references: &str) -> Result<usize> {
+        Ok(self.read().query_row(
+            "SELECT COUNT(*) FROM knowledge WHERE source=?1 AND ref IN (SELECT value FROM json_each(?2))",
+            params![source, references], |row| row.get(0),
+        )?)
+    }
+
     pub fn knowledge_of(&self, source: &str, undigested_only: bool, limit: usize) -> Result<Vec<KnowledgeItem>> {
         self.knowledge_rows(
             "SELECT id, source, ref, title, body, ts FROM knowledge WHERE source=?1 AND (?2=0 OR digested=0) ORDER BY ts DESC LIMIT ?3",
@@ -208,6 +224,13 @@ impl Store {
         }
     }
 
+
+    pub(crate) fn knowledge_sources(&self) -> Result<Vec<(String, usize)>> {
+        let db = self.read();
+        let mut stmt = db.prepare("SELECT source,COUNT(*) FROM knowledge GROUP BY source")?;
+        let rows = stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
 
     pub fn knowledge_count(&self, source: &str) -> i64 {
         self.read().query_row("SELECT COUNT(*) FROM knowledge WHERE source=?", [source], |r| r.get(0)).unwrap_or(0)

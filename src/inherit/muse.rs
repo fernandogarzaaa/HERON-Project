@@ -3,13 +3,14 @@
 
 use super::read::{self, s, End, Parsed};
 use super::sqlite::{self, open};
-use super::{SessionFile, Stop, TurnText, MAX_FILES};
+use super::{SessionFile, Stop, TurnText};
 use anyhow::Result;
 use serde_json::Value;
+use std::collections::HashMap;
 use std::path::Path;
 
 /// Sessions listed in `session-index.db`. The transcript itself stays in `session.jsonl`.
-pub fn sessions_db(path: &Path, since: i64) -> Result<Vec<SessionFile>> {
+pub fn sessions_db(path: &Path, since: i64, limited: &mut bool) -> Result<Vec<SessionFile>> {
     let db = open(path)?;
     if !sqlite::has_table(&db, "sessions") {
         return Ok(vec![]);
@@ -18,7 +19,7 @@ pub fn sessions_db(path: &Path, since: i64) -> Result<Vec<SessionFile>> {
     let cols: Vec<String> = rows.column_names().map(|c| c.to_string()).collect();
     let id_at = cols.iter().position(|c| c == "id" || c == "session_id").unwrap_or(0);
     let time_at = cols.iter().position(|c| c.contains("updated") || c.contains("time"));
-    let mut out = vec![];
+    let mut indexed = HashMap::new();
     let mut found = rows.query([])?;
     while let Some(row) = found.next()? {
         let id: String = row.get::<_, String>(id_at).or_else(|_| row.get::<_, i64>(id_at).map(|n| n.to_string())).unwrap_or_default();
@@ -27,46 +28,53 @@ pub fn sessions_db(path: &Path, since: i64) -> Result<Vec<SessionFile>> {
         }
         let changed = time_at.and_then(|i| row.get::<_, i64>(i).ok()).map(|n| if n > 1_000_000_000_000 { n / 1000 } else { n }).unwrap_or(0);
         if changed >= since || changed == 0 {
-            out.push(SessionFile { path: path.to_path_buf(), session: id, changed, size: changed.max(0) as u64 });
+            indexed.insert(id, changed);
         }
     }
-    out.sort_by_key(|f| std::cmp::Reverse(f.changed));
-    if since > 0 {
-        out.truncate(MAX_FILES);
-    }
-    Ok(out)
-}
-
-pub fn read_db(path: &Path, id: &str) -> Result<Option<Parsed>> {
     let root = path.parent().unwrap_or(path);
     let sessions = root.join("sessions");
-    let mut found = None;
+    let mut out = vec![];
+    if indexed.is_empty() || !super::guard::regular_dir(&sessions) {
+        return Ok(out);
+    }
     let mut stack = vec![(sessions, 0usize)];
     let mut left = super::MAX_ENTRIES;
     while let Some((dir, depth)) = stack.pop() {
-        if depth > super::guard::MAX_DEPTH || left == 0 {
-            continue;
+        if indexed.is_empty() {
+            break;
         }
-        let Ok(entries) = std::fs::read_dir(&dir) else { continue };
+        let Ok(entries) = std::fs::read_dir(&dir) else {
+            *limited = true;
+            continue;
+        };
         for entry in entries.flatten() {
             if left == 0 {
-                break;
+                *limited = true;
+                return Ok(out);
             }
             left -= 1;
             let Ok(kind) = entry.file_type() else { continue };
-            if kind.is_dir() {
-                if entry.file_name() != "subagent" && depth < super::guard::MAX_DEPTH {
+            if super::guard::secret(&entry.path()) {
+                continue;
+            }
+            if kind.is_dir() && entry.file_name() != "subagent" {
+                if depth < super::guard::MAX_DEPTH {
                     stack.push((entry.path(), depth + 1));
+                } else {
+                    *limited = true;
                 }
-            } else if kind.is_file() && entry.file_name() == "session.jsonl" && entry.path().parent().and_then(|p| p.file_name()).is_some_and(|n| n == id) {
-                found = Some(entry.path());
+            } else if kind.is_file() && entry.file_name() == "session.jsonl" {
+                let Some(id) = dir.file_name().and_then(|n| n.to_str()) else { continue };
+                let Some(changed) = indexed.remove(id) else { continue };
+                let Some((mtime, size)) = super::guard::stamp(&entry.path()) else { continue };
+                let changed = if changed == 0 { mtime } else { changed };
+                if changed >= since {
+                    out.push(SessionFile { path: entry.path(), session: id.into(), changed, size });
+                }
             }
         }
     }
-    match found {
-        Some(file) => read(&file),
-        None => Ok(None),
-    }
+    Ok(out)
 }
 
 pub fn read(path: &Path) -> Result<Option<Parsed>> {
@@ -90,6 +98,7 @@ pub fn read(path: &Path) -> Result<Option<Parsed>> {
         }
         record(&mut out, &r);
     }
+    out.partial |= lines.partial;
     Ok(Some(out))
 }
 

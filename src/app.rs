@@ -37,6 +37,7 @@ impl Drop for BackgroundLock {
 pub struct App {
     cfg: Arc<RwLock<Arc<Config>>>,
     pub store: Store,
+    pub(crate) search_access: crate::library::evidence::Access,
     pub llm: Arc<SwappableLlm>,
     pub memory: Memory,
     pub tools: Arc<ToolRegistry>,
@@ -947,7 +948,7 @@ impl App {
         let home = cfg.home.clone();
         let live = Arc::new(RwLock::new(Arc::new(cfg)));
         llm.stand_by(live.clone());
-        let app = App { cfg: live, store, llm, memory, tools: Arc::new(registry), policy, workspace, mcp_status, mcp_pending, usage: Default::default(), telegram_task: Default::default(), phone_waits: Default::default(), background: Default::default(), events: EventBus::for_process(), native_app: AtomicBool::new(false), hosted_server: AtomicBool::new(false), played: Default::default(), link: Default::default(), rings: Default::default(), rules_seen: Mutex::new(saved), config_seen, runs: Default::default(), unattended: Default::default(), idle_wake: std::sync::Arc::new(tokio::sync::Notify::new()), #[cfg(test)] test_hooks: Default::default() };
+        let app = App { cfg: live, store, search_access: Default::default(), llm, memory, tools: Arc::new(registry), policy, workspace, mcp_status, mcp_pending, usage: Default::default(), telegram_task: Default::default(), phone_waits: Default::default(), background: Default::default(), events: EventBus::for_process(), native_app: AtomicBool::new(false), hosted_server: AtomicBool::new(false), played: Default::default(), link: Default::default(), rings: Default::default(), rules_seen: Mutex::new(saved), config_seen, runs: Default::default(), unattended: Default::default(), idle_wake: std::sync::Arc::new(tokio::sync::Notify::new()), #[cfg(test)] test_hooks: Default::default() };
         app.sync_unrestricted_window()?;
         // "Look at this": the look broker asks the Mac app for a frame through this core's event bus.
         let bus = app.events.clone();
@@ -2722,6 +2723,9 @@ impl App {
         let mut idle_ticks = 0;
         loop {
             self.observer_tick().await;
+            if self.holds_background_work() && !self.paused() {
+                crate::library::refresh_due(&self);
+            }
             let idle = !self.holds_background_work() || self.paused();
             idle_ticks = if idle { idle_ticks + 1 } else { 0 };
             crate::idle::sleep_or_wake(&self.idle_wake, crate::idle::observer_wait(self.holds_background_work(), self.paused(), idle_ticks)).await;

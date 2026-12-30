@@ -250,7 +250,7 @@ pub(super) fn current_document(cfg: &Config, index: &Index, folder: &str, path: 
     Some(seen.stamp)
 }
 
-pub(super) fn available(cfg: &Config, index: &Index, hit: &super::index::Hit) -> bool {
+pub(crate) fn available(cfg: &Config, index: &Index, hit: &super::index::Hit) -> bool {
     current_document(cfg, index, &hit.folder, &hit.path).is_some_and(|stamp| index.matches_passage(hit, &stamp).unwrap_or(false))
 }
 

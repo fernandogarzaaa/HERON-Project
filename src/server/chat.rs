@@ -246,8 +246,14 @@ pub(super) fn session_busy() -> Response {
     (StatusCode::CONFLICT, Json(json!({"error": "session_busy", "message": "A reply is in progress. Stop it or wait for it to finish."}))).into_response()
 }
 
-pub(super) async fn chat(State(st): super::S, Json(body): Json<ChatBody>) -> std::result::Result<Response, super::ApiError> {
-    send_message(&st, body, Turn::Typed)
+pub(super) async fn chat(
+    State(st): super::S,
+    peer: Option<axum::Extension<ConnectInfo<std::net::SocketAddr>>>,
+    headers: HeaderMap,
+    Json(body): Json<ChatBody>,
+) -> std::result::Result<Response, super::ApiError> {
+    let native = !body.outside && super::auth::owner_at_the_computer(&st, peer.map(|p| p.0), &headers).is_ok();
+    send_message(&st, body, if native { Turn::Native } else { Turn::Typed })
 }
 
 /// A message the owner typed, here (`Turn::Typed`) or on a paired phone (`Turn::Phone`).
@@ -437,7 +443,7 @@ pub(super) fn launch_run(st: &Arc<super::ServerState>, session: Session, message
     let events = st.app.events.subscribe(None);
     let run_id = {
         let mut running = st.running.lock().unwrap();
-        if running.contains_key(&session.id) || (turn == Turn::Typed && st.app.unattended.contains(&session.id)) {
+        if running.contains_key(&session.id) || (matches!(turn, Turn::Typed | Turn::Native) && st.app.unattended.contains(&session.id)) {
             return session_busy();
         }
         super::continuation::forget(st, &session.id);
@@ -490,6 +496,7 @@ pub(super) enum RunStage {
 pub(super) enum Turn {
     /// The owner typed it, or approved the work.
     Typed,
+    Native,
     /// The owner started a job that someone else wrote (`share.rs`): its words are not the owner's.
     Borrowed,
     /// The owner typed it on a paired phone: the phone's ceiling applies, and the computer is not
@@ -518,12 +525,15 @@ pub(super) async fn run_chat(st: Arc<super::ServerState>, session: Session, mess
     let _running = st.app.runs.hold(&sid);
     // Computer use: a typed turn from a client may drive while the Mac app is connected. Dropping the
     // guard (the turn ended or was aborted) ends the session's permit.
+    let desktop = (turn == Turn::Native).then(|| (sid.clone(),st.app.clone()));
+    let turn = if turn == Turn::Native { Turn::Typed } else { turn };
     let offer = if turn != Turn::Typed { None } else { crate::computer::bridge::for_home(&st.app.cfg().home).and_then(|b| b.offer(&sid, &run_id)) };
     let stage = Arc::new(Mutex::new(RunStage::Running));
     // A panic in the turn must still free the conversation and end its stream, or every new
     // message to it is refused as busy until Heron restarts.
     let privacy = crate::model_policy::ModelPolicy::session(&st.app.store, &sid);
     let chat = run_chat_turn(st.clone(), session, message, run_id.clone(), stage.clone(), turn);
+    let chat = crate::library::chat_turn(desktop, chat);
     let finished = std::panic::AssertUnwindSafe(privacy.scope(chat)).catch_unwind().await;
     if finished.is_ok() {
         if let Some(offer) = offer {
