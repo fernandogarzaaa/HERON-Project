@@ -411,6 +411,7 @@ public struct FirstRunView: View {
                 }
                 if let error = store.error { problem(error) }
                 HStack {
+                    FeatureTourButton(model: model)
                     Spacer()
                     Button("Go to Heron") { Task { await model.finishFirstRun() } }.buttonStyle(HButtonStyle(.primary)).keyboardShortcut(.defaultAction)
                 }

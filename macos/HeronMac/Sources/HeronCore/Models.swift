@@ -1442,6 +1442,7 @@ public struct ConnectionInfo: Sendable, Equatable, Identifiable {
     public var id: String
     public var name: String
     public var connected: Bool
+    public internal(set) var connectionReported = true
     public var detail: String
 
     public init(id: String, name: String, connected: Bool, detail: String) {
@@ -1454,6 +1455,10 @@ public struct ConnectionInfo: Sendable, Equatable, Identifiable {
 
 /// `GET /api/settings` (the parts the app shows).
 public struct CoreSettings: Sendable, Equatable {
+    public enum Unreported: Sendable, Hashable {
+        case awareness, keepWorking, readRepliesAloud, agentLink, unrestricted
+    }
+    public internal(set) var unreported: Set<Unreported> = []
     public var workspace: String
     public var mode: PermissionMode
     public var ruleNotices: [RuleNotice]
@@ -1463,7 +1468,9 @@ public struct CoreSettings: Sendable, Equatable {
     /// Another connected account answers when the chosen one can't. nil from a core that can't do that.
     public var switchAccounts: Bool?
     public var connections: [ConnectionInfo]
-    public var awareness: Bool
+    public var awareness: Bool {
+        didSet { unreported.remove(.awareness) }
+    }
     public var phoneConnected: Bool
     /// `[llm] cli_model`: the model a CLI provider is asked for. Empty lets the CLI pick its own.
     public var cliModel: String
@@ -1506,7 +1513,9 @@ public struct CoreSettings: Sendable, Equatable {
     public var workFolders: [String] = []
     /// Heron may ask to run one command outside the sandbox. It asks every time.
     public var askOutsideSandbox: Bool = false
-    public var unrestricted: Bool = false
+    public var unrestricted: Bool = false {
+        didSet { unreported.remove(.unrestricted) }
+    }
     public var unrestrictedMode: UnrestrictedMode?
 
     public init(workspace: String, mode: PermissionMode, ruleNotices: [RuleNotice], allowSubscriptionUnattended: Bool, connections: [ConnectionInfo], awareness: Bool, phoneConnected: Bool,

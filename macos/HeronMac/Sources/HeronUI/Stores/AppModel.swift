@@ -186,6 +186,7 @@ public final class AppModel {
     /// True until the first bootstrap says the user is onboarded.
     public private(set) var needsFirstRun = true
     /// "Find your way around" is open.
+    var showsFeatureTour = false
     public var showsWayAround = false { didSet { if showsWayAround { preferences.sawWayAround = true } } }
     public private(set) var hasBootstrapped = false
     /// The core did not answer when the app opened, so whether setup is needed is not known yet.
@@ -1330,7 +1331,7 @@ public final class AppModel {
 
     /// Nothing else has the owner's attention, so the recap may cover the window.
     public var recapMayOpen: Bool {
-        preferences.opensRecap && hasBootstrapped && !showsSetup && !showsRiskNoticeSheet && !showsWayAround && !call.isOn && !call.isConnecting && !practice.isActive && incoming.ringing == nil
+        preferences.opensRecap && hasBootstrapped && !showsSetup && !showsRiskNoticeSheet && !showsWayAround && !showsFeatureTour && !call.isOn && !call.isConnecting && !practice.isActive && incoming.ringing == nil
             && chat.liveApproval == nil && !chat.isRunning && chat.composer.isEmpty
     }
 

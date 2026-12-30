@@ -100,6 +100,30 @@ nav [data-view="activity"]{--i:url("data:image/svg+xml,%3Csvg xmlns='http://www.
 nav [data-view="settings"]{--i:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23000' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M4 7h9M17 7h3M4 17h3M11 17h9'/%3E%3Ccircle cx='15' cy='7' r='2'/%3E%3Ccircle cx='9' cy='17' r='2'/%3E%3C/svg%3E")}
 /* looking back and setting up sit apart from the day's work */
 nav [data-view="usage"]{margin-top:12px}
+#tour-open{--i:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-linecap='round' stroke-linejoin='round' stroke-width='1.8'%3E%3Cpath d='M3 6l6-3 6 3 6-3v15l-6 3-6-3-6 3zM9 3v15m6-12v15'/%3E%3C/svg%3E")}
+#feature-tour .in{overflow-wrap:anywhere}
+#feature-tour button{min-height:42px}
+#feature-tour .tour-topic{display:flex;align-items:center;justify-content:space-between;gap:8px;text-align:left;background:none;color:var(--ink);font:500 15px var(--sans);padding:7px 2px;border:0;border-bottom:1px solid var(--line)}
+#feature-tour .tour-topic::after{content:"›";color:var(--slate);font-size:20px}
+#feature-tour .tour-topic:hover{color:var(--slate)}
+.tour-index{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:0 24px}
+#feature-tour .tour-top{display:flex;align-items:center;justify-content:space-between;gap:12px;color:var(--ink2);font-weight:500}
+#feature-tour h2{margin:8px 0;font-family:var(--serif);font-size:27px;line-height:1.18}
+#feature-tour h2:focus{outline:none}
+#feature-tour .tour-choice{padding:16px;border-radius:10px;background:var(--raised);margin:16px 0}
+#feature-tour .tour-choice h3{margin:0 0 6px}
+#feature-tour p{margin:6px 0 12px;max-width:62ch}
+#feature-tour p:last-child{margin-bottom:0}
+#feature-tour .tour-current{font-size:14px;font-weight:600;color:var(--slate)}
+#feature-tour progress{height:6px;display:block;width:100%;margin:10px 0 16px;accent-color:var(--slate)}
+#feature-tour .foot{display:flex;justify-content:flex-end;gap:8px;flex-wrap:wrap}
+#feature-tour .foot button:first-child:not(:only-child){margin-right:auto}
+@media(max-width:540px){
+  .tour-index{grid-template-columns:minmax(0,1fr)}
+  #feature-tour .in{padding:14px 16px 18px}
+  #feature-tour .tour-top{font-size:14px}
+  #feature-tour .foot button{min-height:44px}
+}
 .count{margin-left:auto;font-size:12.5px;font-weight:500;color:var(--ink2);font-variant-numeric:tabular-nums}
 #wait-n{font-weight:600;background:var(--talon-soft);color:var(--talon-ink);border-radius:9px;padding:0 7px;line-height:18px}
 .rail .rail-h{margin:0;font:600 12.5px/1 var(--sans);color:var(--muted);padding:14px 10px 6px}
@@ -677,6 +701,7 @@ td,.meta,.note,#hint,.usage{font-variant-numeric:tabular-nums}
     <button data-view="usage">Usage</button>
     <button data-view="activity">Activity log</button>
     <button data-view="settings">Settings</button>
+    <button id="tour-open" aria-haspopup="dialog">Feature tour</button>
   </nav>
   <p class="rail-h" id="recent-h">Recent conversations</p>
   <div class="sessions" id="sessions" role="group" aria-labelledby="recent-h"></div>
@@ -878,7 +903,8 @@ td,.meta,.note,#hint,.usage{font-variant-numeric:tabular-nums}
 
   <section class="view page" id="v-onboarding" hidden><div class="col">
     <h2>Help <bdi data-assistant>Heron</bdi> get to know you</h2>
-    <p>The more <bdi data-assistant>Heron</bdi> knows about you and your world, the more it can do without being told. Everything you connect is read-only and is indexed on this computer. When a request needs it, <bdi data-assistant>Heron</bdi> looks things up there, and what it finds goes to your AI model with the conversation. “Learn from it” also sends excerpts so <bdi data-assistant>Heron</bdi> can remember lasting facts.</p>
+    <p>Choose the sources you want <bdi data-assistant>Heron</bdi> to use. The index stays on this computer. When you ask, relevant passages can go to your AI model with the conversation. “Learn from it” can also send excerpts for memory suggestions.</p>
+    <button class="btn quiet" id="intro-tour" aria-haspopup="dialog">Take the feature tour</button>
     <ol class="steps">
       <li id="ob-model"><h3>Connect an AI model</h3><p id="ob-model-st"></p><div class="row" id="ob-model-row" style="display:flex;gap:8px;flex-wrap:wrap"></div></li>
       <li id="ob-about"><h3>Tell <bdi data-assistant>Heron</bdi> about yourself</h3><p>A few sentences are enough. You can change or remove any of it later under Memory.</p>
@@ -1052,7 +1078,8 @@ td,.meta,.note,#hint,.usage{font-variant-numeric:tabular-nums}
 
   <section class="view page" id="v-settings" hidden><div class="col">
     <h2>Settings</h2>
-    <p>Heron runs on this computer. What leaves it is what you send to the AI model you choose here and, when Heron looks something up on the web, the search words and the addresses of the pages it reads. Web lookups can be turned off under Abilities.</p>
+    <p>Heron runs on this computer. Your AI provider can receive requests and relevant context. Apps and web searches can receive details needed for a lookup. Turn off web lookups under Abilities.</p>
+    <button class="btn quiet" id="settings-tour" aria-haspopup="dialog">Feature tour</button>
     <div class="jump" id="set-jump" role="group" aria-label="Jump to a section"><button data-to="model">AI model</button><button data-to="persona">Personality</button><button data-to="mode">Permissions</button><button data-to="tools">Abilities</button><button data-to="apps">Apps</button><button data-to="phone">Phone</button><button data-to="memory">Memory and files</button></div>
     <form id="settings">
       <section class="sec" id="set-model">
@@ -1122,6 +1149,7 @@ td,.meta,.note,#hint,.usage{font-variant-numeric:tabular-nums}
     </form>
   </div></section>
 
+  <dialog class="sheet" id="feature-tour" aria-labelledby="tour-title"></dialog>
   <dialog class="sheet" id="sheet" aria-labelledby="sheet-h"><div class="in" id="sheet-in"></div></dialog>
 
   <div class="composer" id="composer">
@@ -2071,7 +2099,7 @@ function grow() { input.style.height = 'auto'; input.style.height = Math.min(inp
 $('#send').onsubmit = e => { e.preventDefault(); if (openingChat || preparingChat || readOnly) return; if (busy) return stop(); const t = input.value.trim(); if (!t && !shares.length) return; input.value = ''; grow(); send(t, takeShares()); };
 input.addEventListener('keydown', e => { if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) { e.preventDefault(); if (busy && team && (input.value.trim() || shares.length)) tellTeam(); else if (busy && !team) add('now'); else if (!busy) $('#send').requestSubmit(); } });
 input.addEventListener('input', () => { grow(); offerAdd(); });
-document.addEventListener('keydown', e => { if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'n' && !e.shiftKey) { e.preventDefault(); startNew(); } if (e.key === 'Escape') { if (document.body.classList.contains('nav-open')) document.body.classList.remove('nav-open'); else if (busy) stop(); } });
+document.addEventListener('keydown', e => { if ($('#feature-tour').open) return; if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'n' && !e.shiftKey) { e.preventDefault(); startNew(); } if (e.key === 'Escape') { if (document.body.classList.contains('nav-open')) document.body.classList.remove('nav-open'); else if (busy) stop(); } });
 $('#new').onclick = startNew;
 $('#menu').onclick = () => document.body.classList.toggle('nav-open');
 new MutationObserver(() => $('#menu').setAttribute('aria-expanded', document.body.classList.contains('nav-open'))).observe(document.body, { attributes: true, attributeFilter: ['class'] });
@@ -2143,7 +2171,7 @@ function show(name) {
 // Keeps the gliding marker on the open page, also when a count or a new font size moves the rows.
 function marker() { const b = $('nav [aria-current]'), n = $('nav'); if (b) { n.style.setProperty('--y', b.offsetTop + 'px'); n.style.setProperty('--h', b.offsetHeight + 'px'); } }
 new ResizeObserver(marker).observe($('nav')); new MutationObserver(marker).observe($('nav'), { subtree: true, attributeFilter: ['aria-current', 'hidden'] });
-document.querySelector('nav').onclick = e => { const b = e.target.closest('button'); if (b) show(b.dataset.view); };
+document.querySelector('nav').onclick = e => { const b = e.target.closest('button'); if (b?.dataset.view) show(b.dataset.view); };
 const row = (body, meta, onDelete, delLabel) => { const li = el('li'); const b = el('div', 'body'); typeof body === 'string' ? b.append(body) : b.append(...body); if (meta) b.append(el('span', 'meta', meta)); li.append(b); if (onDelete) { const x = el('button', 'x', delLabel || 'Remove'); x.onclick = onDelete; li.append(x); } return li; };
 const blank = (list, text) => { const li = el('li', 'blank', text); list.append(li); };
 
@@ -3467,6 +3495,116 @@ $('#u-money').onsubmit = async e => { e.preventDefault(); const err = $('#u-mone
 let apps = [], pluginList = null, sheetTurn = 0;
 const plural = (n, one, many) => `${n} ${n === 1 ? one : many || one + 's'}`;
 const button = (text, quiet, fn) => { const b = el('button', 'btn' + (quiet ? ' quiet' : ''), text); b.type = 'button'; b.onclick = fn; return b; };
+function featureTopics() {
+  const name = assistantName();
+  const mode = state.unrestricted ? 'Unrestricted' : ({ readonly: 'Read only', ask: 'Ask first', auto: 'Auto', yolo: 'Don’t ask' })[state.mode];
+  return [
+    { goal: 'Ask a question', view: 'chat', place: 'Conversation',
+      why: 'Ask ' + name + ' to summarize a note or turn an idea into a plan.',
+      choice: 'Paste just the text you need. You can leave every file and mail source disconnected. Your chosen model receives what you send and the relevant conversation.' },
+    { goal: 'Decide when to ask', view: 'chat', place: 'Conversation',
+      why: 'Use the mode buttons above a conversation to decide how much ' + name + ' can do on your behalf.',
+      choice: 'Choose Read only to research without making changes. Choose Ask first to review changes and commands. Auto and Don’t ask allow more actions. Keep Unrestricted off to retain sandbox protections.',
+      status: 'Last known mode · ' + (mode || 'Unknown') },
+    { goal: 'Choose a model', view: 'settings', place: 'Settings',
+      why: 'Pick the account and AI model that will receive your requests. You use your own provider account. Heron includes no AI credits.',
+      choice: 'In AI model, review the provider and account. Leave account switching off if you want to keep the work with that account.' },
+    { goal: 'Control spending', view: 'usage', place: 'Usage',
+      why: 'Check model usage and set a daily or monthly spending limit for paid API calls.',
+      choice: 'Enter a dollar limit before assigning recurring work. Estimates may miss calls with unknown prices. Spending limits exclude subscriptions and models running on this computer.' },
+    { goal: 'Find a document', view: 'onboarding', place: 'Getting to know you',
+      why: 'Use Your files to find answers in a folder you choose. Check the source passages behind the answer.',
+      choice: 'The index stays on this computer. Your model can receive matching passages. Remove a folder to stop using it. This Mac saves a separate system profile.' },
+    { goal: 'Use work apps', view: 'plugins', place: 'Plugins',
+      why: 'Connect a service to look up documents, customer records or developer guides.',
+      choice: 'Check the service address before signing in. Keep automatic lookups off to review each request. Services see what you send them. Disconnect any app you no longer need.' },
+    { goal: 'Prepare for a meeting', view: 'onboarding', place: 'Getting to know you',
+      why: 'Use a connected calendar to look up appointments or find mail about a meeting.',
+      choice: 'Connect just the sources you need. Relevant details can reach your AI model. Leave mail and calendars disconnected to provide the details yourself.' },
+    { goal: 'Track a promise', view: 'followups', place: 'Follow-ups',
+      why: 'See who is waiting for a reply or what you promised to do.',
+      choice: 'Enable mail review in Follow-ups only if you want correspondence checked for commitments. Relevant text can go to your model. Turn it off to stop new checks.' },
+    { goal: 'Spot a renewal', view: 'bills', place: 'Bills',
+      why: 'Find recurring bills and renewal dates in connected mail.',
+      choice: 'Leave this check off to keep financial details out of automatic reviews. If you enable it, lines about money can reach your model. Verify each amount in the original message.' },
+    { goal: 'Review memories', view: 'memory', place: 'Memory',
+      why: 'Review the facts ' + name + ' might use in future answers.',
+      choice: 'Check proposed memories before you confirm them. Edit or forget incorrect details. Forgetting a fact leaves earlier conversations in place.' },
+    { goal: 'Understand suggestions', view: 'awareness', place: 'Awareness',
+      why: 'Decide whether to use recent changes in your working folder and which tasks to suggest.',
+      choice: 'Turn off Awareness to stop using new folder activity. Review suggestions separately. Selected information can go to your model and incur charges.' },
+    { goal: 'Set a reminder', view: 'reminders', place: 'Reminders',
+      why: 'Schedule a briefing or ask for a reminder when something changes.',
+      choice: 'Set the time and check the instructions before enabling a reminder. Recurring work can use your model account while you are away. Keep it off or remove it to stop future runs.' },
+    { goal: 'Give a team a task', view: 'agents', place: 'Agents',
+      why: 'Give an agent its own role or bring a team together to compare ideas.',
+      choice: 'Use a single conversation for simple requests. Team members can share details of the work. Check each agent’s provider and permissions before adding it.' },
+    { goal: 'Verify what happened', view: 'activity', place: 'Activity log',
+      why: 'Check what ran, what changed and which actions were refused.',
+      choice: 'Review an entry before allowing similar work in the future. Keep personal details out of any records you share.' }
+  ];
+}
+
+function openFeatureTour() {
+  const dialog = $('#feature-tour');
+  if (dialog.open) return;
+  const topics = featureTopics();
+  function draw(index) {
+    const item = topics[index], box = el('div', 'in'), top = el('div', 'tour-top');
+    const action = (text, quiet, fn) => button(text, quiet, () => {
+      if (dialog.open && dialog.lastElementChild === box) fn();
+    });
+    const close = () => dialog.close();
+    top.append(el('span', '', item ? 'Step ' + (index + 1) + ' of ' + topics.length : 'Feature tour'),
+      action(item ? 'Skip tour' : 'Close', true, close));
+    const title = el('h2', '', item ? item.goal : 'What can ' + assistantName() + ' do?');
+    title.id = 'tour-title';
+    title.tabIndex = -1;
+    box.append(top);
+    if (item) {
+      const progress = el('progress');
+      progress.max = topics.length;
+      progress.value = index + 1;
+      progress.setAttribute('aria-hidden', 'true');
+      box.append(progress, title, el('p', '', item.why));
+      const choice = el('div', 'tour-choice');
+      choice.append(el('h3', '', 'Your choice'), el('p', '', item.choice));
+      if (item.status) choice.append(el('p', 'tour-current', item.status));
+      const visit = action('Open ' + item.place, true, () => {
+        close();
+        const target = $('#v-' + item.view);
+        if (target.hidden) show(item.view);
+        document.body.classList.remove('nav-open');
+        if (item.view === 'chat') input.focus();
+        else { target.tabIndex = -1; target.focus(); }
+      });
+      visit.className += ' tour-open';
+      const foot = el('div', 'foot');
+      foot.append(action('All topics', true, () => draw()));
+      if (index) foot.append(action('Back', true, () => draw(index - 1)));
+      foot.append(index + 1 < topics.length ? action('Next', false, () => draw(index + 1)) : action('Done', false, close));
+      box.append(choice, visit, foot);
+    } else {
+      box.append(title, el('p', 'lead', 'Pick a goal or take the tour in order. Browsing does not change any settings.'),
+        action('Start tour', false, () => draw(0)), el('h3', '', 'Choose a goal'));
+      const list = el('div', 'tour-index');
+      topics.forEach((step, i) => {
+        const topic = action(step.goal, true, () => draw(i));
+        topic.className = 'tour-topic';
+        list.append(topic);
+      });
+      box.append(list);
+    }
+    dialog.replaceChildren(box);
+    if (!dialog.open) dialog.showModal();
+    dialog.scrollTop = 0;
+    title.focus({ preventScroll: true });
+  }
+  dialog.onclose = () => { if (!dialog.open) dialog.replaceChildren(); };
+  draw();
+}
+for (const entry of ['#tour-open', '#intro-tour', '#settings-tour']) $(entry).onclick = openFeatureTour;
+
 const appStates = { connected: ['Connected', 'now'], off: ['Switched off', ''], sign_in: ['Sign in again', 'due'] };
 
 async function loadPlugins() {

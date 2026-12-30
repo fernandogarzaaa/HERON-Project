@@ -665,10 +665,11 @@ public enum CoreWire {
         let d = try decode(DTO.self, data)
         struct Awareness: Decodable { var enabled: Bool }
         struct Telegram: Decodable { var paired: Bool }
+        let awarenessEnabled = awareness.flatMap { try? decode(Awareness.self, $0).enabled }
         var settings = CoreSettings(workspace: d.workspace, mode: try mode(d.mode), ruleNotices: d.ruleNotices.map { RuleNotice(rule: $0.rule, notice: $0.notice) },
                             allowSubscriptionUnattended: d.allowUnattendedSubscription,
                             connections: sources.map(connections) ?? [],
-                            awareness: (try? awareness.map { try decode(Awareness.self, $0).enabled }) ?? false,
+                            awareness: awarenessEnabled ?? false,
                             phoneConnected: (try? telegram.map { try decode(Telegram.self, $0).paired }) ?? false,
                             cliModel: d.cliModel ?? "",
                             egress: d.egress ?? "allowlist", egressAllow: d.egressAllow ?? [], denyLocalPorts: d.denyLocalPorts ?? [],
@@ -686,6 +687,11 @@ public enum CoreWire {
         settings.askOutsideSandbox = d.askOutsideSandbox ?? false
         settings.unrestrictedMode = status(d.unrestrictedMode, legacy: d.unrestricted, until: d.unrestrictedUntil)
         settings.unrestricted = settings.unrestrictedMode?.active ?? d.unrestricted ?? false
+        if awarenessEnabled == nil { settings.unreported.insert(.awareness) }
+        if d.keepWorking == nil { settings.unreported.insert(.keepWorking) }
+        if d.readRepliesAloud == nil { settings.unreported.insert(.readRepliesAloud) }
+        if d.agentLink == nil { settings.unreported.insert(.agentLink) }
+        if d.unrestricted == nil && d.unrestrictedMode == nil { settings.unreported.insert(.unrestricted) }
         return settings
     }
 
@@ -746,10 +752,13 @@ public enum CoreWire {
         func row(_ key: String, _ name: String, own: (connected: String, indexed: String)? = nil,
                  detail: (([String: Any]) -> String)? = nil) -> ConnectionInfo? {
             guard let entry = object[key] as? [String: Any] else { return nil }
-            let connected = own.flatMap { entry[$0.connected] as? Bool } ?? entry["connected"] as? Bool ?? false
+            let reported = own.flatMap { entry[$0.connected] as? Bool } ?? entry["connected"] as? Bool
+            let connected = reported ?? false
             let indexed = own.flatMap { entry[$0.indexed] as? Int } ?? entry["indexed"] as? Int ?? 0
             let text = connected ? (detail?(entry) ?? "\(countPhrase(indexed, "item")) indexed") : "Not connected"
-            return ConnectionInfo(id: key, name: name, connected: connected, detail: text)
+            var row = ConnectionInfo(id: key, name: name, connected: connected, detail: text)
+            row.connectionReported = own.map { entry[$0.connected] is Bool } ?? (reported != nil)
+            return row
         }
         return [
             row("calendar", "Calendar link", own: ("ics_connected", "ics_indexed")),

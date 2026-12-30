@@ -59,7 +59,7 @@ struct SettingsTabContent: View {
 }
 
 enum SettingsMainAction {
-    case setup, sessions, questions
+    case setup, sessions, questions, tour(Destination)
 
     @MainActor
     func perform(on model: AppModel, existing: @MainActor () -> NSWindow? = {
@@ -70,6 +70,13 @@ enum SettingsMainAction {
             Task { await model.runSetupAgain() }
         case .sessions:
             model.go(.sessions)
+        case .tour(let page):
+            if model.showsSetup {
+                guard model.firstRun.step == .next else { return }
+                Task { await model.finishFirstRun(opening: page) }
+            } else {
+                model.go(page)
+            }
         case .questions:
             model.chat.startNewConversation()
             model.chat.selectMainAgent()
@@ -91,6 +98,11 @@ private struct GeneralTab: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: Spacing.s5) {
+            HStack(spacing: Spacing.s3) {
+                FeatureTourButton(model: model)
+                Text("Find out what to turn on or leave off for the way you work.")
+                    .font(HeronFont.callout).foregroundStyle(theme.ink2)
+            }
             group("Working folder") {
                 HStack {
                     Text(model.settings.settings?.workspace ?? model.state?.workspace ?? "~/Work").font(HeronFont.mono).foregroundStyle(theme.ink)

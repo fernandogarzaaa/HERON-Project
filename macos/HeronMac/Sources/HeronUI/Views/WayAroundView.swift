@@ -6,6 +6,7 @@ struct WayAroundView: View {
     let agentName: String
     let onStart: () -> Void
     let onClose: () -> Void
+    var onTour: (() -> Void)?
     @Environment(\.heronTheme) private var theme
 
     static func about(_ page: Destination, agentName: String = "Heron") -> String? {
@@ -20,6 +21,9 @@ struct WayAroundView: View {
         case .followUps: "Who owes you an answer, and what you promised"
         case .bills: "Subscriptions and bills found in your mail, once you turn it on"
         case .agents: "More bots besides \(agentName), each with a job of its own"
+        case .sessions: "Resume earlier work from AI tools you choose"
+        case .practice: "Rehearse a conversation with \(agentName) and review your answers"
+        case .debugger: "Inspect the steps behind an answer and compare saved runs"
         case .plugins: "Apps such as Notion and GitHub, and ready-made ways of working"
         default: nil
         }
@@ -32,24 +36,31 @@ struct WayAroundView: View {
                 way("text.cursor", "Type", "Write in the box on Today or at the bottom of Chat, and press Return. ⌘N starts a new conversation.")
                 way("mic", "Talk", "Press Talk beside the box, or \(TalkHotKey.label) from any app. Press it again to stop.")
                 way("phone", "Call", "Press Call in Chat, or ⇧⌘C, for a spoken conversation with \(agentName) on screen.")
-                way("hand.raised", "Say yes or no", "\(agentName) asks before it changes or sends something. Gold always means it is waiting for you.")
+                way("hand.raised", "Say yes or no", "Review requests from \(agentName) in the Inbox. Your permissions determine which actions need a yes.")
             }
             SectionLabel("In the sidebar")
-            RowGroup {
-                ForEach(Destination.allCases.filter { Self.about($0) != nil }) { page in
-                    if page != .today { RowDivider() }
-                    HStack(spacing: Spacing.s3) {
-                        Image(systemName: page.symbol).foregroundStyle(theme.accent).frame(width: 22)
-                        Text(page.title).font(HeronFont.body.weight(.semibold)).foregroundStyle(theme.ink).frame(width: 84, alignment: .leading)
-                        Text(Self.about(page, agentName: agentName) ?? "").font(HeronFont.callout).foregroundStyle(theme.ink2)
-                        Spacer(minLength: 0)
+            HScroll(maxHeight: 300) {
+                RowGroup {
+                    ForEach(Destination.allCases.filter { Self.about($0) != nil }) { page in
+                        if page != .today { RowDivider() }
+                        HStack(spacing: Spacing.s3) {
+                            Image(systemName: page.symbol).foregroundStyle(theme.accent).frame(width: 22)
+                            Text(page.title).font(HeronFont.body.weight(.semibold)).foregroundStyle(theme.ink).frame(width: 84, alignment: .leading)
+                            Text(Self.about(page, agentName: agentName) ?? "").font(HeronFont.callout).foregroundStyle(theme.ink2)
+                            Spacer(minLength: 0)
+                        }
+                        .padding(.horizontal, Spacing.s4).padding(.vertical, 7)
+                        .accessibilityElement(children: .combine)
                     }
-                    .padding(.horizontal, Spacing.s4).padding(.vertical, 7)
-                    .accessibilityElement(children: .combine)
                 }
             }
             HStack {
-                Text("You can open this again from the Help menu.").font(HeronFont.callout).foregroundStyle(theme.ink3)
+                if let onTour {
+                    Button(action: onTour) { Label("Feature tour", systemImage: "map") }
+                        .buttonStyle(HButtonStyle(.secondary))
+                } else {
+                    Text("Open this again from Help.").font(HeronFont.callout).foregroundStyle(theme.ink3)
+                }
                 Spacer()
                 Button("Close", action: onClose).buttonStyle(HButtonStyle(.secondary)).keyboardShortcut(.cancelAction)
                 Button("Start a conversation", action: onStart).buttonStyle(HButtonStyle(.primary)).keyboardShortcut(.defaultAction)

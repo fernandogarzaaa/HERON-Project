@@ -384,6 +384,21 @@ final class CallTests: XCTestCase {
         XCTAssertNil(try CoreWire.voicePacks(Data(#"{"available":true,"packs":[],"missing":0,"bytes":0,"job":null}"#.utf8)).download)
     }
 
+    func testTourLinksWaitUntilAFullSizeCallIsMinimized() async throws {
+        let phone = try await phone()
+        let model = phone.model
+        await model.startCall()
+        defer { model.call.hangUp() }
+        XCTAssertTrue(model.call.isOn)
+        model.firstRun.step = .next
+        let link = TourLink.page(.sessions)
+        model.call.isMinimized = false
+        XCTAssertNotNil(link.unavailableReason(in: model))
+        XCTAssertNil(TourLink.settings(.connections).unavailableReason(in: model))
+        model.call.isMinimized = true
+        XCTAssertNil(link.unavailableReason(in: model))
+    }
+
     func testMinimizingTheCallKeepsTheChosenAppearance() async throws {
         let phone = try await phone()
         let model = phone.model

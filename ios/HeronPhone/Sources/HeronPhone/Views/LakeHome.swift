@@ -519,7 +519,7 @@ struct LakeHome: View {
     @ViewBuilder private func pageSheet(_ page: Page) -> some View {
         switch page {
         case .conversation: ConversationView(model: model, drafts: drafts)
-        case .settings: SettingsView(model: model, cards: cards, read: read)
+        case .settings: SettingsView(model: model, cards: cards, read: read) { self.page = $0 }
         case .pages: PagesView(model: model, read: read)
         case .sessions: InheritView(model: model, read: read)
         case .jobs:

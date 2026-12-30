@@ -81,6 +81,7 @@ struct MainView: View {
     @Environment(\.openSettings) private var openSettings
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var showsLearnMore = false
+    @State private var tourAfterGuide = false
 
     var body: some View {
         NavigationSplitView {
@@ -124,10 +125,17 @@ struct MainView: View {
         }
         .sheet(isPresented: $model.showsRiskNoticeSheet) { riskNoticeSheet }
         .opinionSheet(model)
-        .sheet(isPresented: $model.showsWayAround) {
+        .sheet(isPresented: $model.showsWayAround, onDismiss: {
+            defer { tourAfterGuide = false }
+            if tourAfterGuide && model.canShowHelp { model.showsFeatureTour = true }
+        }) {
             WayAroundView(agentName: model.agentName, onStart: { model.showsWayAround = false; model.newConversation() },
-                          onClose: { model.showsWayAround = false })
+                          onClose: { model.showsWayAround = false }, onTour: {
+                              tourAfterGuide = true
+                              model.showsWayAround = false
+                          })
         }
+        .modifier(FeatureTourSheet(model: model, showing: $model.showsFeatureTour))
         // A question that waits for an answer is never kept behind the tour.
         .onChange(of: model.chat.liveApproval != nil) { _, asks in if asks { model.showsWayAround = false } }
         .onChange(of: model.chat.needsRiskNotice) { _, needs in
@@ -616,7 +624,8 @@ public struct HeronCommands: Commands {
             Button("New Conversation") { model.newConversation() }.keyboardShortcut("n", modifiers: .command).disabled(model.practice.isActive)
         }
         CommandGroup(before: .help) {
-            Button("Find Your Way Around") { model.showsWayAround = true }.disabled(model.showsSetup || model.practice.isActive)
+            Button("Find Your Way Around") { model.showsWayAround = true }.disabled(!model.canShowHelp)
+            Button("Feature Tour…") { model.showsFeatureTour = true }.disabled(!model.canShowHelp)
         }
         CommandMenu("Go") {
             ForEach(Destination.allCases) { d in
