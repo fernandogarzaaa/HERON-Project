@@ -3301,3 +3301,91 @@ test('synced Mac data is visible without claiming an individual mailbox or calen
   assert.equal(sent('POST /sources/calendar/learn').length, 1);
   assert.equal(sent('POST /sources/email/learn').length, 0);
 });
+
+test('reopening the tour after a failed source load requests focus on return and after retry', async () => {
+  const routes = { 'GET /sources': { error: 'Offline' } };
+  const { get, requests } = await openApp(routes);
+  const before = requests().length;
+  const tour = get('feature-tour'), setup = get('v-onboarding'), sources = get('ob-sources');
+  get('tour-open').onclick();
+  tour.button('Find a document').onclick();
+  tour.querySelector('.tour-open').onclick();
+  await settle();
+  assert.equal(setup.hidden, false);
+  assert.equal(setup.focused, true);
+  assert.ok(sources.querySelector('.fail'));
+
+  setup.focused = false;
+  get('intro-tour').onclick();
+  tour.button('Prepare for a meeting').onclick();
+  assert.equal(tour.querySelector('h2').focused, true);
+  tour.querySelector('.tour-open').onclick();
+  await settle();
+  assert.equal(tour.open, false);
+  assert.equal(setup.focused, true);
+  assert.deepEqual(requests().slice(before), ['GET /sources']);
+
+  routes['GET /sources'] = { about: {}, computer: { connected: false }, documents: { connected: false },
+    calendar: { ics_connected: false }, email: { imap_connected: false } };
+  const retry = sources.button('Retry');
+  const targets = [setup, get('intro-tour'), get('ob-world'), sources];
+  for (const node of targets) node.focused = false;
+  retry.focus();
+  await retry.onclick();
+  assert.equal(setup.hidden, false);
+  assert.ok(!sources.querySelector('.fail'));
+  assert.ok(!sources.querySelectorAll('button').includes(retry));
+  assert.ok(sources.querySelector('input'));
+  assert.deepEqual(requests().slice(before), ['GET /sources', 'GET /sources']);
+  const requestedFocus = node => node instanceof Element && !node.hidden && (node.focused || node.children.some(requestedFocus));
+  assert.ok(targets.some(requestedFocus),
+    'Retry was removed without requesting focus on a surviving setup control');
+});
+
+test('reopening the tour during a source load keeps the new topic in front until an explicit visit', async () => {
+  let finish, popups = 0;
+  const app = { id: 'manual', name: 'Manuals', category: 'Work', about: 'Find guides',
+    sign_in: 'browser', url: 'https://manual.example/tools', state: 'not_added' };
+  const { get, requests } = await openApp({
+    'GET /sources': () => new Promise(resolve => { finish = resolve; }),
+    'GET /apps': { apps: [app], vault: true },
+    'GET /plugins': { installed: [], offered: [] },
+  }, { open() { popups++; return null; } });
+  const before = requests().length;
+  const tour = get('feature-tour'), setup = get('v-onboarding'), plugins = get('v-plugins');
+  get('tour-open').onclick();
+  tour.button('Prepare for a meeting').onclick();
+  assert.deepEqual(requests().slice(before), []);
+  tour.querySelector('.tour-open').onclick();
+  await settle();
+  assert.equal(setup.hidden, false);
+  assert.equal(setup.focused, true);
+  setup.focused = false;
+  get('intro-tour').onclick();
+  tour.button('Use work apps').onclick();
+  const title = tour.querySelector('h2').textContent;
+  assert.equal(tour.querySelector('h2').focused, true);
+  finish({ about: {}, has_model: true, model: 'Fixture', computer: { connected: false },
+    documents: { connected: false }, calendar: { ics_connected: false }, email: { imap_connected: true, imap_indexed: 1 } });
+  await settle();
+  assert.equal(get('ob-sources').button('Learn from all connected mail').disabled, false);
+  assert.equal(tour.open, true);
+  assert.equal(tour.querySelector('h2').textContent, title);
+  assert.equal(setup.focused, false);
+  assert.equal(plugins.hidden, true);
+  assert.deepEqual(requests().slice(before), ['GET /sources']);
+
+  tour.querySelector('.tour-open').onclick();
+  await settle();
+  assert.equal(tour.open, false);
+  assert.equal(tour.childElementCount, 0);
+  assert.equal(plugins.hidden, false);
+  assert.equal(plugins.focused, true);
+  assert.ok(!get('sheet').open);
+  get('p-apps').button('Connect').onclick();
+  await settle();
+  assert.equal(get('sheet').open, true);
+  assert.equal(get('sheet-in').button('Close').focused, true);
+  assert.equal(popups, 0);
+  assert.deepEqual(requests().slice(before).sort(), ['GET /apps', 'GET /plugins', 'GET /sources']);
+});
