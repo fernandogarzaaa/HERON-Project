@@ -2026,9 +2026,10 @@ $('#modes').onclick = e => {
 };
 
 // ----- views -----
-const loaders = { jobs: loadJobs, agents: loadAgents, office: loadOffice, calls: loadCalls, followups: loadFollowUps, bills: loadBills, onboarding: loadOnboarding, awareness: loadAwareness, memory: loadMemory, tasks: loadTasks, reminders: loadReminders, activity: loadActivity, settings: loadSettings, plugins: loadPlugins, usage: loadUsage };
+const loaders = { jobs: loadJobs, agents: loadAgents, office: loadOffice, calls: loadCalls, followups: loadFollowUps, bills: loadBills, onboarding: loadOnboarding, awareness: loadAwareness, memory: openMemory, tasks: loadTasks, reminders: loadReminders, activity: loadActivity, settings: loadSettings, plugins: loadPlugins, usage: loadUsage };
 function show(name) {
   if (name !== 'office') closeOffice();
+  if (name !== 'memory') closeMemory();
   document.querySelectorAll('.view').forEach(v => v.hidden = v.id !== 'v-' + name);
   const section = name === 'chat' && team ? 'agents' : name;
   const order = [...document.querySelectorAll('nav button')], was = order.findIndex(b => b.getAttribute('aria-current')), to = order.findIndex(b => b.dataset.view === section);
@@ -2990,8 +2991,31 @@ function reviewMemory(item) {
   s.end();
   s.foot.lastElementChild.focus();
 }
-let memoryRevision = 0, memoryExpiry;
+let memoryRevision = 0, memoryExpiry, memoryStream;
+async function openMemory() {
+  if (document.hidden) return;
+  if (memoryStream) return loadMemory();
+  const ctl = memoryStream = new AbortController();
+  const refresh = () => loadMemory().catch(e => { if (!ctl.signal.aborted) alert(e.message); });
+  listenPage(ctl.signal, refresh, ev => {
+    if (ev.type === 'memory_changed' || ev.type === 'resync') refresh();
+  });
+}
+function closeMemory() {
+  if (!memoryStream) return;
+  memoryStream.abort();
+  memoryStream = null;
+  clearTimeout(memTimer);
+  clearTimeout(memoryExpiry);
+  memoryRevision++;
+  $('#mem-list').replaceChildren();
+}
+document.addEventListener('visibilitychange', () => {
+  if (document.hidden) closeMemory();
+  else if (!$('#v-memory').hidden) openMemory();
+});
 async function loadMemory() {
+  if (!memoryStream) return;
   const request = ++memoryRevision;
   const q = $('#mem-q').value.trim();
   clearTimeout(memoryExpiry);
@@ -4035,20 +4059,38 @@ async function refreshOffice() {
 }
 // Something happened: look again soon, at most about twice a second.
 function officeSoon() { if (!office || document.hidden) return; clearTimeout(oTimer); oTimer = setTimeout(refreshOffice, Math.max(150, 500 - (Date.now() - oLast))); }
-async function listenOffice() {
-  const ctl = oStream = new AbortController(); let talking = '';
-  while (office && oStream === ctl) {
+function listenOffice() {
+  if (!office || document.hidden || oStream) return;
+  oStream = new AbortController();
+  let talking = '';
+  listenPage(oStream.signal, officeSoon, ev => {
+    if (ev.type === 'memory_changed') return;
+    if (ev.type === 'agent_voice') { oVoice[ev.agent_id] = ev.state; drawOffice(); return; }
+    if (ev.type === 'office_changed') officeChanged();
+    if (ev.type === 'usage' || (ev.type === 'text' && talking === ev.session_id)) return;
+    talking = ev.type === 'text' ? ev.session_id : '';
+    officeSoon();
+  });
+}
+async function listenPage(signal, refresh, receive) {
+  let first = true;
+  while (!signal.aborted) {
     try {
-      const res = await fetch('/api/events', { signal: ctl.signal, headers: { 'x-heron-token': token || '' } }), reader = res.body.getReader(), dec = new TextDecoder(); let buf = '';
-      officeSoon();
-      for (;;) { const { done, value } = await reader.read(); if (done) break; buf += dec.decode(value, { stream: true }); let i;
+      const res = await listen(signal);
+      if (signal.aborted) return;
+      if (!res.ok || !res.body) throw new Error('Could not open the event stream.');
+      const reader = res.body.getReader(), dec = new TextDecoder(); let buf = '';
+      first = false;
+      refresh();
+      for (;;) { const { done, value } = await reader.read(); if (signal.aborted) return; if (done) break; buf += dec.decode(value, { stream: true }); let i;
         while ((i = buf.indexOf('\n\n')) >= 0) { const line = buf.slice(0, i).split('\n').find(l => l.startsWith('data:')); buf = buf.slice(i + 2); if (!line) continue; let ev; try { ev = JSON.parse(line.slice(5)); } catch (e) { continue; }
-          if (ev.type === 'agent_voice') { oVoice[ev.agent_id] = ev.state; drawOffice(); continue; }
-          if (ev.type === 'office_changed') officeChanged();
           // A reply arrives in many pieces: only the first one is news.
-          if (ev.type === 'usage' || (ev.type === 'text' && talking === ev.session_id)) continue; talking = ev.type === 'text' ? ev.session_id : ''; officeSoon(); }
+          receive(ev); }
         if (buf.length > 4 * 1024 * 1024) buf = ''; }
-    } catch (e) { if (ctl.signal.aborted) return; }
+    } catch (e) {
+      if (signal.aborted) return;
+      if (first) { first = false; refresh(); }
+    }
     await new Promise(r => setTimeout(r, 3000));
   }
 }

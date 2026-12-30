@@ -45,6 +45,7 @@ public final class EvolutionStore {
     }
 
     @ObservationIgnored private var loadID = UUID()
+    @ObservationIgnored private var reloadAfterAction = false
     private(set) var loadErrors: [Section: String] = [:]
     public var studioLoadError: String? {
         Section.allCases.compactMap { loadErrors[$0] }.first
@@ -115,7 +116,10 @@ public final class EvolutionStore {
     }
 
     public func load() async {
-        guard inFlight == nil else { return }
+        guard inFlight == nil else {
+            reloadAfterAction = true
+            return
+        }
         await reload()
     }
 
@@ -127,6 +131,7 @@ public final class EvolutionStore {
     }
 
     private func reload() async {
+        reloadAfterAction = false
         let id = UUID()
         loadID = id
         if loadState != .loaded { loadState = .loading }
@@ -261,10 +266,6 @@ public final class EvolutionStore {
         self.progress = progress
         actionError = nil
         studioNote = ""
-        defer {
-            inFlight = nil
-            self.progress = ""
-        }
         do {
             let reply = try await fetch(request)
             self.progress = ""
@@ -280,6 +281,9 @@ public final class EvolutionStore {
         } catch {
             actionError = describe(error)
         }
+        inFlight = nil
+        self.progress = ""
+        if reloadAfterAction { await reload() }
     }
 
     private func confirmed(_ request: EvolutionRequest, _ reply: Data) throws -> Bool {

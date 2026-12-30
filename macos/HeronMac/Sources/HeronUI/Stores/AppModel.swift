@@ -696,6 +696,10 @@ public final class AppModel {
 
     /// Sends one event to the avatar and the stores. Public so tests and U4b's replay can drive it directly.
     public func route(_ event: CoreEvent) {
+        if case .memoryChanged = event.kind {
+            refreshVisibleMemory()
+            return
+        }
         activity.observe(event)
         office.handle(event)
         if case .unrestrictedChanged = event.kind {
@@ -771,6 +775,7 @@ public final class AppModel {
         case .resync:
             lastNotifiedSeq = 0
             notificationGeneration += 1
+            refreshVisibleMemory()
             link.resynchronized()
             Task { await incoming.catchUp() }
             Task { await resynchronize() }
@@ -783,6 +788,15 @@ public final class AppModel {
         default:
             chat.handle(event)
             approvals.handle(event)
+        }
+    }
+
+    private func refreshVisibleMemory() {
+        let page = selection
+        guard page == .memory || page == .evolution else { return }
+        Task {
+            guard selection == page else { return }
+            await load(page)
         }
     }
 

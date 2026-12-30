@@ -69,10 +69,12 @@ async fn approve_proposal(
             Some(value) => Some(value.as_i64().ok_or_else(|| super::bad("Choose a memory from this proposal."))?),
         };
         let proposal = self_evolution::approve_memory(&st.app.store, &id, keep)?;
+        super::memory::memory_changed(&st);
         return Ok(Json(json!({ "kind": "memory", "proposal": proposal })));
     }
     if persist::get_skill_proposal(&st.app.store, &id)?.is_some() {
         let proposal = self_evolution::approve_skill(&st.app.store, st.app.cfg().as_ref(), &id)?;
+        super::memory::memory_changed(&st);
         return Ok(Json(json!({ "kind": "skill", "proposal": proposal })));
     }
     Err(super::ApiError(StatusCode::NOT_FOUND, "That proposal does not exist.".into()))
@@ -87,10 +89,12 @@ async fn reject_proposal(
     owner_at_the_computer(&st, peer, &headers)?;
     if persist::get_memory_proposal(&st.app.store, &id)?.is_some() {
         let proposal = self_evolution::reject_memory(&st.app.store, &id)?;
+        super::memory::memory_changed(&st);
         return Ok(Json(json!({ "kind": "memory", "proposal": proposal })));
     }
     if persist::get_skill_proposal(&st.app.store, &id)?.is_some() {
         let proposal = self_evolution::reject_skill(&st.app.store, &id)?;
+        super::memory::memory_changed(&st);
         return Ok(Json(json!({ "kind": "skill", "proposal": proposal })));
     }
     Err(super::ApiError(StatusCode::NOT_FOUND, "That proposal does not exist.".into()))

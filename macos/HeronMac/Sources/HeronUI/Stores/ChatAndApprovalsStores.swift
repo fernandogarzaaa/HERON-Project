@@ -1255,7 +1255,7 @@ public final class ChatStore {
             // The core posts tasks after the member's turn and before any separate notice.
             if hasTeamTranscript { mutateAssistant { $0.teamPostLength = $0.text.count } }
             Task { await loadTeam() }
-        case .usage, .model, .notice, .notification, .presence, .speak, .ringAsk, .ring, .ringEnd, .lookRequest, .agentVoice, .teamSaid, .learned, .verdict, .resync, .feedbackTick, .contextPressure, .sessionHandoff, .artifactChanged, .officeChanged, .visitChanged, .unrestrictedChanged, .browserWaiting:
+        case .usage, .model, .notice, .notification, .presence, .speak, .ringAsk, .ring, .ringEnd, .lookRequest, .agentVoice, .teamSaid, .learned, .verdict, .resync, .feedbackTick, .contextPressure, .sessionHandoff, .artifactChanged, .officeChanged, .memoryChanged, .visitChanged, .unrestrictedChanged, .browserWaiting:
             break
         }
     }
