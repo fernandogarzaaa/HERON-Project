@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Browse connected apps from Mac Settings. The Mac and browser catalogs add 18 services across work, customer accounts, files and developer documentation. Each connection stays off until you choose it.
+- Search Mac Mail by sender or subject, including older messages and other mailboxes. Review each search before running it. The regular inbox sync stays at up to 300 messages from the past 14 days.
+- Connections now labels the information saved by **This Mac** as a system profile. **Your files** shows the folders and files indexed separately.
+
 - The browser starts a conversation once. Draft text and messages you take back for editing stay with their chat in the current tab. A model change keeps the reply's citations and actions available.
 - A schedule receipt in the browser points to the current status in Reminders. On Mac, Inbox picks up new schedule suggestions when a run ends. Searching again leaves an unchanged memory editable. If the memory changes, you can still copy your draft.
 - Team runs record the starting commit of a shared project copy when available. Mac handoffs show the checked-out commit and count approvals for the team chat when its owner can be verified.

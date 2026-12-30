@@ -4,6 +4,23 @@ The Plugins page, in the Mac app and in the browser app, does two things. It con
 use, and it adds plugins: written ways of working for a kind of task, with the apps that suit them.
 Every agent and team can use both.
 
+On Mac, go to **Settings › Connections › Apps and services › Browse apps…**.
+Browsing the catalog leaves accounts disconnected. Pick a service to review its
+address and the steps to connect it. Check the region on the card before signing in.
+
+| What you want to do | New choices |
+|---|---|
+| Plan work and review documents | Basecamp, Coda, Craft, Smartsheet (US), Lucid (read-only) |
+| Find files | Egnyte, pCloud |
+| Explore feedback, contacts and product data | Jotform, Dovetail, Brevo Contacts, Amplitude (US), Mixpanel (US) |
+| Review development work | GitLab |
+| Look up documentation | Amplitude Docs, Astro Docs, DigitalOcean Docs, Svelte Docs, Twilio Docs |
+
+The five documentation services use public endpoints. They can receive the
+question you send, even without a sign-in. Keep personal details out of
+documentation searches. Smartsheet and Dovetail use keys. The other new account
+connections start in your browser. Your provider can limit which tools you can use.
+
 ## Connecting an app
 
 Pick an app and press Connect. Most open the service's own sign-in in your browser and come back by

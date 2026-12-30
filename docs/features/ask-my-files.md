@@ -4,6 +4,11 @@ Pick folders, ask a question, and Heron answers from your own documents. Each th
 file has a number. Open the number to read the passage, with the file and the page, slide, row or
 heading it stands under.
 
+**This Mac** in Settings saves a system profile. It can include your Mac account,
+language, time zone, operating system, developer tools, up to 25 folder names and
+your Git name and email if set. One saved profile says nothing about how many
+files Heron has indexed. Check **Your files** for the folders you chose.
+
 ## Turn it on
 
 - **Mac app:** Settings › Connections › Your files › Connect…, then pick a folder. "Folders and
@@ -15,6 +20,19 @@ text, such as the terminal or a chat app, the sources are listed below the answe
 
 If you choose both a folder and a folder inside it, you can later remove either one.
 Files under the folder you keep remain searchable through the next sync.
+
+## Search older email on Mac
+
+**Settings › Connections › Mac Mail** syncs up to 300 inbox messages from
+the last 14 days. With Mac Mail connected and Mail open, choose **Search older
+mail and other mailboxes…**. Enter a sender or part of a subject. Choose
+**Review search**, then **Search once**.
+
+Mail looks across enabled accounts without a date cutoff. Junk and Trash can
+appear. You see up to 50 matches. Heron tells you when Mail skips a mailbox,
+times out or reaches the limit. The search leaves message bodies and attachments
+alone. Results stay on this Mac, clear when you close the sheet and never go to
+the AI model. This does not change the inbox sync.
 
 ## What it reads
 
