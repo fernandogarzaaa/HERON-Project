@@ -76,6 +76,69 @@ final class HabitInboxTests: XCTestCase {
 
     private var writes: [String] { HabitInboxFixture.replies.withLock { $0.writes } }
 
+    private func app(_ replies: HabitInboxFixture.Replies) -> AppModel {
+        let model = AppModel(client: inbox(replies).client, preferences: DisplayPreferences(defaults: TestDefaults.make()), userFirstName: "Sam")
+        model.selection = .inbox
+        return model
+    }
+
+    private func finishRun(in model: AppModel) async throws {
+        model.route(try XCTUnwrap(CoreWire.events(jsonLines: #"{"type":"run_end","seq":9,"session_id":"other","run_id":"r9"}"#).first))
+        for _ in 0..<100 {
+            if !model.inbox.habits.isEmpty && !model.inbox.habitBusy { break }
+            try await Task.sleep(nanoseconds: 10_000_000)
+        }
+    }
+
+    func testRunEndDeliversTheFirstSuggestionToAnOpenEmptyInbox() async throws {
+        let model = app(.init(open: ""))
+        await model.inbox.load()
+        XCTAssertTrue(model.inbox.isEmpty)
+        HabitInboxFixture.replies.withLock { $0.open = HabitInboxFixture.proposed }
+        try await finishRun(in: model)
+        XCTAssertEqual(model.inbox.habits.map(\.prompt), ["Plan my week"])
+        XCTAssertNil(model.inbox.habitError)
+        XCTAssertTrue(writes.isEmpty)
+    }
+
+    func testRunEndKeepsTheReceiptWhenAnotherSuggestionArrives() async throws {
+        let model = app(.init())
+        let store = model.inbox
+        await store.load()
+        let proposal = try XCTUnwrap(store.habits.first)
+        store.selection = .habit(proposal.id)
+        await store.answerHabit(proposal, .confirm)
+        XCTAssertEqual(store.savedHabitScheduleID, 42)
+        HabitInboxFixture.replies.withLock {
+            $0.open = HabitInboxFixture.proposed.replacingOccurrences(of: "h7-2", with: "h8-2")
+        }
+        try await finishRun(in: model)
+        XCTAssertEqual(store.habits.map(\.id), ["h8-2"])
+        XCTAssertEqual(store.savedHabitScheduleID, 42)
+        XCTAssertEqual(writes, ["POST /api/habits/h7-2/confirm"])
+    }
+
+    func testRunEndClearsARecoveredReadErrorWithoutHidingAnUncertainDecision() async throws {
+        let model = app(.init(listStatus: 503, answerStatus: 503))
+        let store = model.inbox
+        await store.load()
+        XCTAssertNotNil(store.habitError)
+        HabitInboxFixture.replies.withLock { $0.listStatus = 200 }
+        try await finishRun(in: model)
+        XCTAssertNil(store.habitError)
+        let proposal = try XCTUnwrap(store.habits.first)
+        store.selection = .habit(proposal.id)
+        HabitInboxFixture.replies.withLock { $0.open = "" }
+        await store.answerHabit(proposal, .confirm)
+        let message = try XCTUnwrap(store.habitError)
+        HabitInboxFixture.replies.withLock { $0.open = HabitInboxFixture.proposed }
+        try await finishRun(in: model)
+        XCTAssertEqual(store.habits.map(\.id), [proposal.id])
+        XCTAssertEqual(store.habitError, message)
+        XCTAssertNil(store.savedHabitScheduleID)
+        XCTAssertEqual(writes, ["POST /api/habits/h7-2/confirm"])
+    }
+
     func testOpenProposalIsADecisionEvenWithoutItsDeliveredNote() async {
         let store = inbox()
         await store.load()

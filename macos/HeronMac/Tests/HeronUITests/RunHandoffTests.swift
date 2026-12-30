@@ -87,6 +87,62 @@ final class RunHandoffTests: XCTestCase {
         return RunHandoff(run: trace, repository: repo, parked: ["private-action"], limited: true, live: nil)
     }
 
+    private func recording(approvalSession: String?) throws -> Data {
+        let encoded = try JSONEncoder().encode(sample().run)
+        var trace = try XCTUnwrap(JSONSerialization.jsonObject(with: encoded) as? [String: Any])
+        trace["approval_session_id"] = approvalSession
+        return try JSONSerialization.data(withJSONObject: trace)
+    }
+
+    func testTeamHandoffUsesOnlyTheOwningChatsApprovals() async throws {
+        let config = URLSessionConfiguration.ephemeral
+        config.protocolClasses = [ResumeOnApproval.self]
+        let session = URLSession(configuration: config)
+        defer { session.invalidateAndCancel() }
+        let endpoint = CoreEndpoint(port: 9, token: "fixture", backgroundOwner: true, version: "preview")
+        let client = CoreClient(endpoint: endpoint, session: session)
+        let parked = Data(#"""
+        [{"id":1,"ts":100,"session_id":"chat","tool":"publish","summary":"","detail":"","risk":"low","tainted":false,"origin":"user","status":"new","card":"first"},
+         {"id":2,"ts":101,"session_id":"private-session","tool":"member","summary":"","detail":"","risk":"low","tainted":false,"origin":"user","status":"new","card":"second"},
+         {"id":3,"ts":102,"session_id":"chat","tool":"finished","summary":"","detail":"","risk":"low","tainted":false,"origin":"user","status":"done","card":"third"}]
+        """#.utf8)
+        let live = Data(#"""
+        [{"type":"approval","id":"a","session_id":"chat","tool":"write_file","summary":"Write","risk":"write"},
+         {"type":"approval","id":"b","session_id":"other-chat","tool":"unrelated","summary":"Other","risk":"write"}]
+        """#.utf8)
+        let data = try recording(approvalSession: "chat")
+        let run = try DebuggerWire.run(data)
+        let head = String(repeating: "a", count: 40)
+        let repository = Data(#"{"local_head":"\#(head)"}"#.utf8)
+        ResumeOnApproval.replies.withLock {
+            $0 = .init(original: data, resumed: data, parked: parked, repository: repository, refreshedRepository: repository, live: live)
+        }
+        let handoff = try await RunHandoff.load(run, client: client)
+        XCTAssertEqual(handoff.repository?.localHead, head)
+        XCTAssertEqual(handoff.parked, ["publish"])
+        XCTAssertEqual(handoff.live, ["write_file"])
+        let shared = handoff.note(expected: "", decisions: "", redacted: true)
+        XCTAssertTrue(shared.contains("Waiting now · 1") && shared.contains("Parked · 1"))
+        XCTAssertFalse(shared.contains("publish") || shared.contains("write_file") || shared.contains("chat"))
+
+        let switched = try recording(approvalSession: "other-chat")
+        ResumeOnApproval.replies.withLock { $0 = .init(original: data, resumed: switched, parked: parked, live: live) }
+        do {
+            _ = try await RunHandoff.load(run, client: client)
+            XCTFail("The approval owner changed during refresh.")
+        } catch CoreError.failed(let message) {
+            XCTAssertTrue(message.contains("run changed"))
+        }
+
+        for owner in [nil, "", "  "] as [String?] {
+            let missing = try recording(approvalSession: owner)
+            ResumeOnApproval.replies.withLock { $0 = .init(original: missing, resumed: missing, parked: parked, live: live) }
+            let unknown = try await RunHandoff.load(DebuggerWire.run(missing), client: client)
+            let note = unknown.note(expected: "", decisions: "", redacted: true)
+            XCTAssertTrue(note.contains("Waiting now · unknown") && note.contains("Parked · unknown"))
+        }
+    }
+
     func testHandoffRejectsARunResumedWhileLoadingLiveApprovals() async throws {
         let original = sample().run
         var resumed = original
@@ -170,11 +226,11 @@ final class RunHandoffTests: XCTestCase {
         let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: url) }
 
-        let run = sample().run
+        let original = try recording(approvalSession: "private-session")
+        let run = try DebuggerWire.run(original)
         var resumed = run
         resumed.status = "running"
         resumed.endedMs = nil
-        let original = try JSONEncoder().encode(run)
         let changed = try JSONEncoder().encode(resumed)
         let head = String(repeating: "a", count: 40)
         let repository = Data(#"{"local_head":"\#(head)"}"#.utf8)
@@ -294,8 +350,8 @@ final class RunHandoffTests: XCTestCase {
     }
 
     func testARequestParkedDuringRefreshCannotProduceAnEmptyHandoff() async throws {
-        let run = sample().run
-        let data = try JSONEncoder().encode(run)
+        let data = try recording(approvalSession: "private-session")
+        let run = try DebuggerWire.run(data)
         let config = URLSessionConfiguration.ephemeral
         config.protocolClasses = [ResumeOnApproval.self]
         let session = URLSession(configuration: config)

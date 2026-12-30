@@ -38,6 +38,29 @@ async fn debugger_routes_list_a_recorded_run_and_hide_secrets() {
 }
 
 #[tokio::test]
+async fn debugger_approval_owner_requires_a_matching_run_and_session() {
+    let h = harness(scripted(vec![]), true, |_| {}).await;
+    let store = &h.app.store;
+    let session = store.create_session("Review", "user").unwrap();
+    let picks = team_accounts(&h, scripted(vec![]), scripted(vec![])).await.map(|account| crate::team::Pick { agent: None, account: Some(account) });
+    let other = crate::team::create(&h.app.cfg(), store, "Unrelated", &picks, None, crate::agent::Origin::User).unwrap();
+    for (id, owner) in [("own", Some(&session)), ("other", Some(&other.session)), ("missing", None)] {
+        crate::trace::begin_run(store, id);
+        crate::trace::identify(store, id, &session);
+        crate::trace::end_run(store, id, "done");
+        if let Some(owner) = owner {
+            crate::runs::identify(store, id, owner).unwrap();
+        }
+        let run = h.json("GET", &format!("/debug/runs/{id}"), Value::Null).await;
+        assert_eq!(run["session_id"], session);
+        assert_eq!(run["approval_session_id"].as_str(), (id == "own").then_some(session.as_str()));
+    }
+    store.kv_set(&format!("{}{session}", crate::team::MEMBER_KEY), &other.session).unwrap();
+    let stale = h.json("GET", "/debug/runs/other", Value::Null).await;
+    assert!(stale["approval_session_id"].is_null());
+}
+
+#[tokio::test]
 async fn eval_routes_score_diff_and_calibrate() {
     let h = harness(scripted(vec![]), true, |_| {}).await;
     let baseline = h.json("POST", "/evals/run", json!({
@@ -301,6 +324,7 @@ async fn rejected_model_calls_reach_paired_regression_checks_without_private_det
     let local = crate::trace::get(&app.store, "turn:attempts").unwrap().unwrap();
     assert!(!local.steps.iter().any(|step| matches!(step.kind.as_str(), "policy" | "tool_result")));
     let paired = phone.json("GET", "/debug/runs/turn:attempts", Value::Null).await;
+    assert!(paired.get("approval_session_id").is_none());
     for view in [local.snapshot(), paired] {
         let end = view["steps"].as_array().unwrap().last().unwrap();
         assert_eq!(end["actions"], json!({"attempted":["write_file","other"],"replies":4,"answered":true}));

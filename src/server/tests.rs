@@ -1265,6 +1265,7 @@ use super::voice::MAX_SPEAK_CHARS;
         let trace = h.json("GET", &format!("/debug/runs/{run_id}"), Value::Null).await;
         let member = trace["session_id"].as_str().unwrap();
         assert!(members.iter().any(|m| m.session == member));
+        assert_eq!(trace["approval_session_id"], chat);
         let evidence = crate::pull_request::evidence::for_session(&h.app.store, member).unwrap();
         assert_eq!(trace["steps"][0]["input"]["original_commit"], evidence["local_head"].as_str().unwrap());
         assert_eq!(h.send("GET", &format!("/copies/{}", members[0].session), Value::Null).await.status, 400);
@@ -1459,6 +1460,10 @@ use super::voice::MAX_SPEAK_CHARS;
             live = h.json("GET", "/approvals/live", Value::Null).await;
         }
         assert_eq!((live[0]["session_id"].as_str(), live[0]["bot"].as_str()), (Some(chat), Some("ChatGPT")));
+        let run_id = crate::agent::turn_run_id(made["run_id"].as_str().unwrap());
+        let trace = h.json("GET", &format!("/debug/runs/{run_id}"), Value::Null).await;
+        assert_ne!(trace["session_id"], live[0]["session_id"]);
+        assert_eq!(trace["approval_session_id"], live[0]["session_id"]);
         let team = h.json("GET", &format!("/teams/{chat}"), Value::Null).await;
         assert_eq!(team["turn"], 0);
         // A page that opens the chat now shows the turn from its first word, and goes on after `seq`.

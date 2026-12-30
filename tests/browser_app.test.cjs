@@ -1306,6 +1306,117 @@ for (const reopen of [false, true]) {
   });
 }
 
+test('chat drafts keep failed messages in their own chat and require files to be reattached', async () => {
+  class FileReader {
+    readAsDataURL() { this.result = 'data:text/plain;base64,QQ=='; this.onload(); }
+  }
+  const { get, sent } = await openApp({
+    'GET /sessions': chatList, 'GET /sessions/A': transcript('First'), 'GET /sessions/B': transcript('Second'),
+    'POST /chat': { error: 'Offline' },
+  }, { FileReader });
+  const open = id => get('sessions').button('Chat ' + id).onclick();
+  await open('A');
+  get('input').value = 'For A only';
+  get('files').onchange({ target: { files: [{ name: 'private.txt', type: 'text/plain', size: 1 }] } });
+  await settle();
+  get('send').onsubmit(submit);
+  await settle();
+  assert.equal(get('input').value, 'For A only');
+  assert.match(get('shares').textContent, /private\.txt/);
+  await open('B');
+  assert.equal(get('input').value, '');
+  assert.equal(get('unsent').textContent, '');
+  assert.equal(get('shares').textContent, '');
+  get('send').onsubmit(submit);
+  assert.equal(sent('POST /chat').length, 1);
+  get('input').value = 'For B only';
+  get('new').onclick();
+  assert.equal(get('input').value, '');
+  get('input').value = 'Never assigned a session';
+  await open('A');
+  assert.equal(get('input').value, 'For A only');
+  assert.equal(get('shares').textContent, '');
+  assert.equal(get('reattach').hidden, false);
+  assert.match(get('reattach').textContent, /reattach/i);
+  get('send').onsubmit(submit);
+  await settle();
+  assert.deepEqual(sent('POST /chat')[1], { session_id: 'A', message: 'For A only', attachments: [] });
+  await open('B');
+  assert.equal(get('input').value, 'For B only');
+  assert.equal(get('reattach').hidden, true);
+  get('new').onclick();
+  assert.equal(get('input').value, '');
+});
+
+test('chat drafts keep newer typing while opening and never expose earlier drafts in read-only chats', async () => {
+  let finish;
+  const routes = { 'GET /sessions': chatList, 'GET /sessions/A': transcript('First'), 'GET /sessions/B': transcript('Second') };
+  const { get } = await openApp(routes);
+  const open = id => get('sessions').button('Chat ' + id).onclick();
+  await open('A');
+  get('input').value = 'Earlier in A';
+  await open('B');
+  routes['GET /sessions/A'] = () => new Promise(resolve => { finish = resolve; });
+  const opening = open('A');
+  get('input').value = 'Newer in A';
+  finish(transcript('First'));
+  await opening;
+  assert.equal(get('input').value, 'Newer in A');
+  assert.match(get('unsent').textContent, /Earlier in A/);
+  routes['GET /sessions/B'] = { ...transcript('Scheduled'), origin: 'schedule' };
+  await open('B');
+  assert.equal(get('send').hidden, true);
+  assert.equal(get('input').value, '');
+  assert.equal(get('unsent').textContent, '');
+  routes['GET /sessions/A'] = transcript('First');
+  await open('A');
+  assert.equal(get('input').value, 'Newer in A');
+  get('input').value = '';
+  get('unsent').button('Restore draft').onclick();
+  assert.equal(get('input').value, 'Earlier in A');
+  assert.equal(get('unsent').textContent, '');
+});
+
+for (const when of ['before', 'during', 'after']) {
+  test('chat drafts recover a removed waiting message when Edit finishes ' + when + ' reopening its chat', async () => {
+    let finish, load;
+    const routes = {
+      'GET /sessions': chatList, 'GET /sessions/B': transcript('Second'),
+      'GET /sessions/A': { ...transcript('First'), waiting: [{ id: 8, text: 'Queued for A', held: true }] },
+      'DELETE /sessions/A/waiting/8': () => new Promise(resolve => { finish = resolve; }),
+    };
+    const { get, sent } = await openApp(routes);
+    const open = id => get('sessions').button('Chat ' + id).onclick();
+    await open('A');
+    const previous = routes['GET /sessions/A'];
+    const edit = get('waits').button('Edit').onclick();
+    await open('B');
+    get('input').value = 'For B';
+    routes['GET /sessions/A'] = () => new Promise(resolve => { load = resolve; });
+    const opening = when === 'before' ? null : open('A');
+    if (when === 'after') { load(previous); await opening; }
+    if (opening) get('input').value = 'Newer in A';
+    finish({ removed: { text: 'Queued for A' } });
+    await edit;
+    if (!opening) {
+      assert.equal(get('input').value, 'For B');
+      assert.equal(get('unsent').textContent, '');
+      routes['GET /sessions/A'] = transcript('First');
+      await open('A');
+    } else {
+      if (when === 'during') { load(previous); await opening; }
+      assert.equal(get('input').value, 'Newer in A');
+      get('input').value = '';
+      get('unsent').button('Restore draft').onclick();
+    }
+    assert.equal(get('waits').textContent, '');
+    assert.equal(get('input').value, 'Queued for A');
+    assert.equal(get('unsent').textContent, '');
+    assert.equal(sent('DELETE /sessions/A/waiting/8').length, 1);
+    assert.deepEqual(sent('POST /chat'), []);
+  });
+}
+
 test('chat draft never mixes a rejected attachment with an incoming file', async () => {
   let finish, read;
   class FileReader {
@@ -1398,6 +1509,45 @@ test('chat actions ignore a late rejected follow-up after the reply ends and I s
   assert.equal(get('input').value, 'Question for B');
   assert.doesNotMatch(get('hint').textContent, /Late failure in A/);
   assert.equal(get('unsent').textContent, '');
+  await open('A');
+  assert.equal(get('input').value, 'Question for A');
+  await open('B');
+  assert.equal(get('input').value, 'Question for B');
+});
+
+test('chat drafts return late team failures to the original chat without reattaching files', async () => {
+  let reject;
+  class FileReader {
+    readAsDataURL() { this.result = 'data:text/plain;base64,QQ=='; this.onload(); }
+  }
+  const routes = {
+    'GET /sessions': chatList, 'GET /sessions/B': transcript('Second'),
+    'GET /sessions/A': { ...transcript('First'), team: true, busy: true },
+    'GET /teams/A': { members: [], tasks: [], busy: true },
+    'GET /events': () => new Promise(() => {}),
+    'POST /chat': () => new Promise(resolve => { reject = resolve; }),
+  };
+  const { get, sent } = await openApp(routes, { FileReader });
+  const open = id => get('sessions').button('Chat ' + id).onclick();
+  await open('A');
+  get('input').value = 'Team question';
+  get('files').onchange({ target: { files: [{ name: 'team.txt', type: 'text/plain', size: 1 }] } });
+  await settle();
+  get('input').listeners.keydown({ ...submit, key: 'Enter' });
+  assert.equal(typeof reject, 'function');
+  await open('B');
+  get('input').value = 'Draft for B';
+  reject({ error: 'Team message refused' });
+  await settle();
+  assert.equal(get('input').value, 'Draft for B');
+  assert.equal(get('shares').textContent, '');
+  assert.equal(get('unsent').textContent, '');
+  assert.doesNotMatch(get('hint').textContent, /Team message refused/);
+  await open('A');
+  assert.equal(get('input').value, 'Team question');
+  assert.equal(get('shares').textContent, '');
+  assert.equal(get('reattach').hidden, false);
+  assert.equal(sent('POST /chat').length, 1);
 });
 
 test('opening a file citation checks the saved session and never flashes the cached quote', async () => {

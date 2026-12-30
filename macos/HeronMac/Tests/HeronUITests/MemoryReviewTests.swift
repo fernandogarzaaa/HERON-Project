@@ -7,6 +7,11 @@ import os
 private final class ShownWording: URLProtocol, @unchecked Sendable {
     static let shown = "Maria leads procurement at Northwind"
     static let confirmations = OSAllocatedUnfairLock(initialState: [String]())
+    struct Search {
+        var uses = 0
+        var revisions = [String]()
+    }
+    static let search = OSAllocatedUnfairLock(initialState: Search())
     override class func canInit(with request: URLRequest) -> Bool { true }
     override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
     override func startLoading() {
@@ -14,10 +19,17 @@ private final class ShownWording: URLProtocol, @unchecked Sendable {
         let reply: String
         switch url.path {
         case "/api/memories":
-            reply = #"[{"id":7,"kind":"person","content":"Maria leads procurement at Northwind","source":"email","confirmed":false,"uses":0,"created_at":1}]"#
-        case "/api/memories/7/history":
-            reply = #"{"id":7,"history":[]}"#
-        case "/api/memories/7/confirm":
+            let row = Self.search.withLock { state in
+                let current = state
+                if url.query != nil { state.uses += 1 }
+                return current
+            }
+            let id = row.revisions.isEmpty ? 7 : 8
+            let wording = row.revisions.last ?? Self.shown
+            reply = #"[{"id":\#(id),"kind":"person","content":"\#(wording)","source":"email","confirmed":false,"uses":\#(row.uses),"created_at":1}]"#
+        case "/api/memories/7/history", "/api/memories/8/history":
+            reply = #"{"history":[]}"#
+        case "/api/memories/7/confirm", "/api/memories/7/revise":
             var body = Data()
             if let stream = request.httpBodyStream {
                 stream.open()
@@ -32,8 +44,14 @@ private final class ShownWording: URLProtocol, @unchecked Sendable {
                 body = data
             }
             let sent = (try? JSONSerialization.jsonObject(with: body)) as? [String: Any]
-            Self.confirmations.withLock { $0.append(sent?["content"] as? String ?? "") }
-            reply = #"{"confirmed":true}"#
+            let wording = sent?["content"] as? String ?? ""
+            if url.lastPathComponent == "revise" {
+                Self.search.withLock { $0.revisions.append(wording) }
+                reply = #"{"id":8,"confirmed":false}"#
+            } else {
+                Self.confirmations.withLock { $0.append(wording) }
+                reply = #"{"confirmed":true}"#
+            }
         default:
             client?.urlProtocol(self, didFailWithError: URLError(.badURL))
             return
@@ -182,13 +200,66 @@ final class MemoryReviewTests: XCTestCase {
         XCTAssertFalse(saved.contains { $0.content == "Maria leads procurement at Northwind" }, "only the new wording is current")
     }
 
-    func testConfirmSendsTheWordingOnScreenSoALaterChangeNeedsItsOwnConfirmation() async throws {
+    private func wordingClient() -> CoreClient {
         let config = URLSessionConfiguration.ephemeral
         config.protocolClasses = [ShownWording.self]
         let session = URLSession(configuration: config)
-        defer { session.invalidateAndCancel() }
+        addTeardownBlock { session.invalidateAndCancel() }
         ShownWording.confirmations.withLock { $0 = [] }
-        let client = CoreClient(endpoint: CoreEndpoint(port: 9, token: "test", backgroundOwner: true, version: "test"), session: session)
+        ShownWording.search.withLock { $0 = .init() }
+        return CoreClient(endpoint: CoreEndpoint(port: 9, token: "test", backgroundOwner: true, version: "test"), session: session)
+    }
+
+    func testRepeatedSearchKeepsInlineEditUnlessTheOriginalMemoryChanged() async throws {
+        let list = MemoryStore(client: wordingClient())
+        list.query = "Maria"
+        await list.load()
+        let original = try XCTUnwrap(list.toCheck.first)
+        await list.load()
+        let latest = try XCTUnwrap(list.toCheck.first)
+        XCTAssertEqual(latest.uses, original.uses + 1)
+        XCTAssertNotEqual(latest, original)
+
+        var otherSource = original
+        otherSource.source = "documents"
+        var otherDeadline = original
+        otherDeadline.validUntil = .distantFuture
+        var otherWording = original
+        otherWording.content = "Maria leads sales"
+        for stale in [otherSource, otherDeadline, otherWording] {
+            let saved = await list.edit(stale, content: "An obsolete draft")
+            XCTAssertFalse(saved)
+        }
+        let saved = await list.edit(original, content: "Maria leads purchasing")
+        XCTAssertTrue(saved)
+        XCTAssertNil(list.actionError)
+        XCTAssertEqual(list.toCheck.first?.content, "Maria leads purchasing")
+        XCTAssertEqual(ShownWording.search.withLock { $0.revisions }, ["Maria leads purchasing"])
+    }
+
+    func testSearchDuringReviewKeepsTheDraftAndSavesAgainstTheRefreshedCard() async throws {
+        let client = wordingClient()
+        let review = MemoryReviewStore(client: client)
+        await review.start()
+        let original = try XCTUnwrap(review.current)
+        review.beginEdit()
+        review.draft = "Maria leads purchasing"
+        _ = try await client.memories(query: "Maria")
+        await review.refreshIfOpen()
+        XCTAssertEqual(review.current?.uses, original.uses + 1)
+        XCTAssertFalse(review.draftDetached)
+        XCTAssertTrue(review.isEditing)
+        XCTAssertEqual(review.draft, "Maria leads purchasing")
+        await review.saveEdit()
+        XCTAssertFalse(review.isEditing)
+        XCTAssertEqual(review.current?.id, 8)
+        XCTAssertEqual(review.current?.content, "Maria leads purchasing")
+        XCTAssertEqual(review.current?.uses, original.uses + 1)
+        XCTAssertEqual(ShownWording.search.withLock { $0.revisions }, ["Maria leads purchasing"])
+    }
+
+    func testConfirmSendsTheWordingOnScreenSoALaterChangeNeedsItsOwnConfirmation() async throws {
+        let client = wordingClient()
         let review = MemoryReviewStore(client: client)
         await review.start()
         XCTAssertEqual(review.current?.content, ShownWording.shown)
