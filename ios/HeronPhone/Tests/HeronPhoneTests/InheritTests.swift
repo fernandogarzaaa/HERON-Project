@@ -31,7 +31,9 @@ final class InheritTests: XCTestCase {
         do {
             _ = try await old.continueInherited(key: "work:1", account: nil, copy: false, sessionRef: "picked")
             XCTFail("A reviewed session cannot fall back to its key alone.")
-        } catch LinkError.tooOld {}
+        } catch let failure as LinkError {
+            XCTAssertEqual(failure, .tooOld)
+        }
     }
 
     func testDemoLinkDiscoversAndContinuesSessions() async throws {
