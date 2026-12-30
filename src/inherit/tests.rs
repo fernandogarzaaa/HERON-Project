@@ -310,6 +310,31 @@ fn oc_error(name: &str, data: Value) -> (Value, Vec<Value>) {
     oc_says("", json!({"error": {"name": name, "data": data}}))
 }
 
+fn recent_opencode_data() -> (tempfile::TempDir, Config) {
+    let (dir, mut cfg) = setup();
+    cfg.inherit.days = 2;
+    let db = opencode_db(&dir, "opencode/opencode.db");
+    for id in ["ses_fresh", "ses_old", "ses_archived", "ses_child"] {
+        opencode_session(&db, id, "Project", &[oc_asks("Fresh saffron")]);
+    }
+    db.execute_batch(
+        "UPDATE session SET time_updated=1;
+         UPDATE session SET time_archived=1 WHERE id='ses_archived';
+         UPDATE session SET parent_id='ses_fresh' WHERE id='ses_child';
+         UPDATE message SET time_updated=1 WHERE session_id='ses_old';",
+    )
+    .unwrap();
+    (dir, cfg)
+}
+
+#[test]
+fn history_search_opencode_list_uses_newest_message_without_reviving_archived_sessions() {
+    let (_dir, cfg) = recent_opencode_data();
+    let found = list(&cfg).unwrap();
+    let ids: Vec<_> = found.iter().map(|f| f.key.as_str()).collect();
+    assert_eq!(ids, ["opencode:ses_fresh"]);
+}
+
 #[test]
 fn opencode_and_kilo_sessions_are_read_from_their_database() {
     let (dir, cfg) = setup();

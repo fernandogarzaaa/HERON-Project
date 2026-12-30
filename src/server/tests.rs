@@ -25,6 +25,7 @@ use super::voice::MAX_SPEAK_CHARS;
     use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader, DuplexStream};
 
     mod files;
+    mod library;
     mod cloud_files;
     mod artifacts;
     mod plugins;

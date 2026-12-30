@@ -1,0 +1,374 @@
+use super::*;
+
+mod evidence;
+
+#[tokio::test]
+async fn mac_library_checks_the_access_revision_before_reading_a_query() {
+    let h = harness(scripted(vec![]), true, |_| {}).await;
+    assert!(status(&h).await["scope_revision"].is_null());
+    std::fs::write(mac(&h).join("Reserve.md"), "Tamarind").unwrap();
+    let saved = finish(&h, "enable").await;
+    let scope = saved["scope_revision"].as_str().unwrap();
+    assert!(!scope.is_empty());
+    let request = json!({"query":"Tamarind","source":"mac","scope_revision":scope});
+    let page = h.json("POST", "/library/search", request.clone()).await;
+    assert_eq!(page["scope_revision"], scope);
+    assert_eq!(page["matches"][0]["title"], "Reserve.md");
+    h.app.store.kv_set("mail_local", "1").unwrap();
+    let current = status(&h).await;
+    assert_ne!(current["scope_revision"], scope);
+    assert_eq!(h.send("POST", "/library/search", request.clone()).await.status, 403);
+    h.app
+        .store
+        .upsert_knowledge("mail_local", "b", "Tamarind", "A new line", 92)
+        .unwrap();
+    assert_eq!(current["scope_revision"], status(&h).await["scope_revision"]);
+    h.app.update_config(ConfigChange::edit(|cfg| cfg.inherit.days += 1)).unwrap();
+    let adjusted = status(&h).await;
+    assert_ne!(current["scope_revision"], adjusted["scope_revision"]);
+    assert_eq!(finish(&h, "disable").await["state"], "off");
+    assert!(status(&h).await["scope_revision"].is_null());
+    let again = finish(&h, "enable").await;
+    assert_ne!(again["scope_revision"], adjusted["scope_revision"]);
+    assert_eq!(h.send("POST", "/library/search", request).await.status, 403);
+}
+
+#[tokio::test]
+async fn mac_library_desktop_chat_respects_current_mail_grants_for_all_and_email() {
+    for selection in ["all", "email"] {
+        let llm = Arc::new(ScriptedLlm::new(vec![
+            ScriptedLlm::tool_call("search_knowledge", json!({"query":"walnut","source":selection})),
+            Message::assistant("Found the saved note."),
+        ]));
+        let h = harness(llm.clone(), true, |_| {}).await;
+        mac(&h);
+        h.app.store.kv_set("mail_local", "1").unwrap();
+        h.app
+            .store
+            .upsert_knowledge("mail_local", "a", "Walnut", "Available meeting", 103)
+            .unwrap();
+        h.app
+            .store
+            .upsert_knowledge("google_email", "b", "Walnut", "Former meeting", 105)
+            .unwrap();
+        finish(&h, "enable").await;
+        h.app.llm.swap(llm.clone());
+        h.send("POST", "/chat", json!({"message":"What came in about walnut?"}))
+            .await
+            .events()
+            .until("done")
+            .await;
+        let asked = std::mem::take(&mut *llm.requests.lock().unwrap());
+        assert!(asked.len() >= 2);
+        let text = serde_json::to_string(&asked.last().unwrap().messages).unwrap();
+        assert!(text.contains("Available meeting"));
+        assert!(!text.contains("Former meeting"));
+    }
+}
+
+fn mac(h: &Harness) -> std::path::PathBuf {
+    let root = h.dir.path().join("test-mac");
+    std::fs::create_dir_all(&root).unwrap();
+    dunce::canonicalize(root).unwrap()
+}
+
+async fn status(h: &Harness) -> Value {
+    h.json("GET", "/library", Value::Null).await
+}
+
+async fn finish(h: &Harness, action: &str) -> Value {
+    let body = if action == "enable" {
+        json!({"action": action, "consent": true})
+    } else {
+        json!({"action": action})
+    };
+    let mut page = h.json("POST", "/library", body).await;
+    for _ in 0..300 {
+        if page["state"] != "scanning" {
+            return page;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        page = status(h).await;
+    }
+    panic!("The isolated scan never finished");
+}
+
+async fn find(h: &Harness, query: &str, source: &str) -> Vec<Value> {
+    let page = h
+        .json("POST", "/library/search", json!({"source": source, "query": query, "limit": 20}))
+        .await;
+    page["matches"].as_array().unwrap().clone()
+}
+
+#[tokio::test]
+async fn mac_library_requires_explicit_desktop_consent_and_never_takes_a_remote_path() {
+    let h = harness(scripted(vec![]), true, |_| {}).await;
+    let initial = status(&h).await;
+    assert_eq!(initial["enabled"], false);
+    assert_eq!(initial["state"], "off");
+    let yes = json!({"action": "enable", "consent": true});
+    for bad in [
+        json!({"action":"enable"}),
+        json!({"action":"enable","consent":false}),
+        json!({"action":"refresh"}),
+    ] {
+        assert!(matches!(h.send("POST", "/library", bad).await.status, 400 | 403 | 409 | 422));
+    }
+    assert_eq!(h.send("POST", "/library/search", json!({"query":"records"})).await.status, 403);
+    let invalid = json!({"action":"enable","consent":true,"folder":mac(&h)});
+    assert!(matches!(h.send("POST", "/library", invalid).await.status, 400 | 422));
+    let headers = "x-heron-token: test-token\r\nsec-fetch-site: same-origin\r\n";
+    for (method, path, data) in [
+        ("POST", "/api/library", yes.clone()),
+        ("GET", "/api/library", Value::Null),
+        ("POST", "/api/library/search", json!({"query":"paper"})),
+    ] {
+        assert_eq!(h.request(method, path, data, headers).await.status, 403);
+    }
+    let remote = harness(scripted(vec![]), true, |cfg| cfg.server.bind = "0.0.0.0".into()).await;
+    assert_eq!(remote.send("POST", "/library", yes).await.status, 403);
+    assert_eq!(status(&h).await["state"], "off");
+}
+
+#[tokio::test]
+async fn mac_library_finds_deep_folders_filenames_code_and_file_contents_without_changing_selected_folders() {
+    let h = harness(scripted(vec![]), true, |_| {}).await;
+    let root = mac(&h);
+    let deep = (0..19).fold(root.join("Tamarind"), |dir, n| dir.join(n.to_string()));
+    std::fs::create_dir_all(&deep).unwrap();
+    std::fs::write(deep.join("notes.md"), "The transport plan is codenamed oxcart.").unwrap();
+    std::fs::write(root.join("Música Festival.jpg"), [0, 1, 2, 3]).unwrap();
+    std::fs::write(root.join("parser.rs"), "fn main() { let starboard = 7; }").unwrap();
+    let before = h.json("GET", "/files", Value::Null).await;
+    let page = finish(&h, "enable").await;
+    assert_eq!(page["state"], "complete", "{page}");
+    assert_eq!(page["files"], 3);
+    assert_eq!(page["content"], 2);
+    assert!(page["folders"].as_i64().unwrap() >= 20);
+    let after = h.json("GET", "/files", Value::Null).await;
+    assert_eq!(before["folders"], after["folders"]);
+    let found = find(&h, "Tamarind", "mac").await;
+    assert_eq!(found[0]["kind"], "folder");
+    assert_eq!(found[0]["title"], "Tamarind");
+    assert_eq!(find(&h, "stival", "mac").await[0]["title"], "Música Festival.jpg");
+    assert_eq!(find(&h, "musica", "mac").await[0]["title"], "Música Festival.jpg");
+    let hits = find(&h, "oxcart", "all").await;
+    assert!(hits[0]["location"].as_str().unwrap().ends_with("notes.md"));
+    assert!(hits[0]["excerpt"].as_str().unwrap().contains("transport plan"));
+    assert_eq!(find(&h, "starboard", "mac").await[0]["title"], "parser.rs");
+    assert!(find(&h, "transport plan", "email").await.is_empty());
+    assert!(!status(&h).await.to_string().contains("oxcart"));
+}
+
+#[tokio::test]
+async fn mac_library_refreshes_changed_and_removed_paths_and_clears_only_its_own_index() {
+    let h = harness(scripted(vec![]), true, |_| {}).await;
+    let root = mac(&h);
+    let note = root.join("Ledger.txt");
+    std::fs::write(&note, "Indigo freight").unwrap();
+    h.app
+        .store
+        .upsert_knowledge("mail_local", "parcel", "Delivery", "Indigo shipment", 10)
+        .unwrap();
+    h.app.store.kv_set("mail_local", "1").unwrap();
+    finish(&h, "enable").await;
+    assert_eq!(find(&h, "Indigo", "all").await.len(), 2);
+    std::fs::write(&note, "Saffron supplies revised").unwrap();
+    assert!(find(&h, "Indigo", "mac").await.is_empty());
+    finish(&h, "refresh").await;
+    assert_eq!(find(&h, "Saffron", "mac").await.len(), 1);
+    std::fs::remove_file(&note).unwrap();
+    assert!(find(&h, "Saffron", "mac").await.is_empty());
+    assert_eq!(finish(&h, "refresh").await["files"], 0);
+    let off = finish(&h, "disable").await;
+    assert_eq!(off["enabled"], false);
+    assert_eq!(off["content"], 0);
+    assert_eq!(h.app.store.knowledge_count("mail_local"), 1);
+    assert_eq!(h.send("POST", "/library/search", json!({"query":"Ledger"})).await.status, 403);
+}
+
+#[tokio::test]
+async fn mac_library_skips_protected_items_and_does_not_follow_aliases() {
+    let h = harness(scripted(vec![]), true, |_| {}).await;
+    let root = mac(&h);
+    std::fs::write(root.join("passwords.md"), "mulberry must stay outside").unwrap();
+    std::fs::write(root.join("report.txt"), "password: example99! mulberry").unwrap();
+    std::fs::write(root.join("allowed.txt"), "quince materials").unwrap();
+    #[cfg(unix)]
+    {
+        let outside = h.dir.path().join("separate");
+        std::fs::create_dir_all(&outside).unwrap();
+        std::fs::write(outside.join("other.txt"), "mulberry").unwrap();
+        std::os::unix::fs::symlink(&outside, root.join("link")).unwrap();
+        std::os::unix::fs::symlink(root.join("passwords.md"), root.join("alias.md")).unwrap();
+    }
+    let page = finish(&h, "enable").await;
+    assert!(page["omitted"].as_i64().unwrap() >= 2);
+    assert_eq!(find(&h, "quince", "all").await.len(), 1);
+    assert!(find(&h, "mulberry", "all").await.is_empty());
+    assert!(find(&h, "passwords", "mac").await.is_empty());
+    assert!(find(&h, "alias.md", "mac").await.is_empty());
+}
+
+#[tokio::test]
+async fn mac_library_groups_authorized_sources_honestly_without_activating_history() {
+    let h = harness(scripted(vec![]), true, |cfg| cfg.inherit.enabled = false).await;
+    let root = mac(&h);
+    let paper = root.join("Seville.txt");
+    std::fs::write(&paper, "The next Seville workshop").unwrap();
+    let db = &h.app.store;
+    db.kv_set("mail_local", "1").unwrap();
+    db.kv_set("calendar_local", "1").unwrap();
+    db.upsert_knowledge("mail_local", "a", "Invitation", "Seville workshop", 15)
+        .unwrap();
+    db.upsert_knowledge("calendar_local", "b", "Meet in Seville", "Studio", 20).unwrap();
+    let page = finish(&h, "enable").await;
+    let sources = page["sources"].as_array().unwrap();
+    let source = |id: &str| sources.iter().find(|s| s["id"] == id).unwrap();
+    assert_eq!(source("email")["count"], 1);
+    assert_eq!(source("calendar")["count"], 1);
+    assert_eq!(source("history")["status"], "off");
+    assert!(!h.app.cfg().inherit.enabled);
+    let rows = find(&h, "Seville", "all").await;
+    for kind in ["email", "calendar", "file"] {
+        assert!(rows.iter().any(|item| item["kind"] == kind), "{kind} missing");
+    }
+    assert_eq!(find(&h, "Seville", "email").await[0]["title"], "Invitation");
+    assert_eq!(find(&h, "Seville", "calendar").await[0]["title"], "Meet in Seville");
+    let page = h
+        .json("POST", "/library/search", json!({"query":"Seville", "source":"history"}))
+        .await;
+    assert_eq!(page["matches"], json!([]));
+    assert!(!page["issues"].as_array().unwrap().is_empty());
+    for query in [
+        json!({"query":""}),
+        json!({"query":"ok","source":"unlisted"}),
+        json!({"query":"ok","limit":0}),
+    ] {
+        assert!(matches!(h.send("POST", "/library/search", query).await.status, 400 | 422));
+    }
+}
+
+#[tokio::test]
+async fn mac_library_owner_chat_can_locate_a_file_after_consent() {
+    let llm = Arc::new(ScriptedLlm::new(vec![
+        ScriptedLlm::tool_call("search_knowledge", json!({"query": "copperleaf"})),
+        Message::assistant("The file is Board Notes."),
+    ]));
+    let h = harness(llm.clone(), true, |_| {}).await;
+    std::fs::write(mac(&h).join("Board Notes.md"), "Meeting at copperleaf park.").unwrap();
+    finish(&h, "enable").await;
+    h.app.llm.swap(llm.clone());
+    h.send("POST", "/chat", json!({"message":"Find my file about copperleaf."}))
+        .await
+        .events()
+        .until("done")
+        .await;
+    let asked = std::mem::take(&mut *llm.requests.lock().unwrap());
+    let seen = serde_json::to_string(&asked.last().unwrap().messages).unwrap();
+    assert!(
+        seen.contains("Board Notes.md") && seen.contains("Meeting at copperleaf park."),
+        "missing local match"
+    );
+}
+
+#[tokio::test]
+async fn mac_library_does_not_expand_web_or_outside_turns() {
+    for outside in [true, false] {
+        let llm = Arc::new(ScriptedLlm::new(vec![
+            ScriptedLlm::tool_call("search_knowledge", json!({"query":"coleus","source":"mac"})),
+            Message::assistant("No matching result here."),
+        ]));
+        let h = harness(llm.clone(), true, |_| {}).await;
+        std::fs::write(mac(&h).join("Kitchen Notes.md"), "The coleus is red-and-gold.").unwrap();
+        assert_eq!(finish(&h, "enable").await["content"], 1);
+        h.app.llm.swap(llm.clone());
+        let body = json!({"message":"Find my file about coleus.","outside":outside});
+        let reply = if outside {
+            h.send("POST", "/chat", body).await
+        } else {
+            h.request(
+                "POST",
+                "/api/chat",
+                body,
+                "x-heron-token: test-token\r\nsec-fetch-site: same-origin\r\n",
+            )
+            .await
+        };
+        reply.events().until("done").await;
+        let asked = std::mem::take(&mut *llm.requests.lock().unwrap());
+        assert!(asked.len() >= 2);
+        let seen = serde_json::to_string(&asked.last().unwrap().messages).unwrap();
+        assert!(!seen.contains("Kitchen Notes.md") && !seen.contains("red-and-gold"));
+    }
+}
+
+#[tokio::test]
+async fn mac_library_paused_then_rescanned_does_not_return_an_old_generation() {
+    let h = harness(scripted(vec![]), true, |_| {}).await;
+    let root = mac(&h);
+    std::fs::write(root.join("Morning.txt"), "Orchid inventory").unwrap();
+    h.app.set_paused(true);
+    let paused = finish(&h, "enable").await;
+    assert_eq!(paused["state"], "paused");
+    assert_eq!(paused["content"], 0);
+    h.app.set_paused(false);
+    assert_eq!(finish(&h, "refresh").await["content"], 1);
+    assert_eq!(find(&h, "orchid", "mac").await.len(), 1);
+    for i in 0..190 {
+        std::fs::write(root.join(format!("leaf{i}.txt")), "Orchid inventory").unwrap();
+    }
+    let _ = h.json("POST", "/library", json!({"action":"refresh"})).await;
+    let _ = finish(&h, "stop").await;
+    assert_eq!(finish(&h, "disable").await["state"], "off");
+    assert_eq!(finish(&h, "enable").await["files"], 191);
+    let small = h
+        .json("POST", "/library/search", json!({"source":"mac","query":"orchid","limit":2}))
+        .await;
+    assert_eq!(small["matches"].as_array().unwrap().len(), 2);
+    assert_eq!(small["limited"], true);
+    assert_eq!(finish(&h, "disable").await["enabled"], false);
+    let db = crate::test_isolation::open_connection(h.app.cfg().home.join("mac-search.db")).unwrap();
+    let saved: i64 = db.query_row("SELECT COUNT(*) FROM scan", [], |r| r.get(0)).unwrap();
+    assert_eq!(saved, 0);
+    let tables: i64 = db
+        .query_row(
+            "SELECT COUNT(*) FROM sqlite_schema WHERE name='entries' OR name LIKE 'terms%'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(tables, 0);
+}
+
+#[tokio::test]
+async fn mac_library_disconnected_sources_do_not_return_saved_items_and_duplicates_are_suppressed() {
+    let h = harness(scripted(vec![]), true, |_| {}).await;
+    let root = mac(&h);
+    std::fs::write(root.join("Inventory.md"), "Morello cherry trees").unwrap();
+    let cfg = h.app.cfg();
+    let folder = root.to_string_lossy().into_owned();
+    let db = &h.app.store;
+    crate::my_files::sync::run(db, &cfg, &|| vec![folder.clone()]).unwrap();
+    h.app
+        .update_config(ConfigChange::edit(|cfg| cfg.sources.folders = vec![folder.clone()]))
+        .unwrap();
+    db.upsert_knowledge("mail_local", "gone", "Cherry", "Morello blossom", 100).unwrap();
+    db.upsert_knowledge("calendar_local", "gone", "Morello", "Outing", 100).unwrap();
+    assert_eq!(finish(&h, "enable").await["files"], 1);
+    assert_eq!(find(&h, "morello", "documents").await.len(), 1);
+    assert_eq!(find(&h, "morello", "all").await.len(), 1);
+    assert!(find(&h, "morello", "calendar").await.is_empty());
+    assert!(find(&h, "morello", "email").await.is_empty());
+    assert_eq!(finish(&h, "disable").await["state"], "off");
+    assert_eq!(h.app.cfg().sources.folders, vec![folder.clone()]);
+    assert_eq!(
+        crate::my_files::Index::existing(&cfg.home)
+            .unwrap()
+            .unwrap()
+            .counts(&folder)
+            .unwrap()
+            .files,
+        1
+    );
+}
