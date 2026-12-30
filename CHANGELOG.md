@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- The browser submits each task or reminder once while a save is pending and keeps newer edits. Paused one-time jobs can resume. Completed ones need a new time. Connected reports show when a lookup resumes.
+- Practice Room closes deleted transcripts on refresh and keeps long spoken answers available to edit on Mac and iPhone.
+- AI sessions list a Cline or Muse transcript once when two sources point to the same file. File search keeps documents under a folder you still share.
+- Expired iPhone shares free space offline and no longer appear as waiting to send.
+
 - In the browser, switching chats keeps the displayed conversation and reply destination together. On Mac and in the browser, a file that finishes loading after you switch stays out of the new chat.
 - The browser checks token limits before saving. Enter 0 to remove a token limit. Editing a limit preserves your model routing settings.
 - The browser confirms the exact memory text you reviewed. A failed save keeps your draft, and a slow save leaves newer edits alone.

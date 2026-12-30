@@ -40,6 +40,12 @@ offers a remote MCP address over HTTPS, and Find an app also searches the public
 Disconnect removes the app and its sign-in from HERON. To end HERON's access on the service's side as
 well, remove it in the service's own settings.
 
+## Checking a report in the browser
+
+If a report needs a month, choose it in Plugins on your Mac. While the lookup resumes,
+use **Refresh status** in the browser. This checks the existing report. Use **Check progress**
+when it appears.
+
 ## Plugins
 
 HERON comes with four: Meetings, Inbox and calendar, Research, and Product planning. You can add others

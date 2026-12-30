@@ -108,6 +108,8 @@ but its model could not be set, retry just the model change.
 Choose a source to see recent work on the paired computer. Discovery needs your
 consent. Importing or continuing can send text to a different AI provider. Choose
 **Ask before work moves to another account** to review a handoff at a usage limit.
+Cline and Muse can list a conversation through both a folder and an index. When both
+point to the same transcript, you see one entry. Independent copies remain separate.
 See [AI sessions](../designs/session-inheritance.md) for what gets stored.
 
 ## Which model answers
@@ -130,6 +132,7 @@ the phone's own, also when your computer is in another time zone.
   [with Face ID](#allowing-with-face-id). It doesn't start while Heron is paused or while the job is running, and a
   phone can start one job 3 times an hour and 20 jobs in all.
 - A job for one time that passed while it was paused runs soon after you go on with it.
+  A completed one-time job stays off. Set a new time to run it again.
 
 The list doesn't have a job's instructions or permissions. Only the card you sign shows them.
 
@@ -230,7 +233,9 @@ at a time. Say what to do with it, or leave the box empty and Heron tells you wh
   pictures of its first four pages. This happens on the iPhone. Videos, recordings and Word files can't be sent this way.
 - It goes to the computer the app shows. When that computer doesn't answer, "Send it later" keeps it on the iPhone,
   and it goes out when you open the app within three hours and the computer answers. What has waited longer is listed on
-  the lake with Send and Remove, and is deleted after a week. Forgetting the computer deletes it at once.
+  the lake with Send and Remove. After a week, unsent items expire even if your computer is offline.
+  The next time you share or check the list, the phone makes room for new items and tells you
+  about expired ones. Forgetting the computer deletes its waiting items at once.
 - The share sheet reads the paired computers from a Keychain group that only it and the app are in. The key that signs
   a yes is not in that group.
 

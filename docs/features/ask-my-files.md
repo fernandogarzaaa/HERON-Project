@@ -13,6 +13,9 @@ heading it stands under.
 Then ask in any conversation: "What does my lease say about the deposit?" In places that show only
 text, such as the terminal or a chat app, the sources are listed below the answer.
 
+If you choose both a folder and a folder inside it, you can later remove either one.
+Files under the folder you keep remain searchable through the next sync.
+
 ## What it reads
 
 PDF, Word (`.docx`), OpenDocument text and spreadsheets, PowerPoint (`.pptx`), Excel (`.xlsx`,

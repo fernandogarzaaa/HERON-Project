@@ -32,6 +32,9 @@ the app tries to save your last words and end the session. Open **Past practices
 transcript. If the Mac can’t provide the selected character’s voice, the iPhone tells you when
 it switches to its own voice.
 
+If a spoken answer is longer than 6,000 characters, the conversation switches to text.
+Shorten the answer and send it without repeating it aloud.
+
 ## Read the score and coaching
 
 Each answer updates four goals. For an interview the checks look for an example, your role, a result
@@ -53,7 +56,8 @@ questions, hedges and interruptions.
 Open **Past practices** on either device. Refresh to see changes from the other one. Resume a practice
 that hasn’t ended, retry missing feedback, read the transcript, or use the same setup again. If another
 device answered first, you can copy your unsaved words before reloading. **Delete practice** asks
-before it removes the conversation and its feedback from your Mac.
+before it removes the conversation and its feedback from your Mac. A complete refresh on
+the other device closes a deleted transcript. An incomplete refresh keeps it open.
 
 Your provider receives the topic and conversation. Speech recognition runs on the device. The app
 doesn’t save audio. The Mac keeps up to 100 conversations in encrypted storage. It keeps up to

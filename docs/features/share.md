@@ -10,6 +10,15 @@ The **Jobs** page, in the Mac app and in the browser app, lists jobs Heron can d
 
 Starting a job gives Heron no permission. It asks before it runs a command, sends or submits something, or does anything hard to undo, whatever your permission mode says.
 
+## Tasks and reminders in the browser
+
+You can keep editing while a save is in progress. The browser keeps your newer text when
+the save finishes. If a save fails, correct the entry or try again.
+
+A paused one-time reminder shows **Turn on** until it has run. To repeat a completed
+reminder, create one with a new time. If **Run now** starts a job but the browser loses
+track of it, check the job’s status before trying again.
+
 ## Share a job or a bot
 
 Press **Share** at a job, or at a bot on the Agents page. You see everything that goes in the file, change what you like, and save it. The file ends in `.heron`. Send it as you send any file: nothing is uploaded, and there is no public gallery.
