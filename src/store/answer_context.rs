@@ -185,17 +185,10 @@ fn records(db: &Connection, session: &str) -> Result<Vec<Answer>> {
 }
 
 fn current(db: &Connection, ids: impl Iterator<Item = i64>) -> Result<HashMap<i64, MemoryItem>> {
-    let ids = ids.collect::<HashSet<_>>();
-    if ids.is_empty() {
-        return Ok(HashMap::new());
-    }
-    let mut statement = db.prepare(&format!("SELECT {MEM_COLS} FROM memories
-        WHERE confirmed=1 AND invalid_at IS NULL AND id IN (SELECT value FROM json_each(?1)) AND id NOT IN ({EXPIRED})"))?;
-    let rows = statement.query_map([serde_json::to_string(&ids)?], |row| {
-        let item = row_to_memory(row)?;
-        Ok((item.id, item))
-    })?;
-    Ok(rows.collect::<rusqlite::Result<_>>()?)
+    let mut ids: Vec<_> = ids.collect();
+    ids.sort_unstable();
+    ids.dedup();
+    super::memory::live_memories(db, &ids, Some(true))
 }
 
 pub(super) fn mask(db: &Connection, session: &str) -> Result<Mask> {

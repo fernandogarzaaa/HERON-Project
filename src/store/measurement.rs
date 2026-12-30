@@ -229,7 +229,7 @@ fn v19_workloads() -> Result<()> {
     })?;
 
     let core = super::memory::confirmed_sql(CORE.len(), 40);
-    let page = super::memory::page_sql();
+    let page = super::memory::page_sql(Some(500));
     explain(&store, "memory.confirmed_40", &core, rusqlite::params_from_iter(CORE))?;
     explain(&store, "memory.list_500", &page, rusqlite::params![None::<&str>, None::<i64>, 500])?;
     explain(&store, "memory.waiting_200", &page, rusqlite::params![None::<&str>, 0, 200])?;
@@ -328,6 +328,249 @@ fn format_20_preserves_live_ranks_through_revision_confirmation_and_reopen() -> 
 }
 
 #[test]
+fn ranked_reads_keep_the_earlier_deadline_before_and_after_upgrade() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("linked.db");
+    let old = benchmark_store(&path, 19)?;
+    let add = |text, rank, confirmed| old.insert_memory("profile", text, "", rank, "user", None, confirmed, "");
+    let target = add("Main office", 0.7, true)?;
+    let early = add("North office", 0.9, false)?;
+    let late = add("South office", 0.8, false)?;
+    let waiting = add("Volunteer day", 0.3, false)?;
+    let keep = add("Opening hours", 0.1, true)?;
+    let end = crate::util::now_ts() + 7200;
+    for (id, until) in [(early, end - 3600), (late, end + 3600)] {
+        old.set_correction(id, target)?;
+        old.kv_set(&format!("memory_until:{id}"), &until.to_string())?;
+    }
+    let deadline = format!("memory_until:{target}");
+    old.kv_set(&deadline, &end.to_string())?;
+    let rows = |page: Vec<MemoryItem>| page.into_iter().map(|m| (m.id, m.valid_until)).collect::<Vec<_>>();
+    let check = |store: &Store| -> Result<()> {
+        let expected = [(early, Some(end - 3600)), (late, Some(end))];
+        assert_eq!(rows(store.list_memories(None, 2)?), expected);
+        assert_eq!(rows(store.list_memories_filtered(None, Some(false), Some(2))?), expected);
+        for limit in [Some(500), None] {
+            let all = store.list_memories_filtered(None, Some(false), limit)?;
+            assert_eq!(&rows(all)[..2], &expected);
+        }
+        assert_eq!(store.get_memory(late)?.unwrap().valid_until, Some(end));
+        assert_eq!(rows(store.list_confirmed_memories(CORE, 1)?), [(target, Some(end))]);
+        Ok(())
+    };
+    check(&old)?;
+    drop(old);
+    let store = Store::open(&path)?;
+    check(&store)?;
+    store.kv_set(&deadline, "1")?;
+    assert_eq!(rows(store.list_memories(None, 2)?), [(waiting, None), (keep, None)]);
+    assert_eq!(rows(store.list_confirmed_memories(CORE, 1)?), [(keep, None)]);
+    assert_eq!(rows(store.expired_memories()?), [(target, Some(1))]);
+    store.kv_delete(&deadline)?;
+    assert_eq!(rows(store.list_memories(None, 2)?), [(early, Some(end - 3600)), (late, Some(end + 3600))]);
+    Ok(())
+}
+
+#[test]
+fn waiting_pages_check_link_identity_even_without_deadlines() -> Result<()> {
+    let store = Store::in_memory()?;
+    let target = store.insert_memory("fact", "Office", "", 0.8, "user", None, true, "")?;
+    let linked = store.insert_memory("fact", "North", "", 0.9, "email", None, false, "")?;
+    let other = store.insert_memory("fact", "South", "", 0.2, "email", None, false, "")?;
+    let page = || -> Result<Vec<i64>> {
+        Ok(store.list_memories_filtered(None, Some(false), Some(1))?.into_iter().map(|m| m.id).collect())
+    };
+    store.kv_set(&format!("memory_summary:{linked}"), "1")?;
+    assert_eq!(page()?, [linked]);
+    store.kv_set(&format!("corrects:{linked}"), &format!("{target}:0:0"))?;
+    assert_eq!(page()?, [other]);
+    assert!(store.get_memory(linked)?.is_none());
+    store.set_correction(linked, target)?;
+    assert_eq!(page()?, [linked]);
+    assert_eq!(store.correction_of(linked)?.unwrap().id, target);
+    Ok(())
+}
+
+#[test]
+fn ranked_reads_refresh_revisions_and_report_invalid_metadata() -> Result<()> {
+    let store = Store::in_memory()?;
+    let id = store.insert_memory("profile", "Office", "", 0.8, "user", None, true, "")?;
+    let key = format!("memory_revision:{id}");
+    let read = || -> Result<MemoryItem> { Ok(store.list_confirmed_memories(CORE, 1)?.remove(0)) };
+    let initial = read()?;
+    store.kv_set(&key, "second")?;
+    let revised = read()?;
+    assert_ne!(revised.revision(), initial.revision());
+    store.kv_set(&key, "second:renewed")?;
+    let renewed = read()?;
+    assert_eq!(renewed.revision(), revised.revision());
+    assert_ne!(renewed.policy_revision(), revised.policy_revision());
+    assert_eq!(store.list_memories(None, 1)?[0].policy_revision(), renewed.policy_revision());
+    store.db().execute("UPDATE kv SET v=X'FF' WHERE k=?1", [key.as_str()])?;
+    assert!(store.list_confirmed_memories(CORE, 200).is_err());
+    assert!(store.list_memories(None, 200).is_err());
+    let error = read().unwrap_err();
+    assert!(matches!(error.downcast_ref::<rusqlite::Error>(),
+        Some(rusqlite::Error::InvalidColumnType(_, _, rusqlite::types::Type::Blob))));
+    store.kv_delete(&key)?;
+    assert_eq!(read()?.policy_revision(), initial.policy_revision());
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_search_never_mixes_two_versions_of_the_same_library() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let store = Store::open(&dir.path().join("search.db"))?;
+    let memory = crate::memory::Memory::new(store.clone(), None);
+    assert!(store.reader_pool_len() > 1);
+    for n in 1..=12 {
+        store.insert_memory("fact", &format!("Quartz {n}"), "before", 0.5, "user", None, true, "")?;
+    }
+    let reader = &store.pool.readers[0];
+    {
+        let pinned = reader.lock().unwrap();
+        pinned.execute_batch("BEGIN")?;
+        let tags: String = pinned.query_row("SELECT tags FROM memories LIMIT 1", [], |r| r.get(0))?;
+        assert_eq!(tags, "before");
+    }
+    store.db().execute("UPDATE memories SET tags='after'", [])?;
+    let results = memory.search("quartz", 12).await;
+    reader.lock().unwrap().execute_batch("ROLLBACK")?;
+    let rows = results?;
+    assert_eq!(rows.len(), 12);
+    assert!(rows.iter().all(|m| m.tags == rows[0].tags), "One search mixed two committed versions");
+    let fresh = memory.search("quartz", 12).await?;
+    assert_eq!(fresh.len(), 12);
+    assert!(fresh.iter().all(|m| m.tags == "after"));
+    Ok(())
+}
+
+#[tokio::test]
+async fn ranking_keeps_tied_votes_and_rechecks_changed_candidates() -> Result<()> {
+    let store = Store::in_memory()?;
+    let memory = crate::memory::Memory::new(store.clone(), None);
+    let insert = |content, embedding| {
+        let bytes: Vec<u8> = crate::memory::local_embed(embedding).into_iter().flat_map(f32::to_le_bytes).collect();
+        store.insert_memory("fact", content, "", 0.5, "user", Some(&bytes), true, crate::embed::HASH_TAG)
+    };
+    let short = insert("Quartz", "quartz reference")?;
+    let long = insert("Quartz reference", "quartz")?;
+    store.db().execute("UPDATE memories SET updated_at=1", [])?;
+    let rows = memory.search_filtered("quartz", 2, Some(true)).await?;
+    assert_eq!(rows.iter().map(|m| m.id).collect::<Vec<_>>(), [short, long]);
+    assert!(rows.iter().all(|m| m.matched == ["words", "likeness"]));
+    assert!(rows[0].score.is_some());
+    assert_eq!(rows[0].score, rows[1].score);
+
+    store.db().execute("UPDATE memories SET confirmed=0 WHERE id=?", [short])?;
+    let rows = memory.search_filtered("quartz", 2, Some(true)).await?;
+    assert_eq!(rows.iter().map(|m| m.id).collect::<Vec<_>>(), [long]);
+    store.db().execute("INSERT OR REPLACE INTO kv(k,v) VALUES('memory_revision:' || ?1, X'FF')", [short])?;
+    let error = memory.search_filtered("quartz", 2, Some(true)).await.unwrap_err();
+    assert!(matches!(error.downcast_ref::<rusqlite::Error>(),
+        Some(rusqlite::Error::InvalidColumnType(_, _, rusqlite::types::Type::Blob))));
+    store.db().execute("UPDATE memories SET invalid_at=1 WHERE id=?", [short])?;
+    let visible = memory.search_filtered("quartz", 2, Some(true)).await?;
+    assert_eq!(visible.iter().map(|m| m.id).collect::<Vec<_>>(), [long]);
+    Ok(())
+}
+
+#[test]
+fn answer_sources_stay_confirmed_and_revision_checked_when_search_also_shows_waiting_rows() -> Result<()> {
+    let store = Store::in_memory()?;
+    let mut facts = Vec::new();
+    let mut expected = Vec::new();
+    for n in 0..60 {
+        let confirmed = n % 3 != 0;
+        let id = store.insert_memory("fact", &note(n), "", 0.5, "user", None, confirmed, "")?;
+        let memory = store.get_memory(id)?.unwrap();
+        facts.push(super::answer_context::Supplied::from(&memory));
+        if confirmed && n >= 6 {
+            expected.push(id);
+        }
+        match n {
+            1 => { store.db().execute("UPDATE memories SET invalid_at=1 WHERE id=?", [id])?; }
+            2 => { store.kv_set(&format!("memory_until:{id}"), "1")?; }
+            4 => { store.db().execute("UPDATE memories SET content='Edited' WHERE id=?", [id])?; }
+            5 => { store.db().execute("UPDATE memories SET confirmed=0 WHERE id=?", [id])?; }
+            _ => {}
+        }
+    }
+    let visible = store.supplied_facts(&facts)?;
+    assert_eq!(visible.iter().map(|m| m.id).collect::<Vec<_>>(), expected);
+    assert!(visible.iter().all(|m| m.confirmed));
+    assert!(store.supplied_facts(&facts[..6])?.is_empty());
+    assert!(store.supplied_facts(&[])?.is_empty());
+    assert_eq!(store.list_memories_filtered(None, Some(false), Some(100))?.len(), 21);
+    Ok(())
+}
+
+#[test]
+fn short_reads_agree_with_full_pages_without_repeating_metadata_checks() -> Result<()> {
+    let store = Store::in_memory()?;
+    let id = store.insert_memory("profile", "Desk position", "", 0.8, "user", None, true, "")?;
+    let deadline = crate::util::now_ts() + 3600;
+    store.kv_set(&format!("memory_until:{id}"), &deadline.to_string())?;
+    store.kv_set(&format!("memory_revision:{id}"), "revised")?;
+    let read = |limit| -> Result<(i64, Option<i64>, String, i32)> {
+        let db = store.read();
+        let mut st = db.prepare(&super::memory::confirmed_sql(CORE.len(), limit))?;
+        let mut rows = st.query_map(rusqlite::params_from_iter(CORE), super::row_to_memory)?;
+        let entry = rows.next().unwrap()?;
+        assert!(rows.next().is_none());
+        drop(rows);
+        Ok((entry.id, entry.valid_until, entry.nonce, st.get_status(rusqlite::StatementStatus::VmStep)))
+    };
+    let (last, expires, version, full) = read(500)?;
+    assert_eq!((last, expires, version.as_str()), (id, Some(deadline), "revised"));
+    for limit in [2, 40, 80] {
+        let (first, until, revision, short) = read(limit)?;
+        assert_eq!((first, until, &revision), (last, expires, &version));
+        assert!(short < full, "Limit {limit} used {short} instructions, full page used {full}");
+    }
+    Ok(())
+}
+
+#[test]
+fn ranking_a_page_skips_unused_metadata_lookups() -> Result<()> {
+    let store = Store::in_memory()?;
+    store.kv_set("memory_summary:1", "1")?;
+    for id in 1..=128 {
+        store.insert_memory("fact", &note(id), "", 0.6, "outside", None, false, "")?;
+    }
+    let page = || -> Result<(Vec<i64>, i32)> {
+        let db = store.read();
+        let mut query = db.prepare(&super::memory::page_sql(Some(128)))?;
+        let rows = query.query_map(rusqlite::params![None::<&str>, 0, 128], super::row_to_memory)?;
+        let mut ids = Vec::new();
+        for row in rows {
+            let memory = row?;
+            assert!(memory.valid_until.is_none());
+            ids.push(memory.id);
+        }
+        Ok((ids, query.get_status(rusqlite::StatementStatus::VmStep)))
+    };
+    let candidate = store.insert_memory("fact", "Other option", "", 0.1, "outside", None, false, "")?;
+    let target = store.insert_memory("fact", "Other fact", "", 0.1, "user", None, true, "")?;
+    let (first, empty) = page()?;
+    assert_eq!(first.len(), 128);
+    assert!(!first.contains(&candidate));
+    store.kv_set(&format!("memory_until:{target}"), "4102444800")?;
+    let (second, deadlines) = page()?;
+    store.set_correction(candidate, target)?;
+    let (third, corrections) = page()?;
+    store.kv_set(&format!("memory_revision:{target}"), "edit")?;
+    let (last, revisions) = page()?;
+    assert_eq!(first, second);
+    assert_eq!(first, third);
+    assert_eq!(first, last);
+    let work = [empty, deadlines, corrections, revisions];
+    assert!(work.windows(2).all(|pair| pair[1] - pair[0] > first.len() as i32),
+        "Expected to skip at least one SQLite step per result for each unused lookup. Measured {work:?}");
+    Ok(())
+}
+
+#[test]
 fn a_format_19_library_keeps_its_pages_and_needs_no_sort() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let path = dir.path().join("library.db");
@@ -360,7 +603,7 @@ fn a_format_19_library_keeps_its_pages_and_needs_no_sort() -> Result<()> {
     assert_eq!(pages(&store)?, expected);
     let db = store.read();
     let mut ranked = db.prepare(&super::memory::confirmed_sql(CORE.len(), 2))?;
-    let mut waiting = db.prepare(&super::memory::page_sql())?;
+    let mut waiting = db.prepare(&super::memory::page_sql(Some(2)))?;
     let from_core = ranked.query_map(rusqlite::params_from_iter(CORE), |r| r.get::<_, i64>(0))?;
     let from_queue = waiting.query_map(rusqlite::params![None::<&str>, 0, 2], |r| r.get::<_, i64>(0))?;
     assert_eq!(from_core.collect::<rusqlite::Result<Vec<_>>>()?, expected[0]);

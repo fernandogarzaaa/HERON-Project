@@ -348,15 +348,33 @@ fn row_to_memory(r: &rusqlite::Row) -> rusqlite::Result<MemoryItem> {
         matched: Vec::new(),
     })
 }
-pub(crate) const MEM_COLS: &str = "id, kind, content, tags, importance, created_at, updated_at, uses, source, confirmed,
-    CASE WHEN confirmed=1 THEN (SELECT CAST(v AS INTEGER) FROM kv WHERE k='memory_until:' || memories.id)
- ELSE (SELECT MIN(CAST(v AS INTEGER)) FROM kv WHERE k IN (
-   'memory_until:' || memories.id,
-   (SELECT 'memory_until:' || c.id FROM kv link JOIN memories c ON c.id=CAST(link.v AS INTEGER)
-     WHERE link.k='corrects:' || memories.id AND c.invalid_at IS NULL AND c.confirmed=1
-       AND link.v=c.id || ':' || c.created_at || ':' || memories.created_at)
- )) END AS valid_until,
-    COALESCE((SELECT v FROM kv WHERE k='memory_revision:' || memories.id), '')";
+pub(crate) fn memory_columns(limit: Option<usize>) -> &'static str {
+    use std::sync::LazyLock;
+    const FIELDS: &str = "id, kind, content, tags, importance, created_at, updated_at, uses, source, confirmed";
+    const DEADLINE: &str = "(SELECT CAST(v AS INTEGER) FROM kv WHERE k='memory_until:' || memories.id)";
+    const EARLIER_DEADLINE: &str = "(SELECT MIN(CAST(v AS INTEGER)) FROM (
+        SELECT v FROM kv WHERE k='memory_until:' || memories.id
+        UNION ALL
+        SELECT due.v FROM kv link JOIN memories c ON c.id=CAST(link.v AS INTEGER)
+        JOIN kv due ON due.k='memory_until:' || c.id
+        WHERE link.k='corrects:' || memories.id AND c.invalid_at IS NULL AND c.confirmed=1
+          AND link.v=c.id || ':' || c.created_at || ':' || memories.created_at
+    ))";
+    const REVISION: &str = "COALESCE((SELECT v FROM kv WHERE k='memory_revision:' || memories.id), '')";
+    static DIRECT: LazyLock<String> = LazyLock::new(|| format!(
+        "{FIELDS}, CASE WHEN confirmed=1 THEN {DEADLINE} ELSE {EARLIER_DEADLINE} END AS valid_until, {REVISION}"
+    ));
+    static PAGE: LazyLock<String> = LazyLock::new(|| format!(
+        "{FIELDS}, CASE
+            WHEN NOT EXISTS (SELECT 1 FROM kv WHERE k GLOB 'memory_until:*') THEN NULL
+            WHEN confirmed=1 OR NOT EXISTS (SELECT 1 FROM kv WHERE k GLOB 'corrects:*') THEN {DEADLINE}
+            ELSE {EARLIER_DEADLINE}
+        END AS valid_until,
+        CASE WHEN EXISTS (SELECT 1 FROM kv WHERE k GLOB 'memory_revision:*') THEN {REVISION} ELSE '' END"
+    ));
+    const BULK_READ: usize = 128;
+    if limit.is_some_and(|n| n < BULK_READ) { &DIRECT } else { &PAGE }
+}
 
 fn row_to_schedule(r: &rusqlite::Row) -> rusqlite::Result<Schedule> {
     Ok(Schedule {

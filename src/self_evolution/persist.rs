@@ -69,16 +69,18 @@ fn current_members<'a>(db: &Connection, details: impl Iterator<Item = &'a Value>
             waiting: !confirmed && retired.is_none(),
         })
     }
-    let ids: Vec<_> = details.filter_map(|detail| detail["members"].as_array())
+    let mut ids: Vec<_> = details.filter_map(|detail| detail["members"].as_array())
         .flatten().filter_map(|member| member["id"].as_i64()).collect();
     if ids.is_empty() {
         return Ok(HashMap::new());
     }
+    ids.sort_unstable();
+    ids.dedup();
     let mut st = db.prepare(&format!(
         "SELECT id, content, source, confirmed, invalid_at, valid_until FROM (
          SELECT {}, invalid_at FROM memories
          WHERE id IN (SELECT value FROM json_each(?1)) AND id NOT IN ({}))",
-        crate::store::MEM_COLS, crate::store::memory_lifecycle::EXPIRED
+        crate::store::memory_columns(Some(ids.len())), crate::store::memory_lifecycle::EXPIRED
     ))?;
     let rows = st.query_map([serde_json::to_string(&ids)?], |row| Ok((row.get::<_, i64>(0)?, state(row))))?;
     rows.collect::<rusqlite::Result<_>>().map_err(Into::into)

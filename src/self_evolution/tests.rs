@@ -681,6 +681,61 @@ fn approved_history_keeps_matching_retired_text_but_drops_it_after_an_edit() -> 
 }
 
 #[test]
+fn repeated_members_only_contribute_deadlines_to_matching_snapshots() -> Result<()> {
+    let store = Store::in_memory()?;
+    let (a, b, mut pending) = waiting_pair(&store);
+    let link = |id, text: &str, until| -> Result<i64> {
+        let original = store.insert_memory("fact", text, "", 0.7, "user", None, true, "hash")?;
+        store.set_correction(id, original)?;
+        let impact = store.memory_impact(original)?.unwrap();
+        assert!(store.set_memory_deadline(original, &impact.revision, Some(until))?);
+        Ok(original)
+    };
+    let end = crate::util::now_ts() + 3600;
+    link(a, "First schedule", end + 600)?;
+    let second = link(b, "Second schedule", end)?;
+    pending.valid_until = Some(end);
+
+    let mut older = pending.clone();
+    older.id = "older".into();
+    older.created_at -= 2;
+    older.decided_at = older.created_at + 1;
+    older.status = ProposalStatus::Rejected;
+    older.detail["members"][1]["content"] = "Outdated wording".into();
+    persist::insert_memory_proposal(&store, &older)?;
+    older.detail["members"].as_array_mut().unwrap().remove(1);
+    older.valid_until = Some(end + 600);
+
+    assert_eq!(list_memory_proposals(&store)?, [pending, older.clone()]);
+    assert_eq!(persist::pending_memory_ids(&store)?, [a, b]);
+    assert_eq!(persist::get_memory_proposal(&store, &older.id)?.as_ref(), Some(&older));
+    store.kv_set(&format!("memory_until:{second}"), "1")?;
+    assert!(persist::pending_memory_ids(&store)?.is_empty());
+    assert_eq!(list_memory_proposals(&store)?, [older]);
+    Ok(())
+}
+
+#[test]
+fn decided_proposal_without_surviving_members_has_no_deadline() -> Result<()> {
+    let store = Store::in_memory()?;
+    let (a, b, active) = waiting_pair(&store);
+    let original = store.insert_memory("fact", "Original schedule", "", 0.7, "user", None, true, "hash")?;
+    store.set_correction(a, original)?;
+    let until = crate::util::now_ts() + 3600;
+    let impact = store.memory_impact(original)?.unwrap();
+    assert!(store.set_memory_deadline(original, &impact.revision, Some(until))?);
+    let mut rejected = reject_memory(&store, &active.id)?;
+    assert_eq!(rejected.valid_until, Some(until));
+    store.set_memory_source(a, "calendar")?;
+    store.set_memory_source(b, "calendar")?;
+    rejected.detail["members"] = serde_json::json!([]);
+    rejected.valid_until = None;
+    assert_eq!(persist::get_memory_proposal(&store, &active.id)?, Some(rejected.clone()));
+    assert_eq!(list_memory_proposals(&store)?, [rejected]);
+    Ok(())
+}
+
+#[test]
 fn an_unreadable_member_only_blocks_a_group_that_still_needs_it() -> Result<()> {
     let store = Store::in_memory()?;
     let (a, b, _) = waiting_pair(&store);

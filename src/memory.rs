@@ -530,9 +530,10 @@ impl Memory {
         }
 
         let now = now_ts();
-        let mut out = Vec::new();
+        let mut candidates = self.store.search_candidates(fused.keys().copied())?;
+        let mut out = Vec::with_capacity(candidates.len());
         for (id, (base, matched)) in fused {
-            if let Some(mut m) = self.store.get_memory(id)?.filter(|row| confirmed.is_none_or(|wanted| row.confirmed == wanted)) {
+            if let Some(mut m) = candidates.remove(&id).filter(|row| confirmed.is_none_or(|wanted| row.confirmed == wanted)) {
                 // Whole days: a fact saved a second later is not "more recent" in any way that should
                 // decide between two equally good matches (and would make rankings depend on timing).
                 let age_days = ((now - m.updated_at).max(0) / 86_400) as f64;

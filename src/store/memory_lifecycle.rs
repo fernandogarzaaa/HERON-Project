@@ -68,12 +68,13 @@ pub(crate) struct Impact {
 
 pub(super) fn impact(db: &Connection, id: i64) -> Result<Option<Impact>> {
     let Some(item) = db.query_row(
-        &format!("SELECT {MEM_COLS} FROM memories WHERE id=? AND invalid_at IS NULL"),
+        &format!("SELECT {} FROM memories WHERE id=? AND invalid_at IS NULL", memory_columns(Some(1))),
         [id], row_to_memory,
     ).optional()? else { return Ok(None) };
     let reference = |r: &rusqlite::Row<'_>| Ok(Reference { id: r.get(0)?, source: r.get(1)? });
     let mut linked = vec![answer_context::Supplied::from(&item)];
-    let history = db.prepare(&format!("{CHAIN} SELECT {MEM_COLS} FROM memories
+    let columns = memory_columns(None);
+    let history = db.prepare(&format!("{CHAIN} SELECT {columns} FROM memories
         WHERE id IN chain AND id<>?1 ORDER BY id"))?
         .query_map([id], |row| {
             let prior = row_to_memory(row)?;
@@ -161,7 +162,8 @@ impl Store {
 
     pub(crate) fn expired_memories(&self) -> Result<Vec<MemoryItem>> {
         let db = self.read();
-        let mut st = db.prepare(&format!("SELECT {MEM_COLS} FROM memories WHERE id IN ({EXPIRED})
+        let columns = memory_columns(None);
+        let mut st = db.prepare(&format!("SELECT {columns} FROM memories WHERE id IN ({EXPIRED})
             AND confirmed=1 AND invalid_at IS NULL ORDER BY 11, id"))?;
         let rows = st.query_map([], row_to_memory)?.collect::<rusqlite::Result<_>>()?;
         Ok(rows)

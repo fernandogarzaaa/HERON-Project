@@ -3,13 +3,31 @@
 use super::*;
 use super::memory_lifecycle::{EXPIRED, rotate_revision};
 
-pub(super) fn page_sql() -> String {
-    format!("SELECT {MEM_COLS} FROM memories WHERE invalid_at IS NULL AND id NOT IN ({EXPIRED}) AND (?1 IS NULL OR kind=?1) AND (?2 IS NULL OR confirmed=?2) ORDER BY importance DESC, updated_at DESC, id LIMIT ?3")
+pub(super) fn live_memories(db: &Connection, ids: &[i64], confirmed: Option<bool>) -> Result<HashMap<i64, MemoryItem>> {
+    if ids.is_empty() {
+        return Ok(HashMap::new());
+    }
+    let columns = memory_columns(Some(ids.len()));
+    let mut statement = db.prepare(&format!(
+        "SELECT {columns} FROM memories WHERE id IN (SELECT value FROM json_each(?1))
+         AND invalid_at IS NULL AND id NOT IN ({EXPIRED}) AND (?2 IS NULL OR confirmed=?2)"
+    ))?;
+    let rows = statement.query_map(params![serde_json::to_string(ids)?, confirmed], |row| {
+        let item = row_to_memory(row)?;
+        Ok((item.id, item))
+    })?;
+    Ok(rows.collect::<rusqlite::Result<_>>()?)
+}
+
+pub(super) fn page_sql(limit: Option<usize>) -> String {
+    let columns = memory_columns(limit);
+    format!("SELECT {columns} FROM memories WHERE invalid_at IS NULL AND id NOT IN ({EXPIRED}) AND (?1 IS NULL OR kind=?1) AND (?2 IS NULL OR confirmed=?2) ORDER BY importance DESC, updated_at DESC, id LIMIT ?3")
 }
 
 pub(super) fn confirmed_sql(kinds: usize, limit: usize) -> String {
+    let columns = memory_columns(Some(limit));
     let marks = vec!["?"; kinds].join(",");
-    format!("SELECT {MEM_COLS} FROM memories WHERE invalid_at IS NULL AND id NOT IN ({EXPIRED}) AND confirmed=1 AND kind IN ({marks}) ORDER BY importance DESC, updated_at DESC, id LIMIT {}", limit as i64)
+    format!("SELECT {columns} FROM memories WHERE invalid_at IS NULL AND id NOT IN ({EXPIRED}) AND confirmed=1 AND kind IN ({marks}) ORDER BY importance DESC, updated_at DESC, id LIMIT {}", limit as i64)
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -456,7 +474,7 @@ impl Store {
             .query_map(rusqlite::params_from_iter(&ids), |row| Ok((row.get(0)?, row.get(1)?)))?
             .collect::<rusqlite::Result<_>>()?;
         let correction = if let Some(target) = Self::correction_target(&tx, id)? {
-            let original = tx.query_row(&format!("SELECT {MEM_COLS} FROM memories WHERE id=?"), [target], row_to_memory)?;
+            let original = tx.query_row(&format!("SELECT {} FROM memories WHERE id=?", memory_columns(Some(1))), [target], row_to_memory)?;
             Some(ForgottenCorrection { waiting: id, target, revision: original.policy_revision() })
         } else {
             None
@@ -500,7 +518,7 @@ impl Store {
         }
         if let Some(link) = &gone.correction {
             let target = tx.query_row(
-                &format!("SELECT {MEM_COLS} FROM memories WHERE id=? AND invalid_at IS NULL AND confirmed=1"),
+                &format!("SELECT {} FROM memories WHERE id=? AND invalid_at IS NULL AND confirmed=1", memory_columns(Some(1))),
                 [link.target], row_to_memory,
             ).optional()?;
             let Some(item) = target else { return Ok(false) };
@@ -519,7 +537,17 @@ impl Store {
 
 
     pub fn get_memory(&self, id: i64) -> Result<Option<MemoryItem>> {
-        Ok(self.read().query_row(&format!("SELECT {MEM_COLS} FROM memories WHERE id=? AND invalid_at IS NULL AND id NOT IN ({EXPIRED})"), [id], row_to_memory).optional()?)
+        let columns = memory_columns(Some(1));
+        Ok(self.read().query_row(&format!("SELECT {columns} FROM memories WHERE id=? AND invalid_at IS NULL AND id NOT IN ({EXPIRED})"), [id], row_to_memory).optional()?)
+    }
+
+    pub(crate) fn search_candidates(&self, ids: impl Iterator<Item = i64>) -> Result<HashMap<i64, MemoryItem>> {
+        let ids: Vec<_> = ids.collect();
+        match ids.as_slice() {
+            [] => Ok(HashMap::new()),
+            [id] => Ok(self.get_memory(*id)?.into_iter().map(|item| (item.id, item)).collect()),
+            _ => live_memories(&self.read(), &ids, None),
+        }
     }
 
 
@@ -530,7 +558,7 @@ impl Store {
 
     pub(crate) fn list_memories_filtered(&self, kind: Option<&str>, confirmed: Option<bool>, limit: Option<usize>) -> Result<Vec<MemoryItem>> {
         let db = self.read();
-        let sql = page_sql();
+        let sql = page_sql(limit);
         let mut st = db.prepare(&sql)?;
         let v = st.query_map(params![kind, confirmed.map(i64::from), limit.map_or(-1, |n| n as i64)], row_to_memory)?.collect::<rusqlite::Result<_>>()?;
         Ok(v)
@@ -602,7 +630,8 @@ impl Store {
 
     pub fn memories_by_source(&self, source: &str, limit: usize) -> Result<Vec<MemoryItem>> {
         let db = self.read();
-        let mut st = db.prepare(&format!("SELECT {MEM_COLS} FROM memories WHERE source=? AND invalid_at IS NULL AND id NOT IN ({EXPIRED}) ORDER BY updated_at DESC LIMIT ?"))?;
+        let columns = memory_columns(Some(limit));
+        let mut st = db.prepare(&format!("SELECT {columns} FROM memories WHERE source=? AND invalid_at IS NULL AND id NOT IN ({EXPIRED}) ORDER BY updated_at DESC LIMIT ?"))?;
         let v = st.query_map(params![source, limit as i64], row_to_memory)?.collect::<rusqlite::Result<_>>()?;
         Ok(v)
     }
