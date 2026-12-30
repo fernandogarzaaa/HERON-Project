@@ -11,6 +11,7 @@ enum InboxEntry: Identifiable {
     case live(ApprovalRequest)
     case parked(ParkedApproval)
     case suggestion(Suggestion)
+    case habit(HabitProposal)
     case delivered(InboxItem)
     case followUp(FollowUp)
 
@@ -19,6 +20,7 @@ enum InboxEntry: Identifiable {
         case .live(let item): .live(item.id)
         case .parked(let item): .parked(item.id)
         case .suggestion(let item): .suggestion(item.id)
+        case .habit(let item): .habit(item.id)
         case .delivered(let item): .delivered(item.id)
         case .followUp(let item): .followUp(item.id)
         }
@@ -29,6 +31,7 @@ enum InboxEntry: Identifiable {
         case .live: return (.decide, "A running job needs your approval.")
         case .parked: return (.decide, "A skipped step awaits your decision.")
         case .delivered: return (.read, "Delivered as a notice.")
+        case .habit: return (.decide, "Save a schedule for later or dismiss the suggestion.")
         case .suggestion(let item):
             switch item.cardClass {
             case "run": return (.decide, "This offer can start a run.")
@@ -63,6 +66,7 @@ extension InboxStore {
             entries += approvals.parked.map(InboxEntry.parked)
         }
         if showsDelivered {
+            entries += habits.map(InboxEntry.habit)
             entries += suggestions.map(InboxEntry.suggestion)
             entries += items.map(InboxEntry.delivered)
         }

@@ -94,7 +94,7 @@ pub fn notice(store: &Store, text: &str, owner_typed: bool, tainted: bool) -> Re
     store.update_habits(|book, writes| {
         let proposal = record(book, key, text.trim());
         if let Some(p) = &proposal {
-            let body = format!("{name} can do this on a schedule. The job stays off until you turn it on in Schedules.\n\n{}", p.prompt);
+            let body = format!("{name} can do this on a schedule. Review the suggestion in Inbox on your Mac or in the browser. Confirming creates a job you can turn on in Schedules.\n\n{}", p.prompt);
             writes.notify(&p.title, &body)?;
         }
         Ok(proposal)

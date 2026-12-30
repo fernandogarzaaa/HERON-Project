@@ -286,6 +286,11 @@ struct InboxView: View {
                 Spacer()
                 Button("Mark all as read") { Task { await inbox.markAllRead() } }.buttonStyle(HButtonStyle(.link))
                     .disabled(inbox.unreadCount == 0)
+                Button { Task { await inbox.load() } } label: {
+                    Label("Refresh Inbox", systemImage: "arrow.clockwise").labelStyle(.iconOnly)
+                }
+                .buttonStyle(HButtonStyle(.link)).help("Refresh Inbox")
+                .disabled(inbox.habitBusy || inbox.loadState.isLoading)
             }
             .padding(.horizontal, Spacing.s4).padding(.vertical, Spacing.s2)
             if inbox.includesFollowUps {
@@ -304,9 +309,14 @@ struct InboxView: View {
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .padding(.horizontal, Spacing.s4).padding(.bottom, Spacing.s2)
             }
+            if inbox.showsDelivered { habitFeedback }
             Rectangle().fill(theme.hairline).frame(height: 1)
             let sections = inbox.byDecision ? inbox.decisionSections(followUps: openFollowUps) : []
-            if inbox.isEmpty && sections.isEmpty && !inbox.loadState.isLoading && (!inbox.includesFollowUps || loadedFollowUps) {
+            if inbox.isEmpty && sections.isEmpty && inbox.showsDelivered && inbox.habitBusy {
+                SkeletonRows()
+            } else if inbox.isEmpty && sections.isEmpty && inbox.showsDelivered && (inbox.habitError != nil || inbox.savedHabitScheduleID != nil || inbox.habitDismissed) {
+                Spacer()
+            } else if inbox.isEmpty && sections.isEmpty && !inbox.loadState.isLoading && (!inbox.includesFollowUps || loadedFollowUps) {
                 EmptyStateView(title: "Nothing waiting for you",
                                text: "Approvals \(model.agentName) couldn't ask about, suggestions and schedule results land here.",
                                actionTitle: "New schedule") { model.go(.schedules) }
@@ -321,6 +331,28 @@ struct InboxView: View {
         .task(id: inbox.includesFollowUps) {
             loadedFollowUps = false
             if inbox.includesFollowUps { await loadFollowUps() }
+        }
+    }
+
+    @ViewBuilder private var habitFeedback: some View {
+        if let problem = inbox.habitError {
+            HStack {
+                Text(problem).foregroundStyle(theme.danger).fixedSize(horizontal: false, vertical: true)
+                Button("Refresh suggestions") { Task { await inbox.loadHabits() } }
+                    .buttonStyle(HButtonStyle(.link)).disabled(inbox.habitBusy)
+            }
+            .padding(.horizontal, Spacing.s4).padding(.bottom, Spacing.s2)
+        }
+        if inbox.savedHabitScheduleID != nil {
+            HStack {
+                Text("Schedule saved. Check Schedules for its current status.")
+                    .foregroundStyle(theme.ink).fixedSize(horizontal: false, vertical: true)
+                Button("Show in Schedules") { model.go(.schedules) }.buttonStyle(HButtonStyle(.link))
+            }
+            .padding(.horizontal, Spacing.s4).padding(.bottom, Spacing.s2)
+        } else if inbox.habitDismissed {
+            Text("Suggestion dismissed. No job was created.")
+                .foregroundStyle(theme.ink).padding(.bottom, Spacing.s2)
         }
     }
 
@@ -347,6 +379,11 @@ struct InboxView: View {
                         ForEach(inbox.approvals.parked) { entryRow(.parked($0)).tag(InboxStore.Selection.parked($0.id)) }
                     } header: { SectionLabel("Waiting for you") }
                 }
+                if inbox.showsDelivered && !inbox.habits.isEmpty {
+                    Section {
+                        ForEach(inbox.habits) { entryRow(.habit($0)).tag(InboxStore.Selection.habit($0.id)) }
+                    } header: { SectionLabel("Schedule suggestions") }
+                }
                 if inbox.showsDelivered && !inbox.suggestions.isEmpty {
                     Section {
                         ForEach(inbox.suggestions) { entryRow(.suggestion($0)).tag(InboxStore.Selection.suggestion($0.id)) }
@@ -371,6 +408,8 @@ struct InboxView: View {
                 row(title: p.summary, summary: "From “\(p.origin)”", time: Fmt.relative(p.timestamp), dot: theme.waitingMark, tainted: p.tainted)
             case .suggestion(let s):
                 row(title: s.title, summary: s.why, time: Fmt.relative(s.timestamp), dot: s.status == "new" ? theme.accent : nil)
+            case .habit(let proposal):
+                row(title: proposal.title, summary: proposal.prompt, time: nil, dot: theme.accent)
             case .delivered(let i):
                 row(title: i.title, summary: i.body, time: Fmt.relative(i.timestamp), dot: i.read ? nil : theme.accent)
             case .followUp(let f):
@@ -412,6 +451,10 @@ struct InboxView: View {
             } else { placeholder }
         case .suggestion(let id):
             if let s = inbox.suggestions.first(where: { $0.id == id }) { HScroll { suggestionDetail(s) } } else { placeholder }
+        case .habit(let id):
+            if inbox.showsDelivered, let proposal = inbox.habits.first(where: { $0.id == id }) {
+                HScroll { habitDetail(proposal) }
+            } else { placeholder }
         case .delivered(let id):
             if let i = inbox.items.first(where: { $0.id == id }) {
                 HScroll {
@@ -431,6 +474,26 @@ struct InboxView: View {
 
     private var placeholder: some View {
         Text("Choose something from the list.").foregroundStyle(theme.ink3).frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+
+    private func habitDetail(_ proposal: HabitProposal) -> some View {
+        VStack(alignment: .leading, spacing: Spacing.s4) {
+            Text(proposal.title).font(HeronFont.title2).foregroundStyle(theme.ink)
+            Text(verbatim: proposal.prompt).foregroundStyle(theme.ink).textSelection(.enabled)
+                .fixedSize(horizontal: false, vertical: true)
+            Text("\(model.agentName) can do this every day at 9 AM. Confirm saves the job in Schedules. It stays off until you turn it on.")
+                .foregroundStyle(theme.ink2).fixedSize(horizontal: false, vertical: true)
+            Text("Dismiss stops future suggestions for this request.")
+                .font(HeronFont.callout).foregroundStyle(theme.ink2)
+            HStack {
+                Button("Dismiss") { Task { await inbox.answerHabit(proposal, .dismiss) } }
+                    .buttonStyle(HButtonStyle(.secondary))
+                Button("Confirm") { Task { await inbox.answerHabit(proposal, .confirm) } }
+                    .buttonStyle(HButtonStyle(.primary))
+                if inbox.answeringHabit == proposal.id { ProgressView().controlSize(.small) }
+            }
+            .disabled(inbox.habitBusy)
+        }.padding(Spacing.s6)
     }
 
     private func suggestionDetail(_ s: Suggestion) -> some View {
@@ -797,12 +860,17 @@ struct SchedulesView: View {
     @State private var showsPageWatch = false
 
     private var schedules: SchedulesStore { model.schedules }
+    private var savedHabitID: Int? { schedules.schedules.first(where: { model.inbox.isSavedHabit($0) })?.id }
 
     var body: some View {
         VStack(spacing: 0) {
             header
             Rectangle().fill(theme.hairline).frame(height: 1)
-            content
+            ScrollViewReader { proxy in
+                content.onChange(of: savedHabitID, initial: true) { _, id in
+                    if let id { proxy.scrollTo(id, anchor: .center) }
+                }
+            }
         }
         .sheet(isPresented: $showsTrigger, onDismiss: { Task { await schedules.load() } }) {
             IntelligenceTriggerView(client: model.client, agentName: model.agentName)
@@ -861,7 +929,7 @@ struct SchedulesView: View {
                 RowGroup {
                     ForEach(Array(items.enumerated()), id: \.element.id) { i, s in
                         if i > 0 { RowDivider() }
-                        row(s)
+                        row(s).id(s.id)
                         if schedules.dryRunOpenID == s.id {
                             ScheduleDryRunView(schedules: schedules).padding(.horizontal, Spacing.s4).padding(.bottom, Spacing.s3)
                         }
@@ -878,6 +946,9 @@ struct SchedulesView: View {
         HStack(alignment: .top, spacing: Spacing.s3) {
             VStack(alignment: .leading, spacing: 2) {
                 Text(s.name).font(HeronFont.body.weight(.semibold)).foregroundStyle(theme.ink)
+                if model.inbox.isSavedHabit(s) {
+                    Text("Saved from Inbox · Off").font(HeronFont.callout).foregroundStyle(theme.ink2)
+                }
                 Text("\(s.trigger) · \(s.permissionsNote)").font(HeronFont.callout).foregroundStyle(theme.ink2)
                 ScheduleModelPrivacy(schedule: s, schedules: schedules)
                 if let held = s.heldReason { Text(held).font(HeronFont.callout).foregroundStyle(theme.waiting).fixedSize(horizontal: false, vertical: true) }

@@ -85,13 +85,19 @@ public final class TodayStore {
 public final class InboxStore {
     public enum Filter: String, CaseIterable, Sendable { case all = "All", waiting = "Waiting", delivered = "Delivered" }
     public enum Selection: Hashable, Sendable {
-        case parked(Int), suggestion(Int), delivered(Int), live(String), followUp(String)
+        case parked(Int), suggestion(Int), delivered(Int), live(String), followUp(String), habit(String)
     }
 
     public let client: any CoreClientProtocol
     public let approvals: ApprovalsStore
     public private(set) var items: [InboxItem] = []
     public private(set) var suggestions: [Suggestion] = []
+    private(set) var habits: [HabitProposal] = []
+    private(set) var habitError: String?
+    private(set) var answeringHabit: String?
+    private var habitRead: UUID?
+    private enum HabitResult { case saved(Int, String), dismissed }
+    private var habitResult: HabitResult?
     /// Why the last answer to a suggestion did not go through.
     public private(set) var answerError: String?
     /// Why "Mark all as read" did not go through.
@@ -109,16 +115,78 @@ public final class InboxStore {
     public var unreadCount: Int { items.filter { !$0.read }.count + suggestions.filter { $0.status == "new" }.count }
     public var showsWaiting: Bool { filter != .delivered }
     public var showsDelivered: Bool { filter != .waiting }
-    public var isEmpty: Bool { approvals.waitingCount == 0 && suggestions.isEmpty && items.isEmpty }
+    public var isEmpty: Bool { approvals.waitingCount == 0 && suggestions.isEmpty && habits.isEmpty && items.isEmpty }
 
     public func load() async {
         loadState = .loading
+        async let suggestionsFromHabits: Void = loadHabits()
         await approvals.load()
         do {
             items = try await client.inbox()
             suggestions = try await client.suggestions().filter { $0.status == "new" || $0.status == "prepared" }
             loadState = .loaded
         } catch { loadState = .failed(describe(error)) }
+        await suggestionsFromHabits
+    }
+
+    var habitBusy: Bool { habitRead != nil || answeringHabit != nil }
+    var savedHabitScheduleID: Int? {
+        if case .saved(let id, _) = habitResult { return id }
+        return nil
+    }
+
+    var habitDismissed: Bool {
+        if case .dismissed = habitResult { return true }
+        return false
+    }
+
+    func isSavedHabit(_ job: ScheduleItem) -> Bool {
+        guard case .saved(let id, let prompt) = habitResult else { return false }
+        return !job.enabled && job.page == nil && job.id == id && job.prompt == prompt
+    }
+
+    func loadHabits() async {
+        guard answeringHabit == nil else { return }
+        habitResult = nil
+        habitError = nil
+        await refreshHabits()
+    }
+
+    private func refreshHabits(removing answered: String? = nil) async {
+        let request = UUID()
+        habitRead = request
+        do {
+            let open = try await client.habits()
+            guard request == habitRead else { return }
+            habits = open.filter { $0.id != answered }
+        } catch {
+            guard request == habitRead else { return }
+            habits = []
+            habitError = habitError ?? "Couldn’t refresh schedule suggestions."
+        }
+        habitRead = nil
+        if case .habit(let id) = selection, !habits.contains(where: { $0.id == id }) { selection = nil }
+    }
+
+    func answerHabit(_ proposal: HabitProposal, _ answer: HabitAnswer) async {
+        guard !habitBusy, showsDelivered, selection == .habit(proposal.id), habits.contains(proposal) else { return }
+        answeringHabit = proposal.id
+        defer { answeringHabit = nil }
+        habitError = nil
+        habitResult = nil
+        do {
+            if let id = try await client.answerHabit(proposal, answer) {
+                habitResult = .saved(id, proposal.prompt)
+            } else {
+                habitResult = .dismissed
+            }
+            habits.removeAll { $0.id == proposal.id }
+            if selection == .habit(proposal.id) { selection = nil }
+            await refreshHabits(removing: proposal.id)
+        } catch {
+            habitError = "Couldn’t verify your choice. Check Schedules before trying again."
+            await refreshHabits()
+        }
     }
 
     public func markAllRead() async {

@@ -82,6 +82,7 @@ final class HabitInboxTests: XCTestCase {
         XCTAssertFalse(store.isEmpty)
         XCTAssertEqual(store.unreadCount, 0)
         XCTAssertEqual(store.approvals.waitingCount, 0)
+        XCTAssertEqual(store.habits.map(\.prompt), ["Plan my week"])
         store.byDecision = true
         XCTAssertEqual(store.decisionSections(followUps: []).map(\.decision), [.decide])
         store.filter = .waiting
@@ -89,5 +90,138 @@ final class HabitInboxTests: XCTestCase {
         store.filter = .delivered
         XCTAssertEqual(store.decisionSections(followUps: []).first?.entries.count, 1)
         XCTAssertTrue(writes.isEmpty)
+    }
+
+    func testConfirmOnceKeepsTheSavedScheduleIDWithoutRunningOrEnablingIt() async throws {
+        let started = XCTestExpectation(description: "Confirm received")
+        let store = inbox(.init(started: started))
+        await store.load()
+        let proposal = try XCTUnwrap(store.habits.first)
+        store.selection = try XCTUnwrap(store.decisionSections(followUps: []).first?.entries.first?.id)
+        let confirm = Task { await store.answerHabit(proposal, .confirm) }
+        let result = await XCTWaiter.fulfillment(of: [started], timeout: 3)
+        XCTAssertEqual(result, .completed)
+        XCTAssertTrue(store.habitBusy)
+        await store.answerHabit(proposal, .dismiss)
+        let held = HabitInboxFixture.replies.withLock { state in
+            state.open = ""
+            defer { state.held = nil }
+            return state.held
+        }
+        held?.finish(200, HabitInboxFixture.saved)
+        await confirm.value
+        XCTAssertFalse(store.habitBusy)
+        XCTAssertNil(store.habitError)
+        XCTAssertEqual(store.savedHabitScheduleID, 42)
+        XCTAssertTrue(store.habits.isEmpty)
+        XCTAssertNil(store.selection)
+        await store.answerHabit(proposal, .confirm)
+        XCTAssertEqual(writes, ["POST /api/habits/h7-2/confirm"])
+    }
+
+    func testOnlyTheMatchingHeldJobCanBeShownAsTheSavedHabit() async throws {
+        let store = inbox()
+        await store.load()
+        let proposal = try XCTUnwrap(store.habits.first)
+        store.selection = try XCTUnwrap(store.decisionSections(followUps: []).first?.entries.first?.id)
+        await store.answerHabit(proposal, .confirm)
+        let schedules = SchedulesStore(client: store.client)
+        await schedules.load()
+        let saved = try XCTUnwrap(schedules.held.first)
+        XCTAssertTrue(store.isSavedHabit(saved))
+        var reusedID = saved
+        reusedID.prompt = "Send the report"
+        XCTAssertFalse(store.isSavedHabit(reusedID))
+        var other = saved
+        other.id = 41
+        XCTAssertFalse(store.isSavedHabit(other))
+        var running = saved
+        running.enabled = true
+        XCTAssertFalse(store.isSavedHabit(running))
+        XCTAssertEqual(writes, ["POST /api/habits/h7-2/confirm"])
+    }
+
+    func testDismissCreatesNoJobAndDoesNotClearAnotherSelection() async throws {
+        let store = inbox()
+        await store.load()
+        let proposal = try XCTUnwrap(store.habits.first)
+        let id = try XCTUnwrap(store.decisionSections(followUps: []).first?.entries.first?.id)
+        store.selection = .delivered(3)
+        await store.answerHabit(proposal, .confirm)
+        XCTAssertTrue(writes.isEmpty)
+        XCTAssertEqual(store.selection, .delivered(3))
+        store.selection = id
+        store.filter = .waiting
+        await store.answerHabit(proposal, .confirm)
+        XCTAssertTrue(writes.isEmpty)
+        store.filter = .all
+        await store.answerHabit(proposal, .dismiss)
+        XCTAssertEqual(writes, ["POST /api/habits/h7-2/dismiss"])
+        XCTAssertNil(store.savedHabitScheduleID)
+        XCTAssertTrue(store.habitDismissed)
+        XCTAssertNil(store.habitError)
+        XCTAssertTrue(store.isEmpty)
+        XCTAssertNil(store.selection)
+    }
+
+    func testRefreshFailureDisablesOldActionsAndLeavesOtherSuggestionsAvailable() async throws {
+        let offers = #"[{"id":5,"ts":0,"title":"Mail","why":"A reminder","status":"new"}]"#
+        let store = inbox(.init(suggestions: offers))
+        await store.load()
+        let proposal = try XCTUnwrap(store.habits.first)
+        store.selection = try XCTUnwrap(store.decisionSections(followUps: []).first?.entries.first?.id)
+        HabitInboxFixture.replies.withLock { $0.listStatus = 500 }
+        await store.load()
+        XCTAssertNotNil(store.habitError)
+        XCTAssertTrue(store.habits.isEmpty)
+        XCTAssertNil(store.selection)
+        await store.answerHabit(proposal, .confirm)
+        XCTAssertTrue(writes.isEmpty)
+        XCTAssertEqual(store.suggestions.map(\.id), [5])
+        HabitInboxFixture.replies.withLock { $0.listStatus = 200 }
+        await store.loadHabits()
+        XCTAssertNil(store.habitError)
+        XCTAssertEqual(store.habits.map(\.id), ["h7-2"])
+        HabitInboxFixture.replies.withLock { $0.listStatus = 404 }
+        await store.load()
+        XCTAssertEqual(store.loadState, .loaded)
+        XCTAssertEqual(store.suggestions.map(\.id), [5])
+        XCTAssertTrue(store.habits.isEmpty)
+    }
+
+    func testInvalidOpenRowsCannotBecomeActionableDecisions() async {
+        let row = HabitInboxFixture.proposed
+        for invalid in [HabitInboxFixture.saved, HabitInboxFixture.dismissed, "\(row),\(row)"] {
+            let store = inbox(.init(open: invalid))
+            await store.load()
+            XCTAssertNotNil(store.habitError)
+            XCTAssertTrue(store.habits.isEmpty)
+            XCTAssertTrue(store.decisionSections(followUps: []).isEmpty)
+            XCTAssertTrue(writes.isEmpty)
+        }
+    }
+
+    func testAnUncertainDecisionRefreshesWithoutClaimingSuccessOrRepeatingIt() async throws {
+        let saved = HabitInboxFixture.saved
+        let replies = [
+            (400, "{}"), (200, HabitInboxFixture.dismissed),
+            (200, saved.replacingOccurrences(of: "h7-2", with: "h8")),
+            (200, saved.replacingOccurrences(of: "Plan my week", with: "Other")),
+            (200, saved.replacingOccurrences(of: "42", with: "null"))
+        ]
+        for (status, reply) in replies {
+            let store = inbox(.init(answerStatus: status, answer: reply))
+            await store.load()
+            let proposal = try XCTUnwrap(store.habits.first)
+            store.selection = try XCTUnwrap(store.decisionSections(followUps: []).first?.entries.first?.id)
+            HabitInboxFixture.replies.withLock { $0.open = "" }
+            await store.answerHabit(proposal, .confirm)
+            XCTAssertNotNil(store.habitError)
+            XCTAssertNil(store.savedHabitScheduleID)
+            XCTAssertFalse(store.habitDismissed)
+            XCTAssertTrue(store.habits.isEmpty)
+            XCTAssertNil(store.selection)
+            XCTAssertEqual(writes, ["POST /api/habits/h7-2/confirm"])
+        }
     }
 }

@@ -500,6 +500,17 @@ public final class CoreClient: CoreClientProtocol, Sendable {
     public func today() async throws -> TodaySummary { try CoreWire.today(try await send("GET", "/today")) }
     public func inbox() async throws -> [InboxItem] { try CoreWire.inbox(try await send("GET", "/inbox")) }
     public func markInboxRead() async throws { try await send("POST", "/inbox/read", body: [:]) }
+
+    public func habits() async throws -> [HabitProposal] {
+        do { return try HabitProposal.open(try await send("GET", "/habits")) }
+        catch CoreError.notFound { return [] }
+    }
+
+    public func answerHabit(_ proposal: HabitProposal, _ answer: HabitAnswer) async throws -> Int? {
+        let data = try await send("POST", "/habits/\(segment(proposal.id))/\(answer.rawValue)", body: [:])
+        return try proposal.receipt(data, for: answer)
+    }
+
     /// The older list and the suggestion cards, which the core lists only for `catalog=1`. A core that predates
     /// cards answers both with the older list, so ids are not repeated.
     /// Each list loads on its own: one that fails does not hide the other, and only both failing throws.

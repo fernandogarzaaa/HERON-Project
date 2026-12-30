@@ -104,6 +104,8 @@ public protocol CoreClientProtocol: Sendable {
     // Today and inbox
     func today() async throws -> TodaySummary                                // GET /api/today
     func inbox() async throws -> [InboxItem]                                 // GET /api/inbox
+    func habits() async throws -> [HabitProposal]
+    func answerHabit(_ proposal: HabitProposal, _ answer: HabitAnswer) async throws -> Int?
     func markInboxRead() async throws                                        // POST /api/inbox/read
     func suggestions() async throws -> [Suggestion]                          // GET /api/suggestions
     /// Accepting returns the conversation the suggestion runs in: the core opens a new one, already tainted.
@@ -340,6 +342,9 @@ public struct ChatStart: Sendable, Equatable {
 }
 
 public extension CoreClientProtocol {
+    func habits() async throws -> [HabitProposal] { [] }
+    func answerHabit(_ proposal: HabitProposal, _ answer: HabitAnswer) async throws -> Int? { throw CoreError.notFound }
+
     func evolution(_ request: EvolutionRequest) async throws -> Data {
         throw CoreError.failed("This client does not support evolution.")
     }
