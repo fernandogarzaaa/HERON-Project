@@ -254,8 +254,14 @@ extension LibrarySourceStatus {
 }
 
 extension AppModel {
+    var libraryDraftIssue: String? {
+        if showsSetup { return "Finish setup before reviewing a chat draft." }
+        if recap.isOpen { return "Close the recap before reviewing a chat draft." }
+        return nil
+    }
+
     func prepareLibraryDraft(_ message: String) -> Bool {
-        guard !link.isLocked, (!hasBootstrapped || !showsSetup), !showsRiskNoticeSheet,
+        guard !link.isLocked, libraryDraftIssue == nil, !showsRiskNoticeSheet,
               !practice.isActive, !incoming.isTalking(), incoming.ringing == nil,
               !chat.isRunning, !chat.isStopping, !chat.isHoldingEvents, chat.liveApproval == nil,
               chat.loadState != .loading, chat.waiting.isEmpty, !chat.textPending, chat.textPreview == nil,

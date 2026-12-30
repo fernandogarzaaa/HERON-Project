@@ -6,6 +6,7 @@ struct LibraryDetails: View {
     let status: LibraryStatus
     let store: LibraryStore
     let agentName: String
+    let draftIssue: String?
     let openSessions: (() -> Void)?
     let draft: @MainActor (String) -> Bool
     @Environment(\.heronTheme) private var theme
@@ -36,7 +37,7 @@ struct LibraryDetails: View {
                 if index > 0 { RowDivider() }
                 sourceRow(source)
             }
-            if let problem = store.draftProblem {
+            if draftIssue == nil, let problem = store.draftProblem {
                 Text(problem).font(HeronFont.callout).foregroundStyle(theme.danger)
                     .fixedSize(horizontal: false, vertical: true)
             }
@@ -68,7 +69,8 @@ struct LibraryDetails: View {
                         .fixedSize(horizontal: false, vertical: true)
                 }
                 if source.canAskInChat {
-                    Text(verbatim: status.enabled ? "Enter a query above to draft a new chat with \(agentName). You decide whether to send it." : "This app answers only when you ask in chat.")
+                    let guidance = draftIssue ?? "Enter a query above to draft a new chat with \(agentName). You decide whether to send it."
+                    Text(verbatim: status.enabled ? guidance : "This app answers only when you ask in chat.")
                         .font(HeronFont.callout).foregroundStyle(theme.ink2)
                         .fixedSize(horizontal: false, vertical: true)
                 } else if source.count != nil || source.updatedAt != nil {
@@ -83,10 +85,13 @@ struct LibraryDetails: View {
                     .buttonStyle(HButtonStyle(.secondary)).disabled(openSessions == nil)
                     .accessibilityLabel("Open AI sessions")
             } else if status.enabled && source.canAskInChat {
+                let hint = draftIssue ?? "Open a new draft using only this query and the app name. Nothing is sent."
                 Button(store.drafting == source.id ? "Checking access…" : "Review in chat") { store.prepareDraft(for: source, using: draft) }
-                    .buttonStyle(HButtonStyle(.secondary)).disabled(store.drafting != nil || LibraryQuery(store.query) == nil)
+                    .buttonStyle(HButtonStyle(.secondary))
+                    .disabled(draftIssue != nil || store.drafting != nil || LibraryQuery(store.query) == nil)
                     .accessibilityLabel(Text(verbatim: "Review a new chat draft for \(source.name)"))
-                    .help("Open a new draft using only this query and the app name. Nothing is sent.")
+                    .accessibilityHint(Text(verbatim: hint))
+                    .help(hint)
             }
         }
         .accessibilityElement(children: .contain)

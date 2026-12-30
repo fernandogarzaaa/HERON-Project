@@ -148,7 +148,17 @@ public final class SettingsStore {
     public let client: any CoreClientProtocol
     let library: LibraryStore
     public private(set) var state: CoreState?
-    public private(set) var settings: CoreSettings?
+    public private(set) var settings: CoreSettings? {
+        didSet {
+            for row in settings?.connections ?? [] where row.connectionReported &&
+                sourceErrors[row.id] == SourceCopy.connectedButCouldNotRefresh {
+                sourceErrors[row.id] = nil
+            }
+            if case .source(let row) = pendingDisconnect, reportedConnection(row.id)?.connected != true {
+                pendingDisconnect = nil
+            }
+        }
+    }
     @ObservationIgnored private var memoryRead = 0
     private(set) var savingMemory = false
     private(set) var memoryIssue: String?
@@ -414,7 +424,10 @@ public final class SettingsStore {
             if revision != latestUnrestricted.revision { applyUnrestricted() }
             acceptMemory(settings?.autoMemory, at: memoryStamp)
             loadState = .loaded
-        } catch { loadState = .failed(describe(error)) }
+        } catch {
+            settings?.connections = []
+            loadState = .failed(describe(error))
+        }
         await readOAuthAccounts()
         // Its own request: a core that can't list "never" rules still lets the rest of Settings load.
         do { nevers = try await client.nevers(); neverError = nil } catch { neverError = describe(error) }
@@ -598,6 +611,10 @@ public final class SettingsStore {
 
     // MARK: Connections (Settings › Connections, and the first-run sources step)
 
+    func reportedConnection(_ id: String) -> ConnectionInfo? {
+        settings?.connections.first { $0.id == id && $0.connectionReported }
+    }
+
     public func isBusy(source id: String) -> Bool { busySources.contains(id) }
 
     public func clearSourceError(_ id: String) { sourceErrors[id] = nil }
@@ -624,6 +641,7 @@ public final class SettingsStore {
     @discardableResult
     public func reloadConnections() async -> Bool {
         let refreshed = await readSettings()
+        if !refreshed { settings?.connections = [] }
         await readOAuthAccounts()
         return refreshed
     }
@@ -909,7 +927,7 @@ public final class SettingsStore {
 
     /// Disconnect asks first: this opens the confirm sheet and changes nothing yet.
     public func askToDisconnect(_ id: String) {
-        guard !busySources.contains(id), let row = settings?.connections.first(where: { $0.id == id }) else { return }
+        guard !busySources.contains(id), let row = reportedConnection(id), row.connected else { return }
         pendingDisconnect = .source(row)
     }
 

@@ -59,7 +59,8 @@ struct LibrarySection: View {
                             paused: model.paused, changingApps: model.plugins.isWorking, locked: sessionLocked || model.link.isLocked || scenePhase == .background)
         let poll = !access.locked && scenePhase == .active && store.status?.state == .scanning
         let sessionIssue = access.locked ? "Unlock this Mac before opening AI sessions." : model.sessionNavigationIssue
-        LibraryPanel(store: store, agentName: model.agentName, sessionIssue: sessionIssue, openSessions: { match in
+        LibraryPanel(store: store, agentName: model.agentName, sessionIssue: sessionIssue,
+                     draftIssue: model.libraryDraftIssue, openSessions: { match in
             guard !access.locked, model.sessionNavigationIssue == nil else { return }
             model.inherit.focusLibraryResult(match)
             SettingsMainAction.sessions.perform(on: model) { openWindow(id: $0) }
@@ -109,17 +110,19 @@ struct LibraryPanel: View {
     @Bindable var store: LibraryStore
     let agentName: String
     let sessionIssue: String?
+    let draftIssue: String?
     let openSessions: (LibraryMatch?) -> Void
     let draft: @MainActor (String) -> Bool
     @Environment(\.heronTheme) private var theme
     @State private var expanded: Bool
 
     init(store: LibraryStore, expanded: Bool = false, agentName: String = "Heron", sessionIssue: String? = nil,
-         openSessions: @escaping (LibraryMatch?) -> Void = { _ in },
+         draftIssue: String? = nil, openSessions: @escaping (LibraryMatch?) -> Void = { _ in },
          draft: @escaping @MainActor (String) -> Bool = { _ in false }) {
         self.store = store
         self.agentName = agentName
         self.sessionIssue = sessionIssue
+        self.draftIssue = draftIssue
         self.openSessions = openSessions
         self.draft = draft
         _expanded = State(initialValue: expanded)
@@ -174,7 +177,7 @@ struct LibraryPanel: View {
                     }
                     RowDivider()
                     DisclosureGroup(isExpanded: $expanded) {
-                        LibraryDetails(status: status, store: store, agentName: agentName,
+                        LibraryDetails(status: status, store: store, agentName: agentName, draftIssue: draftIssue,
                                        openSessions: sessionIssue == nil ? { openSessions(nil) } : nil, draft: draft)
                             .padding(.top, Spacing.s3)
                     } label: {
@@ -187,6 +190,7 @@ struct LibraryPanel: View {
             .padding(Spacing.s4)
         }
         .accessibilityElement(children: .contain)
+        .onChange(of: draftIssue) { _, _ in store.cancelDraft() }
         .sheet(item: Binding(get: { store.review }, set: { if $0 == nil { store.cancelReview() } })) { review in
             LibraryConsentSheet(review: review, agentName: agentName, cancel: store.cancelReview, confirm: { store.confirm(review) })
         }

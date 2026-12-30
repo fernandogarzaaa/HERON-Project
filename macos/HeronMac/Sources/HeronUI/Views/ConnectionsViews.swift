@@ -4,6 +4,10 @@ import HeronCore
 
 /// The words on the Connections rows and sheets, in one place so a test can read them.
 enum SourceCopy {
+    static let sourceNames = [
+        "calendar_local": "Mac Calendar", "mail_local": "Mac Mail", "email": "iCloud Mail",
+        "documents": "Your files", "computer": "This Mac", "calendar": "Calendar link",
+    ]
     static let folderSearchNote = "If Mac-wide search is on, it can still find these files. To stop it, turn off “Search across this Mac and connected accounts” in Connections."
     static let scanSentence = "Saves a system profile with your Mac account, language, time zone, operating system, developer tools, up to 25 folder names and your Git name and email if set. This doesn’t index file contents."
     static let documentsSentence = "Pick a folder and ask about what is in it: PDF, Word, slides, spreadsheets and notes. The index stays on this Mac. When you ask, the passages Heron uses go to your AI model. Files that look like they hold passwords or keys are left out."
@@ -147,9 +151,25 @@ struct ConnectionsPanel: View {
     @Environment(\.heronTheme) private var theme
     @State private var sheet: SourceSheet?
     @State private var showsOtherWays = false
+    @State private var retrying = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: Spacing.s4) {
+            if SourceCopy.sourceNames.keys.contains(where: { store.reportedConnection($0) == nil }) {
+                HStack {
+                    Text("Heron couldn’t check every connection.").foregroundStyle(theme.ink2)
+                    Spacer()
+                    Button(retrying ? "Checking…" : "Retry") {
+                        retrying = true
+                        Task {
+                            await store.reloadConnections()
+                            retrying = false
+                        }
+                    }
+                    .buttonStyle(HButtonStyle(.secondary))
+                    .disabled(retrying || store.loadState == .loading)
+                }
+            }
             VStack(alignment: .leading, spacing: Spacing.s2) {
                 Text(SourceCopy.accountsIntro).font(HeronFont.callout).foregroundStyle(theme.ink2).fixedSize(horizontal: false, vertical: true)
                 RowGroup {
@@ -170,7 +190,7 @@ struct ConnectionsPanel: View {
                         .font(HeronFont.callout).foregroundStyle(theme.ink2).fixedSize(horizontal: false, vertical: true)
                     SourceRows(store: store, ids: ["calendar"], onSheet: { sheet = $0 })
                     // Heron keeps one password-based mailbox: iCloud above, or another server here.
-                    if store.settings?.connections.first(where: { $0.id == "email" })?.connected != true {
+                    if store.reportedConnection("email")?.connected == false {
                         Button(SourceCopy.otherMailboxButton) { store.clearSourceError("email"); sheet = .email }
                             .buttonStyle(HButtonStyle(.link))
                     }
@@ -378,20 +398,27 @@ struct LocalCalendarRow: View {
     @Environment(\.heronTheme) private var theme
     @Environment(\.heronURLOpener) private var opener
 
-    private var row: ConnectionInfo? { store.settings?.connections.first { $0.id == "calendar_local" } }
-    private var connected: Bool { row?.connected == true }
     private var busy: Bool { store.isBusy(source: "calendar_local") }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: Spacing.s1) {
+        if let row = store.reportedConnection("calendar_local") {
+            content(row)
+        } else {
+            UnavailableSourceRow(id: "calendar_local")
+        }
+    }
+
+    private func content(_ row: ConnectionInfo) -> some View {
+        let connected = row.connected
+        return VStack(alignment: .leading, spacing: Spacing.s1) {
             HStack(spacing: Spacing.s3) {
                 VStack(alignment: .leading, spacing: 1) {
                     HStack(spacing: Spacing.s2) {
                         Text("Mac Calendar").foregroundStyle(theme.ink)
                         HTag(connected ? "Connected" : "Not connected", tone: connected ? .ok : .neutral)
                     }
-                    if connected, let detail = row?.detail {
-                        Text(detail).font(HeronFont.callout).foregroundStyle(theme.ink2)
+                    if connected {
+                        Text(row.detail).font(HeronFont.callout).foregroundStyle(theme.ink2)
                     }
                 }
                 Spacer(minLength: Spacing.s3)
@@ -430,20 +457,27 @@ struct LocalMailRow: View {
     @Environment(\.heronTheme) private var theme
     @Environment(\.heronURLOpener) private var opener
 
-    private var row: ConnectionInfo? { store.settings?.connections.first { $0.id == "mail_local" } }
-    private var connected: Bool { row?.connected == true }
     private var busy: Bool { store.isBusy(source: "mail_local") }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: Spacing.s1) {
+        if let row = store.reportedConnection("mail_local") {
+            content(row)
+        } else {
+            UnavailableSourceRow(id: "mail_local")
+        }
+    }
+
+    private func content(_ row: ConnectionInfo) -> some View {
+        let connected = row.connected
+        return VStack(alignment: .leading, spacing: Spacing.s1) {
             HStack(spacing: Spacing.s3) {
                 VStack(alignment: .leading, spacing: 1) {
                     HStack(spacing: Spacing.s2) {
                         Text("Mac Mail").foregroundStyle(theme.ink)
                         HTag(connected ? "Connected" : "Not connected", tone: connected ? .ok : .neutral)
                     }
-                    if connected, let detail = row?.detail {
-                        Text(detail).font(HeronFont.callout).foregroundStyle(theme.ink2)
+                    if connected {
+                        Text(row.detail).font(HeronFont.callout).foregroundStyle(theme.ink2)
                     }
                 }
                 Spacer(minLength: Spacing.s3)
@@ -486,19 +520,15 @@ struct SourceRows: View {
     let store: SettingsStore
     let ids: [String]
     let onSheet: (SourceSheet) -> Void
-    @Environment(\.heronTheme) private var theme
 
     var body: some View {
-        let rows = (store.settings?.connections ?? []).filter { ids.contains($0.id) }
-        Group {
-            if rows.isEmpty {
-                Text("Heron couldn't read your sources. Reopen Settings to try again.").foregroundStyle(theme.ink2)
-            } else {
-                RowGroup {
-                    ForEach(Array(rows.enumerated()), id: \.element.id) { i, row in
-                        if i > 0 { RowDivider() }
-                        SourceRow(row: row, store: store, onConnect: { connect(row.id) }, onManage: { onSheet(.files) })
-                    }
+        RowGroup {
+            ForEach(Array(ids.enumerated()), id: \.element) { i, id in
+                if i > 0 { RowDivider() }
+                if let row = store.reportedConnection(id) {
+                    SourceRow(row: row, store: store, onConnect: { connect(id) }, onManage: { onSheet(.files) })
+                } else {
+                    UnavailableSourceRow(id: id)
                 }
             }
         }
@@ -518,6 +548,21 @@ struct SourceRows: View {
     private func chooseFolder() {
         guard let path = FolderPicker.choose() else { return }
         Task { await store.connect(.documents(path: path)) }
+    }
+}
+
+private struct UnavailableSourceRow: View {
+    let id: String
+    @Environment(\.heronTheme) private var theme
+
+    var body: some View {
+        HStack(spacing: Spacing.s2) {
+            Text(SourceCopy.sourceNames[id] ?? id).foregroundStyle(theme.ink)
+            HTag("Status unavailable", tone: .waiting)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.horizontal, Spacing.s4).padding(.vertical, 10)
+        .accessibilityElement(children: .combine)
     }
 }
 
