@@ -130,6 +130,7 @@ public final class PhoneModel {
     // A status-only read must not supersede an approval reply, or the other way around.
     private struct Reads {
         let session = UUID()
+        var connected = false
         var notice, approval, needs, ringing, teams: UUID?
         var approvalCycle = UUID()
     }
@@ -506,6 +507,7 @@ public final class PhoneModel {
         var reached = false
         reads = Reads()
         let session = reads.session
+        defer { if reads.session == session { reads.connected = false } }
         do {
             let hello = try await readHello(link, for: .all)
             guard !Task.isCancelled, session == reads.session else { return true }
@@ -520,6 +522,7 @@ public final class PhoneModel {
             if case .notPaired = status { return reached }
             fading?.cancel()
             try Task.checkCancellation()
+            reads.connected = true
             status = .awake
             pushRelay = hello.pushRelay
             ai = Self.readers(hello)
@@ -573,22 +576,22 @@ public final class PhoneModel {
         guard !enrolling else { return }
         enrolling = true
         defer { enrolling = false }
-        while listening != nil, status == .awake, let id = chosen, let link, let relay = pushRelay,
+        while reads.connected, let id = chosen, let link, let relay = pushRelay,
               let token = pushToken, !enrolled.contains(id) {
-            let session = notificationSession, selection = linkSelection
+            let session = notificationSession, selection = linkSelection, connection = reads.session
             @MainActor func current() -> Bool {
                 session == notificationSession && selection == linkSelection && relay == pushRelay && token == pushToken
             }
             do {
                 let key = try pushKeys.key(for: id)
                 let address = try await register(relay, token)
-                guard current() else { continue }
+                guard current(), reads.connected else { continue }
                 try await link.notify(at: PushAddress(address: address, key: key))
                 guard current() else { continue }
                 self.address = address
                 enrolled.insert(id)
             } catch {
-                if current() { return }
+                if current(), connection == reads.session { return }
             }
         }
     }
@@ -1086,12 +1089,17 @@ public final class PhoneModel {
     /// What the share sheet could not send a moment ago goes out now. What has waited longer is the owner's to send.
     /// Each has a name, so one that did arrive is not done twice.
     func sendKept() async {
-        guard !emptying, let chosen, let link, !isDemo, aiToAllow.isEmpty else { return }
-        emptying = true
-        for file in outbox.pending(for: chosen) where isCurrent(link) {
-            if outbox.age(file) <= Outbox.soon, await !post(file, over: link) { break }
+        guard !emptying else { return }
+        while reads.connected, let chosen, let link, !isDemo, aiToAllow.isEmpty {
+            let session = reads.session
+            emptying = true
+            for file in outbox.pending(for: chosen) {
+                guard reads.connected, session == reads.session, aiToAllow.isEmpty else { break }
+                if outbox.age(file) <= Outbox.soon, await !post(file, over: link) { break }
+            }
+            emptying = false
+            if session == reads.session { break }
         }
-        emptying = false
         await lookAtKept()
     }
 
@@ -1102,10 +1110,12 @@ public final class PhoneModel {
             await lookAtKept()
             return
         }
+        guard ai != nil else { return }
+        let session = reads.session
         emptying = true
-        if await !post(one.id, over: link), isCurrent(link) { problem = "Your computer doesn't answer. It still waits here." }
+        if await !post(one.id, over: link), session == reads.session { problem = "Your computer doesn't answer. It still waits here." }
         emptying = false
-        await lookAtKept()
+        if session == reads.session { await lookAtKept() } else { await sendKept() }
     }
 
     func remove(_ one: Outbox.Kept) async {
