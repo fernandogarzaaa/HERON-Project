@@ -174,8 +174,109 @@ async function openApp(routes = {}, window = {}, setTimer = () => {}, Clock = Da
     await settle();
     assert.deepEqual(alerts, []);
   };
-  return { get, show, sent: key => calls.filter(c => c.key === key).map(c => c.body) };
+  return { get, show, requests: () => calls.map(c => c.key), sent: key => calls.filter(c => c.key === key).map(c => c.body) };
 }
+
+test('a new user can tour every goal and skip without saving settings, losing a draft or fetching any source', async () => {
+  const { get, requests } = await openApp();
+  get('input').value = 'Keep this draft';
+  const before = requests();
+  const dialog = get('feature-tour');
+  get('intro-tour').onclick();
+  assert.equal(dialog.open, true);
+  assert.match(dialog.textContent, /Pip/);
+  const goals = dialog.querySelectorAll('.tour-topic').map(b => b.textContent);
+  assert.ok(goals.length >= 12);
+  dialog.button('Start tour').onclick();
+  for (const [index, title] of goals.entries()) {
+    assert.equal(dialog.querySelector('h2').textContent, title);
+    assert.ok(dialog.querySelector('h2').focused);
+    assert.ok(dialog.textContent.includes('Step ' + (index + 1) + ' of ' + goals.length));
+    assert.match(dialog.textContent, /Your choice/);
+    assert.ok(dialog.querySelector('.tour-open'));
+    if (index === 1) {
+      dialog.button('Back').onclick();
+      assert.equal(dialog.querySelector('h2').textContent, goals[0]);
+      dialog.button('Next').onclick();
+    }
+    dialog.button(index === goals.length - 1 ? 'Done' : 'Next').onclick();
+  }
+  await settle();
+  assert.equal(dialog.open, false);
+  assert.equal(get('input').value, 'Keep this draft');
+  assert.deepEqual(requests(), before);
+});
+
+test('tour links leave unread reminders alone until the reader asks to mark them', async () => {
+  const { get, sent } = await openApp({
+    'GET /habits': { open: [] },
+    'GET /inbox': [{ title: 'Reminder', body: 'Check this first', ts: 15, read: false }],
+    'POST /inbox/read': {},
+  });
+  get('tour-open').onclick();
+  const dialog = get('feature-tour');
+  dialog.button('Set a reminder').onclick();
+  dialog.button('Open Reminders').onclick();
+  await settle();
+  assert.equal(sent('POST /inbox/read').length, 0);
+  const read = get('inbox-list').button('Mark all messages as read');
+  await read.onclick();
+  assert.equal(sent('POST /inbox/read').length, 1);
+});
+
+test('tour links focus the available chat control during a scheduled run', async () => {
+  const { get, show } = await openApp({
+    'GET /sessions': chatList, 'GET /sessions/B': { ...transcript('Scheduled'), origin: 'schedule' },
+  });
+  await get('sessions').button('Chat B').onclick();
+  assert.equal(get('send').hidden, true);
+  await show('settings');
+  get('settings-tour').onclick();
+  const dialog = get('feature-tour');
+  dialog.button('Ask a question').onclick();
+  get('ro-new').focused = false;
+  dialog.button('Open Conversation').onclick();
+  assert.equal(get('ro-new').focused, true);
+  assert.equal(get('send').hidden, true);
+});
+
+test('the web tour can replay at a specific topic and open the real Plugins page only on request', async () => {
+  const { get, sent } = await openApp({ 'GET /apps': { apps: [], vault: true }, 'GET /plugins': { installed: [], offered: [] } });
+  get('tour-open').onclick();
+  const dialog = get('feature-tour');
+  dialog.button('Use work apps').onclick();
+  dialog.button('All topics').onclick();
+  dialog.button('Find a document').onclick();
+  assert.match(dialog.textContent, /Your files/);
+  assert.match(dialog.textContent, /passages/);
+  dialog.button('Skip tour').onclick();
+  get('settings-tour').onclick();
+  dialog.button('Use work apps').onclick();
+  assert.equal(sent('GET /apps').length, 0);
+  dialog.button('Open Plugins').onclick();
+  await settle();
+  assert.equal(dialog.open, false);
+  assert.equal(get('v-plugins').hidden, false);
+  assert.equal(sent('GET /apps').length, 1);
+  assert.deepEqual(sent('POST /apps/connect'), []);
+});
+
+test('a tour explains the current mode without assuming an unavailable setting is off', async () => {
+  for (const [state, expected] of [
+    [{ mode: 'readonly' }, 'Read only'],
+    [{ mode: 'auto', unrestricted: true }, 'Unrestricted'],
+    [{}, 'Unknown'],
+  ]) {
+    const { get } = await openApp({ 'GET /state': { name: 'Marin', model_ready: true, onboarded: true, ...state } });
+    get('tour-open').onclick();
+    const dialog = get('feature-tour');
+    assert.match(dialog.textContent, /Marin/);
+    dialog.button('Decide when to ask').onclick();
+    assert.equal(dialog.querySelector('.tour-current').textContent, 'Last known mode · ' + expected);
+    dialog.button('Skip tour').onclick();
+    assert.equal(dialog.textContent, '');
+  }
+});
 
 async function openSpending(overrides = {}, usageOverrides = {}) {
   const spending = {
