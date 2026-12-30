@@ -85,6 +85,23 @@ final class InheritRecoveryTests: XCTestCase {
         XCTAssertEqual(store.importable(from: "home").map(\.key), ["home:1"])
     }
 
+    func testRefreshingUnavailableSourcesDoesNotImportTheNewListWithoutReview() async {
+        client.interceptInherit { [list] _ in list }
+        await store.discover()
+        client.interceptInherit { _ in throw CoreError.failed("Refresh unavailable") }
+        await store.discover()
+        XCTAssertNil(store.discovered)
+        client.interceptInherit { [list] request in
+            if case .resume = request { XCTFail("A recovered list needs a new selection") }
+            return list
+        }
+        await store.importSessions(from: "work")
+        XCTAssertNil(store.error)
+        XCTAssertNotNil(store.discovered)
+        XCTAssertNil(store.summary)
+        XCTAssertEqual(store.importable(from: "work").count, 1)
+    }
+
     func testImportSendsEachSelectedSessionRevision() async {
         client.interceptInherit { request in
             if case .resume = request {

@@ -517,8 +517,38 @@ fn muse_lists_a_shared_transcript_once_and_keeps_the_index_key_readable() {
     db.execute_batch("CREATE TABLE sessions (id TEXT PRIMARY KEY, updated_at INTEGER NOT NULL);").unwrap();
     db.execute("INSERT INTO sessions VALUES ('muse-1', ?1)", [now_ts()]).unwrap();
     drop(db);
-    assert_eq!(only(&cfg).key, "muse:muse-1");
-    assert!(find(&cfg, "muse-index:muse-1").unwrap().is_some());
+    let direct = only(&cfg);
+    assert_eq!(direct.key, "muse:muse-1");
+    let indexed = find(&cfg, "muse-index:muse-1").unwrap().unwrap().found;
+    assert_eq!(direct.session_ref, indexed.session_ref);
+}
+
+#[cfg(any(unix, windows))]
+#[test]
+fn indexed_muse_refreshes_replaced_log_even_if_the_catalog_date_stays_the_same() {
+    let (dir, cfg) = setup();
+    let root = dir.path().join("muse-index");
+    let folder = root.join("sessions/2026/12/25/muse-1");
+    std::fs::create_dir_all(&folder).unwrap();
+    let file = folder.join("session.jsonl");
+    let body = |title: &str| lines(&[
+        json!({"stream":{"kind":"session","id":"muse-1"},"payload_type":"session.name.changed","payload":{"new_name":title}}),
+        json!({"stream":{"kind":"session","id":"muse-1"},"payload_type":"runtime.session","payload":{"kind":"run","event":{"kind":"started","prompt":title}}}),
+    ]);
+    std::fs::write(&file, body("Open the notes")).unwrap();
+    let db = rusqlite::Connection::open(root.join("session-index.db")).unwrap();
+    db.execute_batch("CREATE TABLE sessions (id TEXT PRIMARY KEY, updated_at INTEGER NOT NULL);").unwrap();
+    db.execute("INSERT INTO sessions VALUES ('muse-1', ?1)", [now_ts() - 3600]).unwrap();
+    drop(db);
+    let original = only(&cfg);
+    assert_eq!(original.title, "Open the notes");
+    let replacement = dir.path().join("replacement");
+    std::fs::write(&replacement, body("Open the files")).unwrap();
+    replace_log(&file, &replacement);
+    let fresh = only(&cfg);
+    assert_eq!(fresh.title, "Open the files");
+    assert_ne!(original.session_ref, fresh.session_ref);
+    assert_eq!(fresh.session_ref, find(&cfg, &fresh.key).unwrap().unwrap().found.session_ref);
 }
 
 #[test]
@@ -863,6 +893,43 @@ fn ingest_is_idempotent_and_keeps_outside_trust() {
     assert_eq!(second.saved, 0, "{second:?}");
     assert!(second.skipped >= 1, "{second:?}");
     assert_eq!(store.list_memories(None, 20).unwrap().len(), 1);
+}
+
+#[cfg(any(unix, windows))]
+fn replace_log(path: &std::path::Path, replacement: &std::path::Path) {
+    let stamp = std::fs::metadata(path).unwrap().modified().unwrap();
+    let times = std::fs::FileTimes::new().set_modified(stamp);
+    #[cfg(windows)]
+    let times = {
+        use std::os::windows::fs::FileTimesExt;
+        times.set_created(stamp - std::time::Duration::from_secs(30))
+    };
+    std::fs::File::options().write(true).open(replacement).unwrap().set_times(times).unwrap();
+    std::fs::rename(replacement, path).unwrap();
+}
+
+#[cfg(any(unix, windows))]
+#[test]
+fn ingest_reloads_a_replaced_transcript_with_the_same_size_and_modification_time() {
+    let (dir, cfg) = setup();
+    let records = |task: &str| [meta(ID, json!("cli")), started(), said(true, task), limit_error()];
+    let path = write_codex(&dir, ID, &records("Remember the lime project"));
+    let old = only(&cfg);
+    let store = crate::store::Store::in_memory().unwrap();
+    assert_eq!(ingest(&store, &cfg).unwrap().saved, 1);
+
+    let replacement = dir.path().join("replacement");
+    std::fs::write(&replacement, lines(&records("Remember the pear project"))).unwrap();
+    replace_log(&path, &replacement);
+
+    let new = only(&cfg);
+    assert_eq!((old.size, old.last_activity), (new.size, new.last_activity));
+    assert_eq!(new.title, "Remember the pear project");
+    assert_ne!(new.session_ref, old.session_ref);
+    assert_eq!(new.session_ref, find(&cfg, &new.key).unwrap().unwrap().found.session_ref);
+    assert_eq!(ingest(&store, &cfg).unwrap().saved, 1);
+    assert_eq!(ingest(&store, &cfg).unwrap().skipped, 1);
+    assert!(store.list_memories(None, 10).unwrap().iter().any(|m| m.content.contains("pear project")));
 }
 
 #[test]
