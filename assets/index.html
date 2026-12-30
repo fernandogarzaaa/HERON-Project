@@ -2869,7 +2869,7 @@ $('#bl-forget').onclick = () => { if (confirm('Remove all bills and subscription
 
 // ----- onboarding -----
 const SOURCES = {
-  computer: { title: 'This computer', off: () => [nameLabel(), ' looks at your system, time zone, installed tools and the names of your folders. Nothing is opened.'], action: 'Look around', fields: [] },
+  computer: { title: 'This computer', off: () => [nameLabel(), ' can save a system profile with your account name, system, time zone, language, developer tools, up to 25 folder names and your Git name and email if set. File search is separate.'], action: 'Save profile', fields: [] },
   documents: { title: 'Your files', off: () => ['Pick a folder and ask about what is in it: PDF, Word, slides, spreadsheets and notes. ', nameLabel(), ' answers from your files and shows the passage behind each answer. Files that look like they hold passwords or keys are left out.'], action: 'Add folder', fields: [['path', 'Folder', 'e.g. ~/Documents/Contracts', 'text']] },
   calendar: { title: 'Calendar', off: () => ['Paste the private ICS link of your calendar. Google Calendar: Settings → your calendar → “Secret address in iCal format”. iCloud and Outlook offer a similar link when you share or publish a calendar.'], action: 'Connect calendar', fields: [['url', 'Private calendar link', 'https://… .ics', 'url']] },
   email: { title: 'Email', off: () => [nameLabel(), ' reads your recent inbox so it knows who you are talking to and what is pending. It can never send, delete or mark anything. Use an app password, not your normal password: Gmail, iCloud, Fastmail and Yahoo create one under their security settings. Outlook.com and Microsoft 365 no longer allow this kind of sign-in, so they cannot be connected yet.'], action: 'Connect email', fields: [['host', 'Mail server', 'imap.gmail.com', 'text'], ['username', 'Email address', 'you@example.com', 'email'], ['password', 'App password', '', 'password']] },
@@ -2881,7 +2881,7 @@ function sourceCard(name, st, info) {
   const status = el('p', 'st');
   if (on) {
     status.append(el('b', '', 'Connected. '));
-    if (name === 'computer') status.append(nameLabel(), ' knows its way around this computer.');
+    if (name === 'computer') status.append(nameLabel(), ' saved a system profile. Choose file search separately in Connections on your Mac.');
     else {
       status.append(`${st.indexed} ${name === 'email' ? 'recent messages' : name === 'calendar' ? 'events' : 'files'} indexed on this computer${st.address ? ' from ' + st.address : ''}${st.folders?.length ? ' from ' + st.folders.join(', ') : ''}${st.hosts?.length ? ' from ' + st.hosts.join(', ') : ''}.`);
       if (st.learned) status.append(' ', nameLabel(), ` learned ${st.learned} thing${st.learned === 1 ? '' : 's'} from it.`);

@@ -4,7 +4,7 @@ import HeronCore
 
 /// The words on the Connections rows and sheets, in one place so a test can read them.
 enum SourceCopy {
-    static let scanSentence = "Reads your operating system, time zone, which developer tools are installed, the names of the folders in your home folder, and your Git name. It opens no files."
+    static let scanSentence = "Saves a system profile with your Mac account, language, time zone, operating system, developer tools, up to 25 folder names and your Git name and email if set. This doesn’t index file contents."
     static let documentsSentence = "Pick a folder and ask about what is in it: PDF, Word, slides, spreadsheets and notes. The index stays on this Mac. When you ask, the passages Heron uses go to your AI model. Files that look like they hold passwords or keys are left out."
     static let calendarHint = "Google Calendar: Settings › your calendar › “Secret address in iCal format”. iCloud: the calendar's public (subscription) link. Anyone with the link can read the calendar, so keep it private."
     static let iCloudWhy = "iCloud doesn't let apps use your Apple ID password. Create an app-specific password for Heron under Sign-In and Security › App-Specific Passwords. Heron stores it only in its own protected secret store."
@@ -101,7 +101,7 @@ enum SourceCopy {
         case "mail_local": "Heron will stop reading the Mail app on this Mac and forget the messages and facts it learned from it. Mail itself is not touched."
         case "calendar_local": "Heron will stop reading the Calendar app on this Mac and forget the events and facts it learned from it."
         case "email": "Heron will delete its saved app password and forget the messages and facts it learned from it."
-        case "computer": "Heron will forget what it learned by scanning this Mac."
+        case "computer": "Heron will forget this system profile and what it learned from it. Your file settings will stay the same."
         default: "Heron will forget what it learned from this source."
         }
     }
@@ -130,7 +130,7 @@ enum SourceCopy {
         }
     }
 
-    static func connectTitle(_ id: String) -> String { id == "computer" ? "Scan" : "Connect…" }
+    static func connectTitle(_ id: String) -> String { id == "computer" ? "Save profile" : "Connect…" }
 }
 
 /// Which sheet is open.
@@ -540,7 +540,7 @@ private struct SourceRow: View {
                 } else {
                     if row.connected {
                         if row.id == "computer" {
-                            Button("Scan again", action: onConnect).buttonStyle(HButtonStyle(.secondary))
+                            Button("Refresh profile", action: onConnect).buttonStyle(HButtonStyle(.secondary))
                         }
                         if row.id == "documents" {
                             Button("Folders and files…", action: onManage).buttonStyle(HButtonStyle(.secondary))
@@ -551,7 +551,7 @@ private struct SourceRow: View {
                     } else {
                         Button(SourceCopy.connectTitle(row.id), action: onConnect)
                             .buttonStyle(HButtonStyle(.secondary))
-                            .accessibilityLabel(row.id == "computer" ? "Scan this Mac" : "Connect \(row.name)")
+                            .accessibilityLabel(row.id == "computer" ? "Save system profile" : "Connect \(row.name)")
                     }
                 }
             }

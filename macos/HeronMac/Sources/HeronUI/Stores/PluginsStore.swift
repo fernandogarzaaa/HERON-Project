@@ -76,24 +76,35 @@ public final class PluginsStore {
     @ObservationIgnored private var locked = false
     @ObservationIgnored private var waiting: Task<Void, Never>?
 
-    public init(client: any CoreClientProtocol, open: @escaping @MainActor (URL) -> Bool) {
+    let appsOnly: Bool
+
+    public init(client: any CoreClientProtocol, appsOnly: Bool = false, open: @escaping @MainActor (URL) -> Bool) {
+        self.appsOnly = appsOnly
         self.client = client
         self.open = open
     }
 
     // MARK: The page
 
+    func connectionsDirectory() -> PluginsStore {
+        PluginsStore(client: client, appsOnly: true, open: open)
+    }
+
     static func matches(_ app: AppCard, words: [String]) -> Bool {
         let fields = "\(app.name) \(app.category) \(app.about) \(app.id) \(app.url)"
         return words.allSatisfy { fields.localizedCaseInsensitiveContains($0) }
     }
 
-    public var connected: [AppCard] { apps.filter(\.isAdded) }
+    private var matchingApps: [AppCard] {
+        let words = search.split(whereSeparator: \.isWhitespace).map(String.init)
+        return words.isEmpty ? apps : apps.filter { Self.matches($0, words: words) }
+    }
+
+    public var connected: [AppCard] { matchingApps.filter(\.isAdded) }
 
     /// The apps left to connect that match the search, by category in the core's order.
     public var available: [(category: String, apps: [AppCard])] {
-        let words = search.split(whereSeparator: \.isWhitespace).map(String.init)
-        let left = apps.filter { !$0.isAdded && Self.matches($0, words: words) }
+        let left = matchingApps.filter { !$0.isAdded }
         var out: [(category: String, apps: [AppCard])] = []
         for app in left {
             if let i = out.firstIndex(where: { $0.category == app.category }) { out[i].apps.append(app) } else { out.append((app.category, [app])) }
@@ -109,13 +120,15 @@ public final class PluginsStore {
         do {
             let list = try await client.plugins(.apps, as: AppList.self)
             guard request == listRequest else { return }
-            let plugins = try await client.plugins(.plugins, as: PluginList.self)
-            guard request == listRequest else { return }
+            if !appsOnly {
+                let plugins = try await client.plugins(.plugins, as: PluginList.self)
+                guard request == listRequest else { return }
+                installed = plugins.installed
+                offered = plugins.offered
+                suggested = plugins.suggested
+            }
             apps = list.apps
             hasVault = list.vault
-            installed = plugins.installed
-            offered = plugins.offered
-            suggested = plugins.suggested
             loadState = .loaded
             notice = nil
         } catch {

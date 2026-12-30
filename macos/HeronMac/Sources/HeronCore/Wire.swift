@@ -764,7 +764,10 @@ public enum CoreWire {
                 return other
             },
             row("documents", "Your files") { "\(countPhrase(($0["folders"] as? [String])?.count ?? 0, "folder")), \(countPhrase($0["indexed"] as? Int ?? 0, "file")) indexed" },
-            row("computer", "This Mac"),
+            row("computer", "This Mac") { entry in
+                guard let count = entry["indexed"] as? Int, count > 0 else { return "Profile count unavailable" }
+                return "\(countPhrase(count, "system profile")) saved"
+            },
             row("calendar_local", "Mac Calendar") { "\(countPhrase($0["indexed"] as? Int ?? 0, "event")) indexed" },
             row("mail_local", "Mac Mail") { "\(countPhrase($0["indexed"] as? Int ?? 0, "message")) indexed" },
         ].compactMap { $0 }

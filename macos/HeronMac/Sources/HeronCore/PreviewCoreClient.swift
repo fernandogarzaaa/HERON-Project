@@ -1621,7 +1621,7 @@ public final class PreviewCoreClient: CoreClientProtocol, @unchecked Sendable {
                 guard filled(password) else { throw CoreError.failed("Enter the app password for this account.") }
                 detail = username
             case .computer:
-                detail = "\(countPhrase(20, "item")) indexed"
+                detail = "1 system profile saved"
             case .localCalendar(let events):
                 detail = "\(countPhrase(events.count, "event")) indexed"
             case .localMail(let messages):

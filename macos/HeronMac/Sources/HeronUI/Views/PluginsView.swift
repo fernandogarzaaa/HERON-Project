@@ -5,23 +5,36 @@ import HeronCore
 
 /// The Plugins page: what is connected and added, ways of working to add, and apps to connect.
 struct PluginsView: View {
-    @Bindable var model: AppModel
+    let store: PluginsStore
+
+    init(model: AppModel) {
+        store = model.plugins
+    }
+
+    init(store: PluginsStore) {
+        self.store = store
+    }
     @Environment(\.heronTheme) private var theme
     @State private var choosesFile = false
     @State private var session = SystemSessionWatcher()
 
-    private var store: PluginsStore { model.plugins }
     private let columns = [GridItem(.adaptive(minimum: 260), spacing: Spacing.s3, alignment: .top)]
 
     var body: some View {
         ScreenScaffold(loading: store.loadState.isLoading, failure: store.loadState.failureText, isEmpty: store.apps.isEmpty,
                        empty: EmptyStateView(title: "No apps to show", text: "Heron's list of apps did not load.")) {
             VStack(alignment: .leading, spacing: Spacing.s5) {
-                Text(PluginsCopy.intro).foregroundStyle(theme.ink2).fixedSize(horizontal: false, vertical: true)
+                if store.appsOnly {
+                    Text("Search \(store.apps.count) services by name, category or task. Review access before connecting. Your agents and teams can use connected apps.")
+                        .foregroundStyle(theme.ink2).fixedSize(horizontal: false, vertical: true)
+                    appSearch
+                } else {
+                    Text(PluginsCopy.intro).foregroundStyle(theme.ink2).fixedSize(horizontal: false, vertical: true)
+                }
                 if !store.hasVault { Text(PluginsCopy.noVault).foregroundStyle(theme.ink2).fixedSize(horizontal: false, vertical: true) }
                 if let notice = store.notice { Text(notice).foregroundStyle(theme.danger).fixedSize(horizontal: false, vertical: true) }
                 if !store.connected.isEmpty || !store.installed.isEmpty { yours }
-                ways
+                if !store.appsOnly { ways }
                 appsToConnect
             }
         }
@@ -90,13 +103,19 @@ struct PluginsView: View {
         }
     }
 
+    private var appSearch: some View {
+        HStack(spacing: Spacing.s2) {
+            TextField("Find an app", text: Bindable(store).search)
+                .textFieldStyle(.roundedBorder)
+                .accessibilityLabel("Search apps and services")
+            Button("Add by address") { store.startAddress() }.buttonStyle(HButtonStyle(.secondary))
+        }
+    }
+
     private var appsToConnect: some View {
         VStack(alignment: .leading, spacing: Spacing.s2) {
-            SectionLabel("Apps to connect")
-            HStack(spacing: Spacing.s2) {
-                TextField("Find an app", text: Bindable(store).search).textFieldStyle(.roundedBorder)
-                Button("Add by address") { store.startAddress() }.buttonStyle(HButtonStyle(.secondary))
-            }
+            if !store.available.isEmpty { SectionLabel("Apps to connect") }
+            if !store.appsOnly { appSearch }
             ForEach(store.available, id: \.category) { group in
                 Text(group.category).font(HeronFont.callout).foregroundStyle(theme.ink3).padding(.top, Spacing.s1)
                 LazyVGrid(columns: columns, alignment: .leading, spacing: Spacing.s3) {
@@ -105,8 +124,8 @@ struct PluginsView: View {
                     }
                 }
             }
-            if store.available.isEmpty {
-                Text(store.search.isEmpty ? "Every app in the list is connected." : "Heron has no app like that in its own list.").foregroundStyle(theme.ink2)
+            if store.available.isEmpty && store.connected.isEmpty {
+                Text("No matching apps in this list. Try a different name or task.").foregroundStyle(theme.ink2)
             }
             directory
         }

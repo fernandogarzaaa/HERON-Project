@@ -481,6 +481,7 @@ private struct ConnectionsTab: View {
     var body: some View {
         let store = model.settings
         VStack(alignment: .leading, spacing: Spacing.s4) {
+            AppConnections(model: model)
             ConnectionsPanel(store: store)
             OffersSettings(model: model)
             WatchSettingsView(watch: model.watch)
