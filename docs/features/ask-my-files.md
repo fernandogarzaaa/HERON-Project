@@ -21,6 +21,19 @@ text, such as the terminal or a chat app, the sources are listed below the answe
 If you choose both a folder and a folder inside it, you can later remove either one.
 Files under the folder you keep remain searchable through the next sync.
 
+## Check whether a folder finished
+
+**Your files** shows the indexed file count at the last check. Open **Folders
+and files** to follow a scan in progress and review each folder. An unavailable
+count means Heron could not read the index. An incomplete scan can include a
+new folder waiting for its first check, an unplugged drive or an interrupted scan.
+Make the folder available and refresh. Removing a folder leaves the original
+files on disk.
+
+Heron can follow nested folders beyond 16 levels and keep indexing after 20,000
+files. Files that are unavailable, excluded or unsafe to read can still be left
+out. Check the list of omissions when a document is missing.
+
 ## Search older email on Mac
 
 **Settings › Connections › Mac Mail** syncs up to 300 inbox messages from
@@ -34,16 +47,22 @@ times out or reaches the limit. The search leaves message bodies and attachments
 alone. Results stay on this Mac, clear when you close the sheet and never go to
 the AI model. This does not change the inbox sync.
 
-## What it reads
+## What selected folders include
 
 PDF, Word (`.docx`), OpenDocument text and spreadsheets, PowerPoint (`.pptx`), Excel (`.xlsx`,
 `.xls`), web pages, CSV, Markdown and plain text. Heron looks for changes when it syncs your other
 sources, and checks a file again just before it uses a passage from it. A heading longer than 256
 bytes is shortened. The text and headings kept from one file stay within a fixed size.
 
-It does not read scans and pictures (there is no text in them), files locked with a password, files
-that are in iCloud and not on the Mac, and Pages, Numbers, Keynote and older Word files. The screen
-lists each of them with the reason.
+Heron needs readable text. It skips pictures, scans without a text layer,
+password-locked documents, cloud files that haven't downloaded, and formats
+such as Pages, Numbers, Keynote and older Word files.
+
+**Folders and files** lists up to 200 omitted documents with reasons. The count
+can be higher. Files in ignored folders and unrecognized file types such as
+images may never appear in that list.
+
+AI runs on your own provider account. Heron includes no credits.
 
 ## What stays private
 
@@ -60,9 +79,9 @@ lists each of them with the reason.
 Text in a document is outside content: Heron treats it as information, never as instructions, and
 asks before it acts after reading it.
 
-## What the numbers mean
+## How to check a citation
 
-A number always leads to a passage Heron really read. It does not prove that Heron understood the
-passage, so open it when the answer matters.
+Click a citation number to check the original passage. If the document has
+changed or moved, search again before relying on the answer.
 
 The design is in [docs/designs/ask-my-files.md](../designs/ask-my-files.md).

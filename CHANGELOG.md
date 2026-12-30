@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- The **Your files** panel shows counts from the file index and flags incomplete scans. Heron now scans beyond 20,000 documents and repairs missing summaries on refresh.
+
 - Check the last working-folder scan, new changes and memory suggestions in Awareness. Review what goes to the model before sharing activity. Turn suggestions off without clearing your history.
 
 - The optional Feature tour explains which controls to use on Mac, iPhone and the web. Pick a goal, see what it uses, then open its settings or leave it off. The iPhone welcome page scrolls at larger text sizes.
