@@ -190,6 +190,42 @@ async fn mac_library_incomplete_selected_folder_stays_partial_until_scanned() {
 }
 
 #[tokio::test]
+async fn mac_library_document_queries_require_each_word_in_the_project_or_passage() {
+    let (dir, app) = setup().await;
+    let selected = dir.path().join("selected");
+    for (folder, file, contents) in [
+        ("Orchard", "Invoice.txt", "Payment plan for PeñaVerde"),
+        ("Harbor", "Minutes.txt", "A different meeting"),
+        ("Harbor", "Invoice.md", "Another invoice"),
+        ("Orchard", "Team.md", "IT renewals"),
+    ] {
+        let root = selected.join(folder);
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::write(root.join(file), contents).unwrap();
+    }
+    app.set_cfg_for_test(|cfg| cfg.sources.folders = vec![selected.to_string_lossy().into_owned()]);
+    let cfg = app.cfg();
+    assert_eq!(crate::my_files::sync::run(&app.store, &cfg, &|| cfg.sources.folders.clone()).unwrap(), 4);
+    let _scan = crate::library::index::scan_fixture(&cfg);
+    for (query, expected) in [
+        ("Invoice.txt", "Invoice.txt"), ("orchard invoice", "Invoice.txt"), ("harbor invoice", "Invoice.md"),
+        ("IT", "Team.md"), ("penaverde ORCHARD", "Invoice.txt"), ("harbor payment", ""),
+    ] {
+        for source in [Source::Documents, Source::All] {
+            let found = crate::library::find(&app, crate::library::Query {
+                query: query.into(), source, limit: Some(4), scope_revision: None,
+            }).unwrap().unwrap();
+            let rows = found["matches"].as_array().unwrap();
+            assert_eq!(rows.len(), usize::from(!expected.is_empty()), "{query}: {found}");
+            if let Some(hit) = rows.first() {
+                assert_eq!(hit["kind"], "document");
+                assert!(hit["location"].as_str().unwrap().ends_with(expected));
+            }
+        }
+    }
+}
+
+#[tokio::test]
 async fn mac_library_distinct_documents_survive_a_long_markdown_match() {
     let (dir, app) = setup().await;
     let selected = dir.path().join("selected");

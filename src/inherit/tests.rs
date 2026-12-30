@@ -1205,6 +1205,27 @@ fn history_search_matches_late_turns_and_returns_only_redacted_context() {
 }
 
 #[test]
+fn history_search_understands_accents_without_changing_the_transcript() {
+    let (dir, cfg) = setup();
+    write_claude(&dir, "-work/c1.jsonl", &[
+        claude_user("Plan PeñaVerde delivery"),
+        claude_says("end_turn", json!([{"type":"text","text":"Order an A\u{301}rbol azul"}])),
+    ]);
+    for (query, context) in [
+        ("penaverde", "Plan PeñaVerde delivery"),
+        ("Pen\u{303}aVerde", "Plan PeñaVerde delivery"),
+        ("árbol azul", "Order an A\u{301}rbol azul"),
+        ("arbol azul", "Order an A\u{301}rbol azul"),
+    ] {
+        let result = search(&cfg, query, 5).unwrap();
+        assert_eq!(result.total, 1, "{query}");
+        assert_eq!(result.matches[0].excerpt, context);
+    }
+    assert_eq!(search(&cfg, "pe.a", 5).unwrap().total, 0);
+    assert_eq!(search(&cfg, "arbol rojo", 5).unwrap().total, 0);
+}
+
+#[test]
 fn history_search_title_source_and_project_do_not_expose_other_messages() {
     let (dir, cfg) = setup();
     write_claude(&dir, "-work-app/c1.jsonl", &[
@@ -1346,11 +1367,12 @@ fn history_search_finds_flat_cursor_transcripts_but_skips_other_jsonl() {
 
 #[test]
 fn history_search_stops_at_the_byte_limit_without_shortening_continuation() {
-    use std::io::Write;
+    use std::io::{Seek, SeekFrom, Write};
     let (dir, cfg) = setup();
     let path = write_codex(&dir, ID, &[meta(ID, json!("cli")), started(), said(true, "First visible line")]);
-    let mut file = std::fs::OpenOptions::new().append(true).open(path).unwrap();
+    let mut file = std::fs::File::options().write(true).open(path).unwrap();
     file.set_len(17 * 1024 * 1024).unwrap();
+    file.seek(SeekFrom::End(0)).unwrap();
     writeln!(file, "\n{}", said(false, "Last visible line")).unwrap();
     drop(file);
     let result = search(&cfg, "visible line", 5).unwrap();

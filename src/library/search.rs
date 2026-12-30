@@ -340,6 +340,40 @@ mod tests {
     }
 
     #[test]
+    fn mac_library_combines_a_project_with_words_inside_a_compound_filename() {
+        let (_dir, cfg, root) = library();
+        for project in ["Orchard", "Harbor"] {
+            let path = root.join(project);
+            fs::create_dir(&path).unwrap();
+            for name in ["FY26Ledger.jpg", "BudgetLedger.jpg", "Other.jpg"] {
+                fs::write(path.join(name), [0]).unwrap();
+            }
+        }
+        let (db, scan) = index::scan_fixture(&cfg);
+        for query in ["orchard ledger", "LEDGER orchard", "Orchard Led"] {
+            let page = local(&cfg, &db, &scan, query, 10).unwrap();
+            assert_eq!(page.matches.len(), 2, "{query}");
+            assert!(page.matches.iter().all(|item| item.location.contains("Orchard") && item.title.ends_with("Ledger.jpg")));
+        }
+    }
+
+    #[test]
+    fn mac_library_preserves_the_actual_spelling_in_file_excerpts() {
+        let (_dir, cfg, root) = library();
+        for (n, word) in ["PeñaVerde", "Pen\u{303}aVerde"].iter().enumerate() {
+            fs::write(root.join(format!("News{n}.txt")), format!("{} {word} delivery", "Prior notes. ".repeat(42))).unwrap();
+        }
+        let (db, scan) = index::scan_fixture(&cfg);
+        for query in ["penaverde", "PeñaVerde", "Pen\u{303}aVerde"] {
+            let page = local(&cfg, &db, &scan, query, 5).unwrap();
+            assert_eq!(page.matches.len(), 2, "{query}");
+            for original in ["PeñaVerde delivery", "Pen\u{303}aVerde delivery"] {
+                assert!(page.matches.iter().any(|item| item.excerpt.contains(original)), "{query} {original}");
+            }
+        }
+    }
+
+    #[test]
     fn mac_library_prioritizes_exact_and_prefix_names_over_common_fragments() {
         let (_dir, cfg, root) = library();
         for n in 0..30 {
