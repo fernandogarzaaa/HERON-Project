@@ -150,6 +150,9 @@ public final class SettingsStore {
     public private(set) var state: CoreState?
     public private(set) var settings: CoreSettings? {
         didSet {
+            for (id, refresh) in localRefreshes where refresh.post == nil && reportedConnection(id)?.connected != true {
+                localRefreshes[id] = nil
+            }
             for row in settings?.connections ?? [] where row.connectionReported &&
                 sourceErrors[row.id] == SourceCopy.connectedButCouldNotRefresh {
                 sourceErrors[row.id] = nil
@@ -188,6 +191,10 @@ public final class SettingsStore {
     private(set) var oauthStatusUnavailable = false
     private var unconfirmedSync: String?
     public var oauthProviders: [OAuthProviderStatus] { oauthStatusUnavailable ? [] : cachedOAuthProviders }
+    @MainActor private final class LocalRefresh {
+        var post: Task<Void, Never>?
+    }
+    @ObservationIgnored private var localRefreshes: [String: LocalRefresh] = [:]
     @ObservationIgnored private var sourceRevision = 0
     @ObservationIgnored private var accountRevision = 0
     /// The one sign-in that is waiting for the browser, across every provider. Nil when none is.
@@ -350,7 +357,10 @@ public final class SettingsStore {
 
     private func applySettings(_ fresh: CoreSettings, sourceRead: Int) {
         var current = fresh
-        if sourceRead != sourceRevision { current.connections = settings?.connections ?? [] }
+        if sourceRead != sourceRevision {
+            current.connections = settings?.connections ?? []
+            if let settings { current.workFolders = settings.workFolders }
+        }
         settings = current
     }
 
@@ -534,12 +544,19 @@ public final class SettingsStore {
             sandboxError = "\(path) is already on the list."
             return false
         }
-        return await changeSandbox { try await $0.setWorkFolders(current.workFolders + [path]) }
+        return await replaceWorkFolders(current.workFolders + [path])
     }
 
     public func removeWorkFolder(_ path: String) async {
         guard let current = settings else { return }
-        await changeSandbox { try await $0.setWorkFolders(current.workFolders.filter { $0 != path }) }
+        _ = await replaceWorkFolders(current.workFolders.filter { $0 != path })
+    }
+
+    private func replaceWorkFolders(_ folders: [String]) async -> Bool {
+        await changeSandbox { client in
+            try await client.setWorkFolders(folders)
+            settings?.workFolders = folders
+        }
     }
 
     public func setAskOutsideSandbox(_ on: Bool) async {
@@ -880,6 +897,7 @@ public final class SettingsStore {
         sourceErrors[id] = nil
         localCalendarDenied = false
         defer { busySources.remove(id) }
+        await supersedeLocalRefresh(id)
         var access = localCalendar.authorization()
         if access == .notDetermined { access = await localCalendar.requestAccess() }
         guard access == .granted else {
@@ -903,12 +921,10 @@ public final class SettingsStore {
     /// Events change after the first sync, so a connected Mac Calendar is read again when the app starts. Silent:
     /// it never prompts, and a failure leaves what the core already holds.
     public func refreshLocalCalendarIfConnected() async {
-        if settings == nil { await reloadConnections() }
-        guard settings?.connections.first(where: { $0.id == "calendar_local" })?.connected == true,
-              localCalendar.authorization() == .granted,
-              let events = try? await localCalendar.events() else { return }
-        try? await client.connectSource(.localCalendar(events: events))
-        await reloadConnections()
+        await refreshLocalIfConnected("calendar_local") {
+            guard localCalendar.authorization() == .granted else { return nil }
+            return .localCalendar(events: try await localCalendar.events())
+        }
     }
 
     // MARK: The Mac's Mail app
@@ -923,6 +939,7 @@ public final class SettingsStore {
         sourceErrors[id] = nil
         localMailProblem = nil
         defer { busySources.remove(id) }
+        await supersedeLocalRefresh(id)
         var found = 0
         do {
             let messages = try await localMail.messages()
@@ -953,12 +970,38 @@ public final class SettingsStore {
     /// it only reads a Mail that is already open (Apple Events would open it), never prompts, and a failure leaves
     /// what the core already holds.
     public func refreshLocalMailIfConnected() async {
+        await refreshLocalIfConnected("mail_local") {
+            guard localMail.isMailRunning() else { return nil }
+            return .localMail(messages: try await localMail.messages())
+        }
+    }
+
+    private func refreshLocalIfConnected(_ id: String, read: @MainActor () async throws -> SourceConnection?) async {
+        guard !busySources.contains(id), localRefreshes[id] == nil else { return }
+        let refresh = LocalRefresh()
+        localRefreshes[id] = refresh
+        defer {
+            if localRefreshes[id] === refresh { localRefreshes[id] = nil }
+        }
+        @MainActor func current() -> Bool {
+            !Task.isCancelled && localRefreshes[id] === refresh && !busySources.contains(id) &&
+                pendingDisconnect?.id != id && reportedConnection(id)?.connected == true
+        }
+
         if settings == nil { await reloadConnections() }
-        guard settings?.connections.first(where: { $0.id == "mail_local" })?.connected == true,
-              !busySources.contains("mail_local"), localMail.isMailRunning(),
-              let messages = try? await localMail.messages() else { return }
-        try? await client.connectSource(.localMail(messages: messages))
-        await reloadConnections()
+        guard current(), let snapshot = try? await read(), current() else { return }
+        let post = Task<Void, Never> {
+            guard current() else { return }
+            try? await client.connectSource(snapshot)
+        }
+        refresh.post = post
+        await post.value
+        if current() { await reloadConnections() }
+    }
+
+    private func supersedeLocalRefresh(_ id: String) async {
+        let refresh = localRefreshes.removeValue(forKey: id)
+        await refresh?.post?.value
     }
 
     /// Connects one source: `POST /api/sources/{name}`, then the rows are read again so they show what the core holds.
@@ -971,6 +1014,7 @@ public final class SettingsStore {
         busySources.insert(id)
         sourceErrors[id] = nil
         defer { busySources.remove(id) }
+        await supersedeLocalRefresh(id)
         do {
             try await client.connectSource(source)
         } catch is CancellationError {
@@ -1035,7 +1079,12 @@ public final class SettingsStore {
             switch pending {
             case .source(let row):
                 guard canDisconnect(row) else { return }
+                await supersedeLocalRefresh(row.id)
                 try await client.disconnectSource(id: row.id)
+                if row.id == "mail_local" || row.id == "calendar_local",
+                   let index = settings?.connections.firstIndex(where: { $0.id == row.id }) {
+                    settings?.connections[index] = ConnectionInfo(id: row.id, name: row.name, connected: false, detail: "Not connected")
+                }
             case .account(let provider, let account):
                 // The core cancels every waiting sign-in of the provider; so does the app.
                 guard canDisconnect(account, of: provider) else { return }
