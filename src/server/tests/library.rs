@@ -383,6 +383,61 @@ async fn mac_library_groups_authorized_sources_honestly_without_activating_histo
     }
 }
 
+async fn search_in_new_chat(h: &Harness, message: &str, args: Value) -> String {
+    let llm = Arc::new(ScriptedLlm::new(vec![
+        ScriptedLlm::tool_call("search_knowledge", args),
+        Message::assistant("Checked the results."),
+    ]));
+    h.app.llm.swap(llm.clone());
+    h.send("POST", "/chat", json!({"message":message})).await.events().until("done").await;
+    let requests = std::mem::take(&mut *llm.requests.lock().unwrap());
+    assert!(requests[0].tools.iter().any(|tool| tool["function"]["name"] == "search_knowledge"));
+    requests.last().unwrap().messages.iter().rev().find(|m| m.role == "tool").unwrap().text().to_owned()
+}
+
+#[tokio::test]
+async fn mac_library_default_chat_search_keeps_short_names_skipped_by_profile_search() {
+    let h = harness(scripted(vec![]), true, |_| {}).await;
+    std::fs::write(mac(&h).join("IT notes.md"), "IT inventory at Juniper Hall").unwrap();
+    assert_eq!(finish(&h, "enable").await["content"], 1);
+    assert_eq!(find(&h, "IT", "mac").await[0]["title"], "IT notes.md");
+    let result = search_in_new_chat(&h, "Find my IT notes.", json!({"query":"IT"})).await;
+    assert!(result.contains("IT notes.md") && result.contains("Juniper Hall"), "{result}");
+}
+
+#[tokio::test]
+async fn mac_library_chat_shows_when_the_matching_ai_session_was_active() {
+    let h = harness(scripted(vec![]), true, |cfg| cfg.inherit.enabled = true).await;
+    write_unfinished_session(&h, at_the_limit());
+    mac(&h);
+    finish(&h, "enable").await;
+    let session = &find(&h, "cart", "history").await[0];
+    let activity = crate::util::fmt_ts(session["updated_at"].as_i64().unwrap());
+    let result = search_in_new_chat(&h, "When did I work on the cart in Codex?", json!({"source":"history","query":"cart"})).await;
+    assert!(result.contains("Add a cart page") && result.contains("Codex") && result.contains("shop"), "{result}");
+    assert!(result.contains(&activity), "{result}");
+}
+
+#[tokio::test]
+async fn mac_library_disabled_keeps_selected_passages_and_mail_in_new_chat() {
+    let h = harness(scripted(vec![]), true, |_| {}).await;
+    let root = mac(&h);
+    let selected = root.join("Selected");
+    std::fs::create_dir(&selected).unwrap();
+    std::fs::write(selected.join("Map.md"), "Linden meeting room").unwrap();
+    std::fs::write(root.join("Other.md"), "Linden garden shed").unwrap();
+    let folder = selected.to_string_lossy().into_owned();
+    h.app.update_config(ConfigChange::edit(|cfg| cfg.sources.folders = vec![folder.clone()])).unwrap();
+    crate::my_files::sync::run(&h.app.store, &h.app.cfg(), &|| vec![folder.clone()]).unwrap();
+    h.app.store.kv_set("mail_local", "1").unwrap();
+    h.app.store.upsert_knowledge("mail_local", "a", "Linden", "Agenda received", 100).unwrap();
+    assert_eq!(finish(&h, "enable").await["content"], 2);
+    assert_eq!(finish(&h, "disable").await["enabled"], false);
+    let result = search_in_new_chat(&h, "Where is the Linden meeting?", json!({"query":"Linden"})).await;
+    assert!(result.contains("[f1] Map.md") && result.contains("Linden meeting room") && result.contains("Agenda received"), "{result}");
+    assert!(!result.contains("garden shed") && !result.contains("Other.md"), "{result}");
+}
+
 #[tokio::test]
 async fn mac_library_owner_chat_can_locate_a_file_after_consent() {
     let llm = Arc::new(ScriptedLlm::new(vec![
@@ -543,4 +598,60 @@ async fn mac_library_disconnected_sources_do_not_return_saved_items_and_duplicat
             .files,
         1
     );
+}
+
+#[tokio::test]
+async fn mac_library_search_honors_words_after_the_first_32_in_synced_and_local_text() {
+    let h = harness(scripted(vec![]), true, |_| {}).await;
+    let root = mac(&h);
+    let first = (0..32).map(|i| format!("plan{i}")).collect::<Vec<_>>().join(" ");
+    let query = format!("{first} orchard");
+    std::fs::write(root.join("Draft.txt"), &first).unwrap();
+    std::fs::write(root.join("Final.txt"), &query).unwrap();
+    let db = &h.app.store;
+    for source in ["mail_local", "calendar_local"] {
+        db.kv_set(source, "1").unwrap();
+        db.upsert_knowledge(source, "draft", "Draft", &first, 1).unwrap();
+        db.upsert_knowledge(source, "final", "Final", &query, 2).unwrap();
+    }
+    finish(&h, "enable").await;
+    for source in ["email", "calendar", "mac"] {
+        assert_eq!(find(&h, &first, source).await.len(), 2, "{source}");
+        let hits = find(&h, &query, source).await;
+        assert_eq!(hits.len(), 1, "{source}");
+        assert_eq!(hits[0]["title"], if source == "mac" { "Final.txt" } else { "Final" });
+    }
+}
+
+#[tokio::test]
+async fn mac_library_selected_coverage_checks_folder_access_even_without_a_matching_file() {
+    let h = harness(scripted(vec![]), true, |_| {}).await;
+    let root = mac(&h);
+    let first = root.join("Notes");
+    let second = root.join("Reports");
+    let away = root.join("Moved");
+    for folder in [&first, &second] {
+        std::fs::create_dir(folder).unwrap();
+        std::fs::write(folder.join("Agenda.txt"), "Orchard meeting").unwrap();
+    }
+    let folders = [first.clone(), second].map(|p| p.to_string_lossy().into_owned()).to_vec();
+    h.app.update_config(ConfigChange::edit(|cfg| cfg.sources.folders.clone_from(&folders))).unwrap();
+    crate::my_files::sync::run(&h.app.store, &h.app.cfg(), &|| folders.clone()).unwrap();
+    finish(&h, "enable").await;
+    let coverage = |status: Value| {
+        let row = status["sources"].as_array().unwrap().iter().find(|row| row["id"] == "documents").unwrap();
+        (row["status"].clone(), row["count"].clone())
+    };
+    assert_eq!(coverage(status(&h).await), (json!("indexed"), json!(2)));
+    std::fs::rename(&first, &away).unwrap();
+    assert_eq!(h.json("GET", "/files", Value::Null).await["folders"][0]["found"], false);
+    assert_eq!(coverage(status(&h).await), (json!("partial"), json!(1)));
+    let page = h.json("POST", "/library/search", json!({"source":"documents", "query":"missing"})).await;
+    assert_eq!(page["matches"], json!([]));
+    assert_eq!(page["limited"], true);
+    assert!(!page["issues"].as_array().unwrap().is_empty());
+    assert_eq!(find(&h, "orchard", "documents").await.len(), 1);
+    std::fs::rename(&away, &first).unwrap();
+    assert_eq!(coverage(status(&h).await), (json!("indexed"), json!(2)));
+    assert_eq!(find(&h, "orchard", "documents").await.len(), 2);
 }

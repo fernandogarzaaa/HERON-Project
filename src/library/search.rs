@@ -278,6 +278,19 @@ mod tests {
     }
 
     #[test]
+    fn mac_library_marks_early_results_even_when_the_first_batch_is_empty() {
+        let (_dir, cfg, _root) = library();
+        let (db, mut scan) = index::scan_fixture(&cfg);
+        for (state, early) in [(State::Scanning, true), (State::Complete, false), (State::Partial, false)] {
+            scan.progress.state = state;
+            let mac = local(&cfg, &db, &scan, "saffron", 20).unwrap();
+            let page = interleave(vec![mac, Page::default()], 20);
+            assert!(page.matches.is_empty());
+            assert_eq!(serde_json::to_value(&page).unwrap()["mac_scan_in_progress"], early);
+        }
+    }
+
+    #[test]
     fn mac_library_stopped_refresh_counts_only_visible_candidates_against_the_limit() {
         let (_dir, cfg, root) = library();
         for number in 0..12 {

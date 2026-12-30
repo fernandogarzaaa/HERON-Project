@@ -2975,6 +2975,24 @@ test('the source card distinguishes ongoing and incomplete folder scans from una
   }
 });
 
+test('removing a folder explains that separate Mac-wide search can still find its files', async () => {
+  const info = { about: {}, computer: {}, documents: { connected: true, indexed: 1, folders: ['/Papers'] }, calendar: {}, email: {} };
+  const prompts = [];
+  const { get, show, requests } = await openApp({
+    'GET /sources': info, 'GET /awareness': { enabled: false },
+    'GET /files': { folders: [{ name: 'Papers', path: '/Papers', files: 1, found: true }], model_is_local: true },
+  }, { confirm: text => { prompts.push(text); return false; } });
+  await show('onboarding');
+  const documents = get('ob-sources').children[1];
+  documents.button('Disconnect and forget').onclick();
+  await documents.button('Folders and files').onclick();
+  get('sheet-in').button('Remove').onclick();
+  assert.equal(prompts.length, 2);
+  for (const text of prompts) assert.match(text, /Mac-wide search.*still find.*Connections/);
+  assert.equal(requests().includes('POST /files/folders/remove'), false);
+  assert.equal(requests().includes('DELETE /sources/documents'), false);
+});
+
 test('folder progress and incomplete coverage stay visible until the folder is removed', async () => {
   const info = { about: {}, computer: {}, documents: { connected: true, indexed: 23, folders: ['/Papers'] }, calendar: {}, email: {} };
   const papers = { path: '/Papers', name: 'Papers', files: 23, found: true, left_out: 2 };

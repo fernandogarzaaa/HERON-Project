@@ -8,6 +8,98 @@ import UIKit
 final class PhoneFeatureTourTests: XCTestCase {
     typealias Goal = PhoneFeatureTour.Goal
 
+    @MainActor
+    private final class TourPermissions: PhoneData {
+        var states: [ReachKind: Access] = [:]
+        var checked = Set<ReachKind>()
+
+        func access(_ kind: ReachKind) -> Access {
+            checked.insert(kind)
+            return states[kind] ?? .notAsked
+        }
+
+        func allow(_ kind: ReachKind) async -> Bool { XCTFail("The tour requested permission."); return false }
+        func events(from: Date, to: Date) async throws -> [Entry] { XCTFail("The tour read events."); return [] }
+        func reminders() async throws -> [Entry] { XCTFail("The tour read reminders."); return [] }
+        func here() async throws -> Spot { XCTFail("The tour requested location."); throw PhoneAnswer.Why.blocked }
+        func find(_ place: String) async throws -> [Spot] { XCTFail("The tour looked up a place."); return [] }
+        func add(event: Addition) throws -> String { XCTFail("The tour added an event."); return "" }
+        func add(reminder: Addition) throws -> String { XCTFail("The tour added a reminder."); return "" }
+        func pick() async -> Person? { XCTFail("The tour opened the contact picker."); return nil }
+    }
+
+    @MainActor
+    func testPhoneDataReportsAnEnabledCalendarAfterAccessChangesWithoutPrompting() throws {
+        let suite = "tour-\(UUID().uuidString)"
+        let settings = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { settings.removePersistentDomain(forName: suite) }
+        let permissions = TourPermissions()
+        let reach = PhoneReach(data: permissions, places: PlaceJobs(), settings: settings)
+        let model = PhoneModel(vault: MemoryVault(), settings: settings, reach: reach)
+        model.choose("work")
+        settings.set(["calendar"], forKey: "reach-on-work")
+        XCTAssertTrue(reach.isOn(.calendar, for: "work"))
+        let before = settings.persistentDomain(forName: suite) as NSDictionary?
+        permissions.states[.calendar] = .yes
+        XCTAssertEqual(PhoneFeatureTour.current(model).step(.phoneData).status, "Switched on here · Calendar")
+        permissions.states[.calendar] = .no
+        let blocked = PhoneFeatureTour.current(model).step(.phoneData)
+        XCTAssertEqual(blocked.status, "Blocked by iOS · Calendar")
+        XCTAssertTrue(blocked.choice.contains("Settings"))
+        XCTAssertEqual(blocked.destinations, [.reach])
+        permissions.states[.calendar] = .notAsked
+        XCTAssertEqual(PhoneFeatureTour.current(model).step(.phoneData).status, "Needs iOS permission · Calendar")
+        XCTAssertEqual(permissions.checked, [.calendar])
+        XCTAssertEqual(settings.persistentDomain(forName: suite) as NSDictionary?, before)
+        XCTAssertNil(reach.question)
+        reach.turnOff(.calendar, for: "work")
+        permissions.checked.removeAll()
+        XCTAssertEqual(PhoneFeatureTour.current(model).step(.phoneData).status, "All phone data switches off")
+        XCTAssertTrue(permissions.checked.isEmpty)
+    }
+
+    @MainActor
+    func testPhoneTourSeparatesMixedAccessByComputerAndKeepsSavedPlaceJobs() async throws {
+        let suite = "tour-\(UUID().uuidString)"
+        let settings = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { settings.removePersistentDomain(forName: suite) }
+        let permissions = TourPermissions()
+        permissions.states = [.calendar: .no, .reminders: .yes, .places: .notAsked]
+        let jobs = PlaceJobs()
+        let reach = PhoneReach(data: permissions, places: jobs, settings: settings)
+        let model = PhoneModel(vault: MemoryVault(), settings: settings, reach: reach)
+        settings.set(["places", "calendar", "reminders"], forKey: "reach-on-work")
+        settings.set(["places"], forKey: "reach-on-home")
+        let spot = Spot(name: "Market", address: "", latitude: 41, longitude: -8)
+        let job = PlaceJob(computer: "work", spot: spot, leaving: false, words: "Check the list")
+        _ = await jobs.save(job)
+        model.choose("work")
+        XCTAssertTrue(reach.isBlocked(.places, for: "work"))
+        let status = PhoneFeatureTour.current(model).step(.phoneData).status
+        XCTAssertTrue(status.contains("Blocked by iOS · Places"))
+        XCTAssertTrue(status.contains("Calendar"))
+        XCTAssertTrue(status.contains("Switched on here · Reminders"))
+        model.choose("home")
+        XCTAssertEqual(PhoneFeatureTour.current(model).step(.phoneData).status, "Needs iOS permission · Places")
+        XCTAssertEqual(jobs.jobs(for: "work"), [job])
+        XCTAssertNil(reach.question)
+        permissions.checked.removeAll()
+        model.choose(PhoneModel.demoID)
+        settings.set(["calendar"], forKey: "reach-on-\(PhoneModel.demoID)")
+        XCTAssertEqual(PhoneFeatureTour.current(model).step(.phoneData).status, "Demo switches only")
+        XCTAssertTrue(permissions.checked.isEmpty)
+    }
+
+    func testSuggestionsExplainBothMacControlsAndAutomaticWork() {
+        let step = PhoneFeatureTour(name: "Pip", connection: .connected).step(.suggestions)
+        XCTAssertEqual(step.status, "Check on Mac")
+        XCTAssertTrue(step.choice.contains("Bring me tasks to approve"))
+        XCTAssertTrue(step.choice.contains("Legacy work"))
+        XCTAssertTrue(step.choice.contains("automatically"))
+        XCTAssertTrue(step.choice.contains("turn it off"))
+        XCTAssertTrue(step.destinations.isEmpty)
+    }
+
     func testAUserCanStartWithAnyGoalAndReturnToThePreviousTopic() {
         let tour = PhoneFeatureTour(name: "Pip", connection: .unpaired)
         var goal: Goal? = .pairing

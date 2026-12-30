@@ -105,6 +105,58 @@ final class LibraryStoreTests: XCTestCase {
         XCTAssertTrue(client.sentMessages.isEmpty)
     }
 
+    func testEarlySearchExpiresAfterTheMacScanWithoutAutomaticallySearchingAgain() async throws {
+        let scanning = try CoreWire.libraryStatus(Data(#"""
+        {"enabled":true,"scope_revision":"local","state":"scanning","files":0,"folders":0,"content":0,
+        "unreadable":0,"omitted":0,"cloud_only":0,"roots":1,"sources":[]}
+        """#.utf8))
+        let finished = try CoreWire.libraryStatus(Data(#"""
+        {"enabled":true,"scope_revision":"local","state":"complete","files":57,"folders":3,"content":11,
+        "unreadable":0,"omitted":0,"cloud_only":0,"roots":1,"sources":[]}
+        """#.utf8))
+        let early = try CoreWire.libraryResults(Data(#"""
+        {"scope_revision":"local","matches":[],"mac_scan_in_progress":true,"issues":["Indexing"],"limited":false}
+        """#.utf8))
+        let current = try CoreWire.libraryResults(Data(#"""
+        {"scope_revision":"local","matches":[{"kind":"file","title":"Agenda","location":"Projects","excerpt":"Budget"}],
+        "mac_scan_in_progress":false,"issues":[],"limited":false}
+        """#.utf8))
+        for finishDuringRequest in [false, true] {
+            var progress = scanning
+            var searches = 0
+            let store = LibraryStore { request in
+                if request == .status { return .status(progress) }
+                guard case .search = request else { throw CoreError.notFound }
+                searches += 1
+                if searches == 1 {
+                    if finishDuringRequest { progress = finished }
+                    return .results(early)
+                }
+                return .results(current)
+            }
+            await store.load()
+            store.source = finishDuringRequest ? .mac : .all
+            store.query = "budget"
+            store.search()
+            await store.searchTask?.value
+            if !finishDuringRequest {
+                XCTAssertEqual(store.results, .found(early))
+                progress = finished
+                await store.load()
+            }
+            XCTAssertEqual(store.status?.state, .complete)
+            if case .found = store.results { XCTFail("First batch still shown after the scan finished") }
+            XCTAssertEqual(store.query, "budget")
+            XCTAssertEqual(store.source, finishDuringRequest ? .mac : .all)
+            XCTAssertTrue(store.canSearch)
+            XCTAssertEqual(searches, 1)
+            store.search()
+            await store.searchTask?.value
+            XCTAssertEqual(store.results, .found(current))
+            XCTAssertEqual(searches, 2)
+        }
+    }
+
     func testScanTickJoiningASuspendedSearchCheckKeepsValidResults() async throws {
         let client = PreviewCoreClient()
         let scanning = try await client.library(.change(.enable))

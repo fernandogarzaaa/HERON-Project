@@ -180,6 +180,49 @@ final class FeatureTourTests: XCTestCase {
         XCTAssertNil(tour.page(.files).readings.last?.value)
     }
 
+    func testLegacyWorkShowsWhatCanStartBeforeApprovalAndHowToStopIt() async throws {
+        let client = PreviewCoreClient()
+        let model = makeModel(client)
+        let tour = FeatureTour(model: model)
+        for (level, enabled, action) in [("takeover", true, "start work automatically"),
+                                         ("prepare", false, "prepare work automatically"),
+                                         ("suggest", true, "suggest work for approval")] {
+            try await client.setAwareness(enabled)
+            client.seedOffers([], settings: ProactivitySettings(level: level))
+            await model.settings.load()
+            await model.offers.load()
+            let page = tour.page(.suggestions)
+            XCTAssertEqual(page.readings.first, TourReading("Legacy work", "On"))
+            XCTAssertTrue(page.choice.contains(action))
+            XCTAssertTrue(page.choice.contains(enabled ? "Awareness is on" : "paused because Awareness is off"))
+            XCTAssertTrue(page.choice.contains("turn off Legacy work"))
+            XCTAssertFalse(page.choice.contains("Bring me tasks to approve"))
+        }
+        await model.offers.set(.calendar, true)
+        let updated = tour.page(.suggestions)
+        XCTAssertEqual(updated.readings.first, TourReading("Bring me tasks to approve", "On"))
+        XCTAssertFalse(updated.choice.contains("Legacy work"))
+    }
+
+    func testFileTourExplainsHowToCheckAccessAfterLeavingConnections() async throws {
+        let client = PreviewCoreClient()
+        let model = makeModel(client)
+        let tour = FeatureTour(model: model)
+        await model.settings.load()
+        let library = model.settings.library
+        await library.load()
+        XCTAssertTrue(tour.page(.files).choice.contains("turn on Search across this Mac"))
+        _ = try await client.library(.change(.enable))
+        await library.load()
+        XCTAssertTrue(tour.page(.files).choice.contains("turn off Search across this Mac"))
+        library.leave()
+        let before = client.filesRequests
+        let page = tour.page(.files)
+        XCTAssertNil(page.readings.last?.value)
+        XCTAssertTrue(page.choice.contains("In Connections, check Search across this Mac"))
+        XCTAssertEqual(client.filesRequests, before)
+    }
+
     func testReadingEveryPageLeavesConsentDraftsAndSourcesAlone() async throws {
         let client = PreviewCoreClient()
         let model = makeModel(client)
