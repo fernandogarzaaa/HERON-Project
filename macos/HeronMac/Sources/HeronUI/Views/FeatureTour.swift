@@ -219,16 +219,20 @@ struct FeatureTour {
             )
         case .apps:
             let plugins = model.plugins
-            let added = plugins.loadState == .loaded && plugins.error == nil && plugins.notice == nil ? plugins.apps.filter(\.isAdded) : nil
+            let added = plugins.loadState == .loaded && plugins.error == nil ? plugins.apps.filter(\.isAdded) : nil
+            let automatic = added?.filter { $0.offersActiveLookups && $0.lookups }
+            let enabled = automatic.flatMap { readers -> String? in
+                let permitted = readers.compactMap(\.permittedLookupCount)
+                guard permitted.count == readers.count else { return nil }
+                return String(permitted.filter { $0 > 0 }.count)
+            }
             return TourPage(
                 heading: "Use an app you already work in",
                 choice: "Browse apps in Connections for documents, customer records or developer guides. Add only the services you need. Check the provider and address before signing in.",
                 boundary: "A service can see what you send. Keep automatic lookups off to review each request. In Plugins you can turn off a tool or disconnect the app.",
                 readings: [
                     TourReading("Apps added", added.map { String($0.count) }),
-                    TourReading("Apps with automatic lookups", added.map { apps in
-                        String(apps.filter { $0.offersActiveLookups && $0.lookups }.count)
-                    })
+                    TourReading("Apps with automatic lookups", enabled)
                 ],
                 links: [.page(.plugins), .settings(.connections)]
             )

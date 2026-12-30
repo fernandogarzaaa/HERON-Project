@@ -29,12 +29,20 @@ fn hub(st: &ServerState) -> std::result::Result<Arc<Hub>, ApiError> {
     st.app.tools.apps().cloned().ok_or_else(|| ApiError(StatusCode::NOT_IMPLEMENTED, "This Heron cannot connect apps.".into()))
 }
 
-fn connected(hub: &Hub, app: &Connection) -> Value {
-    connected_card(hub, app, &hub.operations(&app.id))
+fn connected(hub: &Hub, policy: &crate::permissions::Policy, app: &Connection) -> Value {
+    connected_card(hub, policy, app, &hub.operations(&app.id))
 }
 
-fn connected_card(hub: &Hub, app: &Connection, operations: &[Value]) -> Value {
+fn connected_card(hub: &Hub, policy: &crate::permissions::Policy, app: &Connection, operations: &[Value]) -> Value {
     let entry = app.listed();
+    let mut supported = 0;
+    let mut permitted = 0;
+    for tool in app.tools.iter().filter(|tool| app.looks_only(tool)) {
+        supported += 1;
+        if policy.tool_setting(&tool.full_name) != "never" {
+            permitted += 1;
+        }
+    }
     let state = if !app.enabled {
         "off"
     } else if hub.is_signed_out(&app.id) {
@@ -46,7 +54,7 @@ fn connected_card(hub: &Hub, app: &Connection, operations: &[Value]) -> Value {
         "id": app.id, "name": app.name, "about": entry.map_or_else(|| app.host(), |e| e.about.into()), "category": entry.map_or("Yours", |e| e.category), "url": app.endpoint,
         "sign_in": entry.map_or(json!("browser"), |e| json!(e.sign_in)), "key_url": entry.map_or("", |e| e.key_url), "state": state,
         "lookups_offered": app.may_offer_lookups(), "lookups": app.lookups && app.may_offer_lookups(),
-        "tool_count": app.tools.len(), "lookup_count": app.tools.iter().filter(|t| app.looks_only(t)).count(), "changed": hub.changed(&app.id).is_some(),
+        "tool_count": app.tools.len(), "lookup_count": supported, "permitted_lookup_count": permitted, "changed": hub.changed(&app.id).is_some(),
         "operation_count": operations.len(), "needs_month": operations.iter().any(|item| item["state"] == "month"),
     })
 }
@@ -55,7 +63,7 @@ fn listed(entry: &catalog::Entry) -> Value {
     json!({
         "id": entry.id, "name": entry.name, "about": entry.about, "category": entry.category, "url": entry.url,
         "sign_in": entry.sign_in, "key_url": entry.key_url, "state": "not_added",
-        "lookups_offered": entry.offers_lookups(), "lookups": false, "tool_count": 0, "lookup_count": 0, "changed": false, "operation_count": 0, "needs_month": false,
+        "lookups_offered": entry.offers_lookups(), "lookups": false, "tool_count": 0, "lookup_count": 0, "permitted_lookup_count": 0, "changed": false, "operation_count": 0, "needs_month": false,
     })
 }
 
@@ -63,7 +71,7 @@ async fn list(State(st): S, headers: HeaderMap) -> ApiResult {
     local_connector_admin(&st, &headers)?;
     let hub = hub(&st)?;
     let have = hub.list()?;
-    let mut apps: Vec<Value> = have.iter().map(|app| connected(&hub, app)).collect();
+    let mut apps: Vec<Value> = have.iter().map(|app| connected(&hub, &st.app.policy, app)).collect();
     apps.extend(catalog::CATALOG.iter().filter(|e| !have.iter().any(|app| app.id == e.id)).map(listed));
     Ok(Json(json!({"apps": apps, "vault": st.app.cfg().vault_available()})))
 }
@@ -84,7 +92,7 @@ async fn detail(State(st): S, Path(id): Path<String>, headers: HeaderMap) -> Api
         })
         .collect();
     let operations = hub.operations(&id);
-    Ok(Json(json!({"app": connected_card(&hub, &app, &operations), "tools": tools, "pin": pin, "changes": changes, "operations": operations})))
+    Ok(Json(json!({"app": connected_card(&hub, &st.app.policy, &app, &operations), "tools": tools, "pin": pin, "changes": changes, "operations": operations})))
 }
 
 async fn operation(State(st): S, Path(id): Path<String>, headers: HeaderMap, Json(request): Json<crate::mcp::OperationRequest>) -> ApiResult {
@@ -112,7 +120,7 @@ async fn connect(State(st): S, headers: HeaderMap, Json(request): Json<crate::co
     match hub.connect(&request, &callback_address(&headers)?).await {
         Ok(Started::Connected(app)) => {
             st.app.store.audit("connectors", "app.connect", &app.id, "user-local", "connected");
-            answer("connected", connected(&hub, &app), "", "", String::new())
+            answer("connected", connected(&hub, &st.app.policy, &app), "", "", String::new())
         }
         Ok(Started::SignIn { url, attempt }) => answer("sign_in", Value::Null, &url, &attempt, String::new()),
         Ok(Started::OtherSite { site, message }) => Ok(Json(json!({"status": "other_site", "app": Value::Null, "url": "", "attempt": "", "message": message, "site": site}))),
@@ -169,7 +177,7 @@ async fn settings(State(st): S, Path(id): Path<String>, headers: HeaderMap, Json
         app = hub.set_enabled(&id, on)?;
         st.app.store.audit("connectors", "app.enabled", &id, "user-local", if on { "on" } else { "off" });
     }
-    Ok(Json(connected(&hub, &app)))
+    Ok(Json(connected(&hub, &st.app.policy, &app)))
 }
 
 #[derive(Deserialize)]
@@ -202,7 +210,7 @@ async fn accept(State(st): S, Path(id): Path<String>, headers: HeaderMap, Json(b
     let hub = hub(&st)?;
     let app = hub.accept(&id, &b.pin).await.map_err(|e| ApiError(StatusCode::CONFLICT, format!("{e:#}")))?;
     st.app.store.audit("connectors", "app.accept_tools", &id, "user-local", "changed tools accepted");
-    Ok(Json(connected(&hub, &app)))
+    Ok(Json(connected(&hub, &st.app.policy, &app)))
 }
 
 async fn disconnect(State(st): S, Path(id): Path<String>, headers: HeaderMap) -> ApiResult {

@@ -21,8 +21,9 @@ struct PluginsView: View {
     private let columns = [GridItem(.adaptive(minimum: 260), spacing: Spacing.s3, alignment: .top)]
 
     var body: some View {
-        ScreenScaffold(loading: store.loadState.isLoading, failure: store.loadState.failureText, isEmpty: store.apps.isEmpty,
-                       empty: EmptyStateView(title: "No apps to show", text: "Heron's list of apps did not load.")) {
+        ScreenScaffold(loading: store.loadState.isLoading, failure: nil, isEmpty: store.apps.isEmpty,
+                       empty: EmptyStateView(title: "No apps to show", text: store.loadState.failureText ?? "Heron's list of apps did not load.",
+                                             actionTitle: "Retry", action: { Task { await store.load() } })) {
             VStack(alignment: .leading, spacing: Spacing.s5) {
                 if store.appsOnly {
                     Text("Search \(store.apps.count) services by name, category or task. Review access before connecting. Your agents and teams can use connected apps.")
@@ -52,7 +53,7 @@ struct PluginsView: View {
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
             Task { await store.refreshVisible() }
         }
-        .sheet(isPresented: Binding(get: { store.step != nil }, set: { if !$0 { store.close() } })) {
+        .sheet(isPresented: Binding(get: { store.step != nil }, set: { if !$0 && store.step != nil { store.close() } })) {
             PluginsSheet(store: store)
         }
         .fileImporter(isPresented: $choosesFile, allowedContentTypes: [.folder, .zip, .data]) { result in
@@ -350,7 +351,8 @@ extension AppDetail {
 
     func toolPrompt(lookup: Bool) -> String {
         if toolsPaused { return "Paused" }
-        return lookup && showsLookupChoice && app.lookups ? "Allowed" : "Asks you"
+        guard lookup && showsLookupChoice && app.lookups else { return "Asks you" }
+        return app.permittedLookupCount == 0 ? "Allow lookup" : "Allowed"
     }
 }
 
@@ -363,10 +365,18 @@ private struct AppStep: View {
 
     private var app: AppCard { detail.app }
 
+    private var lead: String {
+        if app.state == "connected" && !detail.pin.isEmpty { return "Review the tool changes before using this connection." }
+        if detail.toolsPaused || app.toolCount == 0 || (fresh && !detail.showsLookupChoice) {
+            return PluginsCopy.connectionSummary(app)
+        }
+        return app.about.isEmpty ? app.url : app.about
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: Spacing.s4) {
             StepTitle(text: fresh && !detail.toolsPaused ? "\(app.name) is connected" : app.name,
-                      lead: fresh || detail.toolsPaused || app.toolCount == 0 ? PluginsCopy.connectionSummary(app) : app.about.isEmpty ? app.url : app.about)
+                      lead: lead)
             if app.state == "sign_in" {
                 Text("\(app.name) no longer accepts Heron's sign-in.").foregroundStyle(theme.ink)
                 Button("Sign in again") { store.startConnecting(app) }.buttonStyle(HButtonStyle(.primary))
@@ -381,7 +391,7 @@ private struct AppStep: View {
                 }
             }
             if detail.showsLookupChoice {
-                option("Look things up without asking", "Agents may search and read in \(app.name) on their own. Sending or changing anything there still asks you.",
+                option("Allow automatic lookups", PluginsCopy.connectionSummary(app),
                        isOn: app.lookups) { await store.setLookups(app.id, $0) }
             }
             option("Agents may use this app", "Switch it off to keep the sign-in and stop every agent from using it.", isOn: app.state != "off") {

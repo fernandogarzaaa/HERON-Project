@@ -4185,7 +4185,10 @@ function drawPlugins() {
   const connected = apps.filter(x => x.state !== 'not_added');
   if (connected.length || pluginList.installed.length) {
     const cards = el('div', 'cards'); mine.append(el('h3', '', 'Yours'), cards);
-    for (const x of connected) cards.append(card(x.name, connectionSummary(x), button('Open', true, () => openApp(x.id)), appStates[x.state]));
+    for (const x of connected) {
+      const status = x.state === 'connected' && (x.changed || !x.tool_count) ? null : appStates[x.state];
+      cards.append(card(x.name, connectionSummary(x), button('Open', true, () => openApp(x.id)), status));
+    }
     for (const x of pluginList.installed) cards.append(card(x.name, plural(x.skills.length, 'way') + ' of working' + (x.apps.length ? `, ${plural(x.apps.length, 'app')} suggested` : ''), button('Open', true, () => openPlugin(x)), x.enabled ? ['Added', 'now'] : ['Switched off', '']));
   }
   const offered = $('#p-offered'); offered.replaceChildren(...pluginList.offered.map(x => card(x.name, x.about, button('Add', true, () => reviewPlugin('heron:' + x.id)))));
@@ -4361,7 +4364,11 @@ function connectionSummary(app) {
   if (app.needs_month) return 'Choose the report month on your Mac.';
   if (app.operation_count) return 'Open to check recent lookups.';
   if (!app.tool_count) return 'No supported tools available.';
-  return app.lookups ? 'Approved lookups can run without asking. Other actions still ask.' : 'Asks before every use.';
+  if (!app.lookups_offered || !app.lookup_count) return 'Asks before every use.';
+  if (app.permitted_lookup_count === 0) return 'All lookup tools are set to Never. Other actions still ask.';
+  if (!app.lookups) return 'Asks before every use.';
+  if (!(app.permitted_lookup_count > 0)) return 'Check the individual lookup permissions. Other actions still ask.';
+  return 'Approved lookups can run without asking. Other actions still ask.';
 }
 function showLookups(s, app, items) {
   const status = {
@@ -4421,7 +4428,7 @@ function showLookups(s, app, items) {
     }
   }
 }
-async function openApp(id, fresh, notice) {
+async function openApp(id, fresh, notice, focus) {
   const loading = sheet('Checking this connection…');
   loading.end();
   loading.foot.lastElementChild.focus();
@@ -4437,11 +4444,40 @@ async function openApp(id, fresh, notice) {
     return;
   }
   if (!loading.live()) return;
-  const a = d.app, available = a.state === 'connected', usable = available && !a.changed && !d.pin;
+  const a = d.app, available = a.state === 'connected', usable = available && !a.changed && !d.pin && a.tool_count > 0;
   const s = sheet(fresh && usable ? `${a.name} is connected` : a.name, connectionSummary(a));
   s.add(el('p', 'lead', a.url));
-  const save = body => api(`/apps/${id}/settings`, { method: 'POST', body });
-  const toggle = (label, note, on, set) => { const l = el('label', 'switch'), i = el('input'), t = el('div'); i.type = 'checkbox'; i.checked = on; t.append(el('b', '', label), el('small', '', note)); l.append(i, t); i.onchange = async () => { s.fail(''); try { await set(i.checked); } catch (e) { i.checked = !i.checked; s.fail(e.message); } }; return l; };
+  let focusTarget, saving = false;
+  const save = async (target, route, body, restore) => {
+    if (!s.live() || saving) return;
+    saving = true;
+    const controls = [...s.box.querySelectorAll('input'), ...s.box.querySelectorAll('select')].filter(e => !e.disabled);
+    for (const control of controls) control.disabled = true;
+    s.fail('');
+    try {
+      await api('/apps/' + id + '/' + route, { method: 'POST', body });
+      if (s.live()) await openApp(id, false, '', target);
+      else refreshPlugins();
+    } catch (e) {
+      if (s.live()) {
+        restore();
+        for (const control of controls) control.disabled = false;
+        s.fail(e.message);
+      }
+    } finally {
+      saving = false;
+    }
+  };
+  const toggle = (key, label, note, on) => {
+    const row = el('label', 'switch'), input = el('input'), text = el('div');
+    input.type = 'checkbox';
+    input.checked = on;
+    text.append(el('b', '', label), el('small', '', note));
+    row.append(input, text);
+    input.onchange = () => save(key, 'settings', { [key]: input.checked }, () => { input.checked = on; });
+    if (key === focus) focusTarget = input;
+    return row;
+  };
   if (a.state === 'sign_in') s.add(el('p', '', `${a.name} no longer accepts Heron’s sign-in.`), button('Sign in again', false, () => connectApp(a)));
   if (d.pin) {
     const offer = el('div', 'offer wait'), changes = el('ul');
@@ -4463,18 +4499,31 @@ async function openApp(id, fresh, notice) {
     s.add(offer);
   }
   if (usable && d.operations?.length) showLookups(s, a, d.operations);
-  if (usable && a.lookups_offered && a.lookup_count) s.add(toggle('Look things up without asking', `Agents may search and read in ${a.name} on their own. Sending or changing anything there still asks you.`, a.lookups, async on => { await save({ lookups: on }); if (s.live()) await openApp(id); $('#sheet .switch input')?.focus(); }));
-  s.add(toggle('Agents may use this app', 'Switch it off to keep the sign-in and stop every agent from using it.', a.state !== 'off', async on => { await save({ enabled: on }); if (s.live()) await openApp(id); else refreshPlugins(); }));
+  if (usable && a.lookups_offered && a.lookup_count) {
+    s.add(toggle('lookups', 'Allow automatic lookups', 'Applies only to lookup tools you have not set to Never. Sending or changing anything still asks you.', a.lookups));
+  }
+  s.add(toggle('enabled', 'Agents may use this app', 'Switch it off to keep the sign-in and stop every agent from using it.', a.state !== 'off'));
   for (const [title, list] of [['Looks things up', d.tools.filter(t => t.looks_only)], ['Sends or changes things', d.tools.filter(t => !t.looks_only)]]) {
     if (!list.length) continue; const ul = el('ul', 'list'); s.add(el('h3', '', title), ul);
     for (const t of list) { const li = el('li'), b = el('div', 'body'), sel = el('select'); b.append(el('b', '', t.title)); if (t.title !== t.name) b.append(' ', el('code', '', t.name)); if (t.changed) b.append(' ', el('span', 'kind', 'New or changed')); if (t.about) b.append(el('span', 'meta', t.about.length > 200 && !t.changed ? t.about.slice(0, 199) + '…' : t.about));
-      for (const [v, text] of [['ask', !usable ? 'Paused' : t.looks_only && a.lookups ? 'Allowed' : 'Asks you'], ['never', 'Never']]) { const o = el('option', '', text); o.value = v; sel.append(o); }
-      sel.disabled = !usable; sel.value = t.setting; sel.setAttribute('aria-label', `When agents want to use ${t.title}`); sel.onchange = async () => { s.fail(''); try { await api(`/apps/${id}/tools`, { method: 'POST', body: { tool: t.name, setting: sel.value } }); t.setting = sel.value; } catch (e) { sel.value = t.setting; s.fail(e.message); } };
+      const automatic = t.looks_only && a.lookups_offered && a.lookups;
+      const prompt = automatic ? (t.setting === 'never' ? 'Allow lookup' : 'Allowed') : 'Asks you';
+      for (const [v, text] of [['ask', usable ? prompt : 'Paused'], ['never', 'Never']]) {
+        const option = el('option', '', text);
+        option.value = v;
+        sel.append(option);
+      }
+      sel.disabled = !usable;
+      sel.value = t.setting;
+      sel.setAttribute('aria-label', 'When agents want to use ' + t.title);
+      const target = 'tool:' + t.name;
+      sel.onchange = () => save(target, 'tools', { tool: t.name, setting: sel.value }, () => { sel.value = t.setting; });
+      if (usable && focus === target) focusTarget = sel;
       li.append(b, sel); ul.append(li); }
   }
   const off = button('Disconnect', true, () => { if (off.dataset.sure) return working(s, off, 'Disconnecting…', async () => { await api('/apps/' + id, { method: 'DELETE' }); if (s.live()) $('#sheet').close(); else refreshPlugins(); }); off.dataset.sure = '1'; off.textContent = `Disconnect ${a.name} and forget its sign-in`; });
   s.end(off);
-  s.foot.lastElementChild.focus();
+  (focusTarget || s.foot.lastElementChild).focus();
   if (notice) s.fail(notice);
 }
 

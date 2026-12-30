@@ -76,6 +76,7 @@ public struct AppCard: Codable, Sendable, Equatable, Identifiable {
     public var lookups: Bool
     public var toolCount: Int
     public var lookupCount: Int
+    public var permittedLookupCount: Int?
     public var changed: Bool
     public var operationCount: Int?
     public var needsMonth: Bool?

@@ -101,7 +101,10 @@ public final class PluginsStore {
     private func accessChanged() async {
         let owner = directoryOwner ?? self
         owner.accessRevision &+= 1
-        if owner !== self && owner.loadState == .loaded { await owner.load() }
+        if owner !== self && owner.loadState != .idle {
+            await owner.load()
+            if case .app = owner.step { await owner.refreshVisible() }
+        }
     }
 
     static func matches(_ app: AppCard, words: [String]) -> Bool {
@@ -145,10 +148,18 @@ public final class PluginsStore {
             hasVault = list.vault
             loadState = .loaded
             notice = nil
+            if case .app(let detail, _) = step, !isWorking {
+                let current = apps.first { $0.id == detail.app.id }
+                if current?.state != detail.app.state || current?.changed != detail.app.changed || current?.url != detail.app.url {
+                    show(nil)
+                    notice = "This connection changed. Reopen the app to review its current settings."
+                }
+            }
         } catch {
             // A page that is already there stays, so there is something to try again from.
             guard request == listRequest else { return }
-            if loadState == .loaded { notice = describe(error) } else { loadState = .failed(describe(error)) }
+            clearDirectory()
+            loadState = .failed(describe(error))
         }
     }
 
@@ -165,15 +176,22 @@ public final class PluginsStore {
         if locked { invalidate() }
     }
 
-    func invalidate() {
+    private func clearDirectory() {
         show(nil)
-        listRequest += 1
-        loadState = .idle
         apps = []
         installed = []
         offered = []
         suggested = []
+        found = nil
+        directoryError = nil
         notice = nil
+        hasVault = false
+    }
+
+    func invalidate() {
+        clearDirectory()
+        listRequest += 1
+        loadState = .idle
         search = ""
         source = ""
     }
@@ -219,7 +237,7 @@ public final class PluginsStore {
         error = nil
         do { try await body { self.turn == mine } } catch { if turn == mine { self.error = describe(error) } }
         if changesAccess { await accessChanged() }
-        if turn == mine { isWorking = false } else if step == nil, loadState != .idle {
+        if turn == mine { isWorking = false } else if step == nil, loadState == .loaded || loadState == .loading {
             // The sheet was closed before the answer came. What it changed still shows on the page.
             await load()
         }
@@ -325,9 +343,23 @@ public final class PluginsStore {
         }
     }
 
-    private func showApp(_ id: String, fresh: Bool, _ isCurrent: @MainActor () -> Bool) async throws {
+    private func readDetail(_ id: String) async throws -> AppDetail {
         let detail = try await client.plugins(.app(id), as: AppDetail.self)
+        guard detail.app.id == id, detail.app.isAdded else {
+            throw CoreError.failed("Couldn’t verify this app. Check the list and try again.")
+        }
+        return detail
+    }
+
+    private func updateCard(_ app: AppCard) {
+        if let index = apps.firstIndex(where: { $0.id == app.id }) { apps[index] = app }
+    }
+
+    private func showApp(_ id: String, fresh: Bool, _ isCurrent: @MainActor () -> Bool) async throws {
+        let detail = try await readDetail(id)
         if isCurrent() {
+            notice = nil
+            updateCard(detail.app)
             show(.app(detail, fresh: fresh))
             followLookup(detail)
         }
@@ -354,6 +386,7 @@ public final class PluginsStore {
                 guard !Task.isCancelled, self.turn == mine, !self.isWorking,
                       case .app(let active, let fresh) = self.step,
                       active.app.id == id, update.app.id == id else { return }
+                self.updateCard(update.app)
                 self.step = .app(update, fresh: fresh)
                 if !needsUpdate(update) { return }
             }
@@ -372,11 +405,12 @@ public final class PluginsStore {
         error = nil
         let current = turn
         await load()
-        if turn == current { notice = message }
+        if turn == current, loadState == .loaded { notice = message }
     }
 
     /// Change one setting of the app on screen, then show it as the core now has it.
     private func change(_ id: String, _ request: PluginsRequest) async {
+        var recoveryTurn: Int?
         await work(changesAccess: true) { isCurrent in
             do {
                 _ = try await client.plugins(request)
@@ -390,16 +424,22 @@ public final class PluginsStore {
             guard isCurrent() else { return }
             let detail: AppDetail
             do {
-                detail = try await client.plugins(.app(id), as: AppDetail.self)
+                detail = try await readDetail(id)
             } catch {
-                guard isCurrent(), case .operation(_, let operationID, _) = request,
+                guard isCurrent() else { return }
+                guard case .operation(_, let operationID, _) = request,
                       case .app(var pending, _) = step, pending.app.id == id,
-                      let index = pending.operations?.firstIndex(where: { $0.id == operationID }) else { throw error }
+                      let index = pending.operations?.firstIndex(where: { $0.id == operationID }) else {
+                    show(nil)
+                    recoveryTurn = turn
+                    return
+                }
                 pending.operations?[index].state = "checking"
                 pending.operations?[index].message = ""
                 detail = pending
             }
             guard isCurrent(), case .app(_, let fresh) = step else { return }
+            updateCard(detail.app)
             step = .app(detail, fresh: fresh)
             followLookup(detail)
             if error != nil, case .operation(_, let operationID, .cancel) = request,
@@ -407,11 +447,26 @@ public final class PluginsStore {
                 error = "Cancellation was not confirmed. You can try again or check progress."
             }
         }
+        guard let recoveryTurn, turn == recoveryTurn else { return }
+        if loadState == .idle { await load() }
+        if turn == recoveryTurn, loadState == .loaded {
+            notice = "Couldn’t confirm the latest settings. Reopen the app to check them before making another change."
+        }
     }
 
     public func setEnabled(_ id: String, _ on: Bool) async { await change(id, .appEnabled(id, on)) }
-    public func setLookups(_ id: String, _ on: Bool) async { await change(id, .appLookups(id, on)) }
-    public func setTool(_ id: String, _ tool: String, _ setting: String) async { await change(id, .appTool(id, tool: tool, setting: setting)) }
+
+    public func setLookups(_ id: String, _ on: Bool) async {
+        guard case .app(let detail, _) = step, detail.app.id == id, detail.showsLookupChoice else { return }
+        await change(id, .appLookups(id, on))
+    }
+
+    public func setTool(_ id: String, _ tool: String, _ setting: String) async {
+        guard case .app(let detail, _) = step, detail.app.id == id, !detail.toolsPaused,
+              detail.tools.contains(where: { $0.name == tool }) else { return }
+        await change(id, .appTool(id, tool: tool, setting: setting))
+    }
+
     public func acceptTools(_ id: String, pin: String) async { await change(id, .acceptTools(id, pin: pin)) }
 
     public func advance(_ app: String, _ item: AppOperation, _ action: AppOperationAction) async {
@@ -526,7 +581,10 @@ public enum PluginsCopy {
         case "connected" where app.needsMonth == true: "Choose a report month"
         case "connected" where app.toolCount == 0: "No tools available"
         case "connected" where (app.operationCount ?? 0) > 0: "Open to review recent lookups"
-        case "connected": app.lookups ? "Looks things up without asking" : "Asks before every use"
+        case "connected" where app.offersActiveLookups && app.permittedLookupCount == 0: "All lookups set to Never"
+        case "connected" where app.offersActiveLookups && app.lookups:
+            (app.permittedLookupCount ?? 0) > 0 ? "Looks things up without asking" : "Check lookup permissions"
+        case "connected": "Asks before every use"
         default: app.about
         }
     }
@@ -537,7 +595,15 @@ public enum PluginsCopy {
         if app.toolCount == 0 {
             return "The service offered no supported tools. Check your permissions or try connecting again."
         }
-        return app.lookups ? "Approved lookups can run without asking. Other actions still ask." : eachUseAsks
+        guard app.offersActiveLookups else { return eachUseAsks }
+        if app.permittedLookupCount == 0 {
+            return "All lookup tools are set to Never. Sending or changing anything still asks you."
+        }
+        guard app.lookups else { return eachUseAsks }
+        guard let count = app.permittedLookupCount, count > 0 else {
+            return "Check each lookup tool below. Sending or changing anything still asks you."
+        }
+        return "Approved lookups can run without asking. Other actions still ask."
     }
 
     public static let otherSiteLead = "Go on only if you know why these two belong together."

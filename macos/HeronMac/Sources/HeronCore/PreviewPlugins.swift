@@ -40,10 +40,16 @@ final class PreviewPlugins: @unchecked Sendable {
         return try encoder.encode(value)
     }
 
+    private func card(_ app: AppCard) -> AppCard {
+        var updated = app
+        updated.permittedLookupCount = never.contains("\(app.id)/search") ? 0 : app.lookupCount
+        return updated
+    }
+
     private func change(_ id: String, _ edit: (inout AppCard) -> Void) throws -> Data {
         guard let i = apps.firstIndex(where: { $0.id == id }) else { throw CoreError.failed("That app is not connected.") }
         edit(&apps[i])
-        return try encode(apps[i])
+        return try encode(card(apps[i]))
     }
 
     private func plugin(_ source: String, _ plugin: String) throws -> PluginCard? {
@@ -60,11 +66,11 @@ final class PreviewPlugins: @unchecked Sendable {
             seen.append(request)
             switch request {
             case .apps:
-                return try encode(AppList(apps: apps.filter(\.isAdded) + apps.filter { !$0.isAdded }, vault: true))
+                return try encode(AppList(apps: (apps.filter(\.isAdded) + apps.filter { !$0.isAdded }).map(card), vault: true))
             case .app(let id):
                 guard let app = apps.first(where: { $0.id == id && $0.isAdded }) else { throw CoreError.failed("That app is not connected.") }
                 func setting(_ tool: String) -> String { never.contains("\(id)/\(tool)") ? "never" : "ask" }
-                return try encode(AppDetail(app: app, tools: [
+                return try encode(AppDetail(app: card(app), tools: [
                     AppTool(name: "search", title: "Search", about: "Search your pages.", looksOnly: true, setting: setting("search")),
                     AppTool(name: "create_page", title: "Create a page", about: "Create a page.", looksOnly: false, setting: setting("create_page")),
                 ]))
