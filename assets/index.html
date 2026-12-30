@@ -1922,7 +1922,7 @@ async function watch(open, only, next, joined) {
         else if (ev.type === 'approval') { if (asked.has(ev.id)) continue; turn.ask(ev); teamWaits(ev.bot, true); }
         else if (ev.type === 'approval_resolved' || ev.type === 'approval_parked') teamWaits(null, false);
         else if (ev.type === 'notice') turn.note(ev.text);
-        else if (ev.type === 'model' && !team) turn.note(`Using ${ev.name || 'another model'}: ${ev.why}.`);
+        else if (ev.type === 'model') turn.note(`Using ${ev.name || 'another model'}: ${ev.why}.`);
         else if (ev.type === 'learned') turn.note('Saved to memory: ' + ev.items.join(' / '));
         else if (ev.type === 'error') { turn.done(); turn.fail(ev.message); mood('error'); finished = stopped = true; if (abortCtl === requestCtl) setBusy(false); }
         else if (ev.type === 'cancelled') { turn.done(); turn.note('Stopped.'); finished = stopped = true; if (abortCtl === requestCtl) setBusy(false); }

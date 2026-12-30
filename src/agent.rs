@@ -1417,13 +1417,24 @@ impl Agent {
         u.clone()
     }
 
-    fn report_model_reply(&self, session: &Session, usage: &Usage, sink: &EventSink, stood_in: &mut Option<String>) {
-        sink(Event::Usage(self.tally(usage)));
-        if let Some(now) = crate::llm::standby::acting().filter(|_| self.depth == 0) {
-            if stood_in.as_ref() != Some(&now.why) {
-                self.store.audit(&session.id, "model.switch", &now.account, "auto", &format!("{} ({})", now.why, now.model));
-                sink(Event::Model { name: now.model, why: now.why.clone() });
-                *stood_in = Some(now.why);
+    fn report_model_reply(&self, session: &Session, reply: &crate::llm::ChatResponse, sink: &EventSink, stood_in: &mut Option<(String, String)>) {
+        sink(Event::Usage(self.tally(&reply.usage)));
+        if self.depth == 0 {
+            let switched = if let Some(now) = crate::llm::standby::acting() {
+                let notice = (now.model, now.why);
+                if stood_in.as_ref() != Some(&notice) {
+                    self.store.audit(&session.id, "model.switch", &now.account, "auto", &format!("{} ({})", notice.1, notice.0));
+                }
+                Some(notice)
+            } else if crate::llm::standby::answered_elsewhere() {
+                Some((reply.model.clone(), "a backup provider answered".into()))
+            } else {
+                None
+            };
+            if *stood_in != switched {
+                *stood_in = switched;
+                let (name, why) = stood_in.clone().unwrap_or_else(|| (reply.model.clone(), "the selected provider is available again".into()));
+                sink(Event::Model { name, why });
             }
         }
         for warning in crate::spending::news(&self.store) {
@@ -1487,7 +1498,7 @@ impl Agent {
             crate::trace::identify_turn(&self.store, &run.run_id, &session.id, commit);
         }
         // Said once a turn: which other account answers, and why.
-        let mut stood_in: Option<String> = None;
+        let mut stood_in = None;
         let mut saved = crate::axiom::ledger::Saved { history: self.axiom_trim_history(session).await, ..Default::default() };
         let message = self.with_shared(session, input, sink);
         self.push_or_stop(session, message)?;
@@ -1638,7 +1649,7 @@ impl Agent {
                 Err(e) => return Err(e),
             };
             live.end();
-            self.report_model_reply(session, &resp.usage, sink, &mut stood_in);
+            self.report_model_reply(session, &resp, sink, &mut stood_in);
             let mut resp = resp;
             // The model is finished: then the owner's check follows, as a call on this last message.
             let checking = check.as_ref().filter(|_| changed_work && !cut && resp.message.tool_calls.is_empty());
@@ -1766,7 +1777,7 @@ impl Agent {
         let (answered, cut) = crate::llm::cut::watch(self.traced_chat(session, request, reason, &|t| live.add(t))).await;
         let resp = answered?;
         live.end();
-        self.report_model_reply(session, &resp.usage, sink, &mut stood_in);
+        self.report_model_reply(session, &resp, sink, &mut stood_in);
         if cut && self.depth == 0 {
             sink(Event::Notice(crate::llm::cut::NOTICE.into()));
         }
