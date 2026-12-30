@@ -1073,8 +1073,11 @@ fn inherit_cmd(app: &App, action: InheritCmd) -> Result<()> {
         }
         InheritCmd::List { .. } if !cfg.inherit.enabled => println!("Session inheritance is off. Turn it on with `heron inherit on`."),
         InheritCmd::List { all } => {
-            let sessions = if all { inherit::list(&cfg)? } else { inherit::unfinished(&cfg)? };
-            if sessions.is_empty() {
+            let (tools, sessions) = inherit::discover(&cfg, all)?;
+            for tool in tools.iter().filter(|tool| tool.partial) {
+                eprintln!("{} scan incomplete. Some sessions from the last {} days may be missing.", tool.name, cfg.inherit.days);
+            }
+            if sessions.is_empty() && !tools.iter().any(|tool| tool.partial) {
                 println!("no {}sessions in the last {} days", if all { "" } else { "unfinished " }, cfg.inherit.days);
             }
             for f in sessions {

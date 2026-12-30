@@ -91,7 +91,14 @@ struct InheritView: View {
     private var sources: some View {
         VStack(alignment: .leading, spacing: Spacing.s2) {
             SectionLabel("Sources on this Mac")
-            Text("Import continues each eligible session with your AI provider, including finished sessions.").font(HeronFont.callout).foregroundStyle(theme.ink2)
+            if let days = store.discovered?.days {
+                Text("Showing sessions from the last \(days) days. Import continues eligible sessions with your AI provider, including finished sessions.")
+                    .font(HeronFont.callout).foregroundStyle(theme.ink2).fixedSize(horizontal: false, vertical: true)
+            }
+            if store.sources.contains(where: \.partial) {
+                Button("Check sources again") { Task { await store.discover() } }
+                    .buttonStyle(HButtonStyle(.link)).disabled(store.busy)
+            }
             if store.sources.isEmpty {
                 Text("No other AI tools detected on this Mac.").foregroundStyle(theme.ink2)
             } else {
@@ -114,7 +121,7 @@ struct InheritView: View {
         HStack(alignment: .top, spacing: Spacing.s3) {
             VStack(alignment: .leading, spacing: 2) {
                 Text(source.name).foregroundStyle(theme.ink)
-                Text(source.readable ? "\(source.count) session\(source.count == 1 ? "" : "s")" : "\(model.agentName) can see this tool but can't read its sessions yet.")
+                Text(source.readable ? source.countLine : "\(model.agentName) can see this tool but can't read its sessions yet.")
                     .font(HeronFont.callout).foregroundStyle(theme.ink2)
                 if let preview = source.preview {
                     Text(preview.title).font(HeronFont.callout).foregroundStyle(theme.ink2).lineLimit(1)

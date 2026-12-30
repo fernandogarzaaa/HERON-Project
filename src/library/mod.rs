@@ -151,7 +151,7 @@ struct Page {
 }
 
 impl Page {
-    fn off(reason: &'static str) -> Self {
+    fn off(reason: impl Into<String>) -> Self {
         Self {
             off: true,
             issues: vec![reason.into()],

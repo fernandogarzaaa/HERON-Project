@@ -37,24 +37,42 @@ final class PhoneInheritStore {
         return found.sessions.filter { ["limited", "interrupted", "failed"].contains($0.stop.why) }
     }
 
+    var emptySessionsLine: String {
+        if found?.tools.contains(where: { $0.partial == true }) == true {
+            return "The scan was incomplete. Some sessions may be missing."
+        }
+        guard let found, found.tools.contains(where: { $0.present && $0.readable }) else {
+            return "Session counts are unavailable."
+        }
+        let kind = showsFinished ? "sessions" : "unfinished sessions"
+        return "No \(kind) found in readable sources in the last \(found.days) days."
+    }
+
     struct SourcePreview: Sendable, Equatable, Identifiable {
         var id: String
         var name: String
         var readable: Bool
+        var partial: Bool
         var sessions: [InheritedSession]
         var count: Int { sessions.count }
         var preview: InheritedSession? { sessions.first }
+
+        var countLine: String {
+            if partial && sessions.isEmpty { return "Scan incomplete. Count unavailable." }
+            let number = "\(count) \(count == 1 ? "session" : "sessions")"
+            return partial ? "Scan incomplete. \(number) found." : number
+        }
     }
 
     var sources: [SourcePreview] {
         guard let found else { return [] }
-        let tools = found.tools.filter(\.present)
+        let tools = found.tools.filter { $0.present || $0.partial == true }
         let byName = Dictionary(grouping: tools, by: \.name)
         // Session keys begin with the source ID. Two installations can have the same display name.
         let byID = Dictionary(grouping: found.sessions) { String($0.key.prefix { $0 != ":" }) }
         return tools.map { tool in
             let name = byName[tool.name]?.count == 1 ? tool.name : "\(tool.name) (\(tool.id))"
-            return SourcePreview(id: tool.id, name: name, readable: tool.readable, sessions: byID[tool.id] ?? [])
+            return SourcePreview(id: tool.id, name: name, readable: tool.readable, partial: tool.partial == true, sessions: byID[tool.id] ?? [])
         }
     }
 

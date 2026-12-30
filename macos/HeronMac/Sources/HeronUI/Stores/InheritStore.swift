@@ -64,24 +64,29 @@ public final class InheritStore {
     public init(client: any CoreClientProtocol) { self.client = client }
 
     /// The tools on this Mac whose sessions Heron can read.
-    public var readableTools: [String] { (found?.tools ?? []).filter { $0.present && $0.readable }.map(\.name) }
+    public var readableTools: [String] { (found?.tools ?? []).filter { $0.present && $0.readable && $0.partial != true }.map(\.name) }
     /// The tools on this Mac that Heron can only see.
     public var unreadableTools: [String] { (found?.tools ?? []).filter { $0.present && !$0.readable }.map(\.name) }
 
     func toolsLine(agentName: String) -> String {
         let read = readableTools, seen = unreadableTools
-        guard !read.isEmpty || !seen.isEmpty else { return "No other AI tools detected on this Mac." }
+        let partial = (found?.tools ?? []).filter { $0.partial == true }.map(\.name)
+        guard !read.isEmpty || !seen.isEmpty || !partial.isEmpty else { return "No other AI tools detected on this Mac." }
         var lines: [String] = []
         if !read.isEmpty { lines.append("\(agentName) can read sessions from \(read.formatted(.list(type: .and))).") }
         if !seen.isEmpty {
             let possessive = seen.count == 1 ? "its" : "their"
             lines.append("\(agentName) found \(seen.formatted(.list(type: .and))) but can’t read \(possessive) sessions yet.")
         }
+        if !partial.isEmpty { lines.append("Scan incomplete for \(partial.formatted(.list(type: .and))).") }
         return lines.joined(separator: " ")
     }
 
     var emptySessionsLine: String {
         if showingLibraryResult { return "This session changed or is no longer available. Search again to see current matches." }
+        if found?.tools.contains(where: { $0.partial == true }) == true {
+            return "The scan was incomplete. Some sessions may be missing."
+        }
         guard !readableTools.isEmpty, let days = found?.days else { return "Session counts are unavailable." }
         let kind = showsFinished ? "sessions" : "unfinished sessions"
         return "No \(kind) found in readable sources in the last \(days) days."
@@ -101,20 +106,27 @@ public final class InheritStore {
         public var id: String
         public var name: String
         public var readable: Bool
+        public var partial: Bool
         public var sessions: [InheritedSession]
         public var count: Int { sessions.count }
         public var preview: InheritedSession? { sessions.first }
+
+        var countLine: String {
+            if partial && sessions.isEmpty { return "Scan incomplete. Count unavailable." }
+            let number = "\(count) \(count == 1 ? "session" : "sessions")"
+            return partial ? "Scan incomplete. \(number) found." : number
+        }
     }
 
     public var sources: [SourcePreview] {
         guard let found else { return [] }
-        let tools = found.tools.filter(\.present)
+        let tools = found.tools.filter { $0.present || $0.partial == true }
         let byName = Dictionary(grouping: tools, by: \.name)
         // Session keys begin with the source ID. Two installations can have the same display name.
         let byID = Dictionary(grouping: found.sessions) { String($0.key.prefix { $0 != ":" }) }
         return tools.map { tool in
             let name = byName[tool.name]?.count == 1 ? tool.name : "\(tool.name) (\(tool.id))"
-            return SourcePreview(id: tool.id, name: name, readable: tool.readable, sessions: byID[tool.id] ?? [])
+            return SourcePreview(id: tool.id, name: name, readable: tool.readable, partial: tool.partial == true, sessions: byID[tool.id] ?? [])
         }
     }
 

@@ -320,7 +320,7 @@ async fn list_sessions(State(st): S, Query(q): Query<HashMap<String, String>>) -
     let cfg = st.app.cfg();
     let started = cfg.inherit.clone();
     let all = q.get("all").is_some_and(|v| v == "true");
-    let (tools, sessions) = tokio::task::spawn_blocking(move || -> Result<_> { Ok((inherit::tools(&cfg.home)?, if all { inherit::list(&cfg)? } else { inherit::unfinished(&cfg)? })) }).await.map_err(anyhow::Error::from)??;
+    let (tools, sessions) = tokio::task::spawn_blocking(move || inherit::discover(&cfg, all)).await.map_err(anyhow::Error::from)??;
     let cfg = st.app.cfg();
     check_scan(&started, &cfg.inherit)?;
     Ok(Json(json!({"enabled": cfg.inherit.enabled, "days": cfg.inherit.days, "on_limit": cfg.inherit.on_limit, "tools": tools, "sessions": sessions})))

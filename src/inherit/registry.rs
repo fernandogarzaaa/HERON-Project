@@ -91,7 +91,10 @@ pub(super) fn sessions(source: &Source, format: Format, since: i64, scan: &mut S
             continue;
         }
         match std::fs::symlink_metadata(path) {
-            Ok(meta) if meta.is_symlink() => continue,
+            Ok(meta) if meta.is_symlink() => {
+                scan.limited = true;
+                continue;
+            }
             Err(e) => {
                 scan.limited |= e.kind() != std::io::ErrorKind::NotFound;
                 continue;

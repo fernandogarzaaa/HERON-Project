@@ -148,11 +148,22 @@ pub struct ToolStatus {
     pub present: bool,
     /// Whether Heron can read this tool's sessions, not only see that they are there.
     pub readable: bool,
+    pub partial: bool,
 }
 
 /// The tools the directive names. Looks for their folders and opens no session.
 pub fn tools(heron_home: &Path) -> Result<Vec<ToolStatus>> {
-    Ok(directive::load(heron_home)?.into_iter().map(|s| ToolStatus { present: s.sessions.iter().any(|p| p.exists()), readable: s.format.is_some(), id: s.id, name: s.name }).collect())
+    Ok(directive::load(heron_home)?.iter().map(tool_status).collect())
+}
+
+fn tool_status(source: &Source) -> ToolStatus {
+    ToolStatus {
+        id: source.id.clone(),
+        name: source.name.clone(),
+        present: source.sessions.iter().any(|p| p.exists()),
+        readable: source.format.is_some(),
+        partial: false,
+    }
 }
 
 #[derive(PartialEq, Eq, Hash)]
@@ -247,6 +258,15 @@ pub fn list(cfg: &Config) -> Result<Vec<Found>> {
     if !cfg.inherit.enabled {
         return Ok(vec![]);
     }
+    Ok(discover(cfg, true)?.1)
+}
+
+pub fn discover(cfg: &Config, all: bool) -> Result<(Vec<ToolStatus>, Vec<Found>)> {
+    let sources = directive::load(&cfg.home)?;
+    let mut tools: Vec<_> = sources.iter().map(tool_status).collect();
+    if !cfg.inherit.enabled {
+        return Ok((tools, vec![]));
+    }
     let now = now_ts();
     let mut held = SEEN.lock().unwrap_or_else(|e| e.into_inner());
     let mut seen = held.take().unwrap_or_default();
@@ -254,10 +274,12 @@ pub fn list(cfg: &Config) -> Result<Vec<Found>> {
     let since = since(cfg, now);
     let mut out: Vec<Found> = vec![];
     let mut ids = SessionIds::default();
-    let mut scan = registry::Scan::default();
-    for source in directive::load(&cfg.home)? {
+    for (source, tool) in sources.iter().zip(&mut tools) {
         let Some(format) = source.format else { continue };
-        for file in registry::sessions(&source, format, since, &mut scan) {
+        let mut scan = registry::Scan::default();
+        let files = registry::sessions(source, format, since, &mut scan);
+        tool.partial = std::mem::take(&mut scan.limited);
+        for file in files {
             // An open turn turns from running to interrupted with time alone, so it is read again.
             let stamp = Stamp {
                 source: source.id.clone(), label: source.name.clone(), format,
@@ -266,12 +288,16 @@ pub fn list(cfg: &Config) -> Result<Vec<Found>> {
             };
             let listing = match seen.remove(&stamp) {
                 Some(kept) if kept.as_ref().is_none_or(|item| item.found.stop != Stop::Running) => kept,
-                _ => open(&source, format, &file, now, &mut scan).map(|d| Listing { found: d.found, transcript: d.parsed.transcript }),
+                _ => open(source, format, &file, now, &mut scan).map(|d| Listing { found: d.found, transcript: d.parsed.transcript }),
             };
-            still.insert(stamp, listing.clone());
+            if std::mem::take(&mut scan.limited) {
+                tool.partial = true;
+            } else {
+                still.insert(stamp, listing.clone());
+            }
             // A rewound session has a second file with the same id. Files come newest first.
             if let Some(item) = listing {
-                if ids.include(&source, format, &item.found.key, item.transcript.as_ref()) {
+                if ids.include(source, format, &item.found.key, item.transcript.as_ref()) && (all || item.found.stop.unfinished()) {
                     out.push(item.found);
                 }
             }
@@ -279,7 +305,7 @@ pub fn list(cfg: &Config) -> Result<Vec<Found>> {
     }
     *held = Some(still);
     out.sort_by_key(|f| std::cmp::Reverse(f.last_activity));
-    Ok(out)
+    Ok((tools, out))
 }
 
 /// The sessions with work left: limited, interrupted or failed. Newest first.
@@ -356,7 +382,10 @@ pub(crate) fn walk(dir: &Path, source: &Source, since: i64, limited: &mut bool) 
                 return;
             }
             *left -= 1;
-            let Ok(kind) = entry.file_type() else { continue };
+            let Ok(kind) = entry.file_type() else {
+                *limited = true;
+                continue;
+            };
             if kind.is_dir() && level < source.depth && !guard::secret(&entry.path()) {
                 step(&entry.path(), level + 1, source, since, left, out, limited);
             } else if kind.is_file() && (level == source.depth || (source.id == "cursor" && source.depth == 4
@@ -368,8 +397,12 @@ pub(crate) fn walk(dir: &Path, source: &Source, since: i64, limited: &mut bool) 
                 if !name.starts_with(&source.prefix) || (!source.suffixes.is_empty() && !source.suffixes.iter().any(|s| name.ends_with(s.as_str()))) {
                     continue;
                 }
-                let Ok(meta) = entry.metadata() else { continue };
+                let Ok(meta) = entry.metadata() else {
+                    *limited = true;
+                    continue;
+                };
                 let changed = meta.modified().ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map_or(0, |d| d.as_secs() as i64);
+                *limited |= changed == 0;
                 if changed >= since {
                     out.push(SessionFile { path: entry.path(), session: String::new(), changed, size: meta.len() });
                 }

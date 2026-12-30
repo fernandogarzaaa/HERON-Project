@@ -9,6 +9,7 @@ public struct InheritedSessions: Sendable, Equatable, Decodable {
         public var name: String
         public var present: Bool
         public var readable: Bool
+        public var partial: Bool?
     }
 
     public var enabled: Bool

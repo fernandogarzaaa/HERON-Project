@@ -40,6 +40,7 @@ public struct InheritedSessions: Sendable, Equatable, Decodable {
         public var present: Bool
         /// Heron can read its sessions, not only find them.
         public var readable: Bool
+        public var partial: Bool?
     }
 
     public var enabled: Bool

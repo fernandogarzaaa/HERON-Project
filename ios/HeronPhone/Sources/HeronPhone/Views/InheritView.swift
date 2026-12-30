@@ -85,14 +85,16 @@ private struct ComputerSessions: View {
     private var sources: some View {
         Section("Sources on your computer") {
             if store.sources.isEmpty {
-                Text("No sessions of other AI tools are on your computer.").foregroundStyle(Look.ink2)
+                Text("No other AI tools detected on your computer.").foregroundStyle(Look.ink2)
             } else {
-                Text("Import continues each eligible session with your AI provider, including finished sessions.")
-                    .font(.subheadline).foregroundStyle(Look.ink2)
+                if let days = store.discovered?.days {
+                    Text("Showing sessions from the last \(days) days. Import continues eligible sessions with your AI provider, including finished sessions.")
+                        .font(.subheadline).foregroundStyle(Look.ink2)
+                }
                 ForEach(store.sources) { source in
                     VStack(alignment: .leading, spacing: 4) {
                         Text(source.name).fontWeight(.semibold)
-                        Text(source.readable ? "\(source.count) session\(source.count == 1 ? "" : "s")" : "\(model.mainName) can see this tool but can't read its sessions yet.")
+                        Text(source.readable ? source.countLine : "\(model.mainName) can see this tool but can't read its sessions yet.")
                             .font(.subheadline).foregroundStyle(Look.ink2)
                         if let preview = source.preview {
                             Text(preview.title).font(.subheadline).foregroundStyle(Look.ink2).lineLimit(1)
@@ -118,7 +120,7 @@ private struct ComputerSessions: View {
         Section(store.showsFinished ? "Recent sessions" : "Unfinished sessions") {
             Toggle("Show finished sessions too", isOn: Binding(get: { store.showsFinished }, set: { shows in Task { await store.setShowsFinished(shows) } }))
             if store.sessions.isEmpty {
-                Text(store.showsFinished ? "There are no sessions from the last \(store.found?.days ?? 0) days." : "Nothing was left unfinished in the last \(store.found?.days ?? 0) days.")
+                Text(store.emptySessionsLine)
                     .foregroundStyle(Look.ink2)
             } else {
                 ForEach(store.sessions) { session in

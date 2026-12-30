@@ -27,18 +27,18 @@ pub(super) struct Status {
     status: &'static str,
     count: Option<usize>,
     updated_at: Option<i64>,
-    detail: &'static str,
+    detail: String,
 }
 
 impl Status {
-    fn new(id: &str, name: &str, status: &'static str, count: Option<usize>, detail: &'static str) -> Self {
+    fn new(id: &str, name: &str, status: &'static str, count: Option<usize>, detail: impl Into<String>) -> Self {
         Self {
             id: id.into(),
             name: name.into(),
             status,
             count,
             updated_at: None,
-            detail,
+            detail: detail.into(),
         }
     }
 }
@@ -284,7 +284,10 @@ pub(super) fn status(app: &App, cfg: &Config) -> Vec<Status> {
             "AI sessions",
             "ready",
             None,
-            "Searches visible messages, titles, tools and project names within your AI session settings. Internal summaries are excluded.",
+            format!(
+                "Search checks up to {} recent sessions per source from the last {} days. It looks at visible messages, titles, tools and project names. Internal summaries are excluded.",
+                crate::inherit::MAX_FILES, cfg.inherit.days
+            ),
         )
     } else {
         Status::new("history", "AI sessions", "off", None, "Review AI sessions before including them.")
