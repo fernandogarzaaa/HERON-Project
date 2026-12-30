@@ -86,6 +86,60 @@ final class CreatorEditorSaveTests: XCTestCase {
         guard case .failed = result else { return XCTFail("Used the cached receipt after a failed refresh") }
     }
 
+    func testVisitChangeDuringVerificationUsesTheNewerLook() async throws {
+        let core = client()
+        let store = LooksStore(client: core)
+        await store.load()
+        let original = try XCTUnwrap(store.look(of: "heron"))
+        var mine = original, paired = original
+        mine.hat = "cap"
+        paired.hat = "chef"
+        let editor = LookEditor(store: store, agent: "heron", name: "Heron", fallback: original) {
+            core.interceptOffice { [weak core, weak store, paired] request in
+                guard request == .looks, let core else { return nil }
+                core.interceptOffice(nil)
+                let stale = try await core.office(.looks)
+                _ = try await core.office(.wear(agent: "heron", paired))
+                await store?.load()
+                return stale
+            }
+        }
+        let result = await editor.save(expected: original, next: mine)
+        XCTAssertEqual(result, .changed(paired))
+        XCTAssertEqual(store.look(of: "heron"), paired)
+    }
+
+    func testRepeatedVisitChangesCannotKeepTheEditorBusy() async throws {
+        let core = client(), remote = client()
+        let store = LooksStore(client: core)
+        await store.load()
+        let original = try XCTUnwrap(store.look(of: "heron"))
+        var mine = original, first = original, latest = original
+        mine.hat = "cap"
+        first.hat = "chef"
+        latest.hat = "wizard"
+        let requests = Requests()
+        core.interceptOffice { [weak store, first, latest] request in
+            let response = try await remote.office(request)
+            guard request == .looks else { return response }
+            await requests.record(request)
+            let reads = await requests.all.count
+            if reads == 2 || reads == 3 {
+                _ = try await remote.office(.wear(agent: "heron", reads == 2 ? first : latest))
+                await store?.load()
+            }
+            return response
+        }
+        let editor = LookEditor(store: store, agent: "heron", name: "Heron", fallback: original) {}
+        let result = await editor.save(expected: original, next: mine)
+        let reads = await requests.all.count
+        XCTAssertTrue((3...4).contains(reads), "Expected one preflight, two checks and at most one deferred read")
+        guard case .failed(let reason) = result else { return XCTFail("Confirmed an unstable look") }
+        XCTAssertFalse(reason.isEmpty)
+        let retry = await editor.save(expected: latest, next: mine)
+        XCTAssertEqual(retry, .saved(mine))
+    }
+
     func testRefreshOfAnotherCharacterDoesNotInvalidateTheReceipt() async throws {
         let core = client()
         let agent = try await core.addAgent(name: "Mango")
