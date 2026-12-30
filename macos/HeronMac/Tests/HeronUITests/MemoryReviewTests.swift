@@ -60,6 +60,93 @@ final class MemoryReviewTests: XCTestCase {
         return client
     }
 
+    private func retire(_ item: Memory, on model: AppModel, client: PreviewCoreClient) async throws {
+        try await client.deleteMemory(id: item.id)
+        model.route(try XCTUnwrap(CoreWire.events(jsonLines: #"{"type":"memory_changed","seq":7,"session_id":"","run_id":""}"#).first))
+        for _ in 0..<200 {
+            if !model.memoryReview.queue.contains(item), !model.memoryReview.isWorking { break }
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        XCTAssertFalse(model.memoryReview.queue.contains(item))
+    }
+
+    func testRetiringAnEditedCardPreservesTheDraftWithoutReusingItForTheNextMemory() async throws {
+        let client = try await client()
+        let model = AppModel(client: client, preferences: DisplayPreferences(defaults: TestDefaults.make()), userFirstName: "Sam")
+        model.selection = .memory
+        let review = model.memoryReview
+        review.scope = .everything
+        await review.start()
+        await review.skip()
+        let target = try XCTUnwrap(review.current)
+        let next = try XCTUnwrap(review.queue.last)
+        review.beginEdit()
+        review.draft = "Please move the Q3 review to Porto"
+        try await retire(target, on: model, client: client)
+        XCTAssertEqual(review.reviewed, 1)
+        XCTAssertEqual(review.remaining, 1)
+        XCTAssertEqual(review.current, next)
+        XCTAssertTrue(review.isEditing)
+        await review.saveEdit()
+        XCTAssertEqual(review.draft, "Please move the Q3 review to Porto")
+        let remaining = try await client.memories(query: nil)
+        XCTAssertTrue(remaining.contains(next))
+        review.cancelEdit()
+        XCTAssertEqual(review.draft, next.content)
+    }
+
+    func testRetiringAnotherCardDoesNotInterruptReviewEditing() async throws {
+        let client = try await client()
+        let model = AppModel(client: client, preferences: DisplayPreferences(defaults: TestDefaults.make()), userFirstName: "Sam")
+        model.selection = .memory
+        let review = model.memoryReview
+        await review.start()
+        let target = try XCTUnwrap(review.current)
+        let other = try XCTUnwrap(review.queue.last)
+        review.beginEdit()
+        review.draft = "Maria now leads purchasing"
+        try await retire(other, on: model, client: client)
+        XCTAssertEqual(review.current, target)
+        XCTAssertEqual(review.waitingCount, 1)
+        XCTAssertTrue(review.isEditing)
+        XCTAssertEqual(review.draft, "Maria now leads purchasing")
+        await review.saveEdit()
+        XCTAssertEqual(review.current?.content, "Maria now leads purchasing")
+        XCTAssertEqual(review.current?.confirmed, false)
+    }
+
+    func testAChangedMemoryCannotAcceptAnOlderInlineEdit() async throws {
+        let client = try await client()
+        let memory = MemoryStore(client: client)
+        await memory.load()
+        let target = try XCTUnwrap(memory.toCheck.first)
+        try await client.confirmMemory(id: target.id, content: target.content)
+        await memory.load()
+        let saved = await memory.edit(target, content: "An edit made before confirmation")
+        XCTAssertFalse(saved)
+        XCTAssertNotNil(memory.actionError)
+        let current = try await client.memories(query: nil)
+        XCTAssertTrue(current.contains { $0.id == target.id && $0.content == target.content && $0.confirmed })
+    }
+
+    func testMissingMemoryDuringSaveStillLeavesTheReviewDraftEditable() async throws {
+        let client = try await client()
+        let review = MemoryReviewStore(client: client)
+        await review.start()
+        await review.skip()
+        let item = try XCTUnwrap(review.current)
+        review.beginEdit()
+        review.draft = "The Q3 review moved to Porto"
+        try await client.deleteMemory(id: item.id)
+        await review.saveEdit()
+        XCTAssertNil(review.current)
+        XCTAssertTrue(review.isEditing)
+        XCTAssertEqual(review.draft, "The Q3 review moved to Porto")
+        review.cancelEdit()
+        XCTAssertFalse(review.isEditing)
+        XCTAssertTrue(review.draft.isEmpty)
+    }
+
     func testWaitingMemoriesComeFirstAndConfirmAndForgetActThroughTheCore() async throws {
         let client = try await client()
         let store = MemoryReviewStore(client: client)

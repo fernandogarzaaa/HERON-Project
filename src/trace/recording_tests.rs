@@ -55,6 +55,9 @@ async fn project_copy_commit_is_recorded_once_and_never_backfilled() {
     run(&copy.path, &["checkout", "-q", "--detach", &original], now);
     agent.run_turn(&mut session, "Detached copy", &null_sink()).await.unwrap();
     assert_eq!(recorded(&latest(&agent).id), json!({"original_commit": original}));
+    assert_eq!(copy.head().unwrap(), later);
+    let evidence = crate::pull_request::evidence::for_session(&agent.store, &session.id).unwrap();
+    assert_eq!(evidence["local_head"], original);
 }
 
 #[tokio::test]

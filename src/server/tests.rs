@@ -1258,6 +1258,15 @@ use super::voice::MAX_SPEAK_CHARS;
         let seen = h.json("GET", &format!("/copies/{chat}"), Value::Null).await;
         assert_eq!((seen["files"].as_array().unwrap().len(), seen["files"][0]["path"].as_str()), (1, Some("hello.txt")));
         let members = crate::team::load(&h.app.store, &chat).unwrap().unwrap().members;
+        let run_id = crate::agent::turn_run_id(made["run_id"].as_str().unwrap());
+        let runs = h.json("GET", "/runs", Value::Null).await;
+        assert_eq!(runs["runs"][0]["id"], run_id);
+        assert_eq!(runs["runs"][0]["session_id"], chat);
+        let trace = h.json("GET", &format!("/debug/runs/{run_id}"), Value::Null).await;
+        let member = trace["session_id"].as_str().unwrap();
+        assert!(members.iter().any(|m| m.session == member));
+        let evidence = crate::pull_request::evidence::for_session(&h.app.store, member).unwrap();
+        assert_eq!(trace["steps"][0]["input"]["original_commit"], evidence["local_head"].as_str().unwrap());
         assert_eq!(h.send("GET", &format!("/copies/{}", members[0].session), Value::Null).await.status, 400);
         assert_eq!(h.send("DELETE", &format!("/sessions/{chat}"), Value::Null).await.status, 409);
 

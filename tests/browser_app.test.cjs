@@ -22,7 +22,7 @@ class Element {
   setAttribute(key, value) { this[key] = value; }
   getAttribute(key) { return this[key]; }
   removeAttribute(key) { delete this[key]; }
-  addEventListener() {}
+  addEventListener(name, listener) { (this.listeners ??= {})[name] = listener; }
   focus() { this.focused = true; }
   scrollIntoView() {}
   get lastChild() { return this.children.at(-1) ?? null; }
@@ -791,6 +791,30 @@ test('a failed settings load prevents accidental saves but leaves personality av
 
 const proposal = { id: 'h7', title: 'Three requests', prompt: 'Plan my week' };
 
+test('a saved suggestion keeps an accurate receipt when its schedule is turned on', async () => {
+  const saved = { id: 9, prompt: proposal.prompt, enabled: false, cron: '0 9 * * *', allow: '' };
+  const routes = {
+    'GET /habits': { open: [proposal] },
+    'GET /schedules': [],
+    'POST /habits/h7/confirm': { id: proposal.id, status: 'confirmed', schedule_id: 9 },
+    'POST /schedules/9': { ok: true },
+  };
+  const { get, show, sent } = await openApp(routes);
+  await show('reminders');
+  routes['GET /habits'] = { open: [] };
+  routes['GET /schedules'] = [saved];
+  await get('inbox-list').button('Confirm').onclick();
+  assert.match(get('habit-status').textContent, /saved/i);
+  assert.deepEqual(sent('POST /schedules/9'), []);
+  routes['GET /schedules'] = [{ ...saved, enabled: true }];
+  await get('rem-list').button('Turn on').onclick();
+  assert.deepEqual(sent('POST /schedules/9'), [{ enabled: true }]);
+  assert.equal(sent('POST /habits/h7/confirm').length, 1);
+  assert.match(get('rem-list').textContent, /Plan my week/);
+  assert.doesNotMatch(get('rem-list').textContent, /Turn on/);
+  assert.doesNotMatch(get('habit-status').textContent, /\boff\b/i);
+});
+
 test('a stale list cannot bring back a dismissed proposal', async () => {
   let finish;
   const routes = { 'GET /habits': { open: [proposal] }, 'POST /habits/h7/dismiss': { id: proposal.id, status: 'dismissed' } };
@@ -1155,6 +1179,18 @@ async function pendingChatSetup(mode) {
 
 for (const mode of ['copy', 'work']) {
   const created = mode === 'copy' ? { session_id: 'setup', title: 'Fresh' } : { id: 'setup' };
+  test('chat setup accepts one submit while creating a ' + mode + ' session', async () => {
+    const { get, sent, finish } = await pendingChatSetup(mode);
+    get('input').value = 'A separate question';
+    get('send').onsubmit(submit);
+    assert.equal(sent(mode === 'copy' ? 'POST /copies' : 'POST /sessions').length, 1);
+    finish(created);
+    await settle();
+    assert.deepEqual(sent('POST /chat'), [{ session_id: 'setup', message: 'Start in a fresh session', attachments: [] }]);
+    assert.equal(get('input').value, 'A separate question');
+    assert.equal(get('go').disabled, false);
+  });
+
   test('chat setup sends to the created ' + mode + ' session when still selected', async () => {
     const { sent, finish } = await pendingChatSetup(mode);
     finish(created);
@@ -1184,6 +1220,184 @@ test('chat setup ignores copy errors after a new conversation starts', async () 
   await settle();
   assert.equal(get('input').value, 'New request');
   assert.doesNotMatch(get('hint').textContent, /Old copy failed/);
+});
+
+test('chat setup keeps a newer draft and lets me recover a failed request in this conversation', async () => {
+  const { get, sent, finish } = await pendingChatSetup('work');
+  get('input').value = 'Next draft';
+  finish({ error: 'Setup refused' });
+  await settle();
+  assert.equal(get('input').value, 'Next draft');
+  assert.match(get('hint').textContent, /Setup refused/);
+  const restore = get('unsent').button('Restore draft');
+  restore.onclick();
+  assert.equal(get('input').value, 'Next draft');
+  get('input').value = '';
+  restore.onclick();
+  assert.equal(get('input').value, 'Start in a fresh session');
+  assert.equal(get('unsent').textContent, '');
+  assert.equal(get('go').disabled, false);
+  assert.deepEqual(sent('POST /chat'), []);
+});
+
+for (const team of [false, true]) {
+  test('chat draft keeps newer attachments when a ' + (team ? 'team' : 'regular') + ' send fails', async () => {
+    let finish;
+    class FileReader {
+      readAsDataURL() { this.result = 'data:text/plain;base64,QQ=='; this.onload(); }
+    }
+    const { get, sent } = await openApp({
+      'GET /sessions': chatList,
+      'GET /sessions/A': { ...transcript('First'), team, busy: team },
+      'GET /teams/A': { members: [], tasks: [], busy: true },
+      'GET /events': () => new Promise(() => {}),
+      'POST /chat': () => new Promise(resolve => { finish = resolve; }),
+    }, { FileReader });
+    const attach = async name => {
+      get('files').onchange({ target: { files: [{ name, type: 'text/plain', size: 1 }] } });
+      await settle();
+    };
+    await get('sessions').button('Chat A').onclick();
+    get('input').value = 'First draft';
+    await attach('first.txt');
+    if (team) get('input').listeners.keydown({ ...submit, key: 'Enter' });
+    else get('send').onsubmit(submit);
+    assert.equal(typeof finish, 'function');
+    get('input').value = 'Second draft';
+    await attach('second.txt');
+    finish({ error: 'Offline' });
+    await settle();
+    assert.equal(get('input').value, 'Second draft');
+    assert.match(get('shares').textContent, /second\.txt/);
+    assert.doesNotMatch(get('shares').textContent, /first\.txt/);
+    get('shares').querySelector('button').onclick();
+    get('input').value = '';
+    get('unsent').button('Restore draft').onclick();
+    assert.equal(get('input').value, 'First draft');
+    assert.match(get('shares').textContent, /first\.txt/);
+    assert.equal(sent('POST /chat').length, 1);
+  });
+}
+
+for (const reopen of [false, true]) {
+  test('chat actions ignore late Edit and Undo results after ' + (reopen ? 'reopening' : 'switching'), async () => {
+    let takeBack, undo;
+    const { get, sent } = await openApp({
+      'GET /sessions': chatList,
+      'GET /sessions/A': { ...transcript('First'), waiting: [{ id: 8, text: 'Old message', held: true }] },
+      'GET /sessions/B': transcript('Second'),
+      'DELETE /sessions/A/waiting/8': () => new Promise(resolve => { takeBack = resolve; }),
+      'POST /undo': () => new Promise(resolve => { undo = resolve; }),
+    });
+    const open = id => get('sessions').button('Chat ' + id).onclick();
+    await open('A');
+    const edit = get('waits').button('Edit').onclick();
+    const rollback = get('undo').onclick();
+    await open('B');
+    if (reopen) await open('A');
+    get('input').value = 'Current draft';
+    takeBack({ removed: { text: 'Old message' } });
+    undo({ conflict: 'Older edit', checkpoint: 'c1' });
+    await Promise.all([edit, rollback]);
+    assert.equal(get('input').value, 'Current draft');
+    assert.equal(get('thread').textContent, (reopen ? 'First' : 'Second') + ' question');
+    assert.deepEqual(sent('POST /undo'), [{ session_id: 'A' }]);
+    assert.deepEqual(sent('GET /sessions/B/waiting'), []);
+  });
+}
+
+test('chat draft never mixes a rejected attachment with an incoming file', async () => {
+  let finish, read;
+  class FileReader {
+    readAsDataURL() { read = () => { this.result = 'data:text/plain;base64,QQ=='; this.onload(); }; }
+  }
+  const { get } = await openApp({ 'POST /chat': () => new Promise(resolve => { finish = resolve; }) }, { FileReader });
+  const choose = name => get('files').onchange({ target: { files: [{ name, type: 'text/plain', size: 1 }] } });
+  choose('earlier.txt');
+  read();
+  await settle();
+  get('send').onsubmit(submit);
+  choose('incoming.txt');
+  finish({ error: 'Offline' });
+  await settle();
+  assert.equal(get('shares').textContent, '');
+  read();
+  await settle();
+  assert.match(get('shares').textContent, /incoming\.txt/);
+  assert.doesNotMatch(get('shares').textContent, /earlier\.txt/);
+  assert.match(get('unsent').textContent, /earlier\.txt/);
+  get('new').onclick();
+  assert.equal(get('unsent').textContent, '');
+});
+
+test('chat actions ignore a late waiting list after reopening the same session', async () => {
+  let finish;
+  const routes = {
+    'GET /sessions': chatList,
+    'GET /sessions/A': { ...transcript('First'), waiting: [{ id: 8, text: 'Remove this', held: true }] },
+    'GET /sessions/B': transcript('Second'),
+    'GET /sessions/A/waiting': () => new Promise(resolve => { finish = resolve; }),
+    'DELETE /sessions/A/waiting/8': {},
+  };
+  const { get } = await openApp(routes);
+  const open = id => get('sessions').button('Chat ' + id).onclick();
+  await open('A');
+  const remove = get('waits').button('Remove').onclick();
+  await settle();
+  assert.equal(typeof finish, 'function');
+  await open('B');
+  routes['GET /sessions/A'].waiting = [{ id: 9, text: 'New message', held: true }];
+  await open('A');
+  finish({ waiting: [] });
+  await remove;
+  assert.match(get('waits').textContent, /New message/);
+});
+
+test('chat actions restore the selected waiting message and keep Undo tied to its session', async () => {
+  const { get, sent } = await openApp({
+    'GET /sessions': chatList,
+    'GET /sessions/A': { ...transcript('First'), waiting: [{ id: 8, text: 'Edit this', held: true }] },
+    'GET /sessions/B': transcript('Second'),
+    'GET /sessions/A/waiting': { waiting: [] },
+    'DELETE /sessions/A/waiting/8': { removed: { text: 'Edit this' } },
+    'POST /undo': { conflict: 'Newer changes', checkpoint: 'c1' },
+  });
+  await get('sessions').button('Chat A').onclick();
+  await get('waits').button('Edit').onclick();
+  assert.equal(get('input').value, 'Edit this');
+  assert.equal(get('waits').textContent, '');
+  await get('undo').onclick();
+  const restore = get('thread').button('Restore anyway');
+  await get('sessions').button('Chat B').onclick();
+  restore.onclick();
+  assert.deepEqual(sent('POST /undo'), [{ session_id: 'A' }]);
+});
+
+test('chat actions ignore a late rejected follow-up after the reply ends and I switch chats', async () => {
+  let end, reject;
+  const routes = {
+    'GET /sessions': chatList, 'GET /sessions/A': transcript('First'), 'GET /sessions/B': transcript('Second'),
+    'POST /chat': { ok: true, body: { getReader: () => ({ read: () => new Promise(resolve => { end = resolve; }) }) } },
+  };
+  const { get } = await openApp(routes);
+  const open = id => get('sessions').button('Chat ' + id).onclick();
+  await open('A');
+  get('input').value = 'Begin';
+  get('send').onsubmit(submit);
+  await settle();
+  routes['POST /chat'] = () => new Promise(resolve => { reject = resolve; });
+  get('input').value = 'Question for A';
+  get('later').onclick();
+  end({ done: true });
+  await settle();
+  await open('B');
+  assert.equal(get('title').textContent, 'Second');
+  get('input').value = 'Question for B';
+  reject({ error: 'Late failure in A' });
+  await settle();
+  assert.equal(get('input').value, 'Question for B');
+  assert.doesNotMatch(get('hint').textContent, /Late failure in A/);
+  assert.equal(get('unsent').textContent, '');
 });
 
 test('opening a file citation checks the saved session and never flashes the cached quote', async () => {
@@ -1841,8 +2055,9 @@ for (const team of [false, true]) {
     const events = [
       { type: 'session', id: 'A' },
       { type: 'model', name: 'quick', why: 'simple question' },
+      { type: 'text', text: 'Read [f7].' },
       { type: 'model', name: 'remote-ollama', why: 'a backup provider answered' },
-      { type: 'done' },
+      { type: 'done', text: 'Read [1].', sources: [{ number: 1, mark: 7, name: 'terms.txt' }] },
     ];
     const data = new TextEncoder().encode(events.map(event => 'data: ' + JSON.stringify(event) + '\n\n').join(''));
     let pending = true;
@@ -1864,6 +2079,9 @@ for (const team of [false, true]) {
     assert.equal(sent('POST /chat').length, 1);
     assert.match(get('thread').textContent, /quick.*simple question.*remote-ollama.*backup provider/);
     assert.equal(get('thread').textContent.match(/remote-ollama/g).length, 1);
+    assert.ok(get('thread').button('Copy'));
+    assert.match(get('thread').querySelector('.cited').textContent, /terms\.txt/);
+    assert.equal(get('thread').querySelectorAll('.second').length, team ? 0 : 1);
   });
 }
 
