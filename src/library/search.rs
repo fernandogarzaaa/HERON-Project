@@ -100,7 +100,7 @@ fn local(cfg: &Config, db: &Connection, scan: &Scan, text: &str, limit: usize) -
         }
         let mut statement = db.prepare(sql)?;
         let ids = statement
-            .query_map(params![query, cap + 1], |r| r.get::<_, i64>(0))?
+            .query_map(params![query, i64::try_from(cap + 1)?], |r| r.get::<_, i64>(0))?
             .collect::<rusqlite::Result<Vec<_>>>()?;
         page.limited |= ids.len() > cap;
         for id in ids.into_iter().take(cap) {

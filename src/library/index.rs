@@ -416,7 +416,7 @@ mod tests {
             .query_row(
                 "SELECT count(*) FROM sqlite_schema WHERE name LIKE 'names%' OR name LIKE 'terms%' OR name IN ('entries','visible')",
                 [],
-                |row| row.get::<_, usize>(0),
+                |row| row.get::<_, i64>(0),
             )
             .unwrap();
         assert_eq!(remaining, 0);

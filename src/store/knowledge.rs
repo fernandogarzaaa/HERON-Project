@@ -194,10 +194,11 @@ impl Store {
     }
 
     pub(crate) fn count_references(&self, source: &str, references: &str) -> Result<usize> {
-        Ok(self.read().query_row(
+        let count = self.read().query_row(
             "SELECT COUNT(*) FROM knowledge WHERE source=?1 AND ref IN (SELECT value FROM json_each(?2))",
-            params![source, references], |row| row.get(0),
-        )?)
+            params![source, references], |row| row.get::<_, i64>(0),
+        )?;
+        Ok(usize::try_from(count)?)
     }
 
     pub fn knowledge_of(&self, source: &str, undigested_only: bool, limit: usize) -> Result<Vec<KnowledgeItem>> {
@@ -228,8 +229,11 @@ impl Store {
     pub(crate) fn knowledge_sources(&self) -> Result<Vec<(String, usize)>> {
         let db = self.read();
         let mut stmt = db.prepare("SELECT source,COUNT(*) FROM knowledge GROUP BY source")?;
-        let rows = stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?;
-        Ok(rows.collect::<rusqlite::Result<_>>()?)
+        let rows = stmt.query_map([], |r| Ok((r.get(0)?, r.get::<_, i64>(1)?)))?;
+        rows.map(|row| {
+            let (source, count) = row?;
+            Ok((source, usize::try_from(count)?))
+        }).collect()
     }
 
     pub fn knowledge_count(&self, source: &str) -> i64 {
