@@ -19,6 +19,10 @@ extension TourLink {
         if model.chat.liveApproval != nil { return "Review the waiting request first." }
         if model.showsRiskNoticeSheet { return "Review the safety notice first." }
         guard case .page = self else { return nil }
+        if self == .page(.sessions) {
+            if model.link.isLocked { return "Unlock this Mac before opening AI sessions." }
+            if model.inherit.busy { return "Wait for the current session action to finish." }
+        }
         if model.showsSetup && model.firstRun.step != .next {
             return "Finish setup before opening this page."
         }

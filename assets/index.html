@@ -2955,14 +2955,23 @@ $('#bl-forget').onclick = () => { if (confirm('Remove all bills and subscription
 const SOURCES = {
   computer: { title: 'This computer', off: () => [nameLabel(), ' can save a system profile with your account name, system, time zone, language, developer tools, up to 25 folder names and your Git name and email if set. File search is separate.'], action: 'Save profile', fields: [] },
   documents: { title: 'Your files', off: () => ['Pick a folder and ask about what is in it: PDF, Word, slides, spreadsheets and notes. ', nameLabel(), ' answers from your files and shows the passage behind each answer. Files that look like they hold passwords or keys are left out.'], action: 'Add folder', fields: [['path', 'Folder', 'e.g. ~/Documents/Contracts', 'text']] },
-  calendar: { title: 'Calendar', off: () => ['Paste the private ICS link of your calendar. Google Calendar: Settings → your calendar → “Secret address in iCal format”. iCloud and Outlook offer a similar link when you share or publish a calendar.'], action: 'Connect calendar', fields: [['url', 'Private calendar link', 'https://… .ics', 'url']] },
-  email: { title: 'Email', off: () => [nameLabel(), ' reads your recent inbox so it knows who you are talking to and what is pending. It can never send, delete or mark anything. Use an app password, not your normal password: Gmail, iCloud, Fastmail and Yahoo create one under their security settings. Outlook.com and Microsoft 365 no longer allow this kind of sign-in, so they cannot be connected yet.'], action: 'Connect email', fields: [['host', 'Mail server', 'imap.gmail.com', 'text'], ['username', 'Email address', 'you@example.com', 'email'], ['password', 'App password', '', 'password']] },
+  calendar: { title: 'Calendar link', off: () => ['Paste the private ICS link of your calendar. Google Calendar: Settings → your calendar → “Secret address in iCal format”. iCloud and Outlook offer a similar link when you share or publish a calendar.'], action: 'Connect calendar', fields: [['url', 'Private calendar link', 'https://… .ics', 'url']] },
+  email: { title: 'App password mailbox', off: () => [nameLabel(), ' reads your recent inbox so it knows who you are talking to and what is pending. It can never send, delete or mark anything. Use an app password, not your normal password: Gmail, iCloud, Fastmail and Yahoo create one under their security settings. For Microsoft accounts, use Settings › Connections on your Mac.'], action: 'Connect email', fields: [['host', 'Mail server', 'imap.gmail.com', 'text'], ['username', 'Email address', 'you@example.com', 'email'], ['password', 'App password', '', 'password']] },
 };
 const MAIL_HOSTS = { 'gmail.com': 'imap.gmail.com', 'googlemail.com': 'imap.gmail.com', 'icloud.com': 'imap.mail.me.com', 'me.com': 'imap.mail.me.com', 'fastmail.com': 'imap.fastmail.com', 'yahoo.com': 'imap.mail.yahoo.com' };
 const obMessages = {};
 const folderSearchNote = 'If Mac-wide search is on, it can still find these files. To stop it, turn off “Search across this Mac and connected accounts” in Connections on your Mac.';
 function sourceCard(name, st, info) {
-  const def = SOURCES[name]; const on = st.connected; const c = el('div', 'src' + (on ? ' on' : '')); c.append(el('h4', '', def.title));
+  const def = SOURCES[name];
+  const on = name === 'email' ? st?.imap_connected : name === 'calendar' ? st?.ics_connected : st?.connected;
+  const c = el('div', 'src' + (on === true ? ' on' : ''));
+  c.append(el('h4', '', def.title));
+  if (typeof on !== 'boolean') {
+    const retry = button('Retry', true, loadOnboarding);
+    retry.setAttribute('aria-label', 'Retry checking ' + def.title);
+    c.append(el('p', 'st', 'Connection status unavailable.'), retry);
+    return c;
+  }
   const status = el('p', 'st');
   if (on) {
     status.append(el('b', '', 'Connected. '));
@@ -2976,7 +2985,14 @@ function sourceCard(name, st, info) {
           if (st.scan === 'incomplete') status.append(' Incomplete scan. Open Folders and files to retry.');
         } else status.append('File count unavailable. Check Folders and files.');
         if (st.folders?.length) status.append(` Folders: ${st.folders.join(', ')}.`);
-      } else status.append(`${st.indexed} ${name === 'email' ? 'recent messages' : 'events'} indexed on this computer${st.address ? ' from ' + st.address : ''}${st.hosts?.length ? ' from ' + st.hosts.join(', ') : ''}.`);
+      } else {
+        const count = name === 'email' ? st.imap_indexed : st.ics_indexed;
+        const unit = name === 'email' ? 'recent message' : 'event';
+        status.append(Number.isInteger(count) ? plural(count, unit) + ' indexed on this computer' : 'Count unavailable');
+        if (st.address) status.append(' from ' + st.address);
+        if (st.hosts?.length) status.append(' from ' + st.hosts.join(', '));
+        status.append('.');
+      }
       if (st.learned) status.append(' ', nameLabel(), ` learned ${st.learned} thing${st.learned === 1 ? '' : 's'} from it.`);
     }
   } else status.append(...def.off());
@@ -2991,11 +3007,27 @@ function sourceCard(name, st, info) {
   if (on && name === 'documents') { const see = el('button', 'btn', 'Folders and files'); see.type = 'button'; see.onclick = () => myFiles(); row.append(see); }
   const busy = async (btn, text, fn) => { const old = btn.textContent; btn.disabled = true; btn.textContent = text; delete obMessages[name]; try { obMessages[name] = { ok: await fn() }; } catch (e) { obMessages[name] = { err: e.message }; } btn.textContent = old; btn.disabled = false; loadOnboarding(); refreshState(); };
   form.onsubmit = e => { e.preventDefault(); const body = {}; for (const k in inputs) body[k] = inputs[k].value; busy(form.querySelector('button'), 'Connecting…', async () => { const r = await api('/sources/' + name, { method: 'POST', body }); return r.learned?.length ? r.learned : null; }); };
-  if (on && name !== 'computer') { const learn = el('button', 'btn' + (name === 'documents' ? ' quiet' : ''), 'Learn from it'); learn.type = 'button'; learn.disabled = info.demo || !info.has_model && !info.demo; learn.title = learn.disabled ? 'Connect an AI model first' : ''; learn.onclick = () => busy(learn, 'Reading…', async () => { const r = await api(`/sources/${name}/learn`, { method: 'POST' }); return r.learned.length ? r.learned : ['Nothing new worth remembering.']; }); row.append(learn); }
-  if (on) { const off = el('button', 'btn quiet', 'Disconnect and forget'); off.type = 'button'; off.onclick = () => { if (confirm(name === 'documents' ? `Disconnect Your files and forget the index and facts learned from selected folders? ${folderSearchNote}` : `Disconnect ${def.title.toLowerCase()} and forget everything Heron indexed and learned from it?`)) busy(off, 'Removing…', async () => { await api('/sources/' + name, { method: 'DELETE' }); return null; }); }; row.append(off); }
+  const account = name === 'email' || name === 'calendar';
+  const manageOnMac = account && (info.oauth?.google || info.oauth?.microsoft);
+  const canLearn = (on || manageOnMac) && name !== 'computer';
+  if (canLearn) {
+    const label = name === 'email' ? 'Learn from all connected mail'
+      : name === 'calendar' ? 'Learn from all connected calendars' : 'Learn from it';
+    const learn = button(label, name === 'documents', () => busy(learn, 'Reading…', async () => {
+      const r = await api(`/sources/${name}/learn`, { method: 'POST' });
+      return r.learned.length ? r.learned : ['Nothing new worth remembering.'];
+    }));
+    learn.disabled = !!info.demo || !info.has_model;
+    if (learn.disabled) learn.title = 'Connect an AI model first';
+    row.append(learn);
+  }
+  if (on && !manageOnMac) { const off = el('button', 'btn quiet', 'Disconnect and forget'); off.type = 'button'; off.onclick = () => { if (confirm(name === 'documents' ? `Disconnect Your files and forget the index and facts learned from selected folders? ${folderSearchNote}` : `Disconnect ${def.title.toLowerCase()} and forget everything Heron indexed and learned from it?`)) busy(off, 'Removing…', async () => { await api('/sources/' + name, { method: 'DELETE' }); return null; }); }; row.append(off); }
   form.append(row); c.append(form);
   if (name === 'documents' && !on) c.append(namedLine('small', 'Adding a folder sends nothing anywhere. When you ask about your files, the passages ', ' uses go to your AI model.'));
-  if (on && name !== 'computer') c.append(namedLine('small', 'Learning sends excerpts to your AI model, which picks out lasting facts about people, projects and commitments. Without it, ', ' still looks things up here when a request needs it, and what it finds goes to your AI model.'));
+  if (canLearn && account) {
+    const local = name === 'email' ? 'Mac Mail' : 'Mac Calendar';
+    c.append(el('small', '', `Learning can send excerpts from all connected accounts and synced ${local} data to your AI model.`));
+  } else if (canLearn) c.append(namedLine('small', 'Learning sends excerpts to your AI model, which picks out lasting facts about people, projects and commitments. Without it, ', ' still looks things up here when a request needs it, and what it finds goes to your AI model.'));
   const m = obMessages[name];
   if (m?.err) c.append(el('div', 'fail', m.err));
   if (m?.ok) { const ul = el('ul'); for (const item of m.ok) ul.append(el('li', '', item)); c.append(ul); }
@@ -3076,8 +3108,23 @@ async function myFiles() {
   const again = button('Look for changes', true, () => update(again, 'Looking…', '/files/refresh', {}));
   s.end(again); await load();
 }
+let onboardingRequest = 0;
 async function loadOnboarding() {
-  const info = await api('/sources');
+  const request = ++onboardingRequest, box = $('#ob-sources');
+  let info;
+  try {
+    info = await api('/sources');
+    if (!info?.about) throw new Error('Missing setup status');
+  } catch {
+    if (request !== onboardingRequest) return;
+    $('#ob-model').className = '';
+    $('#ob-model-st').textContent = 'Model status unavailable.';
+    $('#ob-model-row').replaceChildren();
+    $('#ob-world').className = '';
+    box.replaceChildren(el('p', 'fail', 'Connection status unavailable.'), button('Retry', true, loadOnboarding));
+    return;
+  }
+  if (request !== onboardingRequest) return;
   const ready = info.has_model && !info.demo;
   $('#ob-model').className = ready ? 'ok' : ''; const mrow = $('#ob-model-row'); mrow.replaceChildren();
   const model = $('#ob-model-st');
@@ -3092,13 +3139,18 @@ async function loadOnboarding() {
     if (info.about.saved) saved.replaceChildren(nameLabel(), ` remembers ${info.about.saved} thing${info.about.saved === 1 ? '' : 's'} you told it`);
     else saved.replaceChildren();
   }
-  const box = $('#ob-sources'); box.replaceChildren();
+  box.replaceChildren();
   for (const name of ['computer', 'documents', 'calendar', 'email']) box.append(sourceCard(name, info[name], info));
+  const providers = [info.oauth?.google && 'Google', info.oauth?.microsoft && 'Microsoft'].filter(Boolean);
+  if (providers.length) {
+    box.append(el('p', 'note', providers.join(' and ') + ' connected separately. Manage these accounts in Settings › Connections on your Mac. While a provider account is listed, Heron cannot remove an app password mailbox or calendar link here.'));
+  }
   const more = el('div', 'src');
   more.append(el('h4', '', 'Other apps'), el('p', 'st', 'Browse work apps, customer tools, cloud files and developer guides in Plugins. You can also add an MCP server by address. Browsing won’t connect any accounts.'),
     button('Browse apps', true, () => show('plugins')));
   box.append(more);
-  $('#ob-world').className = ['computer', 'documents', 'calendar', 'email'].some(n => info[n].connected) ? 'ok' : '';
+  const connected = [info.computer?.connected, info.documents?.connected, info.calendar?.ics_connected, info.email?.imap_connected];
+  $('#ob-world').className = providers.length || connected.includes(true) ? 'ok' : '';
   $('#ob-pro').className = info.onboarded ? 'ok' : ''; $('#ob-finish').textContent = info.onboarded ? 'Back to the conversation' : 'Finish setup';
 }
 $('#ob-about-form').onsubmit = async e => { e.preventDefault(); const v = id => $('#ab-' + id).value; const out = $('#ab-saved'); out.textContent = '';
@@ -4090,8 +4142,23 @@ for (const entry of ['#tour-open', '#intro-tour', '#settings-tour']) $(entry).on
 
 const appStates = { connected: ['Connected', 'now'], off: ['Switched off', ''], sign_in: ['Sign in again', 'due'] };
 
+let pluginRequest = 0;
 async function loadPlugins() {
-  const [a, p] = await Promise.all([api('/apps'), api('/plugins')]);
+  const request = ++pluginRequest;
+  let a, p;
+  try {
+    [a, p] = await Promise.all([api('/apps'), api('/plugins')]);
+    if (!Array.isArray(a?.apps) || !Array.isArray(p?.installed) || !Array.isArray(p?.offered)) throw new Error('Missing app list');
+  } catch {
+    if (request !== pluginRequest) return;
+    apps = [];
+    pluginList = null;
+    $('#p-vault').hidden = true;
+    for (const id of ['p-offered', 'p-suggested', 'p-apps']) $('#' + id).replaceChildren();
+    $('#p-mine').replaceChildren(el('p', 'fail', 'App status unavailable.'), button('Retry', true, loadPlugins));
+    return;
+  }
+  if (request !== pluginRequest) return;
   apps = a.apps; pluginList = p; drawPlugins();
   $('#p-vault').hidden = a.vault; $('#p-vault').textContent = a.vault ? '' : 'This computer has no keychain Heron can use, so only apps without a sign-in can be connected here.';
 }
@@ -4111,22 +4178,25 @@ function drawPlugins() {
   const offered = $('#p-offered'); offered.replaceChildren(...pluginList.offered.map(x => card(x.name, x.about, button('Add', true, () => reviewPlugin('heron:' + x.id)))));
   offered.hidden = !pluginList.offered.length;
   const s = $('#p-suggested'); s.replaceChildren('Heron reads plugins made for Claude too. ');
-  for (const x of pluginList.suggested) { const b = el('button', 'ghost', 'Browse ' + x.name.toLowerCase()); b.type = 'button'; b.onclick = () => reviewPlugin(x.source); s.append(b); }
+  for (const x of pluginList.suggested ?? []) { const b = el('button', 'ghost', 'Browse ' + x.name.toLowerCase()); b.type = 'button'; b.onclick = () => reviewPlugin(x.source); s.append(b); }
   drawApps();
 }
 function drawApps() {
   const q = $('#p-q').value.trim().toLowerCase(), box = $('#p-apps'); box.replaceChildren();
   const words = q.split(/\s+/);
-  const left = apps.filter(x => {
-    if (x.state !== 'not_added') return false;
+  if (!pluginList) return;
+  const matches = apps.filter(x => {
     const fields = [x.name, x.about, x.category, x.id, x.url].join(' ').toLowerCase();
     return words.every(word => fields.includes(word));
   });
+  const left = matches.filter(x => x.state === 'not_added');
   for (const group of new Set(left.map(x => x.category))) {
     const cards = el('div', 'cards'); box.append(el('p', 'offers-h', group), cards);
     for (const x of left.filter(x => x.category === group)) cards.append(card(x.name, x.about, button('Connect', true, () => connectApp(x))));
   }
-  if (!left.length) box.append(el('p', 'blank', q ? `Heron has no app called “${$('#p-q').value.trim()}” in its own list.` : 'Every app in the list is connected.'));
+  if (!left.length) box.append(el('p', 'blank', matches.length
+    ? 'Check Yours above for the status of apps already added.'
+    : q ? 'No matching apps in this list.' : 'No apps to add.'));
   if (q) box.append(button('Search the public directory', true, e => searchDirectory(e.target, $('#p-q').value.trim())));
 }
 $('#p-q').oninput = drawApps;
@@ -4414,8 +4484,21 @@ function pluginParts(s, p, review) {
   for (const k of p.skills) { if (!review) { const d = el('p'); d.append(el('b', '', k.name), ' ' + k.about); s.add(d); continue; }
     const d = el('details'), h = el('summary'); h.append(el('b', '', k.name), ' ' + k.about); d.append(h, el('pre', '', k.text)); for (const f of k.files) d.append(el('p', 'note', f.name), el('pre', '', f.text)); s.add(d); }
   if (p.apps.length) { const ul = el('ul', 'list'); s.add(el('h3', '', 'Apps it works with'), ul);
-    for (const a of p.apps) { const have = apps.find(x => a.id ? x.id === a.id && x.state !== 'not_added' : x.url === a.url), known = apps.find(x => x.id === a.id), li = el('li'), b = el('div', 'body'); b.append(a.name); li.append(b);
-      if (have) li.append(el('span', 'note', 'Connected')); else if (!review) li.append(button('Connect', true, () => known ? connectApp(known) : customApp(a))); ul.append(li); }
+    for (const a of p.apps) {
+      const match = apps.find(x => x.url === a.url && (!a.id || x.id === a.id));
+      const li = el('li'), b = el('div', 'body', a.name);
+      li.append(b);
+      if (match && match.state !== 'not_added') {
+        const ready = match.state === 'connected' && !match.changed && match.tool_count > 0;
+        const label = match.state === 'connected' ? (ready ? 'Connected' : connectionSummary(match)) : appStates[match.state]?.[0];
+        li.append(el('span', 'note', label || 'Unavailable'));
+      } else if (!pluginList || (a.id && !match)) {
+        li.append(el('span', 'note', 'Check the service address in Plugins.'));
+      } else if (!review) {
+        li.append(button('Connect', true, () => match ? connectApp(match) : customApp(a)));
+      }
+      ul.append(li);
+    }
     if (review) s.add(el('p', 'note', 'Adding the plugin connects none of these. You choose each one afterwards.')); }
   if (p.skipped.length) { const ul = el('ul'); s.add(el('h3', '', 'What Heron leaves out'), ul); for (const x of p.skipped) ul.append(el('li', '', x)); }
 }

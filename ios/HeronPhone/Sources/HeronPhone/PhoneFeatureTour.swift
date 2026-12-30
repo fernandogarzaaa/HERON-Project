@@ -238,10 +238,11 @@ struct PhoneFeatureTour {
                         choice: "On your Mac, open Settings, then Connections. Manage Your files or switch Search across this Mac and connected accounts on or off. This Mac saves a separate system profile.",
                         destinations: [])
         case .sessions:
-            return Step(title: "Continue an earlier AI session", symbol: "rectangle.stack", status: mac,
+            let location = active ? "Import past AI sessions on iPhone or AI sessions on your Mac" : "AI sessions on your Mac"
+            return Step(title: "Continue an earlier AI session", symbol: "rectangle.stack", status: checkMac,
                         benefit: "Pick up work from another AI tool without retyping the background.",
                         data: "Import and Continue send session text to the provider taking over. It may be a different company. Excerpts can become unconfirmed memories.",
-                        choice: "In Import past AI sessions on iPhone or AI sessions on your Mac, turn Find my sessions from other AI tools on or off. Leave it off to choose what to paste yourself.",
+                        choice: "In \(location), turn Find my sessions from other AI tools on or off. Leave it off to choose what to paste yourself.",
                         destinations: active ? [.sessions] : [])
         case .review:
             return Step(title: "Review a result", symbol: "ladybug", status: connection.rawValue,

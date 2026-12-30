@@ -4,6 +4,31 @@ import XCTest
 
 @MainActor
 final class ConnectionDirectoryTests: XCTestCase {
+    func testAppDetailsNeverOfferAutomaticReadsWhileAccessIsPaused() {
+        let app = AppCard(id: "notes", name: "Notes", url: "https://notes.example", state: "connected",
+                          lookupsOffered: true, lookups: true, toolCount: 2, lookupCount: 1)
+        var detail = AppDetail(app: app, tools: [])
+        for state in ["off", "sign_in", "not_added"] {
+            detail.app.state = state
+            XCTAssertFalse(detail.showsLookupChoice)
+            XCTAssertEqual(detail.toolPrompt(lookup: true), "Paused")
+            XCTAssertEqual(detail.toolPrompt(lookup: false), "Paused")
+        }
+        detail.app = app
+        detail.pin = "review"
+        XCTAssertFalse(detail.showsLookupChoice)
+        XCTAssertEqual(detail.toolPrompt(lookup: true), "Paused")
+        detail.pin = ""
+        detail.app.changed = true
+        XCTAssertEqual(detail.toolPrompt(lookup: true), "Paused")
+        detail.app = app
+        XCTAssertTrue(detail.showsLookupChoice)
+        XCTAssertEqual(detail.toolPrompt(lookup: true), "Allowed")
+        XCTAssertEqual(detail.toolPrompt(lookup: false), "Asks you")
+        detail.app.lookups = false
+        XCTAssertEqual(detail.toolPrompt(lookup: true), "Asks you")
+    }
+
     func testDirectoryEditsRefreshSavedConnectionsEvenIfTheMainSearchHidesThem() async throws {
         let client = PreviewCoreClient()
         let owner = PluginsStore(client: client, open: { _ in XCTFail("Unexpected sign-in"); return false })

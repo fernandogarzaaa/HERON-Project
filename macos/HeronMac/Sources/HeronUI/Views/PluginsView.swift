@@ -338,6 +338,22 @@ private struct AddressStep: View {
 }
 
 /// A connected app: its switches, and what agents can do in it.
+extension AppCard {
+    var offersActiveLookups: Bool {
+        state == "connected" && !changed && lookupsOffered && lookupCount > 0
+    }
+}
+
+extension AppDetail {
+    var toolsPaused: Bool { app.state != "connected" || app.changed || !pin.isEmpty }
+    var showsLookupChoice: Bool { pin.isEmpty && app.offersActiveLookups }
+
+    func toolPrompt(lookup: Bool) -> String {
+        if toolsPaused { return "Paused" }
+        return lookup && showsLookupChoice && app.lookups ? "Allowed" : "Asks you"
+    }
+}
+
 private struct AppStep: View {
     let store: PluginsStore
     let detail: AppDetail
@@ -349,14 +365,14 @@ private struct AppStep: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: Spacing.s4) {
-            StepTitle(text: fresh && app.state == "connected" ? "\(app.name) is connected" : app.name,
-                      lead: fresh || app.toolCount == 0 ? PluginsCopy.connectionSummary(app) : app.about.isEmpty ? app.url : app.about)
+            StepTitle(text: fresh && !detail.toolsPaused ? "\(app.name) is connected" : app.name,
+                      lead: fresh || detail.toolsPaused || app.toolCount == 0 ? PluginsCopy.connectionSummary(app) : app.about.isEmpty ? app.url : app.about)
             if app.state == "sign_in" {
                 Text("\(app.name) no longer accepts Heron's sign-in.").foregroundStyle(theme.ink)
                 Button("Sign in again") { store.startConnecting(app) }.buttonStyle(HButtonStyle(.primary))
             }
             if !detail.pin.isEmpty { changedTools }
-            if detail.pin.isEmpty, app.state == "connected", let items = detail.operations, !items.isEmpty {
+            if !detail.toolsPaused, let items = detail.operations, !items.isEmpty {
                 SectionLabel("Recent lookups")
                 Text("This service may bill separately. Progress is available for up to 30 minutes while this connection stays open. Restarting Heron or replacing the connection clears it.")
                     .font(HeronFont.callout).foregroundStyle(theme.ink2)
@@ -364,15 +380,15 @@ private struct AppStep: View {
                     LookupCard(store: store, app: app, item: item)
                 }
             }
-            if detail.pin.isEmpty && app.lookupsOffered && app.lookupCount > 0 {
+            if detail.showsLookupChoice {
                 option("Look things up without asking", "Agents may search and read in \(app.name) on their own. Sending or changing anything there still asks you.",
                        isOn: app.lookups) { await store.setLookups(app.id, $0) }
             }
             option("Agents may use this app", "Switch it off to keep the sign-in and stop every agent from using it.", isOn: app.state != "off") {
                 await store.setEnabled(app.id, $0)
             }
-            tools("Looks things up", detail.tools.filter(\.looksOnly), asks: app.lookups && detail.pin.isEmpty ? "Allowed" : "Asks you")
-            tools("Sends or changes things", detail.tools.filter { !$0.looksOnly }, asks: "Asks you")
+            tools("Looks things up", detail.tools.filter(\.looksOnly), asks: detail.toolPrompt(lookup: true))
+            tools("Sends or changes things", detail.tools.filter { !$0.looksOnly }, asks: detail.toolPrompt(lookup: false))
             Button("Disconnect") { confirmsDisconnect = true }.buttonStyle(HButtonStyle(.secondary))
                 .confirmationDialog("Disconnect \(app.name)?", isPresented: $confirmsDisconnect, titleVisibility: .visible) {
                     Button("Disconnect", role: .destructive) { Task { await store.disconnect(app.id) } }
@@ -440,7 +456,7 @@ private struct AppStep: View {
                                 Text(asks).tag("ask")
                                 Text("Never").tag("never")
                             }
-                            .labelsHidden().fixedSize().disabled(store.isWorking)
+                            .labelsHidden().fixedSize().disabled(store.isWorking || detail.toolsPaused)
                         }
                         .padding(.horizontal, Spacing.s4).padding(.vertical, 10)
                     }
