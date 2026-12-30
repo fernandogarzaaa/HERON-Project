@@ -30,6 +30,7 @@ struct RunHandoff: Equatable {
     static func load(_ selected: DebuggerRunTrace, client: any CoreClientProtocol) async throws -> RunHandoff {
         let run = try DebuggerWire.run(await client.debugger(.run(selected.id)))
         guard run.id == selected.id, run.sessionId == selected.sessionId, run.startedMs == selected.startedMs,
+              run.approvalSessionId == selected.approvalSessionId,
               originalCommit(in: run) == originalCommit(in: selected) else {
             throw CoreError.failed("The selected run changed.")
         }
@@ -71,8 +72,11 @@ struct RunHandoff: Equatable {
 
     private static func snapshot(_ run: DebuggerRunTrace, _ repository: RepositoryEvidence?,
                                  _ parked: [ParkedApproval]?, _ live: [ApprovalRequest]?) -> RunHandoff {
-        let parkedHere = parked?.filter { $0.sessionID == run.sessionId && $0.status == "new" }.sorted { $0.id < $1.id }
-        let liveHere = live?.filter { $0.sessionID == run.sessionId }.sorted { $0.id < $1.id }
+        guard let owner = run.approvalSessionId, !owner.isEmpty, owner == owner.trimmingCharacters(in: .whitespacesAndNewlines) else {
+            return RunHandoff(run: run, repository: repository, parked: nil, limited: false, live: nil)
+        }
+        let parkedHere = parked?.filter { $0.sessionID == owner && $0.status == "new" }.sorted { $0.id < $1.id }
+        let liveHere = live?.filter { $0.sessionID == owner }.sorted { $0.id < $1.id }
         let parkedIDs = parkedHere?.map(approvalIdentity) ?? []
         let liveIDs = liveHere?.map { "live:\($0.id)" } ?? []
         return RunHandoff(run: run, repository: repository,

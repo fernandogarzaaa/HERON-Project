@@ -206,9 +206,11 @@ public struct DebuggerRunTrace: Codable, Equatable, Sendable, Identifiable {
     public var spans: [DebuggerSpan]
     public var steps: [DebuggerStep]
     public var modelAttempts: [DebuggerModelAttempt]?
+    public var approvalSessionId: String?
 
     enum CodingKeys: String, CodingKey {
         case modelAttempts = "model_attempts"
+        case approvalSessionId = "approval_session_id"
         case id
         case otelTraceId = "otel_trace_id"
         case sessionId = "session_id"

@@ -112,7 +112,11 @@ fn phone_details(trace: &mut crate::trace::RunTrace) {
 
 async fn get_run(State(st): S, Extension(viewer): Extension<Viewer>, Path(id): Path<String>) -> ApiResult {
     let rec = viewer.trace(&st, &id)?;
-    Ok(Json(redact::value(&serde_json::to_value(rec)?)))
+    let mut detail = serde_json::to_value(&rec)?;
+    if matches!(viewer, Viewer::Mac) && rec.id == id {
+        detail["approval_session_id"] = json!(crate::runs::approval_session(&st.app.store, &id, &rec.session_id));
+    }
+    Ok(Json(redact::value(&detail)))
 }
 
 async fn get_spans(State(st): S, Extension(viewer): Extension<Viewer>, Path(id): Path<String>) -> ApiResult {

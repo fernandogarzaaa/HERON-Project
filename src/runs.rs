@@ -85,6 +85,22 @@ fn save(store: &Store, rec: &RunRecord) -> Result<()> {
     store.kv_set(&rec_key(&rec.id), &serde_json::to_string(rec)?)
 }
 
+pub(crate) fn approval_session(store: &Store, run_id: &str, session: &str) -> Option<String> {
+    let run = load(store, run_id).ok()??;
+    if run.id != run_id || session.is_empty() || !store.session_exists(session) {
+        return None;
+    }
+    if run.session_id == session {
+        return Some(run.session_id);
+    }
+    let chat = store.kv_read(&format!("{}{session}", crate::team::MEMBER_KEY)).ok()??;
+    if chat != run.session_id || !store.session_exists(&chat) {
+        return None;
+    }
+    let team = crate::team::load(store, &chat).ok()??;
+    (team.session == chat && team.members.iter().any(|m| m.session == session)).then_some(chat)
+}
+
 /// Open a running record. A second start leaves the one already there.
 pub fn begin(store: &Store, run_id: &str) -> Result<bool> {
     if load(store, run_id)?.is_some() {
