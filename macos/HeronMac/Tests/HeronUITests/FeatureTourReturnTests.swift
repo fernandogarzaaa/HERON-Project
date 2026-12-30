@@ -85,6 +85,10 @@ final class FeatureTourReturnTests: XCTestCase {
         XCTAssertEqual(model.chat.currentSessionID, "review")
         XCTAssertEqual(model.chat.liveApproval?.id, request.id)
 
+        SettingsMainAction.questions.perform(on: model, existing: { nil }) { _ in XCTFail("Left the approval") }
+        XCTAssertEqual(model.chat.liveApproval?.id, request.id)
+        XCTAssertEqual(model.chat.currentSessionID, "review")
+
         model.chat.handle(CoreEvent(sessionID: "review", runID: "r", kind: .approvalResolved(id: request.id, decision: "deny")))
         XCTAssertNil(model.chat.liveApproval)
         connections.open(on: model, settings: { tabs.append(model.settingsTab) }, window: { _ in XCTFail("Expected Settings") })
@@ -92,6 +96,32 @@ final class FeatureTourReturnTests: XCTestCase {
         XCTAssertNil(inbox.unavailableReason(in: model))
         XCTAssertTrue(client.oauthStartRequests.isEmpty)
         XCTAssertTrue(client.sourceRequests.isEmpty)
+    }
+
+    func testQuestionsWaitForTheLastAttachmentAndNeverReplaceADraft() async throws {
+        let client = PreviewCoreClient()
+        let model = try await makeModel(client)
+        await model.finishFirstRun(opening: .chat)
+        let attachment = SharedItem(kind: .document, name: "brief.txt", text: "In progress")
+        var opened = 0
+        func start() {
+            SettingsMainAction.questions.perform(on: model, existing: { nil }) { _ in opened += 1 }
+        }
+        model.chat.share([attachment])
+        start()
+        XCTAssertEqual(model.chat.attachments, [attachment])
+        XCTAssertTrue(model.chat.composer.isEmpty)
+        model.chat.share([])
+        model.chat.composer = "Keep my text"
+        start()
+        XCTAssertEqual(model.chat.composer, "Keep my text")
+        XCTAssertEqual(opened, 0)
+        model.chat.composer = ""
+        start()
+        XCTAssertTrue(model.chat.composer.contains("Ask me a few questions"))
+        start()
+        XCTAssertEqual(opened, 1)
+        XCTAssertTrue(client.sentMessages.isEmpty)
     }
 
     func testStartingQuestionsFromTourSettingsPreservesUnsentWork() async throws {

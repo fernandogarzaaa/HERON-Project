@@ -3389,3 +3389,47 @@ test('reopening the tour during a source load keeps the new topic in front until
   assert.equal(popups, 0);
   assert.deepEqual(requests().slice(before).sort(), ['GET /apps', 'GET /plugins', 'GET /sources']);
 });
+
+test('Retry in Plugins keeps a keyboard destination after both failure and success', async () => {
+  const routes = { 'GET /apps': { error: 'Offline' }, 'GET /plugins': { installed: [], offered: [] } };
+  const { get, show } = await openApp(routes);
+  await show('plugins');
+  const page = get('v-plugins'), mine = get('p-mine');
+  for (const apps of [{ error: 'Offline' }, { apps: [], vault: true }]) {
+    const retry = mine.button('Retry');
+    retry.focus();
+    page.focused = false;
+    routes['GET /apps'] = apps;
+    await retry.onclick();
+    assert.equal(page.focused, true);
+    assert.ok(!mine.querySelectorAll('button').includes(retry));
+  }
+  assert.ok(!mine.querySelector('.fail'));
+});
+
+test('a delayed retry cannot focus a hidden page, interrupt the tour or override a newer retry', async () => {
+  const snapshot = { about: {}, computer: { connected: false }, documents: { connected: false },
+    calendar: { ics_connected: false }, email: { imap_connected: false } };
+  for (const next of ['other', 'tour', 'newer']) {
+    const routes = { 'GET /sources': { error: 'Offline' } };
+    const { show, get } = await openApp(routes);
+    await show('onboarding');
+    const retry = get('ob-sources').button('Retry'), page = get('v-onboarding');
+    let release;
+    routes['GET /sources'] = () => new Promise(resolve => { release = resolve; });
+    retry.focus();
+    const pending = retry.onclick();
+    await settle();
+    if (next === 'other') await show('chat');
+    if (next === 'tour') get('intro-tour').onclick();
+    if (next === 'newer') {
+      routes['GET /sources'] = { error: 'Offline again' };
+      await retry.onclick();
+    }
+    page.focused = false;
+    release(snapshot);
+    await pending;
+    assert.equal(page.focused, false);
+    if (next === 'newer') assert.ok(get('ob-sources').querySelector('.fail'));
+  }
+});
