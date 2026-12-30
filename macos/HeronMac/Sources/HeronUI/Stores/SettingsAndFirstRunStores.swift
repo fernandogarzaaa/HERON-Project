@@ -154,8 +154,7 @@ public final class SettingsStore {
                 sourceErrors[row.id] == SourceCopy.connectedButCouldNotRefresh {
                 sourceErrors[row.id] = nil
             }
-            if case .source(let row) = pendingDisconnect,
-               reportedConnection(row.id)?.connected != true || sourceDisconnectIssue(row.id) != nil {
+            if case .source(let row) = pendingDisconnect, !canDisconnect(row) {
                 pendingDisconnect = nil
             }
         }
@@ -189,6 +188,7 @@ public final class SettingsStore {
     private(set) var oauthStatusUnavailable = false
     private var unconfirmedSync: String?
     public var oauthProviders: [OAuthProviderStatus] { oauthStatusUnavailable ? [] : cachedOAuthProviders }
+    @ObservationIgnored private var sourceRevision = 0
     @ObservationIgnored private var accountRevision = 0
     /// The one sign-in that is waiting for the browser, across every provider. Nil when none is.
     public private(set) var signingIn: SigningIn?
@@ -343,16 +343,29 @@ public final class SettingsStore {
         }
     }
 
+    private func beginSourceRead() -> Int {
+        sourceRevision &+= 1
+        return sourceRevision
+    }
+
+    private func applySettings(_ fresh: CoreSettings, sourceRead: Int) {
+        var current = fresh
+        if sourceRead != sourceRevision { current.connections = settings?.connections ?? [] }
+        settings = current
+    }
+
     @discardableResult
-    private func readSettings() async -> Bool {
+    private func readSettings(clearSourcesOnFailure: Bool = false) async -> Bool {
+        let sourceRead = beginSourceRead()
         let memoryStamp = beginMemoryRead()
         let revision = latestUnrestricted.revision
         let speechRead = beginSpeechRead()
         guard let fresh = try? await client.settings() else {
+            if clearSourcesOnFailure, sourceRead == sourceRevision { settings?.connections = [] }
             acceptMemory(nil, at: memoryStamp)
             return false
         }
-        settings = fresh
+        applySettings(fresh, sourceRead: sourceRead)
         applySpeechRead(fresh, at: speechRead)
         if revision != latestUnrestricted.revision { applyUnrestricted() }
         acceptMemory(fresh.autoMemory, at: memoryStamp)
@@ -413,6 +426,8 @@ public final class SettingsStore {
 
     public func load() async {
         loadState = .loading
+        let sourceRead = beginSourceRead()
+        let accountRead = beginAccountRead()
         if library.status != nil { await library.reconnect() }
         do {
             let memoryStamp = beginMemoryRead()
@@ -423,16 +438,18 @@ public final class SettingsStore {
             async let p = client.providers()
             async let g = client.grants()
             async let u = client.usage()
-            (state, settings, providers, grants, usage) = try await (s, st, p, g, u)
-            if let settings { applySpeechRead(settings, at: speechRead) }
+            let fresh: CoreSettings
+            (state, fresh, providers, grants, usage) = try await (s, st, p, g, u)
+            applySettings(fresh, sourceRead: sourceRead)
+            applySpeechRead(fresh, at: speechRead)
             if revision != latestUnrestricted.revision { applyUnrestricted() }
             acceptMemory(settings?.autoMemory, at: memoryStamp)
             loadState = .loaded
         } catch {
-            settings?.connections = []
+            if sourceRead == sourceRevision { settings?.connections = [] }
             loadState = .failed(describe(error))
         }
-        await readOAuthAccounts()
+        await readOAuthAccounts(at: accountRead)
         // Its own request: a core that can't list "never" rules still lets the rest of Settings load.
         do { nevers = try await client.nevers(); neverError = nil } catch { neverError = describe(error) }
         await loadToolchain()
@@ -623,9 +640,13 @@ public final class SettingsStore {
 
     public func clearSourceError(_ id: String) { sourceErrors[id] = nil }
 
-    private func readOAuthAccounts(afterSync account: (OAuthProviderID, String)? = nil) async {
+    private func beginAccountRead() -> Int {
         accountRevision &+= 1
-        let revision = accountRevision
+        return accountRevision
+    }
+
+    private func readOAuthAccounts(at revision: Int, afterSync account: (OAuthProviderID, String)? = nil) async {
+        guard accountRevision == revision, !Task.isCancelled else { return }
         if let (provider, id) = account,
            let p = cachedOAuthProviders.firstIndex(where: { $0.provider == provider }),
            let a = cachedOAuthProviders[p].accounts.firstIndex(where: { $0.id == id }) {
@@ -651,7 +672,7 @@ public final class SettingsStore {
            oauthStatusUnavailable || !canDisconnect(previous, of: provider) {
             pendingDisconnect = nil
         }
-        if case let .source(row) = pendingDisconnect, sourceDisconnectIssue(row.id) != nil {
+        if case let .source(row) = pendingDisconnect, !canDisconnect(row) {
             pendingDisconnect = nil
         }
     }
@@ -664,9 +685,9 @@ public final class SettingsStore {
 
     @discardableResult
     private func reloadConnections(afterSync account: (OAuthProviderID, String)?) async -> Bool {
-        let refreshed = await readSettings()
-        if !refreshed { settings?.connections = [] }
-        await readOAuthAccounts(afterSync: account)
+        let accountRead = beginAccountRead()
+        let refreshed = await readSettings(clearSourcesOnFailure: true)
+        await readOAuthAccounts(at: accountRead, afterSync: account)
         return refreshed
     }
 
@@ -989,9 +1010,12 @@ public final class SettingsStore {
         return nil
     }
 
+    private func canDisconnect(_ row: ConnectionInfo) -> Bool {
+        row.connected && reportedConnection(row.id) == row && sourceDisconnectIssue(row.id) == nil
+    }
+
     public func askToDisconnect(_ id: String) {
-        guard !busySources.contains(id), let row = reportedConnection(id), row.connected,
-              sourceDisconnectIssue(id) == nil else { return }
+        guard !busySources.contains(id), let row = reportedConnection(id), canDisconnect(row) else { return }
         pendingDisconnect = .source(row)
     }
 
@@ -1010,7 +1034,7 @@ public final class SettingsStore {
         do {
             switch pending {
             case .source(let row):
-                guard reportedConnection(row.id)?.connected == true, sourceDisconnectIssue(row.id) == nil else { return }
+                guard canDisconnect(row) else { return }
                 try await client.disconnectSource(id: row.id)
             case .account(let provider, let account):
                 // The core cancels every waiting sign-in of the provider; so does the app.

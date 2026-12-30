@@ -237,6 +237,13 @@ struct ProviderSection: View {
             accountSection
         } else {
             UnavailableSourceRow(id: provider.displayName)
+            ForEach(store.accounts(provider)) { account in
+                if let message = store.sourceErrors[provider.accountKey(account.id)], message != SourceCopy.accountStatusUnknown {
+                    Text(verbatim: "Couldn’t update \(SourceCopy.accountName(account, of: provider)). \(message)")
+                        .font(HeronFont.callout).foregroundStyle(theme.danger).fixedSize(horizontal: false, vertical: true)
+                        .padding(.horizontal, Spacing.s4).padding(.bottom, 10)
+                }
+            }
             if let account = store.accountAwaitingStatus(provider) {
                 HStack(spacing: Spacing.s3) {
                     VStack(alignment: .leading, spacing: Spacing.s1) {

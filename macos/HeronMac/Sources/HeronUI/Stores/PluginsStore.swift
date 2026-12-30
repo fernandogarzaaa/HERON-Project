@@ -73,9 +73,11 @@ public final class PluginsStore {
     /// Each step has a number, so an answer that comes after the sheet moved on is dropped.
     @ObservationIgnored private var turn = 0
     @ObservationIgnored private var listRequest = 0
+    @ObservationIgnored private var appliedList = 0
     @ObservationIgnored private var locked = false
     @ObservationIgnored private var waiting: Task<Void, Never>?
     @ObservationIgnored private weak var directoryOwner: PluginsStore?
+    @ObservationIgnored private let directories = NSHashTable<PluginsStore>.weakObjects()
     private(set) var accessRevision = 0
 
     let appsOnly: Bool
@@ -91,6 +93,7 @@ public final class PluginsStore {
     func connectionsDirectory() -> PluginsStore {
         let directory = PluginsStore(client: client, appsOnly: true, open: open)
         directory.directoryOwner = self
+        directories.add(directory)
         return directory
     }
 
@@ -101,9 +104,9 @@ public final class PluginsStore {
     private func accessChanged() async {
         let owner = directoryOwner ?? self
         owner.accessRevision &+= 1
-        if owner !== self && owner.loadState != .idle {
-            await owner.load()
-            if case .app = owner.step { await owner.refreshVisible() }
+        for peer in [owner] + owner.directories.allObjects where peer !== self && peer.loadState != .idle {
+            await peer.load()
+            if case .app = peer.step { await peer.refreshVisible() }
         }
     }
 
@@ -144,6 +147,7 @@ public final class PluginsStore {
                 offered = plugins.offered
                 suggested = plugins.suggested
             }
+            appliedList = request
             apps = list.apps
             hasVault = list.vault
             loadState = .loaded
@@ -344,9 +348,17 @@ public final class PluginsStore {
     }
 
     private func readDetail(_ id: String) async throws -> AppDetail {
+        let request = listRequest
+        let mine = turn
         let detail = try await client.plugins(.app(id), as: AppDetail.self)
         guard detail.app.id == id, detail.app.isAdded else {
             throw CoreError.failed("Couldn’t verify this app. Check the list and try again.")
+        }
+        guard appliedList <= request || apps.contains(detail.app) else {
+            throw CoreError.failed("This connection changed. Reopen the app to review its current settings.")
+        }
+        if turn == mine, request == listRequest, loadState == .loaded {
+            listRequest += 1
         }
         return detail
     }
@@ -381,7 +393,7 @@ public final class PluginsStore {
                 guard let self, self.turn == mine, !self.locked, !Task.isCancelled else { return }
                 guard !self.isWorking else { continue }
                 let update: AppDetail
-                do { update = try await self.client.plugins(.app(id), as: AppDetail.self) }
+                do { update = try await self.readDetail(id) }
                 catch { continue }
                 guard !Task.isCancelled, self.turn == mine, !self.isWorking,
                       case .app(let active, let fresh) = self.step,
@@ -410,6 +422,7 @@ public final class PluginsStore {
 
     /// Change one setting of the app on screen, then show it as the core now has it.
     private func change(_ id: String, _ request: PluginsRequest) async {
+        guard case .app(let selected, _) = step, selected.app.id == id else { return }
         var recoveryTurn: Int?
         await work(changesAccess: true) { isCurrent in
             do {
@@ -467,7 +480,11 @@ public final class PluginsStore {
         await change(id, .appTool(id, tool: tool, setting: setting))
     }
 
-    public func acceptTools(_ id: String, pin: String) async { await change(id, .acceptTools(id, pin: pin)) }
+    public func acceptTools(_ id: String, pin: String) async {
+        guard case .app(let detail, _) = step, detail.app.state == "connected",
+              !pin.isEmpty, detail.pin.utf8.elementsEqual(pin.utf8) else { return }
+        await change(id, .acceptTools(id, pin: pin))
+    }
 
     public func advance(_ app: String, _ item: AppOperation, _ action: AppOperationAction) async {
         guard case .app(let detail, _) = step, detail.app.id == app, detail.pin.isEmpty,
@@ -484,6 +501,7 @@ public final class PluginsStore {
     }
 
     public func disconnect(_ id: String) async {
+        guard case .app(let detail, _) = step, detail.app.id == id else { return }
         await work(changesAccess: true) { isCurrent in
             _ = try await client.plugins(.disconnect(id))
             if isCurrent() { close() }
