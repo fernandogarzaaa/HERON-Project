@@ -236,7 +236,7 @@ struct ProviderSection: View {
         VStack(alignment: .leading, spacing: Spacing.s1) {
             HStack(spacing: Spacing.s3) {
                 if waiting {
-                    ProgressView().controlSize(.small)
+                    Image(systemName: "hourglass").foregroundStyle(theme.accent).accessibilityHidden(true)
                     Text(SourceCopy.waitingForSignIn).font(HeronFont.callout).foregroundStyle(theme.ink2)
                     Spacer(minLength: Spacing.s3)
                     Button("Cancel") { store.cancelSignIn() }.buttonStyle(HButtonStyle(.secondary))
