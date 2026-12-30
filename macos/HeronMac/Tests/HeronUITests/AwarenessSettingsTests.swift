@@ -29,7 +29,7 @@ private final class AwarenessReplies: URLProtocol, @unchecked Sendable {
 
 @MainActor
 final class AwarenessSettingsTests: XCTestCase {
-    private func settings(_ replies: [(Int, String)]) -> SettingsStore {
+    func settings(_ replies: [(Int, String)]) -> SettingsStore {
         AwarenessReplies.script.withLock { $0 = .init(replies: replies) }
         let configuration = URLSessionConfiguration.ephemeral
         configuration.protocolClasses = [AwarenessReplies.self]
@@ -39,18 +39,19 @@ final class AwarenessSettingsTests: XCTestCase {
         return SettingsStore(client: CoreClient(endpoint: endpoint, session: session))
     }
 
-    private var requests: [String] { AwarenessReplies.script.withLock { $0.requests } }
+    var requests: [String] { AwarenessReplies.script.withLock { $0.requests } }
 
-    private func status(enabled: Bool = true, age: Int = 0, cleared: Bool = false) -> (Int, String) {
+    func status(enabled: Bool = true, age: Int = 0, cleared: Bool = false,
+                reflection: Bool = false, revision: String = "reviewed") -> (Int, String) {
         let now = Int(Date().timeIntervalSince1970) - age
         let files = cleared ? #"{"count":0,"last_at":null}"# : #"{"count":5,"last_at":\#(now - 30)}"#
         let scan = cleared ? #"{"result":"never","attempted_at":null,"recorded":null}"# :
             #"{"result":"success","attempted_at":\#(now - 10),"recorded":1}"#
         return (200, #"""
-        {"enabled":\#(enabled),"evidence":{
+        {"enabled":\#(enabled),"settings_revision":"\#(revision)","evidence":{
           "as_of":\#(now),"paused":false,"background_owner":true,"background_eligible":\#(enabled),
           "files":\#(files),"chats":{"count":0,"last_at":null},"scan":\#(scan),
-          "reflection_enabled":false,"reflection_attempted_at":null,
+          "reflection_enabled":\#(reflection),"reflection_attempted_at":null,
           "pending_memories":{"count":0,"last_at":null},"confirmed_memories":0
         }}
         """#)
@@ -116,6 +117,30 @@ final class AwarenessSettingsTests: XCTestCase {
         XCTAssertNil(store.awarenessIssue)
         XCTAssertEqual(store.awarenessStatus?.enabled, false)
         XCTAssertEqual(requests, Array(repeating: ["GET /api/awareness", "POST /api/awareness", "GET /api/awareness"], count: 2).flatMap { $0 })
+    }
+
+    func testResumingAwarenessWithReflectionWaitsForConsent() async {
+        let store = settings([status(enabled: false, reflection: true), (200, "{}"), status(reflection: true)])
+        await store.refreshAwareness()
+        XCTAssertEqual(store.awarenessStatus?.evidence?.reflectionEnabled, true)
+        await store.setAwareness(true)
+        XCTAssertEqual(requests, ["GET /api/awareness"])
+        XCTAssertEqual(store.awarenessStatus?.enabled, false)
+    }
+
+    func testTurningOnAwarenessChecksForReflectionBeforeWriting() async {
+        let store = settings([status(enabled: false, reflection: true)])
+        await store.setAwareness(true)
+        XCTAssertEqual(requests, ["GET /api/awareness"])
+        XCTAssertEqual(store.awarenessStatus?.enabled, false)
+    }
+
+    func testUnknownReflectionCannotAuthorizeResumingAwareness() async {
+        let store = settings([(200, #"{"enabled":false}"#)])
+        await store.refreshAwareness()
+        await store.setAwareness(true)
+        XCTAssertEqual(requests, ["GET /api/awareness"])
+        XCTAssertEqual(store.awarenessStatus?.enabled, false)
     }
 
     func testFailedActivityCheckCannotAuthorizeAToggle() async {

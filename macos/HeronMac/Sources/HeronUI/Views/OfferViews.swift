@@ -49,7 +49,7 @@ struct OffersPanel: View {
                     HStack(spacing: Spacing.s3) {
                         VStack(alignment: .leading, spacing: Spacing.s1) {
                             Text(summary)
-                            if offers.isEmpty, model.canShowOfferStatus, let line = model.offers.statusLine { Text(line) }
+                            if model.canShowOfferStatus, let line = model.offers.statusLine { Text(line) }
                         }
                         .font(HeronFont.callout).foregroundStyle(theme.ink2).fixedSize(horizontal: false, vertical: true)
                         Spacer(minLength: Spacing.s3)
@@ -118,7 +118,7 @@ struct OffersSettings: View {
             if let settings = offers.settings, !offers.needsReload {
                 Toggle(settings.usesLegacyWork ? "Legacy work" : "Bring me tasks to approve",
                        isOn: Binding(get: { offers.isOn }, set: { on in Task { await offers.setOn(on) } }))
-                    .disabled(offers.saving || (!offers.isOn && settings.sources.isEmpty))
+                    .disabled(offers.saving || model.settings.awarenessBusy || (!offers.isOn && settings.sources.isEmpty))
                 if let summary = model.offerSourceSummary {
                     Text(summary).font(HeronFont.callout).foregroundStyle(theme.ink).fixedSize(horizontal: false, vertical: true)
                 }
@@ -126,7 +126,9 @@ struct OffersSettings: View {
                     Text("Choosing a source replaces legacy work with suggestions for your approval.")
                         .font(HeronFont.callout).foregroundStyle(theme.ink2).fixedSize(horizontal: false, vertical: true)
                 }
-                Text("\(model.agentName) can send details from selected sources, saved preferences and earlier suggestions to your model provider. Review suggestions on Today or in the Inbox.")
+                Text(settings.sources == [.sessions]
+                     ? "\(model.agentName) can look for unfinished AI sessions on this Mac. Continuing a session can send details to a model."
+                     : "\(model.agentName) can send details from selected sources, saved preferences and earlier suggestions to your model provider. Review suggestions on Today or in the Inbox.")
                     .font(HeronFont.callout).foregroundStyle(theme.ink2).fixedSize(horizontal: false, vertical: true)
                 ForEach(OfferSource.allCases) { source in
                     let selected = settings.selectedSources.contains(source)
@@ -134,7 +136,7 @@ struct OffersSettings: View {
                     VStack(alignment: .leading, spacing: 1) {
                         Toggle(OffersStore.title(source), isOn: Binding(get: { selected },
                                                                         set: { on in Task { await offers.set(source, on) } }))
-                            .disabled(offers.saving || (needsAccess && !selected))
+                            .disabled(offers.saving || model.settings.awarenessBusy || (needsAccess && !selected))
                         Text(OffersStore.explanation(source)).font(HeronFont.callout).foregroundStyle(theme.ink2)
                             .fixedSize(horizontal: false, vertical: true)
                         if needsAccess {
@@ -151,7 +153,7 @@ struct OffersSettings: View {
                 if model.canShowOfferStatus, let line = offers.statusLine {
                     Text(line).font(HeronFont.callout).foregroundStyle(theme.ink).fixedSize(horizontal: false, vertical: true)
                     if let check = settings.lastCheck {
-                        LabeledContent("Last recorded check") { Text(check.formatted(date: .abbreviated, time: .shortened)) }
+                        LabeledContent(settings.usesLegacyWork ? "Last recorded check" : "Model suggestions") { Text(check.formatted(date: .abbreviated, time: .shortened)) }
                             .font(HeronFont.callout).foregroundStyle(theme.ink2)
                     }
                 }

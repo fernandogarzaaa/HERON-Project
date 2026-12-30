@@ -3220,9 +3220,15 @@ function renderSavedActivity(a, e) {
   else for (const item of a.journal.slice(0, 40)) journal.append(row(item.path, 'Changed ' + fmtTime(item.ts)));
 }
 
-function suggestionCheck(a) {
-  const pass = a.legacy_work ? { status: a.proactive_status, ts: a.proactive_status_at } : a.cards_last_pass;
-  if (!awTime(pass?.ts)) return 'No check recorded yet.';
+function currentSuggestionPass(a, pass) {
+  if (!awTime(pass?.ts)) return null;
+  if (a.settings_revision === undefined && pass.settings_revision === undefined && !a.sources.includes('sessions')) return pass;
+  return typeof a.settings_revision === 'string' && a.settings_revision && pass.settings_revision === a.settings_revision ? pass : null;
+}
+
+function suggestionCheck(a, legacy) {
+  const pass = legacy ? { status: a.proactive_status, ts: a.proactive_status_at } : currentSuggestionPass(a, a.cards_last_pass);
+  if (!awTime(pass?.ts)) return legacy ? 'No check recorded yet.' : 'No model check recorded yet.';
   const label = {
     disabled: 'Disabled', not_checked: 'Not checked', suggestions_created: 'Suggestions created',
     scanned_no_proposals: 'Checked, no suggestions', no_new_evidence: 'No new activity',
@@ -3232,7 +3238,18 @@ function suggestionCheck(a) {
     demo_mode: 'Demo mode', budget_exhausted: 'Budget used up', risk_notice_not_accepted: 'Review the safety notice',
     model_error: 'Model failed', skipped_after_failures: 'Skipped after repeated errors',
   }[pass.status];
-  return 'Last check ' + fmtTime(pass.ts) + ' · ' + (typeof label === 'string' ? label : 'Outcome unknown') + '.';
+  return (legacy ? 'Last check ' : 'Model suggestions ') + fmtTime(pass.ts) + ' · ' + (typeof label === 'string' ? label : 'Outcome unknown') + '.';
+}
+
+function sessionSuggestionCheck(a) {
+  const pass = currentSuggestionPass(a, a.sessions_last_pass);
+  if (!pass) return 'No local session check recorded yet.';
+  const label = {
+    suggestions_created: 'Suggestion created', scanned_no_proposals: 'No new suggestions',
+    capped: 'Suggestion limit reached', risk_notice_not_accepted: 'Review the safety notice',
+    session_error: 'Check failed. Review AI sessions on your Mac',
+  }[pass.status];
+  return 'Local session check ' + fmtTime(pass.ts) + ' · ' + (typeof label === 'string' ? label : 'Outcome unknown') + '.';
 }
 
 function awSelectionsKnown(a) {
@@ -3272,7 +3289,10 @@ function renderSuggestionControls(a, e) {
     : on ? 'Selection changes take effect immediately. Removing the last source stops suggestions.'
     : 'Choose sources, then select Suggest work. Choosing a source does not connect an account.';
   const note = $('#aw-pro-note');
-  note.replaceChildren(nameLabel(), ' can send selected details to your AI model for suggestions. This may cost money.');
+  const localOnly = sources.length === 1 && sources[0] === 'sessions';
+  note.replaceChildren(nameLabel(), localOnly
+    ? ' can look for unfinished AI sessions on your Mac. Continuing a session can send details to a model.'
+    : ' can send selected details to your AI model for suggestions. This may cost money.');
   if (!known) return;
   if (!on) {
     note.append(' Work suggestions are off.');
@@ -3285,9 +3305,11 @@ function renderSuggestionControls(a, e) {
     if (sources.includes('sessions') && a.sessions_enabled !== true) note.append(' AI sessions are unavailable.');
   }
   if (e?.paused) note.append(' Background work is paused.');
-  else if (a.demo) note.append(' Connect a model to get suggestions.');
-  note.append(' ' + suggestionCheck(a));
-  if (awCount(a.budget_used) && awCount(a.budget_limit) && a.budget_limit) {
+  else if (!localOnly && a.demo) note.append(sources.includes('sessions')
+    ? ' Connect a model for suggestions from your other sources.' : ' Connect a model to get suggestions.');
+  if (!localOnly) note.append(' ' + suggestionCheck(a, legacy));
+  if (sources.includes('sessions') && a.sessions_enabled === true) note.append(' ' + sessionSuggestionCheck(a));
+  if (!localOnly && awCount(a.budget_used) && awCount(a.budget_limit) && a.budget_limit) {
     note.append(' Today’s background token use is ' + a.budget_used.toLocaleString() + ' of ' + a.budget_limit.toLocaleString() + '.');
   }
 }

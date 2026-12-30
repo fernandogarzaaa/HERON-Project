@@ -4,7 +4,7 @@
 
 use crate::config::Config;
 use crate::permissions::{classify_path, Effect, ReadRoots};
-use crate::store::awareness::ScanResult;
+use crate::store::awareness::{ScanResult, ScanWindow};
 use std::path::Path;
 use std::sync::Arc;
 use std::time::{Duration, SystemTime};
@@ -15,12 +15,12 @@ const MAX_DEPTH: usize = 6;
 /// Files modified within `window`, newest first, as (relative path, seconds ago). Refused locations
 /// and secret-looking files are never observed, and a Refused folder is not entered.
 pub fn recent_changes(workspace: &Path, cfg: &Config, window: Duration, limit: usize) -> Vec<(String, u64)> {
-    let (changes, _) = scan_changes(workspace, cfg, window, limit, SystemTime::UNIX_EPOCH);
+    let (changes, _) = scan_changes(workspace, cfg, window, limit, None);
     let now = crate::util::now_ts();
     changes.into_iter().map(|(path, modified)| (path, now.saturating_sub(modified).max(0) as u64)).collect()
 }
 
-fn scan_changes(workspace: &Path, cfg: &Config, window: Duration, limit: usize, cutoff: SystemTime) -> (Vec<(String, i64)>, ScanResult) {
+fn scan_changes(workspace: &Path, cfg: &Config, window: Duration, limit: usize, activity: Option<&ScanWindow>) -> (Vec<(String, i64)>, ScanResult) {
     let now = SystemTime::now();
     let mut found = vec![];
     let mut result = ScanResult::Success;
@@ -54,7 +54,7 @@ fn scan_changes(workspace: &Path, cfg: &Config, window: Duration, limit: usize, 
             result = ScanResult::Partial;
             continue;
         };
-        if modified <= cutoff {
+        if activity.is_some_and(|window| !window.accepts(modified)) {
             continue;
         }
         let Ok(age) = now.duration_since(modified) else {
@@ -135,8 +135,8 @@ pub fn observe(store: &Store, workspace: &Path, cfg: Arc<Config>) -> usize {
         return 0;
     }
     let now = crate::util::now_ts();
-    let Ok((epoch, last)) = store.begin_scan(now) else { return 0 };
-    let last = last.unwrap_or(now - DAY);
+    let Ok((epoch, activity)) = store.begin_scan(now) else { return 0 };
+    let last = activity.last.unwrap_or(now - DAY);
     // Look back a little past the last pass so nothing slips between two scans.
     let window = Duration::from_secs((now.saturating_sub(last).clamp(60, 7 * DAY) + 30) as u64);
     // Heron's own edits are not the user's activity; counting them would make it react to itself.
@@ -148,7 +148,7 @@ pub fn observe(store: &Store, workspace: &Path, cfg: Arc<Config>) -> usize {
         .iter()
         .filter_map(|p| Path::new(p).strip_prefix(workspace).ok().map(|r| r.to_string_lossy().replace('\\', "/")))
         .collect();
-    let (mut changes, result) = scan_changes(workspace, &cfg, window, 400, epoch.cutoff());
+    let (mut changes, result) = scan_changes(workspace, &cfg, window, 400, Some(&activity));
     changes.retain(|(path, _)| !own.contains(path));
     store.finish_scan(epoch, now, result, &changes).unwrap_or_else(|_| {
         let _ = store.finish_scan(epoch, now, ScanResult::Error, &[]);

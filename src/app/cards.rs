@@ -3,6 +3,7 @@
 //! See docs/designs/heron-proactive-onboarding.md.
 
 use super::App;
+use crate::config::Config;
 use crate::llm::Llm;
 use crate::proactive::{catalog::Kind, code, evidence, offer, parse, session, Scope};
 use anyhow::Result;
@@ -11,6 +12,7 @@ use anyhow::Result;
 const LAST: &str = "proactive_cards_last";
 const CURSOR: &str = "proactive_cards_cursor";
 const RECORD: &str = "proactive_cards_last_pass";
+const SESSION_RECORD: &str = "proactive_sessions_last_pass";
 /// The newest card the owner was told about.
 const ANNOUNCED: &str = "proactive_cards_announced";
 /// "<cursor>:<count>": consecutive model failures on the mail after that cursor value.
@@ -23,56 +25,113 @@ fn from_observation(card: &crate::store::Card) -> bool {
     matches!(Kind::parse(&card.kind), Some(Kind::HelpWith | Kind::AutomateRoutine))
 }
 
+#[derive(serde::Serialize, serde::Deserialize)]
+pub(crate) struct SuggestionPass {
+    settings_revision: String,
+    ts: i64,
+    status: String,
+    items: Option<usize>,
+    cards: usize,
+}
+
+fn wants_sessions(cfg: &Config) -> bool {
+    cfg.agent.proactive_sources.iter().any(|s| s == evidence::Source::Session.as_str())
+}
+
+fn wants_model(cfg: &Config) -> bool {
+    cfg.agent.proactive_sources.iter().any(|s| {
+        s != evidence::Source::Session.as_str() && evidence::Source::SETTINGS.contains(&s.as_str())
+    })
+}
+
 impl App {
+    pub(crate) fn awareness_revision(cfg: &Config) -> String {
+        let a = &cfg.agent;
+        let choices = serde_json::json!([a.ambient_context, a.reflect, a.proactive, a.proactive_sources, cfg.inherit]);
+        crate::util::sha256_hex(choices.to_string().as_bytes())
+    }
+
+    pub(crate) fn suggestion_passes(&self, cfg: &Config) -> (Option<SuggestionPass>, Option<SuggestionPass>) {
+        if Scope::of(&cfg.agent) != Scope::Cards {
+            return (None, None);
+        }
+        let revision = Self::awareness_revision(cfg);
+        let read = |key| {
+            let pass: SuggestionPass = serde_json::from_str(&self.store.kv_get(key)?).ok()?;
+            (pass.ts > 0 && pass.settings_revision == revision).then_some(pass)
+        };
+        let model = if wants_model(cfg) { read(RECORD) } else { None };
+        let local = if cfg.inherit.enabled && wants_sessions(cfg) { read(SESSION_RECORD) } else { None };
+        (model, local)
+    }
+
     /// Whether suggestion cards are on: a proactivity level other than off, and at least one card source.
     pub fn cards_enabled(&self) -> bool {
         Scope::of(&self.cfg().agent) == Scope::Cards
     }
 
-    fn same_card_sources(&self, cfg: &crate::config::Config) -> bool {
+    fn same_card_sources(&self, cfg: &Config) -> bool {
         let current = self.cfg();
         Scope::of(&current.agent) == Scope::Cards
-            && cfg.agent.proactive_sources == current.agent.proactive_sources && !self.paused()
+            && cfg.agent.proactive == current.agent.proactive
+            && cfg.agent.proactive_sources == current.agent.proactive_sources
+            && (!wants_sessions(cfg) || cfg.inherit == current.inherit)
+            && !self.paused()
     }
 
     /// One pass of the card proposer. Returns the ids of new cards. Cards are only ever offered:
     /// at every level, `prepare` and `takeover` included, nothing here starts work.
     pub async fn card_tick(&self) -> Result<Vec<i64>> {
         // First, and whatever the model's state: this makes no model call.
-        let session = self.session_card().await.unwrap_or_else(|e| {
-            eprintln!("heron: unfinished sessions could not be looked at: {e:#}");
+        let cfg = self.cfg();
+        let session = self.session_card(cfg.clone()).await.unwrap_or_else(|_| {
+            if self.same_card_sources(&cfg) && cfg.inherit.enabled {
+                self.record_pass(SESSION_RECORD, &cfg, crate::util::now_ts(), "session_error", None, 0);
+            }
+            eprintln!("heron: could not check unfinished AI sessions");
             None
         });
         let mut ids = self.proposer_pass().await?;
-        if let Some(id) = session {
-            self.record_card_pass(crate::util::now_ts(), "suggestions_created", 1, 1 + ids.len());
-            ids.push(id);
-        }
+        ids.extend(session);
         Ok(ids)
     }
 
     /// Offer one session another AI tool left unfinished, and take down such cards that are out of date.
-    async fn session_card(&self) -> Result<Option<i64>> {
-        let cfg = self.cfg();
-        if !self.same_card_sources(&cfg) || !cfg.agent.proactive_sources.iter().any(|s| s == evidence::Source::Session.as_str()) {
+    async fn session_card(&self, cfg: std::sync::Arc<Config>) -> Result<Option<i64>> {
+        if !wants_sessions(&cfg) || !self.same_card_sources(&cfg) {
+            return Ok(None);
+        }
+        if !cfg.inherit.enabled {
+            session::retire(&self.store, &[])?;
             return Ok(None);
         }
         let read = cfg.clone();
         let found = tokio::task::spawn_blocking(move || crate::inherit::unfinished(&read)).await??;
-        if !self.same_card_sources(&cfg) || self.cfg().inherit.enabled != cfg.inherit.enabled {
+        if !self.same_card_sources(&cfg) {
             return Ok(None);
         }
         session::retire(&self.store, &found)?;
         let now = crate::util::now_ts();
-        if crate::risk_notice::blocks(&self.store) || offer::room(&self.store, &cfg, now)? == 0 {
-            return Ok(None);
-        }
-        session::next(&self.store, &cfg, &found, now)?.map(|card| self.store.add_card(&card)).transpose()
+        let (status, id) = if crate::risk_notice::blocks(&self.store) {
+            ("risk_notice_not_accepted", None)
+        } else if offer::room(&self.store, &cfg, now)? == 0 {
+            ("capped", None)
+        } else if let Some(card) = session::next(&self.store, &cfg, &found, now)? {
+            ("suggestions_created", Some(self.store.add_card(&card)?))
+        } else {
+            ("scanned_no_proposals", None)
+        };
+        self.record_pass(SESSION_RECORD, &cfg, now, status, Some(found.len()), usize::from(id.is_some()));
+        Ok(id)
     }
 
     async fn proposer_pass(&self) -> Result<Vec<i64>> {
         let cfg = self.cfg();
+        if Scope::of(&cfg.agent) == Scope::Cards && !wants_model(&cfg) {
+            return Ok(vec![]);
+        }
         let now = crate::util::now_ts();
+        let record = |status: &str, items, cards| self.record_pass(RECORD, &cfg, now, status, Some(items), cards);
         let last: i64 = self.store.kv_get(LAST).and_then(|v| v.parse().ok()).unwrap_or(0);
         let reason = if self.paused() {
             Some("paused")
@@ -92,12 +151,12 @@ impl App {
             None
         };
         if let Some(reason) = reason {
-            self.record_card_pass(now, reason, 0, 0);
+            record(reason, 0, 0);
             return Ok(vec![]);
         }
         let room = offer::room(&self.store, &cfg, now)?;
         if room == 0 {
-            self.record_card_pass(now, "capped", 0, 0);
+            record("capped", 0, 0);
             return Ok(vec![]);
         }
         let ruleset = self.store.suggestion_rules()?;
@@ -129,7 +188,7 @@ impl App {
         evidence::number(&mut items);
         if items.is_empty() || !fresh {
             advance()?;
-            self.record_card_pass(now, "no_new_evidence", items.len(), 0);
+            record("no_new_evidence", items.len(), 0);
             return Ok(vec![]);
         }
         self.store.kv_set(LAST, &now.to_string())?;
@@ -162,9 +221,9 @@ impl App {
                     advance()?;
                     code::mark_seen(&self.store, shown.into_iter(), now);
                     let _ = self.store.kv_set(FAILS, "");
-                    self.record_card_pass(now, "skipped_after_failures", items.len(), 0);
+                    record("skipped_after_failures", items.len(), 0);
                 } else {
-                    self.record_card_pass(now, if refused { "risk_notice_not_accepted" } else { "model_error" }, items.len(), 0);
+                    record(if refused { "risk_notice_not_accepted" } else { "model_error" }, items.len(), 0);
                 }
                 return Err(e);
             }
@@ -190,7 +249,7 @@ impl App {
         } else {
             "scanned_no_proposals"
         };
-        self.record_card_pass(now, status, items.len(), ids.len());
+        record(status, items.len(), ids.len());
         Ok(ids)
     }
 
@@ -232,9 +291,11 @@ impl App {
     }
 
     /// The pass record: counts and fixed words only, never titles or evidence.
-    fn record_card_pass(&self, now: i64, status: &str, items: usize, cards: usize) {
-        let record = serde_json::json!({"ts": now, "status": status, "items": items, "cards": cards});
-        let _ = self.store.kv_set(RECORD, &record.to_string());
+    fn record_pass(&self, key: &str, cfg: &Config, ts: i64, status: &str, items: Option<usize>, cards: usize) {
+        let pass = SuggestionPass { settings_revision: Self::awareness_revision(cfg), ts, status: status.into(), items, cards };
+        if self.store.kv_set(key, &serde_json::json!(pass).to_string()).is_err() {
+            eprintln!("heron: could not save the suggestion check result");
+        }
     }
 }
 

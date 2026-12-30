@@ -165,7 +165,7 @@ async function openApp(routes = {}, window = {}, setTimer = () => {}, Clock = Da
   vm.runInNewContext(script, {
     Date: Clock, FileReader: window.FileReader, structuredClone, document, fetch, URL, URLSearchParams, location: { search: '' }, window, innerHeight: 640, AbortController, TextDecoder, NodeFilter: { SHOW_TEXT: 4 },
     matchMedia: () => ({ matches: true }), Option: Element, MutationObserver: Observer, ResizeObserver: Observer,
-    confirm: () => true, alert: s => alerts.push(s), addEventListener() {}, requestAnimationFrame() {}, setTimeout: setTimer,
+    confirm: window.confirm ?? (() => true), alert: s => alerts.push(s), addEventListener() {}, requestAnimationFrame() {}, setTimeout: setTimer,
     setInterval: repeat, clearTimeout() {}, clearInterval() {},
   });
   await settle();
@@ -1128,6 +1128,78 @@ test('Clearing Awareness verifies the deletion, then reads back activity without
   assert.doesNotMatch(get('aw-journal').textContent, /old\.txt/);
   assert.match(get('aw-evidence').textContent, /0 confirmed/);
   assert.match(get('aw-status').textContent, /8 activity records.*5 memories/);
+});
+
+test('Starting or resuming memory suggestions requires a clear choice about what goes to the model', async () => {
+  for (const id of ['aw-reflect', 'aw-on', 'aw-pause']) {
+    const reflect = id !== 'aw-reflect';
+    const enabled = id !== 'aw-on';
+    const paused = id === 'aw-pause';
+    const questions = [];
+    const { get, show, sent } = await openApp({
+      'GET /awareness': awarenessReport({ reflect, enabled }, {
+        paused, reflection_enabled: reflect, background_eligible: enabled && !paused,
+      }),
+    }, { confirm: question => { questions.push(question); return false; } });
+    await show('awareness');
+    const field = get(id);
+    assert.equal(field.checked, paused);
+    assert.equal(field.disabled, false);
+    field.checked = !paused;
+    await field.onchange({ target: field });
+    assert.equal(questions.length, 1, id);
+    for (const detail of [/file/i, /folder/i, /branch/i, /memories/i, /model/i, /paid/i]) assert.match(questions[0], detail);
+    assert.equal(field.checked, paused);
+    assert.equal(sent('POST /awareness').length, 0);
+    assert.equal(sent('POST /pause').length, 0);
+  }
+});
+
+test('Changing reflection protects against a concurrent choice and can always be turned off', async () => {
+  let report = awarenessReport({ reflect: false, settings_revision: 'reviewed' }, { reflection_enabled: false });
+  const questions = [];
+  const { get, show, sent } = await openApp({
+    'GET /awareness': () => report,
+    'POST /awareness': () => {
+      const reflect = !report.reflect;
+      return report = awarenessReport({ reflect, settings_revision: reflect ? 'enabled' : 'disabled' }, { reflection_enabled: reflect });
+    },
+  }, { confirm: question => { questions.push(question); return true; } });
+  await show('awareness');
+  const field = get('aw-reflect');
+  report = awarenessReport({ reflect: false, sources: ['calendar'], settings_revision: 'new' }, { reflection_enabled: false });
+  field.checked = true;
+  await field.onchange({ target: field });
+  assert.equal(sent('POST /awareness').length, 0);
+  assert.match(get('aw-failure').textContent, /settings changed/i);
+  assert.equal(field.checked, false);
+  field.checked = true;
+  await field.onchange({ target: field });
+  assert.equal(field.checked, true);
+  field.checked = false;
+  await field.onchange({ target: field });
+  assert.deepEqual(sent('POST /awareness'), [
+    { reflect: true, expected_revision: 'new' }, { reflect: false, expected_revision: 'enabled' },
+  ]);
+  assert.equal(field.checked, false);
+  assert.equal(questions.length, 2);
+});
+
+test('An unknown reflection choice prevents turning on folder checks while still allowing a stop', async () => {
+  for (const enabled of [false, true]) {
+    const { get, show, sent } = await openApp({
+      'GET /awareness': awarenessReport({ reflect: null, enabled }),
+      'POST /awareness': awarenessReport({ enabled: false }, { background_eligible: false }),
+    });
+    await show('awareness');
+    const field = get('aw-on');
+    assert.equal(field.disabled, !enabled);
+    if (enabled) {
+      field.checked = false;
+      await field.onchange({ target: field });
+      assert.deepEqual(sent('POST /awareness'), [{ enabled: false }]);
+    }
+  }
 });
 
 test('Review Awareness during setup opens the choices without starting work', async () => {

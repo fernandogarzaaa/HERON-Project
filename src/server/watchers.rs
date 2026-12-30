@@ -2,12 +2,6 @@
 
 use super::*;
 
-fn awareness_revision(cfg: &Config) -> String {
-    let a = &cfg.agent;
-    let choices = json!([a.ambient_context, a.reflect, a.proactive, a.proactive_sources, cfg.inherit.enabled]);
-    crate::util::sha256_hex(choices.to_string().as_bytes())
-}
-
 pub(super) async fn get_awareness(State(st): super::S, Query(q): Query<HashMap<String, String>>) -> super::ApiResult {
     let cfg = st.app.cfg();
     let enabled = cfg.agent.ambient_context;
@@ -17,7 +11,7 @@ pub(super) async fn get_awareness(State(st): super::S, Query(q): Query<HashMap<S
     let evidence = tokio::task::spawn_blocking(move || store.awareness_evidence(enabled, reflection, owner)).await?;
     if q.get("evidence").is_some_and(|value| value == "true") {
         let evidence = evidence.map_err(|_| super::bad("Awareness activity is unavailable."))?;
-        return Ok(Json(json!({"enabled": enabled, "settings_revision": awareness_revision(&cfg), "evidence": evidence})));
+        return Ok(Json(json!({"enabled": enabled, "settings_revision": App::awareness_revision(&cfg), "evidence": evidence})));
     }
     let seen = if enabled && !st.app.paused() {
         let (store, ws) = (st.app.store.clone(), st.app.workspace.clone());
@@ -25,9 +19,10 @@ pub(super) async fn get_awareness(State(st): super::S, Query(q): Query<HashMap<S
     } else {
         crate::ambient::Awareness::default()
     };
+    let (cards_last_pass, sessions_last_pass) = st.app.suggestion_passes(&cfg);
     let journal: Vec<Value> = st.app.store.observations_since(0, 60)?.into_iter().filter(|(_, k, _)| k == "file").map(|(ts, _, subject)| json!({"ts": ts, "path": subject})).collect();
     Ok(Json(json!({
-        "enabled": enabled, "reflect": reflection, "settings_revision": awareness_revision(&cfg), "evidence": evidence.ok(), "proactive": cfg.agent.proactive,
+        "enabled": enabled, "reflect": reflection, "settings_revision": App::awareness_revision(&cfg), "evidence": evidence.ok(), "proactive": cfg.agent.proactive,
         "budget_used": st.app.background_budget().0, "budget_limit": st.app.background_budget().1, "demo": crate::llm::is_demo(&cfg),
         "focus": seen.focus, "active_hours": seen.active_hours, "branch": seen.branch, "journal": journal,
         "insights": st.app.store.memories_by_source("observed", 20)?, "workspace": st.app.workspace.display().to_string(),
@@ -36,7 +31,7 @@ pub(super) async fn get_awareness(State(st): super::S, Query(q): Query<HashMap<S
         "legacy_work": crate::proactive::Scope::of(&cfg.agent) == crate::proactive::Scope::LegacyWork,
         "sessions_enabled": cfg.inherit.enabled,
         "sources": cfg.agent.proactive_sources.iter().filter(|s| crate::proactive::evidence::Source::SETTINGS.contains(&s.as_str())).collect::<Vec<_>>(),
-        "cards_last_pass": st.app.store.kv_get("proactive_cards_last_pass").and_then(|v| serde_json::from_str::<Value>(&v).ok()),
+        "cards_last_pass": cards_last_pass, "sessions_last_pass": sessions_last_pass,
     })))
 }
 
@@ -62,7 +57,7 @@ pub(super) async fn set_awareness(State(st): super::S, query: Query<HashMap<Stri
     let mut stale = false;
     let saved = st.app.update_config(ConfigChange::try_edit(|cfg| {
         if let Some(expected) = b.get("expected_revision") {
-            if expected.as_str() != Some(awareness_revision(cfg).as_str()) {
+            if expected.as_str() != Some(App::awareness_revision(cfg).as_str()) {
                 stale = true;
                 anyhow::bail!("Suggestion settings changed.");
             }
@@ -112,7 +107,7 @@ pub(super) async fn browser_release(State(st): super::S) -> super::ApiResult {
     crate::browser::return_from_owner().await;
     // A pause set by an older Heron's handoff is lifted, as it was before.
     if st.app.store.kv_get("browser_handoff_paused").as_deref() == Some("1") {
-        st.app.set_paused(false);
+        st.app.try_set_paused(false).map_err(|_| super::bad("Heron could not resume."))?;
         let _ = st.app.store.kv_set("browser_handoff_paused", "0");
     }
     st.app.store.audit("", "browser_release", "", "allowed", "Heron may drive the window again");

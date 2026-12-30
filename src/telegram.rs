@@ -995,8 +995,12 @@ async fn handle_message(app: &Arc<App>, bot: &Bot, shared: &Arc<Shared>, chat: i
         return;
     }
     if lower == "/pause" {
-        app.set_paused(true);
+        let paused = app.try_set_paused(true).is_ok();
         stop_reply(app, shared).await;
+        if !paused {
+            bot.answer(chat, "I couldn't save the pause setting. Try /pause again.", &accepted).await;
+            return;
+        }
         bot.answer(chat, "Paused. I won't start anything on my own (reminders, triggers, suggestions) until you send /resume.", &accepted).await;
         return;
     }
@@ -1064,8 +1068,8 @@ async fn handle_message(app: &Arc<App>, bot: &Bot, shared: &Arc<Shared>, chat: i
             return;
         }
         "/resume" => {
-            app.set_paused(false);
-            bot.answer(chat, "Resumed.", &accepted).await;
+            let reply = if app.try_set_paused(false).is_ok() { "Resumed." } else { "I couldn't resume. Try /resume again." };
+            bot.answer(chat, reply, &accepted).await;
             return;
         }
         "/start" | "/help" => {

@@ -20,7 +20,7 @@ struct AwarenessPanel: View {
                                 await model.offers.load()
                             }
                         }))
-                        .disabled(store.awarenessBusy || stale)
+                        .disabled(store.awarenessBusy || model.offers.saving || stale)
                         .accessibilityHint("Notice file changes in the working folder and activity in saved chats.")
                         badge(status, stale: stale)
                     } else {
@@ -35,7 +35,7 @@ struct AwarenessPanel: View {
                         .accessibilityLabel("Refresh Awareness activity")
                         .disabled(store.awarenessBusy)
                 }
-                Text("When Awareness is on, \(model.agentName) records file names and change times in your working folder, plus activity times for saved chats. Reflection can send file names to the model. Suggestions from selected sources work independently of Awareness.")
+                Text("When Awareness is on, \(model.agentName) records file names and change times in your working folder, plus activity times for saved chats. If Reflection is enabled, it can resume sending file names to the model. Suggestions from selected sources work independently of Awareness.")
                     .font(HeronFont.callout).foregroundStyle(theme.ink2)
                 if let issue = store.awarenessIssue {
                     Text(issue).font(HeronFont.callout).foregroundStyle(theme.danger)
@@ -61,7 +61,7 @@ struct AwarenessPanel: View {
         .task(id: phase) {
             guard phase == .active else { return }
             while !Task.isCancelled {
-                if !confirmsClear { await store.refreshAwareness() }
+                if !confirmsClear && !model.offers.saving { await store.refreshAwareness() }
                 try? await Task.sleep(for: .seconds(30))
             }
         }

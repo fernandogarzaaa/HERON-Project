@@ -14,6 +14,7 @@ public final class OffersStore {
     public private(set) var saving = false
     private(set) var needsReload = false
     @ObservationIgnored private var revision = 0
+    @ObservationIgnored var onSave: (@MainActor () async -> Void)?
 
     public init(client: any CoreClientProtocol) { self.client = client }
 
@@ -64,6 +65,7 @@ public final class OffersStore {
             let saved = try await client.setProactivity(level: level, sources: sources, expectedRevision: settings?.settingsRevision)
             settings = saved
             error = saved.level == level && Set(saved.sources) == Set(sources) ? nil : "The saved suggestion settings differ from your choice. Review the sources."
+            await onSave?()
         } catch {
             needsReload = true
             self.error = "Could not confirm the change. \(describe(error))"
@@ -105,7 +107,9 @@ public final class OffersStore {
             let names = active.map { Self.title($0) }.formatted(.list(type: .and))
             lines.append("\(agentName) can suggest work from \(names).")
         }
-        if settings.sources.contains(.sessions), sessionsEnabled != true {
+        if active.contains(.sessions) {
+            lines.append(Self.sessionStatus(settings.lastSessionCheck))
+        } else if settings.sources.contains(.sessions) {
             lines.append(sessionsEnabled == false ? "AI sessions are selected but access is off." : "AI sessions are selected but access is unconfirmed.")
         }
         return lines.joined(separator: " ")
@@ -129,6 +133,19 @@ public final class OffersStore {
         case "model_error", "skipped_after_failures": return "The model didn't answer the last check."
         default: return nil
         }
+    }
+
+    private static func sessionStatus(_ check: ProactivitySettings.SessionCheck?) -> String {
+        guard let check else { return "No local session check recorded yet." }
+        let result = switch check.status {
+        case "suggestions_created": "Suggestion created."
+        case "scanned_no_proposals": "No new suggestions."
+        case "capped": "Suggestion limit reached."
+        case "risk_notice_not_accepted": "Review the safety notice."
+        case "session_error": "Check failed. Review AI sessions."
+        default: "Outcome unknown."
+        }
+        return "Local session check \(check.date.formatted(date: .abbreviated, time: .shortened)) · \(result)"
     }
 
     public static func title(_ source: OfferSource) -> String {

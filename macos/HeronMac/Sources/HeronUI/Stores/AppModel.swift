@@ -335,6 +335,10 @@ public final class AppModel {
             self.chat.keepSelection(among: rows)
         }
         watch.onForgotten = { [weak self] in await self?.inbox.loadSuggestions() }
+        offers.onSave = { [weak self] in
+            guard let self, settings.awarenessStatus != nil else { return }
+            await settings.refreshAwareness()
+        }
         chat.startInCopy = { [weak self] words in try await self?.copies.startIfAsked(for: words) }
         quick.excluded = { [weak self] in
             guard let watch = self?.watch else { return nil }

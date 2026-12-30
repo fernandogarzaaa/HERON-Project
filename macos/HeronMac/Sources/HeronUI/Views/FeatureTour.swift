@@ -1,3 +1,4 @@
+import Foundation
 import HeronCore
 
 enum TourGoal: Int, CaseIterable, Identifiable {
@@ -137,7 +138,10 @@ struct FeatureTour {
     private func flag(_ field: CoreSettings.Unreported) -> Bool? {
         guard let settings, !settings.unreported.contains(field) else { return nil }
         switch field {
-        case .awareness: return settings.awareness
+        case .awareness:
+            guard model.settings.awarenessIssue == nil else { return nil }
+            guard let latest = model.settings.awarenessStatus else { return settings.awareness }
+            return model.settings.awarenessIsStale(at: Date()) ? nil : latest.enabled
         case .keepWorking: return model.hasBootstrapped ? model.keepWorking.isOn : settings.keepWorking
         case .readRepliesAloud: return model.hasBootstrapped && !model.needsFirstRun ? model.settings.readRepliesAloud : settings.readRepliesAloud
         case .agentLink: return model.hasBootstrapped && !model.needsFirstRun ? model.link.isOn : settings.agentLink
@@ -268,8 +272,8 @@ struct FeatureTour {
             let offers = model.offers.error == nil ? model.offers.settings : nil
             return TourPage(
                 heading: "Get offers of work to review",
-                choice: "In Connections, turn on Bring me tasks to approve and choose sources. Unfinished AI sessions also need session discovery. Awareness separately uses recent changes in your working folder. Leave both switches off to skip these checks.",
-                boundary: "Selected details can reach your model before you approve a task and may cost money. Awareness can also help \(name) suggest memories from file names and recent activity.",
+                choice: "In Connections, choose a source to start suggestions. Use Bring me tasks to approve to pause or resume them. AI sessions also need session discovery.",
+                boundary: "Your model may charge for checks before approval. Awareness tracks folder and chat activity separately. Turning it on can resume Reflection if enabled.",
                 readings: [
                     TourReading("Bring me tasks to approve", enabled: offers?.isOn),
                     TourReading("Awareness", enabled: flag(.awareness))

@@ -1065,7 +1065,12 @@ impl App {
             // When they cannot be read, none is written, and none is lifted either: a change of
             // settings never lifts one, as the file's list is only ever added to here.
             let nevers = self.saved_nevers().unwrap_or_default();
-            new.save_changes_held(&before, &chosen, &members(&nevers))?;
+            let save = || new.save_changes_held(&before, &chosen, &members(&nevers)).map(|_| ());
+            if before.agent.ambient_context != new.agent.ambient_context {
+                self.store.save_awareness_toggle(new.agent.ambient_context, save)?;
+            } else {
+                save()?;
+            }
             // This one's own changes to the standing rules are in the file now; what else changed
             // there is taken in below.
             note_own_changes(&mut seen.allow, &before.permissions.allow, &new.permissions.allow);
@@ -1944,8 +1949,15 @@ impl App {
     }
 
     pub fn set_paused(&self, paused: bool) {
-        let _ = self.store.kv_set("paused", if paused { "1" } else { "0" });
+        if self.try_set_paused(paused).is_err() {
+            eprintln!("heron: could not save the pause setting");
+        }
+    }
+
+    pub(crate) fn try_set_paused(&self, paused: bool) -> Result<()> {
+        self.store.save_pause(paused)?;
         self.wake_idle();
+        Ok(())
     }
 
     /// Wake the scheduler, observer and page-watch loops so a new watch or an unpause is not
