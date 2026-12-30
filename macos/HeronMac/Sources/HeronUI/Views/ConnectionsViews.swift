@@ -12,7 +12,7 @@ enum SourceCopy {
     static let otherMailboxButton = "Connect another mailbox by app password…"
     static let emailHint = "Gmail and iCloud need an app-specific password, not your usual one. Create one in your account's security settings. Heron checks the sign-in before saving anything."
 
-    static let accountsIntro = "One sign-in connects both your email and your calendar for that account. Heron can only read them, and it asks for nothing else."
+    static let accountsIntro = "Signing in with Google or Microsoft gives Heron read-only access to that account’s email and calendar."
     static let accountScope = "Email and Calendar, read-only"
     static let waitingForSignIn = "Waiting for you to finish signing in…"
     static let readingAccount = "Reading your email and calendar…"
@@ -22,7 +22,7 @@ enum SourceCopy {
     static let calendarAccessDenied = "Heron can't read your calendars yet. Open System Settings › Privacy & Security › Calendars, turn Heron on, then try again."
     static let privacyCalendarsURL = "x-apple.systempreferences:com.apple.preference.security?Privacy_Calendars"
 
-    static let localMailSentence = "Reads the last 14 days of inbox mail from every account in the Mail app on this Mac, read-only. To add Outlook or another Gmail, add it in System Settings › Internet Accounts, then connect here. macOS asks first, and Mail opens if it isn't."
+    static let localMailSentence = "Syncs up to \(LocalMailPolicy.maxMessages) inbox messages from the last \(LocalMailPolicy.daysBack) days across Mail accounts. macOS asks first and may open Mail. For older mail, search by sender or subject and approve each search separately."
     static let mailAccessDenied = "Heron can't read Mail yet. Open System Settings › Privacy & Security › Automation, turn on Mail under Heron, then try again."
     static let mailHasNoAccounts = "The Mail app has no accounts yet. Add one in System Settings › Internet Accounts, then try again."
     static let mailWouldNotOpen = "Heron couldn't open Mail. Open the Mail app once, then try again."
@@ -422,6 +422,7 @@ struct LocalCalendarRow: View {
 /// "Use your Mac's Mail": one click, then the macOS Automation prompt. Mirrors the Mac Calendar row.
 struct LocalMailRow: View {
     let store: SettingsStore
+    @State private var showingHistory = false
     @Environment(\.heronTheme) private var theme
     @Environment(\.heronURLOpener) private var opener
 
@@ -455,6 +456,10 @@ struct LocalMailRow: View {
                 }
             }
             Text(SourceCopy.localMailSentence).font(HeronFont.callout).foregroundStyle(theme.ink3).fixedSize(horizontal: false, vertical: true)
+            if store.canSearchMailHistory {
+                Button("Search older mail and other mailboxes…") { showingHistory = true }
+                    .buttonStyle(HButtonStyle(.link))
+            }
             if let message = store.sourceErrors["mail_local"] {
                 Text(message).font(HeronFont.callout).foregroundStyle(theme.danger).fixedSize(horizontal: false, vertical: true)
                     .accessibilityLabel("Couldn't connect the Mac Mail. \(message)")
@@ -467,6 +472,7 @@ struct LocalMailRow: View {
             }
         }
         .padding(.horizontal, Spacing.s4).padding(.vertical, 10)
+        .sheet(isPresented: $showingHistory) { MailHistorySheet(store: store) }
         .accessibilityElement(children: .contain)
     }
 }
@@ -589,6 +595,119 @@ private struct SheetFrame<Content: View>: View {
         .overlay(RoundedRectangle(cornerRadius: Radius.sheet, style: .continuous).stroke(theme.cardBorder, lineWidth: theme.cardBorderWidth))
         .accessibilityElement(children: .contain)
         .accessibilityLabel(title)
+    }
+}
+
+private struct MailHistorySheet: View {
+    let store: SettingsStore
+    @State private var search = MailHistorySearch()
+    @Environment(\.dismiss) private var dismiss
+    @Environment(\.heronTheme) private var theme
+
+    var body: some View {
+        SheetFrame(title: "Search Mac Mail") {
+            Text("Keep Mail open. This searches senders and subjects from any date across every enabled account, including Junk and Trash where available. Heron skips bodies and attachments and sends nothing to AI.")
+                .font(HeronFont.callout).foregroundStyle(theme.ink2).fixedSize(horizontal: false, vertical: true)
+            TextField("Sender or subject", text: $search.draft)
+                .textFieldStyle(.roundedBorder).disabled(search.phase == .searching)
+                .onSubmit { search.review() }
+            switch search.phase {
+            case .editing:
+                if !search.draft.isEmpty && MailHistoryQuery(search.draft) == nil {
+                    Text("Enter a single line of up to \(MailHistoryQuery.maxLength) characters.").foregroundStyle(theme.danger)
+                }
+            case .review(let query):
+                VStack(alignment: .leading, spacing: Spacing.s2) {
+                    Text("Allow one search for").font(HeronFont.subLabel)
+                    Text(verbatim: query.text).fixedSize(horizontal: false, vertical: true)
+                    Text("Heron shows up to \(MailHistoryQuery.maxMatches) matches with their dates and mailbox names. Closing this sheet clears the results. Your inbox sync stays the same.")
+                        .font(HeronFont.callout).foregroundStyle(theme.ink2).fixedSize(horizontal: false, vertical: true)
+                }
+            case .searching:
+                HStack {
+                    ProgressView().controlSize(.small)
+                    Text("Searching Mail…")
+                }
+            case .results(let page):
+                results(page)
+            case .failed(let issue):
+                Text(explanation(issue)).foregroundStyle(theme.danger).fixedSize(horizontal: false, vertical: true)
+            }
+            HStack {
+                Button("Close") { search.close(); dismiss() }
+                    .buttonStyle(HButtonStyle(.secondary)).keyboardShortcut(.cancelAction)
+                Spacer()
+                switch search.phase {
+                case .review:
+                    Button("Back") { search.cancel() }.buttonStyle(HButtonStyle(.secondary))
+                    Button("Search once") { search.confirm(in: store) }
+                        .buttonStyle(HButtonStyle(.primary)).disabled(!store.canSearchMailHistory)
+                case .searching:
+                    Button("Stop search") { search.cancel() }.buttonStyle(HButtonStyle(.secondary))
+                default:
+                    Button("Review search") { search.review() }.buttonStyle(HButtonStyle(.primary))
+                        .disabled(MailHistoryQuery(search.draft) == nil || !store.canSearchMailHistory)
+                }
+            }
+        }
+        .onChange(of: store.canSearchMailHistory) { _, allowed in
+            if !allowed { search.close(); dismiss() }
+        }
+        .onDisappear { search.close() }
+    }
+
+    @ViewBuilder private func results(_ page: MailHistoryResults) -> some View {
+        VStack(alignment: .leading, spacing: Spacing.s1) {
+            Text("\(page.matches.count) shown · \(page.mailboxes) \(page.mailboxes == 1 ? "mailbox" : "mailboxes") checked")
+                .font(HeronFont.subLabel)
+            if page.partial {
+                Text("Partial results. \(coverage(page))").font(HeronFont.callout).foregroundStyle(theme.ink2)
+                    .fixedSize(horizontal: false, vertical: true)
+            } else if page.matches.isEmpty {
+                Text("No matches in the mailboxes Mail made available.").foregroundStyle(theme.ink2)
+            }
+        }
+        if !page.matches.isEmpty {
+            ScrollView {
+                LazyVStack(alignment: .leading, spacing: Spacing.s3) {
+                    ForEach(page.matches.indices, id: \.self) { index in
+                        let hit = page.matches[index]
+                        VStack(alignment: .leading, spacing: Spacing.s1) {
+                            Text(verbatim: hit.subject.isEmpty ? "No subject" : hit.subject)
+                                .font(HeronFont.subLabel).lineLimit(2)
+                            Text(verbatim: hit.sender).font(HeronFont.callout).lineLimit(2)
+                            HStack {
+                                Text(verbatim: "\(hit.account) · \(hit.mailbox)").lineLimit(2)
+                                Spacer()
+                                if let date = hit.received {
+                                    Text(Date(timeIntervalSince1970: TimeInterval(date)), style: .date)
+                                        .fixedSize()
+                                }
+                            }.font(HeronFont.foot).foregroundStyle(theme.ink2)
+                        }.textSelection(.enabled)
+                    }
+                }
+            }.frame(height: min(240, CGFloat(page.matches.count) * 100))
+        }
+    }
+
+    private func coverage(_ page: MailHistoryResults) -> String {
+        switch page.stop {
+        case .limit: "The match limit was reached. Try a narrower search."
+        case .timeout: "Mail ran out of time. Some mailboxes may be missing."
+        case .finished: "Mail couldn't read some accounts, mailboxes or messages."
+        }
+    }
+
+    private func explanation(_ issue: MailHistoryIssue) -> String {
+        switch issue {
+        case .denied: SourceCopy.mailAccessDenied
+        case .noAccounts: "Mail has no enabled accounts to search."
+        case .notRunning: "Open Mail, then review your search again."
+        case .disconnected: "Heron couldn't confirm the Mac Mail connection. Check it in Settings."
+        case .timeout: "Mail didn't respond in time. Try a narrower search."
+        case .unreadable: "Heron couldn't read the mailboxes. Let Mail finish loading and try again."
+        }
     }
 }
 
