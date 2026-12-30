@@ -406,9 +406,13 @@ pub(super) fn search(app: &App, cfg: &Config, kind: Source, text: &str, expr: &s
                 }
                 let mut paths = HashSet::new();
                 let mut stale = false;
-                let found = index.search_if(text, Some(&coverage.available), limit + 1, |row| {
+                let words = super::phrase::words(text);
+                let required = words.iter().map(|word| super::phrase::literal(word)).collect::<Result<Vec<_>, _>>()?;
+                let found = index.search_words_if(&words, Some(&coverage.available), limit + 1, |row| {
                     check_active()?;
-                    if paths.contains(&row.path) {
+                    if paths.contains(&row.path) || !required.iter().all(|word| {
+                        word.is_match(&row.path) || word.is_match(&row.heading) || word.is_match(&row.text)
+                    }) {
                         return Ok(false);
                     }
                     if !crate::my_files::sync::available(cfg, &index, row) {

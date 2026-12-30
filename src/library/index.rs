@@ -196,6 +196,25 @@ enum Change {
     Put(Entry, String),
 }
 
+fn path_terms(path: &str) -> String {
+    let mut terms = path.to_owned();
+    let mut previous = ' ';
+    let mut suffix = false;
+    for c in path.chars() {
+        if !c.is_alphanumeric() {
+            suffix = false;
+        } else if (c.is_uppercase() && previous.is_lowercase()) || (c.is_alphabetic() && previous.is_numeric()) {
+            terms.push(' ');
+            suffix = true;
+        }
+        if suffix {
+            terms.push(c);
+        }
+        previous = c;
+    }
+    terms
+}
+
 fn store(tx: &Connection, changes: &mut Vec<Change>) -> Result<()> {
     let mut show = tx.prepare("INSERT OR IGNORE INTO visible(id) VALUES(?)")?;
     let mut remove = tx.prepare("DELETE FROM entries WHERE path=?")?;
@@ -210,7 +229,7 @@ fn store(tx: &Connection, changes: &mut Vec<Change>) -> Result<()> {
                 add.execute(params![entry.path, entry.root, entry.stamp, entry.mode as i64])?;
                 let id = tx.last_insert_rowid();
                 name.execute(params![id, name_key(&entry.name)])?;
-                index.execute(params![id, entry.path, text])?;
+                index.execute(params![id, path_terms(&entry.path), text])?;
                 id
             }
         };

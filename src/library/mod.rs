@@ -1,6 +1,7 @@
 pub(crate) mod evidence;
 mod files;
 mod index;
+pub(crate) mod phrase;
 mod search;
 mod sources;
 

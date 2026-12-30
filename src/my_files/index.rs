@@ -387,11 +387,20 @@ impl Index {
         query: &str,
         folders: Option<&[String]>,
         limit: usize,
+        accept: impl FnMut(&Hit) -> Result<bool>,
+    ) -> Result<Vec<Hit>> {
+        self.search_words_if(&crate::memory::tokenize(query), folders, limit, accept)
+    }
+
+    pub(crate) fn search_words_if(
+        &self,
+        words: &[String],
+        folders: Option<&[String]>,
+        limit: usize,
         mut accept: impl FnMut(&Hit) -> Result<bool>,
     ) -> Result<Vec<Hit>> {
         const FIELDS: &str = "f.path, f.folder, f.name, p.number, p.place, p.heading, p.body";
         const SELECTED: &str = "(?2 IS NULL OR f.folder IN (SELECT value FROM json_each(?2)))";
-        let words = crate::memory::tokenize(query);
         if words.is_empty() || limit == 0 || folders.is_some_and(<[String]>::is_empty) {
             return Ok(vec![]);
         }

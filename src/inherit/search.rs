@@ -2,7 +2,6 @@ use super::{directive, open, redact, registry, since, Format, HistoryMatch, Hist
 use crate::config::Config;
 use crate::util::{now_ts, preview};
 use anyhow::Result;
-use regex::RegexBuilder;
 use std::cmp::Reverse;
 
 const MAX_SESSIONS: usize = MAX_FILES * 2;
@@ -15,7 +14,7 @@ pub(crate) fn search(cfg: &Config, query: &str, limit: usize) -> Result<HistoryS
         return Ok(result);
     }
     anyhow::ensure!(query.chars().take(257).count() <= 256, "History search query is too long.");
-    let pattern = RegexBuilder::new(&regex::escape(query)).case_insensitive(true).build()?;
+    let pattern = crate::library::phrase::literal(query)?;
     let now = now_ts();
     let since = since(cfg, now);
     let mut scan = registry::Scan::bounded();

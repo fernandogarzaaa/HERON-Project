@@ -9,9 +9,8 @@ use rusqlite::{params, Connection, OptionalExtension};
 use std::collections::HashSet;
 
 fn token_query(text: &str, min_prefix: usize) -> String {
-    let text: String = text.chars().filter(|c| !matches!(*c, '\u{0300}'..='\u{036f}')).collect();
-    text.split(|c: char| !c.is_alphanumeric())
-        .filter(|s| !s.is_empty())
+    super::phrase::words(text)
+        .into_iter()
         .map(|s| {
             let wildcard = if s.chars().count() >= min_prefix { "*" } else { "" };
             format!("\"{s}\"{wildcard}")
@@ -80,8 +79,8 @@ fn local(cfg: &Config, db: &Connection, scan: &Scan, text: &str, limit: usize) -
         (BY_NAME, quote(key.trim_matches(index::EDGE))),
         (BY_TERMS, terms),
     ];
-    let term = text.split(|c: char| !c.is_alphanumeric()).find(|s| !s.is_empty()).unwrap_or(text);
-    let term = regex::RegexBuilder::new(&regex::escape(term)).case_insensitive(true).build()?;
+    let words = super::phrase::words(text);
+    let term = super::phrase::literal(words.first().map_or(text, String::as_str))?;
     let mut details = db.prepare(DETAILS)?;
     let mut budget = 4 * 1024 * 1024;
     let mut inspected = HashSet::new();
