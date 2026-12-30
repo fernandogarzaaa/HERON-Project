@@ -201,10 +201,13 @@ struct FeatureTour {
             )
         case .files:
             return TourPage(
-                heading: "Ask about a folder of documents",
-                choice: "Connect just the folder you need under Your files. Ask a question and check the passage behind the answer. Remove a folder to forget its index and leave the original files in place.",
-                boundary: "The index stays on this Mac. Passages used in answers go to your model. This Mac saves a separate system profile with device and account details. It does not index files.",
-                readings: [source("documents", "Your files"), source("computer", "This Mac")],
+                heading: "Choose where to search",
+                choice: "Use Your files for specific folders. For wider coverage, turn on Search across this Mac and connected accounts in Connections. Review what each source can find and turn it off there.",
+                boundary: "This Mac saves a system profile. Mac-wide search indexes accessible files locally and includes synced mail, calendars and allowed AI sessions. Chat can send matching passages to your model.",
+                readings: [
+                    source("documents", "Your files"), source("computer", "This Mac"),
+                    TourReading("Mac-wide search", enabled: settings == nil ? nil : model.settings.library.status?.enabled)
+                ],
                 links: [.settings(.connections)]
             )
         case .apps:

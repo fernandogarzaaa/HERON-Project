@@ -184,10 +184,11 @@ impl Store {
 
 
     /// Items of a source, newest first. `undigested_only` = not yet learned from.
-    pub(crate) fn search_references(&self, expr: &str, source: &str, references: &str, limit: usize) -> Result<Vec<KnowledgeItem>> {
+    pub(crate) fn search_excerpts(&self, expr: &str, source: &str, references: Option<&str>, limit: usize) -> Result<Vec<KnowledgeItem>> {
         self.knowledge_rows(
-            "SELECT k.id, k.source, k.ref, k.title, k.body, k.ts FROM knowledge_fts f JOIN knowledge k ON k.id=f.rowid
-             WHERE knowledge_fts MATCH ?1 AND k.source=?2 AND k.ref IN (SELECT value FROM json_each(?3))
+            "SELECT k.id, k.source, k.ref, k.title, snippet(knowledge_fts, 1, '', '', '…', 24), k.ts
+             FROM knowledge_fts f JOIN knowledge k ON k.id=f.rowid
+             WHERE knowledge_fts MATCH ?1 AND k.source=?2 AND (?3 IS NULL OR k.ref IN (SELECT value FROM json_each(?3)))
              ORDER BY bm25(knowledge_fts) LIMIT ?4",
             &[&expr, &source, &references, &(limit as i64)],
         )

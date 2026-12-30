@@ -31,10 +31,84 @@ final class InheritRecoveryTests: XCTestCase {
             XCTAssertEqual(request, .sessions(all: true))
             return Data(#"{"enabled":true,"days":14,"on_limit":"ask","tools":[],"sessions":[\#(rows)]}"#.utf8)
         }
+        store.focusLibraryResult(match)
         await store.discover()
         XCTAssertEqual(store.sessions.map(\.key), ["work:21"])
         XCTAssertEqual(store.sessions.first?.title, match.title)
         XCTAssertFalse(store.showsFinished)
+        store.focusLibraryResult(nil)
+        XCTAssertTrue(store.sessions.isEmpty)
+    }
+
+    func testLibraryResultDoesNotChooseBetweenDuplicatesOrRestoreAStaleSession() async throws {
+        let page = try CoreWire.libraryResults(Data(#"""
+        {"scope_revision":"current","matches":[{"kind":"history","title":"Home","location":"Codex","excerpt":"","updated_at":2}],"issues":[],"limited":false}
+        """#.utf8))
+        let match = try XCTUnwrap(page.matches.first)
+        let duplicates = String(decoding: list, as: UTF8.self)
+            .replacingOccurrences(of: #""Work""#, with: #""Home""#)
+            .replacingOccurrences(of: #""last_activity":3"#, with: #""last_activity":2"#)
+        client.interceptInherit { request in
+            XCTAssertEqual(request, .sessions(all: true))
+            return Data(duplicates.utf8)
+        }
+        store.focusLibraryResult(match)
+        await store.load()
+        XCTAssertEqual(store.sessions.map(\.key), ["work:1", "home:1"])
+        client.interceptInherit { [list] request in
+            XCTAssertEqual(request, .sessions(all: true))
+            return Data(String(decoding: list, as: UTF8.self).replacingOccurrences(of: #""Home""#, with: #""Updated""#).utf8)
+        }
+        await store.discover()
+        XCTAssertTrue(store.sessions.isEmpty)
+        XCTAssertTrue(store.showingLibraryResult)
+        store.focusLibraryResult(nil)
+        XCTAssertEqual(store.sessions.map(\.key), ["work:1"])
+    }
+
+    func testLibraryResultHonorsARefreshFailureAndDiscoveryTurningOff() async throws {
+        let page = try CoreWire.libraryResults(Data(#"""
+        {"scope_revision":"current","matches":[{"kind":"history","title":"Home","location":"Codex","excerpt":"","updated_at":2}],"issues":[],"limited":false}
+        """#.utf8))
+        let match = try XCTUnwrap(page.matches.first)
+        client.interceptInherit { [list] _ in list }
+        await store.discover()
+        store.focusLibraryResult(match)
+        XCTAssertTrue(store.sessions.isEmpty)
+        client.interceptInherit { request in
+            XCTAssertEqual(request, .sessions(all: true))
+            throw CoreError.failed("Unavailable")
+        }
+        await store.load()
+        XCTAssertTrue(store.sessions.isEmpty)
+        XCTAssertEqual(store.error, "Unavailable")
+        client.interceptInherit { request in
+            XCTAssertEqual(request, .sessions(all: true))
+            return Data(#"{"enabled":false,"days":14,"on_limit":"ask","tools":[],"sessions":[]}"#.utf8)
+        }
+        await store.discover()
+        XCTAssertFalse(store.isOn)
+        XCTAssertFalse(store.showingLibraryResult)
+        XCTAssertTrue(store.sessions.isEmpty)
+        XCTAssertFalse(store.isAsking)
+    }
+
+    func testLibraryResultFindsAMaskedJournalTitleAndNormalizedFolderName() async throws {
+        let page = try CoreWire.libraryResults(Data(#"""
+        {"scope_revision":"current","matches":[{"kind":"history","title":"Journal","location":"Axiom · Road map","excerpt":"","updated_at":4}],"issues":[],"limited":false}
+        """#.utf8))
+        client.interceptInherit { request in
+            XCTAssertEqual(request, .sessions(all: true))
+            return Data(#"""
+            {"enabled":true,"days":14,"on_limit":"ask","tools":[],"sessions":[
+              {"key":"axiom:one","tool":"Axiom","title":"Journal one","folder":"/work/Road  map","branch":"","model":"","stop":{"why":"finished"},"last_activity":4},
+              {"key":"axiom:two","tool":"Axiom","title":"Journal two","folder":"/work/other","branch":"","model":"","stop":{"why":"finished"},"last_activity":4}
+            ]}
+            """#.utf8)
+        }
+        store.focusLibraryResult(try XCTUnwrap(page.matches.first))
+        await store.load()
+        XCTAssertEqual(store.sessions.map(\.key), ["axiom:one"])
     }
 
     func testUnavailableSourcesNeverCountAsZeroSessions() async {

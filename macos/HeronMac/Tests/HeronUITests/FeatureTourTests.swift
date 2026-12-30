@@ -196,7 +196,7 @@ final class FeatureTourTests: XCTestCase {
         let readings = TourGoal.allCases.flatMap { tour.page($0).readings }.compactMap(\.value)
         XCTAssertEqual(tour.page(.accounts).readings.first?.value, "Connected")
         XCTAssertFalse(readings.contains { $0.contains("@") || $0.contains("private-id") })
-        XCTAssertEqual(tour.page(.files).readings.map(\.value), ["Not connected", "Not connected"])
+        XCTAssertEqual(tour.page(.files).readings.map(\.value), ["Not connected", "Not connected", nil])
         XCTAssertNil(model.inherit.found)
         XCTAssertFalse(model.inherit.isAsking)
         XCTAssertFalse(model.show.isShowing)

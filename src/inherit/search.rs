@@ -51,7 +51,8 @@ pub(crate) fn search(cfg: &Config, query: &str, limit: usize) -> Result<HistoryS
         if !ids.include(source, format, &found.key, parsed.transcript.as_ref()) {
             continue;
         }
-        scan.limited |= parsed.partial;
+        let summary_only = parsed.turns.is_empty() && !parsed.summary.is_empty() && parsed.summary != found.title;
+        scan.limited |= parsed.partial || summary_only;
         let folder = found.folder.rsplit(['/', '\\']).find(|s| !s.is_empty()).unwrap_or("");
         let folder = preview(&redact::text(folder), 100);
         let tool = preview(&redact::text(&found.tool), 100);

@@ -107,7 +107,7 @@ struct LibraryDetails: View {
 
 struct LibraryResultsView: View {
     let page: LibraryResults
-    let openSessions: () -> Void
+    let openSessions: ((LibraryMatch?) -> Void)?
     @Environment(\.heronTheme) private var theme
 
     var body: some View {
@@ -139,7 +139,7 @@ struct LibraryResultsView: View {
 
 struct LibraryResultRow: View {
     let match: LibraryMatch
-    let openSessions: () -> Void
+    let openSessions: ((LibraryMatch?) -> Void)?
     @Environment(\.heronTheme) private var theme
     @State private var copied = false
 
@@ -171,7 +171,9 @@ struct LibraryResultRow: View {
                     }
                     Spacer(minLength: Spacing.s1)
                     if match.kind == .history {
-                        Button("Open AI sessions", action: openSessions).buttonStyle(HButtonStyle(.link))
+                        Button("Show in AI sessions") { openSessions?(match) }
+                            .buttonStyle(HButtonStyle(.link)).disabled(openSessions == nil)
+                            .accessibilityLabel(Text(verbatim: "Show \(match.title) in AI sessions"))
                     }
                     if !match.location.isEmpty {
                         Button {

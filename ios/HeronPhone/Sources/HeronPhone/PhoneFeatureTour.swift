@@ -216,9 +216,9 @@ struct PhoneFeatureTour {
                         destinations: [])
         case .search:
             return Step(title: "Find a file on my Mac", symbol: "doc.text.magnifyingglass", status: mac,
-                        benefit: "Ask about documents in folders you choose on your Mac and review the source passages.",
-                        data: "The read-only index stays on your Mac. Selected passages can go to your model. This gives the iPhone no extra access to browse files.",
-                        choice: "Go to Settings, then Connections on your Mac. Use Your files to add or remove folders. This Mac saves a separate system profile.",
+                        benefit: "Find work in folders you choose. Your Mac can also search local files, synced mail, calendars and allowed AI sessions.",
+                        data: "The read-only index stays on your Mac. Chat can send passages to your model. Your iPhone gets no extra access to browse files.",
+                        choice: "On your Mac, open Settings, then Connections. Manage Your files or switch Search across this Mac and connected accounts on or off. This Mac saves a separate system profile.",
                         destinations: [])
         case .sessions:
             return Step(title: "Continue an earlier AI session", symbol: "rectangle.stack", status: mac,

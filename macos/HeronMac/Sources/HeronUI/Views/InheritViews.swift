@@ -32,9 +32,9 @@ struct InheritView: View {
                     Text(summary.line).font(HeronFont.callout).foregroundStyle(theme.ink).fixedSize(horizontal: false, vertical: true)
                 }
                 if store.isOn, store.discovered != nil {
-                    sources
+                    if !store.showingLibraryResult { sources }
                     sessions
-                    cloud
+                    if !store.showingLibraryResult { cloud }
                 } else if store.isOn, store.error == nil {
                     ProgressView("Looking for sessions")
                 }
@@ -46,6 +46,7 @@ struct InheritView: View {
             await model.teams.load()
             if model.settings.settings == nil { await model.settings.load() }
         }
+        .onDisappear { store.focusLibraryResult(nil) }
         .sheet(isPresented: Bindable(store).isAsking) {
             InheritConsentView(onCancel: { store.isAsking = false }, onContinue: { Task { await store.confirm() } })
         }
@@ -139,8 +140,16 @@ struct InheritView: View {
     private var sessions: some View {
         let all = store.sessions
         return VStack(alignment: .leading, spacing: Spacing.s2) {
-            SectionLabel(store.showsFinished ? "Recent sessions" : "Unfinished sessions")
-            HCheckbox(isOn: Binding(get: { store.showsFinished }, set: { shows in Task { await store.setShowsFinished(shows) } }), label: "Show finished sessions too")
+            if store.showingLibraryResult {
+                HStack {
+                    SectionLabel(all.count > 1 ? "Possible matches from search" : "Session from search")
+                    Spacer()
+                    Button("Back to session list") { store.focusLibraryResult(nil) }.buttonStyle(HButtonStyle(.link))
+                }
+            } else {
+                SectionLabel(store.showsFinished ? "Recent sessions" : "Unfinished sessions")
+                HCheckbox(isOn: Binding(get: { store.showsFinished }, set: { shows in Task { await store.setShowsFinished(shows) } }), label: "Show finished sessions too")
+            }
             if all.isEmpty {
                 Text(store.emptySessionsLine).foregroundStyle(theme.ink2)
             } else {

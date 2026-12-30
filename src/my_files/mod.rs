@@ -35,32 +35,45 @@ const PER_FILE: usize = 3;
 /// What a search or a read gives the agent: its passages, each with a mark this conversation can cite.
 pub fn search(store: &Store, cfg: &Config, session: &str, query: &str, limit: usize) -> Result<Option<String>> {
     let Some(mut index) = Index::existing(&cfg.home)? else { return Ok(None) };
-    let mut found = index.search(query, limit * 6)?;
     // A passage is used only while its file still says it. One more look is enough: what changed is
     // now read, and what is gone has been dropped.
-    for _ in 0..2 {
-        if !sync::refresh(store, cfg, &mut index, found.iter().map(|h| h.path.as_str()))? {
-            break;
-        }
-        found = index.search(query, limit * 6)?;
-    }
-    let mut kept: Vec<index::Hit> = vec![];
-    let mut spare = vec![];
-    for hit in found {
-        if kept.len() == limit {
-            break;
-        }
-        if !sync::available(cfg, &index, &hit) {
+    let mut offline = std::collections::HashSet::new();
+    let mut refreshes = 0;
+    loop {
+        let mut counts = std::collections::HashMap::<String, usize>::new();
+        let mut stale = std::collections::HashSet::new();
+        let mut spare = vec![];
+        let mut kept = index.search_if(query, Some(&cfg.sources.folders), limit, |hit| {
+            let full = counts.get(&hit.path).copied().unwrap_or(0) >= PER_FILE;
+            if offline.contains(&hit.folder) || stale.contains(&hit.path) || (full && spare.len() == limit) {
+                return Ok(false);
+            }
+            if !sync::available(cfg, &index, hit) {
+                let root = std::path::Path::new(&hit.folder);
+                if !dunce::canonicalize(root).is_ok_and(|real| real.is_dir() && index.is_target(root, &real).unwrap_or(false)) {
+                    offline.insert(hit.folder.clone());
+                } else if stale.len() < limit.saturating_mul(6) {
+                    stale.insert(hit.path.clone());
+                }
+                return Ok(false);
+            }
+            if full {
+                spare.push(hit.clone());
+                return Ok(false);
+            }
+            *counts.entry(hit.path.clone()).or_default() += 1;
+            Ok(true)
+        })?;
+        if refreshes < 2 && !stale.is_empty() && sync::refresh(store, cfg, &mut index, stale.iter().map(String::as_str))? {
+            refreshes += 1;
             continue;
         }
-        if kept.iter().filter(|h| h.path == hit.path).count() < PER_FILE { kept.push(hit) } else { spare.push(hit) }
+        kept.extend(spare.into_iter().take(limit - kept.len()));
+        if kept.is_empty() {
+            return Ok(None);
+        }
+        return Ok(Some(show(&mut index, session, &kept)?));
     }
-    kept.extend(spare);
-    kept.truncate(limit);
-    if kept.is_empty() {
-        return Ok(None);
-    }
-    Ok(Some(show(&mut index, session, &kept)?))
 }
 
 fn show(index: &mut Index, session: &str, hits: &[index::Hit]) -> Result<String> {

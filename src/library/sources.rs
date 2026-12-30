@@ -267,7 +267,7 @@ pub(super) fn status(app: &App, cfg: &Config) -> Vec<Status> {
             "AI sessions",
             "ready",
             None,
-            "Looks for matching local conversations within your AI session settings when you search.",
+            "Searches visible messages, titles, tools and project names within your AI session settings. Internal summaries are excluded.",
         )
     } else {
         Status::new("history", "AI sessions", "off", None, "Review AI sessions before including them.")
@@ -326,23 +326,28 @@ fn synced(app: &App, cfg: &Config, kind: Source, expr: &str, limit: usize) -> Re
         let Some(grant) = saved.grants.get(source) else {
             continue;
         };
-        let rows = match &grant.references {
-            Some(references) => app.store.search_references(expr, source, references, limit + 1)?,
-            None => app.store.search_knowledge(expr, Some(source), limit + 1)?,
+        let rows = app.store.search_excerpts(expr, source, grant.references.as_deref(), limit + 1)?;
+        let base = base_of(source);
+        let service = match base {
+            "mail_local" => "Mac Mail",
+            "calendar_local" => "Mac Calendar",
+            "google_email" | "google_calendar" => "Google",
+            "microsoft_email" | "microsoft_calendar" => "Microsoft",
+            _ => name,
+        };
+        let accounts = saved.grants.keys().filter(|key| base_of(key) == base);
+        let location = if accounts.clone().nth(1).is_some() {
+            let number = accounts.take_while(|key| *key < source).count() + 1;
+            format!("{service} · Account {number}")
+        } else {
+            service.to_owned()
         };
         for row in rows {
             check_active()?;
-            let location = match base_of(&row.source) {
-                "mail_local" => "Mac Mail",
-                "calendar_local" => "Mac Calendar",
-                "google_email" | "google_calendar" => "Google",
-                "microsoft_email" | "microsoft_calendar" => "Microsoft",
-                _ => name,
-            };
             result.matches.push(Hit {
                 kind: id,
                 title: clean_preview(&row.title, 180),
-                location: location.into(),
+                location: location.clone(),
                 excerpt: clean_preview(&row.body, 400),
                 updated_at: Some(row.ts),
             });
@@ -381,31 +386,27 @@ pub(super) fn search(app: &App, cfg: &Config, kind: Source, text: &str, expr: &s
                     page.issues.push(issue.into());
                     page.limited = true;
                 }
-                let cap = (limit + 1) * 4;
-                let found = index.search(text, cap)?;
-                page.limited |= found.len() == cap;
                 let mut paths = HashSet::new();
                 let mut stale = false;
-                for row in found {
+                let found = index.search_if(text, Some(&cfg.sources.folders), limit + 1, |row| {
                     check_active()?;
-                    if !cfg.sources.folders.contains(&row.folder) || paths.contains(&row.path) {
-                        continue;
+                    if paths.contains(&row.path) {
+                        return Ok(false);
                     }
-                    if crate::my_files::sync::available(cfg, &index, &row) {
-                        paths.insert(row.path.clone());
-                        page.matches.push(Hit {
-                            kind: "document",
-                            title: clean_preview(&row.label(), 180),
-                            location: row.path,
-                            excerpt: clean_preview(&row.text, 400),
-                            updated_at: None,
-                        });
-                        if page.matches.len() > limit {
-                            break;
-                        }
-                    } else {
+                    if !crate::my_files::sync::available(cfg, &index, row) {
                         stale = true;
+                        return Ok(false);
                     }
+                    Ok(paths.insert(row.path.clone()))
+                })?;
+                for row in found {
+                    page.matches.push(Hit {
+                        kind: "document",
+                        title: clean_preview(&row.label(), 180),
+                        location: row.path,
+                        excerpt: clean_preview(&row.text, 400),
+                        updated_at: None,
+                    });
                 }
                 if stale {
                     page.limited = true;
@@ -430,7 +431,7 @@ pub(super) fn history(cfg: &Config, text: &str, limit: usize) -> Result<Page> {
     page.limited = found.limited || found.total > limit;
     if found.limited {
         page.issues
-            .push("Some AI sessions were outside the search limits or could not be read.".into());
+            .push("Some AI sessions couldn’t be searched in full. Search skips internal summaries, unreadable content and material outside the search limits.".into());
     }
     for row in found.matches {
         let location = if row.folder.is_empty() {

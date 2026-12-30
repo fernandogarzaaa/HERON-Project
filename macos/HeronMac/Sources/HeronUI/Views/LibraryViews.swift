@@ -35,6 +35,7 @@ struct LibrarySection: View {
         let sessions: Bool?
         let sessionDays: Int?
         let apps: [AppAccess]
+        let appRevision: Int
         let paused: Bool
         let changingApps: Bool
         let locked: Bool
@@ -48,15 +49,19 @@ struct LibrarySection: View {
                 AccountAccess(id: provider.provider.accountKey(account.id), connected: account.connected, needsSignIn: account.needsSignIn)
             }
         }
-        let apps = model.plugins.connected.map { AppAccess(id: $0.id, state: $0.state, lookups: $0.lookups, changed: $0.changed) }
+        let apps = model.plugins.apps.filter(\.isAdded).map { AppAccess(id: $0.id, state: $0.state, lookups: $0.lookups, changed: $0.changed) }
         let access = Access(connections: settings.settings?.connections, accounts: accounts,
                             changing: settings.busySources, grants: settings.grants, exclusions: settings.nevers,
                             mode: settings.settings?.mode, unrestricted: settings.settings?.unrestricted,
                             calendarDenied: settings.localCalendarDenied, mailProblem: settings.localMailProblem,
                             sessions: model.inherit.found?.enabled, sessionDays: model.inherit.found?.days, apps: apps,
+                            appRevision: model.plugins.accessRevision,
                             paused: model.paused, changingApps: model.plugins.isWorking, locked: sessionLocked || model.link.isLocked || scenePhase == .background)
         let poll = !access.locked && scenePhase == .active && store.status?.state == .scanning
-        LibraryPanel(store: store, agentName: model.agentName, openSessions: {
+        let canReveal = !access.locked && !model.practice.isActive && !model.inherit.busy
+        LibraryPanel(store: store, agentName: model.agentName, canRevealSession: canReveal, openSessions: { match in
+            guard !access.locked, !model.practice.isActive, match == nil || !model.inherit.busy else { return }
+            model.inherit.focusLibraryResult(match)
             SettingsMainAction.sessions.perform(on: model) { openWindow(id: $0) }
         }, draft: { text in
             guard model.prepareLibraryDraft(text) else { return false }
@@ -103,15 +108,18 @@ struct LibrarySection: View {
 struct LibraryPanel: View {
     @Bindable var store: LibraryStore
     let agentName: String
-    let openSessions: () -> Void
+    let canRevealSession: Bool
+    let openSessions: (LibraryMatch?) -> Void
     let draft: @MainActor (String) -> Bool
     @Environment(\.heronTheme) private var theme
     @State private var expanded: Bool
 
-    init(store: LibraryStore, expanded: Bool = false, agentName: String = "Heron", openSessions: @escaping () -> Void = {},
+    init(store: LibraryStore, expanded: Bool = false, agentName: String = "Heron", canRevealSession: Bool = true,
+         openSessions: @escaping (LibraryMatch?) -> Void = { _ in },
          draft: @escaping @MainActor (String) -> Bool = { _ in false }) {
         self.store = store
         self.agentName = agentName
+        self.canRevealSession = canRevealSession
         self.openSessions = openSessions
         self.draft = draft
         _expanded = State(initialValue: expanded)
@@ -162,7 +170,7 @@ struct LibraryPanel: View {
                     }
                     RowDivider()
                     DisclosureGroup(isExpanded: $expanded) {
-                        LibraryDetails(status: status, store: store, agentName: agentName, openSessions: openSessions, draft: draft)
+                        LibraryDetails(status: status, store: store, agentName: agentName, openSessions: { openSessions(nil) }, draft: draft)
                             .padding(.top, Spacing.s3)
                     } label: {
                         Text(status.enabled ? "Coverage and sources" : "Sources and access")
@@ -296,7 +304,7 @@ struct LibraryPanel: View {
             Text("Heron couldn’t finish this search. Try again or check the source below.")
                 .font(HeronFont.callout).foregroundStyle(theme.danger)
         case let .found(page):
-            LibraryResultsView(page: page, openSessions: openSessions)
+            LibraryResultsView(page: page, openSessions: canRevealSession ? openSessions : nil)
         }
     }
 }

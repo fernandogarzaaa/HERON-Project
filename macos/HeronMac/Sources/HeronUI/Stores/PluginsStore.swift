@@ -75,6 +75,8 @@ public final class PluginsStore {
     @ObservationIgnored private var listRequest = 0
     @ObservationIgnored private var locked = false
     @ObservationIgnored private var waiting: Task<Void, Never>?
+    @ObservationIgnored private weak var directoryOwner: PluginsStore?
+    private(set) var accessRevision = 0
 
     let appsOnly: Bool
 
@@ -87,7 +89,19 @@ public final class PluginsStore {
     // MARK: The page
 
     func connectionsDirectory() -> PluginsStore {
-        PluginsStore(client: client, appsOnly: true, open: open)
+        let directory = PluginsStore(client: client, appsOnly: true, open: open)
+        directory.directoryOwner = self
+        return directory
+    }
+
+    func directoryDismissed() {
+        accessRevision &+= 1
+    }
+
+    private func accessChanged() async {
+        let owner = directoryOwner ?? self
+        owner.accessRevision &+= 1
+        if owner !== self && owner.loadState == .loaded { await owner.load() }
     }
 
     static func matches(_ app: AppCard, words: [String]) -> Bool {
@@ -198,12 +212,13 @@ public final class PluginsStore {
     }
 
     /// Run one request for the step on screen. What fails is said in that step.
-    private func work(_ body: @MainActor (_ isCurrent: @MainActor () -> Bool) async throws -> Void) async {
+    private func work(changesAccess: Bool = false, _ body: @MainActor (_ isCurrent: @MainActor () -> Bool) async throws -> Void) async {
         guard !locked, !isWorking else { return }
         let mine = turn
         isWorking = true
         error = nil
         do { try await body { self.turn == mine } } catch { if turn == mine { self.error = describe(error) } }
+        if changesAccess { await accessChanged() }
         if turn == mine { isWorking = false } else if step == nil, loadState != .idle {
             // The sheet was closed before the answer came. What it changed still shows on the page.
             await load()
@@ -223,7 +238,7 @@ public final class PluginsStore {
     }
 
     public func connect(_ target: AppTarget, key: String = "", clientID: String = "", signInAt: String = "") async {
-        await work { isCurrent in
+        await work(changesAccess: true) { isCurrent in
             let custom = target.id.isEmpty
             let answer = try await client.plugins(.connect(id: target.id, name: custom ? target.name : "", url: custom ? target.url : "",
                                                            key: key.trimmingCharacters(in: .whitespacesAndNewlines),
@@ -285,6 +300,7 @@ public final class PluginsStore {
             let now: AppSignIn
             do {
                 now = try await client.plugins(.signIn(attempt: attempt), as: AppSignIn.self)
+                if now.status == "connected" { await accessChanged() }
                 failures = 0
             } catch {
                 guard turn == mine, !Task.isCancelled else { return }
@@ -361,7 +377,7 @@ public final class PluginsStore {
 
     /// Change one setting of the app on screen, then show it as the core now has it.
     private func change(_ id: String, _ request: PluginsRequest) async {
-        await work { isCurrent in
+        await work(changesAccess: true) { isCurrent in
             do {
                 _ = try await client.plugins(request)
             } catch {
@@ -413,7 +429,7 @@ public final class PluginsStore {
     }
 
     public func disconnect(_ id: String) async {
-        await work { isCurrent in
+        await work(changesAccess: true) { isCurrent in
             _ = try await client.plugins(.disconnect(id))
             if isCurrent() { close() }
         }

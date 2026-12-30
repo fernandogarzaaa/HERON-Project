@@ -20,6 +20,7 @@ struct AppConnections: View {
                 .accessibilityLabel("Browse and manage connected apps")
         }
         .sheet(isPresented: $presented, onDismiss: {
+            model.plugins.directoryDismissed()
             if model.selection == .plugins { Task { await model.plugins.refreshVisible() } }
         }) {
             AppDirectory(owner: model.plugins)

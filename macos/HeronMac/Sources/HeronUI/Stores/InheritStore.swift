@@ -16,6 +16,37 @@ public final class InheritStore {
     public var isAsking = false
     /// Sessions that ended normally are listed too.
     public private(set) var showsFinished = false
+
+    private struct LibrarySelection {
+        let title: String
+        let location: String
+        let lastActivity: Int
+
+        func matches(_ session: InheritedSession) -> Bool {
+            guard session.lastActivity == lastActivity else { return false }
+            let journal = title == "Journal" && session.key.hasPrefix("axiom:") && session.title.hasPrefix("Journal ")
+            guard session.title == title || journal else { return false }
+            let folder = session.folder.split(whereSeparator: { $0 == "/" || $0 == "\\" }).last.map(String.init) ?? ""
+            let place = [session.tool, folder].map { field in
+                let line = field.split(whereSeparator: \.isWhitespace).joined(separator: " ")
+                return line.unicodeScalars.count > 100 ? String(line.unicodeScalars.prefix(100)) + "…" : line
+            }
+            return place.filter { !$0.isEmpty }.joined(separator: " · ") == location
+        }
+    }
+
+    private var librarySelection: LibrarySelection?
+    var showingLibraryResult: Bool { librarySelection != nil }
+
+    func focusLibraryResult(_ match: LibraryMatch?) {
+        guard let match, match.kind == .history, let date = match.updatedAt else {
+            librarySelection = nil
+            return
+        }
+        revision += 1
+        complete = false
+        librarySelection = LibrarySelection(title: match.title, location: match.location, lastActivity: date)
+    }
     /// The session being continued. One at a time.
     public private(set) var continuing: String?
     /// Every recent session, used for per-source counts and import. Nil until discover has answered.
@@ -48,6 +79,7 @@ public final class InheritStore {
     }
 
     var emptySessionsLine: String {
+        if showingLibraryResult { return "This session changed or is no longer available. Search again to see current matches." }
         guard !readableTools.isEmpty, let days = found?.days else { return "Session counts are unavailable." }
         let kind = showsFinished ? "sessions" : "unfinished sessions"
         return "No \(kind) found in readable sources in the last \(days) days."
@@ -58,6 +90,7 @@ public final class InheritStore {
 
     public var sessions: [InheritedSession] {
         guard let found, found.enabled else { return [] }
+        if let librarySelection { return complete ? found.sessions.filter(librarySelection.matches) : [] }
         if showsFinished { return found.sessions }
         return found.sessions.filter { ["limited", "interrupted", "failed"].contains($0.stop.why) }
     }
@@ -99,7 +132,7 @@ public final class InheritStore {
     public func load() async {
         guard !busy else { return }
         // Settings also calls load. Once the sessions page starts discovery, keep its full list.
-        await refresh(all: loadState != .idle)
+        await refresh(all: showingLibraryResult || loadState != .idle)
     }
 
     public func discover() async {
@@ -117,6 +150,7 @@ public final class InheritStore {
             if !list.enabled {
                 list.sessions = []
                 summary = nil
+                librarySelection = nil
             }
             found = list
             complete = all
@@ -124,6 +158,7 @@ public final class InheritStore {
             error = problem
         } catch {
             guard request == revision else { return }
+            if showingLibraryResult { complete = false }
             let reason = problem ?? describe(error)
             self.error = reason
             if found == nil { loadState = .failed(reason) }
@@ -159,6 +194,7 @@ public final class InheritStore {
             found?.sessions = []
             complete = false
             summary = nil
+            librarySelection = nil
         }
         if let onLimit { found?.onLimit = onLimit }
         await refresh()

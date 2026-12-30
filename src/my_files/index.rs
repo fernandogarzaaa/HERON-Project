@@ -379,34 +379,60 @@ impl Index {
 
     /// The best passages for a question, best first.
     pub fn search(&self, query: &str, limit: usize) -> Result<Vec<Hit>> {
+        self.search_if(query, None, limit, |_| Ok(true))
+    }
+
+    pub(crate) fn search_if(
+        &self,
+        query: &str,
+        folders: Option<&[String]>,
+        limit: usize,
+        mut accept: impl FnMut(&Hit) -> Result<bool>,
+    ) -> Result<Vec<Hit>> {
         const FIELDS: &str = "f.path, f.folder, f.name, p.number, p.place, p.heading, p.body";
+        const SELECTED: &str = "(?2 IS NULL OR f.folder IN (SELECT value FROM json_each(?2)))";
         let words = crate::memory::tokenize(query);
-        if words.is_empty() {
+        if words.is_empty() || limit == 0 || folders.is_some_and(<[String]>::is_empty) {
             return Ok(vec![]);
         }
+        let selected = folders.map(serde_json::to_string).transpose()?;
+        let mut found = vec![];
+        let mut collect = |mut cursor: rusqlite::Rows<'_>| -> Result<usize> {
+            while let Some(row) = cursor.next()? {
+                let candidate = hit(row)?;
+                if accept(&candidate)? {
+                    found.push(candidate);
+                    if found.len() == limit {
+                        break;
+                    }
+                }
+            }
+            Ok(found.len())
+        };
         let any = words.iter().map(|w| format!("\"{}\"", w.replace('"', ""))).collect::<Vec<_>>().join(" OR ");
         let sql = format!(
-            "SELECT {FIELDS} FROM passages_fts x JOIN passages p ON p.id=x.rowid JOIN files f ON f.id=p.file
-             WHERE passages_fts MATCH ?1 ORDER BY bm25(passages_fts, 4.0, 2.0, 1.0) LIMIT ?2"
+            "SELECT {FIELDS} FROM passages_fts x CROSS JOIN passages p ON p.id=x.rowid CROSS JOIN files f ON f.id=p.file
+             WHERE passages_fts MATCH ?1 AND {SELECTED} AND rank MATCH 'bm25(4.0, 2.0, 1.0)' ORDER BY rank"
         );
         let mut st = self.db.prepare(&sql)?;
-        let found: Vec<Hit> = st.query_map(params![any, limit as i64], hit)?.collect::<rusqlite::Result<_>>()?;
-        if !found.is_empty() {
+        if collect(st.query(params![any, selected])?)? > 0 {
             return Ok(found);
         }
         // Chinese, Japanese and Thai are written without spaces, so the index holds whole clauses as
         // one word. A part of a word is found this way too.
         let sql = format!(
             "SELECT {FIELDS} FROM passages p JOIN files f ON f.id=p.file
-             WHERE instr(lower(p.body), ?1) > 0 OR instr(lower(p.name), ?1) > 0 LIMIT ?2"
+             WHERE {SELECTED} AND (instr(lower(p.body), ?1) > 0 OR instr(lower(p.name), ?1) > 0)
+             AND NOT EXISTS (SELECT 1 FROM json_each(?3) WHERE instr(lower(p.body), value) > 0 OR instr(lower(p.name), value) > 0)"
         );
         let mut st = self.db.prepare(&sql)?;
-        let mut found: Vec<Hit> = vec![];
+        let mut earlier = vec![];
         for word in words.iter().filter(|w| w.chars().count() >= if w.is_ascii() { 4 } else { 2 }).take(6) {
-            let more: Vec<Hit> = st.query_map(params![word, limit as i64], hit)?.collect::<rusqlite::Result<_>>()?;
-            found.extend(more.into_iter().filter(|h| !found.contains(h)).collect::<Vec<_>>());
+            if collect(st.query(params![word, selected, serde_json::to_string(&earlier)?])?)? == limit {
+                break;
+            }
+            earlier.push(word);
         }
-        found.truncate(limit);
         Ok(found)
     }
 
