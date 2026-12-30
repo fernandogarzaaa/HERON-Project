@@ -47,15 +47,22 @@ public final class LooksStore {
     /// A failure keeps the looks known so far: they are not worth a message of their own.
     public func load() async {
         guard !creatorBusy else { refreshPending = true; return }
+        _ = await reload()
+    }
+
+    private func reload() async -> Bool {
         revision += 1
         let request = revision
-        guard let data = try? await client.office(.looks), let answer = try? JSONDecoder().decode(AgentLooks.self, from: data) else { return }
+        guard let data = try? await client.office(.looks), request == revision,
+              let answer = try? JSONDecoder().decode(AgentLooks.self, from: data) else { return false }
         // A look being saved is newer than what the core just said.
-        if request == revision, answer.looks != rows { rows = answer.looks }
+        if answer.looks != rows { rows = answer.looks }
+        return true
     }
 
 
-    func saveCreator(agent: String, expected: AgentLook, next: AgentLook?) async -> CreatorSave {
+    func saveCreator(agent: String, expected: AgentLook, next: AgentLook?,
+                     refresh: (@MainActor () async -> Void)? = nil) async -> CreatorSave {
         guard !creatorBusy else { return .failed("Another look is saving. Try again in a moment.") }
         creatorBusy = true
         revision += 1
@@ -66,6 +73,21 @@ public final class LooksStore {
                 Task { await load() }
             }
         }
+        let result = await replaceCreator(agent: agent, expected: expected, next: next)
+        guard let refresh else { return result }
+        await refresh()
+        if case .failed = result { return result }
+        for _ in 0..<2 {
+            refreshPending = false
+            guard await reload() else {
+                return .failed("Couldn’t check the saved look. Check the connection and try again.")
+            }
+            if !refreshPending { return result.checked(against: look(of: agent)) }
+        }
+        return .failed("The saved look keeps changing. Review it and try again.")
+    }
+
+    private func replaceCreator(agent: String, expected: AgentLook, next: AgentLook?) async -> CreatorSave {
         do {
             let data = try await client.office(.looks)
             let current = try JSONDecoder().decode(AgentLooks.self, from: data)

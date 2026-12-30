@@ -106,8 +106,9 @@ public struct LookStudio: View {
             preview(next)
         }
         .onDisappear { draft.cancel() }
-        .confirmationDialog("Replace this look with the original? This also discards the draft.", isPresented: $draft.confirmingRestore, titleVisibility: .visible) {
-            Button("Restore original", role: .destructive) { commit(nil) }
+        .confirmationDialog("Replace this look with the original? This also discards the draft.",
+                            isPresented: $draft.confirmingRestore, titleVisibility: .visible, presenting: draft.restoreTarget) { expected in
+            Button("Restore original", role: .destructive) { commit(nil, expected: expected) }
             Button("Cancel", role: .cancel) {}
         }
     }
@@ -145,7 +146,7 @@ public struct LookStudio: View {
                 Button("Revert") { draft.resolve(keepDraft: false); message = "" }
                     .buttonStyle(.bordered).disabled(!draft.dirty && draft.question == nil)
                 if !type.isAccessibilitySize { Spacer(minLength: 4) }
-                Button(saving ? "Saving…" : "Save look") { commit(look) }
+                Button(saving ? "Saving…" : "Save look") { commit(look, expected: draft.saved) }
                     .buttonStyle(.borderedProminent).disabled(!draft.dirty || draft.question != nil)
             }.controlSize(.large)
         }
@@ -334,13 +335,12 @@ public struct LookStudio: View {
         }
     }
 
-    private func commit(_ next: AgentLook?) {
-        guard !saving, !draft.conflict, draft.question == nil else { return }
+    private func commit(_ next: AgentLook?, expected: AgentLook) {
+        guard !saving, !draft.conflict, draft.question == nil, draft.saved == expected else { return }
         if let next, !next.isCreatorLook {
             message = "Choose a supported value for each part of this character."
             return
         }
-        let expected = draft.saved
         draft.beginSave()
         message = ""
         Task {

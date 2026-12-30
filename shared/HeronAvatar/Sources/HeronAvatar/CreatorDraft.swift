@@ -73,7 +73,7 @@ struct CreatorDraft {
     private(set) var saved: AgentLook
     private(set) var look: AgentLook
     private(set) var conflict = false
-    var confirmingRestore = false
+    private(set) var restoreTarget: AgentLook?
     private(set) var question: UUID?
     private struct PendingSave {
         var latest: AgentLook?
@@ -84,6 +84,10 @@ struct CreatorDraft {
 
     var dirty: Bool { look != saved }
     var saving: Bool { pending != nil }
+    var confirmingRestore: Bool {
+        get { restoreTarget != nil }
+        set { restoreTarget = newValue ? saved : nil }
+    }
 
     mutating func beginSave() { pending = PendingSave() }
 
@@ -116,6 +120,7 @@ struct CreatorDraft {
             return
         }
         guard incoming != saved else { return }
+        restoreTarget = nil
         let keep = dirty && incoming != look
         saved = incoming
         conflict = keep
