@@ -79,6 +79,7 @@ pub fn read(path: &Path) -> Result<Option<Parsed>> {
     let run = super::read::json_file(Path::new(&format!("{}.json", name.strip_suffix(".messages.json").unwrap_or(&name))))?;
     let mut out = Parsed {
         id: s(&run, "session_id").into(),
+        transcript: dunce::canonicalize(path).ok(),
         title: s(&run["metadata"], "title").trim().into(),
         cwd: s(&run, "cwd").into(),
         branch: s(&run["metadata"]["git"], "branch").into(),

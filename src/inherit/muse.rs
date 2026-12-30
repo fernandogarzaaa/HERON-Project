@@ -73,7 +73,11 @@ pub fn read(path: &Path) -> Result<Option<Parsed>> {
     if path.components().any(|c| c.as_os_str() == "subagent") {
         return Ok(None);
     }
-    let mut out = Parsed { id: path.parent().and_then(|p| p.file_name()).map(|n| n.to_string_lossy().into_owned()).unwrap_or_default(), ..Default::default() };
+    let mut out = Parsed {
+        id: path.parent().and_then(|p| p.file_name()).map(|n| n.to_string_lossy().into_owned()).unwrap_or_default(),
+        transcript: dunce::canonicalize(path).ok(),
+        ..Default::default()
+    };
     let mut lines = read::lines(path)?;
     while let Some(r) = lines.next()? {
         if s(&r, "record_type") == "retained_frame" || r.get("children").is_some() {

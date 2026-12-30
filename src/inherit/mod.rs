@@ -37,7 +37,7 @@ use anyhow::{bail, Result};
 use directive::{Format, Source};
 use read::End;
 use serde::Serialize;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
@@ -145,7 +145,13 @@ struct Stamp {
     changed: i64,
     size: u64,
 }
-type Seen = HashMap<Stamp, Option<Found>>;
+#[derive(Clone)]
+struct Listing {
+    found: Found,
+    transcript: Option<PathBuf>,
+}
+
+type Seen = HashMap<Stamp, Option<Listing>>;
 static SEEN: Mutex<Option<Seen>> = Mutex::new(None);
 
 /// Every session changed in the last `[inherit] days` days, newest first. Empty while inheritance is off.
@@ -159,6 +165,7 @@ pub fn list(cfg: &Config) -> Result<Vec<Found>> {
     let mut still = HashMap::new();
     let since = now - i64::from(cfg.inherit.days) * 86_400;
     let mut out: Vec<Found> = vec![];
+    let mut transcripts = HashSet::new();
     for source in directive::load(&cfg.home)? {
         let Some(format) = source.format else { continue };
         for file in registry::sessions(&source, format, since) {
@@ -167,15 +174,19 @@ pub fn list(cfg: &Config) -> Result<Vec<Found>> {
                 source: source.id.clone(), label: source.name.clone(), format,
                 path: file.path.clone(), session: file.session.clone(), changed: file.changed, size: file.size,
             };
-            let found = match seen.remove(&stamp) {
-                Some(kept) if kept.as_ref().is_none_or(|f| f.stop != Stop::Running) => kept,
-                _ => open(&source, format, &file, now).map(|d| d.found),
+            let listing = match seen.remove(&stamp) {
+                Some(kept) if kept.as_ref().is_none_or(|item| item.found.stop != Stop::Running) => kept,
+                _ => open(&source, format, &file, now).map(|d| Listing { found: d.found, transcript: d.parsed.transcript }),
             };
-            still.insert(stamp, found.clone());
+            still.insert(stamp, listing.clone());
             // A rewound session has a second file with the same id. Files come newest first.
-            if let Some(found) = found.filter(|f| !out.iter().any(|o| o.key == f.key)) {
-                out.push(found);
+            let Some(item) = listing.filter(|i| !out.iter().any(|o| o.key == i.found.key)) else { continue };
+            if matches!(source.id.as_str(), "cline" | "cline-db" | "muse" | "muse-index")
+                && item.transcript.is_some_and(|path| !transcripts.insert((format, path)))
+            {
+                continue;
             }
+            out.push(item.found);
         }
     }
     *held = Some(still);

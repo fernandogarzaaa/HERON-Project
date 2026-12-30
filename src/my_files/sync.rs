@@ -224,7 +224,8 @@ pub fn refresh<'a>(store: &Store, cfg: &Config, index: &mut Index, paths: impl I
 pub fn run(store: &Store, cfg: &Config, folders: &dyn Fn() -> Vec<String>) -> Result<usize> {
     let state = state(&cfg.home);
     let _pass = state.pass.lock().unwrap_or_else(|e| e.into_inner());
-    if folders().is_empty() && Index::existing(&cfg.home)?.is_none() {
+    let selected = folders();
+    if selected.is_empty() && Index::existing(&cfg.home)?.is_none() {
         store.clear_knowledge(SOURCE)?;
         return Ok(0);
     }
@@ -241,10 +242,10 @@ pub fn run(store: &Store, cfg: &Config, folders: &dyn Fn() -> Vec<String>) -> Re
     let mut index = Index::open(&cfg.home)?;
     let mut read = 0;
     let mut away: Vec<String> = vec![];
-    for folder in folders() {
+    for folder in &selected {
         // Unplugged, renamed or not allowed: what is known stays until it can be looked at again.
-        let Some((found, complete)) = files_in(Path::new(&folder), cfg) else {
-            away.push(folder);
+        let Some((found, complete)) = files_in(Path::new(folder), cfg) else {
+            away.push(folder.clone());
             continue;
         };
         let mut here = HashSet::new();
@@ -252,24 +253,24 @@ pub fn run(store: &Store, cfg: &Config, folders: &dyn Fn() -> Vec<String>) -> Re
         for (done, path) in found.iter().enumerate() {
             if done % 20 == 0 {
                 set(done, total);
-                if !folders().contains(&folder) {
+                if !folders().contains(folder) {
                     break;
                 }
             }
-            let Some(seen) = look(Path::new(&folder), path) else { continue };
+            let Some(seen) = look(Path::new(folder), path) else { continue };
             here.insert(seen.path.clone());
             // A folder inside another picked folder: the first one keeps its files.
-            let known = index.place_of(&seen.path)?;
-            if known.is_some() && index.stamp(&seen.path)?.as_deref() == Some(seen.stamp.as_str()) {
+            let known = index.place_of(&seen.path)?.is_some_and(|(owner, _)| &owner == folder || selected.contains(&owner));
+            if known && index.stamp(&seen.path)?.as_deref() == Some(seen.stamp.as_str()) {
                 // Files Heron must not read are judged on every pass, not only when they change.
-                let refused = matches!(classify_path(path, Path::new(&folder), cfg, false), Effect::Refused | Effect::SensitiveRead);
+                let refused = matches!(classify_path(path, Path::new(folder), cfg, false), Effect::Refused | Effect::SensitiveRead);
                 if !(refused && index.is_ready(&seen.path)?) {
                     continue;
                 }
             }
-            read += take(store, cfg, &mut index, &folder, &seen)? as usize;
+            read += take(store, cfg, &mut index, folder, &seen)? as usize;
         }
-        for path in index.paths_in(&folder)? {
+        for path in index.paths_in(folder)? {
             let gone = std::fs::symlink_metadata(&path).is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound);
             if !here.contains(&path) && (gone || complete) {
                 index.drop_file(&path)?;

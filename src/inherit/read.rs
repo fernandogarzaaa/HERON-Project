@@ -25,6 +25,7 @@ const MAX_FILE: u64 = 2 * 1024 * 1024 * 1024;
 #[derive(Debug, Default)]
 pub struct Parsed {
     pub id: String,
+    pub transcript: Option<std::path::PathBuf>,
     pub title: String,
     pub cwd: String,
     pub branch: String,
