@@ -446,6 +446,7 @@ pub struct AnthropicAccumulator {
     uncertain_zero: bool,
     blocks: Vec<Block>,
     usage: RawUsage,
+    final_counts: super::meter::FinalCounts,
     saw_any: bool,
     reasoned: bool,
     explicit_stop: bool,
@@ -604,7 +605,11 @@ impl AnthropicAccumulator {
             }
             Some("message") => self.whole_message(v, on_delta),
             _ => Ok(()),
+        }?;
+        if self.comparison && self.usage.have_input && self.usage.final_output {
+            self.final_counts.observe(self.usage.input, self.usage.output)?;
         }
+        Ok(())
     }
 
     fn block_mut(&mut self, idx: u64) -> Result<&mut Block> {

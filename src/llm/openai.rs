@@ -204,6 +204,7 @@ pub struct StreamAccumulator {
     reported: String,
     have_input: bool,
     have_output: bool,
+    final_counts: super::meter::FinalCounts,
     comparison: bool,
     stream_end: bool,
     uncertain_zero: bool,
@@ -356,6 +357,9 @@ impl StreamAccumulator {
                 self.have_output = terminal || trailing_usage;
             }
             // Part of the prompt that was charged at the lower cache price.
+            if self.comparison && self.have_input && self.have_output {
+                self.final_counts.observe(self.usage.prompt_tokens, self.usage.completion_tokens)?;
+            }
             let details = &u["prompt_tokens_details"];
             if let Some(read) = details["cached_tokens"].as_u64() {
                 self.usage.cache_read_tokens = read;

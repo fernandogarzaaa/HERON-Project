@@ -25,6 +25,21 @@ pub(crate) struct ReportedTokens {
     pub output: bool,
 }
 
+#[derive(Default)]
+pub(super) struct FinalCounts {
+    input: u64,
+    output: u64,
+}
+
+impl FinalCounts {
+    pub(super) fn observe(&mut self, input: u64, output: u64) -> Result<()> {
+        anyhow::ensure!(input >= self.input && output >= self.output, "The comparison received conflicting final token counts.");
+        self.input = input;
+        self.output = output;
+        Ok(())
+    }
+}
+
 struct Wire {
     reported: Option<String>,
     tokens: ReportedTokens,

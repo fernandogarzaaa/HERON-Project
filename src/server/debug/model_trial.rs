@@ -808,6 +808,32 @@ mod tests {
 
     #[tokio::test]
     async fn comparisons_charge_verified_reasoning_once_without_grading_an_absent_answer() -> Result<()> {
+        check_comparison_usage(&[
+            "length", "empty", "partial", "different", "no-stop",
+            "zero", "zero-plain", "zero-partial", "zero-no-stop", "zero-no-end", "zero-earlier",
+            "zero-reasoning", "zero-content", "zero-unknown", "zero-mismatch", "zero-conflict", "zero-duplicate",
+            "zero-alias", "zero-cache", "zero-plain-chunk", "zero-empty-detail",
+            "zero-plain-role", "zero-plain-malformed", "zero-plain-text",
+            "zero-detail-agrees", "zero-detail-subset", "zero-output-detail", "zero-cache-detail", "zero-cache-overflow", "zero-cache-only",
+        ]).await
+    }
+
+    #[tokio::test]
+    async fn comparisons_charge_consistent_positive_counts_once() -> Result<()> {
+        check_comparison_usage(&["positive-progress", "positive-repeat", "positive-input-repeat", "positive-rise"]).await
+    }
+
+    #[tokio::test]
+    async fn comparisons_keep_the_reservation_when_positive_final_counts_fall() -> Result<()> {
+        check_comparison_usage(&["positive-fall", "positive-recovery"]).await
+    }
+
+    #[tokio::test]
+    async fn comparisons_keep_the_reservation_when_prompt_counts_fall() -> Result<()> {
+        check_comparison_usage(&["positive-input-fall", "positive-input-recovery"]).await
+    }
+
+    async fn check_comparison_usage(modes: &[&str]) -> Result<()> {
         use axum::{http::header::CONTENT_TYPE, routing::post, Router};
         use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -825,17 +851,19 @@ mod tests {
 
         let mut differences = Vec::new();
         for provider in ["http", "anthropic"] {
-            for mode in [
-                "length", "empty", "partial", "different", "no-stop",
-                "zero", "zero-plain", "zero-partial", "zero-no-stop", "zero-no-end", "zero-earlier",
-                "zero-reasoning", "zero-content", "zero-unknown", "zero-mismatch", "zero-conflict", "zero-duplicate",
-                "zero-alias", "zero-cache", "zero-plain-chunk", "zero-empty-detail",
-                "zero-plain-role", "zero-plain-malformed", "zero-plain-text",
-                "zero-detail-agrees", "zero-detail-subset", "zero-output-detail", "zero-cache-detail", "zero-cache-overflow", "zero-cache-only",
-            ] {
+            for &mode in modes {
                 let model = if mode == "different" { "trial-next" } else { "trial-old" };
                 let complete = mode != "partial";
-                let empty = mode == "empty";
+                let empty = mode == "empty" || mode.starts_with("positive-");
+                let final_counts: &[(u64, u64)] = match mode {
+                    "positive-repeat" | "positive-input-repeat" => &[(7, 12), (7, 12)],
+                    "positive-rise" => &[(7, 3), (7, 12)],
+                    "positive-fall" => &[(7, 12), (7, 1)],
+                    "positive-recovery" => &[(7, 12), (7, 1), (7, 12)],
+                    "positive-input-fall" => &[(7, 12), (1, 12)],
+                    "positive-input-recovery" => &[(7, 12), (1, 12), (7, 12)],
+                    _ => &[(7, 12)],
+                };
                 let (path, frames) = if mode.starts_with("zero") {
                     let id = if mode == "zero-mismatch" { "trial-next" } else { model };
                     let stop = |normal| match mode {
@@ -961,12 +989,17 @@ mod tests {
                     }
                 } else if provider == "http" {
                     let mut frames = vec![json!({"model":model, "choices":[{"delta":{"reasoning_content":"private thought"}}]})];
+                    if mode == "positive-progress" {
+                        frames[0]["usage"] = json!({"prompt_tokens":7,"completion_tokens":3});
+                    }
                     if mode != "no-stop" {
                         let reason = if empty { "stop" } else { "length" };
                         frames.push(json!({"choices":[{"delta":{},"finish_reason":reason}]}));
                     }
                     if complete {
-                        frames.push(json!({"choices":[],"usage":{"prompt_tokens":7,"completion_tokens":12}}));
+                        for (input, output) in final_counts {
+                            frames.push(json!({"choices":[],"usage":{"prompt_tokens":input,"completion_tokens":output}}));
+                        }
                     }
                     ("/v1/chat/completions", frames)
                 } else {
@@ -976,10 +1009,16 @@ mod tests {
                         json!({"type":"content_block_stop","index":0}),
                     ];
                     let reason = if empty { "end_turn" } else { "max_tokens" };
-                    let mut last = json!({"type":"message_delta","delta":{}});
-                    if mode != "no-stop" { last["delta"]["stop_reason"] = json!(reason); }
-                    if complete { last["usage"] = json!({"output_tokens":12}); }
-                    frames.push(last);
+                    if mode == "positive-progress" {
+                        frames.push(json!({"type":"message_delta","delta":{"stop_reason":null},"usage":{"output_tokens":3}}));
+                    }
+                    for (input, output) in final_counts {
+                        let mut last = json!({"type":"message_delta","delta":{}});
+                        if mode != "no-stop" { last["delta"]["stop_reason"] = json!(reason); }
+                        if complete { last["usage"] = json!({"output_tokens":output}); }
+                        if mode.starts_with("positive-input-") { last["usage"]["input_tokens"] = json!(input); }
+                        frames.push(last);
+                    }
                     frames.push(json!({"type":"message_stop"}));
                     ("/v1/messages", frames)
                 };
@@ -1027,14 +1066,14 @@ mod tests {
                     assert_eq!(bill, (0.000007, 0), "{provider}/{mode}");
                     assert_eq!((day.calls, day.tokens, day.unpriced_calls, day.usd), (1, 7, 0, 0.000007));
                     assert_eq!(mac.st.app.store.usage_per_model("")?, vec![("trial-old".into(), 7, 0, 1)]);
-                } else if matches!(mode, "length" | "empty") {
-                    if current["cost_usd"] != 0.000019 || bill != (0.000019, 0) || (day.calls, day.unpriced_calls) != (1, 0) {
+                } else if matches!(mode, "length" | "empty" | "positive-progress" | "positive-repeat" | "positive-input-repeat" | "positive-rise") {
+                    if current["cost_usd"] != 0.000019 || bill != (0.000019, 0)
+                        || (day.calls, day.tokens, day.unpriced_calls) != (1, 19, 0) {
                         differences.push((provider, mode, bill));
                     }
-                } else {
-                    assert!(current["cost_usd"].is_null(), "{provider}/{mode}");
-                    assert_eq!(bill, (0.00256, 1), "{provider}/{mode}");
-                    assert_eq!((day.calls, day.tokens, day.unpriced_calls), (1, 2560, 1), "{provider}/{mode}");
+                } else if !current["cost_usd"].is_null() || bill != (0.00256, 1)
+                    || (day.calls, day.tokens, day.unpriced_calls) != (1, 2560, 1) {
+                    differences.push((provider, mode, bill));
                 }
             }
         }
@@ -1245,6 +1284,48 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn mixed_trials_scope_dollar_caps_by_account_and_count_all_tokens() -> Result<()> {
+        let loopback = "http://127.0.0.1:11434/v1";
+        for local_current in [false, true] {
+            let (mac, trials) = configured(|cfg| {
+                if local_current { cfg.llm.base_url = loopback.into(); }
+            }).await;
+            let store = &mac.st.app.store;
+            let account = accounts::create(&mac.st.app.cfg(), store, &accounts::Draft {
+                name: "Second".into(), provider: "http".into(), model: "trial-next".into(),
+                base_url: if local_current { "https://trial.invalid/v1".into() } else { loopback.into() },
+                key: local_current.then(|| "fixture-alpha".into()), ..Default::default()
+            })?;
+            let saved = format!("account:{}", account.id);
+            let (local, paid) = if local_current { (spending::HERON, saved.as_str()) } else { (saved.as_str(), spending::HERON) };
+            let preview = || quote(State(mac.st.clone()), Extension(trials.clone()), None, HeaderMap::new(),
+                Json(Selection { candidate: saved.clone() }));
+            let monthly = |bot: &str, limit| spending::change(store, spending::Change {
+                bots: [(bot.to_owned(), limit)].into(), ..Default::default()
+            });
+            let daily = |bot: &str, usd, tokens| {
+                let mut caps = spend_guardrails::GuardrailConfig::default();
+                caps.bots.insert(bot.to_owned(), spend_guardrails::SoftCap { usd, tokens: Some(tokens) });
+                spend_guardrails::save_config(store, caps)
+            };
+            let estimate = preview().await.ok().unwrap().0;
+            assert_eq!(estimate["estimated_usd"], if local_current { 0.02048 } else { 0.01024 });
+            for (bot, allowed) in [(local, true), (paid, false)] {
+                monthly(bot, Some(0.0))?;
+                assert_eq!(preview().await.is_ok(), allowed, "monthly {bot}");
+                monthly(bot, None)?;
+                daily(bot, Some(0.0), 10_240)?;
+                assert_eq!(preview().await.is_ok(), allowed, "daily {bot}");
+                daily(bot, None, 10_239)?;
+                assert!(preview().await.is_err(), "tokens {bot}");
+                spend_guardrails::save_config(store, Default::default())?;
+            }
+            paid_text::assert_no_dispatch(store);
+        }
+        Ok(())
+    }
+
+    #[tokio::test]
     async fn only_local_trials_can_run_past_dollar_limits_and_unpriced_calls() -> Result<()> {
         for (limit, priced) in [(0.0, true), (0.000008, true), (1.0, false)] {
             let (mac, trials) = configured(|cfg| cfg.llm.base_url = "http://127.0.0.1:11434/v1".into()).await;
@@ -1268,6 +1349,13 @@ mod tests {
             assert!(mixed.budget(&mac.st, [4, 4]).is_ok());
 
             let mut caps = spend_guardrails::GuardrailConfig::default();
+            caps.bots.insert(spending::HERON.into(), spend_guardrails::SoftCap { usd: Some(0.0), tokens: None });
+            spend_guardrails::save_config(store, caps.clone())?;
+            assert!(mixed.budget(&mac.st, [4, 0]).is_ok());
+            assert!(mixed.budget(&mac.st, [4, 4]).is_err());
+            mixed.offers.swap(0, 1);
+            assert!(mixed.budget(&mac.st, [4, 4]).is_err());
+            mixed.offers.swap(0, 1);
             caps.global.usd = Some(limit);
             caps.global.tokens = Some(20_488);
             caps.bots.insert(spending::HERON.into(), caps.global.clone());

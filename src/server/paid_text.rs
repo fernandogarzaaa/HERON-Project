@@ -172,17 +172,19 @@ impl Quote {
 struct Need {
     micros: u64,
     tokens: u64,
+    check_dollars: bool,
 }
 
 impl Need {
-    fn add(&mut self, quote: &Quote, count: u64) {
+    fn add(&mut self, quote: &Quote, count: u64, check_dollars: bool) {
+        self.check_dollars |= check_dollars;
         self.micros = self.micros.saturating_add(quote.hold_micros().saturating_mul(count));
         let tokens = quote.reserved.prompt_tokens.saturating_add(quote.reserved.completion_tokens);
         self.tokens = self.tokens.saturating_add(tokens.saturating_mul(count));
     }
 
     fn dollars(&self, tx: &Transaction<'_>, from: &str, bot: Option<&str>, limit: Option<f64>) -> Result<()> {
-        if let Some(limit) = limit {
+        if let Some(limit) = limit.filter(|_| self.check_dollars) {
             let (spent, unknown): (i64, i64) = tx.query_row(
                 "SELECT COALESCE(SUM(micros),0), COALESCE(SUM(unpriced),0) FROM spending
                  WHERE day>=?1 AND (?2 IS NULL OR bot=?2)", params![from, bot], |row| Ok((row.get(0)?, row.get(1)?)))?;
@@ -193,8 +195,8 @@ impl Need {
         Ok(())
     }
 
-    fn daily(&self, tx: &Transaction<'_>, start: i64, bot: Option<&str>, cap: &SoftCap, check_dollars: bool) -> Result<()> {
-        let usd = cap.usd.filter(|_| check_dollars);
+    fn daily(&self, tx: &Transaction<'_>, start: i64, bot: Option<&str>, cap: &SoftCap) -> Result<()> {
+        let usd = cap.usd.filter(|_| self.check_dollars);
         if usd.is_none() && cap.tokens.is_none() {
             return Ok(());
         }
@@ -230,12 +232,11 @@ fn allowance(tx: &Transaction<'_>, cfg: &Config, requests: &[(&Quote, u64)]) -> 
     let limits: spending::Limits = serde_json::from_str(&raw("spending_limits")?)?;
     let daily: GuardrailConfig = serde_json::from_str(&raw(spend_guardrails::CONFIG)?)?;
     let mut total = Need::default();
-    let mut check_dollars = false;
     let mut bots = BTreeMap::<&str, Need>::new();
     for &(quote, count) in requests {
         if count > 0 {
-            if quote.trial.is_none() || quote.is_billable_trial() {
-                check_dollars = true;
+            let check_dollars = quote.trial.is_none() || quote.is_billable_trial();
+            if check_dollars {
                 let model = quote.model.trim();
                 let key = if quote.trial.is_some() { spending::routes::expected(&quote.provider, model) } else { model };
                 let prices: BTreeMap<String, Price> = serde_json::from_str(&raw(spending::PRICES)?)?;
@@ -244,21 +245,17 @@ fn allowance(tx: &Transaction<'_>, cfg: &Config, requests: &[(&Quote, u64)]) -> 
                 ensure!(price.as_ref() == Some(&quote.price) && overrides.get(model) == quote.daily.as_ref(),
                     "Prices changed. Preview a fresh estimate.");
             }
-            total.add(quote, count);
-            bots.entry(quote.bot()).or_default().add(quote, count);
+            total.add(quote, count, check_dollars);
+            bots.entry(quote.bot()).or_default().add(quote, count, check_dollars);
         }
     }
-    if check_dollars {
-        total.dollars(tx, &day, None, limits.day)?;
-        total.dollars(tx, &month, None, limits.month)?;
-    }
-    total.daily(tx, utc, None, &daily.global, check_dollars)?;
+    total.dollars(tx, &day, None, limits.day)?;
+    total.dollars(tx, &month, None, limits.month)?;
+    total.daily(tx, utc, None, &daily.global)?;
     for (bot, need) in bots {
-        if check_dollars {
-            need.dollars(tx, &month, Some(bot), limits.bots.get(bot).copied())?;
-        }
+        need.dollars(tx, &month, Some(bot), limits.bots.get(bot).copied())?;
         if let Some(cap) = daily.bots.get(bot) {
-            need.daily(tx, utc, Some(bot), cap, check_dollars)?;
+            need.daily(tx, utc, Some(bot), cap)?;
         }
     }
     for (from, limit) in [(&day, cfg.agent.daily_token_limit), (&month, cfg.agent.monthly_token_limit)] {
