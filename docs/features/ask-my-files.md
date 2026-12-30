@@ -40,7 +40,20 @@ and paste the path to locate the file.
   Use the separate Mac Mail search below for older senders and subjects.
 - AI sessions use your discovery settings and date range. Some tools keep only
   partial logs. Internal summaries are excluded. Choose **Show in AI sessions**
-  to review a result. You decide whether to continue or import it.
+  to review a result. You decide whether to continue or import it. When two
+  sessions look alike, Heron checks which one you selected. On Mac, the
+  selected result shows the project folder when the tool provides it. You can
+  select and copy the path there. **Copy source** in the results list copies
+  the source label. If a session has changed or the list could not refresh,
+  reload and review the current sessions before continuing on your Mac or
+  paired iPhone. Continuing can send session content to your model provider.
+
+In **AI sessions**, check the date range and the status of each tool under
+**Sources on this Mac**. Some tools have more session files than Heron can
+show in a single scan. A source marked **Scan incomplete** may have more
+sessions than the count shown. If Heron cannot confirm a count, it says
+**Count unavailable**. Choose
+**Check sources again** on Mac after restoring access to the files.
 - Connected apps can offer a lookup. Review the draft in chat before sending.
   Opening search does not contact the app or sign in.
 
