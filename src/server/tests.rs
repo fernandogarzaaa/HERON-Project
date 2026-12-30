@@ -30,6 +30,7 @@ use super::voice::MAX_SPEAK_CHARS;
     mod plugins;
     mod practice;
     mod answer_context;
+    mod awareness;
     mod slack_task;
     mod self_evolution;
 
@@ -5010,6 +5011,54 @@ use super::voice::MAX_SPEAK_CHARS;
         assert!(new > old);
         assert_eq!(h.app.announce_cards().unwrap(), 1);
         assert_eq!(h.app.announce_cards().unwrap(), 0);
+    }
+
+    #[tokio::test]
+    async fn clearing_suggestion_sources_stops_work_without_switching_off_awareness() {
+        let h = harness(scripted(vec![]), true, |c| {
+            c.agent.ambient_context = true;
+            c.agent.proactive = "prepare".into();
+        }).await;
+        let legacy = h.json("GET", "/awareness", Value::Null).await;
+        assert_eq!(legacy["proactive"], "prepare");
+        assert_eq!(legacy["sources"], json!([]));
+        let selected = h.json("POST", "/awareness", json!({"proactive": "suggest", "sources": ["calendar"]})).await;
+        assert_eq!(selected["sources"], json!(["calendar"]));
+        assert!(h.app.cards_enabled());
+        let stopped = h.json("POST", "/awareness", json!({"proactive": "suggest", "sources": []})).await;
+        assert_eq!(stopped["enabled"], true);
+        assert_eq!(stopped["proactive"], "off");
+        assert_eq!(legacy["legacy_work"], true);
+        assert_eq!(selected["legacy_work"], false);
+        assert_eq!(stopped["legacy_work"], false);
+        assert_eq!(stopped["sources"], json!([]));
+        assert!(!h.app.cards_enabled());
+        let read = h.json("GET", "/awareness", Value::Null).await;
+        assert_eq!(read["proactive"], "off");
+
+        let level_only = h.json("POST", "/awareness", json!({"proactive": "suggest"})).await;
+        assert_eq!(level_only["proactive"], "suggest");
+        assert_eq!(level_only["sources"], json!([]));
+        let cleared = h.json("POST", "/awareness", json!({"sources": []})).await;
+        assert_eq!(cleared["proactive"], "off");
+    }
+
+    #[tokio::test]
+    async fn selecting_sessions_never_grants_session_access_or_revives_retired_sources() {
+        let h = harness(scripted(vec![]), true, |c| {
+            c.agent.proactive = "suggest".into();
+            c.agent.proactive_sources = vec!["activity".into(), "routine".into()];
+            c.inherit.enabled = false;
+        }).await;
+        let retired = h.json("GET", "/awareness", Value::Null).await;
+        assert_eq!(retired["sources"], json!([]));
+        assert_eq!(retired["legacy_work"], false);
+        assert!(!h.app.cards_enabled());
+        let selected = h.json("POST", "/awareness", json!({"proactive": "suggest", "sources": ["sessions"], "sessions_enabled": true})).await;
+        assert_eq!(selected["sources"], json!(["sessions"]));
+        assert_eq!(selected["sessions_enabled"], false);
+        assert!(!h.app.cfg().inherit.enabled);
+        assert!(h.app.card_tick().await.unwrap().is_empty());
     }
 
     #[tokio::test]

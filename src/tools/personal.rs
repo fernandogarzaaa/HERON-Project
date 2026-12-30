@@ -1076,6 +1076,24 @@ mod tests {
     /// `recent_activity` reports what the observer already noticed and never runs the observer itself,
     /// which would write to the store.
     #[tokio::test]
+    async fn recent_activity_rechecks_access_in_an_existing_turn() {
+        let ws = tempfile::tempdir().unwrap();
+        let ctx = ctx_for(&ws);
+        let llm = Arc::new(crate::llm::ScriptedLlm::new(vec![]));
+        let app = Arc::new(crate::app::App::assemble((*ctx.cfg).clone(), ctx.workspace.clone(), ctx.store.clone(), llm).await.unwrap());
+        app.share();
+        assert!(ctx.store.observe("file", "draft.md", crate::util::now_ts()));
+        assert!(recent_activity(&json!({}), &ctx).await.unwrap().contains("draft.md"));
+        app.set_paused(true);
+        assert!(!recent_activity(&json!({}), &ctx).await.unwrap().contains("draft.md"));
+        app.set_paused(false);
+        app.set_cfg_for_test(|cfg| cfg.agent.ambient_context = false);
+        assert!(!recent_activity(&json!({}), &ctx).await.unwrap().contains("draft.md"));
+        app.set_cfg_for_test(|cfg| cfg.agent.ambient_context = true);
+        assert!(recent_activity(&json!({}), &ctx).await.unwrap().contains("draft.md"));
+    }
+
+    #[tokio::test]
     async fn recent_activity_only_reads() {
         let ws = tempfile::tempdir().unwrap();
         std::fs::write(ws.path().join("fresh-change.md"), "x").unwrap();

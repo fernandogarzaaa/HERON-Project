@@ -66,6 +66,37 @@ final class OffersTests: XCTestCase {
         XCTAssertEqual(model.offers.settings?.sources, [.calendar, .tasks, .code, .sessions], "the owner's choice comes back")
     }
 
+    func testRemovingTheLastSourceStopsWorkEvenAfterReload() async throws {
+        let (model, client) = await makeModel([], settings: ProactivitySettings(level: "suggest", sources: [.calendar]))
+        await model.offers.set(.calendar, false)
+        let saved = try await client.proactivity()
+        XCTAssertEqual(saved.level, "off")
+        XCTAssertEqual(saved.sources, [])
+
+        let reopened = OffersStore(client: client)
+        await reopened.load()
+        await reopened.setOn(true)
+        let stillOff = try await client.proactivity()
+        XCTAssertEqual(stillOff, saved)
+        XCTAssertNotNil(reopened.error)
+        await reopened.set(.tasks, true)
+        let restarted = try await client.proactivity()
+        XCTAssertEqual(restarted.level, "suggest")
+        XCTAssertEqual(restarted.sources, [.tasks])
+    }
+
+    func testAnIndividualChoiceWhilePausedDoesNotRestoreOtherSources() async throws {
+        let (model, client) = await makeModel([], settings: ProactivitySettings(level: "suggest", sources: [.code, .sessions]))
+        await model.inherit.load()
+        await model.offers.setOn(false)
+        XCTAssertFalse(model.offersNeedSessions)
+        let reopened = OffersStore(client: client)
+        await reopened.load()
+        await reopened.set(.calendar, true)
+        let saved = try await client.proactivity()
+        XCTAssertEqual(saved.level, "suggest")
+        XCTAssertEqual(saved.sources, [.calendar])
+    }
     func testUnfinishedSessionsPointToTheirSwitchUntilItIsOn() async {
         let (model, client) = await makeModel([], settings: ProactivitySettings(level: "suggest", sources: [.sessions]))
         XCTAssertFalse(model.offersNeedSessions, "not known yet")

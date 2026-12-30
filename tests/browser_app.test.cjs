@@ -818,6 +818,28 @@ test('computer setup separates a system profile from file search', async () => {
   assert.doesNotMatch(get('ob-sources').textContent, /knows its way around/);
 });
 
+test('Getting to know you opens the plugin catalog without connecting or starting sign-in', async () => {
+  const tool = { id: 'manual', name: 'Manuals', category: 'Work', about: 'Find guides', sign_in: 'browser',
+    url: 'https://manual.example/tools', state: 'not_added' };
+  const { get, show, sent } = await openApp({
+    'GET /sources': { about: {}, computer: {}, documents: {}, calendar: {}, email: {} },
+    'GET /apps': { apps: [tool], vault: true },
+    'GET /plugins': { installed: [], suggested: [], offered: [] },
+  });
+  await show('onboarding');
+  assert.doesNotMatch(get('ob-sources').textContent, /settings file|restart/i);
+  assert.equal(sent('GET /apps').length, 0);
+  get('ob-sources').button('Browse apps').onclick();
+  await settle();
+  assert.equal(get('v-plugins').hidden, false);
+  assert.equal(get('p-apps').button('Connect')['aria-label'], 'Connect Manuals');
+  assert.equal(sent('GET /apps').length, 1);
+  assert.equal(sent('GET /plugins').length, 1);
+  assert.equal(sent('POST /apps/connect').length, 0);
+  assert.equal(sent('POST /settings').length, 0);
+  assert.equal(sent('POST /awareness').length, 0);
+});
+
 test('setup, learned jobs, awareness and price watches use the saved name without rewriting a page title', async () => {
   const persona = { name: 'Pip', text: 'Brief', is_default: false };
   const { get, show } = await openApp({
@@ -849,6 +871,338 @@ test('setup, learned jobs, awareness and price watches use the saved name withou
   get('pw-url').value = 'https://example.invalid/birds';
   await get('pw-look').onclick();
   assert.ok(get('pw-seen').textContent.includes('Wren $& can read “Heron and Pip”'));
+});
+
+function awarenessReport(settings = {}, changes = {}) {
+  const evidence = {
+    as_of: 900, paused: false, background_owner: true, background_eligible: true,
+    scan: { attempted_at: 780, result: 'partial', recorded: 3 },
+    files: { count: 6, last_at: 700 }, chats: { count: 2, last_at: 680 },
+    reflection_enabled: true, reflection_attempted_at: 810,
+    pending_memories: { count: 1, last_at: 710 }, confirmed_memories: 4,
+    ...changes,
+  };
+  return {
+    enabled: true, reflect: true, workspace: 'Studio', proactive: 'off', legacy_work: false,
+    sources: [], sessions_enabled: false, focus: [], journal: [], insights: [], evidence,
+    ...settings,
+  };
+}
+
+test('Awareness separates folder scans, retained activity, reflection attempts and confirmed memories', async () => {
+  const { get, show, sent } = await openApp({ 'GET /awareness': awarenessReport() });
+  await show('awareness');
+  const report = get('aw-evidence').textContent;
+  assert.match(report, /partial/i);
+  assert.match(report, /3 new changes/);
+  assert.match(report, /6 file changes/);
+  assert.match(report, /2 chat activity records/);
+  assert.match(report, /1 pending/);
+  assert.match(report, /4 confirmed/);
+  assert.match(report, /reflection attempt/i);
+  assert.doesNotMatch(report, /Invalid Date|undefined|NaN/);
+  assert.equal(get('aw-on').checked, true);
+  assert.equal(sent('POST /awareness').length, 0);
+  assert.equal(sent('POST /pause').length, 0);
+});
+
+test('Awareness off preserves the journal and explicit source choices without claiming a live watch', async () => {
+  const { get, show, sent } = await openApp({
+    'GET /awareness': awarenessReport({
+      enabled: false, proactive: 'suggest', sources: ['calendar'], branch: 'stale-branch',
+      focus: [['stale-project', 3]], journal: [{ path: 'retained.txt', ts: 700 }],
+      cards_last_pass: { ts: 720, status: 'no_new_evidence' },
+    }, { background_eligible: false }),
+  });
+  await show('awareness');
+  assert.match(get('aw-ws').textContent, /off/i);
+  assert.doesNotMatch(get('aw-ws').textContent + get('aw-now').textContent, /Watching|only knows|stale-project|stale-branch/);
+  assert.match(get('aw-journal').textContent, /retained\.txt/);
+  assert.match(get('aw-pro-note').textContent, /Calendar/);
+  assert.match(get('aw-pro-note').textContent, /no new/i);
+  assert.equal(get('aw-on').checked, false);
+  assert.equal(get('aw-level-off').disabled, false);
+  assert.equal(get('aw-level-suggest').checked, true);
+  assert.equal(get('aw-level-takeover').disabled, true);
+  assert.equal(sent('POST /awareness').length, 0);
+});
+
+test('Paused, waiting for a background owner and never checked are distinct on Awareness', async () => {
+  let page = awarenessReport({}, { paused: true, background_eligible: false });
+  const { get, show } = await openApp({ 'GET /awareness': () => page });
+  await show('awareness');
+  assert.equal(get('aw-pause').checked, true);
+  assert.match(get('aw-ws').textContent, /paused/i);
+  page = awarenessReport({}, {
+    background_owner: false, background_eligible: false,
+    scan: { result: 'never', attempted_at: null, recorded: null },
+  });
+  await get('aw-refresh').onclick();
+  assert.match(get('aw-ws').textContent, /waiting/i);
+  assert.match(get('aw-evidence').textContent, /no scan recorded/i);
+  page = awarenessReport({}, { scan: { result: 'unknown', attempted_at: 750, recorded: null } });
+  await get('aw-refresh').onclick();
+  assert.match(get('aw-evidence').textContent, /outcome unknown/i);
+  page = awarenessReport({}, { scan: { result: 'error', attempted_at: 840, recorded: null } });
+  await get('aw-refresh').onclick();
+  assert.match(get('aw-evidence').textContent, /failed/i);
+  page = awarenessReport({}, { scan: { result: 'success', attempted_at: 860, recorded: 0 } });
+  await get('aw-refresh').onclick();
+  assert.match(get('aw-evidence').textContent, /0 new changes/);
+});
+
+test('A missing or inconsistent activity report never becomes a successful empty scan', async () => {
+  for (const invalid of [
+    { files: { count: 3, last_at: null } },
+    { scan: { result: 'success', attempted_at: 400, recorded: null } },
+    { pending_memories: { count: 0, last_at: 500 } },
+    { confirmed_memories: -1 }, { as_of: 600 }, { background_eligible: false },
+    { reflection_attempted_at: undefined }, { reflection_enabled: false },
+  ]) {
+    const { get, show } = await openApp({ 'GET /awareness': awarenessReport({}, invalid) });
+    await show('awareness');
+    assert.match(get('aw-evidence').textContent, /unavailable/i);
+    assert.doesNotMatch(get('aw-evidence').textContent, /new changes|confirmed|pending/);
+    assert.equal(get('aw-on').checked, true);
+    assert.equal(get('aw-pause').indeterminate, true);
+  }
+});
+
+test('A delayed Awareness result cannot restore activity after a later load or a failed change', async () => {
+  let release;
+  let calls = 0;
+  const stale = new Promise(resolve => { release = resolve; });
+  const { get, show, sent } = await openApp({
+    'GET /awareness': () => ++calls === 1 ? stale : awarenessReport({ enabled: false }, { background_eligible: false }),
+    'POST /awareness': { error: 'Could not save' },
+  });
+  await show('awareness');
+  await show('awareness');
+  release(awarenessReport({ journal: [{ path: 'out-of-date.txt', ts: 650 }] }));
+  await settle();
+  assert.equal(get('aw-on').checked, false);
+  assert.doesNotMatch(get('aw-journal').textContent, /out-of-date/);
+  const toggle = get('aw-on');
+  toggle.checked = true;
+  await toggle.onchange({ target: toggle });
+  assert.deepEqual(sent('POST /awareness'), [{ enabled: true }]);
+  assert.match(get('aw-failure').textContent, /refresh/i);
+  assert.equal(toggle.indeterminate, true);
+  assert.equal(toggle.disabled, true);
+  assert.equal(get('aw-clear').disabled, true);
+  assert.equal(get('aw-refresh').disabled, false);
+});
+
+test('Failed Awareness and offer reads do not present empty results or stale activity', async () => {
+  let ok = true;
+  const { get, show } = await openApp({
+    'GET /awareness': () => ok ? awarenessReport({ journal: [{ path: 'old.txt', ts: 50 }] }) : { error: 'Unavailable' },
+    'GET /suggestions': { error: 'Unavailable' },
+  });
+  await show('awareness');
+  assert.match(get('aw-journal').textContent, /old\.txt/);
+  assert.match(get('aw-offers').textContent, /unavailable/i);
+  ok = false;
+  await get('aw-refresh').onclick();
+  assert.doesNotMatch(get('aw-journal').textContent, /old\.txt/);
+  assert.equal(get('aw-on').indeterminate, true);
+  assert.match(get('aw-failure').textContent, /refresh/i);
+});
+
+test('An edit after a concurrent change is rejected and must be reloaded', async () => {
+  const original = awarenessReport({ proactive: 'suggest', sources: ['mail'], settings_revision: 'shown' });
+  let page = original;
+  const { get, show, sent } = await openApp({
+    'GET /awareness': () => page,
+    'POST /awareness': () => {
+      page = awarenessReport({ proactive: 'off', sources: [], settings_revision: 'removed' });
+      throw new Error('Settings changed');
+    },
+  });
+  await show('awareness');
+  const field = get('aw-source-tasks');
+  field.checked = true;
+  await field.onchange({ target: field });
+  assert.equal(sent('POST /awareness')[0].expected_revision, 'shown');
+  assert.match(get('aw-failure').textContent, /refresh/i);
+  assert.equal(field.disabled, true);
+  await get('aw-refresh').onclick();
+  assert.equal(get('aw-source-mail').checked, false);
+  assert.equal(field.checked, false);
+  assert.equal(get('aw-level-off').checked, true);
+  assert.equal(sent('POST /awareness').length, 1);
+});
+
+test('Starting suggestions requires chosen sources and removing the last choice stops them', async () => {
+  let page = awarenessReport({ enabled: false }, { background_eligible: false });
+  const { get, show, sent } = await openApp({
+    'GET /awareness': () => page,
+    'POST /awareness': () => {
+      page = { ...page, ...sent('POST /awareness').at(-1) };
+      return page;
+    },
+  });
+  await show('awareness');
+  assert.equal(get('aw-level-suggest').disabled, true);
+  assert.equal(get('aw-source-sessions').disabled, true);
+  const tasks = get('aw-source-tasks');
+  tasks.checked = true;
+  await tasks.onchange({ target: tasks });
+  assert.equal(get('aw-level-suggest').disabled, false);
+  const suggest = get('aw-level-suggest');
+  suggest.checked = true;
+  await suggest.onchange({ target: suggest });
+  tasks.checked = false;
+  await tasks.onchange({ target: tasks });
+  assert.deepEqual(sent('POST /awareness'), [
+    { proactive: 'off', sources: ['tasks'] },
+    { proactive: 'suggest', sources: ['tasks'] },
+    { proactive: 'off', sources: [] },
+  ]);
+  assert.equal(get('aw-level-off').checked, true);
+  assert.equal(get('aw-on').checked, false);
+  assert.equal(sent('POST /inherit').length, 0);
+});
+
+test('A dormant file automation setting never starts suggestions just by choosing a source', async () => {
+  const before = awarenessReport({ enabled: false, proactive: 'takeover' }, { background_eligible: false });
+  const { get, show, sent } = await openApp({
+    'GET /awareness': before,
+    'POST /awareness': { ...before, proactive: 'off', sources: ['tasks'] },
+  });
+  await show('awareness');
+  const tasks = get('aw-source-tasks');
+  tasks.checked = true;
+  await tasks.onchange({ target: tasks });
+  assert.deepEqual(sent('POST /awareness'), [{ sources: ['tasks'], proactive: 'off' }]);
+  assert.equal(get('aw-level-off').checked, true);
+  assert.equal(get('aw-source-tasks').checked, true);
+});
+
+test('Unavailable AI session discovery leaves an existing selection removable without starting a scan', async () => {
+  const { get, show, sent } = await openApp({
+    'GET /awareness': awarenessReport({ proactive: 'suggest', sources: ['sessions'], sessions_enabled: false }),
+    'POST /awareness': awarenessReport(),
+  });
+  await show('awareness');
+  const sessions = get('aw-source-sessions');
+  assert.match(get('aw-pro-note').textContent, /sessions are unavailable/i);
+  assert.equal(get('aw-level-suggest').disabled, true);
+  assert.equal(sessions.checked, true);
+  assert.equal(sessions.disabled, false);
+  sessions.checked = false;
+  await sessions.onchange({ target: sessions });
+  assert.deepEqual(sent('POST /awareness'), [{ sources: [], proactive: 'off' }]);
+  assert.equal(sessions.disabled, true);
+  assert.equal(sent('POST /inherit').length, 0);
+});
+
+test('Another client changing the source selection requires reviewing the new selection', async () => {
+  let page = awarenessReport({ sources: ['mail'] });
+  const { get, show, sent } = await openApp({ 'GET /awareness': () => page });
+  await show('awareness');
+  page = awarenessReport({ sources: ['tasks'] });
+  const suggest = get('aw-level-suggest');
+  suggest.checked = true;
+  await suggest.onchange({ target: suggest });
+  assert.equal(sent('POST /awareness').length, 0);
+  assert.equal(get('aw-source-tasks').checked, true);
+  assert.equal(get('aw-source-mail').checked, false);
+  assert.match(get('aw-failure').textContent, /changed/i);
+});
+
+test('Clearing Awareness verifies the deletion, then reads back activity without changing enabled sources', async () => {
+  const empty = { count: 0, last_at: null };
+  const { get, show, sent } = await openApp({
+    'GET /awareness': () => sent('DELETE /awareness').length
+      ? awarenessReport({}, { files: empty, chats: empty, pending_memories: empty, confirmed_memories: 0,
+        scan: { result: 'never', attempted_at: null, recorded: null }, reflection_attempted_at: null })
+      : awarenessReport({ journal: [{ path: 'old.txt', ts: 50 }] }),
+    'DELETE /awareness': { removed: 8, memories_removed: 5 },
+  });
+  await show('awareness');
+  await get('aw-clear').onclick();
+  assert.equal(sent('DELETE /awareness').length, 1);
+  assert.equal(sent('POST /awareness').length, 0);
+  assert.equal(get('aw-on').checked, true);
+  assert.doesNotMatch(get('aw-journal').textContent, /old\.txt/);
+  assert.match(get('aw-evidence').textContent, /0 confirmed/);
+  assert.match(get('aw-status').textContent, /8 activity records.*5 memories/);
+});
+
+test('Review Awareness during setup opens the choices without starting work', async () => {
+  const { get, show, sent } = await openApp({
+    'GET /sources': { about: {}, computer: {}, documents: {}, calendar: {}, email: {} },
+    'GET /awareness': awarenessReport(),
+  });
+  await show('onboarding');
+  get('ob-level').onclick();
+  await settle();
+  assert.equal(get('v-awareness').hidden, false);
+  assert.equal(get('aw-level-off').checked, true);
+  assert.equal(get('aw-level-suggest').disabled, true);
+  assert.equal(sent('POST /awareness').length, 0);
+  assert.equal(sent('POST /onboarded').length, 0);
+});
+
+test('Re-enabling folder checks cannot revive dormant automatic file changes', async () => {
+  const before = awarenessReport({ enabled: false, proactive: 'takeover' }, { background_eligible: false });
+  const { get, show, sent } = await openApp({
+    'GET /awareness': before, 'POST /awareness': awarenessReport(),
+  });
+  await show('awareness');
+  assert.equal(get('aw-level-takeover').disabled, true);
+  const folder = get('aw-on');
+  folder.checked = true;
+  await folder.onchange({ target: folder });
+  assert.deepEqual(sent('POST /awareness'), [{ enabled: true, proactive: 'off' }]);
+  assert.equal(get('aw-level-off').checked, true);
+});
+
+test('Disabling working-folder Awareness preserves independent task suggestions', async () => {
+  const suggestions = { proactive: 'suggest', sources: ['tasks'] };
+  const { get, show, sent } = await openApp({
+    'GET /awareness': awarenessReport(suggestions),
+    'POST /awareness': awarenessReport({ ...suggestions, enabled: false }, { background_eligible: false }),
+  });
+  await show('awareness');
+  const folder = get('aw-on');
+  folder.checked = false;
+  await folder.onchange({ target: folder });
+  assert.deepEqual(sent('POST /awareness'), [{ enabled: false }]);
+  assert.equal(get('aw-level-suggest').checked, true);
+  assert.equal(get('aw-source-tasks').checked, true);
+});
+
+test('A paused service is confirmed by a fresh readback and does not look like a successful scan', async () => {
+  let paused = false;
+  const { get, show, sent } = await openApp({
+    'GET /state': () => ({ name: 'Pip', paused, mode: 'ask', onboarded: true, model_ready: true, usage: {} }),
+    'GET /awareness': () => awarenessReport({}, { paused, background_eligible: !paused }),
+    'POST /pause': () => { paused = true; return { paused }; },
+  });
+  await show('awareness');
+  const field = get('aw-pause');
+  field.checked = true;
+  await field.onchange({ target: field });
+  assert.deepEqual(sent('POST /pause'), [{ paused: true }]);
+  assert.equal(get('aw-pause').checked, true);
+  assert.match(get('aw-ws').textContent, /paused/i);
+  assert.match(get('aw-evidence').textContent, /partial/i);
+  assert.equal(sent('POST /awareness').length, 0);
+});
+
+test('Ambiguous clear responses do not report deletion or continue showing private records', async () => {
+  const { get, show } = await openApp({
+    'GET /awareness': awarenessReport({ journal: [{ path: 'old.txt', ts: 50 }] }),
+    'DELETE /awareness': { removed: 8 },
+  });
+  await show('awareness');
+  await get('aw-clear').onclick();
+  assert.doesNotMatch(get('aw-status').textContent, /Cleared/);
+  assert.match(get('aw-failure').textContent, /confirm/i);
+  assert.equal(get('aw-clear').disabled, true);
+  assert.doesNotMatch(get('aw-journal').textContent, /old\.txt/);
 });
 
 test('returning to setup after a rename preserves feedback about the last save', async () => {

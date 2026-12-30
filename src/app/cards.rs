@@ -375,6 +375,37 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn calendar_only_does_not_run_legacy_work_or_send_excluded_history() {
+        let (_d, app, llm) = app_with(vec![Message::assistant("[]"), Message::assistant("[]")], |c| {
+            on(c);
+            c.agent.ambient_context = true;
+            c.agent.proactive_quiet_secs = 0;
+            c.agent.proactive_sources = vec!["calendar".into()];
+        }).await;
+        let now = crate::util::now_ts();
+        app.store.add_task("Private task", "", 2, None).unwrap();
+        app.store.observe("file", "private-folder/note.md", now);
+        app.store.insert_memory("workflow", "Private folder insight", "", 0.4, "observed", None, true, "").unwrap();
+        app.store.upsert_knowledge("google_calendar", "meeting", "Planning meeting", "When: soon", now + 3600).unwrap();
+        app.store.upsert_knowledge("google_email", "letter", "Private mail", "From: ana@example.invalid\nPreview: news", now).unwrap();
+        for (kind, source) in [("do_task", "tasks"), ("continue_session", "sessions"), ("prep_meeting", "calendar")] {
+            app.store.add_card(&crate::store::NewCard {
+                kind: kind.into(), class: "run".into(), title: format!("Earlier {source} title"), why: String::new(), prompt: String::new(),
+                evidence: json!([{"source": source}]), params: json!({}), expires_at: None,
+            }).unwrap();
+        }
+        assert!(app.proactive_tick().await.unwrap().is_empty());
+        assert!(llm.requests.lock().unwrap().is_empty(), "a calendar selection must not trigger the working-folder prompt");
+        assert!(app.card_tick().await.unwrap().is_empty());
+        assert_eq!(llm.requests.lock().unwrap().len(), 1);
+        let prompt = prompt_of(&llm, 0);
+        assert!(prompt.contains("Planning meeting") && prompt.contains("Earlier calendar title"));
+        for private in ["Private task", "private-folder", "Private folder insight", "Private mail", "Earlier tasks title", "Earlier sessions title"] {
+            assert!(!prompt.contains(private), "{private}");
+        }
+    }
+
+    #[tokio::test]
     async fn cards_are_off_until_a_level_and_a_source_are_set() {
         let (_d, app, llm) = app_with(vec![], |c| c.agent.proactive = "suggest".into()).await;
         app.store.upsert_knowledge("google_email", "m1", "Q3", "From: ana@example.com\nPreview: numbers?", crate::util::now_ts()).unwrap();
