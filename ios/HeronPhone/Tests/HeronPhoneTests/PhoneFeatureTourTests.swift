@@ -143,20 +143,33 @@ final class PhoneFeatureTourTests: XCTestCase {
                 }
             }
             let host = UIHostingController(rootView: content)
-            let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
+            let scene = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first
+            let size = CGRect(x: 0, y: 0, width: 390, height: 844)
+            let window = scene.map { UIWindow(windowScene: $0) } ?? UIWindow(frame: size)
+            window.frame = size
+            window.isUserInteractionEnabled = false
             window.rootViewController = host
             window.overrideUserInterfaceStyle = page == .search ? .dark : .light
             window.isHidden = false
             defer {
                 window.isHidden = true
                 window.rootViewController = nil
+                window.windowScene = nil
             }
             window.layoutIfNeeded()
             host.view.layoutIfNeeded()
-            await Task.yield()
+            try await Task.sleep(for: .milliseconds(120))
+            window.layoutIfNeeded()
+            host.view.layoutIfNeeded()
             let bounds = host.view.bounds
-            let image = UIGraphicsImageRenderer(bounds: bounds).image { _ in
-                XCTAssertTrue(host.view.drawHierarchy(in: bounds, afterScreenUpdates: true))
+            XCTAssertGreaterThanOrEqual(bounds.width, 320)
+            XCTAssertGreaterThanOrEqual(bounds.height, 568)
+            let image = UIGraphicsImageRenderer(bounds: bounds).image { context in
+                if window.windowScene != nil {
+                    XCTAssertTrue(host.view.drawHierarchy(in: bounds, afterScreenUpdates: true))
+                } else {
+                    host.view.layer.render(in: context.cgContext)
+                }
             }
             let pixels = try XCTUnwrap(image.pngData())
             XCTAssertTrue(rendered.insert(pixels).inserted)

@@ -23,6 +23,9 @@ extension TourLink {
             return "Finish setup before opening this page."
         }
         if model.practice.isActive { return "Finish practice before switching pages." }
+        if model.recap.isOpen { return "Close the recap before switching pages." }
+        if model.call.isConnecting { return "Wait for the call to connect." }
+        if model.call.isOn && !model.call.isMinimized { return "Minimize the call before switching pages." }
         return nil
     }
 
@@ -167,7 +170,7 @@ struct FeatureTourView: View {
                 }
                 .padding(Spacing.s2)
             }
-            .onChange(of: goal, initial: true) { _, item in proxy.scrollTo(item) }
+            .onChange(of: goal, initial: true) { _, item in proxy.scrollTo(item, anchor: .center) }
         }
     }
 

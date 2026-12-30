@@ -267,7 +267,7 @@ test('a tour explains the current mode without assuming an unavailable setting i
     [{ mode: 'auto', unrestricted: true }, 'Unrestricted'],
     [{}, 'Unknown'],
   ]) {
-    const { get } = await openApp({ 'GET /state': { name: 'Marin', model_ready: true, onboarded: true, ...state } });
+    const { get } = await openApp({ 'GET /state': { name: 'Marin', model_ready: true, onboarded: true, usage: {}, ...state } });
     get('tour-open').onclick();
     const dialog = get('feature-tour');
     assert.match(dialog.textContent, /Marin/);

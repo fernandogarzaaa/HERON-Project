@@ -576,6 +576,12 @@ public final class AppModel {
         showsWayAround = destination == .today && !preferences.sawWayAround
         await refreshState()
         await loadAll()
+        if selection == destination {
+            switch destination {
+            case .today, .chat, .artifacts, .inbox, .memory, .tasks, .schedules, .runs: break
+            default: await load(destination)
+            }
+        }
     }
 
     public func loadAll() async {

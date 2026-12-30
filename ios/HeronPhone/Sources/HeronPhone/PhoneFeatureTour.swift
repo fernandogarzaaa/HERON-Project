@@ -139,8 +139,8 @@ struct PhoneFeatureTour {
                         destinations: active ? [.persona, .look] : [])
         case .phoneData:
             return Step(title: "Choose what my phone shares", symbol: "iphone", status: phoneStatus,
-                        benefit: "Let \(name) check your calendar or reminders, look up a contact you pick or use your approximate location.",
-                        data: "Requested details go to your Mac and its AI. Places can send job text automatically when you arrive or leave, even with the app closed. Saved place coordinates stay on this phone.",
+                        benefit: "Let \(name) check your calendar or reminders, find a contact or use your approximate location. You confirm new events and reminders.",
+                        data: "Requested details go to your Mac and its AI. Places can send job text when you arrive or leave. After you force quit, reopen the app to resume. Saved coordinates stay on this phone.",
                         choice: "In What Heron can reach, turn on only the switches you need for this computer. iOS permissions also apply. Turning off Places removes its saved jobs. Leave all switches off to type details yourself.",
                         destinations: local ? [.reach] : [])
         case .approvals:
@@ -176,8 +176,8 @@ struct PhoneFeatureTour {
                         benefit: "Quiet hours silence routine news and prevent calls. Urgent news and questions waiting for approval can still sound.",
                         data: "The schedule uses your Mac’s time zone. It applies to alerts, so scheduled jobs can still run.",
                         choice: quietHours?.readOnly == true
-                            ? "Review Quiet hours here. Turn it on or off and change the hours on your Mac."
-                            : "In Quiet hours, set the start and end times or switch it off. If the phone is view only, make the change on your Mac.",
+                            ? "You can review Quiet hours here. Change the schedule from a paired phone with permission to edit it."
+                            : "In Quiet hours, set the start and end times or switch it off. Only a paired phone with permission can change the schedule here.",
                         destinations: active ? [.quiet] : [])
         case .team:
             return Step(title: "Give bots a shared job", symbol: "person.3", status: connection.rawValue,

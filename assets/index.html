@@ -47,7 +47,7 @@ h1,h2,h3{font-family:var(--sans);font-weight:600;letter-spacing:-.005em;margin:0
 .sr{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)}
 
 /* ---------- rail ---------- */
-.rail{display:flex;flex-direction:column;background:var(--side);border-right:1px solid var(--line);min-height:0;height:100vh;height:100dvh;padding:16px 8px 10px}
+.rail{display:flex;flex-direction:column;overflow-y:auto;background:var(--side);border-right:1px solid var(--line);min-height:0;height:100vh;height:100dvh;padding:16px 8px 10px}
 .brand{display:flex;align-items:center;gap:11px;padding:0 8px 14px}
 .brand b{display:block;font-weight:600;font-size:16px;line-height:1.25;overflow-wrap:anywhere}
 [data-assistant]{overflow-wrap:anywhere}
@@ -127,7 +127,7 @@ nav [data-view="usage"]{margin-top:12px}
 .count{margin-left:auto;font-size:12.5px;font-weight:500;color:var(--ink2);font-variant-numeric:tabular-nums}
 #wait-n{font-weight:600;background:var(--talon-soft);color:var(--talon-ink);border-radius:9px;padding:0 7px;line-height:18px}
 .rail .rail-h{margin:0;font:600 12.5px/1 var(--sans);color:var(--muted);padding:14px 10px 6px}
-.sessions{flex:1;overflow:auto;min-height:0;display:flex;flex-direction:column;gap:1px}
+.sessions{flex:1;overflow:auto;min-height:7rem;display:flex;flex-direction:column;gap:1px}
 .sessions button{display:block;width:100%;flex:none;border:0;background:none;padding:5px 10px;border-radius:6px;text-align:left;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;font-size:14px;color:var(--ink2)}
 .sessions button:hover{background:var(--hover);color:var(--ink)}
 .sessions button[aria-current="true"]{background:var(--press);color:var(--ink);font-weight:500}
@@ -3371,8 +3371,21 @@ async function loadReminders() {
   }
   for (const m of inbox) { const body = el('div', 'prose'); body.innerHTML = md(m.body); il.append(row([el('strong', '', m.title), body], fmtTime(m.ts))); }
   if (Array.isArray(habits.value?.open) && inbox.some(m => !m.read)) {
-    try { await api('/inbox/read', { method: 'POST' }); await refreshState(); }
-    catch (e) { if (request === reminderRequest) reminderError(il, 'Could not refresh the unread count.', e); }
+    const mark = el('button', 'btn quiet', 'Mark all messages as read');
+    mark.onclick = async () => {
+      if (mark.disabled || request !== reminderRequest) return;
+      mark.disabled = true;
+      try {
+        await api('/inbox/read', { method: 'POST' });
+        mark.remove();
+        await refreshState();
+      } catch (e) {
+        if (request !== reminderRequest) return;
+        mark.disabled = false;
+        reminderError(il, 'Could not confirm the unread count.', e);
+      }
+    };
+    il.append(row([mark]));
   }
 }
 $('#rem-add').onsubmit = async e => {
@@ -3575,7 +3588,7 @@ function openFeatureTour() {
         const target = $('#v-' + item.view);
         if (target.hidden) show(item.view);
         document.body.classList.remove('nav-open');
-        if (item.view === 'chat') input.focus();
+        if (item.view === 'chat') (readOnly ? $('#ro-new') : input).focus();
         else { target.tabIndex = -1; target.focus(); }
       });
       visit.className += ' tour-open';
