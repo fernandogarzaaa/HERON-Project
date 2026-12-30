@@ -82,9 +82,65 @@ final class ConnectionStatusTests: XCTestCase {
         }
     }
 
+    func testListedAccountsBlockSourceRemovalEvenWhenSignedOutOrStatusIsMissing() async throws {
+        let store = makeStore()
+        let noAccounts = #"""
+        {"providers":[
+          {"provider":"google","client_configured":true,"read_only":true,"connected":false,"max_accounts":5,"upgrade_pending":false,"accounts":[]},
+          {"provider":"microsoft","client_configured":true,"read_only":true,"connected":false,"max_accounts":5,"upgrade_pending":false,"accounts":[]}]}
+        """#
+        let signedOut = #"""
+        {"providers":[
+          {"provider":"google","client_configured":true,"read_only":true,"connected":false,"max_accounts":5,"upgrade_pending":false,"accounts":[]},
+          {"provider":"microsoft","client_configured":true,"read_only":true,"connected":false,"max_accounts":5,"upgrade_pending":false,
+           "accounts":[{"id":"work","connected":false,"needs_sign_in":true}]}]}
+        """#
+        for (id, flag) in [("email", "imap_connected"), ("calendar", "ics_connected")] {
+            let legacy = #"{"\#(id)":{"\#(flag)":true},"documents":{"connected":true}}"#
+            let clear = #"{"\#(id)":{"\#(flag)":true},"oauth":{"listed":false}}"#
+            let listed = #"{"\#(id)":{"\#(flag)":true},"oauth":{"listed":true}}"#
+            await reload(store, sources: clear)
+            let removable = try render(id, in: store)
+            store.askToDisconnect(id)
+            XCTAssertEqual(store.pendingDisconnect?.id, id)
+
+            await reload(store, sources: listed)
+            XCTAssertNil(store.pendingDisconnect)
+            XCTAssertGreaterThan(Snapshot.difference(removable, try render(id, in: store)).ratio, 0, id)
+            store.askToDisconnect(id)
+            XCTAssertNil(store.pendingDisconnect)
+
+            await reload(store, sources: legacy, accounts: noAccounts)
+            store.askToDisconnect(id)
+            XCTAssertEqual(store.pendingDisconnect?.id, id)
+            await reload(store, sources: legacy, accounts: signedOut)
+            XCTAssertNil(store.pendingDisconnect)
+            store.askToDisconnect(id)
+            XCTAssertNil(store.pendingDisconnect)
+
+            await reload(store, sources: legacy)
+            store.askToDisconnect(id)
+            XCTAssertNil(store.pendingDisconnect)
+            store.askToDisconnect("documents")
+            XCTAssertEqual(store.pendingDisconnect?.id, "documents")
+            store.cancelDisconnect()
+
+            await reload(store, sources: #"{"\#(id)":{"\#(flag)":true},"oauth":{"listed":0}}"#)
+            store.askToDisconnect(id)
+            XCTAssertNil(store.pendingDisconnect)
+            await reload(store, sources: clear, accounts: OAuthStatusReplies.connected)
+            store.askToDisconnect(id)
+            XCTAssertNil(store.pendingDisconnect)
+            await reload(store, sources: clear, accounts: noAccounts)
+            store.askToDisconnect(id)
+            XCTAssertEqual(store.pendingDisconnect?.id, id)
+            store.cancelDisconnect()
+        }
+    }
+
     func testLosingStatusDismissesTheOpenDisconnectUntilRetryConfirmsItAgain() async {
         let store = makeStore()
-        let connected = #"{"email":{"imap_connected":true}}"#
+        let connected = #"{"email":{"imap_connected":true},"oauth":{"listed":false}}"#
         await reload(store, sources: connected)
         store.askToDisconnect("email")
         XCTAssertEqual(store.pendingDisconnect?.id, "email")
@@ -113,7 +169,7 @@ final class ConnectionStatusTests: XCTestCase {
                 store.cancelDisconnect()
             }
             for reported in [false, true] {
-                await reload(store, sources: #"{"\#(id)":{"connected":\#(!reported),"\#(field)":\#(reported)}}"#)
+                await reload(store, sources: #"{"\#(id)":{"connected":\#(!reported),"\#(field)":\#(reported)},"oauth":{"listed":false}}"#)
                 XCTAssertGreaterThan(Snapshot.difference(unavailable, try render(id, in: store)).ratio, 0, id)
                 store.askToDisconnect(id)
                 XCTAssertEqual(store.pendingDisconnect?.id, reported ? id : nil)

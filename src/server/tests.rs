@@ -715,6 +715,29 @@ use super::voice::MAX_SPEAK_CHARS;
     }
 
     #[tokio::test]
+    async fn account_listing_remains_visible_after_sign_out_until_the_last_removal() {
+        let (h, _) = oauth_harness().await;
+        let initial = h.json("GET", "/sources", Value::Null).await;
+        assert_eq!(initial["oauth"]["listed"], false);
+        let google = add_google_account(&h, "user-1", "refresh-g", None);
+        let microsoft = add_account(&h, Provider::Microsoft, "ms-cid", "user-2", "refresh-m", None);
+        sign_out(&h, &google);
+        let mixed = h.json("GET", "/sources", Value::Null).await;
+        assert_eq!(mixed["oauth"]["google"], false);
+        assert_eq!(mixed["oauth"]["microsoft"], true);
+        assert_eq!(mixed["oauth"]["listed"], true);
+        sign_out(&h, &microsoft);
+        h.json("DELETE", &format!("/oauth/google/accounts/{}", google.id), Value::Null).await;
+        let paused = h.json("GET", "/sources", Value::Null).await;
+        assert_eq!(paused["oauth"]["microsoft"], false);
+        assert_eq!(paused["oauth"]["listed"], true);
+        assert_eq!(h.send("DELETE", "/sources/calendar", Value::Null).await.status, 400);
+        h.json("DELETE", &format!("/oauth/microsoft/accounts/{}", microsoft.id), Value::Null).await;
+        assert_eq!(h.json("GET", "/sources", Value::Null).await["oauth"]["listed"], false);
+        assert_eq!(h.send("DELETE", "/sources/calendar", Value::Null).await.status, 200);
+    }
+
+    #[tokio::test]
     async fn disconnect_source_refuses_legacy_email_while_a_signed_out_account_is_listed() {
         let (h, _) = oauth_harness().await;
         let a = add_google_account(&h, "user-1", "refresh-a", None);

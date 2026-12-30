@@ -13,12 +13,14 @@ final class OAuthStatusReplies: URLProtocol, @unchecked Sendable {
     """#
     static let providers = OSAllocatedUnfairLock(initialState: String?.none)
     static let writes = OSAllocatedUnfairLock(initialState: [String]())
+    static let syncReply = OSAllocatedUnfairLock(initialState: String?.none)
     static let holdNext = OSAllocatedUnfairLock(initialState: false)
     static let held = OSAllocatedUnfairLock(initialState: OAuthStatusReplies?.none)
 
     @MainActor static func makeClient(in test: XCTestCase) -> CoreClient {
         providers.withLock { $0 = connected }
         writes.withLock { $0 = [] }
+        syncReply.withLock { $0 = nil }
         holdNext.withLock { $0 = false }
         let config = URLSessionConfiguration.ephemeral
         config.protocolClasses = [OAuthStatusReplies.self]
@@ -38,6 +40,8 @@ final class OAuthStatusReplies: URLProtocol, @unchecked Sendable {
             answer(#"{"workspace":"Desk","mode":"ask","rule_notices":[],"allow_unattended_subscription":false}"#)
         case "/api/sources":
             answer(#"{"calendar":{"ics_connected":false},"email":{"imap_connected":false},"calendar_local":{"connected":false},"mail_local":{"connected":false},"documents":{"connected":false},"computer":{"connected":false}}"#)
+        case "/api/oauth/google/accounts/one/sync":
+            answer(Self.syncReply.withLock { $0 })
         case "/api/oauth":
             if Self.holdNext.withLock({ value in defer { value = false }; return value }) {
                 Self.held.withLock { $0 = self }
@@ -116,6 +120,47 @@ extension ScreenStoreTests {
             OAuthAccount(id: googleID("sam@gmail.com"), label: "sam@gmail.com", connected: true, needsSignIn: false),
             OAuthAccount(id: googleID("sam@northwind.example"), label: "sam@northwind.example", connected: true, needsSignIn: false),
         ])
+    }
+
+    func testFailedStatusCheckAfterSyncWithdrawsBadgesAndRefreshUntilRetry() async throws {
+        for syncSucceeded in [false, true] {
+            let suite = TestDefaults.makeNamed()
+            defer { suite.defaults.removePersistentDomain(forName: suite.name) }
+            let model = AppModel(client: OAuthStatusReplies.makeClient(in: self),
+                                 preferences: DisplayPreferences(defaults: suite.defaults), userFirstName: "Sam")
+            let store = model.settings
+            let tour = FeatureTour(model: model)
+            await store.reloadConnections()
+            let account = try XCTUnwrap(store.accounts(.google).first)
+            let key = OAuthProviderID.google.accountKey(account.id)
+            XCTAssertTrue(tour.page(.accounts).readings.contains(TourReading("Google", "Connected")))
+            store.askToDisconnect(account, of: .google)
+            XCTAssertNotNil(store.pendingDisconnect)
+
+            OAuthStatusReplies.syncReply.withLock { $0 = syncSucceeded ? "{}" : nil }
+            OAuthStatusReplies.providers.withLock { $0 = nil }
+            await store.refreshAccount(account, of: .google)
+            XCTAssertTrue(store.oauthProviders.isEmpty)
+            XCTAssertTrue(tour.page(.accounts).readings.contains(TourReading("Google", nil)))
+            XCTAssertNil(store.pendingDisconnect)
+            XCTAssertNotNil(store.sourceErrors[key])
+            await store.refreshAccount(account, of: .google)
+            XCTAssertEqual(OAuthStatusReplies.writes.withLock { $0 }, ["/api/oauth/google/accounts/one/sync"])
+            if !syncSucceeded {
+                store.askToDisconnect(account, of: .google)
+                XCTAssertNil(store.pendingDisconnect)
+            }
+
+            OAuthStatusReplies.providers.withLock { $0 = OAuthStatusReplies.connected }
+            await store.reloadConnections()
+            XCTAssertTrue(tour.page(.accounts).readings.contains(TourReading("Google", "Connected")))
+            XCTAssertNil(store.pendingDisconnect)
+            if syncSucceeded { XCTAssertNil(store.sourceErrors[key]) }
+            OAuthStatusReplies.syncReply.withLock { $0 = "{}" }
+            await store.refreshAccount(account, of: .google)
+            XCTAssertNil(store.sourceErrors[key])
+            XCTAssertEqual(OAuthStatusReplies.writes.withLock { $0.count }, 2)
+        }
     }
 
     func testFailedOAuthReloadWithdrawsActionsAndRetryRestoresKnownAccounts() async throws {

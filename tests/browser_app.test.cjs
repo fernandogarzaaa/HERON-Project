@@ -3051,6 +3051,7 @@ test('meeting tour keeps OAuth apart from a mailbox and calendar link, even when
   assert.match(box.textContent, /2 events/);
   assert.doesNotMatch(box.textContent, /Disconnect and forget/);
   info.oauth.google = false;
+  info.oauth.listed = false;
   await show('onboarding');
   assert.equal(box.querySelectorAll('button').filter(b => b.textContent === 'Disconnect and forget').length, 2);
   assert.deepEqual(requests().filter(key => /^(POST|DELETE) \/(sources|oauth)/.test(key)), []);
@@ -3072,7 +3073,7 @@ test('missing individual account flags withhold actions until the user retries',
 });
 
 test('an older source reply cannot restore actions after a failed refresh or a disconnect', async () => {
-  const info = { about: {}, has_model: true, model: 'Fixture', computer: { connected: false }, documents: { connected: false },
+  const info = { about: {}, has_model: true, model: 'Fixture', oauth: { listed: false }, computer: { connected: false }, documents: { connected: false },
     calendar: { ics_connected: false }, email: { imap_connected: true, connected: true, imap_indexed: 9 } };
   let reply = info, finish;
   const { get, show } = await openApp({ 'GET /sources': () => reply });
@@ -3184,4 +3185,41 @@ test('replaying Files and Awareness opens the selected view without changing acc
   assert.ok(opened.includes('GET /sources'));
   assert.ok(opened.includes('GET /awareness'));
   assert.ok(opened.every(key => ['GET /sources', 'GET /awareness', 'GET /suggestions'].includes(key)));
+});
+
+test('signed out providers keep separate mailbox removal unavailable until the last account is removed', async () => {
+  const info = { about: {}, has_model: true, computer: { connected: false }, documents: { connected: false },
+    oauth: { google: false, microsoft: false, listed: true },
+    email: { imap_connected: true, imap_indexed: 2 }, calendar: { ics_connected: true, ics_indexed: 4 } };
+  const { get, show, requests } = await openApp({ 'GET /sources': info });
+  const box = get('ob-sources');
+  await show('onboarding');
+  assert.doesNotMatch(box.textContent, /Disconnect and forget|Google connected/);
+  assert.match(box.textContent, /signed out.*Connections/i);
+  delete info.oauth.listed;
+  await show('onboarding');
+  assert.doesNotMatch(box.textContent, /Disconnect and forget/);
+  info.oauth.listed = false;
+  await box.button('Retry').onclick();
+  assert.equal(box.querySelectorAll('button').filter(b => b.textContent === 'Disconnect and forget').length, 2);
+  assert.deepEqual(requests().filter(key => /^(POST|DELETE) \/(sources|oauth)/.test(key)), []);
+});
+
+test('synced Mac data is visible without claiming an individual mailbox or calendar link', async () => {
+  const info = { has_model: true, about: {}, computer: { connected: false }, documents: { connected: false },
+    oauth: { google: false, microsoft: false, listed: false },
+    email: { imap_connected: false }, calendar: { ics_connected: false },
+    mail_local: { connected: true, indexed: 13 }, calendar_local: { connected: true, indexed: 7 } };
+  const { get, show, sent } = await openApp({ 'GET /sources': info, 'POST /sources/calendar/learn': { learned: [] } });
+  await show('onboarding');
+  const box = get('ob-sources');
+  assert.match(box.textContent, /Mac Mail.{0,16}13 messages/);
+  assert.match(box.textContent, /Mac Calendar.{0,16}7 events/);
+  assert.ok(box.button('Connect email'));
+  assert.ok(box.button('Connect calendar'));
+  assert.doesNotMatch(box.textContent, /Disconnect and forget/);
+  assert.equal(sent('POST /sources/calendar/learn').length, 0);
+  await box.button('Learn from all connected calendars').onclick();
+  assert.equal(sent('POST /sources/calendar/learn').length, 1);
+  assert.equal(sent('POST /sources/email/learn').length, 0);
 });

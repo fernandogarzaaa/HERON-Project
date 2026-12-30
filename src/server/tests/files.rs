@@ -310,3 +310,70 @@ async fn a_paired_citation_is_bound_to_a_real_reply_and_an_active_folder() {
     let saved = phone.json("GET", &format!("/sessions/{id}"), Value::Null).await;
     assert_eq!(saved["messages"][0]["sources"][0]["quote"], "");
 }
+
+#[tokio::test]
+async fn source_card_counts_only_reachable_folders_before_the_next_scan() {
+    let h = harness(scripted(vec![]), true, |_| {}).await;
+    let folder = papers(&h);
+    let notes = dunce::canonicalize(h.dir.path()).unwrap().join("Notes");
+    std::fs::create_dir(&notes).unwrap();
+    std::fs::write(notes.join("Agenda.txt"), "Orchard meeting").unwrap();
+    assert!(super::super::files::add_folder(&h.app, &folder).is_ok());
+    assert!(super::super::files::add_folder(&h.app, notes.to_str().unwrap()).is_ok());
+    super::super::files::read_folders(&h.app).await.unwrap().unwrap();
+    let before = h.json("GET", "/sources", Value::Null).await;
+    assert_eq!(before["documents"]["indexed"], 2);
+    assert_eq!(before["documents"]["left_out"], 1);
+    assert_eq!(before["documents"]["scan"], "complete");
+
+    let away = h.dir.path().join("Away");
+    std::fs::rename(&folder, &away).unwrap();
+    let library = h.json("GET", "/library", Value::Null).await;
+    let selected = library["sources"].as_array().unwrap().iter().find(|s| s["id"] == "documents").unwrap();
+    assert_eq!(selected["status"], "partial");
+    assert_eq!(selected["count"], 1);
+    let page = h.json("GET", "/sources", Value::Null).await;
+    assert_eq!(page["documents"]["folders"], before["documents"]["folders"]);
+    assert_eq!(page["documents"]["scan"], "incomplete");
+    assert_eq!(page["documents"]["indexed"], 1);
+    assert_eq!(page["documents"]["left_out"], 0);
+
+    std::fs::rename(&away, &folder).unwrap();
+    let restored = h.json("GET", "/sources", Value::Null).await;
+    assert_eq!(restored["documents"]["scan"], "complete");
+    assert_eq!(restored["documents"]["indexed"], 2);
+    assert_eq!(restored["documents"]["left_out"], 1);
+}
+
+#[tokio::test]
+async fn an_unavailable_folder_stays_listed_without_stale_files_or_omitted_names() {
+    let h = harness(scripted(vec![]), true, |_| {}).await;
+    let folder = papers(&h);
+    assert!(super::super::files::add_folder(&h.app, &folder).is_ok());
+    super::super::files::read_folders(&h.app).await.unwrap().unwrap();
+    let before = h.json("GET", "/files", Value::Null).await;
+    assert_eq!(before["files"], 1);
+    assert_eq!(before["left_out_files"][0]["name"], "passwords.txt");
+
+    let away = h.dir.path().join("Away");
+    std::fs::rename(&folder, &away).unwrap();
+    let page = h.json("GET", "/files", Value::Null).await;
+    let row = &page["folders"][0];
+    assert_eq!(row["path"], folder);
+    assert_eq!(row["found"], false);
+    assert_eq!(row["files"], 0);
+    assert_eq!(row["left_out"], 0);
+    assert_eq!(page["files"], 0);
+    assert_eq!(page["left_out"], 0);
+    assert_eq!(page["left_out_files"], json!([]));
+    let source = h.json("GET", "/sources", Value::Null).await;
+    assert_eq!(source["documents"]["connected"], true);
+    assert_eq!(source["documents"]["scan"], "incomplete");
+    assert_eq!(source["documents"]["indexed"], 0);
+
+    std::fs::rename(&away, &folder).unwrap();
+    let restored = h.json("GET", "/files", Value::Null).await;
+    assert_eq!(restored["folders"][0]["found"], true);
+    assert_eq!(restored["files"], 1);
+    assert_eq!(restored["left_out_files"][0]["name"], "passwords.txt");
+}
