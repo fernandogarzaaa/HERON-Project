@@ -101,7 +101,21 @@ pub async fn sync_calendar(app: &App) -> Result<usize> {
     }
 }
 
+#[cfg(test)]
+type TestCalendarReply = tokio::sync::oneshot::Sender<Result<Vec<Event>>>;
+
+#[cfg(test)]
+tokio::task_local! {
+    pub(crate) static TEST_CALENDARS: tokio::sync::mpsc::UnboundedSender<(String, TestCalendarReply)>;
+}
+
 async fn download_calendar(raw: &str) -> Result<Vec<Event>> {
+    #[cfg(test)]
+    if let Ok(requests) = TEST_CALENDARS.try_with(Clone::clone) {
+        let (reply, response) = tokio::sync::oneshot::channel();
+        requests.send((raw.to_string(), reply)).expect("fake calendar service");
+        return response.await.expect("fake calendar reply");
+    }
     let url = crate::permissions::check_url(&normalize_calendar_url(raw)).await?;
     let (_, body) = crate::tools::web::get_limited(url).await.map_err(|e| anyhow!("Could not download the calendar ({e}). Check that the link is the private ICS address."))?;
     let text = String::from_utf8_lossy(&body);
@@ -1068,6 +1082,157 @@ mod tests {
         let app = App::assemble(cfg, dir.join("ws"), Store::in_memory().unwrap(), llm.clone()).await.unwrap();
         crate::risk_notice::accept_current(&app.store).unwrap();
         (app, llm)
+    }
+
+    mod learning {
+        use super::*;
+        use crate::llm::{ChatResponse, DeltaFn};
+        use std::sync::Once;
+
+        const FIRST: &str = "The museum opens its new wing on Monday.";
+        const EDIT: &str = "The museum opens its new wing on Friday.";
+
+        fn fact(content: &str) -> Message {
+            Message::assistant(serde_json::json!([{"content":content,"kind":"project","importance":0.6}]).to_string())
+        }
+
+        struct DuringRequest<F>(Arc<ScriptedLlm>, Once, F);
+
+        #[async_trait::async_trait]
+        impl<F: Fn() + Send + Sync> Llm for DuringRequest<F> {
+            async fn chat(&self, req: ChatRequest, on_delta: DeltaFn<'_>) -> Result<ChatResponse> {
+                let reply = self.0.chat(req, on_delta).await?;
+                self.1.call_once(&self.2);
+                Ok(reply)
+            }
+
+            async fn embed(&self, texts: &[String]) -> Result<Vec<Vec<f32>>> {
+                self.1.call_once(&self.2);
+                self.0.embed(texts).await
+            }
+
+            fn audit_identity(&self) -> (String, String) {
+                self.0.audit_identity()
+            }
+        }
+
+        fn two_batches(store: &Store, source: &str) {
+            for n in 1..=8 {
+                store.upsert_knowledge(source, &n.to_string(), "Opening", &FIRST.repeat(40), n).unwrap();
+            }
+        }
+
+        #[tokio::test]
+        async fn disconnect_discards_in_flight_facts_and_stops_later_requests() {
+            for (source, family) in [("mail_local", "email"), ("calendar_local", "calendar"), ("documents", "documents")] {
+                let dir = tempfile::tempdir().unwrap();
+                let (app, llm) = app_with(ScriptedLlm::new(vec![fact(FIRST), fact(FIRST)]), dir.path()).await;
+                let store = app.store.clone();
+                two_batches(&store, source);
+                if source != "documents" {
+                    store.kv_set(source, "1").unwrap();
+                }
+                app.llm.swap(Arc::new(DuringRequest(llm.clone(), Once::new(), move || {
+                    if source != "documents" {
+                        store.kv_delete(source).unwrap();
+                    }
+                    store.clear_knowledge(source).unwrap();
+                    store.delete_memories_by_source(source).unwrap();
+                })));
+                let result = learn(&app, family).await;
+                assert!(app.store.memories_by_source(source, 10).unwrap().is_empty(), "{source}");
+                assert_eq!(llm.requests.lock().unwrap().len(), 1, "{source}");
+                assert!(result.is_err(), "{source}");
+            }
+        }
+
+        #[tokio::test]
+        async fn reconnect_with_identical_documents_requires_a_new_request() {
+            let dir = tempfile::tempdir().unwrap();
+            let (app, llm) = app_with(ScriptedLlm::new(vec![fact(FIRST), fact(FIRST)]), dir.path()).await;
+            let store = app.store.clone();
+            store.upsert_knowledge("documents", "a", "Opening", FIRST, 7).unwrap();
+            app.llm.swap(Arc::new(DuringRequest(llm.clone(), Once::new(), move || {
+                store.clear_knowledge("documents").unwrap();
+                store.delete_memories_by_source("documents").unwrap();
+                store.upsert_knowledge("documents", "a", "Opening", FIRST, 7).unwrap();
+            })));
+            assert!(learn(&app, "documents").await.is_err());
+            assert!(app.store.memories_by_source("documents", 10).unwrap().is_empty());
+            assert_eq!(learn(&app, "documents").await.unwrap(), vec![format!("{FIRST}{WAITING_NOTE}")]);
+            assert_eq!(llm.requests.lock().unwrap().len(), 2);
+        }
+
+        #[tokio::test]
+        async fn malformed_replies_leave_the_document_open_for_retry() {
+            for broken in [r#"[{"content":"incomplete"}"#, r#"[{"content":}]"#] {
+                let dir = tempfile::tempdir().unwrap();
+                let (app, llm) = app_with(ScriptedLlm::new(vec![Message::assistant(broken), fact(EDIT)]), dir.path()).await;
+                app.store.upsert_knowledge("documents", "a", "Opening", EDIT, 7).unwrap();
+                assert!(learn(&app, "documents").await.is_err());
+                assert!(app.store.memories_by_source("documents", 10).unwrap().is_empty());
+                assert_eq!(learn(&app, "documents").await.unwrap(), vec![format!("{EDIT}{WAITING_NOTE}")]);
+                assert_eq!(llm.requests.lock().unwrap().len(), 2);
+            }
+        }
+
+        #[tokio::test]
+        async fn empty_array_completes_a_document_even_if_its_timestamp_moves() {
+            let dir = tempfile::tempdir().unwrap();
+            let (app, llm) = app_with(ScriptedLlm::new(vec![Message::assistant("[]")]), dir.path()).await;
+            let store = app.store.clone();
+            store.upsert_knowledge("documents", "a", "Opening", FIRST, 7).unwrap();
+            app.llm.swap(Arc::new(DuringRequest(llm.clone(), Once::new(), move || {
+                store.upsert_knowledge("documents", "a", "Opening", FIRST, 8).unwrap();
+            })));
+            assert!(learn(&app, "documents").await.unwrap().is_empty());
+            assert!(learn(&app, "documents").await.unwrap().is_empty());
+            assert_eq!(llm.requests.lock().unwrap().len(), 1);
+        }
+
+        #[tokio::test]
+        async fn edited_during_chat_or_embedding_retries_only_the_outstanding_document() {
+            for during_embedding in [false, true] {
+                let dir = tempfile::tempdir().unwrap();
+                let (mut app, llm) = app_with(ScriptedLlm::new(vec![Message::assistant("[]"), fact(FIRST), fact(EDIT)]), dir.path()).await;
+                let store = app.store.clone();
+                store.upsert_knowledge("documents", "b", "Neighbor", "No change here", 6).unwrap();
+                assert!(learn(&app, "documents").await.unwrap().is_empty());
+                store.upsert_knowledge("documents", "a", "Opening", FIRST, 7).unwrap();
+                let change = Arc::new(DuringRequest(llm.clone(), Once::new(), move || {
+                    store.upsert_knowledge("documents", "a", "Opening", EDIT, 7).unwrap();
+                }));
+                if during_embedding {
+                    app.memory = crate::memory::Memory::new(app.store.clone(), Some(change));
+                } else {
+                    app.llm.swap(change);
+                }
+                let stale = learn(&app, "documents").await;
+                assert!(app.store.memories_by_source("documents", 10).unwrap().is_empty());
+                assert!(stale.is_err());
+                assert_eq!(learn(&app, "documents").await.unwrap(), vec![format!("{EDIT}{WAITING_NOTE}")]);
+                let requests = llm.requests.lock().unwrap();
+                assert_eq!(requests.len(), 3);
+                let text = requests[2].messages[0].text();
+                assert!(text.contains(EDIT) && !text.contains(FIRST) && !text.contains("Neighbor"));
+            }
+        }
+
+        #[tokio::test]
+        async fn later_batch_is_checked_before_sending_its_text() {
+            let dir = tempfile::tempdir().unwrap();
+            let (app, llm) = app_with(ScriptedLlm::new(vec![Message::assistant("[]"), fact(EDIT)]), dir.path()).await;
+            let store = app.store.clone();
+            two_batches(&store, "documents");
+            app.llm.swap(Arc::new(DuringRequest(llm.clone(), Once::new(), move || {
+                store.upsert_knowledge("documents", "1", "Updated opening", EDIT, 1).unwrap();
+            })));
+            let interrupted = learn(&app, "documents").await;
+            assert_eq!(llm.requests.lock().unwrap().len(), 1);
+            assert!(interrupted.is_err());
+            assert_eq!(learn(&app, "documents").await.unwrap(), vec![format!("{EDIT}{WAITING_NOTE}")]);
+            assert!(llm.requests.lock().unwrap()[1].messages[0].text().contains(EDIT));
+        }
     }
 
     #[tokio::test]

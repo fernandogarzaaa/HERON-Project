@@ -1,4 +1,5 @@
     mod changes;
+    mod calendar_links;
     mod hooks;
     mod identity;
     mod journey;

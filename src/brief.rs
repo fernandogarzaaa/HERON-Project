@@ -1067,6 +1067,56 @@ mod tests {
     }
 
     #[test]
+    fn busy_inbox_offers_the_newest_urgent_mail_and_notifies_once() {
+        let store = store();
+        let at = clock(15 * 60);
+        let rows: Vec<_> = (0..=200).map(|age| {
+            let title = if age == 0 { "Urgent: approval needed" } else { "Daily update" };
+            (format!("m{age}"), title.to_string(), String::new(), at.now - age)
+        }).collect();
+        store.replace_knowledge_snapshot("mail_local", &rows).unwrap();
+        let cfg = AgentConfig { watch_urgent_mail: true, ..AgentConfig::default() };
+        let offered = mail_to_triage(&store, &cfg, &at);
+        assert_eq!(offered.len(), 10);
+        assert_eq!(offered[0].reference, "m0");
+        assert_eq!(offered[9].reference, "m9");
+        assert!(due_notices(&store, &cfg, &at, true).is_empty());
+        let notices = due_notices(&store, &cfg, &at, false);
+        assert_eq!(notices.len(), 1);
+        assert_eq!(notices[0].kind, NoticeKind::Urgent);
+        assert!(notices[0].body.contains("Urgent: approval needed"));
+        assert!(due_notices(&store, &cfg, &at, false).is_empty());
+    }
+
+    #[test]
+    fn busy_inbox_merges_accounts_newest_first_with_stable_ties() {
+        let store = store();
+        let a = "google_email:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+        let b = "google_email:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+        for (source, reference, ts) in [
+            (a, "before", 99), (a, "oldest", 100), (b, "first", 220),
+            (a, "second", 220), (a, "third", 220), ("mail_local", "local", 230),
+            (b, "newest", 240), (b, "after", 241), ("google_emailx", "other", 240),
+        ] {
+            store.upsert_knowledge(source, reference, "Update", "", ts).unwrap();
+        }
+        let refs = |limit| mail_between(&store, 100, 240, limit).into_iter().map(|m| m.reference).collect::<Vec<_>>();
+        assert_eq!(refs(3), ["newest", "local", "first"]);
+        assert_eq!(refs(10), ["newest", "local", "first", "second", "third", "oldest"]);
+        assert!(refs(0).is_empty());
+    }
+
+    #[test]
+    fn busy_calendar_keeps_the_soonest_events_first() {
+        let store = store();
+        for (reference, ts) in [("lunch", 300), ("standup", 100), ("review", 200)] {
+            store.upsert_knowledge("calendar", reference, "Meeting", "", ts).unwrap();
+        }
+        let refs: Vec<_> = events_between(&store, 100, 300, 2).into_iter().map(|e| e.reference).collect();
+        assert_eq!(refs, ["standup", "review"]);
+    }
+
+    #[test]
     fn mail_from_the_last_two_hours_is_offered_for_a_spoken_alert() {
         let store = store();
         let at = clock(15 * 60);
