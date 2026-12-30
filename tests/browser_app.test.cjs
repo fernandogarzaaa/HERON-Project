@@ -3027,3 +3027,161 @@ test('folder progress and incomplete coverage stay visible until the folder is r
   await settle();
   assert.doesNotMatch(sheet.textContent, /Papers|old\.doc|23 files|Incomplete scan/);
 });
+
+test('meeting tour keeps OAuth apart from a mailbox and calendar link, even when both are configured', async () => {
+  const info = { about: {}, computer: { connected: false }, documents: { connected: false },
+    oauth: { google: true, microsoft: false },
+    email: { connected: true, indexed: 81, imap_connected: false, imap_indexed: 0 },
+    calendar: { connected: true, indexed: 52, ics_connected: false, ics_indexed: 0 } };
+  const { get, show, requests } = await openApp({ 'GET /sources': info });
+  get('tour-open').onclick();
+  const tour = get('feature-tour');
+  tour.button('Prepare for a meeting').onclick();
+  tour.button('Open Getting to know you').onclick();
+  await settle();
+  const box = get('ob-sources');
+  assert.match(box.textContent, /Google.*Connections/);
+  assert.doesNotMatch(box.textContent, /Disconnect and forget|Learn from it|81 recent messages|52 events/);
+  assert.ok(box.button('Connect email'));
+  assert.ok(box.button('Connect calendar'));
+  Object.assign(info.email, { imap_connected: true, imap_indexed: 3 });
+  Object.assign(info.calendar, { ics_connected: true, ics_indexed: 2 });
+  await show('onboarding');
+  assert.match(box.textContent, /3 recent messages/);
+  assert.match(box.textContent, /2 events/);
+  assert.doesNotMatch(box.textContent, /Disconnect and forget/);
+  info.oauth.google = false;
+  await show('onboarding');
+  assert.equal(box.querySelectorAll('button').filter(b => b.textContent === 'Disconnect and forget').length, 2);
+  assert.deepEqual(requests().filter(key => /^(POST|DELETE) \/(sources|oauth)/.test(key)), []);
+});
+
+test('missing individual account flags withhold actions until the user retries', async () => {
+  const info = { about: {}, computer: { connected: false }, documents: { connected: false },
+    calendar: { connected: true }, email: { connected: false } };
+  const { get, show } = await openApp({ 'GET /sources': info });
+  await show('onboarding');
+  const box = get('ob-sources');
+  assert.match(box.textContent, /unavailable/i);
+  assert.doesNotMatch(box.textContent, /Disconnect and forget|Learn from it|Connect calendar|Connect email/);
+  info.calendar.ics_connected = false;
+  info.email.imap_connected = false;
+  await box.button('Retry').onclick();
+  assert.ok(box.button('Connect email'));
+  assert.ok(box.button('Connect calendar'));
+});
+
+test('an older source reply cannot restore actions after a failed refresh or a disconnect', async () => {
+  const info = { about: {}, has_model: true, model: 'Fixture', computer: { connected: false }, documents: { connected: false },
+    calendar: { ics_connected: false }, email: { imap_connected: true, connected: true, imap_indexed: 9 } };
+  let reply = info, finish;
+  const { get, show } = await openApp({ 'GET /sources': () => reply });
+  const box = get('ob-sources');
+  await show('onboarding');
+  assert.ok(box.button('Disconnect and forget'));
+  assert.match(get('ob-model-st').textContent, /Fixture/);
+  reply = new Promise(resolve => { finish = resolve; });
+  await show('onboarding');
+  reply = { error: 'Offline' };
+  await show('onboarding');
+  assert.doesNotMatch(box.textContent, /Disconnect and forget|Learn from all connected mail/);
+  assert.doesNotMatch(get('ob-model-st').textContent, /Fixture/);
+  reply = { ...info, email: { imap_connected: false, connected: false } };
+  await box.button('Retry').onclick();
+  finish(info);
+  await settle();
+  assert.ok(box.button('Connect email'));
+  assert.doesNotMatch(box.textContent, /Disconnect and forget|Learn from all connected mail/);
+});
+
+test('plugin requirements and catalog search distinguish listed, inactive and usable services', async () => {
+  for (const [state, changed, expected] of [
+    ['not_added', false, 'Connect'], ['off', false, 'Switched off'], ['sign_in', false, 'Sign in again'],
+    ['connected', true, 'Review'], ['connected', false, 'Connected'],
+  ]) {
+    const app = { ...savedService().app, state, changed, category: 'Work' };
+    const plugin = { name: 'Briefing', skills: [], apps: [{ id: state === 'not_added' ? '' : app.id, url: app.url, name: app.name }], skipped: [] };
+    const { get, show, sent } = await openApp({
+      'GET /apps': { apps: [app], vault: true },
+      'GET /plugins': { installed: [plugin], offered: [], suggested: [] },
+    });
+    await show('plugins');
+    const catalog = get('p-apps');
+    assert.doesNotMatch(catalog.textContent, /Every app in the list is connected/);
+    get('p-q').value = 'Manuals';
+    get('p-q').oninput();
+    assert.doesNotMatch(catalog.textContent, /no app called/);
+    get('p-mine').querySelectorAll('button').find(b => b['aria-label'] === 'Open Briefing').onclick();
+    const box = get('sheet-in');
+    if (state === 'not_added') assert.ok(box.button('Connect'));
+    else assert.ok(box.textContent.includes(expected));
+    if (expected !== 'Connected') assert.doesNotMatch(box.textContent, /Connected/);
+    assert.equal(sent('POST /apps/connect').length, 0);
+  }
+});
+
+test('a failed plugin refresh retires the connected badge until a current response arrives', async () => {
+  const app = savedService().app;
+  let reply = { apps: [app], vault: true }, finish;
+  const { get, show } = await openApp({
+    'GET /apps': () => reply, 'GET /plugins': { installed: [], offered: [], suggested: [] },
+  });
+  await show('plugins');
+  const mine = get('p-mine');
+  assert.match(mine.textContent, /Connected/);
+  reply = new Promise(resolve => { finish = resolve; });
+  await show('plugins');
+  reply = { error: 'Offline' };
+  await show('plugins');
+  assert.doesNotMatch(mine.textContent, /Connected|without asking/);
+  reply = { apps: [{ ...app, state: 'sign_in' }], vault: true };
+  await mine.button('Retry').onclick();
+  finish({ apps: [app], vault: true });
+  await settle();
+  assert.match(mine.textContent, /Sign in again/);
+  assert.doesNotMatch(mine.textContent, /Connected|without asking/);
+});
+
+test('mail and calendar learning name the whole source group before any request', async () => {
+  const info = { has_model: true, about: {}, computer: { connected: false }, documents: { connected: false },
+    email: { connected: true, imap_connected: false }, calendar: { connected: true, ics_connected: true, ics_indexed: 1 },
+    oauth: { microsoft: true }, mail_local: { connected: true }, calendar_local: { connected: true } };
+  const { get, show, sent } = await openApp({ 'GET /sources': info, 'POST /sources/email/learn': { learned: [] } });
+  await show('onboarding');
+  const box = get('ob-sources');
+  assert.match(box.textContent, /Mac Mail/);
+  assert.match(box.textContent, /Mac Calendar/);
+  assert.ok(box.button('Learn from all connected calendars'));
+  assert.equal(sent('POST /sources/email/learn').length, 0);
+  await box.button('Learn from all connected mail').onclick();
+  assert.equal(sent('POST /sources/email/learn').length, 1);
+  assert.equal(sent('POST /sources/calendar/learn').length, 0);
+  assert.equal(sent('POST /sources/email').length, 0);
+});
+
+test('replaying Files and Awareness opens the selected view without changing access', async () => {
+  const info = { about: {}, computer: { connected: true, indexed: 1 },
+    documents: { connected: true, indexed: 0, scan: 'incomplete', folders: ['/Fixture'] },
+    calendar: { ics_connected: false }, email: { imap_connected: false } };
+  const { get, requests } = await openApp({ 'GET /sources': info, 'GET /awareness': awarenessReport() });
+  const before = requests().length;
+  for (const [entry, goal, label, view] of [
+    ['settings-tour', 'Find a document', 'Getting to know you', 'onboarding'],
+    ['intro-tour', 'Understand suggestions', 'Awareness', 'awareness'],
+  ]) {
+    get(entry).onclick();
+    const dialog = get('feature-tour');
+    dialog.button(goal).onclick();
+    dialog.button('Open ' + label).onclick();
+    await settle();
+    assert.equal(dialog.open, false);
+    assert.equal(get('v-' + view).hidden, false);
+    assert.equal(get('v-' + view).focused, true);
+  }
+  assert.match(get('ob-sources').textContent, /0 files indexed.*Incomplete scan/);
+  assert.match(get('aw-evidence').textContent, /partial/i);
+  const opened = requests().slice(before);
+  assert.ok(opened.includes('GET /sources'));
+  assert.ok(opened.includes('GET /awareness'));
+  assert.ok(opened.every(key => ['GET /sources', 'GET /awareness', 'GET /suggestions'].includes(key)));
+});

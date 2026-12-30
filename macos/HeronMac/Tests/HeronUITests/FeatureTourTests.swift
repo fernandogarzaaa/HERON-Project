@@ -160,6 +160,44 @@ final class FeatureTourTests: XCTestCase {
         XCTAssertEqual(tour.page(.permissions).readings.map(\.value), ["Read only", "Off"])
     }
 
+    func testAppTourSeparatesSavedAppsFromActiveAutomaticLookups() async throws {
+        let client = PreviewCoreClient()
+        let model = makeModel(client)
+        let tour = FeatureTour(model: model)
+        _ = try await client.plugins(.appLookups("notion", true))
+        for enabled in [false, true] {
+            _ = try await client.plugins(.appEnabled("notion", enabled))
+            await model.plugins.load()
+            XCTAssertEqual(tour.page(.apps).readings.map(\.value), ["1", enabled ? "1" : "0"])
+        }
+        _ = try await client.plugins(.disconnect("notion"))
+        await model.plugins.load()
+        XCTAssertEqual(tour.page(.apps).readings.map(\.value), ["0", "0"])
+    }
+
+    func testSessionLinkWaitsForTheSameSaveAsSettings() async throws {
+        let client = PreviewCoreClient()
+        let model = makeModel(client)
+        try await client.acceptRiskNotice(version: 3)
+        await model.finishFirstRun(opening: .chat)
+        let link = TourLink.page(.sessions)
+        XCTAssertNil(link.unavailableReason(in: model))
+        defer { client.interceptInherit(nil) }
+        client.interceptInherit { request in
+            guard case .set = request else { return nil }
+            await MainActor.run {
+                XCTAssertTrue(model.inherit.busy)
+                XCTAssertNotNil(model.sessionNavigationIssue)
+                XCTAssertEqual(link.unavailableReason(in: model), model.sessionNavigationIssue)
+                XCTAssertNil(TourLink.settings(.connections).unavailableReason(in: model))
+            }
+            return Data("{}".utf8)
+        }
+        await model.inherit.setAsksFirst(true)
+        XCTAssertNil(model.inherit.error)
+        XCTAssertNil(link.unavailableReason(in: model))
+    }
+
     func testAppTourCountsSavedConnectionsEvenWhenThePluginSearchHidesThem() async throws {
         let client = PreviewCoreClient()
         let model = makeModel(client)

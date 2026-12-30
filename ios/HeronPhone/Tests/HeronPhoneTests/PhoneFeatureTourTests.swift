@@ -182,6 +182,19 @@ final class PhoneFeatureTourTests: XCTestCase {
         XCTAssertTrue(tour.step(.schedules).choice.contains("on your Mac"))
     }
 
+    func testSessionsExplainsWhyThePhoneLinkIsMissingAndKeepsTheMacRoute() {
+        for connection in [PhoneFeatureTour.Connection.unpaired, .revoked, .connecting, .away] {
+            let step = PhoneFeatureTour(name: "Pip", connection: connection).step(.sessions)
+            XCTAssertEqual(step.status, connection.rawValue)
+            XCTAssertTrue(step.destinations.isEmpty)
+            XCTAssertFalse(step.choice.contains("Import past AI sessions on iPhone"))
+            XCTAssertTrue(step.choice.contains("AI sessions on your Mac"))
+        }
+        let demo = PhoneFeatureTour(name: "Pip", connection: .demo).step(.sessions)
+        XCTAssertEqual(demo.status, "Demo computer")
+        XCTAssertEqual(demo.destinations, [.sessions])
+    }
+
     func testOfflineAndRevokedConnectionsDoNotOfferLiveActions() {
         for connection in [PhoneFeatureTour.Connection.connecting, .away, .revoked] {
             let tour = PhoneFeatureTour(name: "Pip", connection: connection)
