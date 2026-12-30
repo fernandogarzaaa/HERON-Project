@@ -37,6 +37,7 @@ public final class PracticeStore {
     private let availability: @MainActor () -> String?
     private let activityChanged: @MainActor (PracticeStore) -> Void
     private var turn: Turn?
+    private var draftTurn: Turn?
     private enum VoiceReview: Equatable {
         case automatic, waiting, editing(Turn)
     }
@@ -222,10 +223,16 @@ public final class PracticeStore {
 
     public func load() async {
         guard phase != .invalid else { return }
+        let selection = shown?.id ?? opening
         await launch(.room) { store in
             do {
                 let room: PracticeRoom = try await store.read(.room)
                 guard !Task.isCancelled else { return }
+                if store.phase == .idle, let id = selection, (room.unavailable ?? 0) == 0,
+                   !room.practices.contains(where: { $0.id == id }),
+                   (store.room.unavailable ?? 0) > 0 || store.room.practices.contains(where: { $0.id == id }) {
+                    store.forgetPractice(id)
+                }
                 store.room = room
                 if store.isReadOnly { store.stopWriting() }
                 store.loadProblem = nil
@@ -524,10 +531,11 @@ public final class PracticeStore {
     public func continueInText() {
         guard phase == .live(.voice) else { return }
         let edited = isReviewingVoice ? draft : nil
-        stopVoice()
-        phase = .live(.text)
         append(hearing)
         hearing = ""
+        if let turn, recoverLongAnswer(turn) { return }
+        stopVoice()
+        phase = .live(.text)
         if turn?.submitted == true {
             if !isSending && problem == nil {
                 problem = "Check your answer and try saving it again."
@@ -538,6 +546,18 @@ public final class PracticeStore {
             problem = nil
         }
         watchClock()
+    }
+
+    private func recoverLongAnswer(_ answer: Turn) -> Bool {
+        guard answer.words.unicodeScalars.count > 6_000 else { return false }
+        stopVoice()
+        phase = .live(.text)
+        draftTurn = answer
+        draft = answer.words
+        turn = nil
+        problem = "Keep your answer to 6,000 characters or fewer."
+        watchClock()
+        return true
     }
 
     public func sendText() async {
@@ -551,7 +571,13 @@ public final class PracticeStore {
         draft = ""
         if case .editing(let original) = review {
             review = .waiting
-            append(text, cutIn: original.cutIn, marks: text == original.words ? original.marks : [])
+            draftTurn = original
+        }
+        if var answer = draftTurn {
+            draftTurn = nil
+            if text != answer.words { answer.marks = [] }
+            answer.words = text
+            turn = answer
         } else {
             append(text)
         }
@@ -566,7 +592,7 @@ public final class PracticeStore {
 
     @discardableResult
     private func send() -> Task<Void, Never>? {
-        guard let practice, let turn, hearing.isEmpty, !isSending else { return nil }
+        guard let practice, let turn, hearing.isEmpty, !isSending, !recoverLongAnswer(turn) else { return nil }
         self.turn?.submitted = true
         let after = practice.lines.count
         let request = PracticeRequest.say(practice.id, text: turn.words, after: after, cutIn: turn.cutIn, turnID: turn.id, revision: practice.revision)
@@ -735,6 +761,7 @@ public final class PracticeStore {
         phase = .idle
         hearing = ""
         turn = nil
+        draftTurn = nil
         problem = nil
         practice = nil
         draft = ""
@@ -935,6 +962,12 @@ public final class PracticeStore {
         close()
     }
 
+    private func forgetPractice(_ id: String) {
+        if shown?.id == id || opening == id { close() }
+        if measuredSession == id { clearPace() }
+        if pinned == PracticeShortcut.digest(id) { forgetPin() }
+    }
+
     public func delete(_ id: String) async {
         guard phase == .idle else { return }
         await remove(id, onlyIfEmpty: false)?.value
@@ -949,10 +982,8 @@ public final class PracticeStore {
             do {
                 _ = try await store.fetch(onlyIfEmpty ? .discardEmpty(id) : .delete(id))
                 guard !Task.isCancelled else { return }
-                if store.shown?.id == id { store.close() }
-                if store.measuredSession == id { store.clearPace() }
+                store.forgetPractice(id)
                 store.room.practices.removeAll { $0.id == id }
-                if store.pinned == PracticeShortcut.digest(id) { store.forgetPin() }
             } catch {
                 guard !Task.isCancelled else { return }
                 if store.phase == .idle, store.shown?.id == selection { store.notice = message(error) }
