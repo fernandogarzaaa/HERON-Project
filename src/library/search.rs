@@ -209,10 +209,7 @@ pub(super) fn across(
         if query.source != Source::All && query.source != source {
             continue;
         }
-        if query.source == Source::All && source == Source::History && !cfg.inherit.enabled {
-            continue;
-        }
-        if audience == super::Audience::Chat && matches!(source, Source::Documents | Source::Chats) {
+        if !audience.permits(source) {
             continue;
         }
         anyhow::ensure!(
@@ -224,11 +221,14 @@ pub(super) fn across(
         } else {
             sources::search(app, cfg, source, text, &expr, limit)
         };
-        pages.push(page.unwrap_or_else(|_| Page {
+        let page = page.unwrap_or_else(|_| Page {
             limited: true,
             issues: vec![format!("{label} could not be searched. Check Connections and try again.")],
             ..Page::default()
-        }));
+        });
+        if !page.off || query.source != Source::All {
+            pages.push(page);
+        }
     }
     Ok(interleave(pages, limit))
 }

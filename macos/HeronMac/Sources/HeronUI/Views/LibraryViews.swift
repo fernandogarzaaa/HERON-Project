@@ -33,7 +33,9 @@ struct LibrarySection: View {
         let calendarDenied: Bool
         let mailProblem: LocalMailProblem?
         let sessions: Bool?
+        let sessionDays: Int?
         let apps: [AppAccess]
+        let paused: Bool
         let changingApps: Bool
         let locked: Bool
     }
@@ -51,8 +53,8 @@ struct LibrarySection: View {
                             changing: settings.busySources, grants: settings.grants, exclusions: settings.nevers,
                             mode: settings.settings?.mode, unrestricted: settings.settings?.unrestricted,
                             calendarDenied: settings.localCalendarDenied, mailProblem: settings.localMailProblem,
-                            sessions: model.inherit.found?.enabled, apps: apps,
-                            changingApps: model.plugins.isWorking, locked: sessionLocked || model.link.isLocked || scenePhase == .background)
+                            sessions: model.inherit.found?.enabled, sessionDays: model.inherit.found?.days, apps: apps,
+                            paused: model.paused, changingApps: model.plugins.isWorking, locked: sessionLocked || model.link.isLocked || scenePhase == .background)
         let poll = !access.locked && scenePhase == .active && store.status?.state == .scanning
         LibraryPanel(store: store, agentName: model.agentName, openSessions: {
             SettingsMainAction.sessions.perform(on: model) { openWindow(id: $0) }
@@ -211,10 +213,16 @@ struct LibraryPanel: View {
                 if status.state == .scanning {
                     Button(action: store.stop) { Label("Stop scan", systemImage: "stop.fill") }
                         .buttonStyle(HButtonStyle(.secondary)).help("Keep what Heron has indexed so far.")
+                } else if status.backgroundPaused == true {
+                    Button("Check again") { Task { await store.load() } }.buttonStyle(HButtonStyle(.secondary))
                 } else {
                     Button(action: store.refresh) { Label("Refresh", systemImage: "arrow.clockwise") }
                         .buttonStyle(HButtonStyle(.secondary)).help("Scan again for new, changed and removed files.")
                 }
+            }
+            if status.backgroundPaused == true {
+                Text("Resume Heron to scan for changes. You can still search the files already indexed.")
+                    .font(HeronFont.callout).foregroundStyle(theme.ink2).fixedSize(horizontal: false, vertical: true)
             }
             if status.state == .scanning {
                 ProgressView().progressViewStyle(.linear).tint(theme.accent)
@@ -250,7 +258,8 @@ struct LibraryPanel: View {
                 .overlay(RoundedRectangle(cornerRadius: Radius.control).stroke(theme.cardBorder))
                 Picker("Source", selection: $store.source) {
                     ForEach(LibrarySource.allCases, id: \.self) { source in
-                        Text(source.label).tag(source)
+                        let off = store.status?.sources.first(where: { $0.id == source.rawValue })?.state == .off
+                        Text(verbatim: off ? "\(source.label) (off)" : source.label).tag(source)
                     }
                 }
                 .labelsHidden().pickerStyle(.menu).fixedSize().accessibilityLabel("Search source")
@@ -263,6 +272,11 @@ struct LibraryPanel: View {
             if !store.query.isEmpty && LibraryQuery(store.query) == nil {
                 Text("Use up to 256 characters on one line, including a letter or number.")
                     .font(HeronFont.callout).foregroundStyle(theme.danger)
+            } else if let source = store.status?.sources.first(where: { $0.id == store.source.rawValue }), source.state == .off {
+                if store.results == .idle {
+                    Text(verbatim: source.detail)
+                        .font(HeronFont.callout).foregroundStyle(theme.ink2).fixedSize(horizontal: false, vertical: true)
+                }
             } else if store.source == .email {
                 Text("Search runs once on email already synced to Heron. To search Mail directly by sender or subject, review a separate search in the Mac Mail row above.")
                     .font(HeronFont.callout).foregroundStyle(theme.ink2).fixedSize(horizontal: false, vertical: true)
@@ -301,7 +315,7 @@ struct LibraryConsentSheet: View {
                   systemImage: enabling ? "text.magnifyingglass" : "trash")
                 .font(HeronFont.title2).foregroundStyle(theme.ink).accessibilityAddTraits(.isHeader)
             if enabling {
-                Text("Heron starts a scan of accessible files and folders. It indexes names, locations and readable text on this Mac. It skips secret stores and may miss excluded, unreadable or cloud-only files.")
+                Text("Heron scans accessible files and folders now and refreshes the index daily when background work is available. It indexes names, locations and readable text on this Mac. It skips secret stores and may miss excluded, unreadable or cloud-only files.")
                 Text("Search also uses selected folders, synced email and calendars, Heron chats and AI sessions you’ve allowed. This doesn’t connect accounts, scan remote apps or change permissions.")
                 Text(verbatim: "Local search stays on this Mac. In permitted Mac owner chats, \(agentName) can send matching locations and excerpts to your chosen AI provider. Provider charges may apply.")
             } else {
@@ -336,7 +350,7 @@ extension LibrarySource {
     var label: String {
         switch self {
         case .all: "All local sources"
-        case .mac: "This Mac"
+        case .mac: "Mac files"
         case .email: "Synced email"
         case .calendar: "Calendar"
         case .documents: "Selected folders"

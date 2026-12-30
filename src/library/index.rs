@@ -60,7 +60,8 @@ pub(super) struct Scan {
 }
 
 fn open(home: &Path, create: bool) -> Result<Option<Connection>> {
-    let path = home.join("mac-search.db");
+    let name = "mac-search.db";
+    let path = home.join(name);
     test_isolation::refuse_real_data_dir(&path);
     if !path.try_exists()? {
         if !create {
@@ -80,6 +81,7 @@ fn open(home: &Path, create: bool) -> Result<Option<Connection>> {
         }
     }
     ensure!(std::fs::symlink_metadata(&path)?.is_file(), "The Mac search index is unavailable.");
+    let path = dunce::canonicalize(home)?.join(name);
     let db = test_isolation::open_connection_with_flags(path, OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NOFOLLOW)?;
     db.busy_timeout(Duration::from_secs(5))?;
     db.execute_batch("PRAGMA secure_delete=ON; PRAGMA synchronous=NORMAL;")?;

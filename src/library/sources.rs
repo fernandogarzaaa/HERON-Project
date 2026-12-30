@@ -11,7 +11,14 @@ use crate::{
 };
 use anyhow::Result;
 use serde::Serialize;
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
+
+const NO_FOLDERS: &str = "Choose folders in Connections under Your files to search them.";
+
+fn check_active() -> Result<()> {
+    anyhow::ensure!(!super::cancelled(), "Search cancelled.");
+    Ok(())
+}
 
 #[derive(Serialize)]
 pub(super) struct Status {
@@ -70,6 +77,7 @@ impl SavedSources {
         let mut older = false;
         let mut count = 0;
         for (source, total) in &self.counts {
+            check_active()?;
             if !belongs(source) {
                 continue;
             }
@@ -84,20 +92,38 @@ impl SavedSources {
             count += visible;
             older |= visible < *total;
         }
+        let mut pending_mail = false;
+        if kind == Source::Email {
+            for source in self.grants.keys().filter(|source| belongs(source)) {
+                let Some(account) = sources::account_of_source(source) else { continue };
+                check_active()?;
+                pending_mail = match crate::oauth::mail_sync::progress(&app.store, &account) {
+                    Some((current, _)) => !current,
+                    None => self.counts.iter().any(|(saved, _)| saved == source),
+                };
+                if pending_mail {
+                    break;
+                }
+            }
+        }
         let failed = crate::sources_health::problems(&app.store)
             .iter()
             .any(|(name, _, _)| *name == id || matches!(*name, "microsoft" | "google"));
-        let (status, detail) = if excluded || failed || older {
+        let (status, detail) = if excluded || failed || pending_mail || older {
             let detail = if excluded {
                 "Some saved items are excluded until their connection is verified. Refresh in Connections."
             } else if failed {
                 "Sync is incomplete. Check Connections for details."
+            } else if pending_mail {
+                "Saved inbox previews may be out of date. Refresh email in Connections."
             } else {
                 "Only items in the latest verified sync are searchable. Older saved items are excluded."
             };
             (if enabled { "partial" } else { "unavailable" }, detail)
+        } else if !enabled && kind == Source::Email {
+            ("off", "Email is off. Connect a mail account in Connections.")
         } else if !enabled {
-            ("off", "No saved items here. Check your accounts in Connections.")
+            ("off", "Calendars are off. Add a calendar in Connections.")
         } else if count == 0 {
             (
                 "ready",
@@ -118,23 +144,35 @@ impl SavedSources {
     }
 }
 
-fn apps(app: &App) -> Result<(Vec<Status>, BTreeMap<String, String>)> {
+#[derive(Default)]
+struct ApprovedLookups {
+    pins: BTreeMap<String, String>,
+    tools: BTreeSet<String>,
+}
+
+fn apps(owner: &App) -> Result<(Vec<Status>, ApprovedLookups)> {
     let mut result = Vec::new();
-    let mut approved = BTreeMap::new();
-    let Some(hub) = app.tools.apps() else {
+    let mut approved = ApprovedLookups::default();
+    let Some(hub) = owner.tools.apps() else {
         return Ok((result, approved));
     };
     let mut seen = HashSet::new();
     for app in hub.list()? {
         anyhow::ensure!(seen.insert(app.id.clone()), "An app identity was listed twice.");
+        let mut lookups = app
+            .tools
+            .iter()
+            .filter(|tool| app.looks_only(tool) && owner.policy.tool_setting(&tool.full_name) != "never")
+            .peekable();
         let (status, detail) = if !app.enabled {
             ("off", "This app is off.")
         } else if hub.is_signed_out(&app.id) {
             ("needs_sign_in", "Reconnect this app before looking anything up.")
         } else if hub.changed(&app.id).is_some() || app.pin.len() != 64 || !app.pin.bytes().all(|b| b.is_ascii_hexdigit()) {
             ("unavailable", "Review this app’s changes in Connections first.")
-        } else if app.lookups && app.may_offer_lookups() && app.tools.iter().any(|tool| app.looks_only(tool)) {
-            approved.insert(app.id.clone(), app.pin.clone());
+        } else if app.lookups && app.may_offer_lookups() && lookups.peek().is_some() {
+            approved.pins.insert(app.id.clone(), app.pin.clone());
+            approved.tools.extend(lookups.map(|tool| tool.full_name.clone()));
             (
                 "on_request",
                 "Local search sends nothing to this app. You can review a separate question in chat.",
@@ -158,15 +196,19 @@ pub(super) fn access_identity(app: &App, cfg: &Config) -> Result<serde_json::Val
         .into_iter()
         .map(|(key, grant)| (key, grant.revision))
         .collect();
-    let approved = apps(app).ok().map(|(_, ids)| ids);
-    Ok(serde_json::json!({ "accounts": accounts, "apps": approved }))
+    let approved = apps(app).ok().map(|(_, access)| access);
+    Ok(serde_json::json!({
+        "accounts": accounts,
+        "apps": approved.as_ref().map(|access| &access.pins),
+        "lookup_tools": approved.as_ref().map(|access| &access.tools)
+    }))
 }
 
 fn documents(cfg: &Config) -> Result<Status> {
     let id = "documents";
     let title = "Selected folders";
     if cfg.sources.folders.is_empty() {
-        return Ok(Status::new(id, title, "off", None, "No folders selected."));
+        return Ok(Status::new(id, title, "off", None, NO_FOLDERS));
     }
     let Some(index) = Index::for_search(&cfg.home)? else {
         return Ok(Status::new(
@@ -192,6 +234,7 @@ fn selected_coverage(index: &Index, folders: &[String]) -> Result<(usize, Option
     let mut incomplete = false;
     let mut omitted = false;
     for folder in folders {
+        check_active()?;
         let counts = index.counts(folder)?;
         files += counts.files;
         incomplete |= counts.incomplete;
@@ -268,11 +311,15 @@ fn synced(app: &App, cfg: &Config, kind: Source, expr: &str, limit: usize) -> Re
     let mut result = Page::default();
     let saved = SavedSources::read(app, cfg)?;
     let info = saved.status(app, cfg, kind)?;
+    if info.status == "off" {
+        return Ok(Page::off(info.detail));
+    }
     if matches!(info.status, "partial" | "unavailable") {
         result.issues.push(format!("{name} may be incomplete. {}", info.detail));
         result.limited = true;
     }
     for (source, _) in &saved.counts {
+        check_active()?;
         if !bases.contains(&base_of(source)) {
             continue;
         }
@@ -284,6 +331,7 @@ fn synced(app: &App, cfg: &Config, kind: Source, expr: &str, limit: usize) -> Re
             None => app.store.search_knowledge(expr, Some(source), limit + 1)?,
         };
         for row in rows {
+            check_active()?;
             let location = match base_of(&row.source) {
                 "mail_local" => "Mac Mail",
                 "calendar_local" => "Mac Calendar",
@@ -305,6 +353,7 @@ fn synced(app: &App, cfg: &Config, kind: Source, expr: &str, limit: usize) -> Re
 }
 
 pub(super) fn search(app: &App, cfg: &Config, kind: Source, text: &str, expr: &str, limit: usize) -> Result<Page> {
+    check_active()?;
     let mut page = Page::default();
     match kind {
         Source::Email | Source::Calendar => return synced(app, cfg, kind, expr, limit),
@@ -338,6 +387,7 @@ pub(super) fn search(app: &App, cfg: &Config, kind: Source, text: &str, expr: &s
                 let mut paths = HashSet::new();
                 let mut stale = false;
                 for row in found {
+                    check_active()?;
                     if !cfg.sources.folders.contains(&row.folder) || paths.contains(&row.path) {
                         continue;
                     }
@@ -350,6 +400,9 @@ pub(super) fn search(app: &App, cfg: &Config, kind: Source, text: &str, expr: &s
                             excerpt: clean_preview(&row.text, 400),
                             updated_at: None,
                         });
+                        if page.matches.len() > limit {
+                            break;
+                        }
                     } else {
                         stale = true;
                     }
@@ -358,6 +411,8 @@ pub(super) fn search(app: &App, cfg: &Config, kind: Source, text: &str, expr: &s
                     page.limited = true;
                     page.issues.push("Some selected files changed or became unavailable. Refresh Your files to update them.".into());
                 }
+            } else {
+                return Ok(Page::off(NO_FOLDERS));
             }
         }
         Source::History => return history(cfg, text, limit),
@@ -369,8 +424,7 @@ pub(super) fn search(app: &App, cfg: &Config, kind: Source, text: &str, expr: &s
 pub(super) fn history(cfg: &Config, text: &str, limit: usize) -> Result<Page> {
     let mut page = Page::default();
     if !cfg.inherit.enabled {
-        page.issues.push("AI sessions are off. Review them before searching.".into());
-        return Ok(page);
+        return Ok(Page::off("AI sessions are off. Review them before searching."));
     }
     let found = crate::inherit::search(cfg, text, limit + 1)?;
     page.limited = found.limited || found.total > limit;

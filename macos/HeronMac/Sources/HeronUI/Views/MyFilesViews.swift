@@ -55,7 +55,7 @@ struct MyFilesSheet: View {
                 Button("Look for changes") { change { await store.refresh() } }.buttonStyle(HButtonStyle(.secondary)).disabled(store.isWorking)
                 if store.isWorking { ProgressView().controlSize(.small) }
                 Spacer()
-                Button("Done", action: onDone).buttonStyle(HButtonStyle(.secondary)).keyboardShortcut(.cancelAction)
+                Button("Done", action: onDone).buttonStyle(HButtonStyle(.secondary)).keyboardShortcut(.cancelAction).disabled(store.isWorking)
             }
         }
         .padding(Spacing.s6)
@@ -63,13 +63,14 @@ struct MyFilesSheet: View {
         .background(theme.surface)
         .accessibilityElement(children: .contain)
         .accessibilityLabel("Your files")
+        .interactiveDismissDisabled(store.isWorking)
         .sheet(isPresented: $readingScan) { ScanReviewView() }
         .task(id: changes) { await store.watch() }
-        .confirmationDialog("Stop using \(removing?.name ?? "this folder")?", isPresented: Binding(get: { removing != nil }, set: { if !$0 { removing = nil } }),
+        .confirmationDialog("Remove \(removing?.name ?? "this folder") from Your files?", isPresented: Binding(get: { removing != nil }, set: { if !$0 { removing = nil } }),
                             presenting: removing) { folder in
             Button("Remove", role: .destructive) { change { await store.remove(folder) } }
         } message: { _ in
-            Text("Heron forgets what it read there. Your files stay where they are.")
+            Text(verbatim: "Heron stops indexing this folder through Your files. The files stay where they are. " + SourceCopy.folderSearchNote)
         }
     }
 

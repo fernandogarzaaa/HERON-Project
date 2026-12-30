@@ -399,6 +399,7 @@ public final class SettingsStore {
 
     public func load() async {
         loadState = .loading
+        if library.status != nil { await library.reconnect() }
         do {
             let memoryStamp = beginMemoryRead()
             let revision = latestUnrestricted.revision

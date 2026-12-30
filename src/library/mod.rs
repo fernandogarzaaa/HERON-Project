@@ -142,6 +142,18 @@ struct Page {
     matches: Vec<Hit>,
     limited: bool,
     issues: Vec<String>,
+    #[serde(skip)]
+    off: bool,
+}
+
+impl Page {
+    fn off(reason: &'static str) -> Self {
+        Self {
+            off: true,
+            issues: vec![reason.into()],
+            ..Self::default()
+        }
+    }
 }
 
 fn scope_revision(app: &App, cfg: &Config, scan: &index::Scan) -> Result<String> {
@@ -169,6 +181,7 @@ pub(crate) fn status(app: &App) -> Result<Value> {
                 index::still_enabled(&db, &scan.generation)? && revision == scope_revision(app, &cfg, &scan)?,
                 "Search access changed."
             );
+            page["background_paused"] = json!(app.paused());
             page["scope_revision"] = json!(revision);
             page
         }
@@ -187,6 +200,7 @@ pub(crate) fn change(app: &Arc<App>, action: Action) -> Result<()> {
     let cfg = app.cfg();
     match action {
         Action::Enable { consent: false } => anyhow::bail!("Review the search scope before turning it on."),
+        Action::Refresh {} if app.paused() && index::read(&cfg.home)?.is_some() => {}
         Action::Enable { consent: true } | Action::Refresh {} => {
             ensure!(
                 cfg!(target_os = "macos") || crate::test_isolation::isolation_enabled(),
@@ -251,6 +265,17 @@ pub(crate) async fn lookup<T: Send + 'static>(work: impl FnOnce() -> Result<T> +
 enum Audience {
     Local,
     Chat,
+    SavedAccounts,
+}
+
+impl Audience {
+    fn permits(self, source: Source) -> bool {
+        match self {
+            Self::Local => true,
+            Self::Chat => !matches!(source, Source::Documents | Source::Chats),
+            Self::SavedAccounts => matches!(source, Source::Email | Source::Calendar),
+        }
+    }
 }
 
 fn authorized(app: &App, query: Query, audience: Audience) -> Result<Option<(Page, String)>> {
@@ -286,8 +311,8 @@ pub(crate) async fn chat_turn<T>(desktop: Option<(String, Arc<App>)>, turn: impl
     DESKTOP.scope(desktop, turn).await
 }
 
-fn desktop_chat(ctx: &crate::tools::ToolCtx) -> Option<Arc<App>> {
-    if ctx.from_phone || ctx.tainted.load(std::sync::atomic::Ordering::SeqCst) {
+fn desktop_chat(ctx: &crate::tools::ToolCtx) -> Option<(Arc<App>, Audience)> {
+    if ctx.from_phone {
         return None;
     }
     let app = DESKTOP
@@ -296,7 +321,12 @@ fn desktop_chat(ctx: &crate::tools::ToolCtx) -> Option<Arc<App>> {
     if app.cfg().home != ctx.cfg.home || app.store.session_origin(&ctx.session_id).as_deref() != Some("user") {
         return None;
     }
-    Some(app)
+    let audience = if ctx.tainted.load(std::sync::atomic::Ordering::SeqCst) {
+        Audience::SavedAccounts
+    } else {
+        Audience::Chat
+    };
+    Some((app, audience))
 }
 
 pub(crate) async fn extra(ctx: &crate::tools::ToolCtx, text: &str, source: Option<&str>, limit: usize) -> Result<Option<String>> {
@@ -308,7 +338,10 @@ pub(crate) async fn extra(ctx: &crate::tools::ToolCtx, text: &str, source: Optio
         Some("calendar") => Source::Calendar,
         _ => return Ok(None),
     };
-    let Some(app) = desktop_chat(ctx) else { return Ok(None) };
+    let Some((app, audience)) = desktop_chat(ctx) else { return Ok(None) };
+    if kind != Source::All && !audience.permits(kind) {
+        return Ok(None);
+    }
     let query = Query {
         query: text.to_owned(),
         source: kind,
@@ -316,7 +349,7 @@ pub(crate) async fn extra(ctx: &crate::tools::ToolCtx, text: &str, source: Optio
         scope_revision: None,
     };
     let found = lookup(move || {
-        let Some((page, _)) = authorized(&app, query, Audience::Chat)? else {
+        let Some((page, _)) = authorized(&app, query, audience)? else {
             return Ok(None);
         };
         Ok(Some(search::for_chat(page)))
@@ -324,7 +357,7 @@ pub(crate) async fn extra(ctx: &crate::tools::ToolCtx, text: &str, source: Optio
     .await
     .map_err(|_| anyhow::anyhow!("Mac search could not finish. Check access in Connections and try again."))?;
     ensure!(
-        found.is_none() || desktop_chat(ctx).is_some(),
+        found.is_none() || desktop_chat(ctx).is_some_and(|(_, current)| current == audience),
         "This conversation can no longer use Mac search."
     );
     Ok(found)

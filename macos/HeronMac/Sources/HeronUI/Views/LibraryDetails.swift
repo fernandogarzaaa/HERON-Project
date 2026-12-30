@@ -113,10 +113,10 @@ struct LibraryResultsView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: Spacing.s3) {
             RowDivider()
-            if page.matches.isEmpty {
-                Text(page.issues.isEmpty ? "No matches found." : "No matches from the sources that answered.")
+            if page.matches.isEmpty && page.issues.isEmpty {
+                Text("No matches found.")
                     .foregroundStyle(theme.ink)
-            } else {
+            } else if !page.matches.isEmpty {
                 Text("\(countPhrase(page.matches.count, "match", "matches")) shown")
                     .font(HeronFont.subLabel).foregroundStyle(theme.ink).accessibilityAddTraits(.isHeader)
             }

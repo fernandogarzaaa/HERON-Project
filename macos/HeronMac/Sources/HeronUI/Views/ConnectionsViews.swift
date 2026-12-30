@@ -4,6 +4,7 @@ import HeronCore
 
 /// The words on the Connections rows and sheets, in one place so a test can read them.
 enum SourceCopy {
+    static let folderSearchNote = "If Mac-wide search is on, it can still find these files. To stop it, turn off “Search across this Mac and connected accounts” in Connections."
     static let scanSentence = "Saves a system profile with your Mac account, language, time zone, operating system, developer tools, up to 25 folder names and your Git name and email if set. This doesn’t index file contents."
     static let documentsSentence = "Pick a folder and ask about what is in it: PDF, Word, slides, spreadsheets and notes. The index stays on this Mac. When you ask, the passages Heron uses go to your AI model. Files that look like they hold passwords or keys are left out."
     static let calendarHint = "Google Calendar: Settings › your calendar › “Secret address in iCal format”. iCloud: the calendar's public (subscription) link. Anyone with the link can read the calendar, so keep it private."
@@ -96,7 +97,7 @@ enum SourceCopy {
     /// What the confirm sheet says Heron will forget.
     static func forgetSentence(_ source: ConnectionInfo) -> String {
         switch source.id {
-        case "documents": "Heron will stop reading your folders and forget what it read in them, with the facts it learned. Your files stay where they are."
+        case "documents": "Heron will clear the index for your selected folders and forget the facts it learned from them. Your files stay where they are. " + folderSearchNote
         case "calendar": "Heron will stop reading your calendar and forget the events and facts it learned from it."
         case "mail_local": "Heron will stop reading the Mail app on this Mac and forget the messages and facts it learned from it. Mail itself is not touched."
         case "calendar_local": "Heron will stop reading the Calendar app on this Mac and forget the events and facts it learned from it."
@@ -184,7 +185,10 @@ struct ConnectionsPanel: View {
             case .calendar: CalendarConnectSheet(store: store)
             case .email: EmailConnectSheet(store: store)
             case .icloud: ICloudConnectSheet(store: store)
-            case .files: MyFilesSheet(client: store.client) { sheet = nil; Task { await store.load() } }
+            case .files:
+                MyFilesSheet(client: store.client) { sheet = nil }
+                    .onAppear { store.library.clearResults() }
+                    .onDisappear { Task { await store.load() } }
             }
         }
         .sheet(item: Binding(get: { store.pendingDisconnect }, set: { if $0 == nil { store.cancelDisconnect() } })) { pending in

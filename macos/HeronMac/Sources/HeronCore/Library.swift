@@ -49,6 +49,7 @@ public struct LibraryStatus: Codable, Sendable, Equatable {
     }
 
     public let enabled: Bool
+    public internal(set) var backgroundPaused: Bool?
     public let scopeRevision: String?
     public let state: State
     public let startedAt: Int?

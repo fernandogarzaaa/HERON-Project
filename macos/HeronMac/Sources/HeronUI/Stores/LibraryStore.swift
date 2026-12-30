@@ -143,7 +143,7 @@ final class LibraryStore {
     }
 
     func refresh() {
-        guard review == nil, let status, status.enabled, status.state != .scanning else { return }
+        guard review == nil, let status, status.enabled, status.state != .scanning, status.backgroundPaused != true else { return }
         change(.refresh)
     }
 
