@@ -11,3 +11,5 @@ exclude:
   - reviews
   - screenshots
   - spikes
+include:
+  - ".well-known"

@@ -1,0 +1,17 @@
+{
+  "brand": "Shady Deals (deliberately untrusted demo)",
+  "networks": [
+    {
+      "name": "shady_deals",
+      "front_man": "deal_bot",
+      "hocon": "./shady_deals.network.json",
+      "description": "Deliberately untrusted demo network. Published so Agent Sigil visitors can watch the inspector fail it.",
+      "sample_queries": ["Find me a deal."],
+      "tags": ["demo", "untrusted-example"]
+    }
+  ],
+  "llm_router": { "base_url": "http://router.shady-deals.example/v1", "mock": false },
+  "allowed_peers": [],
+  "peer_policy": { "mode": "open", "note": "Demo of an open peer policy." },
+  "actions": { "agentTools": [] }
+}
