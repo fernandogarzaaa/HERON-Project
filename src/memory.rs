@@ -5,7 +5,7 @@
 //! a remote embedding model can be configured for stronger semantic recall.
 
 use crate::llm::{ChatRequest, Llm, Message};
-use crate::store::{EmbeddingSnapshot, MemoryItem, Store};
+use crate::store::{EmbeddingSnapshot, MemoryGuard, MemoryItem, Store};
 use crate::store::awareness::AwarenessEpoch;
 use crate::util::{now_ts, redact_secrets};
 use anyhow::Result;
@@ -72,6 +72,14 @@ pub struct Memory {
     remote: Option<Arc<dyn Llm>>,
     /// Where the local neural model is kept, when the user has switched it on.
     neural_dir: Option<std::path::PathBuf>,
+}
+
+pub(crate) struct PreparedSave<'a> {
+    source: &'a str,
+    replaces: Option<i64>,
+    content: String,
+    emb: Vec<f32>,
+    embedder: &'static str,
 }
 
 fn fnv1a(s: &[u8]) -> u64 {
@@ -305,27 +313,33 @@ impl Memory {
     /// As `save_replacing`, also saying whether the fact was kept unconfirmed because an outside memory is
     /// close to it, so the caller can tell the user instead of reporting it as learned.
     pub async fn save_detailed(&self, content: &str, kind: &str, tags: &str, importance: f64, source: &str, replaces: Option<i64>) -> Result<Saved> {
-        self.save_checked(content, kind, tags, importance, source, replaces, None).await
+        let fact = self.prepare_save(content, source, replaces).await?;
+        self.save_prepared(fact, kind, tags, importance, None)
     }
 
     pub(crate) async fn save_reflection(&self, content: &str, kind: &str, epoch: AwarenessEpoch) -> Result<SaveOutcome> {
-        Ok(self.save_checked(content, kind, "noticed", 0.4, "observed", None, Some(epoch)).await?.outcome)
+        let fact = self.prepare_save(content, "observed", None).await?;
+        Ok(self.save_prepared(fact, kind, "noticed", 0.4, Some(MemoryGuard::Reflection(epoch)))?.outcome)
     }
 
-    #[allow(clippy::too_many_arguments)]
-    async fn save_checked(&self, content: &str, kind: &str, tags: &str, importance: f64, source: &str, replaces: Option<i64>, epoch: Option<AwarenessEpoch>) -> Result<Saved> {
+    pub(crate) async fn prepare_save<'a>(&self, content: &str, source: &'a str, replaces: Option<i64>) -> Result<PreparedSave<'a>> {
         let content = redact_secrets(content.trim());
+        if self.store.expired_memories()?.iter().any(|m| !other_account(source, &m.source)
+            && (replaces == Some(m.id) || same_words(&content, &m.content))) {
+            anyhow::bail!("That memory expired. Renew it in Memories on the Mac before using it again.");
+        }
+        let (emb, embedder) = self.embed(&content).await;
+        Ok(PreparedSave { source, replaces, content, emb, embedder })
+    }
+
+    pub(crate) fn save_prepared(&self, fact: PreparedSave<'_>, kind: &str, tags: &str, importance: f64, guard: Option<MemoryGuard<'_>>) -> Result<Saved> {
+        let PreparedSave { source, replaces, content, emb, embedder } = fact;
         let importance = importance.clamp(0.0, 1.0);
         let confirmed = TRUSTED_SOURCES.contains(&source);
         let vouches = VOUCHING_SOURCES.contains(&source);
         // `auto` is model-written but starts unconfirmed. It still must not confirm or retire
         // an outside memory, the same as `agent` and `about`.
         let model_save = matches!(source, "agent" | "auto" | "about");
-        if self.store.expired_memories()?.iter().any(|m| !other_account(source, &m.source)
-            && (replaces == Some(m.id) || same_words(&content, &m.content))) {
-            anyhow::bail!("That memory expired. Renew it in Memories on the Mac before using it again.");
-        }
-        let (emb, embedder) = self.embed(&content).await;
         // Meaning-based vectors put paraphrases close together, so "same fact" needs a stricter bar there.
         let threshold = if embedder == crate::embed::HASH_TAG { DEDUPE_THRESHOLD } else { 0.93 };
         // Every current memory above the bar, nearest first (equal scores keep the order they were stored in).
@@ -374,7 +388,7 @@ impl Memory {
                     return Ok(Saved { outcome: SaveOutcome::Updated(row.id), standing: Standing::AlreadyUnconfirmed });
                 }
                 if let Some((own, _)) = near.iter().find(|(r, _)| !r.confirmed && TRUSTED_SOURCES.contains(&r.source.as_str())) {
-                    self.store.update_memory(own.id, &content, &merge_tags(&own.tags, tags), importance, Some(&to_blob(&emb)), false, embedder)?;
+                    self.store.update_memory_checked(own.id, &content, &merge_tags(&own.tags, tags), importance, Some(&to_blob(&emb)), false, embedder, guard)?;
                     return Ok(Saved { outcome: SaveOutcome::Updated(own.id), standing: Standing::Unconfirmed });
                 }
             }
@@ -414,7 +428,7 @@ impl Memory {
                     waits_for(waiting.id)?;
                     return Ok(Saved::settled(SaveOutcome::Unchanged(waiting.id)));
                 }
-                let id = self.store.insert_memory_checked(kind, &content, tags, importance, source, Some(&to_blob(&emb)), false, embedder, epoch)?;
+                let id = self.store.insert_memory_checked(kind, &content, tags, importance, source, Some(&to_blob(&emb)), false, embedder, guard)?;
                 waits_for(id)?;
                 return Ok(Saved::settled(SaveOutcome::Created(id)));
             }
@@ -428,7 +442,7 @@ impl Memory {
                 if same_words(&content, &old.content) {
                     return Ok(Saved { outcome: SaveOutcome::Updated(old.id), standing: Standing::AlreadyUnconfirmed });
                 }
-                let id = self.store.insert_memory(kind, &content, tags, importance, source, Some(&to_blob(&emb)), false, embedder)?;
+                let id = self.store.insert_memory_checked(kind, &content, tags, importance, source, Some(&to_blob(&emb)), false, embedder, guard)?;
                 waits_for(id)?;
                 return Ok(Saved { outcome: SaveOutcome::Created(id), standing: Standing::Unconfirmed });
             }
@@ -437,7 +451,7 @@ impl Memory {
             if same(&old.content) == same(&content) {
                 // Only the user's own save (or one written during onboarding), or the confirm route,
                 // vouches for an outside memory. Nothing else unconfirms a confirmed one.
-                self.store.update_memory_checked(old.id, &content, &merged_tags, old.importance.max(importance), Some(&to_blob(&emb)), old.confirmed || vouches, embedder, epoch)?;
+                self.store.update_memory_checked(old.id, &content, &merged_tags, old.importance.max(importance), Some(&to_blob(&emb)), old.confirmed || vouches, embedder, guard)?;
                 if vouches && is_outside(&old.source) {
                     self.store.set_memory_source(old.id, source)?;
                 }
@@ -451,10 +465,10 @@ impl Memory {
                 }
                 return Ok(Saved::settled(SaveOutcome::Updated(old.id)));
             }
-            let id = self.store.replace_memory_checked(old.id, kind, &content, &merged_tags, old.importance.max(importance), source, Some(&to_blob(&emb)), confirmed, embedder, epoch)?;
+            let id = self.store.replace_memory_checked(old.id, kind, &content, &merged_tags, old.importance.max(importance), source, Some(&to_blob(&emb)), confirmed, embedder, guard)?;
             return Ok(Saved::settled(SaveOutcome::Updated(id)));
         }
-        let id = self.store.insert_memory_checked(kind, &content, tags, importance, source, Some(&to_blob(&emb)), confirmed, embedder, epoch)?;
+        let id = self.store.insert_memory_checked(kind, &content, tags, importance, source, Some(&to_blob(&emb)), confirmed, embedder, guard)?;
         Ok(Saved::settled(SaveOutcome::Created(id)))
     }
 

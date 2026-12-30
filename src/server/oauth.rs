@@ -420,21 +420,8 @@ pub(super) async fn connect_source(State(st): super::S, Path(name): Path<String>
         }
         "calendar" => {
             let link = text("url").ok_or_else(|| super::bad("Paste your calendar's private ICS link."))?;
-            let before = cfg.secret("calendar_links").unwrap_or_default();
-            let mut links: Vec<&str> = before.lines().filter(|l| !l.trim().is_empty()).collect();
-            if !links.contains(&link) {
-                links.push(link);
-            }
-            cfg.store_secret("calendar_links", &links.join("\n"))?;
-            app.search_access.reset("calendar");
-            match crate::sources::sync_calendar(app).await {
-                Ok(n) => json!({"indexed": n}),
-                Err(e) => {
-                    cfg.store_secret("calendar_links", &before)?; // do not keep a link that does not work
-                    app.search_access.reset("calendar");
-                    return Err(e.into());
-                }
-            }
+                    // do not keep a link that does not work
+            json!({"indexed": crate::sources::add_calendar(app, link).await?})
         }
         "email" => {
             let host = text("host").ok_or_else(|| super::bad("Enter your mail server, for example imap.gmail.com."))?;
@@ -509,8 +496,7 @@ pub(super) async fn disconnect_source(State(st): super::S, Path(name): Path<Stri
             st.app.search_access.reset(&name);
         }
         "calendar" => {
-            cfg.store_secret("calendar_links", "")?;
-            st.app.search_access.reset(&name);
+            st.app.search_access.calendar.replace(None, |_| cfg.store_secret("calendar_links", ""))?;
         }
         _ => {}
     }

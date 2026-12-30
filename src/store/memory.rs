@@ -4,6 +4,21 @@ use super::*;
 use super::awareness::AwarenessEpoch;
 use super::memory_lifecycle::{EXPIRED, rotate_revision};
 
+#[derive(Clone, Copy)]
+pub(crate) enum MemoryGuard<'a> {
+    Reflection(AwarenessEpoch),
+    Learning(LearningBatch<'a>),
+}
+
+impl MemoryGuard<'_> {
+    fn check(self, store: &Store, db: &Connection) -> Result<()> {
+        match self {
+            Self::Reflection(epoch) => epoch.check(store, db, true),
+            Self::Learning(batch) => batch.check_in(store, db),
+        }
+    }
+}
+
 pub(super) fn live_memories(db: &Connection, ids: &[i64], confirmed: Option<bool>) -> Result<HashMap<i64, MemoryItem>> {
     if ids.is_empty() {
         return Ok(HashMap::new());
@@ -129,10 +144,10 @@ impl Store {
         self.insert_memory_checked(kind, content, tags, importance, source, embedding, confirmed, embedder, None)
     }
 
-    fn write_one_memory(&self, epoch: Option<AwarenessEpoch>, write: impl FnOnce(&Connection) -> Result<i64>) -> Result<i64> {
-        if let Some(epoch) = epoch {
+    fn write_one_memory(&self, guard: Option<MemoryGuard<'_>>, write: impl FnOnce(&Connection) -> Result<i64>) -> Result<i64> {
+        if let Some(guard) = guard {
             return self.transact_memories(|tx| {
-                epoch.check(self, tx, true)?;
+                guard.check(self, tx)?;
                 let id = write(tx)?;
                 Ok((id, vec![id]))
             });
@@ -144,8 +159,8 @@ impl Store {
     }
 
     #[allow(clippy::too_many_arguments)]
-    pub(crate) fn insert_memory_checked(&self, kind: &str, content: &str, tags: &str, importance: f64, source: &str, embedding: Option<&[u8]>, confirmed: bool, embedder: &str, epoch: Option<AwarenessEpoch>) -> Result<i64> {
-        self.write_one_memory(epoch, |db| {
+    pub(crate) fn insert_memory_checked(&self, kind: &str, content: &str, tags: &str, importance: f64, source: &str, embedding: Option<&[u8]>, confirmed: bool, embedder: &str, guard: Option<MemoryGuard<'_>>) -> Result<i64> {
+        self.write_one_memory(guard, |db| {
             let now = now_ts();
             db.execute(
                 "INSERT INTO memories(kind, content, tags, importance, source, created_at, updated_at, embedding, confirmed, embedder) VALUES (?,?,?,?,?,?,?,?,?,?)",
@@ -193,8 +208,8 @@ impl Store {
     }
 
     #[allow(clippy::too_many_arguments)]
-    pub(crate) fn update_memory_checked(&self, id: i64, content: &str, tags: &str, importance: f64, embedding: Option<&[u8]>, confirmed: bool, embedder: &str, epoch: Option<AwarenessEpoch>) -> Result<()> {
-        self.write_one_memory(epoch, |db| {
+    pub(crate) fn update_memory_checked(&self, id: i64, content: &str, tags: &str, importance: f64, embedding: Option<&[u8]>, confirmed: bool, embedder: &str, guard: Option<MemoryGuard<'_>>) -> Result<()> {
+        self.write_one_memory(guard, |db| {
             let changed = db.execute(
                 &format!("UPDATE memories SET content=?, tags=?, importance=?, embedding=?, confirmed=?, embedder=?, updated_at=? WHERE id=? AND invalid_at IS NULL AND id NOT IN ({EXPIRED})"),
                 params![content, tags, importance, embedding, confirmed as i64, embedder, now_ts(), id],
@@ -348,12 +363,12 @@ impl Store {
     }
 
     #[allow(clippy::too_many_arguments)]
-    pub(crate) fn replace_memory_checked(&self, old_id: i64, kind: &str, content: &str, tags: &str, importance: f64, source: &str, embedding: Option<&[u8]>, confirmed: bool, embedder: &str, epoch: Option<AwarenessEpoch>) -> Result<i64> {
+    pub(crate) fn replace_memory_checked(&self, old_id: i64, kind: &str, content: &str, tags: &str, importance: f64, source: &str, embedding: Option<&[u8]>, confirmed: bool, embedder: &str, guard: Option<MemoryGuard<'_>>) -> Result<i64> {
         let now = now_ts();
         let mut db = self.db();
         let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
-        if let Some(epoch) = epoch {
-            epoch.check(self, &tx, true)?;
+        if let Some(guard) = guard {
+            guard.check(self, &tx)?;
         }
         tx.execute(
             "INSERT INTO memories(kind, content, tags, importance, source, created_at, updated_at, embedding, confirmed, embedder) VALUES (?,?,?,?,?,?,?,?,?,?)",

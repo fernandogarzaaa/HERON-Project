@@ -148,7 +148,19 @@ pub(crate) fn wait(store: &Store, source: &str, until: i64) -> Result<()> {
 }
 
 pub(crate) fn save(store: &Store, source: &str, rows: &[Row], complete: bool, reset: bool, cursor: Option<Cursor>) -> Result<()> {
-    store.update_checkpoint(source, Some(rows), |old: Option<State>| {
+    save_with_keys(store, source, rows, complete, reset, cursor, &[])
+}
+
+pub(crate) fn save_with_keys(
+    store: &Store,
+    source: &str,
+    rows: &[Row],
+    complete: bool,
+    reset: bool,
+    cursor: Option<Cursor>,
+    keys: &[(&str, Option<String>)],
+) -> Result<()> {
+    store.update_checkpoint_with_keys(source, Some(rows), keys, |old: Option<State>| {
         let mut brief = old.and_then(|s| s.brief);
         if let Some(b) = brief.as_mut() {
             if complete {

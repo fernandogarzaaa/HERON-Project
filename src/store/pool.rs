@@ -189,6 +189,7 @@ pub(super) fn assemble(writer: Connection, path: Option<PathBuf>, readers: Vec<C
             readers: readers.into_iter().map(Mutex::new).collect(),
             next_reader: AtomicUsize::new(0),
             writer: Mutex::new(writer),
+            learning_generations: Default::default(),
         }),
         path,
         live_policy: Default::default(),

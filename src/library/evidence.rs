@@ -49,10 +49,7 @@ impl Feed {
     }
 
     fn reset(&self) {
-        *self.0.lock().unwrap_or_else(|e| e.into_inner()) = Batch {
-            generation: Uuid::new_v4(),
-            saved: None,
-        };
+        *self.0.lock().unwrap_or_else(|e| e.into_inner()) = Batch::fresh();
     }
 
     pub(crate) fn failed(&self, generation: Uuid) {
@@ -62,14 +59,27 @@ impl Feed {
         }
     }
 
-    pub(crate) fn commit(&self, generation: Uuid) -> Result<MutexGuard<'_, Batch>> {
-        let mut batch = self.0.lock().unwrap_or_else(|e| e.into_inner());
+    fn checked(&self, generation: Option<Uuid>) -> Result<MutexGuard<'_, Batch>> {
+        let batch = self.0.lock().unwrap_or_else(|e| e.into_inner());
         ensure!(
-            batch.generation == generation,
+            generation.is_none_or(|expected| expected == batch.generation),
             "The account changed while syncing. Refresh its connection."
         );
+        Ok(batch)
+    }
+
+    pub(crate) fn commit(&self, generation: Uuid) -> Result<MutexGuard<'_, Batch>> {
+        let mut batch = self.checked(Some(generation))?;
         batch.saved = None;
         Ok(batch)
+    }
+
+    pub(crate) fn replace(&self, generation: Option<Uuid>, save: impl FnOnce(&mut Batch) -> Result<()>) -> Result<()> {
+        let mut batch = self.checked(generation)?;
+        let mut next = Batch::fresh();
+        save(&mut next)?;
+        *batch = next;
+        Ok(())
     }
 
     fn verified(&self, config: &str) -> Option<Grant> {
@@ -95,6 +105,10 @@ fn calendars_id(cfg: &Config) -> Result<String> {
 }
 
 impl Batch {
+    fn fresh() -> Self {
+        Self { generation: Uuid::new_v4(), saved: None }
+    }
+
     fn record(&mut self, config: String, identity: &str, references: &[&str]) -> Result<()> {
         let mut visible = references.to_vec();
         visible.sort_unstable();

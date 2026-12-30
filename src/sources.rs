@@ -5,7 +5,7 @@
 use crate::app::App;
 use crate::llm::{ChatRequest, Llm, Message};
 use crate::memory::{tokenize, SaveOutcome, Saved, Standing, WAITING_NOTE};
-use crate::store::{KnowledgeItem, Store};
+use crate::store::{KnowledgeItem, LearningBatch, MemoryGuard, Store};
 use crate::util::{now_ts, preview, truncate_middle};
 use anyhow::{anyhow, bail, Result};
 use chrono::{Local, TimeZone};
@@ -135,38 +135,63 @@ const LINK_EVENTS: &str = "calendar_link:";
 /// longer connected, goes. A silent link Heron has no record of yet keeps every event in place.
 fn save_calendar(store: &crate::store::Store, mut rows: Vec<(String, String, String, i64)>, answered: &[(String, Vec<String>)], silent: &[String]) -> Result<()> {
     let records: Vec<Option<Vec<String>>> = silent.iter().map(|k| store.kv_get(k).and_then(|v| serde_json::from_str(&v).ok())).collect();
+    let previous = store.kv_with_prefix(LINK_EVENTS)?;
+    let mut keys = Vec::new();
+    for (key, references) in answered {
+        keys.push((key.as_str(), Some(serde_json::to_string(references)?)));
+    }
+    for (key, _) in &previous {
+        if !silent.contains(key) && !answered.iter().any(|(k, _)| k == key) {
+            keys.push((key.as_str(), None));
+        }
+    }
     if records.iter().any(Option::is_none) {
         for (reference, title, body, ts) in &rows {
             store.upsert_knowledge("calendar", reference, title, body, *ts)?;
         }
-    } else {
-        let fresh: std::collections::HashSet<String> = rows.iter().map(|r| r.0.clone()).collect();
-        let waiting: std::collections::HashSet<String> = records.into_iter().flatten().flatten().collect();
-        let held = store.knowledge_of("calendar", false, 20_000)?.into_iter().filter(|k| waiting.contains(&k.reference) && !fresh.contains(&k.reference));
-        rows.extend(held.map(|k| (k.reference, k.title, k.body, k.ts)));
-        let previous = store.kv_with_prefix(LINK_EVENTS)?;
-        let removed = previous.iter().any(|(key, _)| !silent.contains(key) && !answered.iter().any(|(k, _)| k == key));
-        let complete = silent.is_empty() && answered.iter().all(|(_, refs)| refs.len() < ics::MOST_EVENTS);
-        crate::brief::calendar_changes::save(store, "calendar", &rows, complete, removed, None)?;
-    }
-    for (key, references) in answered {
-        store.kv_set(key, &serde_json::to_string(references)?)?;
+        for (key, value) in keys {
+            match value {
+                Some(value) => store.kv_set(key, &value)?,
+                None => store.kv_delete(key)?,
+            }
+        }
+        return Ok(());
     }
     // A link that is no longer connected needs no record.
-    for (key, _) in store.kv_with_prefix(LINK_EVENTS)? {
-        if !silent.contains(&key) && !answered.iter().any(|(k, _)| *k == key) {
-            store.kv_delete(&key)?;
-        }
-    }
-    Ok(())
+    let fresh: std::collections::HashSet<String> = rows.iter().map(|r| r.0.clone()).collect();
+    let waiting: std::collections::HashSet<String> = records.into_iter().flatten().flatten().collect();
+    let held = store.knowledge_of("calendar", false, 20_000)?.into_iter().filter(|k| waiting.contains(&k.reference) && !fresh.contains(&k.reference));
+    rows.extend(held.map(|k| (k.reference, k.title, k.body, k.ts)));
+    let removed = keys.iter().any(|(_, value)| value.is_none());
+    let complete = silent.is_empty() && answered.iter().all(|(_, refs)| refs.len() < ics::MOST_EVENTS);
+    crate::brief::calendar_changes::save_with_keys(store, "calendar", &rows, complete, removed, None, &keys)
 }
 
-/// Refresh every linked calendar, each on its own: one link that does not answer no longer keeps
-/// the others from being refreshed. Returns how many events are kept and what failed.
+pub(crate) async fn add_calendar(app: &App, link: &str) -> Result<usize> {
+    anyhow::ensure!(!link.contains(['\r', '\n']), "Add one calendar link at a time.");
+    let (kept, _) = refresh_calendar(app, Some(link)).await?;
+    Ok(kept)
+}
+
 pub async fn sync_calendar_links(app: &App) -> Result<(usize, Vec<anyhow::Error>)> {
+    refresh_calendar(app, None).await
+}
+
+async fn refresh_calendar(app: &App, adding: Option<&str>) -> Result<(usize, Vec<anyhow::Error>)> {
     let generation = app.search_access.calendar.generation();
     let cfg = app.cfg();
-    let urls = calendar_links(&cfg);
+    let before = cfg.secret_checked("calendar_links")?.unwrap_or_default();
+    let mut urls = calendar_urls(&cfg, &before);
+    let mut proposed = None;
+    if let Some(link) = adding {
+        let normalized = normalize_calendar_url(link);
+        if !urls.iter().any(|url| normalize_calendar_url(url) == normalized) {
+            urls.push(link.to_owned());
+            proposed = Some(if before.is_empty() { link.to_owned() } else { format!("{before}\n{link}") });
+        }
+    }
+/// Refresh every linked calendar, each on its own: one link that does not answer no longer keeps
+/// the others from being refreshed. Returns how many events are kept and what failed.
     let (mut all, mut failed) = (vec![], vec![]);
     // Which events came from which link, by a mark that does not give the link away.
     let mark = |raw: &str| format!("{LINK_EVENTS}{}", &crate::util::sha256_hex(normalize_calendar_url(raw).as_bytes())[..16]);
@@ -188,6 +213,11 @@ pub async fn sync_calendar_links(app: &App) -> Result<(usize, Vec<anyhow::Error>
     // Replace rather than merge, so cancelled events disappear. Events that did not change keep
     // their place, so nothing that watches for new ones sees them again.
     // Read once: each call reads every account's record from the vault.
+    if adding.is_some() {
+        if let Some(error) = failed.pop() {
+            return Err(error);
+        }
+    }
     let owners = owner_emails(&app.cfg());
     let rows: Vec<(String, String, String, i64)> = all
         .iter()
@@ -203,10 +233,29 @@ pub async fn sync_calendar_links(app: &App) -> Result<(usize, Vec<anyhow::Error>
             (reference.clone(), e.title.clone(), body, e.start)
         })
         .collect();
-    let mut batch = app.search_access.calendar.commit(generation)?;
-    save_calendar(&app.store, rows, &answered, &silent)?;
-    if failed.is_empty() {
-        batch.calendar(&cfg, &answered)?;
+    if let Some(links) = proposed {
+        app.search_access.calendar.replace(Some(generation), |next| {
+            next.calendar(&cfg, &answered)?;
+            let write = |value: &str| -> Result<()> {
+                cfg.store_secret("calendar_links", value)?;
+                anyhow::ensure!(
+                    cfg.secret_checked("calendar_links")?.as_deref().unwrap_or_default() == value,
+                    "The calendar links could not be saved. Please try again."
+                );
+                Ok(())
+            };
+            if let Err(error) = write(&links).and_then(|()| save_calendar(&app.store, rows, &answered, &silent)) {
+                write(&before)?;
+                return Err(error);
+            }
+            Ok(())
+        })?;
+    } else {
+        let mut batch = app.search_access.calendar.commit(generation)?;
+        save_calendar(&app.store, rows, &answered, &silent)?;
+        if failed.is_empty() {
+            batch.calendar(&cfg, &answered)?;
+        }
     }
     Ok((all.len(), failed))
 }
@@ -336,8 +385,12 @@ pub fn sync_mail_local(app: &App, mail: Vec<LocalMail>) -> Result<usize> {
 /// Private calendar links are as sensitive as passwords, so the app stores them with the secrets.
 /// Links written by hand into config.toml are honoured too.
 pub fn calendar_links(cfg: &crate::config::Config) -> Vec<String> {
+    calendar_urls(cfg, &cfg.secret("calendar_links").unwrap_or_default())
+}
+
+fn calendar_urls(cfg: &crate::config::Config, saved: &str) -> Vec<String> {
     let mut links = cfg.sources.calendars.clone();
-    links.extend(cfg.secret("calendar_links").unwrap_or_default().lines().map(|l| l.trim().to_string()).filter(|l| !l.is_empty()));
+    links.extend(saved.lines().map(|l| l.trim().to_string()).filter(|l| !l.is_empty()));
     links.dedup();
     links
 }
@@ -362,7 +415,7 @@ pub fn events_between(store: &Store, from: i64, to: i64, limit: usize) -> Vec<Kn
 pub fn mail_between(store: &Store, from: i64, to: i64, limit: usize) -> Vec<KnowledgeItem> {
     let mut all = Vec::new();
     for base in EMAIL_BASES {
-        all.extend(store.knowledge_between_family(base, from, to, limit).unwrap_or_default());
+        all.extend(store.newest_knowledge_between_family(base, from, to, limit).unwrap_or_default());
     }
     all.sort_by(|a, b| b.ts.cmp(&a.ts).then(a.id.cmp(&b.id)));
     all.truncate(limit);
@@ -684,6 +737,16 @@ async fn learn_one(app: &App, source: &str) -> Result<Vec<String>> {
         ))?),
         None => None,
     };
+    let check_account = || -> Result<()> {
+        if let Some(account) = &account {
+            let current = crate::oauth::read_record(&app.cfg(), account)?;
+            if !current.as_ref().is_some_and(|r| r.connected() && Some(&r.epoch) == source_account_epoch.as_ref()) {
+                bail!("OAuth account was disconnected or changed during source learning.");
+            }
+        }
+        Ok(())
+    };
+    let generation = app.store.learning_generation(source);
     let items = app.store.knowledge_of(source, true, 120)?;
     let mut batches: Vec<Vec<&KnowledgeItem>> = vec![vec![]];
     let mut size = 0;
@@ -713,39 +776,46 @@ async fn learn_one(app: &App, source: &str) -> Result<Vec<String>> {
             source_label(source)
         );
         let req = ChatRequest { messages: vec![Message::user(prompt)], tools: vec![], model: Some(cfg.fast_model().to_string()), max_tokens: Some(900) };
+        let pending = LearningBatch { generation, items: batch };
+        check_account()?;
+        pending.check(&app.store)?;
         let reply = app.llm.chat(req, &|_| {}).await?;
-        let text = reply.message.text();
-        if let Some(span) = crate::util::json_array_span(text) {
-            for it in serde_json::from_str::<Vec<serde_json::Value>>(span).unwrap_or_default().iter().take(8) {
-                let Some(content) = it["content"].as_str().filter(|c| c.len() > 10) else { continue };
-                let kind = it["kind"].as_str().filter(|k| ["profile", "preference", "workflow", "project", "person", "fact"].contains(k)).unwrap_or("fact");
+        let facts = crate::util::json_array_span(reply.message.text())
+            .and_then(|span| serde_json::from_str::<Vec<serde_json::Value>>(span).ok())
+            .ok_or_else(|| anyhow!("The model returned an unreadable list of facts. Try learning again."))?;
+        let mut ready = Vec::new();
+        for it in facts.iter().take(8) {
+            let Some(content) = it["content"].as_str().filter(|c| c.len() > 10) else { continue };
+            let kind = it["kind"].as_str().filter(|k| ["profile", "preference", "workflow", "project", "person", "fact"].contains(k)).unwrap_or("fact");
                 // What the user wrote about themselves is trusted; what arrived from outside is capped lower.
-                let cap = if source == "about" { 0.9 } else { 0.6 };
-                let importance = it["importance"].as_f64().unwrap_or(0.5).min(cap);
-                let result = if let Some(account) = &account {
+            let cap = if source == "about" { 0.9 } else { 0.6 };
+            let importance = it["importance"].as_f64().unwrap_or(0.5).min(cap);
+            check_account()?;
+            pending.check(&app.store)?;
+            let fact = app.memory.prepare_save(content, source, None).await?;
+            ready.push((content, kind, importance, fact));
+        }
+        let _guard = if account.is_some() {
                     // Serialize the actual memory commit (including any
                     // awaited embeddings) with user-facing Disconnect.
                     // If disconnect or a new sign-in won first, refuse to save.
-                    let _guard = crate::oauth::OAUTH_LEARNING_COMMIT.lock().await;
-                    let current = crate::oauth::read_record(&app.cfg(), account)?;
-                    if !current.as_ref().is_some_and(|r| r.connected() && Some(&r.epoch) == source_account_epoch.as_ref()) {
-                        bail!("OAuth account was disconnected or changed during source learning.");
-                    }
-                    app.memory.save_detailed(content, kind, source, importance, source, None).await?
-                } else {
-                    app.memory.save_detailed(content, kind, source, importance, source, None).await?
-                };
-                match result {
+            Some(crate::oauth::OAUTH_LEARNING_COMMIT.lock().await)
+        } else {
+            None
+        };
+        check_account()?;
+        for (content, kind, importance, fact) in ready {
+            let result = app.memory.save_prepared(fact, kind, source, importance, Some(MemoryGuard::Learning(pending)))?;
+            match result {
                     // Kept unconfirmed next to something that came from outside: waiting for the user.
-                    Saved { standing: Standing::Unconfirmed | Standing::AlreadyUnconfirmed, .. } => learned.push(format!("{content}{WAITING_NOTE}")),
+                Saved { standing: Standing::Unconfirmed | Standing::AlreadyUnconfirmed, .. } => learned.push(format!("{content}{WAITING_NOTE}")),
                     // Email, calendar and document items are saved unconfirmed whatever is near them.
-                    Saved { outcome: SaveOutcome::Created(id), .. } if app.memory.is_unconfirmed(id) => learned.push(format!("{content}{WAITING_NOTE}")),
-                    Saved { outcome: SaveOutcome::Created(_), .. } => learned.push(content.to_string()),
-                    _ => {}
-                }
+                Saved { outcome: SaveOutcome::Created(id), .. } if app.memory.is_unconfirmed(id) => learned.push(format!("{content}{WAITING_NOTE}")),
+                Saved { outcome: SaveOutcome::Created(_), .. } => learned.push(content.to_string()),
+                _ => {}
             }
         }
-        app.store.mark_digested(&batch.iter().map(|k| k.id).collect::<Vec<_>>());
+        pending.finish(&app.store)?;
     }
     Ok(learned)
 }

@@ -14,7 +14,50 @@ pub struct KnowledgeItem {
 }
 
 
+#[derive(Clone, Copy)]
+pub(crate) struct LearningBatch<'a> {
+    pub generation: uuid::Uuid,
+    pub items: &'a [&'a KnowledgeItem],
+}
+
+impl LearningBatch<'_> {
+    pub(crate) fn check(self, store: &Store) -> Result<()> {
+        self.check_in(store, &store.db())
+    }
+
+    pub(super) fn check_in(self, store: &Store, db: &Connection) -> Result<()> {
+        let first = self.items.first().context("No items to learn from.")?;
+        if store.learning_generation(&first.source) != self.generation {
+            bail!("The source was disconnected during learning. Check its connection and try again.");
+        }
+        let mut current = db.prepare(
+            "SELECT 1 FROM knowledge WHERE id=?1 AND source=?2 AND ref=?3 AND title=?4 AND body=?5 AND digested=0",
+        )?;
+        for item in self.items {
+            if !current.exists(params![item.id, first.source, item.reference, item.title, item.body])? {
+                bail!("The source changed during learning. Try again with the latest items.");
+            }
+        }
+        Ok(())
+    }
+
+    pub(crate) fn finish(self, store: &Store) -> Result<()> {
+        let mut db = store.db();
+        let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        self.check_in(store, &tx)?;
+        for item in self.items {
+            tx.execute("UPDATE knowledge SET digested=1 WHERE id=?", [item.id])?;
+        }
+        tx.commit()?;
+        Ok(())
+    }
+}
+
 impl Store {
+    pub(crate) fn learning_generation(&self, source: &str) -> uuid::Uuid {
+        let mut generations = self.pool.learning_generations.lock().unwrap_or_else(|e| e.into_inner());
+        *generations.entry(source.to_owned()).or_insert_with(uuid::Uuid::new_v4)
+    }
 
     pub fn knowledge_after(&self, source: &str, after_id: i64, limit: usize) -> Result<Vec<KnowledgeItem>> {
         self.knowledge_rows("SELECT id, source, ref, title, body, ts FROM knowledge WHERE source=?1 AND id>?2 ORDER BY id LIMIT ?3", &[&source, &after_id, &(limit as i64)])
@@ -134,6 +177,16 @@ impl Store {
         records: Option<&[(String, String, String, i64)]>,
         change: impl FnOnce(Option<T>) -> Option<T>,
     ) -> Result<()> {
+        self.update_checkpoint_with_keys(source, records, &[], change)
+    }
+
+    pub(crate) fn update_checkpoint_with_keys<T: Serialize + serde::de::DeserializeOwned>(
+        &self,
+        source: &str,
+        records: Option<&[(String, String, String, i64)]>,
+        keys: &[(&str, Option<String>)],
+        change: impl FnOnce(Option<T>) -> Option<T>,
+    ) -> Result<()> {
         let mut db = self.db();
         let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
         let Some(next) = change(self.read_checkpoint(&tx, source)?) else { return Ok(()) };
@@ -142,6 +195,13 @@ impl Store {
             Self::replace_knowledge_in(&tx, source, records)?;
         }
         Self::kv_set_in(&tx, &format!("source-sync:{source}"), &sealed)?;
+        for (key, value) in keys {
+            if let Some(value) = value {
+                Self::kv_set_in(&tx, key, value)?;
+            } else {
+                tx.execute("DELETE FROM kv WHERE k=?", [*key])?;
+            }
+        }
         tx.commit()?;
         Ok(())
     }
@@ -274,6 +334,13 @@ impl Store {
         )
     }
 
+    pub(crate) fn newest_knowledge_between_family(&self, base: &str, from: i64, to: i64, limit: usize) -> Result<Vec<KnowledgeItem>> {
+        self.knowledge_rows(
+            &format!("SELECT id, source, ref, title, body, ts FROM knowledge WHERE {} AND ts>=?2 AND ts<=?3 ORDER BY ts DESC, id ASC LIMIT ?4", family_match("source", "?1")),
+            &[&base, &from, &to, &(limit as i64)],
+        )
+    }
+
 
     /// Rename sources in one transaction: for each `(old, new)`, items and memories move from `old` to
     /// `new`, and memory tags equal to `old` become `new`. An `old` item whose reference `new` already
@@ -362,6 +429,7 @@ impl Store {
         tx.execute("DELETE FROM kv WHERE k=?", [format!("source-sync:{source}")])?;
         let count = tx.execute("DELETE FROM knowledge WHERE source=?", [source])?;
         tx.commit()?;
+        self.pool.learning_generations.lock().unwrap_or_else(|e| e.into_inner()).remove(source);
         Ok(count)
     }
 

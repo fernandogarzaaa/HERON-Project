@@ -69,6 +69,8 @@ pub use schedules::Schedule;
 pub(crate) use schedules::PHONE_PAUSED_JOBS;
 pub use inbox::InboxItem;
 pub use knowledge::KnowledgeItem;
+pub(crate) use knowledge::LearningBatch;
+pub(crate) use memory::MemoryGuard;
 pub use suggestions::{Card, NewCard, Suggestion, SuggestionRule};
 pub use audit::{AuditChain, AuditEntry, AuditRow, EgressEntry};
 pub use changes::{ChangeRow, PutBack, RowJson, RowTable};
@@ -134,6 +136,7 @@ struct ConnPool {
     readers: Vec<Mutex<Connection>>,
     next_reader: AtomicUsize,
     writer: Mutex<Connection>,
+    learning_generations: Mutex<HashMap<String, uuid::Uuid>>,
 }
 
 impl Drop for ConnPool {
