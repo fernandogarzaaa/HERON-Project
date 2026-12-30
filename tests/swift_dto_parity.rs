@@ -131,6 +131,23 @@ fn swift_structs(source: &str) -> BTreeMap<String, BTreeSet<String>> {
 }
 
 #[test]
+fn observed_swift_properties_remain_part_of_the_wire_contract() {
+    let fields = swift_structs(
+        r#"public struct Example {
+    public var off: Bool {
+        didSet { update() }
+    }
+    public var count: Int = 0 { willSet { check(newValue) } }
+    public var display: String { "Name" }
+    public var empty: Bool {
+        count == 0
+    }
+}"#,
+    );
+    assert_eq!(fields["Example"], BTreeSet::from(["off".to_owned(), "count".to_owned()]));
+}
+
+#[test]
 fn swift_models_match_exported_wire_schemas() {
     let source = include_str!("../macos/HeronMac/Sources/HeronCore/Models.swift");
     let swift = swift_structs(source);
