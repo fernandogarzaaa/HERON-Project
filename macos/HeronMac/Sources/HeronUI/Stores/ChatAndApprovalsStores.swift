@@ -185,7 +185,8 @@ public final class ChatStore {
     public var selectedAgentName: String { selectedAgent?.name ?? mainAgentName }
     public private(set) var isRunning = false
     /// Between Stop and the core's answer: the Stop button is disabled so a second click sends nothing more.
-    public private(set) var isStopping = false
+    private var pendingStop: UUID?
+    public var isStopping: Bool { pendingStop != nil }
     /// The live approval for the open conversation: shows the sheet.
     public private(set) var liveApproval: ApprovalRequest? {
         didSet { if liveApproval?.id != oldValue?.id { answerProblem = nil } }
@@ -230,6 +231,8 @@ public final class ChatStore {
     /// A reply that was under way when its conversation was opened: the words so far are missing.
     @ObservationIgnored private var joined: JoinedReply?
     @ObservationIgnored private var teamSnapshotThrough = 0
+    @ObservationIgnored private var teamRead: UUID?
+    @ObservationIgnored private var teamSpeaker: String?
     private struct JoinedReply {
         /// What the transcript already had of the reply.
         var base: String
@@ -238,7 +241,9 @@ public final class ChatStore {
     }
     /// The run this conversation is waiting on, once known. The end of an earlier run (its `run_end` comes
     /// after the core has learned from it, which can be well into the next turn) must not end this one.
-    @ObservationIgnored public private(set) var currentRunID: String?
+    @ObservationIgnored public private(set) var currentRunID: String? {
+        didSet { if currentRunID != oldValue { clearStop() } }
+    }
     /// The agent each recent run was started with, so its reply is read in that agent's voice.
     @ObservationIgnored private var runAgents: [(runID: String, agent: String, name: String?)] = []
     /// Events that arrived while `sendMessage` was in flight. The core starts the run before it answers
@@ -595,6 +600,7 @@ public final class ChatStore {
             currentSessionID = id
             chosenWork = nil
             currentRunID = nil
+            pendingStop = nil
             readOnlyTranscript = detail.isScheduledRun || readOnly == true
             var loaded = detail.messages.map { m in
                 ChatMessage(id: "m\(m.id)", role: m.role == "user" ? .user : .assistant, text: m.content,
@@ -617,6 +623,7 @@ public final class ChatStore {
             waiting = detail.waiting
             sentToTeam = []
             team = nil
+            teamSpeaker = nil
             teamSnapshotThrough = 0
             isRunning = detail.busy
             joined = detail.busy && !detail.isTeam ? JoinedReply(base: loaded.last?.text ?? "") : nil
@@ -670,9 +677,11 @@ public final class ChatStore {
         currentSessionID = nil
         chosenWork = nil
         currentRunID = nil
+        pendingStop = nil
         messages = []
         waiting = []
         team = nil
+        teamSpeaker = nil
         teamSnapshotThrough = 0
         isRunning = false
         isOutsideContent = false
@@ -974,17 +983,43 @@ public final class ChatStore {
     /// Reads the open team chat, with what the turn under way has said so far. `open` holds its events meanwhile,
     /// and those that text already covers are dropped.
     private func joinTeam() async {
-        let session = currentSessionID
-        await loadTeam()
-        guard session == currentSessionID, isRunning, let text = team?.turnText, let seq = team?.seq else { return }
+        guard await loadTeam(), isRunning, let text = team?.turnText, let seq = team?.seq else { return }
         mutateAssistant { if !$0.finished { $0.text = text } }
         teamSnapshotThrough = seq
     }
 
+    private func refreshTeam() {
+        let opening = openings
+        Task {
+            guard opening == openings else { return }
+            await loadTeam()
+        }
+    }
+
     /// Reads the open team chat's bots and tasks.
-    private func loadTeam() async {
-        guard let id = currentSessionID, let loaded = try? await client.team(id: id), id == currentSessionID else { return }
+    @discardableResult
+    private func loadTeam() async -> Bool {
+        guard hasTeamTranscript, let id = currentSessionID else { return false }
+        let opening = openings
+        let request = UUID()
+        teamRead = request
+        guard var loaded = try? await client.team(id: id), loaded.id == id,
+              opening == openings, id == currentSessionID, teamRead == request else { return false }
+        if !isRunning {
+            loaded.busy = false
+            loaded.turn = nil
+        }
         team = loaded
+        if let teamSpeaker { showTeamTurn(teamSpeaker) }
+        return true
+    }
+
+    private func showTeamTurn(_ bot: String) {
+        teamSpeaker = bot
+        team?.busy = true
+        team?.status = "working"
+        let turn = team?.members.firstIndex { $0.name == bot }
+        team?.turn = turn
     }
 
     /// The agent `runID` was started with from this app. Nil for a run started elsewhere.
@@ -1056,16 +1091,26 @@ public final class ChatStore {
     /// nothing is running here (the run ended, or a restarted core never had it), the reply is over: the
     /// composer is freed rather than left on a Stop button that does nothing.
     public func stop() async {
-        guard let id = currentSessionID, isRunning, !isStopping else { return }
-        isStopping = true
-        defer { isStopping = false }
+        guard let id = currentSessionID, !isStopping, isRunning || composerError?.actions == [.stopReply] else { return }
+        let request = UUID()
+        pendingStop = request
         do {
-            if try await client.cancel(sessionID: id) == false { endRun() }
-        } catch CoreError.coreStopped {
-            coreWentAway() // nothing is left to stop
+            // nothing is left to stop
+            let cancelled = try await client.cancel(sessionID: id)
+            guard pendingStop == request else { return }
+            clearStop()
+            if !cancelled { endRun() }
         } catch {
+            guard pendingStop == request else { return }
+            clearStop()
+            if case CoreError.coreStopped = error { coreWentAway(); return }
             composerError = ChatErrorCard(title: "\(replyAgentName) couldn't stop the reply", text: describe(error), actions: [.stopReply])
         }
+    }
+
+    private func clearStop() {
+        pendingStop = nil
+        if composerError?.actions == [.stopReply] { composerError = nil }
     }
 
     /// The core restarted or stopped: a reply it was running is gone and sends nothing more. Without this the
@@ -1080,7 +1125,9 @@ public final class ChatStore {
 
     /// The reply is over: the composer is free and the reply shows as finished.
     private func endRun() {
+        clearStop()
         isRunning = false
+        teamSpeaker = nil
         team?.busy = false
         team?.turn = nil
         liveApproval = nil
@@ -1221,7 +1268,7 @@ public final class ChatStore {
         case .runEnd:
             endRun()
             Task { await loadSessions() }
-            if hasTeamTranscript { Task { await loadTeam() } }
+            if hasTeamTranscript { refreshTeam() }
             if joined != nil { Task { await reloadJoinedReply() } }
         case .waiting(let list):
             waiting = list
@@ -1241,10 +1288,7 @@ public final class ChatStore {
             currentRunID = event.runID ?? currentRunID
             joined = nil
             isRunning = true
-            team?.busy = true
-            team?.status = "working"
-            let turn = team?.members.firstIndex { $0.name == bot }
-            team?.turn = turn
+            showTeamTurn(bot)
             // A reply that is still empty is this bot's.
             if let last = messages.last, last.role == .assistant, !last.finished, last.text.isEmpty, last.steps.isEmpty { break }
             mutateAssistant { $0.finished = true }
@@ -1254,7 +1298,7 @@ public final class ChatStore {
         case .teamTasks:
             // The core posts tasks after the member's turn and before any separate notice.
             if hasTeamTranscript { mutateAssistant { $0.teamPostLength = $0.text.count } }
-            Task { await loadTeam() }
+            refreshTeam()
         case .usage, .model, .notice, .notification, .presence, .speak, .ringAsk, .ring, .ringEnd, .lookRequest, .agentVoice, .teamSaid, .learned, .verdict, .resync, .feedbackTick, .contextPressure, .sessionHandoff, .artifactChanged, .officeChanged, .memoryChanged, .visitChanged, .unrestrictedChanged, .browserWaiting:
             break
         }
