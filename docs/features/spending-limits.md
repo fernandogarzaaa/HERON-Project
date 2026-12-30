@@ -44,7 +44,10 @@ a normal answer. Heron says how much before it starts, and does not start one th
 would probably go over a limit.
 
 Token limits, further down the same page, are separate. They make Heron work more
-sparingly and never stop it from answering.
+sparingly and never stop it from answering. In the browser, enter a whole token
+count such as 1500 or 1,500. Enter 0 to remove a token limit. Leaving a token field
+blank or entering a fraction prevents the save. The dollar limits above use different
+rules.
 
 ## API
 

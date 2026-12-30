@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- In the browser, switching chats keeps the displayed conversation and reply destination together. On Mac and in the browser, a file that finishes loading after you switch stays out of the new chat.
+- The browser checks token limits before saving. Enter 0 to remove a token limit. Editing a limit preserves your model routing settings.
+- The browser confirms the exact memory text you reviewed. A failed save keeps your draft, and a slow save leaves newer edits alone.
+
 - The Mac office visit stage, the iPhone visit stage, the lake, calls, Dress-Up, and look pickers share one warm cinematic light: a sunlit key, a cooler fill, a golden rim, contact shadows, and HDRI on PBR materials. Camera presets keep the figure clear of sheets and the toolbar. Feathers stay tactile under Dress-Up finishes. Mobile Office walls close the sky gap without a ceiling slab, the outdoor deck reads as warm timber, and the contact shadow fades out before the quad edge ([docs/features/living-world.md](docs/features/living-world.md), [docs/features/phone.md](docs/features/phone.md), [docs/features/avatars.md](docs/features/avatars.md)).
 - The iPhone lake and the names to call use the main bot's chosen name, including "Pip is on it" instead of a leftover "Heron".
 

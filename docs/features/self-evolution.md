@@ -16,6 +16,12 @@ A goal on its own cannot start an empty run.
 If saving fails, the editor keeps your draft and shows why. Try **Save** again or choose **Cancel**.
 Editing a memory that still needs confirmation leaves it in **To check**.
 
+## Reviewing a memory in the browser
+
+**Confirm** applies to the text you saw. If the wording changed, refresh and review it
+again. When saving a new memory, a failed save leaves your text in place. You can
+also start typing the next memory while the first one saves.
+
 ## Overnight memory pass
 
 When no conversation is running, Heron clusters memories that are still waiting for you. Duplicates and contradictions become proposals. Approving a proposal can retire the wording you did not keep. Outside or tainted content stays unconfirmed. Confirming a memory is still `POST /api/memories/{id}/confirm`.

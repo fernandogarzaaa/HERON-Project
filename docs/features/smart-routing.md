@@ -25,6 +25,10 @@ The fallback list is only models you already configured: the one chosen, then th
 
 The debugger keeps the requested provider on the original step. Check the reply and the activity log to see which provider answered. Two conversations can use the same account and get replies from different providers.
 
+Saving token limits in the browser preserves routing when only a deep model is set.
+The cheaper-model switch becomes available when you enter a fast model different
+from the main one.
+
 ## Harnesses
 
 Heron's own agent stays the default. Set a conversation or Heron itself to **Auto**, and a hard clean typed turn may go to Claude Code or Codex when that harness matches the signed-in account. Outside content and jobs stay on Heron's own agent. A harness that cannot use the current account falls back to Heron, as before.
