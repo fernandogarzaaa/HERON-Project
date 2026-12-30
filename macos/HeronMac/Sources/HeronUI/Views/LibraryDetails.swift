@@ -148,7 +148,13 @@ struct LibraryResultRow: View {
     let openSessions: ((LibraryMatch?) -> Void)?
     @Environment(\.heronTheme) private var theme
     @State private var copied = false
-    var copyLabel: String { "Copy location" }
+
+    var copyLabel: String {
+        switch match.kind {
+        case .file, .folder, .document: "Copy location"
+        case .history, .email, .calendar, .chat: "Copy source"
+        }
+    }
 
     var body: some View {
         HStack(alignment: .top, spacing: Spacing.s3) {
@@ -190,7 +196,7 @@ struct LibraryResultRow: View {
                             Label(copied ? "Copied" : copyLabel, systemImage: copied ? "checkmark" : "doc.on.doc")
                         }
                         .buttonStyle(HButtonStyle(.link))
-                        .accessibilityLabel(Text(verbatim: copied ? "Location copied" : "\(copyLabel) for \(match.title)"))
+                        .accessibilityLabel(Text(verbatim: copied ? "Copied" : "\(copyLabel) for \(match.title)"))
                         .task(id: copied) {
                             guard copied else { return }
                             do { try await Task.sleep(for: .seconds(2)) } catch { return }

@@ -193,6 +193,12 @@ struct InheritView: View {
                 Text(session.title).foregroundStyle(theme.ink).lineLimit(2)
                 Text([session.tool, InheritStore.place(session), Fmt.relative(session.changed)].filter { !$0.isEmpty }.joined(separator: " · "))
                     .font(HeronFont.callout).foregroundStyle(theme.ink2).lineLimit(1).help(session.folder)
+                if store.showingLibraryResult, !session.folder.isEmpty {
+                    Text(verbatim: session.folder)
+                        .font(HeronFont.callout.monospaced()).textSelection(.enabled)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .accessibilityHint("Project folder")
+                }
                 Text(InheritStore.reason(session)).font(HeronFont.callout).foregroundStyle(theme.ink2).lineLimit(2)
             }
             Spacer(minLength: Spacing.s2)
