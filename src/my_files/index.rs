@@ -152,12 +152,12 @@ impl Index {
     }
 
     pub(super) fn matching_owner(&self, path: &str, stamp: &str) -> Result<Option<String>> {
-        let mut st = self.db.prepare_cached("SELECT folder FROM files WHERE path=? AND stamp=?")?;
+        let mut st = self.db.prepare("SELECT folder FROM files WHERE path=? AND stamp=?")?;
         Ok(st.query_row(params![path, stamp], |r| r.get(0)).optional()?)
     }
 
     pub(super) fn matches_passage(&self, expected: &Hit, stamp: &str) -> Result<bool> {
-        let mut st = self.db.prepare_cached(
+        let mut st = self.db.prepare(
             "SELECT f.path, f.folder, f.name, p.number, p.place, p.heading, p.body
              FROM files f JOIN passages p ON p.file=f.id
              WHERE f.path=? AND p.number=? AND f.stamp=?",
@@ -236,7 +236,7 @@ impl Index {
 
     pub(crate) fn is_target(&self, folder: &Path, real: &Path) -> Result<bool> {
         let Some(key) = folder.to_str() else { return Ok(false) };
-        let mut st = self.db.prepare_cached("SELECT target FROM folder_targets WHERE folder=?")?;
+        let mut st = self.db.prepare("SELECT target FROM folder_targets WHERE folder=?")?;
         let saved = st.query_row([key], |row| row.get::<_, String>(0)).optional()?;
         let target = saved.as_deref().map(Path::new).unwrap_or(folder);
         Ok(dunce::simplified(target) == dunce::simplified(real))
@@ -249,7 +249,7 @@ impl Index {
     }
 
     pub(super) fn seen(&self, path: &str) -> Result<()> {
-        self.db.prepare_cached("DELETE FROM pending_files WHERE id=(SELECT id FROM files WHERE path=?)")?.execute([path])?;
+        self.db.prepare("DELETE FROM pending_files WHERE id=(SELECT id FROM files WHERE path=?)")?.execute([path])?;
         Ok(())
     }
 
@@ -268,12 +268,12 @@ impl Index {
     }
 
     pub fn is_ready(&self, path: &str) -> Result<bool> {
-        let mut st = self.db.prepare_cached("SELECT 1 FROM files WHERE path=? AND left_out IS NULL")?;
+        let mut st = self.db.prepare("SELECT 1 FROM files WHERE path=? AND left_out IS NULL")?;
         Ok(st.exists([path])?)
     }
 
     pub(super) fn unindexed(&self, paths: &[String]) -> Result<Vec<String>> {
-        let mut st = self.db.prepare_cached(
+        let mut st = self.db.prepare(
             "SELECT p.value FROM json_each(?1) p
              WHERE NOT EXISTS(SELECT 1 FROM files f WHERE f.path=p.value AND f.left_out IS NULL)",
         )?;
