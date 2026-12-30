@@ -251,7 +251,8 @@ async fn mac_library_separates_readable_documents_from_locked_and_image_only_fil
     for (query, expected) in [
         ("eight seconds", vec!["manual.pdf"]),
         ("deposit", vec!["lease.docx", "lease.odt"]),
-        ("boiler", vec!["budget.ods", "budget.xls", "budget.xlsx"]),
+        ("boiler", vec!["budget.ods", "budget.xls", "budget.xlsx", "manual.pdf"]),
+        ("boiler service", vec!["budget.ods", "budget.xls", "budget.xlsx"]),
         ("willow", vec!["plan.pptx"]),
         ("clementines", vec!["sales.tsv"]),
         ("plenary", vec!["agenda.html"]),
