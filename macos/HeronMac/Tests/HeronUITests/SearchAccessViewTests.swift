@@ -39,6 +39,20 @@ final class SearchAccessViewTests: XCTestCase {
         }
     }
 
+    func testLeavingSessionsClearsTheFocusedSearchEvenBeforeTheOldViewDisappears() throws {
+        let model = AppModel(client: PreviewCoreClient(), preferences: DisplayPreferences(defaults: TestDefaults.make()), userFirstName: "Sam")
+        let results = try CoreWire.libraryResults(Data(#"""
+        {"scope_revision":"sample","matches":[{"kind":"history","title":"Budget","location":"Codex","excerpt":"","updated_at":2,"session_ref":"selected"}],"issues":[],"limited":false}
+        """#.utf8))
+        model.inherit.focusLibraryResult(try XCTUnwrap(results.matches.first))
+        model.selection = .sessions
+        XCTAssertTrue(model.inherit.showingLibraryResult)
+        model.selection = .today
+        XCTAssertFalse(model.inherit.showingLibraryResult)
+        model.selection = .sessions
+        XCTAssertFalse(model.inherit.showingLibraryResult)
+    }
+
     func testASessionFoundThroughSearchIdentifiesItsParentProjectOnScreen() async throws {
         let client = PreviewCoreClient()
         let model = AppModel(client: client, preferences: DisplayPreferences(defaults: TestDefaults.make()), userFirstName: "Sam")
