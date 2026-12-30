@@ -173,6 +173,8 @@ pub(crate) async fn add_calendar(app: &App, link: &str) -> Result<usize> {
     Ok(kept)
 }
 
+/// Refresh every linked calendar, each on its own: one link that does not answer no longer keeps
+/// the others from being refreshed. Returns how many events are kept and what failed.
 pub async fn sync_calendar_links(app: &App) -> Result<(usize, Vec<anyhow::Error>)> {
     refresh_calendar(app, None).await
 }
@@ -190,8 +192,6 @@ async fn refresh_calendar(app: &App, adding: Option<&str>) -> Result<(usize, Vec
             proposed = Some(if before.is_empty() { link.to_owned() } else { format!("{before}\n{link}") });
         }
     }
-/// Refresh every linked calendar, each on its own: one link that does not answer no longer keeps
-/// the others from being refreshed. Returns how many events are kept and what failed.
     let (mut all, mut failed) = (vec![], vec![]);
     // Which events came from which link, by a mark that does not give the link away.
     let mark = |raw: &str| format!("{LINK_EVENTS}{}", &crate::util::sha256_hex(normalize_calendar_url(raw).as_bytes())[..16]);
