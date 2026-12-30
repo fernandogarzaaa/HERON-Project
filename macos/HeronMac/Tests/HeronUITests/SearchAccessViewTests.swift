@@ -57,15 +57,15 @@ final class SearchAccessViewTests: XCTestCase {
     }
 
     func testASessionFoundThroughSearchIdentifiesItsParentProjectOnScreen() async throws {
-        let client = PreviewCoreClient()
-        let model = AppModel(client: client, preferences: DisplayPreferences(defaults: TestDefaults.make()), userFirstName: "Sam")
-        model.selection = .sessions
-        await model.settings.load()
         let activity = Int(Date().timeIntervalSince1970) - 7200
         let matches = try CoreWire.libraryResults(Data(#"""
         {"scope_revision":"sample","matches":[{"kind":"history","title":"Prepare budget","location":"Codex · Forecast","excerpt":"","updated_at":\#(activity),"session_ref":"selected"}],"issues":[],"limited":false}
         """#.utf8))
         func project(_ name: String) async throws -> Data {
+            let client = PreviewCoreClient()
+            let model = AppModel(client: client, preferences: DisplayPreferences(defaults: TestDefaults.make()), userFirstName: "Sam")
+            model.selection = .sessions
+            await model.settings.load()
             let fixture = Data(#"""
             {"enabled":true,"days":14,"on_limit":"ask","tools":[{"id":"work","name":"Codex","present":true,"readable":true}],"sessions":[
                 {"key":"work:1","tool":"Codex","title":"Prepare budget","folder":"/Projects/\#(name)/Forecast","branch":"review","model":"","stop":{"why":"finished"},"last_activity":\#(activity),"session_ref":"selected"}
@@ -80,6 +80,7 @@ final class SearchAccessViewTests: XCTestCase {
             XCTAssertEqual(model.inherit.sessions.map(\.folder), ["/Projects/\(name)/Forecast"])
             let image = try render(InheritView(model: model).padding(), "project-" + name.lowercased(),
                                    dark: false, width: 780, height: 435)
+            XCTAssertEqual(model.inherit.sessions.map(\.folder), ["/Projects/\(name)/Forecast"])
             XCTAssertTrue(model.inherit.showingLibraryResult)
             return image
         }

@@ -280,7 +280,16 @@ final class ArtifactsTests: XCTestCase {
             <body><p>x</p><img id="own" src="\(pixel)"><img src="\(base)/d.png"><iframe src="\(base)/e"></iframe><video autoplay src="\(base)/f.mp4"></video>
             <script>document.title = "ran"; fetch("\(base)/g")</script><meta http-equiv="refresh" content="0;url=\(base)/h"></body></html>
             """, baseURL: nil)
+        let deadline = ContinuousClock.now + .seconds(10)
         try await Task.sleep(for: .seconds(2))
+        let ready = "document.readyState === 'complete' && document.getElementById('own')?.complete === true"
+        while try await view.evaluateJavaScript(ready) as? Bool != true {
+            guard ContinuousClock.now < deadline else {
+                XCTFail("The local page and its embedded picture did not finish loading")
+                break
+            }
+            try await Task.sleep(for: .milliseconds(50))
+        }
         XCTAssertFalse(connected.isRaised, "the page reached a server")
         let title = try await view.evaluateJavaScript("document.title") as? String
         XCTAssertEqual(title, "before", "the page ran its script")
