@@ -487,13 +487,11 @@ pub async fn run_trigger(app: &App, job: &crate::store::Schedule) -> usize {
             return 0;
         }
         let Ok(glob) = globset::Glob::new(pattern).map(|g| g.compile_matcher()) else { return 0 };
-        let mut seen = app.store.observations_since(cursor + 1, 500).unwrap_or_default();
+        let mut seen = app.store.file_observations_since(cursor + 1, 500).unwrap_or_default();
         seen.sort();
-        for (ts, k, subject) in seen {
-            if k == "file" {
-                let matched = glob.is_match(&subject);
-                events.push((ts, if matched { format!("file:{subject}:{}", ts / 1800) } else { String::new() }, format!("This file changed: {subject}")));
-            }
+        for (ts, subject) in seen {
+            let matched = glob.is_match(&subject);
+            events.push((ts, if matched { format!("file:{subject}:{}", ts / 1800) } else { String::new() }, format!("This file changed: {subject}")));
         }
     } else {
         let pattern = pattern.to_lowercase();

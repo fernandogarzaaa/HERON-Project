@@ -20,7 +20,7 @@ pub(super) async fn get_awareness(State(st): super::S, Query(q): Query<HashMap<S
         crate::ambient::Awareness::default()
     };
     let (cards_last_pass, sessions_last_pass) = st.app.suggestion_passes(&cfg);
-    let journal: Vec<Value> = st.app.store.observations_since(0, 60)?.into_iter().filter(|(_, k, _)| k == "file").map(|(ts, _, subject)| json!({"ts": ts, "path": subject})).collect();
+    let journal: Vec<Value> = st.app.store.file_observations_since(0, 60)?.into_iter().map(|(ts, subject)| json!({"ts": ts, "path": subject})).collect();
     Ok(Json(json!({
         "enabled": enabled, "reflect": reflection, "settings_revision": App::awareness_revision(&cfg), "evidence": evidence.ok(), "proactive": cfg.agent.proactive,
         "budget_used": st.app.background_budget().0, "budget_limit": st.app.background_budget().1, "demo": crate::llm::is_demo(&cfg),

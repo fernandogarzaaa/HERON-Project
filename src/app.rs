@@ -1068,6 +1068,8 @@ impl App {
             let save = || new.save_changes_held(&before, &chosen, &members(&nevers)).map(|_| ());
             if before.agent.ambient_context != new.agent.ambient_context {
                 self.store.save_awareness_toggle(new.agent.ambient_context, save)?;
+            } else if before.agent.reflect != new.agent.reflect {
+                self.store.save_reflection_toggle(save)?;
             } else {
                 save()?;
             }
@@ -2429,7 +2431,7 @@ impl App {
             let event = match kind {
                 "@file" => {
                     let Ok(glob) = globset::Glob::new(pattern).map(|g| g.compile_matcher()) else { continue };
-                    let mut changed: Vec<String> = self.store.observations_since(cursor + 1, 500).unwrap_or_default().into_iter().filter(|(_, k, s)| k == "file" && glob.is_match(s)).map(|(_, _, s)| s).collect();
+                    let mut changed: Vec<String> = self.store.file_observations_since(cursor + 1, 500).unwrap_or_default().into_iter().map(|(_, path)| path).filter(|path| glob.is_match(path)).collect();
                     changed.sort();
                     changed.dedup();
                     let _ = self.store.kv_set(&key, &now.to_string());
@@ -2778,15 +2780,14 @@ impl App {
         {
             return Ok(vec![]);
         }
-        let epoch = self.store.awareness_epoch()?;
-        let fresh = self.store.observations_since(last.max(now - 7 * 86_400), 400)?;
-        let files: Vec<&str> = fresh.iter().filter(|(_, k, _)| k == "file").map(|(_, _, s)| s.as_str()).collect();
-        if files.len() < 15 {
+        let epoch = self.store.reflection_epoch()?;
+        let fresh = self.store.file_observations_since(last.max(now - 7 * 86_400), 400)?;
+        if fresh.len() < 15 {
             return Ok(vec![]);
         }
         let seen = crate::ambient::awareness(&self.store, &self.workspace);
         let known = self.store.memories_by_source("observed", 20)?.iter().map(|m| format!("- {}", m.content)).collect::<Vec<_>>().join("\n");
-        let mut names = files.clone();
+        let mut names: Vec<_> = fresh.into_iter().map(|(_, path)| path).collect();
         names.sort();
         names.dedup();
         let noticed = format!(
@@ -2810,7 +2811,7 @@ impl App {
         let reply = self.llm.chat(req, &|_| {}).await?;
         self.spend_background(&reply.usage);
         let current = self.cfg();
-        if !current.agent.ambient_context || !current.agent.reflect || self.paused() || self.store.awareness_epoch()? != epoch {
+        if !current.agent.ambient_context || !current.agent.reflect || self.paused() || self.store.reflection_epoch()? != epoch {
             return Ok(vec![]);
         }
         let text = reply.message.text();

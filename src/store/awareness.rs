@@ -7,6 +7,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 const CLEARED: &str = "awareness:cleared_ns";
 const SCAN: &str = "awareness:scan";
 const CHANGED: &str = "awareness:changed_ns";
+const REFLECTION_CHANGED: &str = "awareness:reflection_changed_ns";
 const DISABLED: &str = "awareness:disabled_ns";
 const PAUSED: &str = "awareness:paused_ns";
 const EXCLUDED: &str = "awareness:excluded_ns";
@@ -43,13 +44,18 @@ impl AwarenessEpoch {
         Ok(Self(nanos(db, CLEARED)?.max(nanos(db, CHANGED)?)))
     }
 
+    fn for_reflection(db: &Connection) -> Result<Self> {
+        Ok(Self(Self::read(db)?.0.max(nanos(db, REFLECTION_CHANGED)?)))
+    }
+
     fn next(db: &Connection) -> Result<u64> {
         let now = u64::try_from(SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos())?;
-        Ok(now.max(Self::read(db)?.0.checked_add(1).context("Invalid Awareness cutoff")?))
+        Ok(now.max(Self::for_reflection(db)?.0.checked_add(1).context("Invalid Awareness cutoff")?))
     }
 
     pub(super) fn check(self, store: &Store, db: &Connection, reflection: bool) -> Result<()> {
-        if self != Self::read(db)? {
+        let current = if reflection { Self::for_reflection(db)? } else { Self::read(db)? };
+        if self != current {
             bail!("Awareness activity changed.");
         }
         if !store.can_record_awareness(db, reflection)? {
@@ -141,6 +147,15 @@ impl Store {
         Ok(())
     }
 
+    pub(crate) fn save_reflection_toggle(&self, save: impl FnOnce() -> Result<()>) -> Result<()> {
+        let mut db = self.db();
+        let tx = db.transaction_with_behavior(Immediate)?;
+        Self::kv_set_in(&tx, REFLECTION_CHANGED, &AwarenessEpoch::next(&tx)?.to_string())?;
+        save()?;
+        tx.commit()?;
+        Ok(())
+    }
+
     pub(crate) fn save_pause(&self, paused: bool) -> Result<()> {
         let mut db = self.db();
         let tx = db.transaction_with_behavior(Immediate)?;
@@ -195,6 +210,13 @@ impl Store {
         Ok(evidence)
     }
 
+    pub(crate) fn file_observations_since(&self, since: i64, limit: usize) -> Result<Vec<(i64, String)>> {
+        let db = self.read();
+        let mut stmt = db.prepare("SELECT ts, subject FROM observations WHERE kind='file' AND ts>=? ORDER BY ts DESC, id DESC LIMIT ?")?;
+        let rows = stmt.query_map(params![since, limit as i64], |r| Ok((r.get(0)?, r.get(1)?)))?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
     pub(crate) fn begin_scan(&self, now: i64) -> Result<(AwarenessEpoch, ScanWindow)> {
         let mut db = self.db();
         let tx = db.transaction_with_behavior(Immediate)?;
@@ -228,6 +250,14 @@ impl Store {
         Ok(recorded)
     }
 
+    pub(crate) fn reflection_epoch(&self) -> Result<AwarenessEpoch> {
+        let db = self.read();
+        let tx = db.unchecked_transaction()?;
+        let epoch = AwarenessEpoch::for_reflection(&tx)?;
+        tx.commit()?;
+        Ok(epoch)
+    }
+
     pub(crate) fn awareness_epoch(&self) -> Result<AwarenessEpoch> {
         let db = self.read();
         let tx = db.unchecked_transaction()?;
@@ -256,7 +286,7 @@ impl Store {
     pub(crate) fn begin_reflection(&self, epoch: AwarenessEpoch, now: i64) -> Result<bool> {
         let mut db = self.db();
         let tx = db.transaction_with_behavior(Immediate)?;
-        if epoch != AwarenessEpoch::read(&tx)? || !self.can_record_awareness(&tx, true)? {
+        if epoch != AwarenessEpoch::for_reflection(&tx)? || !self.can_record_awareness(&tx, true)? {
             return Ok(false);
         }
         Self::kv_set_in(&tx, "reflect_last", &now.to_string())?;

@@ -208,12 +208,10 @@ fn usual_hours(hist: &[usize; 24]) -> Option<(u32, u32)> {
 
 pub fn awareness(store: &Store, workspace: &Path) -> Awareness {
     let now = crate::util::now_ts();
-    let week = store.observations_since(now - 7 * DAY, 5000).unwrap_or_default();
+    let week = store.file_observations_since(now - 7 * DAY, 5000).unwrap_or_default();
     let mut areas: std::collections::HashMap<String, usize> = Default::default();
-    for (_, kind, subject) in &week {
-        if kind == "file" {
-            *areas.entry(area_of(subject)).or_default() += 1;
-        }
+    for (_, subject) in &week {
+        *areas.entry(area_of(subject)).or_default() += 1;
     }
     let mut focus: Vec<(String, usize)> = areas.into_iter().collect();
     focus.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(&b.0)));
@@ -228,9 +226,9 @@ pub fn awareness(store: &Store, workspace: &Path) -> Awareness {
     let mut seen = std::collections::HashSet::new();
     let recent = week
         .iter()
-        .filter(|(ts, kind, subject)| kind == "file" && now - ts <= 2 * DAY && seen.insert(subject.clone()))
+        .filter(|(ts, subject)| now - ts <= 2 * DAY && seen.insert(subject.clone()))
         .take(8)
-        .map(|(ts, _, subject)| (subject.clone(), (now - ts).max(0) as u64))
+        .map(|(ts, subject)| (subject.clone(), (now - ts).max(0) as u64))
         .collect();
     Awareness { focus, active_hours: usual_hours(&hist), branch: git_branch(workspace), recent }
 }
