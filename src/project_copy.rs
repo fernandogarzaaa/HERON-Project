@@ -220,7 +220,6 @@ pub fn folder(store: &Store, session_id: &str) -> Result<Option<PathBuf>> {
     Ok(Some(copy.path))
 }
 
-/// Where copies are kept: `[agent] copies_dir`, or `HeronCopies` in the user's home folder.
 pub(crate) async fn recording_head(store: &Store, session_id: &str, workspace: &Path) -> Option<String> {
     let owner = store.kv_read(&format!("{ATTACHED}{session_id}")).ok()?;
     let owner = owner.as_deref().unwrap_or(session_id);
@@ -247,6 +246,7 @@ pub(crate) async fn recording_head(store: &Store, session_id: &str, workspace: &
     }).await.ok()?
 }
 
+/// Where copies are kept: `[agent] copies_dir`, or `HeronCopies` in the user's home folder.
 pub(crate) fn copies_dir(cfg: &Config) -> Result<PathBuf> {
     let set = cfg.agent.copies_dir.trim();
     if !set.is_empty() {
