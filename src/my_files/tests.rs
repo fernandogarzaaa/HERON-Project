@@ -62,6 +62,38 @@ impl Desk {
     }
 }
 
+#[cfg(unix)]
+#[test]
+fn folder_counts_work_through_a_parent_alias_and_preserve_the_read_only_index() {
+    let desk = Desk::new();
+    desk.write("lease.md", "Review the rent");
+    assert_eq!(desk.index(), 1);
+    let home = dunce::canonicalize(&desk.cfg.home).unwrap();
+    let folder = &desk.cfg.sources.folders[0];
+    let existing = Index::for_search(&home).unwrap().unwrap();
+    assert_eq!(existing.counts(folder).unwrap().files, 1);
+    let location = tempfile::tempdir().unwrap();
+    let alias = dunce::canonicalize(location.path()).unwrap().join("other-location");
+    std::os::unix::fs::symlink(home.parent().unwrap(), &alias).unwrap();
+    let mut view = Index::for_search(&alias.join("home")).unwrap().unwrap();
+    assert_eq!(view.counts(folder).unwrap().files, 1);
+    assert!(view.drop_folder(folder).is_err());
+    assert_eq!(existing.counts(folder).unwrap().files, 1);
+}
+
+#[cfg(unix)]
+#[test]
+fn folder_counts_leave_a_replaced_index_unavailable() {
+    let desk = Desk::new();
+    desk.write("lease.md", "Review the rent");
+    assert_eq!(desk.index(), 1);
+    let home = dunce::canonicalize(&desk.cfg.home).unwrap();
+    let other = home.parent().unwrap().join("other-index");
+    std::fs::create_dir_all(&other).unwrap();
+    std::os::unix::fs::symlink(home.join("files-index.db"), other.join("files-index.db")).unwrap();
+    assert!(Index::for_search(&other).is_err());
+}
+
 #[test]
 fn every_format_says_where_its_text_stands() {
     let (page, _, text) = at("manual.pdf", "eight seconds");
