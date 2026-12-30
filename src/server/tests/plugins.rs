@@ -85,6 +85,26 @@ fn find_app(page: &Value, id: &str) -> Value {
 }
 
 #[tokio::test]
+async fn lookup_counts_distinguish_supported_reads_from_never_without_hiding_the_switch() {
+    let h = harness(scripted(vec![]), true, |_| {}).await;
+    let mock = start(Options { auth: true, register: true, ..Default::default() }).await;
+    let id = connect(&h, &mock).await;
+    let tools = format!("/apps/{id}/tools");
+    for (name, choice, remaining) in [("create_page", "never", 1), ("search", "never", 0), ("search", "ask", 1)] {
+        h.json("POST", &tools, json!({"tool": name, "setting": choice})).await;
+        let list = h.json("GET", "/apps", Value::Null).await;
+        let card = find_app(&list, &id);
+        let detail = h.json("GET", &format!("/apps/{id}"), Value::Null).await;
+        for state in [&card, &detail["app"]] {
+            assert_eq!(state["lookup_count"], 1);
+            assert_eq!(state["permitted_lookup_count"], remaining, "{name} {choice}");
+            assert_eq!(state["lookups"], false);
+        }
+        assert_eq!(detail["tools"][1]["setting"], "never");
+    }
+}
+
+#[tokio::test]
 async fn a_service_without_a_sign_in_of_its_own_asks_for_a_key() {
     let h = harness(scripted(vec![]), true, |_| {}).await;
     let mock = start(Options { auth: true, ..Default::default() }).await;

@@ -160,6 +160,18 @@ final class FeatureTourTests: XCTestCase {
         XCTAssertEqual(tour.page(.permissions).readings.map(\.value), ["Read only", "Off"])
     }
 
+    func testAppTourChecksIndividualNeverChoicesBeforeCountingAutomaticReaders() async throws {
+        let client = PreviewCoreClient()
+        let model = makeModel(client)
+        let tour = FeatureTour(model: model)
+        _ = try await client.plugins(.appLookups("notion", true))
+        for (tool, choice, expected) in [("create_page", "never", "1"), ("search", "never", "0"), ("search", "ask", "1")] {
+            _ = try await client.plugins(.appTool("notion", tool: tool, setting: choice))
+            await model.plugins.load()
+            XCTAssertEqual(tour.page(.apps).readings.map(\.value), ["1", expected])
+        }
+    }
+
     func testAppTourSeparatesSavedAppsFromActiveAutomaticLookups() async throws {
         let client = PreviewCoreClient()
         let model = makeModel(client)

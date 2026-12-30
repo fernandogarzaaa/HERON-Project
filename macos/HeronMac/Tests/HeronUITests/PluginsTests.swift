@@ -614,3 +614,193 @@ extension PluginsTests {
         try render(LookupCard(store: store, app: app, item: item), CGSize(width: 390, height: 380), true)
     }
 }
+
+private final class PluginRefreshReplies: URLProtocol, @unchecked Sendable {
+    struct Scenario: Sendable {
+        var failure: String?
+        var state = "connected"
+        var detailID = "notes"
+        var pin = ""
+        var saved = false
+        var posts = [String]()
+    }
+
+    static let scenario = OSAllocatedUnfairLock(initialState: Scenario())
+
+    override class func canInit(with request: URLRequest) -> Bool { true }
+    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+    override func stopLoading() {}
+
+    override func startLoading() {
+        guard let url = request.url else { return }
+        let snapshot = Self.scenario.withLock { scenario in
+            if request.httpMethod == "POST" {
+                scenario.posts.append(url.path)
+                if url.path == "/api/apps/notes/settings" { scenario.saved = true }
+            }
+            return scenario
+        }
+        if url.path == snapshot.failure {
+            client?.urlProtocol(self, didFailWithError: URLError(.notConnectedToInternet))
+            return
+        }
+        let encoder = JSONEncoder()
+        encoder.keyEncodingStrategy = .convertToSnakeCase
+        var app = AppCard(id: "notes", name: "Notes", url: "https://notes.example", state: snapshot.state,
+                          lookupsOffered: true, lookups: snapshot.saved, toolCount: 1, lookupCount: 1)
+        let data: Data
+        do {
+            switch url.path {
+            case "/api/apps":
+                data = try encoder.encode(AppList(apps: [app], vault: true))
+            case "/api/plugins":
+                let plugin = PluginCard(id: "brief", name: "Brief", about: "Summarize notes", skills: [])
+                data = try encoder.encode(PluginList(installed: [plugin], offered: [], suggested: []))
+            case "/api/apps/notes":
+                app.id = snapshot.detailID
+                let tool = AppTool(name: "search", title: "Search", about: "Search notes", looksOnly: true)
+                data = try encoder.encode(AppDetail(app: app, tools: [tool], pin: snapshot.pin))
+            case "/api/apps/notes/settings", "/api/apps/notes/tools":
+                data = Data("{}".utf8)
+            default:
+                throw URLError(.unsupportedURL)
+            }
+        } catch {
+            client?.urlProtocol(self, didFailWithError: error)
+            return
+        }
+        let response = HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: nil)!
+        client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+        client?.urlProtocol(self, didLoad: data)
+        client?.urlProtocolDidFinishLoading(self)
+    }
+}
+
+extension PluginsTests {
+    private func refreshStore() -> PluginsStore {
+        PluginRefreshReplies.scenario.withLock { $0 = .init() }
+        let config = URLSessionConfiguration.ephemeral
+        config.protocolClasses = [PluginRefreshReplies.self]
+        let session = URLSession(configuration: config)
+        addTeardownBlock { session.invalidateAndCancel() }
+        let client = CoreClient(endpoint: .init(port: 9, token: "fixture", backgroundOwner: true, version: "test"), session: session)
+        return PluginsStore(client: client, open: { _ in XCTFail("Unexpected sign-in"); return false })
+    }
+
+    func testAListFailureRetiresRowsAndOpenSettingsUntilRetry() async throws {
+        let owner = refreshStore()
+        for store in [owner, owner.connectionsDirectory()] {
+            await store.load()
+            XCTAssertEqual(store.installed.count, store.appsOnly ? 0 : 1)
+            await store.openApp("notes")
+            XCTAssertEqual(try detail(store).app.state, "connected")
+            let failure = store.appsOnly ? "/api/apps" : "/api/plugins"
+            PluginRefreshReplies.scenario.withLock { $0.failure = failure }
+            await store.load()
+            XCTAssertNotNil(store.loadState.failureText)
+            XCTAssertNil(store.step)
+            XCTAssertTrue(store.apps.isEmpty && store.installed.isEmpty && store.available.isEmpty)
+            await store.setLookups("notes", true)
+            await store.setTool("notes", "search", "never")
+            XCTAssertTrue(PluginRefreshReplies.scenario.withLock { $0.posts.isEmpty })
+            PluginRefreshReplies.scenario.withLock { $0.failure = nil }
+            await store.load()
+            XCTAssertEqual(store.loadState, .loaded)
+            XCTAssertEqual(store.connected.map(\.id), ["notes"])
+            XCTAssertNil(store.notice)
+        }
+    }
+
+    func testSuccessfulChangeWithUnreadableDetailRetiresSheetAndReloadsBothLists() async throws {
+        let owner = refreshStore()
+        await owner.load()
+        let store = owner.connectionsDirectory()
+        await store.load()
+        await store.openApp("notes")
+        XCTAssertFalse(try detail(store).app.lookups)
+        PluginRefreshReplies.scenario.withLock { $0.failure = "/api/apps/notes" }
+        await store.setLookups("notes", true)
+        XCTAssertNil(store.step)
+        XCTAssertTrue(store.notice?.contains("Reopen") == true)
+        for view in [store, owner] {
+            XCTAssertEqual(view.loadState, .loaded)
+            XCTAssertEqual(view.connected.first?.lookups, true)
+        }
+        await store.setLookups("notes", false)
+        XCTAssertEqual(PluginRefreshReplies.scenario.withLock { $0.posts }, ["/api/apps/notes/settings"])
+        PluginRefreshReplies.scenario.withLock { $0.failure = nil }
+        await store.openApp("notes")
+        XCTAssertTrue(try detail(store).app.lookups)
+        XCTAssertNil(store.notice)
+    }
+
+    func testAListReportingSignOutWithdrawsThePreviouslyActiveControls() async throws {
+        let store = refreshStore()
+        await store.load()
+        await store.openApp("notes")
+        XCTAssertEqual(try detail(store).app.state, "connected")
+        PluginRefreshReplies.scenario.withLock { $0.state = "sign_in" }
+        await store.load()
+        XCTAssertEqual(store.connected.first?.state, "sign_in")
+        await store.setLookups("notes", true)
+        await store.setTool("notes", "search", "never")
+        XCTAssertTrue(PluginRefreshReplies.scenario.withLock { $0.posts.isEmpty })
+        await store.openApp("notes")
+        XCTAssertEqual(try detail(store).app.state, "sign_in")
+    }
+
+    func testPendingToolReviewBlocksBothSettingsRequests() async throws {
+        let store = refreshStore()
+        PluginRefreshReplies.scenario.withLock { $0.pin = "review" }
+        await store.load()
+        await store.openApp("notes")
+        XCTAssertEqual(try detail(store).pin, "review")
+        await store.setLookups("notes", true)
+        await store.setTool("notes", "search", "never")
+        XCTAssertTrue(PluginRefreshReplies.scenario.withLock { $0.posts.isEmpty })
+        XCTAssertEqual(try detail(store).pin, "review")
+    }
+
+    func testSignedOutOrMismatchedDetailCannotChangeSettings() async throws {
+        let store = refreshStore()
+        PluginRefreshReplies.scenario.withLock { $0.state = "sign_in" }
+        await store.load()
+        await store.openApp("notes")
+        XCTAssertEqual(try detail(store).app.state, "sign_in")
+        await store.setLookups("notes", true)
+        await store.setTool("notes", "search", "never")
+        XCTAssertTrue(PluginRefreshReplies.scenario.withLock { $0.posts.isEmpty })
+        PluginRefreshReplies.scenario.withLock { $0.state = "connected"; $0.detailID = "other" }
+        await store.refreshVisible()
+        XCTAssertNil(store.step)
+        XCTAssertNotNil(store.notice)
+        XCTAssertEqual(store.connected.map(\.id), ["notes"])
+    }
+
+    func testLookupCopyDistinguishesUnknownNeverAndAllowedWithoutHidingTheSwitch() throws {
+        let base = AppCard(id: "notes", name: "Notes", url: "https://notes.example", state: "connected",
+                           lookupsOffered: true, lookups: true, toolCount: 2, lookupCount: 1)
+        let encoder = JSONEncoder()
+        encoder.keyEncodingStrategy = .convertToSnakeCase
+        var fields = try XCTUnwrap(JSONSerialization.jsonObject(with: encoder.encode(base)) as? [String: Any])
+        for count in [nil, 0, 1] as [Int?] {
+            fields["permitted_lookup_count"] = count
+            let app = try CoreWire.decoder().decode(AppCard.self, from: JSONSerialization.data(withJSONObject: fields))
+            let status = PluginsCopy.status(app)
+            let summary = PluginsCopy.connectionSummary(app)
+            let detail = AppDetail(app: app, tools: [])
+            XCTAssertTrue(detail.showsLookupChoice)
+            XCTAssertEqual(detail.toolPrompt(lookup: false), "Asks you")
+            if count == 0 { XCTAssertNotEqual(detail.toolPrompt(lookup: true), "Allowed") }
+            if count == 1 {
+                XCTAssertTrue(status.contains("without asking"))
+                XCTAssertTrue(summary.contains("without asking"))
+            } else {
+                XCTAssertFalse(status.contains("without asking"))
+                XCTAssertFalse(summary.contains("without asking"))
+                XCTAssertTrue(summary.contains(count == 0 ? "Never" : "Check"))
+            }
+            XCTAssertTrue(summary.contains("ask"))
+        }
+    }
+}

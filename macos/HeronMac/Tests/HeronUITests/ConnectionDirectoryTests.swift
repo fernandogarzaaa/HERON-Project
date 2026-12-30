@@ -79,3 +79,49 @@ final class ConnectionDirectoryTests: XCTestCase {
     }
 
 }
+
+extension ConnectionDirectoryTests {
+    func testDirectoryAndOpenOwnerStopAcceptingToolEditsWhenSwitchedOff() async throws {
+        let client = PreviewCoreClient()
+        let owner = PluginsStore(client: client, open: { _ in XCTFail("Unexpected sign-in"); return false })
+        await owner.load()
+        await owner.openApp("notion")
+        let directory = owner.connectionsDirectory()
+        await directory.load()
+        await directory.openApp("notion")
+        await directory.setEnabled("notion", false)
+        let before = client.pluginsRequests
+        for store in [directory, owner] {
+            await store.setLookups("notion", true)
+            await store.setTool("notion", "search", "never")
+        }
+        XCTAssertEqual(client.pluginsRequests, before)
+        for store in [directory, owner] {
+            XCTAssertEqual(store.apps.first { $0.id == "notion" }?.state, "off")
+        }
+        await directory.setEnabled("notion", true)
+        await directory.setLookups("notion", true)
+        await directory.setTool("notion", "search", "never")
+        XCTAssertEqual(client.pluginsRequests.filter { $0 == .appLookups("notion", true) }.count, 1)
+        XCTAssertEqual(client.pluginsRequests.filter { $0 == .appTool("notion", tool: "search", setting: "never") }.count, 1)
+        for store in [directory, owner] {
+            XCTAssertTrue(store.apps.contains { $0.id == "notion" && $0.lookups })
+        }
+    }
+
+    func testOnlyTheOpenAppAndItsOwnToolsCanBeChanged() async {
+        let client = PreviewCoreClient()
+        let store = PluginsStore(client: client, open: { _ in false })
+        await store.load()
+        await store.openApp("notion")
+        let before = client.pluginsRequests
+        await store.setLookups("linear", true)
+        await store.setTool("linear", "search", "never")
+        await store.setTool("notion", "removed_tool", "never")
+        XCTAssertEqual(client.pluginsRequests, before)
+        store.invalidate()
+        await store.setLookups("notion", true)
+        await store.setTool("notion", "search", "never")
+        XCTAssertEqual(client.pluginsRequests, before)
+    }
+}

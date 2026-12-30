@@ -2564,6 +2564,84 @@ function savedService() {
     tools: [{ name: 'search', title: 'Search', looks_only: true, setting: 'ask' }], operations: [] };
 }
 
+test('the directory flags pending and empty connections before users open the detail', async () => {
+  for (const [changed, count, status] of [[true, 1, /Review/], [false, 0, /No supported tools/]]) {
+    const item = savedService();
+    Object.assign(item.app, { changed, tool_count: count, lookup_count: count });
+    if (!count) item.tools = [];
+    const { get, requests } = await openSavedService(item);
+    assert.match(get('p-mine').textContent, status);
+    assert.doesNotMatch(get('p-mine').textContent, /Connected/);
+    assert.ok(!requests().some(call => call.startsWith('POST ')));
+  }
+});
+
+test('automatic reads require a supported permitted lookup and leave the saved switch editable', async () => {
+  for (const [supported, permitted] of [[0, 0], [1, 0], [1, undefined], [1, 1]]) {
+    const item = savedService();
+    Object.assign(item.app, { lookup_count: supported, permitted_lookup_count: permitted });
+    if (!supported) item.tools = [{ name: 'save', title: 'Save', looks_only: false, setting: 'ask' }];
+    if (supported && !permitted) item.tools[0].setting = 'never';
+    const { get, box } = await openSavedService(item);
+    const mine = get('p-mine').textContent;
+    if (permitted === 1) assert.match(mine, /without asking/);
+    else assert.doesNotMatch(mine, /without asking/);
+    if (supported && permitted === 0) assert.match(mine, /Never/);
+    if (supported && permitted === undefined) assert.match(mine, /Check/);
+    assert.equal(box.querySelectorAll('input').filter(el => el.type === 'checkbox').length, supported ? 2 : 1);
+    if (!permitted) assert.doesNotMatch(box.textContent, /Allowed|without asking/);
+  }
+});
+
+test('a lookup preference saved after close refreshes the directory once it commits', async () => {
+  const item = savedService();
+  item.app.permitted_lookup_count = 1;
+  let finish;
+  const { get, box, sent } = await openSavedService(item, {
+    'POST /apps/manual/settings': () => new Promise(resolve => {
+      finish = () => { item.app.lookups = false; resolve(item.app); };
+    }),
+  });
+  const toggle = box.querySelector('input');
+  assert.equal(toggle.checked, true);
+  toggle.checked = false;
+  const saving = toggle.onchange();
+  await settle();
+  get('sheet').close();
+  await settle();
+  assert.match(get('p-mine').textContent, /without asking/);
+  finish();
+  await saving;
+  await settle();
+  assert.equal(get('sheet').open, false);
+  assert.deepEqual(sent('POST /apps/manual/settings'), [{ lookups: false }]);
+  assert.doesNotMatch(get('p-mine').textContent, /without asking/);
+});
+
+test('a tool set to Never updates the list even if its detail sheet was dismissed', async () => {
+  const item = savedService();
+  item.app.permitted_lookup_count = 1;
+  let finish;
+  const { get, box, sent } = await openSavedService(item, {
+    'POST /apps/manual/tools': () => new Promise(resolve => {
+      finish = () => { item.app.permitted_lookup_count = 0; resolve({ setting: 'never' }); };
+    }),
+  });
+  const picker = box.querySelector('select');
+  picker.value = 'never';
+  const saving = picker.onchange();
+  await settle();
+  get('sheet').close();
+  await settle();
+  finish();
+  await saving;
+  await settle();
+  assert.deepEqual(sent('POST /apps/manual/tools'), [{ tool: 'search', setting: 'never' }]);
+  assert.equal(get('sheet').open, false);
+  assert.match(get('p-mine').textContent, /Never/);
+  assert.doesNotMatch(get('p-mine').textContent, /without asking/);
+});
+
 test('a changed tool set stays paused and a conflict displays the next offer without accepting it', async () => {
   const item = savedService();
   item.app.changed = true;
