@@ -312,6 +312,14 @@ public struct DebuggerEvalSummary: Codable, Equatable, Sendable, Identifiable {
     public var failed: Int
     public var errors: Int
     public var items: Int
+
+    public func comparisonLabel(in evals: [Self]) -> String {
+        name.isEmpty ? id : name
+    }
+
+    public var comparisonAccessibilityLabel: String {
+        name.isEmpty ? id : "\(name), \(id)"
+    }
 }
 
 public struct DebuggerEvalScore: Codable, Equatable, Sendable {

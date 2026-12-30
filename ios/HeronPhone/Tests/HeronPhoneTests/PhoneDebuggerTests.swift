@@ -39,6 +39,21 @@ final class PhoneDebuggerTransportTests: XCTestCase {
         XCTAssertNil(request.httpBody)
     }
 
+    func testPhoneEvalLabelsDisambiguateMatchingDatesAndSuffixes() {
+        let named = DebuggerEvalSummary(id: "eval-12345678a01234567", name: "Nightly", started: 1, ended: 2,
+                                        passed: 1, failed: 0, errors: 0, items: 1)
+        var other = named
+        other.id = "eval-12345678b01234567"
+        let evals = [named, other]
+        XCTAssertNotEqual(named.comparisonLabel(in: evals), other.comparisonLabel(in: evals))
+        XCTAssertTrue(named.comparisonLabel(in: evals).hasPrefix("a01234567"))
+        XCTAssertTrue(named.comparisonLabel(in: [named]).hasPrefix("01234567"))
+        XCTAssertFalse(named.comparisonLabel(in: [named]).contains(named.id))
+        XCTAssertTrue(named.comparisonAccessibilityLabel.contains(named.id))
+        other.name = ""
+        XCTAssertEqual(other.comparisonLabel(in: evals), other.id)
+    }
+
     func testRunAndEvalDiffKeepOneBaselineOnDirectAndRelayAddresses() throws {
         let baseline = "old+model & revision=1%#"
         let cases: [(DebuggerRequest, String)] = [

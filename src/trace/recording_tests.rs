@@ -17,6 +17,44 @@ fn earlier_traces_have_no_verification_result() {
 }
 
 #[tokio::test]
+async fn project_copy_commit_is_recorded_once_and_never_backfilled() {
+    use crate::proactive::code::tests::{checkout, run};
+    let dir = tempfile::tempdir().unwrap();
+    let project = dir.path().join("project");
+    let now = crate::util::now_ts();
+    checkout(&project, now - 60);
+    let model = ScriptedLlm::new(vec![Message::assistant("Done."); 6]);
+    let (mut agent, _) = agent_with(model, Mode::Ask, Arc::new(DenyAll), dir.path());
+    Arc::make_mut(&mut agent.cfg).agent.copies_dir = dir.path().join("copies").display().to_string();
+    let mut session = Session::create(&agent.store, "review").unwrap();
+    let (copy, _) = crate::project_copy::create(&agent.store, &agent.cfg, &session.id, &project, "review").unwrap();
+    let original = copy.head().unwrap();
+    let frame = |id: &str| RunFrame::new(id.into(), copy.path.clone(), agent.store.clone(), null_sink());
+    let recorded = |id: &str| get(&agent.store, id).unwrap().unwrap().snapshot()["steps"][0]["input"].clone();
+    in_run(frame("job:copy"), agent.run_turn(&mut session, "Review", &null_sink())).await.unwrap();
+    assert_eq!(recorded("job:copy"), json!({"original_commit": original}));
+    run(&copy.path, &["commit", "-q", "--allow-empty", "-m", "later"], now);
+    let later = copy.head().unwrap();
+    assert_ne!(later, original);
+    in_run(frame("job:copy"), agent.run_turn(&mut session, "Continue", &null_sink())).await.unwrap();
+    assert_eq!(recorded("job:copy"), json!({"original_commit": original}));
+    agent.run_turn(&mut session, "New run", &null_sink()).await.unwrap();
+    assert_eq!(recorded(&latest(&agent).id), json!({"original_commit": later}));
+
+    let legacy = RunTrace::fresh("job:old");
+    agent.store.kv_set("trace:job:old", &serde_json::to_string(&legacy).unwrap()).unwrap();
+    in_run(frame("job:old"), agent.run_turn(&mut session, "Resume old work", &null_sink())).await.unwrap();
+    assert_eq!(recorded("job:old"), Value::Null);
+    let other = RunFrame::new("job:other".into(), agent.workspace.clone(), agent.store.clone(), null_sink());
+    in_run(other, agent.run_turn(&mut session, "Other folder", &null_sink())).await.unwrap();
+    assert_eq!(recorded("job:other"), Value::Null);
+
+    run(&copy.path, &["checkout", "-q", "--detach", &original], now);
+    agent.run_turn(&mut session, "Detached copy", &null_sink()).await.unwrap();
+    assert_eq!(recorded(&latest(&agent).id), json!({"original_commit": original}));
+}
+
+#[tokio::test]
 async fn verification_belongs_to_the_turn_and_omits_the_command() {
     let dir = tempfile::tempdir().unwrap();
     let model = ScriptedLlm::new(vec![

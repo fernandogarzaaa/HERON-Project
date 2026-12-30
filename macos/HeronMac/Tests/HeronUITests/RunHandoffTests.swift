@@ -381,6 +381,59 @@ final class RunHandoffTests: XCTestCase {
         XCTAssertTrue(updated.contains("More may be waiting"))
     }
 
+    func testOriginalCopyCommitSurvivesLaterChangesAndIsShortenedForSharing() throws {
+        let current = String(repeating: "a", count: 40)
+        let source = sample(local: current)
+        for original in [String(repeating: "b", count: 40), String(repeating: "c", count: 64)] {
+            var run = source.run
+            run.steps[0].kind = "run_started"
+            run.steps[0].id = "\(run.id):start"
+            run.steps[0].input = .object(["original_commit": .string(original)])
+            let recorded = try DebuggerWire.run(JSONEncoder().encode(run))
+            let handoff = RunHandoff(run: recorded, repository: source.repository, parked: [], limited: false, live: [])
+            let local = handoff.note(expected: "private-build", decisions: "", redacted: false)
+            XCTAssertTrue(local.contains("Original copy commit · \(original)"))
+            XCTAssertTrue(local.contains("Current copy commit · \(current)"))
+            XCTAssertTrue(local.contains("Current pull request head · \(current)"))
+            XCTAssertFalse(local.contains("Passed ·") || local.contains("not recorded"))
+            XCTAssertTrue(local.contains("Missing expected results · private-build"))
+            let shared = handoff.note(expected: "private-build", decisions: "", redacted: true)
+            XCTAssertTrue(shared.contains("Original copy commit · \(original.prefix(12))"))
+            XCTAssertFalse(shared.contains(original) || shared.contains(current) || shared.contains("private"))
+            let offline = RunHandoff(run: recorded, repository: nil, parked: nil, limited: false, live: nil)
+            XCTAssertTrue(offline.note(expected: "", decisions: "", redacted: false).contains(original))
+        }
+    }
+
+    func testOnlyTheMatchingRunStartCanSupplyAnOriginalCommit() {
+        let current = String(repeating: "a", count: 40)
+        let source = sample(local: current)
+        var run = source.run
+        run.steps[0].kind = "run_started"
+        run.steps[0].id = "\(run.id):start"
+        run.steps[1].kind = "run_resumed"
+        run.steps[1].input = .object(["original_commit": .string(current)])
+        func note(_ run: DebuggerRunTrace) -> String {
+            RunHandoff(run: run, repository: source.repository, parked: [], limited: false, live: [])
+                .note(expected: "", decisions: "", redacted: true)
+        }
+        for value in ["private-secret", String(repeating: "0", count: 40), "abc123", current + "\nprivate-secret"] {
+            run.steps[0].input = .object(["original_commit": .string(value)])
+            let text = note(run)
+            XCTAssertTrue(text.contains("original commit was not recorded"))
+            XCTAssertFalse(text.contains("private-secret") || text.contains("Original copy commit"))
+        }
+        run.steps[0].input = nil
+        XCTAssertTrue(note(run).contains("original commit was not recorded"))
+        run.steps[0].input = .object(["original_commit": .string(current)])
+        XCTAssertTrue(note(run).contains("Passed · 1"))
+        run.steps[0].id = "different:start"
+        XCTAssertTrue(note(run).contains("original commit was not recorded"))
+        run.steps[0].id = "\(run.id):start"
+        run.steps[0].kind = "tool_result"
+        XCTAssertTrue(note(run).contains("original commit was not recorded"))
+    }
+
     func testNewUnpublishedCommitCannotInheritRemoteChecks() {
         let local = String(repeating: "c", count: 40)
         let note = sample(local: local).note(expected: "private-build", decisions: "", redacted: false)

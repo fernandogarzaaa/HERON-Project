@@ -36,7 +36,7 @@ public struct LookStudio: View {
     @State private var detail = false
     @State private var words = ""
     @State private var message = ""
-    @State private var saving = false
+    private var saving: Bool { draft.saving }
     @State private var confirming = false
     @State private var wide = false
     @FocusState private var typing: Bool
@@ -339,17 +339,14 @@ public struct LookStudio: View {
             return
         }
         let expected = draft.saved
-        saving = true
+        draft.beginSave()
         message = ""
         Task {
             let result = await save(expected, next?.creatorColours)
-            saving = false
-            switch result {
-            case .saved(let actual):
-                draft = CreatorDraft(actual)
+            switch draft.finishSave(result) {
+            case .saved:
                 message = "Look saved."
-            case .changed(let current):
-                draft.receive(current)
+            case .changed:
                 message = draft.conflict ? "" : "The saved look changed. Review it before saving again."
             case .failed(let reason):
                 message = reason

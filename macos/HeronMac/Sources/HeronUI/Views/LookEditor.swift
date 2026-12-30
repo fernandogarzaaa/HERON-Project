@@ -24,11 +24,15 @@ struct LookEditor: View {
             } catch { return nil }
         // MARK: Choice by choice
         } save: { expected, next in
-            let result = await store.saveCreator(agent: agent, expected: expected, next: next)
-            await refresh()
-            return result
+            await save(expected: expected, next: next)
         }
         .task(id: agent) { await store.load() }
+    }
+
+    func save(expected: AgentLook, next: AgentLook?) async -> CreatorSave {
+        let result = await store.saveCreator(agent: agent, expected: expected, next: next)
+        await refresh()
+        return result
     }
 }
 /// Any other colour. The colour panel sends a stream of colours while it is dragged; only the one it rests on is worn.

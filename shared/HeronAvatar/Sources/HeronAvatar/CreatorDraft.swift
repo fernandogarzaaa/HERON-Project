@@ -68,10 +68,23 @@ struct CreatorDraft {
     private(set) var look: AgentLook
     private(set) var conflict = false
     private(set) var question: UUID?
+    private(set) var saving = false
 
     init(_ initial: AgentLook) { saved = initial; look = initial }
 
     var dirty: Bool { look != saved }
+
+    mutating func beginSave() { saving = true }
+
+    mutating func finishSave(_ result: CreatorSave) -> CreatorSave {
+        saving = false
+        switch result {
+        case .saved(let actual): self = CreatorDraft(actual)
+        case .changed(let current): receive(current)
+        case .failed: break
+        }
+        return result
+    }
 
     mutating func edit(_ next: AgentLook) {
         question = nil

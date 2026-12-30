@@ -103,6 +103,36 @@ final class DebuggerStoreTests: XCTestCase {
         XCTAssertEqual(store.evalDiff?.improvements.map(\.itemId), ["b"])
     }
 
+    func testSameNameEvalBaselinesStayDistinctAndCompareTheChosenID() async throws {
+        let ids = ["eval-aaa01234567", "eval-bbb01234567", "eval-ccc01234567"]
+        let store = DebuggerStore { request in
+            switch request {
+            case .listRuns: return Data(#"{"runs":[]}"#.utf8)
+            case .listEvals:
+                let rows = ids.map { id in
+                    #"{"id":"\#(id)","name":"Nightly","started":1,"ended":2,"passed":1,"failed":0,"errors":0,"items":1}"#
+                }
+                return Data(#"{"evals":[\#(rows.joined(separator: ","))]}"#.utf8)
+            case .eval(let id) where id == ids[2]:
+                return Data(#"{"id":"\#(ids[2])","name":"Nightly","started":1,"ended":2,"passed":1,"failed":0,"errors":0,"results":[]}"#.utf8)
+            case .evalDiff(let id, let baseline) where id == ids[2] && baseline == ids[1]:
+                return Data(#"{"baseline_id":"\#(ids[1])","candidate_id":"\#(ids[2])","regressions":[],"improvements":[],"unchanged":1}"#.utf8)
+            default: throw CoreError.notFound
+            }
+        }
+        await store.load()
+        await store.selectEval(ids[2])
+        let labels = store.evals.map { $0.comparisonLabel(in: store.evals) }
+        XCTAssertEqual(Set(labels).count, ids.count)
+        XCTAssertTrue(labels.allSatisfy { $0.contains("Nightly") })
+        let chosen = try XCTUnwrap(store.evals.first { $0.comparisonLabel(in: store.evals).contains("b01234567") })
+        XCTAssertTrue(chosen.comparisonAccessibilityLabel.contains(ids[1]))
+        store.baselineEvalId = chosen.id
+        await store.loadEvalDiff()
+        XCTAssertEqual(store.evalDiff?.baselineId, ids[1])
+        XCTAssertEqual(store.evalDiff?.candidateId, ids[2])
+    }
+
     func testRefreshKeepsTheSameLabelEditorMountedUntilItsReply() async throws {
         let held = PendingDebugger()
         let store = DebuggerStore { request in
