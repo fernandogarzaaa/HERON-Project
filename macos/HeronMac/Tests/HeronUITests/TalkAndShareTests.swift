@@ -103,6 +103,50 @@ final class TalkAndShareTests: XCTestCase {
 
     // MARK: Sharing
 
+    func testNewChatDoesNotInheritAnUnfinishedAttachment() async throws {
+        let preview = try await client()
+        let chat = ChatStore(client: preview)
+        chat.readAttachment = { [weak chat] file in
+            await chat?.startNewConversation()
+            return SharedItem(kind: .document, name: file.lastPathComponent, text: "Old draft")
+        }
+        await chat.attach([folder.appendingPathComponent("old.txt")])
+        XCTAssertTrue(chat.attachments.isEmpty)
+        XCTAssertEqual(chat.readingAttachments, 0)
+        chat.readAttachment = { [weak chat] _ in
+            await chat?.startNewConversation()
+            throw AttachmentError("Unavailable")
+        }
+        await chat.attach([folder.appendingPathComponent("missing.txt")])
+        XCTAssertNil(chat.attachmentError)
+        chat.readAttachment = { SharedItem(kind: .document, name: $0.lastPathComponent, text: "Current draft") }
+        await chat.attach([folder.appendingPathComponent("here.txt")])
+        await chat.send()
+        XCTAssertEqual(preview.lastAttachments.map(\.name), ["here.txt"])
+    }
+
+    func testAttachmentSurvivesRefreshButNotChangingChatsAndBack() async throws {
+        let preview = try await client()
+        let chat = ChatStore(client: preview)
+        for id in ["A", "B"] { preview.seedSession(id: id, title: id, origin: SessionSummary.typedOrigin) }
+        await chat.open(id: "A")
+        chat.readAttachment = { [weak chat] file in
+            await chat?.open(id: "A")
+            return SharedItem(kind: .document, name: file.lastPathComponent, text: "Current")
+        }
+        await chat.attach([folder.appendingPathComponent("here.txt")])
+        XCTAssertEqual(chat.attachments.map(\.name), ["here.txt"])
+        chat.readAttachment = { [weak chat] file in
+            await chat?.open(id: "B")
+            await chat?.open(id: "A")
+            return SharedItem(kind: .document, name: file.lastPathComponent, text: "Previous")
+        }
+        await chat.attach([folder.appendingPathComponent("old.txt")])
+        XCTAssertEqual(chat.currentSessionID, "A")
+        XCTAssertTrue(chat.attachments.isEmpty)
+        XCTAssertEqual(chat.readingAttachments, 0)
+    }
+
     func test_whatIsAttachedGoesWithTheMessageOnce() async throws {
         let preview = try await client()
         let chat = ChatStore(client: preview, now: { self.now })

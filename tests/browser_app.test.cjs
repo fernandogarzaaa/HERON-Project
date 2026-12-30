@@ -163,7 +163,7 @@ async function openApp(routes = {}, window = {}, setTimer = () => {}, Clock = Da
   };
   class Observer { observe() {} }
   vm.runInNewContext(script, {
-    Date: Clock, structuredClone, document, fetch, URL, URLSearchParams, location: { search: '' }, window, innerHeight: 640, AbortController, TextDecoder, NodeFilter: { SHOW_TEXT: 4 },
+    Date: Clock, FileReader: window.FileReader, structuredClone, document, fetch, URL, URLSearchParams, location: { search: '' }, window, innerHeight: 640, AbortController, TextDecoder, NodeFilter: { SHOW_TEXT: 4 },
     matchMedia: () => ({ matches: true }), Option: Element, MutationObserver: Observer, ResizeObserver: Observer,
     confirm: () => true, alert: s => alerts.push(s), addEventListener() {}, requestAnimationFrame() {}, setTimeout: setTimer,
     setInterval() {}, clearTimeout() {}, clearInterval() {},
@@ -177,16 +177,16 @@ async function openApp(routes = {}, window = {}, setTimer = () => {}, Clock = Da
   return { get, show, sent: key => calls.filter(c => c.key === key).map(c => c.body) };
 }
 
-async function openSpending(overrides = {}) {
+async function openSpending(overrides = {}, usageOverrides = {}) {
   const spending = {
     today: 0, month: 0, day_limit: 10, month_limit: 50, today_unpriced_calls: 0, unpriced_calls: 0,
     bots: [], unpriced: [], own_prices: [], prices_read: '2026-12-24', ...overrides,
   };
   const usage = {
-    budget: { today: { used: 2, limit: 10, left: 8 }, month: { used: 9 }, projected_month: 27, level: 'normal' },
-    days: [], models: [], background_today: 0, main_model: 'reader', spending,
+    budget: { today: { used: 2, limit: 10, left: 8 }, month: { used: 9, limit: 0 }, projected_month: 27, level: 'normal' },
+    days: [], models: [], background_today: 0, background_limit: 500, main_model: 'reader', spending, ...usageOverrides,
   };
-  const app = await openApp({ 'GET /usage': usage, 'POST /usage/spending': {} });
+  const app = await openApp({ 'GET /usage': usage, 'POST /usage/spending': {}, 'POST /usage': {} });
   await app.show('usage');
   const tile = title => app.get('u-tiles').querySelectorAll('.tile').find(t => t.querySelector('h4').textContent === title);
   return { ...app, day: tile('Spent today'), month: tile('Spent this month'), tokens: tile('Today') };
@@ -270,6 +270,61 @@ test('spending rejects invalid amounts instead of clearing a cap', async () => {
     assert.equal(get('u-money-err').hidden, false);
     assert.equal(get('u-usd-month').value, typed);
   }
+});
+
+test('token limits reject malformed or ambiguous values before saving any setting', async () => {
+  const { get, sent } = await openSpending();
+  for (const id of ['u-day', 'u-month', 'u-bg']) {
+    for (const typed of ['abc', '١٠٠٠', '1.5k', '', '  ', '-5', '1,50', '1 20', '1,000_000', '9007199254740993']) {
+      get(id).value = typed;
+      await get('u-save').onclick();
+      assert.equal(sent('POST /usage').length, 0, id + ' ' + typed);
+      assert.equal(get('u-saved').hidden, true);
+      assert.equal(get('u-limits-err').hidden, false);
+      assert.equal(get(id).value, typed);
+      assert.equal(get(id).focused, true);
+    }
+    get(id).value = '2000';
+  }
+});
+
+test('token limits accept grouped integers and make unlimited an explicit zero', async () => {
+  const { get, sent } = await openSpending({}, { background_limit: 0 });
+  assert.equal(get('u-bg').value, '0');
+  get('u-day').value = ' 1,500 ';
+  get('u-month').value = '2_000_000';
+  await get('u-save').onclick();
+  get('u-day').value = '0';
+  get('u-month').value = '1500';
+  get('u-bg').value = '1\u202f000';
+  await get('u-save').onclick();
+  assert.deepEqual(sent('POST /usage').map(b => [b.daily_token_limit, b.monthly_token_limit, b.background_tokens_per_day]),
+    [[1500, 2000000, 0], [0, 1500, 1000]]);
+  assert.equal(get('u-saved').hidden, false);
+  get('u-bg').value = '';
+  await get('u-save').onclick();
+  assert.equal(sent('POST /usage').length, 2);
+  assert.equal(get('u-saved').hidden, true);
+});
+
+test('token limits leave routing alone when only the deep model is available', async () => {
+  for (const fast_model of ['', 'reader']) {
+    const { get, sent } = await openSpending({}, { fast_model, routing: true });
+    assert.equal(get('u-route').disabled, true);
+    get('u-day').value = '1500';
+    await get('u-save').onclick();
+    const [edit] = sent('POST /usage');
+    assert.equal(edit.daily_token_limit, 1500);
+    assert.equal(Object.hasOwn(edit, 'routing'), false);
+  }
+});
+
+test('token limits save an explicit change to fast model routing', async () => {
+  const { get, sent } = await openSpending({}, { fast_model: 'small', routing: true });
+  assert.equal(get('u-route').disabled, false);
+  get('u-route').checked = false;
+  await get('u-save').onclick();
+  assert.equal(sent('POST /usage')[0].routing, false);
 });
 
 test('a removed desk loses its keyboard controls when the team shrinks', async () => {
@@ -966,6 +1021,113 @@ test('retrying a failed tool list replaces old choices and ignores a late respon
   assert.doesNotMatch(panel.textContent, /Connection lost/);
 });
 
+const chatList = ['A', 'B'].map(id => ({ id, title: 'Chat ' + id, messages: 1, updated_at: 1 }));
+const transcript = title => ({ title, messages: [{ role: 'user', content: title + ' question' }] });
+
+for (const [kind, reopen] of [['team', false], ['failed', false], ['team', true], ['failed', true]]) {
+  test('chat selection survives a late ' + kind + ' response' + (reopen ? ' after reopening' : ''), async () => {
+    let finish;
+    const pending = () => new Promise(resolve => { finish = resolve; });
+    const routes = {
+      'GET /sessions': chatList,
+      'GET /sessions/A': kind === 'team' ? { ...transcript('Old'), team: true } : pending,
+      'GET /teams/A': pending,
+      'GET /sessions/B': transcript('Second'),
+      'POST /chat': { error: 'Offline' },
+    };
+    const { get, sent } = await openApp(routes);
+    const open = id => get('sessions').button('Chat ' + id).onclick();
+    const first = open('A');
+    await settle();
+    assert.equal(typeof finish, 'function');
+    await open('B');
+    if (reopen) {
+      routes['GET /sessions/A'] = { ...transcript('Latest'), team: true };
+      routes['GET /teams/A'] = { seq: 2, members: [], tasks: [] };
+      await open('A');
+    }
+    const expected = reopen ? 'Latest' : 'Second';
+    assert.equal(get('title').textContent, expected);
+    finish(kind === 'team' ? { seq: 1, members: [], tasks: [] } : { error: 'Unavailable' });
+    await first;
+    await settle();
+    assert.equal(get('title').textContent, expected);
+    assert.equal(get('thread').textContent, expected + ' question');
+    get('input').value = 'Continue';
+    get('send').onsubmit(submit);
+    await settle();
+    assert.equal(sent('POST /chat')[0].session_id, reopen ? 'A' : 'B');
+  });
+}
+
+test('chat selection holds Send until the next history is loaded', async () => {
+  let finish;
+  const { get, sent } = await openApp({
+    'GET /sessions': chatList, 'GET /sessions/A': transcript('First'),
+    'GET /sessions/B': () => new Promise(resolve => { finish = resolve; }),
+  });
+  await get('sessions').button('Chat A').onclick();
+  const next = get('sessions').button('Chat B').onclick();
+  get('input').value = 'Follow up';
+  get('send').onsubmit(submit);
+  await settle();
+  assert.deepEqual(sent('POST /chat'), []);
+  finish(transcript('Second'));
+  await next;
+  assert.equal(get('input').value, 'Follow up');
+  get('send').onsubmit(submit);
+  await settle();
+  assert.equal(sent('POST /chat')[0].session_id, 'B');
+});
+
+test('chat selection survives a late team stream refresh', async () => {
+  let finish, requests = 0;
+  const { get } = await openApp({
+    'GET /sessions': chatList,
+    'GET /sessions/A': { ...transcript('First'), team: true, busy: true },
+    'GET /sessions/B': transcript('Second'),
+    'GET /events': { ok: true },
+    'GET /teams/A': () => ++requests === 1 ? { members: [], tasks: [], busy: true } : new Promise(resolve => { finish = resolve; }),
+  });
+  await get('sessions').button('Chat A').onclick();
+  await settle();
+  assert.equal(typeof finish, 'function');
+  await get('sessions').button('Chat B').onclick();
+  finish({ members: [], tasks: [], busy: false });
+  await settle();
+  assert.equal(get('thread').textContent, 'Second question');
+  assert.equal(get('title').textContent, 'Second');
+});
+
+test('chat attachments stay with the composer that selected them', async () => {
+  const reads = [];
+  class FileReader {
+    readAsDataURL() { reads.push(() => { this.result = 'data:text/plain;base64,QQ=='; this.onload(); }); }
+  }
+  const { get, sent } = await openApp({
+    'GET /sessions': chatList, 'GET /sessions/A': transcript('First'), 'GET /sessions/B': transcript('Second'),
+  }, { FileReader });
+  const choose = name => get('files').onchange({ target: { files: [{ name, type: 'text/plain', size: 1 }] } });
+  const open = id => get('sessions').button('Chat ' + id).onclick();
+  await open('A');
+  choose('old.txt');
+  await open('B');
+  await open('A');
+  choose('older.txt');
+  get('new').onclick();
+  choose('here.txt');
+  reads[2]();
+  await settle();
+  assert.match(get('shares').textContent, /here\.txt/);
+  reads[0]();
+  reads[1]();
+  await settle();
+  get('input').value = 'Only this file';
+  get('send').onsubmit(submit);
+  await settle();
+  assert.deepEqual(sent('POST /chat')[0].attachments.map(item => item.name), ['here.txt']);
+});
+
 test('opening a file citation checks the saved session and never flashes the cached quote', async () => {
   const source = { number: 1, mark: 7, name: 'terms.txt', place: 'line 1', quote: 'Old amount', path: 'private/terms.txt' };
   let answer;
@@ -1170,7 +1332,43 @@ test('a rejected memory confirmation stays unconfirmed and explains why', async 
   await list.button('Confirm').onclick();
   assert.match(list.textContent, /couldn’t confirm|refresh before confirming/i);
   assert.match(list.textContent, /not confirmed by you/);
-  assert.equal(app.sent('POST /memories/7/confirm').length, 1);
+  assert.deepEqual(app.sent('POST /memories/7/confirm'), [{ content: 'Office location' }]);
+});
+
+test('a rejected memory draft remains editable and can be saved on retry', async () => {
+  const routes = { 'GET /memories': [], 'POST /memories': { error: 'Try again' } };
+  const { get, show, sent } = await openApp(routes);
+  await show('memory');
+  get('mem-new').value = '  Prefer early calls  ';
+  get('mem-kind').value = 'preference';
+  await get('mem-add').onsubmit(submit);
+  assert.equal(get('mem-new').value, '  Prefer early calls  ');
+  assert.equal(get('mem-kind').value, 'preference');
+  routes['POST /memories'] = { id: 3 };
+  await get('mem-add').onsubmit(submit);
+  assert.equal(get('mem-new').value, '');
+  assert.deepEqual(sent('POST /memories'), [
+    { content: 'Prefer early calls', kind: 'preference' },
+    { content: 'Prefer early calls', kind: 'preference' },
+  ]);
+});
+
+test('saving a memory draft once preserves newer text and the selected kind', async () => {
+  let finish;
+  const pending = new Promise(resolve => { finish = resolve; });
+  const { get, show, sent } = await openApp({ 'GET /memories': [], 'POST /memories': () => pending });
+  await show('memory');
+  get('mem-new').value = 'Office location';
+  get('mem-kind').value = 'fact';
+  const first = get('mem-add').onsubmit(submit);
+  const duplicate = get('mem-add').onsubmit(submit);
+  get('mem-new').value = 'Prefer early calls';
+  get('mem-kind').value = 'preference';
+  finish({ id: 4 });
+  await Promise.all([first, duplicate]);
+  assert.deepEqual(sent('POST /memories'), [{ content: 'Office location', kind: 'fact' }]);
+  assert.equal(get('mem-new').value, 'Prefer early calls');
+  assert.equal(get('mem-kind').value, 'preference');
 });
 
 test('an expired correction in a memory response is hidden before it can be confirmed', async () => {
