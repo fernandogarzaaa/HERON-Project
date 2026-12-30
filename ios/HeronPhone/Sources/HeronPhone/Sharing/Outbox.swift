@@ -32,8 +32,8 @@ public struct Outbox: Sendable {
 
     public func keep(_ message: Outgoing, for computer: String, at now: Date = .now) throws {
         guard let place = place(computer) else { throw LinkError.refused("This phone could not keep it. Try again.") }
-        guard waiting(for: computer).count < Self.most else { throw LinkError.refused("\(Self.most) things are waiting already. Open the app where it can reach your computer first.") }
         try FileManager.default.createDirectory(at: place, withIntermediateDirectories: true)
+        guard try pending(in: place, at: now).count < Self.most else { throw LinkError.refused("\(Self.most) things are waiting already. Open the app where it can reach your computer first.") }
         // It is sent soon or not at all, so it has no place in a backup.
         var kept = place, values = URLResourceValues()
         values.isExcludedFromBackup = true
@@ -49,8 +49,38 @@ public struct Outbox: Sendable {
 
     /// The files that wait, the oldest first. They are read one at a time, because pictures are large.
     func waiting(for computer: String) -> [URL] {
-        guard let place = place(computer), let files = try? FileManager.default.contentsOfDirectory(at: place, includingPropertiesForKeys: nil) else { return [] }
-        return files.filter { $0.pathExtension == "json" }.sorted { $0.lastPathComponent < $1.lastPathComponent }
+        guard let place = place(computer) else { return [] }
+        return (try? files(in: place)) ?? []
+    }
+
+    private func files(in place: URL) throws -> [URL] {
+        let files = try FileManager.default.contentsOfDirectory(at: place, includingPropertiesForKeys: nil)
+        return files.filter { !$0.hasDirectoryPath && $0.pathExtension == "json" }.sorted { $0.lastPathComponent < $1.lastPathComponent }
+    }
+
+    func pending(for computer: String) -> [URL] {
+        guard let place = place(computer) else { return [] }
+        return (try? pending(in: place, at: .now)) ?? []
+    }
+
+    private func pending(in place: URL, at now: Date) throws -> [URL] {
+        var expired = false
+        let pending = try files(in: place).filter { file in
+            let elapsed = age(file, at: now)
+            guard elapsed.isFinite else { return false }
+            guard elapsed > Self.longest else { return true }
+            if (try? FileManager.default.removeItem(at: file)) != nil { expired = true }
+            return false
+        }
+        if expired {
+            try? Data().write(to: place.appending(path: "expired"), options: .withoutOverwriting)
+        }
+        return pending
+    }
+
+    func takeExpiryNotice(for computer: String) -> Bool {
+        guard let place = place(computer) else { return false }
+        return (try? FileManager.default.removeItem(at: place.appending(path: "expired"))) != nil
     }
 
     func read(_ file: URL) -> Outgoing? {
@@ -63,7 +93,7 @@ public struct Outbox: Sendable {
 
     /// What waits, for the owner to see.
     func list(for computer: String) -> [Kept] {
-        waiting(for: computer).compactMap { file in
+        pending(for: computer).compactMap { file in
             autoreleasepool {
                 read(file).map { Kept(id: file, since: Date(timeIntervalSinceNow: -age(file)), text: $0.text, names: $0.things.map(\.name)) }
             }
@@ -74,8 +104,8 @@ public struct Outbox: Sendable {
 
     /// How long a file has waited, in seconds.
     func age(_ file: URL, at now: Date = .now) -> Double {
-        let made = file.lastPathComponent.split(separator: "-").first.flatMap { Double($0) } ?? 0
-        return now.timeIntervalSince1970 - made / 1_000
+        guard let made = file.lastPathComponent.split(separator: "-").first.flatMap({ Int64($0) }) else { return .nan }
+        return ((now.timeIntervalSince1970 * 1_000).rounded(.towardZero) - Double(made)) / 1_000
     }
 
     /// A computer that is paired again has a new id.

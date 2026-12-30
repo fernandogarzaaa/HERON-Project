@@ -1061,12 +1061,8 @@ public final class PhoneModel {
     func sendKept() async {
         guard !emptying, let chosen, let link, !isDemo, aiToAllow.isEmpty else { return }
         emptying = true
-        for file in outbox.waiting(for: chosen) where isCurrent(link) {
-            let age = outbox.age(file)
-            if age > Outbox.longest {
-                outbox.remove(file)
-                problem = "Something you shared more than a week ago was never sent, and is gone now. Share it again if you still need it."
-            } else if age <= Outbox.soon, await !post(file, over: link) { break }
+        for file in outbox.pending(for: chosen) where isCurrent(link) {
+            if outbox.age(file) <= Outbox.soon, await !post(file, over: link) { break }
         }
         emptying = false
         await lookAtKept()
@@ -1074,7 +1070,11 @@ public final class PhoneModel {
 
     /// The owner sends one that waited.
     func send(_ one: Outbox.Kept) async {
-        guard !emptying, let link, !isDemo, mayTalk() else { return }
+        guard !emptying, let chosen, let link, !isDemo, mayTalk() else { return }
+        guard outbox.pending(for: chosen).contains(one.id) else {
+            await lookAtKept()
+            return
+        }
         emptying = true
         if await !post(one.id, over: link), isCurrent(link) { problem = "Your computer doesn't answer. It still waits here." }
         emptying = false
@@ -1103,7 +1103,11 @@ public final class PhoneModel {
         guard let asked = chosen, !isDemo else { return }
         // They hold pictures, so reading them takes a moment.
         let found = await Task.detached { [outbox] in outbox.list(for: asked) }.value
-        if chosen == asked { kept = found }
+        guard chosen == asked else { return }
+        kept = found
+        if problem == nil, outbox.takeExpiryNotice(for: asked) {
+            problem = "Something you shared more than a week ago was never sent, and is gone now. Share it again if you still need it."
+        }
     }
 
     /// Jobs of the chosen computer that should have started at a place while it didn't answer.
