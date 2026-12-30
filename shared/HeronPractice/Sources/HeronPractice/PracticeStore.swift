@@ -899,6 +899,10 @@ public final class PracticeStore {
         guard phase == .idle else { return }
         shortcutRequest = nil
         choosingDraft = false
+        clearDetails()
+    }
+
+    private func clearDetails() {
         cancel(.details)
         cancel(.feedback)
         opening = nil
@@ -963,7 +967,7 @@ public final class PracticeStore {
     }
 
     private func forgetPractice(_ id: String) {
-        if shown?.id == id || opening == id { close() }
+        if shown?.id == id || opening == id { clearDetails() }
         if measuredSession == id { clearPace() }
         if pinned == PracticeShortcut.digest(id) { forgetPin() }
     }
