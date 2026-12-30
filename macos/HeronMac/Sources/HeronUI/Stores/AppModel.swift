@@ -796,7 +796,13 @@ public final class AppModel {
         guard page == .memory || page == .evolution else { return }
         Task {
             guard selection == page else { return }
-            await load(page)
+            if page == .memory {
+                async let review: Void = memoryReview.refreshIfOpen()
+                await memory.load()
+                await review
+            } else {
+                await evolution.load()
+            }
         }
     }
 

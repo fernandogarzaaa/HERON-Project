@@ -590,7 +590,7 @@ struct MemoryView: View {
     @Environment(\.openSettings) private var openSettings
     @State private var explanationID: Int?
     @State private var showsExplanation = false
-    @State private var editingID: Int?
+    @State private var editing: Memory?
     @State private var draft = ""
     @State private var savingEdit = false
     @State private var reviewing = false
@@ -615,6 +615,11 @@ struct MemoryView: View {
                     if !memory.confirmed.isEmpty { section("Confirmed", memory.confirmed, checking: false) }
                 }
             }
+            if let editing, !savingEdit, !memory.loadState.isLoading,
+               memory.loadState.failureText != nil || !memory.visible.contains(editing) {
+                MemoryDraftRecovery(text: $draft) { self.editing = nil }
+                    .padding(Spacing.s4)
+            }
             if let message = memory.actionError {
                 Text(message).font(HeronFont.callout).foregroundStyle(theme.danger)
                     .fixedSize(horizontal: false, vertical: true).padding(Spacing.s3)
@@ -632,7 +637,10 @@ struct MemoryView: View {
                 }
             }
         }
-        .sheet(isPresented: $reviewing, onDismiss: { Task { await memory.load() } }) {
+        .sheet(isPresented: $reviewing, onDismiss: {
+            model.memoryReview.close()
+            Task { await memory.load() }
+        }) {
             MemoryReviewView(store: model.memoryReview, agentName: model.agentName, onDone: { reviewing = false })
         }
         .sheet(item: $selectedMemory) { entry in
@@ -699,7 +707,7 @@ struct MemoryView: View {
 
     private func memoryRow(_ m: Memory, checking: Bool) -> some View {
         VStack(alignment: .leading, spacing: Spacing.s1) {
-            if editingID == m.id {
+            if editing == m {
                 TextField("Memory", text: $draft, axis: .vertical).textFieldStyle(.roundedBorder)
                     .disabled(savingEdit)
                 HStack {
@@ -708,10 +716,10 @@ struct MemoryView: View {
                         savingEdit = true
                         Task {
                             defer { savingEdit = false }
-                            if await memory.edit(m, content: draft) { editingID = nil }
+                            if await memory.edit(m, content: draft) { editing = nil }
                         }
-                    }.buttonStyle(HButtonStyle(.primary))
-                    Button("Cancel") { editingID = nil }.buttonStyle(HButtonStyle(.secondary))
+                    }.buttonStyle(HButtonStyle(.primary)).disabled(memory.loadState.isLoading)
+                    Button("Cancel") { editing = nil }.buttonStyle(HButtonStyle(.secondary))
                 }
                 .disabled(savingEdit)
             } else {
@@ -729,7 +737,7 @@ struct MemoryView: View {
                     Spacer()
                     if checking { Button("Confirm") { Task { await memory.confirm(m) } }.buttonStyle(HButtonStyle(.secondary)) }
                     Button("Why?") { explanationID = m.id; showsExplanation = true }
-                    Button("Edit…") { draft = m.content; editingID = m.id }.buttonStyle(HButtonStyle(.link)).disabled(savingEdit)
+                    Button("Edit…") { draft = m.content; editing = m }.buttonStyle(HButtonStyle(.link)).disabled(editing != nil)
                     Button(checking ? "Forget…" : "End date or forget…") { selectedMemory = m }
                         .buttonStyle(HButtonStyle(.link))
                 }

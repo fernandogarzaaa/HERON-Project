@@ -327,6 +327,10 @@ public final class MemoryStore {
     /// still waiting for the owner keeps waiting, with its source. A failure is kept in `actionError`.
     @discardableResult
     public func edit(_ m: Memory, content: String) async -> Bool {
+        guard loadState == .loaded, visible.contains(m) else {
+            actionError = "This memory changed. Review it before saving."
+            return false
+        }
         let text = content.trimmingCharacters(in: .whitespacesAndNewlines)
         guard text.count >= 3 else {
             actionError = "Enter at least three characters."

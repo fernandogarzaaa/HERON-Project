@@ -20,7 +20,11 @@ public final class MemoryReviewStore {
     public var scope: Scope = .waiting
     @ObservationIgnored private var generation = 0
     public var draft = ""
-    public var isEditing = false
+    private var editing: Memory?
+    public var isEditing: Bool { editing != nil }
+    var draftDetached: Bool { isEditing && editing != current }
+    @ObservationIgnored private var isOpen = false
+    @ObservationIgnored private var refreshPending = false
 
     public init(client: any CoreClientProtocol) { self.client = client }
 
@@ -36,12 +40,45 @@ public final class MemoryReviewStore {
 
     /// Loads the memories in this scope, the waiting ones first, and opens the first.
     public func start() async {
+        isOpen = true
+        await reload(resuming: false)
+    }
+
+    func close() {
+        isOpen = false
+        refreshPending = false
+    }
+
+    func refreshIfOpen() async {
+        guard isOpen else { return }
+        guard !isWorking else {
+            refreshPending = true
+            return
+        }
+        await reload(resuming: true)
+    }
+
+    private func finishWork() {
+        isWorking = false
+        if refreshPending {
+            refreshPending = false
+            Task { await refreshIfOpen() }
+        }
+    }
+
+    private func reload(resuming: Bool) async {
         generation += 1
         let request = generation
         let selection = scope
-        queue = []
-        index = 0
-        history = []
+        isWorking = true
+        defer { if generation == request { finishWork() } }
+        if !resuming {
+            queue = []
+            index = 0
+            reviewed = 0
+            editing = nil
+            history = []
+        }
         error = nil
         do {
             let all: [Memory]
@@ -51,27 +88,31 @@ public final class MemoryReviewStore {
                 all = try await client.memories(query: nil).filter { !$0.hasExpired }
             }
             guard generation == request, selection == scope else { return }
+            let rows: [Memory]
             switch selection {
-            case .waiting: queue = all.filter { !$0.confirmed }
-            case .everything: queue = all.filter { !$0.confirmed } + all.filter(\.confirmed)
-            case .expired: queue = all.filter { $0.confirmed && $0.hasExpired }
+            case .waiting: rows = all.filter { !$0.confirmed }
+            case .everything: rows = all.filter { !$0.confirmed } + all.filter(\.confirmed)
+            case .expired: rows = all.filter { $0.confirmed && $0.hasExpired }
             }
-            reviewed = 0
-            error = nil
-            await openCurrent()
+            let existing = Set(queue.map(\.id))
+            let latest = Dictionary(rows.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+            let pending = queue.dropFirst(index).compactMap { latest[$0.id] }
+            queue = Array(queue.prefix(index)) + pending + rows.filter { !existing.contains($0.id) }
+            await openCurrent(preservingDraft: resuming)
         } catch {
             guard generation == request, selection == scope else { return }
-            queue = []
+            queue = Array(queue.prefix(index))
+            history = []
             self.error = describe(error)
         }
     }
 
-    private func openCurrent() async {
-        isEditing = false
+    private func openCurrent(preservingDraft: Bool = false) async {
+        if !preservingDraft { editing = nil }
         history = []
         let request = generation
         while let m = current, scope != .expired {
-            draft = m.content
+            if !isEditing { draft = m.content }
             do {
                 let words = try await client.memoryHistory(id: m.id)
                 guard request == generation, current?.id == m.id else { return }
@@ -86,7 +127,7 @@ public final class MemoryReviewStore {
             }
             return
         }
-        draft = current?.content ?? ""
+        if !isEditing { draft = current?.content ?? "" }
     }
 
     private func advance() async {
@@ -100,7 +141,7 @@ public final class MemoryReviewStore {
         let request = generation
         let entry = current?.id
         isWorking = true
-        defer { isWorking = false }
+        defer { if request == generation { finishWork() } }
         do {
             try await body()
             guard request == generation, current?.id == entry else { return false }
@@ -110,6 +151,11 @@ public final class MemoryReviewStore {
             guard request == generation, current?.id == entry else { return false }
             // Gone already (forgotten elsewhere): nothing to do for this one.
             error = nil
+            if isEditing, current != nil {
+                queue.remove(at: index)
+                await openCurrent(preservingDraft: true)
+                return false
+            }
             return true
         } catch {
             guard request == generation, current?.id == entry else { return false }
@@ -119,38 +165,38 @@ public final class MemoryReviewStore {
     }
 
     public func confirm() async {
-        guard let m = current, scope != .expired, !m.hasExpired else { return }
+        guard !isEditing, !isWorking, let m = current, scope != .expired, !m.hasExpired else { return }
         if m.confirmed { await advance(); return }
         if await act({ try await client.confirmMemory(id: m.id, content: m.content) }) { await advance() }
     }
 
     public func forget() async {
-        guard let m = current else { return }
+        guard !isEditing, let m = current else { return }
         if await act({ try await client.deleteMemory(id: m.id) }) { await advance() }
     }
 
     public func skip() async {
-        guard !isWorking else { return }
+        guard !isWorking, !isEditing else { return }
         await advance()
     }
 
     public func beginEdit() {
-        guard scope != .expired, current?.hasExpired == false else { return }
-        draft = current?.content ?? ""
-        isEditing = true
+        guard !isWorking, !isEditing, scope != .expired, let current, !current.hasExpired else { return }
+        draft = current.content
+        editing = current
     }
 
     public func cancelEdit() {
-        isEditing = false
+        editing = nil
         draft = current?.content ?? ""
     }
 
     /// Saves the new wording with its standing kept: a waiting memory stays waiting until Confirm.
     public func saveEdit() async {
-        guard let m = current, scope != .expired, !m.hasExpired else { return }
+        guard !isWorking, let m = editing, current == m, scope != .expired, !m.hasExpired else { return }
         let text = draft.trimmingCharacters(in: .whitespacesAndNewlines)
         guard text.count >= 3 else { error = "Write at least 3 characters."; return }
-        guard text != m.content else { isEditing = false; return }
+        guard text != m.content else { cancelEdit(); return }
         var newID = m.id
         guard await act({ newID = try await client.reviseMemory(id: m.id, content: text) }) else { return }
         guard current?.id == m.id else { return }
@@ -162,6 +208,7 @@ public final class MemoryReviewStore {
 
     /// Confirms every waiting memory left in the queue. The view asks the owner first.
     public func confirmAllWaiting() async {
+        guard !isWorking, !isEditing else { return }
         let waiting = queue.dropFirst(index).filter { !$0.confirmed }
         for m in waiting {
             guard !m.hasExpired else {

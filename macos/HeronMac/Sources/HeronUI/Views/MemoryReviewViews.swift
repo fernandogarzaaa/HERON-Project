@@ -19,7 +19,7 @@ struct MemoryReviewView: View {
                 Picker("Show", selection: Bindable(store).scope) {
                     ForEach(MemoryReviewStore.Scope.allCases, id: \.self) { Text($0.rawValue).tag($0) }
                 }
-                .pickerStyle(.segmented).labelsHidden().fixedSize().disabled(store.isWorking)
+                .pickerStyle(.segmented).labelsHidden().fixedSize().disabled(store.isWorking || store.isEditing)
                 .onChange(of: store.scope) { Task { await store.start() } }
             }
             Text(store.scope == .expired ? "These facts have expired. They stay here until you renew or forget them." : MemoryReviewCopy.intro(agentName: agentName))
@@ -28,14 +28,16 @@ struct MemoryReviewView: View {
                 Text(message).foregroundStyle(theme.danger).fixedSize(horizontal: false, vertical: true)
                     .accessibilityLabel("Couldn't change this memory. \(message)")
             }
-            if let m = store.current {
+            if store.draftDetached {
+                MemoryDraftRecovery(text: Bindable(store).draft) { store.cancelEdit() }
+            } else if let m = store.current {
                 card(m)
             } else {
                 Text(MemoryReviewCopy.finished(reviewed: store.reviewed)).foregroundStyle(theme.ink2)
                     .frame(maxWidth: .infinity, alignment: .leading).padding(.vertical, Spacing.s4)
             }
             HStack {
-                if store.waitingCount > 1 {
+                if !store.isEditing, store.waitingCount > 1 {
                     Button(MemoryReviewCopy.confirmAllLabel(waiting: store.waitingCount, outside: store.waitingOutsideCount)) { confirmingAll = true }
                         .buttonStyle(HButtonStyle(.secondary)).disabled(store.isWorking)
                 }
@@ -50,11 +52,12 @@ struct MemoryReviewView: View {
         .task(id: store.nextExpiry) {
             guard let until = store.nextExpiry else { return }
             do { try await Task.sleep(for: .seconds(max(0, until.timeIntervalSinceNow))) } catch { return }
-            await store.start()
+            await store.refreshIfOpen()
         }
+        .onChange(of: store.queue) { confirmingAll = false }
         .sheet(item: $selected) { memory in
             MemoryImpactSheet(memory: memory, client: store.client) { _ in
-                Task { await store.start() }
+                Task { await store.refreshIfOpen() }
             }
         }
         .confirmationDialog("Confirm \(store.waitingCount) memories?", isPresented: $confirmingAll, titleVisibility: .visible) {
@@ -80,10 +83,10 @@ struct MemoryReviewView: View {
             }
             if store.isEditing {
                 TextField("Memory", text: Bindable(store).draft, axis: .vertical).textFieldStyle(.roundedBorder)
-                    .accessibilityLabel("New wording")
+                    .accessibilityLabel("New wording").disabled(store.isWorking)
                 HStack {
                     Button("Save wording") { Task { await store.saveEdit() } }.buttonStyle(HButtonStyle(.primary)).disabled(store.isWorking)
-                    Button("Cancel") { store.cancelEdit() }.buttonStyle(HButtonStyle(.secondary))
+                    Button("Cancel") { store.cancelEdit() }.buttonStyle(HButtonStyle(.secondary)).disabled(store.isWorking)
                 }
             } else {
                 Text(m.content).font(HeronFont.body).foregroundStyle(theme.ink).fixedSize(horizontal: false, vertical: true)
@@ -153,6 +156,22 @@ public enum MemoryReviewCopy {
         case "documents": "From documents"
         case "agent", "auto": "\(agentName) noticed"
         default: "From \(m.source)"
+        }
+    }
+}
+
+struct MemoryDraftRecovery: View {
+    @Binding var text: String
+    let discard: () -> Void
+    @Environment(\.heronTheme) private var theme
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: Spacing.s2) {
+            Text("The original memory changed or is no longer in this list. Copy your draft before discarding it.")
+                .foregroundStyle(theme.ink).fixedSize(horizontal: false, vertical: true)
+            TextField("Unsaved wording", text: $text, axis: .vertical)
+                .textFieldStyle(.roundedBorder).lineLimit(1...4)
+            Button("Discard draft", action: discard).buttonStyle(HButtonStyle(.secondary))
         }
     }
 }
