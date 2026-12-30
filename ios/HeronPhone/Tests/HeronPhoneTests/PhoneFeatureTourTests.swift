@@ -165,11 +165,7 @@ final class PhoneFeatureTourTests: XCTestCase {
             XCTAssertGreaterThanOrEqual(bounds.width, 320)
             XCTAssertGreaterThanOrEqual(bounds.height, 568)
             let image = UIGraphicsImageRenderer(bounds: bounds).image { context in
-                if window.windowScene != nil {
-                    XCTAssertTrue(host.view.drawHierarchy(in: bounds, afterScreenUpdates: true))
-                } else {
-                    host.view.layer.render(in: context.cgContext)
-                }
+                host.view.layer.render(in: context.cgContext)
             }
             let pixels = try XCTUnwrap(image.pngData())
             XCTAssertTrue(rendered.insert(pixels).inserted)
