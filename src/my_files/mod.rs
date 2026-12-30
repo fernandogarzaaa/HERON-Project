@@ -82,12 +82,12 @@ pub fn read(store: &Store, cfg: &Config, session: &str, file: &str, from: Option
     let (path, start) = match marked.map(|n| index.marked(session, n)).transpose()?.flatten() {
         Some(at) => (at.path, at.number),
         None => {
-            let mut names = index.files_named(asked)?;
+            let mut names = index.files_named_if(asked, 20, |folder, path| sync::current_document(cfg, &index, folder, path).is_some())?;
             match names.len() {
                 0 => bail!("{nothing}"),
                 1 => (names.remove(0).0, 0),
                 _ => {
-                    let list: Vec<String> = names.into_iter().take(20).map(|(_, name)| format!("- {}", cite::unmarked(&name))).collect();
+                    let list: Vec<String> = names.into_iter().map(|(_, name)| format!("- {}", cite::unmarked(&name))).collect();
                     return Ok(format!("Several files match. Give more of the name:\n{}", list.join("\n")));
                 }
             }
@@ -101,6 +101,14 @@ pub fn read(store: &Store, cfg: &Config, session: &str, file: &str, from: Option
     }
     let mut room = READ_CHARS;
     let fits = hits.iter().take_while(|h| { let ok = room > 0; room = room.saturating_sub(h.text.len()); ok }).count();
+    let Some(stamp) = sync::current_document(cfg, &index, &hits[0].folder, &path) else {
+        bail!("Heron can't open that file right now.");
+    };
+    for hit in &hits[..fits] {
+        if !index.matches_passage(hit, &stamp)? {
+            bail!("That file changed. Search again to read its current contents.");
+        }
+    }
     let end = start + fits;
     let text = show(&mut index, session, &hits[..fits])?;
     let rest = if end < total { format!("To read on, call `{READ_TOOL}` with the same file and from: {}.", end + 1) } else { "That is the end of the file.".into() };

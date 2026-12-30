@@ -30,6 +30,28 @@ async fn folders_are_picked_listed_and_removed() {
 }
 
 #[tokio::test]
+async fn an_interrupted_folder_scan_stays_visible_until_a_successful_retry() {
+    let h = harness(scripted(vec![]), true, |_| {}).await;
+    let folder = papers(&h);
+    assert!(super::super::files::add_folder(&h.app, &folder).is_ok());
+    super::super::files::read_folders(&h.app).await.unwrap().unwrap();
+    let away = h.dir.path().join("away");
+    std::fs::rename(&folder, &away).unwrap();
+    super::super::files::read_folders(&h.app).await.unwrap().unwrap();
+    let page = h.json("GET", "/files", Value::Null).await;
+    assert_eq!(page["folders"][0]["found"], false);
+    std::fs::rename(&away, &folder).unwrap();
+    let page = h.json("GET", "/files", Value::Null).await;
+    assert_eq!(page["folders"][0]["found"], true);
+    assert_eq!(page["folders"][0]["incomplete"], true);
+    assert_eq!(page["files"], 1);
+    super::super::files::read_folders(&h.app).await.unwrap().unwrap();
+    let page = h.json("GET", "/files", Value::Null).await;
+    assert!(page["folders"][0].get("incomplete").is_none());
+    assert_eq!(page["files"], 1);
+}
+
+#[tokio::test]
 async fn removing_a_folder_hides_omitted_names_even_before_cleanup_finishes() {
     let h = harness(scripted(vec![]), true, |_| {}).await;
     let folder = papers(&h);

@@ -67,6 +67,7 @@ fn hit(r: &rusqlite::Row) -> rusqlite::Result<Hit> {
 pub struct Counts {
     pub files: i64,
     pub left_out: i64,
+    pub incomplete: bool,
 }
 
 pub struct Index {
@@ -125,12 +126,21 @@ impl Index {
             let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
             // Another Heron may have made it while this one waited.
             if format(&tx)? != FORMAT {
-                tx.execute_batch("DROP TABLE IF EXISTS passages_fts; DROP TABLE IF EXISTS passages; DROP TABLE IF EXISTS files; DROP TABLE IF EXISTS shown;")?;
+                tx.execute_batch(
+                    "DROP TABLE IF EXISTS passages_fts; DROP TABLE IF EXISTS passages; DROP TABLE IF EXISTS files;
+                     DROP TABLE IF EXISTS shown; DROP TABLE IF EXISTS unfinished_scans; DROP TABLE IF EXISTS folder_targets;",
+                )?;
                 tx.execute_batch(SCHEMA)?;
                 tx.pragma_update(None, "user_version", FORMAT)?;
             }
             tx.commit()?;
         }
+        db.execute_batch(
+            "CREATE TABLE IF NOT EXISTS unfinished_scans(folder TEXT PRIMARY KEY) WITHOUT ROWID;
+             CREATE TABLE IF NOT EXISTS folder_targets(folder TEXT PRIMARY KEY, target TEXT NOT NULL) WITHOUT ROWID;
+             CREATE INDEX IF NOT EXISTS files_by_folder ON files(folder, left_out);
+             CREATE INDEX IF NOT EXISTS files_omitted ON files(left_out, name) WHERE left_out IS NOT NULL;",
+        )?;
         Ok(Index { db })
     }
 
@@ -141,14 +151,18 @@ impl Index {
         Ok(self.db.query_row("SELECT stamp FROM files WHERE path=?", [path], |r| r.get(0)).optional()?)
     }
 
+    pub(super) fn matching_owner(&self, path: &str, stamp: &str) -> Result<Option<String>> {
+        let mut st = self.db.prepare_cached("SELECT folder FROM files WHERE path=? AND stamp=?")?;
+        Ok(st.query_row(params![path, stamp], |r| r.get(0)).optional()?)
+    }
+
     pub(super) fn matches_passage(&self, expected: &Hit, stamp: &str) -> Result<bool> {
-        let current = self.db.query_row(
+        let mut st = self.db.prepare_cached(
             "SELECT f.path, f.folder, f.name, p.number, p.place, p.heading, p.body
              FROM files f JOIN passages p ON p.file=f.id
              WHERE f.path=? AND p.number=? AND f.stamp=?",
-            params![expected.path, expected.number as i64, stamp],
-            hit,
-        ).optional()?;
+        )?;
+        let current = st.query_row(params![expected.path, expected.number as i64, stamp], hit).optional()?;
         Ok(current.as_ref() == Some(expected))
     }
 
@@ -188,6 +202,8 @@ impl Index {
     pub fn drop_folder(&mut self, folder: &str) -> Result<()> {
         let tx = self.db.transaction()?;
         tx.execute("DELETE FROM files WHERE folder=?", [folder])?;
+        tx.execute("DELETE FROM unfinished_scans WHERE folder=?", [folder])?;
+        tx.execute("DELETE FROM folder_targets WHERE folder=?", [folder])?;
         tx.execute("UPDATE shown SET quote='', heading='' WHERE folder=?", [folder])?;
         tx.commit()?;
         self.compact()
@@ -200,9 +216,49 @@ impl Index {
     }
 
     pub fn folders(&self) -> Result<Vec<String>> {
-        let mut st = self.db.prepare("SELECT DISTINCT folder FROM files UNION SELECT DISTINCT folder FROM shown WHERE quote<>''")?;
+        let mut st = self.db.prepare(
+            "SELECT folder FROM files UNION SELECT folder FROM shown WHERE quote<>''
+             UNION SELECT folder FROM unfinished_scans UNION SELECT folder FROM folder_targets",
+        )?;
         let rows = st.query_map([], |r| r.get(0))?.collect::<rusqlite::Result<_>>()?;
         Ok(rows)
+    }
+
+    pub(crate) fn bind_folder(&self, folder: &str, real: &Path) -> Result<bool> {
+        let Some(target) = real.to_str() else { return Ok(false) };
+        self.db.execute(
+            "INSERT OR IGNORE INTO folder_targets(folder, target)
+             VALUES (?1, CASE WHEN EXISTS(SELECT 1 FROM files WHERE folder=?1) THEN ?1 ELSE ?2 END)",
+            params![folder, target],
+        )?;
+        self.is_target(Path::new(folder), real)
+    }
+
+    pub(crate) fn is_target(&self, folder: &Path, real: &Path) -> Result<bool> {
+        let Some(key) = folder.to_str() else { return Ok(false) };
+        let mut st = self.db.prepare_cached("SELECT target FROM folder_targets WHERE folder=?")?;
+        let saved = st.query_row([key], |row| row.get::<_, String>(0)).optional()?;
+        let target = saved.as_deref().map(Path::new).unwrap_or(folder);
+        Ok(dunce::simplified(target) == dunce::simplified(real))
+    }
+
+    pub(super) fn begin_scan(&self, folder: &str) -> Result<bool> {
+        self.db.execute("INSERT OR IGNORE INTO unfinished_scans(folder) VALUES (?)", [folder])?;
+        self.db.execute_batch("CREATE TEMP TABLE IF NOT EXISTS pending_files(id INTEGER PRIMARY KEY); DELETE FROM pending_files;")?;
+        Ok(self.db.execute("INSERT INTO pending_files SELECT id FROM files WHERE folder=?", [folder])? > 0)
+    }
+
+    pub(super) fn seen(&self, path: &str) -> Result<()> {
+        self.db.prepare_cached("DELETE FROM pending_files WHERE id=(SELECT id FROM files WHERE path=?)")?.execute([path])?;
+        Ok(())
+    }
+
+    pub(super) fn finish_scan(&mut self, folder: &str) -> Result<()> {
+        let tx = self.db.transaction()?;
+        tx.execute("DELETE FROM files WHERE folder=? AND id IN (SELECT id FROM pending_files)", [folder])?;
+        tx.execute("DELETE FROM unfinished_scans WHERE folder=?", [folder])?;
+        tx.commit()?;
+        Ok(())
     }
 
     pub fn paths_in(&self, folder: &str) -> Result<Vec<String>> {
@@ -212,7 +268,17 @@ impl Index {
     }
 
     pub fn is_ready(&self, path: &str) -> Result<bool> {
-        Ok(self.db.query_row("SELECT 1 FROM files WHERE path=? AND left_out IS NULL", [path], |_| Ok(())).optional()?.is_some())
+        let mut st = self.db.prepare_cached("SELECT 1 FROM files WHERE path=? AND left_out IS NULL")?;
+        Ok(st.exists([path])?)
+    }
+
+    pub(super) fn unindexed(&self, paths: &[String]) -> Result<Vec<String>> {
+        let mut st = self.db.prepare_cached(
+            "SELECT p.value FROM json_each(?1) p
+             WHERE NOT EXISTS(SELECT 1 FROM files f WHERE f.path=p.value AND f.left_out IS NULL)",
+        )?;
+        let rows = st.query_map([serde_json::to_string(paths)?], |r| r.get(0))?.collect::<rusqlite::Result<_>>()?;
+        Ok(rows)
     }
 
     /// The folder and name of a file the index knows.
@@ -221,25 +287,60 @@ impl Index {
     }
 
     pub fn counts(&self, folder: &str) -> Result<Counts> {
-        Ok(self.db.query_row("SELECT count(*) - count(left_out), count(left_out) FROM files WHERE folder=?", [folder], |r| Ok(Counts { files: r.get(0)?, left_out: r.get(1)? }))?)
+        Ok(self.db.query_row(
+            "SELECT count(*) - count(left_out), count(left_out), EXISTS(SELECT 1 FROM unfinished_scans WHERE folder=?1) FROM files WHERE folder=?1",
+            [folder],
+            |r| Ok(Counts { files: r.get(0)?, left_out: r.get(1)?, incomplete: r.get(2)? }),
+        )?)
     }
 
     /// Files left out: (folder, name, why).
     pub fn left_out(&self, limit: usize) -> Result<Vec<(String, String, String)>> {
-        let mut st = self.db.prepare("SELECT folder, name, left_out FROM files WHERE left_out IS NOT NULL ORDER BY left_out, name LIMIT ?")?;
-        let rows = st.query_map([limit as i64], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?.collect::<rusqlite::Result<_>>()?;
+        self.left_out_for(None, limit)
+    }
+
+    pub(crate) fn left_out_for(&self, folders: Option<&[String]>, limit: usize) -> Result<Vec<(String, String, String)>> {
+        let selected = folders.map(serde_json::to_string).transpose()?;
+        let mut st = self.db.prepare(
+            "SELECT folder, name, left_out FROM files WHERE left_out IS NOT NULL
+             AND (?1 IS NULL OR folder IN (SELECT value FROM json_each(?1))) ORDER BY left_out, name LIMIT ?2",
+        )?;
+        let rows = st.query_map(params![selected, limit as i64], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?.collect::<rusqlite::Result<_>>()?;
         Ok(rows)
     }
 
     /// Files whose name holds `part`, as (path, name). An exact name or path wins alone.
     pub fn files_named(&self, part: &str) -> Result<Vec<(String, String)>> {
+        self.files_named_if(part, 200, |_, _| true)
+    }
+
+    pub(super) fn files_named_if(&self, part: &str, limit: usize, available: impl Fn(&str, &str) -> bool) -> Result<Vec<(String, String)>> {
         if part.is_empty() {
             return Ok(vec![]);
         }
-        let mut st = self.db.prepare("SELECT path, name FROM files WHERE left_out IS NULL AND (instr(lower(name), lower(?1)) > 0 OR path=?1) ORDER BY name LIMIT 200")?;
-        let rows: Vec<(String, String)> = st.query_map([part], |r| Ok((r.get(0)?, r.get(1)?)))?.collect::<rusqlite::Result<_>>()?;
-        let exact: Vec<_> = rows.iter().filter(|(path, name)| path == part || name.eq_ignore_ascii_case(part)).cloned().collect();
-        Ok(if exact.len() == 1 { exact } else { rows })
+        let mut st = self.db.prepare(
+            "SELECT path, name, folder, (path=?1 OR name=?1 COLLATE NOCASE) AS exact_name
+             FROM files WHERE left_out IS NULL AND (instr(lower(name), lower(?1)) > 0 OR path=?1)
+             ORDER BY exact_name DESC, name, path",
+        )?;
+        let mut cursor = st.query([part])?;
+        let mut rows = Vec::new();
+        let mut exact = false;
+        while let Some(row) = cursor.next()? {
+            let exact_name = row.get::<_, bool>(3)?;
+            if exact && !exact_name {
+                break;
+            }
+            let path = row.get::<_, String>(0)?;
+            if available(&row.get::<_, String>(2)?, &path) {
+                exact = exact_name;
+                rows.push((path, row.get(1)?));
+                if rows.len() == limit {
+                    break;
+                }
+            }
+        }
+        Ok(rows)
     }
 
     // ---------- passages ----------

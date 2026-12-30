@@ -39,14 +39,16 @@ public struct FileFolder: Codable, Sendable, Equatable, Identifiable {
     public var leftOut: Int
     /// False while the folder can't be opened, such as one on a disk that isn't connected.
     public var found: Bool
+    public var incomplete: Bool?
     public var id: String { path }
 
-    public init(path: String, name: String, files: Int, leftOut: Int = 0, found: Bool = true) {
+    public init(path: String, name: String, files: Int, leftOut: Int = 0, found: Bool = true, incomplete: Bool? = nil) {
         self.path = path
         self.name = name
         self.files = files
         self.leftOut = leftOut
         self.found = found
+        self.incomplete = incomplete
     }
 }
 

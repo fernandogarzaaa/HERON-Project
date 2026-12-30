@@ -247,6 +247,88 @@ fn selected_folders_cover_more_than_twenty_thousand_documents() {
 }
 
 #[test]
+fn a_cancelled_pass_does_not_treat_unvisited_files_as_deleted() {
+    let desk = Desk::new();
+    desk.write("saved.md", "The orchard by the mill");
+    assert_eq!(desk.index(), 1);
+    let cancelled = std::cell::Cell::new(false);
+    let folders = || {
+        if sync::progress(&desk.cfg.home).is_some() && !cancelled.replace(true) { vec![] } else { desk.cfg.sources.folders.clone() }
+    };
+    assert_eq!(sync::run(&desk.store, &desk.cfg, &folders).unwrap(), 0);
+    assert!(desk.ask("orchard").is_some());
+    assert_eq!(desk.store.knowledge_count(SOURCE), 1);
+    assert_eq!(desk.index(), 0);
+}
+
+#[cfg(unix)]
+#[test]
+fn replacing_a_directory_mid_scan_keeps_unvisited_entries_until_a_complete_pass() {
+    let desk = Desk::new();
+    desk.write("saved.md", "The orchard by the mill");
+    assert_eq!(desk.index(), 1);
+    let moved = desk._dir.path().join("away");
+    let folders = || {
+        if sync::progress(&desk.cfg.home).is_some() && !moved.exists() {
+            std::fs::rename(&desk.folder, &moved).unwrap();
+            std::fs::create_dir(&desk.folder).unwrap();
+        }
+        desk.cfg.sources.folders.clone()
+    };
+    sync::run(&desk.store, &desk.cfg, &folders).unwrap();
+    let counts = || Index::open(&desk.cfg.home).unwrap().counts(&desk.cfg.sources.folders[0]).unwrap();
+    assert!(counts().incomplete);
+    assert_eq!(counts().files, 1);
+    assert_eq!(desk.store.knowledge_count(SOURCE), 1);
+    assert_eq!(desk.index(), 0);
+    assert!(!counts().incomplete);
+    assert_eq!(counts().files, 0);
+    assert_eq!(desk.store.knowledge_count(SOURCE), 0);
+}
+
+#[cfg(unix)]
+#[test]
+fn replacing_the_selected_root_with_a_link_requires_choosing_that_destination() {
+    let mut desk = Desk::new();
+    desk.write("balance.md", "Orchard spring allocation");
+    assert_eq!(desk.index(), 1);
+    assert!(desk.ask("Orchard").is_some());
+    let original = desk._dir.path().join("archive");
+    let target = desk._dir.path().join("different");
+    std::fs::rename(&desk.folder, original).unwrap();
+    std::fs::create_dir(&target).unwrap();
+    std::fs::write(target.join("balance.md"), "Orchard autumn allocation").unwrap();
+    std::os::unix::fs::symlink(&target, &desk.folder).unwrap();
+    assert!(desk.ask("Orchard").is_none());
+    assert!(read_file(&desk, "[f1]", None).is_err());
+    assert_eq!(desk.index(), 0);
+    assert!(desk.ask("autumn").is_none());
+    let selected = desk.cfg.sources.folders.pop().unwrap();
+    assert!(Index::open(&desk.cfg.home).unwrap().counts(&selected).unwrap().incomplete);
+    desk.index();
+    desk.cfg.sources.folders.push(selected);
+    assert_eq!(desk.index(), 1);
+    assert!(desk.ask("autumn").is_some());
+}
+
+#[cfg(unix)]
+#[test]
+fn a_nested_link_cannot_take_the_place_of_an_indexed_directory() {
+    let desk = Desk::new();
+    desk.write("shelf/notes.md", "The orchard by the mill");
+    assert_eq!(desk.index(), 1);
+    let shelf = desk.folder.join("shelf");
+    let outside = desk._dir.path().join("outside");
+    std::fs::rename(&shelf, &outside).unwrap();
+    std::fs::write(outside.join("notes.md"), "Other text outside the selected folder").unwrap();
+    std::os::unix::fs::symlink(&outside, &shelf).unwrap();
+    assert!(read_file(&desk, "notes.md", None).is_err());
+    assert_eq!(desk.index(), 0);
+    assert!(desk.ask("outside").is_none());
+    assert_eq!(desk.store.knowledge_count(SOURCE), 0);
+}
+
+#[test]
 fn a_changed_file_is_read_again_and_a_deleted_one_is_gone() {
     let desk = Desk::new();
     desk.write("rent.md", "The rent is 900 euros").write("old.md", "The rent was 700 euros");
@@ -261,8 +343,36 @@ fn a_changed_file_is_read_again_and_a_deleted_one_is_gone() {
     let away = desk._dir.path().join("away");
     std::fs::rename(&desk.folder, &away).unwrap();
     desk.index();
+    assert!(desk.ask("rent").is_none());
+    assert!(read_file(&desk, "rent.md", None).is_err());
     std::fs::rename(&away, &desk.folder).unwrap();
     assert!(desk.ask("rent").unwrap().contains("950"));
+}
+
+#[test]
+fn replacing_a_file_with_the_same_length_and_modification_time_invalidates_its_passages() {
+    let desk = Desk::new();
+    desk.write("lease.txt", "Lease deposit 600");
+    assert_eq!(desk.index(), 1);
+    let path = desk.folder.join("lease.txt");
+    let before = std::fs::metadata(&path).unwrap();
+    let index = Index::open(&desk.cfg.home).unwrap();
+    let previous = index.search("deposit", 1).unwrap().remove(0);
+    assert!(sync::available(&desk.cfg, &index, &previous));
+
+    let replacement = desk.folder.join("incoming");
+    std::fs::write(&replacement, "Lease deposit 950").unwrap();
+    std::fs::File::options().write(true).open(&replacement).unwrap().set_modified(before.modified().unwrap()).unwrap();
+    std::fs::rename(&replacement, &path).unwrap();
+    let after = std::fs::metadata(&path).unwrap();
+    assert_eq!(after.len(), before.len());
+    assert_eq!(after.modified().unwrap(), before.modified().unwrap());
+    assert!(!sync::available(&desk.cfg, &index, &previous));
+    assert_eq!(desk.index(), 1);
+    assert!(!sync::available(&desk.cfg, &index, &previous));
+    let current = desk.ask("deposit").unwrap();
+    assert!(current.contains("950") && !current.contains("600"), "{current}");
+    assert_eq!(desk.index(), 0);
 }
 
 #[test]
@@ -328,6 +438,28 @@ fn a_removed_folder_takes_its_passages_and_quotes_along() {
         let bytes = std::fs::read(desk.cfg.home.join(part)).unwrap_or_default();
         assert!(!bytes.windows(9).any(|w| w == b"900 euros"), "{part} still holds the text");
     }
+}
+
+#[test]
+fn pruning_many_summaries_keeps_selected_files_and_other_sources() {
+    let desk = Desk::new();
+    desk.write("paper-000.md", "Early report")
+        .write("paper-256.md", "Middle report")
+        .write("paper-520.md", "Late report");
+    assert_eq!(desk.index(), 3);
+    for n in 1..520 {
+        let path = desk.folder.join(format!("paper-{n:03}.md"));
+        let reference = path.to_str().unwrap();
+        if n != 256 {
+            desk.store.upsert_knowledge(SOURCE, reference, "Removed", "Missing document", 1).unwrap();
+        }
+        desk.store.upsert_knowledge("calendar", reference, "Event", "Kept", 1).unwrap();
+    }
+    assert_eq!(desk.index(), 0);
+    let mut names = desk.store.knowledge_refs(SOURCE).unwrap();
+    names.sort();
+    assert_eq!(names, ["paper-000.md", "paper-256.md", "paper-520.md"].map(|file| desk.folder.join(file).to_string_lossy().into_owned()));
+    assert_eq!(desk.store.knowledge_count("calendar"), 519);
 }
 
 #[test]

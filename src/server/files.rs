@@ -16,6 +16,9 @@ pub(super) fn add_folder(app: &App, raw: &str) -> std::result::Result<(), super:
     let Some(folder) = folder.to_str().map(str::to_string) else {
         return Err(super::bad("Heron can't use a folder whose name isn't ordinary text. Rename it and try again."));
     };
+    if !Index::open(&app.cfg().home)?.bind_folder(&folder, std::path::Path::new(&folder))? {
+        return Err(super::bad("The folder now points somewhere else. Remove it and choose the folder again."));
+    }
     app.update_config(ConfigChange::edit(|c| {
         if !c.sources.folders.contains(&folder) {
             c.sources.folders.push(folder.clone());
@@ -40,6 +43,7 @@ async fn view(st: &Arc<ServerState>) -> super::ApiResult {
     let app = st.app.clone();
     let shown = tokio::task::spawn_blocking(move || -> anyhow::Result<Value> {
         let cfg = app.cfg();
+        let reading = sync::progress(&cfg.home);
         let index = Index::existing(&cfg.home)?;
         let mut folders = vec![];
         let (mut files, mut left_out) = (0, 0);
@@ -47,14 +51,24 @@ async fn view(st: &Arc<ServerState>) -> super::ApiResult {
             let counts = index.as_ref().map(|i| i.counts(path)).transpose()?.unwrap_or_default();
             files += counts.files;
             left_out += counts.left_out;
-            let name = std::path::Path::new(path).file_name().map_or_else(|| path.clone(), |n| n.to_string_lossy().into_owned());
-            folders.push(json!({"path": path, "name": name, "files": counts.files, "left_out": counts.left_out, "found": std::fs::read_dir(path).is_ok()}));
+            let root = std::path::Path::new(path);
+            let name = root.file_name().map_or_else(|| path.clone(), |n| n.to_string_lossy().into_owned());
+            let found = match (&index, dunce::canonicalize(root)) {
+                (_, Err(_)) => false,
+                (Some(i), Ok(real)) if !i.is_target(root, &real)? => false,
+                _ => std::fs::read_dir(root).is_ok(),
+            };
+            let mut row = json!({"path": path, "name": name, "files": counts.files, "left_out": counts.left_out, "found": found});
+            if counts.incomplete && reading.is_none() {
+                row["incomplete"] = json!(true);
+            }
+            folders.push(row);
         }
-        let listed = index.map(|i| i.left_out(LISTED)).transpose()?.unwrap_or_default();
+        let listed = index.map(|i| i.left_out_for(Some(&cfg.sources.folders), LISTED)).transpose()?.unwrap_or_default();
         let listed: Vec<Value> = listed.into_iter().map(|(folder, name, why)| json!({"folder": folder, "name": name, "why": why})).collect();
         Ok(json!({
             "folders": folders, "files": files, "left_out": left_out, "left_out_files": listed,
-            "reading": sync::progress(&cfg.home),
+            "reading": reading,
             // Passages in an answer go to the model that writes it, unless that runs here. The address
             // is left from another choice when a CLI provider is in use.
             "model": super::settings::model_label(&cfg),
@@ -79,8 +93,7 @@ async fn add(State(st): super::S, Json(b): Json<Folder>) -> super::ApiResult {
         return Err(super::bad("Choose a folder first."));
     }
     add_folder(&st.app, &b.path)?;
-    let _ = tokio::time::timeout(Duration::from_millis(600), read_folders(&st.app)).await;
-    view(&st).await
+    refresh(State(st)).await
 }
 
 /// Take a folder away, and with it its passages and what conversations quoted from it.
@@ -94,7 +107,9 @@ async fn remove(State(st): super::S, Json(b): Json<Folder>) -> super::ApiResult 
 }
 
 async fn refresh(State(st): super::S) -> super::ApiResult {
-    let _ = tokio::time::timeout(Duration::from_millis(600), read_folders(&st.app)).await;
+    if let Ok(result) = tokio::time::timeout(Duration::from_millis(600), read_folders(&st.app)).await {
+        result??;
+    }
     view(&st).await
 }
 
@@ -116,7 +131,7 @@ fn checked(app: &App, request: Shown) -> anyhow::Result<(sync::Citation, Option<
     if !crate::my_files::cite::was_cited(&index, session, request.mark, &app.store.load_messages(session)?) {
         return Ok(unavailable());
     }
-    let result = sync::check_citation(&cfg, &hit);
+    let result = sync::check_indexed_citation(&cfg, &index, &hit);
     if !Arc::ptr_eq(&cfg, &app.cfg()) || index.marked(session, request.mark)?.as_ref() != Some(&hit) {
         return Ok(unavailable());
     }

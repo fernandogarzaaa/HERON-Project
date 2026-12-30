@@ -306,6 +306,23 @@ impl Store {
         Ok(refs)
     }
 
+    pub(crate) fn knowledge_refs_after(&self, source: &str, after: &str) -> Result<Vec<String>> {
+        let db = self.read();
+        let mut st = db.prepare("SELECT ref FROM knowledge WHERE source=? AND ref>? ORDER BY ref LIMIT 256")?;
+        let refs = st.query_map(params![source, after], |r| r.get(0))?.collect::<rusqlite::Result<_>>()?;
+        Ok(refs)
+    }
+
+    pub(crate) fn remove_knowledge_refs(&self, source: &str, references: &[String]) -> Result<()> {
+        if !references.is_empty() {
+            self.db().execute(
+                "DELETE FROM knowledge WHERE source=?1 AND ref IN (SELECT value FROM json_each(?2))",
+                params![source, serde_json::to_string(references)?],
+            )?;
+        }
+        Ok(())
+    }
+
     pub fn remove_knowledge(&self, source: &str, reference: &str) -> Result<()> {
         self.db().execute("DELETE FROM knowledge WHERE source=? AND ref=?", params![source, reference])?;
         Ok(())

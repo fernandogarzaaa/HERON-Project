@@ -74,6 +74,9 @@ final class MyFilesTests: XCTestCase {
         XCTAssertEqual(store.state?.folders, [])
         await store.add("/")
         XCTAssertNotNil(store.error, "the core's own sentence says why")
+        let refusal = store.error
+        await store.watch()
+        XCTAssertEqual(store.error, refusal)
         await store.add("/Users/sam/Papers")
         XCTAssertNil(store.error)
         XCTAssertNotNil(store.state?.reading)
@@ -84,6 +87,19 @@ final class MyFilesTests: XCTestCase {
         await store.remove(folder)
         XCTAssertEqual(store.state?.folders, [])
         XCTAssertEqual(client.filesRequests.last, .remove(path: "/Users/sam/Papers"))
+    }
+
+    func testPartialFolderScansAndProgressDoNotClaimFullCoverage() {
+        var folder = FileFolder(path: "/Papers", name: "Papers", files: 23, leftOut: 2, incomplete: true)
+        let count = MyFilesStore.count(of: folder)
+        XCTAssertTrue(count.contains("Incomplete scan"))
+        XCTAssertTrue(count.contains("23 files indexed"))
+        XCTAssertTrue(count.contains("2 left out"))
+        XCTAssertTrue(count.contains("Look for changes"))
+        folder.found = false
+        XCTAssertTrue(MyFilesStore.count(of: folder).contains("disk"))
+        XCTAssertEqual(MyFilesStore.reading(ReadingProgress(done: 12, total: 0)), "Checked 12 files so far.")
+        XCTAssertTrue(MyFilesStore.reading(ReadingProgress(done: 12, total: 15)).contains("12 of 15"))
     }
 
     func testThePrivacyLineSaysWhereThePassagesGo() {
