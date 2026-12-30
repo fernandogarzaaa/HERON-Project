@@ -88,8 +88,10 @@ impl Index {
         if !Self::is_there(home) {
             return Ok(None);
         }
+        let path = Self::path(&dunce::canonicalize(home)?);
+        anyhow::ensure!(std::fs::symlink_metadata(&path)?.is_file(), "The file index is unavailable.");
         let db = crate::test_isolation::open_connection_with_flags(
-            Self::path(home),
+            path,
             rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_NOFOLLOW,
         )?;
         Ok(Some(Index { db }))
