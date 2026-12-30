@@ -1,3 +1,4 @@
+import CoreFoundation
 import Foundation
 import HeronInspector
 
@@ -760,6 +761,10 @@ public enum CoreWire {
             let text = connected ? (detail?(entry) ?? "\(countPhrase(indexed, "item")) indexed") : "Not connected"
             var row = ConnectionInfo(id: key, name: name, connected: connected, detail: text)
             row.connectionReported = own.map { entry[$0.connected] is Bool } ?? (reported != nil)
+            if own != nil, let oauth = object["oauth"] as? [String: Any],
+               let listed = oauth["listed"] as? NSNumber, CFGetTypeID(listed) == CFBooleanGetTypeID() {
+                row.oauthAccountsListed = listed.boolValue
+            }
             return row
         }
         return [

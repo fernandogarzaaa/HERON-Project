@@ -2,7 +2,7 @@
 //! in its folder. This computer only, like every route the phone package is not given.
 
 use super::*;
-use crate::my_files::{sync, Index};
+use crate::my_files::{index::Counts, sync, Index};
 
 /// The most left-out files listed. The count is always the full one.
 const LISTED: usize = 200;
@@ -39,6 +39,15 @@ pub(super) fn read_folders(app: &Arc<App>) -> tokio::task::JoinHandle<anyhow::Re
     })
 }
 
+fn folder_counts(index: Option<&Index>, path: &str) -> anyhow::Result<(bool, Counts)> {
+    let found = sync::folder_found(index, std::path::Path::new(path))?;
+    let counts = match index {
+        Some(i) if found => i.counts(path)?,
+        _ => Counts { incomplete: true, ..Counts::default() },
+    };
+    Ok((found, counts))
+}
+
 pub(super) async fn source_summary(app: &App) -> Value {
     let cfg = app.cfg();
     let disconnected = || json!({"connected": false, "folders": [], "indexed": 0, "left_out": 0, "learned": 0});
@@ -47,20 +56,26 @@ pub(super) async fn source_summary(app: &App) -> Value {
     }
     let reading = sync::progress(&cfg.home).is_some();
     let selected = cfg.clone();
-    let counts = tokio::task::spawn_blocking(move || {
-        let index = Index::for_search(&selected.home).ok()??;
-        let mut totals = crate::my_files::index::Counts::default();
-        for path in &selected.sources.folders {
-            let row = index.counts(path).ok()?;
-            totals.files += row.files;
-            totals.left_out += row.left_out;
-            totals.incomplete |= row.incomplete;
-        }
-        Some(totals)
-    })
-    .await
-    .ok()
-    .flatten();
+    static CHECKS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(4);
+    let check = async {
+        let permit = CHECKS.acquire().await.ok()?;
+        tokio::task::spawn_blocking(move || {
+            let _permit = permit;
+            let index = Index::for_search(&selected.home).ok()??;
+            let mut totals = Counts::default();
+            for path in &selected.sources.folders {
+                let (_, row) = folder_counts(Some(&index), path).ok()?;
+                totals.files += row.files;
+                totals.left_out += row.left_out;
+                totals.incomplete |= row.incomplete;
+            }
+            Some(totals)
+        })
+        .await
+        .ok()
+        .flatten()
+    };
+    let counts = tokio::time::timeout(Duration::from_secs(2), check).await.unwrap_or(None);
 
     let current = app.cfg();
     let folders = &current.sources.folders;
@@ -81,21 +96,24 @@ async fn view(st: &Arc<ServerState>) -> super::ApiResult {
         let reading = sync::progress(&cfg.home);
         let index = Index::existing(&cfg.home)?;
         let mut folders = vec![];
+        let mut available = vec![];
         let (mut files, mut left_out) = (0, 0);
         for path in &cfg.sources.folders {
-            let counts = index.as_ref().map(|i| i.counts(path)).transpose()?.unwrap_or_default();
+            let (found, counts) = folder_counts(index.as_ref(), path)?;
+            if found {
+                available.push(path.clone());
+            }
             files += counts.files;
             left_out += counts.left_out;
             let root = std::path::Path::new(path);
             let name = root.file_name().map_or_else(|| path.clone(), |n| n.to_string_lossy().into_owned());
-            let found = sync::folder_found(index.as_ref(), root)?;
             let mut row = json!({"path": path, "name": name, "files": counts.files, "left_out": counts.left_out, "found": found});
-            if (index.is_none() || counts.incomplete) && reading.is_none() {
+            if counts.incomplete && reading.is_none() {
                 row["incomplete"] = json!(true);
             }
             folders.push(row);
         }
-        let listed = index.map(|i| i.left_out_for(Some(&cfg.sources.folders), LISTED)).transpose()?.unwrap_or_default();
+        let listed = index.map(|i| i.left_out_for(Some(&available), LISTED)).transpose()?.unwrap_or_default();
         let listed: Vec<Value> = listed.into_iter().map(|(folder, name, why)| json!({"folder": folder, "name": name, "why": why})).collect();
         Ok(json!({
             "folders": folders, "files": files, "left_out": left_out, "left_out_files": listed,

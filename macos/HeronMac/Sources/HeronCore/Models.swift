@@ -1443,6 +1443,7 @@ public struct ConnectionInfo: Sendable, Equatable, Identifiable {
     public var name: String
     public var connected: Bool
     public internal(set) var connectionReported = true
+    public internal(set) var oauthAccountsListed: Bool?
     public var detail: String
 
     public init(id: String, name: String, connected: Bool, detail: String) {

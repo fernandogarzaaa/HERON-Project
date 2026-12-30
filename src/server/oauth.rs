@@ -368,8 +368,11 @@ pub(super) async fn get_sources(State(st): super::S) -> super::ApiResult {
     }
     let hosts: Vec<String> = crate::sources::calendar_links(&cfg).iter().filter_map(|l| url::Url::parse(&crate::sources::normalize_calendar_url(l)).ok()).filter_map(|u| u.host_str().map(String::from)).collect();
     // Any account connected; counts add up every account's sources by family.
-    let google = !crate::oauth::connected_sources(&st.app, crate::oauth::Provider::Google).map_err(vault_aware)?.is_empty();
-    let microsoft = !crate::oauth::connected_sources(&st.app, crate::oauth::Provider::Microsoft).map_err(vault_aware)?.is_empty();
+    let google_accounts = crate::oauth::source_accounts(&st.app, crate::oauth::Provider::Google).map_err(vault_aware)?;
+    let microsoft_accounts = crate::oauth::source_accounts(&st.app, crate::oauth::Provider::Microsoft).map_err(vault_aware)?;
+    let listed = !google_accounts.is_empty() || !microsoft_accounts.is_empty();
+    let google = google_accounts.iter().any(|account| account.connected);
+    let microsoft = microsoft_accounts.iter().any(|account| account.connected);
     let family = |bases: &[&str]| bases.iter().map(|b| store.knowledge_count_family(b)).sum::<i64>();
     let oauth_email_count = family(&["google_email", "microsoft_email"]);
     let oauth_calendar_count = family(&["google_calendar", "microsoft_calendar"]);
@@ -389,7 +392,7 @@ pub(super) async fn get_sources(State(st): super::S) -> super::ApiResult {
             // The password-based mailbox (iCloud, or any IMAP server) on its own, independent of the Google/Microsoft accounts.
             "imap_connected": cfg.sources.email.is_some(), "imap_host": cfg.sources.email.as_ref().map(|e| e.host.clone()), "imap_indexed": store.knowledge_count("email")},
         "mail_local": {"connected": store.kv_get("mail_local").is_some(), "indexed": store.knowledge_count("mail_local"), "learned": learned("mail_local")},
-        "oauth": {"google": google, "microsoft": microsoft},
+        "oauth": {"google": google, "microsoft": microsoft, "listed": listed},
         // Sources the last background refresh could not reach, with the time of the first failure.
         "problems": crate::sources_health::as_json(store),
     })))
@@ -492,7 +495,7 @@ pub(super) async fn disconnect_source(State(st): super::S, Path(name): Path<Stri
     if name == "email" || name == "calendar" {
         for provider in crate::oauth::Provider::ALL {
             if crate::oauth::any_listed(&cfg, provider).map_err(vault_aware)? {
-                return Err(super::bad("An OAuth account is still connected. Disconnect Google or Microsoft under Settings > Google and Microsoft accounts first."));
+                return Err(super::bad("An account is still listed, even if signed out. Disconnect Google or Microsoft in Settings > Connections first."));
             }
         }
     }

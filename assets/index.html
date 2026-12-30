@@ -3008,8 +3008,16 @@ function sourceCard(name, st, info) {
   const busy = async (btn, text, fn) => { const old = btn.textContent; btn.disabled = true; btn.textContent = text; delete obMessages[name]; try { obMessages[name] = { ok: await fn() }; } catch (e) { obMessages[name] = { err: e.message }; } btn.textContent = old; btn.disabled = false; loadOnboarding(); refreshState(); };
   form.onsubmit = e => { e.preventDefault(); const body = {}; for (const k in inputs) body[k] = inputs[k].value; busy(form.querySelector('button'), 'Connecting…', async () => { const r = await api('/sources/' + name, { method: 'POST', body }); return r.learned?.length ? r.learned : null; }); };
   const account = name === 'email' || name === 'calendar';
-  const manageOnMac = account && (info.oauth?.google || info.oauth?.microsoft);
-  const canLearn = (on || manageOnMac) && name !== 'computer';
+  const provider = account && (info.oauth?.google === true || info.oauth?.microsoft === true);
+  const local = name === 'email' ? info.mail_local : info.calendar_local;
+  const synced = account && local?.connected === true;
+  const localName = name === 'email' ? 'Mac Mail' : 'Mac Calendar';
+  if (synced) {
+    const unit = name === 'email' ? 'message' : 'event';
+    const count = Number.isInteger(local.indexed) ? plural(local.indexed, unit) + ' synced' : 'Count unavailable';
+    c.append(el('p', 'st', localName + ' · ' + count + '. Manage in Settings › Connections on your Mac.'));
+  }
+  const canLearn = (on || provider || synced) && name !== 'computer';
   if (canLearn) {
     const label = name === 'email' ? 'Learn from all connected mail'
       : name === 'calendar' ? 'Learn from all connected calendars' : 'Learn from it';
@@ -3021,12 +3029,11 @@ function sourceCard(name, st, info) {
     if (learn.disabled) learn.title = 'Connect an AI model first';
     row.append(learn);
   }
-  if (on && !manageOnMac) { const off = el('button', 'btn quiet', 'Disconnect and forget'); off.type = 'button'; off.onclick = () => { if (confirm(name === 'documents' ? `Disconnect Your files and forget the index and facts learned from selected folders? ${folderSearchNote}` : `Disconnect ${def.title.toLowerCase()} and forget everything Heron indexed and learned from it?`)) busy(off, 'Removing…', async () => { await api('/sources/' + name, { method: 'DELETE' }); return null; }); }; row.append(off); }
+  if (on && (!account || (!provider && info.oauth?.listed === false))) { const off = el('button', 'btn quiet', 'Disconnect and forget'); off.type = 'button'; off.onclick = () => { if (confirm(name === 'documents' ? `Disconnect Your files and forget the index and facts learned from selected folders? ${folderSearchNote}` : `Disconnect ${def.title.toLowerCase()} and forget everything Heron indexed and learned from it?`)) busy(off, 'Removing…', async () => { await api('/sources/' + name, { method: 'DELETE' }); return null; }); }; row.append(off); }
   form.append(row); c.append(form);
   if (name === 'documents' && !on) c.append(namedLine('small', 'Adding a folder sends nothing anywhere. When you ask about your files, the passages ', ' uses go to your AI model.'));
   if (canLearn && account) {
-    const local = name === 'email' ? 'Mac Mail' : 'Mac Calendar';
-    c.append(el('small', '', `Learning can send excerpts from all connected accounts and synced ${local} data to your AI model.`));
+    c.append(el('small', '', `Learning can send excerpts from all connected accounts and synced ${localName} data to your AI model.`));
   } else if (canLearn) c.append(namedLine('small', 'Learning sends excerpts to your AI model, which picks out lasting facts about people, projects and commitments. Without it, ', ' still looks things up here when a request needs it, and what it finds goes to your AI model.'));
   const m = obMessages[name];
   if (m?.err) c.append(el('div', 'fail', m.err));
@@ -3141,15 +3148,21 @@ async function loadOnboarding() {
   }
   box.replaceChildren();
   for (const name of ['computer', 'documents', 'calendar', 'email']) box.append(sourceCard(name, info[name], info));
-  const providers = [info.oauth?.google && 'Google', info.oauth?.microsoft && 'Microsoft'].filter(Boolean);
+  const providers = [info.oauth?.google === true && 'Google', info.oauth?.microsoft === true && 'Microsoft'].filter(Boolean);
   if (providers.length) {
     box.append(el('p', 'note', providers.join(' and ') + ' connected separately. Manage these accounts in Settings › Connections on your Mac. While a provider account is listed, Heron cannot remove an app password mailbox or calendar link here.'));
+  } else if (info.oauth?.listed === true) {
+    box.append(el('p', 'note', 'A signed out Google or Microsoft account is still listed. Check Settings › Connections on your Mac before removing a mailbox or calendar link.'));
+  } else if (info.oauth?.listed !== false && (info.calendar?.ics_connected || info.email?.imap_connected)) {
+    box.append(el('p', 'note', 'Check Google and Microsoft account status before removing a mailbox or calendar link.'),
+      button('Retry', true, loadOnboarding));
   }
   const more = el('div', 'src');
   more.append(el('h4', '', 'Other apps'), el('p', 'st', 'Browse work apps, customer tools, cloud files and developer guides in Plugins. You can also add an MCP server by address. Browsing won’t connect any accounts.'),
     button('Browse apps', true, () => show('plugins')));
   box.append(more);
-  const connected = [info.computer?.connected, info.documents?.connected, info.calendar?.ics_connected, info.email?.imap_connected];
+  const connected = [info.computer?.connected, info.documents?.connected, info.calendar?.ics_connected, info.email?.imap_connected,
+    info.mail_local?.connected, info.calendar_local?.connected];
   $('#ob-world').className = providers.length || connected.includes(true) ? 'ok' : '';
   $('#ob-pro').className = info.onboarded ? 'ok' : ''; $('#ob-finish').textContent = info.onboarded ? 'Back to the conversation' : 'Finish setup';
 }

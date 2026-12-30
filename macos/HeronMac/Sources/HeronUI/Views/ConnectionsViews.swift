@@ -31,6 +31,7 @@ enum SourceCopy {
     static let mailAccessDenied = "Heron can't read Mail yet. Open System Settings › Privacy & Security › Automation, turn on Mail under Heron, then try again."
     static let mailHasNoAccounts = "The Mail app has no accounts yet. Add one in System Settings › Internet Accounts, then try again."
     static let mailWouldNotOpen = "Heron couldn't open Mail. Open the Mail app once, then try again."
+    static let accountStatusUnknown = "Couldn’t verify account status after syncing. Use Retry to check again."
     static let connectedButCouldNotRefresh = "Connected, but Heron couldn't refresh this list. Close Settings and open it again."
     static let cancelledBeforeFinishing = "That was cancelled before it finished. Try again."
     static let mailWasEmpty = "Mail returned no inbox messages from the last 14 days. Is your account set up in Mail, and has Mail finished downloading? Press Refresh to try again."
@@ -156,7 +157,7 @@ struct ConnectionsPanel: View {
     var body: some View {
         VStack(alignment: .leading, spacing: Spacing.s4) {
             if SourceCopy.sourceNames.keys.contains(where: { store.reportedConnection($0) == nil })
-                || OAuthProviderID.allCases.contains(where: { !store.hasOAuthStatus($0) }) {
+                || store.accountsNeedRetry {
                 HStack {
                     Text("Heron couldn’t check every connection.").foregroundStyle(theme.ink2)
                     Spacer()
@@ -236,6 +237,21 @@ struct ProviderSection: View {
             accountSection
         } else {
             UnavailableSourceRow(id: provider.displayName)
+            if let account = store.accountAwaitingStatus(provider) {
+                HStack(spacing: Spacing.s3) {
+                    VStack(alignment: .leading, spacing: Spacing.s1) {
+                        Text(SourceCopy.accountName(account, of: provider)).foregroundStyle(theme.ink)
+                        Text(SourceCopy.accountStatusUnknown).font(HeronFont.callout).foregroundStyle(theme.ink2)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                    Spacer()
+                    Button("Disconnect") { store.askToDisconnect(account, of: provider) }
+                        .buttonStyle(HButtonStyle(.secondary))
+                        .accessibilityLabel("Disconnect \(SourceCopy.accountName(account, of: provider))")
+                        .disabled(store.isBusy(source: provider.accountKey(account.id)))
+                }
+                .padding(.horizontal, Spacing.s4).padding(.bottom, 10)
+            }
             if waiting { footer }
         }
     }
@@ -584,6 +600,7 @@ private struct SourceRow: View {
     @Environment(\.heronTheme) private var theme
 
     private var busy: Bool { store.isBusy(source: row.id) }
+    private var disconnectIssue: String? { store.sourceDisconnectIssue(row.id) }
 
     var body: some View {
         VStack(alignment: .leading, spacing: Spacing.s1) {
@@ -610,9 +627,11 @@ private struct SourceRow: View {
                         if row.id == "documents" {
                             Button("Folders and files…", action: onManage).buttonStyle(HButtonStyle(.secondary))
                         }
-                        Button("Disconnect") { store.askToDisconnect(row.id) }
-                            .buttonStyle(HButtonStyle(.secondary))
-                            .accessibilityLabel("Disconnect \(row.name)")
+                        if disconnectIssue == nil {
+                            Button("Disconnect") { store.askToDisconnect(row.id) }
+                                .buttonStyle(HButtonStyle(.secondary))
+                                .accessibilityLabel("Disconnect \(row.name)")
+                        }
                     } else {
                         Button(SourceCopy.connectTitle(row.id), action: onConnect)
                             .buttonStyle(HButtonStyle(.secondary))
@@ -626,6 +645,9 @@ private struct SourceRow: View {
                 Text(SourceCopy.documentsSentence).font(HeronFont.callout).foregroundStyle(theme.ink3).fixedSize(horizontal: false, vertical: true)
             }
             // Email and Calendar show their failures in the sheet that made the request, so the row only repeats the ones it caused itself.
+            if let disconnectIssue {
+                Text(disconnectIssue).font(HeronFont.callout).foregroundStyle(theme.ink2).fixedSize(horizontal: false, vertical: true)
+            }
             if let message = store.sourceErrors[row.id], !(row.id == "email" || row.id == "calendar") || row.connected {
                 Text(message).font(HeronFont.callout).foregroundStyle(theme.danger).fixedSize(horizontal: false, vertical: true)
                     .accessibilityLabel("Couldn't change \(row.name). \(message)")
