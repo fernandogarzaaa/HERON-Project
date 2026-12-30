@@ -303,12 +303,16 @@ fn with_run(f: impl FnOnce(&str)) {
 }
 
 /// Open a trace or continue a completed workflow that reused its journal ID.
-pub fn begin_run(store: &Store, run_id: &str) {
+pub fn begin_run(store: &Store, run_id: &str) -> bool {
     let rec = RunTrace::fresh(run_id);
-    let _ = store::begin(store, &rec);
+    store::begin(store, &rec).unwrap_or(false)
 }
 
 pub fn identify(store: &Store, run_id: &str, session_id: &str) {
+    identify_turn(store, run_id, session_id, None);
+}
+
+pub(crate) fn identify_turn(store: &Store, run_id: &str, session_id: &str, original_commit: Option<String>) {
     if session_id.is_empty() {
         return;
     }
@@ -317,6 +321,11 @@ pub fn identify(store: &Store, run_id: &str, session_id: &str) {
         if rec.session_id.is_empty() {
             rec.session_id = session_id.to_string();
             rec.title = crate::trace::redact::text(&title);
+            if let (Some(commit), [start]) = (original_commit, rec.steps.as_mut_slice()) {
+                if rec.id == run_id && start.kind == "run_started" && start.input.is_none() {
+                    start.input = Some(json!({"original_commit": commit}));
+                }
+            }
         }
     });
 }

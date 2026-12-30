@@ -52,7 +52,7 @@ public struct PullEvidence: Decodable, Equatable, Sendable {
             }
     }
 
-    static func validObject(_ value: String) -> Bool {
+    public static func validObject(_ value: String) -> Bool {
         [40, 64].contains(value.utf8.count) && value.utf8.allSatisfy { (48...57).contains($0) || (97...102).contains($0) }
             && value.contains(where: { $0 != "0" })
     }

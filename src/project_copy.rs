@@ -221,6 +221,32 @@ pub fn folder(store: &Store, session_id: &str) -> Result<Option<PathBuf>> {
 }
 
 /// Where copies are kept: `[agent] copies_dir`, or `HeronCopies` in the user's home folder.
+pub(crate) async fn recording_head(store: &Store, session_id: &str, workspace: &Path) -> Option<String> {
+    let owner = store.kv_read(&format!("{ATTACHED}{session_id}")).ok()?;
+    let owner = owner.as_deref().unwrap_or(session_id);
+    let copy = of(store, owner).ok()??;
+    if copy.state != State::Open || copy.session_id != owner || copy.path != workspace
+        || !store.session_exists(session_id) || !store.session_exists(owner)
+    {
+        return None;
+    }
+    tokio::task::spawn_blocking(move || {
+        if dunce::canonicalize(&copy.path).ok()? != copy.path || dunce::canonicalize(&copy.git_dir).ok()? != copy.git_dir {
+            return None;
+        }
+        let mut cmd = git_command();
+        cmd.current_dir(&copy.path)
+            .arg("--git-dir").arg(&copy.git_dir).arg("--work-tree").arg(&copy.path)
+            .args(["rev-parse", "--verify", "HEAD^{commit}"])
+            .env("GIT_OPTIONAL_LOCKS", "0").env("GIT_NO_LAZY_FETCH", "1").env("GIT_ALLOW_PROTOCOL", "")
+            .env("GIT_CONFIG_NOSYSTEM", "1").env("GIT_CONFIG_GLOBAL", "/dev/null");
+        let output = finish_within(cmd, None, std::time::Duration::from_millis(300)).ok()?;
+        let id = text(&output);
+        (output.status.success() && matches!(id.len(), 40 | 64) && id.bytes().all(|b| b.is_ascii_hexdigit()) && id.bytes().any(|b| b != b'0'))
+            .then(|| id.to_ascii_lowercase())
+    }).await.ok()?
+}
+
 pub(crate) fn copies_dir(cfg: &Config) -> Result<PathBuf> {
     let set = cfg.agent.copies_dir.trim();
     if !set.is_empty() {

@@ -55,7 +55,9 @@ struct PhoneEvalInspector: View {
                 Picker("Baseline", selection: $store.baselineEvalId) {
                     Text("Choose an eval").tag("")
                     ForEach(others) { other in
-                        Text("\(other.name) · \(JobWords.moment(Double(other.started))) · \(other.id.suffix(8))")
+                        let date = JobWords.moment(Double(other.started))
+                        Text(verbatim: "\(other.comparisonLabel(in: store.evals)) · \(date)")
+                            .accessibilityLabel(Text(verbatim: "\(other.comparisonAccessibilityLabel), \(date)"))
                             .tag(other.id)
                     }
                 }

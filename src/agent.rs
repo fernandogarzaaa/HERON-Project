@@ -64,6 +64,7 @@ pub struct RunFrame {
 
 #[derive(Default)]
 struct FrameState {
+    fresh_trace: bool,
     /// Set by the first mutating call; used for the audit row.
     session_id: Option<String>,
     /// Set once, by the first mutating call.
@@ -255,8 +256,9 @@ pub async fn in_run<F: std::future::Future>(frame: RunFrame, fut: F) -> F::Outpu
         return fut.await;
     }
     let frame = Arc::new(frame);
-    let _ = crate::runs::begin(&frame.store, &frame.run_id);
-    crate::trace::begin_run(&frame.store, &frame.run_id);
+    let new_run = crate::runs::begin(&frame.store, &frame.run_id).unwrap_or(false);
+    let new_trace = crate::trace::begin_run(&frame.store, &frame.run_id);
+    frame.state().fresh_trace = new_run && new_trace;
     let mut end = FrameEnd { frame: frame.clone(), fut: Some(Box::pin(fut)), finished: false };
     let out = RUN.scope(frame, std::future::poll_fn(|cx| end.fut.as_mut().expect("polled after it finished").as_mut().poll(cx))).await;
     end.fut = None;
@@ -1476,7 +1478,13 @@ impl Agent {
         }
         if let Some(run) = current_run() {
             let _ = crate::runs::identify(&self.store, &run.run_id, &session.id);
-            crate::trace::identify(&self.store, &run.run_id, &session.id);
+            let fresh = std::mem::take(&mut run.state().fresh_trace);
+            let commit = if fresh && self.depth == 0 && run.workspace == self.workspace {
+                crate::project_copy::recording_head(&self.store, &session.id, &self.workspace).await
+            } else {
+                None
+            };
+            crate::trace::identify_turn(&self.store, &run.run_id, &session.id, commit);
         }
         // Said once a turn: which other account answers, and why.
         let mut stood_in: Option<String> = None;

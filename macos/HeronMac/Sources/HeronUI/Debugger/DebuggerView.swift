@@ -124,7 +124,7 @@ struct DebuggerView: View {
         VStack(alignment: .leading, spacing: Spacing.s3) {
             Text("Evals").font(HeronFont.title3).foregroundStyle(theme.ink)
             ForEach(store.filteredEvals) { eval in
-                DebuggerEvalRow(eval: eval, selected: store.selectedEvalId == eval.id) {
+                DebuggerEvalRow(eval: eval, label: eval.comparisonLabel(in: store.evals), selected: store.selectedEvalId == eval.id) {
                     Task { await store.selectEval(eval.id) }
                 }
             }
@@ -249,6 +249,7 @@ struct DebuggerRunRow: View {
 
 struct DebuggerEvalRow: View {
     let eval: DebuggerEvalSummary
+    let label: String
     let selected: Bool
     let action: () -> Void
     @Environment(\.heronTheme) private var theme
@@ -256,7 +257,8 @@ struct DebuggerEvalRow: View {
     var body: some View {
         Button(action: action) {
             VStack(alignment: .leading, spacing: Spacing.s1) {
-                Text(eval.name.isEmpty ? eval.id : eval.name).foregroundStyle(theme.ink)
+                Text(verbatim: label).foregroundStyle(theme.ink)
+                    .accessibilityLabel(Text(verbatim: eval.comparisonAccessibilityLabel))
                 Text("passed \(eval.passed) · failed \(eval.failed) · errors \(eval.errors) · \(eval.items) items")
                     .font(HeronFont.sub).foregroundStyle(theme.ink3)
             }
@@ -568,6 +570,9 @@ struct DebuggerEvalInspector: View {
     var body: some View {
         VStack(alignment: .leading, spacing: Spacing.s4) {
             Text(eval.name.isEmpty ? eval.id : eval.name).font(HeronFont.title3).foregroundStyle(theme.ink)
+            if !eval.name.isEmpty {
+                Text(verbatim: eval.id).font(HeronFont.foot.monospaced()).foregroundStyle(theme.ink3).textSelection(.enabled)
+            }
             Text("passed \(eval.passed) · failed \(eval.failed) · errors \(eval.errors)")
                 .font(HeronFont.sub).foregroundStyle(theme.ink3)
             DebuggerEvalReplayView(store: store)
@@ -588,7 +593,9 @@ struct DebuggerEvalInspector: View {
             Picker("Baseline", selection: $store.baselineEvalId) {
                 Text("Choose a baseline").tag("")
                 ForEach(store.evals.filter { $0.id != eval.id }) { other in
-                    Text(other.name.isEmpty ? other.id : other.name).tag(other.id)
+                    Text(verbatim: other.comparisonLabel(in: store.evals))
+                        .accessibilityLabel(Text(verbatim: other.comparisonAccessibilityLabel))
+                        .tag(other.id)
                 }
             }
             Button("Diff") { Task { await store.loadEvalDiff() } }

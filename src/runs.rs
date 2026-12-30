@@ -86,9 +86,9 @@ fn save(store: &Store, rec: &RunRecord) -> Result<()> {
 }
 
 /// Open a running record. A second start leaves the one already there.
-pub fn begin(store: &Store, run_id: &str) -> Result<()> {
+pub fn begin(store: &Store, run_id: &str) -> Result<bool> {
     if load(store, run_id)?.is_some() {
-        return Ok(());
+        return Ok(false);
     }
     save(store, &RunRecord::new(run_id))?;
     let mut dropped = Vec::new();
@@ -104,7 +104,7 @@ pub fn begin(store: &Store, run_id: &str) -> Result<()> {
     for id in dropped {
         let _ = store.kv_delete(&rec_key(&id));
     }
-    Ok(())
+    Ok(true)
 }
 
 /// Fill in the conversation this run belongs to, once it is known. The title is the conversation's.

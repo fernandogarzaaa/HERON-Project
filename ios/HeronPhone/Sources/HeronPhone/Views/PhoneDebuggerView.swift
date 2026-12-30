@@ -176,7 +176,8 @@ private struct DebuggerLists: View {
                     PhoneEvalInspector(store: store, id: eval.id)
                 } label: {
                     VStack(alignment: .leading, spacing: 4) {
-                        Text(eval.name.isEmpty ? eval.id : eval.name).font(.headline)
+                        Text(verbatim: eval.comparisonLabel(in: store.evals)).font(.headline)
+                            .accessibilityLabel(Text(verbatim: eval.comparisonAccessibilityLabel))
                         Text("\(eval.passed) passed · \(eval.failed) failed · \(eval.errors) errors").foregroundStyle(Look.ink2)
                         Text(JobWords.moment(Double(eval.started))).foregroundStyle(Look.ink2)
                     }

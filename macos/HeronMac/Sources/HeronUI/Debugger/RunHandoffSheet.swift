@@ -23,7 +23,7 @@ struct RunHandoffSheet: View {
                 Button("Refresh") { Task { await refresh() } }.disabled(busy)
                 Button("Done") { dismiss() }.keyboardShortcut(.cancelAction).disabled(busy)
             }
-            Text("Reads checks on the linked pull request. Only the redacted preview can be saved. It keeps a short commit ID and counts, and leaves out names, notes and trace contents.")
+            Text("Reads checks on the linked pull request. Only the redacted preview can be saved. It keeps short commit IDs and counts, and leaves out names, notes and trace contents.")
                 .foregroundStyle(.secondary)
             if !redacted {
                 Group {

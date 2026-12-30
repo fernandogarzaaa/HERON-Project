@@ -314,7 +314,12 @@ public struct DebuggerEvalSummary: Codable, Equatable, Sendable, Identifiable {
     public var items: Int
 
     public func comparisonLabel(in evals: [Self]) -> String {
-        name.isEmpty ? id : name
+        guard !name.isEmpty else { return id }
+        var width = 8
+        while width < id.count && evals.contains(where: { $0.id != id && $0.id.suffix(width) == id.suffix(width) }) {
+            width += 1
+        }
+        return "\(id.suffix(width)) · \(name)"
     }
 
     public var comparisonAccessibilityLabel: String {

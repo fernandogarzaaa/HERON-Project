@@ -76,18 +76,20 @@ pub fn list(store: &Store) -> Result<Vec<Value>> {
     Ok(rows)
 }
 
-pub fn begin(store: &Store, rec: &RunTrace) -> Result<()> {
+pub fn begin(store: &Store, rec: &RunTrace) -> Result<bool> {
     use rusqlite::OptionalExtension;
     let mut active = store.active_traces.lock().unwrap_or_else(|e| e.into_inner());
     if active.contains(&rec.id) {
-        return Ok(());
+        return Ok(false);
     }
     let key = rec_key(&rec.id);
     let mut evicted = Vec::new();
-    store.with_conn(|db| {
+    let fresh = store.with_conn(|db| {
         let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
         let read = |key: &str| tx.query_row("SELECT v FROM kv WHERE k=?", [key], |r| r.get::<_, String>(0)).optional();
-        let encoded = if let Some(raw) = read(&key)? {
+        let previous = read(&key)?;
+        let fresh = previous.is_none();
+        let encoded = if let Some(raw) = previous {
             let mut trace = serde_json::from_str(&raw)?;
             resume(&mut trace, rec);
             serde_json::to_string(&trace)?
@@ -106,13 +108,13 @@ pub fn begin(store: &Store, rec: &RunTrace) -> Result<()> {
         Store::kv_set_in(&tx, &key, &encoded)?;
         Store::kv_set_in(&tx, INDEX, &serde_json::to_string(&ids)?)?;
         tx.commit()?;
-        Ok(())
+        Ok(fresh)
     })?;
     for id in evicted {
         active.remove(&id);
     }
     active.insert(rec.id.clone());
-    Ok(())
+    Ok(fresh)
 }
 
 pub fn finish(store: &Store, id: &str, change: impl FnOnce(&mut RunTrace)) -> Result<()> {

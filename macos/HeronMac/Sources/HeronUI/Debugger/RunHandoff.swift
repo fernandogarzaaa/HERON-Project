@@ -29,7 +29,8 @@ struct RunHandoff: Equatable {
 
     static func load(_ selected: DebuggerRunTrace, client: any CoreClientProtocol) async throws -> RunHandoff {
         let run = try DebuggerWire.run(await client.debugger(.run(selected.id)))
-        guard run.id == selected.id, run.sessionId == selected.sessionId else {
+        guard run.id == selected.id, run.sessionId == selected.sessionId, run.startedMs == selected.startedMs,
+              originalCommit(in: run) == originalCommit(in: selected) else {
             throw CoreError.failed("The selected run changed.")
         }
         guard !run.sessionId.isEmpty else {
@@ -97,6 +98,14 @@ struct RunHandoff: Equatable {
         return (completed, interrupted("llm_request"), interrupted("tool_call"))
     }
 
+    private static func originalCommit(in run: DebuggerRunTrace) -> String? {
+        guard let start = run.steps.first, start.seq == 0, start.kind == "run_started",
+              start.id == "\(run.id):start", start.startedMs == run.startedMs,
+              case .object(let input)? = start.input, case .string(let commit)? = input["original_commit"],
+              PullEvidence.validObject(commit) else { return nil }
+        return commit
+    }
+
     func note(expected: String, decisions: String, redacted: Bool) -> String {
         let required = Set(expected.split(whereSeparator: \.isNewline).map {
             $0.trimmingCharacters(in: .whitespaces)
@@ -105,30 +114,37 @@ struct RunHandoff: Equatable {
         if !redacted { lines.append("Selected run · \(run.id)") }
         let status = ["running", "done", "error", "cancelled"].first { $0 == run.status } ?? "unknown"
         lines.append("Run status · \(status)")
+        let original = Self.originalCommit(in: run)
         let local = repository?.localHead
         let pull = repository?.pull
         let diverged = local != nil && pull != nil && local != pull?.head
+        let differentRun = original != nil && pull != nil && original != pull?.head
         func display(_ sha: String) -> String { redacted ? String(sha.prefix(12)) : sha }
+        if let original {
+            lines.append("Original copy commit · " + display(original))
+        } else {
+            lines.append("The run's original commit was not recorded.")
+        }
         if let local { lines.append("Current copy commit · " + display(local)) }
         if let pull {
             if !redacted { lines.append("Pull request · \(pull.url)") }
             lines.append("Current pull request head · " + display(pull.head))
             if local == nil { lines.append("Local commit unavailable. Checks refer only to the pull request head.") }
             if diverged { lines.append("The commits differ. Pull request checks do not verify the copy.") }
+            if differentRun { lines.append("The pull request checks do not cover the run's original commit.") }
         } else {
             if local == nil { lines.append("Current commit unavailable.") }
             lines.append("No verified pull request evidence.")
         }
         if pull != nil { lines.append("Checks cover committed changes only. Local edits are unverified.") }
-        lines.append("The run's original commit was not recorded.")
-        let checks = diverged ? [] : (pull?.currentChecks ?? [])
+        let checks = diverged || differentRun ? [] : (pull?.currentChecks ?? [])
         for state in PullEvidence.Check.State.allCases {
             let names = checks.filter { $0.state == state }.map(\.name)
             if !names.isEmpty {
                 lines.append("\(state.rawValue.capitalized) · " + (redacted ? String(names.count) : names.joined(separator: ", ")))
             }
         }
-        if diverged || pull?.hasFullChecks != true {
+        if diverged || differentRun || pull?.hasFullChecks != true {
             lines.append("Suite evidence missing or incomplete. Passes are withheld.")
         }
         if required.isEmpty {
