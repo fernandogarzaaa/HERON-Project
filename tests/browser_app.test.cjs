@@ -2955,6 +2955,23 @@ test('Suggestion receipts show local check failures without model or billing pro
   assert.doesNotMatch(note, /subscription|connect a model|cost money|token use|send selected details|no new/i);
 });
 
+test('the source card distinguishes ongoing and incomplete folder scans from unavailable counts', async () => {
+  for (const [scan, indexed, expected] of [
+    ['reading', 23, /23 files indexed, 2 left out.*Scan in progress.*Folders and files/],
+    ['incomplete', 23, /23 files indexed, 2 left out.*Incomplete scan.*Folders and files/],
+    ['unavailable', null, /File count unavailable.*Folders and files/],
+  ]) {
+    const documents = { connected: true, folders: ['/Papers'], indexed, left_out: 2, scan };
+    const info = { about: {}, computer: {}, documents, calendar: {}, email: {} };
+    const { get, show, requests } = await openApp({ 'GET /sources': info, 'GET /awareness': { enabled: false } });
+    await show('onboarding');
+    const card = get('ob-sources').textContent;
+    assert.match(card, expected);
+    assert.doesNotMatch(card, /null files|0 files/);
+    assert.equal(requests().includes('POST /files/refresh'), false);
+  }
+});
+
 test('folder progress and incomplete coverage stay visible until the folder is removed', async () => {
   const info = { about: {}, computer: {}, documents: { connected: true, indexed: 23, folders: ['/Papers'] }, calendar: {}, email: {} };
   const papers = { path: '/Papers', name: 'Papers', files: 23, found: true, left_out: 2 };

@@ -30,6 +30,44 @@ async fn folders_are_picked_listed_and_removed() {
 }
 
 #[tokio::test]
+async fn source_card_uses_the_selected_index_during_scans_and_cleanup() {
+    let h = harness(scripted(vec![]), true, |_| {}).await;
+    let folder = papers(&h);
+    assert!(super::super::files::add_folder(&h.app, &folder).is_ok());
+    h.app.store.upsert_knowledge("documents", "old", "Old folder", "Old text", 1).unwrap();
+
+    let queued = h.json("GET", "/sources", Value::Null).await;
+    assert_eq!(queued["documents"]["indexed"], 0);
+    assert_eq!(queued["documents"]["scan"], "incomplete");
+
+    super::super::files::read_folders(&h.app).await.unwrap().unwrap();
+    h.app.store.clear_knowledge("documents").unwrap();
+    let ready = h.json("GET", "/sources", Value::Null).await;
+    assert_eq!(ready["documents"]["indexed"], 1);
+    assert_eq!(ready["documents"]["left_out"], 1);
+    assert_eq!(ready["documents"]["scan"], "complete");
+    assert!(!ready["documents"].to_string().contains("passwords.txt"));
+
+    h.app.update_config(crate::app::ConfigChange::edit(|cfg| cfg.sources.folders.clear())).unwrap();
+    let hidden = h.json("GET", "/sources", Value::Null).await;
+    assert_eq!(hidden["documents"]["connected"], false);
+    assert_eq!(hidden["documents"]["folders"], json!([]));
+    assert_eq!(hidden["documents"]["indexed"], 0);
+    assert_eq!(hidden["documents"]["left_out"], 0);
+}
+
+#[tokio::test]
+async fn source_card_reports_an_unavailable_index_without_creating_one() {
+    let h = harness(scripted(vec![]), true, |_| {}).await;
+    let folder = papers(&h);
+    h.app.update_config(crate::app::ConfigChange::edit(|cfg| cfg.sources.folders.push(folder.clone()))).unwrap();
+    let page = h.json("GET", "/sources", Value::Null).await;
+    assert_eq!(page["documents"]["scan"], "unavailable");
+    assert_eq!(page["documents"]["indexed"], Value::Null);
+    assert!(!crate::my_files::Index::is_there(&h.app.cfg().home));
+}
+
+#[tokio::test]
 async fn a_new_folder_waiting_for_its_first_scan_is_not_marked_complete() {
     let h = harness(scripted(vec![]), true, |_| {}).await;
     let folder = papers(&h);
