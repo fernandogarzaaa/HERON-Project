@@ -46,6 +46,23 @@ final class AwarenessClientTests: XCTestCase {
         } catch {}
     }
 
+    func testReflectionWritesOnlyTheReviewedChoiceAndRevision() async throws {
+        StubProtocol.reset { _ in .init() }
+        let endpoint = CoreEndpoint(port: 9, token: "fixture", backgroundOwner: true, version: "test")
+        let client: any CoreClientProtocol = CoreClient(endpoint: endpoint, session: StubProtocol.session())
+        for enabled in [true, false] {
+            try await client.setReflection(enabled, expectedRevision: "reviewed")
+            let request = try XCTUnwrap(StubProtocol.seen.last)
+            XCTAssertEqual(request.method, "POST")
+            XCTAssertEqual(request.path, "/api/awareness")
+            XCTAssertEqual(request.query, "evidence=true")
+            let body = try XCTUnwrap(request.body)
+            let sent = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(body.utf8)) as? NSDictionary)
+            XCTAssertEqual(sent, ["reflect": enabled, "expected_revision": "reviewed"] as NSDictionary)
+        }
+        XCTAssertEqual(StubProtocol.seen.count, 2)
+    }
+
     func testAwarenessKeepsLegacyEnabledButRejectsMissingOrContradictoryEvidence() throws {
         let legacy = try CoreWire.awarenessStatus(Data(#"{"enabled":true,"journal":[{"path":"private"}]}"#.utf8))
         XCTAssertTrue(legacy.enabled)

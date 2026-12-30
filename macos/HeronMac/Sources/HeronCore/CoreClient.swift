@@ -815,6 +815,11 @@ public final class CoreClient: CoreClientProtocol, Sendable {
         try await send("POST", "/awareness", query: Self.awarenessQuery, body: body)
     }
 
+    public func setReflection(_ enabled: Bool, expectedRevision: String) async throws {
+        try await send("POST", "/awareness", query: Self.awarenessQuery,
+                       body: ["reflect": enabled, "expected_revision": expectedRevision])
+    }
+
     public func clearAwareness() async throws {
         try CoreWire.verifyAwarenessClear(try await send("DELETE", "/awareness"))
     }

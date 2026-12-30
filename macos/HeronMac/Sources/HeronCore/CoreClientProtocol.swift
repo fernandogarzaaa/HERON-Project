@@ -205,6 +205,7 @@ public protocol CoreClientProtocol: Sendable {
     // POST /api/awareness
     func awarenessStatus() async throws -> AwarenessStatus
     func clearAwareness() async throws
+    func setReflection(_ enabled: Bool, expectedRevision: String) async throws
     func setAwareness(_ enabled: Bool, expectedRevision: String?) async throws
     /// What Heron watches on this Mac.
     func watching() async throws -> WatchSettings                            // GET /api/observe

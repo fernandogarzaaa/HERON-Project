@@ -1029,20 +1029,76 @@ public final class SettingsStore {
         }
     }
 
+    struct AwarenessEdit {
+        enum Setting { case awareness, reflection }
+
+        let setting: Setting
+        let enabled: Bool
+        fileprivate let snapshot: AwarenessStatus
+        fileprivate let endpoint: CoreEndpoint
+
+        var requiresConsent: Bool {
+            enabled && (setting == .reflection || snapshot.evidence?.reflectionEnabled == true)
+        }
+    }
+
+    var canReviewReflection: Bool {
+        awarenessStatus?.evidence != nil && awarenessStatus?.settingsRevision?.isEmpty == false
+    }
+
+    func awarenessEdit(_ setting: AwarenessEdit.Setting, to enabled: Bool, reviewing snapshot: AwarenessStatus) -> AwarenessEdit? {
+        guard !awarenessBusy, !awarenessIsStale(at: Date()), snapshot == awarenessStatus,
+              let endpoint = awarenessEndpoint else { return nil }
+        switch setting {
+        case .awareness:
+            guard enabled != snapshot.enabled, !enabled || canReviewReflection else { return nil }
+        case .reflection:
+            guard canReviewReflection, enabled != snapshot.evidence?.reflectionEnabled,
+                  !enabled || snapshot.enabled else { return nil }
+        }
+        return AwarenessEdit(setting: setting, enabled: enabled, snapshot: snapshot, endpoint: endpoint)
+    }
+
     public func setAwareness(_ enabled: Bool) async {
-        guard !awarenessBusy, awarenessIssue == nil, awarenessStatus == nil || !awarenessIsStale(at: Date()) else { return }
+        if awarenessStatus == nil && awarenessIssue == nil { await refreshAwareness() }
+        guard let status = awarenessStatus, let edit = awarenessEdit(.awareness, to: enabled, reviewing: status) else { return }
+        await saveAwareness(edit)
+    }
+
+    func saveAwareness(_ edit: AwarenessEdit, sharingConfirmed: Bool = false) async {
+        guard !awarenessBusy, !edit.requiresConsent || sharingConfirmed else { return }
+        guard !awarenessIsStale(at: Date()), awarenessEndpoint == edit.endpoint, awarenessStatus == edit.snapshot else {
+            awarenessIssue = "Awareness changed. Refresh and review the current settings."
+            return
+        }
         awarenessBusy = true
         awarenessCleared = false
         defer { awarenessBusy = false }
+        let revision = edit.snapshot.settingsRevision
+        let issue = "Heron couldn't verify this change. Refresh Awareness and review both switches before trying again."
         do {
-            try await client.setAwareness(enabled, expectedRevision: awarenessStatus?.settingsRevision)
+            switch edit.setting {
+            case .awareness:
+                try await client.setAwareness(edit.enabled, expectedRevision: revision)
+            case .reflection:
+                guard let revision else { return }
+                try await client.setReflection(edit.enabled, expectedRevision: revision)
+            }
+            guard client.endpoint == edit.endpoint else {
+                awarenessIssue = "The core changed. Refresh Awareness."
+                return
+            }
             await readAwareness()
-            guard !awarenessIsStale(at: Date()), awarenessStatus?.enabled == enabled else {
-                awarenessIssue = "Heron couldn't verify the Awareness setting. Refresh before trying again."
+            let enabled = edit.setting == .awareness ? edit.enabled : edit.snapshot.enabled
+            let reflection = edit.setting == .reflection ? edit.enabled : edit.snapshot.evidence?.reflectionEnabled
+            guard !awarenessIsStale(at: Date()), awarenessEndpoint == edit.endpoint,
+                  revision == nil || awarenessStatus?.settingsRevision?.isEmpty == false,
+                  awarenessStatus?.enabled == enabled, awarenessStatus?.evidence?.reflectionEnabled == reflection else {
+                awarenessIssue = issue
                 return
             }
         } catch {
-            awarenessIssue = "Heron couldn't verify the Awareness setting. Refresh before trying again."
+            awarenessIssue = issue
         }
     }
 

@@ -86,6 +86,48 @@ final class OffersTests: XCTestCase {
         XCTAssertTrue(saved.isOn)
     }
 
+    func testAwarenessRefreshReflectsOffersTurnedOffInAnotherWindow() async throws {
+        let initial = try CoreWire.proactivity(Data(#"""
+        {"proactive":"suggest","sources":["calendar","sessions"],"sessions_enabled":true,"settings_revision":"old",
+         "cards_last_pass":{"ts":92,"status":"held_subscription","settings_revision":"old"},
+         "sessions_last_pass":{"ts":81,"status":"suggestions_created","settings_revision":"old"}}
+        """#.utf8))
+        let (model, client) = await makeModel([], settings: initial)
+        await model.settings.refreshAwareness()
+        XCTAssertTrue(model.offers.needsSubscriptionConsent)
+        XCTAssertTrue(try XCTUnwrap(model.offerSourceSummary).contains("Local session check"))
+
+        let second = OffersStore(client: client)
+        await second.load()
+        await second.setOn(false)
+        XCTAssertFalse(second.isOn)
+        await model.settings.refreshAwareness()
+
+        XCTAssertFalse(model.offers.isOn)
+        XCTAssertEqual(model.offers.settings?.sources, [.calendar, .sessions])
+        XCTAssertEqual(model.offers.settings?.selectedSources, [])
+        XCTAssertFalse(model.offers.needsSubscriptionConsent)
+        XCTAssertNil(model.offers.statusLine)
+        XCTAssertNil(model.offers.settings?.lastSessionCheck)
+        XCTAssertTrue(try XCTUnwrap(model.offerSourceSummary).contains("Suggestions are off"))
+    }
+
+    func testAwarenessRefreshUsesTheNewSourcesAndTheirOwnCheck() async throws {
+        let old = try CoreWire.proactivity(Data(#"{"proactive":"suggest","sources":["mail"],"settings_revision":"old"}"#.utf8))
+        let (model, client) = await makeModel([], settings: old)
+        await model.settings.refreshAwareness()
+        let replacement = try CoreWire.proactivity(Data(#"""
+        {"proactive":"suggest","sources":["tasks"],"settings_revision":"new",
+         "cards_last_pass":{"ts":120,"status":"suggestions_created","settings_revision":"new"}}
+        """#.utf8))
+        client.seedOffers([], settings: replacement)
+        await model.settings.refreshAwareness()
+        XCTAssertEqual(model.offers.settings?.selectedSources, [.tasks])
+        XCTAssertTrue(try XCTUnwrap(model.offerSourceSummary).contains("Open tasks"))
+        XCTAssertEqual(model.offers.settings?.lastCheck, Date(timeIntervalSince1970: 120))
+        XCTAssertNil(model.offers.error)
+    }
+
     func testAStaleWindowCannotRestoreTheFinalSourceAfterRemoval() async throws {
         let initial = try CoreWire.proactivity(Data(#"{"proactive":"suggest","sources":["calendar"],"settings_revision":"first"}"#.utf8))
         let (model, client) = await makeModel([], settings: initial)

@@ -1496,12 +1496,31 @@ public final class PreviewCoreClient: CoreClientProtocol, @unchecked Sendable {
     public func setSwitchAccounts(_ on: Bool) async throws { with { $0.switchAccounts = on } }
     public func setCLIModel(_ model: String) async throws { with { $0.cliModel = model } }
     public func awarenessStatus() async throws -> AwarenessStatus {
-        with { AwarenessStatus(enabled: $0.awareness, settingsRevision: $0.proactivity.settingsRevision, evidence: nil) }
+        try with { d in
+            let json = #"""
+            {"as_of":\#(Int(Date().timeIntervalSince1970)),"paused":false,"background_owner":true,"background_eligible":\#(d.awareness),
+             "files":{"count":0,"last_at":null},"chats":{"count":0,"last_at":null},
+             "scan":{"result":"never","attempted_at":null,"recorded":null},
+             "reflection_enabled":\#(d.reflection),"reflection_attempted_at":null,
+             "pending_memories":{"count":0,"last_at":null},"confirmed_memories":0}
+            """#
+            let evidence = try CoreWire.decode(AwarenessStatus.Evidence.self, Data(json.utf8))
+            return AwarenessStatus(enabled: d.awareness, settingsRevision: d.proactivity.settingsRevision ?? "preview", evidence: evidence)
+        }
     }
     public func clearAwareness() async throws { throw CoreError.notFound }
+    public func setReflection(_ enabled: Bool, expectedRevision: String) async throws {
+        try with { d in
+            guard (d.proactivity.settingsRevision ?? "preview") == expectedRevision else {
+                throw CoreError.failed("Awareness changed. Refresh and try again.")
+            }
+            d.reflection = enabled
+            d.proactivity.settingsRevision = UUID().uuidString
+        }
+    }
     public func setAwareness(_ enabled: Bool, expectedRevision: String? = nil) async throws {
         try with { d in
-            if let expectedRevision, d.proactivity.settingsRevision != expectedRevision {
+            if let expectedRevision, (d.proactivity.settingsRevision ?? "preview") != expectedRevision {
                 throw CoreError.failed("Awareness changed. Refresh and try again.")
             }
             d.awareness = enabled

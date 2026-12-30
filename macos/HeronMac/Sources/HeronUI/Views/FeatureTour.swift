@@ -273,7 +273,7 @@ struct FeatureTour {
             return TourPage(
                 heading: "Get offers of work to review",
                 choice: "In Connections, choose a source to start suggestions. Use Bring me tasks to approve to pause or resume them. AI sessions also need session discovery.",
-                boundary: "Your model may charge for checks before approval. Awareness tracks folder and chat activity separately. Turning it on can resume Reflection if enabled.",
+                boundary: "Work checks can cost money before you approve a task. Awareness tracks folder and chat activity separately. “Suggest memories from activity” can send file names to your model and use paid tokens.",
                 readings: [
                     TourReading("Bring me tasks to approve", enabled: offers?.isOn),
                     TourReading("Awareness", enabled: flag(.awareness))

@@ -236,6 +236,7 @@ struct PreviewData {
     /// Every `saveAPIKeyModel` call with the key left out, only whether one was sent (a test hook).
     var apiKeyModelSaves: [PreviewAPIKeySave] = []
     var awareness = true
+    var reflection = false
     var proactivity = ProactivitySettings()
     var watching = WatchSettings()
     var watchChangeFailure: CoreError?

@@ -255,13 +255,19 @@ public final class ManagedCoreClient: CoreClientProtocol, @unchecked Sendable {
     }
     public func removeAPIKey() async throws { try await current().removeAPIKey() }
     public func awarenessStatus() async throws -> AwarenessStatus { try await current().awarenessStatus() }
-    public func clearAwareness() async throws {
+    private func awarenessWriter() async throws -> CoreClient {
         let before = endpoint
         let active = try await current()
         guard active.endpoint == before else { throw CoreError.failed("The core changed. Refresh Awareness.") }
-        try await active.clearAwareness()
+        return active
     }
-    public func setAwareness(_ enabled: Bool, expectedRevision: String? = nil) async throws { try await current().setAwareness(enabled, expectedRevision: expectedRevision) }
+    public func clearAwareness() async throws { try await awarenessWriter().clearAwareness() }
+    public func setAwareness(_ enabled: Bool, expectedRevision: String? = nil) async throws {
+        try await awarenessWriter().setAwareness(enabled, expectedRevision: expectedRevision)
+    }
+    public func setReflection(_ enabled: Bool, expectedRevision: String) async throws {
+        try await awarenessWriter().setReflection(enabled, expectedRevision: expectedRevision)
+    }
     public func watching() async throws -> WatchSettings { try await current().watching() }
     public func setWatching(_ change: WatchChange) async throws -> WatchSettings { try await current().setWatching(change) }
     public func forgetWatched() async throws -> WatchSettings { try await current().forgetWatched() }

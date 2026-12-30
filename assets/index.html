@@ -952,7 +952,7 @@ td,.meta,.note,#hint,.usage{font-variant-numeric:tabular-nums}
     <div class="choices">
       <label><input type="checkbox" id="aw-pause" disabled><div><b>Pause background work</b><span>Pause reminders, watches, suggestions and background checks. Switch this off to resume them.</span></div></label>
       <label><input type="checkbox" id="aw-on" disabled><div><b>Notice changes in my working folder and chat activity</b><span id="aw-ws"></span></div></label>
-      <label><input type="checkbox" id="aw-reflect" disabled><div><b>Suggest memories from activity</b><span>When Awareness is on, your AI model can receive activity details such as file names to suggest patterns. This can use paid tokens.</span></div></label>
+      <label><input type="checkbox" id="aw-reflect" disabled><div><b>Suggest memories from activity</b><span>Your AI model can use file and folder names, your Git branch and earlier Awareness memories. This can use paid tokens. Review suggestions in Memory.</span></div></label>
     </div>
     <h3>Work suggestions</h3>
     <p id="aw-mode-info" class="note">Choose sources, then select Suggest work. Turning off every source stops suggestions.</p>
@@ -3337,7 +3337,8 @@ function renderAwareness(a, message = '') {
     const field = $('#' + id);
     field.indeterminate = typeof value !== 'boolean';
     field.checked = value === true;
-    field.disabled = field.indeterminate || (id === 'aw-reflect' && !a.enabled && !field.checked);
+    field.disabled = field.indeterminate || (id === 'aw-reflect' && !a.enabled && !field.checked) ||
+      (id === 'aw-on' && !a.enabled && typeof a.reflect !== 'boolean');
   }
   $('#aw-clear').disabled = !e;
   $('#aw-status').textContent = message + (e ? 'Updated ' + fmtTime(e.as_of) : 'Activity details unavailable.');
@@ -3377,7 +3378,7 @@ async function loadAwareness(change) {
       if (saved?.paused !== change.paused) throw new Error('Unconfirmed pause');
       await refreshState();
     } else if (change) {
-      if (change.enabled || 'sources' in change || (change.proactive && change.proactive !== 'off')) {
+      if (change.enabled || change.reflect || 'sources' in change || (change.proactive && change.proactive !== 'off')) {
         const current = await api('/awareness');
         if (!sameAwarenessChoice(awReport, current)) {
           renderAwareness(current);
@@ -3411,19 +3412,31 @@ async function loadAwareness(change) {
 }
 
 $('#aw-refresh').onclick = () => loadAwareness();
-$('#aw-pause').onchange = e => loadAwareness({ paused: e.target.checked });
+function confirmReflection(field) {
+  if (confirm('Share file and folder names, your Git branch and previous Awareness memories with your AI model? This can use paid tokens. Review suggestions in Memory.')) return true;
+  field.checked = !field.checked;
+  return false;
+}
+$('#aw-pause').onchange = e => {
+  if (!awReport || e.target.disabled) return;
+  const paused = e.target.checked;
+  if (!paused && awReport.enabled && awReport.reflect && !confirmReflection(e.target)) return;
+  return loadAwareness({ paused });
+};
 $('#aw-on').onchange = e => {
   if (!awReport || e.target.disabled) return;
   const enabled = e.target.checked;
-  if (enabled && awReport.reflect && !confirm('Memory suggestions are on. Resume sharing activity details such as file names with your AI model?')) {
-    e.target.checked = false;
-    return;
-  }
+  if (enabled && awReport.reflect && !confirmReflection(e.target)) return;
   const change = { enabled };
   if (enabled && !awReport.sources?.length && awReport.proactive !== 'off') change.proactive = 'off';
   return loadAwareness(change);
 };
-$('#aw-reflect').onchange = e => loadAwareness({ reflect: e.target.checked });
+$('#aw-reflect').onchange = e => {
+  if (!awReport || e.target.disabled) return;
+  const reflect = e.target.checked;
+  if (reflect && !confirmReflection(e.target)) return;
+  return loadAwareness({ reflect });
+};
 $('#aw-clear').onclick = () => {
   if (confirm('Clear saved file and chat activity, plus all memories that came from it, including confirmed memories? This keeps your settings, files, chats and other memories.')) {
     return loadAwareness({ clear: true });
