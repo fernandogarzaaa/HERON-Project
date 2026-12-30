@@ -307,6 +307,29 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn mail_delivery_skips_retries_until_they_are_due() {
+        let store = Store::in_memory().unwrap();
+        let mut clock = crate::brief::Clock::local_now();
+        let agent = crate::config::AgentConfig { watch_urgent_mail: true, ..Default::default() };
+        let model = Fake { answer: Err("busy".into()), available: true, seen: Mutex::new(vec![]) };
+        for n in 1..=10 {
+            let id = format!("waiting{n}");
+            store.upsert_knowledge("email", &id, "Status", "Hello", clock.now - n).unwrap();
+            let fp = crate::alerts::fingerprint("email", &id);
+            assert!(!triage(&store, &model, &mail(&fp, true, false, Some(true)), None, clock.now).await);
+        }
+        store.upsert_knowledge("email", "older", "Signature", "Hi", clock.now - 60).unwrap();
+        let candidates = |at| crate::brief::mail_to_triage(&store, &agent, at).into_iter().map(|m| m.reference).collect::<Vec<_>>();
+        clock.now += 59;
+        assert_eq!(candidates(&clock), ["older"]);
+        clock.now += 1;
+        let due = candidates(&clock);
+        assert_eq!(due.len(), 10);
+        assert_eq!(due[0], "waiting1");
+        assert_eq!(due[9], "waiting10");
+    }
+
+    #[tokio::test]
     async fn triage_runs_once_per_mail() {
         let store = Store::in_memory().unwrap();
         let model = Fake::says("URGENT");

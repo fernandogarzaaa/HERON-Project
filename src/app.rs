@@ -4099,6 +4099,131 @@ mod tests {
         crate::link::triage::decided(&app.store, &crate::alerts::fingerprint("email", "m1"))
     }
 
+    fn spoken_mail(app: &App) -> Vec<String> {
+        use futures_util::FutureExt;
+        let mut events = app.events.subscribe(Some(0));
+        let mut spoken = Vec::new();
+        while let Some(Some(item)) = events.next().now_or_never() {
+            let crate::events::Item::Event(event) = item else { panic!("Lost the alert history") };
+            if event.kind() == "speak" && event.json["kind"] == "urgent" {
+                spoken.push(event.json["text"].as_str().unwrap().to_owned());
+            }
+        }
+        spoken
+    }
+
+    async fn delayed_mail(change: impl FnOnce(&App)) -> Vec<String> {
+        #[derive(Default)]
+        struct HeldLabel {
+            requested: tokio::sync::Notify,
+            release: tokio::sync::Notify,
+        }
+        #[async_trait::async_trait]
+        impl Llm for HeldLabel {
+            async fn chat(&self, _req: crate::llm::ChatRequest, _on_delta: crate::llm::DeltaFn<'_>) -> Result<crate::llm::ChatResponse> {
+                self.requested.notify_one();
+                self.release.notified().await;
+                Ok(crate::llm::ChatResponse { message: Message::assistant("URGENT"), usage: Default::default(), model: "held-label".into() })
+            }
+        }
+
+        let dir = tempfile::tempdir().unwrap();
+        let mut cfg = Config { home: dir.path().join("home"), ..Default::default() };
+        cfg.agent.auto_memory = false;
+        cfg.agent.agent_link = true;
+        cfg.agent.watch_urgent_mail = true;
+        let label = Arc::new(HeldLabel::default());
+        let app = App::assemble(cfg, dir.path().join("ws"), Store::in_memory().unwrap(), label.clone()).await.unwrap();
+        crate::risk_notice::accept_current(&app.store).unwrap();
+        let clock = morning((crate::brief::Clock::local_now().minutes + 720) % 1440);
+        app.store.upsert_knowledge("email", "m1", "Contract signed", "From: Dana <dana@example.com>\n\nhi", clock.now - 60).unwrap();
+        app.store.set_mail_auth("email", "m1", Some("dana@example.com"), Some(true)).unwrap();
+        let now = crate::link::clock::now_ms();
+        app.link.presence.record(crate::link::Presence { faces: 1, owner: true, received_ms: now }, now);
+        let pending = app.speak_first_tick(&clock);
+        tokio::pin!(pending);
+        tokio::select! {
+            _ = label.requested.notified() => {}
+            _ = &mut pending => panic!("No mail was classified"),
+        }
+        change(&app);
+        label.release.notify_one();
+        pending.await;
+        assert!(mail_decided(&app));
+        spoken_mail(&app)
+    }
+
+    #[tokio::test]
+    async fn mail_delivery_omits_details_if_someone_joins_during_triage() {
+        let spoken = delayed_mail(|app| {
+            let now = crate::link::clock::now_ms();
+            app.link.presence.record(crate::link::Presence { faces: 2, owner: true, received_ms: now }, now);
+        }).await;
+        assert_eq!(spoken, ["You have an urgent email."]);
+    }
+
+    #[tokio::test]
+    async fn mail_delivery_stops_if_the_room_empties_during_triage() {
+        let spoken = delayed_mail(|app| {
+            app.link.presence.record(crate::link::Presence::absent(), crate::link::clock::now_ms());
+        }).await;
+        assert!(spoken.is_empty());
+    }
+
+    #[tokio::test]
+    async fn mail_delivery_requires_a_fresh_observation_after_triage() {
+        let spoken = delayed_mail(|app| {
+            let now = crate::link::clock::now_ms();
+            let received_ms = now - crate::link::presence::STALE_MS - 1;
+            app.link.presence.record(crate::link::Presence { faces: 1, owner: true, received_ms }, now);
+        }).await;
+        assert!(spoken.is_empty());
+    }
+
+    #[tokio::test]
+    async fn mail_delivery_respects_watch_changes_during_triage() {
+        assert!(delayed_mail(|app| set_agent(app, |agent| agent.watch_urgent_mail = false)).await.is_empty());
+    }
+
+    #[tokio::test]
+    async fn mail_delivery_uses_local_time_when_the_label_arrives() {
+        let spoken = delayed_mail(|app| {
+            let hour = crate::brief::Clock::local_now().minutes / 60;
+            set_agent(app, |agent| agent.quiet_hours = format!("{:02}:00-{:02}:00", (hour + 21) % 24, (hour + 3) % 24));
+        }).await;
+        assert!(spoken.is_empty());
+    }
+
+    #[tokio::test]
+    async fn mail_delivery_respects_pause_and_still_speaks_to_the_owner() {
+        assert!(delayed_mail(|app| app.link.set_paused(true)).await.is_empty());
+        assert_eq!(delayed_mail(|_| {}).await, ["You have an urgent email. From Dana: Contract signed."]);
+    }
+
+    #[tokio::test]
+    async fn mail_delivery_reaches_the_eleventh_message_and_keeps_an_unspoken_positive() {
+        let dir = tempfile::tempdir().unwrap();
+        let (app, llm, clock) = triage_ready(dir.path(), true).await;
+        app.record_presence_at(&faces(0), crate::link::clock::now_ms(), &clock);
+        for n in 1..=10 {
+            let id = format!("routine{n}");
+            app.store.upsert_knowledge("email", &id, "Status", "From: Dana <dana@example.com>\n\nhi", clock.now - n).unwrap();
+            app.store.set_mail_auth("email", &id, Some("dana@example.com"), Some(true)).unwrap();
+            llm.responses.lock().unwrap().push_front(Message::assistant("NOT_URGENT"));
+        }
+        for tick in 1..=11 {
+            app.speak_first_tick(&clock).await;
+            assert_eq!(llm.requests.lock().unwrap().len(), tick, "one new decision per tick");
+        }
+        assert!(llm.requests.lock().unwrap()[10].messages[1].text().contains("Contract signed"));
+        assert!(spoken_mail(&app).is_empty());
+        app.record_presence_at(&faces(1), crate::link::clock::now_ms(), &clock);
+        app.speak_first_tick(&clock).await;
+        app.speak_first_tick(&clock).await;
+        assert_eq!(spoken_mail(&app), ["You have an urgent email."]);
+        assert_eq!(llm.requests.lock().unwrap().len(), 11);
+    }
+
     #[tokio::test]
     async fn speaking_first_waits_while_paused_or_before_the_risk_notice() {
         // Control: with nothing in the way, the mail reaches the model and is decided.
