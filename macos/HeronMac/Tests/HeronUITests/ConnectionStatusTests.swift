@@ -97,8 +97,8 @@ final class ConnectionStatusTests: XCTestCase {
         """#
         for (id, flag) in [("email", "imap_connected"), ("calendar", "ics_connected")] {
             let legacy = #"{"\#(id)":{"\#(flag)":true},"documents":{"connected":true}}"#
-            let clear = #"{"\#(id)":{"\#(flag)":true},"oauth":{"listed":false}}"#
-            let listed = #"{"\#(id)":{"\#(flag)":true},"oauth":{"listed":true}}"#
+            let clear = #"{"\#(id)":{"\#(flag)":true},"oauth_accounts_listed":false}"#
+            let listed = #"{"\#(id)":{"\#(flag)":true},"oauth_accounts_listed":true}"#
             await reload(store, sources: clear)
             let removable = try render(id, in: store)
             store.askToDisconnect(id)
@@ -125,7 +125,7 @@ final class ConnectionStatusTests: XCTestCase {
             XCTAssertEqual(store.pendingDisconnect?.id, "documents")
             store.cancelDisconnect()
 
-            await reload(store, sources: #"{"\#(id)":{"\#(flag)":true},"oauth":{"listed":0}}"#)
+            await reload(store, sources: #"{"\#(id)":{"\#(flag)":true},"oauth_accounts_listed":0}"#)
             store.askToDisconnect(id)
             XCTAssertNil(store.pendingDisconnect)
             await reload(store, sources: clear, accounts: OAuthStatusReplies.connected)
@@ -140,7 +140,7 @@ final class ConnectionStatusTests: XCTestCase {
 
     func testLosingStatusDismissesTheOpenDisconnectUntilRetryConfirmsItAgain() async {
         let store = makeStore()
-        let connected = #"{"email":{"imap_connected":true},"oauth":{"listed":false}}"#
+        let connected = #"{"email":{"imap_connected":true},"oauth_accounts_listed":false}"#
         await reload(store, sources: connected)
         store.askToDisconnect("email")
         XCTAssertEqual(store.pendingDisconnect?.id, "email")
@@ -169,7 +169,7 @@ final class ConnectionStatusTests: XCTestCase {
                 store.cancelDisconnect()
             }
             for reported in [false, true] {
-                await reload(store, sources: #"{"\#(id)":{"connected":\#(!reported),"\#(field)":\#(reported)},"oauth":{"listed":false}}"#)
+                await reload(store, sources: #"{"\#(id)":{"connected":\#(!reported),"\#(field)":\#(reported)},"oauth_accounts_listed":false}"#)
                 XCTAssertGreaterThan(Snapshot.difference(unavailable, try render(id, in: store)).ratio, 0, id)
                 store.askToDisconnect(id)
                 XCTAssertEqual(store.pendingDisconnect?.id, reported ? id : nil)

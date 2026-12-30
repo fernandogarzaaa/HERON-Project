@@ -376,6 +376,16 @@ extension ScreenStoreTests {
 
         // A source row still goes to `disconnectSource`, not to an account route.
         store.askToDisconnect("email")
+        XCTAssertNil(store.pendingDisconnect, "The server keeps the mailbox while another provider account is listed")
+        await store.confirmDisconnect()
+        XCTAssertEqual(store.accounts(.google), [personal])
+        XCTAssertEqual(client.oauthDisconnects.count, 1)
+        XCTAssertEqual(store.settings?.connections.first { $0.id == "email" }?.connected, true)
+
+        client.seedOAuthAccounts(.google, [])
+        await store.reloadConnections()
+        XCTAssertTrue(store.accounts(.google).isEmpty)
+        store.askToDisconnect("email")
         guard case .source(let row)? = store.pendingDisconnect else { return XCTFail("a source row asked to disconnect") }
         XCTAssertEqual(row.id, "email")
         await store.confirmDisconnect()

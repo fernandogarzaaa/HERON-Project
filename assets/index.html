@@ -3029,7 +3029,7 @@ function sourceCard(name, st, info) {
     if (learn.disabled) learn.title = 'Connect an AI model first';
     row.append(learn);
   }
-  if (on && (!account || (!provider && info.oauth?.listed === false))) { const off = el('button', 'btn quiet', 'Disconnect and forget'); off.type = 'button'; off.onclick = () => { if (confirm(name === 'documents' ? `Disconnect Your files and forget the index and facts learned from selected folders? ${folderSearchNote}` : `Disconnect ${def.title.toLowerCase()} and forget everything Heron indexed and learned from it?`)) busy(off, 'Removing…', async () => { await api('/sources/' + name, { method: 'DELETE' }); return null; }); }; row.append(off); }
+  if (on && (!account || (!provider && info.oauth_accounts_listed === false))) { const off = el('button', 'btn quiet', 'Disconnect and forget'); off.type = 'button'; off.onclick = () => { if (confirm(name === 'documents' ? `Disconnect Your files and forget the index and facts learned from selected folders? ${folderSearchNote}` : `Disconnect ${def.title.toLowerCase()} and forget everything Heron indexed and learned from it?`)) busy(off, 'Removing…', async () => { await api('/sources/' + name, { method: 'DELETE' }); return null; }); }; row.append(off); }
   form.append(row); c.append(form);
   if (name === 'documents' && !on) c.append(namedLine('small', 'Adding a folder sends nothing anywhere. When you ask about your files, the passages ', ' uses go to your AI model.'));
   if (canLearn && account) {
@@ -3151,9 +3151,9 @@ async function loadOnboarding() {
   const providers = [info.oauth?.google === true && 'Google', info.oauth?.microsoft === true && 'Microsoft'].filter(Boolean);
   if (providers.length) {
     box.append(el('p', 'note', providers.join(' and ') + ' connected separately. Manage these accounts in Settings › Connections on your Mac. While a provider account is listed, Heron cannot remove an app password mailbox or calendar link here.'));
-  } else if (info.oauth?.listed === true) {
+  } else if (info.oauth_accounts_listed === true) {
     box.append(el('p', 'note', 'A signed out Google or Microsoft account is still listed. Check Settings › Connections on your Mac before removing a mailbox or calendar link.'));
-  } else if (info.oauth?.listed !== false && (info.calendar?.ics_connected || info.email?.imap_connected)) {
+  } else if (info.oauth_accounts_listed !== false && (info.calendar?.ics_connected || info.email?.imap_connected)) {
     box.append(el('p', 'note', 'Check Google and Microsoft account status before removing a mailbox or calendar link.'),
       button('Retry', true, loadOnboarding));
   }
