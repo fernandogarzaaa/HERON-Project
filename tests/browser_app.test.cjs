@@ -1128,6 +1128,54 @@ test('chat attachments stay with the composer that selected them', async () => {
   assert.deepEqual(sent('POST /chat')[0].attachments.map(item => item.name), ['here.txt']);
 });
 
+for (const mode of ['copy', 'work']) {
+  test('chat setup does not redirect a delayed ' + mode + ' to another conversation', async () => {
+    let finish;
+    const pending = () => new Promise(resolve => { finish = resolve; });
+    const { get, sent } = await openApp({
+      'GET /sessions': chatList, 'GET /sessions/A': transcript('Selected'),
+      'GET /agents/heron/work': { harnesses: [{ id: 'local', name: 'Local' }] },
+      'POST /sessions': pending, 'POST /copies': pending,
+      'POST /sessions/setup/work': {}, 'POST /sessions/A/work': {}, 'POST /chat': { error: 'Offline' },
+    });
+    if (mode === 'copy') {
+      const choice = get('thread').querySelector('.owncopy').querySelector('input');
+      choice.checked = true;
+      choice.onchange();
+    } else {
+      await get('work').onclick();
+      await get('sheet-in').querySelector('form').onsubmit(submit);
+    }
+    get('input').value = 'Start in a fresh session';
+    get('send').onsubmit(submit);
+    assert.equal(typeof finish, 'function');
+    await get('sessions').button('Chat A').onclick();
+    get('input').value = 'Newer draft';
+    finish({ id: 'setup', session_id: 'setup', title: 'Fresh' });
+    await settle();
+    assert.deepEqual(sent('POST /sessions/A/work'), []);
+    assert.deepEqual(sent('POST /chat'), []);
+    assert.equal(get('title').textContent, 'Selected');
+    assert.equal(get('input').value, 'Newer draft');
+  });
+}
+
+test('chat setup ignores copy errors after a new conversation starts', async () => {
+  let finish;
+  const { get } = await openApp({ 'POST /copies': () => new Promise(resolve => { finish = resolve; }) });
+  const choice = get('thread').querySelector('.owncopy').querySelector('input');
+  choice.checked = true;
+  choice.onchange();
+  get('input').value = 'Old request';
+  get('send').onsubmit(submit);
+  get('new').onclick();
+  get('input').value = 'New request';
+  finish({ error: 'Old copy failed' });
+  await settle();
+  assert.equal(get('input').value, 'New request');
+  assert.doesNotMatch(get('hint').textContent, /Old copy failed/);
+});
+
 test('opening a file citation checks the saved session and never flashes the cached quote', async () => {
   const source = { number: 1, mark: 7, name: 'terms.txt', place: 'line 1', quote: 'Old amount', path: 'private/terms.txt' };
   let answer;
