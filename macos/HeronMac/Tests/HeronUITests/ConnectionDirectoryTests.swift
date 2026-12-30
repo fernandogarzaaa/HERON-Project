@@ -4,6 +4,25 @@ import XCTest
 
 @MainActor
 final class ConnectionDirectoryTests: XCTestCase {
+    func testDirectoryEditsRefreshSavedConnectionsEvenIfTheMainSearchHidesThem() async throws {
+        let client = PreviewCoreClient()
+        let owner = PluginsStore(client: client, open: { _ in XCTFail("Unexpected sign-in"); return false })
+        await owner.load()
+        owner.search = "unrelated"
+        let directory = owner.connectionsDirectory()
+        await directory.load()
+        await directory.openApp("notion")
+        let notion = try XCTUnwrap(owner.apps.first { $0.id == "notion" })
+        await directory.setLookups("notion", !notion.lookups)
+        XCTAssertEqual(owner.apps.first { $0.id == "notion" }?.lookups, !notion.lookups)
+        XCTAssertTrue(owner.connected.isEmpty)
+        XCTAssertEqual(owner.search, "unrelated")
+        await directory.disconnect("notion")
+        XCTAssertFalse(owner.apps.contains { $0.id == "notion" && $0.isAdded })
+        XCTAssertNil(owner.step)
+        XCTAssertEqual(client.pluginsRequests.filter { $0 == .appLookups("notion", !notion.lookups) }.count, 1)
+    }
+
     func testConnectionsCatalogOnlyReadsTheAppListAndRespectsLockAndConsent() async throws {
         let client = PreviewCoreClient(), opener = URLOpener()
         let main = PluginsStore(client: client, open: { opener.open($0) })

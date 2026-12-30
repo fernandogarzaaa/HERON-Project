@@ -1163,6 +1163,22 @@ fn history_search_disabled_or_blank_does_not_open_the_directive() {
 }
 
 #[test]
+fn history_search_reports_summary_only_sessions_without_matching_hidden_content() {
+    let (dir, cfg) = setup();
+    let summary = claude("user", json!({"role":"user","content":"Juniper renewal"}), json!({"isCompactSummary":true}));
+    write_claude(&dir, "-work-app/c1.jsonl", &[summary]);
+    let missed = search(&cfg, "Juniper", 10).unwrap();
+    assert!(missed.matches.is_empty());
+    assert_eq!(missed.total, 0);
+    assert!(missed.limited);
+    let metadata = search(&cfg, "Claude Code", 10).unwrap();
+    assert_eq!(metadata.total, 1);
+    assert!(metadata.limited);
+    assert!(metadata.matches[0].excerpt.is_empty());
+    assert!(!format!("{metadata:?}").contains("Juniper"));
+}
+
+#[test]
 fn history_search_matches_late_turns_and_returns_only_redacted_context() {
     let (dir, cfg) = setup();
     let late = format!("{} Déjà [100%] OPENAI_API_KEY=hiddenvalue999 {}", "海".repeat(400), "🛒".repeat(300));

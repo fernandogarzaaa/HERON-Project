@@ -46,6 +46,30 @@ fn fixture_app(app: &App, pin: &str, lookups: bool, enabled: bool) {
 }
 
 #[tokio::test]
+async fn mac_library_mail_and_calendar_excerpts_show_late_matches_and_separate_accounts() {
+    let (_dir, app) = setup().await;
+    let text = format!("{}Near the orchard, meet at noon. {}", "🔍 Review notes. ".repeat(90), "Forecast. ".repeat(80));
+    for key in ["a", "b"] {
+        let account = crate::oauth::AccountRef::new(crate::oauth::Provider::Google, key.repeat(32));
+        app.search_access.confirm(&account, format!("grant-{key}"));
+        for source in [account.mail_source(), account.calendar_source()] {
+            app.store.upsert_knowledge(&source, key, "Planning", &text, 1).unwrap();
+        }
+    }
+    for kind in [Source::Email, Source::Calendar] {
+        let page = search(&app, &app.cfg(), kind, "Orchard", "\"Orchard\"", 10).unwrap();
+        assert_eq!(page.matches.len(), 2);
+        for hit in &page.matches {
+            assert!(hit.excerpt.contains("orchard, meet at noon"));
+            assert!(hit.excerpt.chars().count() <= 400);
+            assert!(hit.location.starts_with("Google"));
+            assert!(!hit.location.contains("grant-") && !hit.location.contains("aaaaaaaa") && !hit.location.contains("bbbbbbbb"));
+        }
+        assert_ne!(page.matches[0].location, page.matches[1].location);
+    }
+}
+
+#[tokio::test]
 async fn mac_library_status_and_search_never_read_credentials() {
     let (_dir, app) = setup().await;
     let account = crate::oauth::AccountRef::new(crate::oauth::Provider::Google, "a".repeat(32));
@@ -163,6 +187,42 @@ async fn mac_library_incomplete_selected_folder_stays_partial_until_scanned() {
     let page = find();
     assert!(!page.limited && page.issues.is_empty());
     assert_eq!(page.matches.len(), 1);
+}
+
+#[tokio::test]
+async fn mac_library_distinct_documents_survive_a_long_markdown_match() {
+    let (dir, app) = setup().await;
+    let selected = dir.path().join("selected");
+    let retired = dir.path().join("retired");
+    std::fs::create_dir(&selected).unwrap();
+    std::fs::create_dir(&retired).unwrap();
+    let sections: String = (1..=90).map(|n| format!("# Plot {n}\nTrees.\n")).collect();
+    let book = selected.join("orchard.md");
+    let report = selected.join("report.txt");
+    std::fs::write(&book, sections).unwrap();
+    std::fs::write(&report, format!("The orchard is open. {}", "Field notes. ".repeat(35))).unwrap();
+    std::fs::write(retired.join("private.txt"), "Orchard rcha").unwrap();
+    app.set_cfg_for_test(|cfg| {
+        cfg.sources.folders = vec![selected.to_string_lossy().into_owned(), retired.to_string_lossy().into_owned()]
+    });
+    let cfg = app.cfg();
+    assert_eq!(crate::my_files::sync::run(&app.store, &cfg, &|| cfg.sources.folders.clone()).unwrap(), 3);
+    app.set_cfg_for_test(|cfg| cfg.sources.folders.truncate(1));
+    let find = |query: &str| search(&app, &app.cfg(), Source::Documents, query, &format!("\"{query}\""), 20).unwrap();
+    let page = find("orchard");
+    assert_eq!(page.matches.len(), 2);
+    assert!(page.matches[0].title.starts_with("orchard.md"));
+    assert!(page.matches[1].excerpt.contains("The orchard is open."));
+    assert!(!page.limited && page.issues.is_empty());
+    let partial = find("rcha");
+    assert_eq!(partial.matches.len(), 2);
+    assert!(partial.matches.iter().all(|hit| hit.location.starts_with(selected.to_str().unwrap())));
+    assert!(!partial.limited && partial.issues.is_empty());
+    std::fs::rename(&book, dir.path().join("moved.md")).unwrap();
+    let page = find("orchard");
+    assert_eq!(page.matches.len(), 1);
+    assert!(page.matches[0].title.starts_with("report.txt"));
+    assert!(page.limited && !page.issues.is_empty());
 }
 
 #[tokio::test]

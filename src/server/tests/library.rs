@@ -231,6 +231,70 @@ async fn mac_library_finds_deep_folders_filenames_code_and_file_contents_without
 }
 
 #[tokio::test]
+async fn mac_library_keeps_results_across_batches_and_drops_replaced_files() {
+    use std::time::Instant;
+
+    async fn scan(h: &Harness, action: &str, expected: usize) -> u128 {
+        let started = Instant::now();
+        let request = if action == "enable" { json!({"action":"enable","consent":true}) } else { json!({"action":action}) };
+        let mut result = h.json("POST", "/library", request).await;
+        while result["state"] == "scanning" {
+            assert!(started.elapsed() < std::time::Duration::from_secs(180), "Scan did not finish");
+            tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+            result = status(h).await;
+        }
+        assert_eq!(result["state"], "complete", "{result}");
+        assert_eq!(result["files"], expected);
+        assert_eq!(result["content"], expected);
+        assert_eq!(result["unreadable"], 0);
+        started.elapsed().as_millis()
+    }
+
+    let h = harness(scripted(vec![]), true, |_| {}).await;
+    let root = mac(&h);
+    let total = if cfg!(debug_assertions) { 541 } else { 20_001 };
+    let folder = |n: usize| root.join(format!("Project-{:03}", n / 100));
+    let file = |n| folder(n).join(format!("Notes-{n:05}.md"));
+    let mut bytes = 0;
+    for n in 0..total {
+        if n % 100 == 0 {
+            std::fs::create_dir(folder(n)).unwrap();
+        }
+        let text = format!("# Minutes\n\nReview ticket juniper{n:05} with the product team.\n\n{}\n", "Check the shipping dates. ".repeat(9));
+        std::fs::write(file(n), &text).unwrap();
+        bytes += text.len();
+    }
+    let initial = scan(&h, "enable", total).await;
+    let mut times = vec![];
+    for n in [0, 99, 100, total / 2, total - 1] {
+        let query = format!("juniper{n:05}");
+        let start = Instant::now();
+        let hits = find(&h, &query, "mac").await;
+        times.push(start.elapsed().as_micros());
+        assert_eq!(hits.len(), 1);
+        assert_eq!(hits[0]["location"], file(n).to_str().unwrap());
+        assert!(hits[0]["excerpt"].as_str().unwrap().contains(&query));
+    }
+    assert_eq!(find(&h, "shipping", "mac").await.len(), 20);
+    assert!(find(&h, "juniper80000", "mac").await.is_empty());
+    let unchanged = scan(&h, "refresh", total).await;
+    std::fs::write(file(99), "The revised milestone is Ponderosa.").unwrap();
+    std::fs::remove_file(file(100)).unwrap();
+    let changed = scan(&h, "refresh", total - 1).await;
+    for obsolete in ["juniper00099", "juniper00100"] {
+        assert!(find(&h, obsolete, "mac").await.is_empty());
+    }
+    let hits = find(&h, "Ponderosa", "mac").await;
+    assert_eq!(hits.len(), 1);
+    assert_eq!(hits[0]["location"], file(99).to_str().unwrap());
+    assert_eq!(finish(&h, "disable").await["enabled"], false);
+    eprintln!("scan batches {}", json!({
+        "files": total, "bytes": bytes, "first_ms": initial, "unchanged_ms": unchanged,
+        "changed_ms": changed, "query_us": times
+    }));
+}
+
+#[tokio::test]
 async fn mac_library_refreshes_changed_and_removed_paths_and_clears_only_its_own_index() {
     let h = harness(scripted(vec![]), true, |_| {}).await;
     let root = mac(&h);

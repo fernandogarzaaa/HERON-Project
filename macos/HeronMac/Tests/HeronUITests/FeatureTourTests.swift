@@ -160,6 +160,26 @@ final class FeatureTourTests: XCTestCase {
         XCTAssertEqual(tour.page(.permissions).readings.map(\.value), ["Read only", "Off"])
     }
 
+    func testTheTourDistinguishesLocalSearchFromTheProfileWithoutStartingAScan() async throws {
+        let client = PreviewCoreClient()
+        let model = makeModel(client)
+        let tour = FeatureTour(model: model)
+        await model.settings.load()
+        let library = model.settings.library
+        let page = tour.page(.files)
+        XCTAssertTrue(page.choice.contains("Search across this Mac and connected accounts"))
+        XCTAssertTrue(page.boundary.contains("system profile"))
+        XCTAssertEqual(page.readings.map(\.label), ["Your files", "This Mac", "Mac-wide search"])
+        XCTAssertNil(library.status)
+        await library.load()
+        XCTAssertEqual(tour.page(.files).readings.last?.value, "Off")
+        _ = try await client.library(.change(.enable))
+        await library.load()
+        XCTAssertEqual(tour.page(.files).readings.last?.value, "On")
+        library.leave()
+        XCTAssertNil(tour.page(.files).readings.last?.value)
+    }
+
     func testReadingEveryPageLeavesConsentDraftsAndSourcesAlone() async throws {
         let client = PreviewCoreClient()
         let model = makeModel(client)

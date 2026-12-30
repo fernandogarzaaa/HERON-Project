@@ -17,6 +17,26 @@ final class InheritRecoveryTests: XCTestCase {
     ]}
     """#.utf8)
 
+    func testLibraryResultRevealsTheFinishedSessionBelowTheShortListWithoutContinuing() async throws {
+        let page = try CoreWire.libraryResults(Data(#"""
+        {"scope_revision":"current","matches":[{"kind":"history","title":"Plan","location":"Codex · shop","excerpt":"Receipt","updated_at":2}],"issues":[],"limited":false}
+        """#.utf8))
+        let match = try XCTUnwrap(page.matches.first)
+        let rows = (0...21).map { index in
+            let folder = index == 20 ? "other" : "shop"
+            let date = index >= 20 ? 2 : 100 - index
+            return #"{"key":"work:\#(index)","tool":"Codex","title":"Plan","folder":"/work/\#(folder)","branch":"","model":"","stop":{"why":"finished"},"last_activity":\#(date)}"#
+        }.joined(separator: ",")
+        client.interceptInherit { request in
+            XCTAssertEqual(request, .sessions(all: true))
+            return Data(#"{"enabled":true,"days":14,"on_limit":"ask","tools":[],"sessions":[\#(rows)]}"#.utf8)
+        }
+        await store.discover()
+        XCTAssertEqual(store.sessions.map(\.key), ["work:21"])
+        XCTAssertEqual(store.sessions.first?.title, match.title)
+        XCTAssertFalse(store.showsFinished)
+    }
+
     func testUnavailableSourcesNeverCountAsZeroSessions() async {
         client.interceptInherit { _ in
             Data(#"""

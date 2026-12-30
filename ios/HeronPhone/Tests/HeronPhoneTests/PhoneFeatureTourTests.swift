@@ -49,6 +49,7 @@ final class PhoneFeatureTourTests: XCTestCase {
         XCTAssertTrue(tour.step(.search).data.contains("read-only"))
         XCTAssertTrue(tour.step(.search).data.contains("no extra access"))
         XCTAssertTrue(tour.step(.search).choice.contains("Connections"))
+        XCTAssertTrue(tour.step(.search).choice.contains("Search across this Mac and connected accounts"))
         XCTAssertTrue(tour.step(.teaching).choice.contains("Show Kite"))
         XCTAssertTrue(tour.step(.apps).choice.contains("Browse apps"))
         XCTAssertTrue(tour.step(.sessions).choice.contains("Import past AI sessions"))

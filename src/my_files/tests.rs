@@ -408,6 +408,53 @@ fn replacing_a_file_with_the_same_length_and_modification_time_invalidates_its_p
 }
 
 #[test]
+fn distinct_documents_keep_their_passages_and_marks_when_one_file_dominates() {
+    let desk = Desk::new();
+    let sections: String = (1..=90).map(|n| format!("# Plot {n}\nTrees.\n")).collect();
+    let report = format!("The orchard is open. {}", "Field notes. ".repeat(35));
+    desk.write("orchard.md", sections).write("report.txt", &report);
+    assert_eq!(desk.index(), 2);
+    let hits = desk.ask("orchard").unwrap();
+    assert_eq!(hits.matches("orchard.md").count(), 5, "{hits}");
+    assert!(hits.contains("[f4] report.txt, line 1"), "{hits}");
+    assert_eq!(desk.cited("Opening [f4].").unwrap().1[0].quote, report.trim_end());
+    assert_eq!(desk.ask("orchard").unwrap(), hits);
+}
+
+#[test]
+fn distinct_documents_skip_offline_and_unselected_folders_and_refresh_edits() {
+    let mut desk = Desk::new();
+    let sections: String = (1..=90).map(|n| format!("# Plot {n}\nTrees.\n")).collect();
+    desk.write("away/orchard.md", sections)
+        .write("retired/orchard.md", "Private harvest")
+        .write("live/report.txt", "The old orchard report is out of date.");
+    desk.cfg.sources.folders = ["live", "away", "retired"].map(|name| desk.folder.join(name).to_string_lossy().into_owned()).to_vec();
+    assert_eq!(desk.index(), 3);
+    desk.cfg.sources.folders.pop();
+    std::fs::rename(desk.folder.join("away"), desk.folder.join("moved")).unwrap();
+    desk.write("live/report.txt", "The orchard opens on Friday.");
+    let hits = desk.ask("orchard").unwrap();
+    assert_eq!(hits, "[f1] report.txt, line 1\nThe orchard opens on Friday.");
+    assert_eq!(desk.cited("Opening [f1].").unwrap().1[0].quote, "The orchard opens on Friday.");
+    assert_eq!(desk.ask("rcha").unwrap(), hits);
+}
+
+#[test]
+fn distinct_documents_refresh_a_report_behind_many_offline_files() {
+    let mut desk = Desk::new();
+    for n in 1..=8 {
+        desk.write(&format!("away/orchard-{n}.md"), "Trees.");
+    }
+    desk.write("live/report.txt", "The old orchard report is out of date.");
+    desk.cfg.sources.folders = ["live", "away"].map(|name| desk.folder.join(name).to_string_lossy().into_owned()).to_vec();
+    assert_eq!(desk.index(), 9);
+    std::fs::rename(desk.folder.join("away"), desk.folder.join("moved")).unwrap();
+    desk.write("live/report.txt", "The orchard opens on Sunday.");
+    let hits = search(&desk.store, &desk.cfg, "s1", "orchard", 1).unwrap().unwrap();
+    assert_eq!(hits, "[f1] report.txt, line 1\nThe orchard opens on Sunday.");
+}
+
+#[test]
 fn a_replacement_search_hit_uses_the_edited_amount_in_its_answer_and_quote() {
     let desk = Desk::new();
     desk.write("first.txt", "Lease deposit 600").write("annex.txt", "Sublease deposit 700");

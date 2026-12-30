@@ -249,6 +249,9 @@ test('the web tour can replay at a specific topic and open the real Plugins page
   dialog.button('Find a document').onclick();
   assert.match(dialog.textContent, /Your files/);
   assert.match(dialog.textContent, /passages/);
+  assert.match(dialog.textContent, /Search across this Mac and connected accounts/);
+  assert.match(dialog.textContent, /system profile/);
+  assert.equal(sent('POST /library').length, 0);
   dialog.button('Skip tour').onclick();
   get('settings-tour').onclick();
   dialog.button('Use work apps').onclick();
