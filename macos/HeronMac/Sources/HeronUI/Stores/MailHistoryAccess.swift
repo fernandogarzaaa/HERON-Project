@@ -40,7 +40,7 @@ enum MailHistoryBridge {
             try await withCheckedThrowingContinuation { (reply: CheckedContinuation<Data, Error>) in
                 DispatchQueue.global(qos: .utility).async {
                     let deadline = DispatchWorkItem { if process.isRunning { process.terminate() } }
-                    DispatchQueue.global().asyncAfter(deadline: .now() + MailHistoryQuery.seconds + 15, execute: deadline)
+                    DispatchQueue.global().asyncAfter(deadline: .now() + .seconds(MailHistoryQuery.seconds + 15), execute: deadline)
                     defer { deadline.cancel() }
                     try? stdin.fileHandleForWriting.write(contentsOf: data)
                     try? stdin.fileHandleForWriting.close()
