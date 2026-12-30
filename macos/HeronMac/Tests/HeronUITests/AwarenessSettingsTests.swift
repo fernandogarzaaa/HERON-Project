@@ -79,6 +79,18 @@ final class AwarenessSettingsTests: XCTestCase {
         XCTAssertFalse(requests.contains("POST /api/pause"))
     }
 
+    func testGlobalResumeSubmitsOnlyTheRevisionAcceptedForSharing() async {
+        let client = makeStatusClient([status(reflection: true, revision: "current", paused: true), (200, #"{"paused":false}"#)])
+        let model = AppModel(client: client, preferences: DisplayPreferences(defaults: TestDefaults.make()))
+        var confirmations = 0
+        model.confirmResumeSharing = { confirmations += 1; return true }
+        await model.setPaused(false)
+        XCTAssertEqual(confirmations, 1)
+        XCTAssertEqual(AwarenessReplies.script.withLock { $0.resumeRevision }, "current")
+        XCTAssertEqual(requests.filter { $0 == "POST /api/pause" }.count, 1)
+        XCTAssertNil(model.actionError)
+    }
+
     func testGlobalResumeWillNotGuessAtUnavailableSharingSettings() async {
         for unavailable in [(503, #"{"error":"private.file"}"#), (200, #"{"enabled":true}"#),
                             status(age: 7200, paused: true), status(revision: "", paused: true)] {
