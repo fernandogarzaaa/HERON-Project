@@ -148,6 +148,7 @@ struct LibraryResultRow: View {
     let openSessions: ((LibraryMatch?) -> Void)?
     @Environment(\.heronTheme) private var theme
     @State private var copied = false
+    var copyLabel: String { "Copy location" }
 
     var body: some View {
         HStack(alignment: .top, spacing: Spacing.s3) {
@@ -186,10 +187,10 @@ struct LibraryResultRow: View {
                             NSPasteboard.general.clearContents()
                             copied = NSPasteboard.general.setString(match.location, forType: .string)
                         } label: {
-                            Label(copied ? "Copied" : "Copy location", systemImage: copied ? "checkmark" : "doc.on.doc")
+                            Label(copied ? "Copied" : copyLabel, systemImage: copied ? "checkmark" : "doc.on.doc")
                         }
                         .buttonStyle(HButtonStyle(.link))
-                        .accessibilityLabel(Text(verbatim: copied ? "Location copied" : "Copy location for \(match.title)"))
+                        .accessibilityLabel(Text(verbatim: copied ? "Location copied" : "\(copyLabel) for \(match.title)"))
                         .task(id: copied) {
                             guard copied else { return }
                             do { try await Task.sleep(for: .seconds(2)) } catch { return }

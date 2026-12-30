@@ -26,6 +26,50 @@ final class SearchAccessViewTests: XCTestCase {
         return data
     }
 
+    func testAProjectSourceIsNotLabeledAsACopyableFileLocation() throws {
+        for (kind, action) in [("history", "Copy source"), ("chat", "Copy source"), ("email", "Copy source"),
+                               ("calendar", "Copy source"), ("file", "Copy location"), ("folder", "Copy location"),
+                               ("document", "Copy location")] {
+            let data = Data(#"""
+            {"scope_revision":"sample","matches":[{"kind":"\#(kind)","title":"Budget","location":"Sample","excerpt":""}],"issues":[],"limited":false}
+            """#.utf8)
+            let page = try CoreWire.libraryResults(data)
+            let row = LibraryResultRow(match: try XCTUnwrap(page.matches.first), openSessions: nil)
+            XCTAssertEqual(row.copyLabel, action, kind)
+        }
+    }
+
+    func testASessionFoundThroughSearchIdentifiesItsParentProjectOnScreen() async throws {
+        let client = PreviewCoreClient()
+        let model = AppModel(client: client, preferences: DisplayPreferences(defaults: TestDefaults.make()), userFirstName: "Sam")
+        model.selection = .sessions
+        await model.settings.load()
+        let matches = try CoreWire.libraryResults(Data(#"""
+        {"scope_revision":"sample","matches":[{"kind":"history","title":"Prepare budget","location":"Codex · Forecast","excerpt":"","updated_at":2,"session_ref":"selected"}],"issues":[],"limited":false}
+        """#.utf8))
+        func project(_ name: String) async throws -> Data {
+            let fixture = Data(#"""
+            {"enabled":true,"days":14,"on_limit":"ask","tools":[],"sessions":[
+                {"key":"work:1","tool":"Codex","title":"Prepare budget","folder":"/Projects/\#(name)/Forecast","branch":"review","model":"","stop":{"why":"finished"},"last_activity":2,"session_ref":"selected"}
+            ]}
+            """#.utf8)
+            client.interceptInherit { request in
+                guard case .sessions = request else { XCTFail("Unexpected continuation"); return nil }
+                return fixture
+            }
+            model.inherit.focusLibraryResult(try XCTUnwrap(matches.matches.first))
+            await model.inherit.load()
+            XCTAssertEqual(model.inherit.sessions.map(\.folder), ["/Projects/\(name)/Forecast"])
+            let image = try render(InheritView(model: model).padding(), "project-" + name.lowercased(),
+                                   dark: false, width: 780, height: 650)
+            XCTAssertTrue(model.inherit.showingLibraryResult)
+            return image
+        }
+        let north = try await project("North")
+        let south = try await project("South")
+        XCTAssertNotEqual(north, south, "A hover hint alone cannot distinguish these two projects.")
+    }
+
     func testSessionLinksFromConnectionsWaitUntilTheMainPageCanBeShown() async throws {
         let client = PreviewCoreClient()
         try await client.acceptRiskNotice(version: 3)
