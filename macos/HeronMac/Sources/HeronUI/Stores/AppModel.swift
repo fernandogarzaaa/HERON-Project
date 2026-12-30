@@ -569,9 +569,9 @@ public final class AppModel {
         switch next {
         case .sources:
             settings.oauthProviders.contains(where: \.connected)
-                || settings.settings?.connections.contains {
-                    $0.connected && ["email", "calendar", "mail_local", "calendar_local"].contains($0.id)
-                } == true
+                || ["email", "calendar", "mail_local", "calendar_local"].contains {
+                    settings.reportedConnection($0)?.connected == true
+                }
         case .phone: !(phones.listing?.phones.isEmpty ?? true)
         case .look: looks.look(of: NamedAgent.defaultID).map { $0 != AgentLook() } ?? false
         case .team: agents.agents.contains { !$0.isDefault }
