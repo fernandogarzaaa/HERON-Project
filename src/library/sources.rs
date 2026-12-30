@@ -362,6 +362,7 @@ fn synced(app: &App, cfg: &Config, kind: Source, expr: &str, limit: usize) -> Re
         for row in rows {
             check_active()?;
             result.matches.push(Hit {
+                session_ref: None,
                 kind: id,
                 title: clean_preview(&row.title, 180),
                 location: location.clone(),
@@ -384,6 +385,7 @@ pub(super) fn search(app: &App, cfg: &Config, kind: Source, text: &str, expr: &s
             page.limited = rows.len() == 20;
             for row in rows {
                 page.matches.push(Hit {
+                    session_ref: None,
                     kind: "chat",
                     title: clean_preview(&row.title, 180),
                     location: "Saved chat summary".into(),
@@ -423,6 +425,7 @@ pub(super) fn search(app: &App, cfg: &Config, kind: Source, text: &str, expr: &s
                 })?;
                 for row in found {
                     page.matches.push(Hit {
+                        session_ref: None,
                         kind: "document",
                         title: clean_preview(&row.label(), 180),
                         location: row.path,
@@ -462,6 +465,7 @@ pub(super) fn history(cfg: &Config, text: &str, limit: usize) -> Result<Page> {
             format!("{} · {}", row.tool, row.folder)
         };
         page.matches.push(Hit {
+            session_ref: Some(row.session_ref),
             kind: "history",
             title: row.title,
             location,

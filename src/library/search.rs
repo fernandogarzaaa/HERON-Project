@@ -129,6 +129,7 @@ fn local(cfg: &Config, db: &Connection, scan: &Scan, text: &str, limit: usize) -
                 continue;
             };
             page.matches.push(Hit {
+                session_ref: None,
                 kind: if entry.mode == Mode::Folder { "folder" } else { "file" },
                 title: entry.name,
                 location: entry.path,

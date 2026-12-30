@@ -99,6 +99,7 @@ pub struct TurnText {
 pub struct Found {
     /// `<source id>:<session id>`.
     pub key: String,
+    pub session_ref: String,
     /// The tool's name, such as "Claude Code".
     pub tool: String,
     /// The CLI provider whose login the tool uses, such as `claude-cli`. For a tool with logins of its
@@ -131,6 +132,7 @@ pub(crate) struct HistorySearch {
 
 #[derive(Debug)]
 pub(crate) struct HistoryMatch {
+    pub session_ref: String,
     pub tool: String,
     pub title: String,
     pub folder: String,
@@ -178,12 +180,31 @@ struct SessionIds {
     transcripts: HashSet<(Format, PathBuf)>,
 }
 
+fn shared_source(source: &Source) -> Option<&'static str> {
+    match source.id.as_str() {
+        "cline" | "cline-db" => Some("cline"),
+        "muse" | "muse-index" => Some("muse"),
+        _ => None,
+    }
+}
+
+fn session_ref(source: &Source, file: &SessionFile, parsed: &read::Parsed) -> String {
+    let stamp = (file.changed, file.size);
+    let (scope, path, (changed, size)) = match (shared_source(source), parsed.transcript.as_deref()) {
+        (Some(scope), Some(path)) => (scope, path, guard::stamp(path).unwrap_or(stamp)),
+        _ => (source.id.as_str(), file.path.as_path(), stamp),
+    };
+    let mut bytes = format!("{scope}\0{}\0{changed}\0{size}\0", parsed.id).into_bytes();
+    bytes.extend_from_slice(path.as_os_str().as_encoded_bytes());
+    crate::util::sha256_hex(&bytes)
+}
+
 impl SessionIds {
     fn include(&mut self, source: &Source, format: Format, key: &str, transcript: Option<&PathBuf>) -> bool {
         if self.keys.contains(key) {
             return false;
         }
-        if matches!(source.id.as_str(), "cline" | "cline-db" | "muse" | "muse-index")
+        if shared_source(source).is_some()
             && transcript.is_some_and(|path| !self.transcripts.insert((format, path.clone())))
         {
             return false;
@@ -258,12 +279,16 @@ pub fn find(cfg: &Config, key: &str) -> Result<Option<Detail>> {
         for file in registry::sessions(&source, format, 0, &mut scan).into_iter().filter(|f| {
             if !f.session.is_empty() {
                 f.session == id
+            } else if format == Format::Axiom {
+                f.path.file_stem().is_some_and(|name| read::safe_id(&name.to_string_lossy()) == id)
             } else if format == Format::Muse {
                 f.path.parent().and_then(Path::file_name).is_some_and(|name| name == id)
             } else {
                 f.path.file_name().is_some_and(|n| {
                     let name = n.to_string_lossy();
-                    name.contains(id) || (id.len() >= 8 && name.contains(&id[..8]))
+                    name.contains(id)
+                        || (id.len() >= 8 && name.contains(&id[..8]))
+                        || (format == Format::Desktop && name.replace('.', "_").contains(id))
                 })
             }
         }) {
@@ -350,7 +375,19 @@ fn open(source: &Source, format: Format, file: &SessionFile, now: i64, scan: &mu
         End::Open => Stop::Interrupted,
         End::Ended(stop) => stop.clone(),
     };
-    let found = Found { key: format!("{}:{}", source.id, parsed.id), tool: source.name.clone(), provider: format.provider(&parsed.vendor), title: parsed.title.clone(), folder: parsed.cwd.clone(), branch: parsed.branch.clone(), model: parsed.model.clone(), stop, last_activity: file.changed, size: file.size };
+    let found = Found {
+        key: format!("{}:{}", source.id, parsed.id),
+        session_ref: session_ref(source, file, &parsed),
+        tool: source.name.clone(),
+        provider: format.provider(&parsed.vendor),
+        title: parsed.title.clone(),
+        folder: parsed.cwd.clone(),
+        branch: parsed.branch.clone(),
+        model: parsed.model.clone(),
+        stop,
+        last_activity: file.changed,
+        size: file.size,
+    };
     Some(Detail { found, parsed })
 }
 

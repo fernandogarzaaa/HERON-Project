@@ -36,7 +36,7 @@ pub(super) enum Continuation {
 }
 
 enum Start<'a> {
-    Manual { turn: Turn, account: Option<&'a str>, copy: bool },
+    Manual { turn: Turn, account: Option<&'a str>, copy: bool, session_ref: Option<&'a str> },
     Card(i64),
     Automatic,
 }
@@ -47,7 +47,7 @@ pub(super) async fn continue_unfinished(st: &Arc<ServerState>, key: &str, id: i6
 
 async fn begin(st: &Arc<ServerState>, key: &str, start: Start<'_>) -> std::result::Result<Continuation, ApiError> {
     let (turn, account, copy) = match start {
-        Start::Manual { turn, account, copy } => (turn, account, copy),
+        Start::Manual { turn, account, copy, .. } => (turn, account, copy),
         Start::Card(_) => (Turn::Typed, None, false),
         Start::Automatic => (Turn::SelfStarted, None, false),
     };
@@ -75,6 +75,9 @@ async fn begin(st: &Arc<ServerState>, key: &str, start: Start<'_>) -> std::resul
         return Err(ApiError(StatusCode::NOT_FOUND, "That session is no longer on this computer.".into()));
     };
     // Two distinct edits can share a modification time, even when their byte counts match.
+    if matches!(start, Start::Manual { session_ref: Some(expected), .. } if expected != detail.found.session_ref) {
+        return Err(ApiError::new(StatusCode::CONFLICT, "This session changed. Refresh AI sessions before continuing."));
+    }
     let brief = inherit::brief(&detail);
     let changed = crate::util::sha256_hex(brief.as_bytes());
     let marker = record_key(key);
@@ -342,6 +345,7 @@ async fn switch(State(st): S, Json(b): Json<SwitchBody>) -> ApiResult {
 #[serde(deny_unknown_fields)]
 struct ContinueBody {
     key: String,
+    session_ref: Option<String>,
     /// A model account's id, or `settings`. Missing: Heron chooses.
     account: Option<String>,
     /// Work in a new copy of the session's project.
@@ -359,7 +363,7 @@ async fn continue_from_phone(State(st): S, Json(b): Json<ContinueBody>) -> ApiRe
 }
 
 async fn continue_session(st: &Arc<ServerState>, b: ContinueBody, turn: Turn) -> ApiResult {
-    let start = Start::Manual { turn, account: b.account.as_deref(), copy: b.copy };
+    let start = Start::Manual { turn, account: b.account.as_deref(), copy: b.copy, session_ref: b.session_ref.as_deref() };
     let Continuation::Ready(c) = begin(st, &b.key, start).await? else {
         return Err(ApiError::new(StatusCode::CONFLICT, "Refresh your AI sessions and try again."));
     };
@@ -401,7 +405,7 @@ mod tests {
     #[tokio::test]
     async fn disabled_sessions_decline_manual_requests_from_either_device_before_lookup() {
         let mac = super::super::phones::tests::mac(vec![], |cfg| cfg.inherit.enabled = false).await;
-        let request = || Json(ContinueBody { key: "codex:missing".into(), account: None, copy: true });
+        let request = || Json(ContinueBody { key: "codex:missing".into(), session_ref: None, account: None, copy: true });
         for response in [
             continue_route(State(mac.st.clone()), request()).await,
             continue_from_phone(State(mac.st.clone()), request()).await,

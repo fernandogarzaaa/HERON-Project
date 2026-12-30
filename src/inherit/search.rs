@@ -64,6 +64,7 @@ pub(crate) fn search(cfg: &Config, query: &str, limit: usize) -> Result<HistoryS
         result.total += 1;
         if result.matches.len() < limit {
             result.matches.push(HistoryMatch {
+                session_ref: found.session_ref,
                 tool,
                 title,
                 folder,

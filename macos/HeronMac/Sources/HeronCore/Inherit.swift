@@ -8,7 +8,7 @@ public enum InheritRequest: Sendable, Equatable {
     case set(enabled: Bool?, onLimit: InheritedSessions.OnLimit?)
     /// `account`: a model account's id, or "settings" for Heron's own model. Nil: Heron chooses.
     /// `copy`: work in a new copy of the session's project, from its branch.
-    case resume(key: String, account: String?, copy: Bool = false)
+    case resume(key: String, account: String?, copy: Bool = false, sessionRef: String? = nil)
 
     var wire: (method: String, path: String, query: [URLQueryItem], body: IntelligenceJSON?) {
         switch self {
@@ -18,10 +18,11 @@ public enum InheritRequest: Sendable, Equatable {
             if let enabled { body["enabled"] = .bool(enabled) }
             if let onLimit { body["on_limit"] = .string(onLimit.rawValue) }
             return ("POST", "/inherit", [], .object(body))
-        case let .resume(key, account, copy):
+        case let .resume(key, account, copy, sessionRef):
             var body: [String: IntelligenceJSON] = ["key": .string(key)]
             if let account { body["account"] = .string(account) }
             if copy { body["copy"] = .bool(true) }
+            if let sessionRef { body["session_ref"] = .string(sessionRef) }
             return ("POST", "/inherit/continue", [], .object(body))
         }
     }
@@ -59,6 +60,7 @@ public struct InheritedSession: Sendable, Equatable, Decodable, Identifiable {
     }
 
     public var key: String
+    public var sessionRef: String?
     public var tool: String
     public var title: String
     public var folder: String
@@ -89,7 +91,7 @@ public extension CoreClientProtocol {
         _ = try await inherit(.set(enabled: enabled, onLimit: onLimit))
     }
     /// The run's events arrive on `events(since:)`.
-    func continueInherited(key: String, account: String?, copy: Bool = false) async throws -> ContinuedSession {
-        try CoreWire.decode(ContinuedSession.self, try await inherit(.resume(key: key, account: account, copy: copy)))
+    func continueInherited(key: String, account: String?, copy: Bool = false, sessionRef: String? = nil) async throws -> ContinuedSession {
+        try CoreWire.decode(ContinuedSession.self, try await inherit(.resume(key: key, account: account, copy: copy, sessionRef: sessionRef)))
     }
 }

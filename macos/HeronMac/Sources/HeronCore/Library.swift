@@ -91,6 +91,7 @@ public struct LibraryMatch: Codable, Sendable, Equatable {
     public let location: String
     public let excerpt: String
     public let updatedAt: Int?
+    public internal(set) var sessionRef: String?
 }
 
 public struct LibraryResults: Codable, Sendable, Equatable {

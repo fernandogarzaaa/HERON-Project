@@ -21,11 +21,13 @@ public final class InheritStore {
         let title: String
         let location: String
         let lastActivity: Int
+        let sessionRef: String?
 
         func matches(_ session: InheritedSession) -> Bool {
-            guard session.lastActivity == lastActivity else { return false }
             let journal = title == "Journal" && session.key.hasPrefix("axiom:") && session.title.hasPrefix("Journal ")
             guard session.title == title || journal else { return false }
+            if let sessionRef { return !sessionRef.isEmpty && session.sessionRef == sessionRef }
+            guard session.lastActivity == lastActivity else { return false }
             let folder = session.folder.split(whereSeparator: { $0 == "/" || $0 == "\\" }).last.map(String.init) ?? ""
             let place = [session.tool, folder].map { field in
                 let line = field.split(whereSeparator: \.isWhitespace).joined(separator: " ")
@@ -45,7 +47,7 @@ public final class InheritStore {
         }
         revision += 1
         complete = false
-        librarySelection = LibrarySelection(title: match.title, location: match.location, lastActivity: date)
+        librarySelection = LibrarySelection(title: match.title, location: match.location, lastActivity: date, sessionRef: match.sessionRef)
     }
     /// The session being continued. One at a time.
     public private(set) var continuing: String?
@@ -158,7 +160,8 @@ public final class InheritStore {
             error = problem
         } catch {
             guard request == revision else { return }
-            if showingLibraryResult { complete = false }
+            complete = false
+            found?.sessions = []
             let reason = problem ?? describe(error)
             self.error = reason
             if found == nil { loadState = .failed(reason) }
@@ -206,7 +209,9 @@ public final class InheritStore {
         continuing = session.key
         defer { continuing = nil }
         error = nil
-        do { return try await client.continueInherited(key: session.key, account: account, copy: copy).sessionId } catch {
+        do {
+            return try await client.continueInherited(key: session.key, account: account, copy: copy, sessionRef: session.sessionRef).sessionId
+        } catch {
             self.error = describe(error)
             return nil
         }
@@ -228,7 +233,7 @@ public final class InheritStore {
         for session in selected.sessions where session.canContinue {
             continuing = session.key
             do {
-                _ = try await client.continueInherited(key: session.key, account: nil, copy: false)
+                _ = try await client.continueInherited(key: session.key, account: nil, sessionRef: session.sessionRef)
                 imported += 1
             } catch {
                 self.error = self.error ?? describe(error)

@@ -131,6 +131,8 @@ fn valid_text(text: &str) -> bool {
 
 #[derive(Serialize)]
 struct Hit {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    session_ref: Option<String>,
     kind: &'static str,
     title: String,
     location: String,
