@@ -21,6 +21,10 @@ elsewhere. The handoff shows the starting commit separately from the current
 pull request. Checks on a different commit do not count as evidence for the run.
 An older run without a recorded commit stays marked as unknown.
 
+In a team run, the trace follows the team member who did the work. Pending
+approval counts refer to the team chat. If the Mac cannot verify which chat owns
+the approvals, the handoff shows **unknown** for those counts.
+
 ## Check a judge
 
 Open **Evals** and select a saved result. Compare it with an earlier eval to find items that started passing or failing. Each item needs a unique ID. If an ID contains a credential, replace it with a short label before scoring the examples again. **Replay saved scores** steps through the recorded items, scores, reasons and times in order.

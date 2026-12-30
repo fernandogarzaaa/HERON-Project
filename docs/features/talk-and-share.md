@@ -25,9 +25,16 @@ say approves anything.
 In the browser, wait for the conversation to open before sending. If you switch while a team
 or project is still loading, the earlier request cannot replace the chat you chose.
 While **Preparing…** appears, you can type the next message. Only the first
-message starts a conversation. If a send fails while you have another draft,
-send or clear that draft first. Choose **Restore draft** to bring back the earlier
-message with its files. Restore it before you leave the conversation.
+message starts a conversation.
+
+If a send fails, you can edit the message and try again. If you already started
+another draft, send or clear it first, then choose **Restore draft**.
+
+When you switch between existing chats, this browser tab keeps each draft’s
+text with its chat. This includes messages you take back with **Edit**. Reattach
+files after switching. Reloading the page or closing the tab clears unsent drafts.
+If you have yet to send the first message in a new chat, copy your draft before
+leaving it.
 
 ## Share pictures, recordings and documents
 

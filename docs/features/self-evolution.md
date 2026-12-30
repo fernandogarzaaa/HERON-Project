@@ -37,7 +37,8 @@ A limitation or a correction that happens more than once can become a skill or p
 ## Updates from another window
 
 When you accept or reject a proposal on the Mac, open memory views refresh.
-If a memory changes or disappears while you edit it, the Mac keeps your draft
+Running the same search again lets you keep editing an unchanged memory.
+If the memory changes or disappears while you edit it, the Mac keeps your draft
 separate from the next memory. Copy any wording you want to keep before
 choosing **Discard draft** or closing the review.
 Your search and any text you have started typing stay in place. A paired iPhone
