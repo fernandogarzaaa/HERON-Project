@@ -508,6 +508,22 @@ final class FirstRunGuideTests: XCTestCase {
         }
     }
 
+    func testSetupAndTourWithdrawAnAccountWhenTheAccountCheckFailsAndRecoverOnRetry() async {
+        let client = OAuthStatusReplies.makeClient(in: self)
+        let model = AppModel(client: client, preferences: DisplayPreferences(defaults: TestDefaults.make()), userFirstName: "Sam")
+        let tour = FeatureTour(model: model)
+        for available in [true, false, true] {
+            OAuthStatusReplies.providers.withLock { $0 = available ? OAuthStatusReplies.connected : nil }
+            await model.settings.reloadConnections()
+            XCTAssertEqual(model.openNextSteps.contains(.sources), !available)
+            let accounts = tour.page(.accounts).readings
+            XCTAssertTrue(accounts.contains(TourReading("Google", available ? "Connected" : nil)))
+            XCTAssertTrue(accounts.contains(TourReading("Microsoft", available ? "Not connected" : nil)))
+            XCTAssertTrue(accounts.contains(TourReading("Mac Mail", "Not connected")))
+        }
+        XCTAssertTrue(OAuthStatusReplies.writes.withLock { $0.isEmpty })
+    }
+
     func testSignedOutAndUnavailableProvidersLeaveSourcesOnToday() async throws {
         let (model, client, defaults) = try await makeModel()
         try await client.disconnectSource(id: "email")
