@@ -130,6 +130,39 @@ final class ShareTests: XCTestCase {
         app.pause()
     }
 
+    func testExpiredSharesFreeSpaceBeforeReconnectAndReportOnce() async throws {
+        let queue = Outbox(folder: folder), now = Date.now
+        let old = now.addingTimeInterval(-8 * 86_400)
+        for i in 0..<Outbox.most {
+            try queue.keep(Outgoing("expired \(i)"), for: "one", at: old.addingTimeInterval(Double(i)))
+            try queue.keep(Outgoing("current \(i)"), for: "two", at: now.addingTimeInterval(Double(-i)))
+        }
+        try queue.keep(Outgoing("new"), for: "one", at: now)
+        XCTAssertThrowsError(try queue.keep(Outgoing("too many"), for: "two", at: now))
+        XCTAssertEqual(queue.waiting(for: "two").count, Outbox.most)
+        XCTAssertEqual(queue.waiting(for: "one").count, 1)
+        let app = PhoneModel(vault: MemoryVault([mac]), pushKeys: ShareTestPushKeys(), signer: OpenSigner(), settings: settings, outbox: Outbox(folder: folder)) { _ in ShareLink() }
+        await app.lookAtKept()
+        XCTAssertEqual(app.kept.map(\.text), ["new"])
+        XCTAssertTrue(app.problem?.contains("week") == true)
+        app.problem = nil
+        await app.lookAtKept()
+        XCTAssertNil(app.problem)
+    }
+
+    func testCachedSendCannotDeliverAnExpiredShare() async throws {
+        let queue = Outbox(folder: folder), link = ShareLink(ai: [])
+        let app = PhoneModel(vault: MemoryVault([mac]), pushKeys: ShareTestPushKeys(), signer: OpenSigner(), settings: settings, outbox: queue) { _ in link }
+        let old = Date.now.addingTimeInterval(-8 * 86_400)
+        try queue.keep(Outgoing("stale"), for: "one", at: old)
+        let id = try XCTUnwrap(queue.waiting(for: "one").first)
+        await app.send(Outbox.Kept(id: id, since: old, text: "stale", names: []))
+        let sent = await link.got.map(\.text)
+        XCTAssertTrue(sent.isEmpty)
+        XCTAssertTrue(queue.waiting(for: "one").isEmpty)
+        XCTAssertTrue(app.problem?.contains("week") == true)
+    }
+
     func testWhatWaitedLongIsTheOwnersToSendOrRemove() async throws {
         let link = ShareLink(ai: []), outbox = Outbox(folder: folder)
         for (words, hours) in [("forgotten", 200.0), ("yesterday", 24), ("last night", 12), ("just now", 1)] {
@@ -137,7 +170,9 @@ final class ShareTests: XCTestCase {
         }
         let app = PhoneModel(vault: MemoryVault([mac]), signer: OpenSigner(), settings: settings, outbox: outbox) { _ in link }
         await app.lookAtKept()
-        XCTAssertEqual(app.kept.map(\.text), ["forgotten", "yesterday", "last night", "just now"])
+        XCTAssertEqual(app.kept.map(\.text), ["yesterday", "last night", "just now"])
+        XCTAssertEqual(outbox.waiting(for: "one").count, 3)
+        XCTAssertTrue(app.problem?.contains("week") == true)
         app.resume()
         for _ in 0..<500 where app.status != .awake || app.emptying || app.kept.count != 2 { try await Task.sleep(for: .milliseconds(10)) }
         app.pause()

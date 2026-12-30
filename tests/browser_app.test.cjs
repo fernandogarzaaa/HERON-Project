@@ -1595,3 +1595,213 @@ test('the browser never answers a report prompt or mistakes an unconfirmed cance
   assert.equal(box.querySelectorAll('input').filter(x => x.type !== 'checkbox').length, 0);
   assert.equal(sent('POST /apps/manual/operations').length, 0);
 });
+
+test('browser task saves once, keeps newer input and recovers from a rejected save', async () => {
+  let finish;
+  const routes = { 'GET /tasks': [], 'POST /tasks': () => new Promise(resolve => { finish = resolve; }) };
+  const { get, sent } = await openApp(routes);
+  const task = get('task-new'), add = () => get('task-add').onsubmit(submit);
+  task.value = '   ';
+  await add();
+  assert.equal(sent('POST /tasks').length, 0);
+  task.value = '  First task  ';
+  const first = add(), duplicate = add();
+  assert.deepEqual(sent('POST /tasks'), [{ title: 'First task' }]);
+  assert.ok(get('task-save').disabled);
+  task.value = 'Second task';
+  finish({ id: 1 });
+  await Promise.all([first, duplicate]);
+  assert.equal(task.value, 'Second task');
+  routes['POST /tasks'] = { error: 'Store unavailable' };
+  await add();
+  assert.equal(task.value, 'Second task');
+  assert.match(get('task-err').textContent, /Store unavailable/);
+  assert.ok(!get('task-err').hidden && !get('task-save').disabled);
+  routes['POST /tasks'] = { id: 2 };
+  routes['GET /tasks'] = [{ id: 2, title: task.value }];
+  await add();
+  assert.equal(sent('POST /tasks').length, 3);
+  assert.equal(task.value, '');
+  assert.ok(get('task-err').hidden);
+  assert.match(get('task-list').textContent, /Second task/);
+});
+
+test('browser task refresh failure after a save never asks for a second write', async () => {
+  const { get, sent } = await openApp({ 'POST /tasks': { id: 8 }, 'GET /tasks': { error: 'List unavailable' } });
+  get('task-new').value = 'Call supplier';
+  await get('task-add').onsubmit(submit);
+  assert.equal(get('task-new').value, '');
+  assert.match(get('task-err').textContent, /saved.*List unavailable/i);
+  assert.ok(!get('task-err').hidden && !get('task-save').disabled);
+  assert.equal(sent('POST /tasks').length, 1);
+});
+
+test('browser reminder saves once and keeps all new fields until a successful retry', async () => {
+  let finish;
+  const routes = { 'GET /habits': { open: [] }, 'POST /schedules': () => new Promise(resolve => { finish = resolve; }) };
+  const { get, sent } = await openApp(routes);
+  const schedule = () => get('rem-add').onsubmit(submit);
+  const draft = () => ({ prompt: get('rem-what').value, when: get('rem-when').value, may: get('rem-may').value, quiet: get('rem-quiet').checked });
+  get('rem-new').open = true;
+  get('rem-what').value = 'Prepare report';
+  get('rem-when').value = 'tomorrow 09:00';
+  get('rem-may').value = 'read';
+  get('rem-quiet').checked = false;
+  const first = schedule(), duplicate = schedule();
+  assert.deepEqual(sent('POST /schedules'), [draft()]);
+  assert.ok(get('rem-save').disabled);
+  get('rem-what').value = 'Summarize my notes';
+  get('rem-when').value = 'daily 09:00';
+  get('rem-may').value = 'write';
+  get('rem-quiet').checked = true;
+  const next = draft();
+  routes['GET /schedules'] = [{ id: 1, prompt: 'Prepare report', enabled: true, next_run: 2000000000, allow: '' }];
+  finish({ id: 1 });
+  await Promise.all([first, duplicate]);
+  assert.deepEqual(draft(), next);
+  assert.ok(get('rem-new').open);
+  routes['POST /schedules'] = { error: 'Unavailable' };
+  await schedule();
+  assert.deepEqual(draft(), next);
+  assert.ok(!get('rem-err').hidden && !get('rem-save').disabled);
+  assert.match(get('rem-err').textContent, /Unavailable/);
+  routes['POST /schedules'] = { id: 2 };
+  await schedule();
+  assert.equal(sent('POST /schedules').length, 3);
+  assert.deepEqual(sent('POST /schedules').at(-1), next);
+  assert.deepEqual(draft(), { prompt: '', when: '', may: 'read', quiet: false });
+  assert.ok(!get('rem-new').open && get('rem-err').hidden);
+});
+
+for (const [id, property, value] of [['rem-when', 'value', 'daily 16:00'], ['rem-may', 'value', 'commands'], ['rem-quiet', 'checked', true]]) {
+  test('browser reminder respects a pending edit to ' + id + ' alone', async () => {
+    let finish;
+    const { get } = await openApp({ 'GET /habits': { open: [] }, 'POST /schedules': () => new Promise(resolve => { finish = resolve; }) });
+    get('rem-what').value = 'Review';
+    get('rem-when').value = 'tomorrow 08:00';
+    get('rem-may').value = 'read';
+    get('rem-quiet').checked = false;
+    const pending = get('rem-add').onsubmit(submit);
+    get(id)[property] = value;
+    finish({ id: 5 });
+    await pending;
+    assert.equal(get(id)[property], value);
+    assert.equal(get('rem-what').value, 'Review');
+  });
+}
+
+test('browser lookup refreshes an answered report without replaying the prompt or polling its stale id', async () => {
+  const item = savedService();
+  item.operations = [{ tool: 'report', state: 'resuming', id: 'prompt', after_ms: 0 }];
+  const { box, sent } = await openSavedService(item, {
+    'POST /apps/manual/operations': () => {
+      item.operations = [{ tool: 'report', state: 'completed', id: 'work', message: 'Ready' }];
+      return { ok: true };
+    },
+  });
+  assert.match(box.textContent, /resuming/i);
+  assert.doesNotMatch(box.textContent, /Checks stopped|Choose the report month|Request cancellation|Check progress/);
+  item.operations = [{ tool: 'report', state: 'working', id: 'work', after_ms: 0 }];
+  await box.button('Refresh status').onclick();
+  await settle();
+  assert.deepEqual(sent('POST /apps/manual/operations'), []);
+  assert.match(box.textContent, /In progress/);
+  await box.button('Check progress').onclick();
+  await settle();
+  assert.deepEqual(sent('POST /apps/manual/operations'), [{ id: 'work', action: 'poll' }]);
+  assert.match(box.textContent, /Completed.*Ready/);
+});
+
+const onceJob = { id: 8, prompt: 'Meeting follow-up', enabled: true, next_run: 2000000000, cron: '', trigger: null, allow: '' };
+
+test('browser reminder shows a paused one-time job, leaves completed jobs hidden and resumes without changing permissions', async () => {
+  const paused = { ...onceJob, enabled: false };
+  const routes = {
+    'GET /habits': { open: [] },
+    'GET /schedules': [paused, { ...paused, id: 9, prompt: 'Already sent', next_run: null, last_run: 1900000000 }],
+    'POST /schedules/8': { error: 'Cannot resume now' },
+  };
+  const { get, show, sent } = await openApp(routes);
+  await show('reminders');
+  const list = get('rem-list');
+  assert.match(list.textContent, /Meeting follow-up.*Off.*Once/);
+  assert.doesNotMatch(list.textContent, /Already sent/);
+  await list.button('Turn on').onclick();
+  assert.match(list.textContent, /Cannot resume now/);
+  assert.ok(!list.button('Turn on').disabled);
+  routes['POST /schedules/8'] = { ok: true, enabled: true };
+  routes['GET /schedules'] = [onceJob];
+  await list.button('Turn on').onclick();
+  await settle();
+  assert.deepEqual(sent('POST /schedules/8'), [{ enabled: true }, { enabled: true }]);
+  assert.doesNotMatch(list.textContent, /Turn on|Cannot resume now/);
+  assert.equal(sent('POST /schedules/8/run').length, 0);
+  routes['DELETE /schedules/8'] = { ok: true };
+  routes['GET /schedules'] = [];
+  await list.button('Cancel').onclick();
+  await settle();
+  assert.equal(sent('DELETE /schedules/8').length, 1);
+  assert.doesNotMatch(list.textContent, /Meeting follow-up/);
+});
+
+test('browser reminder Run now unlocks on rejection and a delayed successful retry refreshes once', async () => {
+  let finish;
+  const run = 'POST /schedules/8/run';
+  const routes = { 'GET /habits': { open: [] }, 'GET /schedules': [onceJob], [run]: { error: 'Job no longer exists' } };
+  const { get, show, sent } = await openApp(routes, {}, (fn, ms) => { if (ms === 1500) fn(); });
+  await show('reminders');
+  const list = get('rem-list'), button = list.button('Run now');
+  await button.onclick();
+  assert.match(list.textContent, /Job no longer exists/);
+  assert.ok(!button.disabled);
+  routes[run] = () => new Promise(resolve => { finish = resolve; });
+  const retry = button.onclick(), duplicate = button.onclick();
+  assert.ok(button.disabled);
+  assert.equal(sent(run).length, 2);
+  routes['GET /schedules'] = [{ ...onceJob, last_run: 1900000000 }];
+  finish({ started: true });
+  await Promise.all([retry, duplicate]);
+  await settle();
+  assert.match(list.textContent, /Last ran/);
+  assert.doesNotMatch(list.textContent, /Running|Job no longer exists/);
+  assert.ok(!list.button('Run now').disabled);
+  assert.equal(sent(run).length, 2);
+});
+
+for (const timeout of [false, true]) {
+  test('browser reminder distinguishes accepted runs from ' + (timeout ? 'a progress timeout' : 'failed progress checks'), async () => {
+    const run = 'POST /schedules/8/run';
+    const routes = { 'GET /habits': { open: [] }, 'GET /schedules': [onceJob], [run]: { started: true } };
+    const { get, show, sent } = await openApp(routes, {}, (fn, ms) => { if (ms === 1500) fn(); });
+    await show('reminders');
+    const list = get('rem-list'), button = list.button('Run now');
+    if (!timeout) routes['GET /schedules'] = { error: 'Offline' };
+    await button.onclick();
+    assert.ok(!button.disabled);
+    assert.match(list.textContent, /may still be running/i);
+    if (!timeout) assert.match(list.textContent, /Offline/);
+    assert.equal(sent(run).length, 1);
+  });
+}
+
+test('browser lookup retries a failed status refresh and ignores a late response after dismissal', async () => {
+  const item = savedService();
+  item.operations = [{ tool: 'report', state: 'resuming', id: 'prompt', after_ms: 0 }];
+  let response = () => item, finish;
+  const { box, get, sent } = await openSavedService(item, { 'GET /apps/manual': () => response() });
+  response = () => ({ error: 'Service unavailable' });
+  const refresh = box.button('Refresh status');
+  await refresh.onclick();
+  assert.match(box.textContent, /Service unavailable/);
+  response = () => new Promise(resolve => { finish = resolve; });
+  const pending = box.button('Try again').onclick();
+  const count = sent('GET /apps/manual').length;
+  await refresh.onclick();
+  assert.equal(sent('GET /apps/manual').length, count);
+  get('sheet').close();
+  finish({ ...item, operations: [{ tool: 'report', state: 'working', id: 'work', after_ms: 0 }] });
+  await pending;
+  assert.ok(!get('sheet').open);
+  assert.doesNotMatch(box.textContent, /Check progress/);
+  assert.deepEqual(sent('POST /apps/manual/operations'), []);
+});
