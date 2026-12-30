@@ -439,6 +439,7 @@ struct MacLookSettingsView: View {
             LookEditor(model: model, agent: "heron", tryOn: { _ in }, didSave: {})
                 .padding()
         }
+        .keepLookDescriptionVisible()
         .background(Look.window.ignoresSafeArea())
         .navigationTitle("Look")
         .navigationBarTitleDisplayMode(.inline)

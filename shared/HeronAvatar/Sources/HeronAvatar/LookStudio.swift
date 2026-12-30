@@ -1,6 +1,27 @@
 import Accessibility
 import SwiftUI
 
+#if os(iOS)
+private enum LookTarget { case description }
+
+private struct DescriptionHeight: PreferenceKey {
+    static let defaultValue: CGFloat = 0
+    static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) {
+        value = max(value, nextValue())
+    }
+}
+
+public extension View {
+    func keepLookDescriptionVisible() -> some View {
+        ScrollViewReader { scroll in
+            self.onPreferenceChange(DescriptionHeight.self) { height in
+                if height > 0 { scroll.scrollTo(LookTarget.description, anchor: .center) }
+            }
+        }
+    }
+}
+#endif
+
 public struct LookStudio: View {
     private let name: String
     private let saved: AgentLook
@@ -239,33 +260,61 @@ public struct LookStudio: View {
         return names[value] ?? (value.hasPrefix("#") ? value : value.capitalized)
     }
 
+    private var descriptionText: Binding<String> {
+        #if os(iOS)
+        Binding(get: { words }, set: { next in
+            if next.contains(where: \.isNewline) {
+                let prefix = words.commonPrefix(with: next).count
+                let changed = next.dropFirst(prefix)
+                if changed.first?.isNewline == true, changed.dropFirst() == words.dropFirst(prefix) {
+                    typing = false
+                    return
+                }
+            }
+            words = next
+        })
+        #else
+        $words
+        #endif
+    }
+
+    @ViewBuilder
+    private var otherLooks: some View {
+        Button("Surprise me") {
+            var next = AgentLook.random()
+            next.hat = hats.filter { $0.requirement == nil }.randomElement()?.id ?? "none"
+            draft.edit(next)
+            message = ""
+        }
+        if canReset { Button("Restore original…") { confirming = true }.disabled(draft.conflict || draft.question != nil) }
+    }
+
     private var suggestions: some View {
         VStack(alignment: .leading, spacing: 10) {
-            TextField("Describe a look for \(name)", text: $words, axis: .vertical)
+            #if os(iOS)
+            otherLooks
+            #endif
+            TextField("Describe a look for \(name)", text: descriptionText, axis: .vertical)
                 .lineLimit(1...4).textFieldStyle(.roundedBorder).focused($typing).submitLabel(.done)
                 .accessibilityLabel("Describe a look for \(name)")
-                .onChange(of: words) {
-                    draft.cancel()
-                    #if os(iOS)
-                    if words.contains(where: \.isNewline) {
-                        words.removeAll(where: \.isNewline)
-                        typing = false
+                .onChange(of: words) { draft.cancel() }
+                #if os(iOS)
+                .id(LookTarget.description)
+                .background {
+                    GeometryReader { box in
+                        Color.clear.preference(key: DescriptionHeight.self, value: typing ? box.size.height : 0)
                     }
-                    #endif
                 }
+                #endif
             if query.unicodeScalars.count > 600 { Text("Use up to 600 characters.") }
             if draft.question != nil {
                 Button("Cancel suggestion") { draft.cancel() }
             } else {
                 Button("Try description", action: ask).disabled(query.isEmpty || query.unicodeScalars.count > 600)
             }
-            Button("Surprise me") {
-                var next = AgentLook.random()
-                next.hat = hats.filter { $0.requirement == nil }.randomElement()?.id ?? "none"
-                draft.edit(next)
-                message = ""
-            }
-            if canReset { Button("Restore original…") { confirming = true }.disabled(draft.conflict || draft.question != nil) }
+            #if !os(iOS)
+            otherLooks
+            #endif
         }.buttonStyle(.bordered).controlSize(.large)
     }
 

@@ -114,6 +114,16 @@ final class CreatorPhoneTests: VisitPhoneTestCase {
     #if canImport(UIKit)
     @MainActor
     func testTheKeyboardDoneKeyClosesTheCreatorDescriptionAtEveryTextSize() async throws {
+        try await checkCreatorKeyboard("Blue hat")
+    }
+
+    @MainActor
+    func testMultilineCreatorInputKeepsFocusAndTextUntilDone() async throws {
+        try await checkCreatorKeyboard("Blue\nhat")
+    }
+
+    @MainActor
+    private func checkCreatorKeyboard(_ words: String) async throws {
         let scene = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first
         let window = scene.map { UIWindow(windowScene: $0) }
             ?? UIWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
@@ -128,7 +138,7 @@ final class CreatorPhoneTests: VisitPhoneTestCase {
             input.textRange(from: input.beginningOfDocument, to: input.endOfDocument).flatMap { input.text(in: $0) }
         }
         for size in [DynamicTypeSize.large, .accessibility2, .accessibility5] {
-            let studio = LookStudio(name: "Heron", saved: AgentLook(), describe: { _, _ in nil }, save: { _, _ in .failed("No computer.") })
+            let studio = MacLookSettingsView(model: phone())
             let host = UIHostingController(rootView: studio.dynamicTypeSize(size))
             window.rootViewController = host
             window.makeKeyAndVisible()
@@ -146,15 +156,43 @@ final class CreatorPhoneTests: VisitPhoneTestCase {
             }
             let key = (input as? UITextView)?.returnKeyType ?? (input as? UITextField)?.returnKeyType
             XCTAssertEqual(key, .done, "key \(size)")
-            input.insertText("Blue hat")
-            for _ in 0..<50 where text(input) != "Blue hat" { try await Task.sleep(for: .milliseconds(20)) }
+            let scroll = try XCTUnwrap(views(host.view).compactMap { $0 as? UIScrollView }.first {
+                $0 !== input && input.isDescendant(of: $0) && $0.bounds.height > 200
+            })
+            func visibleBottom() -> CGFloat {
+                let edge = scroll.convert(scroll.bounds, to: window).maxY - scroll.adjustedContentInset.bottom
+                let keyboard = window.keyboardLayoutGuide.layoutFrame
+                return keyboard.height > 0 ? min(edge, keyboard.minY) : edge
+            }
+            if words.contains("\n") {
+                let field = input.convert(input.bounds, to: window)
+                scroll.contentOffset.y += field.maxY - visibleBottom() + 4
+                host.view.layoutIfNeeded()
+            }
+            input.insertText(words)
+            for _ in 0..<25 {
+                host.view.layoutIfNeeded()
+                try await Task.sleep(for: .milliseconds(20))
+            }
+            XCTAssertTrue(input.isFirstResponder, "still editing \(size)")
+            XCTAssertEqual(text(input), words, "inserted \(size)")
+            if words.contains("\n") {
+                let range = try XCTUnwrap(input.selectedTextRange)
+                let caret = input.convert(input.caretRect(for: range.end), to: window)
+                XCTAssertLessThanOrEqual(caret.maxY, visibleBottom() + 1, "caret below editor \(size)")
+                XCTAssertGreaterThanOrEqual(caret.minY, scroll.convert(scroll.bounds, to: window).minY, "caret above editor \(size)")
+            }
+            input.insertText("!")
+            for _ in 0..<50 where text(input) != words + "!" { try await Task.sleep(for: .milliseconds(20)) }
+            XCTAssertTrue(input.isFirstResponder, "editing after insertion \(size)")
+            XCTAssertEqual(text(input), words + "!")
             input.insertText("\n")
-            for _ in 0..<150 where input.isFirstResponder || text(input) != "Blue hat" {
+            for _ in 0..<150 where input.isFirstResponder || text(input) != words + "!" {
                 host.view.layoutIfNeeded()
                 try await Task.sleep(for: .milliseconds(20))
             }
             XCTAssertFalse(input.isFirstResponder, "closed \(size)")
-            XCTAssertEqual(text(input), "Blue hat", "kept \(size)")
+            XCTAssertEqual(text(input), words + "!", "kept \(size)")
         }
     }
     #endif

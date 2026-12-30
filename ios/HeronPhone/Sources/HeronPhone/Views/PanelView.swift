@@ -45,23 +45,49 @@ struct PanelView: View {
             } else if panel == .feed {
                 FeedPanel(care: model.visitRecord.care, name: model.mainName,
                           localOnly: model.visitsLocalOnly || model.visitRetry.careIsLocal, most: most, feed: { act(.feed($0)) })
-            } else {
-                ScrollView {
-                    VStack(alignment: .leading, spacing: 14) { content }
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .padding(EdgeInsets(top: 20, leading: 16, bottom: 8, trailing: 16))
+            } else if editingLook {
+                VStack(spacing: 0) {
+                    HStack {
+                        Text("Look").font(.headline).accessibilityAddTraits(.isHeader)
+                        Spacer()
+                        closeButton
+                    }
+                    .padding(.leading, 16).padding(.trailing, 13).padding(.vertical, 5)
+                    Divider()
+                    scrollingContent.keepLookDescriptionVisible()
                 }
-                .scrollBounceBehavior(.basedOnSize)
-                .id(selectedQuestionID)
+            } else {
+                scrollingContent
             }
         }
         .frame(maxWidth: .infinity)
         .clipShape(.rect(topLeadingRadius: 28, topTrailingRadius: 28))
         .background(Look.window, in: .rect(topLeadingRadius: 28, topTrailingRadius: 28))
         .overlay(alignment: .topTrailing) {
-            Button { act(.close) } label: { Image(systemName: "xmark").fontWeight(.semibold).frame(width: 44, height: 44).background(Look.raised, in: .circle) }
-                .accessibilityLabel("Back to the lake").padding(13)
+            if !editingLook { closeButton.padding(13) }
         }
+    }
+
+    private var editingLook: Bool {
+        if case .outfits = panel { return true }
+        return false
+    }
+
+    private var closeButton: some View {
+        Button { act(.close) } label: {
+            Image(systemName: "xmark").fontWeight(.semibold).frame(width: 44, height: 44).background(Look.raised, in: .circle)
+        }
+        .accessibilityLabel("Back to the lake")
+    }
+
+    private var scrollingContent: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 14) { content }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(EdgeInsets(top: 20, leading: 16, bottom: 8, trailing: 16))
+        }
+        .scrollBounceBehavior(.basedOnSize)
+        .id(selectedQuestionID)
     }
 
     @ViewBuilder
