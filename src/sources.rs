@@ -971,6 +971,35 @@ mod tests {
         assert_eq!(crate::ambient::observe(&store, &folder, Arc::new(cfg)), 2);
     }
 
+    fn busy_feed(start: &str) -> Vec<Event> {
+        let mut feed = String::from("BEGIN:VCALENDAR\r\n");
+        for i in 0..=ics::MOST_EVENTS {
+            feed.push_str(&format!("BEGIN:VEVENT\r\nUID:bulk{i}\r\nSUMMARY:Group\r\nDTSTART:{start}\r\nEND:VEVENT\r\n"));
+        }
+        feed.push_str("BEGIN:VEVENT\r\nUID:tomorrow\r\nSUMMARY:Interview\r\nDTSTART:20261113T100000Z\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n");
+        parse_ics(&feed, utc("2026-11-12 10:00"))
+    }
+
+    #[test]
+    fn calendar_window_expired_and_distant_records_do_not_consume_the_limit() {
+        for start in ["20200101T090000Z", "20370101T090000Z"] {
+            let events = busy_feed(start);
+            assert_eq!(events.len(), 1, "{start}");
+            assert_eq!(events[0].uid, "tomorrow");
+        }
+    }
+
+    #[test]
+    fn calendar_window_keeps_imminent_events_even_when_the_feed_is_unsorted_and_full() {
+        for start in ["20261111T090000Z", "20261203T090000Z"] {
+            let events = busy_feed(start);
+            assert_eq!(events.len(), ics::MOST_EVENTS);
+            assert!(events.iter().any(|e| e.uid == "tomorrow"), "{start}");
+            assert!(events.windows(2).all(|pair| pair[0].start <= pair[1].start));
+            assert!(events.iter().any(|e| e.uid == "bulk0"));
+        }
+    }
+
     #[test]
     fn parses_calendar_feeds() {
         let now = ts("2026-11-12 10:00");
