@@ -37,7 +37,6 @@ public struct LookStudio: View {
     @State private var detail = false
     @State private var words = ""
     @State private var message = ""
-    @State private var confirming = false
     @State private var wide = false
     @FocusState private var typing: Bool
     @Environment(\.dynamicTypeSize) private var type
@@ -107,7 +106,7 @@ public struct LookStudio: View {
             preview(next)
         }
         .onDisappear { draft.cancel() }
-        .confirmationDialog("Replace this look with the original? This also discards the draft.", isPresented: $confirming, titleVisibility: .visible) {
+        .confirmationDialog("Replace this look with the original? This also discards the draft.", isPresented: $draft.confirmingRestore, titleVisibility: .visible) {
             Button("Restore original", role: .destructive) { commit(nil) }
             Button("Cancel", role: .cancel) {}
         }
@@ -289,7 +288,7 @@ public struct LookStudio: View {
             draft.edit(next)
             message = ""
         }
-        if canReset { Button("Restore original…") { confirming = true }.disabled(draft.conflict || draft.question != nil) }
+        if canReset { Button("Restore original…") { draft.confirmingRestore = true }.disabled(draft.conflict || draft.question != nil) }
     }
 
     private var suggestions: some View {

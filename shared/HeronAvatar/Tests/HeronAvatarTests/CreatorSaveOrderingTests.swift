@@ -2,6 +2,26 @@ import XCTest
 @testable import HeronAvatar
 
 final class CreatorSaveOrderingTests: XCTestCase {
+    func testPairedEditInvalidatesRestoreConfirmation() {
+        var original = AgentLook(), paired = AgentLook()
+        original.hat = "cap"
+        paired.hat = "chef"
+        for local in [original, paired] {
+            var draft = CreatorDraft(original)
+            draft.edit(local)
+            draft.confirmingRestore = true
+            draft.receive(original)
+            XCTAssertTrue(draft.confirmingRestore)
+
+            draft.receive(paired)
+            XCTAssertFalse(draft.confirmingRestore)
+            XCTAssertEqual(draft.saved, paired)
+            XCTAssertEqual(draft.look, paired)
+            XCTAssertFalse(draft.conflict)
+            XCTAssertFalse(draft.saving)
+        }
+    }
+
     func testLateReceiptKeepsThePreviewAndRebasesRetryOnThePairedEdit() {
         var draft = CreatorDraft(AgentLook())
         var mine = draft.look, paired = draft.look

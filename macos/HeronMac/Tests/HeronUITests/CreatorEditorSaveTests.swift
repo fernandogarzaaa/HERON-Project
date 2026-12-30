@@ -5,6 +5,11 @@ import HeronCore
 
 @MainActor
 final class CreatorEditorSaveTests: XCTestCase {
+    private actor Requests {
+        private(set) var all: [OfficeRequest] = []
+        func record(_ request: OfficeRequest) { all.append(request) }
+    }
+
     private func client() -> PreviewCoreClient {
         PreviewCoreClient(endpoint: CoreEndpoint(port: 1, token: "fixture", backgroundOwner: true, version: "test"),
                           now: Date(timeIntervalSince1970: 1_795_003_200))
@@ -13,7 +18,8 @@ final class CreatorEditorSaveTests: XCTestCase {
     func testPairedEditDuringOfficeRefreshSupersedesBothReceiptAndConflict() async throws {
         for alreadyChanged in [false, true] {
             let core = client()
-            let store = LooksStore(client: core)
+            let office = OfficeStore(client: core)
+            let store = office.looks
             await store.load()
             let original = try XCTUnwrap(store.look(of: "heron"))
             var mine = original, first = original, latest = original
@@ -21,15 +27,63 @@ final class CreatorEditorSaveTests: XCTestCase {
             first.wear = "tie"
             latest.wear = "cape"
             if alreadyChanged { _ = try await core.office(.wear(agent: "heron", first)) }
+            core.interceptOffice { [weak core, latest] request in
+                if request == .now { _ = try await core?.office(.wear(agent: "heron", latest)) }
+                return nil
+            }
             let editor = LookEditor(store: store, agent: "heron", name: "Heron", fallback: original) {
                 XCTAssertEqual(store.look(of: "heron"), alreadyChanged ? first : mine)
-                _ = try? await core.office(.wear(agent: "heron", latest))
-                await store.load()
+                await office.load()
             }
             let result = await editor.save(expected: original, next: mine)
+            XCTAssertEqual(office.now.agents.first { $0.id == "heron" }?.look, latest)
             XCTAssertEqual(store.look(of: "heron"), latest)
             XCTAssertEqual(result, .changed(latest))
         }
+    }
+
+    func testSettingsChecksTheSavedLookWithoutAVisitEvent() async throws {
+        let core = client(), remote = client()
+        let store = LooksStore(client: core)
+        await store.load()
+        let original = try XCTUnwrap(store.look(of: "heron"))
+        var mine = original, paired = original
+        mine.hat = "cap"
+        paired.hat = "chef"
+        let requests = Requests()
+        core.interceptOffice { [paired] request in
+            await requests.record(request)
+            let response = try await remote.office(request)
+            if case .replaceLook = request {
+                _ = try await remote.office(.wear(agent: "heron", paired))
+            }
+            return response
+        }
+        let editor = LookEditor(store: store, agent: "heron", name: "Heron", fallback: original) {}
+        let result = await editor.save(expected: original, next: mine)
+        XCTAssertEqual(result, .changed(paired))
+        XCTAssertEqual(store.look(of: "heron"), paired)
+        let sent = await requests.all
+        XCTAssertEqual(sent, [.looks, .replaceLook(agent: "heron", expected: original, next: mine), .looks])
+    }
+
+    func testFailedRefreshCannotConfirmTheReceipt() async throws {
+        let core = client()
+        let office = OfficeStore(client: core)
+        await office.looks.load()
+        let original = try XCTUnwrap(office.looks.look(of: "heron"))
+        var mine = original
+        mine.hat = "cap"
+        let editor = LookEditor(store: office.looks, agent: "heron", name: "Heron", fallback: original) {
+            await office.load()
+            core.interceptOffice { request in
+                if request == .looks { throw CoreError.failed("Offline") }
+                return nil
+            }
+        }
+        let result = await editor.save(expected: original, next: mine)
+        XCTAssertEqual(office.now.agents.first { $0.id == "heron" }?.look, mine)
+        guard case .failed = result else { return XCTFail("Used the cached receipt after a failed refresh") }
     }
 
     func testRefreshOfAnotherCharacterDoesNotInvalidateTheReceipt() async throws {

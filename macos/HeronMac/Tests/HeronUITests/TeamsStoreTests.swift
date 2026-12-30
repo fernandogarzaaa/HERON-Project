@@ -170,6 +170,55 @@ final class TeamsStoreTests: XCTestCase {
         XCTAssertEqual(chat.team?.busy, false)
         XCTAssertEqual(chat.messages.last?.text, "Finished.")
         XCTAssertEqual(chat.messages.last?.finished, true)
+        XCTAssertNil(chat.composerError)
+    }
+
+    func test_lateStopDoesNotCloseAnotherTeamsApproval() async {
+        let client = makeClient()
+        client.seedSession(id: "first", title: "First", origin: "user")
+        client.seedTeamChat(id: "second")
+        let chat = ChatStore(client: client)
+        await chat.open(id: "first")
+        chat.handle(CoreEvent(sessionID: "first", runID: "old", kind: .teamTurn(bot: "Maker")))
+        client.runBeforeCancelReturns {
+            await chat.open(id: "second")
+            await MainActor.run {
+                XCTAssertFalse(chat.isStopping)
+                let approval = ApprovalRequest(id: "review", tool: "write_file", summary: "Create a file", risk: "write", detail: "d",
+                                               alwaysRule: nil, canAlways: false, canSession: false, tainted: false, outsideSource: nil,
+                                               reason: nil, sessionID: "second")
+                chat.restore(liveApproval: approval)
+            }
+        }
+        await chat.stop()
+        XCTAssertEqual(chat.currentSessionID, "second")
+        XCTAssertTrue(chat.isRunning)
+        XCTAssertEqual(chat.liveApproval?.id, "review")
+        XCTAssertEqual(chat.messages.last?.finished, false)
+    }
+
+    func test_lateStopCannotAffectTheNextRunInTheSameChat() async {
+        let failures: [CoreError?] = [nil, .failed("Offline"), .coreStopped(details: "Gone")]
+        for failure in failures {
+            let client = makeClient()
+            client.seedSession(id: "t", title: "Team", origin: "user")
+            client.failCancels(with: failure)
+            let chat = ChatStore(client: client)
+            await chat.open(id: "t")
+            chat.handle(CoreEvent(sessionID: "t", runID: "old", kind: .teamTurn(bot: "Maker")))
+            client.runBeforeCancelReturns {
+                await MainActor.run {
+                    XCTAssertTrue(chat.isStopping)
+                    chat.handle(CoreEvent(sessionID: "t", runID: "new", kind: .teamTurn(bot: "Reviewer")))
+                    XCTAssertFalse(chat.isStopping)
+                }
+            }
+            await chat.stop()
+            XCTAssertTrue(chat.isRunning)
+            XCTAssertNil(chat.composerError)
+            XCTAssertNil(chat.messages.last?.error)
+            XCTAssertEqual(chat.messages.last?.finished, false)
+        }
     }
 
     func test_remoteTeamTurnKeepsTeamSendsSeparateFromOrdinaryReplies() async {
@@ -197,6 +246,45 @@ final class TeamsStoreTests: XCTestCase {
         chat.handle(CoreEvent(sessionID: "s", runID: "ordinary", kind: .done(text: "First and last", title: nil)))
         XCTAssertEqual(chat.messages.last?.text, "First and last")
         XCTAssertFalse(chat.isRunning)
+    }
+
+    func test_lateTaskRefreshKeepsTheNewSpeakerOrFinishedState() async throws {
+        for finished in [false, true] {
+            let client = makeClient()
+            client.seedTeamChat(id: "t")
+            let chat = ChatStore(client: client)
+            await chat.open(id: "t")
+            chat.handle(CoreEvent(sessionID: "t", runID: "r", kind: .teamTurn(bot: "Maker")))
+            client.interceptTeams { request in
+                guard request == .team("t") else { return nil }
+                await MainActor.run {
+                    let next: CoreEvent.Kind = finished ? .done(text: "All done", title: nil) : .teamTurn(bot: "Reviewer")
+                    chat.handle(CoreEvent(sessionID: "t", runID: "r", kind: next))
+                }
+                return Data(#"""
+                {"session_id":"t","status":"working","busy":true,"turn":0,"members":[
+                  {"name":"Maker","roles":["builder"],"model":"m","account_name":"A","standing_in":false},
+                  {"name":"Reviewer","roles":["reviewer"],"model":"m","account_name":"B","standing_in":false}
+                ],"tasks":[{"id":1,"title":"Read draft","owner":"Reviewer","state":"review"}]}
+                """#.utf8)
+            }
+            defer { client.interceptTeams(nil) }
+            chat.handle(CoreEvent(sessionID: "t", runID: "r", kind: .teamTasks))
+            for _ in 0..<500 {
+                if chat.team?.tasks.first?.id == 1 { break }
+                try await Task.sleep(for: .milliseconds(5))
+            }
+            let team = try XCTUnwrap(chat.team)
+            XCTAssertEqual(team.openTasks, 1)
+            XCTAssertEqual(chat.isRunning, !finished)
+            XCTAssertEqual(team.busy, !finished)
+            XCTAssertEqual(team.turn, finished ? nil : 1)
+            if finished {
+                XCTAssertNil(chat.runStatusLine)
+            } else {
+                XCTAssertEqual(chat.runStatusLine, "Reviewer is working. Esc stops the team.")
+            }
+        }
     }
 
     func test_remoteTeamTurnWhileOpeningSurvivesAMissingRosterAndReportsFailure() async {

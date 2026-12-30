@@ -1866,3 +1866,24 @@ for (const team of [false, true]) {
     assert.equal(get('thread').textContent.match(/remote-ollama/g).length, 1);
   });
 }
+
+test('memory opens even if the event connection stalls, then catches up when it connects', async () => {
+  const timers = [];
+  let open;
+  const routes = {
+    'GET /events': () => new Promise(resolve => { open = resolve; }),
+    'GET /memories': [{ id: 5, kind: 'fact', content: 'First version', confirmed: true }],
+  };
+  const { get, show, sent } = await openApp(routes, {}, (fn, ms) => { timers.push({ fn, ms }); });
+  await show('memory');
+  for (const timer of timers.splice(0)) if (timer.ms <= 500) timer.fn();
+  await settle();
+  assert.match(get('mem-list').textContent, /First version/);
+  assert.equal(sent('GET /memories').length, 1);
+  routes['GET /memories'] = [{ id: 5, kind: 'fact', content: 'New version', confirmed: true }];
+  open({ ok: true, body: { getReader: () => ({ read: () => new Promise(() => {}) }) } });
+  await settle();
+  assert.match(get('mem-list').textContent, /New version/);
+  assert.equal(sent('GET /memories').length, 2);
+  await show('chat');
+});

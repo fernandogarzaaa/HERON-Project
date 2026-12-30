@@ -73,6 +73,7 @@ struct CreatorDraft {
     private(set) var saved: AgentLook
     private(set) var look: AgentLook
     private(set) var conflict = false
+    var confirmingRestore = false
     private(set) var question: UUID?
     private struct PendingSave {
         var latest: AgentLook?

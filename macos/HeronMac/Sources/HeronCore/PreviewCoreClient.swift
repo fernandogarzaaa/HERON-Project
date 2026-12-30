@@ -82,6 +82,7 @@ public final class PreviewCoreClient: CoreClientProtocol, @unchecked Sendable {
     /// Approvals a run is waiting on, as `GET /api/approvals/live` returns them.
     private var liveRequests: [String: ApprovalRequest] = [:]
     private var beforeSendReturns: (@Sendable (String) async -> Void)?
+    private var beforeCancelReturns: (@Sendable () async -> Void)?
     private var beforeStateReturns: (@Sendable () async -> Void)?
     private var sendFailure: CoreError?
     private var writeFailure: CoreError?
@@ -205,6 +206,8 @@ public final class PreviewCoreClient: CoreClientProtocol, @unchecked Sendable {
 
     /// Every `cancel` throws `error` until it is set back to nil.
     public func failCancels(with error: CoreError?) { lock.withLock { cancelFailure = error } }
+
+    public func runBeforeCancelReturns(_ body: @escaping @Sendable () async -> Void) { lock.withLock { beforeCancelReturns = body } }
 
     /// The next conversation-project lookup throws `error`, then lookups work again.
     public func failNextProjectLookup(with error: CoreError) { lock.withLock { projectLookupFailure = error } }
@@ -908,6 +911,11 @@ public final class PreviewCoreClient: CoreClientProtocol, @unchecked Sendable {
     }
 
     public func cancel(sessionID: String) async throws -> Bool {
+        let hook = lock.withLock { () -> (@Sendable () async -> Void)? in
+            defer { beforeCancelReturns = nil }
+            return beforeCancelReturns
+        }
+        if let hook { await hook() }
         if let failure = lock.withLock({ cancelFailure }) { throw failure }
         let wasActive = lock.withLock { activeRuns.contains(sessionID) }
         guard wasActive else { return false }

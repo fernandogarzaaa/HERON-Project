@@ -130,6 +130,95 @@ final class ShareTests: XCTestCase {
         app.pause()
     }
 
+    func testStopSendingDuringDeliveryKeepsTheNextShareUntilConsentReturns() async throws {
+        let queue = Outbox(folder: folder), link = ShareLink()
+        try queue.keep(Outgoing("first"), for: mac.id, at: .now.addingTimeInterval(-60))
+        try queue.keep(Outgoing("second"), for: mac.id)
+        let started = expectation(description: "First share reached the computer")
+        let (wait, release) = AsyncStream<Void>.makeStream()
+        await link.beforeNextReply {
+            started.fulfill()
+            for await _ in wait {}
+        }
+        let reach = PhoneReach(data: NoPhoneData(), places: PlaceJobs(), settings: settings)
+        let app = PhoneModel(vault: MemoryVault([mac]), pushKeys: ShareTestPushKeys(), signer: OpenSigner(),
+                             settings: settings, outbox: queue, reach: reach) { _ in link }
+        defer { release.finish(); app.stopAI(); app.pause() }
+        app.resume()
+        for _ in 0..<500 where !app.asksAI { try await Task.sleep(for: .milliseconds(10)) }
+        XCTAssertEqual(app.aiToAllow, ["Anthropic"])
+        app.allowAI()
+        await fulfillment(of: [started], timeout: 5)
+        app.stopAI()
+        release.finish()
+        for _ in 0..<500 where app.emptying { try await Task.sleep(for: .milliseconds(10)) }
+        let sent = await link.got.map(\.text)
+        XCTAssertEqual(sent, ["first"])
+        XCTAssertEqual(queue.list(for: mac.id).map(\.text), ["second"])
+        app.allowAI()
+        for _ in 0..<500 where !queue.waiting(for: mac.id).isEmpty { try await Task.sleep(for: .milliseconds(10)) }
+        let afterConsent = await link.got.map(\.text)
+        XCTAssertEqual(afterConsent, ["first", "second"])
+        XCTAssertTrue(queue.waiting(for: mac.id).isEmpty)
+    }
+
+    func testSwitchDuringDeliveryDrainsTheConnectedComputersOwnQueue() async throws {
+        try await switchDuringDelivery(manual: false)
+    }
+
+    func testSwitchDuringManualSendDrainsTheConnectedComputersOwnQueue() async throws {
+        try await switchDuringDelivery(manual: true)
+    }
+
+    private func switchDuringDelivery(manual: Bool) async throws {
+        let queue = Outbox(folder: folder), first = ShareLink(ai: []), second = ShareLink(ai: [])
+        let other = Computer(id: "two", name: "Other", hosts: ["two.local"], port: 7879, fingerprint: "B", key: "k")
+        try queue.keep(Outgoing("first"), for: mac.id, at: .now.addingTimeInterval(manual ? -14_400 : 0))
+        try queue.keep(Outgoing("second"), for: other.id)
+        let started = expectation(description: "First computer receiving its share")
+        let (wait, release) = AsyncStream<Void>.makeStream()
+        let reach = PhoneReach(data: NoPhoneData(), places: PlaceJobs(), settings: settings)
+        let app = PhoneModel(vault: MemoryVault([mac, other]), pushKeys: ShareTestPushKeys(), signer: OpenSigner(),
+                             settings: settings, outbox: queue, reach: reach) { $0.id == other.id ? second : first }
+        defer { release.finish(); app.pause() }
+        await first.beforeNextReply {
+            started.fulfill()
+            for await _ in wait {}
+        }
+        app.resume()
+        if manual {
+            let item = try XCTUnwrap(queue.list(for: mac.id).first)
+            for _ in 0..<500 where app.status != .awake || app.emptying { try await Task.sleep(for: .milliseconds(10)) }
+            Task { await app.send(item) }
+        }
+        await fulfillment(of: [started], timeout: 5)
+        app.choose(other.id)
+        app.resume()
+        for _ in 0..<500 where app.status != .awake { try await Task.sleep(for: .milliseconds(10)) }
+        XCTAssertEqual(app.chosen, other.id)
+        XCTAssertEqual(app.status, .awake)
+        release.finish()
+        for _ in 0..<500 where !queue.waiting(for: other.id).isEmpty { try await Task.sleep(for: .milliseconds(10)) }
+        let one = await first.got.map(\.text), two = await second.got.map(\.text)
+        XCTAssertEqual(one, ["first"])
+        XCTAssertEqual(two, ["second"])
+        XCTAssertTrue(queue.waiting(for: mac.id).isEmpty)
+        XCTAssertTrue(queue.waiting(for: other.id).isEmpty)
+    }
+
+    func testCachedSendWaitsUntilTheComputerIdentifiesItsAI() async throws {
+        let queue = Outbox(folder: folder), link = ShareLink()
+        try queue.keep(Outgoing("waiting"), for: mac.id)
+        let reach = PhoneReach(data: NoPhoneData(), places: PlaceJobs(), settings: settings)
+        let app = PhoneModel(vault: MemoryVault([mac]), pushKeys: ShareTestPushKeys(), signer: OpenSigner(),
+                             settings: settings, outbox: queue, reach: reach) { _ in link }
+        let item = try XCTUnwrap(queue.list(for: mac.id).first)
+        await app.send(item)
+        let sent = await link.got
+        XCTAssertTrue(sent.isEmpty)
+        XCTAssertEqual(queue.list(for: mac.id).map(\.text), ["waiting"])
+    }
+
     func testExpiredSharesFreeSpaceBeforeReconnectAndReportOnce() async throws {
         let queue = Outbox(folder: folder), now = Date.now
         let old = now.addingTimeInterval(-8 * 86_400)
@@ -275,9 +364,11 @@ private struct ShareTestPushKeys: PushKeys {
 private actor ShareLink: HeronLink {
     private(set) var got: [Outgoing] = []
     private var breaks = false
+    private var beforeReply: (@Sendable () async -> Void)?
     private let ai: [String]
     init(ai: [String] = ["Anthropic"]) { self.ai = ai }
     func set(breaks: Bool) { self.breaks = breaks }
+    func beforeNextReply(_ action: @escaping @Sendable () async -> Void) { beforeReply = action }
 
     func hello() -> Hello { Hello(computer: "Mac", hosts: [], ready: true, ai: ai) }
     func today() -> Today { Today() }
@@ -286,8 +377,11 @@ private actor ShareLink: HeronLink {
     func transcript(_ id: String) -> Transcript { Transcript(id: id, title: "", messages: [], busy: false, team: false) }
     func needs() -> [Need] { [] }
     func answer(_ need: Need, allow: Bool) {}
-    func send(_ message: Outgoing) throws -> String {
+    func send(_ message: Outgoing) async throws -> String {
         got.append(message)
+        let action = beforeReply
+        beforeReply = nil
+        await action?()
         if breaks { throw LinkError.unreachable }
         return "s"
     }

@@ -10,13 +10,23 @@ private final class Kept: PushKeys, @unchecked Sendable {
     private var said: [PushAddress?] = []
     private var connection: AsyncThrowingStream<HeronEvent, Error>.Continuation?
     private var count = 0
+    private var attempts = 0
     var connections: Int { lock.withLock { count } }
+    var registrations: Int { lock.withLock { attempts } }
+    func startRegistration() -> Int {
+        lock.withLock {
+            attempts += 1
+            return attempts
+        }
+    }
     func listen() -> AsyncThrowingStream<HeronEvent, Error> {
         AsyncThrowingStream { channel in
-            lock.withLock {
+            let number = lock.withLock {
                 connection = channel
                 count += 1
+                return count
             }
+            channel.yield(HeronEvent("text", session: "connection-\(number)", text: "ready"))
         }
     }
     func disconnect() { lock.withLock { connection }?.finish() }
@@ -109,6 +119,34 @@ final class PushTests: XCTestCase {
         XCTAssertGreaterThanOrEqual(kept.connections, 2)
         XCTAssertEqual(kept.told.compactMap { $0?.address }, ["route-ab12", "route-cd34"])
         XCTAssertEqual(model.address, "route-cd34")
+    }
+
+    func testReconnectRetriesAnOverlappingRegistrationFailureOnce() async throws {
+        let kept = Kept(), started = expectation(description: "Registration pending")
+        let (wait, release) = AsyncStream<Void>.makeStream()
+        let model = paired(kept) { _, token in
+            if kept.startRegistration() == 1 {
+                started.fulfill()
+                for await _ in wait {}
+                throw LinkError.unreachable
+            }
+            return "route-\(token)"
+        }
+        defer { release.finish(); model.pause() }
+        model.pushToken = "ab12"
+        model.resume()
+        await fulfillment(of: [started], timeout: 5)
+        kept.disconnect()
+        for _ in 0..<500 where model.live["connection-2"] == nil { try await Task.sleep(for: .milliseconds(10)) }
+        XCTAssertEqual(model.live["connection-2"]?.text, "ready")
+        release.finish()
+        for _ in 0..<500 where model.address == nil { try await Task.sleep(for: .milliseconds(10)) }
+        XCTAssertEqual(model.address, "route-ab12")
+        kept.disconnect()
+        for _ in 0..<500 where model.live["connection-3"] == nil { try await Task.sleep(for: .milliseconds(10)) }
+        XCTAssertEqual(model.live["connection-3"]?.text, "ready")
+        XCTAssertEqual(kept.registrations, 2)
+        XCTAssertEqual(kept.told.compactMap { $0?.address }, ["route-ab12"])
     }
 
     func testLateRegistrationCannotPublishAReplacedToken() async throws {

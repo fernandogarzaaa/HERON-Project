@@ -259,7 +259,19 @@ final class ScreenStoreTests: XCTestCase {
         XCTAssertEqual(chat.composer, "second message", "a busy conversation keeps the message in the box")
         XCTAssertEqual(chat.composerError?.title, "Heron is still working on this conversation")
         XCTAssertEqual(chat.composerError?.actions, [.stopReply])
-        _ = try await client.cancel(sessionID: "s")
+        client.failCancels(with: .failed("Offline"))
+        await chat.stop()
+        XCTAssertEqual(chat.composerError?.text, "Offline")
+        XCTAssertEqual(chat.composerError?.actions, [.stopReply])
+        XCTAssertFalse(chat.isStopping)
+        XCTAssertEqual(chat.composer, "second message")
+        client.failCancels(with: nil)
+        await chat.stop()
+        let session = try await client.session(id: "s")
+        XCTAssertFalse(session.busy)
+        XCTAssertNil(chat.composerError)
+        XCTAssertEqual(chat.composer, "second message")
+        XCTAssertTrue(chat.canSend)
     }
 
     func testRiskNoticeNotAcceptedAsksForTheNotice() async throws {
