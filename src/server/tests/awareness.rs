@@ -568,10 +568,13 @@ async fn suggestion_receipts_keep_session_only_work_local_and_respect_revocation
 #[tokio::test]
 async fn suggestion_receipts_keep_a_local_offer_when_the_provider_is_held_or_fails() {
     for held in [true, false] {
-        let h = inherit_harness(Arc::new(FailingLlm("fixture failure")), at_the_limit()).await;
+        let model = Arc::new(FailingLlm("fixture failure"));
+        let h = inherit_harness(model.clone(), at_the_limit()).await;
         h.json("POST", "/inherit", json!({"on_limit":"ask"})).await;
         h.json("POST", "/awareness", json!({"proactive":"suggest","sources":["sessions","calendar"]})).await;
         team_accounts(&h, scripted(vec![]), scripted(vec![])).await;
+        h.app.llm.swap(model);
+        assert_eq!(h.app.llm.audit_identity().0, "test");
         if held {
             h.app.set_cfg_for_test(|c| {
                 c.llm.provider = "codex-cli".into();
