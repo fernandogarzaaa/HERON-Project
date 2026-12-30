@@ -661,7 +661,7 @@ test('rechecking a shared job export leaves a newer import untouched', async () 
 
 test('computer setup separates a system profile from file search', async () => {
   const info = { about: {}, computer: { connected: false }, documents: {}, calendar: {}, email: {} };
-  const { get, show } = await openApp({ 'GET /sources': info });
+  const { get, show } = await openApp({ 'GET /sources': info, 'GET /awareness': { enabled: false } });
   await show('onboarding');
   assert.match(get('ob-sources').textContent, /Git name and email/);
   assert.ok(get('ob-sources').button('Save profile'));
