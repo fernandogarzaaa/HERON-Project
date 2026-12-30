@@ -111,6 +111,31 @@ or in Settings. Choose a goal or use **Next** to see them in order.
 Browsing the guide leaves your choices alone. If a setting is **Unknown**, open its
 controls to check it. You can skip the tour and come back at any time.
 
+## Check what Heron has noticed
+
+Open **Settings → Connections → Awareness**. In the browser, open **Awareness**.
+These choices work independently.
+
+- **Awareness** records file names and change times in the working folder, plus
+  the timing of saved chat activity. It does not record your screen or typing.
+  Use **Refresh** to check the last folder scan, new changes and saved activity.
+  A partial scan can miss changes. Files with older dates may also be missed.
+- **Suggest memories from activity** lets your model review file and folder
+  names, the Git branch and earlier Awareness memories, including suggestions
+  awaiting review. This can use paid tokens on your own provider account.
+  Heron includes no AI credits. Leave this off for local activity counts only.
+  Review pending and confirmed memories in **Memory**.
+- For work suggestions, select sources and turn on **Bring me tasks to approve**
+  on the Mac or **Suggest work** in the browser. Selecting AI sessions also
+  requires session discovery. Turning off the last source stops new suggestions.
+
+A scan, a model attempt and a saved memory have separate counts or dates. A check
+can succeed without finding anything new. If the status is paused, waiting for
+background work or out of date, check it again after resuming. Turn Awareness
+off to stop recording. To remove its activity and memories, including confirmed
+ones, choose **Clear Awareness activity** on Mac or **Clear activity and related
+memories** in the browser. Your original files and chats stay in place.
+
 ## 4. Ask for something else
 
 Type in the box on Today or at the bottom of Chat and press Return, or press
