@@ -659,6 +659,18 @@ test('rechecking a shared job export leaves a newer import untouched', async () 
   assert.equal(sent('POST /shared/pack').length, 1);
 });
 
+test('computer setup separates a system profile from file search', async () => {
+  const info = { about: {}, computer: { connected: false }, documents: {}, calendar: {}, email: {} };
+  const { get, show } = await openApp({ 'GET /sources': info });
+  await show('onboarding');
+  assert.match(get('ob-sources').textContent, /Git name and email/);
+  assert.ok(get('ob-sources').button('Save profile'));
+  info.computer = { connected: true, indexed: 1 };
+  await show('onboarding');
+  assert.match(get('ob-sources').textContent, /saved a system profile/);
+  assert.doesNotMatch(get('ob-sources').textContent, /knows its way around/);
+});
+
 test('setup, learned jobs, awareness and price watches use the saved name without rewriting a page title', async () => {
   const persona = { name: 'Pip', text: 'Brief', is_default: false };
   const { get, show } = await openApp({

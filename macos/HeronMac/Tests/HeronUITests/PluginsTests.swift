@@ -101,6 +101,21 @@ final class PluginsTests: XCTestCase {
         return try XCTUnwrap(open, "no app is open: \(String(describing: store.step))")
     }
 
+    func testCatalogSearchIncludesConnectedAppsAndClearsWithTheSameWordsAsAvailableApps() async throws {
+        let (store, client, opener) = await loaded()
+        let initial = client.pluginsRequests
+        store.search = "   LINEAR  issues "
+        XCTAssertTrue(store.connected.isEmpty)
+        XCTAssertEqual(store.available.flatMap(\.apps).map(\.id), ["linear"])
+        store.search = "work databases"
+        XCTAssertEqual(store.connected.map(\.id), ["notion"])
+        XCTAssertTrue(store.available.isEmpty)
+        store.search = "   "
+        XCTAssertEqual(store.connected.map(\.id), ["notion"])
+        XCTAssertEqual(client.pluginsRequests, initial)
+        XCTAssertTrue(opener.recorded.isEmpty)
+    }
+
     func testLocalSearchCombinesServiceTaskAndCategoryWithoutOpeningTheBrowser() async throws {
         let (store, _, opener) = await loaded()
         store.search = "  ISSUES   Work  "

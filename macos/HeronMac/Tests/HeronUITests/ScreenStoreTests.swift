@@ -888,8 +888,9 @@ final class ScreenStoreTests: XCTestCase {
         XCTAssertTrue(SourceCopy.forgetSentence(row).contains("app password"))
         XCTAssertTrue(SourceCopy.forgetSentence(row).contains("forget"))
         XCTAssertTrue(SourceCopy.forgetSentence(ConnectionInfo(id: "documents", name: "Documents", connected: true, detail: "")).contains("forget"))
-        XCTAssertTrue(SourceCopy.scanSentence.contains("opens no files"))
-        XCTAssertEqual(SourceCopy.connectTitle("computer"), "Scan")
+        XCTAssertTrue(SourceCopy.scanSentence.contains("Git name and email"))
+        XCTAssertTrue(SourceCopy.scanSentence.contains("doesn’t index file contents"))
+        XCTAssertEqual(SourceCopy.connectTitle("computer"), "Save profile")
         XCTAssertEqual(SourceCopy.connectTitle("email"), "Connect…")
     }
 

@@ -666,6 +666,67 @@ fn a_custom_connection_that_predates_the_listing_keeps_its_own_identity() {
 }
 
 #[tokio::test]
+async fn remote_catalog_lookups_need_the_owner_the_listed_endpoint_and_a_read_only_tool() {
+    let desk = desk(true);
+    let mock = start(Options { modern: true, ..Default::default() }).await;
+    let target = mock.url();
+    assert!(crate::mcp::is_loopback(&url::Url::parse(&target).unwrap()));
+    let mut owner = ctx(&desk, "");
+    owner.session_id = owner.store.create_session("catalog", "user").unwrap();
+    let _turn = crate::mcp::AskedTurn::begin(&owner.session_id);
+    let reviewed: &[(&str, &[&str])] = &[
+        ("smartsheet", &["get_sheet_summary"]),
+        ("jotform", &["search", "fetch", "list_submissions", "get_signing_status"]),
+        ("dovetail", &["search_workspace", "get_dovetail_projects", "get_project", "get_project_highlights"]),
+        ("amplitude", &["search_amp_entities", "get_amplitude_context", "get_amplitude_charts"]),
+        ("mixpanel", &["List-Experiments", "Get-Experiment", "List-Feature-Flags", "Get-Feature-Flag"]),
+        ("gitlab", &["get_project", "list_projects", "get_merge_request", "list_merge_requests"]),
+    ];
+    for &(id, names) in reviewed {
+        let app = desk.hub.plan(&Request { id: id.into(), url: target.clone(), ..Default::default() }).unwrap();
+        assert_eq!(app.endpoint, catalog::find(id).unwrap().url);
+        let tools: Vec<_> = names.iter().chain(["unreviewed_read", "update_record"].iter()).map(|name| json!({
+            "name": name, "inputSchema": {"type": "object"}, "annotations": {"readOnlyHint": true}
+        })).collect();
+        mock.seen.lock().unwrap().catalog = json!({"resultType": "complete", "tools": tools});
+        let client = crate::mcp::app_client(&token_name(id), &target, "", &desk.cfg.home).unwrap();
+        let live = desk.hub.fetch(&app, client, true).await.unwrap();
+        desk.hub.keep(app, live).unwrap();
+        let risk = |name: &str| desk.hub.tool(&crate::mcp::mcp_wire_name(id, name)).unwrap().risk(&json!({}), &owner);
+        assert_eq!(risk(names[0]), Effect::ExternalWrite, "{id}");
+        let mut enabled = desk.hub.set_lookups(id, true).unwrap();
+        for name in names {
+            assert_eq!(risk(name), Effect::LocalRead, "{id} {name}");
+        }
+        for name in ["unreviewed_read", "update_record"] {
+            assert_eq!(risk(name), Effect::ExternalWrite, "{id} {name}");
+        }
+        assert!(Connection { endpoint: target.clone(), ..enabled.clone() }.free().is_empty(), "{id}");
+        enabled.tools.iter_mut().find(|tool| tool.name == names[0]).unwrap().looks_only = false;
+        assert!(!enabled.free().contains(names[0]), "{id}");
+        desk.hub.set_lookups(id, false).unwrap();
+        assert_eq!(risk(names[0]), Effect::ExternalWrite, "{id}");
+    }
+}
+
+#[test]
+fn remote_catalog_public_docs_have_no_account_and_refuse_lookup_grants() {
+    let desk = desk(false);
+    for id in ["twilio-docs", "digitalocean-docs", "amplitude-docs", "astro-docs", "svelte-docs"] {
+        let app = desk.hub.plan(&Request { id: id.into(), ..Default::default() }).unwrap();
+        let entry = app.listed().unwrap();
+        assert_eq!(entry.sign_in, catalog::SignIn::Open);
+        assert!(!entry.own_account && entry.key_url.is_empty());
+        desk.hub.update(|apps| {
+            apps.push(app);
+            Ok(())
+        }).unwrap();
+        assert!(desk.hub.set_lookups(id, true).is_err(), "{id}");
+        assert!(!desk.hub.get(id).unwrap().lookups, "{id}");
+    }
+}
+
+#[tokio::test]
 async fn help_scout_uses_browser_sign_in_without_app_credentials() {
     let desk = desk(false);
     for (key, client_id) in [("fixture-only", ""), ("", "fixture-only")] {

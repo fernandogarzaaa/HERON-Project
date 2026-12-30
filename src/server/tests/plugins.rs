@@ -1166,3 +1166,48 @@ async fn work_customer_and_documentation_connections_require_owner_setup() {
         assert_eq!(item["key_url"] != "", auth == "key");
     }
 }
+
+#[tokio::test]
+async fn remote_catalog_lists_services_without_connecting_or_granting_access() {
+    let h = harness(scripted(vec![]), true, |_| {}).await;
+    let page = h.json("GET", "/apps", Value::Null).await;
+    for (id, name, category, url, auth, offers_lookups) in [
+        ("basecamp", "Basecamp", "Work", "https://mcp.basecamp.com/mcp", "browser", false),
+        ("coda", "Coda", "Work", "https://coda.io/apis/mcp", "browser", false),
+        ("smartsheet", "Smartsheet (US)", "Work", "https://mcp.smartsheet.com", "key", true),
+        ("craft", "Craft", "Files", "https://mcp.craft.do/my/mcp", "browser", false),
+        ("pcloud", "pCloud", "Files", "https://mcp.pcloud.com/mcp", "browser", false),
+        ("egnyte", "Egnyte", "Files", "https://mcp-server.egnyte.com/mcp", "browser", false),
+        ("lucid", "Lucid (read-only)", "Files", "https://mcp.lucid.app/mcp/readonly", "browser", false),
+        ("jotform", "Jotform", "Customers", "https://mcp.jotform.com", "browser", true),
+        ("dovetail", "Dovetail", "Customers", "https://dovetail.com/api/mcp", "key", true),
+        ("brevo-contacts", "Brevo Contacts", "Customers", "https://mcp.brevo.com/v1/brevo_contacts/mcp", "browser", false),
+        ("amplitude", "Amplitude (US)", "Customers", "https://mcp.amplitude.com/mcp", "browser", true),
+        ("mixpanel", "Mixpanel (US)", "Customers", "https://mcp.mixpanel.com/mcp", "browser", true),
+        ("gitlab", "GitLab", "Building", "https://gitlab.com/api/v4/mcp", "browser", true),
+        ("twilio-docs", "Twilio Docs", "Developer docs", "https://mcp.twilio.com/docs", "open", false),
+        ("digitalocean-docs", "DigitalOcean Docs", "Developer docs", "https://docs.mcp.digitalocean.com/mcp", "open", false),
+        ("amplitude-docs", "Amplitude Docs", "Developer docs", "https://amplitude.com/docs/api/mcp", "open", false),
+        ("astro-docs", "Astro Docs", "Developer docs", "https://mcp.docs.astro.build/mcp", "open", false),
+        ("svelte-docs", "Svelte Docs", "Developer docs", "https://mcp.svelte.dev/mcp", "open", false),
+    ] {
+        let item = find_app(&page, id);
+        assert_eq!(item["name"], name, "{id}");
+        assert_eq!(item["category"], category, "{id}");
+        assert_eq!(item["url"], url, "{id}");
+        assert_eq!(item["sign_in"], auth, "{id}");
+        let key_url = match id {
+            "smartsheet" => "https://help.smartsheet.com/articles/2482389-generate-API-key",
+            "dovetail" => "https://developers.dovetail.com/docs/authorization",
+            _ => "",
+        };
+        assert_eq!(item["key_url"], key_url, "{id}");
+        assert_eq!(item["state"], "not_added", "{id}");
+        assert_eq!(item["lookups_offered"], offers_lookups, "{id}");
+        assert_eq!(item["lookups"], false, "{id}");
+        assert_eq!(item["tool_count"], 0, "{id}");
+        assert_eq!(crate::connect::catalog::for_url(url).unwrap().id, id);
+        assert_eq!(crate::connect::catalog::named_like(name).unwrap().id, id);
+    }
+    assert!(h.app.tools.apps().unwrap().list().unwrap().is_empty());
+}

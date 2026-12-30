@@ -185,6 +185,7 @@ final class PreviewCoreClientTests: XCTestCase {
         try await c.connectSource(.computer)
         let rows = try await c.settings().connections
         XCTAssertEqual(rows.first { $0.id == "computer" }?.connected, true)
+        XCTAssertEqual(rows.first { $0.id == "computer" }?.detail, "1 system profile saved")
     }
 
     func testStateServesTheModelLabel() async throws {
