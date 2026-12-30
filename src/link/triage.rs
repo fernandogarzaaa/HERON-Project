@@ -319,7 +319,7 @@ mod tests {
             assert!(!triage(&store, &model, &mail(&fp, true, false, Some(true)), None, clock.now).await);
         }
         store.upsert_knowledge("email", "older", "Signature", "Hi", clock.now - 60).unwrap();
-        let candidates = |at| crate::brief::mail_to_triage(&store, &agent, at).into_iter().map(|m| m.reference).collect::<Vec<_>>();
+        let candidates = |at: &crate::brief::Clock| crate::brief::mail_to_triage(&store, &agent, at).into_iter().map(|m| m.reference).collect::<Vec<_>>();
         clock.now += 59;
         assert_eq!(candidates(&clock), ["older"]);
         clock.now += 1;

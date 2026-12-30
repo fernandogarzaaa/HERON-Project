@@ -11,6 +11,7 @@ private final class SourceStatusReplies: URLProtocol, @unchecked Sendable {
         var started: XCTestExpectation?
         var request: SourceStatusReplies?
         var completedChanges: [String] = []
+        var posts: [Data] = []
         var unexpectedDelete: XCTestExpectation?
         var settings: String?
     }
@@ -34,6 +35,20 @@ private final class SourceStatusReplies: URLProtocol, @unchecked Sendable {
         case "/api/settings":
             body = Self.pending.withLock { $0.settings } ?? #"{"workspace":"Desk","mode":"ask","rule_notices":[],"allow_unattended_subscription":false}"#
         case "/api/sources/mail_local", "/api/sources/calendar_local":
+            if request.httpMethod == "POST" {
+                var data = request.httpBody ?? Data()
+                if let stream = request.httpBodyStream {
+                    stream.open()
+                    defer { stream.close() }
+                    var buffer = [UInt8](repeating: 0, count: 4096)
+                    while stream.hasBytesAvailable {
+                        let count = stream.read(&buffer, maxLength: buffer.count)
+                        guard count > 0 else { break }
+                        data.append(buffer, count: count)
+                    }
+                }
+                Self.pending.withLock { $0.posts.append(data) }
+            }
             body = "{}"
         case "/api/sources":
             body = Self.sources.withLock { $0 }
@@ -114,6 +129,75 @@ final class ConnectionStatusTests: XCTestCase {
         case "calendar_local": try Snapshot.render(LocalCalendarRow(store: store), width: 680, height: 0)
         default: try Snapshot.render(SourceRows(store: store, ids: [id], onSheet: { _ in }), width: 680, height: 0)
         }
+    }
+
+    func testOnlyAutomaticMacRefreshesCarryTheConnectedSourceRevision() async throws {
+        for id in ["mail_local", "calendar_local"] {
+            SourceStatusReplies.pending.withLock { $0 = .init() }
+            defer { SourceStatusReplies.pending.withLock { $0 = .init() } }
+            let store = SettingsStore(client: makeClient(), localCalendar: FakeCalendar(), localMail: FakeMail(result: .success([])))
+            await reload(store, sources: #"{"mail_local":{"connected":true,"refresh_revision":"mail-one"},"calendar_local":{"connected":true,"refresh_revision":"calendar-one"}}"#)
+            if id == "mail_local" { await store.refreshLocalMailIfConnected() }
+            else { await store.refreshLocalCalendarIfConnected() }
+            await reload(store, sources: #"{"\#(id)":{"connected":false}}"#)
+            if id == "mail_local" { _ = await store.connectLocalMail() }
+            else { _ = await store.connectLocalCalendar() }
+            let posts = SourceStatusReplies.pending.withLock { $0.posts }
+            XCTAssertEqual(posts.count, 2, id)
+            guard posts.count == 2 else { continue }
+            let refresh = try XCTUnwrap(JSONSerialization.jsonObject(with: posts[0]) as? [String: Any])
+            let manual = try XCTUnwrap(JSONSerialization.jsonObject(with: posts[1]) as? [String: Any])
+            let payload = id == "mail_local" ? "messages" : "events"
+            XCTAssertNotNil(refresh[payload])
+            XCTAssertNotNil(manual[payload])
+            XCTAssertEqual(refresh["refresh_revision"] as? String, id == "mail_local" ? "mail-one" : "calendar-one")
+            XCTAssertNil(manual["refresh_revision"])
+        }
+    }
+
+    func testLocalRevisionChangeDuringReadDiscardsTheOldSnapshotWithoutAnObservedDisconnect() async throws {
+        for id in ["mail_local", "calendar_local"] {
+            SourceStatusReplies.pending.withLock { $0 = .init() }
+            defer { SourceStatusReplies.pending.withLock { $0 = .init() } }
+            let started = expectation(description: "Reading \(id)")
+            let (wait, release) = AsyncStream<Void>.makeStream()
+            defer { release.finish() }
+            let reader = PausedLocalReader {
+                started.fulfill()
+                for await _ in wait {}
+            }
+            let store = SettingsStore(client: makeClient(), localCalendar: reader, localMail: reader)
+            await reload(store, sources: #"{"\#(id)":{"connected":true,"refresh_revision":"original"}}"#)
+            let refresh = Task {
+                if id == "mail_local" { await store.refreshLocalMailIfConnected() }
+                else { await store.refreshLocalCalendarIfConnected() }
+            }
+            let waiting = await XCTWaiter.fulfillment(of: [started], timeout: 3)
+            XCTAssertEqual(waiting, .completed)
+            await reload(store, sources: #"{"\#(id)":{"connected":true,"refresh_revision":"replacement"}}"#)
+            release.finish()
+            await refresh.value
+            XCTAssertTrue(SourceStatusReplies.pending.withLock { $0.posts.isEmpty }, id)
+            if id == "mail_local" { await store.refreshLocalMailIfConnected() }
+            else { await store.refreshLocalCalendarIfConnected() }
+            let posts = SourceStatusReplies.pending.withLock { $0.posts }
+            XCTAssertEqual(posts.count, 1)
+            let body = try XCTUnwrap(JSONSerialization.jsonObject(with: XCTUnwrap(posts.last)) as? [String: Any])
+            XCTAssertEqual(body["refresh_revision"] as? String, "replacement")
+        }
+    }
+
+    func testMalformedLocalRevisionCannotTurnARefreshIntoAConnect() async {
+        let mail = FakeMail(result: .success([]))
+        let store = SettingsStore(client: makeClient(), localCalendar: FakeCalendar(), localMail: mail)
+        SourceStatusReplies.pending.withLock { $0 = .init() }
+        defer { SourceStatusReplies.pending.withLock { $0 = .init() } }
+        for value in ["null", "false", "12", "\"\""] {
+            await reload(store, sources: #"{"mail_local":{"connected":true,"refresh_revision":\#(value)}}"#)
+            await store.refreshLocalMailIfConnected()
+        }
+        XCTAssertTrue(SourceStatusReplies.pending.withLock { $0.posts.isEmpty })
+        XCTAssertEqual(mail.calls, 0)
     }
 
     func testDisconnectDiscardsLateLocalCalendarAndMailReads() async throws {

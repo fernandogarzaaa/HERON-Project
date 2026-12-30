@@ -1,5 +1,6 @@
     mod changes;
     mod calendar_links;
+    mod local_refresh;
     mod hooks;
     mod identity;
     mod journey;
