@@ -1542,7 +1542,7 @@ function newTurn(into = thread) {
       track().append(li); steps[id] = li; return li;
     },
     end(id, name, ok, preview) { const li = steps[id] || T.step(id, name, '', 'run'); li.className = 'step ' + (ok ? 'ok' : 'err'); $('.res', li).textContent = preview || ''; },
-    note(t) { turn.append(el('p', 'note', t)); prose = null; },
+    note(t) { turn.append(el('p', 'note', t)); },
     ask(ev) {
       const askTitle = t => `${ev.bot || assistantName()} wants to ${askAction(t)}`;
       const box = el('div', 'ask' + (['DANGEROUS', 'sensitive', 'sensitive-write'].includes(ev.risk) && !['save_automation', 'update_persona', 'save_skill'].includes(ev.tool) ? ' danger' : '')); box.setAttribute('role', 'alertdialog'); box.setAttribute('aria-label', askTitle(ev.tool));
@@ -3280,7 +3280,7 @@ async function loadReminders() {
         buttons.forEach(b => b.disabled = false); return;
       } finally { answeringHabit = false; }
       li.remove();
-      $('#habit-status').textContent = status === 'confirmed' ? 'Schedule saved. It is off.' : 'Proposal dismissed.';
+      $('#habit-status').textContent = status === 'confirmed' ? 'Schedule saved. Check Reminders for its current status.' : 'Proposal dismissed.';
       await loadReminders();
     };
     yes.onclick = () => answer('confirm'); no.onclick = () => answer('dismiss');
