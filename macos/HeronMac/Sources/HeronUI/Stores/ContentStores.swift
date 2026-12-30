@@ -93,10 +93,14 @@ public final class InboxStore {
     public private(set) var items: [InboxItem] = []
     public private(set) var suggestions: [Suggestion] = []
     private(set) var habits: [HabitProposal] = []
-    private(set) var habitError: String?
+    private var habitReadFailed = false
+    var habitError: String? {
+        if case .uncertain = habitResult { return "Couldn’t verify your choice. Check Schedules before trying again." }
+        return habitReadFailed ? "Couldn’t refresh schedule suggestions." : nil
+    }
     private(set) var answeringHabit: String?
     private var habitRead: UUID?
-    private enum HabitResult { case saved(Int, String), dismissed }
+    private enum HabitResult { case saved(Int, String), dismissed, uncertain }
     private var habitResult: HabitResult?
     /// Why the last answer to a suggestion did not go through.
     public private(set) var answerError: String?
@@ -148,21 +152,22 @@ public final class InboxStore {
     func loadHabits() async {
         guard answeringHabit == nil else { return }
         habitResult = nil
-        habitError = nil
+        habitReadFailed = false
         await refreshHabits()
     }
 
-    private func refreshHabits(removing answered: String? = nil) async {
+    func refreshHabits(removing answered: String? = nil) async {
         let request = UUID()
         habitRead = request
         do {
             let open = try await client.habits()
             guard request == habitRead else { return }
+            habitReadFailed = false
             habits = open.filter { $0.id != answered }
         } catch {
             guard request == habitRead else { return }
             habits = []
-            habitError = habitError ?? "Couldn’t refresh schedule suggestions."
+            habitReadFailed = true
         }
         habitRead = nil
         if case .habit(let id) = selection, !habits.contains(where: { $0.id == id }) { selection = nil }
@@ -172,7 +177,7 @@ public final class InboxStore {
         guard !habitBusy, showsDelivered, selection == .habit(proposal.id), habits.contains(proposal) else { return }
         answeringHabit = proposal.id
         defer { answeringHabit = nil }
-        habitError = nil
+        habitReadFailed = false
         habitResult = nil
         do {
             if let id = try await client.answerHabit(proposal, answer) {
@@ -184,7 +189,7 @@ public final class InboxStore {
             if selection == .habit(proposal.id) { selection = nil }
             await refreshHabits(removing: proposal.id)
         } catch {
-            habitError = "Couldn’t verify your choice. Check Schedules before trying again."
+            habitResult = .uncertain
             await refreshHabits()
         }
     }

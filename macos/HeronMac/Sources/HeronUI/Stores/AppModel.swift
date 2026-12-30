@@ -755,6 +755,12 @@ public final class AppModel {
             call.asks(run: event.runID)
         case .runEnd:
             if let run = event.runID { call.ended(run: run) }
+            if selection == .inbox {
+                Task {
+                    guard selection == .inbox else { return }
+                    await inbox.refreshHabits()
+                }
+            }
         case .toolEnd(_, let name, true, _) where ["create_artifact", "update_artifact"].contains(name):
             Task { await artifacts.refresh() }
         case .artifactChanged: Task { await artifacts.refresh() }
