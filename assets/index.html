@@ -934,7 +934,8 @@ td,.meta,.note,#hint,.usage{font-variant-numeric:tabular-nums}
   <section class="view page" id="v-tasks" hidden><div class="col">
     <h2>Tasks</h2>
     <p>Your to-do list. <bdi data-assistant>Heron</bdi> can add to it and tick things off when you ask.</p>
-    <form class="inline" id="task-add"><input id="task-new" aria-label="New task" placeholder="Add a task"><button class="btn">Add task</button></form>
+    <form class="inline" id="task-add"><input id="task-new" aria-label="New task" placeholder="Add a task"><button class="btn" id="task-save">Add task</button></form>
+    <div class="fail" id="task-err" role="alert" hidden></div>
     <ul class="list" id="task-list"></ul>
   </div></section>
 
@@ -949,8 +950,8 @@ td,.meta,.note,#hint,.usage{font-variant-numeric:tabular-nums}
       <label class="field"><span>When?</span><input id="rem-when" placeholder="tomorrow 9:00"><small>A time: “in 30m”, “tomorrow 9:00”, “daily 08:00”, “every 2h”. Or an event: “when notes/*.md changes”, “when a file changes in Drafts”, “when an email arrives from Maria”. To follow a web page, use “Watch a page” below.</small></label>
       <label class="field"><span>While it runs, <bdi data-assistant>Heron</bdi> may</span><select id="rem-may"><option value="read">Only read, search and look things up</option><option value="write">Also create and edit files in my folder</option><option value="commands">Also run commands in my folder</option></select><small>Nobody is there to approve things during a scheduled run, so it gets exactly this much and nothing more. Risky actions are always refused.</small></label>
       <label class="field" style="display:flex;gap:10px;align-items:flex-start"><input id="rem-quiet" type="checkbox" style="width:18px;height:18px;margin-top:3px;accent-color:var(--slate)"><div><span style="margin:0">Only tell me when something needs my attention</span><small>For things <bdi data-assistant>Heron</bdi> should keep an eye on. It checks, and stays silent if all is well.</small></div></label>
-      <button class="btn">Schedule it</button> <button type="button" class="btn quiet" id="rem-brief">Fill in a daily briefing</button> <button type="button" class="btn quiet" id="rem-watch">Fill in an inbox watch</button>
-      <div class="fail" id="rem-err" hidden></div>
+      <button class="btn" id="rem-save">Schedule it</button> <button type="button" class="btn quiet" id="rem-brief">Fill in a daily briefing</button> <button type="button" class="btn quiet" id="rem-watch">Fill in an inbox watch</button>
+      <div class="fail" id="rem-err" role="alert" hidden></div>
     </form>
     </details>
     <h3>Web pages</h3>
@@ -3071,21 +3072,74 @@ async function loadTasks() {
     const cb = el('input'); cb.type = 'checkbox'; cb.checked = t.status === 'done'; cb.setAttribute('aria-label', 'Done: ' + t.title); cb.onchange = async () => { await api('/tasks/' + t.id, { method: 'POST', body: { status: cb.checked ? 'done' : 'open' } }); loadTasks(); };
     cb.className = 'check'; li.prepend(cb); if (cb.checked) li.classList.add('done'); if (t.due) $('.body', li).after(cb.checked ? el('span', 'tag', 'Due ' + t.due) : dueTag(t.due)); list.append(li); }
 }
-$('#task-add').onsubmit = async e => { e.preventDefault(); const v = $('#task-new').value.trim(); if (!v) return $('#task-new').focus(); await api('/tasks', { method: 'POST', body: { title: v } }); $('#task-new').value = ''; loadTasks(); };
+$('#task-add').onsubmit = async e => {
+  e.preventDefault();
+  const save = $('#task-save'), input = $('#task-new'), error = $('#task-err');
+  if (save.disabled) return;
+  const draft = input.value, title = draft.trim();
+  if (!title) return input.focus();
+  save.disabled = true;
+  say(error, '');
+  try {
+    await api('/tasks', { method: 'POST', body: { title } });
+    if (input.value === draft) input.value = '';
+    try { await loadTasks(); }
+    catch (e) { say(error, 'Task saved. Could not refresh the list. ' + e.message); }
+  } catch (e) { say(error, e.message); }
+  finally { save.disabled = false; }
+};
 
 function renderSchedules(items) {
   const list = $('#rem-list'); list.replaceChildren();
-  renderWatches(items.filter(s => s.page)); const live = items.filter(s => !s.page && (s.enabled || s.cron || s.trigger)); if (!live.length) $('#rem-new').open = true;
+  renderWatches(items.filter(s => s.page)); const live = items.filter(s => !s.page && (s.enabled || s.cron || s.trigger || s.next_run != null)); if (!live.length) $('#rem-new').open = true;
   if (!live.length) blank(list, 'Nothing scheduled.');
-  for (const s of live) { const li = row(s.outline ? s.name : s.prompt, `${s.enabled ? '' : 'Off. '}${s.trigger ? s.trigger : (s.cron ? cronText(s.cron) + (s.enabled ? '. Next: ' : '') : 'Once, ') + (s.enabled && s.next_run ? fmtTime(s.next_run) : '')}. ${mayText(s.allow)}${s.quiet ? ', speaks up only when needed' : ''}${s.last_run ? `. Last ran ${fmtTime(s.last_run)}${s.last_tokens ? ', used ' + s.last_tokens.toLocaleString() + ' tokens' : ''}${s.quiet && s.last_result ? ': ' + s.last_result.replace(/```\w*/g, ' ').replace(/\s+/g, ' ').trim() : ''}` : ''}`, async () => { await api('/schedules/' + s.id, { method: 'DELETE' }); loadReminders(); }, 'Cancel');
+  for (const s of live) {
+    const due = s.next_run != null ? fmtTime(s.next_run) : '';
+    const timing = s.trigger || (s.cron ? cronText(s.cron) + (s.enabled && due ? '. Next: ' + due : '') : due ? 'Once, ' + due : 'Once');
+    const li = row(s.outline ? s.name : s.prompt, `${s.enabled ? '' : 'Off. '}${timing}. ${mayText(s.allow)}${s.quiet ? ', speaks up only when needed' : ''}${s.last_run ? `. Last ran ${fmtTime(s.last_run)}${s.last_tokens ? ', used ' + s.last_tokens.toLocaleString() + ' tokens' : ''}${s.quiet && s.last_result ? ': ' + s.last_result.replace(/```\w*/g, ' ').replace(/\s+/g, ' ').trim() : ''}` : ''}`, async () => { await api('/schedules/' + s.id, { method: 'DELETE' }); loadReminders(); }, 'Cancel');
     const body = $('.body', li);
-    if (!s.enabled) { const on = el('button', 'btn quiet', 'Turn on'); on.style.cssText = 'padding:3px 10px;font-size:13px'; on.onclick = async () => { await api('/schedules/' + s.id, { method: 'POST', body: { enabled: true } }); loadReminders(); }; body.append(on); }
+    if (!s.enabled) {
+      const on = el('button', 'btn quiet', 'Turn on');
+      on.style.cssText = 'padding:3px 10px;font-size:13px';
+      on.onclick = async () => {
+        if (on.disabled) return;
+        on.disabled = true;
+        out.textContent = '';
+        try {
+          await api('/schedules/' + s.id, { method: 'POST', body: { enabled: true } });
+          await loadReminders();
+        } catch (e) { out.textContent = e.message; }
+        finally { on.disabled = false; }
+      };
+      body.append(on);
+    }
     if (s.outline) { body.insertBefore(el('span', 'kind', s.uses_model ? 'Automation, uses the AI model' : 'Automation, no AI model needed'), body.firstChild); const pre = el('pre', '', s.outline); pre.style.cssText = 'margin:8px 0 4px;padding:8px 10px;background:var(--raised);border-radius:6px;font:13px/1.5 var(--mono);white-space:pre-wrap;overflow-wrap:anywhere'; body.append(pre); }
     const tools = el('div', 'row'); tools.style.cssText = 'display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-top:8px';
     const run = el('button', 'btn quiet', 'Run now'); run.style.cssText = 'padding:3px 10px;font-size:13px'; const out = el('span', 'meta'); out.style.margin = '0';
-    run.onclick = async () => { run.disabled = true; out.textContent = 'Running…'; await api(`/schedules/${s.id}/run`, { method: 'POST' }); const before = s.last_run || 0;
-      for (let i = 0; i < 60; i++) { await new Promise(r => setTimeout(r, 1500)); const now = (await api('/schedules')).find(x => x.id === s.id); if (now && (now.last_run || 0) > before || !now) break; }
-      loadReminders(); refreshState(); };
+    out.setAttribute('role', 'status');
+    run.onclick = async () => {
+      if (run.disabled) return;
+      run.disabled = true;
+      out.textContent = 'Running…';
+      const uncertain = 'The job may still be running. Check its status before trying again.';
+      try {
+        await api('/schedules/' + s.id + '/run', { method: 'POST' });
+        for (let i = 0; i < 60; i++) {
+          await new Promise(resolve => setTimeout(resolve, 1500));
+          let current;
+          try { current = (await api('/schedules')).find(x => x.id === s.id); }
+          catch (e) { out.textContent = uncertain + ' ' + e.message; return; }
+          if (!current || (current.last_run || 0) > (s.last_run || 0)) {
+            out.textContent = '';
+            await loadReminders();
+            await refreshState().catch(e => { $('#agent-state').textContent = 'Could not refresh. ' + e.message; });
+            return;
+          }
+        }
+        out.textContent = uncertain;
+      } catch (e) { out.textContent = e.message; }
+      finally { run.disabled = false; }
+    };
     const may = el('select'); may.setAttribute('aria-label', 'What this job may do'); may.style.cssText = 'padding:3px 8px;border:1px solid var(--line);border-radius:6px;background:var(--surface);font-size:13px';
     for (const [v, t] of [['read', 'May only read and look things up'], ['write', 'May also edit files in my folder'], ['commands', 'May also run commands']]) { const o = el('option', '', t); o.value = v; o.selected = (!s.allow && v === 'read') || (s.allow && s.allow.includes('shell') ? v === 'commands' : s.allow && v === 'write'); may.append(o); }
     may.onchange = async () => { await api('/schedules/' + s.id, { method: 'POST', body: { may: may.value } }); };
@@ -3153,9 +3207,26 @@ async function loadReminders() {
     catch (e) { if (request === reminderRequest) reminderError(il, 'Could not refresh the unread count.', e); }
   }
 }
-$('#rem-add').onsubmit = async e => { e.preventDefault(); const err = $('#rem-err'); err.hidden = true;
-  try { await api('/schedules', { method: 'POST', body: { prompt: $('#rem-what').value, when: $('#rem-when').value, may: $('#rem-may').value, quiet: $('#rem-quiet').checked } }); $('#rem-what').value = ''; $('#rem-when').value = ''; $('#rem-may').value = 'read'; $('#rem-quiet').checked = false; $('#rem-new').open = false; loadReminders(); }
-  catch (er) { err.textContent = er.message; err.hidden = false; } };
+$('#rem-add').onsubmit = async e => {
+  e.preventDefault();
+  const save = $('#rem-save'), error = $('#rem-err');
+  if (save.disabled) return;
+  const what = $('#rem-what'), when = $('#rem-when'), may = $('#rem-may'), quiet = $('#rem-quiet');
+  const draft = { prompt: what.value, when: when.value, may: may.value, quiet: quiet.checked };
+  save.disabled = true;
+  say(error, '');
+  try {
+    await api('/schedules', { method: 'POST', body: draft });
+    if (what.value === draft.prompt && when.value === draft.when && may.value === draft.may && quiet.checked === draft.quiet) {
+      what.value = when.value = '';
+      may.value = 'read';
+      quiet.checked = false;
+      $('#rem-new').open = false;
+    }
+    await loadReminders();
+  } catch (e) { say(error, e.message); }
+  finally { save.disabled = false; }
+};
 
 $('#rem-brief').onclick = () => { $('#rem-what').value = 'Give me a short morning briefing: my open tasks by priority, anything due today, and what I was working on most recently in my folder.'; $('#rem-when').value = 'daily 08:00'; $('#rem-what').focus(); };
 $('#rem-watch').onclick = () => { $('#rem-what').value = 'Look at the new email. If it needs a reply from me today, tell me who it is from, what they need and a suggested reply. Do not reply yourself.'; $('#rem-when').value = 'when an email arrives'; $('#rem-quiet').checked = true; $('#rem-what').focus(); };
@@ -3456,6 +3527,7 @@ function showLookups(s, app, items) {
     cancel_unknown: 'Cancellation unconfirmed. Check progress before trying again.',
     cancelled: 'Cancellation confirmed', completed: 'Completed', failed: 'The lookup failed',
     month: 'Choose the report month in Plugins on your Mac.',
+    resuming: 'Month selected. Resuming the lookup.',
   };
   s.add(el('h3', '', 'Recent lookups'));
   s.add(el('p', 'meta', 'Progress is available for up to 30 minutes while this connection stays open. Restarting Heron or replacing the connection clears it.'));
@@ -3467,6 +3539,10 @@ function showLookups(s, app, items) {
     if (item.message && item.state !== 'month') title.append(el('p', '', item.message));
     li.append(title);
     list.append(li);
+    if (item.state === 'resuming') {
+      li.append(button('Refresh status', true, () => { if (s.live()) return openApp(app.id); }));
+      continue;
+    }
     if (!['working', 'cancelling', 'cancel_unknown', 'cancel_unavailable', 'finishing'].includes(item.state)) continue;
     let pending = false, ready = item.after_ms <= 0;
     const poll = button('Check progress', true, () => advance('poll'));
