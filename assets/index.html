@@ -870,7 +870,7 @@ td,.meta,.note,#hint,.usage{font-variant-numeric:tabular-nums}
   <section class="view page" id="v-memory" hidden><div class="col">
     <h2>Memory</h2>
     <p>What <bdi data-assistant>Heron</bdi> knows about you. It stays in a file on this computer, and you can remove anything.</p>
-    <form class="inline" id="mem-add"><input id="mem-new" aria-label="Something to remember" placeholder="e.g. I'm vegetarian and allergic to peanuts"><select id="mem-kind" aria-label="Kind"><option value="profile">About me</option><option value="preference">Preference</option><option value="workflow">How I like things done</option><option value="project">Project</option><option value="person">Person</option><option value="fact" selected>Fact</option></select><button class="btn">Remember this</button></form>
+    <form class="inline" id="mem-add"><input id="mem-new" aria-label="Something to remember" placeholder="e.g. I'm vegetarian and allergic to peanuts"><select id="mem-kind" aria-label="Kind"><option value="profile">About me</option><option value="preference">Preference</option><option value="workflow">How I like things done</option><option value="project">Project</option><option value="person">Person</option><option value="fact" selected>Fact</option></select><button class="btn" id="mem-save">Remember this</button></form>
     <div class="inline"><input id="mem-q" type="search" aria-label="Search memory" placeholder="Search memory"></div>
     <ul class="list" id="mem-list"></ul>
   </div></section>
@@ -1018,16 +1018,17 @@ td,.meta,.note,#hint,.usage{font-variant-numeric:tabular-nums}
     <h3>Token limits</h3>
     <p class="note">Set a limit and Heron paces itself. With a quarter left it takes fewer steps and keeps answers short. Near the end it uses its cheapest model and stops everything it does on its own. A token limit never stops Heron from answering you.</p>
     <div class="grid2">
-      <label class="field"><span>Per day</span><input id="u-day" inputmode="numeric" autocomplete="off" placeholder="No limit"><small>Tokens. Leave empty for no limit.</small></label>
-      <label class="field"><span>Per month</span><input id="u-month" inputmode="numeric" autocomplete="off" placeholder="No limit"><small>Tokens. Leave empty for no limit.</small></label>
+      <label class="field"><span>Per day</span><input id="u-day" inputmode="numeric" autocomplete="off"><small>Enter 0 for no token limit.</small></label>
+      <label class="field"><span>Per month</span><input id="u-month" inputmode="numeric" autocomplete="off"><small>Enter 0 for no token limit.</small></label>
     </div>
-    <label class="field"><span>For work Heron starts on its own, per day</span><input id="u-bg" inputmode="numeric" autocomplete="off" placeholder="No limit"><small id="u-bg-note"></small></label>
+    <label class="field"><span>For work Heron starts on its own, per day</span><input id="u-bg" inputmode="numeric" autocomplete="off"><small id="u-bg-note"></small><small>Enter 0 for no token limit.</small></label>
     <h3>Choosing a model</h3>
     <label class="field"><span>Cheaper model for simple requests</span><input id="u-fast" autocomplete="off" spellcheck="false" placeholder="e.g. openai/gpt-4o-mini"><small id="u-fast-note"></small></label>
     <label class="field" style="display:flex;gap:10px;align-items:flex-start"><input id="u-route" type="checkbox" style="width:18px;height:18px;margin-top:3px;accent-color:var(--slate)"><div><span style="margin:0">Send short, simple requests to the cheaper model</span><small>A greeting, a reminder or a quick question does not need the large model. If a request turns out to need real work, Heron moves it to the main model part-way through.</small></div></label>
     <h3>Saving tokens</h3>
     <label class="field" style="display:flex;gap:10px;align-items:flex-start"><input id="u-axiom" type="checkbox" style="width:18px;height:18px;margin-top:3px;accent-color:var(--slate)"><div><span style="margin:0">Use AXIOM to send fewer tokens</span><small>Works with every model provider. Heron describes rarely used tools only when they are needed, and does not send the same tool output twice. Everything left out can still be read back.</small></div></label>
     <button class="btn" id="u-save">Save limits</button><span class="saved" id="u-saved" hidden>Saved</span>
+    <div class="fail" id="u-limits-err" role="alert" hidden></div>
   </div></section>
 
   <section class="view page" id="v-activity" hidden><div class="col" style="max-width:980px">
@@ -2958,7 +2959,8 @@ function renderMemories(rows, q, request) {
       const end = new Date(m.valid_until * 1000);
       li.querySelector('.body').append(el('span', 'meta', 'Valid through ' + new Date(end.getTime() - 1).toLocaleDateString()));
     }
-    if (!m.confirmed) {
+    if (!m.confirmed && typeof m.content === 'string') {
+      const shown = m.content;
       const ok = el('button', 'x', 'Confirm');
       ok.style.color = 'var(--ok)';
       const note = el('span', 'meta', '');
@@ -2968,7 +2970,7 @@ function renderMemories(rows, q, request) {
         if (ok.disabled || request !== memoryRevision || (m.valid_until != null && m.valid_until * 1000 <= Date.now())) return;
         ok.disabled = true;
         try {
-          const result = await api(`/memories/${m.id}/confirm`, { method: 'POST' });
+          const result = await api(`/memories/${m.id}/confirm`, { method: 'POST', body: { content: shown } });
           if (result.confirmed !== true) {
             note.textContent = 'This memory changed. Refresh before confirming it.';
             return;
@@ -2984,7 +2986,25 @@ function renderMemories(rows, q, request) {
     }
     list.append(li); }
 }
-$('#mem-add').onsubmit = async e => { e.preventDefault(); const v = $('#mem-new').value.trim(); if (!v) return $('#mem-new').focus(); await api('/memories', { method: 'POST', body: { content: v, kind: $('#mem-kind').value } }).catch(er => alert(er.message)); $('#mem-new').value = ''; loadMemory(); refreshState(); };
+$('#mem-add').onsubmit = async e => {
+  e.preventDefault();
+  const save = $('#mem-save'), input = $('#mem-new'), pick = $('#mem-kind');
+  if (save.disabled) return;
+  const draft = input.value, kind = pick.value, content = draft.trim();
+  if (!content) return input.focus();
+  save.disabled = true;
+  try {
+    await api('/memories', { method: 'POST', body: { content, kind } });
+    if (input.value === draft && pick.value === kind) input.value = '';
+  } catch (error) {
+    alert(error.message);
+    return;
+  } finally {
+    save.disabled = false;
+  }
+  try { await Promise.all([loadMemory(), refreshState()]); }
+  catch (error) { alert(`Memory saved. Couldn’t refresh. ${error.message}`); }
+};
 let memTimer; $('#mem-q').oninput = () => { clearTimeout(memTimer); memTimer = setTimeout(loadMemory, 200); };
 
 async function loadTasks() {
@@ -3543,7 +3563,7 @@ async function loadUsage() {
     t.append(tb); models.append(t); models.append(el('p', 'note', 'Where a provider does not report token counts, Heron estimates them from the length of the text.')); }
   // Plain digits in the boxes: a number formatted for the reader's language (other digit shapes,
   // other separators) would not survive being read back when the form is saved.
-  const show = n => n ? String(n) : '';
+  const show = n => String(n ?? '');
   // The same daily figures as the chart, as a table anyone can read (the bars only show them on hover).
   const daily = el('details'), dt = el('table'), db = el('tbody'); daily.append(el('summary', '', 'Daily figures'));
   dt.innerHTML = '<thead><tr><th>Day</th><th>Tokens</th></tr></thead>';
@@ -3551,15 +3571,39 @@ async function loadUsage() {
   dt.append(db); daily.append(dt); daily.id = 'u-daily'; $('#u-daily')?.remove(); if (used) $('#u-pace').after(daily);
   $('#u-day').value = show(b.today.limit); $('#u-month').value = show(b.month.limit); $('#u-bg').value = show(u.background_limit);
   $('#u-bg-note').textContent = `Suggestions, preparing ahead, taking over and reflection. ${Number(u.background_today).toLocaleString()} used today. Reminders you set up yourself always run.`;
-  $('#u-fast').value = u.fast_model || ''; $('#u-route').checked = u.routing; $('#u-route').disabled = !u.fast_model || u.fast_model === u.main_model;
+  const fast = $('#u-fast'), route = $('#u-route');
+  fast.value = u.fast_model || '';
+  const available = model => model !== '' && model !== u.main_model;
+  route.disabled = !available(fast.value);
+  route.checked = !route.disabled && u.routing;
+  fast.oninput = () => {
+    const enabled = available(fast.value.trim());
+    if (route.disabled && enabled && !available(u.fast_model || '')) route.checked = true;
+    route.disabled = !enabled;
+  };
   $('#u-fast-note').textContent = `Your main model is ${u.main_model}. Name a cheaper one here to let Heron choose between them.`;
 }
+function tokenLimit(input) {
+  let text = input.value.trim();
+  if (/^[1-9]\d{0,2}([,_\p{Zs}])\d{3}(?:\1\d{3})*$/u.test(text)) text = text.replace(/[,_\p{Zs}]/gu, '');
+  if (!/^(0|[1-9]\d*)$/.test(text) || !Number.isSafeInteger(Number(text))) {
+    input.focus();
+    throw new Error('Enter a whole number of tokens, such as 1,500, or 0 for no limit.');
+  }
+  return Number(text);
+}
 $('#u-save').onclick = async () => {
-  const num = id => { const v = $(id).value.replace(/[^0-9]/g, ''); return v ? Number(v) : 0; };
-  const fast = $('#u-fast').value.trim();
-  try { await api('/usage', { method: 'POST', body: { daily_token_limit: num('#u-day'), monthly_token_limit: num('#u-month'), background_tokens_per_day: num('#u-bg'), fast_model: fast, axiom: $('#u-axiom').checked, routing: fast ? ($('#u-route').disabled ? true : $('#u-route').checked) : false } });
+  const err = $('#u-limits-err'), route = $('#u-route');
+  say(err, ''); $('#u-saved').hidden = true;
+  try {
+    const body = {
+      daily_token_limit: tokenLimit($('#u-day')), monthly_token_limit: tokenLimit($('#u-month')),
+      background_tokens_per_day: tokenLimit($('#u-bg')), fast_model: $('#u-fast').value.trim(), axiom: $('#u-axiom').checked,
+    };
+    if (!route.disabled) body.routing = route.checked;
+    await api('/usage', { method: 'POST', body });
     $('#u-saved').hidden = false; setTimeout(() => { $('#u-saved').hidden = true; }, 1800); await loadUsage(); refreshState().catch(() => {}); }
-  catch (e) { alert(e.message); }
+  catch (e) { say(err, e.message); }
 };
 
 // What an action was about, in one line, with everything that was logged a click away.
