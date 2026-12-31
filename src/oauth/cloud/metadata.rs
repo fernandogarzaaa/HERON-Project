@@ -215,7 +215,7 @@ async fn bounded_get(http: &ProviderHttp, token: &str, url: &Url) -> Result<(u16
         .get(url.clone()).bearer_auth(token).header("Cache-Control", "no-store")
         .send().await.map_err(|_| Failure::Provider)?;
     let status = response.status().as_u16();
-    if status != 200 {
+    if !matches!(status, 200 | 403) {
         return Ok((status, Value::Null));
     }
     let mut body = Vec::new();
@@ -225,7 +225,28 @@ async fn bounded_get(http: &ProviderHttp, token: &str, url: &Url) -> Result<(u16
         }
         body.extend_from_slice(&chunk);
     }
-    Ok((status, serde_json::from_slice(&body).map_err(|_| Failure::Provider)?))
+    match serde_json::from_slice(&body) {
+        Ok(data) => Ok((status, data)),
+        Err(_) if status == 403 => Ok((status, Value::Null)),
+        Err(_) => Err(Failure::Provider),
+    }
+}
+
+/// A 403 can mean that the permission is gone, that Heron asked too often, or only that this one item
+/// is closed to the owner. Only the first ends the session.
+fn refused(data: &Value, item: bool) -> Failure {
+    let error = &data["error"];
+    let reasons = [&error["errors"][0]["reason"], &error["details"][0]["reason"], &error["status"], &error["code"]];
+    let says = |names: &[&str]| reasons.iter().any(|r| r.as_str().is_some_and(|r| names.iter().any(|n| r.eq_ignore_ascii_case(n))));
+    if says(&["rateLimitExceeded", "userRateLimitExceeded", "dailyLimitExceeded", "sharingRateLimitExceeded", "RATE_LIMIT_EXCEEDED", "activityLimitReached"]) {
+        Failure::Throttled
+    } else if says(&["insufficientPermissions", "insufficientScopes", "ACCESS_TOKEN_SCOPE_INSUFFICIENT", "authError", "InvalidAuthenticationToken"]) {
+        Failure::Permission
+    } else if item {
+        Failure::Unavailable
+    } else {
+        Failure::Provider
+    }
 }
 
 impl Grant {
@@ -254,7 +275,7 @@ impl Grant {
                 _ => page(self.provider, &url, data),
             },
             401 => Err(Failure::Expired),
-            403 => Err(Failure::Permission),
+            403 => Err(refused(&data, matches!(request, Lookup::Open(_)))),
             429 => Err(Failure::Throttled),
             400 | 404 | 410 if matches!(request, Lookup::More(_)) => Err(Failure::RestartSearch),
             404 | 410 if matches!(request, Lookup::Open(_)) => Err(Failure::Unavailable),

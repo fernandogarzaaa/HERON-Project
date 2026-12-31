@@ -228,9 +228,18 @@ async fn google_name_search_supports_docs_discards_expired_cursors_and_clears_re
     assert_eq!(h.json("POST", API, more(3)).await, failed("restart_search"));
     fake.api("access-file-only", &next, json!({"files":[]}));
     assert_eq!(h.json("POST", API, more(4)).await, failed("restart_search"));
-    fake.api_status("access-file-only", DRIVE_ITEM, 403, json!({"error":"private-account"}));
-    assert_eq!(h.json("POST", API, open(5)).await, failed("permission"));
-    assert_eq!(h.json("POST", API, search(&session, 6)).await, failed("expired"));
+    let google = |reason: &str| json!({"error":{"code":403,"errors":[{"reason":reason}],"status":"PERMISSION_DENIED"}});
+    for (revision, body, reason) in [
+        (5, google("userRateLimitExceeded"), "throttled"),
+        (6, google("insufficientFilePermissions"), "unavailable"),
+        (7, json!({"error":{"code":"accessDenied"}}), "unavailable"),
+        (8, Value::Null, "unavailable"),
+        (9, google("insufficientPermissions"), "permission"),
+        (10, Value::Null, "expired"),
+    ] {
+        fake.api_status("access-file-only", DRIVE_ITEM, 403, body);
+        assert_eq!(h.json("POST", API, open(revision)).await, failed(reason), "{revision}");
+    }
 }
 
 #[tokio::test]
