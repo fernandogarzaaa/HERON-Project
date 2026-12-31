@@ -930,7 +930,10 @@ fn session_for(app: &App, fresh: bool) -> Result<Session> {
         }
     }
     let s = Session::create_with_origin(&app.store, "Phone conversation", crate::agent::Origin::Telegram)?;
-    app.store.kv_set("telegram_session", &s.id)?;
+    if let Err(e) = app.store.kv_set("telegram_session", &s.id) {
+        let _ = app.store.delete_session(&s.id);
+        return Err(e);
+    }
     Ok(s)
 }
 
@@ -3173,6 +3176,7 @@ mod tests {
             let text = reply();
             assert!(text.contains(expected) && !text.contains("Heron") && !text.contains("Élan"), "{text}");
         }
+        assert!(app.store.list_sessions(10, true).unwrap().is_empty(), "no empty conversation is left behind");
         rotate_pairing_epoch(&app);
         handle_message(&app, &bot, &shared, 42, "/help".into(), false, accepted_update(&bot, 42)).await;
         assert_eq!(bot.spool.count_pending().unwrap(), 0, "a revoked pairing gets no greeting");
