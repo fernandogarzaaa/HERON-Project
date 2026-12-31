@@ -112,7 +112,11 @@ public final class CoreClient: CoreClientProtocol, Sendable {
         let wire = request.wire
         let body = try wire.body.map { try JSONSerialization.jsonObject(with: JSONEncoder().encode($0)) as? [String: Any] } ?? nil
         let (data, response) = try await transport(try urlRequest(wire.method, wire.path, query: request.query, body: body))
-        guard (200..<300).contains(response.statusCode) else { throw Self.error(status: response.statusCode, body: data) }
+        guard (200..<300).contains(response.statusCode) else {
+            let refusal = Self.error(status: response.statusCode, body: data)
+            if response.statusCode == 409, case .add = request { throw CoreError.nameTaken(refusal.localizedDescription) }
+            throw refusal
+        }
         return data
     }
 

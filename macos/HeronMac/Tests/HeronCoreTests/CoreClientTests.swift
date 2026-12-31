@@ -898,6 +898,16 @@ final class CoreClientTests: XCTestCase {
         XCTAssertEqual(try body(seen) as NSDictionary, ["project_id": 7] as NSDictionary)
     }
 
+    func testASharedBotWithATakenNameIsToldFromOtherRefusals() async throws {
+        for status in [409, 400] {
+            let client = makeClient { _ in .init(status, json: #"{"error":"Why not."}"#) }
+            do {
+                _ = try await client.shared(.add(text: "{}", check: "c", name: nil))
+                XCTFail("the core refused it")
+            } catch { XCTAssertEqual(error as? CoreError, status == 409 ? .nameTaken("Why not.") : .failed("Why not.")) }
+        }
+    }
+
     func testARefusedWorkingFolderSaysWhy() async throws {
         let client = makeClient { _ in .init(400, json: #"{"error":"There is no folder at /Users/sam/Plans."}"#) }
         do {

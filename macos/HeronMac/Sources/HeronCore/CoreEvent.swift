@@ -117,6 +117,8 @@ public enum CoreError: Error, Sendable, Equatable {
     case artifactChanged
     case lookChanged
     case finishChanged
+    /// `409` on adding a shared bot: it needs another name. The core says why.
+    case nameTaken(String)
     case notFound
     /// The core stopped twice within a minute and is not running. The details (exit, last log lines) are for
     /// the "Heron's core stopped" card's Copy button, not for a screen's text.
@@ -127,7 +129,7 @@ public enum CoreError: Error, Sendable, Equatable {
 extension CoreError: LocalizedError {
     public var errorDescription: String? {
         switch self {
-        case .failed(let message): message
+        case .failed(let message), .nameTaken(let message): message
         case .finishChanged: "The finish changed. Review it before saving again."
         case .lookChanged: "The saved look changed. Review it before saving again."
         case .artifactChanged: "This was changed since you opened it."
