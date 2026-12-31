@@ -15,7 +15,9 @@ fn call(command: &str) -> Message {
 
 #[tokio::test]
 async fn a_step_a_job_left_waiting_can_be_allowed_for_good() {
-    let model = scripted(vec![call("cd . && touch one"), Message::assistant("Skipped."), call("touch two; ls | wc -l"), Message::assistant("Done."), call("curl https://a.example"), Message::assistant("Skipped.")]);
+    // On Windows a joined command is only ever allowed as it stands.
+    let (first, second) = if cfg!(windows) { ("touch one", "touch two") } else { ("cd . && touch one", "touch two; ls | wc -l") };
+    let model = scripted(vec![call(first), Message::assistant("Skipped."), call(second), Message::assistant("Done."), call("curl https://a.example"), Message::assistant("Skipped.")]);
     let h = harness(model, true, |_| {}).await;
     job(&h, "First").await;
     assert!(!h.app.workspace.join("one").exists());
@@ -53,7 +55,7 @@ async fn an_always_answer_in_a_conversation_holds_for_a_job_and_ends_when_taken_
 
 #[tokio::test]
 async fn a_serious_action_asks_once_more_only_after_the_rule_is_taken_back() {
-    let steps = ["rm -rf one", "rm -rf two", "rm -rf three"].map(|c| [call(c), Message::assistant("ok")]).concat();
+    let steps = ["rm -r one", "rm -r two", "rm -r three"].map(|c| [call(c), Message::assistant("ok")]).concat();
     let h = harness(scripted(steps), true, |_| {}).await;
     for dir in ["one", "two", "three"] {
         std::fs::create_dir(h.app.workspace.join(dir)).unwrap();
