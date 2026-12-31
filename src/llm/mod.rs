@@ -368,23 +368,29 @@ impl SwappableLlm {
         let (mut resp, reported, fallback) = match (pinned, self.1.get(), self.2.get()) {
             (false, Some(store), Some(settings)) => {
                 let cfg = settings.read().unwrap().clone();
-                match crate::provider_failover::try_skip_cooling_primary(store, &cfg, &provider, req.clone(), &forward).await {
-                    Some(result) => {
-                        let (response, identity) = result?;
-                        (response, None, Some(identity))
-                    }
-                    None => match price_retries(Some(store), &provider, &mut billed, current.chat(req.clone(), &forward)).await {
-                        Ok((response, counts)) => (response, counts, None),
-                        Err(error) => {
-                            if crate::spending::is_stop(&error) || shown.load(std::sync::atomic::Ordering::Relaxed) {
+                let ended = |error: &anyhow::Error| crate::spending::is_stop(error) || shown.load(std::sync::atomic::Ordering::Relaxed);
+                let instead = crate::provider_failover::try_skip_cooling_primary(store, &cfg, &provider, req.clone(), &forward).await;
+                let backups_failed = instead.is_some();
+                match instead {
+                    Some(Ok((response, identity))) => (response, None, Some(identity)),
+                    Some(Err(error)) if ended(&error) => return Err(error),
+                    // No backup could answer, so the model the owner chose is asked after all.
+                    _ => match price_retries(Some(store), &provider, &mut billed, current.chat(req.clone(), &forward)).await {
+                        Ok((response, counts)) => {
+                            crate::provider_failover::answered_again(&provider);
+                            (response, counts, None)
+                        }
+                        Err(error) if backups_failed || ended(&error) => return Err(error),
+                        Err(error) => match crate::provider_failover::try_after_failure(store, &cfg, &provider, req, &forward, &error).await {
+                            Some(Ok((response, identity))) => (response, None, Some(identity)),
+                            Some(Err(backup)) if ended(&backup) => return Err(backup),
+                            // The owner can do something about their own choice, so its error is the one shown.
+                            Some(Err(backup)) => {
+                                eprintln!("heron: no fallback provider answered either: {}", crate::util::redact_secrets(&format!("{backup:#}")));
                                 return Err(error);
                             }
-                            let Some(result) = crate::provider_failover::try_after_failure(store, &cfg, &provider, req, &forward, &error).await else {
-                                return Err(error);
-                            };
-                            let (response, identity) = result?;
-                            (response, None, Some(identity))
-                        }
+                            None => return Err(error),
+                        },
                     },
                 }
             }

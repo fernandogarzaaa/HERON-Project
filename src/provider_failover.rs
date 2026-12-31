@@ -4,7 +4,8 @@
 //! rate-limit, overloaded, or transient network error, the same call is tried on the next
 //! entry of the owner's fallback chain (another account, or a local Ollama or MLX model).
 //! Attempts are bounded. A provider that just failed stays in cooldown so later calls do not
-//! hammer it. Client and auth errors (400, 401, 403) pass through: a bad key is shown, not hidden.
+//! hammer it. Client and auth errors (400, 401, 403) of the primary pass through: a bad key is shown, not
+//! hidden. When no fallback can answer, the primary is asked, and its error is the one shown.
 //!
 //! Failover telemetry records from, to, a reason code, and a UTC timestamp. It never stores
 //! API keys, auth headers, prompts, or raw credentials.
@@ -70,7 +71,8 @@ pub enum FailureKind {
 /// Classify a provider error from its text. Status codes in the message win.
 pub fn classify(error: &str) -> (FailureKind, &'static str) {
     let lower = error.to_ascii_lowercase();
-    if let Some(status) = status_in(error) {
+    // A number after "network error" is part of an address, not a status.
+    if let Some(status) = status_in(&error[..lower.find("network error").unwrap_or(error.len())]) {
         return match status {
             400 | 401 | 403 => (FailureKind::Auth, reason_for_status(status)),
             429 => (FailureKind::Transient, "http_429"),
@@ -248,6 +250,11 @@ fn mark_cooldown(provider: &str, secs: u64) {
     map.insert(canonical_provider(provider), Instant::now() + Duration::from_secs(secs));
 }
 
+/// The primary answered, so it no longer has to be skipped.
+pub(crate) fn answered_again(provider: &str) {
+    cooldowns().0.lock().unwrap_or_else(|e| e.into_inner()).remove(&canonical_provider(provider));
+}
+
 fn normalized_base(value: &str) -> String {
     let base = value.trim().trim_end_matches('/');
     url::Url::parse(base).map_or_else(|_| base.to_owned(), |url| url.to_string())
@@ -260,12 +267,6 @@ fn hop_cooldown_key(hop: &FallbackTarget) -> String {
     }
     let target = crate::util::sha256_hex(normalized_base(&hop.base_url).as_bytes());
     format!("target:{provider}:{target}")
-}
-
-/// A stand-in client for tests and for a configured hop.
-pub struct NamedLlm {
-    pub name: String,
-    pub inner: Arc<dyn Llm>,
 }
 
 fn hop_base_url(base: &crate::config::Config, hop: &FallbackTarget) -> String {
@@ -530,7 +531,10 @@ async fn run_chain(
             }
         };
         let identity = client.audit_identity();
-        crate::model_policy::check(&identity.0)?;
+        if let Err(e) = crate::model_policy::check(&identity.0) {
+            last = e;
+            continue;
+        }
         let mut billed = crate::spend_guardrails::bills_dollars(&identity.0, &hop.model).then(|| hop.model.clone());
         if let Some(model) = &billed {
             if let Err(e) = crate::spending::routes::before(store, &identity.0, model) {
@@ -569,7 +573,6 @@ async fn run_chain(
                 }
                 let (kind, hop_reason) = classify(&e.to_string());
                 match kind {
-                    FailureKind::Auth => return Err(e),
                     FailureKind::Transient => {
                         mark_cooldown(&cooldown_key, failover.cooldown_secs);
                         let to = canonical_provider(&hop.provider);
@@ -580,83 +583,7 @@ async fn run_chain(
                         (from, reason) = (to, hop_reason);
                         last = e;
                     }
-                    FailureKind::Other => {
-                        last = e;
-                    }
-                }
-            }
-        }
-    }
-    Err(last)
-}
-
-/// Drive a chain of named clients. Used by tests so no network is needed.
-pub async fn call_chain(
-    store: &Store,
-    hops: &[NamedLlm],
-    req: ChatRequest,
-    on_delta: DeltaFn<'_>,
-    failover: &FailoverConfig,
-) -> Result<ChatResponse> {
-    if hops.is_empty() {
-        bail!("no provider to call");
-    }
-    let mut last = anyhow::anyhow!("no provider answered");
-    let mut attempts = 0u32;
-    let mut from = hops[0].name.clone();
-    for (i, hop) in hops.iter().enumerate() {
-        if attempts >= failover.max_attempts.max(1) {
-            break;
-        }
-        if i > 0 && in_cooldown(&hop.name) {
-            continue;
-        }
-        if i == 0 && in_cooldown(&hop.name) && hops.len() > 1 {
-            continue;
-        }
-        attempts += 1;
-        let shown = std::sync::atomic::AtomicBool::new(false);
-        let forward = |text: &str| {
-            shown.store(true, std::sync::atomic::Ordering::Relaxed);
-            on_delta(text);
-        };
-        crate::model_policy::check_client(hop.inner.as_ref())?;
-        match hop.inner.chat(req.clone(), &forward).await {
-            Ok(resp) => {
-                if i > 0 {
-                    let _ = record_event(
-                        store,
-                        &FailoverEvent { from_provider: from.clone(), to_provider: hop.name.clone(), reason_code: "http_429".into(), ts: crate::util::now_ts() },
-                    );
-                }
-                return Ok(resp);
-            }
-            Err(e) => {
-                if shown.load(std::sync::atomic::Ordering::Relaxed) {
-                    return Err(e);
-                }
-                let (kind, reason) = classify(&e.to_string());
-                match kind {
-                    FailureKind::Auth => return Err(e),
-                    FailureKind::Transient | FailureKind::Other if i + 1 < hops.len() && kind == FailureKind::Transient => {
-                        mark_cooldown(&hop.name, failover.cooldown_secs.max(1));
-                        if i + 1 < hops.len() {
-                            let _ = record_event(
-                                store,
-                                &FailoverEvent {
-                                    from_provider: hop.name.clone(),
-                                    to_provider: hops[i + 1].name.clone(),
-                                    reason_code: reason.into(),
-                                    ts: crate::util::now_ts(),
-                                },
-                            );
-                        }
-                        from = hop.name.clone();
-                        last = e;
-                    }
-                    FailureKind::Transient | FailureKind::Other => {
-                        last = e;
-                    }
+                    FailureKind::Auth | FailureKind::Other => last = e,
                 }
             }
         }
@@ -693,10 +620,27 @@ mod tests {
         }
     }
 
-    fn hop(name: &'static str, fail: Option<&'static str>) -> (NamedLlm, Arc<Script>) {
-        let script = Arc::new(Script { name, fail, hits: AtomicUsize::new(0) });
-        (NamedLlm { name: name.into(), inner: script.clone() }, script)
+    fn hop(name: &'static str, fail: Option<&'static str>) -> Arc<Script> {
+        Arc::new(Script { name, fail, hits: AtomicUsize::new(0) })
     }
+
+    /// The live client for a primary and its backups, with names and addresses no other test uses.
+    fn chained(store: &Store, dir: &std::path::Path, primary: Arc<Script>, backups: &[Arc<Script>]) -> crate::llm::SwappableLlm {
+        let cfg = crate::config::Config { home: dir.join("home"), ..Default::default() };
+        cfg.ensure_home().unwrap();
+        crate::risk_notice::accept_current(store).unwrap();
+        let chain = backups.iter().map(|b| {
+            let base_url = format!("https://{}.example/v1", b.name);
+            test_hops::set(&base_url, b.clone());
+            FallbackTarget { provider: b.name.into(), model: "x".into(), base_url }
+        }).collect();
+        save_config(store, FailoverConfig { enabled: true, chain, ..Default::default() }).unwrap();
+        live_client(store, &cfg, primary)
+    }
+
+    const BUSY: &str = "[gpt] 429 Too Many Requests from https://api.openai.com/v1: rate limited";
+    const DOWN: &str = "[claude] 503 Service Unavailable from https://api.anthropic.com: down";
+    const BAD_KEY: &str = "[gpt] 401 Unauthorized from https://api.openai.com/v1: invalid api key";
 
     fn req() -> ChatRequest {
         ChatRequest { messages: vec![Message::user("hi")], ..Default::default() }
@@ -708,6 +652,7 @@ mod tests {
         assert_eq!(classify("[m] 503 Service Unavailable from https://api.example: down").1, "http_503");
         assert_eq!(classify("[m] 529 overloaded").1, "http_529");
         assert_eq!(classify("network error: connection reset").0, FailureKind::Transient);
+        assert_eq!(classify("[m] network error: error sending request for url (https://api.example:443/v1)"), (FailureKind::Transient, "network"));
         assert_eq!(classify("[m] 401 Unauthorized from https://api.example: bad key").0, FailureKind::Auth);
         assert_eq!(classify("[m] 403 Forbidden from https://api.example: no").0, FailureKind::Auth);
         assert_eq!(classify("[m] 400 Bad Request from https://api.example: nope").0, FailureKind::Auth);
@@ -716,15 +661,14 @@ mod tests {
 
     #[tokio::test]
     async fn fails_over_from_429_to_the_secondary_and_then_to_ollama() {
-        let store = Store::in_memory().unwrap();
-        let (primary, _) = hop("openai-fo", Some("[gpt] 429 Too Many Requests from https://api.openai.com/v1: rate limited"));
-        let (secondary, sec) = hop("anthropic-fo", Some("[claude] 503 Service Unavailable from https://api.anthropic.com: down"));
-        let (local, loc) = hop("ollama-fo", None);
-        let cfg = FailoverConfig { enabled: true, chain: vec![], max_attempts: 3, cooldown_secs: 30 };
-        let resp = call_chain(&store, &[primary, secondary, local], req(), &|_| {}, &cfg).await.unwrap();
-        assert_eq!(resp.message.text(), "ollama-fo");
-        assert_eq!(sec.hits.load(Ordering::SeqCst), 1);
-        assert_eq!(loc.hits.load(Ordering::SeqCst), 1);
+        let (store, dir) = (Store::in_memory().unwrap(), tempfile::tempdir().unwrap());
+        let (primary, secondary, local) = (hop("openai-fo", Some(BUSY)), hop("anthropic-fo", Some(DOWN)), hop("ollama-fo", None));
+        let llm = chained(&store, dir.path(), primary.clone(), &[secondary.clone(), local.clone()]);
+        for _ in 0..2 {
+            assert_eq!(llm.chat(req(), &|_| {}).await.unwrap().message.text(), "ollama-fo");
+        }
+        let hits = [&primary, &secondary, &local].map(|s| s.hits.load(Ordering::SeqCst));
+        assert_eq!(hits, [1, 1, 2], "the ones that are cooling down are not asked again");
         let events = recent_events(&store, 10).unwrap();
         assert!(events.iter().any(|e| e.from_provider == "openai-fo" && e.to_provider == "anthropic-fo"));
         assert!(events.iter().any(|e| e.from_provider == "anthropic-fo" && e.to_provider == "ollama-fo"));
@@ -736,31 +680,51 @@ mod tests {
 
     #[tokio::test]
     async fn auth_errors_are_not_failed_over() {
-        let store = Store::in_memory().unwrap();
-        let (primary, pri) = hop("openai-auth", Some("[gpt] 401 Unauthorized from https://api.openai.com/v1: invalid api key"));
-        let (secondary, sec) = hop("ollama-auth", None);
-        let cfg = FailoverConfig { enabled: true, chain: vec![], max_attempts: 3, cooldown_secs: 30 };
-        let err = call_chain(&store, &[primary, secondary], req(), &|_| {}, &cfg).await.unwrap_err();
+        let (store, dir) = (Store::in_memory().unwrap(), tempfile::tempdir().unwrap());
+        let (primary, backup) = (hop("openai-auth", Some(BAD_KEY)), hop("ollama-auth", None));
+        let llm = chained(&store, dir.path(), primary.clone(), std::slice::from_ref(&backup));
+        let err = llm.chat(req(), &|_| {}).await.unwrap_err();
         assert!(err.to_string().contains("401"), "{err}");
-        assert_eq!(pri.hits.load(Ordering::SeqCst), 1);
-        assert_eq!(sec.hits.load(Ordering::SeqCst), 0);
+        assert_eq!((primary.hits.load(Ordering::SeqCst), backup.hits.load(Ordering::SeqCst)), (1, 0));
         assert!(recent_events(&store, 10).unwrap().is_empty());
     }
 
     #[tokio::test]
-    async fn cooldown_skips_a_provider_that_just_failed() {
-        let store = Store::in_memory().unwrap();
-        let (primary, pri) = hop("openai-cool", Some("[gpt] 429 Too Many Requests from https://api.openai.com/v1: rate limited"));
-        let (local, loc) = hop("mlx-cool", None);
-        let cfg = FailoverConfig { enabled: true, chain: vec![], max_attempts: 3, cooldown_secs: 60 };
-        call_chain(&store, &[primary, local], req(), &|_| {}, &cfg).await.unwrap();
-        assert!(in_cooldown("openai-cool"));
-        let (primary2, pri2) = hop("openai-cool", Some("[gpt] 429 Too Many Requests from https://api.openai.com/v1: rate limited"));
-        let (local2, loc2) = hop("mlx-cool", None);
-        call_chain(&store, &[primary2, local2], req(), &|_| {}, &cfg).await.unwrap();
-        assert_eq!(pri.hits.load(Ordering::SeqCst), 1);
-        assert_eq!(pri2.hits.load(Ordering::SeqCst), 0, "the cooling primary is not hammered");
-        assert_eq!(loc.hits.load(Ordering::SeqCst) + loc2.hits.load(Ordering::SeqCst), 2);
+    async fn a_backup_with_a_bad_key_gives_way_to_the_next_one() {
+        let (store, dir) = (Store::in_memory().unwrap(), tempfile::tempdir().unwrap());
+        let (primary, wrong, right) = (hop("openai-next", Some(BUSY)), hop("wrong-key-next", Some(BAD_KEY)), hop("ollama-next", None));
+        let llm = chained(&store, dir.path(), primary, &[wrong.clone(), right]);
+        assert_eq!(llm.chat(req(), &|_| {}).await.unwrap().message.text(), "ollama-next");
+        assert_eq!(wrong.hits.load(Ordering::SeqCst), 1);
+    }
+
+    #[tokio::test]
+    async fn a_failing_backup_does_not_keep_the_primary_from_answering() {
+        /// Busy once, and well after that.
+        struct Recovers(AtomicUsize);
+        #[async_trait]
+        impl Llm for Recovers {
+            async fn chat(&self, _: ChatRequest, _: DeltaFn<'_>) -> Result<ChatResponse> {
+                if self.0.fetch_add(1, Ordering::SeqCst) == 0 {
+                    bail!("{BUSY}");
+                }
+                Ok(ChatResponse { message: Message::assistant("back"), usage: Usage { prompt_tokens: 3, completion_tokens: 1, ..Default::default() }, model: "main".into() })
+            }
+            fn audit_identity(&self) -> (String, String) {
+                ("recovers-main".into(), String::new())
+            }
+        }
+        let (store, dir) = (Store::in_memory().unwrap(), tempfile::tempdir().unwrap());
+        let backup = hop("bad-key-recovers", Some(BAD_KEY));
+        let llm = chained(&store, dir.path(), hop("unused", None), std::slice::from_ref(&backup));
+        llm.swap(Arc::new(Recovers(AtomicUsize::new(0))));
+        let first = llm.chat(req(), &|_| {}).await.unwrap_err();
+        assert!(first.to_string().contains("429"), "the owner sees what their own model said: {first}");
+        assert!(in_cooldown("recovers-main"));
+        assert_eq!(llm.chat(req(), &|_| {}).await.unwrap().message.text(), "back");
+        assert!(!in_cooldown("recovers-main"));
+        assert_eq!(llm.chat(req(), &|_| {}).await.unwrap().message.text(), "back");
+        assert_eq!(backup.hits.load(Ordering::SeqCst), 2, "a primary that answers is asked first again");
     }
 
     #[test]
@@ -1042,8 +1006,8 @@ mod tests {
         cfg.ensure_home().unwrap();
         let store = Store::in_memory().unwrap();
         crate::risk_notice::accept_current(&store).unwrap();
-        let (_, original) = hop("parent", None);
-        let (_, child) = hop("child", None);
+        let original = hop("parent", None);
+        let child = hop("child", None);
         let llm = live_client(&store, &cfg, original);
         standby::turn(async {
             assert_eq!(llm.chat(req(), &|_| {}).await.unwrap().model, "parent");
@@ -1080,7 +1044,7 @@ mod tests {
         cfg.ensure_home().unwrap();
         let store = Store::in_memory().unwrap();
         crate::risk_notice::accept_current(&store).unwrap();
-        let (_, original) = hop("first", None);
+        let original = hop("first", None);
         let llm = live_client(&store, &cfg, original);
         crate::llm::standby::turn(async {
             assert_eq!(llm.chat(req(), &|_| {}).await.unwrap().model, "first");
@@ -1357,7 +1321,7 @@ mod tests {
         let busy = Arc::new(BusyThenOk { hits: AtomicUsize::new(0), identity: format!("http:standby-{id}") });
         let standby_cfg = accounts::config_for(&cfg, &account, None);
         accounts::test_clients::set(&account.id, Arc::new(live_client(&store, &standby_cfg, busy.clone())));
-        let (_, home) = hop("expired-home", Some("[m] 401 Unauthorized from https://openrouter.ai/api/v1: API key expired."));
+        let home = hop("expired-home", Some("[m] 401 Unauthorized from https://openrouter.ai/api/v1: API key expired."));
         let llm = live_client(&store, &cfg, home.clone());
         let url = format!("https://{id}.example/v1");
         let target = FallbackTarget { provider: format!("fixture-{id}"), model: "remote-ollama".into(), base_url: url.clone() };

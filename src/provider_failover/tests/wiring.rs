@@ -88,7 +88,7 @@ async fn a_failed_hop_never_sends_the_primary_model_list_to_a_different_service(
     let llm = live_client(&store, &cfg, Arc::new(BusyThenOk { hits: AtomicUsize::new(0), identity }));
     let failed = llm.chat(req(), &|_| {}).await.unwrap_err();
     server.abort();
-    assert!(failed.to_string().contains("404"), "{failed}");
+    assert!(failed.to_string().contains("429"), "{failed}");
     assert_eq!(seen.lock().unwrap().as_slice(), ["dedicated"]);
     assert_eq!(crate::spend_guardrails::report(&store).unwrap().utc.calls, 0);
 }
@@ -150,8 +150,8 @@ async fn each_switch_names_the_provider_that_failed_and_why() {
     let id = uuid::Uuid::new_v4().simple().to_string();
     let target = |name: &str| FallbackTarget { provider: format!("{name}-{id}"), model: "x".into(), base_url: format!("https://{id}.example/{name}") };
     let (second, third) = (target("second"), target("third"));
-    let (_, down) = hop("demo", Some("[m] 503 Service Unavailable from https://api.example: down"));
-    let (_, up) = hop("demo", None);
+    let down = hop("demo", Some("[m] 503 Service Unavailable from https://api.example: down"));
+    let up = hop("demo", None);
     test_hops::set(&second.base_url, down);
     test_hops::set(&third.base_url, up);
     save_config(&store, FailoverConfig { enabled: true, chain: vec![second.clone(), third.clone()], ..Default::default() }).unwrap();
@@ -213,8 +213,8 @@ async fn the_answer_survives_a_change_of_model_before_the_audit() {
     cfg.ensure_home().unwrap();
     let store = Store::in_memory().unwrap();
     crate::risk_notice::accept_current(&store).unwrap();
-    let (_, original) = hop("original", None);
-    let (_, replacement) = hop("replacement", None);
+    let original = hop("original", None);
+    let replacement = hop("replacement", None);
     let llm = live_client(&store, &cfg, original);
     crate::llm::standby::turn(async {
         let answer = llm.chat(req(), &|_| {}).await.unwrap();
@@ -1084,7 +1084,7 @@ async fn backup_policy_overlapping_turns_make_independent_choices() {
 #[tokio::test]
 async fn backup_policy_ask_still_allows_a_service_outage() {
     let f = PaidBackup::new();
-    let (_, outage) = hop("outage-with-ask", Some("503 Service Unavailable"));
+    let outage = hop("outage-with-ask", Some("503 Service Unavailable"));
     f.llm.swap(outage.clone());
     f.configure(false, crate::config::OnLimit::Auto);
     let error = f.llm.chat(req(), &|_| {}).await.unwrap_err();
@@ -1100,7 +1100,7 @@ async fn backup_policy_ask_still_allows_a_service_outage() {
 async fn backup_policy_ask_stops_at_a_later_usage_limit() {
     let f = PaidBackup::new();
     f.configure(true, crate::config::OnLimit::Ask);
-    let (_, outage) = hop("outage-before-limit", Some("503 Service Unavailable"));
+    let outage = hop("outage-before-limit", Some("503 Service Unavailable"));
     f.llm.swap(outage);
     let url = format!("{}/limited", f.url);
     let mut chain = config(&f.store).unwrap();
@@ -1109,7 +1109,7 @@ async fn backup_policy_ask_stops_at_a_later_usage_limit() {
     test_hops::set(&url, f.primary.clone());
     let result = f.llm.chat(req(), &|_| {}).await;
     test_hops::clear(&url);
-    assert!(result.unwrap_err().to_string().contains("429"));
+    assert!(result.unwrap_err().to_string().contains("503"), "the owner sees what their own model said");
     assert_eq!(f.primary.hits.load(Ordering::SeqCst), 1);
     f.check_bills(0);
 }
