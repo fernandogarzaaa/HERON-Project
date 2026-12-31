@@ -52,7 +52,7 @@ struct HomeView: View {
                 }
             }
         }
-        .navigationTitle { Text(GlanceLook.app).foregroundStyle(GlanceLook.ink) }
+        .navigationTitle { Text(GlanceLook.app).foregroundStyle(GlanceLook.ink).frame(maxWidth: .infinity, alignment: .leading) }
         .toolbar {
             // Without a computer there is nobody to talk to.
             if let glance = model.glance {
@@ -72,7 +72,7 @@ struct HomeView: View {
                     Text(glance.needsWords).font(.headline).foregroundStyle(GlanceLook.onGold)
                         .frame(maxWidth: .infinity, minHeight: 40).background(GlanceLook.gold, in: .capsule).contentShape(.capsule)
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(.plain).padding(.horizontal, 12)
             }
             NavigationLink { TeamView(model: model) } label: {
                 VStack(spacing: 0) {
