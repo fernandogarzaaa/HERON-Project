@@ -349,7 +349,7 @@ fn state(cfg: &Config, store: &Store, row: &ChangeRow, record: &Record) -> Resul
         return Ok(State::Undone(record.undone));
     }
     if record.back.is_empty() {
-        return Ok(State::Never(if words::always_recorded(&row.tool) { NO_COPY.into() } else { words::cannot(&row.tool) }));
+        return Ok(State::Never(if words::always_recorded(&row.tool) { NO_COPY.into() } else { words::cannot(&row.tool, row.state == "done") }));
     }
     let mut left_to_do = false;
     for back in &record.back {
