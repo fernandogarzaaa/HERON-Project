@@ -20,6 +20,16 @@ import HeronCore
         do { _ = try await store.newConversation(project: id); XCTFail("Archived project cannot admit a conversation") }
         catch { }
     }
+    func testANewConversationJoinsItsProjectInOneRequest() async throws {
+        actor Seen { var requests: [IntelligenceRequest] = []; func add(_ r: IntelligenceRequest) { requests.append(r) } }
+        let client = client(), seen = Seen()
+        client.interceptIntelligence { await seen.add($0); return Data(#"{"id":"made"}"#.utf8) }
+        let id = try await IntelligenceStore(client: client).newConversation(project: 7)
+        XCTAssertEqual(id, "made")
+        let requests = await seen.requests
+        XCTAssertEqual(requests.count, 1)
+        guard case .newSession(7) = requests.first else { return XCTFail("\(requests)") }
+    }
     func testFailedRequestIsVisibleAndDoesNotPretendWorkStarted() async {
         let store = IntelligenceStore(client: client())
         await store.executionAction(.start("missing"))

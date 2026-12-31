@@ -890,6 +890,22 @@ final class CoreClientTests: XCTestCase {
         XCTAssertFalse(s.awareness)
     }
 
+    func testAConversationIsMadeInItsProjectWithOneRequest() async throws {
+        let client = makeClient { _ in .init(200, json: #"{"id":"s1"}"#) }
+        _ = try await client.intelligence(.newSession(7))
+        let seen = try XCTUnwrap(StubProtocol.seen.first)
+        XCTAssertEqual([seen.method, seen.path], ["POST", "/api/sessions"])
+        XCTAssertEqual(try body(seen) as NSDictionary, ["project_id": 7] as NSDictionary)
+    }
+
+    func testARefusedWorkingFolderSaysWhy() async throws {
+        let client = makeClient { _ in .init(400, json: #"{"error":"There is no folder at /Users/sam/Plans."}"#) }
+        do {
+            try await client.setWorkspace("/Users/sam/Plans")
+            XCTFail("the core refused it")
+        } catch { XCTAssertEqual(error as? CoreError, .failed("There is no folder at /Users/sam/Plans.")) }
+    }
+
     func testSandboxSettingsPostEveryValueToTheSettingsRoute() async throws {
         let client = makeClient { _ in .init(200, json: "{}") }
         try await client.setSandbox(egress: "open", hosts: ["github.com", "*.crates.io"], denyPorts: [5432], maxRepeats: 0)

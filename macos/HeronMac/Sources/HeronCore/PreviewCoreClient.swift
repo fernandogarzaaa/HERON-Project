@@ -516,8 +516,9 @@ public final class PreviewCoreClient: CoreClientProtocol, @unchecked Sendable {
     public func intelligence(_ request: IntelligenceRequest) async throws -> Data {
         if let hook = lock.withLock({ intelligenceHook }), let data = try await hook(request) { return data }
         if let data = try slowAnswer(request) { return data }
-        if case .newSession = request {
+        if case .newSession(let project) = request {
             let id = UUID().uuidString
+            _ = try await intelligenceState.request(.bindProject(id, project))
             seedSession(id: id, title: "New conversation", origin: "user", messages: 0)
             return try JSONEncoder().encode(["id": id])
         }

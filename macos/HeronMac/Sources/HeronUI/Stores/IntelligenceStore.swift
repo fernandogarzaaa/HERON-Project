@@ -73,9 +73,7 @@ public final class IntelligenceStore {
         }
     }
     public func newConversation(project: Int?) async throws -> String {
-        let session = try await fetch(.newSession, as: NewSession.self)
-        _ = try await client.intelligence(.bindProject(session.id, project))
-        return session.id
+        try await fetch(.newSession(project), as: NewSession.self).id
     }
     public func conversationProject(session: String) async throws -> Int? {
         try await fetch(.sessionProject(session), as: Binding.self).project_id
