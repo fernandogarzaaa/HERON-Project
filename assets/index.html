@@ -2520,9 +2520,12 @@ function renderPicks() {
 }
 const chosen = () => candidates().filter(c => ag.picked.includes(c.key)).map(c => c.pick);
 const ROLE_SKILL = { lead: ['planning', 'Plans the work and gives the final answer'], builder: ['building', 'Makes the changes'], reviewer: ['reviewing', 'Checks what the builder made'], researcher: ['researching', 'Finds things out'] };
+const teamFits = picks => picks.length >= 2 && picks.length <= 4;
+let startingTeam = false;
+function teamReady() { $('#t-go').disabled = startingTeam || !teamFits(chosen()); }
 async function renderRoles() {
-  const box = $('#t-roles'), picks = chosen(), key = JSON.stringify(picks); box.replaceChildren(); $('#t-go').disabled = picks.length < 2 || picks.length > 4; ag.roles = null; ag.key = key;
-  if ($('#t-go').disabled) { box.append(el('p', 'note', picks.length > 4 ? 'A team has at most four bots.' : 'Choose two to four bots. Add an account or an agent below if you have only one.')); return; }
+  const box = $('#t-roles'), picks = chosen(), key = JSON.stringify(picks); box.replaceChildren(); ag.roles = null; ag.key = key; teamReady();
+  if (!teamFits(picks)) { box.append(el('p', 'note', picks.length > 4 ? 'A team has at most four bots.' : 'Choose two to four bots. Add an account or an agent below if you have only one.')); return; }
   let plan; try { plan = await api('/teams/plan', { method: 'POST', body: { members: picks } }); } catch (e) { if (ag.key === key) box.append(el('p', 'note', e.message)); return; }
   if (ag.key !== key) return;
   ag.roles = { ...plan.roles }; const t = el('table', 'roles'), tb = el('tbody');
@@ -2537,11 +2540,11 @@ async function renderRoles() {
 }
 const teamCopy = { on: false, folder: '' };
 function renderTeamCopy() { $('#t-copy').replaceChildren(...copyChoice(teamCopy, 'All its bots share the copy. The project stays as it is until you bring the changes in.')); }
-$('#t-new').onsubmit = async e => { e.preventDefault(); const goal = $('#t-goal').value.trim(), err = $('#t-err'); say(err, ''); if (!goal) { say(err, 'Say what the team should do.'); $('#t-goal').focus(); return; }
+$('#t-new').onsubmit = async e => { e.preventDefault(); if (startingTeam) return; const typed = $('#t-goal').value, goal = typed.trim(), err = $('#t-err'); say(err, ''); if (!goal) { say(err, 'Say what the team should do.'); $('#t-goal').focus(); return; }
   if (busy && !team) { say(err, `${assistantName()} is still replying in another conversation. Stop it first, or wait.`); return; }
-  $('#t-go').disabled = true;
-  try { const r = await api('/teams', { method: 'POST', body: { goal, members: chosen(), ...(ag.roles ? { roles: ag.roles } : {}), ...(teamCopy.on ? { copy: true, folder: teamCopy.folder.trim() || null } : {}) } }); $('#t-goal').value = ''; teamCopy.on = false; renderTeamCopy(); await openSession(r.session_id); }
-  catch (er) { say(err, er.message === 'risk_notice_not_accepted' ? 'Accept Heron’s risk notice first.' : er.message); } finally { $('#t-go').disabled = false; } };
+  startingTeam = true; teamReady();
+  try { const r = await api('/teams', { method: 'POST', body: { goal, members: chosen(), ...(ag.roles ? { roles: ag.roles } : {}), ...(teamCopy.on ? { copy: true, folder: teamCopy.folder.trim() || null } : {}) } }); if ($('#t-goal').value === typed) $('#t-goal').value = ''; teamCopy.on = false; renderTeamCopy(); await openSession(r.session_id); }
+  catch (er) { say(err, er.message === 'risk_notice_not_accepted' ? 'Accept Heron’s risk notice first.' : er.message); } finally { startingTeam = false; teamReady(); } };
 
 // ----- second opinions -----
 const SO_STAGE = { answering: 'Answering', arguing: 'Arguing', comparing: 'Comparing', done: 'Finished', stopped: 'Stopped', failed: 'Not finished' };

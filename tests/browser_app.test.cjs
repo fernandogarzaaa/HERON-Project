@@ -3813,3 +3813,28 @@ test('a second line for a call survives the delivery of the first', async () => 
   assert.equal(line.value, 'One more thing');
   assert.ok(!go.disabled);
 });
+
+test('a team starts once even when its members or goal change meanwhile', async () => {
+  let finish;
+  const accounts = ['a', 'b', 'c'].map(id => ({ id, name: id, model: 'm' }));
+  const member = name => ({ name, strengths: ['planning', 'building', 'reviewing', 'researching'].map(skill => ({ skill, evidence: [] })) });
+  const plan = { members: [member('a'), member('b')], roles: { lead: 0, builder: 0, reviewer: 1, researcher: 1 }, benchmarks_read: '2026' };
+  const { get, show, sent } = await openApp({
+    'GET /accounts': { accounts, clis: [], presets: [] }, 'POST /teams/plan': plan, 'POST /teams': () => new Promise(resolve => { finish = resolve; }),
+  });
+  await show('agents');
+  get('t-goal').value = 'Add a dark mode';
+  const first = get('t-new').onsubmit(submit);
+  const box = get('t-picks').querySelectorAll('input').at(-1);
+  box.checked = false;
+  box.onchange();
+  await settle();
+  assert.ok(get('t-go').disabled);
+  get('t-goal').value = 'And another thing';
+  await get('t-new').onsubmit(submit);
+  assert.equal(sent('POST /teams').length, 1);
+  finish({ error: 'Not now' });
+  await first;
+  assert.equal(get('t-goal').value, 'And another thing');
+  assert.equal(get('t-go').disabled, false);
+});
