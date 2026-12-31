@@ -4,7 +4,7 @@ import XCTest
 @MainActor
 final class PointPictureTests: XCTestCase {
     /// Pictures that take as long to open as the test wants.
-    private final class Slow {
+    @MainActor private final class Slow {
         private var waiting: [String: CheckedContinuation<Data?, Never>] = [:]
         func open(_ name: String) async -> Data? { await withCheckedContinuation { waiting[name] = $0 } }
         func finish(_ name: String, _ data: Data?) async {

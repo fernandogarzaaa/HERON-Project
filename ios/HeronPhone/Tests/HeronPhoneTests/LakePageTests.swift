@@ -72,6 +72,23 @@ final class LakePageTests: XCTestCase {
         }
     }
 
+    func testTheCameraFliesOverHeronAndNeverThroughIt() {
+        let world = LakeWorld(heron: AgentLook(), sky: .day), team = ["a", "b", "c", "d", "e"]
+        for size in [CGSize(width: 440, height: 956), CGSize(width: 375, height: 667)] {
+            world.fit(size)
+            world.show(sky: .day, place: HeronPlace(), heron: AgentLook(), mood: .idle, bots: team.map { LakeBot(id: $0, look: AgentLook(), mood: .idle) })
+            for id in ["c", "d", "e"] {
+                for (name, way) in [("call", { world.face(id, free: size.height * 0.8) }), ("home", { world.lookAtAll() }), ("panel", { world.look(at: id, free: size.height / 2) }), ("back", { world.lookAtAll() })] as [(String, () -> Void)] {
+                    way()
+                    for _ in 0..<180 {
+                        world.step(1 / 60)
+                        if abs(world.eye.x) < 0.75, abs(world.eye.z) < 0.6 { XCTAssertGreaterThan(world.eye.y, 2.4, "\(id), \(name)") }
+                    }
+                }
+            }
+        }
+    }
+
     func testDryGroundCancelsTheLeapAndDelayedRipplesAcrossAReturnToWater() {
         let world = LakeWorld(heron: AgentLook(), sky: .day)
         world.fit(CGSize(width: 390, height: 844))

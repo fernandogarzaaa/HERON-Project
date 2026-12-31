@@ -8,14 +8,16 @@ import os
 @MainActor
 final class VisitCompanion {
     private static let log = Logger(subsystem: "HeronVisit", category: "Companion")
-    private static let prototypes: NSCache<NSURL, Entity> = {
+    private static let originals: NSCache<NSURL, Entity> = {
         let cache = NSCache<NSURL, Entity>()
         cache.countLimit = 8
         cache.totalCostLimit = 56 * 1024 * 1024
         return cache
     }()
-    /// The cache may drop any figure, even the one just read. This one is on stage, and is the likeliest to be asked for next.
-    private static var latest: (url: NSURL, figure: Entity)?
+    /// The cache may drop any figure, even the one just read. Whoever is on stage keeps theirs, for the next change of clothes.
+    private struct OnStage { let url: URL?; weak var figure: Entity? }
+    private static var onStage: OnStage?
+    private let original: Entity
 
     let root = Entity()
     let body: CompanionBody
@@ -31,8 +33,9 @@ final class VisitCompanion {
 
     init?(_ wardrobe: StageWardrobe) {
         guard let kind = CompanionBody(look: wardrobe.look) else { return nil }
-        guard let actor = Self.copy(kind.url, staying: true),
-              let model = actor.findEntity(named: "Performance") as? ModelEntity else {
+        guard let original = Self.original(kind.url) else { return nil }
+        let actor = original.clone(recursive: true)
+        guard let model = actor.findEntity(named: "Performance") as? ModelEntity else {
             Self.log.error("Visit model is unavailable. Falling back to the classic figure.")
             return nil
         }
@@ -43,6 +46,8 @@ final class VisitCompanion {
             Self.log.error("Visit model has an incomplete skeleton. Falling back to the classic figure.")
             return nil
         }
+        self.original = original
+        Self.onStage = OnStage(url: kind.url, figure: original)
         self.model = model
         self.body = kind
         self.rest = rest
@@ -91,19 +96,18 @@ final class VisitCompanion {
         }
     }
 
-    private static func copy(_ url: URL?, staying: Bool = false) -> Entity? {
+    private static func copy(_ url: URL?) -> Entity? { original(url)?.clone(recursive: true) }
+
+    private static func original(_ url: URL?) -> Entity? {
         guard let url else { return nil }
         let key = url as NSURL
-        if let prototype = latest?.url == key ? latest?.figure : prototypes.object(forKey: key) {
-            if staying { latest = (key, prototype) }
-            return prototype.clone(recursive: true)
-        }
+        if let onStage, onStage.url == url, let figure = onStage.figure { return figure }
+        if let figure = originals.object(forKey: key) { return figure }
         do {
-            let prototype = try Entity.load(contentsOf: url)
+            let figure = try Entity.load(contentsOf: url)
             let bytes = try url.resourceValues(forKeys: [.fileSizeKey]).fileSize ?? 0
-            prototypes.setObject(prototype, forKey: key, cost: bytes)
-            if staying { latest = (key, prototype) }
-            return prototype.clone(recursive: true)
+            originals.setObject(figure, forKey: key, cost: bytes)
+            return figure
         } catch {
             log.error("Companion import failed \(error.localizedDescription, privacy: .private)")
             return nil

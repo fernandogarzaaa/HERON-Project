@@ -123,6 +123,8 @@ struct LakeHome: View {
     private final class Foothold { var top: CGFloat = 0 }
 
     private var inCall: Bool { call.isOn && !call.isSmall }
+    /// Also while the call is being put through.
+    private var facesCaller: Bool { inCall || call.isConnecting && panel == nil }
 
     private struct Dressed: Equatable { var id: String, look: AgentLook }
 
@@ -254,7 +256,7 @@ struct LakeHome: View {
         lakeVisitChanges
             .onChange(of: inCall) { sync(); aim(); next() }
             .onChange(of: call.isOn) { _, on in callChanged(on) }
-            .onChange(of: call.isConnecting) { aim() }
+            .onChange(of: call.isConnecting) { sync(); aim() }
             .onChange(of: call.note) { _, note in callNoteChanged(note) }
             .onChange(of: call.agent) { sync(); aim() }
             .onChange(of: model.catches, initial: true) { next() }
@@ -584,14 +586,14 @@ struct LakeHome: View {
     private func sync() {
         guard let world else { return }
         world.talker = team?.speaker?.character
-        if let circle, !inCall {
+        if let circle, !facesCaller {
             world.show(sky: hour, place: place, heron: look(of: "heron"), mood: heronMood, bots: circle, gathered: true)
             world.stageGround = VisitCatalog.ground(visit: shownVisit, place: place)
             world.float([])
             (world.speaker, world.waiting, world.isStale) = (nil, nil, true)
             return
         }
-        let order = Self.visibleBots(bots, here: world.here, selected: inCall ? call.agent : focus)
+        let order = Self.visibleBots(bots, here: world.here, selected: facesCaller ? call.agent : focus)
         // Whoever stands there stays, unless someone who works or waits needs the place.
         world.show(sky: hour, place: place, heron: look(of: "heron"), mood: heronMood,
                    bots: order.map { LakeBot(id: $0.id, look: look(of: $0.id), mood: mood($0, id: $0.id)) })
@@ -641,7 +643,7 @@ struct LakeHome: View {
         guard let world, size.height > 0 else { return }
         // A panel that leaves only sky free shows who it is about itself. Framed there, they would stand above the horizon.
         let free = LakeKeyboard.free(foothold: foothold.top)
-        if inCall || call.isConnecting && panel == nil { world.face(call.agent, free: size.height * 0.8) } else if LakeKeyboard.framesHeron(typing: typing, panelOpen: panel != nil, inCall: inCall) { world.lookWhileTyping(free: free) } else if let focus, free > size.height * 0.3 { world.look(at: focus, free: free) } else if circle != nil { world.lookAtCircle(free: max(140, foothold.top + 24)) } else if panel == .place || panel == .newBot { world.lookAtAll(free: max(140, foothold.top + 24)) } else { world.lookAtAll() }
+        if facesCaller { world.face(call.agent, free: size.height * 0.8) } else if LakeKeyboard.framesHeron(typing: typing, panelOpen: panel != nil, inCall: inCall) { world.lookWhileTyping(free: free) } else if let focus, free > size.height * 0.3 { world.look(at: focus, free: free) } else if circle != nil { world.lookAtCircle(free: max(140, foothold.top + 24)) } else if panel == .place || panel == .newBot { world.lookAtAll(free: max(140, foothold.top + 24)) } else { world.lookAtAll() }
         world.isStale = true
     }
 
@@ -923,7 +925,7 @@ struct LakeHome: View {
     private var marks: some View {
         LakePaced(world: animatedLake, still: still) {
             // The places are part of what is listed. SwiftUI doesn't work a row out again when only the world behind it moved.
-            let here = Set(world?.here ?? []), placed = bots.filter { here.contains($0.id) && world?.hasArrived($0.id) == true }.map { Placed(bot: $0, at: markPoint($0.id, up: 1.55)) }
+            let here = Set(world?.here ?? []), placed = bots.filter { here.contains($0.id) && (shownVisit.usesReality || world?.hasArrived($0.id) == true) }.map { Placed(bot: $0, at: markPoint($0.id, up: 1.55)) }
             if shownVisit.usesReality {
                 VStack(spacing: 0) {
                     Color.clear.frame(height: 112)

@@ -52,6 +52,7 @@ final class LakeWorld {
         var slot: Int
         var home: SCNNode
         let body: LakeCharacter
+        let since: Float
         /// Which way it faces now.
         var turn: Float = 0
     }
@@ -99,13 +100,13 @@ final class LakeWorld {
     private var aim = Aim() { didSet { isStale = true } }
     private var now = Aim()
     private var nowFree: Float = 0
-    /// How much higher the camera should fly where it is, and does.
-    private var passing: Float = 0, over: Float = 0
+    /// From 1 on the way past Heron to 0 where the camera comes to rest near it.
+    private var passing: Float = 1
     /// How fast each number of the camera changes, in the order of `moveCamera`.
     private var speed = SIMD8<Float>.zero
     let pace = Pace()
     private var size = CGSize(width: 390, height: 844)
-    private var eye = SIMD3<Float>(0, 3, 10), forward = SIMD3<Float>(0, 0, -1), right = SIMD3<Float>(1, 0, 0), up = SIMD3<Float>(0, 1, 0)
+    private(set) var eye = SIMD3<Float>(0, 3, 10), forward = SIMD3<Float>(0, 0, -1), right = SIMD3<Float>(1, 0, 0), up = SIMD3<Float>(0, 1, 0)
 
     private let surface = SCNMaterial(), gold: SCNNode
     private struct Ring { let node: SCNNode; var age: Float = 9, life: Float = 1, size: Float = 1 }
@@ -308,7 +309,7 @@ final class LakeWorld {
     }
 
     /// Whose shapes are there. A name above empty water says nothing, so it waits for them, but not for ever.
-    func hasArrived(_ id: String) -> Bool { pace.arrived.contains(id) || time > 5 }
+    func hasArrived(_ id: String) -> Bool { pace.arrived.contains(id) || time - (mates.first { $0.bot.id == id }?.since ?? 0) > 5 }
 
     private func welcome() {
         let there = Set(mates.filter { $0.body.isReady }.map(\.bot.id) + (heron.isReady ? ["heron"] : []))
@@ -376,7 +377,7 @@ final class LakeWorld {
                     stand(&mates[i])
                 }
             } else if let slot = slots.indices.first(where: { n in !mates.contains { $0.slot == n } }) {
-                var mate = Mate(bot: bot, slot: slot, home: home(slot, night: night), body: LakeCharacter(bot.look, rich: false))
+                var mate = Mate(bot: bot, slot: slot, home: home(slot, night: night), body: LakeCharacter(bot.look, rich: false), since: time)
                 ready(mate.body)
                 stand(&mate)
                 mates.append(mate)
@@ -562,7 +563,7 @@ final class LakeWorld {
         let tall = max(now.tall * h / free, now.wide * h / w)
         let far = tall / 2 / tan(LakeLens.half), y = now.y - (h - free) / 2 / h * tall
         let level = cos(LakeLens.lift) * far
-        passing = clearance(x: now.x + sin(now.turn) * level, y: y + sin(LakeLens.lift) * far, z: now.z + cos(now.turn) * level)
+        let over = passing * clearance(x: now.x + sin(now.turn) * level, y: y + sin(LakeLens.lift) * far, z: now.z + cos(now.turn) * level)
         let target = SIMD3<Float>(now.x, y + over, now.z)
         eye = target + SIMD3<Float>(sin(now.turn) * level, sin(LakeLens.lift) * far, cos(now.turn) * level)
         forward = simd_normalize(target - eye)
@@ -577,6 +578,12 @@ final class LakeWorld {
     private func clearance(x: Float, y: Float, z: Float) -> Float {
         let ahead = z > 0 ? simd_smoothstep(3.6, 1.4, z) : simd_smoothstep(-1.1, -0.3, z)
         return max(0, 3.1 - y) * ahead * simd_smoothstep(1.9, 1.1, abs(x))
+    }
+
+    private var restsBesideHeron: Bool {
+        let h = max(1, Float(size.height)), w = max(1, Float(size.width)), free = max(80, aim.free ?? h)
+        let tall = max(aim.tall * h / free, aim.wide * h / w), far = tall / 2 / tan(LakeLens.half), level = cos(LakeLens.lift) * far
+        return clearance(x: aim.x + sin(aim.turn) * level, y: aim.y - (h - free) / 2 / h * tall + sin(LakeLens.lift) * far, z: aim.z + cos(aim.turn) * level) > 0
     }
 
     /// Where a point of the world is on the screen.
@@ -709,9 +716,9 @@ final class LakeWorld {
         off[5] /= max(1, whole)
         let moves = (off * off).sum() > 0.0001
         if pace.isMoving != moves { pace.isMoving = moves }
-        // Only on the way. Where the camera rests, it looks straight at whoever it is about.
+        // Where the camera rests beside Heron, it looks straight at whoever it is about.
         let left = simd_distance(SIMD2(now.x, now.z), SIMD2(aim.x, aim.z))
-        over = still ? 0 : over + (passing * simd_smoothstep(0, 1.5, left) - over) * toward(9, dt)
+        passing += ((restsBesideHeron ? simd_smoothstep(0, 1.5, left) : 1) - passing) * toward(18, dt)
         point()
         let seen: CGFloat = heronBlocks || !heron.isReady ? 0 : 1, shown = heron.root.opacity
         if shown != seen { heron.root.opacity = abs(seen - shown) < 0.01 ? seen : shown + (seen - shown) * CGFloat(toward(9, dt)) }
