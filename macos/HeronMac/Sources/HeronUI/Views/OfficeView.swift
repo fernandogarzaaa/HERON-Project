@@ -70,8 +70,11 @@ struct OfficeView: View {
                         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
                 }
             } else if room.plan != nil, store.pickedID == nil || store.visibleVisit != nil {
-                Button("Edit team room") { room.edit() }
-                    .buttonStyle(HButtonStyle(.secondary))
+                Button { room.edit() } label: { Label("Edit team room", systemImage: "square.and.pencil") }
+                    .buttonStyle(ScenePillStyle())
+                    .padding(4)
+                    .background(.regularMaterial, in: Capsule())
+                    .overlay(Capsule().stroke(theme.hairline, lineWidth: 1))
                     .padding(Spacing.s4)
             }
             if !room.isEditing, store.visibleVisit == nil, let agent = store.shown.hearing(model.agents.voices).agents.first(where: { $0.id == store.pickedID }) {
