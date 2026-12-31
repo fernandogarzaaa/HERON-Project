@@ -16,6 +16,8 @@ struct RealityVisitStage: UIViewRepresentable {
     var meter: StageIntervals? = nil
     var typing = false
     var sheet = false
+    /// A call is on the whole screen: the camera frames the face above the call's card and keys.
+    var call = false
     var feedTick = 0
     var treat: VisitTreat?
     var weather: String? = nil
@@ -30,6 +32,7 @@ struct RealityVisitStage: UIViewRepresentable {
         )
         canvas.onProp = onProp
         canvas.speechLevel = speechLevel
+        canvas.inCall = call
         return canvas
     }
 
@@ -38,6 +41,7 @@ struct RealityVisitStage: UIViewRepresentable {
         view.speechLevel = speechLevel
         view.measure(with: meter)
         view.show(visit: visit, wardrobe: wardrobe, night: night, still: still, typing: typing, sheet: sheet, weather: weather)
+        view.inCall = call
         view.serve(treat: treat, tick: feedTick)
         view.tapped = tapped
     }
@@ -67,6 +71,8 @@ final class RealityVisitCanvas: UIView {
     private var eye = SIMD3<Float>(0.72, 1.78, 6.45)
     private var aim = SIMD3<Float>(0.12, 0.74, 1.40)
     private var closeUp = false
+    /// A full-screen call. The shot changes with it; under Reduce Motion at once.
+    var inCall = false
     private var motes: [ModelEntity] = []
     private var fedTick = 0
     private var props = VisitProps()
@@ -200,7 +206,7 @@ final class RealityVisitCanvas: UIView {
         let level = speechLevel()
         smoother.step(level: level, dt: dt)
         acting.tick(dt: dt, voice: smoother.open)
-        let target = VisitLighting.camera(visit: visit, typing: typing, sheet: sheet, closeUp: closeUp)
+        let target = VisitLighting.camera(visit: visit, typing: typing, sheet: sheet, closeUp: closeUp, call: inCall)
         let k = min(1, dt * 4.2)
         let nextEye = still ? target.eye : eye + (target.eye - eye) * k
         let nextAim = still ? target.aim : aim + (target.aim - aim) * k
@@ -226,7 +232,7 @@ final class RealityVisitCanvas: UIView {
     }
 
     private func snapCamera() {
-        let target = VisitLighting.camera(visit: visit, typing: typing, sheet: sheet, closeUp: closeUp)
+        let target = VisitLighting.camera(visit: visit, typing: typing, sheet: sheet, closeUp: closeUp, call: inCall)
         (eye, aim) = (target.eye, target.aim)
         camera.look(at: aim, from: eye, relativeTo: nil)
         if let lens = camera as? PerspectiveCamera { lens.camera.fieldOfViewInDegrees = target.fov }

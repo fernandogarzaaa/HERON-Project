@@ -323,7 +323,7 @@ struct LakeHome: View {
         if shownVisit.usesReality {
             MeasuredStage(scene: idleStage) { meter in
                 RealityVisitStage(visit: shownVisit, wardrobe: shownWardrobe, night: isDark, still: still, meter: meter,
-                                  typing: typing, sheet: panel != nil, feedTick: snack?.tick ?? 0, treat: snack?.treat,
+                                  typing: typing, sheet: panel != nil, call: inCall, feedTick: snack?.tick ?? 0, treat: snack?.treat,
                                   weather: model.lakeWeather ?? (place.air == "rain" ? "rain" : place.air == "snow" ? "snow" : nil),
                                   speechLevel: { [live = call.isOn, animated = animatesVisit] in
                                       VisitSpeechPoll.amplitude(callIsOn: live, visitUsesReality: animated, level: visitSpeechLevel)

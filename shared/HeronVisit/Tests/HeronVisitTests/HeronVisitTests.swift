@@ -1,8 +1,8 @@
 import HeronPlaces
 #if (os(iOS) || os(macOS)) && canImport(RealityKit)
 import RealityKit
-import simd
 #endif
+import simd
 import XCTest
 @testable import HeronVisit
 
@@ -123,7 +123,7 @@ final class HeronVisitTests: XCTestCase {
         XCTAssertLessThan(sheet.aim.y, open.aim.y)
         XCTAssertGreaterThan(sheet.eye.z, close.eye.z)
         XCTAssertLessThan(close.fov, open.fov)
-        XCTAssertGreaterThan(typing.aim.y, open.aim.y)
+        XCTAssertLessThan(typing.aim.y, open.aim.y)
         XCTAssertGreaterThanOrEqual(open.fov, 32)
         XCTAssertLessThanOrEqual(open.fov, 42)
         XCTAssertGreaterThan(open.eye.z, 5)
@@ -132,5 +132,37 @@ final class HeronVisitTests: XCTestCase {
         XCTAssertEqual(SceneLighting.portrait.fov, 32)
         XCTAssertGreaterThan(SceneLighting.portrait.aim.y, 1)
         XCTAssertGreaterThan(SceneLighting.portrait.eye.y, SceneLighting.portrait.aim.y)
+    }
+
+    /// How far down a tall screen a point of the stage lands: 0 is the top edge, 1 the bottom.
+    private func down(_ point: SIMD3<Float>, in shot: CameraPreset) -> Float {
+        let forward = simd_normalize(shot.aim - shot.eye)
+        let right = simd_normalize(simd_cross(forward, SIMD3<Float>(0, 1, 0)))
+        let up = simd_cross(right, forward)
+        let to = point - shot.eye
+        return 0.5 - simd_dot(to, up) / simd_dot(to, forward) / (2 * tan(shot.fov * .pi / 360))
+    }
+
+    func testTheFaceStaysAboveTheKeyboardAndTheCallCard() {
+        // Where the figure stands, and how high its eyes and the tip of its crest are there.
+        let stages: [(VisitPlace, SIMD3<Float>, Float, Float)] = [
+            (VisitPlace(kind: .office, id: "lakeside"), SIMD3(0.02, 0, 1.28), 1.0, 1.37),
+            (VisitPlace(kind: .outdoor, id: "deck"), SIMD3(0, 0, 0.35), 0.92, 1.28),
+        ]
+        for (visit, stand, eyes, crest) in stages {
+            let open = SceneLighting.camera(visit: visit, typing: false, sheet: false, closeUp: false)
+            // The keyboard and the field cover the lower half of a small phone. The feet stay above them outdoors.
+            let typing = SceneLighting.camera(visit: visit, typing: true, sheet: false, closeUp: false)
+            XCTAssertLessThan(down(stand + SIMD3(0, eyes, 0), in: typing), 0.3, visit.id)
+            XCTAssertGreaterThan(down(stand + SIMD3(0, crest, 0), in: typing), 0.08, visit.id)
+            XCTAssertLessThan(down(stand, in: typing), 0.58, visit.id)
+            // On a call the name ends a tenth down the screen, and a card begins a third down.
+            let call = SceneLighting.camera(visit: visit, typing: false, sheet: false, closeUp: false, call: true)
+            XCTAssertLessThan(down(stand + SIMD3(0, eyes, 0), in: call), 0.3, visit.id)
+            XCTAssertGreaterThan(down(stand + SIMD3(0, crest, 0), in: call), 0.09, visit.id)
+            XCTAssertLessThan(simd_distance(call.eye, stand), simd_distance(open.eye, stand), visit.id)
+            // A call wins over the keyboard and a sheet: its screen covers both.
+            XCTAssertEqual(SceneLighting.camera(visit: visit, typing: true, sheet: true, closeUp: true, call: true), call, visit.id)
+        }
     }
 }

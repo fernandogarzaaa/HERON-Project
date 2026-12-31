@@ -23,13 +23,24 @@ public enum SceneLighting {
         900 + Float(air.ambientWarmth) * 700 + (air.isNight ? 1600 : 0)
     }
 
-    public static func camera(visit: VisitPlace, typing: Bool, sheet: Bool, closeUp: Bool) -> CameraPreset {
+    public static func camera(visit: VisitPlace, typing: Bool, sheet: Bool, closeUp: Bool, call: Bool = false) -> CameraPreset {
         let stand = visit.kind == .office ? SIMD3<Float>(0.02, 0, 1.28) : SIMD3<Float>(0, 0, 0.35)
         let fov: Float = visit.kind == .office ? 38 : 34
+        if call {
+            // A call fills the lower two thirds with the card, the words and the keys: a close shot, with the
+            // head between the name at the top and the card.
+            return CameraPreset(
+                eye: visit.kind == .office ? SIMD3(0.50, 1.62, 5.45) : SIMD3(0.28, 1.56, 4.95),
+                aim: SIMD3(stand.x, visit.kind == .office ? 0.32 : 0.26, stand.z),
+                fov: fov - 2
+            )
+        }
         if typing {
+            // The keyboard and the field take the lower half. Aim at the floor in front of the feet, so the
+            // whole figure stands above them.
             return CameraPreset(
                 eye: visit.kind == .office ? SIMD3(0.55, 1.78, 6.05) : SIMD3(0.32, 1.68, 5.35),
-                aim: SIMD3(stand.x, 1.02, stand.z),
+                aim: SIMD3(stand.x, visit.kind == .office ? 0.11 : 0.12, stand.z),
                 fov: fov
             )
         }
