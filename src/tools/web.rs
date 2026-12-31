@@ -95,24 +95,36 @@ pub(crate) async fn get_limited(url: url::Url) -> Result<(String, Vec<u8>)> {
 
 /// [`get_limited`], with the address the request ended at.
 pub(crate) async fn get_landed(url: url::Url) -> Result<(url::Url, String, Vec<u8>)> {
+    let resp = open(url).await?;
+    let landed = resp.url().clone();
+    let ctype = resp.headers().get("content-type").and_then(|v| v.to_str().ok()).unwrap_or("").to_lowercase();
+    let (body, _) = read_up_to(resp, MAX_BODY).await?;
+    Ok((landed, ctype, body))
+}
+
+/// Ask for `url`. Anything but a page is an [`HttpStatus`] error.
+pub(crate) async fn open(url: url::Url) -> Result<reqwest::Response> {
     let resp = client().get(url).send().await.map_err(|e| anyhow!("request failed: {e}"))?;
     let status = resp.status();
     if !status.is_success() {
         let retry_after = resp.headers().get("retry-after").and_then(|v| v.to_str().ok()).and_then(|v| v.trim().parse().ok()).unwrap_or(0);
         return Err(HttpStatus { status, retry_after }.into());
     }
-    let landed = resp.url().clone();
-    let ctype = resp.headers().get("content-type").and_then(|v| v.to_str().ok()).unwrap_or("").to_lowercase();
+    Ok(resp)
+}
+
+/// The first `most` bytes of an answer, and whether that is all of it.
+pub(crate) async fn read_up_to(resp: reqwest::Response, most: usize) -> Result<(Vec<u8>, bool)> {
     let mut body = Vec::new();
     let mut stream = resp.bytes_stream();
     while let Some(chunk) = stream.next().await {
         body.extend_from_slice(&chunk?);
-        if body.len() > MAX_BODY {
-            body.truncate(MAX_BODY);
-            break;
+        if body.len() > most {
+            body.truncate(most);
+            return Ok((body, false));
         }
     }
-    Ok((landed, ctype, body))
+    Ok((body, true))
 }
 
 /// The deepest nesting a page keeps. Laying a page out calls itself for each level, so the page must not

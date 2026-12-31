@@ -1,5 +1,5 @@
 use super::*;
-use crate::sources::{upcoming, Event, TEST_CALENDARS};
+use crate::sources::{upcoming, Event, Feed, TEST_CALENDARS};
 
 const WORK: &str = "https://work.example.test/events.ics";
 const HOME: &str = "https://home.example.test/events.ics";
@@ -35,7 +35,7 @@ async fn feeds<T>(operation: impl std::future::Future<Output = T>, answer: impl 
     loop {
         tokio::select! {
             done = &mut request => return done,
-            Some((url, reply)) = receive.recv() => reply.send(answer(&url)).unwrap(),
+            Some((url, reply)) = receive.recv() => reply.send(answer(&url).map(|events| Feed { events, complete: true })).unwrap(),
         }
     }
 }
@@ -142,7 +142,7 @@ async fn disconnect_while_adding_a_calendar_cannot_reconnect_the_old_one() {
             if url == HOME {
                 assert!(oauth::disconnect_source(State(st.clone()), Path("calendar".into())).await.is_ok());
             }
-            reply.send(Ok(meeting("Late"))).unwrap();
+            reply.send(Ok(Feed { events: meeting("Late"), complete: true })).unwrap();
             if url == HOME {
                 return;
             }

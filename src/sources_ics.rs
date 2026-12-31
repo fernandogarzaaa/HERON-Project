@@ -17,7 +17,7 @@ use std::collections::HashSet;
 const EVERY_OCCURRENCE_DAYS: i64 = 35;
 /// How far ahead and back any event is kept.
 const AHEAD_DAYS: i64 = 120;
-const BACK_DAYS: i64 = 7;
+pub(super) const BACK_DAYS: i64 = 7;
 /// The most events one feed gives.
 pub(super) const MOST_EVENTS: usize = 5000;
 /// The most days one rule is followed for. A rule older than this many days shows nothing new.
@@ -25,6 +25,14 @@ const MOST_DAYS: i64 = 366 * 60;
 /// The most days all the rules of one feed are followed for together. A feed that needs more
 /// gives the events found up to there.
 const MOST_DAYS_A_FEED: i64 = 400_000;
+
+/// What one feed holds around today.
+#[derive(Debug)]
+pub(crate) struct Feed {
+    pub events: Vec<Event>,
+    /// False when there may be more events than these: a limit was reached before the end.
+    pub complete: bool,
+}
 
 struct Time {
     moment: i64,
@@ -251,7 +259,7 @@ fn occurrences(r: &Rule, start: &Time, without: &HashSet<i64>, from: i64, to: i6
 }
 
 /// Parse an iCalendar feed into the events around `now`.
-pub(super) fn parse(feed: &str, now: i64) -> Vec<Event> {
+pub(super) fn parse(feed: &str, now: i64) -> Feed {
     let mut lines: Vec<String> = vec![];
     for raw in feed.lines() {
         let raw = raw.trim_end_matches('\r');
@@ -299,6 +307,7 @@ pub(super) fn parse(feed: &str, now: i64) -> Vec<Event> {
     let (from, to) = (now - BACK_DAYS * DAY, now + AHEAD_DAYS * DAY);
     let mut events = vec![];
     let mut days_left = MOST_DAYS_A_FEED;
+    let mut complete = true;
     for e in &raws {
         let Some(start) = &e.start else { continue };
         if e.cancelled {
@@ -327,18 +336,21 @@ pub(super) fn parse(feed: &str, now: i64) -> Vec<Event> {
             None => {}
         }
         if events.len() >= 2 * MOST_EVENTS {
-            keep_nearest(&mut events, now);
+            complete &= !keep_nearest(&mut events, now);
         }
     }
     events.retain(|e| (from..=to).contains(&e.start));
-    keep_nearest(&mut events, now);
+    complete &= !keep_nearest(&mut events, now);
     events.sort_by_key(|e| e.start);
-    events
+    Feed { events, complete: complete && days_left > 0 }
 }
 
-fn keep_nearest(events: &mut Vec<Event>, now: i64) {
-    if events.len() > MOST_EVENTS {
+/// Bring the events down to the limit. Returns whether any had to go.
+fn keep_nearest(events: &mut Vec<Event>, now: i64) -> bool {
+    let over = events.len() > MOST_EVENTS;
+    if over {
         events.sort_by_key(|e| (e.end.unwrap_or(e.start) < now, e.start.abs_diff(now)));
         events.truncate(MOST_EVENTS);
     }
+    over
 }

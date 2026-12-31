@@ -72,11 +72,12 @@ pub struct Event {
 mod zones;
 #[path = "sources_ics.rs"]
 mod ics;
+pub(crate) use ics::Feed;
 
 /// Parse an iCalendar feed: times in the zone the feed names, and a repeating event as one event
 /// for each coming occurrence.
 pub fn parse_ics(text: &str, now: i64) -> Vec<Event> {
-    ics::parse(text, now)
+    ics::parse(text, now).events
 }
 
 fn calendar_reference(link: &str, event: &Event) -> String {
@@ -102,14 +103,14 @@ pub async fn sync_calendar(app: &App) -> Result<usize> {
 }
 
 #[cfg(test)]
-type TestCalendarReply = tokio::sync::oneshot::Sender<Result<Vec<Event>>>;
+type TestCalendarReply = tokio::sync::oneshot::Sender<Result<Feed>>;
 
 #[cfg(test)]
 tokio::task_local! {
     pub(crate) static TEST_CALENDARS: tokio::sync::mpsc::UnboundedSender<(String, TestCalendarReply)>;
 }
 
-async fn download_calendar(raw: &str) -> Result<Vec<Event>> {
+async fn download_calendar(raw: &str) -> Result<Feed> {
     #[cfg(test)]
     if let Ok(requests) = TEST_CALENDARS.try_with(Clone::clone) {
         let (reply, response) = tokio::sync::oneshot::channel();
@@ -117,35 +118,69 @@ async fn download_calendar(raw: &str) -> Result<Vec<Event>> {
         return response.await.expect("fake calendar reply");
     }
     let url = crate::permissions::check_url(&normalize_calendar_url(raw)).await?;
-    let (_, body) = crate::tools::web::get_limited(url).await.map_err(|e| anyhow!("Could not download the calendar ({e}). Check that the link is the private ICS address."))?;
+    let answer = crate::tools::web::open(url).await.map_err(|e| anyhow!("Could not download the calendar ({e}). Check that the link is the private ICS address."))?;
+    read_calendar(answer).await
+}
+
+/// The most bytes of one calendar that are read.
+const CALENDAR_BYTES: usize = 16 * 1024 * 1024;
+
+async fn read_calendar(answer: reqwest::Response) -> Result<Feed> {
+    let (body, whole) = crate::tools::web::read_up_to(answer, CALENDAR_BYTES).await.map_err(|e| anyhow!("Could not download the calendar ({e}). Check that the link is the private ICS address."))?;
     let text = String::from_utf8_lossy(&body);
     if !text.contains("BEGIN:VCALENDAR") {
         bail!("That link did not return a calendar. Use the calendar's private address ending in .ics.");
     }
+    // Events missing from half a calendar would look cancelled.
+    if !whole {
+        bail!("That calendar is too large to read. Events from it that Heron already had are kept.");
+    }
+    if text.rfind("END:VCALENDAR") < text.rfind("BEGIN:VCALENDAR") {
+        bail!("The calendar arrived incomplete. Heron tries again later.");
+    }
     // Reading a large feed takes a while: off the threads that serve everything else.
     let text = text.into_owned();
-    Ok(tokio::task::spawn_blocking(move || parse_ics(&text, now_ts())).await?)
+    Ok(tokio::task::spawn_blocking(move || ics::parse(&text, now_ts())).await?)
 }
 
 const LINK_EVENTS: &str = "calendar_link:";
 
 /// Save the events of the links that answered (`answered`: each link's mark and its events'
-/// references). The events last seen in a link that did not answer (`silent`) stay as they are;
-/// everything else is replaced, so an event that was cancelled, or belongs to a link that is no
-/// longer connected, goes. A silent link Heron has no record of yet keeps every event in place.
-fn save_calendar(store: &crate::store::Store, mut rows: Vec<(String, String, String, i64)>, answered: &[(String, Vec<String>)], silent: &[String]) -> Result<()> {
-    let records: Vec<Option<Vec<String>>> = silent.iter().map(|k| store.kv_get(k).and_then(|v| serde_json::from_str(&v).ok())).collect();
+/// references). The events last seen in a link that did not answer (`silent`), and the coming ones
+/// missing from a link that could not be read to its end (`partial`, which answered too), stay as they
+/// are; everything else is replaced, so an event that was cancelled, or belongs to a link that is no
+/// longer connected, goes. Such a link Heron has no record of yet keeps every event in place.
+fn save_calendar(store: &crate::store::Store, mut rows: Vec<(String, String, String, i64)>, answered: &[(String, Vec<String>)], partial: &[String], silent: &[String]) -> Result<()> {
+    let record = |k: &String| -> Option<Vec<String>> { store.kv_get(k).and_then(|v| serde_json::from_str(&v).ok()) };
+    let unsure: Vec<(&String, Option<Vec<String>>)> = silent.iter().chain(partial).map(|k| (k, record(k))).collect();
+    let unknown = unsure.iter().any(|(_, seen)| seen.is_none());
+    let fresh: std::collections::HashSet<String> = rows.iter().map(|r| r.0.clone()).collect();
+    let mut held: Vec<KnowledgeItem> = vec![];
+    if !unknown && !unsure.is_empty() {
+        let missing = |keys: &[String]| -> std::collections::HashSet<&String> {
+            unsure.iter().filter(|(k, _)| keys.contains(k)).filter_map(|(_, seen)| seen.as_ref()).flatten().filter(|r| !fresh.contains(*r)).collect()
+        };
+        let (away, unread) = (missing(silent), missing(partial));
+        let oldest = now_ts() - ics::BACK_DAYS * DAY;
+        held = store.knowledge_of("calendar", false, 20_000)?;
+        held.retain(|k| away.contains(&k.reference) || (unread.contains(&k.reference) && k.ts >= oldest));
+    }
     let previous = store.kv_with_prefix(LINK_EVENTS)?;
     let mut keys = Vec::new();
     for (key, references) in answered {
-        keys.push((key.as_str(), Some(serde_json::to_string(references)?)));
+        let mut references = references.clone();
+        if let Some((_, Some(seen))) = unsure.iter().find(|(k, _)| *k == key) {
+            references.extend(held.iter().filter(|k| seen.contains(&k.reference)).map(|k| k.reference.clone()));
+        }
+        keys.push((key.as_str(), Some(serde_json::to_string(&references)?)));
     }
+    // A link that is no longer connected needs no record.
     for (key, _) in &previous {
         if !silent.contains(key) && !answered.iter().any(|(k, _)| k == key) {
             keys.push((key.as_str(), None));
         }
     }
-    if records.iter().any(Option::is_none) {
+    if unknown {
         for (reference, title, body, ts) in &rows {
             store.upsert_knowledge("calendar", reference, title, body, *ts)?;
         }
@@ -157,14 +192,9 @@ fn save_calendar(store: &crate::store::Store, mut rows: Vec<(String, String, Str
         }
         return Ok(());
     }
-    // A link that is no longer connected needs no record.
-    let fresh: std::collections::HashSet<String> = rows.iter().map(|r| r.0.clone()).collect();
-    let waiting: std::collections::HashSet<String> = records.into_iter().flatten().flatten().collect();
-    let held = store.knowledge_of("calendar", false, 20_000)?.into_iter().filter(|k| waiting.contains(&k.reference) && !fresh.contains(&k.reference));
-    rows.extend(held.map(|k| (k.reference, k.title, k.body, k.ts)));
+    rows.extend(held.into_iter().map(|k| (k.reference, k.title, k.body, k.ts)));
     let removed = keys.iter().any(|(_, value)| value.is_none());
-    let complete = silent.is_empty() && answered.iter().all(|(_, refs)| refs.len() < ics::MOST_EVENTS);
-    crate::brief::calendar_changes::save_with_keys(store, "calendar", &rows, complete, removed, None, &keys)
+    crate::brief::calendar_changes::save_with_keys(store, "calendar", &rows, unsure.is_empty(), removed, None, &keys)
 }
 
 pub(crate) async fn add_calendar(app: &App, link: &str) -> Result<usize> {
@@ -195,11 +225,14 @@ async fn refresh_calendar(app: &App, adding: Option<&str>) -> Result<(usize, Vec
     let (mut all, mut failed) = (vec![], vec![]);
     // Which events came from which link, by a mark that does not give the link away.
     let mark = |raw: &str| format!("{LINK_EVENTS}{}", &crate::util::sha256_hex(normalize_calendar_url(raw).as_bytes())[..16]);
-    let (mut answered, mut silent) = (vec![], vec![]);
+    let (mut answered, mut partial, mut silent) = (vec![], vec![], vec![]);
     for raw in &urls {
         match download_calendar(raw).await {
-            Ok(events) => {
+            Ok(Feed { events, complete }) => {
                 let link = mark(raw);
+                if !complete {
+                    partial.push(link.clone());
+                }
                 let refs: Vec<_> = events.iter().map(|e| calendar_reference(&link, e)).collect();
                 all.extend(refs.iter().cloned().zip(events));
                 answered.push((link, refs));
@@ -244,7 +277,7 @@ async fn refresh_calendar(app: &App, adding: Option<&str>) -> Result<(usize, Vec
                 );
                 Ok(())
             };
-            if let Err(error) = write(&links).and_then(|()| save_calendar(&app.store, rows, &answered, &silent)) {
+            if let Err(error) = write(&links).and_then(|()| save_calendar(&app.store, rows, &answered, &partial, &silent)) {
                 write(&before)?;
                 return Err(error);
             }
@@ -252,7 +285,7 @@ async fn refresh_calendar(app: &App, adding: Option<&str>) -> Result<(usize, Vec
         })?;
     } else {
         let mut batch = app.search_access.calendar.commit(generation)?;
-        save_calendar(&app.store, rows, &answered, &silent)?;
+        save_calendar(&app.store, rows, &answered, &partial, &silent)?;
         if failed.is_empty() {
             batch.calendar(&cfg, &answered)?;
         }
@@ -1097,17 +1130,133 @@ mod tests {
             refs.sort();
             refs
         };
-        save_calendar(&store, vec![row("w1"), row("w2"), row("h1")], &[(work.clone(), vec!["w1".into(), "w2".into()]), (home.clone(), vec!["h1".into()])], &[]).unwrap();
+        save_calendar(&store, vec![row("w1"), row("w2"), row("h1")], &[(work.clone(), vec!["w1".into(), "w2".into()]), (home.clone(), vec!["h1".into()])], &[], &[]).unwrap();
         // Home does not answer; work cancelled one event. Home's event stays, the cancelled one goes.
-        save_calendar(&store, vec![row("w1")], &[(work.clone(), vec!["w1".into()])], std::slice::from_ref(&home)).unwrap();
+        save_calendar(&store, vec![row("w1")], &[(work.clone(), vec!["w1".into()])], &[], std::slice::from_ref(&home)).unwrap();
         assert_eq!(listed(&store), ["h1", "w1"]);
         // Work is disconnected while home still does not answer: its events go, home's stay.
-        save_calendar(&store, vec![], &[], std::slice::from_ref(&home)).unwrap();
+        save_calendar(&store, vec![], &[], &[], std::slice::from_ref(&home)).unwrap();
         assert_eq!(listed(&store), ["h1"]);
         assert!(store.kv_get(&work).is_none() && store.kv_get(&home).is_some());
         // A link Heron has no record of yet removes nothing while it is silent.
-        save_calendar(&store, vec![row("w1")], &[(work.clone(), vec!["w1".into()])], &[format!("{LINK_EVENTS}new")]).unwrap();
+        save_calendar(&store, vec![row("w1")], &[(work.clone(), vec!["w1".into()])], &[], &[format!("{LINK_EVENTS}new")]).unwrap();
         assert_eq!(listed(&store), ["h1", "w1"]);
+    }
+
+    /// A calendar link whose answer is written here, read by the same code as a real one.
+    mod unfinished_feeds {
+        use super::*;
+        use crate::brief::{calendar_changes::lines, due_notices, Clock};
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        async fn served(body: String) -> reqwest::Response {
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let url = format!("http://{}/a.ics", listener.local_addr().unwrap());
+            tokio::spawn(async move {
+                let (mut to, _) = listener.accept().await.unwrap();
+                let _ = to.read(&mut [0; 4096]).await;
+                let _ = to.write_all(format!("HTTP/1.1 200 OK\r\nContent-Type: text/calendar\r\nConnection: close\r\n\r\n{body}").as_bytes()).await;
+            });
+            reqwest::Client::builder().no_proxy().build().unwrap().get(url).send().await.unwrap()
+        }
+
+        async fn refresh(app: &App, body: &str) -> Result<usize> {
+            let (send, mut asked) = tokio::sync::mpsc::unbounded_channel();
+            let run = TEST_CALENDARS.scope(send, sync_calendar(app));
+            tokio::pin!(run);
+            loop {
+                tokio::select! {
+                    done = &mut run => return done,
+                    Some((_, reply)) = asked.recv() => {
+                        let feed = read_calendar(served(body.to_string()).await).await;
+                        assert!(reply.send(feed).is_ok());
+                    }
+                }
+            }
+        }
+
+        fn day(ahead: i64) -> String {
+            (Local::now().date_naive() + chrono::Duration::days(ahead)).format("%Y%m%d").to_string()
+        }
+
+        fn all_day(uid: &str, ahead: i64) -> String {
+            format!("UID:{uid}\nSUMMARY:{uid}\nDTSTART;VALUE=DATE:{}", day(ahead))
+        }
+
+        /// A calendar that was read whole, and a morning brief about it.
+        async fn after_the_brief(events: &[&str]) -> (tempfile::TempDir, App, Clock) {
+            let dir = tempfile::tempdir().unwrap();
+            let mut cfg = Config { home: dir.path().join("home"), ..Default::default() };
+            cfg.sources.calendars = vec!["https://work.example.test/a.ics".into()];
+            cfg.agent.morning_brief = true;
+            let app = App::assemble(cfg, dir.path().join("ws"), Store::in_memory().unwrap(), Arc::new(ScriptedLlm::new(vec![]))).await.unwrap();
+            assert_eq!(refresh(&app, &feed(events)).await.unwrap(), events.len());
+            let clock = Clock { minutes: 9 * 60, ..Clock::local_now() };
+            assert_eq!(due_notices(&app.store, &app.cfg().agent, &clock, false).len(), 1);
+            (dir, app, clock)
+        }
+
+        fn kept(app: &App) -> Vec<String> {
+            let mut titles: Vec<String> = app.store.knowledge_of("calendar", false, 20_000).unwrap().into_iter().map(|k| k.title).filter(|t| !t.starts_with("Filler")).collect();
+            titles.sort();
+            titles.dedup();
+            titles
+        }
+
+        #[tokio::test]
+        async fn a_calendar_longer_than_the_download_limit_cancels_nothing() {
+            let review = all_day("Review", 0);
+            let (_dir, app, clock) = after_the_brief(&[&review]).await;
+            let long = format!("UID:Filler\nSUMMARY:Filler\nDTSTART;VALUE=DATE:{}\nDESCRIPTION:{}", day(0), "x".repeat(CALENDAR_BYTES));
+            let error = refresh(&app, &feed(&[&long, &review])).await.unwrap_err().to_string();
+            assert!(error.contains("too large"), "{error}");
+            assert_eq!((kept(&app), lines(&app.store, &clock)), (vec!["Review".to_string()], vec![]));
+            // Read whole again, and the meeting really is gone.
+            refresh(&app, &feed(&[&all_day("Lunch", 1)])).await.unwrap();
+            assert_eq!(kept(&app), ["Lunch"]);
+            assert!(lines(&app.store, &clock)[0].contains("Canceled \"Review\""));
+        }
+
+        #[tokio::test]
+        async fn a_calendar_that_stops_halfway_cancels_nothing() {
+            let (lunch, review) = (all_day("Lunch", 0), all_day("Review", 0));
+            let (_dir, app, clock) = after_the_brief(&[&lunch, &review]).await;
+            let whole = feed(&[&lunch, &review]);
+            let half = &whole[..whole.rfind("BEGIN:VEVENT").unwrap()];
+            assert!(refresh(&app, half).await.is_err());
+            assert_eq!((kept(&app), lines(&app.store, &clock)), (vec!["Lunch".to_string(), "Review".into()], vec![]));
+        }
+
+        #[tokio::test]
+        async fn a_calendar_with_more_events_than_the_limit_cancels_nothing() {
+            let (review, offsite) = (all_day("Review", 0), all_day("Offsite", 100));
+            let (_dir, app, clock) = after_the_brief(&[&review, &offsite]).await;
+            let filler: Vec<String> = (0..ics::MOST_EVENTS).map(|i| format!("UID:f{i}\nSUMMARY:Filler\nDTSTART;VALUE=DATE:{}", day(1))).collect();
+            let mut events: Vec<&str> = filler.iter().map(String::as_str).collect();
+            events.extend([review.as_str(), offsite.as_str()]);
+            refresh(&app, &feed(&events)).await.unwrap();
+            assert_eq!((kept(&app), lines(&app.store, &clock)), (vec!["Offsite".to_string(), "Review".into()], vec![]));
+            // A second pass over the same long calendar, and one that does not answer, keep it too.
+            refresh(&app, &feed(&events)).await.unwrap();
+            refresh(&app, "offline").await.unwrap_err();
+            assert_eq!(kept(&app), ["Offsite", "Review"]);
+            refresh(&app, &feed(&[&review])).await.unwrap();
+            assert_eq!((kept(&app), lines(&app.store, &clock)), (vec!["Review".to_string()], vec![]));
+        }
+
+        #[tokio::test]
+        async fn a_calendar_whose_rules_take_too_long_cancels_nothing() {
+            let standup = format!("UID:Standup\nSUMMARY:Standup\nDTSTART;VALUE=DATE:{}\nRRULE:FREQ=WEEKLY;COUNT=1", day(0));
+            let (_dir, app, clock) = after_the_brief(&[&standup]).await;
+            let old: Vec<String> = (0..400).map(|i| format!("UID:o{i}\nSUMMARY:Filler\nDTSTART:19660103T090000Z\nRRULE:FREQ=MONTHLY;BYDAY=MO;BYSETPOS=9;COUNT=9")).collect();
+            let mut events: Vec<&str> = old.iter().map(String::as_str).collect();
+            events.push(&standup);
+            refresh(&app, &feed(&events)).await.unwrap();
+            assert_eq!((kept(&app), lines(&app.store, &clock)), (vec!["Standup".to_string()], vec![]));
+            refresh(&app, &feed(&[&all_day("Lunch", 1)])).await.unwrap();
+            assert_eq!(kept(&app), ["Lunch"]);
+            assert!(lines(&app.store, &clock)[0].contains("Canceled \"Standup\""));
+        }
     }
 
     #[test]
