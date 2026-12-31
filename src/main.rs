@@ -1376,15 +1376,24 @@ async fn doctor(cfg: &Config) -> Result<()> {
     quick.llm.max_retries = 0;
     quick.llm.request_timeout_secs = 30;
     let llm = heron::llm::build_with_store(&quick, doctor_store.as_ref())?;
-    match llm.chat(ChatRequest { messages: vec![Message::user("Reply with the single word: ok")], tools: vec![], model: None, max_tokens: Some(16) }, &|_| {}).await {
-        Ok(r) => println!("{} model call  replied \"{}\"", ok(true), heron::util::preview(r.message.text(), 40)),
-        Err(e) => println!("{} model call  {}", ok(false), heron::util::preview(&format!("{e:#}"), 300)),
-    }
+    let answered = match llm.chat(ChatRequest { messages: vec![Message::user("Reply with the single word: ok")], tools: vec![], model: None, max_tokens: Some(16) }, &|_| {}).await {
+        Ok(r) => {
+            println!("{} model call  replied \"{}\"", ok(true), heron::util::preview(r.message.text(), 40));
+            true
+        }
+        Err(e) => {
+            println!("{} model call  {}", ok(false), heron::util::preview(&format!("{e:#}"), 300));
+            false
+        }
+    };
     if database_failed {
         bail!("the database is damaged or cannot be read, so the \"never\" rules saved in it may not hold (see the database line above)");
     }
     if never_failed {
         bail!("the \"never\" rules saved in the database need attention (see the never line above)");
+    }
+    if !answered {
+        bail!("the model did not answer (see the model call line above)");
     }
     Ok(())
 }
@@ -1687,12 +1696,20 @@ fn ready_for_server(cfg: &Config) -> Result<()> {
     Ok(())
 }
 
+/// The port `heron serve --server` last opened, which `--port` can make another than the settings say.
+const SERVER_PORT: &str = "server_port";
+
+fn linked_port(cfg: &Config) -> u16 {
+    let last = heron::store::Store::open(&cfg.db_path()).ok().and_then(|s| s.kv_get(SERVER_PORT)).and_then(|p| p.parse().ok());
+    last.unwrap_or(cfg.server.port)
+}
+
 /// `heron link`: the address and token of the Heron on this server.
 fn link(cfg: &Config) -> Result<()> {
     if !cfg.home.join("server.token").exists() {
         bail!("No Heron has run here with `heron serve --server` yet.");
     }
-    let port = cfg.server.port;
+    let port = linked_port(cfg);
     println!("http://127.0.0.1:{port}/?token={}", heron::server::kept_token(&cfg.home)?);
     println!("\nKeep this link private. It opens on this server only. To use it from your own computer, leave this running there:");
     println!("  ssh -N -L {port}:127.0.0.1:{port} you@this-server");
@@ -1964,6 +1981,8 @@ async fn real_main() -> Result<()> {
             let cfg = app.cfg();
             if server {
                 let started = heron::server::start_server(app.clone(), port.unwrap_or(cfg.server.port)).await?;
+                // `heron link` runs beside this one and has to name the port that is really open.
+                app.store.kv_set(SERVER_PORT, &started.port.to_string())?;
                 // The link holds the token, and a server keeps this output in its log.
                 println!("Heron is running on port {}. For its private link, run: heron link", started.port);
                 return started.task.await?;
@@ -2327,6 +2346,27 @@ mod tests {
         std::fs::write(cfg.db_path(), "this is not a database").unwrap();
         let said = format!("{:#}", run_standalone(&cfg, &Cmd::Doctor { clear_damaged_nevers: false }).await.unwrap().expect_err("an unreadable database fails `heron doctor`"));
         assert!(said.contains("database"), "{said}");
+    }
+
+    #[test]
+    fn the_link_names_the_port_that_was_opened() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut cfg = doctor_home(dir.path());
+        cfg.server.port = 7777;
+        assert_eq!(linked_port(&cfg), 7777);
+        Store::open(&cfg.db_path()).unwrap().kv_set(SERVER_PORT, "18888").unwrap();
+        assert_eq!(linked_port(&cfg), 18888);
+    }
+
+    #[tokio::test]
+    async fn doctor_fails_when_the_model_does_not_answer() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut cfg = doctor_home(dir.path());
+        let port = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+        cfg.llm.base_url = format!("http://127.0.0.1:{port}/v1");
+        cfg.llm.provider = "http".into();
+        let said = format!("{:#}", doctor(&cfg).await.expect_err("fails"));
+        assert!(said.contains("model"), "{said}");
     }
 
     /// The "never" rules are damaged and cannot be rebuilt (config.toml cannot be parsed): the never
