@@ -4,6 +4,8 @@ import Foundation
 public enum DebuggerJSON: Equatable, Sendable {
     case null
     case bool(Bool)
+    /// Whole numbers as they came: a Double doesn't hold every one of them.
+    case integer(Int64), unsigned(UInt64)
     case number(Double)
     case string(String)
     case array([DebuggerJSON])
@@ -13,6 +15,8 @@ public enum DebuggerJSON: Equatable, Sendable {
         switch self {
         case .null: return "null"
         case .bool(let value): return value ? "true" : "false"
+        case .integer(let value): return String(value)
+        case .unsigned(let value): return String(value)
         case .number(let value):
             if value.rounded() == value, let exact = Int64(exactly: value) { return String(exact) }
             return String(value)
@@ -47,6 +51,8 @@ extension DebuggerJSON: Codable {
         let container = try decoder.singleValueContainer()
         if container.decodeNil() { self = .null }
         else if let value = try? container.decode(Bool.self) { self = .bool(value) }
+        else if let value = try? container.decode(Int64.self) { self = .integer(value) }
+        else if let value = try? container.decode(UInt64.self) { self = .unsigned(value) }
         else if let value = try? container.decode(Double.self) { self = .number(value) }
         else if let value = try? container.decode(String.self) { self = .string(value) }
         else if let value = try? container.decode([DebuggerJSON].self) { self = .array(value) }
@@ -58,6 +64,8 @@ extension DebuggerJSON: Codable {
         switch self {
         case .null: try container.encodeNil()
         case .bool(let value): try container.encode(value)
+        case .integer(let value): try container.encode(value)
+        case .unsigned(let value): try container.encode(value)
         case .number(let value): try container.encode(value)
         case .string(let value): try container.encode(value)
         case .array(let value): try container.encode(value)
