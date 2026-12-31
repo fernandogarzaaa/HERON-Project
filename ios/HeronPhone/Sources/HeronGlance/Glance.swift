@@ -79,7 +79,8 @@ public struct Glance: Codable, Equatable, Sendable {
     public mutating func hear(working: Int, waiting: Int, from computer: String, at time: Date, now: Date = .now) -> Bool {
         guard computer == self.computer, time > at, (0...999).contains(working), (0...999).contains(waiting) else { return false }
         (self.working, self.waiting, at) = (working, waiting, min(time, now))
-        (agents, asks) = ([], [])
+        // Nor how many jobs finished, and the old number is not news.
+        (agents, asks, finished) = ([], [], nil)
         return true
     }
 
