@@ -1312,6 +1312,30 @@ mod tests {
     }
 
     #[test]
+    fn a_repeating_event_follows_every_part_of_its_rule() {
+        let days = |rule: &str, start: &str| {
+            let ics = feed(&[&format!("UID:1\nSUMMARY:Call\nDTSTART;TZID=Etc/UTC:{start}T100000\nRRULE:{rule}")]);
+            parse_ics(&ics, utc("2026-01-27 00:00")).iter().map(|e| chrono::DateTime::from_timestamp(e.start, 0).unwrap().format("%m-%d").to_string()).collect::<Vec<_>>()
+        };
+        assert_eq!(days("FREQ=WEEKLY;BYMONTH=1;COUNT=2", "20260128"), ["01-28"], "the second is next January");
+        assert_eq!(days("FREQ=MONTHLY;BYMONTHDAY=13;BYDAY=FR;COUNT=2", "20260213"), ["02-13", "03-13"]);
+        assert_eq!(days("FREQ=MONTHLY;BYMONTHDAY=1,2,3,4,5,6,7;BYDAY=TU;BYSETPOS=1;COUNT=2", "20260203"), ["02-03", "03-03"]);
+        assert_eq!(days("FREQ=DAILY;BYMONTHDAY=1,15;COUNT=2", "20260201"), ["02-01", "02-15"]);
+        assert_eq!(days("FREQ=WEEKLY;BYDAY=TU,TH;BYSETPOS=1;COUNT=2", "20260203"), ["02-03", "02-10"]);
+        assert_eq!(days("FREQ=WEEKLY;INTERVAL=2;WKST=SU;BYDAY=SU,MO;COUNT=3", "20260201"), ["02-01", "02-02", "02-15"]);
+    }
+
+    #[test]
+    fn a_series_in_utc_stays_there_when_the_clocks_change() {
+        for zone in ["DTSTART:20260302T140000Z\nEXDATE:20260316T140000Z", "DTSTART;TZID=Etc/UTC:20260302T140000\nEXDATE;TZID=Etc/UTC:20260316T140000"] {
+            let ics = feed(&[&format!("UID:1\nSUMMARY:Call\n{zone}\nRRULE:FREQ=WEEKLY;COUNT=5")]);
+            let starts: Vec<i64> = parse_ics(&ics, utc("2026-03-01 00:00")).iter().map(|e| e.start).collect();
+            let want = ["2026-03-02 14:00", "2026-03-09 14:00", "2026-03-23 14:00", "2026-03-30 14:00"].map(utc);
+            assert_eq!(starts, want, "{zone}");
+        }
+    }
+
+    #[test]
     fn a_moved_or_cancelled_occurrence_is_shown_once_or_not_at_all() {
         let series = "UID:1\nSUMMARY:Sync\nDTSTART;TZID=Etc/UTC:20260105T140000\nRRULE:FREQ=WEEKLY;COUNT=4";
         // The second week is moved to Tuesday 16:00, the third is cancelled.
