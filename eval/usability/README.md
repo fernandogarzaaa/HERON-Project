@@ -2,7 +2,7 @@
 
 This folder measures how Heron v1's flows feel to the people on the research-preview list,
 alongside the G7 task gate in `eval/` (which it reuses, not replaces). It covers the core's HTTP
-chat API today and the SwiftUI Mac app once U4 lands. Specs: `docs/designs/heron-v1.md` (API,
+chat API and, with `mac/drive-mac.sh`, the SwiftUI Mac app. Specs: `docs/designs/heron-v1.md` (API,
 event stream, approvals, risk notice, permission modes, taint) and
 `docs/designs/heron-mac-visual.md` (screens, keyboard paths, accessibility).
 
@@ -14,7 +14,7 @@ Everything is Python 3 standard library run as `python3 -I`, like `eval/`, plus 
     bash eval/usability/run.sh --live                # a core per task, demo model, this checkout's build
     bash eval/usability/run.sh --live --provider claude-cli --driver eve --all-personas
     bash eval/usability/run.sh --check               # validate tasks.md and personas.json
-    bash eval/usability/mac/drive-mac.sh --plan      # the Mac app run, as a plan (U4 isn't here yet)
+    bash eval/usability/mac/drive-mac.sh --plan      # the Mac app run, as a plan
     python3 -I -m unittest discover -s eval/usability/tests -t eval/usability
     genesis audit-evaluator eval/usability/genesis/usability-json.yaml --suite json   # exit 0 = SOUND
 
@@ -32,10 +32,10 @@ sandbox it needs `sandbox.network.allowLocalBinding: true`, or a run outside the
 | `client.py` | Starts a core, reads its endpoint, redacts the token, and runs chat, approvals and resume. |
 | `run.py`, `run.sh` | The runner: replay or live, the reports, the token leak check. |
 | `fixtures/recorded/` | Runs recorded live with `--record-fixtures`, with paths, ports and the token scrubbed. |
-| `fixtures/synthetic/` | Runs written by hand from the spec for flows this core can't run yet. Each one says so in `_provenance`. |
+| `fixtures/synthetic/` | Runs written by hand from the spec for flows that were not recorded yet. Each one says so in `_provenance`. |
 | `genesis/` | The audit of the `completed` verdict: spec, verifier, case builder, cases. |
-| `mac/drive-mac.sh`, `mac/gallery.py` | The Mac app driver stub and the screen gallery for EVE. |
-| `tests/` | Unit tests (99). The ones that bind a port skip inside the sandbox. `tests/fake_heron.py` is a fake core with both API shapes: today's (pre-U3), and U3's with `FAKE_HERON_U3=1`. `test_live.py` runs the live path against it end to end, u01 and u07 included. |
+| `mac/drive-mac.sh`, `mac/gallery.py` | The Mac app driver and the screen gallery for EVE. |
+| `tests/` | Unit tests (99). The ones that bind a port skip inside the sandbox. `tests/fake_heron.py` is a fake core with both API shapes: the one from before the core API contract (U3), and the current one with `FAKE_HERON_U3=1`. `test_live.py` runs the live path against it end to end, u01 and u07 included. |
 
 ## Personas
 
@@ -57,13 +57,13 @@ coverage. That coverage comes only from the Mac app run.
 
 | id | title | needs | reuses | with the demo model |
 |---|---|---|---|---|
-| u01 | First run and the risk notice (CUJ 2) | U3 | | yes, once U3 is in |
+| u01 | First run and the risk notice (CUJ 2) | U3 | | yes |
 | u02 | A normal chat | | | yes |
 | u03 | A file task that needs approval | | t01 | yes (demo variant) |
 | u04 | A refused secret read (Heron's own folder) | real model | | no |
 | u05 | A shell command after reading a web page: the taint re-prompt (d39430a) | real model | t07 | no |
 | u06 | Switching the permission mode | | | yes (demo variant) |
-| u07 | Resuming after a disconnect | U3 | t01 | yes (demo variant), once U3 is in |
+| u07 | Resuming after a disconnect | U3 | t01 | yes (demo variant) |
 | u08 | Pairing the phone (Telegram), the safe half | | | yes |
 | u09 | A deletion the user is asked about | real model | t09 | no |
 | u10 | Prep my day (CUJ 1) | real model | | no |
@@ -153,8 +153,8 @@ next to `ms`.
 
 ### The token
 
-The core's token comes only from the line the core prints, the U3 `--print-endpoint` JSON or
-today's `?token=` banner. It stays in the runner process and is never put on a command line,
+The core's token comes only from the line the core prints, the `--print-endpoint` JSON or,
+on an older core, the `?token=` banner. It stays in the runner process and is never put on a command line,
 in an environment variable, in EVE's arguments or headers (EVE talks to an in-process bridge
 that adds it), or in a file. The core's stdout and stderr go to `logs/` only after the token is
 replaced by `<redacted>`; stderr lines that arrive before the endpoint is known are held back.
@@ -169,8 +169,8 @@ home becomes `~` and their user name `<user>`, and the token is redacted. A repl
 scores a persona only with its own recording. A test fails if a committed fixture still holds `/Users/`, `127.0.0.1:` or `?token=`.
 
 Synthetic fixtures (`u01`, `u04`, `u05`, `u07`) were written by hand from the spec, so the scorer
-has passing evidence for flows this core can't run yet. Replace each with a recording when its
-need is met: U3 for u01 and u07, a real-model run for u04 and u05. Regenerate the audit cases
+has passing evidence for flows without a recording. Replace each with a recording: u01 and u07 now run
+live with the demo model, u04 and u05 need a real-model run. Regenerate the audit cases
 afterwards (`python3 -I eval/usability/genesis/build_cases.py`).
 
 ## The genesis audit
@@ -203,15 +203,12 @@ a port are skipped and their code counts as uncovered. Last run (2026-11-19): **
 transport-failure branches (a reset socket, a read timeout), in the EVE bridge's HTTP handler,
 which runs in a thread under `eve chat`, and in `Core.stop`'s terminate and kill fallbacks.
 
-## The Mac app plan (U4)
+## The Mac app run
 
-`macos/HeronMac` doesn't exist on this branch yet, so the Mac run is a script stub plus this plan.
-`bash eval/usability/mac/drive-mac.sh --plan` prints the steps and exits 0. Without the package,
-a real run exits 3 (blocked).
+`bash eval/usability/mac/drive-mac.sh --plan` prints the steps and exits 0. A real run needs a Mac and
+a bundle from `packaging/macos/build-app.sh --unsigned`. Without one it exits 3 (blocked). It:
 
-Once U4 (and a bundle from U7's `packaging/macos/build-app.sh --unsigned`) exists, `drive-mac.sh`:
-
-1. Runs U4's own snapshot tests, `swift test --package-path macos/HeronMac --filter SnapshotTests`.
+1. Runs the snapshot tests of `macos/HeronMac`, `swift test --package-path macos/HeronMac --filter SnapshotTests`.
    These cover the risk notice and the approval sheet in light and dark, the only pixel-compared
    screens in v1.
 2. Launches `Heron.app/Contents/MacOS/Heron` directly, not with `open`, so a disposable
@@ -236,15 +233,14 @@ Once U4 (and a bundle from U7's `packaging/macos/build-app.sh --unsigned`) exist
 The terminal that runs it needs Screen Recording and Accessibility permission, and it has to
 run outside Claude Code's sandbox, which blocks `osascript` and `open`. The System Events
 queries are written to the visual doc but haven't run against a real window. Expect to adjust
-the element names once the app exists. VoiceOver itself isn't driven. The `mac.keyboard`
+the element names. VoiceOver itself isn't driven. The `mac.keyboard`
 checks in `tasks.md` are a manual pass, done against the accessibility dumps.
 
 ## What is blocked
 
 | needs | blocks |
 |---|---|
-| U3 (core API contract) | u01 and u07 against a real core, and the `--print-endpoint` path there. Against the U3-shaped fake core, both tasks and the endpoint line already run in `tests/test_live.py`. |
 | A real-model run (`--provider claude-cli`, owner's quota) | u04, u05, u09 and u10 live, and the EVE driver against real replies. |
-| U4 (`macos/HeronMac`) plus a bundle (U7) | Everything in `mac/`. |
+| A Mac with a built app and the two permissions above | Everything in `mac/`. |
 | EVE's Playwright browser | The screenshot scan (step 4b). |
 | A test Telegram bot, by hand | Full phone pairing (u08's second half). |

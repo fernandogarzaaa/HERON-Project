@@ -118,7 +118,7 @@ check_gate: G7 <passed|FAILED> (<passes> of <runs> runs)
 - [ ] Run `cargo audit` ([RustSec](https://rustsec.org)) on `Cargo.lock`, and fix or record every advisory.
 - [ ] Build the signed Mac app from the merged version-bump commit, try it, and upload it to the draft release
   ([apple-signing.md](apple-signing.md#release-the-mac-app)). The tag publishes nothing without it.
-- [ ] On `main`, at the merged version-bump commit:
+- [ ] On `main`, at the merged version-bump commit, once CI has passed on it (the release stops without that):
 
   ```sh
   git tag v1.0.0-preview.1

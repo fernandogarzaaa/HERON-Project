@@ -43,7 +43,7 @@ Keys of a task block:
 - `demo`: optional `{"steps", "success"}` used instead when the provider is `demo`. Heron's demo
   model picks a canned tool by keyword (`src/llm.rs`, `DemoLlm`), so a core prompt would
   misfire there.
-- `mac`: what the Mac app run checks once U4 lands (`mac/drive-mac.sh`).
+- `mac`: what the Mac app run checks (`mac/drive-mac.sh`).
 
 ## u01: First run and the risk notice
 
