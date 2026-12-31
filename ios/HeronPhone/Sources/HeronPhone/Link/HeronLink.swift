@@ -277,7 +277,11 @@ public actor ComputerLink: HeronLink {
     static func request(_ address: Address, _ path: String, query: [URLQueryItem] = [], method: String? = nil, key: String, body: Data? = nil) -> URLRequest {
         var parts = URLComponents()
         parts.path = "/api" + path
-        if !query.isEmpty { parts.queryItems = query }
+        if !query.isEmpty {
+            parts.queryItems = query
+            // The server reads a literal plus in a query as a space.
+            parts.percentEncodedQuery = parts.percentEncodedQuery?.replacingOccurrences(of: "+", with: "%2B")
+        }
         return request(address, parts, method: method, key: key, body: body)
     }
 
