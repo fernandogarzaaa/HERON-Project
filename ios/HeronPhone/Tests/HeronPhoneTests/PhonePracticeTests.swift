@@ -1242,6 +1242,19 @@ extension PhonePracticeTests {
         XCTAssertTrue(store.isOn)
     }
 
+    func testACallGivenUpWhileItOpensDoesNotBlameTheMicrophone() async {
+        var giveUp: (() -> Void)?
+        let call = PhoneCall(phone(RehearsalLink()), recognizer: {
+            giveUp?()
+            throw CancellationError()
+        })
+        giveUp = { call.end("Your Mac went away.") }
+        await call.start("heron")
+        XCTAssertFalse(call.isOn)
+        XCTAssertFalse(call.isConnecting)
+        XCTAssertEqual(call.note, "Your Mac went away.")
+    }
+
     func testThePracticeSheetFitsACompactPhoneWithLargerText() async throws {
         let model = phone(RehearsalLink())
         defer { model.pause() }
