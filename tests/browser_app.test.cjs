@@ -3634,3 +3634,28 @@ test('an amount typed while the last save is under way is kept', async () => {
   await saving;
   assert.equal(get('u-usd-day').value, '7');
 });
+
+test('a job keeps showing what it may do until a change to that is saved', async () => {
+  const job = { ...onceJob, allow: 'write_file:*\nedit_file:*\nshell:*' };
+  let finish;
+  const routes = { 'GET /habits': { open: [] }, 'GET /schedules': [job], 'POST /schedules/8': () => new Promise(resolve => { finish = resolve; }) };
+  const { get, show } = await openApp(routes);
+  await show('reminders');
+  const row = () => get('rem-list').querySelector('li'), may = () => row().querySelector('select');
+  may().value = 'read';
+  let pending = may().onchange();
+  assert.ok(may().disabled);
+  finish({ error: 'Offline' });
+  await pending;
+  assert.equal(may().value, 'commands');
+  assert.ok(!may().disabled);
+  assert.match(row().textContent, /May edit files and run commands/);
+  assert.match(row().textContent, /not changed.*Offline/);
+  may().value = 'read';
+  pending = may().onchange();
+  routes['GET /schedules'] = [{ ...job, allow: '' }];
+  finish({ ok: true });
+  await pending;
+  assert.match(row().textContent, /Read only/);
+  assert.match(row().textContent, /Saved/);
+});

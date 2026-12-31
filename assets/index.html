@@ -3797,6 +3797,7 @@ $('#task-add').onsubmit = async e => {
   finally { save.disabled = false; }
 };
 
+let savedJob = null;
 function renderSchedules(items) {
   const list = $('#rem-list'); list.replaceChildren();
   renderWatches(items.filter(s => s.page)); const live = items.filter(s => !s.page && (s.enabled || s.cron || s.trigger || s.next_run != null)); if (!live.length) $('#rem-new').open = true;
@@ -3850,7 +3851,16 @@ function renderSchedules(items) {
     };
     const may = el('select'); may.setAttribute('aria-label', 'What this job may do'); may.style.cssText = 'padding:3px 8px;border:1px solid var(--line);border-radius:6px;background:var(--surface);font-size:13px';
     for (const [v, t] of [['read', 'May only read and look things up'], ['write', 'May also edit files in my folder'], ['commands', 'May also run commands']]) { const o = el('option', '', t); o.value = v; o.selected = (!s.allow && v === 'read') || (s.allow && s.allow.includes('shell') ? v === 'commands' : s.allow && v === 'write'); may.append(o); }
-    may.onchange = async () => { await api('/schedules/' + s.id, { method: 'POST', body: { may: may.value } }); };
+    const allowed = !s.allow ? 'read' : s.allow.includes('shell') ? 'commands' : 'write';
+    may.onchange = async () => {
+      if (may.disabled) return;
+      may.disabled = true; out.textContent = '';
+      try { await api('/schedules/' + s.id, { method: 'POST', body: { may: may.value } }); }
+      catch (e) { may.value = allowed; may.disabled = false; out.textContent = 'What this job may do was not changed. ' + e.message; return; }
+      savedJob = s.id;
+      await loadReminders();
+    };
+    if (savedJob === s.id) { savedJob = null; out.textContent = 'Saved.'; }
     tools.append(run, may);
     if (s.outline && s.last_run) { const hist = el('button', 'btn quiet', 'Show last run'); hist.style.cssText = 'padding:3px 10px;font-size:13px'; hist.onclick = async () => { const runs = await api(`/schedules/${s.id}/runs`); const r = runs[0]; if (!r) return; const ol = el('ol'); ol.style.cssText = 'margin:8px 0 0;padding-left:1.4em;font-size:13.5px';
         for (const st of r.record.steps || []) { const item = el('li', '', `${label(st.what)} — ${({ ok: 'done', failed: 'failed', waiting: 'waiting for you' })[st.status] || st.status}${st.output ? ': ' + st.output.slice(0, 160) : ''}`); if (st.status !== 'ok') item.style.color = 'var(--danger)'; ol.append(item); }
