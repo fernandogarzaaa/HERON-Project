@@ -207,6 +207,13 @@ public struct LookStudio: View {
             message = ""
         } label: {
             VStack(spacing: 4) {
+                if part.showsPictures, known, AvatarPicture.canDraw {
+                    // The same character with this one choice made, so a choice is seen before it is taken.
+                    AvatarPicture(look: part.trying(value, on: look), pixels: 144)
+                        .frame(width: 64, height: 64)
+                        .background(Color.secondary.opacity(0.10), in: RoundedRectangle(cornerRadius: 10))
+                        .clipShape(RoundedRectangle(cornerRadius: 10))
+                }
                 if [.skin, .color, .outfit].contains(part) {
                     swatch(value, part).frame(width: 26, height: 26).clipShape(Circle())
                         .overlay(Circle().stroke(.primary.opacity(0.4)))
