@@ -31,6 +31,7 @@
 - A plan that asks for automatic retries is refused and says why. A plan saved as a recipe asks for the values it was started with.
 - A new agent with the name of one you removed starts fresh, without its conversations and jobs.
 - A shared bot is added together with its jobs or not at all, and blanks in its jobs keep their own names.
+- Exact-match evaluations tell the number 5 from the text "5".
 - Mac and iPhone check the selected AI session again before continuing. A failed refresh removes stale import choices. Changed session files can be picked up even when their size and modification time stay the same on Mac.
 
 - On Mac, you can opt into wider local search across accessible files, synced mail and calendars, saved chat summaries and allowed AI sessions. Review coverage and connected app lookups in Connections. You can stop the scan or remove its index at any time.

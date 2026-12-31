@@ -139,11 +139,10 @@ fn score_item(item: &EvalItem, scorers: &[Scorer]) -> ItemResult {
         return result;
     }
     let output = as_text(&item.output);
-    let expected = as_text(&item.expected);
     for scorer in list {
         result.scores.push(match scorer {
             Scorer::ExactMatch => {
-                let passed = output == expected;
+                let passed = item.output == item.expected;
                 Score { name: "exact_match".into(), value: if passed { 1.0 } else { 0.0 }, passed, reason: if passed { "matched".into() } else { "output differs from expected".into() } }
             }
             Scorer::Contains { value, case_sensitive } => {
@@ -543,6 +542,14 @@ mod tests {
         assert_eq!(diff.regressions[0].item_id, "a");
         assert_eq!(diff.improvements.len(), 1);
         assert_eq!(diff.improvements[0].item_id, "b");
+    }
+
+    #[test]
+    fn an_exact_match_is_of_the_same_kind_too() {
+        let item = |expected: Value, output: Value| EvalItem { id: "a".into(), input: json!("q"), expected, output, latency_ms: None };
+        for (expected, output, same) in [(json!(true), json!("true"), false), (json!(5), json!("5"), false), (json!({"a": 1}), json!("{\"a\":1}"), false), (json!({"a": 1, "b": 2}), json!({"b": 2, "a": 1}), true), (json!("5"), json!("5"), true)] {
+            assert_eq!(score_item(&item(expected.clone(), output.clone()), &[]).passed, same, "{expected} and {output}");
+        }
     }
 
     #[test]
