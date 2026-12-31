@@ -751,7 +751,7 @@ public final class PreviewCoreClient: CoreClientProtocol, @unchecked Sendable {
         let snapshot = try with { d in
             if let failure = d.stateFailure { throw failure }
             var state = CoreState(name: d.persona.name, version: "1.0.0-preview", model: d.activeModel, modelLabel: d.servesModelLabel ? (d.modelLabel ?? d.activeModel) : nil, mode: d.mode,
-                      workspace: d.workspace, paused: d.paused, waiting: d.parked.filter { $0.status == "pending" }.count,
+                      workspace: d.workspace, paused: d.paused, waiting: d.parked.filter { $0.status == "new" }.count,
                       unread: d.inbox.filter { !$0.read }.count, memories: d.memories.count, onboarded: d.onboarded,
                       riskNoticeAccepted: d.riskNotice.acceptedVersion == d.riskNotice.version,
                       sandbox: d.sandbox, hasKey: true)
@@ -976,7 +976,7 @@ public final class PreviewCoreClient: CoreClientProtocol, @unchecked Sendable {
     }
 
     public func approvals() async throws -> [ParkedApproval] {
-        with { $0.parked.filter { $0.status == "pending" } }
+        with { $0.parked.filter { $0.status == "new" } }
     }
 
     public func liveApprovals() async throws -> [ApprovalRequest] {
@@ -1023,7 +1023,7 @@ public final class PreviewCoreClient: CoreClientProtocol, @unchecked Sendable {
                 .map { DueTask(id: $0.id, title: $0.title, due: $0.due, overdue: ($0.due ?? "") < today) },
                          openTasks: d.tasks.filter { $0.status == "open" && $0.owner == "user" }.count,
                          heronTasks: d.tasks.filter { $0.status == "open" && $0.owner == "heron" }.count,
-                         waiting: d.parked.filter { $0.status == "pending" }.count, unconfirmed: d.memories.filter { !$0.confirmed }.count,
+                         waiting: d.parked.filter { $0.status == "new" }.count, unconfirmed: d.memories.filter { !$0.confirmed }.count,
                          newMail: 4, unread: d.inbox.filter { !$0.read }.count, paused: d.paused)
         }
     }

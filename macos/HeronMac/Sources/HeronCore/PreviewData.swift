@@ -346,7 +346,7 @@ struct PreviewData {
         d.parked = [
             ParkedApproval(id: 1, timestamp: h(-5), sessionID: "s-friday", tool: "send_email", summary: "Send the Friday summary to the team",
                            detail: "To: team@northwind.example\nSubject: Friday summary", risk: "external", tainted: false,
-                           origin: "Friday summary", status: "pending"),
+                           origin: "Friday summary", status: "new"),
         ]
         d.memories = [
             Memory(id: 1, kind: "fact", content: "Works Tuesday to Saturday; Mondays are for rest.", source: "user", confirmed: true, uses: 41, createdAt: h(-500)),
