@@ -1236,7 +1236,7 @@ pub(super) mod tests {
         let mut agent = app.agent(Arc::new(crate::permissions::DenyAll));
         assert!(agent.tool_ctx(&sid).read_grants().iter().any(|g| g.path() == folder), "the Mac's own turn has it");
         for policy in [app.channel_policy(crate::permissions::PHONE_CALL), app.phone_call_policy()] {
-            assert!(policy.once_only_call("read_file", "x", Effect::OutsideRead, None) && policy.once_only_call("write_file", "x", Effect::WorkspaceWrite, None));
+            assert!([("read_file", Effect::OutsideRead), ("write_file", Effect::WorkspaceWrite)].into_iter().all(|(tool, effect)| policy.once_only_call(&crate::permissions::Call { tool, summary: "x", effect, read_target: None }, &crate::permissions::test_ctx(false), None)));
             agent.policy = policy;
             assert!(!agent.tool_ctx(&sid).read_grants().iter().any(|g| g.path() == folder));
         }

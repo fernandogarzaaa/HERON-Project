@@ -231,16 +231,14 @@ impl Store {
 
 
     /// Pause or resume a job without deleting it. A paused job is not due.
-    /// Resume leaves its next time as it was, so an overdue job can run again. An imported recipe is
-    /// the exception: it was never run by its owner yet, so one that sat off past its time waits for
-    /// its next time instead of running the moment it is switched on.
+    /// A repeating job goes on at its next time: what it missed while it was off is not made up for.
+    /// A one-time job keeps its time, so one that is overdue runs.
     pub fn set_schedule_enabled(&self, id: i64, enabled: bool) -> Result<bool> {
         let db = self.db();
         if enabled {
-            let row: Option<(String, Option<i64>, String)> = db.query_row("SELECT cron, next_run, workflow FROM schedules WHERE id=?", [id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?))).optional()?;
-            if let Some((cron, Some(due), workflow)) = row {
-                let now = now_ts();
-                if due <= now && crate::job_opts::JobOpts::from_stored(&workflow).imported {
+            let row: Option<(String, Option<i64>)> = db.query_row("SELECT cron, next_run FROM schedules WHERE id=? AND enabled=0", [id], |r| Ok((r.get(0)?, r.get(1)?))).optional()?;
+            if let Some((cron, due)) = row {
+                if due.is_none_or(|due| due <= now_ts()) {
                     if let Some(next) = crate::schedule::next_run(&cron, chrono::Local::now()) {
                         db.execute("UPDATE schedules SET next_run=? WHERE id=?", params![next, id])?;
                     }

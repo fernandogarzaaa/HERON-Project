@@ -602,7 +602,11 @@ impl Span {
 /// When an event ends, as far as it is known. One for the whole day ends with that day.
 pub(crate) fn ends_at(item: &KnowledgeItem) -> Option<i64> {
     let span = Span::from_item(item);
-    if span.all_day { Some(item.ts.saturating_add(DAY_SECS)) } else { span.end }
+    if span.all_day {
+        crate::sources::end_of_last_day(item.body.lines().next().unwrap_or("")).or(Some(item.ts.saturating_add(DAY_SECS)))
+    } else {
+        span.end
+    }
 }
 
 fn explicit_end(line: &str, start: i64) -> Option<i64> {

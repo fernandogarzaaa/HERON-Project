@@ -309,6 +309,41 @@ pub struct Call<'a> {
     pub read_target: Option<&'a Path>,
 }
 
+/// What a never or ask rule is matched against. A file has many spellings (`a.txt`, `./a.txt`, `x/../a.txt`,
+/// its full path, one through a link), and a rule about it holds for each, so a file tool's call is also
+/// matched by where it really is: from the working folder, in full, and from the home folder.
+fn rule_keys(call: &Call, ctx: &ToolCtx) -> Vec<String> {
+    let Call { tool, summary, read_target, .. } = *call;
+    let mut keys = vec![format!("{tool}:{summary}")];
+    // A search says "<pattern> in <folder>".
+    let (lead, raw) = match summary.rsplit_once(" in ") {
+        Some((pattern, folder)) if matches!(tool, "search_files" | "find_files") => (format!("{pattern} in "), folder),
+        _ if WRITE_TOOLS.contains(&tool) || READ_TOOLS.contains(&tool) => (String::new(), summary),
+        _ => return keys,
+    };
+    let real = read_target.map_or_else(|| resolve_path(&ctx.workspace, raw), Path::to_path_buf);
+    let bases = [ctx.workspace.clone(), dunce::canonicalize(&ctx.workspace).unwrap_or_else(|_| ctx.workspace.clone())];
+    let homes: Vec<PathBuf> = dirs::home_dir().into_iter().flat_map(|h| [dunce::canonicalize(&h).unwrap_or_else(|_| h.clone()), h]).collect();
+    let mut add = |path: String| {
+        let key = format!("{tool}:{lead}{path}");
+        if !keys.contains(&key) {
+            keys.push(key);
+        }
+    };
+    for path in [written_from(&ctx.workspace, raw), real] {
+        add(path.display().to_string());
+        for inside in bases.iter().filter_map(|base| path.strip_prefix(base).ok()) {
+            let inside = if inside.as_os_str().is_empty() { ".".into() } else { inside.display().to_string() };
+            add(format!("./{inside}"));
+            add(inside);
+        }
+        for inside in homes.iter().filter_map(|home| path.strip_prefix(home).ok()) {
+            add(format!("~/{}", inside.display()));
+        }
+    }
+    keys
+}
+
 fn compile(rules: &[String]) -> Vec<(String, GlobMatcher)> {
     rules.iter().filter_map(|r| compile_rule(r)).collect()
 }
@@ -411,8 +446,8 @@ impl Policy {
 
     /// Whether an Ask for this call is once only: an ask rule matches it ([`Policy::once_only_narrowed`])
     /// or the spoken-turn rule covers it, or a phone's turn asks it. A conversation grant or an "always" rule never answers it.
-    pub fn once_only_call(&self, tool: &str, summary: &str, effect: Effect, narrowing: Option<&Narrowing>) -> bool {
-        self.phone || self.spoken_turn_asks(effect) || self.once_only_narrowed(tool, summary, narrowing)
+    pub fn once_only_call(&self, call: &Call, ctx: &ToolCtx, narrowing: Option<&Narrowing>) -> bool {
+        self.phone || self.spoken_turn_asks(call.effect) || self.asked_by_rule(call.tool, &rule_keys(call, ctx), narrowing)
     }
 
     /// Turn the local reviewer on or off. Off is the default, and then `decide` is unchanged.
@@ -468,11 +503,11 @@ impl Policy {
     /// what the owner chose to keep (2026-12-25): paying, and signing in with a saved login.
     fn decide_unbound(&self, call: &Call, ctx: &ToolCtx) -> Verdict {
         let Call { tool, summary, effect, read_target } = *call;
-        let key = format!("{tool}:{summary}");
+        let keys = rule_keys(call, ctx);
         if effect == Effect::Forbidden {
             return Verdict::Deny("this action is blocked in every mode because it is catastrophic or irreversible".into());
         }
-        if let Some(denied) = self.denied_by_rule(tool, &key) {
+        if let Some(denied) = self.denied_by_rule(tool, &keys) {
             return denied;
         }
         if effect == Effect::Refused {
@@ -482,7 +517,7 @@ impl Policy {
                 return Verdict::Deny(format!("Heron's file tools never open {summary}: it holds Heron's own data, or can't be resolved to where it really is."));
             }
         }
-        let asks = self.ask.read().unwrap().iter().any(|(_, g)| g.is_match(&key))
+        let asks = self.ask.read().unwrap().iter().any(|(_, g)| keys.iter().any(|key| g.is_match(key)))
             || tool == crate::link::look::TOOL
             || tool == "update_persona"
             || tool == "propose_team_bot"
@@ -498,9 +533,9 @@ impl Policy {
     }
 
     /// The owner's never rule that covers this call, if one does.
-    fn denied_by_rule(&self, tool: &str, key: &str) -> Option<Verdict> {
+    fn denied_by_rule(&self, tool: &str, keys: &[String]) -> Option<Verdict> {
         let deny = self.deny.read().unwrap();
-        let (rule, _) = deny.iter().find(|(_, g)| g.is_match(key))?;
+        let (rule, _) = deny.iter().find(|(_, g)| keys.iter().any(|key| g.is_match(key)))?;
         Some(Verdict::Deny(if *rule == format!("{tool}:*") { "the user has switched this ability off in Settings".to_string() } else { format!("blocked by deny rule '{rule}'") }))
     }
 
@@ -574,13 +609,17 @@ impl Policy {
 
     /// [`Policy::once_only`], counting a named agent's ask rules too.
     pub fn once_only_narrowed(&self, tool: &str, summary: &str, narrowing: Option<&Narrowing>) -> bool {
-        let key = format!("{tool}:{summary}");
+        self.asked_by_rule(tool, &[format!("{tool}:{summary}")], narrowing)
+    }
+
+    fn asked_by_rule(&self, tool: &str, keys: &[String], narrowing: Option<&Narrowing>) -> bool {
+        let hit = |g: &GlobMatcher| keys.iter().any(|key| g.is_match(key));
         // An email draft is one click from being sent: it is asked about each time, like an ask rule.
         // So is a camera frame: `camera_look` asks every time, in every mode and policy.
         tool == crate::tools::mail_draft::NAME
             || tool == crate::link::look::TOOL
-            || self.ask.read().unwrap().iter().any(|(_, g)| g.is_match(&key))
-            || narrowing.is_some_and(|n| n.ask.iter().any(|(_, g)| g.is_match(&key)))
+            || self.ask.read().unwrap().iter().any(|(_, g)| hit(g))
+            || narrowing.is_some_and(|n| n.ask.iter().any(|(_, g)| hit(g)))
     }
 
     /// The mode a run is held to: the owner's mode, capped by a named agent's ceiling.
@@ -698,15 +737,16 @@ impl Policy {
         let Call { tool, summary, effect, read_target } = *call;
         let tainted = ctx.tainted.load(std::sync::atomic::Ordering::SeqCst);
         let key = format!("{tool}:{summary}");
+        let keys = rule_keys(call, ctx);
         // 1. Never, in any mode.
         if effect == Effect::Forbidden {
             return Verdict::Deny("this action is blocked in every mode because it is catastrophic or irreversible".into());
         }
         // 2. The user's own refusals beat everything that allows.
-        if let Some(denied) = self.denied_by_rule(tool, &key) {
+        if let Some(denied) = self.denied_by_rule(tool, &keys) {
             return denied;
         }
-        if let Some((rule, _)) = narrowing.and_then(|n| n.deny.iter().find(|(_, g)| g.is_match(&key))) {
+        if let Some((rule, _)) = narrowing.and_then(|n| n.deny.iter().find(|(_, g)| keys.iter().any(|key| g.is_match(key)))) {
             return Verdict::Deny(format!("blocked by this agent's never rule '{rule}'"));
         }
         let mode = self.mode_narrowed(narrowing);
@@ -725,7 +765,7 @@ impl Policy {
         }
         // 4b. An ask rule asks in every mode, Yolo included. It is once only: a conversation
         //     grant does not satisfy it (see [`Policy::once_only`]). A never rule above still wins.
-        if self.once_only_narrowed(tool, summary, narrowing) {
+        if self.asked_by_rule(tool, &keys, narrowing) {
             return Verdict::Ask;
         }
         // 4c. A spoken turn changes nothing and sends nothing without a click, in every mode. It is
@@ -1258,6 +1298,11 @@ fn normalize(p: &Path) -> PathBuf {
 /// Resolve a user/model-supplied path against the workspace: expands `~`, removes `..`,
 /// and resolves symlinks on the deepest existing ancestor so a link cannot smuggle a path out.
 pub fn resolve_path(workspace: &Path, raw: &str) -> PathBuf {
+    canonical_existing(&written_from(workspace, raw))
+}
+
+/// The path as written, from the working folder, with `~` and `..` worked out and links left alone.
+fn written_from(workspace: &Path, raw: &str) -> PathBuf {
     let raw = raw.trim();
     let expanded = if raw == "~" {
         dirs::home_dir().unwrap_or_default()
@@ -1266,8 +1311,7 @@ pub fn resolve_path(workspace: &Path, raw: &str) -> PathBuf {
     } else {
         PathBuf::from(raw)
     };
-    let joined = normalize(&if expanded.is_absolute() { expanded } else { workspace.join(expanded) });
-    canonical_existing(&joined)
+    normalize(&if expanded.is_absolute() { expanded } else { workspace.join(expanded) })
 }
 
 /// Resolve symlinks on the deepest part of a path that exists, keeping the rest as written, so a
@@ -2917,8 +2961,8 @@ mod tests {
                     let changes = effect.mutates() || effect.sends_out();
                     assert_eq!(spoken.spoken_turn_asks(effect), changes, "{ctx}");
                     assert!(!plain.spoken_turn_asks(effect), "{ctx}");
-                    assert_eq!(spoken.once_only_call("tool", "x", effect, None), changes, "{ctx}");
-                    assert!(!plain.once_only_call("tool", "x", effect, None), "{ctx}");
+                    assert_eq!(spoken.once_only_call(&Call { tool: "tool", summary: "x", effect, read_target: None }, &test_ctx(false), None), changes, "{ctx}");
+                    assert!(!plain.once_only_call(&Call { tool: "tool", summary: "x", effect, read_target: None }, &test_ctx(false), None), "{ctx}");
                     for tainted in [false, true] {
                         let got = decide_for(&spoken, "tool", "x", effect, tainted);
                         let usual = decide_for(&plain, "tool", "x", effect, tainted);
@@ -2939,5 +2983,45 @@ mod tests {
         // A never rule still refuses before 4c.
         let never = Policy::new(Mode::Yolo, &[], &["tool:*".to_string()]).spoken();
         assert!(matches!(decide_for(&never, "tool", "x", Effect::NetworkEgress, false), Verdict::Deny(_)));
+    }
+
+    #[test]
+    fn a_rule_about_a_file_holds_however_its_path_is_written() {
+        let dir = tempfile::tempdir().unwrap();
+        for folder in ["contracts", "x"] {
+            std::fs::create_dir(dir.path().join(folder)).unwrap();
+        }
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(dir.path().join("contracts"), dir.path().join("link")).unwrap();
+        let ctx = ToolCtx { workspace: dir.path().to_path_buf(), ..test_ctx(false) };
+        let full = dir.path().join("contracts/a.txt").display().to_string();
+        let mut ways = vec!["contracts/a.txt", "./contracts/a.txt", "x/../contracts/a.txt", "contracts//a.txt", full.as_str()];
+        if cfg!(unix) {
+            ways.push("link/a.txt");
+        }
+        let narrowed = |deny: &str| Narrowing { ceiling: Mode::Yolo, deny: compile(&[deny.to_string()]), ask: vec![] };
+        for mode in [Mode::Auto, Mode::Yolo] {
+            for rule in ["write_file:contracts/*".to_string(), format!("write_file:{}/contracts/*", dir.path().display())] {
+                let never = Policy::new(mode, &[], std::slice::from_ref(&rule));
+                let open = Policy::new(mode, &[], &[]);
+                open.set_unrestricted(true);
+                open.add_ask(&rule).unwrap();
+                let asks = Policy::new(mode, &["*".into()], &[]);
+                asks.add_ask(&rule).unwrap();
+                for way in &ways {
+                    let call = Call { tool: "write_file", summary: way, effect: Effect::WorkspaceWrite, read_target: None };
+                    assert!(matches!(never.decide(&call, &ctx), Verdict::Deny(_)), "{rule} {way}");
+                    assert_eq!(asks.decide(&call, &ctx), Verdict::Ask, "{rule} {way}");
+                    assert!(asks.once_only_call(&call, &ctx, None), "{rule} {way}: no grant for the conversation answers it");
+                    assert_eq!(open.decide_unbound(&call, &ctx), Verdict::Ask, "{rule} {way}, unrestricted");
+                    assert!(matches!(Policy::new(mode, &[], &[]).decide_narrowed(&call, &ctx, Some(&narrowed(&rule))), Verdict::Deny(_)), "a bot's own rule: {way}");
+                }
+                let other = Call { tool: "write_file", summary: "x/a.txt", effect: Effect::WorkspaceWrite, read_target: None };
+                assert_eq!(never.decide(&other, &ctx), Verdict::Allow, "another folder is not touched");
+            }
+        }
+        let search = Policy::new(Mode::Auto, &[], &["search_files:* in contracts".into()]);
+        let call = Call { tool: "search_files", summary: "/x/ in ./contracts", effect: Effect::LocalRead, read_target: None };
+        assert!(matches!(search.decide(&call, &ctx), Verdict::Deny(_)));
     }
 }

@@ -1587,6 +1587,13 @@ impl App {
         }
     }
 
+    /// The owner's own mode and rules, without unrestricted mode.
+    pub(crate) fn restricted_policy(&self) -> Arc<Policy> {
+        let allow = self.policy.allow_rules();
+        let policy = Policy::new(self.policy.mode(), &allow, &self.policy.deny_rules()).with_standing(&allow);
+        Arc::new(policy.with_ask(&self.policy.ask_rules()).with_review(self.cfg().agent.local_reviewer))
+    }
+
     /// The policy for work Heron starts by itself in a conversation: at most ask, only the standing
     /// grants the owner gave to such work, and no connected apps.
     pub(crate) fn self_started_policy(&self) -> Arc<Policy> {
@@ -3780,6 +3787,7 @@ mod tests {
             ("its own work", app.self_started_policy()),
             ("away", app.away_policy()),
             ("away, from a phone", app.away_policy_for_phone()),
+            ("Siri and Shortcuts", app.restricted_policy()),
         ] {
             assert!(!policy.unrestricted(), "{what}");
         }

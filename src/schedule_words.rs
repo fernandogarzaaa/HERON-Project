@@ -47,6 +47,14 @@ fn later_half(time: &str) -> String {
     }
 }
 
+/// The hour someone means by a bare "at 2" of a night: 12 to 4 are after midnight.
+fn after_midnight(time: &str) -> Option<String> {
+    let bare = !time.ends_with("am") && !time.ends_with("pm");
+    let t = super::parse_time(time)?;
+    let hour = t.hour() % 12;
+    (bare && t.hour() <= 12 && hour <= 4).then(|| format!("{hour}:{:02}", t.minute()))
+}
+
 /// Replace "morning", "this evening at 8", "tonight" and the like with a clock time.
 fn parts_of_day(words: &[&str]) -> Option<Vec<String>> {
     let at = words.iter().position(|w| part_of_day(w).is_some())?;
@@ -63,9 +71,29 @@ fn parts_of_day(words: &[&str]) -> Option<Vec<String>> {
         out.push("day".into());
     }
     let rest: Vec<&str> = words[at + 1..].iter().copied().filter(|w| *w != "at").collect();
-    match rest.as_slice() {
-        [] => out.push(usual.to_string()),
-        time => out.push(if late { later_half(&time.join("")) } else { time.join("") }),
+    // The time can also come first: "at 8 in the evening".
+    let time = if !rest.is_empty() {
+        rest.join("")
+    } else if let Some(time) = out.last().filter(|w| super::parse_time(w).is_some()).cloned() {
+        out.pop();
+        time
+    } else {
+        out.push(usual.to_string());
+        return Some(out);
+    };
+    let night = matches!(words[at], "night" | "nights" | "tonight");
+    match after_midnight(&time).filter(|_| night) {
+        // After midnight is the next date, so a night with a date of its own ("sunday night at 1") is not guessed at.
+        Some(time) if words[at] == "tonight" || out.first().map(String::as_str) == Some("today") => {
+            out[0] = "tomorrow".into();
+            out.push(time);
+        }
+        Some(time) if out == ["every", "day"] || out == ["every", "day", "at"] => out.push(time),
+        Some(_) => return None,
+        None if late => out.push(later_half(&time)),
+        // Twelve in the morning is midnight.
+        None if time == "12" || time == "12:00" => out.push("0:00".into()),
+        None => out.push(time),
     }
     Some(out)
 }
@@ -399,5 +427,26 @@ mod tests {
         assert!(err.starts_with("could not understand 'every other day'. Try \"every day at 8:00\""), "{err}");
         // A time already gone today is still refused, not moved.
         assert!(parse_when("this morning", now()).is_err());
+    }
+
+    #[test]
+    fn a_time_said_before_or_after_the_part_of_the_day_is_kept() {
+        for (said, want) in [
+            ("every night at 12", "0 0 * * *"), ("every night at 2", "0 2 * * *"), ("every night at 9", "0 21 * * *"),
+            ("every day at 1 in the morning", "0 1 * * *"), ("every day at 12 in the morning", "0 0 * * *"),
+            ("every day at 8 in the evening", "0 20 * * *"), ("every day at 3 in the afternoon", "0 15 * * *"),
+        ] {
+            assert_eq!(cron(said), want, "{said}");
+        }
+        for (said, want) in [
+            ("tonight at 12", "2026-12-25 00:00"), ("tonight at 1:30", "2026-12-25 01:30"), ("tonight at 9", "2026-12-24 21:00"),
+            ("tonight at midnight", "2026-12-25 00:00"),
+            ("tomorrow at 1 in the morning", "2026-12-25 01:00"), ("tomorrow at 8 in the morning", "2026-12-25 08:00"), ("tomorrow at 8 in the evening", "2026-12-25 20:00"),
+        ] {
+            assert_eq!(once(said), want, "{said}");
+        }
+        for said in ["tomorrow night at 12", "every sunday night at 12", "every sunday night at 2"] {
+            assert!(parse_when(said, now()).is_err(), "{said} could mean two dates");
+        }
     }
 }

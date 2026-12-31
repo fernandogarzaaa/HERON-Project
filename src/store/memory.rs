@@ -672,8 +672,9 @@ impl Store {
     }
 
 
+    /// What waits for the owner's word. Heron's notes on its own errors have a page of their own.
     pub fn unconfirmed_memory_count(&self) -> i64 {
-        self.read().query_row(&format!("SELECT COUNT(*) FROM memories WHERE confirmed=0 AND invalid_at IS NULL AND id NOT IN ({EXPIRED})"), [], |r| r.get(0)).unwrap_or(0)
+        self.read().query_row(&format!("SELECT COUNT(*) FROM memories WHERE confirmed=0 AND kind<>'evolution_signal' AND invalid_at IS NULL AND id NOT IN ({EXPIRED})"), [], |r| r.get(0)).unwrap_or(0)
     }
 
 

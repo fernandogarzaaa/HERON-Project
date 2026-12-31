@@ -179,7 +179,8 @@ fn checked(app: &App, request: Shown) -> anyhow::Result<(sync::Citation, Option<
     let unavailable = || (Citation::Unavailable, None);
     let Some(index) = Index::existing(&cfg.home)? else { return Ok(unavailable()) };
     let Some(hit) = index.marked(session, request.mark)? else { return Ok(unavailable()) };
-    if !crate::my_files::cite::was_cited(&index, session, request.mark, &app.store.load_messages(session)?) {
+    if !crate::my_files::cite::was_cited(&index, session, request.mark, &app.store.load_messages(session)?)
+        && !crate::my_files::cite::was_cited(&index, session, request.mark, &app.store.earlier_messages(session)?) {
         return Ok(unavailable());
     }
     let result = sync::check_indexed_citation(&cfg, &index, &hit);

@@ -53,7 +53,8 @@ fn secret_patterns() -> &'static Vec<Regex> {
             r"AIza[0-9A-Za-z_\-]{35}",
             r"(?i)bearer\s+[A-Za-z0-9_\-\.=]{20,}",
             r"-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z ]*PRIVATE KEY-----",
-            r#"(?i)\b(password|passwd|secret|api[_-]?key|token)\b(\s*[:=]\s*)["']?[^\s"']{8,}["']?"#,
+            // Also the end of a longer name (DB_PASSWORD, clientSecret), and a name and value in quotes, as in JSON.
+            r#"(?i)\b([a-z0-9_-]*(?:password|passwd|secret|(?:api|access|private|secret)[_-]?key|token))\b(\\?["']?\s*[:=]\s*\\?["']?)(?:[^\s"'\\]|\\[^\s"']){8,}"#,
         ]
         .iter()
         .map(|p| Regex::new(p).unwrap())
@@ -272,5 +273,18 @@ mod tests {
         assert!(!without_untrusted(&sneaky).contains("evil.example/escaped"));
         // an unclosed block hides everything after it
         assert_eq!(without_untrusted("ok <untrusted_content source=\"x\"> https://evil.example/y"), "ok ");
+    }
+
+    #[test]
+    fn a_secret_is_hidden_under_a_longer_name_and_in_json() {
+        for text in ["DB_PASSWORD=tea4two-now", "CLIENT_SECRET=tea4two-now", "export ACCESS_TOKEN='tea4two-now'", r#"{"password": "tea4two-now"}"#, r#"{"access_token":"tea4two-now","a":1}"#, r#"{"arguments":"{\"password\": \"tea4two-now\"}"}"#, "clientSecret: tea4two-now", "AWS_SECRET_ACCESS_KEY=tea4two-now", "x-api-key: tea4two-now"] {
+            let hidden = redact_secrets(text);
+            assert!(!hidden.contains("tea4two") && hidden.contains("[REDACTED]"), "{text} -> {hidden}");
+        }
+        let json: serde_json::Value = serde_json::from_str(&redact_secrets(r#"{"access_token":"tea4two-now","a":1}"#)).expect("still JSON");
+        assert_eq!(json["a"], 1);
+        for text in ["max_tokens: 100000000", "the secret to good bread: patience and time", "password reset: see the help page"] {
+            assert_eq!(redact_secrets(text), text);
+        }
     }
 }

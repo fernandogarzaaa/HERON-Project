@@ -9,6 +9,15 @@
 - In video calls and visits, the character's face stays in view, also while you type or pick a trip or a treat. What was said in a call wraps instead of being cut.
 - On Mac, a new conversation keeps the files you added to its draft. Speech goes on after the sound device changes.
 - Heron asks before it imports several AI sessions at once, and before it deletes more than one old conversation. You can stop an import.
+- A long conversation keeps all its messages. Only the model works from a summary of the first ones. What a stopped answer had written stays too.
+- Schedules keep to their times when the clocks change, and "every night at 12" means midnight. A repeating job you turn on again waits for its next time.
+- Your "never" and "always ask" rules about a file hold however its path is written.
+- What you ask through Siri and Shortcuts follows your normal permission mode, also while unrestricted mode is on.
+- Heron leaves out passwords and keys under more names, such as `DB_PASSWORD`, from what it saves and shows in its activity log.
+- Two similar facts that name different people, dates or amounts are both remembered. Heron's notes on its own errors no longer ask to be confirmed as memories.
+- A calendar event of several days is listed until its last day is over.
+- On iPhone, words you send again after a lost answer are done only once.
+- On iPhone, the names on the lake sit just above their characters and keep off each other and off faces.
 - Spending limits say whether a request without a confirmed cost was charged.
 - An app being installed is still watched after one failed check, and an open sign-in step stays through a failed refresh.
 - On iPhone, Heron asks before it removes something that was not sent, and closing Travel no longer keeps a place you only tried.

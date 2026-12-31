@@ -32,6 +32,9 @@ pub struct SessionInfo {
 }
 
 
+/// The rows of a conversation after the part its summary stands for.
+const IN_CONTEXT: &str = "SELECT id, json FROM messages WHERE session_id=?1 AND id > COALESCE((SELECT CAST(v AS INTEGER) FROM kv WHERE k='summarized:' || ?1), 0) ORDER BY id";
+
 impl Store {
 
     // ---------- sessions ----------
@@ -97,7 +100,7 @@ impl Store {
         let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
         let mut last = None;
         {
-            let mut query = tx.prepare("SELECT id,json FROM messages WHERE session_id=? ORDER BY id")?;
+            let mut query = tx.prepare(IN_CONTEXT)?;
             let mut rows = query.query([id])?;
             for message in expected {
                 let row = rows.next()?.ok_or_else(|| anyhow!("The conversation changed."))?;
@@ -125,10 +128,21 @@ impl Store {
         Ok(())
     }
 
+    /// The messages the model works from: the whole conversation, or in a long one what came after
+    /// the part its summary stands for ([`Store::earlier_messages`] has that part).
     pub fn load_messages(&self, session_id: &str) -> Result<Vec<Message>> {
+        self.messages_of(IN_CONTEXT, session_id)
+    }
+
+    /// The oldest messages of a long conversation. The owner still reads them; the model works from the summary.
+    pub fn earlier_messages(&self, session_id: &str) -> Result<Vec<Message>> {
+        self.messages_of("SELECT id, json FROM messages WHERE session_id=?1 AND id <= (SELECT CAST(v AS INTEGER) FROM kv WHERE k='summarized:' || ?1) ORDER BY id", session_id)
+    }
+
+    fn messages_of(&self, query: &str, session_id: &str) -> Result<Vec<Message>> {
         let db = self.read();
-        let mut st = db.prepare("SELECT json FROM messages WHERE session_id=? ORDER BY id")?;
-        let rows: Vec<String> = st.query_map([session_id], |r| r.get(0))?.collect::<rusqlite::Result<_>>()?;
+        let mut st = db.prepare(query)?;
+        let rows: Vec<String> = st.query_map([session_id], |r| r.get(1))?.collect::<rusqlite::Result<_>>()?;
         let mut messages = Vec::with_capacity(rows.len());
         for stored in &rows {
             let text = self.try_open_text(stored).context("this conversation could not be read, and nothing in it was changed")?;
@@ -149,7 +163,7 @@ impl Store {
         Ok(rows.iter().filter_map(|j| serde_json::from_str(&self.open_text(j)).ok()).collect())
     }
 
-    /// Replace the whole transcript (used after compaction). Only rows that `load_messages` hands
+    /// Replace what `load_messages` hands out. Only rows that it hands
     /// out are replaced: a row that cannot be opened stops the rewrite before anything is removed,
     /// and a row this build cannot parse stays where it is.
     pub fn replace_messages(&self, session_id: &str, msgs: &[Message]) -> Result<()> {
@@ -161,19 +175,27 @@ impl Store {
         Ok(self.read().query_row("SELECT MAX(id) FROM messages WHERE session_id=?", [session_id], |r| r.get(0))?)
     }
 
+    /// After a long conversation was shortened for the model: its first `removed` messages stay, marked as
+    /// the part the summary stands for, and `msgs` replace the rest.
     pub(crate) fn replace_after_compaction(&self, session_id: &str, msgs: &[Message], removed: usize) -> Result<()> {
         let sealed = msgs.iter().map(|m| self.seal_text(&serde_json::to_string(m)?)).collect::<Result<Vec<_>>>()?;
         let mut db = self.db();
         let tx = db.transaction()?;
         let stored: Vec<(i64, String)> = {
-            let mut st = tx.prepare("SELECT id, json FROM messages WHERE session_id=? ORDER BY id")?;
+            let mut st = tx.prepare(IN_CONTEXT)?;
             let rows = st.query_map([session_id], |r| Ok((r.get(0)?, r.get(1)?)))?.collect::<rusqlite::Result<_>>()?;
             rows
         };
         let mut kept = 0usize;
+        let mut summarized = 0usize;
         for (id, json) in &stored {
             let text = self.try_open_text(json).context("this conversation was not rewritten, because a stored message could not be read")?;
             if serde_json::from_str::<Message>(&text).is_ok() {
+                if summarized < removed {
+                    summarized += 1;
+                    Self::kv_set_in(&tx, &format!("summarized:{session_id}"), &id.to_string())?;
+                    continue;
+                }
                 tx.execute("DELETE FROM messages WHERE id=?", [id])?;
             } else {
                 kept += 1;

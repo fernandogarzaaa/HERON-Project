@@ -2094,9 +2094,9 @@ impl Agent {
                 // Already allowed for this conversation by the user (never for risky actions, never once
                 // outside content is present, never for an ask rule or a spoken turn's change, and never
                 // for anything chained after the approved command).
-                Verdict::Ask if !self.policy.once_only_call(name, &summary, risk, narrowing.as_ref()) && !crate::egress::gate::holds(self.policy.mode_narrowed(narrowing.as_ref()), risk, ctx) && !crate::show::holds(name, risk, &ctx.store, &ctx.session_id) && may_grant_for_conversation(name, risk, tainted) && session_grant(ctx, name, &summary, target.as_deref()) => "approved-for-conversation",
+                Verdict::Ask if !self.policy.once_only_call(&call_seen, ctx, narrowing.as_ref()) && !crate::egress::gate::holds(self.policy.mode_narrowed(narrowing.as_ref()), risk, ctx) && !crate::show::holds(name, risk, &ctx.store, &ctx.session_id) && may_grant_for_conversation(name, risk, tainted) && session_grant(ctx, name, &summary, target.as_deref()) => "approved-for-conversation",
                 Verdict::Ask => {
-                    let once_only = self.policy.once_only_call(name, &summary, risk, narrowing.as_ref()) || crate::egress::gate::holds(self.policy.mode_narrowed(narrowing.as_ref()), risk, ctx) || crate::show::holds(name, risk, &ctx.store, &ctx.session_id);
+                    let once_only = self.policy.once_only_call(&call_seen, ctx, narrowing.as_ref()) || crate::egress::gate::holds(self.policy.mode_narrowed(narrowing.as_ref()), risk, ctx) || crate::show::holds(name, risk, &ctx.store, &ctx.session_id);
                     let shown = reveal(&summary);
                     // A rule the owner cannot read in full is never offered as a standing one.
                     // Nor for a command that reads outside the working folder: only a folder grant opens that.
@@ -2507,7 +2507,7 @@ impl Agent {
                 mask.filter_history(&mut old);
                 let previous = session.summary.as_deref().filter(|s| mask.summary_visible(s));
                 let summary = crate::context_arch::five_slot_summary(previous, &old, session.tainted.load(std::sync::atomic::Ordering::SeqCst) || before);
-                sink(Event::Notice(format!("compacted {} earlier messages into a structured summary", old.len())));
+                sink(Event::Notice("This conversation is long, so Heron now works from a summary of its first messages. They stay here for you to read.".to_string()));
                 session.summary = Some(summary);
                 changed = true;
                 if session.persist {
@@ -4665,6 +4665,31 @@ pub(crate) mod tests {
         repair_transcript(&mut copy);
         assert_eq!(copy, s.messages, "compaction must not orphan tool messages");
         assert_eq!(agent.store.session_summary(&s.id).as_deref(), Some(summary));
+    }
+
+    /// A long conversation is shortened for the model only: every message stays in the chat.
+    #[tokio::test]
+    async fn a_long_conversation_keeps_its_first_messages() {
+        let ws = tempfile::tempdir().unwrap();
+        let replies = (0..12).map(|i| Message::assistant(format!("answer {i} {}", "y".repeat(200)))).collect();
+        let (mut agent, _) = agent_with(ScriptedLlm::new(replies), Mode::Auto, Arc::new(DenyAll), ws.path());
+        let mut cfg = (*agent.cfg).clone();
+        cfg.agent.context_tokens = 400;
+        agent.cfg = Arc::new(cfg);
+        let mut s = Session::create(&agent.store, "").unwrap();
+        for i in 0..12 {
+            agent.run_turn(&mut s, &format!("question {i} {}", "x".repeat(300)), &null_sink()).await.unwrap();
+        }
+        let store = &agent.store;
+        let (earlier, now) = (store.earlier_messages(&s.id).unwrap(), store.load_messages(&s.id).unwrap());
+        assert_eq!(now, s.messages, "the model goes on from the short version, also after a restart");
+        assert!(now.len() < 12 && !earlier.is_empty());
+        let all: Vec<String> = earlier.iter().chain(&now).filter(|m| m.role == "user").map(|m| m.text().split(" x").next().unwrap().to_string()).collect();
+        assert_eq!(all, (0..12).map(|i| format!("question {i}")).collect::<Vec<_>>(), "every question is kept, once and in order");
+        let again = Session::load(store, &s.id).unwrap();
+        assert_eq!((again.messages, again.summary), (s.messages.clone(), s.summary.clone()));
+        store.delete_session(&s.id).unwrap();
+        assert!(store.earlier_messages(&s.id).unwrap().is_empty() && store.kv_get(&format!("summarized:{}", s.id)).is_none());
     }
 
     /// The turn that shortens the conversation still shows the model what was put aside.

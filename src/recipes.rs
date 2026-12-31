@@ -817,7 +817,7 @@ args = { url = "[[url]]" }
     }
 
     #[tokio::test(flavor = "multi_thread")]
-    async fn enabling_an_imported_recipe_waits_for_its_next_time_instead_of_running_at_once() {
+    async fn a_job_that_is_turned_on_waits_for_its_next_time_instead_of_running_at_once() {
         let dir = tempfile::tempdir().unwrap();
         let app = app_in(dir.path()).await;
         let r = Recipe::parse(&json!({"recipe": 1, "name": "R", "when": "daily 08:00", "steps": [{"id": "s", "do": "notify", "text": "hi"}]}).to_string()).unwrap();
@@ -832,9 +832,10 @@ args = { url = "[[url]]" }
         app.store.set_schedule_enabled(plain, true).unwrap();
         assert!(app.store.set_schedule_enabled(id, true).unwrap());
         let now = crate::util::now_ts();
-        let due: Vec<i64> = app.store.due_schedules(now).unwrap().iter().map(|s| s.id).collect();
-        assert_eq!(due, vec![plain], "only the ordinary job keeps its catch-up run");
-        assert!(app.store.get_schedule(id).unwrap().next_run.unwrap() > now);
+        assert!(app.store.due_schedules(now).unwrap().is_empty());
+        for job in [id, plain] {
+            assert!(app.store.get_schedule(job).unwrap().next_run.unwrap() > now);
+        }
     }
 
     #[tokio::test(flavor = "multi_thread")]
