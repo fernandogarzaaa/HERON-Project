@@ -1,9 +1,8 @@
 import Foundation
 
-/// Read-only phone routes for the Evolution and Memory timeline. Mutations stay on the Mac.
+/// Read-only phone routes for the Evolution timeline. Mutations stay on the Mac.
 enum PhoneEvolutionRead: String, CaseIterable, Sendable {
     case evolutionTimeline = "/evolution/timeline"
-    case memoryTimeline = "/memory/timeline"
     case proposals = "/evolution/proposals"
     case revisions = "/evolution/revisions"
     case scorecards = "/evolution/scorecards"

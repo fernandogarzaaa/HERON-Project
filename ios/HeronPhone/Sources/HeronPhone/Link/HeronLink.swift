@@ -116,7 +116,6 @@ public protocol HeronLink: Sendable {
     func debugger(_ request: DebuggerRequest) async throws -> Data
     /// Read-only Evolution and Memory studio. Approving, rejecting, and rolling back stay on the Mac.
     func evolutionTimeline() async throws -> [EvolutionTimelineItem]
-    func memoryTimeline() async throws -> [EvolutionTimelineItem]
     func evolutionProposals() async throws -> EvolutionProposalList
     func evolutionRevisions() async throws -> [SkillEvolutionRevision]
     func evolutionScorecards() async throws -> [SkillEvolutionScorecard]
@@ -162,7 +161,6 @@ public extension HeronLink {
     func saveComputerSettings(_ patch: ComputerSettingsPatch) async throws -> ComputerSettings { throw LinkError.tooOld }
     func debugger(_ request: DebuggerRequest) async throws -> Data { throw LinkError.tooOld }
     func evolutionTimeline() async throws -> [EvolutionTimelineItem] { throw LinkError.tooOld }
-    func memoryTimeline() async throws -> [EvolutionTimelineItem] { throw LinkError.tooOld }
     func evolutionProposals() async throws -> EvolutionProposalList { throw LinkError.tooOld }
     func evolutionRevisions() async throws -> [SkillEvolutionRevision] { throw LinkError.tooOld }
     func evolutionScorecards() async throws -> [SkillEvolutionScorecard] { throw LinkError.tooOld }
@@ -846,10 +844,6 @@ extension ComputerLink {
 extension ComputerLink {
     public func evolutionTimeline() async throws -> [EvolutionTimelineItem] {
         try EvolutionStudioWire.timeline(try await call(PhoneEvolutionRead.evolutionTimeline.rawValue))
-    }
-
-    public func memoryTimeline() async throws -> [EvolutionTimelineItem] {
-        try EvolutionStudioWire.timeline(try await call(PhoneEvolutionRead.memoryTimeline.rawValue))
     }
 
     public func evolutionProposals() async throws -> EvolutionProposalList {
