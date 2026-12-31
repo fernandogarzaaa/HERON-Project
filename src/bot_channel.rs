@@ -850,8 +850,13 @@ impl Gateway {
     /// The adapter heard from the platform just now: what `heron bot status` calls connected. Written
     /// at most every ten seconds.
     pub fn touch(&self) {
-        let now = crate::util::now_ts();
-        if self.touched.swap(now, Ordering::Relaxed) + 10 <= now {
+        self.touch_at(crate::util::now_ts());
+    }
+
+    fn touch_at(&self, now: i64) {
+        // Counted from the last one that was written: a platform that never stops talking is there too.
+        let last = self.touched.load(Ordering::Relaxed);
+        if last + 10 <= now && self.touched.compare_exchange(last, now, Ordering::Relaxed, Ordering::Relaxed).is_ok() {
             let _ = self.app.store.kv_set(&self.surface.key("seen"), &now.to_string());
         }
     }
@@ -1671,6 +1676,12 @@ pub(crate) mod tests {
         gateway.touch();
         let seen: i64 = app.store.kv_get(&Surface::Slack.key("seen")).expect("recorded").parse().unwrap();
         assert!((crate::util::now_ts() - seen).abs() <= 2);
+        // A platform that says something every few seconds is still seen to be there minutes later.
+        for after in (5..=180).step_by(5) {
+            gateway.touch_at(seen + after);
+        }
+        let later: i64 = app.store.kv_get(&Surface::Slack.key("seen")).unwrap().parse().unwrap();
+        assert!(later >= seen + 170, "{}", later - seen);
     }
 
     #[tokio::test]
