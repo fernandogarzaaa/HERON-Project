@@ -425,8 +425,10 @@ const HeronCharacters = (() => {
       put(mat, tube([[...a, th], [s * mix(abs(a[0]), wideAt, .75), y + .024, mix(a[2], 0, .35), th], [s * wideAt, y + .020, .02, th], [s * (wideAt - .004), y - .012, -.075, th]], { along: 22, around: 10 }), { color: col }); } };
     const band = (patch, width, color) => {
       const path = [edge(1, patch ? 1 : 1.13)];
+      // Wide-set eyes: start beside the frame, so the strap never turns back across the eye.
+      const wide = max(...[0, 1].map((i) => abs(edge(i, i ? 1.13 : -1.13)[0]))), start = max(.88, Math.asin(min(.97, wide / abs(sideAt(Math.PI / 2, y, .018)[0]))));
       for (let i = 0; i <= 24; i++) {
-        const angle = mix(.88, TAU - .88, i / 24);
+        const angle = mix(start, TAU - start, i / 24);
         const height = y + (patch ? .103 * smooth(.45, .98, i / 24) : 0);
         path.push(sideAt(angle, height, .018));
       }
