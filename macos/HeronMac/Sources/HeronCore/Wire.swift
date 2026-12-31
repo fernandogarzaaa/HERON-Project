@@ -948,7 +948,7 @@ public enum CoreWire {
                                       kind: o["kind"] as? String ?? "other", priority: o["priority"] as? String ?? "normal", suggestion: o["suggestion_id"] as? Int))
         case "presence": return make(.presence(faces: try int("faces"), owner: o["owner"] as? Bool ?? false))
         case "look_request": return make(.lookRequest(id: try str("id")))
-        case "speak": return make(.speak(kind: o["kind"] as? String ?? "other", key: o["key"] as? String ?? "", text: try str("text")))
+        case "speak": return make(.speak(kind: o["kind"] as? String ?? "other", key: o["key"] as? String ?? "", text: try str("text"), line: filled(o["line"] as? String)))
         case "ring_ask": return make(.ringAsk(id: try str("id")))
         case "ring":
             return make(.ring(IncomingCall(id: try str("id"), kind: o["kind"] as? String ?? "", agentID: filled(o["agent_id"] as? String) ?? NamedAgent.defaultID,

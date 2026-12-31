@@ -503,8 +503,8 @@ public final class AgentLinkStore {
 
     /// A `speak` event: something Heron says unasked. Said once, and only while Agent Link runs and is neither paused, locked
     /// nor muted. The core has checked quiet hours, the hourly limit and its own mute; the app keeps to the screen and Pause.
-    /// Returns false when it was kept quiet because the owner is on a call or another app plays sound: `quietLine` is
-    /// to be shown.
+    /// Returns false when it was kept quiet because the owner is on a call or another app plays sound: the event's
+    /// `line` is to be shown.
     @discardableResult
     public func speak(_ text: String, seq: Int) -> Bool {
         if seq > 0 {
@@ -523,23 +523,6 @@ public final class AgentLinkStore {
         guard let processes = list.processes() else { return true }
         return CallDetection.inCall(processes, ownPID: ProcessInfo.processInfo.processIdentifier)
             || mac.cameraIsTaken(heronHasIt: observer.isWatching)
-    }
-
-    /// What is shown in place of a spoken alert. Never what was to be said: that may name a meeting or a sender, for the owner
-    /// alone, and a notification stays on a screen that others may see.
-    public static func quietLine(kind: String, text: String) -> String? {
-        switch kind {
-        case "brief": "Your brief is on screen."
-        case "meeting": meetingLine(text)
-        case "urgent": "You have an urgent email."
-        default: nil
-        }
-    }
-
-    /// Only the time is taken from what was to be said. The meeting's name follows it.
-    private static func meetingLine(_ text: String) -> String {
-        let time = #"^Your meeting starts in (less than a minute|1 minute|[0-9]{1,3} minutes)\."#
-        return text.range(of: time, options: .regularExpression).map { String(text[$0]) } ?? "Your meeting starts soon."
     }
 
     /// The event stream restarted its numbering.

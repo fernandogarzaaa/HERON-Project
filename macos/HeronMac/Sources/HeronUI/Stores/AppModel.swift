@@ -759,8 +759,9 @@ public final class AppModel {
             return
         }
         // What the core says about the desk, and what Heron should say unasked, belong to no conversation and no avatar state.
-        if case .speak(let kind, _, let text) = event.kind {
-            if !link.speak(text, seq: event.seq), let line = AgentLinkStore.quietLine(kind: kind, text: text) {
+        if case .speak(_, _, let text, let line) = event.kind {
+            // Never the spoken words: a notification stays on a screen that others may see.
+            if !link.speak(text, seq: event.seq), let line {
                 postNotification(seq: event.seq, title: agentName, body: line, suggestion: nil)
             }
             return

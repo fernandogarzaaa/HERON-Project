@@ -40,7 +40,8 @@ public struct CoreEvent: Sendable, Equatable {
         case lookRequest(id: String)
         /// Something Heron should say out loud now, unasked: the morning brief, a meeting in 5 minutes, urgent mail.
         /// `kind` is `brief`, `meeting` or `urgent`; `key` names the alert, so one is never said twice.
-        case speak(kind: String, key: String, text: String)
+        /// `text` is for the owner's ears: it may name a meeting or a sender. `line` never does, so it may be shown.
+        case speak(kind: String, key: String, text: String, line: String? = nil)
         /// Heron is about to call. The app has a moment to say that the owner is busy (`IncomingCallRequest.busy`).
         case ringAsk(id: String)
         /// Heron calls: it rings until `ringEnd`.
