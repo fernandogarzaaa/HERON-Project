@@ -40,10 +40,16 @@ final class ShowStoreTests: XCTestCase {
         private let lock = NSLock()
         private var seen: [ShowRequest] = []
         private var fails = false
-        private var lines: [Int] = [], plan: String?, practice = "none", learned = false
+        private var lines: [Int] = [], plan: String?, practice = "none", learned = false, revision = 0
 
         var requests: [ShowRequest] { lock.withLock { seen } }
         func failNext() { lock.withLock { fails = true } }
+        /// Another screen took out a line.
+        func change() { lock.withLock { lines.removeLast(); revision += 1 } }
+        private func check(_ seen: String?) throws {
+            guard seen == "v\(revision)" else { throw CoreError.failed("The recording has changed since you looked at it. Check it again.") }
+            revision += 1
+        }
 
         func answer(_ request: ShowRequest) throws -> Data {
             try lock.withLock {
@@ -51,19 +57,20 @@ final class ShowStoreTests: XCTestCase {
                 if fails { fails = false; throw CoreError.failed("No room.") }
                 switch request {
                 case .state: break
-                case let .record(_, actions): lines = Array(1...max(actions.count, 1)); plan = nil; practice = "none"
-                case .discard: lines = []; plan = nil
-                case let .steps(keep): lines = keep; plan = #"{"steps":[{"text":"Save [[file]]","how":"files","asks":false}],"inputs":[{"name":"file","value":"bill.pdf","changes":true}],"rules":""}"#
-                case let .practise(sent):
+                case let .record(_, actions): lines = Array(1...max(actions.count, 1)); plan = nil; practice = "none"; revision += 1
+                case let .discard(seen): try check(seen); lines = []; plan = nil
+                case let .steps(keep, seen): try check(seen); lines = keep; plan = #"{"steps":[{"text":"Save [[file]]","how":"files","asks":false}],"inputs":[{"name":"file","value":"bill.pdf","changes":true}],"rules":""}"#
+                case let .practise(sent, seen):
+                    try check(seen)
                     plan = #"{"steps":[{"text":"\#(sent.steps[0].text)","how":"files","asks":false}],"inputs":[{"name":"file","value":"bill.pdf","changes":true}],"rules":""}"#
                     practice = "done"
                     return Data(#"{"session_id":"s1","run_id":"r"}"#.utf8)
-                case .save: lines = []; plan = nil; learned = true
+                case let .save(seen): try check(seen); lines = []; plan = nil; learned = true
                 case .run: return Data(#"{"session_id":"s2","run_id":"r"}"#.utf8)
                 case .forget: learned = false
                 }
                 let shown = lines.map { #"{"n":\#($0),"app":"Mail","window":"Inbox","text":"Clicked","private":false}"# }.joined(separator: ",")
-                let recording = lines.isEmpty ? "null" : #"{"id":"r1","name":"Bill","at":1,"until":2,"lines":[\#(shown)],"plan":\#(plan ?? "null"),"practice":"\#(practice)","practice_session":\#(practice == "none" ? "null" : "\"s1\"")}"#
+                let recording = lines.isEmpty ? "null" : #"{"id":"r1","revision":"v\#(revision)","name":"Bill","at":1,"until":2,"lines":[\#(shown)],"plan":\#(plan ?? "null"),"practice":"\#(practice)","practice_session":\#(practice == "none" ? "null" : "\"s1\"")}"#
                 let tasks = learned ? #"{"skill":"bill","name":"Bill","at":1,"steps":1,"changes":["file"]}"# : ""
                 return Data(#"{"recording":\#(recording),"learned":[\#(tasks)],"max_minutes":10}"#.utf8)
             }
@@ -179,7 +186,7 @@ final class ShowStoreTests: XCTestCase {
         await store.stop()
         store.toggle(store.recording!.lines[1])
         await store.writeSteps()
-        XCTAssertTrue(core.requests.contains(.steps(keep: [1, 3])))
+        XCTAssertTrue(core.requests.contains(.steps(keep: [1, 3], revision: "v1")))
         XCTAssertEqual(store.usedInputs.map(\.name), ["file"])
         XCTAssertFalse(store.canSave)
         let session = await store.practise()
@@ -198,6 +205,26 @@ final class ShowStoreTests: XCTestCase {
         XCTAssertEqual(again, "s2")
         await store.forget(store.learned[0])
         XCTAssertTrue(store.learned.isEmpty)
+    }
+
+    func test_nothingIsDecidedAboutARecordingThatChanged() async {
+        let (store, probe, core) = makeStore()
+        store.name = "Bill"
+        await store.start()
+        for name in ["Save", "Wrong", "Close"] { probe.click(name) }
+        await store.stop()
+        core.change()
+        await store.discard()
+        XCTAssertEqual(store.error, "The recording has changed since you looked at it. Check it again.")
+        XCTAssertEqual(store.recording?.lines.count, 2, "what it is now is shown")
+        core.change()
+        await store.writeSteps()
+        XCTAssertNotNil(store.error)
+        XCTAssertNil(store.plan)
+        XCTAssertEqual(store.recording?.lines.count, 1)
+        await store.discard()
+        XCTAssertNil(store.error)
+        XCTAssertNil(store.recording)
     }
 
     func test_thePageIsInTheSidebarWithoutAShortcutAndTheMenuBarShowsARecording() {

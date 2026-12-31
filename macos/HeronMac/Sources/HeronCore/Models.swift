@@ -398,6 +398,7 @@ public struct ScheduleRun: Sendable, Equatable, Identifiable {
     public var sessionID: String?
 
     public var id: String { "\(source.rawValue)-\(Int(startedAt.timeIntervalSince1970))" }
+    public var statusLabel: String { status == "waiting" ? "Waiting for you" : status.capitalized }
     public var canOpenTranscript: Bool { sessionID != nil }
     /// The text of the transcript button, or of the line that stands in for it.
     public var transcriptLabel: String { canOpenTranscript ? "Open transcript" : "Transcript deleted" }
@@ -724,7 +725,7 @@ public struct Suggestion: Sendable, Equatable, Identifiable {
     public var title: String
     public var why: String
     public var prompt: String
-    /// new | prepared | done | failed | accepted | dismissed
+    /// new | prepared | waiting | done | failed | accepted | dismissed
     public var status: String
     /// A suggestion card's class: `run` (approving starts its fixed brief in a conversation the core opens)
     /// or `direct` (status only). nil for an older suggestion, which carries its own `prompt`.
@@ -733,9 +734,14 @@ public struct Suggestion: Sendable, Equatable, Identifiable {
     public var evidence: [String]
     /// The whole brief of work a bot offered. nil for every other card, whose brief is Heron's own.
     public var brief: String?
+    /// The conversation Heron did the work in.
+    public var sessionID: String?
+
+    /// Heron has started it, and a step needs the owner's approval.
+    public var isWaiting: Bool { status == "waiting" }
 
     public init(id: Int, timestamp: Date, title: String, why: String, prompt: String, status: String, cardClass: String? = nil,
-                evidence: [String] = [], brief: String? = nil) {
+                evidence: [String] = [], brief: String? = nil, sessionID: String? = nil) {
         self.id = id
         self.timestamp = timestamp
         self.title = title
@@ -745,6 +751,7 @@ public struct Suggestion: Sendable, Equatable, Identifiable {
         self.cardClass = cardClass
         self.evidence = evidence
         self.brief = brief
+        self.sessionID = sessionID
     }
 }
 

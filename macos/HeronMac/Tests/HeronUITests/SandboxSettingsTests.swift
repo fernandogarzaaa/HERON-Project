@@ -260,6 +260,22 @@ final class SandboxSettingsTests: XCTestCase {
         XCTAssertEqual(afterRemoval, before)
     }
 
+    func test_whatIsTypedWhileAHostOrPortIsAddedStays() async throws {
+        let (store, _) = await loadedStore()
+        store.hostDraft = "a.example"
+        withObservationTracking { _ = store.isChangingSandbox } onChange: { MainActor.assumeIsolated { store.hostDraft = "b.example" } }
+        await store.addDraftedHost()
+        XCTAssertEqual(store.settings?.egressAllow.last, "a.example")
+        XCTAssertEqual(store.hostDraft, "b.example")
+        store.portDraft = "5432"
+        withObservationTracking { _ = store.isChangingSandbox } onChange: { MainActor.assumeIsolated { store.portDraft = "8080" } }
+        await store.addDraftedPort()
+        XCTAssertEqual(store.settings?.denyLocalPorts, [5432])
+        XCTAssertEqual(store.portDraft, "8080")
+        await store.addDraftedPort()
+        XCTAssertEqual(store.portDraft, "", "an added port leaves the field")
+    }
+
     func test_sandboxChangesKeepTheOtherValues() async throws {
         let (store, client) = await loadedStore()
         let hosts = try XCTUnwrap(store.settings?.egressAllow)

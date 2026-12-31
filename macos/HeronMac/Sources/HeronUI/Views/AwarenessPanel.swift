@@ -71,7 +71,8 @@ struct AwarenessPanel: View {
             Button(edit.setting == .reflection ? "Turn on memory suggestions" : "Turn on Awareness and resume sharing") {
                 save(edit, sharingConfirmed: true)
             }
-            Button("Cancel", role: .cancel) {}
+            // Return cancels.
+            Button("Cancel", role: .cancel) {}.keyboardShortcut(.defaultAction)
         } message: { edit in
             let action = edit.setting == .reflection ? "Reflection works in the background." : "Reflection is still on. Turning on Awareness resumes it."
             Text("\(action) Your AI model can receive file and folder names, your Git branch and earlier Awareness memories, including suggestions still awaiting review. This can use paid tokens. Review suggestions in Memory.")

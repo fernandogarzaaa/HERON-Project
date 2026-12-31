@@ -760,7 +760,7 @@ public final class AppModel {
         }
         // What the core says about the desk, and what Heron should say unasked, belong to no conversation and no avatar state.
         if case .speak(let kind, _, let text) = event.kind {
-            if !link.speak(text, seq: event.seq), let line = AgentLinkStore.quietLine(kind: kind) {
+            if !link.speak(text, seq: event.seq), let line = AgentLinkStore.quietLine(kind: kind, text: text) {
                 postNotification(seq: event.seq, title: agentName, body: line, suggestion: nil)
             }
             return
@@ -1482,6 +1482,10 @@ public final class AppModel {
             if answer != .notNow { selection = .inbox }
             return
         }
+        if s.isWaiting {
+            if answer != .notNow { review(suggestion: id) }
+            return
+        }
         switch answer {
         case .approve: await approve(s, open: true)
         case .notNow: await inbox.answer(s, .snooze)
@@ -1498,7 +1502,6 @@ public final class AppModel {
 
     /// Accept from the sheet shown after an update raised the register's version.
     public func acceptUpdatedRiskNotice() async {
-        await firstRun.load()
         await firstRun.accept()
         if firstRun.noticeUpdated == false && firstRun.step == .model {
             showsRiskNoticeSheet = false

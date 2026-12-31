@@ -425,6 +425,26 @@ final class ScreenStoreTests: XCTestCase {
         XCTAssertTrue(inbox.suggestions.isEmpty)
     }
 
+    func testWorkThatWaitsForAnApprovalStaysInTheInboxAndIsNotOfferedAgain() async throws {
+        let rows = try CoreWire.suggestions(Data(#"[{"id":7,"ts":5,"title":"Tidy","why":"w","prompt":"p","status":"waiting","result":"r","session_id":"s-tidy"},{"id":8,"ts":4,"title":"Sort","why":"w","prompt":"p","status":"new","session_id":null},{"id":9,"ts":3,"title":"Old","why":"w","prompt":"p","status":"done","session_id":"s-old"}]"#.utf8))
+        let client = try await makeClient()
+        client.seedOffers(rows, settings: ProactivitySettings())
+        let model = AppModel(client: client, now: { self.now })
+        await model.inbox.load()
+        XCTAssertEqual(model.inbox.suggestions.map(\.id), [7, 8])
+        XCTAssertEqual(model.inbox.offers.map(\.id), [8])
+        XCTAssertEqual(model.inbox.waitingWork.map(\.sessionID), ["s-tidy"])
+        model.inbox.filter = .waiting
+        let sections = model.inbox.decisionSections(followUps: [])
+        XCTAssertEqual(sections.map(\.decision), [.decide])
+        XCTAssertEqual(sections[0].entries.last?.id, .suggestion(7))
+        model.inbox.filter = .all
+        await model.answerNotification(suggestion: 7, .approve)
+        XCTAssertEqual(model.selection, .inbox)
+        XCTAssertEqual(model.inbox.selection, .suggestion(7))
+        XCTAssertEqual(model.inbox.waitingWork.count, 1, "it was not started a second time")
+    }
+
     // MARK: Today
 
     func testTodaySentencesComeFromCounts() async throws {
@@ -1449,6 +1469,30 @@ final class ScreenStoreTests: XCTestCase {
         await store.accept()
         XCTAssertEqual(store.step, .model)
         XCTAssertFalse(store.noticeUpdated)
+    }
+
+    func testAnUpdatedNoticeIsAcceptedOnlyAfterItWasShown() async throws {
+        let client = try await makeClient(accepted: false)
+        let model = AppModel(client: client, now: { self.now })
+        await model.firstRun.load()
+        model.firstRun.accepted = true
+        client.simulateRiskNoticeChange()
+        await model.acceptUpdatedRiskNotice()
+        let refused = try await client.state().riskNoticeAccepted
+        XCTAssertFalse(refused, "version 4 was not on screen")
+        XCTAssertFalse(model.firstRun.accepted)
+        XCTAssertTrue(model.firstRun.noticeUpdated)
+        XCTAssertEqual(model.firstRun.notice?.version, 4)
+
+        model.firstRun.accepted = true
+        client.simulateRiskNoticeChange()
+        await model.firstRun.load()
+        XCTAssertFalse(model.firstRun.accepted, "the tick was for version 4")
+        XCTAssertEqual(model.firstRun.notice?.version, 5)
+        model.firstRun.accepted = true
+        await model.acceptUpdatedRiskNotice()
+        let accepted = try await client.state().riskNoticeAccepted
+        XCTAssertTrue(accepted)
     }
 
     func testFirstRunModelStepAndFinish() async throws {

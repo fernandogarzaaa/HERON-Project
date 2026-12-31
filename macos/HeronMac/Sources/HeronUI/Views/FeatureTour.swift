@@ -156,7 +156,7 @@ struct FeatureTour {
                 heading: "Start with a question",
                 choice: "Ask \(name) in Today or Chat. Try “Turn these notes into a checklist.” For help with selected text in another app, enable Quick Ask in General.",
                 boundary: "Leave Quick Ask off if you prefer to paste text yourself. Using the shortcut can send selected text to your model. Exclude apps in Connections.",
-                readings: [TourReading("Quick Ask shortcut", enabled: model.quick.hotKeyEnabled)],
+                readings: [TourReading("Quick Ask shortcut", model.quick.shortcutStatus)],
                 links: [.page(.chat), .settings(.general)]
             )
         case .permissions:

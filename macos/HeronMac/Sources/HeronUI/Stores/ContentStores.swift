@@ -117,6 +117,10 @@ public final class InboxStore {
     }
 
     public var unreadCount: Int { items.filter { !$0.read }.count + suggestions.filter { $0.status == "new" }.count }
+    private static func isOpen(_ s: Suggestion) -> Bool { ["new", "prepared", "waiting"].contains(s.status) }
+    /// What Heron can still do. The rest of `suggestions` was started and waits for an approval.
+    public var offers: [Suggestion] { suggestions.filter { !$0.isWaiting } }
+    public var waitingWork: [Suggestion] { suggestions.filter(\.isWaiting) }
     public var showsWaiting: Bool { filter != .delivered }
     public var showsDelivered: Bool { filter != .waiting }
     public var isEmpty: Bool { approvals.waitingCount == 0 && suggestions.isEmpty && habits.isEmpty && items.isEmpty }
@@ -130,7 +134,7 @@ public final class InboxStore {
         await approvals.load()
         do {
             items = try await client.inbox()
-            suggestions = try await client.suggestions().filter { $0.status == "new" || $0.status == "prepared" }
+            suggestions = try await client.suggestions().filter(Self.isOpen)
             loadState = .loaded
         } catch { loadState = .failed(describe(error)) }
         await suggestionsFromHabits
@@ -226,7 +230,7 @@ public final class InboxStore {
     /// The suggestions alone: a new one was announced, or an answer changed more than one.
     public func loadSuggestions() async {
         guard let all = try? await client.suggestions() else { return }
-        suggestions = all.filter { $0.status == "new" || $0.status == "prepared" }
+        suggestions = all.filter(Self.isOpen)
     }
 }
 

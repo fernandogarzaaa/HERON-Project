@@ -67,7 +67,7 @@ public struct SharedJob: Sendable, Equatable, Decodable {
     }
 
     var json: IntelligenceJSON {
-        guard case .object(var all) = ShownPlan(steps: steps, inputs: inputs, rules: rules).json else { return .null }
+        var all = ShownPlan(steps: steps, inputs: inputs, rules: rules).fields
         all["name"] = .string(name)
         all["about"] = .string(about)
         return .object(all)

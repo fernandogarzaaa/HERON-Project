@@ -345,6 +345,7 @@ struct InboxView: View {
                 }
             }
         }
+        .onChange(of: inbox.approvals.parked.map(\.id)) { Task { await inbox.loadSuggestions() } }
         .task(id: inbox.includesFollowUps) {
             loadedFollowUps = false
             if inbox.includesFollowUps { await loadFollowUps() }
@@ -390,10 +391,11 @@ struct InboxView: View {
                     } header: { SectionLabel(section.decision.rawValue) }
                 }
             } else {
-                if inbox.showsWaiting && inbox.approvals.waitingCount > 0 {
+                if inbox.showsWaiting && (inbox.approvals.waitingCount > 0 || !inbox.waitingWork.isEmpty) {
                     Section {
                         ForEach(inbox.approvals.live) { entryRow(.live($0)).tag(InboxStore.Selection.live($0.id)) }
                         ForEach(inbox.approvals.parked) { entryRow(.parked($0)).tag(InboxStore.Selection.parked($0.id)) }
+                        ForEach(inbox.waitingWork) { entryRow(.suggestion($0)).tag(InboxStore.Selection.suggestion($0.id)) }
                     } header: { SectionLabel("Waiting for you") }
                 }
                 if inbox.showsDelivered && !inbox.habits.isEmpty {
@@ -401,9 +403,9 @@ struct InboxView: View {
                         ForEach(inbox.habits) { entryRow(.habit($0)).tag(InboxStore.Selection.habit($0.id)) }
                     } header: { SectionLabel("Schedule suggestions") }
                 }
-                if inbox.showsDelivered && !inbox.suggestions.isEmpty {
+                if inbox.showsDelivered && !inbox.offers.isEmpty {
                     Section {
-                        ForEach(inbox.suggestions) { entryRow(.suggestion($0)).tag(InboxStore.Selection.suggestion($0.id)) }
+                        ForEach(inbox.offers) { entryRow(.suggestion($0)).tag(InboxStore.Selection.suggestion($0.id)) }
                     } header: { SectionLabel("Suggestions") }
                 }
                 if inbox.showsDelivered && !inbox.items.isEmpty {
@@ -424,7 +426,8 @@ struct InboxView: View {
             case .parked(let p):
                 row(title: p.summary, summary: "From “\(p.origin)”", time: Fmt.relative(p.timestamp), dot: theme.waitingMark, tainted: p.tainted)
             case .suggestion(let s):
-                row(title: s.title, summary: s.why, time: Fmt.relative(s.timestamp), dot: s.status == "new" ? theme.accent : nil)
+                row(title: s.title, summary: s.isWaiting ? "A step needs your approval" : s.why, time: Fmt.relative(s.timestamp),
+                    dot: s.isWaiting ? theme.waitingMark : s.status == "new" ? theme.accent : nil)
             case .habit(let proposal):
                 row(title: proposal.title, summary: proposal.prompt, time: nil, dot: theme.accent)
             case .delivered(let i):
@@ -529,10 +532,23 @@ struct InboxView: View {
             if let error = inbox.answerError {
                 Text(error).font(HeronFont.callout).foregroundStyle(theme.danger).fixedSize(horizontal: false, vertical: true)
             }
-            HStack {
-                DeclineOfferMenu(suggestion: s) { a in Task { await inbox.answer(s, a) } }
-                Button(s.cardClass == "direct" ? "Got it" : "Do it") { Task { await model.approve(s, open: true) } }
-                    .buttonStyle(HButtonStyle(.primary))
+            if s.isWaiting {
+                Text("Heron started this. A step needs your approval, so it is not done yet.")
+                    .foregroundStyle(theme.ink).fixedSize(horizontal: false, vertical: true)
+                HStack {
+                    if let session = s.sessionID {
+                        Button("Open the conversation") { Task { await model.openConversation(session) } }.buttonStyle(HButtonStyle(.secondary))
+                        if let step = inbox.approvals.parked.first(where: { $0.sessionID == session }) {
+                            Button("Review the step") { inbox.selection = .parked(step.id) }.buttonStyle(HButtonStyle(.primary))
+                        }
+                    }
+                }
+            } else {
+                HStack {
+                    DeclineOfferMenu(suggestion: s) { a in Task { await inbox.answer(s, a) } }
+                    Button(s.cardClass == "direct" ? "Got it" : "Do it") { Task { await model.approve(s, open: true) } }
+                        .buttonStyle(HButtonStyle(.primary))
+                }
             }
         }.padding(Spacing.s6)
     }
@@ -1075,7 +1091,7 @@ struct ScheduleHistoryView: View {
     private func row(_ run: ScheduleRun) -> some View {
         HStack(alignment: .top, spacing: Spacing.s3) {
             VStack(alignment: .leading, spacing: 2) {
-                Text("\(Fmt.format("EEE d MMM HH:mm", run.startedAt)) · \(run.status.capitalized)").font(HeronFont.body).foregroundStyle(theme.ink)
+                Text("\(Fmt.format("EEE d MMM HH:mm", run.startedAt)) · \(run.statusLabel)").font(HeronFont.body).foregroundStyle(theme.ink)
                 if !run.note.isEmpty { Text(run.note).font(HeronFont.callout).foregroundStyle(theme.ink2).fixedSize(horizontal: false, vertical: true) }
                 if run.tokens > 0 { Text("\(Fmt.tokens(run.tokens)) tokens").font(HeronFont.sub).foregroundStyle(theme.ink3).monospacedDigit() }
             }

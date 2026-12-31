@@ -1,6 +1,7 @@
 import AppKit
 import Carbon
 import HeronCore
+import HeronUI
 
 /// Starts the driver when the core is running, and only when both switches are on: the app's
 /// own `heron.computerUse.enabled` (off by default) and the core's `[computer] enabled`.
@@ -140,14 +141,14 @@ final class AlertSurface: CardSurface {
             button.action = #selector(OpenAlert.pressed(_:))
         }
         open.append(card)
-        // Esc or the close button ends the window without pressing a button: that is a Stop or Cancel,
+        // The close button ends the window without pressing a button: that is a Stop or Cancel,
         // not a card that stays unanswered while the driver waits.
         closeObservers[ObjectIdentifier(card)] = NotificationCenter.default.addObserver(
             forName: NSWindow.willCloseNotification, object: alert.window, queue: .main
         ) { [weak card] _ in
             MainActor.assumeIsolated { card?.answer(nil) }
         }
-        alert.layout()
+        if let refusal = alert.buttons.last { alert.answersKeys(with: refusal) }
         alert.window.level = .modalPanel
         alert.window.center()
         NSApp.activate(ignoringOtherApps: true)

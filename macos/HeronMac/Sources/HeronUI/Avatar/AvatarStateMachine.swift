@@ -128,7 +128,9 @@ public final class AvatarModel {
     }
 
     public func handle(_ event: CoreEvent) {
+        let deadline = machine.errorDeadline
         machine.handle(event, at: clock())
+        guard machine.errorDeadline != deadline else { return }
         resetTask?.cancel()
         resetTask = nil
         guard machine.state == .error else { return }

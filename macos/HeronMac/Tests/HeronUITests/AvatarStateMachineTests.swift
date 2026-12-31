@@ -228,6 +228,19 @@ final class AvatarStateMachineTests: XCTestCase {
     }
 
     @MainActor
+    func testOtherWorkDoesNotHoldAnErrorOnScreen() throws {
+        let model = AvatarModel(clock: { Date(timeIntervalSince1970: 5_000) }, sleep: { _ in try? await Task.sleep(for: .seconds(60)) })
+        model.handle(started(run: "r2"))
+        model.handle(error(run: "r1"))
+        let reset = try XCTUnwrap(model.resetTask)
+        defer { reset.cancel() }
+        model.handle(event(.text("more"), run: "r2"))
+        XCTAssertFalse(reset.isCancelled, "the five seconds run from the error")
+        XCTAssertEqual(model.resetTask, reset)
+        XCTAssertEqual(model.state, .error)
+    }
+
+    @MainActor
     func testModelCancelsTheResetWhenANewSessionStarts() async {
         final class Clock: @unchecked Sendable { var now = Date(timeIntervalSince1970: 5_000) }
         let clock = Clock()

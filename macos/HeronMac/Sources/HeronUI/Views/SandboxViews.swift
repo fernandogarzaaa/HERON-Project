@@ -31,8 +31,6 @@ public enum SandboxCopy {
 
 struct SandboxSection: View {
     let store: SettingsStore
-    @State private var hostDraft = ""
-    @State private var portDraft = ""
     @Environment(\.heronTheme) private var theme
 
     var body: some View {
@@ -124,10 +122,10 @@ struct SandboxSection: View {
                 }
             }
             HStack {
-                TextField("github.com or *.github.com", text: $hostDraft).textFieldStyle(.roundedBorder).frame(maxWidth: 320)
+                TextField("github.com or *.github.com", text: Bindable(store).hostDraft).textFieldStyle(.roundedBorder).frame(maxWidth: 320)
                     .accessibilityLabel("Host to allow").onSubmit(addHost)
                 Button("Add", action: addHost).buttonStyle(HButtonStyle(.secondary))
-                    .disabled(hostDraft.trimmingCharacters(in: .whitespaces).isEmpty || store.isChangingSandbox)
+                    .disabled(store.hostDraft.trimmingCharacters(in: .whitespaces).isEmpty || store.isChangingSandbox)
             }
         }
     }
@@ -153,10 +151,10 @@ struct SandboxSection: View {
                 }
             }
             HStack {
-                TextField("Port, such as 5432", text: $portDraft).textFieldStyle(.roundedBorder).frame(maxWidth: 200)
+                TextField("Port, such as 5432", text: Bindable(store).portDraft).textFieldStyle(.roundedBorder).frame(maxWidth: 200)
                     .accessibilityLabel("Port to deny").onSubmit(addPort)
                 Button("Add", action: addPort).buttonStyle(HButtonStyle(.secondary))
-                    .disabled(portDraft.trimmingCharacters(in: .whitespaces).isEmpty || store.isChangingSandbox)
+                    .disabled(store.portDraft.trimmingCharacters(in: .whitespaces).isEmpty || store.isChangingSandbox)
             }
         }
     }
@@ -195,13 +193,7 @@ struct SandboxSection: View {
         .accessibilityLabel("\(label) \(message)")
     }
 
-    private func addHost() {
-        let draft = hostDraft
-        Task { if await store.addEgressHost(draft) { hostDraft = "" } }
-    }
+    private func addHost() { Task { await store.addDraftedHost() } }
 
-    private func addPort() {
-        let draft = portDraft
-        Task { if await store.addDeniedPort(draft) { portDraft = "" } }
-    }
+    private func addPort() { Task { await store.addDraftedPort() } }
 }

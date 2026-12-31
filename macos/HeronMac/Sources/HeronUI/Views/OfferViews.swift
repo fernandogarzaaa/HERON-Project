@@ -28,7 +28,7 @@ struct OffersPanel: View {
     @Environment(\.heronTheme) private var theme
     @Environment(\.openSettings) private var openSettings
 
-    private var offers: [Suggestion] { model.inbox.suggestions }
+    private var offers: [Suggestion] { model.inbox.offers }
 
     var body: some View {
         if model.offers.settings != nil || model.offers.error != nil || !offers.isEmpty {

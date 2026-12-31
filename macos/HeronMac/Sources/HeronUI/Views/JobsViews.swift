@@ -194,7 +194,7 @@ private struct StartJobSheet: View {
             }
         } buttons: {
             Button("Cancel", action: onClose).buttonStyle(HButtonStyle(.secondary)).keyboardShortcut(.cancelAction)
-            Button("Start") { start() }.buttonStyle(HButtonStyle(.primary)).keyboardShortcut(.defaultAction).disabled(store.isBusy || isMissingOne || review == nil || policy == .unavailable)
+            Button("Start") { start() }.buttonStyle(HButtonStyle(.primary)).disabled(store.isBusy || isMissingOne || review == nil || policy == .unavailable)
         }
     }
 
