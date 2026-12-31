@@ -146,10 +146,14 @@ extension PhoneModel {
 
     func loadRules() async {
         guard let link = line else { return }
+        rulesProblem = nil
         do {
             let now = try await link.askRules()
-            if isCurrent(link) { askRules = now }
-        } catch { if isCurrent(link) { problem = Self.describe(error) } }
+            if isCurrent(link) { (askRules, rulesProblem) = (now, nil) }
+        } catch {
+            guard isCurrent(link), !Task.isCancelled else { return }
+            if askRules == nil { rulesProblem = Self.describe(error) } else { problem = Self.describe(error) }
+        }
     }
 
     /// True when the computer has it.

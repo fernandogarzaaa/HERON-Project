@@ -159,6 +159,8 @@ public final class PhoneModel {
     var quietHours: QuietHours?
     var quietPhase = QuietPhase.idle
     var askRules: AskRules?
+    /// Why the rules could not be read, while there are none to show.
+    var rulesProblem: String?
     var computerSettings: ComputerSettings?
     var computerSettingsProblem: String?
     private(set) var startersProblem: String?
@@ -362,7 +364,7 @@ public final class PhoneModel {
         (approving, digits) = (.off, nil)
         pages.follow(link)
         (voices, chosenVoices, cloning, packs) = ([], [:], nil, nil)
-        (askRules, ruleOffer, computerSettings) = (nil, nil, nil)
+        (askRules, rulesProblem, ruleOffer, computerSettings) = (nil, nil, nil, nil)
         (unrestricted, unrestrictedUntil, noticeUnavailable) = (false, nil, false)
         clearEvolutionStudio()
         ring(nil)

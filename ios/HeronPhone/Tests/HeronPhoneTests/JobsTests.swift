@@ -1,6 +1,26 @@
 import XCTest
 @testable import HeronPhone
 
+private actor RulesLink: HeronLink {
+    private var answers = false
+    func answer() { answers = true }
+    func askRules() throws -> AskRules {
+        guard answers else { throw LinkError.unreachable }
+        return AskRules(rules: ["Before paying"], offers: [])
+    }
+    func hello() -> Hello { Hello(computer: "one", hosts: [], ready: true) }
+    func today() -> Today { Today() }
+    func workers() -> [Worker] { [] }
+    func conversations() -> [Conversation] { [] }
+    func transcript(_ id: String) throws -> Transcript { throw LinkError.unreachable }
+    func needs() -> [Need] { [] }
+    func answer(_ need: Need, allow: Bool) {}
+    func send(_ message: Outgoing) throws -> String { throw LinkError.unreachable }
+    func stop(_ session: String) {}
+    func notify(at address: PushAddress?) {}
+    nonisolated func events(since: Int?) -> AsyncThrowingStream<HeronEvent, Error> { AsyncThrowingStream { $0.finish() } }
+}
+
 @MainActor
 final class JobsTests: XCTestCase {
     /// As `list_jobs` in src/server/phone_jobs.rs answers.
@@ -28,6 +48,18 @@ final class JobsTests: XCTestCase {
         XCTAssertEqual([jobs.next.map(\.id), jobs.onEvents.map(\.id), jobs.off.map(\.id)], [[2, 1], [3], [4]])
         XCTAssertTrue(jobs.off[0].mayResume)
         XCTAssertEqual(jobs.next.map(\.needsFace), [false, true])
+    }
+
+    func testRulesThatCouldNotBeReadSaySoAndCanBeReadAgain() async {
+        let link = RulesLink(), mac = Computer(id: "one", name: "one", hosts: ["one.local"], port: 7879, fingerprint: "A", key: "k")
+        let model = PhoneModel(vault: MemoryVault([mac]), signer: OpenSigner(), settings: UserDefaults(suiteName: "heron-tests-\(UUID().uuidString)")!, connect: { _ in link })
+        await model.loadRules()
+        XCTAssertNil(model.askRules)
+        XCTAssertEqual(model.rulesProblem, LinkError.unreachable.errorDescription)
+        await link.answer()
+        await model.loadRules()
+        XCTAssertEqual(model.askRules?.rules, ["Before paying"])
+        XCTAssertNil(model.rulesProblem)
     }
 
     func testANeedMayBringARule() throws {
