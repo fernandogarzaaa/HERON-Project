@@ -5,12 +5,13 @@
 use super::{bad, ApiResult, S};
 use crate::provider_failover::{self, FailoverConfig};
 use crate::spend_guardrails::{self, GuardrailConfig, TokenPrice};
-use axum::extract::{Query, State};
+use axum::extract::{ConnectInfo, Path, Query, State};
 use axum::http::HeaderMap;
 use axum::routing::{get, post};
-use axum::{Json, Router};
+use axum::{Extension, Json, Router};
 use serde::Deserialize;
 use serde_json::json;
+use std::net::SocketAddr;
 use std::sync::Arc;
 
 #[derive(Deserialize)]
@@ -73,9 +74,40 @@ pub(super) async fn evaluate_spend(State(st): S, Json(body): Json<serde_json::Va
     })))
 }
 
+/// Paid requests whose cost the provider never confirmed. Only these stay on the estimate for good.
+async fn unconfirmed(State(st): S) -> ApiResult {
+    Ok(Json(json!({"requests": super::paid_text::unconfirmed(&st.app.store, crate::util::now_ts())?})))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Settled {
+    at: i64,
+    charged: bool,
+}
+
+/// The owner looked at the provider's bill and says whether such a request was charged.
+async fn confirm(State(st): S, Path(id): Path<i64>, peer: Option<Extension<ConnectInfo<SocketAddr>>>, headers: HeaderMap, Json(b): Json<Settled>) -> ApiResult {
+    super::auth::owner_at_the_computer(&st, peer.map(|p| p.0), &headers)?;
+    let store = &st.app.store;
+    let _idle = store.unpriced_activity.try_lock().map_err(|_| bad("Wait for the current comparison or live rehearsal to finish."))?;
+    if !super::paid_text::unconfirmed(store, crate::util::now_ts())?.iter().any(|row| row["id"] == id && row["at"] == b.at) {
+        return Err(bad("This request is no longer open. Check Usage."));
+    }
+    store.with_conn(|db| {
+        let tx = db.transaction()?;
+        super::paid_text::resolve(&tx, id, Some(b.at), b.charged)?;
+        Ok(tx.commit()?)
+    })?;
+    store.audit("spend", "spend.confirm", &id.to_string(), "user-local", if b.charged { "charged" } else { "not charged" });
+    Ok(Json(json!({"saved": true})))
+}
+
 pub(super) fn routes() -> Router<Arc<super::ServerState>> {
     Router::new()
         .route("/spend", get(get_spend))
+        .route("/spend/unconfirmed", get(unconfirmed))
+        .route("/spend/unconfirmed/{id}", post(confirm))
         .route("/spend/caps", post(set_caps))
         .route("/spend/prices", post(set_price))
         .route("/spend/evaluate", post(evaluate_spend))

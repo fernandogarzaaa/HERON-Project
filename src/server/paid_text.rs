@@ -4,7 +4,7 @@ use crate::spend_guardrails::{self, GuardrailConfig, SoftCap, TokenPrice};
 use crate::spending::{self, Price, HERON};
 use crate::store::Store;
 use anyhow::{ensure, Result};
-use rusqlite::{params, Transaction};
+use rusqlite::{params, OptionalExtension, Transaction};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::time::Duration;
@@ -301,6 +301,62 @@ impl Hold {
         ensure!(spending == 1 && tokens == 1, "Usage changed during processing. Check the provider bill.");
         Ok(q.usd(usage))
     }
+
+    pub(super) fn event(&self) -> i64 {
+        self.event
+    }
+
+    /// Give the estimate back, or keep it as the cost.
+    pub(super) fn resolve(&self, tx: &Transaction<'_>, charged: bool) -> Result<()> {
+        resolve(tx, self.event, self.ts, charged)
+    }
+}
+
+/// End a reservation whose real cost nobody reported: keep the estimate as its cost, or give it back.
+pub(super) fn resolve(tx: &Transaction<'_>, event: i64, at: Option<i64>, charged: bool) -> Result<()> {
+    let (bot, model, input, output, usd, status, ts) = tx.query_row(
+        "SELECT bot_id,model,input_tokens,output_tokens,estimated_cost_usd,status,ts FROM spend_events
+         WHERE id=?1 AND (?2 IS NULL OR ts=?2) AND (status='provider_pending' OR (status='unpriced' AND estimated_cost_usd>0))",
+        params![event, at], |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?, row.get::<_, i64>(2)?,
+            row.get::<_, i64>(3)?, row.get::<_, f64>(4)?, row.get::<_, String>(5)?, row.get::<_, i64>(6)?)))
+        .optional()?.ok_or_else(|| anyhow::anyhow!("This cost is no longer open. Check Usage."))?;
+    let day = chrono::DateTime::from_timestamp(ts, 0).map(|t| crate::usage::day_key(t.with_timezone(&chrono::Local).date_naive()))
+        .ok_or_else(|| anyhow::anyhow!("This cost has no date."))?;
+    let unknown = i64::from(status == "unpriced");
+    let back = if charged { 0 } else { (usd * 1e6).round() as i64 };
+    let spending = tx.execute("UPDATE spending SET micros=micros-?1, unpriced=unpriced-?2
+        WHERE day=?3 AND bot=?4 AND micros>=?1 AND unpriced>=?2", params![back, unknown, day, bot])?;
+    ensure!(spending == 1, "Usage changed. Check Usage and the provider bill.");
+    if charged {
+        tx.execute("UPDATE spend_events SET status='ok' WHERE id=?1", [event])?;
+        return Ok(());
+    }
+    tx.execute("DELETE FROM spend_events WHERE id=?1", [event])?;
+    // A live rehearsal counts seconds and leaves no tokens here.
+    if input + output > 0 {
+        let usage = tx.execute("UPDATE usage SET prompt=prompt-?1,completion=completion-?2,calls=calls-1
+            WHERE day=?3 AND model=?4 AND prompt>=?1 AND completion>=?2 AND calls>0", params![input, output, day, model])?;
+        ensure!(usage == 1, "Usage changed. Check Usage and the provider bill.");
+        tx.execute("DELETE FROM usage WHERE day=?1 AND model=?2 AND calls=0", params![day, model])?;
+    }
+    Ok(())
+}
+
+/// A request can take ten minutes, so a younger reservation may still be on its way.
+pub(super) const STILL_OPEN: i64 = 900;
+
+/// The reservations nobody reported a cost for and that nothing else will settle.
+pub(super) fn unconfirmed(store: &Store, now: i64) -> Result<Vec<serde_json::Value>> {
+    let reviews = super::document_reviews::held(store)?;
+    store.with_conn(|db| {
+        let mut query = db.prepare("SELECT id,provider,model,estimated_cost_usd,ts FROM spend_events
+            WHERE (status='provider_pending' OR (status='unpriced' AND estimated_cost_usd>0)) AND ts<=?1 ORDER BY ts DESC, id DESC")?;
+        let rows = query.query_map([now - STILL_OPEN], |row| Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?,
+            row.get::<_, String>(2)?, row.get::<_, f64>(3)?, row.get::<_, i64>(4)?)))?.collect::<rusqlite::Result<Vec<_>>>()?;
+        Ok(rows.into_iter().filter(|(id, ..)| !reviews.contains(id)).map(|(id, provider, model, usd, at)| {
+            serde_json::json!({"id":id,"provider":provider,"model":model,"estimate_usd":usd,"at":at})
+        }).collect())
+    })
 }
 
 #[test]

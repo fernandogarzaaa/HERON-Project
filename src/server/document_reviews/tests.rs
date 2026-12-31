@@ -420,3 +420,41 @@ fn a_saved_review_keeps_its_approved_daily_override_when_the_price_changes() {
     assert_eq!(settled["charged_usd"], 0.0002);
     assert_eq!(spend_guardrails::report(&store).unwrap().utc.usd, 0.004);
 }
+
+#[test]
+fn a_review_that_was_turned_down_can_be_sent_again_at_no_cost() {
+    let (store, cfg, doc) = setup();
+    let plan = &options(&store, &cfg, &doc).unwrap()[0].quote;
+    let claim = || claim(&store, &cfg, "fixture", &doc, Window::Standard, plan).unwrap();
+    assert!(claim().1);
+    receipts::withdraw(&store, &doc.id()).unwrap();
+    assert!(load(&store, &doc.id()).unwrap().is_none());
+    assert_eq!(store.spent("", None).unwrap(), 0.0);
+    assert!(store.usage_per_model("").unwrap().is_empty());
+    let (job, again) = claim();
+    assert!(again);
+    save(&store, job, &response("queued")).unwrap();
+    assert!(receipts::withdraw(&store, &doc.id()).is_err(), "one that the provider took is not taken back");
+}
+
+#[test]
+fn the_owner_can_end_an_unconfirmed_review_either_way() {
+    for charged in [true, false] {
+        let (store, cfg, doc) = setup();
+        let plan = &options(&store, &cfg, &doc).unwrap()[0].quote;
+        claim(&store, &cfg, "fixture", &doc, Window::Standard, plan).unwrap();
+        let later = now_ts() + paid_text::STILL_OPEN;
+        assert!(receipts::discard(&store, &doc.id(), charged, now_ts()).is_err(), "it may still be on its way");
+        assert!(paid_text::unconfirmed(&store, later).unwrap().is_empty(), "the review itself is where it is ended");
+        receipts::discard(&store, &doc.id(), charged, later).unwrap();
+        assert!(load(&store, &doc.id()).unwrap().is_none());
+        assert_eq!(store.spent("", None).unwrap(), if charged { plan.hold_usd() } else { 0.0 });
+        assert!(paid_text::unconfirmed(&store, later).unwrap().is_empty());
+        assert!(claim(&store, &cfg, "fixture", &doc, Window::Standard, plan).unwrap().1);
+    }
+    let (store, cfg, doc) = setup();
+    let plan = &options(&store, &cfg, &doc).unwrap()[0].quote;
+    let (job, _) = claim(&store, &cfg, "fixture", &doc, Window::Standard, plan).unwrap();
+    save(&store, job, &response("completed")).unwrap();
+    assert!(receipts::discard(&store, &doc.id(), false, now_ts() + paid_text::STILL_OPEN).is_err(), "an answer stays");
+}

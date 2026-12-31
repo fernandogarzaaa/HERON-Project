@@ -380,3 +380,32 @@ async fn provider_closing_first_prices_only_a_matching_terminal_receipt() {
         assert_eq!(store.spending_total("").unwrap(), expected);
     }
 }
+
+#[tokio::test]
+async fn a_session_that_was_refused_before_it_began_costs_nothing() {
+    for (first, held) in [(json!({"type":"error","error":{"code":"invalid"}}), false), (json!({"type":"session.started"}), true)] {
+        let store = Store::in_memory().unwrap();
+        let (link, relay) = provider::Relay::pair("one".into());
+        let (client, mut server) = sockets().await;
+        let exercise = async {
+            assert_eq!(event(&mut server).await["type"], "session.start");
+            emit(&mut server, first).await;
+            assert_eq!(link.wait(false).await.ok().unwrap()["status"], "ended");
+        };
+        tokio::join!(relay.run(client, &store, HERON, || true), exercise);
+        assert_eq!(store.spending_total("").unwrap(), if held { (0.03, 1) } else { (0.0, 0) });
+        assert_eq!(meter::preflight(&store, HERON), !held);
+    }
+}
+
+#[test]
+fn the_same_openai_settings_fit_a_rehearsal_and_a_document_review() {
+    let mut cfg = Config::default();
+    for provider in ["", "http", " http "] {
+        cfg.llm.provider = provider.into();
+        cfg.llm.base_url = " https://api.openai.com/v1/ ".into();
+        assert!(direct(&cfg), "{provider}");
+    }
+    cfg.llm.base_url = "https://api.openai.com.example/v1".into();
+    assert!(!direct(&cfg));
+}

@@ -185,3 +185,53 @@ async fn a_changed_daily_rate_revokes_the_offer_and_new_quotes_respect_that_cap(
     assert!(Offer::new(&store, &cfg, Some(id), &messages, None, offer.request).is_err());
     paid_text::assert_no_dispatch(&store);
 }
+
+#[tokio::test]
+async fn an_estimate_that_was_given_back_leaves_no_trace() {
+    let (store, cfg, id, offer) = setup();
+    let client = paid_text::client(610).await.unwrap();
+    let release = |hold: Hold| store.with_conn(|db| {
+        let tx = db.transaction()?;
+        hold.resolve(&tx, false)?;
+        Ok(tx.commit()?)
+    });
+    let (_, _, hold) = offer.reserve(&store, &cfg, "fixture", &id, &client).unwrap();
+    let (_, _, other) = offer.reserve(&store, &cfg, "fixture", &id, &client).unwrap();
+    release(hold).unwrap();
+    assert_eq!(store.spent("", None).unwrap(), offer.quote.hold_usd());
+    assert_eq!(store.usage_per_model("").unwrap()[0].3, 1);
+    release(other).unwrap();
+    let events: i64 = store.with_conn(|db| Ok(db.query_row("SELECT count(*) FROM spend_events", [], |r| r.get(0))?)).unwrap();
+    assert_eq!((store.spent("", None).unwrap(), events), (0.0, 0));
+    assert!(store.usage_per_model("").unwrap().is_empty());
+}
+
+fn finished(offer: &Offer, text: &str) -> Value {
+    json!({"type":"message","model":offer.request.model,"role":"assistant","stop_reason":"end_turn",
+        "usage":{"input_tokens":20,"output_tokens":5},"content":[{"type":"text","text":text}]})
+}
+
+#[tokio::test]
+async fn a_paid_answer_is_saved_unless_the_conversation_changed() {
+    for changed in [false, true] {
+        let (store, cfg, id, offer) = setup();
+        let client = paid_text::client(610).await.unwrap();
+        let (messages, _, hold) = offer.reserve(&store, &cfg, "fixture", &id, &client).unwrap();
+        // The limits and the account may change while the answer is on its way.
+        store.kv_set("spending_limits", r#"{"day":0.000001}"#).unwrap();
+        if changed {
+            store.append_message(&id, &Message::user("Something else")).unwrap();
+        }
+        let raw = finished(&offer, " Two.");
+        let cost = offer.quote.usd(&resumption::usage(&raw).unwrap());
+        let saved = record(&store, &id, messages, offer, &hold, &raw);
+        assert_eq!(store.spent("", None).unwrap(), cost);
+        let now = store.load_messages(&id).unwrap();
+        if changed {
+            assert!(saved.err().unwrap().to_string().contains("paid for"));
+            assert_eq!(now.last().unwrap().text(), "Something else");
+        } else {
+            assert_eq!(now.last().unwrap().text(), "One. Two.");
+        }
+    }
+}

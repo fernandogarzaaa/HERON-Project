@@ -73,6 +73,38 @@ pub(super) fn claim(store: &Store, cfg: &Config, owner: &str, doc: &Document, wi
     })
 }
 
+/// The provider turned the request down before doing any work: take it back as if it was never sent.
+pub(super) fn withdraw(store: &Store, id: &str) -> Result<()> {
+    remove(store, id, |job| matches!(job.state, State::NoReceipt), false)
+}
+
+/// The owner is done with a review that has no answer, and says whether the provider charged for it.
+pub(super) fn discard(store: &Store, id: &str, charged: bool, now: i64) -> Result<()> {
+    remove(store, id, |job| !matches!(job.state, State::Done { .. }) && now - job.created >= paid_text::STILL_OPEN, charged)
+}
+
+fn remove(store: &Store, id: &str, fits: impl Fn(&Job) -> bool, charged: bool) -> Result<()> {
+    let key = format!("{PREFIX}{id}");
+    store.with_conn(|db| {
+        let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let raw: String = tx.query_row("SELECT v FROM kv WHERE k=?", [&key], |row| row.get(0))?;
+        let job = receipt(store, &key, &raw)?;
+        ensure!(fits(&job), "Only a review without an answer can be removed, a quarter of an hour after it was sent.");
+        if let Some(held) = &job.held {
+            held.resolve(&tx, charged)?;
+        }
+        tx.execute("DELETE FROM kv WHERE k=?", [&key])?;
+        Ok(tx.commit()?)
+    })
+}
+
+/// The reservations that a saved review still holds.
+pub(super) fn held(store: &Store) -> Result<Vec<i64>> {
+    let rows = store.kv_with_prefix(PREFIX)?;
+    let jobs = rows.iter().map(|(k, v)| receipt(store, k, v)).collect::<Result<Vec<_>>>()?;
+    Ok(jobs.iter().filter_map(|job| job.held.as_ref()).map(Hold::event).collect())
+}
+
 pub(super) fn save(store: &Store, prior: Job, raw: &Value) -> Result<Value> {
     let key = format!("{PREFIX}{}", prior.id);
     let window = &raw["background_options"]["completion_window"];

@@ -117,11 +117,10 @@ fn expired() -> ApiError {
     bad("This rehearsal expired or the account changed. Reopen the live rehearsal to try again.")
 }
 
-fn direct(cfg: &Config) -> bool {
-    cfg.llm.provider == "http" && matches!(
-        cfg.llm.base_url.as_str(),
-        "https://api.openai.com/v1" | "https://api.openai.com/v1/"
-    )
+/// Whether the settings name OpenAI's own API over plain HTTP.
+pub(super) fn direct(cfg: &Config) -> bool {
+    matches!(cfg.llm.provider.trim(), "" | "http")
+        && cfg.llm.base_url.trim().trim_end_matches('/') == "https://api.openai.com/v1"
 }
 
 fn enabled(st: &ServerState) -> bool {

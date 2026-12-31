@@ -194,9 +194,9 @@ async fn confirm(State(st): S, peer: Peer, headers: HeaderMap, Json(input): Json
     let cfg = st.app.cfg();
     crate::permissions::check_workspace(&st.app.workspace, &cfg)?;
     let key = account(&cfg)?;
-    let id = match offer.session.clone() {
-        Some(id) => id,
-        None => st.app.store.create_session("Text-only answer", "user")?,
+    let (id, fresh) = match offer.session.clone() {
+        Some(id) => (id, false),
+        None => (st.app.store.create_session("Text-only answer", "user")?, true),
     };
     let held = {
         let running = st.running.lock().unwrap();
@@ -207,7 +207,11 @@ async fn confirm(State(st): S, peer: Peer, headers: HeaderMap, Json(input): Json
     };
     let result = tokio::spawn(async move {
         let _held = held;
-        complete(&st, id, offer, key).await
+        let done = complete(&st, id.clone(), offer, key).await;
+        if done.is_err() && fresh && st.app.store.load_messages(&id).is_ok_and(|m| m.is_empty()) {
+            st.app.store.delete_session(&id)?;
+        }
+        done
     }).await.map_err(|_| bad("The request was interrupted. Check the answer and Usage. Heron will not retry."))??;
     Ok(Json(result))
 }
@@ -218,32 +222,58 @@ async fn complete(st: &ServerState, id: String, offer: Offer, key: String) -> Re
     let store = &st.app.store;
     crate::permissions::check_workspace(&st.app.workspace, &cfg)?;
     ensure!(account(&cfg)? == key, "{UNAVAILABLE}");
-    let (mut messages, request, hold) = offer.reserve(store, &cfg, &key, &id, &client)?;
+    let (messages, request, hold) = offer.reserve(store, &cfg, &key, &id, &client)?;
     forget(st, &id);
     paid_text::record(store, &request, &id);
-    let response = resumption::send(&client, request).await?;
+    let response = match resumption::send(&client, request).await {
+        Ok(response) => response,
+        Err(e) => {
+            if e.is::<resumption::NotCharged>() {
+                store.with_conn(|db| {
+                    let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+                    hold.resolve(&tx, false)?;
+                    Ok(tx.commit()?)
+                })?;
+                // An answer that stopped early can be continued once the cause is gone.
+                if offer.question.is_none() {
+                    keep(st, offer);
+                }
+            }
+            return Err(e);
+        }
+    };
     paid_text::check_reply_model(store, PROVIDER, &offer.request.model, response["model"].as_str())?;
-    let usage = resumption::usage(&response)?;
+    let (messages, next) = record(store, &id, messages, offer, &hold, &response)?;
+    let paused = response["stop_reason"] != "end_turn";
+    let current = st.app.cfg();
+    let as_asked = account(&current).is_ok_and(|now| now == key)
+        && context(store, &current, Some(&id), &messages)? == context(store, &cfg, Some(&id), &messages)?
+        && history(store, Some(&id)).is_ok_and(|now| now == messages);
+    let available = next.filter(|_| as_asked).and_then(|request| Offer::new(store, &current, Some(id.clone()), &messages, None, request).ok())
+        .map(|offer| keep(st, offer)).is_some();
+    Ok(json!({"session_id":id,"paused":paused,"available":available}))
+}
+
+/// Count what the answer cost and save it. It is paid for, so only a conversation that changed can refuse it.
+fn record(
+    store: &Store, id: &str, mut messages: Vec<Message>, offer: Offer, hold: &Hold, response: &Value,
+) -> Result<(Vec<Message>, Option<Box<Resumption>>)> {
+    let usage = resumption::usage(response)?;
     store.with_conn(|db| {
         let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
         hold.settle(&tx, &usage)?;
         Ok(tx.commit()?)
     })?;
-    let current = st.app.cfg();
-    ensure!(context(store, &current, offer.session.as_deref(), &messages)? == offer.context
-        && account(&current)? == key && transcript(store, Some(&id))? == messages, "{UNAVAILABLE}");
-    let (answer, next) = offer.request.finish(&response)?;
-    store.save_text_answer(&id, &messages, offer.question.as_deref(), &answer.message)?;
+    let (answer, next) = offer.request.finish(response)?;
+    store.save_text_answer(id, &messages, offer.question.as_deref(), &answer.message)
+        .map_err(|e| anyhow!("The answer was paid for but could not be added to this conversation. {e}"))?;
     if let Some(question) = offer.question {
         messages.push(Message::user(question));
     } else {
         messages.pop();
     }
     messages.push(answer.message);
-    let paused = response["stop_reason"] != "end_turn";
-    let available = next.and_then(|request| Offer::new(store, &current, Some(id.clone()), &messages, None, request).ok())
-        .map(|offer| keep(st, offer)).is_some();
-    Ok(json!({"session_id":id,"paused":paused,"available":available}))
+    Ok((messages, next))
 }
 
 pub(super) fn routes() -> Router<Arc<ServerState>> {

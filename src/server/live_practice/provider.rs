@@ -205,9 +205,18 @@ impl Relay {
                 _ = self.stop.changed() => timeout(Duration::from_secs(1), &mut response).await.ok().flatten(),
                 event = &mut response => event,
             };
-            resolve(&event?)
+            Some(match event? {
+                event if event["type"] == "error" => Err(()),
+                event => Ok(resolve(&event)?),
+            })
         }).await.ok().flatten();
-        let (reason, usage) = if let Some(id) = connected {
+        if connected == Some(Err(())) {
+            // The session was refused before it began, so there is nothing to pay.
+            drop(socket);
+            let _ = hold.settle(store, None);
+            return self.decline(if *self.stop.borrow() { STOPPED } else { DENIED });
+        }
+        let (reason, usage) = if let Some(Ok(id)) = connected {
             let mut stream = Stream::opened(id, started);
             let deadline = started + Duration::from_secs(LIMIT);
             let budget_current = || hold.current(store);

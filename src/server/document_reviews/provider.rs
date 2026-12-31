@@ -42,9 +42,15 @@ pub(super) fn prepare(client: &reqwest::Client, key: &str, action: Action<'_>) -
 
 pub(super) async fn send(store: &Store, client: &reqwest::Client, request: reqwest::Request) -> Result<Value> {
     paid_text::record(store, &request, "");
-    let interrupted = || anyhow!("OpenAI could not confirm this review. It remains saved. Heron won’t submit it again.");
-    let mut reply = client.execute(request).await.map_err(|_| interrupted())?;
-    ensure!(reply.status().is_success(), "The review is unavailable or expired. Checking its status won’t submit a new request.");
+    const UNKNOWN: &str = "OpenAI could not confirm this review. It remains saved. Heron won’t submit it again.";
+    let interrupted = || anyhow!(UNKNOWN);
+    let mut reply = if request.method() == reqwest::Method::POST {
+        crate::llm::resumption::send_once(client, request, "OpenAI", UNKNOWN).await?
+    } else {
+        let reply = client.execute(request).await.map_err(|_| interrupted())?;
+        ensure!(reply.status().is_success(), "The review is unavailable or expired. Checking its status won’t submit a new request.");
+        reply
+    };
     let mut data = vec![];
     while let Some(bytes) = reply.chunk().await.map_err(|_| interrupted())? {
         ensure!(data.len() + bytes.len() <= 2 * 1024 * 1024, "{INVALID}");

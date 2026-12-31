@@ -144,10 +144,40 @@ impl Request {
     }
 }
 
+/// The request never reached the provider, or the provider turned it down before doing any work.
+#[derive(Debug)]
+pub(crate) struct NotCharged(String);
+
+impl std::fmt::Display for NotCharged {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for NotCharged {}
+
+/// Send a paid request once. A refusal that is certain to cost nothing comes back as [`NotCharged`].
+pub(crate) async fn send_once(client: &reqwest::Client, request: reqwest::Request, provider: &str, unknown: &str) -> Result<reqwest::Response> {
+    let reply = match client.execute(request).await {
+        Ok(reply) => reply,
+        Err(e) if e.is_connect() || e.is_builder() => {
+            return Err(NotCharged(format!("{provider} could not be reached. Nothing was sent or charged.")).into());
+        }
+        Err(_) => return Err(anyhow!("{unknown}")),
+    };
+    match reply.status().as_u16() {
+        200..=299 => Ok(reply),
+        code @ (400..=405 | 413 | 415 | 422 | 429) => {
+            Err(NotCharged(format!("{provider} declined the request ({code}). Nothing was charged.")).into())
+        }
+        _ => Err(anyhow!("{unknown}")),
+    }
+}
+
 pub(crate) async fn send(client: &reqwest::Client, request: reqwest::Request) -> Result<Value> {
-    let failed = || anyhow!("The Claude request could not be confirmed. Charges may apply. Heron will not retry.");
-    let mut reply = client.execute(request).await.map_err(|_| failed())?;
-    ensure!(reply.status().is_success(), "Claude declined the request. It will not be retried.");
+    const UNKNOWN: &str = "The Claude request could not be confirmed. Charges may apply. Heron will not retry.";
+    let failed = || anyhow!(UNKNOWN);
+    let mut reply = send_once(client, request, "Claude", UNKNOWN).await?;
     let mut data = vec![];
     while let Some(chunk) = reply.chunk().await.map_err(|_| failed())? {
         ensure!(data.len() + chunk.len() <= LIMIT, "Claude returned an oversized reply.");

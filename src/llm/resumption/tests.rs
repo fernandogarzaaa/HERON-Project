@@ -88,3 +88,31 @@ fn a_paid_text_response_needs_input_and_output_counts() {
     raw["usage"] = json!({"input_tokens":0,"cache_read_input_tokens":16,"output_tokens":5});
     assert_eq!(usage(&raw).unwrap().prompt_tokens, 16);
 }
+
+#[tokio::test]
+async fn only_a_request_that_surely_cost_nothing_says_so() {
+    use axum::http::StatusCode;
+    let client = reqwest::Client::builder().no_proxy().timeout(Duration::from_secs(1)).build().unwrap();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let at = format!("http://{}", listener.local_addr().unwrap());
+    let router = axum::Router::new()
+        .route("/slow", axum::routing::post(|| async { tokio::time::sleep(Duration::from_secs(5)).await }))
+        .route("/{code}", axum::routing::post(|axum::extract::Path(code): axum::extract::Path<u16>| async move {
+            (StatusCode::from_u16(code).unwrap(), "no json")
+        }));
+    let server = tokio::spawn(async move { axum::serve(listener, router).await });
+    let free = |path: &str| {
+        let request = client.post(format!("{at}/{path}")).build().unwrap();
+        let client = &client;
+        async move { send(client, request).await.unwrap_err().is::<NotCharged>() }
+    };
+    for code in ["400", "401", "403", "404", "429"] {
+        assert!(free(code).await, "{code}");
+    }
+    for unknown in ["200", "302", "408", "409", "500", "529", "slow"] {
+        assert!(!free(unknown).await, "{unknown}");
+    }
+    server.abort();
+    let _ = server.await;
+    assert!(free("200").await, "no connection");
+}

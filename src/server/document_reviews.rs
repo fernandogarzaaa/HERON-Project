@@ -93,8 +93,7 @@ pub(super) struct Approval {
 }
 
 fn direct(cfg: &Config) -> bool {
-    cfg.llm.account.is_empty() && matches!(cfg.llm.provider.trim(), "" | "http")
-        && cfg.llm.base_url.trim().trim_end_matches('/') == "https://api.openai.com/v1"
+    cfg.llm.account.is_empty() && super::live_practice::direct(cfg)
 }
 
 fn permitted(store: &Store, cfg: &Config, doc: &Document) -> Result<Vec<Window>> {
@@ -217,8 +216,13 @@ async fn submit(State(st): S, peer: Peer, headers: HeaderMap, Json(input): Json<
         let key = account(&cfg)?;
         let (job, request) = claim_request(store, &cfg, &key, &input, &approval, &client)?;
         let Some(request) = request else { return Ok(job.public()) };
-        let Ok(raw) = provider::send(store, &client, request).await else {
-            return Ok(job.public());
+        let raw = match provider::send(store, &client, request).await {
+            Ok(raw) => raw,
+            Err(e) if e.is::<crate::llm::resumption::NotCharged>() => {
+                receipts::withdraw(store, &input.document.id())?;
+                return Err(e);
+            }
+            Err(_) => return Ok(job.public()),
         };
         save(store, job, &raw)
     });
@@ -252,9 +256,28 @@ async fn refresh(State(st): S, Path(id): Path<String>, peer: Peer, headers: Head
     Ok(Json(save(store, job, &raw)?))
 }
 
+pub(super) fn held(store: &Store) -> Result<Vec<i64>> {
+    receipts::held(store)
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Discard {
+    charged: bool,
+}
+
+async fn discard(State(st): S, Path(id): Path<String>, peer: Peer, headers: HeaderMap, Json(answer): Json<Discard>) -> ApiResult {
+    auth::owner_at_the_computer(&st, peer.map(|p| p.0), &headers)?;
+    let store = &st.app.store;
+    load(store, &id)?.ok_or_else(|| bad("The saved review was not found."))?;
+    receipts::discard(store, &id, answer.charged, now_ts())?;
+    Ok(Json(json!({"discarded": true})))
+}
+
 pub(super) fn routes() -> Router<Arc<ServerState>> {
     Router::new()
         .route("/document-reviews", get(list).post(submit))
         .route("/document-reviews/quote", post(quote))
         .route("/document-reviews/{id}/refresh", post(refresh))
+        .route("/document-reviews/{id}/discard", post(discard))
 }
