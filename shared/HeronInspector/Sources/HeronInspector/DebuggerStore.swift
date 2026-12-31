@@ -170,7 +170,6 @@ public final class DebuggerStore {
         didSet { if calibrationInput != oldValue { clearCalibration() } }
     }
 
-    public var toolbarVisible: Bool { true }
     public var hasLoaded: Bool { loadState == .loaded || loadError != nil }
     public var showsEmptyRuns: Bool { loadState == .loaded && tab == .runs && filteredRuns.isEmpty }
     public var showsEmptyEvals: Bool { loadState == .loaded && tab == .evals && filteredEvals.isEmpty }
@@ -219,7 +218,7 @@ public final class DebuggerStore {
             statusFilter = ""
         }
         if let id = selectedRunId, runTicket == run.ticket {
-            if runs.contains(where: { $0.id == id }) { await selectRun(id) }
+            if runs.contains(where: { $0.id == id }) { await refreshRun(id) }
             else { clearRunDetail() }
         }
         guard ticket == lists.ticket else { return }
@@ -238,20 +237,38 @@ public final class DebuggerStore {
         await run.load { try await fetchRun(id) }
     }
 
+    /// Reads the open run again. What is open in it stays, except what was worked out from an earlier recording.
+    private func refreshRun(_ id: String) async {
+        if !runs.contains(where: { $0.id == baselineRunId }) { baselineRunId = "" }
+        let before = selectedRun
+        guard await run.load(retaining: .throughFailure, { try await fetchRun(id) }) != nil,
+              let trace = selectedRun, trace != before else { return }
+        recordingRevision = UUID()
+        clearDerived()
+        guard let open = selectedStepId else { return }
+        if trace.steps.contains(where: { $0.id == open }) {
+            await selectStep(open)
+        } else {
+            step.reset()
+            selectedStepId = nil
+        }
+    }
+
     private func fetchRun(_ id: String) async throws -> DebuggerRunTrace {
         let trace = try DebuggerWire.run(await fetch(.run(id)))
         guard trace.id == id else { throw InspectorError.mismatch }
         return trace
     }
 
-    var recordingRevision: UUID { run.ticket }
+    /// Changes when another recording, or a different one of the same run, is open.
+    private(set) var recordingRevision = UUID()
 
     func regressionRecording(for id: String) async throws -> DebuggerRunTrace {
         guard active, selectedRun?.id == id else { throw CancellationError() }
-        let revision = run.ticket
+        let revision = recordingRevision
         let trace = try await fetchRun(id)
         try Task.checkCancellation()
-        guard active, run.ticket == revision, selectedRun?.id == id else { throw CancellationError() }
+        guard active, recordingRevision == revision, selectedRun?.id == id else { throw CancellationError() }
         return trace
     }
 
@@ -491,15 +508,20 @@ public final class DebuggerStore {
 
     private func clearRunDetail() {
         run.reset()
+        recordingRevision = UUID()
         selectedRunId = nil
         step.reset()
         selectedStepId = nil
+        baselineRunId = ""
+        inspectorPane = .steps
+        clearDerived()
+    }
+
+    private func clearDerived() {
         runReplay.reset()
         comparison.reset()
-        baselineRunId = ""
         snapshotJSON = nil
         otlpJSON = nil
-        inspectorPane = .steps
         if pendingExport?.kind != .calibration { clearExport() }
     }
 
