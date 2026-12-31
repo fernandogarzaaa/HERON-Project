@@ -338,18 +338,6 @@ async fn remove(State(st): S, Path(id): Path<String>) -> std::result::Result<Sta
     Ok(StatusCode::NO_CONTENT)
 }
 
-pub(super) fn phone_routes(st: Arc<ServerState>) -> Router<Arc<ServerState>> {
-    routes().route_layer(middleware::from_fn_with_state(st, phone_access))
-}
-
-async fn phone_access(State(st): S, request: Request, next: Next) -> Response {
-    use axum::http::Method;
-    if !matches!(*request.method(), Method::GET | Method::HEAD) && super::phone_jobs::phone_read_only(&st) {
-        return ApiError(StatusCode::FORBIDDEN, "This phone can only view practices. Use your Mac to make changes.".into()).into_response();
-    }
-    next.run(request).await
-}
-
 pub(super) fn routes() -> Router<Arc<ServerState>> {
     Router::new()
         .route("/practice", get(list).post(start))

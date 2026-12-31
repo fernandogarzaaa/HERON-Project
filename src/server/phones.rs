@@ -332,7 +332,7 @@ fn router(st: Arc<super::ServerState>) -> Router {
         .route("/voice/speak", get(super::voice::voice_speak))
         .merge(super::clones::routes())
         .merge(super::voice::pack_routes())
-        .merge(super::practice::phone_routes(st.clone()))
+        .merge(super::practice::routes())
         .route("/voice/utterance", post(utterance))
         .route("/ring", get(super::owner_call::ringing))
         .route("/ring/{id}", post(super::owner_call::end_at_phone))
@@ -377,7 +377,21 @@ async fn no_web_pages(req: Request, next: Next) -> Response {
     next.run(req).await
 }
 
-/// Let in a phone with a key that is still good, and end its replies the moment it is removed.
+/// What a phone may still send when it may only look: how it is reached, questions and answers to the
+/// assistant, which has the same limit, a no or a yes with their own checks, a rule that only makes
+/// Heron ask more, and two that change nothing.
+const LOOKING: [&str; 15] = [
+    "/phone/push", "/phone/card", "/phone/approve-key", "/phone/answer", "/chat", "/cancel", "/voice/utterance", "/ring/{id}",
+    "/approve", "/approvals/{id}", "/approvals/ask-yes", "/approvals/yes", "/ask-rules", "/files/citation", "/evals/calibrate",
+];
+
+fn only_looks(req: &Request) -> bool {
+    let route = req.extensions().get::<axum::extract::MatchedPath>().map_or("", |p| p.as_str());
+    req.method().is_safe() || LOOKING.iter().any(|path| route.strip_prefix("/api") == Some(path))
+}
+
+/// Let in a phone with a key that is still good, and end its replies the moment it is removed. One that
+/// may only look changes nothing.
 async fn only_paired(State(st): super::S, mut req: Request, next: Next) -> Response {
     // Listening before the key is checked, so a removal in between is not missed.
     let mut gone = st.phones.gone.subscribe();
@@ -386,6 +400,9 @@ async fn only_paired(State(st): super::S, mut req: Request, next: Next) -> Respo
         return super::ApiError(StatusCode::UNAUTHORIZED, "This phone is not paired with this computer. Pair it again from Heron on the Mac.".into()).into_response();
     };
     phones::seen(&st.app.store, &phone);
+    if !only_looks(&req) && super::phone_jobs::phone_read_only(&st) {
+        return super::ApiError(StatusCode::FORBIDDEN, "This phone can only look. Make changes on your Mac.".into()).into_response();
+    }
     let id = phone.id.clone();
     req.extensions_mut().insert(phone);
     let (parts, body) = next.run(req).await.into_parts();
@@ -1667,5 +1684,42 @@ pub(super) mod tests {
         assert!(turned_away.is_err(), "the relay no longer lets it through");
         assert!(["401", "404"].iter().any(|c| refused.lock().unwrap().contains(c)), "{}", refused.lock().unwrap());
         assert!(!mac.st.phones.away.lock().await.is_some(), "with no phone left, this computer leaves the relay");
+    }
+
+    /// Every path of the phone's door, read from the router itself so that a new one is not missed.
+    fn paths(st: &Arc<super::super::ServerState>) -> Vec<String> {
+        let shown = format!("{:?}", router(st.clone()));
+        let mut paths: Vec<String> = shown.split('"').filter(|s| s.starts_with("/api/")).map(|s| s["/api".len()..].to_string()).collect();
+        paths.sort();
+        paths.dedup();
+        assert!(paths.len() > 60 && paths.iter().any(|p| p == "/computer-settings"), "{paths:?}");
+        paths
+    }
+
+    #[tokio::test]
+    async fn a_phone_that_may_only_look_changes_nothing_on_any_route() {
+        let mac = mac(vec![], |_| {}).await;
+        let phone = mac.pair().await;
+        let paths = paths(&mac.st);
+        for path in LOOKING {
+            assert!(paths.iter().any(|p| p == path), "{path} is no route");
+        }
+        mac.st.app.store.set_channel_ceiling(crate::permissions::PHONE_CALL, "readonly").unwrap();
+        let before = mac.st.app.cfg();
+        let mut refused = 0;
+        for path in paths.iter().filter(|p| *p != "/pair" && !LOOKING.contains(&p.as_str())) {
+            let there = path.replace("{id}", "1").replace("{agent}", "heron").replace("{step_id}", "1").replace("{name}", "x");
+            assert!(!there.contains('{'), "{path}");
+            for method in ["POST", "PUT", "PATCH", "DELETE"] {
+                let status = phone.send(method, &there, json!({"conversations_expire_after_days": 7, "name": "Other"})).await.status();
+                assert!(matches!(status, StatusCode::FORBIDDEN | StatusCode::METHOD_NOT_ALLOWED), "{method} {path}: {status}");
+                refused += usize::from(status == StatusCode::FORBIDDEN);
+            }
+        }
+        assert!(refused > 30, "{refused}");
+        assert_eq!(mac.st.app.cfg().agent.name, before.agent.name);
+        assert_eq!(phone.send("GET", "/computer-settings", Value::Null).await.status(), 200);
+        mac.st.app.store.set_channel_ceiling(crate::permissions::PHONE_CALL, "ask").unwrap();
+        assert_ne!(phone.send("POST", "/computer-settings", json!({})).await.status(), StatusCode::FORBIDDEN);
     }
 }

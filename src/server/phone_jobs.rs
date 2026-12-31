@@ -67,13 +67,6 @@ pub(super) fn phone_read_only(st: &super::ServerState) -> bool {
     st.app.channel_policy(crate::permissions::PHONE_CALL).mode() == Mode::ReadOnly
 }
 
-fn require_phone_changes(st: &super::ServerState) -> Result<(), super::ApiError> {
-    if phone_read_only(st) {
-        return Err(super::ApiError(StatusCode::FORBIDDEN, "This phone can only view these settings. Make changes on your Mac.".into()));
-    }
-    Ok(())
-}
-
 pub(super) async fn list_jobs(State(st): super::S) -> super::ApiResult {
     let store = &st.app.store;
     let running = store.running_jobs()?;
@@ -119,7 +112,6 @@ pub(super) struct Switch {
 
 /// Pause a job, or go on with one that a phone paused.
 pub(super) async fn switch_job(State(st): super::S, axum::Extension(phone): axum::Extension<Phone>, Path(id): Path<i64>, Json(b): Json<Switch>) -> super::ApiResult {
-    require_phone_changes(&st)?;
     let store = &st.app.store;
     let job = store.get_schedule(id).ok_or_else(no_job)?;
     if job.enabled != b.on {
@@ -211,7 +203,6 @@ pub(super) struct Hours {
 }
 
 pub(super) async fn set_quiet_hours(State(st): super::S, axum::Extension(phone): axum::Extension<Phone>, Json(b): Json<Hours>) -> super::ApiResult {
-    require_phone_changes(&st)?;
     let text = match (&b.from, &b.to) {
         (None, None) => String::new(),
         (Some(from), Some(to)) => {
