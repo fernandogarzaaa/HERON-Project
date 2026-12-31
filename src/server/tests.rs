@@ -7749,6 +7749,20 @@ use super::voice::MAX_SPEAK_CHARS;
         assert_eq!(h.send("POST", "/sessions", json!({"project_id": 999})).await.status, 404);
         h.app.store.update_project(project, "Garden", "", true).unwrap();
         assert_eq!(h.send("POST", "/sessions", json!({"project_id": project})).await.status, 409);
+    #[tokio::test]
+    async fn two_forgotten_memories_can_both_be_brought_back() {
+        let h = harness(scripted(vec![]), true, |_| {}).await;
+        let ids = ["The bike is blue", "The car is red"].map(|text| h.app.store.insert_memory("fact", text, "", 0.5, "user", None, true, "").unwrap());
+        for id in ids {
+            h.json("DELETE", &format!("/memories/{id}"), Value::Null).await;
+        }
+        for id in ids {
+            assert_eq!(h.send("POST", &format!("/memories/{id}/restore"), Value::Null).await.status, 200);
+            assert_eq!(h.send("POST", &format!("/memories/{id}/restore"), Value::Null).await.status, 404);
+        }
+        assert_eq!(ids.map(|id| h.app.store.get_memory(id).unwrap().unwrap().content), ["The bike is blue", "The car is red"]);
+    }
+
         assert_eq!(count(), before);
         let plain = h.json("POST", "/sessions", json!({"project_id": null})).await["id"].as_str().unwrap().to_string();
         assert_eq!(h.app.store.session_project(&plain).unwrap(), None);

@@ -93,28 +93,32 @@ fn offer_undo(st: Arc<super::ServerState>, id: i64, gone: Option<crate::store::F
     let deleted = gone.is_some();
     if let Some(gone) = gone {
         let until = tokio::time::Instant::now() + UNDO_FOR;
-        *st.forgotten.lock().unwrap() = Some((id, gone, until));
+        let mut kept = st.forgotten.lock().unwrap();
+        // An id can be used again, so only its last memory is kept.
+        kept.retain(|(old, ..)| *old != id);
+        kept.push((id, gone, until));
+        drop(kept);
         memory_changed(&st);
         tokio::spawn(async move {
             tokio::time::sleep_until(until).await;
-            st.forgotten.lock().unwrap().take_if(|(.., end)| *end <= until);
+            st.forgotten.lock().unwrap().retain(|(.., end)| *end > until);
         });
     }
     Ok(Json(json!({"deleted": deleted})))
 }
 
-/// How long the last deleted memory can be put back. Only in the process, never on disk.
+/// How long a deleted memory can be put back. Only in the process, never on disk.
 pub(super) const UNDO_FOR: std::time::Duration = std::time::Duration::from_secs(if cfg!(test) { 2 } else { 60 });
 
-/// Undo the last delete: the same memory comes back, with its dates, uses, standing and earlier wordings.
+/// Undo a delete: the same memory comes back, with its dates, uses, standing and earlier wordings.
 pub(super) async fn restore_memory(State(st): super::S, Path(id): Path<i64>) -> super::ApiResult {
     let mut kept = st.forgotten.lock().unwrap();
     let gone = || super::ApiError(StatusCode::NOT_FOUND, "That memory can no longer be brought back.".into());
-    let (_, memory, _) = kept.as_ref().filter(|(last, ..)| *last == id).ok_or_else(gone)?;
-    if !st.app.store.restore_memory(memory)? {
+    let at = kept.iter().position(|(old, ..)| *old == id).ok_or_else(gone)?;
+    if !st.app.store.restore_memory(&kept[at].1)? {
         return Err(gone());
     }
-    *kept = None;
+    kept.remove(at);
     drop(kept);
     memory_changed(&st);
     Ok(Json(json!({"id": id})))
