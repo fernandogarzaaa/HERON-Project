@@ -25,7 +25,8 @@ struct CallView: View {
                     .transition(still ? .opacity : .asymmetric(insertion: .move(edge: .trailing).combined(with: .opacity), removal: .opacity))
                     .padding(.bottom, 14)
             }
-            words.padding(.bottom, 16)
+            // What is said gets its lines before the empty space above takes any, so large text wraps and is not cut.
+            words.padding(.bottom, 16).layoutPriority(1)
             if needs > 0 {
                 Button { answer() } label: { Label("\(call.name) needs your answer", systemImage: "exclamationmark") }
                     .fontWeight(.bold).padding(.horizontal, 18).frame(minHeight: 46)
