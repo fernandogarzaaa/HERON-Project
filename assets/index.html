@@ -655,6 +655,7 @@ td,.meta,.note,#hint,.usage{font-variant-numeric:tabular-nums}
 .o-note{position:absolute;left:0;right:0;top:45%;margin:0;padding:0 24px;text-align:center;color:var(--muted)}
 .o-note:empty{display:none}
 #o-edit{position:absolute;top:12px;right:14px;z-index:1}
+#o-saved{position:absolute;top:12px;left:14px;max-width:60%;margin:0;z-index:1}
 #o-bar{position:absolute;left:14px;right:14px;bottom:14px;max-width:460px;margin:0 auto;z-index:1}
 #o-decor .row{align-items:center}
 #o-side,#o-decor{width:340px;flex:none;overflow:auto;border-left:1px solid var(--line);background:var(--surface);padding:16px 18px 28px}
@@ -885,7 +886,7 @@ td,.meta,.note,#hint,.usage{font-variant-numeric:tabular-nums}
     </form>
   </div></section>
   <section class="view" id="v-office" hidden>
-    <div id="o-room"><p class="o-note" id="o-note" role="status"></p><button class="btn quiet" id="o-edit" aria-expanded="false" aria-controls="o-decor" hidden>Change the room</button><div id="o-bar"></div></div>
+    <div id="o-room"><p class="o-note" id="o-note" role="status"></p><button class="btn quiet" id="o-edit" aria-expanded="false" aria-controls="o-decor" hidden>Change the room</button><p class="note" id="o-saved" role="alert"></p><div id="o-bar"></div></div>
     <aside id="o-side" aria-label="The chosen agent" hidden>
       <div class="row"><h2><span id="o-name"></span><small id="o-title"></small></h2><button class="btn quiet" id="o-close">Close</button></div>
       <p class="why" id="o-doing"></p>
@@ -902,7 +903,7 @@ td,.meta,.note,#hint,.usage{font-variant-numeric:tabular-nums}
     </aside>
     <aside id="o-decor" aria-label="Change the room" hidden>
       <div class="row"><h2>Your office</h2><button class="btn quiet" id="o-decorated">Done</button></div>
-      <p class="note" id="o-saved" role="alert"></p><div id="o-panel"></div>
+      <div id="o-panel"></div>
     </aside>
   </section>
 
@@ -5040,7 +5041,7 @@ async function loadScene() {
 }
 async function loadOffice() {
   if (office || oLoading) return; const mine = oLoading = {}; const note = $('#o-note'); note.textContent = 'Opening the office…';
-  try { const [room] = await Promise.all([api('/office/room'), loadScene()]); if (oLoading !== mine) return; office = HeronOffice.mount($('#o-room'), { onPick: pickAgent, plan: HeronRoom.clean(room.plan) }); $('#o-edit').hidden = false; note.textContent = ''; }
+  try { const [room] = await Promise.all([api('/office/room'), loadScene()]); if (oLoading !== mine) return; office = HeronOffice.mount($('#o-room'), { onPick: pickAgent, plan: oPlan || HeronRoom.clean(room.plan) }); $('#o-edit').hidden = false; note.textContent = ''; }
   catch (e) { if (oLoading === mine) note.textContent = /WebGL/i.test(e.message) ? 'This browser cannot draw in 3D, so the office stays closed. Everything else works as usual.' : e.message; return; }
   finally { if (oLoading === mine) oLoading = null; }
   await refreshOffice(); listenOffice();
@@ -5148,24 +5149,40 @@ $('#o-say').onsubmit = async e => {
   if (mine === oAsk) tryState(false);
 };
 $('#o-words').onkeydown = e => { if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) { e.preventDefault(); $('#o-say').requestSubmit(); } };
-$('#o-keep').onclick = () => { const look = oTry.look; oTry = null; $('#o-note2').textContent = 'Saved.'; tryState(false); wearLook(look); };
+$('#o-keep').onclick = () => wearLook(oTry.look, true);
+// The saves under way, by agent: `was` is the look Heron last confirmed.
+const oWears = new Map();
 $('#o-undo').onclick = untry;
-function wearLook(look) {
-  const a = oAgent(); if (!a) return; if (oTry || $('#o-make').disabled) { oAsk++; oTry = null; $('#o-note2').textContent = ''; tryState(false); } if (look) { a.look = look; oTurn.set(look); drawOffice(); } $('#o-err').textContent = '';
+function wearLook(look, told) {
+  const a = oAgent(); if (!a) return; const mine = { was: oWears.get(a.id)?.was ?? (oTry?.id === a.id ? oTry.was : a.look) }, current = () => oWears.get(a.id) === mine; oWears.set(a.id, mine); if (oTry || $('#o-make').disabled) { oAsk++; oTry = null; $('#o-note2').textContent = ''; tryState(false); } if (look) { a.look = look; oTurn.set(look); drawOffice(); } $('#o-err').textContent = ''; $('#o-note2').textContent = told ? 'Saving…' : '';
   // One save at a time, in order, so the last choice is the one that stays.
-  oSave = (oSave || Promise.resolve()).then(() => api('/looks/' + encodeURIComponent(a.id), { method: 'POST', body: { look } })).then(r => { if (!look || (JSON.stringify(a.look) === JSON.stringify(look) && JSON.stringify(r.look) !== JSON.stringify(look))) { a.look = r.look; if (oPicked === a.id) { oEdit.set(r.look); oTurn.set(r.look); } drawOffice(); } loadLooks(); }, e => { if (oPicked === a.id) $('#o-err').textContent = 'The look was not saved. ' + e.message; });
+  oSave = (oSave || Promise.resolve()).then(() => api('/looks/' + encodeURIComponent(a.id), { method: 'POST', body: { look } })).then(r => { (oWears.get(a.id) || mine).was = r.look; if (current()) { oWears.delete(a.id); if (told && oPicked === a.id) $('#o-note2').textContent = 'Saved.'; } if (!look || (JSON.stringify(a.look) === JSON.stringify(look) && JSON.stringify(r.look) !== JSON.stringify(look))) { a.look = r.look; if (oPicked === a.id) { oEdit.set(r.look); oTurn.set(r.look); } drawOffice(); } loadLooks(); }, e => {
+    if (!current()) return;
+    oWears.delete(a.id); const now = oData.agents.find(x => x.id === a.id);
+    if (oPicked !== a.id) { if (now && look) { now.look = mine.was; drawOffice(); } return; }
+    // Back to trying it on: "Keep it" saves it again, "Undo" puts the last saved look back.
+    if (look) { oTry = { id: a.id, was: mine.was, look }; tryState($('#o-make').disabled); }
+    $('#o-note2').textContent = ''; $('#o-err').textContent = 'The look was not saved. ' + e.message;
+  });
 }
 $('#o-manner').onchange = async e => { const a = oAgent(); if (!a) return; $('#o-err').textContent = ''; try { a.manner = (await api('/office/manner/' + encodeURIComponent(a.id), { method: 'POST', body: { manner: e.target.value } })).manner; } catch (er) { e.target.value = a.manner; $('#o-err').textContent = 'That was not saved. ' + er.message; } };
 // ----- changing the room -----
 let oDecor = null, oPlan = null, oKeep = null, oRows = 0;
 function decorate(on) {
-  if (on === !!oDecor) return; $('#o-decor').hidden = !on; $('#o-edit').hidden = on; $('#o-edit').setAttribute('aria-expanded', on); $('#o-saved').textContent = '';
+  if (on === !!oDecor) return; $('#o-decor').hidden = !on; $('#o-edit').hidden = on; $('#o-edit').setAttribute('aria-expanded', on);
   if (!on) { oDecor.destroy(); oDecor = null; keepRoom(); return; } pickAgent(null); if (oTalk) { endTalk(); drawOffice(); }
   oDecor = HeronOffice.decorator($('#o-panel'), $('#o-bar'), office, { onChange: plan => { oPlan = plan; clearTimeout(oKeep); oKeep = setTimeout(keepRoom, 600); }, describe: async (words, plan) => { try { return await api('/office/room/describe', { method: 'POST', body: { words, plan } }); } catch (e) { throw new Error('That did not work. ' + e.message); } },
     examples: 'e.g. Blue walls and a red sofa', tip: 'Or click it in the room and drag it. Arrow keys move it, R turns it, Delete takes it out.' });
 }
 // One save at a time, in order, so the last room is the one that stays.
-function keepRoom() { clearTimeout(oKeep); if (!oPlan) return; const plan = HeronRoom.brief(oPlan); oPlan = null; oSave = (oSave || Promise.resolve()).then(() => api('/office/room', { method: 'POST', body: { plan } })).then(() => { $('#o-saved').textContent = ''; }, e => { $('#o-saved').textContent = 'Your office was not saved. ' + e.message; }); }
+function keepRoom() { clearTimeout(oKeep); if (!oPlan) return; const kept = oPlan, plan = HeronRoom.brief(kept); oPlan = null;
+  oSave = (oSave || Promise.resolve()).then(() => api('/office/room', { method: 'POST', body: { plan } })).then(() => { $('#o-saved').textContent = ''; }, e => {
+    // A newer change replaces this one. Otherwise it waits here until it can be saved.
+    oPlan ??= kept;
+    const again = el('button', 'link', 'Try again'); again.onclick = keepRoom;
+    $('#o-saved').replaceChildren(`Your office was not saved. ${e.message} `, again);
+  });
+}
 addEventListener('pagehide', keepRoom);
 $('#o-edit').onclick = () => { decorate(true); $('#o-decorated').focus(); };
 $('#o-decorated').onclick = () => { decorate(false); $('#o-edit').focus(); };

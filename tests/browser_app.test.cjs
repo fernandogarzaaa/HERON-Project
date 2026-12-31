@@ -3866,3 +3866,61 @@ test('the office keeps drawing when the chosen guest no longer has a desk', () =
   assert.equal(frames, 2);
   office.destroy();
 });
+
+async function openOffice(routes) {
+  let changed, choose;
+  const parts = () => ({ set() {}, destroy() {}, refresh() {} });
+  const HeronOffice = {
+    ready: Promise.resolve(), editor: parts, preview: parts, shuffle: () => ({ body: 'owl' }),
+    mount: (host, { onPick }) => ((choose = onPick), { layout: { rows: 2 }, update() {}, select() {}, destroy() {}, cheer() {}, ready: () => false }),
+    decorator: (host, bar, office, { onChange }) => { changed = onChange; return parts(); },
+  };
+  const app = await openApp(Object.assign(routes, {
+    'GET /office/room': { plan: null }, 'GET /looks': { looks: {} },
+    'GET /office': { agents: [{ id: 'pip', name: 'Pip', state: 'idle', saved: true, look: { body: 'fox' } }], board: null },
+  }), { HeronOffice, HeronRoom: { clean: p => p, brief: p => p } });
+  await app.show('office');
+  await settle();
+  return { ...app, choose, move: plan => changed(plan) };
+}
+
+test('an office that was not saved says so after Done and can be saved again', async () => {
+  const routes = { 'POST /office/room': { error: 'Disk full' } };
+  const { get, move, sent } = await openOffice(routes);
+  get('o-edit').onclick();
+  move({ chair: 1 });
+  get('o-decorated').onclick();
+  await settle();
+  assert.match(get('o-saved').textContent, /not saved.*Disk full/);
+  assert.match(html, /<div id="o-room">[^\n]*id="o-saved"/);
+  get('o-edit').onclick();
+  assert.match(get('o-saved').textContent, /not saved/);
+  routes['POST /office/room'] = {};
+  get('o-saved').button('Try again').onclick();
+  await settle();
+  assert.deepEqual(sent('POST /office/room'), [{ plan: { chair: 1 } }, { plan: { chair: 1 } }]);
+  assert.equal(get('o-saved').textContent, '');
+});
+
+test('a look is called saved only once it is, and a refused one can be kept again or undone', async () => {
+  const wanted = { body: 'owl' };
+  const routes = { 'POST /looks/pip/describe': { look: wanted }, 'POST /looks/pip': { error: 'Disk full' } };
+  const { get, sent, choose } = await openOffice(routes);
+  choose('pip');
+  get('o-words').value = 'An owl';
+  await get('o-say').onsubmit(submit);
+  assert.equal(get('o-keep').hidden, false);
+  get('o-keep').onclick();
+  assert.doesNotMatch(get('o-note2').textContent, /Saved/);
+  await settle();
+  assert.match(get('o-err').textContent, /not saved.*Disk full/);
+  assert.equal(get('o-note2').textContent, '');
+  assert.equal(get('o-keep').hidden || get('o-undo').hidden, false);
+  routes['POST /looks/pip'] = { look: wanted };
+  get('o-keep').onclick();
+  await settle();
+  assert.deepEqual(sent('POST /looks/pip'), [{ look: wanted }, { look: wanted }]);
+  assert.equal(get('o-note2').textContent, 'Saved.');
+  assert.equal(get('o-err').textContent, '');
+  assert.equal(get('o-keep').hidden, true);
+});
