@@ -52,6 +52,26 @@ final class LakePageTests: XCTestCase {
         XCTAssertFalse(world.heronBlocks)
     }
 
+    func testACallShowsEveryFaceAtTheSameHeightAboveTheCard() {
+        let world = LakeWorld(heron: AgentLook(), sky: .day), size = CGSize(width: 440, height: 956), team = ["a", "b", "c"]
+        world.fit(size)
+        world.show(sky: .day, place: HeronPlace(), heron: AgentLook(), mood: .idle, bots: team.map { LakeBot(id: $0, look: AgentLook(), mood: .idle) })
+        for still in [false, true] {
+            world.still = still
+            let faces = team.map { id -> CGFloat in
+                world.lookAtAll()
+                for _ in 0..<180 { world.step(1 / 60) }
+                world.face(id, free: size.height * 0.8)
+                for _ in 0..<240 { world.step(1 / 60) }
+                return world.spot(id, up: 1.1).y / size.height
+            }
+            for (id, face) in zip(team, faces) {
+                XCTAssertEqual(face, faces[2], accuracy: 0.03, "\(id), still: \(still)")
+                XCTAssertLessThan(face, 0.5, "\(id) is behind the card")
+            }
+        }
+    }
+
     func testDryGroundCancelsTheLeapAndDelayedRipplesAcrossAReturnToWater() {
         let world = LakeWorld(heron: AgentLook(), sky: .day)
         world.fit(CGSize(width: 390, height: 844))

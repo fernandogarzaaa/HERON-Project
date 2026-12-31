@@ -98,6 +98,8 @@ final class LakeWorld {
     private var aim = Aim() { didSet { isStale = true } }
     private var now = Aim()
     private var nowFree: Float = 0
+    /// How much higher the camera should fly where it is, and does.
+    private var passing: Float = 0, over: Float = 0
     /// How fast each number of the camera changes, in the order of `moveCamera`.
     private var speed = SIMD8<Float>.zero
     let pace = Pace()
@@ -549,7 +551,7 @@ final class LakeWorld {
         let tall = max(now.tall * h / free, now.wide * h / w)
         let far = tall / 2 / tan(LakeLens.half), y = now.y - (h - free) / 2 / h * tall
         let level = cos(LakeLens.lift) * far
-        let over = clearance(x: now.x + sin(now.turn) * level, y: y + sin(LakeLens.lift) * far, z: now.z + cos(now.turn) * level)
+        passing = clearance(x: now.x + sin(now.turn) * level, y: y + sin(LakeLens.lift) * far, z: now.z + cos(now.turn) * level)
         let target = SIMD3<Float>(now.x, y + over, now.z)
         eye = target + SIMD3<Float>(sin(now.turn) * level, sin(LakeLens.lift) * far, cos(now.turn) * level)
         forward = simd_normalize(target - eye)
@@ -560,7 +562,7 @@ final class LakeWorld {
     }
 
     /// How much higher the camera flies on its way past Heron, who stands between it and the far lily pads. It keeps its angle,
-    /// so the painted hills stay where they are. Nothing at any place where the camera rests.
+    /// so the painted hills stay where they are.
     private func clearance(x: Float, y: Float, z: Float) -> Float {
         let ahead = z > 0 ? simd_smoothstep(3.6, 1.4, z) : simd_smoothstep(-1.1, -0.3, z)
         return max(0, 3.1 - y) * ahead * simd_smoothstep(1.9, 1.1, abs(x))
@@ -696,6 +698,9 @@ final class LakeWorld {
         off[5] /= max(1, whole)
         let moves = (off * off).sum() > 0.0001
         if pace.isMoving != moves { pace.isMoving = moves }
+        // Only on the way. Where the camera rests, it looks straight at whoever it is about.
+        let left = simd_distance(SIMD2(now.x, now.z), SIMD2(aim.x, aim.z))
+        over = still ? 0 : over + (passing * simd_smoothstep(0, 1.5, left) - over) * toward(9, dt)
         point()
         let seen: CGFloat = heronBlocks ? 0 : 1, shown = heron.root.opacity
         if shown != seen { heron.root.opacity = abs(seen - shown) < 0.01 ? seen : shown + (seen - shown) * CGFloat(toward(9, dt)) }
