@@ -73,9 +73,7 @@ struct SharedTrialView: View {
                     return
                 }
                 window = next
-                let check = started.advanced(by: .seconds(15))
-                guard check < next.hideAt else { return }
-                do { try await ContinuousClock().sleep(until: check) } catch { return }
+                do { try await ContinuousClock().sleep(until: min(started.advanced(by: .seconds(15)), next.hideAt)) } catch { return }
             }
         }
         .task(id: window?.hideAt) {
