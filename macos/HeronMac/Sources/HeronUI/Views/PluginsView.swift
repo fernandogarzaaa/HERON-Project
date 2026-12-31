@@ -183,7 +183,10 @@ private struct PluginTile: View {
 
 /// The page's one sheet.
 struct PluginsSheet: View {
+    private enum Focus { case close }
+
     let store: PluginsStore
+    @FocusState private var focus: Focus?
     @Environment(\.heronTheme) private var theme
 
     var body: some View {
@@ -201,11 +204,19 @@ struct PluginsSheet: View {
                 if store.isWorking { ProgressView().controlSize(.small).accessibilityLabel("Working") }
                 Spacer()
                 Button("Close") { store.close() }.buttonStyle(HButtonStyle(.secondary)).keyboardShortcut(.cancelAction)
+                    .focused($focus, equals: .close)
             }
             .padding(Spacing.s4)
         }
         .frame(width: 620, height: 640, alignment: .topLeading)
         .background(theme.surface)
+        .onChange(of: startsOnClose, initial: true) { _, starts in if starts { focus = .close } }
+    }
+
+    /// An app's page can ask the owner to accept something, so the keyboard does not start on it.
+    private var startsOnClose: Bool {
+        if case .app = store.step { return true }
+        return false
     }
 
     @ViewBuilder private var content: some View {
@@ -419,7 +430,8 @@ private struct AppStep: View {
                 }
                 Button("Accept these tools") { Task { await store.acceptTools(app.id, pin: detail.pin) } }
                     .buttonStyle(HButtonStyle(.secondary)).disabled(store.isWorking || app.state != "connected")
-                    .focusable(false)
+                    // Another list of tools is another button, so the focus does not stay on it.
+                    .id(detail.pin)
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -650,7 +662,6 @@ private struct ReportMonthForm: View {
                     Button("Decline") { Task { await store.advance(app.id, item, .decline) } }
                     if let value = LookupMonth.value(year: year, month: month) {
                         Button("Send \(value)") { Task { await store.advance(app.id, item, .month(value)) } }
-                            .focusable(false)
                     }
                 }
                 .buttonStyle(HButtonStyle(.secondary))
