@@ -57,7 +57,7 @@ jobs:
       - name: The list above names every changed production file
         run: |
           git ls-files --error-unmatch $MUTANT_FILES > /dev/null
-          git diff --name-only --diff-filter=d origin/codex/heron-audit-performance...HEAD -- 'src/*.rs' ':!src/invariants' ':!src/bug_props' | sort > changed.txt
+          git diff --name-only --diff-filter=d origin/codex/heron-audit-performance...HEAD -- 'src/*.rs' ':!src/invariants' ':!src/bug_props' ':!src/**/tests/**' ':!src/**/*tests.rs' | sort > changed.txt
           printf '%s\n' $MUTANT_FILES | sort | comm -23 changed.txt - > not-listed.txt
           [ ! -s not-listed.txt ] || { echo "Changed, but not in MUTANT_FILES:"; cat not-listed.txt; exit 1; }
       - name: Changed lines in the feature's production files

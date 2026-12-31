@@ -128,10 +128,8 @@ jobs:
   macos:
     needs: [source, mac-files]
     runs-on: macos-latest
-    # To keep the key behind a protected environment: create one named `release` with required reviewers and
-    # a rule for v* tags, move SPARKLE_ED_PRIVATE_KEY into it, and then uncomment the next line. Not before:
-    # GitHub makes a missing environment by itself, without any protection.
-    # environment: release
+    # The key is in this environment, which only v* tags may use.
+    environment: release
     outputs:
       # Sparkle (docs/designs/sparkle-updater.md).
       sparkle_signature: ${{ steps.sparkle.outputs.signature }}

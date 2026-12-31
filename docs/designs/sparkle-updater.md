@@ -87,7 +87,7 @@ This section is deliberately plain about what ad-hoc signing does and doesn't gi
 3. **Add the private key as a repository secret, and back it up.**
    ```bash
    ./bin/generate_keys -x sparkle-private-key.txt
-   gh secret set SPARKLE_ED_PRIVATE_KEY --repo fernandogarzaaa/HERON-Project < sparkle-private-key.txt
+   gh secret set SPARKLE_ED_PRIVATE_KEY --env release --repo fernandogarzaaa/HERON-Project < sparkle-private-key.txt
    ```
    You can also paste the file's contents into Settings › Secrets and variables › Actions › New repository secret. Keep a copy in a password manager, then delete `sparkle-private-key.txt`. Without a Developer ID a lost key can't be rotated (see above). To restore it on another Mac, use `./bin/generate_keys -f sparkle-private-key.txt`.
 4. **Install the first Sparkle build by hand, once.** Builds made before this PR have no updater, and builds made before step 2 have none either. The first release tagged after steps 1 to 3 is the one to download. Get its `Heron-macos-universal.dmg`, drag Heron into /Applications (replacing the old one), and open it once past Gatekeeper as described above. From then on, the app checks daily and Heron › Check for Updates… checks now.
