@@ -158,9 +158,21 @@ async fn send(st: Arc<super::ServerState>, web: PushClient, relay: url::Url, pho
     if let Some(c) = collapse(&note, &to.key) {
         body["collapse"] = json!(c);
     }
+    let calls = st.phones.calls.lock().unwrap_or_else(|e| e.into_inner()).entry(phone.id.clone()).or_default().clone();
     let mut waits = RETRIES.iter();
+    let mut tried = false;
     let sent = loop {
-        match (post(&web, &relay, &body).await, waits.next()) {
+        let turn = if note.ring.is_empty() { None } else { Some(calls.lock().await) };
+        if note.kind == "call" && st.app.ringing()["id"] != note.ring.as_str() {
+            if tried {
+                break Sent::Yes;
+            }
+            return;
+        }
+        tried = true;
+        let answer = post(&web, &relay, &body).await;
+        drop(turn);
+        match (answer, waits.next()) {
             (Sent::Later(_), Some(wait)) if note.until == 0 || crate::util::now_ts() + (wait.as_secs() as i64) < note.until => tokio::time::sleep(*wait).await,
             (sent, _) => break sent,
         }
