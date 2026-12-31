@@ -15,7 +15,7 @@ impl Pages {
         {
             bail!("The app did not return a complete list for one account.");
         }
-        if let Some(next) = page.get("nextCursor") {
+        if let Some(next) = page.get("nextCursor").filter(|next| !next.is_null()) {
             let cursor = next.as_str().filter(|s| s.len() <= 4096)
                 .ok_or_else(|| anyhow!("The app returned an invalid tool list cursor."))?;
             if !self.cursors.insert(cursor.to_owned()) {
@@ -165,5 +165,17 @@ impl ToolNote {
             changes.push("The service or its tool list changed.".into());
         }
         changes
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_empty_cursor_ends_the_list() {
+        let mut pages = Pages::default();
+        pages.receive(&serde_json::json!({"tools": [], "nextCursor": null}), 1).unwrap();
+        assert!(pages.receive(&serde_json::json!({"tools": [], "nextCursor": 7}), 1).is_err());
     }
 }
