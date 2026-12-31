@@ -296,6 +296,8 @@ public final class CoreAudioCallDetector: CallDetecting, @unchecked Sendable {
 public protocol DeskCapture: Sendable {
     /// Opens the microphone. `onPhrase` gets each final phrase, on any thread. Throws when it can't listen.
     func start(onPhrase: @escaping @Sendable (HeardPhrase) -> Void) throws
+    /// The same, and `onProblem` says why it can't go on listening.
+    func start(onPhrase: @escaping @Sendable (HeardPhrase) -> Void, onProblem: @escaping @Sendable (String) -> Void) throws
     /// Closes the microphone. Phrases that were still being recognized are dropped.
     func stop()
     /// The Mac's microphones changed (a headset came or went), so the open one should be closed and chosen again.
@@ -304,6 +306,7 @@ public protocol DeskCapture: Sendable {
 
 public extension DeskCapture {
     var needsReopening: Bool { false }
+    func start(onPhrase: @escaping @Sendable (HeardPhrase) -> Void, onProblem: @escaping @Sendable (String) -> Void) throws { try start(onPhrase: onPhrase) }
 }
 
 /// Why hands-free listening could not start, in words for Settings.
@@ -379,6 +382,9 @@ public final class DeskListener {
     @ObservationIgnored private var talkOpen = false
     @ObservationIgnored private var inCall = false
     @ObservationIgnored private var unavailable: String?
+    /// Why listening ended by itself, until it is tried again at `retryAtMs`.
+    @ObservationIgnored private var trouble: (reason: String, retryAtMs: Int64)?
+    private static let retryAfterMs: Int64 = 30_000
     /// Bumped each time the microphone closes, so a phrase that was on its way is dropped.
     @ObservationIgnored private var generation = 0
     /// Host time the last phrase ended: the earliest the next one can have started.
@@ -398,6 +404,7 @@ public final class DeskListener {
     /// Agent Link is on: listen whenever someone is at the desk and nothing blocks it.
     public func start() {
         wanted = true
+        trouble = nil
         unavailable = calls.unavailableReason
         inCall = unavailable == nil && calls.callInProgress()
         reconcile()
@@ -487,6 +494,13 @@ public final class DeskListener {
             state = .listening
             return
         }
+        if let trouble {
+            if clock() < trouble.retryAtMs {
+                state = .unavailable(trouble.reason)
+                return
+            }
+            self.trouble = nil
+        }
         // A call can start between two ticks: look again before the microphone opens.
         inCall = calls.callInProgress()
         if inCall {
@@ -502,9 +516,11 @@ public final class DeskListener {
         generation += 1
         let gen = generation
         do {
-            try capture.start { [weak self] phrase in
+            try capture.start(onPhrase: { [weak self] phrase in
                 Task { @MainActor in self?.heard(phrase, generation: gen) }
-            }
+            }, onProblem: { [weak self] reason in
+                Task { @MainActor in self?.lost(reason, generation: gen) }
+            })
             isCapturing = true
             heardUntilMs = now
             state = .listening
@@ -513,6 +529,13 @@ public final class DeskListener {
         } catch {
             state = .unavailable(error.localizedDescription)
         }
+    }
+
+    /// The microphone is open, but nothing can be made of what it hears: close it, say why, and try again later.
+    private func lost(_ reason: String, generation gen: Int) {
+        guard isCapturing, gen == generation else { return }
+        trouble = (reason, clock() + Self.retryAfterMs)
+        rest(.unavailable(reason))
     }
 
     // MARK: Phrases
@@ -597,10 +620,16 @@ public final class SystemDeskCapture: DeskCapture, @unchecked Sendable {
     private var framePosition: AVAudioFramePosition = 0
     private var requestStartMs: Int64 = 0
     private var onPhrase: (@Sendable (HeardPhrase) -> Void)?
+    private var onProblem: (@Sendable (String) -> Void)?
+    /// Recognitions in a row that failed. A single one is a cough or a passing hiccup.
+    private var failures = 0
+    private static let maxFailures = 5
 
     public init(shared: SharedAudioEngine) { self.shared = shared }
 
-    public func start(onPhrase: @escaping @Sendable (HeardPhrase) -> Void) throws {
+    public func start(onPhrase: @escaping @Sendable (HeardPhrase) -> Void) throws { try start(onPhrase: onPhrase, onProblem: { _ in }) }
+
+    public func start(onPhrase: @escaping @Sendable (HeardPhrase) -> Void, onProblem: @escaping @Sendable (String) -> Void) throws {
         guard AVCaptureDevice.authorizationStatus(for: .audio) == .authorized else {
             throw DeskCaptureError("Heron can't use the microphone. Turn it on in System Settings.")
         }
@@ -617,6 +646,8 @@ public final class SystemDeskCapture: DeskCapture, @unchecked Sendable {
         queue.sync {
             self.recognizer = recognizer
             self.onPhrase = onPhrase
+            self.onProblem = onProblem
+            self.failures = 0
             self.gate.reset()
             self.preroll = []
             self.prerollFrames = 0
@@ -655,6 +686,7 @@ public final class SystemDeskCapture: DeskCapture, @unchecked Sendable {
         request = nil
         recognizer = nil
         onPhrase = nil
+        onProblem = nil
         preroll = []
         prerollFrames = 0
         gate.reset()
@@ -683,18 +715,42 @@ public final class SystemDeskCapture: DeskCapture, @unchecked Sendable {
 
     private func makeAnalyzer(format: AVAudioFormat) -> Bool {
         let analyzer = SNAudioStreamAnalyzer(format: format)
-        let observer = GateObserver { [weak self] confidence in
+        let gen = lock.withLock { generation }
+        let observer = GateObserver(onSpeech: { [weak self] confidence in
             self?.queue.async { self?.speechHeard(confidence) }
-        }
+        }, onFailure: { [weak self] in
+            self?.queue.async { self?.giveUp("Heron can't tell speech from other sound on this Mac right now.", generation: gen) }
+        })
         do {
             let classify = try SNClassifySoundRequest(classifierIdentifier: .version1)
             try analyzer.add(classify, withObserver: observer)
         } catch {
+            giveUp("Heron can't tell speech from other sound on this Mac right now.", generation: gen)
             return false
         }
         self.analyzer = analyzer
         self.observer = observer
         return true
+    }
+
+    /// Says once why listening ended. Runs on the queue. The listener closes the microphone.
+    private func giveUp(_ reason: String, generation gen: Int) {
+        guard isCurrent(gen), let onProblem else { return }
+        self.onProblem = nil
+        onPhrase = nil
+        onProblem(reason)
+    }
+
+    private func recognized(_ ok: Bool, generation gen: Int) {
+        guard isCurrent(gen) else { return }
+        failures = ok ? 0 : failures + 1
+        if failures >= Self.maxFailures { giveUp("Speech recognition stopped working.", generation: gen) }
+    }
+
+    /// The recognizer found no words in the sound, or was told to stop. Neither is a failure.
+    private static func isHarmless(_ error: any Error) -> Bool {
+        let error = error as NSError
+        return (error.domain == "kAFAssistantErrorDomain" && [203, 216, 1110].contains(error.code)) || (error.domain == "kLSRErrorDomain" && error.code == 301)
     }
 
     /// One classifier window's confidence that it heard speech. Runs on the queue, after the buffer it describes.
@@ -716,8 +772,11 @@ public final class SystemDeskCapture: DeskCapture, @unchecked Sendable {
         request = next
         requestStartMs = startMs
         let gen = lock.withLock { generation }
-        task = recognizer.recognitionTask(with: next) { [weak self] result, _ in
-            guard let self, self.isCurrent(gen), let result, result.isFinal else { return }
+        task = recognizer.recognitionTask(with: next) { [weak self] result, error in
+            guard let self, self.isCurrent(gen) else { return }
+            if let error, !Self.isHarmless(error) { self.queue.async { self.recognized(false, generation: gen) } }
+            guard let result, result.isFinal else { return }
+            self.queue.async { self.recognized(true, generation: gen) }
             let transcription = result.bestTranscription
             let first = transcription.segments.first.flatMap { $0.duration > 0 ? $0.timestamp : nil }
             deliver(HeardPhrase(words: transcription.formattedString, startMs: first.map { startMs + Int64($0 * 1_000) }))
@@ -733,15 +792,19 @@ public final class SystemDeskCapture: DeskCapture, @unchecked Sendable {
 /// Hands each classifier window's speech confidence to a closure.
 private final class GateObserver: NSObject, SNResultsObserving {
     private let onSpeech: (Double) -> Void
+    private let onFailure: () -> Void
 
-    init(onSpeech: @escaping (Double) -> Void) { self.onSpeech = onSpeech }
+    init(onSpeech: @escaping (Double) -> Void, onFailure: @escaping () -> Void) {
+        self.onSpeech = onSpeech
+        self.onFailure = onFailure
+    }
 
     func request(_ request: SNRequest, didProduce result: SNResult) {
         guard let result = result as? SNClassificationResult else { return }
         onSpeech(result.classification(forIdentifier: "speech")?.confidence ?? 0)
     }
 
-    func request(_ request: SNRequest, didFailWithError error: Error) {}
+    func request(_ request: SNRequest, didFailWithError error: Error) { onFailure() }
 
     func requestDidComplete(_ request: SNRequest) {}
 }

@@ -9,6 +9,7 @@ public enum TalkBlock: Equatable, Sendable {
     case speechDenied
     case speechUnavailable
     case noMicrophone
+    case stopped
 
     public var message: String {
         switch self {
@@ -20,6 +21,8 @@ public enum TalkBlock: Equatable, Sendable {
             "Speech recognition on this Mac isn't available, so Talk stays off. Nothing was recorded."
         case .noMicrophone:
             "This Mac has no microphone connected. Connect one, then turn Talk on again."
+        case .stopped:
+            "Heron stopped hearing you, so Talk is off. Check your microphone, then turn Talk on again."
         }
     }
 
@@ -29,7 +32,7 @@ public enum TalkBlock: Equatable, Sendable {
             URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Microphone")
         case .speechDenied:
             URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_SpeechRecognition")
-        case .speechUnavailable, .noMicrophone:
+        case .speechUnavailable, .noMicrophone, .stopped:
             nil
         }
     }
@@ -37,7 +40,7 @@ public enum TalkBlock: Equatable, Sendable {
     public var actionTitle: String? {
         switch self {
         case .microphoneDenied, .speechDenied: "System Settings"
-        case .speechUnavailable, .noMicrophone: nil
+        case .speechUnavailable, .noMicrophone, .stopped: nil
         }
     }
 }
@@ -53,6 +56,8 @@ public protocol TalkCapture: Sendable {
     func prepare() async -> TalkReadiness
     /// Start listening. `onUtterance` gets each finished phrase. The capture keeps audio in memory and writes no file.
     func start(onUtterance: @escaping @Sendable (HeardPhrase) -> Void) throws
+    /// The same, and `onProblem` says why listening ended by itself.
+    func start(onUtterance: @escaping @Sendable (HeardPhrase) -> Void, onProblem: @escaping @Sendable (String) -> Void) throws
     /// Start listening for a whole call: one phrase after another until `stop()`. `onWords` gets the phrase under way as it
     /// grows, `onUtterance` each finished one, and `onProblem` says why listening ended by itself.
     func startCall(practice: PracticeListening?, onWords: @escaping @Sendable (String) -> Void, onUtterance: @escaping @Sendable (HeardPhrase) -> Void,
@@ -69,6 +74,7 @@ public protocol TalkCapture: Sendable {
 public extension TalkCapture {
     var echoCancellationProblem: String? { nil }
     var level: Float { 0 }
+    func start(onUtterance: @escaping @Sendable (HeardPhrase) -> Void, onProblem: @escaping @Sendable (String) -> Void) throws { try start(onUtterance: onUtterance) }
     func startCall(practice: PracticeListening?, onWords: @escaping @Sendable (String) -> Void, onUtterance: @escaping @Sendable (HeardPhrase) -> Void,
                    onProblem: @escaping @Sendable (String) -> Void) throws { throw VoiceSessionError.unavailable }
     func setMuted(_ on: Bool) {}
@@ -269,7 +275,13 @@ public final class VoiceStore {
                         }
                     })
                 } else {
-                    try capture.start(onUtterance: hear)
+                    try capture.start(onUtterance: hear, onProblem: { [weak self] _ in
+                        Task { @MainActor in
+                            guard let self, self.openings == id else { return }
+                            self.end()
+                            self.block = .stopped
+                        }
+                    })
                 }
                 isOnCall = call
                 if !session.isOpen { _ = session.toggle() }

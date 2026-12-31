@@ -217,6 +217,25 @@ final class VoiceTests: XCTestCase {
         let entitlements = try PropertyListSerialization.propertyList(from: Data(contentsOf: root.appendingPathComponent("packaging/macos/Heron.entitlements")), options: [], format: nil) as? [String: Any]
         XCTAssertEqual(entitlements?["com.apple.security.device.audio-input"] as? Bool, true)
     }
+
+    func testTalkClosesWhenRecognitionGivesUp() async throws {
+        let capture = FakeTalkCapture()
+        let voice = VoiceStore(capture: capture, watcher: FakeSessionWatcher())
+        await voice.toggle()
+        XCTAssertTrue(voice.microphoneIsOn)
+        let old = try XCTUnwrap(capture.problemOfThisOpening)
+        old("Speech recognition stopped working.")
+        for _ in 0..<200 where voice.microphoneIsOn { await Task.yield() }
+        XCTAssertFalse(voice.microphoneIsOn)
+        XCTAssertFalse(capture.started)
+        XCTAssertEqual(voice.block, .stopped)
+        await voice.toggle()
+        XCTAssertNil(voice.block)
+        old("Speech recognition stopped working.")
+        for _ in 0..<50 { await Task.yield() }
+        XCTAssertTrue(voice.microphoneIsOn, "an earlier opening's failure does not close this one")
+        await voice.toggle()
+    }
 }
 
 final class FakeTalkCapture: TalkCapture, @unchecked Sendable {
@@ -276,6 +295,16 @@ final class FakeTalkCapture: TalkCapture, @unchecked Sendable {
     func prepare() async -> TalkReadiness {
         if holdsPrepare { await withCheckedContinuation { waiter in lock.withLock { held.append(waiter) } } }
         return readiness
+    }
+
+    private var problem: (@Sendable (String) -> Void)?
+    /// Listening ended by itself, as after five recognitions that failed.
+    func fail(_ why: String) { lock.withLock { problem }?(why) }
+    var problemOfThisOpening: (@Sendable (String) -> Void)? { lock.withLock { problem } }
+
+    func start(onUtterance: @escaping @Sendable (HeardPhrase) -> Void, onProblem: @escaping @Sendable (String) -> Void) throws {
+        try start(onUtterance: onUtterance)
+        lock.withLock { problem = onProblem }
     }
 
     func start(onUtterance: @escaping @Sendable (HeardPhrase) -> Void) throws {
