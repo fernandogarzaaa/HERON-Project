@@ -5,6 +5,7 @@
 - Heron merges a pull request on its own only when at least one check passed and every check is known. Skipped, missing or unread checks leave the merge to you.
 - An automation stops at a command that ended with an error, and the activity log shows it as failed.
 - A job or suggestion with a step that waits for your approval shows as waiting, not as done. A notice that could not be saved makes the run fail.
+- Triggers no longer miss or repeat file changes when many arrive at once, or when a source can't be read for a while.
 - Mac and iPhone check the selected AI session again before continuing. A failed refresh removes stale import choices. Changed session files can be picked up even when their size and modification time stay the same on Mac.
 
 - On Mac, you can opt into wider local search across accessible files, synced mail and calendars, saved chat summaries and allowed AI sessions. Review coverage and connected app lookups in Connections. You can stop the scan or remove its index at any time.

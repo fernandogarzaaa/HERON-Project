@@ -111,6 +111,27 @@ fn timestamp(db: &Connection, key: &str) -> Result<Option<i64>> {
     Ok(value(db, key)?.map(|s| s.parse()).transpose()?)
 }
 
+/// How far a file trigger has read, as the number of the last change it saw. Changes can be noticed
+/// late and many carry the same second, so their time does not say what is new.
+pub(crate) fn file_trigger_key(trigger: i64) -> String {
+    format!("trigger_cursor:{trigger}:file")
+}
+
+/// Changes made before this moment are not for the trigger, however late they are noticed.
+pub(super) fn file_trigger_since(trigger: i64) -> String {
+    format!("trigger_cursor:{trigger}:since")
+}
+
+/// The numbers of deleted rows are given out again, so a cursor past the last one left moves back to it.
+pub(super) fn file_triggers_after_delete(db: &Connection) -> Result<()> {
+    db.execute(
+        "UPDATE kv SET v=(SELECT COALESCE(MAX(id),0) FROM observations)
+         WHERE k GLOB 'trigger_cursor:*:file' AND CAST(v AS INTEGER)>(SELECT COALESCE(MAX(id),0) FROM observations)",
+        [],
+    )?;
+    Ok(())
+}
+
 impl Store {
     fn change_awareness_interval(db: &Connection, key: &str, stop: bool) -> Result<()> {
         if stop && value(db, key)?.is_some() {
@@ -217,6 +238,34 @@ impl Store {
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
+    /// Start a file trigger: from now on (`None`), or from where a cursor in seconds, which earlier
+    /// versions kept under `old_key`, had come to.
+    pub(crate) fn start_file_trigger(&self, trigger: i64, old_key: &str) -> Result<Option<i64>> {
+        let mut db = self.db();
+        let tx = db.transaction_with_behavior(Immediate)?;
+        let last: i64 = tx.query_row("SELECT COALESCE(MAX(id),0) FROM observations", [], |r| r.get(0))?;
+        let old = timestamp(&tx, old_key)?;
+        let from = match old {
+            Some(seen) => tx.query_row("SELECT COALESCE(MIN(id)-1,?2) FROM observations WHERE kind='file' AND ts>?1", [seen, last], |r| r.get(0))?,
+            None => last,
+        };
+        Self::kv_set_in(&tx, &file_trigger_since(trigger), &old.map_or_else(now_ts, |seen| seen + 1).to_string())?;
+        Self::kv_set_in(&tx, &file_trigger_key(trigger), &from.to_string())?;
+        tx.execute("DELETE FROM kv WHERE k=?", [old_key])?;
+        tx.commit()?;
+        Ok(old.map(|_| from))
+    }
+
+    /// The file changes noticed after `cursor`, in the order they were noticed: (position, time, path).
+    /// A change from before the trigger was started keeps its place with an empty path.
+    pub(crate) fn file_trigger_page(&self, trigger: i64, cursor: i64, limit: usize) -> Result<Vec<(i64, i64, String)>> {
+        let db = self.read();
+        let since = timestamp(&db, &file_trigger_since(trigger))?.unwrap_or(0);
+        let mut stmt = db.prepare("SELECT id, ts, CASE WHEN ts>=?3 THEN subject ELSE '' END FROM observations WHERE kind='file' AND id>?1 ORDER BY id LIMIT ?2")?;
+        let rows = stmt.query_map(params![cursor, limit as i64, since], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
     pub(crate) fn begin_scan(&self, now: i64) -> Result<(AwarenessEpoch, ScanWindow)> {
         let mut db = self.db();
         let tx = db.transaction_with_behavior(Immediate)?;
@@ -243,6 +292,7 @@ impl Store {
             }
             Self::kv_set_in(&tx, "observer_last", &now.to_string())?;
             tx.execute("DELETE FROM observations WHERE kind IN ('file','chat') AND ts<?", [now - 30 * 86_400])?;
+            file_triggers_after_delete(&tx)?;
         }
         let scan = Scan { attempted_at: Some(now), result, recorded: (result != ScanResult::Error).then_some(recorded) };
         Self::kv_set_in(&tx, SCAN, &serde_json::to_string(&scan)?)?;
@@ -298,7 +348,9 @@ impl Store {
         self.delete_source_with("observed", |tx| {
             Self::kv_set_in(tx, CLEARED, &AwarenessEpoch::next(tx)?.to_string())?;
             tx.execute("DELETE FROM kv WHERE k IN ('observer_last','reflect_last',?1,?2)", [SCAN, EXCLUDED])?;
-            Ok(tx.execute("DELETE FROM observations WHERE kind IN ('file','chat')", [])?)
+            let deleted = tx.execute("DELETE FROM observations WHERE kind IN ('file','chat')", [])?;
+            file_triggers_after_delete(tx)?;
+            Ok(deleted)
         })
     }
 }

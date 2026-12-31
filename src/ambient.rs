@@ -148,8 +148,12 @@ pub fn observe(store: &Store, workspace: &Path, cfg: Arc<Config>) -> usize {
         .iter()
         .filter_map(|p| Path::new(p).strip_prefix(workspace).ok().map(|r| r.to_string_lossy().replace('\\', "/")))
         .collect();
-    let (mut changes, result) = scan_changes(workspace, &cfg, window, 400, Some(&activity));
+    let (mut changes, mut result) = scan_changes(workspace, &cfg, window, usize::MAX, Some(&activity));
     changes.retain(|(path, _)| !own.contains(path));
+    if changes.len() > 400 {
+        result = ScanResult::Partial;
+        changes.truncate(400);
+    }
     store.finish_scan(epoch, now, result, &changes).unwrap_or_else(|_| {
         let _ = store.finish_scan(epoch, now, ScanResult::Error, &[]);
         0

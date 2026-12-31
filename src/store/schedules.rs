@@ -48,8 +48,8 @@ fn clear_schedule_bindings(db: &rusqlite::Connection, job: i64) -> rusqlite::Res
     db.execute("DELETE FROM kv WHERE k IN (?,?)", [format!("job_model_policy:{job}"), format!("result_model_policy:{job}")])?;
     db.execute("DELETE FROM kv WHERE k GLOB 'habit_job:*' AND v=?", [job.to_string()])?;
     db.execute(
-        "DELETE FROM kv WHERE k IN (?1, ?2, ?3)",
-        params![format!("trigger_cursor:{job}"), format!("trigger_cursor:{job}:all"), format!("trigger_cursor_v2:{job}")],
+        "DELETE FROM kv WHERE k IN (?1, ?2, ?3, ?4, ?5)",
+        params![format!("trigger_cursor:{job}"), format!("trigger_cursor:{job}:all"), format!("trigger_cursor_v2:{job}"), super::awareness::file_trigger_key(job), super::awareness::file_trigger_since(job)],
     )?;
     let names = db.prepare("SELECT k FROM kv WHERE k GLOB 'hook:*:job' AND v=?")?.query_map([job.to_string()], |r| r.get::<_, String>(0))?.collect::<rusqlite::Result<Vec<_>>>()?;
     for name in names.iter().filter_map(|k| k.strip_suffix("job")) {

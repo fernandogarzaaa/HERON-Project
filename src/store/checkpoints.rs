@@ -112,13 +112,18 @@ impl Store {
 
 
     pub fn clear_observations(&self) -> Result<usize> {
-        Ok(self.db().execute("DELETE FROM observations", [])?)
+        let db = self.db();
+        let deleted = db.execute("DELETE FROM observations", [])?;
+        super::awareness::file_triggers_after_delete(&db)?;
+        Ok(deleted)
     }
 
 
     /// Keep the journal bounded: drop anything older than `keep_secs`.
     pub fn prune_observations(&self, keep_secs: i64) {
-        let _ = self.db().execute("DELETE FROM observations WHERE ts<?", [now_ts() - keep_secs]);
+        let db = self.db();
+        let _ = db.execute("DELETE FROM observations WHERE ts<?", [now_ts() - keep_secs]);
+        let _ = super::awareness::file_triggers_after_delete(&db);
     }
 
 

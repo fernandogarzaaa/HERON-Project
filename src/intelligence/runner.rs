@@ -463,7 +463,8 @@ pub async fn run_trigger(app: &App, job: &crate::store::Schedule) -> usize {
     let Some(task_id) = trigger_task(job) else { return 0 };
     let Some((kind, pattern)) = job.cron.split_once(':') else { return 0 };
     // v2: the first cursor was an exact-source id, stale against the real `<base>:<account>` rows.
-    let key = format!("trigger_cursor_v2:{}", job.id);
+    let old_key = format!("trigger_cursor_v2:{}", job.id);
+    let key = if kind == "@file" { crate::store::awareness::file_trigger_key(job.id) } else { old_key.clone() };
     let Ok(raw) = serde_json::from_str::<Value>(&job.workflow) else { return 0 };
     let Ok(workflow) = Workflow::parse(&raw) else { return 0 };
     let criteria: Vec<Criterion> = serde_json::from_value(raw.get("criteria").cloned().unwrap_or(json!([]))).unwrap_or_default();
@@ -475,9 +476,16 @@ pub async fn run_trigger(app: &App, job: &crate::store::Schedule) -> usize {
         "@file" => &[],
         _ => return 0,
     };
-    let Some(cursor) = app.store.kv_get(&key).and_then(|v| v.parse::<i64>().ok()) else {
+    let mut saved = app.store.kv_get(&key).and_then(|v| v.parse::<i64>().ok());
+    if saved.is_none() && kind == "@file" {
+        saved = app.store.start_file_trigger(job.id, &old_key).ok().flatten();
+        if saved.is_none() {
+            return 0;
+        }
+    }
+    let Some(cursor) = saved else {
         // First sight: start from now, never for what happened before the trigger was enabled.
-        let start = if kind == "@file" { crate::util::now_ts() } else { sources.iter().map(|s| app.store.max_knowledge_id_family(s)).max().unwrap_or(0) };
+        let start = sources.iter().map(|s| app.store.max_knowledge_id_family(s)).max().unwrap_or(0);
         let _ = app.store.kv_set(&key, &start.to_string());
         return 0;
     };
@@ -487,11 +495,9 @@ pub async fn run_trigger(app: &App, job: &crate::store::Schedule) -> usize {
             return 0;
         }
         let Ok(glob) = globset::Glob::new(pattern).map(|g| g.compile_matcher()) else { return 0 };
-        let mut seen = app.store.file_observations_since(cursor + 1, 500).unwrap_or_default();
-        seen.sort();
-        for (ts, subject) in seen {
-            let matched = glob.is_match(&subject);
-            events.push((ts, if matched { format!("file:{subject}:{}", ts / 1800) } else { String::new() }, format!("This file changed: {subject}")));
+        for (position, ts, subject) in app.store.file_trigger_page(job.id, cursor, 500).unwrap_or_default() {
+            let matched = !subject.is_empty() && glob.is_match(&subject);
+            events.push((position, if matched { format!("file:{subject}:{}", ts / 1800) } else { String::new() }, format!("This file changed: {subject}")));
         }
     } else {
         let pattern = pattern.to_lowercase();
@@ -501,7 +507,11 @@ pub async fn run_trigger(app: &App, job: &crate::store::Schedule) -> usize {
         // this time, or the cursor would move beyond rows that were never read.
         let mut horizon = i64::MAX;
         for s in sources {
-            let page = app.store.knowledge_after_family(s, cursor, PAGE).unwrap_or_default();
+            // One that cannot be read now holds the cursor for all of them: it is shared.
+            let Ok(page) = app.store.knowledge_after_family(s, cursor, PAGE) else {
+                horizon = cursor;
+                continue;
+            };
             if page.len() == PAGE {
                 horizon = horizon.min(page[PAGE - 1].id);
             }

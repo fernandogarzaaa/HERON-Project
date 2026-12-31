@@ -2416,6 +2416,29 @@ impl App {
         if hits.is_empty() { None } else { Some(format!("{heading}:\n\n{}", hits.join("\n---\n"))) }
     }
 
+    /// The next batch of file changes, told to the job once each. What does not fit in it, and what
+    /// could not be read, is there for the next one.
+    fn file_trigger(&self, key: &str, job: i64, cursor: i64, pattern: &str) -> Option<String> {
+        const TOLD: usize = 20;
+        let glob = globset::Glob::new(pattern).ok()?.compile_matcher();
+        let mut changed = std::collections::BTreeSet::new();
+        let mut through = cursor;
+        for (position, _, path) in self.store.file_trigger_page(job, cursor, 500).ok()? {
+            let matched = !path.is_empty() && glob.is_match(&path);
+            if matched && changed.len() == TOLD && !changed.contains(&path) {
+                break;
+            }
+            through = position;
+            if matched {
+                changed.insert(path);
+            }
+        }
+        if through > cursor {
+            self.store.kv_set(key, &through.to_string()).ok()?;
+        }
+        (!changed.is_empty()).then(|| format!("These files changed: {}", changed.into_iter().collect::<Vec<_>>().join(", ")))
+    }
+
     pub async fn run_triggers(&self) -> usize {
         // Before the risk notice is accepted no trigger looks: what happened is still new afterwards.
         if self.paused() || crate::risk_notice::blocks(&self.store) {
@@ -2439,9 +2462,20 @@ impl App {
             let sources = trigger_sources(kind);
             // Mail and calendars have a cursor of their own since every connected account counts, so what
             // those accounts already held is not taken for new.
-            let key = format!("trigger_cursor:{}{}", job.id, if matches!(kind, "@email" | "@calendar") { ":all" } else { "" });
+            let key = match kind {
+                "@file" => crate::store::awareness::file_trigger_key(job.id),
+                "@email" | "@calendar" => format!("trigger_cursor:{}:all", job.id),
+                _ => format!("trigger_cursor:{}", job.id),
+            };
+            let mut saved = self.store.kv_get(&key).and_then(|v| v.parse::<i64>().ok());
+            if saved.is_none() && kind == "@file" {
+                saved = self.store.start_file_trigger(job.id, &format!("trigger_cursor:{}", job.id)).ok().flatten();
+                if saved.is_none() {
+                    continue;
+                }
+            }
             // First sight of a trigger: start from now, so it never fires for things that happened before it existed.
-            let Some(cursor) = self.store.kv_get(&key).and_then(|v| v.parse::<i64>().ok()) else {
+            let Some(cursor) = saved else {
                 let start = if sources.is_empty() { now } else { sources.iter().map(|s| self.store.max_knowledge_id_family(s)).max().unwrap_or(0) };
                 let _ = self.store.kv_set(&key, &start.to_string());
                 continue;
@@ -2450,14 +2484,7 @@ impl App {
                 continue;
             }
             let event = match kind {
-                "@file" => {
-                    let Ok(glob) = globset::Glob::new(pattern).map(|g| g.compile_matcher()) else { continue };
-                    let mut changed: Vec<String> = self.store.file_observations_since(cursor + 1, 500).unwrap_or_default().into_iter().map(|(_, path)| path).filter(|path| glob.is_match(path)).collect();
-                    changed.sort();
-                    changed.dedup();
-                    let _ = self.store.kv_set(&key, &now.to_string());
-                    if changed.is_empty() { None } else { Some(format!("These files changed: {}", changed.iter().take(20).cloned().collect::<Vec<_>>().join(", "))) }
-                }
+                "@file" => self.file_trigger(&key, job.id, cursor, pattern),
                 "@email" => self.knowledge_trigger(&key, cursor, sources, pattern, "New email", "Subject"),
                 "@calendar" => self.knowledge_trigger(&key, cursor, sources, pattern, "New calendar event", "Title"),
                 "@message" => self.knowledge_trigger(&key, cursor, sources, pattern, "New message", "From"),
@@ -6672,10 +6699,8 @@ mod tests {
         std::fs::create_dir_all(app.workspace.join("book")).unwrap();
         std::fs::write(app.workspace.join("book/old.md"), "x").unwrap();
         crate::ambient::observe(&app.store, &app.workspace, app.cfg());
-        let trig = app.store.add_trigger("book watcher", "@file:book/**", "note what changed", "").unwrap();
+        app.store.add_trigger("book watcher", "@file:book/**", "note what changed", "").unwrap();
         assert_eq!(app.run_triggers().await, 0, "first look only sets the starting point");
-        // (observations carry file times in whole seconds: move the cursor back as if the trigger were older)
-        app.store.kv_set(&format!("trigger_cursor:{trig}"), &(crate::util::now_ts() - 5).to_string()).unwrap();
         std::fs::write(app.workspace.join("book/ch3.md"), "x").unwrap();
         std::fs::write(app.workspace.join("unrelated.txt"), "x").unwrap();
         crate::ambient::observe(&app.store, &app.workspace, app.cfg());
@@ -6699,6 +6724,61 @@ mod tests {
         assert_eq!(waiting[0].origin, "maria");
         let _ = mail;
         assert!(app.store.inbox(true, 10).unwrap().iter().any(|m| m.body.contains("waiting for your approval")));
+    }
+
+    /// The file changes a job was told of, from the model's requests.
+    fn told_files(llm: &ScriptedLlm) -> Vec<Vec<String>> {
+        let name = regex::Regex::new(r"book/[\w.-]+").unwrap();
+        llm.requests.lock().unwrap().iter().map(|r| name.find_iter(r.messages.last().unwrap().text()).map(|m| m.as_str().to_string()).collect()).collect()
+    }
+
+    #[tokio::test]
+    async fn a_file_trigger_tells_of_every_change_once_however_many_there_are() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut cfg = Config { home: dir.path().join("home"), ..Default::default() };
+        cfg.agent.auto_memory = false;
+        cfg.agent.ambient_context = true;
+        let llm = Arc::new(ScriptedLlm::new((0..60).map(|_| Message::assistant("Noted.")).collect()));
+        let app = App::assemble(cfg, dir.path().join("ws"), Store::in_memory().unwrap(), llm.clone()).await.unwrap();
+        crate::risk_notice::accept_current(&app.store).unwrap();
+        app.store.add_trigger("book watcher", "@file:book/**", "note what changed", "").unwrap();
+        assert_eq!(app.run_triggers().await, 0);
+        let rested = || app.store.execute_batch_for_test("UPDATE schedules SET last_run=NULL");
+        let now = crate::util::now_ts();
+        // More than one run is told of, all in the same second, behind a full page of other changes.
+        for i in 0..21 {
+            assert!(app.store.observe("file", &format!("book/p{i:02}.md"), now + 1));
+        }
+        for i in 0..600 {
+            assert!(app.store.observe("file", &format!("other/{i}.md"), now + 1));
+        }
+        assert!(app.store.observe("file", "book/last.md", now + 1));
+        // A read that fails loses nothing.
+        app.store.execute_batch_for_test("ALTER TABLE observations RENAME TO observations_away");
+        assert_eq!(app.run_triggers().await, 0);
+        app.store.execute_batch_for_test("ALTER TABLE observations_away RENAME TO observations");
+        for _ in 0..5 {
+            app.run_triggers().await;
+            rested();
+        }
+        // Noticed after that look, with a time from before it.
+        assert!(app.store.observe("file", "book/late.md", now + 1));
+        for _ in 0..2 {
+            app.run_triggers().await;
+            rested();
+        }
+        let told = told_files(&llm);
+        assert!(told.iter().all(|t| t.len() <= 20), "{told:?}");
+        let mut all: Vec<String> = told.concat();
+        all.sort();
+        let mut expected: Vec<String> = (0..21).map(|i| format!("book/p{i:02}.md")).chain(["book/last.md".into(), "book/late.md".into()]).collect();
+        expected.sort();
+        assert_eq!(all, expected);
+        // Clearing what was noticed starts the numbering again: what comes after is still new.
+        app.store.clear_observations().unwrap();
+        assert!(app.store.observe("file", "book/fresh.md", now + 1));
+        app.run_triggers().await;
+        assert_eq!(told_files(&llm).last().unwrap(), &["book/fresh.md"]);
     }
 
     /// Mail of any connected account starts a job, with Awareness off too, and a full page leaves nothing out.
