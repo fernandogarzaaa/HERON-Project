@@ -74,6 +74,18 @@ fn calendar_changes_rebuild_stale_or_unreliable_sources_without_phantom_cancella
 }
 
 #[test]
+fn a_second_update_with_as_many_changes_says_something_new() {
+    let db = Store::in_memory().unwrap();
+    snapshot(&db, &[]);
+    due_notices(&db, &config(), &clock(), false);
+    snapshot(&db, &[row("A", "One", 11)]);
+    let first = due_notices(&db, &config(), &clock(), false).remove(0).body;
+    snapshot(&db, &[row("A", "One", 11), row("B", "Two", 13)]);
+    let second = due_notices(&db, &config(), &clock(), false).remove(0).body;
+    assert!(first.starts_with("1 calendar change since") && second.starts_with("2 calendar changes since"), "{first} {second}");
+}
+
+#[test]
 fn calendar_changes_empty_calendar_and_all_day_edits_expire_with_the_brief() {
     let db = Store::in_memory().unwrap();
     snapshot(&db, &[]);

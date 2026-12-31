@@ -221,10 +221,13 @@ pub(super) fn poll(store: &Store, agent: &AgentConfig, clock: &Clock, out: &mut 
     if changed.is_empty() {
         return;
     }
+    // All since the brief, also those told before. A second note with the same words would be left out.
+    let earlier: usize = sources(store).filter_map(|source| store.checkpoint::<State>(&source).ok()??.brief).filter(mine).map(|b| b.delivered.len()).sum();
     let count = std::cell::Cell::new(0);
     let note = || (count.get() > 0).then(|| {
-        let what = if count.get() == 1 { "change" } else { "changes" };
-        ("Calendar update".to_string(), format!("{} calendar {what} since your morning brief. Open Today to see the details.", count.get()))
+        let all = earlier + count.get();
+        let what = if all == 1 { "change" } else { "changes" };
+        ("Calendar update".to_string(), format!("{all} calendar {what} since your morning brief. Open Today to see the details."))
     });
     let told = store.update_checkpoints_telling(&changed, |mut state: State| {
         let b = state.brief.as_mut()?;
