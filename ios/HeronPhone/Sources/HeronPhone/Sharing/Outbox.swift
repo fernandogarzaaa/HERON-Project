@@ -18,6 +18,8 @@ public struct Outbox: Sendable {
         let since: Date
         let text: String
         let names: [String]
+        /// The file is there and says nothing any more. It stays until the owner removes it.
+        var isDamaged = false
     }
 
     private let folder: URL?
@@ -83,19 +85,30 @@ public struct Outbox: Sendable {
         return (try? FileManager.default.removeItem(at: place.appending(path: "expired"))) != nil
     }
 
-    func read(_ file: URL) -> Outgoing? {
-        // It can't be opened while the phone is locked, and is still good.
-        guard let data = try? Data(contentsOf: file) else { return nil }
-        let message = try? JSONDecoder().decode(Outgoing.self, from: data)
-        if message == nil { remove(file) }
-        return message
+    private enum Opened {
+        case message(Outgoing)
+        /// It can't be opened while the phone is locked, and is still good.
+        case closed
+        case damaged
     }
+
+    private func open(_ file: URL) -> Opened {
+        guard let data = try? Data(contentsOf: file) else { return .closed }
+        return (try? JSONDecoder().decode(Outgoing.self, from: data)).map(Opened.message) ?? .damaged
+    }
+
+    func read(_ file: URL) -> Outgoing? { if case .message(let message) = open(file) { message } else { nil } }
 
     /// What waits, for the owner to see.
     func list(for computer: String) -> [Kept] {
-        pending(for: computer).compactMap { file in
-            autoreleasepool {
-                read(file).map { Kept(id: file, since: Date(timeIntervalSinceNow: -age(file)), text: $0.text, names: $0.things.map(\.name)) }
+        pending(for: computer).compactMap { file -> Kept? in
+            autoreleasepool { () -> Kept? in
+                let since = Date(timeIntervalSinceNow: -age(file))
+                return switch open(file) {
+                case .message(let message): Kept(id: file, since: since, text: message.text, names: message.things.map(\.name))
+                case .damaged: Kept(id: file, since: since, text: "", names: [], isDamaged: true)
+                case .closed: nil
+                }
             }
         }
     }

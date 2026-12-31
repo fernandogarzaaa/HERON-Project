@@ -79,7 +79,7 @@ public struct ShareView: View {
         if !model.links.isEmpty { Text("Heron asks you before it opens a link from another app.").font(.footnote).foregroundStyle(Look.ink2) }
         ForEach(model.left, id: \.self) { Text($0).font(.footnote).foregroundStyle(Look.ink2) }
         TextField("What would you like done with it?", text: $model.note, axis: .vertical)
-            .lineLimit(2...6).focused($typing)
+            .lineLimit(2...6).focused($typing).disabled(model.phase == .sending)
             .padding(.horizontal, 16).padding(.vertical, 12)
             .background(Look.raised, in: .rect(cornerRadius: 18))
         if let problem = model.problem { Text(problem).font(.subheadline).foregroundStyle(Look.danger) }

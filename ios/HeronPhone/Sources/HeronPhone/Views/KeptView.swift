@@ -30,14 +30,19 @@ struct KeptView: View {
     private func card(_ one: Outbox.Kept) -> some View {
         VStack(alignment: .leading, spacing: 10) {
             VStack(alignment: .leading, spacing: 3) {
-                Text(one.text).fontWeight(.semibold).lineLimit(4)
-                Text(one.names.formatted(.list(type: .and))).font(.subheadline).lineLimit(3)
+                if one.isDamaged {
+                    Text("This can't be opened any more").fontWeight(.semibold)
+                    Text("It can't be sent. Share it again if you still need it, then remove it here.").font(.subheadline)
+                } else {
+                    Text(one.text).fontWeight(.semibold).lineLimit(4)
+                    Text(one.names.formatted(.list(type: .and))).font(.subheadline).lineLimit(3)
+                }
                 Text("Shared \(one.since.formatted(.relative(presentation: .named)))").font(.footnote).foregroundStyle(Look.ink2)
             }
             .accessibilityElement(children: .combine)
             HStack(spacing: 10) {
                 Button("Remove", role: .destructive) { Task { await model.remove(one) } }.buttonStyle(WideButton(quiet: true))
-                Button("Send") { Task { await model.send(one) } }.buttonStyle(WideButton()).disabled(model.status != .awake)
+                if !one.isDamaged { Button("Send") { Task { await model.send(one) } }.buttonStyle(WideButton()).disabled(model.status != .awake) }
             }
             .disabled(model.emptying)
         }

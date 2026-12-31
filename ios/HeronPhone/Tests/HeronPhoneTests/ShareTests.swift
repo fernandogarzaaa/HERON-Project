@@ -93,6 +93,36 @@ final class ShareTests: XCTestCase {
         XCTAssertEqual(sent.count, 1)
     }
 
+    func testWordsCannotChangeWhileTheyAreOnTheirWay() async throws {
+        let link = ShareLink(ai: []), model = sheet(link)
+        model.take(links: [], things: [SharedThing(name: "n.txt", text: "hi")], left: [])
+        model.note = "First"
+        await link.set(breaks: true)
+        await link.beforeNextReply { await MainActor.run { model.note = "Second" } }
+        await model.send()
+        XCTAssertEqual(model.note, "First", "what is shown is what went out")
+        model.back()
+        model.note = "Third"
+        XCTAssertEqual(model.note, "Third", "after a failure it can be changed again")
+    }
+
+    func testAWaitingShareThatCannotBeReadIsKeptAndHoldsNothingUp() async throws {
+        let link = ShareLink(ai: []), outbox = Outbox(folder: folder)
+        try outbox.keep(Outgoing("Broken"), for: "one", at: .now.addingTimeInterval(-60))
+        try outbox.keep(Outgoing("Whole"), for: "one", at: .now.addingTimeInterval(-30))
+        let broken = try XCTUnwrap(outbox.waiting(for: "one").first)
+        try Data("{".utf8).write(to: broken)
+        XCTAssertEqual(outbox.list(for: "one").count, 2, "both are shown")
+        XCTAssertTrue(FileManager.default.fileExists(atPath: broken.path), "looking removes nothing")
+        let app = PhoneModel(vault: MemoryVault([mac]), signer: OpenSigner(), settings: settings, outbox: outbox) { _ in link }
+        app.resume()
+        for _ in 0..<500 where outbox.waiting(for: "one").count > 1 { try await Task.sleep(for: .milliseconds(10)) }
+        app.pause()
+        let sent = await link.got.map(\.text)
+        XCTAssertEqual(sent, ["Whole"])
+        XCTAssertEqual(outbox.waiting(for: "one").map(\.lastPathComponent), [broken.lastPathComponent])
+    }
+
     func testASecondTryIsTheSameMessageUntilTheWordsChange() async throws {
         let link = ShareLink(ai: [])
         await link.set(breaks: true)

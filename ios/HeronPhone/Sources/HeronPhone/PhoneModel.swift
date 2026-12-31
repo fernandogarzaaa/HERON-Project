@@ -1121,6 +1121,7 @@ public final class PhoneModel {
         }
         guard ai != nil else { return }
         let session = reads.session
+        guard !one.isDamaged else { return problem = "What you shared can't be opened any more. Share it again, then remove this one." }
         emptying = true
         if await !post(one.id, over: link), session == reads.session { problem = "Your computer doesn't answer. It still waits here." }
         emptying = false
