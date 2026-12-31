@@ -1058,13 +1058,13 @@ td,.meta,.note,#hint,.usage{font-variant-numeric:tabular-nums}
     <p class="note">In US dollars, for models you pay for by use. Heron tells you when 80% of a limit is spent. When all of it is spent, Heron stops and says so, until the next day or month begins or you raise the limit. Subscriptions and models on this computer are not counted and not stopped.</p>
     <form id="u-money" aria-labelledby="u-money-title">
       <div class="grid2">
-        <label class="field"><span>Everything, per day</span><input id="u-usd-day" inputmode="decimal" autocomplete="off" placeholder="No limit"></label>
-        <label class="field"><span>Everything, per month</span><input id="u-usd-month" inputmode="decimal" autocomplete="off" placeholder="No limit"></label>
+        <label class="field"><span>Everything, per day</span><input id="u-usd-day" inputmode="decimal" autocomplete="off" placeholder="No limit" disabled></label>
+        <label class="field"><span>Everything, per month</span><input id="u-usd-month" inputmode="decimal" autocomplete="off" placeholder="No limit" disabled></label>
       </div>
       <table id="u-bots"><thead><tr><th>Bot</th><th>Spent this month</th><th>Limit per month</th></tr></thead><tbody></tbody></table>
       <div id="u-prices"></div>
       <p class="note" id="u-money-note"></p>
-      <button class="btn">Save spending limits</button><span class="saved" id="u-money-saved" role="status"></span>
+      <button class="btn" id="u-money-save" disabled>Save spending limits</button><span class="saved" id="u-money-saved" role="status"></span>
       <div class="fail" id="u-money-err" role="alert" hidden></div>
     </form>
     <h3>Token limits</h3>
@@ -4012,13 +4012,28 @@ function spendAmount(used, unpriced) {
   if (!unpriced) return usd(used);
   return used === 0 ? 'Cost unknown' : usd(used) + ' (partial)';
 }
+// What Heron last confirmed for each field on Usage. A field that differs was changed here and not saved yet.
+const usageSaved = new Map();
+const checks = new Set(['u-route', 'u-axiom']), valueOf = k => checks.has(k) ? 'checked' : 'value', fieldNow = (k, i) => i[valueOf(k)];
+const moneyFields = () => [['day', $('#u-usd-day')], ['month', $('#u-usd-month')],
+  ...[...document.querySelectorAll('#u-bots input')].map(i => ['bot ' + i.dataset.bot, i]),
+  ...[...document.querySelectorAll('#u-prices input')].map(i => [`price ${i.dataset.side} ${i.dataset.model}`, i])];
+const tokenFields = () => ['u-day', 'u-month', 'u-bg', 'u-fast', 'u-route', 'u-axiom'].map(id => [id, $('#' + id)]);
+const unsaved = fields => fields.filter(([k, i]) => usageSaved.has(k) && fieldNow(k, i) !== usageSaved.get(k)).map(([k, i]) => [k, fieldNow(k, i)]);
+// Remember what is confirmed now, then put back what was typed over it.
+function keepUnsaved(fields, typed) {
+  const kept = new Map(typed);
+  for (const [k, i] of fields) { usageSaved.set(k, fieldNow(k, i)); if (kept.has(k)) i[valueOf(k)] = kept.get(k); }
+}
 function renderSpending(m) {
+  const typed = unsaved(moneyFields());
   const show = n => n === null ? '' : String(n), rows = $('#u-bots tbody'); rows.replaceChildren(); $('#u-usd-day').value = show(m.day_limit); $('#u-usd-month').value = show(m.month_limit);
   const box = (label, value, data) => { const i = el('input'); i.inputMode = 'decimal'; i.autocomplete = 'off'; i.placeholder = 'No limit'; i.value = value; i.setAttribute('aria-label', label); Object.assign(i.dataset, data); return i; };
   for (const b of m.bots) { const tr = el('tr'), td = el('td'); td.append(box(`Limit per month for ${b.name}, in dollars`, show(b.limit), { bot: b.id })); tr.append(el('td', '', b.name), el('td', 'n', spendAmount(b.month, b.unpriced_calls)), td); rows.append(tr); }
   const prices = $('#u-prices'), known = Object.fromEntries(m.own_prices.map(p => [p.model, p])), names = [...m.unpriced, ...Object.keys(known)]; prices.replaceChildren();
   if (names.length) { prices.append(el('p', 'note', 'Heron does not know these models’ prices. Enter what your provider charges for a million tokens. With a limit set, a model without a price does not run.'));
     for (const name of names) { const g = el('div', 'grid2'); for (const [side, text] of [['input', 'sent to it'], ['output', 'written by it']]) { const f = el('label', 'field'), i = box('', show(known[name]?.[side] ?? null), { model: name, side }); i.removeAttribute('aria-label'); i.placeholder = 'Dollars'; f.append(el('span', '', `${name}, ${text}`), i); g.append(f); } prices.append(g); } }
+  keepUnsaved(moneyFields(), typed); $('#u-usd-day').disabled = $('#u-usd-month').disabled = false; $('#u-money-save').disabled = savingMoney;
   $('#u-money-note').textContent = `Amounts are estimates from the providers’ prices as published on ${new Date(m.prices_read + 'T12:00').toLocaleDateString([], { year: 'numeric', month: 'long', day: 'numeric' })}. Your provider’s bill is what counts, and a reply already being written is finished.` + (m.unpriced_calls ? ` ${m.unpriced_calls} ${m.unpriced_calls === 1 ? 'call' : 'calls'} this month had no known price and ${m.unpriced_calls === 1 ? 'is' : 'are'} left out.` : '');
 }
 // Empty is no limit. A comma counts as the decimal point: many people write amounts that way.
@@ -4036,14 +4051,24 @@ function dollars(input) {
   }
   return amount;
 }
-$('#u-money').onsubmit = async e => { e.preventDefault(); const err = $('#u-money-err'), saved = $('#u-money-saved'); say(err, ''); saved.textContent = '';
+let savingMoney = false;
+$('#u-money').onsubmit = async e => { e.preventDefault(); if (savingMoney || !usageSaved.has('day')) return; const err = $('#u-money-err'), saved = $('#u-money-saved'); say(err, ''); saved.textContent = '';
   try {
-    const body = { day: dollars($('#u-usd-day')), month: dollars($('#u-usd-month')), bots: Object.create(null), prices: Object.create(null) }, typed = Object.create(null);
-    for (const i of document.querySelectorAll('#u-bots input')) body.bots[i.dataset.bot] = dollars(i);
-    for (const i of document.querySelectorAll('#u-prices input')) (typed[i.dataset.model] ||= {})[i.dataset.side] = dollars(i);
-    for (const [name, p] of Object.entries(typed)) { if ((p.input === null) !== (p.output === null)) throw new Error(`Enter both prices for ${name}, or neither.`); body.prices[name] = p.input === null ? null : p; }
-    await api('/usage/spending', { method: 'POST', body }); await loadUsage(); saved.textContent = 'Saved'; setTimeout(() => { saved.textContent = ''; }, 1800);
-  } catch (er) { say(err, er.message); } };
+    // Only what was changed here is sent, so a limit set elsewhere meanwhile stays.
+    const edits = new Map(unsaved(moneyFields())), body = {}, typed = Object.create(null);
+    if (edits.has('day')) body.day = dollars($('#u-usd-day'));
+    if (edits.has('month')) body.month = dollars($('#u-usd-month'));
+    for (const i of document.querySelectorAll('#u-bots input')) if (edits.has('bot ' + i.dataset.bot)) (body.bots ||= Object.create(null))[i.dataset.bot] = dollars(i);
+    for (const i of document.querySelectorAll('#u-prices input')) if (['input', 'output'].some(side => edits.has(`price ${side} ${i.dataset.model}`))) (typed[i.dataset.model] ||= {})[i.dataset.side] = dollars(i);
+    for (const [name, p] of Object.entries(typed)) { if ((p.input === null) !== (p.output === null)) throw new Error(`Enter both prices for ${name}, or neither.`); (body.prices ||= Object.create(null))[name] = p.input === null ? null : p; }
+    if (!edits.size) { saved.textContent = 'Nothing to save'; return; }
+    savingMoney = $('#u-money-save').disabled = true;
+    await api('/usage/spending', { method: 'POST', body });
+    for (const [k, value] of edits) usageSaved.set(k, value);
+    saved.textContent = 'Saved'; setTimeout(() => { saved.textContent = ''; }, 1800);
+    try { await loadUsage(); } catch (er) { say(err, 'Your limits are saved. Could not refresh this page. ' + er.message); }
+  } catch (er) { say(err, er.message); }
+  finally { savingMoney = false; $('#u-money-save').disabled = !usageSaved.has('day'); } };
 // ----- plugins and connected apps -----
 let apps = [], pluginList = null, sheetTurn = 0;
 const plural = (n, one, many) => `${n} ${n === 1 ? one : many || one + 's'}`;
@@ -4609,8 +4634,11 @@ function openPlugin(p, fresh) {
 }
 $('#p-from').onsubmit = e => { e.preventDefault(); const v = $('#p-source').value.trim(); if (v) reviewPlugin(v); };
 
+let usageRequest = 0;
 async function loadUsage() {
-  const u = await api('/usage'), b = u.budget, tiles = $('#u-tiles'); tiles.replaceChildren();
+  const request = ++usageRequest, u = await api('/usage');
+  if (request !== usageRequest) return;
+  const typed = unsaved(tokenFields()), b = u.budget, tiles = $('#u-tiles'); tiles.replaceChildren();
   const tile = (title, big, small, w) => { const t = el('div', 'tile'); t.append(el('h4', '', title), el('b', '', big), el('small', '', small));
     if (w && w.limit) { const m = el('div', 'meter' + (w.left === 0 ? ' out' : w.left / w.limit <= .25 ? ' low' : '')), bar = el('i'); const percent = Math.min(100, Math.round(w.used / w.limit * 100)); bar.style.width = percent + '%'; m.append(bar); m.setAttribute('role', 'progressbar'); m.setAttribute('aria-valuenow', percent); m.setAttribute('aria-label', title + ' used'); t.append(m); }
     tiles.append(t); };
@@ -4655,6 +4683,8 @@ async function loadUsage() {
     if (route.disabled && enabled && !available(u.fast_model || '')) route.checked = true;
     route.disabled = !enabled;
   };
+  keepUnsaved(tokenFields(), typed);
+  route.disabled = !available(fast.value.trim());
   $('#u-fast-note').textContent = `Your main model is ${u.main_model}. Name a cheaper one here to let Heron choose between them.`;
 }
 function tokenLimit(input) {
@@ -4675,7 +4705,9 @@ $('#u-save').onclick = async () => {
       background_tokens_per_day: tokenLimit($('#u-bg')), fast_model: $('#u-fast').value.trim(), axiom: $('#u-axiom').checked,
     };
     if (!route.disabled) body.routing = route.checked;
+    const sent = tokenFields().map(([k, i]) => [k, fieldNow(k, i)]);
     await api('/usage', { method: 'POST', body });
+    for (const [k, value] of sent) usageSaved.set(k, value);
     $('#u-saved').hidden = false; setTimeout(() => { $('#u-saved').hidden = true; }, 1800); await loadUsage(); refreshState().catch(() => {}); }
   catch (e) { say(err, e.message); }
 };

@@ -3559,3 +3559,78 @@ test('a file held over the composer never makes it a passing ring', () => {
   assert.deepEqual(rings, ['.btn>.drop']);
   assert.doesNotMatch(script, /\$\('#composer'\)\.classList\.\w+\('drop'\)/);
 });
+
+const limits = { today: 0, month: 0, day_limit: 8, month_limit: 100, today_unpriced_calls: 0, unpriced_calls: 0, bots: [], unpriced: [], own_prices: [], prices_read: '2026-01-01' };
+const usageWith = spending => ({
+  budget: { today: { used: 0, limit: 500, left: 500 }, month: { used: 0, limit: 0, left: 0 }, projected_month: 0, level: 'normal' },
+  spending: { ...limits, ...spending }, days: [], models: [], background_limit: 0, background_today: 0, fast_model: 'small', routing: true, main_model: 'large',
+});
+
+test('spending limits cannot be changed before the saved ones are known', async () => {
+  let finish;
+  const routes = { 'GET /usage': () => new Promise(resolve => { finish = resolve; }), 'POST /usage/spending': {} };
+  const { get, show, sent } = await openApp(routes);
+  await show('usage');
+  assert.ok(get('u-usd-day').disabled && get('u-usd-month').disabled && get('u-money-save').disabled);
+  get('u-usd-day').value = '6';
+  await get('u-money').onsubmit(submit);
+  assert.deepEqual(sent('POST /usage/spending'), []);
+  finish(usageWith());
+  await settle();
+  assert.ok(!get('u-usd-day').disabled && !get('u-money-save').disabled);
+  assert.equal(get('u-usd-month').value, '100');
+});
+
+test('spending saves only what was changed, and an emptied limit is removed', async () => {
+  const routes = { 'GET /usage': usageWith({ bots: [{ id: 'pip', name: 'Pip', month: 0, unpriced_calls: 0, limit: 0 }], own_prices: [{ model: 'm', input: 1, output: 2 }] }), 'POST /usage/spending': {} };
+  const { get, show, sent } = await openApp(routes);
+  await show('usage');
+  get('u-usd-day').value = '6';
+  await get('u-money').onsubmit(submit);
+  assert.deepEqual(sent('POST /usage/spending'), [{ day: 6 }]);
+  get('u-usd-month').value = '';
+  await get('u-money').onsubmit(submit);
+  assert.deepEqual(sent('POST /usage/spending')[1], { month: null });
+  get('u-prices').querySelectorAll('input')[1].value = '3';
+  await get('u-money').onsubmit(submit);
+  assert.deepEqual(sent('POST /usage/spending')[2], { prices: { m: { input: 1, output: 3 } } });
+});
+
+test('saving one part of Usage keeps unsaved changes in the other', async () => {
+  const routes = { 'GET /usage': usageWith(), 'POST /usage/spending': {}, 'POST /usage': {} };
+  const { get, show } = await openApp(routes);
+  await show('usage');
+  get('u-usd-day').value = '5';
+  get('u-day').value = '900';
+  routes['GET /usage'] = usageWith();
+  routes['GET /usage'].budget.today.limit = 900;
+  await get('u-save').onclick();
+  assert.equal(get('u-usd-day').value, '5');
+  get('u-fast').value = 'tiny';
+  get('u-route').checked = false;
+  routes['GET /usage'] = usageWith({ day_limit: 5 });
+  await get('u-money').onsubmit(submit);
+  assert.equal(get('u-fast').value, 'tiny');
+  assert.equal(get('u-route').checked, false);
+  assert.equal(get('u-usd-day').value, '5');
+  // A page opened again after another client's change shows it where nothing was typed.
+  routes['GET /usage'] = usageWith({ day_limit: 5, month_limit: 40 });
+  await show('usage');
+  assert.equal(get('u-usd-month').value, '40');
+});
+
+test('an amount typed while the last save is under way is kept', async () => {
+  let finish;
+  const routes = { 'GET /usage': usageWith(), 'POST /usage/spending': () => new Promise(resolve => { finish = resolve; }) };
+  const { get, show, sent } = await openApp(routes);
+  await show('usage');
+  get('u-usd-day').value = '6';
+  const saving = get('u-money').onsubmit(submit);
+  await get('u-money').onsubmit(submit);
+  assert.equal(sent('POST /usage/spending').length, 1);
+  get('u-usd-day').value = '7';
+  routes['GET /usage'] = usageWith({ day_limit: 6 });
+  finish({});
+  await saving;
+  assert.equal(get('u-usd-day').value, '7');
+});
