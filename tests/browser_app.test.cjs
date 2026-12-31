@@ -3771,6 +3771,45 @@ test('an answer to a request that is gone says so', async () => {
   assert.match(get('thread').textContent, /no longer waiting/);
 });
 
+test('Always allow says what it covers, and a serious one is given only after a second, later press', async t => {
+  const ask = { session_id: 'A', tool: 'shell', detail: 'x', can_always: true, can_session: false };
+  let now = 1e12; t.mock.method(Date, 'now', () => now);
+  const { asks, sent } = await openAsked({
+    'GET /approvals/live': [{ ...ask, id: 'plain', always_text: 'Commands that start with cargo.', always_serious: false }, { ...ask, id: 'pays', always_text: 'It can spend your money.', always_serious: true }],
+    'POST /approve': {},
+  });
+  const [plain, pays] = asks();
+  assert.match(plain.textContent, /Commands that start with cargo\./);
+  plain.button('Always allow').onclick();
+  await settle();
+  assert.deepEqual(sent('POST /approve'), [{ id: 'plain', decision: 'always' }]);
+
+  pays.button('Always allow…').onclick();
+  assert.match(pays.textContent, /Always allow this\? It can spend your money\./);
+  pays.button('Yes, always allow').onclick();
+  await settle();
+  assert.equal(sent('POST /approve').length, 1, 'a second click in the same moment gives nothing');
+  pays.button('Go back').onclick();
+  assert.doesNotMatch(pays.textContent, /spend your money/);
+  pays.button('Always allow…').onclick();
+  now += 1500;
+  pays.button('Yes, always allow').onclick();
+  await settle();
+  assert.deepEqual(sent('POST /approve')[1], { id: 'pays', decision: 'always' });
+});
+
+test('what is always allowed is listed in Settings and can be taken back', async () => {
+  let grants = [{ kind: 'tool', rule: 'shell:git *', text: 'Commands that start with git.', last_used: null }];
+  const { get, show, sent } = await openApp({ 'GET /settings': { mcp: [], daemon_mode: 'ask' }, 'GET /grants': () => grants, 'DELETE /grants': () => { grants = []; return {}; } });
+  await show('settings');
+  await settle();
+  assert.match(get('s-grants').textContent, /Commands that start with git\./);
+  await get('s-grants').button('Take back').onclick();
+  await settle();
+  assert.deepEqual(sent('DELETE /grants'), [{ rule: 'shell:git *' }]);
+  assert.match(get('s-grants').textContent, /Nothing yet/);
+});
+
 async function lookedAtPage(routes) {
   const app = await openApp({ 'GET /habits': { open: [] }, 'POST /page-watches/look': { title: 'Shop', prices: [] }, ...routes });
   app.get('pw-url').value = 'https://shop.example/a';
