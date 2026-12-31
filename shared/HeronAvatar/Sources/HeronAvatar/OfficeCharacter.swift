@@ -13,7 +13,18 @@ public final class OfficeCharacter {
     public init(_ look: AgentLook, now: Bool = false) {
         body = AvatarCharacter(look: look, light: true, film: false, now: now)
         root.addChildNode(body.node)
-        body.whenReady = { [weak self] in self?.onReady?() }
+        body.whenReady = { [weak self] in
+            self?.stepIntoLight()
+            self?.onReady?()
+        }
+        stepIntoLight()
+    }
+
+    /// Lamps with this category light the characters and nothing else in the room.
+    public static let lampCategory = 1 << 4
+
+    private func stepIntoLight() {
+        root.enumerateHierarchy { node, _ in node.categoryBitMask |= Self.lampCategory }
     }
 
     /// `mouth` is what a voice that can be heard does now. Without one, a talking mouth just moves.

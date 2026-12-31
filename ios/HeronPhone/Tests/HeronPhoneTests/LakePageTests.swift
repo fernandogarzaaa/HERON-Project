@@ -36,6 +36,20 @@ final class LakePageTests: XCTestCase {
     }
 
     #if os(iOS)
+    func testHeronStepsOutOfTheWayOnlyWhenATallPanelLeavesTheCameraBehindIt() {
+        let world = LakeWorld(heron: AgentLook(), sky: .day)
+        world.fit(CGSize(width: 440, height: 956))
+        world.show(sky: .day, place: HeronPlace(), heron: AgentLook(), mood: .idle, bots: ["a", "b", "c"].map { LakeBot(id: $0, look: AgentLook(), mood: .idle) })
+        world.look(at: "c", free: 560)
+        XCTAssertFalse(world.heronBlocks, "the camera is past Heron")
+        world.look(at: "c", free: 250)
+        XCTAssertTrue(world.heronBlocks, "the camera had to go back behind Heron")
+        world.look(at: "heron", free: 250)
+        XCTAssertFalse(world.heronBlocks)
+        world.lookAtAll()
+        XCTAssertFalse(world.heronBlocks)
+    }
+
     func testDryGroundCancelsTheLeapAndDelayedRipplesAcrossAReturnToWater() {
         let world = LakeWorld(heron: AgentLook(), sky: .day)
         world.fit(CGSize(width: 390, height: 844))

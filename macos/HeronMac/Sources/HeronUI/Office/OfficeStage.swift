@@ -51,6 +51,7 @@ final class OfficeStage {
     private let sun = SCNNode()
     private let fill = SCNNode()
     private let rim = SCNNode()
+    private let portrait = SCNNode()
     private var confetti: [Bit] = []
     private var chat: Chat?
     /// The owner is moving the furniture, so nobody starts to chat.
@@ -145,6 +146,13 @@ final class OfficeStage {
         rim.light = Self.softLamp()
         scene.rootNode.addChildNode(rim)
         AvatarCharacter.light(scene)
+        // A soft lamp beside the camera, for the characters alone: at night the room may be dim, but faces and clothes stay readable.
+        let lamp = Self.softLamp()
+        lamp.categoryBitMask = OfficeCharacter.lampCategory
+        lamp.color = NSColor(calibratedRed: 1, green: 0.95, blue: 0.88, alpha: 1)
+        portrait.light = lamp
+        portrait.simdEulerAngles = SIMD3(-0.35, -0.4, 0)
+        camera.addChildNode(portrait)
         addMarker()
         settle()
         view = aim
@@ -220,7 +228,9 @@ final class OfficeStage {
         let warmth = air.key
         sun.light?.color = NSColor(calibratedRed: warmth.r, green: warmth.g, blue: warmth.b, alpha: 1)
         let scale = air.isNight || night ? 0.9 : 1.75
-        sun.light?.intensity = CGFloat(scale * (air.keyIntensity / 3800) / Double.pi * 1000)
+        let sunlight = scale * (air.keyIntensity / 3800) / Double.pi * 1000
+        sun.light?.intensity = CGFloat(sunlight)
+        portrait.light?.intensity = CGFloat(max(0, 760 - 0.75 * sunlight) * (night ? 0.7 : 1))
         fill.light?.color = NSColor(calibratedRed: air.fill.r, green: air.fill.g, blue: air.fill.b, alpha: 1)
         fill.light?.intensity = CGFloat((air.fillIntensity / 3800) / Double.pi * 1000)
         rim.light?.color = NSColor(calibratedRed: air.rim.r, green: air.rim.g, blue: air.rim.b, alpha: 1)

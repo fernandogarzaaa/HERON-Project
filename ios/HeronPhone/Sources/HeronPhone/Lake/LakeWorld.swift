@@ -697,6 +697,19 @@ final class LakeWorld {
         let moves = (off * off).sum() > 0.0001
         if pace.isMoving != moves { pace.isMoving = moves }
         point()
+        let seen: CGFloat = heronBlocks ? 0 : 1, shown = heron.root.opacity
+        if shown != seen { heron.root.opacity = abs(seen - shown) < 0.01 ? seen : shown + (seen - shown) * CGFloat(toward(9, dt)) }
+    }
+
+    /// Whether Heron would stand between the resting camera and the one it looks at. That happens when a tall panel leaves so
+    /// little of the lake free that the camera has to stay far back.
+    var heronBlocks: Bool {
+        guard aim.z < -1, let free = aim.free, size.height > 0, size.width > 0 else { return false }
+        let h = Float(size.height), tall = max(aim.tall * h / max(80, free), aim.wide * h / Float(size.width))
+        let level = cos(LakeLens.lift) * tall / 2 / tan(LakeLens.half)
+        let from = SIMD2(aim.x + sin(aim.turn) * level, aim.z + cos(aim.turn) * level)
+        guard from.y > 0 else { return false }
+        return abs(from.x + (aim.x - from.x) * from.y / (from.y - aim.z)) < 1.3
     }
 
     private func moveCharacters(_ dt: Float, _ clock: CFTimeInterval) {
