@@ -10,6 +10,13 @@ struct CallCardView: View {
     let look: Place
     var close: (() -> Void)?
     @State private var link: URL?
+    @Environment(\.dynamicTypeSize) private var textSize
+
+    /// The parts under the title. On a call with very large text they would fill the screen and cover the face, so the
+    /// card keeps its origin, its title and its link, and the rest is said aloud anyway.
+    static func showsDetails(on look: Place, largeText: Bool) -> Bool { !(look == .call && largeText) }
+
+    private var details: Bool { Self.showsDetails(on: look, largeText: textSize.isAccessibilitySize) }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
@@ -22,13 +29,13 @@ struct CallCardView: View {
                 }
             }
             Text(verbatim: card.title).font(.headline).lineLimit(2)
-            if let note = card.note { Text(verbatim: note).font(.subheadline).foregroundStyle(Look.ink2).lineLimit(3) }
-            if let facts = card.facts {
+            if details, let note = card.note { Text(verbatim: note).font(.subheadline).foregroundStyle(Look.ink2).lineLimit(3) }
+            if details, let facts = card.facts {
                 VStack(alignment: .leading, spacing: 3) {
                     ForEach(Array(facts.prefix(4).enumerated()), id: \.offset) { _, fact in Text(verbatim: fact).font(.subheadline).lineLimit(2) }
                 }
             }
-            if let file = card.file { about(file) }
+            if details, let file = card.file { about(file) }
             if let page = card.link, let site = card.site {
                 Button("Open \(site)") { link = page }.font(.subheadline.weight(.semibold)).lineLimit(1).frame(minHeight: 44)
             }
