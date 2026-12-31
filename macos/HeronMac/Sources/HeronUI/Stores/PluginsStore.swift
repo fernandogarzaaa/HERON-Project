@@ -75,6 +75,8 @@ public final class PluginsStore {
     @ObservationIgnored private var listRequest = 0
     @ObservationIgnored private var appliedList = 0
     @ObservationIgnored private var locked = false
+    /// The lists could not be read again, so the open step may show old settings. Nothing is changed from it meanwhile.
+    @ObservationIgnored private var isStale = false
     @ObservationIgnored private var waiting: Task<Void, Never>?
     @ObservationIgnored private weak var directoryOwner: PluginsStore?
     @ObservationIgnored private let directories = NSHashTable<PluginsStore>.weakObjects()
@@ -152,6 +154,13 @@ public final class PluginsStore {
             hasVault = list.vault
             loadState = .loaded
             notice = nil
+            let wasStale = isStale
+            isStale = false
+            if wasStale, !appsOnly, case .plugin(let open, _) = step, !isWorking,
+               !installed.contains(where: { $0.id == open.id && $0.enabled == open.enabled && $0.version == open.version && $0.commit == open.commit }) {
+                show(nil)
+                notice = "This plugin changed. Reopen it to review it."
+            }
             if case .app(let detail, _) = step, !isWorking {
                 let current = apps.first { $0.id == detail.app.id }
                 if current?.state != detail.app.state || current?.changed != detail.app.changed || current?.url != detail.app.url {
@@ -162,17 +171,24 @@ public final class PluginsStore {
         } catch {
             // A page that is already there stays, so there is something to try again from.
             guard request == listRequest else { return }
-            clearDirectory()
+            if step == nil { show(nil) }
+            clearLists()
+            isStale = true
             loadState = .failed(describe(error))
         }
     }
 
     func refreshVisible() async {
-        if case .app(let detail, _) = step {
-            await openApp(detail.app.id)
-        } else if step == nil {
-            await load()
-        }
+        if step == nil || isStale { await load() }
+        if !isStale, case .app(let detail, _) = step { await openApp(detail.app.id) }
+    }
+
+    /// False after a failed read. The step is read again, and the owner looks at it before trying once more.
+    private func isUpToDate() async -> Bool {
+        guard isStale else { return true }
+        await refreshVisible()
+        if step != nil { error = "Heron could not check these settings, so nothing changed. Look at them and try again." }
+        return false
     }
 
     func setLocked(_ locked: Bool) {
@@ -180,8 +196,7 @@ public final class PluginsStore {
         if locked { invalidate() }
     }
 
-    private func clearDirectory() {
-        show(nil)
+    private func clearLists() {
         apps = []
         installed = []
         offered = []
@@ -193,7 +208,9 @@ public final class PluginsStore {
     }
 
     func invalidate() {
-        clearDirectory()
+        show(nil)
+        clearLists()
+        isStale = false
         listRequest += 1
         loadState = .idle
         search = ""
@@ -412,17 +429,21 @@ public final class PluginsStore {
         let mine = turn
         await work { try await showApp(id, fresh: false, $0) }
         guard turn == mine, !isWorking, let message = error else { return }
-        if case .app = step { show(nil) }
-        guard step == nil else { return }
-        error = nil
+        switch step {
+        case nil, .app: break
+        default: return
+        }
         let current = turn
         await load()
-        if turn == current, loadState == .loaded { notice = message }
+        // Nothing could be read, not only this app. The step waits for the next try.
+        if isStale, step != nil { return }
+        if turn == current { show(nil) }
+        if step == nil, loadState == .loaded { notice = message }
     }
 
     /// Change one setting of the app on screen, then show it as the core now has it.
     private func change(_ id: String, _ request: PluginsRequest) async {
-        guard case .app(let selected, _) = step, selected.app.id == id else { return }
+        guard case .app(let selected, _) = step, selected.app.id == id, await isUpToDate() else { return }
         var recoveryTurn: Int?
         await work(changesAccess: true) { isCurrent in
             do {
@@ -501,7 +522,7 @@ public final class PluginsStore {
     }
 
     public func disconnect(_ id: String) async {
-        guard case .app(let detail, _) = step, detail.app.id == id else { return }
+        guard case .app(let detail, _) = step, detail.app.id == id, await isUpToDate() else { return }
         await work(changesAccess: true) { isCurrent in
             _ = try await client.plugins(.disconnect(id))
             if isCurrent() { close() }
@@ -537,6 +558,7 @@ public final class PluginsStore {
     public func openPlugin(_ plugin: PluginCard) { show(.plugin(plugin, fresh: false)) }
 
     public func setPluginEnabled(_ id: String, _ on: Bool) async {
+        guard await isUpToDate() else { return }
         await work { isCurrent in
             let card = try await client.plugins(.pluginEnabled(id, on), as: PluginCard.self)
             if isCurrent() { step = .plugin(card, fresh: false) }
@@ -544,6 +566,7 @@ public final class PluginsStore {
     }
 
     public func removePlugin(_ id: String) async {
+        guard await isUpToDate() else { return }
         await work { isCurrent in
             _ = try await client.plugins(.removePlugin(id))
             if isCurrent() { close() }
