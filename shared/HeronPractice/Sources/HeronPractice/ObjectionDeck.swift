@@ -38,7 +38,7 @@ struct ObjectionCard: Codable, Identifiable, Equatable, Sendable {
         let fee = #"prices?|pricing|costs?|rates?|fees?"#
         let price = #"\#(fee)|(?:delivery|shipping)[\s-]+charges?|budget|spend|afford"#
         let delivery = #"(?:delivery|shipping)(?![\s-]+(?:\#(fee)|charges?)\b)"#
-        let needsApproval = #"^(?:does|do)\b[^?.!]*\b(?:need|require)\s+approval"#
+        let needsApproval = #"^(?:does|do)\b[^?.!]*\b(?:need|require)\s+(?:(?!(?:before|after|until|without|and|or|for)\b)[\w'’-]+\s+){0,3}approval"#
         let subjects = [
             (#"\b(?:\#(price)|money|expensive|much)\b"#,
              #"[$€£₱]|\b(?:\#(price)|usd|euros?|dollars?)\b"#,

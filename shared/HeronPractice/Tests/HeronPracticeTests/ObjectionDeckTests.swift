@@ -92,6 +92,10 @@ final class ObjectionDeckTests: XCTestCase {
         XCTAssertEqual(owner.scriptedReply(to: "Do we need approval for shipping charges?"), owner.context)
         XCTAssertEqual(owner.scriptedReply(to: "Does the delivery fee require approval?"), owner.context)
         XCTAssertEqual(date.scriptedReply(to: "When does delivery need approval?"), date.context)
+        for ask in ["Does shipping require manager approval?", "Does the delivery need your director's approval?", "Do shipping charges require approval?"] {
+            XCTAssertEqual(owner.scriptedReply(to: ask), owner.context, ask)
+        }
+        XCTAssertEqual(date.scriptedReply(to: "Does shipping need time before approval?"), date.context)
     }
 
     func testDeckRejectsDuplicatesOversizedCardsAndObsoleteUpdates() async throws {
