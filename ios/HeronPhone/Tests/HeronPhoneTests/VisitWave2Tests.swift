@@ -267,8 +267,8 @@ final class VisitWave2Tests: XCTestCase {
     @MainActor
     func testNonHeronBodiesHaveDistinctSilhouettes() throws {
         #if canImport(RealityKit) && os(macOS)
-        var signatures: [String] = []
-        for body in AgentLook.bodies where body != "heron" {
+        // The name is left out, so two bodies of the same shape are seen to be the same.
+        func shape(_ body: String) throws -> String {
             var look = AgentLook()
             look.body = body
             look.wear = "none"
@@ -277,10 +277,12 @@ final class VisitWave2Tests: XCTestCase {
             let node = try XCTUnwrap(figure.findEntity(named: "body:" + body), body)
             XCTAssertNotNil(figure.findEntity(named: "head"), body)
             let bounds = node.visualBounds(relativeTo: figure)
-            signatures.append("\(body)-\(bounds.extents.x)-\(bounds.extents.y)-\(bounds.extents.z)-\(node.children.count)")
             XCTAssertGreaterThan(bounds.extents.y, 0.4, body)
+            return "\(bounds.extents.x)-\(bounds.extents.y)-\(bounds.extents.z)-\(node.children.count)"
         }
-        XCTAssertEqual(Set(signatures).count, signatures.count)
+        let bodies = AgentLook.bodies.filter { $0 != "heron" }, shapes = try bodies.map(shape)
+        XCTAssertEqual(Set(shapes).count, bodies.count)
+        XCTAssertEqual(try shape(bodies[0]), shapes[0], "the same body has the same shape")
         var heron = AgentLook()
         heron.body = "heron"
         let figure = RealityFigure.make(StageWardrobe(look: heron))
