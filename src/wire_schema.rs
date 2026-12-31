@@ -239,6 +239,8 @@ pub struct SuggestionWire {
     pub class_name: Option<String>,
     /// What a card was made from. An older suggestion has none.
     pub evidence: Option<Value>,
+    /// The conversation the work was done in.
+    pub session_id: Option<String>,
 }
 
 #[derive(Serialize, JsonSchema)]
