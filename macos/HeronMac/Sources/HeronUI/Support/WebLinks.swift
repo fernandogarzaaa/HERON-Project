@@ -35,8 +35,8 @@ public enum WebLink {
         let alert = NSAlert()
         alert.messageText = "Open \(site) in your browser?"
         alert.informativeText = shown(url)
-        alert.addButton(withTitle: "Open").keyEquivalent = ""
-        alert.addButton(withTitle: "Cancel").keyEquivalent = "\u{1b}"
+        alert.addButton(withTitle: "Open")
+        alert.answersKeys(with: alert.addButton(withTitle: "Cancel"))
         return alert
     }
 }

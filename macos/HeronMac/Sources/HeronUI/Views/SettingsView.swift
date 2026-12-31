@@ -224,7 +224,8 @@ private struct GeneralTab: View {
         .confirmationDialog("Change the working folder?", isPresented: Binding(get: { model.settings.folderChoice != nil }, set: { if !$0 { model.settings.cancelFolder() } }),
                             presenting: model.settings.folderChoice) { _ in
             Button("Change and restart the core") { Task { if await model.settings.confirmFolder(), model.settings.folderWaiting != nil { model.restartCore?() } } }
-            Button("Cancel", role: .cancel) { model.settings.cancelFolder() }
+            // Return cancels.
+            Button("Cancel", role: .cancel) { model.settings.cancelFolder() }.keyboardShortcut(.defaultAction)
         } message: { folder in
             Text("Heron will read and write in \(folder) instead of \(model.settings.workspace ?? "the folder it uses now"). Files stay where they are. Heron's core restarts, which stops a reply under way.")
         }

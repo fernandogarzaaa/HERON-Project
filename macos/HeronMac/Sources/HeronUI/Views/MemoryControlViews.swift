@@ -222,7 +222,8 @@ struct AnswerMemorySheet: View {
         .confirmationDialog("Ask again without this memory?", isPresented: Binding(get: { selected != nil }, set: { if !$0 { selected = nil } }),
                             titleVisibility: .visible, presenting: selected) { id in
             Button("Ask without #\(id)") { Task { await ask(id) } }
-            Button("Cancel", role: .cancel) {}
+            // Return cancels.
+            Button("Cancel", role: .cancel) {}.keyboardShortcut(.defaultAction)
         } message: { _ in
             Text("Your provider may charge for a new answer. Only the question and the remaining facts go to the model. No tools run. Your original answer stays in chat.")
         }

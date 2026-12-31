@@ -1,7 +1,7 @@
 import Foundation
 
-/// One of the app's own prompts: the permit sheet, a step card or a pause. The first button is
-/// the default.
+/// One of the app's own prompts: the permit sheet, a step card or a pause. The last button
+/// refuses, and Return and Escape press it.
 public struct CardPrompt: Sendable, Equatable {
     public var title: String
     public var detail: String
