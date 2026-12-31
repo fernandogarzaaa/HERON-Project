@@ -524,7 +524,7 @@ fn adapt(
             run.artifacts.push(ArtifactRef {
                 path,
                 sha256: None,
-                label: "verified step".into(),
+                label: "checked step".into(),
             });
         }
         String::new()
