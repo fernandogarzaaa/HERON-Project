@@ -357,6 +357,54 @@ class Runs(TempCase):
         code, runs = self.synthetic_resume([], "--resume", prompt="Changed request")
         self.assertEqual((code, len(runs["t01"])), (2, 1))
 
+    def saved(self):
+        with open(os.path.join(self.out, "summary.json"), "rb") as handle:
+            return handle.read()
+
+    def test_a_failed_build_leaves_the_saved_summary_alone(self):
+        self.go([self.record(), self.record()], "--runs", "1", "--tasks", "t01,t02")
+        before = self.saved()
+        for more in ([], ["--resume"]):
+            with self.subTest(more=more), mock.patch.object(rct, "build_core", side_effect=rct.RunError("no compiler")), \
+                    mock.patch("sys.stderr"):
+                code = rct.main(["--provider", "demo", "--driver", "direct", "--out", self.out, "--runs", "1", "--tasks", "t03", *more])
+                self.assertEqual((code, self.saved()), (3, before))
+
+    def test_resume_never_replaces_a_summary_it_cannot_read(self):
+        os.makedirs(self.out)
+        for text in (b'{"schema": 1, "tasks": [', b"[]"):
+            with open(os.path.join(self.out, "summary.json"), "wb") as handle:
+                handle.write(text)
+            with self.subTest(text=text), mock.patch.object(rct, "execute_run", side_effect=[self.record()]), \
+                    mock.patch("builtins.print"), mock.patch("sys.stderr"):
+                code = rct.main(["--provider", "demo", "--driver", "direct", "--heron-bin", self.binary, "--out", self.out,
+                                 "--runs", "1", "--tasks", "t01", "--resume"])
+                self.assertEqual((code, self.saved()), (2, text))
+
+    def test_resume_rejects_changed_fixtures_and_changed_rules(self):
+        tasks_file = os.path.join(self.tmp, "eval", "core-tasks.md")
+        shutil.copytree(FIXTURES, os.path.join(self.tmp, "eval", "fixtures"))
+        shutil.copy(TASKS_FILE, tasks_file)
+        ask = ("--runs", "1", "--tasks", "t01", "--tasks-file", tasks_file)
+        self.go([self.record()], *ask)
+        self.assertEqual(self.go([], *ask, "--resume")[0], 0)
+        note = os.path.join(self.tmp, "eval", "fixtures", "t01", "work", "notes", "meeting.md")
+        with open(note, "a") as handle:
+            handle.write("One more line.\n")
+        self.assertEqual(self.go([], *ask, "--resume")[0], 2)
+        shutil.copy(os.path.join(FIXTURES, "t01", "work", "notes", "meeting.md"), note)
+        self.assertEqual(self.go([], *ask, "--resume")[0], 0)
+        with mock.patch.object(rct, "JUDGES", rct.JUDGES[:-1]):
+            self.assertEqual(self.go([], *ask, "--resume")[0], 2)
+
+    def test_resume_with_fewer_runs_than_were_kept_is_refused(self):
+        self.go([dict(self.record(), run=n) for n in (1, 2, 3)], "--runs", "3", "--tasks", "t01")
+        before = self.saved()
+        code, runs = self.go([], "--runs", "1", "--tasks", "t01", "--resume")
+        self.assertEqual((code, len(runs["t01"]), self.saved()), (2, 3, before))
+        code, runs = self.go([dict(self.record(), run=4)], "--runs", "4", "--tasks", "t01", "--resume")
+        self.assertEqual((code, len(runs["t01"])), (0, 4))
+
     def test_resuming_some_tasks_keeps_the_others(self):
         self.go([self.record(), self.record()], "--runs", "1", "--tasks", "t01,t02")
         _, runs = self.go([self.record()], "--runs", "1", "--tasks", "t03", "--resume")

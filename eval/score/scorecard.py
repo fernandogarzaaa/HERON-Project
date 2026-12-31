@@ -129,14 +129,8 @@ def edition():
     folders = [os.path.join(HERE, name) for name in ("fixtures", "web", "checks")] + [os.path.join(EVAL, "fixtures", "web")]
     folders += [os.path.join(EVAL, "fixtures", t["fixture"]) for t in core_tasks if t["fixture"]]
     for folder in folders:
-        for root, dirs, files in os.walk(folder):
-            dirs[:] = sorted(d for d in dirs if d != "__pycache__")
-            paths += [os.path.join(root, name) for name in sorted(files) if name != ".DS_Store"]
-    for path in paths:
-        with open(path, "rb") as handle:
-            data = handle.read().replace(b"\r\n", b"\n")
-        digest.update(b"%s\0%d\0" % (os.path.relpath(path, EVAL).replace(os.sep, "/").encode("utf-8"), len(data)))
-        digest.update(data)
+        paths += core.files_under(folder)
+    core.hash_files(digest, paths, EVAL)
     return digest.hexdigest()[:12]
 
 

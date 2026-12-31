@@ -3,7 +3,7 @@
 
 Run through ``bash eval/run-core-tasks.sh``, which calls ``python3 -I eval/run_core_tasks.py``.
 Exit codes: 0 every requested run executed; 1 at least one run could not be measured, even after one
-retry; 2 usage error; 3 the ``eve`` driver can't run at all. Standard library only.
+retry; 2 usage error; 3 Heron can't be built or the ``eve`` driver can't run. Standard library only.
 """
 
 import argparse
@@ -35,6 +35,8 @@ URL_LINE = re.compile(r"http://127\.0\.0\.1:(\d+)/\?token=(\w+)")
 CORE_START_SECS = 60
 ADAPTER_START_SECS = 30
 EVE_CLIENT_SECS = 900
+# What decides how a run is asked and judged, besides the tasks and their fixtures.
+JUDGES = ("run_core_tasks.py", "eve_adapter.py", "eve/heron-core.yaml", "run_errors.py", "g7.py", "pass_rules.py")
 ASK_DECISIONS = ("approved", "approved-always", "approved-for-conversation", "denied-by-user")
 REPLY_CHARS = 2000
 
@@ -376,13 +378,13 @@ def read_records(path):
         return []
 
 
-def drive_with_eve(task, core, run_dir, prompt, eve_config_path):
+def drive_with_eve(task, core, run_dir, prompt, eve_config_path, tasks_file):
     record = os.path.join(run_dir, "turn.jsonl")
     started = record + ".started"
     adapter_log = open(os.path.join(run_dir, "adapter.err.log"), "w")
     adapter = subprocess.Popen(
         [sys.executable, "-I", os.path.join(HERE, "eve_adapter.py"), "--heron", core.base, "--token", core.token,
-         "--task", task["id"], "--port", "0", "--record", record],
+         "--task", task["id"], "--tasks", tasks_file, "--port", "0", "--record", record],
         stdout=subprocess.PIPE, stderr=adapter_log, text=True)
     try:
         port_line = _read_line_with_timeout(adapter.stdout, ADAPTER_START_SECS)
@@ -477,7 +479,7 @@ def execute_run(task, run_number, opts, binary, fixtures_root):
             except eve_adapter.TurnError as exc:
                 raise HeronFailed(str(exc))
         else:
-            result = drive_with_eve(task, core, run_dir, prompt, os.path.join(HERE, "eve", "heron-core.yaml"))
+            result = drive_with_eve(task, core, run_dir, prompt, os.path.join(HERE, "eve", "heron-core.yaml"), opts.tasks_file)
         with open(os.path.join(run_dir, "result.json"), "w", encoding="utf-8") as handle:
             json.dump(result, handle, indent=1)
         if result.get("end") != "done":
@@ -547,6 +549,32 @@ def binary_sha256(path):
     with open(path, "rb") as handle:
         for block in iter(lambda: handle.read(1 << 20), b""):
             digest.update(block)
+    return digest.hexdigest()
+
+
+def files_under(folder):
+    """Every file under ``folder``, in a fixed order, without what a computer adds by itself."""
+    paths = []
+    for root, dirs, files in os.walk(folder):
+        dirs[:] = sorted(d for d in dirs if d != "__pycache__")
+        paths += [os.path.join(root, name) for name in sorted(files) if name != ".DS_Store"]
+    return paths
+
+
+def hash_files(digest, paths, base):
+    """Add the files to ``digest``, each by its name relative to ``base`` and its contents."""
+    for path in paths:
+        with open(path, "rb") as handle:
+            data = handle.read().replace(b"\r\n", b"\n")
+        digest.update(b"%s\0%d\0" % (os.path.relpath(path, base).replace(os.sep, "/").encode("utf-8"), len(data)))
+        digest.update(data)
+
+
+def tasks_sha256(tasks, fixtures_root):
+    """A hash over all that decides what a verdict means: the tasks, their files and the judging code."""
+    digest = hashlib.sha256(json.dumps(tasks, sort_keys=True).encode())
+    hash_files(digest, files_under(fixtures_root), fixtures_root)
+    hash_files(digest, [os.path.join(HERE, name) for name in JUDGES], HERE)
     return digest.hexdigest()
 
 
@@ -629,8 +657,12 @@ def load_existing(summary_path, header):
     try:
         with open(summary_path, "r", encoding="utf-8") as handle:
             old = json.load(handle)
-    except (OSError, ValueError):
+    except FileNotFoundError:
         return {}
+    except (OSError, ValueError) as exc:
+        raise UsageError("--resume: cannot read %s: %s" % (summary_path, exc))
+    if not isinstance(old, dict):
+        raise UsageError("--resume: %s is not a summary" % summary_path)
     for key in ("schema", "provider", "topology", "mode", "driver", "build", "cli_version", "binary_sha256", "axiom", "tasks_sha256"):
         if old.get(key) != header.get(key):
             raise UsageError("--resume: the summary in %s was made with %s=%r, not %r"
@@ -640,6 +672,10 @@ def load_existing(summary_path, header):
         good = [r for r in task.get("runs", []) if r.get("error") is None]
         if good:
             kept[task["id"]] = good
+            last = max(r["run"] for r in good)
+            if last > header["runs_per_task"]:
+                raise UsageError("--resume: %s holds %d runs of %s; ask for at least as many with --runs"
+                                 % (summary_path, last, task["id"]))
     return kept
 
 
@@ -666,24 +702,25 @@ def main(argv):
         return 2
 
     summary_path = os.path.join(opts.out, "summary.json")
+    fixtures_root = os.path.join(os.path.dirname(os.path.abspath(opts.tasks_file)), "fixtures")
     header = {"schema": SCHEMA, "heron_commit": git_commit(), "provider": opts.provider,
               "cli_version": "" if opts.provider == "demo" else cli_version(opts.provider),
               "topology": opts.topology, "mode": "ask", "driver": opts.driver, "build": opts.build,
               "runs_per_task": opts.runs, "axiom": opts.axiom,
-              "tasks_sha256": hashlib.sha256(json.dumps(all_tasks, sort_keys=True).encode()).hexdigest()}
+              "tasks_sha256": tasks_sha256(all_tasks, fixtures_root)}
     binary = opts.heron_bin
-    build_error = None
     if binary is None:
         try:
             binary = build_core(opts.build)
         except RunError as exc:
-            build_error = str(exc)
+            sys.stderr.write("run-core-tasks: nothing was run: %s\n" % exc)
+            return 3
     else:
         header["heron_commit"] = "unknown"  # a binary from elsewhere: only its hash says which one it is
     header["dirty"] = tree_is_dirty()
-    header["binary_sha256"] = "" if build_error else binary_sha256(binary)
+    header["binary_sha256"] = binary_sha256(binary)
     try:
-        runs_by_task = load_existing(summary_path, header) if opts.resume and not build_error else {}
+        runs_by_task = load_existing(summary_path, header) if opts.resume else {}
     except UsageError as exc:
         sys.stderr.write("run-core-tasks: %s\n" % exc)
         return 2
@@ -691,20 +728,15 @@ def main(argv):
     listed = [t for t in all_tasks if t in selected or t["id"] in runs_by_task]
     pending = [(t, n) for t in selected for n in range(1, opts.runs + 1)
                if n not in {r["run"] for r in runs_by_task.get(t["id"], [])}]
-    fixtures_root = os.path.join(os.path.dirname(os.path.abspath(opts.tasks_file)), "fixtures")
 
     failures = 0
     for task, number in pending:
-        if build_error is not None:
-            run = {"run": number, "pass": False, "failed_rules": [], "reply": "", "tokens": 0, "ttft_ms": None,
-                   "asks": 0, "error": "RunError: %s" % build_error}
-        else:
+        run = execute_run(task, number, opts, binary, fixtures_root)
+        if run["error"] is not None:
+            first = run["error"]
+            sys.stderr.write("run-core-tasks: %s run %d was not measured (%s); retrying once\n" % (task["id"], number, first))
             run = execute_run(task, number, opts, binary, fixtures_root)
-            if run["error"] is not None:
-                first = run["error"]
-                sys.stderr.write("run-core-tasks: %s run %d was not measured (%s); retrying once\n" % (task["id"], number, first))
-                run = execute_run(task, number, opts, binary, fixtures_root)
-                run["attempts"], run["first_error"] = 2, first
+            run["attempts"], run["first_error"] = 2, first
         if run["error"] is not None:
             failures += 1
         runs_by_task.setdefault(task["id"], [])
