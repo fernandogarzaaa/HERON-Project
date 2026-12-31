@@ -4307,6 +4307,17 @@ use super::voice::MAX_SPEAK_CHARS;
     }
 
     #[tokio::test]
+    async fn a_continuation_that_cannot_be_saved_leaves_no_empty_conversation() {
+        let model = Arc::new(ScriptedLlm::new(vec![]));
+        let h = inherit_harness(model.clone(), at_the_limit()).await;
+        team_accounts(&h, model.clone(), model.clone()).await;
+        h.app.store.with_conn(|c| Ok(c.execute_batch("CREATE TRIGGER no_room BEFORE INSERT ON kv WHEN NEW.k LIKE 'inherit:%' BEGIN SELECT RAISE(ABORT, 'no room'); END;")?)).unwrap();
+        assert_eq!(h.send("POST", "/inherit/continue", json!({"key": "codex:s1"})).await.status, 400);
+        assert!(h.app.store.list_sessions(10, true).unwrap().is_empty());
+        assert!(model.requests.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test]
     async fn an_unfinished_session_is_listed_and_continued_once() {
         let h = inherit_harness(scripted(vec![]), at_the_limit()).await;
         let listed = h.json("GET", "/inherit", Value::Null).await;
@@ -5909,17 +5920,6 @@ use super::voice::MAX_SPEAK_CHARS;
         request.await.status
     }
 
-    /// Removes one secret of a test's own temporary home (its Keychain entry is named after that
-    /// home) when dropped, so a failed assertion or a panic does not leave it behind.
-    struct ForgetSecret(Config, &'static str);
-
-    impl Drop for ForgetSecret {
-        fn drop(&mut self) {
-            let _ = self.0.store_secret(self.1, "");
-        }
-    }
-
-    #[tokio::test]
     #[tokio::test]
     async fn a_mail_port_has_to_be_a_real_port() {
         let h = harness(scripted(vec![]), true, |_| {}).await;
@@ -5943,6 +5943,17 @@ use super::voice::MAX_SPEAK_CHARS;
         assert_eq!(h.app.cfg().agent.daily_token_limit, 1_000_000);
     }
 
+    /// Removes one secret of a test's own temporary home (its Keychain entry is named after that
+    /// home) when dropped, so a failed assertion or a panic does not leave it behind.
+    struct ForgetSecret(Config, &'static str);
+
+    impl Drop for ForgetSecret {
+        fn drop(&mut self) {
+            let _ = self.0.store_secret(self.1, "");
+        }
+    }
+
+    #[tokio::test]
     async fn settings_save_does_not_bring_back_a_revoked_rule() {
         let dir = tempfile::tempdir().unwrap();
         let home = dir.path().join("home");
@@ -7739,17 +7750,6 @@ use super::voice::MAX_SPEAK_CHARS;
     }
 
     #[tokio::test]
-    async fn a_conversation_that_cannot_join_its_project_is_not_made() {
-        let h = harness(scripted(vec![]), true, |_| {}).await;
-        let count = || h.app.store.with_conn(|c| Ok(c.query_row("SELECT count(*) FROM sessions", [], |r| r.get::<_, i64>(0))?)).unwrap();
-        let project = h.app.store.create_project("Garden", "").unwrap().id;
-        let id = h.json("POST", "/sessions", json!({"project_id": project})).await["id"].as_str().unwrap().to_string();
-        assert_eq!(h.app.store.session_project(&id).unwrap(), Some(project));
-        let before = count();
-        assert_eq!(h.send("POST", "/sessions", json!({"project_id": 999})).await.status, 404);
-        h.app.store.update_project(project, "Garden", "", true).unwrap();
-        assert_eq!(h.send("POST", "/sessions", json!({"project_id": project})).await.status, 409);
-    #[tokio::test]
     async fn two_forgotten_memories_can_both_be_brought_back() {
         let h = harness(scripted(vec![]), true, |_| {}).await;
         let ids = ["The bike is blue", "The car is red"].map(|text| h.app.store.insert_memory("fact", text, "", 0.5, "user", None, true, "").unwrap());
@@ -7763,6 +7763,17 @@ use super::voice::MAX_SPEAK_CHARS;
         assert_eq!(ids.map(|id| h.app.store.get_memory(id).unwrap().unwrap().content), ["The bike is blue", "The car is red"]);
     }
 
+    #[tokio::test]
+    async fn a_conversation_that_cannot_join_its_project_is_not_made() {
+        let h = harness(scripted(vec![]), true, |_| {}).await;
+        let count = || h.app.store.with_conn(|c| Ok(c.query_row("SELECT count(*) FROM sessions", [], |r| r.get::<_, i64>(0))?)).unwrap();
+        let project = h.app.store.create_project("Garden", "").unwrap().id;
+        let id = h.json("POST", "/sessions", json!({"project_id": project})).await["id"].as_str().unwrap().to_string();
+        assert_eq!(h.app.store.session_project(&id).unwrap(), Some(project));
+        let before = count();
+        assert_eq!(h.send("POST", "/sessions", json!({"project_id": 999})).await.status, 404);
+        h.app.store.update_project(project, "Garden", "", true).unwrap();
+        assert_eq!(h.send("POST", "/sessions", json!({"project_id": project})).await.status, 409);
         assert_eq!(count(), before);
         let plain = h.json("POST", "/sessions", json!({"project_id": null})).await["id"].as_str().unwrap().to_string();
         assert_eq!(h.app.store.session_project(&plain).unwrap(), None);

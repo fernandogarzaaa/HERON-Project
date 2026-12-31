@@ -166,7 +166,13 @@ async fn begin(st: &Arc<ServerState>, key: &str, start: Start<'_>) -> std::resul
     }.await;
     match prepared {
         Ok(true) => {}
-        Err(error) if !matches!(start, Start::Card(_)) => return Err(error),
+        Err(error) if !matches!(start, Start::Card(_)) => {
+            // One with a project copy holds the owner's work and stays in Chat.
+            if !copy {
+                let _ = store.delete_session(&sid);
+            }
+            return Err(error);
+        }
         lost => {
             store.delete_session(&sid).map_err(|_| save_failed())?;
             return lost.map(|_| Continuation::StaleCard).map_err(|_| save_failed());
