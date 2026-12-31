@@ -13,6 +13,30 @@ fn actions() -> Value {
     ])
 }
 
+#[tokio::test]
+async fn a_choice_made_for_one_recording_is_never_used_for_another() {
+    let model = Arc::new(ScriptedLlm::new(vec![Message::assistant(STEPS)]));
+    let h = harness(model.clone(), true, |_| {}).await;
+    let shown = |name: &'static str| json!({"name": name, "actions": actions()});
+    let first = h.json("POST", "/show", shown("File the bill")).await["recording"]["revision"].clone();
+    let second = h.json("POST", "/show", shown("Something else")).await["recording"].clone();
+    let refused = h.send("POST", "/show/steps", json!({"keep": [1], "revision": first})).await;
+    assert_eq!(refused.status, 409);
+    assert_eq!(h.send("DELETE", &format!("/show?revision={}", first.as_str().unwrap_or("x")), Value::Null).await.status, 409);
+    assert!(model.requests.lock().unwrap().is_empty(), "nothing was sent");
+    assert_eq!(h.json("GET", "/show", Value::Null).await["recording"], second, "and nothing was changed");
+
+    let written = h.json("POST", "/show/steps", json!({"keep": [3], "revision": second["revision"]})).await["recording"].clone();
+    assert_ne!(written["revision"], second["revision"], "the lines and steps are part of what was checked");
+    let mut plan = written["plan"].clone();
+    plan["revision"] = second["revision"].clone();
+    assert_eq!(h.send("POST", "/show/practice", plan.clone()).await.status, 409);
+    assert_eq!(h.send("POST", "/show/save", json!({"revision": second["revision"]})).await.status, 409);
+    plan["revision"] = written["revision"].clone();
+    let run = h.json("POST", "/show/practice", plan).await;
+    assert_eq!(run["revision"], h.json("GET", "/show", Value::Null).await["recording"]["revision"]);
+}
+
 async fn live(h: &Harness) -> Value {
     for _ in 0..500 {
         let live = h.json("GET", "/approvals/live", Value::Null).await;
