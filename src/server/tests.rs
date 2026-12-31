@@ -7636,6 +7636,13 @@ use super::voice::MAX_SPEAK_CHARS;
         assert!(notes.is_empty(), "{notes:?}");
     }
 
+    #[test]
+    fn the_link_leads_to_the_address_the_server_listens_on() {
+        for (addr, link) in [("127.0.0.1:7", "127.0.0.1:7"), ("0.0.0.0:7", "127.0.0.1:7"), ("192.168.1.5:7", "192.168.1.5:7"), ("[::1]:7", "[::1]:7"), ("[::]:7", "[::1]:7"), ("[fd00::5]:7", "[fd00::5]:7")] {
+            assert_eq!(super::reachable(addr.parse().unwrap()), link, "{addr}");
+        }
+    }
+
     #[tokio::test]
     async fn each_forgotten_memory_can_be_brought_back_for_the_whole_time() {
         let h = harness(scripted(vec![]), true, |_| {}).await;

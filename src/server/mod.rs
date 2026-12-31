@@ -417,13 +417,22 @@ pub fn kept_token(home: &std::path::Path) -> Result<String> {
         Err(e) => Err(e).with_context(|| format!("reading {}", path.display())),
     }
 }
+/// Where a browser on this computer finds a server that listens on `addr`.
+fn reachable(addr: std::net::SocketAddr) -> String {
+    use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
+    let ip = match addr.ip() {
+        IpAddr::V4(ip) if ip.is_unspecified() => Ipv4Addr::LOCALHOST.into(),
+        IpAddr::V6(ip) if ip.is_unspecified() => Ipv6Addr::LOCALHOST.into(),
+        ip => ip,
+    };
+    SocketAddr::new(ip, addr.port()).to_string()
+}
 async fn start_on(app: Arc<App>, listener: tokio::net::TcpListener, token: String) -> Result<Started> {
     let addr = listener.local_addr()?;
     let tls = crate::server_tls::prepare(&app.cfg().server, &app.cfg().home, addr.ip())?;
     let bound = BoundPort::note(addr.port());
-    let host = if addr.ip().is_unspecified() || addr.ip().is_loopback() { "127.0.0.1".to_string() } else { addr.ip().to_string() };
     let scheme = if tls.is_some() { "https" } else { "http" };
-    let url = format!("{scheme}://{host}:{}/?token={token}", addr.port());
+    let url = format!("{scheme}://{}/?token={token}", reachable(addr));
     // Before anything can be started from the app: if this Heron is to own background work, it takes
     // ownership (and reports what the previous one left unfinished) now, never in the middle of its own work.
     let background_owner = app.own_background_work();
