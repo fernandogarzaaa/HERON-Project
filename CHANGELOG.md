@@ -14,6 +14,7 @@
 - Heron no longer suggests the same work twice at once.
 - A change you accept is built on the ones already running, and waits while another one has yet to start.
 - A drafted change whose tests were not allowed to run can be drafted again once they are. The older draft makes way.
+- Saving a skill replaces it whole or leaves it as it was. Heron says so when a skill is too long or one too many to be read.
 - Mac and iPhone check the selected AI session again before continuing. A failed refresh removes stale import choices. Changed session files can be picked up even when their size and modification time stay the same on Mac.
 
 - On Mac, you can opt into wider local search across accessible files, synced mail and calendars, saved chat summaries and allowed AI sessions. Review coverage and connected app lookups in Connections. You can stop the scan or remove its index at any time.

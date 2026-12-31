@@ -686,10 +686,7 @@ async fn save_skill(args: &Value, ctx: &ToolCtx) -> Result<String> {
     let filename = path.file_name().ok_or_else(|| anyhow::anyhow!("invalid skill filename"))?;
     let existed = crate::skills::validate_entry_capacity(&dir, filename)?;
     let before = if existed { Some(std::fs::read(&path)?) } else { None };
-    let mut file = crate::skills::open_skill_for_write(&dir, filename, &root_metadata)?;
-    use std::io::Write as _;
-    file.write_all(text.as_bytes())?;
-    file.sync_all()?;
+    crate::skills::put_skill_file(&dir, filename, &root_metadata, text.as_bytes())?;
     let checkpoint = ctx.store.save_checkpoint(&ctx.session_id, &path.to_string_lossy(), before.as_deref(), Some(&crate::util::sha256_hex(text.as_bytes())))?;
     changes::note_file(&ctx.store, checkpoint);
     Ok(format!("{} skill '{name}'. It is available from the next message on.", if existed { "updated" } else { "saved" }))

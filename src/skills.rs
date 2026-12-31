@@ -305,25 +305,28 @@ pub(crate) fn validate_skills_root(dir: &Path) -> anyhow::Result<std::fs::Metada
     Ok(metadata)
 }
 
-/// Open a skill relative to the validated directory. Unix pins the expected
-/// root identity and uses openat/O_NOFOLLOW so replacing the directory after
-/// enumeration cannot redirect a load into a different directory.
-pub(crate) fn open_skill_for_write(
+/// Write a skill relative to the validated directory: whole, or not at all. Unix pins the expected
+/// root identity and uses openat/O_NOFOLLOW so replacing the directory after enumeration cannot
+/// redirect a save into a different directory. The text goes to a new file beside the old one and
+/// takes its place once it is on the disk, so a full disk leaves the old skill as it was.
+pub(crate) fn put_skill_file(
     dir: &Path,
     filename: &std::ffi::OsStr,
     expected_root: &std::fs::Metadata,
-) -> std::io::Result<std::fs::File> {
+    body: &[u8],
+) -> std::io::Result<()> {
     #[cfg(unix)]
     {
         use std::ffi::CString;
+        use std::io::Write as _;
         use std::os::fd::{AsRawFd, FromRawFd};
         use std::os::unix::ffi::OsStrExt;
-        use std::os::unix::fs::MetadataExt;
+        use std::os::unix::fs::{MetadataExt, PermissionsExt};
 
-        let cdir = CString::new(dir.as_os_str().as_bytes())
-            .map_err(|_| std::io::Error::from(std::io::ErrorKind::InvalidInput))?;
-        let cfilename = CString::new(filename.as_bytes())
-            .map_err(|_| std::io::Error::from(std::io::ErrorKind::InvalidInput))?;
+        let invalid = |_| std::io::Error::from(std::io::ErrorKind::InvalidInput);
+        let cdir = CString::new(dir.as_os_str().as_bytes()).map_err(invalid)?;
+        let cfilename = CString::new(filename.as_bytes()).map_err(invalid)?;
+        let temporary = CString::new(format!(".saving-{}", uuid::Uuid::new_v4().simple())).map_err(invalid)?;
         let root_fd = unsafe {
             libc::open(
                 cdir.as_ptr(),
@@ -341,67 +344,58 @@ pub(crate) fn open_skill_for_write(
                 "skills directory changed while saving",
             ));
         }
-
-        // Do not truncate until the opened target is verified as a regular
-        // file. O_NONBLOCK prevents a malicious FIFO from hanging the save.
-        let fd = unsafe {
-            libc::openat(
-                root_file.as_raw_fd(),
-                cfilename.as_ptr(),
-                libc::O_WRONLY | libc::O_CREAT | libc::O_NOFOLLOW | libc::O_CLOEXEC | libc::O_NONBLOCK,
-                0o600 as libc::c_uint,
-            )
+        let open = |name: &CString, flags: libc::c_int| {
+            let fd = unsafe {
+                libc::openat(
+                    root_file.as_raw_fd(),
+                    name.as_ptr(),
+                    flags | libc::O_NOFOLLOW | libc::O_CLOEXEC,
+                    0o600 as libc::c_uint,
+                )
+            };
+            if fd < 0 { Err(std::io::Error::last_os_error()) } else { Ok(unsafe { std::fs::File::from_raw_fd(fd) }) }
         };
-        if fd < 0 {
-            return Err(std::io::Error::last_os_error());
+
+        // The file that is replaced has to be a regular one. O_NONBLOCK prevents a malicious FIFO
+        // from hanging the save.
+        let mode = match open(&cfilename, libc::O_WRONLY | libc::O_NONBLOCK) {
+            Ok(old) => {
+                let metadata = old.metadata()?;
+                if !metadata.is_file() || has_multiple_links(&old)? {
+                    return Err(std::io::Error::new(
+                        std::io::ErrorKind::InvalidInput,
+                        "skill target must be a regular file without external hard links",
+                    ));
+                }
+                Some(metadata.permissions().mode() & 0o777)
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
+            Err(error) => return Err(error),
+        };
+        let saved = open(&temporary, libc::O_WRONLY | libc::O_CREAT | libc::O_EXCL).and_then(|mut file| {
+            file.write_all(body)?;
+            if let Some(mode) = mode {
+                file.set_permissions(std::fs::Permissions::from_mode(mode))?;
+            }
+            file.sync_all()?;
+            let renamed = unsafe { libc::renameat(root_file.as_raw_fd(), temporary.as_ptr(), root_file.as_raw_fd(), cfilename.as_ptr()) };
+            if renamed != 0 { Err(std::io::Error::last_os_error()) } else { Ok(()) }
+        });
+        if saved.is_err() {
+            unsafe { libc::unlinkat(root_file.as_raw_fd(), temporary.as_ptr(), 0) };
+            return saved;
         }
-        let file = unsafe { std::fs::File::from_raw_fd(fd) };
-        let metadata = file.metadata()?;
-        if !metadata.is_file() || has_multiple_links(&file)? {
-            return Err(std::io::Error::new(
-                std::io::ErrorKind::InvalidInput,
-                "skill target must be a regular file without external hard links",
-            ));
-        }
-        file.set_len(0)?;
-        Ok(file)
+        // The new name reaches the disk with the directory. The text is there already.
+        let _ = root_file.sync_all();
+        Ok(())
     }
-    #[cfg(windows)]
+    #[cfg(not(unix))]
     {
-        let _ = (dir, filename, expected_root);
+        let _ = (dir, filename, expected_root, body);
         Err(std::io::Error::new(
             std::io::ErrorKind::Unsupported,
-            "Windows skill writes are disabled until reparse-safe handle-relative opens are available",
+            "skill writes need handle-relative opens, which are not available here yet",
         ))
-    }
-    #[cfg(not(any(unix, windows)))]
-    {
-        let _ = expected_root;
-        let root = validate_skills_root(dir)
-            .map_err(|error| std::io::Error::new(std::io::ErrorKind::InvalidInput, error.to_string()))?;
-        let _ = root;
-        let path = dir.join(filename);
-        match std::fs::symlink_metadata(&path) {
-            Ok(metadata) if is_link_or_reparse(&metadata) || !metadata.is_file() => {
-                return Err(std::io::Error::new(
-                    std::io::ErrorKind::InvalidInput,
-                    "skill target must be a regular file, not a symlink or reparse point",
-                ));
-            }
-            Ok(_) => {}
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-            Err(error) => return Err(error),
-        }
-        let file = std::fs::OpenOptions::new().write(true).create(true).open(path)?;
-        let metadata = file.metadata()?;
-        if !metadata.is_file() || has_multiple_links(&file)? {
-            return Err(std::io::Error::new(
-                std::io::ErrorKind::InvalidInput,
-                "skill target must be a regular file without external hard links",
-            ));
-        }
-        file.set_len(0)?;
-        Ok(file)
     }
 }
 
@@ -434,6 +428,10 @@ pub(crate) fn validate_entry_capacity(
             "skills directory is full (maximum {} entries); remove an unused file before adding another skill",
             MAX_SKILL_ENTRIES
         );
+    }
+    // Heron reads no more than this many, so one more would hide itself or another one.
+    if !target_exists && load_all(dir).len() >= MAX_SKILLS {
+        anyhow::bail!("there are {MAX_SKILLS} skills already, which is the most Heron reads. Remove one before adding another");
     }
     Ok(target_exists)
 }
@@ -577,7 +575,6 @@ pub(crate) fn review_preview(text: &str) -> String {
 
 /// Write one new skill file. One that is already there is never replaced.
 pub(crate) fn write(cfg: &crate::config::Config, name: &str, body: &str) -> anyhow::Result<()> {
-    use std::io::Write as _;
     validate_skill_size(body)?;
     cfg.ensure_home()?;
     let dir = cfg.skills_dir();
@@ -586,16 +583,19 @@ pub(crate) fn write(cfg: &crate::config::Config, name: &str, body: &str) -> anyh
     let filename = std::ffi::OsString::from(format!("{name}.md"));
     let existed = validate_entry_capacity(&dir, &filename)?;
     anyhow::ensure!(!existed, "a skill with this name is already there");
-    let mut file = open_skill_for_write(&dir, &filename, &root)?;
-    file.write_all(body.as_bytes())?;
-    file.sync_all()?;
+    put_skill_file(&dir, &filename, &root, body.as_bytes())?;
     Ok(())
+}
+
+/// Whether the part between the `---` lines at the top of a skill file has this line.
+pub(crate) fn head_says(text: &str, line: &str) -> bool {
+    let mut lines = text.lines();
+    lines.next() == Some("---") && lines.take_while(|l| l.trim_end() != "---").any(|l| l.trim_end() == line)
 }
 
 /// Write a skill the owner approved, replacing one of the same name. The same directory checks as
 /// [`write`] apply: no symlink root, no write outside the inventory.
 pub(crate) fn write_locked(cfg: &crate::config::Config, name: &str, body: &str, _lock: &crate::config::ConfigLock) -> anyhow::Result<()> {
-    use std::io::Write as _;
     anyhow::ensure!(name_ok(name), "invalid skill name");
     validate_skill_size(body)?;
     cfg.ensure_home()?;
@@ -606,9 +606,7 @@ pub(crate) fn write_locked(cfg: &crate::config::Config, name: &str, body: &str, 
     let root = validate_skills_root(&dir)?;
     let filename = std::ffi::OsString::from(format!("{name}.md"));
     let _ = validate_entry_capacity(&dir, &filename)?;
-    let mut file = open_skill_for_write(&dir, &filename, &root)?;
-    file.write_all(body.as_bytes())?;
-    file.sync_all()?;
+    put_skill_file(&dir, &filename, &root, body.as_bytes())?;
     Ok(())
 }
 
@@ -697,7 +695,7 @@ mod tests {
         std::fs::write(&path, "# Preserve this existing skill").unwrap();
         let expected_root = validate_skills_root(dir.path()).unwrap();
 
-        let error = open_skill_for_write(dir.path(), OsStr::new("existing.md"), &expected_root)
+        let error = put_skill_file(dir.path(), OsStr::new("existing.md"), &expected_root, b"x")
             .expect_err("Windows skill writes must fail closed until handle-relative opens exist");
         assert_eq!(error.kind(), std::io::ErrorKind::Unsupported);
         assert_eq!(
@@ -901,7 +899,7 @@ mod tests {
 
         let root = validate_skills_root(dir.path()).unwrap();
         assert!(
-            open_skill_for_write(dir.path(), std::ffi::OsStr::new("leaked.md"), &root).is_err(),
+            put_skill_file(dir.path(), std::ffi::OsStr::new("leaked.md"), &root, b"x").is_err(),
             "save must not truncate a hard-linked file outside the skills root"
         );
         assert_eq!(std::fs::read_to_string(private).unwrap(), original);
@@ -938,5 +936,39 @@ mod tests {
             dir.path().join("nested/SKILL.md"),
         ).unwrap();
         assert!(load_all(dir.path()).is_empty());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn an_edit_replaces_the_file_whole_and_leaves_no_other_behind() {
+        let dir = tempfile::tempdir().unwrap();
+        let cfg = crate::config::Config { home: dir.path().join("home"), ..Default::default() };
+        write(&cfg, "weekly", "the first version, which is the longer one").unwrap();
+        // A reader that has the file open never sees half of the next version.
+        let mut open = std::fs::File::open(cfg.skills_dir().join("weekly.md")).unwrap();
+        let lock = lock_skill_writes(&cfg.home).unwrap();
+        write_locked(&cfg, "weekly", "the second", &lock).unwrap();
+        let mut seen = String::new();
+        open.read_to_string(&mut seen).unwrap();
+        assert_eq!(seen, "the first version, which is the longer one");
+        assert_eq!(std::fs::read_to_string(cfg.skills_dir().join("weekly.md")).unwrap(), "the second");
+        assert_eq!(std::fs::read_dir(cfg.skills_dir()).unwrap().count(), 1);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_skill_that_heron_would_not_read_is_not_saved() {
+        let dir = tempfile::tempdir().unwrap();
+        let cfg = crate::config::Config { home: dir.path().join("home"), ..Default::default() };
+        write(&cfg, "s0", "text").unwrap();
+        for n in 1..MAX_SKILLS {
+            std::fs::write(cfg.skills_dir().join(format!("s{n}.md")), "text").unwrap();
+        }
+        assert_eq!(load_all(&cfg.skills_dir()).len(), MAX_SKILLS);
+        let said = write(&cfg, "a-new-one", "text").unwrap_err().to_string();
+        assert!(said.contains("128 skills"), "{said}");
+        assert!(!cfg.skills_dir().join("a-new-one.md").exists());
+        let lock = lock_skill_writes(&cfg.home).unwrap();
+        write_locked(&cfg, "s5", "changed", &lock).unwrap();
     }
 }
