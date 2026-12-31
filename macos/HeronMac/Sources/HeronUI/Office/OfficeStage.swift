@@ -163,8 +163,6 @@ final class OfficeStage {
 
     private func settle() {
         scene.rootNode.addChildNode(room.node)
-        sun.light?.color = OfficeColor(night ? 0xB9CCF2 : 0xFFF3DF).platformColor
-        sun.light?.intensity = CGFloat((night ? 0.9 : 1.75) / Float.pi * 1000)
         applyAtmosphere(PlaceAtmosphere.live())
         let middle = v3(0, 0, (room.bounds.z0 + room.bounds.z1) / 2)
         sun.simdPosition = v3(5.5, 12, room.bounds.z1 + 3)
