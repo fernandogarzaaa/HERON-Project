@@ -199,8 +199,12 @@ fn published_price(model: &str) -> Option<TokenPrice> {
     models.get(&dated.captures(&name)?[1]).cloned()
 }
 
+fn parsed_prices(raw: Option<String>) -> Result<BTreeMap<String, TokenPrice>> {
+    Ok(raw.map(|raw| serde_json::from_str(&raw)).transpose()?.unwrap_or_default())
+}
+
 fn own_prices(store: &Store) -> Result<BTreeMap<String, TokenPrice>> {
-    Ok(store.kv_read(PRICES)?.map(|raw| serde_json::from_str(&raw)).transpose()?.unwrap_or_default())
+    parsed_prices(store.kv_read(PRICES)?)
 }
 
 /// Estimated dollars for `input` and `output` tokens. Local models are zero. Unknown models are
@@ -309,16 +313,16 @@ pub fn save_price(store: &Store, model: &str, price: Option<TokenPrice>) -> Resu
     if model.is_empty() || model.len() > 200 {
         bail!("Name the model this price is for.");
     }
-    let mut prices = own_prices(store)?;
-    match price {
-        Some(p) => {
-            prices.insert(model.to_string(), TokenPrice { input: amount_usd(p.input)?, output: amount_usd(p.output)? });
-        }
-        None => {
-            prices.remove(model);
-        }
-    }
-    store.kv_set(PRICES, &serde_json::to_string(&prices)?)
+    let price = price.map(|p| anyhow::Ok(TokenPrice { input: amount_usd(p.input)?, output: amount_usd(p.output)? })).transpose()?;
+    store.try_kv_update(PRICES, |saved| {
+        let mut prices = parsed_prices(saved)?;
+        match price {
+            Some(p) => prices.insert(model.to_string(), p),
+            None => prices.remove(model),
+        };
+        Ok(serde_json::to_string(&prices)?)
+    })?;
+    Ok(())
 }
 
 fn clean_token(value: &str, what: &str) -> Result<String> {
@@ -646,6 +650,22 @@ mod tests {
         save_price(&s, "my-model", Some(TokenPrice { input: 1.0, output: 2.0 })).unwrap();
         assert_eq!(estimate_cost(&s, "http", "my-model", 1_000_000, 1_000_000).unwrap().0, 3.0);
         assert!(!estimate_cost(&s, "http", "unknown-model", 10, 10).unwrap().1);
+    }
+
+    #[test]
+    fn prices_saved_at_the_same_time_all_stay() {
+        let s = store();
+        let start = std::sync::Barrier::new(2);
+        std::thread::scope(|all| {
+            for who in ["a", "b"] {
+                let (s, start) = (&s, &start);
+                all.spawn(move || {
+                    start.wait();
+                    (0..200).for_each(|n| save_price(s, &format!("{who}{n}"), Some(TokenPrice { input: 1.0, output: 2.0 })).unwrap());
+                });
+            }
+        });
+        assert_eq!(own_prices(&s).unwrap().len(), 400);
     }
 
     #[test]
