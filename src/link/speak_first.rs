@@ -59,9 +59,10 @@ impl Alert {
         }
     }
 
-    /// The SSE event that makes the Mac app say it: `{type: "speak", kind, key, text}`.
+    /// The SSE event that makes the Mac app say it: `{type: "speak", kind, key, text, line}`.
+    /// `line` never holds the details, so it can be shown where others may look.
     pub fn event(&self, details: bool) -> Value {
-        serde_json::json!({"type": "speak", "kind": self.kind.as_str(), "key": self.key, "text": self.text(details)})
+        serde_json::json!({"type": "speak", "kind": self.kind.as_str(), "key": self.key, "text": self.text(details), "line": self.line})
     }
 }
 
@@ -245,7 +246,8 @@ mod tests {
         assert!(!a.text(false).contains("Design"));
         let bare = Alert { details: String::new(), ..a.clone() };
         assert_eq!(bare.text(true), bare.line);
-        assert_eq!(a.event(false), json!({"type": "speak", "kind": "meeting", "key": "a", "text": "Your meeting starts in 5 minutes."}));
+        assert_eq!(a.event(false), json!({"type": "speak", "kind": "meeting", "key": "a", "text": "Your meeting starts in 5 minutes.", "line": "Your meeting starts in 5 minutes."}));
+        assert_eq!(a.event(true)["line"], a.line, "what may be shown names nothing");
         assert_eq!((Kind::Brief.as_str(), Kind::Urgent.as_str()), ("brief", "urgent"));
     }
 

@@ -4050,7 +4050,7 @@ mod tests {
         set_agent(&app, |a| a.quiet_hours = "08:00-10:00".into());
         assert_eq!(app.speak_first_at(&meeting_alert("meeting:b"), &someone, &clock), Delivery::Silent);
         let spoken: Vec<serde_json::Value> = drain(&mut bus).await.iter().filter(|e| e.kind() == "speak").map(|e| e.json.clone()).collect();
-        assert_eq!(spoken, vec![serde_json::json!({"type": "speak", "kind": "meeting", "key": "meeting:a", "text": "Your meeting starts in 5 minutes."})]);
+        assert_eq!(spoken, vec![serde_json::json!({"type": "speak", "kind": "meeting", "key": "meeting:a", "text": "Your meeting starts in 5 minutes.", "line": "Your meeting starts in 5 minutes."})]);
         assert!(crate::link::speak_first::was_spoken(&app.store, "meeting:a"), "remembered across a restart");
         let rows = app.store.audit_log(20).unwrap();
         let row = rows.iter().find(|r| r.tool == "speak first").expect("an audit row");
