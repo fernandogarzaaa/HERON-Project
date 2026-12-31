@@ -26,6 +26,7 @@
 - A new task never takes the number, or the plan, of one you deleted.
 - A run's changes never show another file's earlier text. When the saved copy is gone, Heron says so.
 - Saving an automation finds two steps with the same name and values that no step provides, also inside branches and loops.
+- When two jobs are due together, one that reads the other's result runs after it.
 - Mac and iPhone check the selected AI session again before continuing. A failed refresh removes stale import choices. Changed session files can be picked up even when their size and modification time stay the same on Mac.
 
 - On Mac, you can opt into wider local search across accessible files, synced mail and calendars, saved chat summaries and allowed AI sessions. Review coverage and connected app lookups in Connections. You can stop the scan or remove its index at any time.
