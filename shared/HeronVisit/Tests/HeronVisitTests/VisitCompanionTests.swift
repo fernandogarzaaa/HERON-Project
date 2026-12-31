@@ -338,7 +338,7 @@ final class VisitCompanionTests: XCTestCase {
                 }
             }
             let coat = try XCTUnwrap(kind.materialNames.first { kind.colorRole($0) == (kind == .person ? .outfit : .coat) })
-            let face = try XCTUnwrap(["Face", "Patch", "OchreThread", "IrisMerino"].first(where: kind.materialNames.contains))
+            let face = try XCTUnwrap(["Face", "Patch", "IrisMerino", "FaceChestnut"].first(where: kind.materialNames.contains))
             for name in [coat, face] {
                 let original = try material(name, 0)
                 let paint = try material(name, 1)
