@@ -1685,6 +1685,23 @@ final class ScreenStoreTests: XCTestCase {
         again.removePersistentDomain(forName: made.name)
     }
 
+    func testTheAvatarPictureIsReadAgainOnlyWhenItsFileChanges() throws {
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent("\(UUID().uuidString).png")
+        defer { try? FileManager.default.removeItem(at: file) }
+        XCTAssertNil(DisplayPreferences.avatarImage(at: file))
+        func draw(_ side: Int, _ changed: Date) throws {
+            let bitmap = try XCTUnwrap(NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: side, pixelsHigh: side, bitsPerSample: 8, samplesPerPixel: 4,
+                                                        hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0))
+            try XCTUnwrap(bitmap.representation(using: .png, properties: [:])).write(to: file)
+            try FileManager.default.setAttributes([.modificationDate: changed], ofItemAtPath: file.path)
+        }
+        try draw(4, now)
+        let first = try XCTUnwrap(DisplayPreferences.avatarImage(at: file))
+        XCTAssertTrue(first === DisplayPreferences.avatarImage(at: file))
+        try draw(8, now.addingTimeInterval(1))
+        XCTAssertEqual(DisplayPreferences.avatarImage(at: file)?.representations.first?.pixelsWide, 8)
+    }
+
     func testDisplayPreferencesPersistUnderTheDocumentedKeys() {
         let defaults = TestDefaults.make()
         let p = DisplayPreferences(defaults: defaults)

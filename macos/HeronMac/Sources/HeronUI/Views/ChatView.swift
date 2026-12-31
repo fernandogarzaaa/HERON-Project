@@ -494,7 +494,7 @@ private struct MessageRow: View {
             HStack(alignment: .top, spacing: Spacing.s3) {
                 VStack(spacing: 0) {
                     AvatarView(style: model.preferences.avatarStyle, state: message.finished ? .idle : model.avatar.state, name: model.agentName, size: 28,
-                               image: model.preferences.avatarStyle == .image ? NSImage(contentsOf: DisplayPreferences.avatarImageURL) : nil)
+                               image: model.preferences.avatarStyle == .image ? DisplayPreferences.avatarImage() : nil)
                     if let session = memorySession, secondOpinionSession == nil {
                         memoryDetails(session).labelStyle(.iconOnly)
                     }

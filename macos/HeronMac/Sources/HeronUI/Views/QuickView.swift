@@ -121,7 +121,7 @@ struct QuickCard: View {
     private var box: some View {
         HStack(spacing: Spacing.s3) {
             AvatarView(style: model.preferences.avatarStyle, state: quick.mood, name: model.agentName, size: 32,
-                       image: model.preferences.avatarStyle == .image ? NSImage(contentsOf: DisplayPreferences.avatarImageURL) : nil)
+                       image: model.preferences.avatarStyle == .image ? DisplayPreferences.avatarImage() : nil)
             TextField(placeholder, text: Bindable(chat).composer, axis: .vertical)
                 .textFieldStyle(.plain).font(.title3).lineLimit(1...4)
                 .focused($isTyping)
