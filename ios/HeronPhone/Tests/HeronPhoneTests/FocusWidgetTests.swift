@@ -52,8 +52,10 @@ final class FocusWidgetTests: XCTestCase {
         let rest = LivingWorldEntry(state: legacy, date: workEnd, stale: true)
         var current = legacy
         current.deadline = workEnd
-        XCTAssertEqual(LivingWorldEntry(state: current, date: workEnd.addingTimeInterval(-0.1), stale: true).title, "Break")
-        XCTAssertEqual(rest.title, "Break")
+        XCTAssertEqual(LivingWorldEntry(state: current, date: workEnd.addingTimeInterval(-0.1), stale: true).title, "Break until")
+        XCTAssertEqual(rest.title, "Break until", "the sleeping app draws it once more and never again, so it names the time")
+        XCTAssertEqual(rest.breakEnd, breakEnd)
+        XCTAssertNil(during.breakEnd)
         XCTAssertEqual(rest.countdown, workEnd...breakEnd)
         let done = LivingWorldEntry(state: legacy, date: breakEnd, stale: true)
         XCTAssertEqual(done.title, "Focus done")

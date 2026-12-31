@@ -5,11 +5,15 @@ public struct LivingWorldEntry {
     public let date: Date
     let state: HeronLiveActivityState
     let hasBriefing: Bool
+    /// When a break ends that the sleeping app won't mark as over. Nothing draws the card again then, so a countdown would
+    /// stay at 0:00.
+    let breakEnd: Date?
 
     init(date: Date, snapshot: LivingWorldSnapshot) {
         self.date = date
         state = HeronLiveActivityState(snapshot.display(at: date))
         hasBriefing = !snapshot.briefing.isEmpty
+        breakEnd = nil
     }
 
     public init(state: HeronLiveActivityState, date: Date = .now, stale: Bool = false) {
@@ -17,12 +21,13 @@ public struct LivingWorldEntry {
         self.date = displayedAt
         self.state = state.display(at: displayedAt)
         hasBriefing = false
+        breakEnd = stale && self.state.phase == "breakTime" ? self.state.endDate : nil
     }
 
     public var title: String {
         switch state.phase {
         case "focusing": "Focus"
-        case "breakTime": "Break"
+        case "breakTime": breakEnd == nil ? "Break" : "Break until"
         case "paused": "Paused"
         default: state.headline
         }
@@ -50,7 +55,8 @@ import WidgetKit
 extension LivingWorldEntry: TimelineEntry {
     public var clock: some View {
         Group {
-            if let countdown { Text(timerInterval: countdown, countsDown: true) }
+            if let breakEnd { Text(breakEnd, style: .time) }
+            else if let countdown { Text(timerInterval: countdown, countsDown: true) }
             else { Text(state.clock) }
         }
         .monospacedDigit().lineLimit(1).minimumScaleFactor(0.7)
