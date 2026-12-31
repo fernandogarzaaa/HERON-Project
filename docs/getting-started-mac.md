@@ -1,8 +1,8 @@
 # Getting started on a Mac
 
 This guide takes you from a Mac without Heron to a first reply in which Heron
-used one of its tools. Plan on up to 30 minutes, most of it installing and
-logging in to a CLI. You never type a password into Heron itself.
+used one of its tools. Plan on up to 30 minutes with a subscription, most of it
+installing and logging in to a CLI, and less with an API key.
 
 Heron v1 is a **research preview**. Read the
 [accepted risks](ACCEPTED_RISKS.md) before you start; Heron shows you the same
@@ -14,13 +14,20 @@ Heron is free and includes no AI credits. AI usage runs on your own account with
 the provider.
 
 - A Mac with macOS 14 (Sonoma) or later.
-- A subscription for one of the Tier 1 CLIs: Claude Pro or Max (Claude Code),
-  ChatGPT Plus, Pro or Team (Codex). See
-  [CLI providers](cli-providers.md) for the full list and what each costs.
-- Node.js and npm, to install Claude Code or Codex. If `npm --version` prints
-  nothing in Terminal, install Node first (for example `brew install node`).
+- An AI account. You need one of the two below.
 
-## 1. Install a CLI and log in
+## 1. Choose your AI account
+
+- **A subscription you already have:** Claude Pro or Max (Claude Code), or
+  ChatGPT Plus, Pro or Team (Codex). Heron uses it through the provider's own
+  CLI, which you install and log in to here. See [CLI providers](cli-providers.md)
+  for the full list and what each costs.
+- **An API key** from a provider such as OpenAI, Anthropic or OpenRouter. You pay
+  for what you use. You need no CLI: go to [Install Heron](#2-install-heron) and
+  paste the key during setup.
+
+For a subscription, you need Node.js and npm. If `npm --version` prints nothing in
+Terminal, install Node first (for example `brew install node`).
 
 This guide uses Claude Code. For Codex, use the install and login
 commands from the [Tier 1 table](cli-providers.md#tier-1-clis) instead.
