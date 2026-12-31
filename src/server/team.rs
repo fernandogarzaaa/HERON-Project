@@ -252,6 +252,8 @@ const MAX_WAKES: u32 = 20;
 async fn turns_through_sleep(st: &Arc<super::ServerState>, chat: &str, run_id: &str, sink: &EventSink, mut away: Option<usize>) -> Result<String> {
     if let (None, Some(mut team)) = (away, crate::team::load(&st.app.store, chat)?) {
         // The owner's messages from here on are this run's to answer, however often it is interrupted.
+        // So are those of a turn that was cut off.
+        team.take_back_turn(&st.app.store)?;
         team.began = team.answered;
         crate::team::save(&st.app.store, &team)?;
     }
@@ -361,6 +363,7 @@ async fn turns(st: &Arc<super::ServerState>, chat: &str, run_id: &str, sink: &Ev
     let cfg = st.app.cfg();
     let mut team = crate::team::load(store, chat)?.ok_or_else(|| anyhow::anyhow!("This team is gone."))?;
     team.status = Status::Working;
+    team.take_back_turn(store)?;
     let usage: Arc<Mutex<crate::llm::Usage>> = Default::default();
     let mut limits = crate::team::Limits::default();
     let mut refused: Vec<Vec<String>> = vec![vec![]; team.members.len()];
@@ -395,6 +398,7 @@ async fn turns(st: &Arc<super::ServerState>, chat: &str, run_id: &str, sink: &Ev
             }
         }
         let (who, step) = team.next(said.as_deref());
+        team.open_turn(store, who)?;
         if said.is_some() {
             team.answered = talk.messages.len();
         }
@@ -405,6 +409,7 @@ async fn turns(st: &Arc<super::ServerState>, chat: &str, run_id: &str, sink: &Ev
         let reply = take_turn(st, &mut team, who, &step, brief, run_id, sink, &usage, &tainted, &talk.seen_urls, away.is_some()).await;
         mark(&tainted)?;
         let reply = reply?;
+        team.open_turn = None;
 
         let (text, report) = crate::team::split_reply(&reply);
         let model = crate::team::model_of(&cfg, store, &team.members[who]);

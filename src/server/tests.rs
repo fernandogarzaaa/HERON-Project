@@ -1219,7 +1219,7 @@ use super::voice::MAX_SPEAK_CHARS;
         use crate::team::{Member, Status, Team};
         let h = harness(scripted(vec![]), true, |_| {}).await;
         let member = |name: &str| Member { name: name.into(), agent: None, account: "settings".into(), roles: vec![], session: format!("{name}-own"), covering: None, seen: 0 };
-        crate::team::save(&h.app.store, &Team { session: "chat".into(), members: vec![member("a"), member("b")], tasks: vec![], status: Status::Done, answered: 0, turn: 0, turn_after: 0, began: 0 }).unwrap();
+        crate::team::save(&h.app.store, &Team { session: "chat".into(), members: vec![member("a"), member("b")], tasks: vec![], status: Status::Done, answered: 0, turn: 0, turn_after: 0, began: 0, open_turn: None }).unwrap();
         let (first, second) = (h.app.workspace.join("first.txt"), h.app.workspace.join("second.txt"));
         std::fs::write(&first, "changed by a").unwrap();
         std::fs::write(&second, "changed by b").unwrap();
@@ -1366,6 +1366,56 @@ use super::voice::MAX_SPEAK_CHARS;
         assert_eq!(settled(&restart_teams(&h).await, &chat).await, Status::Stopped);
         assert_eq!(asked(), before + 3, "a team that keeps being cut off does not start for ever");
         assert!(chat_texts(&h, &chat).last().unwrap().contains("ended 4 times in a day"));
+    }
+
+    /// A model whose first calls fail.
+    struct FailsFirst(std::sync::atomic::AtomicUsize, ScriptedLlm);
+
+    #[async_trait::async_trait]
+    impl Llm for FailsFirst {
+        async fn chat(&self, req: ChatRequest, on_delta: DeltaFn<'_>) -> Result<ChatResponse> {
+            use std::sync::atomic::Ordering::SeqCst;
+            if self.0.load(SeqCst) > 0 {
+                self.0.fetch_sub(1, SeqCst);
+                anyhow::bail!("the line went dead");
+            }
+            self.1.chat(req, on_delta).await
+        }
+
+        fn audit_identity(&self) -> (String, String) {
+            self.1.audit_identity()
+        }
+    }
+
+    /// Whether the turn was cut off before or after the bot had its brief, the owner's words reach it once.
+    #[tokio::test]
+    async fn a_team_cut_off_in_its_first_turn_still_gets_the_request_once() {
+        for given in [false, true] {
+            let h = harness(scripted(vec![]), true, |c| c.agent.keep_working = true).await;
+            let end = Message::assistant("All there.\n```team\n{\"finish\": true}\n```");
+            let gpt = Arc::new(FailsFirst(if given { 2 } else { 0 }.into(), ScriptedLlm::new(vec![end])));
+            let [a, b] = team_accounts(&h, gpt.clone(), scripted(vec![])).await;
+            let store = &h.app.store;
+            let pick = |id: &String| crate::team::Pick { agent: None, account: Some(id.clone()) };
+            let mut team = crate::team::create(&h.app.cfg(), store, "Count", &[pick(&a), pick(&b)], Some([0, 0, 1, 1]), crate::agent::Origin::User).unwrap();
+            let chat = team.session.clone();
+            store.append_message(&chat, &Message::user("Count the March invoices")).unwrap();
+            // The bot's folder is gone, so its turn ends before it is given anything.
+            let gone = format!("copy_of:{}", team.members[0].session);
+            if !given {
+                store.kv_set(&gone, "nowhere").unwrap();
+            }
+            crate::team::save(store, &team).unwrap();
+            assert_eq!(settled(&restart_teams(&h).await, &chat).await, crate::team::Status::Stopped);
+            assert!(gpt.1.requests.lock().unwrap().is_empty());
+            store.kv_delete(&gone).unwrap();
+            team = crate::team::load(store, &chat).unwrap().unwrap();
+            team.status = crate::team::Status::Working;
+            crate::team::save(store, &team).unwrap();
+            assert_eq!(settled(&restart_teams(&h).await, &chat).await, crate::team::Status::Done);
+            let asked = gpt.1.requests.lock().unwrap()[0].messages.iter().filter(|m| m.role == "user" && m.text().contains("Count the March invoices")).count();
+            assert_eq!(asked, 1, "given before the cut: {given}");
+        }
     }
 
     /// Left in auto mode, a team that goes on by itself is held to the background mode until the owner writes.

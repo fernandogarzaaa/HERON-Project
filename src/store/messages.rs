@@ -152,6 +152,11 @@ impl Store {
         self.replace_after_compaction(session_id, msgs, 0)
     }
 
+    /// The number of a conversation's newest message.
+    pub fn last_message_id(&self, session_id: &str) -> Result<Option<i64>> {
+        Ok(self.read().query_row("SELECT MAX(id) FROM messages WHERE session_id=?", [session_id], |r| r.get(0))?)
+    }
+
     pub(crate) fn replace_after_compaction(&self, session_id: &str, msgs: &[Message], removed: usize) -> Result<()> {
         let sealed = msgs.iter().map(|m| self.seal_text(&serde_json::to_string(m)?)).collect::<Result<Vec<_>>>()?;
         let mut db = self.db();

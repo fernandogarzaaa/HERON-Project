@@ -94,6 +94,9 @@ A new agent gets a voice no other agent has, and you can
 [talk to it by its name](talk-and-share.md). The list says whether its model can
 see pictures and hear recordings.
 
+An agent you make again under an old name starts fresh. It doesn't get the
+conversations or jobs of the one you removed.
+
 Each agent also has a look, and you can watch them all work in [the office](office.md).
 
 ## Teams
@@ -114,7 +117,7 @@ builder. A model with no score is treated as average.
 
 **How they work.** The lead splits the goal into tasks, each bot does its own, and
 the reviewer passes or returns the builder's work. Heron, not a model, decides
-whose turn it is from the task list. A bot can use sub-agents for its part. The
+whose turn it is from the task list. When work is sent back, the next bot is told why. A bot can use sub-agents for its part. The
 team works until it is done, needs you, or reaches a limit (30 turns or 1.5
 million tokens).
 
@@ -123,7 +126,8 @@ Start with `@Name` or `Name,` to ask one bot. Pictures, recordings and documents
 reach every bot, each in the form its model takes
 ([Talk and share](talk-and-share.md)). Stop halts all of them. Leaving the chat does
 not stop the team. If Heron restarts, the team waits for your next message, or goes on by itself with
-[Keep working while I'm away](keep-working.md) on.
+[Keep working while I'm away](keep-working.md) on. A turn that was cut off is taken again,
+so your request is not lost.
 
 **The same rules apply.** Every bot is held to the permission mode, the sandbox
 and its agent's ceiling. An action that needs your OK shows in the team chat with

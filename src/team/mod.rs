@@ -98,6 +98,10 @@ pub struct Task {
     pub review: bool,
     #[serde(default)]
     pub reopened: u32,
+    /// Why it was last sent back: what has to change. Its report is not shown in the chat, so the one
+    /// who does the task reads it here.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub why: String,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -130,6 +134,19 @@ pub struct Team {
     /// holds the team until its work ends, also when it goes on after an interruption.
     #[serde(default)]
     pub began: usize,
+    /// The turn that is not finished. One that is cut off is taken again from here.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub open_turn: Option<OpenTurn>,
+}
+
+/// Where a team was before a turn moved its marks on.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct OpenTurn {
+    pub who: usize,
+    pub answered: usize,
+    pub seen: usize,
+    /// The last message in the bot's own conversation then. A later one means that it has the brief.
+    pub last: Option<i64>,
 }
 
 /// Who the owner picks: a named agent, or a model account on its own.
@@ -301,7 +318,7 @@ pub fn create(cfg: &Config, store: &Store, goal: &str, picks: &[Pick], roles: Op
         let roles = ROLES.iter().zip(pick).filter(|(_, m)| *m == i).map(|(r, _)| *r).collect();
         members.push(Member { name, agent: bot.agent, account: bot.account, roles, session, covering: None, seen: 0 });
     }
-    let team = Team { session: chat.id, members, tasks: vec![], status: Status::Working, answered: 0, turn: 0, turn_after: 0, began: 0 };
+    let team = Team { session: chat.id, members, tasks: vec![], status: Status::Working, answered: 0, turn: 0, turn_after: 0, began: 0, open_turn: None };
     save(store, &team)?;
     Ok(team)
 }
@@ -493,6 +510,25 @@ impl Team {
         (lead, Step::Wrap)
     }
 
+    /// Note the turn `who` starts now, before the marks move on.
+    pub fn open_turn(&mut self, store: &Store, who: usize) -> Result<()> {
+        let m = &self.members[who];
+        self.open_turn = Some(OpenTurn { who, answered: self.answered, seen: m.seen, last: store.last_message_id(&m.session)? });
+        Ok(())
+    }
+
+    /// After a cut: the turn that was not finished is due again. The bot gets the chat's news again
+    /// only when it never got the brief.
+    pub fn take_back_turn(&mut self, store: &Store) -> Result<()> {
+        let Some(cut) = self.open_turn.take() else { return Ok(()) };
+        let Some(m) = self.members.get_mut(cut.who) else { return Ok(()) };
+        if store.last_message_id(&m.session)? == cut.last {
+            m.seen = m.seen.min(cut.seen);
+        }
+        self.answered = self.answered.min(cut.answered);
+        Ok(())
+    }
+
     /// Carry out what `who` reported.
     pub fn apply(&mut self, who: usize, report: Report) -> Applied {
         let before = self.tasks.clone();
@@ -523,6 +559,7 @@ impl Team {
                 Some(t) if t.state != TaskState::Dropped => {
                     t.state = TaskState::Open;
                     t.reopened += 1;
+                    t.why = clip(r.why.trim(), POST_CHARS);
                 }
                 Some(_) => {}
             }
@@ -640,6 +677,7 @@ impl Team {
         }
         out.push_str("# Your turn\n");
         let title = |id: &u32| self.task(*id).map_or("", |t| t.title.as_str());
+        let why = |id: &u32| self.task(*id).filter(|t| !t.why.is_empty()).map_or(String::new(), |t| format!("\nIt was sent back. What has to change: {}", t.why));
         out.push_str(&match step {
             Step::Plan => format!(
                 "Plan the work for the user's request. Look at what is there first if that helps. If it is a single step, or needs no teamwork, do it yourself now and report `\"finish\": true`. \
@@ -647,9 +685,9 @@ impl Team {
                 self.next_id()
             ),
             Step::Answer => "The user wrote to the team. Answer them, and change the task list if their message changes the work. New tasks can be added even if the work was finished.".into(),
-            Step::Work(id) => format!("Do task {id}: {}\nWhen it is done and you have checked it, report `\"done\": [{id}]`. If you cannot do it, say what is in the way.", title(id)),
+            Step::Work(id) => format!("Do task {id}: {}{}\nWhen it is done and you have checked it, report `\"done\": [{id}]`. If you cannot do it, say what is in the way.", title(id), why(id)),
             Step::Review(id) => format!("Review task {id}: {}\nCheck the real result (read the files, run the tests), not what was said about it. Report `\"approve\": [{id}]`, or `\"reopen\"` with exactly what has to change.", title(id)),
-            Step::Settle(id) => format!("Task {id} ({}) has been sent back several times. Settle it: finish it yourself and report it done, reassign it, or drop it and say why.", title(id)),
+            Step::Settle(id) => format!("Task {id} ({}) has been sent back several times. Settle it: finish it yourself and report it done, reassign it, or drop it and say why.{}", title(id), why(id)),
             Step::Wrap => "Nothing is left to start. Check that the whole result does what the user asked. If something is missing, add tasks for it. If all is well, write the final answer for the user: what was done, where it is, and what they should know. Then report `\"finish\": true`.".into(),
         });
         out
@@ -763,7 +801,7 @@ mod tests {
             answered: 0,
             turn: 0,
             turn_after: 0,
-            began: 0,
+            began: 0, open_turn: None,
         }
     }
 
@@ -808,6 +846,8 @@ mod tests {
         assert!(!t.apply(0, report(r#"{"reopen": [{"task": 2}]}"#)).changed, "sending back needs a reason");
         t.apply(0, report(r#"{"reopen": [{"task": 2, "why": "no tests"}]}"#));
         assert_eq!(t.next(None), (1, Step::Work(2)));
+        let kept: Team = serde_json::from_str(&serde_json::to_string(&t).unwrap()).unwrap();
+        assert!(kept.brief(1, &Step::Work(2), &[], &[]).contains("What has to change: no tests"), "{}", kept.brief(1, &Step::Work(2), &[], &[]));
         assert!(!t.apply(0, report(r#"{"finish": true}"#)).finished);
         t.apply(1, report(r#"{"done": [2]}"#));
         t.apply(0, report(r#"{"approve": [2]}"#));
@@ -825,6 +865,7 @@ mod tests {
             t.apply(0, report(r#"{"reopen": [{"task": 1, "why": "still wrong"}]}"#));
         }
         assert_eq!(t.next(None), (0, Step::Settle(1)));
+        assert!(t.brief(0, &Step::Settle(1), &[], &[]).contains("What has to change: still wrong"));
         t.apply(0, report(r#"{"done": [1]}"#));
         assert_eq!(t.tasks[0].state, TaskState::Done, "the lead's word ends it");
     }
