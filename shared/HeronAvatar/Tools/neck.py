@@ -117,8 +117,8 @@ def main(n):
     if n=='Dragon': clone=np.where(inner_[...,None],cl[0],cl[1]); clone=clone*(1-.45*np.exp(-nd.distance_transform_edt(~inner_)/8)*(~inner_))[...,None]
     e_=nd.distance_transform_edt(inner_)+99.*(~inner_); dk=lambda x_,y_,r_:np.hypot(xx_/2-x_,yy/2-y_)/r_
     if n=='Frog':   # a knitted placket with covered buttons
-        u=(xx_%17)/8.5-1; v=((yy+abs(u)*9)%15)/15; k=.98+.34*np.sin(np.pi*v)*(1-.55*abs(u)**3); k*=np.where((e_>9)&(e_<12),.72,1); clone=np.median(clone[hole],0)*(k[...,None])*(1+(clone-clone[hole].mean(0))*.9)
-        for y_ in(150,188,226): d_=dk(200,y_,8.5); a_=np.clip((1-d_)*6,0,1)[...,None]; sh=np.clip(1.35-d_,0,1)*.45; clone=clone*(1-sh[...,None]*(1-a_)); hol=np.min([dk(200+i_*2.2,y_+j_*2.2,1.0) for i_ in(-1,1) for j_ in(-1,1)],0); clone=clone*(1-a_)+a_*np.array([.62,.66,.70])*(1.12-.35*d_**4-.55*np.clip(1.3-hol,0,1))[...,None]
+        u=(xx_%29)/14.5-1; v=((yy+abs(u)*15)%25)/25; k=.62+.50*np.sin(np.pi*v)**.8*(1-.6*abs(u)**3); k*=np.where((e_>9)&(e_<12),.72,1); clone=np.median(clone[hole],0)*(k[...,None])*(1+(clone-clone[hole].mean(0))*.9)
+        for y_ in(150,188,226): d_=dk(200,y_,10); a_=np.clip((1-d_)*6,0,1)[...,None]; sh=np.clip(1.35-d_,0,1)*.45; clone=clone*(1-sh[...,None]*(1-a_)); hol=np.min([dk(200+i_*2.2,y_+j_*2.2,1.0) for i_ in(-1,1) for j_ in(-1,1)],0); clone=clone*(1-a_)+a_*np.array([.60,.40,.24])*(1.12-.35*d_**4-.55*np.clip(1.3-hol,0,1))[...,None]
     if n=='Fox':    # a buttoned shirt
         clone=clone*(1-.16*np.exp(-((xx_/2-209)/.9)**2)-.07*np.exp(-((xx_/2-193)/.7)**2))[...,None]
         for y_ in(136,163,190): d_=dk(201,y_,4.2); a_=np.clip((1-d_)*4,0,1)[...,None]; sh=np.clip(1.5-d_,0,1)*.35; clone=clone*(1-sh[...,None]*(1-a_)); hol=np.min([dk(201+i_*1.2,y_,.6) for i_ in(-1,1)],0); clone=clone*(1-a_)+a_*np.array([.80,.62,.42])*(1.1-.3*d_**4-.6*np.clip(1.4-hol,0,1))[...,None]

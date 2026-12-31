@@ -168,6 +168,10 @@ final class CreatorCoverageTests: XCTestCase {
                 source.data.withUnsafeBytes { digest.combine(bytes: $0) }
             }
         }
+        for paint in nodes.flatMap({ $0.geometry?.materials ?? [] }) {
+            guard let dye = (paint.value(forKey: "heronDye") as? NSValue)?.scnVector4Value else { continue }
+            digest.combine([dye.x, dye.y, dye.z, dye.w].map { Float($0) })
+        }
         XCTAssertGreaterThan(vertices, 0)
         return digest.finalize()
     }
@@ -238,12 +242,25 @@ final class CreatorCoverageTests: XCTestCase {
             let head = model.parts.filter { $0.bone == "head" }
             let petals = try XCTUnwrap(head.first { $0.material == "cloth" })
             let centre = try XCTUnwrap(head.first { $0.material == "felt" })
-            let skin = try XCTUnwrap(head.first { $0.material == "wet" })
             let lowest = try XCTUnwrap((petals.places + centre.places).map(\.y).min())
             XCTAssertGreaterThan(lowest, eye.rest.y + 0.015)
             let pin = centre.places.reduce(SIMD3<Float>.zero, +) / Float(centre.places.count)
-            let distance = try XCTUnwrap(skin.places.map { simd_distance(pin, $0) }.min())
-            XCTAssertLessThan(distance, 0.03)
+            let style = try XCTUnwrap(model.style)
+            let body = CompanionBody.frog
+            let scene = try SCNScene(url: XCTUnwrap(body.url), options: [.convertToYUp: true])
+            let sculpture = try XCTUnwrap(scene.rootNode.childNodes { node, _ in node.geometry != nil }.first)
+            let points = try XCTUnwrap(sculpture.geometry?.sources(for: .vertex).first)
+            let place = pin / style.height + body.binding.head
+            var distance = Float.infinity
+            points.data.withUnsafeBytes { bytes in
+                for i in stride(from: 0, to: points.vectorCount, by: 3) {
+                    let at = points.dataOffset + i * points.dataStride
+                    let p = SIMD3(bytes.loadUnaligned(fromByteOffset: at, as: Float.self), bytes.loadUnaligned(fromByteOffset: at + 4, as: Float.self),
+                                  bytes.loadUnaligned(fromByteOffset: at + 8, as: Float.self))
+                    distance = min(distance, simd_distance(sculpture.simdConvertPosition(p, to: nil), place))
+                }
+            }
+            XCTAssertLessThan(distance * style.height, 0.05)
         }
     }
 

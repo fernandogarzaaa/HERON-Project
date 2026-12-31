@@ -12,7 +12,7 @@ struct CompanionPalette {
         var steps = material.shaderModifiers ?? [:]
         steps[.fragment] = CharacterSurface.finish(film: film)
         let dye = role.flatMap { body.dye($0, look: look, accessory: accessory) }
-        if dye != nil { steps[.surface] = Self.dye }
+        if dye != nil { steps[.surface] = role == .skin ? Self.tone : Self.dye }
         for property in [material.diffuse, material.normal] {
             if accessory != nil || tiled {
                 property.wrapS = .repeat
@@ -25,6 +25,9 @@ struct CompanionPalette {
         material.setValue(NSNumber(value: 0), forKey: "heronGrey")
         if let dye { material.setValue(NSValue(scnVector4: SCNVector4(dye.x, dye.y, dye.z, dye.w)), forKey: "heronDye") }
     }
+
+    /// Skin keeps less of the sculpture's shading, so light tones stay clean instead of going grey.
+    private static let tone = dye.replacingOccurrences(of: "clamp(heronLuma / heronDye.w, 0.07, 2.4)", with: "clamp(pow(heronLuma / heronDye.w, 0.5), 0.35, 1.12)")
 
     private static let dye = """
     #pragma arguments

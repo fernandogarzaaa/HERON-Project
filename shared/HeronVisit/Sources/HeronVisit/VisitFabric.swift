@@ -59,7 +59,7 @@ enum VisitFabric {
                         let key = "\(body.rawValue):\(accessory?.rawValue ?? "-"):\(shared ? String(describing: role) : name):\(dye)"
                         let slot = shared || accessory != nil ? key : "\(ObjectIdentifier(texture.resource)):\(dye)"
                         if #available(macOS 15, iOS 18, *),
-                           let dyed = dyedMaps[slot] ?? swatch(texture.resource, dye: dye, key: key as NSString) {
+                           let dyed = dyedMaps[slot] ?? swatch(texture.resource, dye: dye, soft: role == .skin, key: key as NSString) {
                             dyedMaps[slot] = dyed
                             texture.resource = dyed
                             material.baseColor = .init(tint: .white, texture: texture)
@@ -98,7 +98,7 @@ enum VisitFabric {
     }
 
     @available(macOS 15, iOS 18, *)
-    private static func swatch(_ source: TextureResource, dye: SIMD4<Float>, key: NSString) -> TextureResource? {
+    private static func swatch(_ source: TextureResource, dye: SIMD4<Float>, soft: Bool, key: NSString) -> TextureResource? {
         if let existing = swatches.object(forKey: key) { return existing }
         guard let device, let colors, source.textureType == .type2D, dye.w > 0 else { return nil }
         let descriptor = MTLTextureDescriptor.texture2DDescriptor(
@@ -113,11 +113,15 @@ enum VisitFabric {
             guard let original = CIImage(mtlTexture: buffer, options: [.colorSpace: colors]) else { return nil }
             let relative = CGFloat(1 / dye.w)
             let luma = CIVector(x: 0.2126 * relative, y: 0.7152 * relative, z: 0.0722 * relative, w: 0)
-            let texture = original.oriented(.downMirrored)
+            // Skin keeps less of the sculpture's shading, as in CompanionPalette.
+            let low: CGFloat = soft ? 0.35 : 0.07, high: CGFloat = soft ? 1.12 : 2.4
+            var shade = original.oriented(.downMirrored)
                 .applyingFilter("CIColorMatrix", parameters: ["inputRVector": luma, "inputGVector": luma, "inputBVector": luma])
+            if soft { shade = shade.applyingFilter("CIGammaAdjust", parameters: ["inputPower": 0.5]) }
+            let texture = shade
                 .applyingFilter("CIColorClamp", parameters: [
-                    "inputMinComponents": CIVector(x: 0.07, y: 0.07, z: 0.07, w: 0),
-                    "inputMaxComponents": CIVector(x: 2.4, y: 2.4, z: 2.4, w: 1)
+                    "inputMinComponents": CIVector(x: low, y: low, z: low, w: 0),
+                    "inputMaxComponents": CIVector(x: high, y: high, z: high, w: 1)
                 ])
                 .applyingFilter("CIColorMatrix", parameters: [
                     "inputRVector": CIVector(x: CGFloat(dye.x), y: 0, z: 0, w: 0),

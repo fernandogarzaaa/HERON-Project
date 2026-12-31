@@ -133,7 +133,7 @@ public enum CompanionBody: String, Sendable, CaseIterable {
             let lean = slope(binding) - slope(fox.binding)
             var lie = matrix_identity_float4x4
             lie.columns.1.z = lean
-            lie.columns.3.z = 0.008 - lean * binding.collar.y
+            lie.columns.3.z = (self == .robot ? 0.040 : 0.008) - lean * binding.collar.y
             return lie * moved(fox.binding.collar, binding.collar, SIMD3(repeating: size))
         case .bowtie:
             return moved(from.collar, binding.collar, SIMD3(repeating: min(1, max(0.62, neck.x))))

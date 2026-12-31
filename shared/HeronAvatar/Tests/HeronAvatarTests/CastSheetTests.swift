@@ -44,6 +44,13 @@ final class CastSheetTests: XCTestCase {
             (other.hat, other.glasses, other.wear, other.face) = ("beanie", "monocle", body == "owl" || body == "dragon" ? "bowtie" : "tie", "moustache")
             looks.append((body + "-other", other))
         }
+        for (glasses, hat, wear) in [("goggles", "flower", "cape"), ("eyepatch", "headphones", "backpack"), ("shades", "tophat", "bowtie")] {
+            for body in AgentLook.bodies {
+                var look = AgentLook()
+                (look.body, look.hair, look.glasses, look.hat, look.wear, look.face) = (body, "curly", glasses, hat, wear, glasses == "shades" ? "beard" : "freckles")
+                looks.append((body + "-" + glasses, look))
+            }
+        }
         for hair in AgentLook.hairs {
             var look = AgentLook()
             (look.body, look.wear, look.hair, look.skin, look.color) = ("person", "none", hair, hair == "long" ? "s1" : "s3", hair == "long" ? "#C98A3C" : "night")

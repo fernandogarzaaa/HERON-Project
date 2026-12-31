@@ -43,7 +43,7 @@ struct CompanionTraits: Sendable {
 
     static let fox = CompanionTraits(
         model: "Fox",
-        materials: ["Vesper_Felt", "FoxNap", "FaceChestnut", "Lash", "CoatVesper_Felt", "OutfitVesper_Felt", "CoatFoxNap", "OutfitFoxNap", "Patch"],
+        materials: ["Vesper_Felt", "FoxNap", "FaceChestnut", "Lash", "Patch", "CoatVesper_Felt", "OutfitVesper_Felt", "CoatFoxNap", "OutfitFoxNap"],
         natural: [.coat: .clay, .outfit: .night],
         base: [.coat: 0.1912, .outfit: 0.0351],
         binding: CompanionBinding(
@@ -82,7 +82,7 @@ struct CompanionTraits: Sendable {
 
     static let cat = CompanionTraits(
         model: "Cat",
-        materials: ["Vesper_Felt", "FoxNap", "FaceChestnut", "Lash", "CoatVesper_Felt", "OutfitVesper_Felt", "CoatFoxNap", "OutfitFoxNap", "Patch"],
+        materials: ["Vesper_Felt", "FoxNap", "FaceChestnut", "Lash", "Patch", "CoatVesper_Felt", "OutfitVesper_Felt", "CoatFoxNap", "OutfitFoxNap"],
         natural: [.coat: .slate, .outfit: .rose],
         base: [.coat: 0.3683, .outfit: 0.0954],
         binding: CompanionBinding(
@@ -121,7 +121,7 @@ struct CompanionTraits: Sendable {
 
     static let owl = CompanionTraits(
         model: "Owl",
-        materials: ["Body", "QuillNap", "Lash", "FaceChestnut", "BurnishedBrass", "CoatBody", "OutfitBody", "CoatQuillNap", "OutfitQuillNap", "Patch"],
+        materials: ["Body", "QuillNap", "Lash", "FaceChestnut", "BurnishedBrass", "Patch", "CoatBody", "OutfitBody", "CoatQuillNap", "OutfitQuillNap"],
         natural: [.coat: .slate, .outfit: .reed],
         base: [.coat: 0.1109, .outfit: 0.1448],
         binding: CompanionBinding(
@@ -162,7 +162,7 @@ struct CompanionTraits: Sendable {
         model: "Frog",
         materials: ["BasilNap", "Lash", "FaceChestnut", "OchreThread", "CoatBasilNap", "OutfitBasilNap", "OutfitPatch"],
         natural: [.coat: .reed, .outfit: .sky],
-        base: [.coat: 0.2741, .outfit: 0.2975],
+        base: [.coat: 0.2741, .outfit: 0.2898],
         binding: CompanionBinding(
             head: [0, 0.6650, 0], brim: [0, 0.9630, 0.1050], jaw: [0.0080, 0.7847, 0.1070],
             eyeL: [-0.1060, 0.9013, 0.1290], eyeR: [0.1120, 0.9013, 0.1280], hat: [0, 0.9550, 0.0082],
@@ -200,7 +200,7 @@ struct CompanionTraits: Sendable {
 
     static let dragon = CompanionTraits(
         model: "Dragon",
-        materials: ["EmberNap", "Lash", "FaceChestnut", "BurnishedBrass", "WarmIvory", "BrushedWool", "CoatEmberNap", "OutfitEmberNap", "CoatBrushedWool", "OutfitBrushedWool", "Patch"],
+        materials: ["EmberNap", "Lash", "FaceChestnut", "BurnishedBrass", "WarmIvory", "BrushedWool", "Patch", "CoatEmberNap", "OutfitEmberNap", "CoatBrushedWool", "OutfitBrushedWool"],
         natural: [.coat: .clay, .outfit: .night],
         base: [.coat: 0.1407, .outfit: 0.0505],
         binding: CompanionBinding(
@@ -277,7 +277,7 @@ struct CompanionTraits: Sendable {
 
     static let robot = CompanionTraits(
         model: "Robot",
-        materials: ["CoatShell", "OutfitTrim", "Screen", "Lid", "Steel", "Rubber", "Rivet", "Glow", "Spark", "Blush"],
+        materials: ["Screen", "Lid", "Steel", "Rubber", "Rivet", "Glow", "Spark", "Blush", "CoatShell", "OutfitTrim"],
         natural: [.coat: .sky, .outfit: .clay],
         base: [.coat: 0.4293, .outfit: 0.2637],
         binding: CompanionBinding(

@@ -31,20 +31,21 @@ final class CompanionTests: XCTestCase {
             let natural = plain(body)
             var custom = natural
             custom.color = "#178F6A"
-            custom.outfit = "rose"
+            custom.outfit = natural.outfit == "rose" ? "sky" : "rose"
             custom.skin = "s1"
             let still = AvatarCharacter(look: natural, light: true, now: true)
             let live = AvatarCharacter(look: custom, light: false, now: true)
-            XCTAssertEqual(meshes(still.node).count, 1)
-            XCTAssertEqual(meshes(live.node).count, 1)
-            let first = try XCTUnwrap(meshes(still.node).first)
-            let second = try XCTUnwrap(meshes(live.node).first)
+            // The person's hair is a second piece. Everyone else is one.
+            XCTAssertEqual(meshes(still.node).count, body == .person ? 2 : 1)
+            XCTAssertEqual(meshes(live.node).count, body == .person ? 2 : 1)
+            let first = try XCTUnwrap(meshes(still.node).first { $0.skinner != nil })
+            let second = try XCTUnwrap(meshes(live.node).first { $0.skinner != nil })
             let a = try XCTUnwrap(first.skinner), b = try XCTUnwrap(second.skinner)
             XCTAssertTrue(Set(a.bones.map(ObjectIdentifier.init)).isDisjoint(with: b.bones.map(ObjectIdentifier.init)))
             let colors = try XCTUnwrap(first.geometry?.materials)
             let dyes = try XCTUnwrap(second.geometry?.materials)
             XCTAssertTrue(Set(colors.map(ObjectIdentifier.init)).isDisjoint(with: dyes.map(ObjectIdentifier.init)))
-            XCTAssertTrue(dyes.contains { body.colorRole($0.name ?? "") == .coat })
+            XCTAssertTrue(meshes(live.node).flatMap { $0.geometry?.materials ?? [] }.contains { body.colorRole($0.name ?? "") == .coat })
             for paint in dyes {
                 let name = try XCTUnwrap(paint.name)
                 XCTAssertEqual(paint.shaderModifiers?[.surface] != nil, body.colorRole(name) != nil, name)
@@ -144,11 +145,11 @@ final class CompanionTests: XCTestCase {
             XCTAssertNil(body.dye(.coat, look: look))
             XCTAssertNil(body.dye(.outfit, look: look))
             look.color = "#1746AB"
-            look.outfit = "rose"
+            look.outfit = "#B0305A"
             let fur = try XCTUnwrap(body.dye(.coat, look: look))
             let knit = try XCTUnwrap(body.dye(.outfit, look: look))
             XCTAssertEqual(SIMD3(fur.x, fur.y, fur.z), OfficeColor(0x1746AB).rgb)
-            XCTAssertEqual(SIMD3(knit.x, knit.y, knit.z), OfficeColor.rose.rgb)
+            XCTAssertEqual(SIMD3(knit.x, knit.y, knit.z), OfficeColor(0xB0305A).rgb)
             XCTAssertGreaterThan(fur.w, 0)
             XCTAssertGreaterThan(knit.w, 0)
             for item in CompanionAccessory.allCases {
@@ -330,7 +331,8 @@ final class CompanionTests: XCTestCase {
                         let offset = SIMD2(point.x - center.x, point.y - center.y)
                         return point.z > eye.z && simd_length(offset) < fit.lensRadius * 0.80
                     }
-                    XCTAssertFalse(blocked, "\(body) strap crosses eye")
+                    let near = strap.filter { $0.z > eye.z }.min { simd_distance(SIMD2($0.x, $0.y), SIMD2(center.x, center.y)) < simd_distance(SIMD2($1.x, $1.y), SIMD2(center.x, center.y)) }
+                    XCTAssertFalse(blocked, "\(body) strap crosses eye at \(center): \(String(describing: near))")
                     XCTAssertTrue(glass.contains { simd_distance($0, center) < 0.014 })
                 }
             }
