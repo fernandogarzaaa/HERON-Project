@@ -304,10 +304,12 @@ impl StreamAccumulator {
         }
         match serde_json::from_str::<Value>(data) {
             Ok(v) => self.feed_value(&v, on_delta),
-            Err(_) => {
+            // Words between the parts, like "ping", are not part of the reply.
+            Err(_) if !super::looks_damaged(data) => {
                 self.uncertain_zero = true;
                 Ok(())
-            } // tolerate keep-alives / provider comments
+            }
+            Err(_) => bail!(super::DAMAGED),
         }
     }
 
@@ -697,6 +699,17 @@ mod tests {
             let body = http_llm(url).chat_body("m", &req);
             assert_eq!(body["max_tokens"], MIN_REPLY_TOKENS, "{url}: {body}");
             assert!(body.get("max_completion_tokens").is_none(), "{url}: {body}");
+        }
+    }
+
+    #[test]
+    fn a_part_that_cannot_be_read_ends_the_reply() {
+        let mut acc = StreamAccumulator::default();
+        for line in [r#"data: {"choices":[{"delta":{"content":"do "}}]}"#, "data: ping", "data: OPENROUTER PROCESSING"] {
+            acc.feed_line(line, &|_| {}).unwrap();
+        }
+        for damaged in [r#"data: {"choices":[{"delta":{"content":"not "#, r#"data: :[{"delta":{"content":"not "}}]}"#] {
+            assert!(acc.feed_line(damaged, &|_| {}).unwrap_err().to_string().contains("could not be read"));
         }
     }
 

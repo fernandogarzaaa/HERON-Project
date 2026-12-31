@@ -735,6 +735,14 @@ impl Llm for DemoLlm {
     }
 }
 
+/// Said when a part of a streamed reply is broken: words would be missing, or half a tool call.
+pub(crate) const DAMAGED: &str = "a part of the model's reply could not be read, so the reply is not complete";
+
+/// Whether stream data that is not JSON was meant to be a part of the reply.
+pub(crate) fn looks_damaged(data: &str) -> bool {
+    data.contains(['{', '}', '"'])
+}
+
 /// Deterministic scripted model for tests and offline demos.
 pub struct ScriptedLlm {
     pub(crate) responses: std::sync::Mutex<std::collections::VecDeque<Message>>,

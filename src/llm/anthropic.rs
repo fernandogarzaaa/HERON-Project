@@ -554,10 +554,11 @@ impl AnthropicAccumulator {
         }
         match serde_json::from_str::<Value>(data) {
             Ok(v) => self.feed_value(&v, on_delta),
-            Err(_) => {
+            Err(_) if !super::looks_damaged(data) => {
                 self.uncertain_zero = true;
                 Ok(())
             }
+            Err(_) => bail!(super::DAMAGED),
         }
     }
 
@@ -759,10 +760,8 @@ impl AnthropicAccumulator {
                     if block.name.is_empty() {
                         continue;
                     }
-                    let mut arguments = if block.input_json.trim().is_empty() { "{}".to_string() } else { block.input_json };
-                    if serde_json::from_str::<Value>(&arguments).ok().filter(|v| v.is_object()).is_none() {
-                        arguments = json!({"raw": arguments}).to_string();
-                    }
+                    // What can't be read stays as it is, so that the agent sees a call that was cut off.
+                    let arguments = if block.input_json.trim().is_empty() { "{}".to_string() } else { block.input_json };
                     let id = if block.id.is_empty() { format!("toolu_{}", uuid::Uuid::new_v4().simple()) } else { block.id };
                     calls.push(ToolCall { id, kind: "function".into(), function: FunctionCall { name: block.name, arguments } });
                 }
@@ -1032,6 +1031,32 @@ mod tests {
         assert_eq!(messages[2]["content"].as_array().unwrap().len(), 2);
         assert_eq!(messages[2]["content"][0]["tool_use_id"], "a");
         assert_eq!(messages[2]["content"][1]["tool_use_id"], "b");
+    }
+
+    #[test]
+    fn a_tool_call_that_was_cut_off_is_not_made_whole() {
+        let mut acc = AnthropicAccumulator::default();
+        for line in [
+            r#"data: {"type":"content_block_start","index":0,"content_block":{"type":"tool_use","id":"toolu_9","name":"write_file","input":{}}}"#,
+            r#"data: {"type":"content_block_delta","index":0,"delta":{"type":"input_json_delta","partial_json":"{\"path\":\"a.txt\",\"content\":\"half"}}"#,
+        ] {
+            acc.feed_line(line, &|_| {}).unwrap();
+        }
+        let reply = acc.finish("m").message;
+        assert!(serde_json::from_str::<Value>(&reply.tool_calls[0].function.arguments).is_err(), "{:?}", reply.tool_calls);
+        // Sent back with the next request it is still an object, as the API asks.
+        let body = request_json("m", &ChatRequest { messages: vec![user("go"), reply, tool_result("toolu_9", "Error: cut")], ..Default::default() }, 8000, true);
+        assert!(body["messages"][1]["content"][0]["input"].is_object());
+    }
+
+    #[test]
+    fn a_part_that_cannot_be_read_ends_the_reply() {
+        let mut acc = AnthropicAccumulator::default();
+        for line in [r#"data: {"type":"content_block_start","index":0,"content_block":{"type":"text","text":"do "}}"#, "data: ping", r#"data: {"type":"ping"}"#] {
+            acc.feed_line(line, &|_| {}).unwrap();
+        }
+        let damaged = r#"data: {"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"not "#;
+        assert!(acc.feed_line(damaged, &|_| {}).unwrap_err().to_string().contains("could not be read"));
     }
 
     #[test]
