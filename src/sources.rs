@@ -457,14 +457,27 @@ pub fn mail_between(store: &Store, from: i64, to: i64, limit: usize) -> Vec<Know
 
 /// Calendar events in the next `hours`, as short lines for the prompt.
 pub fn upcoming(store: &Store, hours: i64, limit: usize) -> Vec<String> {
+    upcoming_and_more(store, hours, limit).0
+}
+
+/// The same, and whether there are more than `limit`. One that is still going on is listed, one that is over is not.
+pub fn upcoming_and_more(store: &Store, hours: i64, limit: usize) -> (Vec<String>, bool) {
     let now = now_ts();
-    let mut all: Vec<KnowledgeItem> = CALENDAR_BASES
-        .iter()
-        .flat_map(|base| store.knowledge_between_family(base, now - 3600, now + hours.saturating_mul(3600), limit).unwrap_or_default())
-        .collect();
-    all.sort_by(|a, b| a.ts.cmp(&b.ts).then(a.source.cmp(&b.source)));
+    let day_start = crate::brief::Clock::local_now().day_start;
+    let mut all = events_between(store, day_start.min(now - 3600), now + hours.saturating_mul(3600), 1000);
+    all.retain(|k| k.ts >= now || crate::brief::ends_at(k).unwrap_or(k.ts + 3600) > now);
+    event_lines(all, limit)
+}
+
+/// Every event of today on the owner's clock, from midnight to midnight, and whether there are more than `limit`.
+pub fn today_and_more(store: &Store, clock: &crate::brief::Clock, limit: usize) -> (Vec<String>, bool) {
+    event_lines(events_between(store, clock.day_start, clock.day_end - 1, 1000), limit)
+}
+
+fn event_lines(mut all: Vec<KnowledgeItem>, limit: usize) -> (Vec<String>, bool) {
+    let more = all.len() > limit;
     all.truncate(limit);
-    all.iter().map(|k| {
+    let lines = all.iter().map(|k| {
         let label = match base_of(&k.source) {
             "google_calendar" => "[Google Calendar] ",
             "microsoft_calendar" => "[Microsoft Calendar] ",
@@ -476,7 +489,9 @@ pub fn upcoming(store: &Store, hours: i64, limit: usize) -> Vec<String> {
         let invite = if organized_by_owner(&k.body) { "" } else { "(invite) " };
         format!("{invite}{label}{} — {}", preview(&k.title, 80),
             preview(k.body.lines().next().unwrap_or("").trim_start_matches("When: "), 60))
-    }).collect()
+            + if attendance(&k.body) == Attendance::Declined { " (you declined)" } else { "" }
+    }).collect();
+    (lines, more)
 }
 
 /// Addresses that belong to the owner: the mailbox they connected, and the label of every listed
@@ -1120,29 +1135,6 @@ mod tests {
         chrono::NaiveDateTime::parse_from_str(s, "%Y-%m-%d %H:%M").unwrap().and_utc().timestamp()
     }
 
-    #[test]
-    fn a_link_that_does_not_answer_keeps_its_events_and_a_removed_link_loses_them() {
-        let store = crate::store::Store::in_memory().unwrap();
-        let row = |r: &str| (r.to_string(), "Title".to_string(), "When".to_string(), 10);
-        let (work, home) = (format!("{LINK_EVENTS}work"), format!("{LINK_EVENTS}home"));
-        let listed = |store: &crate::store::Store| {
-            let mut refs: Vec<String> = store.knowledge_of("calendar", false, 100).unwrap().into_iter().map(|k| k.reference).collect();
-            refs.sort();
-            refs
-        };
-        save_calendar(&store, vec![row("w1"), row("w2"), row("h1")], &[(work.clone(), vec!["w1".into(), "w2".into()]), (home.clone(), vec!["h1".into()])], &[], &[]).unwrap();
-        // Home does not answer; work cancelled one event. Home's event stays, the cancelled one goes.
-        save_calendar(&store, vec![row("w1")], &[(work.clone(), vec!["w1".into()])], &[], std::slice::from_ref(&home)).unwrap();
-        assert_eq!(listed(&store), ["h1", "w1"]);
-        // Work is disconnected while home still does not answer: its events go, home's stay.
-        save_calendar(&store, vec![], &[], &[], std::slice::from_ref(&home)).unwrap();
-        assert_eq!(listed(&store), ["h1"]);
-        assert!(store.kv_get(&work).is_none() && store.kv_get(&home).is_some());
-        // A link Heron has no record of yet removes nothing while it is silent.
-        save_calendar(&store, vec![row("w1")], &[(work.clone(), vec!["w1".into()])], &[], &[format!("{LINK_EVENTS}new")]).unwrap();
-        assert_eq!(listed(&store), ["h1", "w1"]);
-    }
-
     /// A calendar link whose answer is written here, read by the same code as a real one.
     mod unfinished_feeds {
         use super::*;
@@ -1257,6 +1249,29 @@ mod tests {
             assert_eq!(kept(&app), ["Lunch"]);
             assert!(lines(&app.store, &clock)[0].contains("Canceled \"Standup\""));
         }
+    }
+
+    #[test]
+    fn a_link_that_does_not_answer_keeps_its_events_and_a_removed_link_loses_them() {
+        let store = crate::store::Store::in_memory().unwrap();
+        let row = |r: &str| (r.to_string(), "Title".to_string(), "When".to_string(), 10);
+        let (work, home) = (format!("{LINK_EVENTS}work"), format!("{LINK_EVENTS}home"));
+        let listed = |store: &crate::store::Store| {
+            let mut refs: Vec<String> = store.knowledge_of("calendar", false, 100).unwrap().into_iter().map(|k| k.reference).collect();
+            refs.sort();
+            refs
+        };
+        save_calendar(&store, vec![row("w1"), row("w2"), row("h1")], &[(work.clone(), vec!["w1".into(), "w2".into()]), (home.clone(), vec!["h1".into()])], &[], &[]).unwrap();
+        // Home does not answer; work cancelled one event. Home's event stays, the cancelled one goes.
+        save_calendar(&store, vec![row("w1")], &[(work.clone(), vec!["w1".into()])], &[], std::slice::from_ref(&home)).unwrap();
+        assert_eq!(listed(&store), ["h1", "w1"]);
+        // Work is disconnected while home still does not answer: its events go, home's stay.
+        save_calendar(&store, vec![], &[], &[], std::slice::from_ref(&home)).unwrap();
+        assert_eq!(listed(&store), ["h1"]);
+        assert!(store.kv_get(&work).is_none() && store.kv_get(&home).is_some());
+        // A link Heron has no record of yet removes nothing while it is silent.
+        save_calendar(&store, vec![row("w1")], &[(work.clone(), vec!["w1".into()])], &[], &[format!("{LINK_EVENTS}new")]).unwrap();
+        assert_eq!(listed(&store), ["h1", "w1"]);
     }
 
     #[test]
@@ -1771,6 +1786,42 @@ mod tests {
 
     const ACCOUNT_A: &str = "68c0b45ff8d4a21e5bb2430d4507a770";
     const ACCOUNT_B: &str = "b71c0000000000000000000000000000";
+
+    #[test]
+    fn meetings_that_are_over_take_no_place_among_the_coming_ones() {
+        let store = Store::in_memory().unwrap();
+        let now = now_ts();
+        let event = |reference: &str, start: i64, end: i64, reply: &str| {
+            let e = Event { uid: String::new(), occurrence: None, title: String::new(), start, end: Some(end), all_day: false, location: String::new(), repeats: String::new(), organizer: String::new(), attendees: vec![] };
+            store.upsert_knowledge("calendar", reference, reference, &format!("When: {}\nOrganizer: sam@example.com{}", when_text(&e), reply_marker(reply)), start).unwrap();
+        };
+        for n in 0..10 {
+            event(&format!("over {n}"), now - 3000 + n * 120, now - 2880 + n * 120, "accepted");
+        }
+        event("running", now - 600, now + 1200, "accepted");
+        event("refused", now + 600, now + 1200, "declined");
+        event("review", now + 900, now + 1800, "accepted");
+        let (lines, more) = upcoming_and_more(&store, 24, 10);
+        assert_eq!((lines.len(), more), (3, false), "{lines:?}");
+        assert!(lines[0].contains("running") && lines[2].contains("review"));
+        assert!(lines[1].contains("refused") && lines[1].ends_with("(you declined)") && !lines[2].contains("declined"), "{lines:?}");
+        assert!(upcoming_and_more(&store, 24, 2).1);
+    }
+
+    #[test]
+    fn the_agenda_of_a_day_is_that_day_only() {
+        let store = Store::in_memory().unwrap();
+        let clock = crate::brief::Clock { day_start: 1_000_000, day_end: 1_000_000 + 23 * 3600, now: 1_000_000 + 8 * 3600, ..crate::brief::Clock::local_now() };
+        for (reference, ts) in [("yesterday", clock.day_start - 60), ("holiday", clock.day_start), ("early", clock.day_start + 5 * 3600), ("late", clock.day_end - 60), ("breakfast", clock.day_end)] {
+            store.upsert_knowledge("calendar", reference, reference, "When: then", ts).unwrap();
+        }
+        let titles = |limit| {
+            let (lines, more) = today_and_more(&store, &clock, limit);
+            (lines.iter().map(|l| l.trim_start_matches("(invite) ").split(' ').next().unwrap().to_string()).collect::<Vec<_>>(), more)
+        };
+        assert_eq!(titles(30), (vec!["holiday".to_string(), "early".into(), "late".into()], false));
+        assert_eq!(titles(2), (vec!["holiday".to_string(), "early".into()], true));
+    }
 
     #[test]
     fn an_event_the_owner_organized_is_not_marked_as_an_invite() {

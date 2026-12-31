@@ -3396,8 +3396,12 @@ pub(crate) mod tests {
         assert!(!call(json!({"days": 1})).await.contains("Dentist"));
         assert!(!call(json!({"days": 0})).await.contains("Dentist"), "zero days means one");
         assert!(call(json!({"days": 99})).await.contains("Offsite"), "the window is capped at 14 days, not refused");
-        assert_eq!(call(json!({"days": 14, "limit": 1})).await.lines().count(), 1);
-        assert_eq!(call(json!({"days": 14, "limit": 0})).await.lines().count(), 1, "a limit below one still lists one");
+        for limit in [1, 0] {
+            let one = call(json!({"days": 14, "limit": limit})).await;
+            assert_eq!(one.lines().filter(|l| l.starts_with("- ")).count(), 1, "a limit below one still lists one: {one}");
+            assert!(one.ends_with("(only the first 1 are listed; there are more)"), "{one}");
+        }
+        assert!(!call(json!({"days": 14, "limit": 3})).await.contains("there are more"));
         assert_eq!(tool.summary(&json!({"days": 99})), "next 14 day(s)");
     }
 
