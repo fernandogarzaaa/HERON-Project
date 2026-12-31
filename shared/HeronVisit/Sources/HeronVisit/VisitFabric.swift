@@ -20,9 +20,10 @@ enum VisitFabric {
 
     static func dress(_ node: Entity, body: CompanionBody, wardrobe: StageWardrobe, accessory: CompanionAccessory? = nil) {
         if var model = node.components[ModelComponent.self] {
-            let names = accessory?.materialNames ?? body.materialNames
+            let names = accessory.map { body.ownsArt($0) && body != .heron && body != .bear ? ["Silk"] : $0.materialNames } ?? body.materialNames
             let count = model.materials.count
             var dyedMaps: [String: TextureResource] = [:]
+            let hidden = accessory == nil ? body.hiddenMaterial(wardrobe.look) : nil
             model.materials = model.materials.enumerated().map { index, item -> any Material in
                 guard var material = item as? PhysicallyBasedMaterial else { return item }
                 let name: String
@@ -32,6 +33,11 @@ enum VisitFabric {
                     name = names[index]
                 } else {
                     return item
+                }
+                if name == hidden {
+                    material.blending = .transparent(opacity: 0)
+                    material.opacityThreshold = 0.5
+                    return material
                 }
                 if name == "FaceChestnut" || name == "FinchChestnut" {
                     material.roughness = 0.20
@@ -48,11 +54,13 @@ enum VisitFabric {
                 guard let role else { return material }
                 if let dye = body.dye(role, look: wardrobe.look, accessory: accessory) {
                     if var texture = material.baseColor.texture {
-                        let map = accessory == nil ? String(describing: role) : name
-                        let key = "\(body.rawValue):\(accessory?.rawValue ?? "-"):\(map):\(dye)"
+                        // Heron's and Cocoa's coats each use one picture. The others can use one for cloth and one for its nap.
+                        let shared = accessory == nil && (body == .heron || body == .bear)
+                        let key = "\(body.rawValue):\(accessory?.rawValue ?? "-"):\(shared ? String(describing: role) : name):\(dye)"
+                        let slot = shared || accessory != nil ? key : "\(ObjectIdentifier(texture.resource)):\(dye)"
                         if #available(macOS 15, iOS 18, *),
-                           let dyed = dyedMaps[key] ?? swatch(texture.resource, dye: dye, key: key as NSString) {
-                            dyedMaps[key] = dyed
+                           let dyed = dyedMaps[slot] ?? swatch(texture.resource, dye: dye, key: key as NSString) {
+                            dyedMaps[slot] = dyed
                             texture.resource = dyed
                             material.baseColor = .init(tint: .white, texture: texture)
                         } else {

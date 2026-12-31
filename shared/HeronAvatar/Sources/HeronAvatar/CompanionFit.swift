@@ -1,7 +1,7 @@
 import Foundation
 
 extension CompanionBody {
-    public var fit: CompanionFit { self == .heron ? .fledge : .cocoa }
+    public var fit: CompanionFit { self == .heron ? .fledge : traits?.fit ?? .cocoa }
 }
 
 public struct CompanionFit: Sendable {
@@ -22,7 +22,7 @@ public struct CompanionFit: Sendable {
         return center + depth * sqrt(max(0, 1 - u * u))
     }
 
-    fileprivate static let fledge = CompanionFit(
+    static let fledge = CompanionFit(
         lensRadius: 0.053, lensYaw: 0.3411, lensPitch: -0.1598, temple: 0.209,
         lensL: [-0.080, 0.731, 0.394], lensR: [0.080, 0.731, 0.394],
         hatRadii: [0.156, 0.130], collarRadii: [0.162, 0.142],
@@ -38,7 +38,7 @@ public struct CompanionFit: Sendable {
         ]
     )
 
-    fileprivate static let cocoa = CompanionFit(
+    static let cocoa = CompanionFit(
         lensRadius: 0.049, lensYaw: 0.2786, lensPitch: -0.3528, temple: 0.264,
         lensL: [-0.061, 0.811, 0.267], lensR: [0.0832, 0.8164, 0.270],
         hatRadii: [0.191, 0.130], collarRadii: [0.186, 0.138],

@@ -170,7 +170,7 @@ enum RealityAccessories {
         let depth = surface(torso, parts: ["body", "belly"], box: box, body: body)
         let offset = look.wear == "tie" || look.wear == "scarf"
         let x = chest.x + (offset ? 0.094 : 0)
-        let y = chest.y - (body == .bear ? 0.061 : 0.014)
+        let y = chest.y - (body == .bear || body == .dog || body == .rabbit ? 0.061 : 0.014)
         let normal = SIMD3(depth(x - 0.002, y) - depth(x + 0.002, y),
                            depth(x, y - 0.002) - depth(x, y + 0.002), 0.004)
         let pin = Entity()
@@ -225,7 +225,7 @@ enum RealityAccessories {
                 }
             }
         case "beard":
-            let chinY: Float = body == .bear ? 0.644 : (body == .heron ? 0.62 : -0.117)
+            let chinY: Float = body?.visit.chinY ?? -0.117
             mesh.grid(62, 10) { u, v in
                 let t = 2 * u - 1
                 let edge = abs(t)

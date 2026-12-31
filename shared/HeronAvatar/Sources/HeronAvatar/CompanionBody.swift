@@ -1,17 +1,18 @@
 import Foundation
+import simd
 
 public enum CompanionColorRole: Sendable, Equatable {
-    case coat, outfit, crest
+    case coat, outfit, crest, skin
 }
 
 public enum CompanionAccessory: String, Sendable, CaseIterable {
-    case cowboy, monocle, bowtie, scarf
+    case cowboy, monocle, bowtie, scarf, tie
 
     public var joint: String {
         switch self {
         case .cowboy: "brim"
         case .monocle: "head"
-        case .bowtie, .scarf: "body"
+        case .bowtie, .scarf, .tie: "body"
         }
     }
 
@@ -22,7 +23,7 @@ public enum CompanionAccessory: String, Sendable, CaseIterable {
             switch $0 {
             case .cowboy: look.hat == $0.rawValue
             case .monocle: look.glasses == $0.rawValue
-            case .bowtie, .scarf: look.wear == $0.rawValue
+            case .bowtie, .scarf, .tie: look.wear == $0.rawValue
             }
         }
     }
@@ -32,6 +33,7 @@ public enum CompanionAccessory: String, Sendable, CaseIterable {
         case .cowboy: ["Outfit", "ChestnutLeather", "LeatherPiping", "HoneyThread", "SuedeGold", "OutfitNap"]
         case .monocle: ["SuedeGold"]
         case .bowtie, .scarf: ["Outfit", "OutfitNap"]
+        case .tie: ["Silk"]
         }
     }
 
@@ -52,14 +54,71 @@ public enum CompanionAccessory: String, Sendable, CaseIterable {
 }
 
 public enum CompanionBody: String, Sendable, CaseIterable {
-    case heron, bear
+    case heron, bear, fox, frog, robot, owl, dragon, cat, dog, rabbit, person
 
-    private var model: String { self == .heron ? "Fledge" : "Cocoa" }
+    /// The sculpted character a saved look asks for. nil shows the classic figure.
+    public init?(look: AgentLook) {
+        guard let body = CompanionBody(rawValue: look.body), body != .person || look.hair == "bun" else { return nil }
+        self = body
+    }
+
+    private var model: String { self == .heron ? "Fledge" : traits?.model ?? "Cocoa" }
+
+    /// Glasses that are part of the sculpture. They are taken off when the saved look doesn't ask for them.
+    public var sculptedGlasses: String? {
+        switch self {
+        case .owl: "round"
+        case .dragon: "monocle"
+        default: nil
+        }
+    }
+
+    public func wearsSculptedGlasses(_ look: AgentLook) -> Bool { sculptedGlasses != nil && sculptedGlasses == look.glasses }
+
+    /// The material to leave out for this look.
+    public func hiddenMaterial(_ look: AgentLook) -> String? {
+        sculptedGlasses == nil || wearsSculptedGlasses(look) ? nil : "BurnishedBrass"
+    }
 
     public var url: URL? { resource(model) }
 
     public func url(for accessory: CompanionAccessory) -> URL? {
-        resource(model + accessory.rawValue.capitalized)
+        if sculptedGlasses == accessory.rawValue { return nil }
+        if ownsArt(accessory) { return resource(model + accessory.rawValue.capitalized) }
+        return traits == nil ? nil : resource("Cocoa" + accessory.rawValue.capitalized)
+    }
+
+    /// Whether the piece was made for this character. Otherwise it borrows Cocoa's, moved by `placement`.
+    public func ownsArt(_ accessory: CompanionAccessory) -> Bool {
+        switch self {
+        case .heron, .bear: accessory != .tie
+        case .fox, .cat, .frog: accessory == .tie
+        case .owl, .dragon: accessory == .bowtie
+        default: false
+        }
+    }
+
+    /// Where a piece goes, in the space of the character's own model.
+    public func placement(_ accessory: CompanionAccessory) -> simd_float4x4 {
+        guard traits != nil, !ownsArt(accessory) else { return matrix_identity_float4x4 }
+        let from = CompanionBinding.cocoa, size = CompanionFit.cocoa
+        func moved(_ a: SIMD3<Float>, _ b: SIMD3<Float>, _ scale: SIMD3<Float>) -> simd_float4x4 {
+            var move = simd_float4x4(diagonal: SIMD4(scale, 1))
+            move.columns.3 = SIMD4(b - a * scale, 1)
+            return move
+        }
+        let neck = fit.collarRadii / size.collarRadii
+        switch accessory {
+        case .cowboy:
+            let head = fit.hatRadii / size.hatRadii
+            return moved(from.hat, binding.hat, [head.x, (head.x + head.y) / 2, head.y])
+        case .monocle:
+            return moved(size.lensL, fit.lensL, SIMD3(repeating: fit.lensRadius / size.lensRadius))
+        case .bowtie, .tie:
+            return moved(from.collar, binding.collar, SIMD3(repeating: min(1, max(0.62, neck.x))))
+        case .scarf:
+            return moved(from.collar, binding.collar, [neck.x, (neck.x + neck.y) / 2, neck.y])
+        }
     }
 
     private func resource(_ name: String) -> URL? {
@@ -74,6 +133,7 @@ public enum CompanionBody: String, Sendable, CaseIterable {
         case .bear:
             ["Body", "Outfit", "Face", "CocoaLid", "Lash", "FaceChestnut",
              "CocoaNap", "KnitNap", "FaceNap"]
+        default: traits?.materials ?? []
         }
     }
 
@@ -84,7 +144,10 @@ public enum CompanionBody: String, Sendable, CaseIterable {
     }
 
     public func colorRole(_ name: String) -> CompanionColorRole? {
-        switch (self, name) {
+        if traits != nil {
+            return name.hasPrefix("Coat") ? .coat : name.hasPrefix("Outfit") ? .outfit : name.hasPrefix("Skin") ? .skin : nil
+        }
+        return switch (self, name) {
         case (_, "Body"), (.heron, "BodyNap"), (.bear, "CocoaNap"), (.bear, "CocoaLid"): .coat
         case (.bear, "Outfit"), (.bear, "KnitNap"): .outfit
         case (.heron, "Crest"), (.heron, "CrestNap"): .crest
@@ -95,7 +158,18 @@ public enum CompanionBody: String, Sendable, CaseIterable {
     public func dye(_ role: CompanionColorRole, look: AgentLook, accessory: CompanionAccessory? = nil) -> SIMD4<Float>? {
         let color: OfficeColor
         let base: Float
+        if let traits, accessory == nil {
+            if role == .skin {
+                guard look.skin != "s4" else { return nil }
+                color = .skin(look.skin)
+            } else {
+                color = OfficeColor.named(role == .coat ? look.color : look.outfit)
+            }
+            guard let light = traits.base[role], color != traits.natural[role] else { return nil }
+            return SIMD4(color.rgb, light)
+        }
         switch role {
+        case .skin: return nil
         case .coat, .crest:
             color = OfficeColor.named(look.color)
             guard color != (self == .heron ? .slate : .clay) else { return nil }
@@ -109,7 +183,7 @@ public enum CompanionBody: String, Sendable, CaseIterable {
     }
 
     public var binding: CompanionBinding {
-        self == .heron ? .fledge : .cocoa
+        self == .heron ? .fledge : traits?.binding ?? .cocoa
     }
 }
 
@@ -122,11 +196,11 @@ public struct CompanionBinding: Sendable {
     public let jawPitch: Float = 0.068
     public let pivots: [String: SIMD3<Float>]
 
-    private init(head: SIMD3<Float>, brim: SIMD3<Float>, jaw: SIMD3<Float>,
-                 eyeL: SIMD3<Float>, eyeR: SIMD3<Float>, hat: SIMD3<Float>,
-                 collar: SIMD3<Float>, chest: SIMD3<Float>, lensL: SIMD3<Float>, lensR: SIMD3<Float>,
-                 upperPitch: Float, lowerPitch: Float, jawLocalY: Float,
-                 extra: [String: SIMD3<Float>] = [:]) {
+    init(head: SIMD3<Float>, brim: SIMD3<Float>, jaw: SIMD3<Float>,
+         eyeL: SIMD3<Float>, eyeR: SIMD3<Float>, hat: SIMD3<Float>,
+         collar: SIMD3<Float>, chest: SIMD3<Float>, lensL: SIMD3<Float>, lensR: SIMD3<Float>,
+         upperPitch: Float, lowerPitch: Float, jawLocalY: Float,
+         extra: [String: SIMD3<Float>] = [:]) {
         self.head = head
         self.brim = brim
         self.jaw = jaw
@@ -148,7 +222,7 @@ public struct CompanionBinding: Sendable {
         pivots = common.merging(extra) { first, _ in first }
     }
 
-    fileprivate static let fledge = CompanionBinding(
+    static let fledge = CompanionBinding(
         head: [0, 0.573, 0.218], brim: [0.006, 0.866, 0.253], jaw: [0.0005, 0.667, 0.353],
         eyeL: [-0.08, 0.731, 0.3352], eyeR: [0.08, 0.731, 0.3352], hat: [0, 0.859, 0.215],
         collar: [0, 0.528, 0.3598735], chest: [0, 0.418, 0.3858252],
@@ -159,7 +233,7 @@ public struct CompanionBinding: Sendable {
                 "legL": [-0.0632, 0.136, 0.1711], "legR": [0.0729, 0.136, 0.1602]]
     )
 
-    fileprivate static let cocoa = CompanionBinding(
+    static let cocoa = CompanionBinding(
         head: [0.003, 0.59, 0.023], brim: [0.002, 0.891, 0.051], jaw: [0.02, 0.703, 0.194],
         eyeL: [-0.061, 0.811, 0.1975], eyeR: [0.0832, 0.8164, 0.1975], hat: [-0.004, 0.947, 0.066],
         collar: [0.008, 0.554, 0.143689], chest: [0.007, 0.47, 0.187753],

@@ -8,8 +8,11 @@ final class CompanionTests: XCTestCase {
     private func plain(_ body: CompanionBody) -> AgentLook {
         var look = AgentLook()
         look.body = body.rawValue
-        look.color = body == .heron ? "slate" : "clay"
-        look.outfit = "cream"
+        let palette = AgentLook.colors
+        look.color = body == .heron ? "slate" : palette.first { OfficeColor.named($0) == body.traits?.natural[.coat] } ?? "clay"
+        look.outfit = palette.first { OfficeColor.named($0) == body.traits?.natural[.outfit] } ?? "cream"
+        look.skin = "s4"
+        look.hair = "bun"
         look.wear = "none"
         return look
     }
@@ -28,7 +31,8 @@ final class CompanionTests: XCTestCase {
             let natural = plain(body)
             var custom = natural
             custom.color = "#178F6A"
-            custom.outfit = "sky"
+            custom.outfit = "rose"
+            custom.skin = "s1"
             let still = AvatarCharacter(look: natural, light: true, now: true)
             let live = AvatarCharacter(look: custom, light: false, now: true)
             XCTAssertEqual(meshes(still.node).count, 1)
@@ -75,8 +79,12 @@ final class CompanionTests: XCTestCase {
                     let actor = AvatarCharacter(look: look, light: true, now: true)
                     let models = meshes(actor.node)
                     XCTAssertEqual(models.filter { $0.skinner != nil }.count, 1, "\(body) \(name)")
-                    XCTAssertTrue(models.contains { $0.skinner == nil && ($0.geometry?.elementCount ?? 0) > 0 },
-                                  "\(body) \(name) did not load")
+                    if name == body.sculptedGlasses {
+                        XCTAssertTrue(models.contains { $0.geometry?.materials.contains { $0.name == "BurnishedBrass" } == true }, "\(body) \(name)")
+                    } else {
+                        XCTAssertTrue(models.contains { $0.skinner == nil && ($0.geometry?.elementCount ?? 0) > 0 },
+                                      "\(body) \(name) did not load")
+                    }
                     actor.move(.think, seated: false, time: 1, dt: 1, still: true)
                     XCTAssertEqual(actor.look, look)
                     for node in models {
@@ -102,7 +110,7 @@ final class CompanionTests: XCTestCase {
             portrait.step(1, still: true)
             let office = AvatarCharacter(look: look, light: true, film: false, now: true)
             let faces = meshes(portrait.scene.rootNode), seated = meshes(office.node)
-            XCTAssertGreaterThanOrEqual(faces.count, 5)
+            XCTAssertGreaterThanOrEqual(faces.count, body.sculptedGlasses == "monocle" ? 4 : 5)
             XCTAssertEqual(faces.count, seated.count)
             XCTAssertEqual(faces.filter { $0.skinner != nil }.count, 1)
             XCTAssertEqual(seated.filter { $0.skinner != nil }.count, 1)
@@ -118,14 +126,15 @@ final class CompanionTests: XCTestCase {
 
     func testUnsupportedBodiesKeepTheirExistingArtAndInvalidRigsAreRejected() async throws {
         var look = AgentLook()
-        look.body = "frog"
+        look.body = "person"
+        look.hair = "short"
         let actor = AvatarCharacter(look: look, now: true)
         XCTAssertTrue(actor.isReady)
         XCTAssertFalse(meshes(actor.node).isEmpty)
         XCTAssertTrue(meshes(actor.node).allSatisfy { $0.skinner == nil })
         XCTAssertNil(CompanionSkin(template: actor.node, pivots: CompanionBody.heron.binding.pivots))
         for body in CompanionBody.allCases {
-            for role in ["Face", "FaceNap", "FaceChestnut", "FinchChestnut", "Beak", "Feet", "Lash", "VelvetLash"] {
+            for role in ["Face", "FaceNap", "FaceChestnut", "FinchChestnut", "Beak", "Feet", "Lash", "VelvetLash", "BurnishedBrass", "Patch", "Screen"] {
                 XCTAssertNil(body.colorRole(role))
             }
         }
@@ -153,6 +162,38 @@ final class CompanionTests: XCTestCase {
             look.glasses = "cowboy"
             look.wear = "monocle"
             XCTAssertTrue(CompanionAccessory.selected(by: look).isEmpty)
+        }
+    }
+
+    func testEveryCharacterHasItsOwnSculptureAndNoneOfItsCostumeIsStuckOn() throws {
+        XCTAssertEqual(Set(CompanionBody.allCases.map(\.rawValue)), Set(AgentLook.bodies))
+        for body in CompanionBody.allCases {
+            var look = plain(body)
+            XCTAssertEqual(CompanionBody(look: look), body)
+            guard let own = body.sculptedGlasses else {
+                XCTAssertNil(body.hiddenMaterial(look))
+                continue
+            }
+            for glasses in AgentLook.glassesKinds {
+                look.glasses = glasses
+                let actor = AvatarCharacter(look: look, light: true, now: true)
+                let brass = meshes(actor.node).filter { $0.skinner != nil }.flatMap { $0.geometry?.materials ?? [] }.filter { $0.name == "BurnishedBrass" }
+                XCTAssertEqual(brass.count, glasses == own ? 1 : 0, "\(body) \(glasses)")
+            }
+        }
+    }
+
+    func testBorrowedPiecesSitOnTheHeadAndCollarOfWhoeverWearsThem() throws {
+        for body in CompanionBody.allCases where body.traits != nil {
+            for piece in CompanionAccessory.allCases where !body.ownsArt(piece) {
+                guard let url = body.url(for: piece) else { continue }
+                let scene = try SCNScene(url: url, options: [.convertToYUp: true])
+                let box = scene.rootNode.boundingBox, place = body.placement(piece)
+                let middle = place * SIMD4<Float>(Float(box.min.x + box.max.x) / 2, Float(box.min.y + box.max.y) / 2, Float(box.min.z + box.max.z) / 2, 1)
+                let goal = piece == .cowboy ? body.binding.hat : piece == .monocle ? body.fit.lensL : body.binding.collar
+                XCTAssertLessThan(abs(middle.x - goal.x), 0.09, "\(body) \(piece)")
+                XCTAssertLessThan(abs(middle.y - goal.y), 0.16, "\(body) \(piece)")
+            }
         }
     }
 
@@ -199,7 +240,7 @@ final class CompanionTests: XCTestCase {
             pose.mouth = 1
             pose.head = simd_quatf(angle: 1.2, axis: [0, 1, 0])
             let jaw = pose.delta(for: "jaw", body: body)
-            XCTAssertEqual(jaw.columns.3.y, body == .heron ? -0.0128 : -0.0325, accuracy: 0.00001)
+            XCTAssertEqual(jaw.columns.3.y, body.binding.jawLocalY, accuracy: 0.00001)
             XCTAssertEqual(simd_quatf(jaw).angle, 0.068, accuracy: 0.00001)
             let turn = simd_quatf(pose.delta(for: "head", body: body))
             XCTAssertEqual(turn.angle, 0.31, accuracy: 0.00001)
@@ -282,13 +323,14 @@ final class CompanionTests: XCTestCase {
             let actor = AvatarCharacter(look: plain(body), now: true)
             let skin = try XCTUnwrap(meshes(actor.node).first { $0.skinner != nil })
             let names = try XCTUnwrap(skin.geometry?.materials.map { $0.name ?? "" })
-            XCTAssertEqual(names, body.materialNames)
-            for (index, name) in names.enumerated() {
-                XCTAssertEqual(body.colorRole(at: index, count: names.count), body.colorRole(name))
-                XCTAssertNil(body.colorRole(at: index, count: names.count + 1))
+            XCTAssertEqual(names, body.materialNames.filter { $0 != body.hiddenMaterial(plain(body)) })
+            let slots = body.materialNames
+            for (index, name) in slots.enumerated() {
+                XCTAssertEqual(body.colorRole(at: index, count: slots.count), body.colorRole(name))
+                XCTAssertNil(body.colorRole(at: index, count: slots.count + 1))
             }
-            XCTAssertNil(body.colorRole(at: -1, count: names.count))
-            XCTAssertNil(body.colorRole(at: names.count, count: names.count))
+            XCTAssertNil(body.colorRole(at: -1, count: slots.count))
+            XCTAssertNil(body.colorRole(at: slots.count, count: slots.count))
             for accessory in CompanionAccessory.allCases {
                 guard let asset = body.url(for: accessory) else { continue }
                 let scene = try SCNScene(url: asset, options: [.convertToYUp: true])
@@ -296,6 +338,11 @@ final class CompanionTests: XCTestCase {
                     (node.geometry?.materials ?? []).map { $0.name ?? "" }
                 }
                 XCTAssertFalse(slots.isEmpty)
+                if body.ownsArt(accessory), body.traits != nil {
+                    XCTAssertEqual(slots, ["Silk"], "\(body) \(accessory)")
+                    XCTAssertNil(accessory.colorRole("Silk"))
+                    continue
+                }
                 for (index, name) in slots.enumerated() {
                     let role = accessory.colorRole(at: index, count: slots.count)
                     XCTAssertEqual(role, accessory.colorRole(name), "\(body) \(accessory) \(name)")

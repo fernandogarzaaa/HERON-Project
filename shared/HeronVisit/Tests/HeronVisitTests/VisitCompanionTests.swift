@@ -10,6 +10,7 @@ final class VisitCompanionTests: XCTestCase {
         var look = AgentLook()
         look.body = body.rawValue
         look.color = body == .bear ? "clay" : "slate"
+        look.hair = "bun"
         look.wear = "none"
         look.outfit = "cream"
         return StageWardrobe(look: look)
@@ -94,6 +95,7 @@ final class VisitCompanionTests: XCTestCase {
         for (i, skin) in skins.enumerated() {
             var saved = wardrobe(.bear)
             saved.look.body = "person"
+            saved.look.hair = "short"
             saved.look.color = "#412D22"
             saved.look.outfit = "#128A93"
             saved.look.skin = "s" + String(i + 1)
@@ -117,7 +119,7 @@ final class VisitCompanionTests: XCTestCase {
             let actor = try XCTUnwrap(VisitCompanion(wardrobe(body)))
             let head = try XCTUnwrap(actor.root.findEntity(named: "companion-head"))
             let group = try XCTUnwrap(head.findEntity(named: "eye-reflections"))
-            XCTAssertEqual(group.children.count, 2)
+            XCTAssertEqual(group.children.count, body == .robot ? 0 : 2)
             XCTAssertTrue(group.isEnabled)
             let eyes = [body.binding.eyeL, body.binding.eyeR]
             var pose = CompanionPose()
@@ -125,8 +127,8 @@ final class VisitCompanionTests: XCTestCase {
             actor.apply(pose)
             for (spot, eye) in zip(group.children, eyes) {
                 let offset = spot.position(relativeTo: head) + body.binding.head - eye
-                XCTAssertGreaterThan(offset.z, 0.035)
-                XCTAssertLessThan(simd_length(offset), 0.049)
+                XCTAssertGreaterThan(offset.z, body.visit.eyeRadius * 0.85)
+                XCTAssertLessThan(simd_length(offset), body.visit.eyeRadius * 1.05)
                 XCTAssertGreaterThan(offset.y, 0)
             }
             pose.blink = 1
@@ -242,7 +244,11 @@ final class VisitCompanionTests: XCTestCase {
                 .sorted { $0.center.x < $1.center.x }
             let soles: [(min: SIMD2<Float>, max: SIMD2<Float>)] = kind == .bear
                 ? [([-0.269, -0.088], [-0.045, 0.127]), ([0.026, -0.076], [0.255, 0.126])]
-                : [([-0.201, -0.097], [-0.007, 0.146]), ([0.030, -0.109], [0.234, 0.126])]
+                : kind == .heron ? [([-0.201, -0.097], [-0.007, 0.146]), ([0.030, -0.109], [0.234, 0.126])]
+                : kind.visit.soles.map { sole in
+                    let middle = SIMD2(sole.center.x, sole.center.z - kind.visit.centerZ)
+                    return ((middle - sole.size / 2) * kind.visit.height, (middle + sole.size / 2) * kind.visit.height)
+                }
             XCTAssertEqual(pads.count, soles.count, kind.rawValue)
             for (pad, sole) in zip(pads, soles) {
                 let center = SIMD2(pad.center.x, pad.center.z)
@@ -303,10 +309,21 @@ final class VisitCompanionTests: XCTestCase {
                 XCTAssertEqual(materials.count, kind.materialNames.count)
                 return try XCTUnwrap(materials.indices.contains(at) ? materials[at] as? PhysicallyBasedMaterial : nil)
             }
+            if kind == .robot {
+                // Painted metal has no picture to dye, so the colour itself changes.
+                for name in ["CoatShell", "OutfitTrim"] {
+                    XCTAssertNotEqual(try material(name, 0).baseColor.tint, try material(name, 1).baseColor.tint)
+                    XCTAssertEqual(try material(name, 0).baseColor.tint, try material(name, 2).baseColor.tint)
+                }
+                XCTAssertEqual(try material("Screen", 0).baseColor.tint, try material("Screen", 1).baseColor.tint)
+                continue
+            }
             if #available(macOS 15, iOS 18, *) {
+                func named(_ role: CompanionColorRole) -> [String] { kind.materialNames.filter { kind.colorRole($0) == role } }
                 let slots = kind == .bear
                     ? [["Body", "CocoaNap", "CocoaLid"], ["Outfit", "KnitNap"]]
-                    : [["Body", "BodyNap"], ["Crest", "CrestNap"]]
+                    : kind == .heron ? [["Body", "BodyNap"], ["Crest", "CrestNap"]]
+                    : [[named(.coat)[0]], [named(.outfit)[0]]]
                 let body = try XCTUnwrap(material(slots[0][0], 1).baseColor.texture?.resource)
                 let accent = try XCTUnwrap(material(slots[1][0], 1).baseColor.texture?.resource)
                 XCTAssertFalse(sameTexture(body, accent))
@@ -318,7 +335,8 @@ final class VisitCompanionTests: XCTestCase {
                     }
                 }
             }
-            for name in ["Body", "Face"] {
+            let coat = kind.materialNames.first { kind.colorRole($0) == .coat } ?? "", face = ["heron", "bear", "dog", "rabbit"].contains(kind.rawValue) ? "Face" : "Patch"
+            for name in kind == .person ? [coat] : [coat, face] {
                 let original = try material(name, 0)
                 let paint = try material(name, 1)
                 let last = try material(name, 2)
@@ -327,7 +345,7 @@ final class VisitCompanionTests: XCTestCase {
                 let normal = try XCTUnwrap(original.normal.texture?.resource)
                 XCTAssertTrue(sameTexture(plain, try XCTUnwrap(last.baseColor.texture?.resource)), name)
                 XCTAssertTrue(sameTexture(normal, try XCTUnwrap(paint.normal.texture?.resource)), name)
-                if name == "Body" {
+                if name == coat {
                     if #available(macOS 15, iOS 18, *) {
                         XCTAssertFalse(sameTexture(plain, painted), name)
                     } else {

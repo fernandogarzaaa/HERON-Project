@@ -13,7 +13,7 @@ final class SceneCompanion {
     private var sources = [String: SCNNode]()
 
     init?(style: CompanionStyle, look: AgentLook, film: Bool) {
-        guard let skin = CompanionLibrary.skin(for: style.body),
+        guard let skin = CompanionLibrary.skin(for: style.body, without: style.body.hiddenMaterial(look)),
               let geometry = skin.mesh.geometry else { return nil }
         self.skin = skin
         self.style = style

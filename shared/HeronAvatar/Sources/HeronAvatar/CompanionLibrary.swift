@@ -1,4 +1,5 @@
 import SceneKit
+import simd
 
 @MainActor
 enum CompanionLibrary {
@@ -40,21 +41,23 @@ enum CompanionLibrary {
     }
 
     private static func resources(_ look: AgentLook) -> [URL] {
-        guard let body = CompanionBody(rawValue: look.body), let url = body.url else { return [] }
+        guard let body = CompanionBody(look: look), let url = body.url else { return [] }
         return [url] + CompanionAccessory.selected(by: look).compactMap { body.url(for: $0) }
     }
 
     private static func style(_ look: AgentLook) -> CompanionStyle? {
-        guard let body = CompanionBody(rawValue: look.body), let url = body.url, templates[url] != nil else { return nil }
+        guard let body = CompanionBody(look: look), let url = body.url, templates[url] != nil else { return nil }
         var top: Float = 0, radius: Float = 0
         let pieces = CompanionAccessory.selected(by: look).filter { piece in
             guard let asset = body.url(for: piece), let item = templates[asset] else { return false }
-            let box = item.boundingBox
-            top = max(top, Float(box.max.y))
-            radius = max(radius, abs(Float(box.max.x)), abs(Float(box.min.x)))
+            let box = item.boundingBox, place = body.placement(piece)
+            let high = place * SIMD4<Float>(Float(box.max.x), Float(box.max.y), Float(box.max.z), 1)
+            let low = place * SIMD4<Float>(Float(box.min.x), Float(box.min.y), Float(box.min.z), 1)
+            top = max(top, high.y)
+            radius = max(radius, abs(high.x), abs(low.x))
             return true
         }
-        return CompanionStyle(body: body, accessories: pieces, accessoryTop: top, accessoryRadius: radius)
+        return CompanionStyle(body: body, accessories: pieces, sculptedGlasses: body.wearsSculptedGlasses(look), accessoryTop: top, accessoryRadius: radius)
     }
 
     private static func store(_ scene: SCNScene?, at url: URL) {
@@ -63,9 +66,9 @@ enum CompanionLibrary {
         templates[url] = root
     }
 
-    static func skin(for body: CompanionBody) -> CompanionSkin? {
+    static func skin(for body: CompanionBody, without hidden: String? = nil) -> CompanionSkin? {
         guard let url = body.url, let source = templates[url] else { return nil }
-        return CompanionSkin(template: source, pivots: body.binding.pivots)
+        return CompanionSkin(template: source, pivots: body.binding.pivots, without: hidden)
     }
 
     static func accessory(_ piece: CompanionAccessory, for body: CompanionBody) -> SCNNode? {
@@ -78,6 +81,9 @@ enum CompanionLibrary {
             copy.materials = materials
             node.geometry = copy
         }
-        return clone
+        let place = SCNNode()
+        place.simdTransform = body.placement(piece)
+        place.addChildNode(clone)
+        return place
     }
 }

@@ -28,7 +28,7 @@ final class VisitCompanion {
     private var gaze = SIMD2<Float>.zero
 
     init?(_ wardrobe: StageWardrobe) {
-        guard let kind = CompanionBody(rawValue: wardrobe.look.body) else { return nil }
+        guard let kind = CompanionBody(look: wardrobe.look) else { return nil }
         guard let actor = Self.copy(kind.url),
               let model = actor.findEntity(named: "Performance") as? ModelEntity else {
             Self.log.error("Visit model is unavailable. Falling back to the classic figure.")
@@ -49,17 +49,14 @@ final class VisitCompanion {
         tucksCrest = kind == .heron && !["none", "headphones", "flower", "cowboy"].contains(look.hat)
         root.name = "heron"
         clothes.name = kind.rawValue
-        let height: Float = kind == .heron ? 1.34 : 1.23
+        let height: Float = kind.visit.height
         clothes.scale = SIMD3(repeating: height)
-        clothes.position.z = -(kind == .heron ? 0.18 : 0.02) * height
+        clothes.position.z = -kind.visit.centerZ * height
         VisitFabric.dress(actor, body: kind, wardrobe: wardrobe)
         clothes.addChild(actor)
         root.addChild(clothes)
         let shadow = RealityFigure.contactShadow(width: 1.33, depth: 0.93)
-        let soles: [(center: SIMD3<Float>, size: SIMD2<Float>)] = kind == .bear
-            ? [([-0.1273, 0, 0.0360], [0.1821, 0.1749]), ([0.1142, 0, 0.0405], [0.1862, 0.1640])]
-            : [([-0.0775, 0, 0.1985], [0.1451, 0.1813]), ([0.0987, 0, 0.1862], [0.1522, 0.1757])]
-        for sole in soles {
+        for sole in kind.visit.soles {
             let center = clothes.convert(position: sole.center, to: root)
             OfficeInterior.contact(in: shadow, at: center, footprint: sole.size * height)
         }
@@ -74,19 +71,21 @@ final class VisitCompanion {
     }
 
     private func addCatchlights() {
-        let radius: Float = body == .bear ? 0.0391 : 0.04715
+        reflections.name = "eye-reflections"
+        head.addChild(reflections)
+        // The robot's eyes are lights of their own.
+        guard body != .robot else { return }
+        let radius = body.visit.eyeRadius
         let anchors = body.binding
         let mesh = MeshResource.generateSphere(radius: radius * 0.115)
         var glint = UnlitMaterial()
         glint.color = .init(tint: VisitPaint.rgb(1, 0.965, 0.885))
-        reflections.name = "eye-reflections"
         for eye in [anchors.eyeL, anchors.eyeR] {
             let spot = ModelEntity(mesh: mesh, materials: [glint])
             spot.position = eye - anchors.head + SIMD3(-0.20, 0.245, 0.955) * radius
             spot.scale = [1.12, 0.95, 0.34]
             reflections.addChild(spot)
         }
-        head.addChild(reflections)
     }
 
     private static func copy(_ url: URL?) -> Entity? {
@@ -108,6 +107,7 @@ final class VisitCompanion {
         let look = wardrobe.look
         var custom = Set<CompanionAccessory>()
         for accessory in CompanionAccessory.selected(by: look) {
+            guard accessory.rawValue != body.sculptedGlasses else { continue }
             guard let part = Self.copy(body.url(for: accessory)) else {
                 Self.log.error("Using the classic \(accessory.rawValue, privacy: .public) accessory")
                 continue
@@ -119,7 +119,10 @@ final class VisitCompanion {
             let slot = accessory == .cowboy ? "hat" : (accessory == .monocle ? "glasses" : "wear")
             mount.name = slot + ":" + accessory.rawValue
             mount.position = -(body.binding.pivots[joint] ?? .zero)
-            mount.addChild(part)
+            let place = Entity()
+            place.transform = Transform(matrix: body.placement(accessory))
+            place.addChild(part)
+            mount.addChild(place)
             parent.addChild(mount)
             custom.insert(accessory)
         }
@@ -141,7 +144,7 @@ final class VisitCompanion {
             }
             brim.addChild(hat)
         }
-        if look.glasses != "none", !custom.contains(.monocle) {
+        if look.glasses != "none", !custom.contains(.monocle), !body.wearsSculptedGlasses(look) {
             let item = RealityAccessories.glasses(look.glasses)
             let centers = anchors.lensR - anchors.lensL
             item.position = (anchors.lensR + anchors.lensL) * 0.5 - anchors.head
@@ -149,12 +152,12 @@ final class VisitCompanion {
             item.orientation = simd_quatf(from: [1, 0, 0], to: simd_normalize(centers))
             head.addChild(item)
         }
-        if look.wear != "none", !custom.contains(.scarf), !custom.contains(.bowtie) {
+        if look.wear != "none", custom.isDisjoint(with: [.scarf, .bowtie, .tie]) {
             let item = RealityAccessories.wear(look.wear, outfit: outfit)
             let collar = anchors.collar
             switch look.wear {
             case "cape", "backpack":
-                let rear: Float = body == .heron ? -0.31 : -0.18
+                let rear: Float = body.visit.rear
                 item.position = [0, collar.y - 0.67, rear + 0.20]
             case "scarf":
                 let radii = body.fit.collarRadii
@@ -188,7 +191,7 @@ final class VisitCompanion {
     func reset() {
         gaze = .zero
         var pose = CompanionPose()
-        pose.alertness = body == .bear ? 1 : 0
+        pose.alertness = body.visit.alert ? 1 : 0
         pose.tuckBrim = tucksCrest
         apply(pose)
     }
@@ -204,7 +207,7 @@ final class VisitCompanion {
         let yaw = gaze.x * 0.205 + 0.021 * sin(time * 0.94)
         let roll = curious * 0.094 + 0.012 * sin(time * 1.61)
         var pose = CompanionPose()
-        pose.alertness = body == .bear ? 1 : 0
+        pose.alertness = body.visit.alert ? 1 : 0
         pose.head = simd_quatf(angle: yaw, axis: [0, 1, 0])
             * simd_quatf(angle: pitch, axis: [1, 0, 0])
             * simd_quatf(angle: roll, axis: [0, 0, 1])

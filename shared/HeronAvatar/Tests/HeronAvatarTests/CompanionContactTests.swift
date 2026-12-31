@@ -13,6 +13,7 @@ final class CompanionContactTests: XCTestCase {
             XCTAssertEqual(original.bones.compactMap(\.name).sorted(), body.binding.pivots.keys.sorted(), body.rawValue)
             var look = AgentLook()
             look.body = body.rawValue
+            look.hair = "bun"
             let actor = AvatarCharacter(look: look, now: true)
             let imported = actor.node.childNodes { node, _ in node.skinner != nil }
             let skin = try XCTUnwrap(imported.first?.skinner)
@@ -56,6 +57,23 @@ final class CompanionContactTests: XCTestCase {
         let high = pose.delta(for: "legR", body: .heron)
         XCTAssertEqual(high.columns.3, SIMD4<Float>(0, 0.016, 0.022, 1))
         XCTAssertEqual(high.columns.1.z, sin(Float(-0.085)), accuracy: 0.000001)
+    }
+
+    func testFreeLegsKeepTheirLowestPointOnTheFloor() {
+        for body in CompanionBody.allCases where body.freeLimbs {
+            let hulls = body.traits?.hulls ?? []
+            for stride in [Float(-1), -0.4, 0, 0.4, 1] {
+                var pose = CompanionPose()
+                pose.left.stride = stride
+                pose.right.stride = -stride
+                for (name, hull) in zip(["legL", "legR"], hulls) {
+                    let move = pose.delta(for: name, body: body)
+                    let rest = hull.map(\.x).min() ?? 0
+                    let low = hull.map { (move * SIMD4<Float>(0, $0.x, $0.y, 1)).y }.min() ?? 0
+                    XCTAssertEqual(low, rest, accuracy: 0.0005, "\(body) \(name) \(stride)")
+                }
+            }
+        }
     }
 
     func testCocoaKeepsTheMeasuredSignedFootOffsetsAtBothStrideExtremes() async throws {

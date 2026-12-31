@@ -49,7 +49,7 @@ public struct CompanionPose: Sendable {
                                 bounded(headOffset.z, -0.012, 0.012)])
         case "brim":
             if tuckBrim {
-                let scale: SIMD4<Float> = body == .heron ? [0.56, 0.075, 0.50, 1] : [0.70, 0.36, 0.85, 1]
+                let scale: SIMD4<Float> = body == .heron ? [0.56, 0.075, 0.50, 1] : SIMD4(body.traits?.tuck ?? [0.70, 0.36, 0.85], 1)
                 return simd_float4x4(diagonal: scale)
             }
             return simd_float4x4(pitch(bounded(brim, -0.12, 0.12)))
@@ -73,8 +73,13 @@ public struct CompanionPose: Sendable {
             let spread = joint == "wingL" ? -bounded(left.raise) : bounded(right.raise)
             return simd_float4x4(roll(spread * 0.114) * yaw(spread * 0.045))
         case "armL", "armR":
-            guard body == .bear else { return matrix_identity_float4x4 }
+            guard body != .heron else { return matrix_identity_float4x4 }
             let side = joint == "armL" ? left : right
+            if body.freeLimbs {
+                let reach = bounded(side.reach) * (side.reach > 0 ? 0.140 : 0.420)
+                let lift = bounded(side.raise) * (side.raise > 0 ? 0.300 : 0.050)
+                return simd_float4x4(yaw(bounded(side.twist) * 0.080) * pitch(reach) * roll(joint == "armL" ? -lift : lift))
+            }
             let reach = bounded(side.reach) * (side.reach > 0 ? 0.067 : 0.160)
             let lift = bounded(side.raise) * (side.raise > 0 ? 0.120 : 0.056)
             return simd_float4x4(yaw(bounded(side.twist) * 0.041) * pitch(reach) * roll(joint == "armL" ? -lift : lift))
@@ -87,6 +92,11 @@ public struct CompanionPose: Sendable {
                 let lift = bounded(side.lift, 0, maxLift)
                 return moved(pitch(-0.085 * stride * (lift / maxLift)), [0, lift, 0.022 * stride])
             }
+            if body.freeLimbs, let hulls = body.traits?.hulls {
+                let angle = bounded(side.stride) * 0.150
+                let ground = FootContact.rise(hulls[isLeft ? 0 : 1], pitch: angle)
+                return moved(pitch(angle), [0, min(0.030, ground + bounded(side.lift, 0, 0.018)), 0])
+            }
             func swing(_ side: Side) -> Float {
                 bounded(side.stride) * (side.stride > 0 ? 0.095 : 0.105)
             }
@@ -97,6 +107,22 @@ public struct CompanionPose: Sendable {
         default:
             return matrix_identity_float4x4
         }
+    }
+}
+
+extension CompanionBody {
+    /// Longer arms and legs than Cocoa's, on their own joints.
+    var freeLimbs: Bool { traits?.hulls.isEmpty == false }
+}
+
+private enum FootContact {
+    /// How far a leg moves up or down so its lowest point stays on the floor when it swings.
+    static func rise(_ hull: [SIMD2<Float>], pitch: Float) -> Float {
+        guard pitch != 0 else { return 0 }
+        func lowest(_ angle: Float) -> Float {
+            hull.reduce(Float.infinity) { min($0, cos(angle) * $1.x - sin(angle) * $1.y) }
+        }
+        return lowest(0) - lowest(pitch)
     }
 }
 

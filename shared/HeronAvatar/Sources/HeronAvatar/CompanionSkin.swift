@@ -7,11 +7,23 @@ struct CompanionSkin {
     let mesh: SCNNode
     let joints: [String: SCNNode]
 
-    init?(template: SCNNode, pivots: [String: SIMD3<Float>]) {
+    /// The same shape with one of its materials left out, such as glasses that are part of a sculpture.
+    private static func geometry(_ source: SCNGeometry?, without hidden: String?) -> SCNGeometry? {
+        guard let source, let hidden, source.materials.count == source.elements.count,
+              let slot = source.materials.firstIndex(where: { $0.name == hidden }) else { return source }
+        var elements = source.elements, materials = source.materials
+        elements.remove(at: slot)
+        materials.remove(at: slot)
+        let kept = SCNGeometry(sources: source.sources, elements: elements)
+        kept.materials = materials
+        return kept
+    }
+
+    init?(template: SCNNode, pivots: [String: SIMD3<Float>], without hidden: String? = nil) {
         let meshes = template.childNodes { node, _ in node.geometry != nil }
         guard meshes.count == 1, let original = meshes.first,
               let skin = original.skinner, skin.bones.count == pivots.count,
-              let source = skin.baseGeometry ?? original.geometry,
+              let source = Self.geometry(skin.baseGeometry ?? original.geometry, without: hidden),
               let geometry = source.copy() as? SCNGeometry else { return nil }
         let copy = template.clone()
         var nodes: [ObjectIdentifier: SCNNode] = [:]
