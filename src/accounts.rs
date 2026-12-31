@@ -777,7 +777,7 @@ mod tests {
         let elsewhere = Draft { base_url: "https://openrouter.ai/api/v1".into(), ..openai("sk-two") };
         for (what, draft) in [("cleared", openai("")), ("moved", Draft { key: None, ..elsewhere.clone() }), ("moved with a key", elsewhere), ("another key", openai("sk-two"))] {
             assert!(update(&cfg, &store, &a.id, &draft).is_err(), "{what}");
-            assert_eq!(list(&store).unwrap(), [a.clone()], "{what}");
+            assert_eq!(list(&store).unwrap(), std::slice::from_ref(&a), "{what}");
             assert_eq!(config_for(&cfg, &a, None).api_key().as_deref(), Some("sk-one"), "{what}");
         }
         assert!(remove(&cfg, &store, &a.id).is_err());

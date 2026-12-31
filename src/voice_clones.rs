@@ -512,8 +512,8 @@ pub(crate) mod tests {
         let (home, store, studio) = (tempfile::tempdir().unwrap(), Store::in_memory().unwrap(), Studio::default());
         let started = studio.start(&store, "Ana", false).unwrap();
         let (id, texts) = (started["id"].as_str().unwrap().to_string(), texts(&started));
-        for page in 0..2 {
-            studio.take(&store, home.path(), &id, page, said(&texts[page], 120.0)).unwrap();
+        for (page, text) in texts.iter().take(2).enumerate() {
+            studio.take(&store, home.path(), &id, page, said(text, 120.0)).unwrap();
         }
         let files = || std::fs::read_dir(folder(home.path())).map(|all| all.flatten().map(|f| f.file_name().to_string_lossy().into_owned()).collect::<Vec<_>>()).unwrap_or_default();
         let last = || studio.take(&store, home.path(), &id, 2, said(&texts[2], 120.0));

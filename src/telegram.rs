@@ -3335,7 +3335,8 @@ mod tests {
 
     /// A phone whose messages come from `queue`, and what the bot sent to it.
     async fn phone(token: &str) -> (String, Arc<Mutex<std::collections::VecDeque<Value>>>, Arc<Mutex<Vec<String>>>) {
-        let (queue, sent): (Arc<Mutex<std::collections::VecDeque<Value>>>, Arc<Mutex<Vec<String>>>) = Default::default();
+        let queue = Arc::<Mutex<std::collections::VecDeque<Value>>>::default();
+        let sent = Arc::<Mutex<Vec<String>>>::default();
         let (q, s) = (queue.clone(), sent.clone());
         let router = axum::Router::new()
             .route(&format!("/bot{token}/getUpdates"), axum::routing::post(move || {
