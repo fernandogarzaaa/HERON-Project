@@ -147,6 +147,17 @@ enum Seen {
     One(Box<Plugin>),
 }
 
+/// What the nearest collection above `folder` says about the plugin there.
+fn listed_above(folder: &Path) -> Option<read::Listed> {
+    const LIST: &str = ".claude-plugin/marketplace.json";
+    let folder = dunce::canonicalize(folder).ok()?;
+    let top = folder.ancestors().skip(1).take(8).find(|dir| dir.join(LIST).symlink_metadata().is_ok_and(|m| m.is_file() && m.len() <= 256 * 1024))?;
+    let list = std::fs::read_to_string(top.join(LIST)).ok()?;
+    let here = folder.strip_prefix(top).ok()?.components().map(|c| c.as_os_str().to_string_lossy()).collect::<Vec<_>>().join("/");
+    let (_, listed) = read::collection(&fetch::Files::from([(LIST.to_string(), Some(list))]))?;
+    listed.into_iter().find(|l| matches!(&l.at, Some(Spot::Here(at)) if *at == here))
+}
+
 async fn look(home: &Path, source: &str, wanted: &str) -> Result<Seen> {
     if let Some(id) = source.strip_prefix(OWN) {
         let own = builtin::all().into_iter().find(|p| p.id == id).ok_or_else(|| anyhow!("Heron has no plugin by that name."))?;
@@ -156,7 +167,13 @@ async fn look(home: &Path, source: &str, wanted: &str) -> Result<Seen> {
     let (files, commit) = fetch::fetch(&place, home).await?;
     let folder = match &place {
         Place::GitHub { folder, .. } | Place::Zip(_, folder) => folder.clone(),
-        Place::Folder(_) => String::new(),
+        Place::Folder(path) => {
+            // One plugin of a collection on this computer: the collection above it may hold its name.
+            if let Some(entry) = read::collection(&files).is_none().then(|| listed_above(path)).flatten() {
+                return Ok(Seen::One(Box::new(read::plugin(&files, "", Some(&entry), place.shown(), commit)?)));
+            }
+            String::new()
+        }
     };
     let (name, listed) = match read::collection(&files) {
         Some(collection) if folder.is_empty() => collection,

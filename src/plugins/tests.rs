@@ -73,6 +73,15 @@ async fn a_collection_is_a_list_to_choose_from() {
     let added = install(&home, &source, "sales", one["check"].as_str().unwrap()).await.unwrap();
     assert_eq!((added.name.as_str(), added.about.as_str()), ("sales", "Sell."));
     assert!(inspect(&home, &source, "npm").await.is_err());
+
+    let again = inspect(&home, &added.source, "").await.unwrap();
+    assert_eq!((again["id"].as_str(), again["about"].as_str(), again["same"].as_bool()), (Some("sales"), Some("Sell."), Some(true)));
+    write(&at, &[("sales/commands/pitch.md", "Pitch it well.")]);
+    let newer = inspect(&home, &added.source, "").await.unwrap();
+    install(&home, &added.source, "", newer["check"].as_str().unwrap()).await.unwrap();
+    assert!(read_skill(&home, "sales/pitch", None).unwrap().contains("Pitch it well."));
+    write(&at, &[("other/commands/x.md", "Not listed.")]);
+    assert!(inspect(&home, &at.join("other").display().to_string(), "").await.is_err());
 }
 
 #[tokio::test]
