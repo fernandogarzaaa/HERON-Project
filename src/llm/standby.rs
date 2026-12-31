@@ -424,7 +424,10 @@ pub(super) async fn chat(home: &dyn Llm, chosen: Chosen<'_>, req: ChatRequest, o
                 }
             },
         };
-        crate::model_policy::check_client(client)?;
+        if crate::model_policy::check_client(client).is_err() {
+            failed.push((other, "does not fit the privacy setting of this conversation".into()));
+            continue;
+        }
         let same = fitted(&req, chosen.cfg, &cfg);
         match TRYING.scope((), QUICK.scope((), client.chat(same, &forward))).await {
             Ok(resp) if matches!(super::answered(), Some(Answer::Fallback(_))) => return Ok(resp),
@@ -600,6 +603,29 @@ mod tests {
         }).await;
         assert_eq!(home.requests.lock().unwrap().len(), 2);
         assert_eq!(other.0.requests.lock().unwrap().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn an_account_the_privacy_setting_leaves_out_gives_way_to_the_next_one() {
+        struct At(&'static str, Arc<dyn Llm>);
+
+        #[async_trait::async_trait]
+        impl Llm for At {
+            async fn chat(&self, req: ChatRequest, delta: DeltaFn<'_>) -> Result<ChatResponse> {
+                self.1.chat(req, delta).await
+            }
+            fn audit_identity(&self) -> (String, String) {
+                (self.0.into(), String::new())
+            }
+        }
+
+        let s = set(Arc::new(At("http:127.0.0.1", Fails::new(DOWN))), |_| {});
+        let away = says("From far away.");
+        s.add("Away", OPENAI, Arc::new(At("http:api.openai.com", away.clone())));
+        s.add("Near", "http://127.0.0.1:1234/v1", Arc::new(At("http:127.0.0.1", says("From this Mac."))));
+        let (reply, _) = crate::model_policy::ModelPolicy::LocalOnly.scope(s.ask(HERE)).await;
+        assert_eq!(reply.unwrap(), "From this Mac.");
+        assert!(away.requests.lock().unwrap().is_empty());
     }
 
     #[tokio::test]
