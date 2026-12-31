@@ -860,3 +860,18 @@ async fn mac_library_session_search_reports_unread_roots_and_the_configured_wind
     assert_eq!(listing["sessions"], json!([]));
     assert_eq!(listing["tools"].as_array().unwrap().iter().find(|s| s["id"] == "codex").unwrap()["partial"], true);
 }
+
+#[tokio::test]
+async fn chat_results_say_there_are_more_only_when_there_are() {
+    let h = harness(scripted(vec![]), true, |_| {}).await;
+    mac(&h);
+    finish(&h, "enable").await;
+    for (n, more) in (1..=21).map(|n| (n, n > 20)) {
+        let chat = h.app.store.create_session(&format!("Chat {n}"), "user").unwrap();
+        h.app.store.set_session_summary(&chat, "Watering the marigolds").unwrap();
+        if n >= 20 {
+            let page = h.json("POST", "/library/search", json!({"source": "chats", "query": "marigolds", "limit": 20})).await;
+            assert_eq!((page["matches"].as_array().unwrap().len(), &page["limited"]), (20, &json!(more)), "{n}");
+        }
+    }
+}

@@ -385,8 +385,8 @@ pub(super) fn search(app: &App, cfg: &Config, kind: Source, text: &str, expr: &s
         Source::Email | Source::Calendar => return synced(app, cfg, kind, expr, limit),
         Source::Chats => {
             let rows = crate::session_search::search(&app.store, text, limit + 1)?;
-            page.limited = rows.len() == 20;
-            for row in rows {
+            page.limited = rows.len() > limit;
+            for row in rows.into_iter().take(limit) {
                 page.matches.push(Hit {
                     session_ref: None,
                     kind: "chat",
