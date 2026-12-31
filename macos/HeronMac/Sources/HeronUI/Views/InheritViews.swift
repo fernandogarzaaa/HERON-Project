@@ -108,11 +108,25 @@ struct InheritView: View {
                         sourceRow(source)
                     }
                 }
-                Button(store.importing == "*" ? "Importing…" : "Import every source") {
-                    Task { await store.importSessions() }
+                HStack(spacing: Spacing.s3) {
+                    Button(store.importing == "*" ? "Importing…" : "Import every source") {
+                        Task { await store.startImport() }
+                    }
+                    .buttonStyle(HButtonStyle(.primary))
+                    .disabled(store.busy || store.importable(from: nil).isEmpty)
+                    if store.importing != nil {
+                        Button(store.stopsImport ? "Stopping…" : "Stop importing") { store.stopImport() }
+                            .buttonStyle(HButtonStyle(.secondary)).disabled(store.stopsImport)
+                    }
                 }
-                .buttonStyle(HButtonStyle(.primary))
-                .disabled(store.busy || store.importable(from: nil).isEmpty)
+                .confirmationDialog("Continue \(store.importAsk?.count ?? 0) sessions?", isPresented: Binding(get: { store.importAsk != nil }, set: { if !$0 { store.importAsk = nil } }),
+                                    titleVisibility: .visible, presenting: store.importAsk) { ask in
+                    Button("Continue \(ask.count) sessions") { Task { await store.importSessions(from: ask.source) } }
+                    // Return cancels.
+                    Button("Cancel", role: .cancel) {}.keyboardShortcut(.defaultAction)
+                } message: { _ in
+                    Text("Each one starts now with your AI provider, finished ones too, and counts toward your usage.")
+                }
             }
         }
     }
@@ -131,7 +145,7 @@ struct InheritView: View {
             if store.importing == source.id {
                 ProgressView().controlSize(.small).accessibilityLabel("Importing \(source.name)")
             } else if source.readable {
-                Button("Import") { Task { await store.importSessions(from: source.id) } }
+                Button("Import") { Task { await store.startImport(from: source.id) } }
                     .buttonStyle(HButtonStyle(.secondary))
                     .disabled(store.busy || !source.sessions.contains(where: \.canContinue))
                     .accessibilityLabel("Import sessions from \(source.name)")

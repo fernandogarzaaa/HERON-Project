@@ -17,6 +17,34 @@ final class InheritRecoveryTests: XCTestCase {
     ]}
     """#.utf8)
 
+    func testSeveralSessionsAreImportedOnlyAfterTheOwnerSaidYes() async {
+        client.interceptInherit { [list] request in
+            if case .resume = request { return Data(#"{"session_id":"new","account":"Example"}"#.utf8) }
+            return list
+        }
+        await store.discover()
+        await store.startImport()
+        XCTAssertEqual(store.importAsk, .init(source: nil, count: 2))
+        XCTAssertNil(store.summary)
+        store.importAsk = nil
+        await store.startImport(from: "home")
+        XCTAssertNil(store.importAsk, "one session needs no second question")
+        XCTAssertEqual(store.summary?.imported, 1)
+    }
+
+    func testAnImportThatIsStoppedStartsNoMoreSessions() async {
+        client.interceptInherit { [store, list] request in
+            guard case .resume = request else { return list }
+            await store.stopImport()
+            return Data(#"{"session_id":"new","account":"Example"}"#.utf8)
+        }
+        await store.discover()
+        await store.importSessions()
+        XCTAssertEqual(store.summary, .init(imported: 1, skipped: 2, source: nil))
+        XCTAssertFalse(store.busy)
+        XCTAssertFalse(store.stopsImport)
+    }
+
     func testLibraryResultKeepsOneExactSessionWhenLabelsAndTimestampsCollide() async throws {
         let page = try CoreWire.libraryResults(Data(#"""
         {"scope_revision":"current","matches":[{"kind":"history","title":"Plan","location":"Codex","excerpt":"May delivery","updated_at":2,"session_ref":"selected"}],"issues":[],"limited":false}
