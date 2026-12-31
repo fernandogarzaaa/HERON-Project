@@ -230,7 +230,7 @@ final class OfficeStage {
         let scale = air.isNight || night ? 0.9 : 1.75
         let sunlight = scale * (air.keyIntensity / 3800) / Double.pi * 1000
         sun.light?.intensity = CGFloat(sunlight)
-        portrait.light?.intensity = CGFloat(max(0, 760 - 0.75 * sunlight) * (night ? 0.7 : 1))
+        portrait.light?.intensity = CGFloat(max(0, 1000 - sunlight) * (night ? 0.7 : 1))
         fill.light?.color = NSColor(calibratedRed: air.fill.r, green: air.fill.g, blue: air.fill.b, alpha: 1)
         fill.light?.intensity = CGFloat((air.fillIntensity / 3800) / Double.pi * 1000)
         rim.light?.color = NSColor(calibratedRed: air.rim.r, green: air.rim.g, blue: air.rim.b, alpha: 1)
