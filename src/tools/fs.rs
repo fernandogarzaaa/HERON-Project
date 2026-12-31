@@ -73,23 +73,6 @@ fn content_hash(bytes: &[u8]) -> String {
     crate::util::sha256_hex(bytes)
 }
 
-/// Replace a file in one step: the new content is written beside it and renamed over it, so a crash
-/// or a full disk can never leave half a file, and a link put in its place is replaced, not followed.
-fn write_atomic(path: &Path, bytes: &[u8]) -> Result<()> {
-    let tmp = stage_new_version(path, bytes)?;
-    let dir = path
-        .parent()
-        .filter(|p| !p.as_os_str().is_empty())
-        .unwrap_or(Path::new("."));
-    let done = std::fs::rename(&tmp, path);
-    if done.is_err() {
-        let _ = std::fs::remove_file(&tmp);
-    }
-    done.with_context(|| format!("cannot write {}", path.display()))?;
-    sync_dir(dir);
-    Ok(())
-}
-
 /// Write `bytes` beside `path` under a name nothing else has, with the original's permissions, and
 /// return that name. The new version is on disk, fsynced, before this returns; the caller decides
 /// how it takes the file's place.
@@ -128,6 +111,7 @@ fn stage_new_version(path: &Path, bytes: &[u8]) -> Result<PathBuf> {
 /// Replace `path` with `bytes`, but only if the file still holds `expected`: `Some` bytes it must
 /// still contain, `None` that it must still be absent. Returns `true` when the file was replaced
 /// and `false` when it had changed (or vanished, or appeared) and nothing was touched.
+/// A crash or a full disk never leaves half a file, and a link put in its place is replaced, not followed.
 ///
 /// The replacement is an atomic exchange, not a check followed by a rename: the new version and
 /// the old one change places in one operating-system step, and what was displaced is then read
@@ -476,15 +460,40 @@ fn save_copy_beside(original: &Path, bytes: &[u8]) -> Result<String> {
     bail!("cannot keep a copy of {}: too many saved copies with the same name", original.display())
 }
 
+#[cfg(test)]
+type Meanwhile = Box<dyn FnMut(&str)>;
+#[cfg(test)]
+thread_local! {
+    /// What another program does while Heron writes: called before the file is looked at and before it is replaced.
+    static MEANWHILE: std::cell::RefCell<Option<Meanwhile>> = const { std::cell::RefCell::new(None) };
+}
+
+#[cfg(test)]
+fn meanwhile(when: &str) {
+    MEANWHILE.with_borrow_mut(|f| if let Some(f) = f { f(when) });
+}
+
 /// Change a file so that the change can be undone: keep what was there together with what the file
 /// will look like afterwards, then write the new content in one step. If the write fails nothing is
 /// kept. If Heron stops between the two, the record says what the file should have become, so undo
 /// can see that it never did (or that someone has changed it since) instead of guessing.
 pub(crate) fn write_with_checkpoint(permit: &crate::capability_gate::Permit, ctx: &ToolCtx, path: &Path, bytes: &[u8]) -> Result<()> {
     permit.ensure(crate::capability_gate::ActionKind::FsWrite)?;
+    #[cfg(test)]
+    meanwhile("look");
     let prev = if path.exists() { Some(std::fs::read(path)?) } else { None };
+    replace_with_checkpoint(permit, ctx, path, prev, bytes)
+}
+
+/// [`write_with_checkpoint`] for new content made from `prev`, the file as Heron read it. When the
+/// file is no longer that, somebody saved it meanwhile: nothing is written and nothing is kept.
+fn replace_with_checkpoint(permit: &crate::capability_gate::Permit, ctx: &ToolCtx, path: &Path, prev: Option<Vec<u8>>, bytes: &[u8]) -> Result<()> {
+    permit.ensure(crate::capability_gate::ActionKind::FsWrite)?;
     let id = ctx.store.save_checkpoint(&ctx.session_id, &path.to_string_lossy(), prev.as_deref(), Some(&content_hash(bytes)))?;
-    if let Err(e) = write_atomic(path, bytes) {
+    #[cfg(test)]
+    meanwhile("replace");
+    let written = replace_if_unchanged(path, bytes, &prev).and_then(|done| if done { Ok(()) } else { bail!("{} was changed while Heron was writing it, so nothing was written. Read it again, then make the change.", path.display()) });
+    if let Err(e) = written {
         let _ = ctx.store.drop_checkpoint(id);
         return Err(e);
     }
@@ -715,7 +724,8 @@ async fn edit_file(args: &Value, ctx: &ToolCtx) -> Result<String> {
     if old == new {
         bail!("old_string and new_string are identical");
     }
-    let text = String::from_utf8(read_regular_file(&path).await?).map_err(|_| anyhow::anyhow!("cannot read {}: it is not text", path.display()))?;
+    let read = read_regular_file(&path).await?;
+    let text = String::from_utf8(read.clone()).map_err(|_| anyhow::anyhow!("cannot read {}: it is not text", path.display()))?;
     let count = text.matches(old).count();
     if count == 0 {
         bail!("old_string was not found in {}. Read the file again and copy the exact text, including whitespace.", path.display());
@@ -726,7 +736,9 @@ async fn edit_file(args: &Value, ctx: &ToolCtx) -> Result<String> {
     }
     let updated = if replace_all { text.replace(old, new) } else { text.replacen(old, new, 1) };
     let permit = crate::capability_gate::take(crate::capability_gate::ActionKind::FsWrite, &crate::capability_gate::target_of("edit_file", args), ctx)?;
-    write_with_checkpoint(&permit, ctx, &path, updated.as_bytes())?;
+    #[cfg(test)]
+    meanwhile("look");
+    replace_with_checkpoint(&permit, ctx, &path, Some(read), updated.as_bytes())?;
     Ok(format!("edited {} ({} replacement{})", path.display(), count.min(if replace_all { count } else { 1 }), if replace_all && count > 1 { "s" } else { "" }))
 }
 
@@ -1105,6 +1117,43 @@ mod undo_tests {
         let file = c.workspace.join("notes.md");
         std::fs::write(&file, "one\ntwo\n").unwrap();
         assert!(super::read_file(&json!({"path": "notes.md"}), &c).await.unwrap().contains("two"));
+    }
+
+    #[tokio::test]
+    async fn a_save_made_while_heron_writes_is_never_lost() {
+        let dir = tempfile::tempdir().unwrap();
+        let c = ctx(dir.path());
+        let file = c.workspace.join("notes.md");
+        let saving_at = |moment: &'static str| {
+            let file = file.clone();
+            std::fs::write(&file, "one two").unwrap();
+            MEANWHILE.set(Some(Box::new(move |now| if now == moment { std::fs::write(&file, "the owner's own save").unwrap() })));
+        };
+        let write = json!({"path": "notes.md", "content": "Heron's version"});
+        let edit = json!({"path": "notes.md", "old_string": "one", "new_string": "three"});
+
+        // Heron replaces the whole file: what was saved before it looked comes back with Undo.
+        saving_at("look");
+        write_file(&write, &c).await.unwrap();
+        undo(&c, None).unwrap();
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "the owner's own save");
+
+        // An edit is made from the text Heron read, so a save after that stops it, and nothing is left to undo.
+        for (moment, change) in [("look", &edit), ("replace", &edit), ("replace", &write)] {
+            saving_at(moment);
+            let said = if change == &write { write_file(change, &c).await } else { edit_file(change, &c).await };
+            assert!(said.unwrap_err().to_string().contains("changed while"), "{moment}");
+            assert_eq!(std::fs::read_to_string(&file).unwrap(), "the owner's own save", "{moment}");
+            assert_eq!(undo(&c, None).unwrap(), Undo::Nothing, "{moment}");
+        }
+
+        // A file somebody makes where Heron was about to make one stays too.
+        let new = c.workspace.join("new.md");
+        MEANWHILE.set(Some(Box::new({ let new = new.clone(); move |now| if now == "replace" { std::fs::write(&new, "theirs").unwrap() } })));
+        assert!(write_file(&json!({"path": "new.md", "content": "Heron's"}), &c).await.is_err());
+        assert_eq!(std::fs::read_to_string(&new).unwrap(), "theirs");
+        MEANWHILE.set(None);
+        assert_eq!(std::fs::read_dir(&c.workspace).unwrap().count(), 2, "nothing is left beside the files");
     }
 
     #[tokio::test]
