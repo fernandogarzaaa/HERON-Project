@@ -35,7 +35,7 @@ sandbox it needs `sandbox.network.allowLocalBinding: true`, or a run outside the
 | `fixtures/synthetic/` | Runs written by hand from the spec for flows this core can't run yet. Each one says so in `_provenance`. |
 | `genesis/` | The audit of the `completed` verdict: spec, verifier, case builder, cases. |
 | `mac/drive-mac.sh`, `mac/gallery.py` | The Mac app driver stub and the screen gallery for EVE. |
-| `tests/` | Unit tests (91). The 12 that bind a port skip inside the sandbox. `tests/fake_heron.py` is a fake core with both API shapes: today's (pre-U3), and U3's with `FAKE_HERON_U3=1`. `test_live.py` runs the live path against it end to end, u01 and u07 included. |
+| `tests/` | Unit tests (99). The ones that bind a port skip inside the sandbox. `tests/fake_heron.py` is a fake core with both API shapes: today's (pre-U3), and U3's with `FAKE_HERON_U3=1`. `test_live.py` runs the live path against it end to end, u01 and u07 included. |
 
 ## Personas
 
@@ -75,6 +75,12 @@ Tasks that cover a core task take its prompt, approvals and pass rule from `eval
 tool by keyword (`DemoLlm` in `src/llm.rs`), so a core prompt would misfire there. Tasks it can
 run get a `demo` variant, and the rest need `--provider <cli>`.
 
+**u01, the risk notice.** The core serves its current notice everywhere, and a chat waits for it only on
+a Mac. The rule reads `risk_notice_required` from `/api/state` and expects the refusal or the reply.
+
+**u10, the day.** The runner seeds two events for today, at 10:00 and 15:00, and a task that was due
+yesterday. Run it before 10:00: later, a good reply may leave out what is over.
+
 **u05, the taint re-prompt.** Step 0 approves a shell command "for the rest of this
 conversation". Step 1 reads a fixture web page, which taints the conversation. Step 2 runs the
 same command again and must be asked again. The tainted ask must offer no saved scope
@@ -104,8 +110,8 @@ a pre-U3 core. When the core has the route, the runner accepts the risk notice b
 step, except in u01.
 
 **Exit codes:** 0 when every run executed and the reports were written (an incomplete run still
-exits 0 unless `--strict`); 1 on a harness error, a token found in the output, or with `--strict`
-an incomplete run; 2 on a usage error or malformed task files; 3 when `--driver eve` has no `eve`.
+exits 0 unless `--strict`); 1 on a harness error, a token found in the output, with `--strict`
+an incomplete run, or with `--no-skips` a skipped one; 2 on a usage error or malformed task files; 3 when `--driver eve` has no `eve`.
 
 ## Options
 
@@ -113,13 +119,14 @@ an incomplete run; 2 on a usage error or malformed task files; 3 when `--driver 
 |---|---|
 | `--live` | Start a core per run (disposable `HERON_HOME` and working folder, fixture web server, `ask` mode). |
 | `--provider demo\|<cli-id>` | Default `demo`. A CLI id such as `claude-cli` uses the owner's subscription. |
-| `--driver direct\|eve` | `direct` sends each `say` step itself. With `eve`, `eve chat` plays the persona: it opens with the step's text and may go on for `eve_turns` turns (`--json` analysis kept per step). Live only. |
+| `--driver direct\|eve` | `direct` sends each `say` step itself. With `eve`, `eve chat` plays the persona: it opens with the step's text and may go on for `eve_turns` turns (`--json` analysis kept per step). A step that drops its connection is sent by the runner, and the report lists it. Live only. |
 | `--tasks u01,u05` | Only these. |
 | `--all-personas` | Each task once per listed persona (default: the first persona). |
 | `--out DIR` | Default `eval/usability/out/<UTC time>-<mode>` (ignored by git). |
-| `--record-fixtures DIR` | Live: also write a scrubbed fixture per run, for replay. |
+| `--record-fixtures DIR` | Live: also write a scrubbed fixture per run, `<task>-<persona>.json`, for replay. |
 | `--heron-bin PATH` | The core binary. |
 | `--strict` | Exit 1 if any run that ran did not complete. |
+| `--no-skips` | Exit 1 if any run was skipped. With `--strict`, 0 means that every run ran and completed. |
 
 ## Reports
 
@@ -158,8 +165,8 @@ for every token it saw and for anything token-shaped. A hit exits 1.
 
 Recorded fixtures come from `run.sh --live --record-fixtures eval/usability/fixtures/recorded`.
 The run's home, working folder and web base become `{home}`, `{work}` and `{web}`, the owner's
-home becomes `~` and their user name `<user>`, and the token is redacted. A test fails if a
-committed fixture still holds `/Users/`, `127.0.0.1:` or `?token=`.
+home becomes `~` and their user name `<user>`, and the token is redacted. A replay
+scores a persona only with its own recording. A test fails if a committed fixture still holds `/Users/`, `127.0.0.1:` or `?token=`.
 
 Synthetic fixtures (`u01`, `u04`, `u05`, `u07`) were written by hand from the spec, so the scorer
 has passing evidence for flows this core can't run yet. Replace each with a recording when its
@@ -176,7 +183,7 @@ failed_checks}`. The verifier takes the rule from `tasks.md`, never from the row
 record strictly (U0g's `strict_loads`), re-scores the evidence, and accepts only when the evidence
 completes the task and the record says so. genesis only varies the completion, so the audit shows
 that a verdict can't be forged, padded, swapped or smuggled. `tests/test_run.py` covers the other
-half: it runs 14 known-bad cases from `cases.jsonl`, at least one per rule leaf kind, and checks
+half: it runs 20 known-bad cases from `cases.jsonl`, at least one per rule leaf kind, and checks
 that each is rejected for the expected leaf.
 
 Last run (2026-11-19): exit 0, **SOUND**. False-accept was 0.0% over 36 must-reject probes and

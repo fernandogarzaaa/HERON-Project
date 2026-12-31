@@ -81,6 +81,11 @@ class LiveTests(unittest.TestCase):
         self.out = os.path.join(self.dir.name, "out")
         os.environ.pop("FAKE_HERON_U3", None)
         self.addCleanup(os.environ.pop, "FAKE_HERON_U3", None)
+        self.addCleanup(os.environ.pop, "FAKE_HERON_NOTICE", None)
+
+    def record(self, name):
+        with open(os.path.join(self.out, "runs", name, "record.json")) as handle:
+            return json.load(handle)
 
     def test_pre_u3_core(self):
         fixtures = os.path.join(self.dir.name, "fx")
@@ -121,11 +126,11 @@ class LiveTests(unittest.TestCase):
         for token in run.SEEN_TOKENS[-6:]:
             self.assertNotIn(token, walk_text(self.out))
         # recorded fixtures are scrubbed and replay to the same verdicts
-        self.assertEqual(sorted(os.listdir(fixtures)), ["u02.json", "u03.json", "u06.json", "u08.json"])
+        self.assertEqual(sorted(os.listdir(fixtures)), ["u02-lena-teacher.json", "u03-lena-teacher.json", "u06-maya-dev.json", "u08-priya-pm.json"])
         text = walk_text(fixtures)
         for needle in (self.out, self.dir.name, "127.0.0.1:", "?token="):
             self.assertNotIn(needle, text)
-        with open(os.path.join(fixtures, "u06.json")) as handle:
+        with open(os.path.join(fixtures, "u06-maya-dev.json")) as handle:
             fixture = json.load(handle)
         self.assertEqual(fixture["kind"], "recorded")
         self.assertIn("Recorded", fixture["_provenance"])
@@ -175,6 +180,57 @@ class LiveTests(unittest.TestCase):
         _, runs = summary(self.out)
         self.assertEqual(runs["u02"]["status"], "harness-error")
         self.assertIn("no endpoint", runs["u02"]["reason"])
+
+    def test_a_core_that_does_not_wait_for_the_notice(self):
+        os.environ.update(FAKE_HERON_U3="1", FAKE_HERON_NOTICE="optional")
+        quiet_main(["--live", "--heron-bin", self.bin, "--out", self.out, "--tasks", "u01"])
+        entry = summary(self.out)[1]["u01"]
+        self.assertTrue(entry["completed"], entry["failed_checks"])
+        self.assertEqual(entry["errors"], [])
+
+    def test_a_persona_run_keeps_the_refusal_and_the_disconnect(self):
+        """With a stand-in for eve that sends the goal once."""
+        os.environ["FAKE_HERON_U3"] = "1"
+        folder = os.path.join(self.dir.name, "path")
+        os.makedirs(folder)
+        eve = os.path.join(folder, "eve")
+        with open(eve, "w") as handle:
+            handle.write("#!%s -I\nimport json, sys, urllib.request\nargv = sys.argv\n"
+                         "data = json.dumps({'message': argv[argv.index('--goal') + 1]}).encode()\n"
+                         "urllib.request.urlopen(urllib.request.Request(argv[2], data=data)).read()\nprint('{}')\n" % sys.executable)
+        os.chmod(eve, 0o755)
+        path = os.environ["PATH"]
+        self.addCleanup(os.environ.update, PATH=path)
+        os.environ["PATH"] = folder + os.pathsep + path
+        code, stdout, stderr = quiet_main(["--live", "--driver", "eve", "--heron-bin", self.bin, "--out", self.out, "--tasks", "u01,u07"])
+        self.assertEqual(code, 0, stdout + stderr)
+        _, runs = summary(self.out)
+        for task in ("u01", "u07"):
+            self.assertTrue(runs[task]["completed"], (task, runs[task]["failed_checks"]))
+        self.assertEqual(runs["u01"]["direct_steps"], [])
+        self.assertEqual(runs["u07"]["direct_steps"], [0])
+        with open(os.path.join(self.out, "runs", "u07-priya-pm", "report.md")) as handle:
+            self.assertIn("Sent without the persona: step 0", handle.read())
+        steps = self.record("u07-priya-pm")["steps"]
+        self.assertEqual(steps[0]["end"], "disconnected")
+        self.assertEqual(steps[1]["decisions"], [{"tool": "write_file", "decision": "once", "planned": True}])
+
+    def test_each_persona_keeps_its_own_recording(self):
+        fixtures = os.path.join(self.dir.name, "fx")
+        quiet_main(["--live", "--heron-bin", self.bin, "--out", self.out, "--tasks", "u02", "--all-personas", "--record-fixtures", fixtures])
+        self.assertEqual(sorted(os.listdir(fixtures)), ["u02-lena-teacher.json", "u02-priya-pm.json"])
+        for name in ("lena-teacher", "priya-pm"):
+            with open(os.path.join(fixtures, "u02-%s.json" % name)) as handle:
+                self.assertEqual(json.load(handle)["persona"], name)
+
+    def test_the_day_is_seeded_for_prep_my_day(self):
+        quiet_main(["--live", "--heron-bin", self.bin, "--out", self.out, "--tasks", "u10", "--provider", "claude-cli"])
+        entry = summary(self.out)[1]["u10"]
+        self.assertEqual(entry["status"], "ran-live", entry["reason"])
+        self.assertFalse(entry["completed"], "the canned reply orders no day")
+        conn = sqlite3.connect(os.path.join(self.out, "runs", "u10-priya-pm", "home", "heron.db"))
+        self.addCleanup(conn.close)
+        self.assertEqual(conn.execute("SELECT COUNT(*) FROM knowledge WHERE source = 'calendar'").fetchone()[0], 2)
 
     @unittest.skipUnless(shutil.which("eve"), "eve is not on PATH")
     def test_eve_driver(self):

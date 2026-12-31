@@ -41,7 +41,7 @@ FIXTURES = os.path.join(HERE, "fixtures")
 CORE_FIXTURES = os.path.join(EVAL, "fixtures")
 REQUIREMENTS = ("u3", "real_model")
 STATUSES = ("ran-live", "replayed-recorded", "replayed-synthetic", "skipped-blocked", "harness-error")
-BODY_CHARS = 2000
+BODY_CHARS = 20000  # the whole risk notice
 REPLY_CHARS = 2000
 SEEN_TOKENS: List[str] = []  # every core token this process saw, for the leak check
 VAR = re.compile(r"\{\{([A-Za-z_][A-Za-z0-9_]*)\}\}")
@@ -133,7 +133,7 @@ def _check_core_refs(where: str, rule: Any, core: Dict[str, Dict[str, Any]]) -> 
     if not isinstance(rule, dict) or len(rule) != 1:
         return []
     key, body = next(iter(rule.items()))
-    if key == "all" and isinstance(body, list):
+    if key in ("all", "any") and isinstance(body, list):
         return [p for sub in body for p in _check_core_refs(where, sub, core)]
     if key == "core_pass" and isinstance(body, dict) and body.get("task") not in core:
         return ["%s: core_pass names unknown core task %r" % (where, body.get("task"))]
@@ -239,6 +239,8 @@ def run_report_md(entry: Dict[str, Any], task: Dict[str, Any]) -> str:
              "- Persona: %s (%s)" % (entry["persona"], entry.get("persona_note") or "api run"),
              "- Status: **%s**%s" % (entry["status"], " (%s)" % entry["reason"] if entry.get("reason") else ""),
              "- Variant: %s" % entry.get("variant", "-")]
+    if entry.get("direct_steps"):
+        lines.append("- Sent without the persona: step %s" % ", ".join(map(str, entry["direct_steps"])))
     if entry["status"] in ("skipped-blocked", "harness-error"):
         return "\n".join(lines) + "\n"
     lines += ["- Completed: **%s**" % ("yes" if entry["completed"] else "no"),
@@ -277,9 +279,9 @@ def summary_md(summary: Dict[str, Any]) -> str:
 
 # ----------------------------------------------------------------------------- replay
 
-def fixture_for(task_id: str) -> Tuple[Optional[str], Optional[Dict[str, Any]]]:
+def fixture_for(task_id: str, persona_id: str) -> Tuple[Optional[str], Optional[Dict[str, Any]]]:
     for kind in ("recorded", "synthetic"):
-        path = os.path.join(FIXTURES, kind, "%s.json" % task_id)
+        path = os.path.join(FIXTURES, kind, "%s-%s.json" % (task_id, persona_id))
         if os.path.isfile(path):
             with open(path, "r", encoding="utf-8") as handle:
                 return kind, json.load(handle)
@@ -287,10 +289,10 @@ def fixture_for(task_id: str) -> Tuple[Optional[str], Optional[Dict[str, Any]]]:
 
 
 def replay_task(task: Dict[str, Any], persona_id: str, personas) -> Dict[str, Any]:
-    kind, fixture = fixture_for(task["id"])
+    kind, fixture = fixture_for(task["id"], persona_id)
     entry = base_entry(task, persona_id, personas)
     if fixture is None:
-        entry.update(status="skipped-blocked", reason="no recorded or synthetic fixture yet")
+        entry.update(status="skipped-blocked", reason="no recording of this persona yet")
         return entry
     steps, success, variant = script_for(task, fixture.get("provider", "demo"))
     if len(fixture["steps"]) != len(steps):
@@ -388,7 +390,8 @@ def eve_say(api, text, policy, persona, turns, out_dir) -> Dict[str, Any]:
     record = {"events": [e for r in records for e in r["events"]],
               "decisions": [d for r in records for d in r["decisions"]],
               "reply": records[-1]["reply"] if records else "", "ttft_ms": records[0]["ttft_ms"] if records else None,
-              "status": records[-1]["status"] if records else None, "body": "",
+              "status": records[-1]["status"] if records else None,
+              "body": records[-1]["body"] if records else "",
               "end": records[-1]["end"] if records else "closed",
               "error": None if done.returncode != 2 else "eve chat rejected its arguments: %s" % done.stderr[:300],
               "turns": [{"message": r["message"], "reply": r["reply"][:REPLY_CHARS]} for r in records],
@@ -469,6 +472,9 @@ def live_task(task, persona_id, personas, core_tasks, opts, out_dir, caps_cache)
         saved: Dict[str, Any] = {}
         records: List[Dict[str, Any]] = []
         persona = personas[persona_id]
+        run_core_tasks.apply_seed_sql(os.path.join(home, "heron.db"), task.get("seed_sql") or [])
+        if opts.driver == "eve":
+            entry["direct_steps"] = [i for i, step in enumerate(steps_spec) if "disconnect_after" in step]
         for index, raw in enumerate(steps_spec):
             step = substitute(expand_step(raw, core_tasks), places, saved)
             started = time.monotonic()
@@ -491,7 +497,7 @@ def live_task(task, persona_id, personas, core_tasks, opts, out_dir, caps_cache)
                         saved[name] = None
             elif "resume" in step:
                 record.update(kind="resume", **api.resume(step.get("approve", [])))
-            elif opts.driver == "eve":
+            elif opts.driver == "eve" and index not in entry["direct_steps"]:
                 record.update(kind="say", message=step["say"],
                               **eve_say(api, step["say"], step.get("approve", []), persona,
                                         int(step.get("eve_turns", 1)), os.path.join(run_dir, "eve-%d" % index)))
@@ -515,7 +521,7 @@ def live_task(task, persona_id, personas, core_tasks, opts, out_dir, caps_cache)
                                  _provenance="Recorded by `run.sh --live --record-fixtures` against a real core; "
                                              "absolute paths, ports and the token are replaced by placeholders."),
                             places, core.redact)
-            write_json(os.path.join(opts.record_fixtures, "%s.json" % task["id"]), fixture)
+            write_json(os.path.join(opts.record_fixtures, "%s-%s.json" % (task["id"], persona_id)), fixture)
         return entry
     except (client.ApiError, run_core_tasks.RunError, UsageError, OSError) as exc:
         entry.update(status="harness-error", reason=str(exc)[:300] if core is None else core.redact(str(exc))[:300])
@@ -531,7 +537,7 @@ def leaf_paths(rule: Any) -> List[str]:
     if not isinstance(rule, dict) or len(rule) != 1:
         return []
     key, body = next(iter(rule.items()))
-    if key == "all":
+    if key in ("all", "any"):
         return [p for sub in body for p in leaf_paths(sub)]
     if key in ("file_contains", "file_present") and isinstance(body, dict):
         return [body["path"]]
@@ -612,6 +618,7 @@ def parse_args(argv):
     p.add_argument("--out", help="report folder (default: eval/usability/out/<time>-<mode>)")
     p.add_argument("--record-fixtures", metavar="DIR", help="live: also write scrubbed fixtures for replay here")
     p.add_argument("--strict", action="store_true", help="exit 1 when any run that ran did not complete")
+    p.add_argument("--no-skips", action="store_true", help="exit 1 when any run was skipped")
     return p.parse_args(argv)
 
 
@@ -694,6 +701,10 @@ def main(argv) -> int:
     if any(e["status"] == "harness-error" for e in entries):
         return 1
     if opts.strict and any(e.get("completed") is False for e in entries):
+        return 1
+    skipped = sum(e["status"] == "skipped-blocked" for e in entries)
+    if opts.no_skips and skipped:
+        print("usability: %d of %d runs were skipped" % (skipped, len(entries)), file=sys.stderr)
         return 1
     return 0
 

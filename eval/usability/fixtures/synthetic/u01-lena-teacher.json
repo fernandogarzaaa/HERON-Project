@@ -9,7 +9,7 @@
   "session_id": "s1",
   "steps": [
     {
-      "body": "{\"onboarded\":false,\"sandbox\":true,\"risk_notice_accepted\":false}",
+      "body": "{\"onboarded\":false,\"sandbox\":true,\"risk_notice_accepted\":false,\"risk_notice_required\":true}",
       "error": null,
       "events": [],
       "index": 0,
@@ -20,7 +20,7 @@
       "status": 200
     },
     {
-      "body": "{\"version\":1,\"text\":\"Version: 1\\n\\n# Accepted risks\\n\\n## C35-8\\n...\\n\\n## R-1\\n...\",\"accepted_version\":null}",
+      "body": "{\"version\":2,\"text\":\"Version: 2\\n\\n# Accepted risks\\n\\n## R-1: Working-folder content can be sent out after an injected read\\n...\",\"accepted_version\":null}",
       "error": null,
       "events": [],
       "index": 1,
