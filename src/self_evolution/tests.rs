@@ -590,6 +590,18 @@ fn scorecard_paths_name_both_skill_layouts() {
     assert_eq!(scorecard::skill_name_from_path("skills/calendar/readme.txt"), None);
 }
 
+#[tokio::test]
+async fn a_check_counts_for_the_skills_of_its_own_run() {
+    use crate::agent::{in_run, RunFrame};
+    let (dir, store, _cfg) = home();
+    let run = |id: &str| RunFrame::new(id.into(), dir.path().into(), store.clone(), std::sync::Arc::new(|_| {}));
+    in_run(run("one"), async { scorecard::note_use(&store, "s1", "weekly-report").unwrap() }).await;
+    in_run(run("one"), async { scorecard::note_done_check(&store, "s1", crate::done_check::Outcome::Passed) }).await;
+    in_run(run("two"), async { scorecard::note_done_check(&store, "s1", crate::done_check::Outcome::Failed) }).await;
+    let card = persist::scorecard(&store, "weekly-report").unwrap();
+    assert_eq!((card.uses, card.done_check_pass, card.done_check_fail), (1, 1, 0));
+}
+
 #[test]
 fn scorecards_count_uses_done_checks_and_undos() {
     let (_dir, store, _cfg) = home();

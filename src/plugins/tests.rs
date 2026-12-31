@@ -107,6 +107,20 @@ async fn herons_own_plugins_come_from_the_program_and_no_file_can_pass_for_one()
 }
 
 #[tokio::test]
+async fn a_skill_that_is_not_there_is_not_counted_as_used() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut ctx = crate::permissions::test_ctx(false);
+    let cfg = crate::config::Config { home: dir.path().join("home"), ..Default::default() };
+    crate::skills::write(&cfg, "weekly", "Write the note.").unwrap();
+    ctx.cfg = std::sync::Arc::new(cfg);
+    let tool = crate::tools::ToolRegistry::builtin().get("use_skill").unwrap();
+    assert!(tool.call(&json!({"name": "zz-absent"}), &ctx).await.is_err());
+    tool.call(&json!({"name": "weekly"}), &ctx).await.unwrap();
+    let names: Vec<String> = crate::self_evolution::persist::list_scorecards(&ctx.store).unwrap().into_iter().map(|c| c.name).collect();
+    assert_eq!(names, ["weekly"]);
+}
+
+#[tokio::test]
 async fn use_skill_reads_plugins_but_not_in_a_shared_room() {
     let (_dir, home) = home();
     let review = inspect(&home, "heron:inbox", "").await.unwrap();

@@ -695,7 +695,12 @@ async fn save_skill(args: &Value, ctx: &ToolCtx) -> Result<String> {
 async fn use_skill(args: &Value, ctx: &ToolCtx) -> Result<String> {
     let name = arg_str(args, "name")?;
     crate::show::note_use(&ctx.store, &ctx.session_id, name)?;
+    let read = read_skill(args, name, ctx)?;
     let _ = crate::self_evolution::scorecard::note_use(&ctx.store, &ctx.session_id, name);
+    Ok(read)
+}
+
+fn read_skill(args: &Value, name: &str, ctx: &ToolCtx) -> Result<String> {
     match crate::skills::find(&ctx.cfg.skills_dir(), name) {
         Some(s) => Ok(format!("# Skill: {}\n\n{}", s.name, s.body)),
         // A room is shared with other people, who were not shown what the owner installed.
