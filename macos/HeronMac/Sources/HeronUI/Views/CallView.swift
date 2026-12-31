@@ -107,10 +107,31 @@ private struct CallBackdrop: View {
             }
             fill(Path(CGRect(origin: .zero, size: size)), [lake.skyTop, lake.skyLow], from: 0, to: shore)
             let sun = size.height * 0.16
-            context.fill(Path(ellipseIn: CGRect(x: size.width * 0.72, y: size.height * 0.14, width: sun, height: sun)), with: .color(lake.sun.opacity(0.85)))
+            let sunAt = CGPoint(x: size.width * 0.72 + sun / 2, y: size.height * 0.14 + sun / 2)
+            // The sun has a glow around it, so the sky is not one flat colour.
+            let glow = sun * 2.6
+            context.fill(Path(ellipseIn: CGRect(x: sunAt.x - glow, y: sunAt.y - glow, width: glow * 2, height: glow * 2)),
+                         with: .radialGradient(Gradient(colors: [lake.sun.opacity(0.38), lake.sun.opacity(0)]), center: sunAt, startRadius: sun * 0.4, endRadius: glow))
+            context.fill(Path(ellipseIn: CGRect(x: sunAt.x - sun / 2, y: sunAt.y - sun / 2, width: sun, height: sun)), with: .color(lake.sun.opacity(0.85)))
             fill(hills(size.height * 0.2, waves: 7, shift: 0.6), [lake.far, lake.far], from: 0, to: shore)
+            // Haze between the far hills and the near ones sets them apart.
+            let haze = size.height * 0.16
+            fill(Path(CGRect(x: 0, y: shore - haze, width: size.width, height: haze)), [lake.skyLow.opacity(0), lake.skyLow.opacity(0.5)], from: shore - haze, to: shore)
             fill(hills(size.height * 0.1, waves: 11, shift: 2.4), [lake.near, lake.near], from: 0, to: shore)
             fill(Path(CGRect(x: 0, y: shore, width: size.width, height: size.height - shore)), [lake.waterTop, lake.waterLow], from: shore, to: size.height)
+            // The sun lies on the water below it, in a few broken lines that widen towards the viewer.
+            let water = size.height - shore
+            for step in 0..<7 {
+                let t = CGFloat(step) / 6
+                let width = sun * (0.9 + 1.7 * t) * (step.isMultiple(of: 2) ? 1 : 0.72)
+                let line = CGRect(x: sunAt.x - width / 2 + (step.isMultiple(of: 3) ? sun * 0.12 : -sun * 0.08), y: shore + water * (0.06 + 0.8 * t * t),
+                                  width: width, height: max(2, water * (0.012 + 0.02 * t)))
+                context.fill(Path(roundedRect: line, cornerRadius: line.height / 2), with: .color(lake.sun.opacity(0.34 - 0.2 * t)))
+            }
+            // The corners are a little darker, which draws the eye to the face.
+            let middle = CGPoint(x: size.width / 2, y: size.height * 0.45), far = hypot(size.width, size.height) * 0.62
+            context.fill(Path(CGRect(origin: .zero, size: size)),
+                         with: .radialGradient(Gradient(colors: [.black.opacity(0), .black.opacity(0.2)]), center: middle, startRadius: far * 0.55, endRadius: far))
         }
         .blur(radius: 14, opaque: true)
         .accessibilityHidden(true)

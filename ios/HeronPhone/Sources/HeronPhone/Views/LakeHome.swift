@@ -1232,6 +1232,10 @@ struct LakeHome: View {
             .padding(.horizontal, 14).padding(.bottom, 8)
         }
         .scrollClipDisabled()
+        // The row goes on past the screen. Its ends fade, so a card there reads as "more this way" and not as cut off.
+        .mask(LinearGradient(stops: [.init(color: .clear, location: 0), .init(color: .black, location: 0.03),
+                                     .init(color: .black, location: 0.88), .init(color: .clear, location: 1)],
+                             startPoint: .leading, endPoint: .trailing).padding(.vertical, -24))
         .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
         .sheet(isPresented: $showingMailProgress) {
             NavigationStack {
