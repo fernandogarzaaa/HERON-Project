@@ -25,6 +25,7 @@ fn resume(trace: &mut RunTrace, rec: &RunTrace) {
         return;
     }
     trace.status = "running".into();
+    trace.proc = rec.proc.clone();
     trace.verification = None;
     if let Some(root) = trace.spans.iter_mut().find(|span| span.parent_id.is_none()) {
         root.status = "running".into();
@@ -74,6 +75,24 @@ pub fn list(store: &Store) -> Result<Vec<Value>> {
         rows.push(serde_json::to_value(summary)?);
     }
     Ok(rows)
+}
+
+/// The runs recorded as going on that no living process carries out.
+pub fn abandoned(store: &Store, alive: impl Fn(&str) -> bool) -> Result<Vec<String>> {
+    #[derive(Deserialize)]
+    struct Open {
+        ended_ms: Option<i64>,
+        proc: Option<String>,
+    }
+    let ids: Vec<String> = store.kv_read(INDEX)?.map(|raw| serde_json::from_str(&raw)).transpose()?.unwrap_or_default();
+    let mut found = vec![];
+    for id in ids {
+        let Some(Ok(run)) = store.kv_read(&rec_key(&id))?.map(|raw| serde_json::from_str::<Open>(&raw)) else { continue };
+        if run.ended_ms.is_none() && !run.proc.is_some_and(|p| alive(&p)) {
+            found.push(id);
+        }
+    }
+    Ok(found)
 }
 
 pub fn begin(store: &Store, rec: &RunTrace) -> Result<bool> {
