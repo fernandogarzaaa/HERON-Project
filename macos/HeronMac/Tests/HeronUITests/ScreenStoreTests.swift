@@ -217,6 +217,21 @@ final class ScreenStoreTests: XCTestCase {
         XCTAssertFalse(chat.answeredElsewhere)
     }
 
+    func testARequestTheCoreTookBackIsNotCalledAnswered() async throws {
+        let client = try await makeClient()
+        let chat = ChatStore(client: client)
+        let stream = client.events(since: nil)
+        await chat.send("Draft a reply")
+        await pump(stream, handle: chat.handle) {
+            guard let request = chat.liveApproval, let session = chat.currentSessionID else { return XCTFail("nothing waits") }
+            chat.handle(CoreEvent(sessionID: session, runID: chat.currentRunID, kind: .approvalResolved(id: request.id, decision: "cancelled")))
+            XCTAssertNil(chat.liveApproval)
+            XCTAssertFalse(chat.answeredElsewhere)
+            try? await client.approve(id: request.id, decision: .deny)
+        }
+        XCTAssertFalse(chat.answeredElsewhere)
+    }
+
     func testParkedApprovalMovesStepToInbox() async throws {
         let client = try await makeClient()
         let chat = ChatStore(client: client)

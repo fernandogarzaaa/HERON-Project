@@ -1336,7 +1336,8 @@ public final class ChatStore {
         case .approvalResolved(let id, _):
             if liveApproval?.id == id {
                 liveApproval = nil
-                if !locallyAnswered.contains(id) { answeredElsewhere = true }
+                // The core also takes a request back itself, when its reply ends.
+                if decision != "cancelled", !locallyAnswered.contains(id) { answeredElsewhere = true }
             }
             locallyAnswered.remove(id)
             mutateAssistant { m in
