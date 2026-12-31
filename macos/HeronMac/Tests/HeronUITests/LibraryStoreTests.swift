@@ -305,7 +305,8 @@ final class LibraryStoreTests: XCTestCase {
         XCTAssertFalse(problem.contains("Sensitive"))
         XCTAssertEqual(checks, 1)
         XCTAssertEqual(store.results, .idle)
-        XCTAssertTrue(store.query.isEmpty)
+        XCTAssertEqual(store.query, "budget")
+        XCTAssertFalse(store.canSearch)
         XCTAssertNil(store.drafting)
     }
 
@@ -432,6 +433,7 @@ final class LibraryStoreTests: XCTestCase {
             }
             await store.load()
             store.query = "budget"
+            store.source = .history
             store.search()
             await store.searchTask?.value
             failing = true
@@ -443,14 +445,38 @@ final class LibraryStoreTests: XCTestCase {
             XCTAssertFalse(problem.contains("private"))
             XCTAssertNil(store.status)
             XCTAssertEqual(store.results, .idle)
-            XCTAssertTrue(store.query.isEmpty)
+            let typed = failure == .status ? "budget" : ""
+            XCTAssertEqual(store.query, typed)
+            XCTAssertFalse(store.canSearch)
             store.requestToggle(true)
             XCTAssertNil(store.review)
             failing = false
             await store.load()
             XCTAssertEqual(store.status?.enabled, true)
-            XCTAssertTrue(store.query.isEmpty)
+            XCTAssertEqual(store.results, .idle)
+            XCTAssertEqual(store.query, typed)
+            XCTAssertEqual(store.source, failure == .status ? .history : .all)
+            XCTAssertEqual(store.canSearch, failure == .status)
         }
+    }
+
+    func testAccessThatChangedDuringAFailureStillDropsTheSearch() async throws {
+        let client = PreviewCoreClient()
+        _ = try await client.library(.change(.enable))
+        var failing = false
+        let store = LibraryStore { request in
+            if failing { throw CoreError.failed("Offline") }
+            return try await client.library(request)
+        }
+        await store.load()
+        store.query = "budget"
+        failing = true
+        await store.load()
+        XCTAssertEqual(store.query, "budget")
+        _ = try await client.library(.change(.refresh))
+        failing = false
+        await store.load()
+        XCTAssertTrue(store.query.isEmpty)
     }
 
     func testARevocationOutsideSettingsWhileSearchingPreventsPublishingMatches() async throws {
