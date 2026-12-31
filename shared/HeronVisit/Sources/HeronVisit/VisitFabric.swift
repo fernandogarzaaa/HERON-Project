@@ -58,7 +58,7 @@ enum VisitFabric {
                     if var texture = material.baseColor.texture {
                         // Heron's and Cocoa's coats each use one picture. The others can use one for cloth and one for its nap.
                         let shared = accessory == nil && (body == .heron || body == .bear)
-                        let key = "\(body.rawValue):\(accessory?.rawValue ?? "-"):\(shared ? String(describing: role) : tiled ? name + wardrobe.look.hair : name):\(dye)"
+                        let key = "\(body.rawValue):\(accessory?.rawValue ?? "-"):\(shared ? String(describing: role) : tiled ? name + (body.hair(wardrobe.look) ?? "") : name):\(dye)"
                         let slot = shared || accessory != nil ? key : "\(ObjectIdentifier(texture.resource)):\(dye)"
                         if #available(macOS 15, iOS 18, *),
                            let dyed = dyedMaps[slot] ?? swatch(texture.resource, dye: dye, soft: role == .skin, key: key as NSString) {

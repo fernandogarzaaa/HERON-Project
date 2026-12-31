@@ -14,6 +14,8 @@ final class VisitCompanion {
         cache.totalCostLimit = 56 * 1024 * 1024
         return cache
     }()
+    /// The cache may drop any figure, even the one just read. This one is on stage, and is the likeliest to be asked for next.
+    private static var latest: (url: NSURL, figure: Entity)?
 
     let root = Entity()
     let body: CompanionBody
@@ -29,7 +31,7 @@ final class VisitCompanion {
 
     init?(_ wardrobe: StageWardrobe) {
         guard let kind = CompanionBody(look: wardrobe.look) else { return nil }
-        guard let actor = Self.copy(kind.url),
+        guard let actor = Self.copy(kind.url, staying: true),
               let model = actor.findEntity(named: "Performance") as? ModelEntity else {
             Self.log.error("Visit model is unavailable. Falling back to the classic figure.")
             return nil
@@ -89,14 +91,18 @@ final class VisitCompanion {
         }
     }
 
-    private static func copy(_ url: URL?) -> Entity? {
+    private static func copy(_ url: URL?, staying: Bool = false) -> Entity? {
         guard let url else { return nil }
         let key = url as NSURL
-        if let prototype = prototypes.object(forKey: key) { return prototype.clone(recursive: true) }
+        if let prototype = latest?.url == key ? latest?.figure : prototypes.object(forKey: key) {
+            if staying { latest = (key, prototype) }
+            return prototype.clone(recursive: true)
+        }
         do {
             let prototype = try Entity.load(contentsOf: url)
             let bytes = try url.resourceValues(forKeys: [.fileSizeKey]).fileSize ?? 0
             prototypes.setObject(prototype, forKey: key, cost: bytes)
+            if staying { latest = (key, prototype) }
             return prototype.clone(recursive: true)
         } catch {
             log.error("Companion import failed \(error.localizedDescription, privacy: .private)")

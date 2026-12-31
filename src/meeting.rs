@@ -93,7 +93,7 @@ fn listed(store: &Store, id: &str) -> bool {
 
 /// Delete one meeting: its transcript and notes.
 pub fn remove(store: &Store, id: &str) -> Result<()> {
-    let known = listed(store, id);
+    let known = listed(store, id) || store.kv_get(&key(id)).is_some();
     store.kv_update(INDEX, |old| old.unwrap_or_default().lines().filter(|l| *l != id).collect::<Vec<_>>().join("\n"))?;
     store.delete_meeting(&key(id), id)?;
     if known {

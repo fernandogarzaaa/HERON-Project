@@ -3,20 +3,26 @@ import simd
 
 @MainActor
 enum CompanionLibrary {
-    /// The sculptures as they were read. Whoever wears one has a copy, so one that nobody asked for lately can go.
+    /// The sculptures as they were read. One that nobody wears or asked for lately can go.
     private static var templates = [URL: SCNNode]() { didSet { tidyLater() } }
     private static var used = [URL: ContinuousClock.Instant]()
+    /// The copies in use. They share their points with the sculpture, so letting go of it first would only mean reading it twice.
+    private static var worn = [URL: NSHashTable<SCNGeometry>]()
+    /// How many characters are being made. Theirs must stay until they have them.
+    private static var making = 0
     private static var tidying: Task<Void, Never>?
     static let keepsFor: Duration = .seconds(60)
     static var kept: Int { templates.count }
     private static var loading = [URL: Task<Void, Never>]()
 
-    /// Lets go of what nobody has asked for in `time`.
+    /// Lets go of what nobody wears and nobody has asked for in `time`.
     static func tidy(unusedFor time: Duration = keepsFor) {
+        guard making == 0 else { return }
         let now = ContinuousClock.now
-        for url in templates.keys where now - (used[url] ?? now) >= time {
+        for url in templates.keys where now - (used[url] ?? now) >= time && worn[url]?.allObjects.isEmpty != false {
             templates[url] = nil
             used[url] = nil
+            worn[url] = nil
         }
     }
 
@@ -43,6 +49,11 @@ enum CompanionLibrary {
     }
 
     static func made(_ look: AgentLook, light: Bool) async -> CharacterModel? {
+        making += 1
+        defer {
+            making -= 1
+            _ = resources(look)
+        }
         for url in resources(look) where templates[url] == nil {
             guard !Task.isCancelled else { return nil }
             if let active = loading[url] {
@@ -98,9 +109,17 @@ enum CompanionLibrary {
         templates[url] = root
     }
 
+    private static func wear(_ geometry: SCNGeometry?, of url: URL) {
+        let copies = worn[url] ?? .weakObjects()
+        copies.add(geometry)
+        worn[url] = copies
+    }
+
     static func skin(for body: CompanionBody, without hidden: String? = nil) -> CompanionSkin? {
         guard let url = body.url, let source = templates[url] else { return nil }
-        return CompanionSkin(template: source, pivots: body.binding.pivots, without: hidden)
+        let skin = CompanionSkin(template: source, pivots: body.binding.pivots, without: hidden)
+        wear(skin?.mesh.geometry, of: url)
+        return skin
     }
 
     static func accessory(_ piece: CompanionAccessory, for body: CompanionBody) -> SCNNode? {
@@ -122,6 +141,7 @@ enum CompanionLibrary {
             guard !materials.isEmpty, materials.count == copy.materials.count else { return nil }
             copy.materials = materials
             node.geometry = copy
+            wear(copy, of: url)
         }
         return clone
     }

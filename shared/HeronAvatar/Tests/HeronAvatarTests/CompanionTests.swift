@@ -348,14 +348,22 @@ final class CompanionTests: XCTestCase {
         XCTAssertNotNil(CompanionBody.robot.dye(.outfit, look: look, accessory: .scarf))
     }
 
-    func testAFigureStaysWholeAfterItsSculptureIsLetGo() throws {
-        let look = plain(.fox), actor = AvatarCharacter(look: look, now: true)
-        XCTAssertGreaterThan(CompanionLibrary.kept, 0)
+    func testASculptureStaysWhileSomeoneWearsItAndGoesAfterwards() throws {
+        let look = plain(.fox)
+        try autoreleasepool {
+            CompanionLibrary.tidy(unusedFor: .zero)
+            let others = CompanionLibrary.kept
+            let actor = AvatarCharacter(look: look, now: true)
+            XCTAssertGreaterThan(CompanionLibrary.kept, others)
+            CompanionLibrary.tidy(unusedFor: .zero)
+            XCTAssertGreaterThan(CompanionLibrary.kept, others, "someone wears it")
+            XCTAssertNotNil(try XCTUnwrap(meshes(actor.node).first { $0.skinner != nil }).geometry)
+        }
+        let before = CompanionLibrary.kept
         CompanionLibrary.tidy()
-        XCTAssertGreaterThan(CompanionLibrary.kept, 0, "it was used just now")
+        XCTAssertEqual(CompanionLibrary.kept, before, "it was used just now")
         CompanionLibrary.tidy(unusedFor: .zero)
-        XCTAssertEqual(CompanionLibrary.kept, 0)
-        XCTAssertNotNil(meshes(actor.node).first { $0.skinner != nil }?.geometry?.materials.first)
+        XCTAssertLessThan(CompanionLibrary.kept, before, "nobody wears it any more")
         let next = AvatarCharacter(look: look, now: true)
         XCTAssertNotNil(meshes(next.node).first { $0.skinner != nil }, "it is read again when somebody needs it")
     }
