@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+- On the iPhone's lake, names no longer cover each other or a neighbour's face. Each name sits just above its own character and follows it smoothly.
+- The [look editor](docs/features/avatars.md) shows a small picture of the character on each choice of character, hair, face, clothes, hat and glasses, on Mac and iPhone.
+- On Mac, the controls over the team room and the lake sit in frosted bars, as rounded buttons with icons.
+
 ## 0.4.2 — 2027-01-01
 
 - All eleven [characters](docs/features/avatars.md) are new sculptures in felt, knitwear and painted metal, in the office, on the lake, on calls, on visits and in the look editor. The colours, clothes, hats and glasses you chose stay. Maple in the Practice Room has finer fur and knitwear.
