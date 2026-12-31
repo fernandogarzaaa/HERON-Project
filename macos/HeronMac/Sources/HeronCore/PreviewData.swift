@@ -163,6 +163,8 @@ struct PreviewData {
     var onboarded = false
     var sandbox = "seatbelt"
     var workspace = "~/Work"
+    /// A folder chosen in Settings. The core works in it from its next start.
+    var savedWorkspace: String?
     var activeModel = "Claude Code"
     /// What `/api/state` serves as `model_label`; the active model when unset.
     var modelLabel: String?

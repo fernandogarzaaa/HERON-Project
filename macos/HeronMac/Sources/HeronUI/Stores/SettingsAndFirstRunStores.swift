@@ -275,6 +275,58 @@ public final class SettingsStore {
         self.voicePacks = VoicePackStore(client: client, sleep: sleep, onChange: { [weak self] in await self?.loadVoice() })
     }
 
+    // MARK: Working folder
+
+    /// The folder just picked, until the owner confirms or cancels it.
+    public private(set) var folderChoice: String?
+    /// A saved folder the core works in from its next start.
+    public private(set) var folderWaiting: String?
+    public private(set) var folderError: String?
+    @ObservationIgnored var homeFolder = FileManager.default.homeDirectoryForCurrentUser
+    /// The folder the running core works in.
+    public var workspace: String? { settings?.workspace ?? state?.workspace }
+
+    public func pickFolder(_ folder: URL) {
+        folderChoice = nil
+        folderError = nil
+        let path = Self.folderPath(folder.path), home = Self.folderPath(homeFolder.path)
+        if path == "/" || path == home || home.hasPrefix(path + "/") {
+            folderError = "That folder holds everything of yours. Choose a folder inside it."
+            return
+        }
+        guard path != Self.folderPath(folderWaiting ?? workspace ?? "") else { return }
+        folderChoice = path
+    }
+
+    public func cancelFolder() { folderChoice = nil }
+
+    /// Saves the picked folder. The core works in it once it has started again.
+    @discardableResult
+    public func confirmFolder() async -> Bool {
+        guard let folder = folderChoice else { return false }
+        folderChoice = nil
+        do {
+            try await client.setWorkspace(folder)
+            folderError = nil
+            folderWaiting = folder == Self.folderPath(workspace ?? "") ? nil : folder
+            return true
+        } catch {
+            folderError = describe(error)
+            return false
+        }
+    }
+
+    /// Reads which folder the core works in now, after it may have started again.
+    public func checkFolder() async {
+        guard let waiting = folderWaiting else { return }
+        await reloadSettings()
+        if let workspace, Self.folderPath(workspace) == waiting { folderWaiting = nil }
+    }
+
+    private static func folderPath(_ path: String) -> String {
+        path.isEmpty ? "" : URL(fileURLWithPath: (path as NSString).expandingTildeInPath).resolvingSymlinksInPath().standardizedFileURL.path
+    }
+
     // MARK: Conversation expiry
 
     /// What Settings › General offers for `conversations_expire_after_days`. The core accepts exactly these.
@@ -439,30 +491,40 @@ public final class SettingsStore {
         let sourceRead = beginSourceRead()
         let accountRead = beginAccountRead()
         if library.status != nil { await library.reconnect() }
-        do {
-            let memoryStamp = beginMemoryRead()
-            let revision = latestUnrestricted.revision
-            let speechRead = beginSpeechRead()
-            async let s = client.state()
-            async let st = client.settings()
-            async let p = client.providers()
-            async let g = client.grants()
-            async let u = client.usage()
-            let fresh: CoreSettings
-            (state, fresh, providers, grants, usage) = try await (s, st, p, g, u)
+        let memoryStamp = beginMemoryRead()
+        let revision = latestUnrestricted.revision
+        let speechRead = beginSpeechRead()
+        async let s = Self.read { [client] in try await client.state() }
+        async let st = Self.read { [client] in try await client.settings() }
+        async let p = Self.read { [client] in try await client.providers() }
+        async let g = Self.read { [client] in try await client.grants() }
+        async let u = Self.read { [client] in try await client.usage() }
+        let (newState, newSettings, newProviders, newGrants, newUsage) = await (s, st, p, g, u)
+        // Each part that was read is shown, and the first one that wasn't says why.
+        var problem: String?
+        switch newState { case .success(let value): state = value; case .failure(let error): problem = problem ?? describe(error) }
+        switch newSettings {
+        case .success(let fresh):
             applySettings(fresh, sourceRead: sourceRead)
             applySpeechRead(fresh, at: speechRead)
-            if revision != latestUnrestricted.revision { applyUnrestricted() }
             acceptMemory(settings?.autoMemory, at: memoryStamp)
-            loadState = .loaded
-        } catch {
+        case .failure(let error):
             if sourceRead == sourceRevision { settings?.connections = [] }
-            loadState = .failed(describe(error))
+            problem = problem ?? describe(error)
         }
+        switch newProviders { case .success(let value): providers = value; case .failure(let error): problem = problem ?? describe(error) }
+        switch newGrants { case .success(let value): grants = value; case .failure(let error): problem = problem ?? describe(error) }
+        switch newUsage { case .success(let value): usage = value; case .failure(let error): problem = problem ?? describe(error) }
+        if revision != latestUnrestricted.revision { applyUnrestricted() }
+        loadState = problem.map { .failed($0) } ?? .loaded
         await readOAuthAccounts(at: accountRead)
         // Its own request: a core that can't list "never" rules still lets the rest of Settings load.
         do { nevers = try await client.nevers(); neverError = nil } catch { neverError = describe(error) }
         await loadToolchain()
+    }
+
+    private nonisolated static func read<T: Sendable>(_ body: @Sendable () async throws -> T) async -> Result<T, any Error> {
+        do { return .success(try await body()) } catch { return .failure(error) }
     }
 
     // MARK: Token saver (Settings › Usage)
