@@ -12,7 +12,7 @@ it does.
 | clear, clouds or rain | the day is light, busy or very full. Snow falls instead of rain in winter |
 | a rainbow | everything for today is done |
 | fog | Heron can't read your calendar |
-| a duck with ducklings | one duckling for each meeting left today |
+| a duck with ducklings | one duckling for each meeting left today, eight at most. Its card says how many meetings are left |
 | a turtle | a job has been running for over an hour |
 | an otter | five jobs were finished today |
 | a deer | nothing is planned today |
