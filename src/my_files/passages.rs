@@ -122,7 +122,16 @@ fn pieces(text: &str) -> Vec<&str> {
     out
 }
 
-pub fn cut(blocks: &[Block]) -> Vec<Passage> {
+/// The passages of a file, at most [`MAX_PASSAGES`], and whether the file goes on after them.
+pub fn cut_most(document: &super::extract::Document) -> (Vec<Passage>, bool) {
+    let mut passages = cut(document);
+    let more = passages.len() > MAX_PASSAGES;
+    passages.truncate(MAX_PASSAGES);
+    (passages, more || document.cut)
+}
+
+/// Every passage, or a few more than [`MAX_PASSAGES`] when there are that many.
+fn cut(blocks: &[Block]) -> Vec<Passage> {
     let mut out: Vec<Passage> = vec![];
     let mut open: Vec<&Block> = vec![];
     let mut size = 0;
@@ -136,12 +145,11 @@ pub fn cut(blocks: &[Block]) -> Vec<Passage> {
         }
         size += length + 1;
         open.push(block);
-        if out.len() >= MAX_PASSAGES {
+        if out.len() > MAX_PASSAGES {
             break;
         }
     }
     close(&mut open, &mut out);
-    out.truncate(MAX_PASSAGES);
     out
 }
 

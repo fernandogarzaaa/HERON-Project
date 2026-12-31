@@ -17,7 +17,13 @@ class Element {
     this.children = [];
     this.dataset = {};
     this.style = { setProperty() {} };
-    this.classList = { add() {}, remove() {}, toggle() {} };
+    const names = () => this.className.split(' ').filter(Boolean);
+    this.classList = {
+      contains: name => names().includes(name),
+      add: (...more) => { this.className = [...new Set([...names(), ...more])].join(' '); },
+      remove: (...gone) => { this.className = names().filter(n => !gone.includes(n)).join(' '); },
+      toggle: (name, on = !names().includes(name)) => { this.classList[on ? 'add' : 'remove'](name); return on; },
+    };
   }
   setAttribute(key, value) { this[key] = value; }
   getAttribute(key) { return this[key]; }
@@ -42,6 +48,7 @@ class Element {
     node.parent = this.parent;
     this.parent.children.splice(this.parent.children.indexOf(this) + 1, 0, node);
   }
+  replaceWith(node) { this.after(node); this.remove(); }
   remove() { if (this.parent) this.parent.children = this.parent.children.filter(n => n !== this); }
   append(...nodes) {
     for (const n of nodes) {
@@ -133,8 +140,10 @@ async function openApp(routes = {}, window = {}, setTimer = () => {}, Clock = Da
   const get = id => controls.get(id), views = [...controls.values()].filter(n => n.id.startsWith('v-'));
   get('u-bots').append(new Element('tbody'));
   const nav = new Element('nav'), main = new Element('main');
+  const pageKeys = [];
   const document = {
-    body: new Element('body'), createElement: tag => new Element(tag), createTextNode: String, addEventListener() {},
+    body: new Element('body'), createElement: tag => new Element(tag), createTextNode: String,
+    addEventListener(name, listener) { if (name === 'keydown') pageKeys.push(listener); },
     createTreeWalker: () => ({ nextNode: () => false }),
     querySelector: s => s === 'nav' ? nav : s === 'main' ? main : s === '#c-cmd button' ? new Element('button')
       : s === '#u-bots tbody' ? get('u-bots').querySelector('tbody')
@@ -163,7 +172,7 @@ async function openApp(routes = {}, window = {}, setTimer = () => {}, Clock = Da
   };
   class Observer { observe() {} }
   vm.runInNewContext(script, {
-    Date: Clock, FileReader: window.FileReader, structuredClone, document, fetch, URL, URLSearchParams, location: { search: '' }, window, innerHeight: 640, AbortController, TextDecoder, NodeFilter: { SHOW_TEXT: 4 },
+    Date: Clock, FileReader: window.FileReader, HeronOffice: window.HeronOffice, HeronRoom: window.HeronRoom, structuredClone, document, fetch, URL, URLSearchParams, location: { search: '' }, window, innerHeight: 640, AbortController, TextDecoder, NodeFilter: { SHOW_TEXT: 4 },
     matchMedia: () => ({ matches: true }), Option: Element, MutationObserver: Observer, ResizeObserver: Observer,
     confirm: window.confirm ?? (() => true), alert: s => alerts.push(s), addEventListener() {}, requestAnimationFrame() {}, setTimeout: setTimer,
     setInterval: repeat, clearTimeout() {}, clearInterval() {},
@@ -174,7 +183,8 @@ async function openApp(routes = {}, window = {}, setTimer = () => {}, Clock = Da
     await settle();
     assert.deepEqual(alerts, []);
   };
-  return { get, show, requests: () => calls.map(c => c.key), sent: key => calls.filter(c => c.key === key).map(c => c.body) };
+  const press = key => { const e = { key, preventDefault() { this.defaultPrevented = true; } }; pageKeys.forEach(listener => listener(e)); };
+  return { get, show, press, requests: () => calls.map(c => c.key), sent: key => calls.filter(c => c.key === key).map(c => c.body) };
 }
 
 test('a new user can tour every goal and skip without saving settings, losing a draft or fetching any source', async () => {
@@ -406,9 +416,13 @@ test('spending saves exact bot and model keys, zero prices and cleared limits', 
   fields[1].value = '0,125';
   await get('u-money').onsubmit(submit);
   assert.deepEqual(sent('POST /usage/spending'), [{
-    day: 1234.5, month: null, bots: { 'río': 0 },
-    prices: { '例/小': { input: 0, output: 0.125 }, 'plan/à': { input: 0, output: 0.5 } },
+    day: 1234.5, month: null, prices: { '例/小': { input: 0, output: 0.125 } },
   }]);
+  get('u-bots').querySelector('input').value = '2';
+  get('u-prices').querySelectorAll('input')[2].value = '1';
+  await get('u-money').onsubmit(submit);
+  const next = sent('POST /usage/spending')[1];
+  assert.deepEqual([next.bots, next.prices['plan/à']], [{ 'río': 2 }, { input: 1, output: 0.5 }]);
 });
 
 test('spending rejects invalid amounts instead of clearing a cap', async () => {
@@ -498,7 +512,8 @@ const planner = {
   suggested_ceiling: 'ask', suggested_rules: [{ verdict: 'ask', pattern: 'mail:*' }], suggested_harness: 'codex',
 };
 
-test('cancelling an Office drag restores the drawn desk without saving a move', () => {
+// The scene code with a fake canvas and renderer. `figures`: the characters, `render`: what is drawn.
+function officeStage(figures, render) {
   const handlers = {}, ctx2d = new Proxy({ measureText: text => ({ width: text.length * 10 }), createLinearGradient: () => ({ addColorStop() {} }) },
     { get: (target, name) => target[name] ?? (() => {}) });
   class StageElement extends Element {
@@ -520,21 +535,18 @@ test('cancelling an Office drag restores the drawn desk without saving a move', 
     document, devicePixelRatio: 1, performance, cancelAnimationFrame() {},
     ResizeObserver: class { observe() {} disconnect() {} },
     matchMedia: () => ({ matches: false, addEventListener() {}, removeEventListener() {} }),
-    HeronFigures: { ready: Promise.resolve(), room() { return { dispose() {} }; } },
+    HeronFigures: { ready: Promise.resolve(), room() { return { dispose() {} }; }, ...figures(() => context.HeronThree) },
   });
   const load = path => vm.runInContext(readFileSync(join(__dirname, '..', path), 'utf8'), context);
   load('assets/office/three.min.js');
   load('shared/HeronAvatar/Characters/room.js');
   const T = context.HeronThree;
-  let drawn, saved = 0;
   class WebGLRenderer {
     domElement = new StageElement('canvas');
     shadowMap = {};
     setPixelRatio() {}
     setSize() {}
-    render(scene) {
-      scene.traverse(obj => { if (obj.userData.piece === 'desk0') drawn = obj.position.clone(); });
-    }
+    render(scene) { render(scene); }
     dispose() {}
     forceContextLoss() {}
   }
@@ -545,7 +557,15 @@ test('cancelling an Office drag restores the drawn desk without saving a move', 
   }
   context.HeronThree = { ...T, WebGLRenderer, Raycaster };
   load('assets/office/office.js');
-  const office = context.HeronOffice.mount(new StageElement('div'), { manual: true, still: true, plan: { things: [] } });
+  return { handlers, mount: options => context.HeronOffice.mount(new StageElement('div'), { manual: true, still: true, plan: { things: [] }, ...options }) };
+}
+
+test('cancelling an Office drag restores the drawn desk without saving a move', () => {
+  let drawn, saved = 0;
+  const { handlers, mount } = officeStage(() => ({}), scene => {
+    scene.traverse(obj => { if (obj.userData.piece === 'desk0') drawn = obj.position.clone(); });
+  });
+  const office = mount();
   office.edit({ onPick() {}, onRefuse() {}, onChange() { saved++; } });
   function pointer(type, clientX) {
     handlers[type]({ type, pointerId: 1, clientX, clientY: 120 });
@@ -2098,7 +2118,7 @@ test('chat draft never mixes a rejected attachment with an incoming file', async
   choose('incoming.txt');
   finish({ error: 'Offline' });
   await settle();
-  assert.equal(get('shares').textContent, '');
+  assert.match(get('shares').textContent, /^Reading 1 file/);
   read();
   await settle();
   assert.match(get('shares').textContent, /incoming\.txt/);
@@ -3075,7 +3095,7 @@ test('folder progress and incomplete coverage stay visible until the folder is r
   const info = { about: {}, computer: {}, documents: { connected: true, indexed: 23, folders: ['/Papers'] }, calendar: {}, email: {} };
   const papers = { path: '/Papers', name: 'Papers', files: 23, found: true, left_out: 2 };
   const page = {
-    folders: [papers], left_out: 2, left_out_files: [{ name: 'old.doc', why: 'Unsupported file' }],
+    folders: [papers], left_out: 2, left_out_files: [{ name: 'old.doc', why: 'Unsupported file' }], in_part_files: [{ name: 'long.md' }, { name: 'log.txt' }],
     model: 'local', model_is_local: true, reading: { done: 23, total: 0 },
   };
   let finish;
@@ -3089,6 +3109,7 @@ test('folder progress and incomplete coverage stay visible until the folder is r
   await show('onboarding');
   await get('ob-sources').button('Folders and files').onclick();
   const sheet = get('sheet-in');
+  assert.match(sheet.textContent, /Too long to read whole, so Heron knows only the first part: long\.md, log\.txt\./);
   assert.match(sheet.textContent, /Checked 23 files so far/);
   routes['GET /files'] = () => new Promise(resolve => { finish = resolve; });
   timers.filter(timer => timer.delay === 1000).at(-1).fn();
@@ -3432,4 +3453,475 @@ test('a delayed retry cannot focus a hidden page, interrupt the tour or override
     assert.equal(page.focused, false);
     if (next === 'newer') assert.ok(get('ob-sources').querySelector('.fail'));
   }
+});
+
+const pick = (get, ...names) => get('files').onchange({ target: { files: names.map(name => ({ name, type: 'text/plain', size: 1 })) } });
+function heldFiles() {
+  const reads = [];
+  class FileReader {
+    readAsDataURL(file) {
+      reads.push({ name: file.name, finish: () => { this.result = 'data:text/plain;base64,QQ=='; this.onload(); }, fail: () => this.onerror() });
+    }
+  }
+  return { reads, FileReader };
+}
+
+test('a message waits until every selected file has been read', async () => {
+  const { reads, FileReader } = heldFiles();
+  const { get, sent } = await openApp({ 'POST /chat': { error: 'Offline' } }, { FileReader });
+  pick(get, 'first.txt', 'second.txt');
+  reads[0].finish();
+  await settle();
+  get('input').value = 'Use the attached revision';
+  get('send').onsubmit(submit);
+  await settle();
+  assert.equal(sent('POST /chat').length, 0);
+  assert.equal(get('input').value, 'Use the attached revision');
+  assert.match(get('shares').textContent, /Reading 1 file/);
+  reads[1].finish();
+  await settle();
+  get('send').onsubmit(submit);
+  await settle();
+  assert.deepEqual(sent('POST /chat').map(b => b.attachments.map(a => a.name)), [['first.txt', 'second.txt']]);
+});
+
+test('a file that cannot be read stays with the draft until it is retried or removed', async () => {
+  const { reads, FileReader } = heldFiles();
+  const { get, sent } = await openApp({ 'POST /chat': { error: 'Offline' } }, { FileReader });
+  pick(get, 'broken.txt', 'fine.txt');
+  reads[0].fail();
+  await settle();
+  reads[1].finish();
+  await settle();
+  get('input').value = 'Compare these';
+  get('send').onsubmit(submit);
+  await settle();
+  assert.equal(sent('POST /chat').length, 0);
+  assert.match(get('shares').textContent, /broken\.txt/);
+  get('shares').button('Try again').onclick();
+  await settle();
+  reads[2].finish();
+  await settle();
+  get('send').onsubmit(submit);
+  await settle();
+  assert.deepEqual(sent('POST /chat')[0].attachments.map(a => a.name).sort(), ['broken.txt', 'fine.txt']);
+});
+
+test('removing a failed or stuck file lets the message go without it', async () => {
+  const { reads, FileReader } = heldFiles();
+  const { get, sent } = await openApp({ 'POST /chat': { error: 'Offline' } }, { FileReader });
+  pick(get, 'broken.txt');
+  reads[0].fail();
+  await settle();
+  get('shares').querySelectorAll('button').at(-1).onclick();
+  pick(get, 'stuck.txt');
+  await settle();
+  get('shares').querySelectorAll('button').at(-1).onclick();
+  get('input').value = 'Just the words';
+  get('send').onsubmit(submit);
+  await settle();
+  reads[1].finish();
+  await settle();
+  assert.deepEqual(sent('POST /chat').map(b => [b.message, b.attachments.length]), [['Just the words', 0]]);
+});
+
+test('two selections made at once still share one limit on attachments', async () => {
+  const { reads, FileReader } = heldFiles();
+  const { get } = await openApp({}, { FileReader });
+  const names = from => Array.from({ length: 4 }, (_, i) => from + i + '.txt');
+  pick(get, ...names('a'));
+  pick(get, ...names('b'));
+  for (let i = 0; i < 8; i++) { reads.splice(0).forEach(r => r.finish()); await settle(); }
+  assert.equal(get('shares').querySelectorAll('.ready').length, 6);
+  assert.match(get('shares').textContent, /Not attached: b2\.txt, b3\.txt/);
+});
+
+test('neither Add nor a team message leaves a file behind that is still being read', async () => {
+  const { reads, FileReader } = heldFiles();
+  const { get, sent } = await openApp({
+    'GET /sessions': chatList, 'GET /sessions/A': { ...transcript('First'), busy: true }, 'GET /approvals/live': [],
+    'GET /events': { ok: true, body: { getReader: () => ({ read: () => new Promise(() => {}) }) } },
+  }, { FileReader });
+  await get('sessions').button('Chat A').onclick();
+  await settle();
+  assert.equal(get('go').textContent, 'Stop');
+  pick(get, 'note.txt');
+  get('input').value = 'Read this too';
+  await get('add').onclick();
+  await get('later').onclick();
+  await settle();
+  assert.equal(sent('POST /chat').length, 0);
+  assert.equal(get('input').value, 'Read this too');
+  reads[0].finish();
+});
+
+test('a file held over the composer never makes it a passing ring', () => {
+  const rings = [...html.matchAll(/([^{}]+)\{[^{}]*animation:drop /g)].map(m => m[1].trim());
+  assert.deepEqual(rings, ['.btn>.drop']);
+  assert.doesNotMatch(script, /\$\('#composer'\)\.classList\.\w+\('drop'\)/);
+});
+
+const limits = { today: 0, month: 0, day_limit: 8, month_limit: 100, today_unpriced_calls: 0, unpriced_calls: 0, bots: [], unpriced: [], own_prices: [], prices_read: '2026-01-01' };
+const usageWith = spending => ({
+  budget: { today: { used: 0, limit: 500, left: 500 }, month: { used: 0, limit: 0, left: 0 }, projected_month: 0, level: 'normal' },
+  spending: { ...limits, ...spending }, days: [], models: [], background_limit: 0, background_today: 0, fast_model: 'small', routing: true, main_model: 'large',
+});
+
+test('spending limits cannot be changed before the saved ones are known', async () => {
+  let finish;
+  const routes = { 'GET /usage': () => new Promise(resolve => { finish = resolve; }), 'POST /usage/spending': {} };
+  const { get, show, sent } = await openApp(routes);
+  await show('usage');
+  assert.ok(get('u-usd-day').disabled && get('u-usd-month').disabled && get('u-money-save').disabled);
+  get('u-usd-day').value = '6';
+  await get('u-money').onsubmit(submit);
+  assert.deepEqual(sent('POST /usage/spending'), []);
+  finish(usageWith());
+  await settle();
+  assert.ok(!get('u-usd-day').disabled && !get('u-money-save').disabled);
+  assert.equal(get('u-usd-month').value, '100');
+});
+
+test('spending saves only what was changed, and an emptied limit is removed', async () => {
+  const routes = { 'GET /usage': usageWith({ bots: [{ id: 'pip', name: 'Pip', month: 0, unpriced_calls: 0, limit: 0 }], own_prices: [{ model: 'm', input: 1, output: 2 }] }), 'POST /usage/spending': {} };
+  const { get, show, sent } = await openApp(routes);
+  await show('usage');
+  get('u-usd-day').value = '6';
+  await get('u-money').onsubmit(submit);
+  assert.deepEqual(sent('POST /usage/spending'), [{ day: 6 }]);
+  get('u-usd-month').value = '';
+  await get('u-money').onsubmit(submit);
+  assert.deepEqual(sent('POST /usage/spending')[1], { month: null });
+  get('u-prices').querySelectorAll('input')[1].value = '3';
+  await get('u-money').onsubmit(submit);
+  assert.deepEqual(sent('POST /usage/spending')[2], { prices: { m: { input: 1, output: 3 } } });
+});
+
+test('saving one part of Usage keeps unsaved changes in the other', async () => {
+  const routes = { 'GET /usage': usageWith(), 'POST /usage/spending': {}, 'POST /usage': {} };
+  const { get, show } = await openApp(routes);
+  await show('usage');
+  get('u-usd-day').value = '5';
+  get('u-day').value = '900';
+  routes['GET /usage'] = usageWith();
+  routes['GET /usage'].budget.today.limit = 900;
+  await get('u-save').onclick();
+  assert.equal(get('u-usd-day').value, '5');
+  get('u-fast').value = 'tiny';
+  get('u-route').checked = false;
+  routes['GET /usage'] = usageWith({ day_limit: 5 });
+  await get('u-money').onsubmit(submit);
+  assert.equal(get('u-fast').value, 'tiny');
+  assert.equal(get('u-route').checked, false);
+  assert.equal(get('u-usd-day').value, '5');
+  // A page opened again after another client's change shows it where nothing was typed.
+  routes['GET /usage'] = usageWith({ day_limit: 5, month_limit: 40 });
+  await show('usage');
+  assert.equal(get('u-usd-month').value, '40');
+});
+
+test('an amount typed while the last save is under way is kept', async () => {
+  let finish;
+  const routes = { 'GET /usage': usageWith(), 'POST /usage/spending': () => new Promise(resolve => { finish = resolve; }) };
+  const { get, show, sent } = await openApp(routes);
+  await show('usage');
+  get('u-usd-day').value = '6';
+  const saving = get('u-money').onsubmit(submit);
+  await get('u-money').onsubmit(submit);
+  assert.equal(sent('POST /usage/spending').length, 1);
+  get('u-usd-day').value = '7';
+  routes['GET /usage'] = usageWith({ day_limit: 6 });
+  finish({});
+  await saving;
+  assert.equal(get('u-usd-day').value, '7');
+});
+
+test('a job keeps showing what it may do until a change to that is saved', async () => {
+  const job = { ...onceJob, allow: 'write_file:*\nedit_file:*\nshell:*' };
+  let finish;
+  const routes = { 'GET /habits': { open: [] }, 'GET /schedules': [job], 'POST /schedules/8': () => new Promise(resolve => { finish = resolve; }) };
+  const { get, show } = await openApp(routes);
+  await show('reminders');
+  const row = () => get('rem-list').querySelector('li'), may = () => row().querySelector('select');
+  may().value = 'read';
+  let pending = may().onchange();
+  assert.ok(may().disabled);
+  finish({ error: 'Offline' });
+  await pending;
+  assert.equal(may().value, 'commands');
+  assert.ok(!may().disabled);
+  assert.match(row().textContent, /May edit files and run commands/);
+  assert.match(row().textContent, /not changed.*Offline/);
+  may().value = 'read';
+  pending = may().onchange();
+  routes['GET /schedules'] = [{ ...job, allow: '' }];
+  finish({ ok: true });
+  await pending;
+  assert.match(row().textContent, /Read only/);
+  assert.match(row().textContent, /Saved/);
+});
+
+test('Escape closes a dialog without stopping the reply behind it', async () => {
+  const { get, press, sent } = await openApp({
+    'GET /sessions': chatList, 'GET /sessions/A': { ...transcript('First'), busy: true }, 'GET /approvals/live': [], 'POST /cancel': {},
+    'GET /events': { ok: true, body: { getReader: () => ({ read: () => new Promise(() => {}) }) } },
+  });
+  await get('sessions').button('Chat A').onclick();
+  await settle();
+  get('sheet').open = true;
+  press('Escape');
+  await settle();
+  assert.equal(sent('POST /cancel').length, 0);
+  get('sheet').open = false;
+  press('Escape');
+  await settle();
+  assert.equal(sent('POST /cancel').length, 1);
+});
+
+async function openAsked(routes = {}) {
+  let next;
+  const app = await openApp({
+    'GET /sessions': chatList, 'GET /sessions/A': { ...transcript('First'), busy: true },
+    'GET /approvals/live': [{ id: 'one', session_id: 'A', tool: 'shell', detail: 'first' }, { id: 'two', session_id: 'A', tool: 'shell', detail: 'second' }],
+    'GET /events': { ok: true, body: { getReader: () => ({ read: () => new Promise(resolve => { next = resolve; }) }) } }, ...routes,
+  });
+  await app.get('sessions').button('Chat A').onclick();
+  await settle();
+  const event = async e => { next({ done: false, value: new TextEncoder().encode('data: ' + JSON.stringify({ session_id: 'A', ...e }) + '\n\n') }); await settle(); };
+  return { ...app, event, asks: () => app.get('thread').querySelectorAll('.ask') };
+}
+
+test('a request answered or moved elsewhere leaves the conversation without touching the next one', async () => {
+  const { asks, event, get } = await openAsked();
+  assert.equal(asks().length, 2);
+  await event({ type: 'approval_resolved', id: 'one', decision: 'deny' });
+  assert.equal(asks().length, 1);
+  assert.match(asks()[0].textContent, /second/);
+  assert.match(get('thread').textContent, /answered/i);
+  await event({ type: 'approval_parked', id: 'two', parked_id: 5 });
+  assert.equal(asks().length, 0);
+  assert.match(get('thread').textContent, /Waiting for you/);
+});
+
+test('an answer that did not arrive can be given again while the request still waits', async () => {
+  const routes = { 'POST /approve': { error: 'Offline' } };
+  const { asks, get } = await openAsked(routes);
+  asks()[0].button('Allow once').onclick();
+  await settle();
+  assert.equal(asks().length, 2);
+  assert.match(asks()[0].textContent, /Offline/);
+  assert.ok(asks()[0].querySelectorAll('button').every(b => !b.disabled));
+});
+
+test('an answer to a request that is gone says so', async () => {
+  let live = [{ id: 'one', session_id: 'A', tool: 'shell', detail: 'first' }];
+  const { asks, get } = await openAsked({ 'GET /approvals/live': () => live, 'POST /approve': () => { live = []; return { error: 'That request is no longer waiting for an answer.' }; } });
+  asks()[0].button('Allow once').onclick();
+  await settle();
+  assert.equal(asks().length, 0);
+  assert.match(get('thread').textContent, /no longer waiting/);
+});
+
+async function lookedAtPage(routes) {
+  const app = await openApp({ 'GET /habits': { open: [] }, 'POST /page-watches/look': { title: 'Shop', prices: [] }, ...routes });
+  app.get('pw-url').value = 'https://shop.example/a';
+  app.get('pw-when').append(Object.assign(new Element('option'), { value: 'changes' }));
+  await app.get('pw-look').onclick();
+  app.get('pw-do').value = 'Tell me';
+  return app;
+}
+
+test('a page watch is created once and a later edit stays in the form', async () => {
+  let finish;
+  const { get, sent } = await lookedAtPage({ 'POST /page-watches': () => new Promise(resolve => { finish = resolve; }) });
+  get('pw-add').reset = () => { get('pw-url').value = get('pw-do').value = ''; };
+  const first = get('pw-add').onsubmit(submit);
+  await get('pw-add').onsubmit(submit);
+  assert.equal(sent('POST /page-watches').length, 1);
+  get('pw-do').value = 'Tell me the price';
+  finish({ id: 3 });
+  await first;
+  assert.equal(get('pw-do').value, 'Tell me the price');
+  finish = null;
+  const again = get('pw-add').onsubmit(submit);
+  assert.equal(sent('POST /page-watches').length, 2);
+  finish({ error: 'Too many watches' });
+  await again;
+  assert.match(get('pw-err').textContent, /Too many/);
+  assert.equal(get('pw-do').value, 'Tell me the price');
+});
+
+const watched = { id: 4, name: 'Shop', trigger: 'Shop', enabled: true, prompt: '', page: { url: 'https://shop.example', history: [], how_often: 'every hour', checked_at: 10 } };
+for (const [what, routes, says] of [
+  ['the request is refused', { 'POST /schedules/4/run': { error: 'Offline' } }, /Offline/],
+  ['the result cannot be read', { 'POST /schedules/4/run': {} }, /may still be/],
+]) {
+  test('Check now can be used again when ' + what, async () => {
+    const all = { 'GET /habits': { open: [] }, 'GET /schedules': [watched], ...routes };
+    const { get, show } = await openApp(all, {}, run => run());
+    await show('reminders');
+    const check = get('pw-list').button('Check now');
+    all['GET /schedules'] = { error: 'Gone' };
+    await check.onclick();
+    assert.ok(!check.disabled);
+    assert.match(get('pw-list').textContent, says);
+    assert.doesNotMatch(get('pw-list').textContent, /Looking…/);
+  });
+}
+
+test('the log says what was allowed without claiming that it worked', async () => {
+  const entry = decision => ({ ts: 1, tool: 'read_file', args: '{}', decision });
+  const { get, show } = await openApp({
+    'GET /audit': { intact: true, checked: 2, entries: [entry('allowed'), entry('denied-by-policy')] }, 'GET /changes?limit=100': { changes: [] }, 'GET /sessions?include_scheduled=true': [],
+  });
+  await show('activity');
+  const told = get('audit').querySelectorAll('tr').slice(-2).map(r => r.querySelectorAll('td').at(-1).textContent);
+  assert.deepEqual(told, ['Allowed', 'Blocked']);
+  assert.match(script, /<th>Decision<\/th>/);
+});
+
+for (const [view, note, data] of [['followups', 'fu-note', { open: [], closed: [], mail: false, can_read_mail: false }], ['bills', 'bl-note', { bills: [], a_month: [], days: 3, on: false, can_read_mail: false }]]) {
+  test(view + ' sends a Microsoft or Google user to a page that can connect them', async () => {
+    const path = view === 'followups' ? 'follow-ups' : 'bills';
+    const { get, show } = await openApp({ ['GET /' + path]: data });
+    await show(view);
+    assert.match(get(note).textContent, /Google or Microsoft.*Settings › Connections on your Mac/);
+    assert.match(get(note).textContent, /mailbox.*Getting to know you/);
+  });
+}
+
+test('a second line for a call survives the delivery of the first', async () => {
+  const call = { id: 'c1', agent_name: 'Pip', place: 'Zoom', shown_name: 'Pip', phase: 'listening', lines: [], started_at: 1 };
+  let finish;
+  const timers = [];
+  const { get, show, sent } = await openApp({
+    'GET /calls': { calls: [call], server: { address: 'x', has_key: true } }, 'GET /follow-ups': { open: [], closed: [] },
+    'POST /calls/c1/say': () => new Promise(resolve => { finish = resolve; }),
+  }, {}, run => timers.push(run));
+  new Element('div').append(get('c-live'), get('c-past'));
+  await show('calls');
+  const form = get('c-live').querySelector('form'), line = form.querySelector('input'), go = form.button('Say it');
+  line.value = 'Hello';
+  const first = form.onsubmit(submit);
+  line.value = 'One more thing';
+  timers.splice(0).forEach(run => run());
+  await settle();
+  assert.ok(go.disabled);
+  await form.onsubmit(submit);
+  assert.equal(sent('POST /calls/c1/say').length, 1);
+  finish({});
+  await first;
+  assert.equal(line.value, 'One more thing');
+  assert.ok(!go.disabled);
+});
+
+test('a team starts once even when its members or goal change meanwhile', async () => {
+  let finish;
+  const accounts = ['a', 'b', 'c'].map(id => ({ id, name: id, model: 'm' }));
+  const member = name => ({ name, strengths: ['planning', 'building', 'reviewing', 'researching'].map(skill => ({ skill, evidence: [] })) });
+  const plan = { members: [member('a'), member('b')], roles: { lead: 0, builder: 0, reviewer: 1, researcher: 1 }, benchmarks_read: '2026' };
+  const { get, show, sent } = await openApp({
+    'GET /accounts': { accounts, clis: [], presets: [] }, 'POST /teams/plan': plan, 'POST /teams': () => new Promise(resolve => { finish = resolve; }),
+  });
+  await show('agents');
+  get('t-goal').value = 'Add a dark mode';
+  const first = get('t-new').onsubmit(submit);
+  const box = get('t-picks').querySelectorAll('input').at(-1);
+  box.checked = false;
+  box.onchange();
+  await settle();
+  assert.ok(get('t-go').disabled);
+  get('t-goal').value = 'And another thing';
+  await get('t-new').onsubmit(submit);
+  assert.equal(sent('POST /teams').length, 1);
+  finish({ error: 'Not now' });
+  await first;
+  assert.equal(get('t-goal').value, 'And another thing');
+  assert.equal(get('t-go').disabled, false);
+});
+
+test('messages can be marked as read after a habit answer fails', async () => {
+  const { get, show, sent } = await openApp({
+    'GET /habits': { open: [proposal] }, 'GET /inbox': [{ title: 'Reminder', body: 'Unread', ts: 1, read: false }],
+    'POST /habits/h7/confirm': { error: 'Offline' }, 'POST /inbox/read': {},
+  });
+  await show('reminders');
+  const list = get('inbox-list');
+  await list.button('Confirm').onclick();
+  await list.button('Mark all messages as read').onclick();
+  assert.equal(sent('POST /inbox/read').length, 1);
+});
+
+test('the office keeps drawing when the chosen guest no longer has a desk', () => {
+  let frames = 0;
+  const office = officeStage(three => ({
+    make() { const root = new (three().Group)(); return { root, model: root, dispose() {}, frame() {} }; },
+  }), () => { frames++; }).mount();
+  const agents = n => Array.from({ length: n }, (_, i) => ({ id: 'a' + i, name: 'A' + i, state: 'idle', look: {} }));
+  const guest = { id: 'guest', name: 'Guest', state: 'idle', look: {} };
+  office.update({ agents: [...agents(11), guest], board: null });
+  office.select('guest');
+  office.frame(0.1);
+  office.update({ agents: [...agents(12), guest], board: null });
+  office.frame(0.1);
+  assert.equal(frames, 2);
+  office.destroy();
+});
+
+async function openOffice(routes) {
+  let changed, choose;
+  const parts = () => ({ set() {}, destroy() {}, refresh() {} });
+  const HeronOffice = {
+    ready: Promise.resolve(), editor: parts, preview: parts, shuffle: () => ({ body: 'owl' }),
+    mount: (host, { onPick }) => ((choose = onPick), { layout: { rows: 2 }, update() {}, select() {}, destroy() {}, cheer() {}, ready: () => false }),
+    decorator: (host, bar, office, { onChange }) => { changed = onChange; return parts(); },
+  };
+  const app = await openApp(Object.assign(routes, {
+    'GET /office/room': { plan: null }, 'GET /looks': { looks: {} },
+    'GET /office': { agents: [{ id: 'pip', name: 'Pip', state: 'idle', saved: true, look: { body: 'fox' } }], board: null },
+  }), { HeronOffice, HeronRoom: { clean: p => p, brief: p => p } });
+  await app.show('office');
+  await settle();
+  return { ...app, choose, move: plan => changed(plan) };
+}
+
+test('an office that was not saved says so after Done and can be saved again', async () => {
+  const routes = { 'POST /office/room': { error: 'Disk full' } };
+  const { get, move, sent } = await openOffice(routes);
+  get('o-edit').onclick();
+  move({ chair: 1 });
+  get('o-decorated').onclick();
+  await settle();
+  assert.match(get('o-saved').textContent, /not saved.*Disk full/);
+  assert.match(html, /<div id="o-room">[^\n]*id="o-saved"/);
+  get('o-edit').onclick();
+  assert.match(get('o-saved').textContent, /not saved/);
+  routes['POST /office/room'] = {};
+  get('o-saved').button('Try again').onclick();
+  await settle();
+  assert.deepEqual(sent('POST /office/room'), [{ plan: { chair: 1 } }, { plan: { chair: 1 } }]);
+  assert.equal(get('o-saved').textContent, '');
+});
+
+test('a look is called saved only once it is, and a refused one can be kept again or undone', async () => {
+  const wanted = { body: 'owl' };
+  const routes = { 'POST /looks/pip/describe': { look: wanted }, 'POST /looks/pip': { error: 'Disk full' } };
+  const { get, sent, choose } = await openOffice(routes);
+  choose('pip');
+  get('o-words').value = 'An owl';
+  await get('o-say').onsubmit(submit);
+  assert.equal(get('o-keep').hidden, false);
+  get('o-keep').onclick();
+  assert.doesNotMatch(get('o-note2').textContent, /Saved/);
+  await settle();
+  assert.match(get('o-err').textContent, /not saved.*Disk full/);
+  assert.equal(get('o-note2').textContent, '');
+  assert.equal(get('o-keep').hidden || get('o-undo').hidden, false);
+  routes['POST /looks/pip'] = { look: wanted };
+  get('o-keep').onclick();
+  await settle();
+  assert.deepEqual(sent('POST /looks/pip'), [{ look: wanted }, { look: wanted }]);
+  assert.equal(get('o-note2').textContent, 'Saved.');
+  assert.equal(get('o-err').textContent, '');
+  assert.equal(get('o-keep').hidden, true);
 });

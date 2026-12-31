@@ -59,6 +59,8 @@ pub struct Ways {
 pub fn find(cfg: &Config, store: &Store, missing: &str) -> Ways {
     let live = store.live_app().map(|app| app.cfg());
     let cfg = live.as_deref().unwrap_or(cfg);
+    // The running app's own hub also knows which apps are signed out.
+    let hub = store.live_app().and_then(|app| app.tools.apps().cloned()).unwrap_or_else(|| crate::connect::Hub::new(cfg));
     let wanted = words(missing);
     let mut out = Ways::default();
     let quoted = |s: &str| format!("\"{}\"", preview(s, 60));
@@ -73,10 +75,17 @@ pub fn find(cfg: &Config, store: &Store, missing: &str) -> Ways {
     for p in best(&wanted, on, named) {
         out.ready.push(format!("the plugin {}", quoted(&p.name)));
     }
-    let connected = crate::connect::Hub::new(cfg).list().unwrap_or_default();
+    let connected = hub.list().unwrap_or_default();
     let about = |id: Option<&'static crate::connect::catalog::Entry>| id.map(|e| e.about.to_string()).unwrap_or_default();
     for a in best(&wanted, connected.iter().collect(), |a| (a.full_name(), about(a.listed()))) {
-        out.ready.push(format!("the connected app {}", quoted(&a.full_name())));
+        let name = quoted(&a.full_name());
+        if !a.enabled {
+            out.steps.push(format!("The connected app {name} is switched off. The user switches it on in Settings › Plugins."));
+        } else if hub.is_signed_out(&a.id) {
+            out.steps.push(format!("The connected app {name} needs the user to sign in again, in Settings › Plugins."));
+        } else {
+            out.ready.push(format!("the connected app {name}"));
+        }
     }
 
     for (key, what) in best(&wanted, crate::own_settings::switched_off(cfg, store), |(key, what)| (key.replace('_', " "), what.to_string())) {
@@ -195,6 +204,15 @@ mod tests {
         let ways = find(&cfg, &store, "send invoices through PayPal");
         assert!(ways.steps[0].contains("Heron can connect to PayPal"), "{ways:?}");
         assert!(ways.ready.is_empty());
+        // Connected and switched off, it is a step away, not ready.
+        let app = |enabled: bool| serde_json::json!({"version": 1, "apps": [{"id": "paypal", "name": "PayPal", "endpoint": crate::connect::catalog::find("paypal").unwrap().url, "client_id": "", "enabled": enabled, "lookups": false, "tools": [], "pin": "", "connected_at": 0}]}).to_string();
+        std::fs::write(cfg.home.join("connections.json"), app(false)).unwrap();
+        let ways = find(&cfg, &store, "send invoices through PayPal");
+        assert!(ways.ready.is_empty() && ways.steps[0].contains("PayPal") && ways.steps[0].contains("switched off"), "{ways:?}");
+        assert!(!ways.steps.iter().any(|s| s.contains("can connect to PayPal")));
+        std::fs::write(cfg.home.join("connections.json"), app(true)).unwrap();
+        assert_eq!(find(&cfg, &store, "send invoices through PayPal").ready, ["the connected app \"PayPal\""]);
+        std::fs::remove_file(cfg.home.join("connections.json")).unwrap();
         cfg.agent.morning_brief = false;
         let ways = find(&cfg, &store, "give a brief of the day each morning");
         assert!(ways.steps[0].contains("`morning_brief`"), "{ways:?}");

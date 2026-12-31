@@ -9,6 +9,10 @@ use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
 
 const MAX_READ_BYTES: u64 = 10 * 1024 * 1024;
+/// The longest line a search looks at whole, past the first part of a large file.
+const MAX_LINE_BYTES: u64 = 1024 * 1024;
+/// The largest file a search reads. Only the part up to `MAX_READ_BYTES` is ever held in memory.
+const MAX_SEARCH_BYTES: u64 = 256 * 1024 * 1024;
 
 fn path_summary(args: &Value) -> String {
     args.get("path").and_then(|p| p.as_str()).unwrap_or(".").to_string()
@@ -73,23 +77,6 @@ fn content_hash(bytes: &[u8]) -> String {
     crate::util::sha256_hex(bytes)
 }
 
-/// Replace a file in one step: the new content is written beside it and renamed over it, so a crash
-/// or a full disk can never leave half a file, and a link put in its place is replaced, not followed.
-fn write_atomic(path: &Path, bytes: &[u8]) -> Result<()> {
-    let tmp = stage_new_version(path, bytes)?;
-    let dir = path
-        .parent()
-        .filter(|p| !p.as_os_str().is_empty())
-        .unwrap_or(Path::new("."));
-    let done = std::fs::rename(&tmp, path);
-    if done.is_err() {
-        let _ = std::fs::remove_file(&tmp);
-    }
-    done.with_context(|| format!("cannot write {}", path.display()))?;
-    sync_dir(dir);
-    Ok(())
-}
-
 /// Write `bytes` beside `path` under a name nothing else has, with the original's permissions, and
 /// return that name. The new version is on disk, fsynced, before this returns; the caller decides
 /// how it takes the file's place.
@@ -128,6 +115,7 @@ fn stage_new_version(path: &Path, bytes: &[u8]) -> Result<PathBuf> {
 /// Replace `path` with `bytes`, but only if the file still holds `expected`: `Some` bytes it must
 /// still contain, `None` that it must still be absent. Returns `true` when the file was replaced
 /// and `false` when it had changed (or vanished, or appeared) and nothing was touched.
+/// A crash or a full disk never leaves half a file, and a link put in its place is replaced, not followed.
 ///
 /// The replacement is an atomic exchange, not a check followed by a rename: the new version and
 /// the old one change places in one operating-system step, and what was displaced is then read
@@ -476,15 +464,40 @@ fn save_copy_beside(original: &Path, bytes: &[u8]) -> Result<String> {
     bail!("cannot keep a copy of {}: too many saved copies with the same name", original.display())
 }
 
+#[cfg(test)]
+type Meanwhile = Box<dyn FnMut(&str)>;
+#[cfg(test)]
+thread_local! {
+    /// What another program does while Heron writes: called before the file is looked at and before it is replaced.
+    static MEANWHILE: std::cell::RefCell<Option<Meanwhile>> = const { std::cell::RefCell::new(None) };
+}
+
+#[cfg(test)]
+fn meanwhile(when: &str) {
+    MEANWHILE.with_borrow_mut(|f| if let Some(f) = f { f(when) });
+}
+
 /// Change a file so that the change can be undone: keep what was there together with what the file
 /// will look like afterwards, then write the new content in one step. If the write fails nothing is
 /// kept. If Heron stops between the two, the record says what the file should have become, so undo
 /// can see that it never did (or that someone has changed it since) instead of guessing.
 pub(crate) fn write_with_checkpoint(permit: &crate::capability_gate::Permit, ctx: &ToolCtx, path: &Path, bytes: &[u8]) -> Result<()> {
     permit.ensure(crate::capability_gate::ActionKind::FsWrite)?;
+    #[cfg(test)]
+    meanwhile("look");
     let prev = if path.exists() { Some(std::fs::read(path)?) } else { None };
+    replace_with_checkpoint(permit, ctx, path, prev, bytes)
+}
+
+/// [`write_with_checkpoint`] for new content made from `prev`, the file as Heron read it. When the
+/// file is no longer that, somebody saved it meanwhile: nothing is written and nothing is kept.
+fn replace_with_checkpoint(permit: &crate::capability_gate::Permit, ctx: &ToolCtx, path: &Path, prev: Option<Vec<u8>>, bytes: &[u8]) -> Result<()> {
+    permit.ensure(crate::capability_gate::ActionKind::FsWrite)?;
     let id = ctx.store.save_checkpoint(&ctx.session_id, &path.to_string_lossy(), prev.as_deref(), Some(&content_hash(bytes)))?;
-    if let Err(e) = write_atomic(path, bytes) {
+    #[cfg(test)]
+    meanwhile("replace");
+    let written = replace_if_unchanged(path, bytes, &prev).and_then(|done| if done { Ok(()) } else { bail!("{} was changed while Heron was writing it, so nothing was written. Read it again, then make the change.", path.display()) });
+    if let Err(e) = written {
         let _ = ctx.store.drop_checkpoint(id);
         return Err(e);
     }
@@ -715,7 +728,8 @@ async fn edit_file(args: &Value, ctx: &ToolCtx) -> Result<String> {
     if old == new {
         bail!("old_string and new_string are identical");
     }
-    let text = String::from_utf8(read_regular_file(&path).await?).map_err(|_| anyhow::anyhow!("cannot read {}: it is not text", path.display()))?;
+    let read = read_regular_file(&path).await?;
+    let text = String::from_utf8(read.clone()).map_err(|_| anyhow::anyhow!("cannot read {}: it is not text", path.display()))?;
     let count = text.matches(old).count();
     if count == 0 {
         bail!("old_string was not found in {}. Read the file again and copy the exact text, including whitespace.", path.display());
@@ -726,7 +740,9 @@ async fn edit_file(args: &Value, ctx: &ToolCtx) -> Result<String> {
     }
     let updated = if replace_all { text.replace(old, new) } else { text.replacen(old, new, 1) };
     let permit = crate::capability_gate::take(crate::capability_gate::ActionKind::FsWrite, &crate::capability_gate::target_of("edit_file", args), ctx)?;
-    write_with_checkpoint(&permit, ctx, &path, updated.as_bytes())?;
+    #[cfg(test)]
+    meanwhile("look");
+    replace_with_checkpoint(&permit, ctx, &path, Some(read), updated.as_bytes())?;
     Ok(format!("edited {} ({} replacement{})", path.display(), count.min(if replace_all { count } else { 1 }), if replace_all && count > 1 { "s" } else { "" }))
 }
 
@@ -873,7 +889,21 @@ fn walker(root: &Path, scope: std::sync::Arc<WalkScope>) -> ignore::Walk {
         .build()
 }
 
+/// Whether a file too large to read whole may be a password export. Only its first part is known, which
+/// can end inside a record, so anything that has the marks of one is taken for one.
+fn may_hold_logins(name: &str, start: &str) -> bool {
+    let text = start.trim_start_matches('\u{feff}').trim_start();
+    let first = text.lines().next().unwrap_or("").to_lowercase();
+    if text.starts_with(['{', '[']) {
+        return text.to_lowercase().contains("\"password\"");
+    }
+    // Enough whole rows for the importer's own look at them.
+    let rows: String = text.split_inclusive('\n').take(200).filter(|l| l.ends_with('\n')).collect();
+    first.contains("password") || crate::login_import::looks_like_export(name, rows.as_bytes())
+}
+
 async fn search_files(args: &Value, ctx: &ToolCtx) -> Result<String> {
+    use std::io::{BufRead as _, Read as _};
     let pattern = arg_str(args, "pattern")?.to_string();
     let root = walk_root(args, ctx)?;
     let glob = match opt_str(args, "glob") {
@@ -887,6 +917,7 @@ async fn search_files(args: &Value, ctx: &ToolCtx) -> Result<String> {
         let mut out = String::new();
         let mut hits = 0usize;
         let mut left_out = false;
+        let mut too_large: Vec<String> = vec![];
         'files: for entry in walker(&root, scope.clone()).flatten() {
             let p = entry.path();
             if !p.is_file() {
@@ -901,15 +932,34 @@ async fn search_files(args: &Value, ctx: &ToolCtx) -> Result<String> {
             if scope.skips(p) {
                 continue; // never grep through credential files, Heron's own data or unopened folders
             }
-            let Ok(bytes) = std::fs::read(p) else { continue };
-            if bytes.len() as u64 > MAX_READ_BYTES || bytes.iter().take(4096).any(|b| *b == 0) {
+            let Ok(file) = std::fs::File::open(p) else { continue };
+            if file.metadata().is_ok_and(|m| m.len() > MAX_SEARCH_BYTES) {
+                too_large.push(rel.display().to_string());
                 continue;
             }
-            let text = String::from_utf8_lossy(&bytes);
+            let mut file = std::io::BufReader::new(file.take(MAX_SEARCH_BYTES));
+            // The first part is read whole: what kind of file it is shows there. The rest goes by line.
+            let mut start = vec![];
+            if file.by_ref().take(MAX_READ_BYTES).read_to_end(&mut start).is_err() || start.iter().take(4096).any(|b| *b == 0) {
+                continue;
+            }
+            let whole = (start.len() as u64) < MAX_READ_BYTES;
+            // A line that goes on past the first part is finished here.
+            if start.last().is_some_and(|b| *b != b'\n') {
+                let _ = file.by_ref().take(MAX_LINE_BYTES).read_until(b'\n', &mut start);
+            }
+            let mut later = vec![];
+            let rest = std::iter::from_fn(|| {
+                later.clear();
+                let read = file.by_ref().take(MAX_LINE_BYTES).read_until(b'\n', &mut later).unwrap_or(0);
+                (read > 0).then(|| String::from_utf8_lossy(&later).trim_end_matches(['\n', '\r']).to_string())
+            });
+            let text = String::from_utf8_lossy(&start);
             let mut checked = false;
-            for (i, line) in text.lines().enumerate() {
+            for (i, line) in text.lines().map(std::borrow::Cow::Borrowed).chain(rest.map(std::borrow::Cow::Owned)).enumerate() {
+                let line = line.as_ref();
                 if re.is_match(line) {
-                    if !checked && crate::login_import::looks_like_export(&rel.to_string_lossy(), &bytes) {
+                    if !checked && if whole { crate::login_import::looks_like_export(&rel.to_string_lossy(), &start) } else { may_hold_logins(&rel.to_string_lossy(), &text) } {
                         out.push_str(&format!("[{} left out: it holds saved passwords]\n", rel.display()));
                         left_out = true;
                         break;
@@ -924,7 +974,15 @@ async fn search_files(args: &Value, ctx: &ToolCtx) -> Result<String> {
                 }
             }
         }
-        if hits == 0 && !left_out { "no matches".to_string() } else { out }
+        if hits == 0 && !left_out {
+            out.push_str("no matches\n");
+        }
+        if !too_large.is_empty() {
+            let more = if too_large.len() > 10 { format!(" and {} more", too_large.len() - 10) } else { String::new() };
+            too_large.truncate(10);
+            out.push_str(&format!("[not searched, too large: {}{more}]\n", too_large.join(", ")));
+        }
+        if out == "no matches\n" { "no matches".to_string() } else { out }
     })
     .await
     .map_err(|e| anyhow!("search failed: {e}"))
@@ -1105,6 +1163,43 @@ mod undo_tests {
         let file = c.workspace.join("notes.md");
         std::fs::write(&file, "one\ntwo\n").unwrap();
         assert!(super::read_file(&json!({"path": "notes.md"}), &c).await.unwrap().contains("two"));
+    }
+
+    #[tokio::test]
+    async fn a_save_made_while_heron_writes_is_never_lost() {
+        let dir = tempfile::tempdir().unwrap();
+        let c = ctx(dir.path());
+        let file = c.workspace.join("notes.md");
+        let saving_at = |moment: &'static str| {
+            let file = file.clone();
+            std::fs::write(&file, "one two").unwrap();
+            MEANWHILE.set(Some(Box::new(move |now| if now == moment { std::fs::write(&file, "the owner's own save").unwrap() })));
+        };
+        let write = json!({"path": "notes.md", "content": "Heron's version"});
+        let edit = json!({"path": "notes.md", "old_string": "one", "new_string": "three"});
+
+        // Heron replaces the whole file: what was saved before it looked comes back with Undo.
+        saving_at("look");
+        write_file(&write, &c).await.unwrap();
+        undo(&c, None).unwrap();
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "the owner's own save");
+
+        // An edit is made from the text Heron read, so a save after that stops it, and nothing is left to undo.
+        for (moment, change) in [("look", &edit), ("replace", &edit), ("replace", &write)] {
+            saving_at(moment);
+            let said = if change == &write { write_file(change, &c).await } else { edit_file(change, &c).await };
+            assert!(said.unwrap_err().to_string().contains("changed while"), "{moment}");
+            assert_eq!(std::fs::read_to_string(&file).unwrap(), "the owner's own save", "{moment}");
+            assert_eq!(undo(&c, None).unwrap(), Undo::Nothing, "{moment}");
+        }
+
+        // A file somebody makes where Heron was about to make one stays too.
+        let new = c.workspace.join("new.md");
+        MEANWHILE.set(Some(Box::new({ let new = new.clone(); move |now| if now == "replace" { std::fs::write(&new, "theirs").unwrap() } })));
+        assert!(write_file(&json!({"path": "new.md", "content": "Heron's"}), &c).await.is_err());
+        assert_eq!(std::fs::read_to_string(&new).unwrap(), "theirs");
+        MEANWHILE.set(None);
+        assert_eq!(std::fs::read_dir(&c.workspace).unwrap().count(), 2, "nothing is left beside the files");
     }
 
     #[tokio::test]
@@ -1969,6 +2064,31 @@ mod tier_tests {
     /// M-4, the `read_file` half: credential files the old list did not name now ask. The glob and
     /// quote half belongs to the shell (`read_file` never expanded globs, before or after M-4), and is
     /// checked by `m4_sandbox_denies_globs_quotes_and_unlisted_secrets` in `shell.rs`.
+    #[tokio::test]
+    async fn a_large_file_is_searched_and_a_file_that_is_too_large_is_named() {
+        let dir = tempfile::tempdir().unwrap();
+        let ws = dunce::canonicalize(dir.path()).unwrap();
+        let home = tempfile::tempdir().unwrap();
+        let c = ctx(&ws, home.path());
+        let line = format!("{}\n", "x".repeat(99));
+        let mut text = line.repeat(120_000);
+        text.push_str("the needle is here\n");
+        std::fs::write(ws.join("big.log"), &text).unwrap();
+        std::fs::File::create(ws.join("huge.log")).unwrap().set_len(256 * 1024 * 1024 + 1).unwrap();
+        let out = search_files(&json!({"pattern": "needle"}), &c).await.unwrap();
+        assert!(out.contains("big.log:120001: the needle is here"), "{out}");
+        assert!(out.contains("huge.log") && out.contains("too large"), "{out}");
+        let out = search_files(&json!({"pattern": "nothing-like-it"}), &c).await.unwrap();
+        assert!(out.contains("no matches") && out.contains("huge.log"), "{out}");
+        // Saved passwords stay out of the result however large the file is.
+        let csv = format!("name,url,username,password\nA,https://a.example,ada,s3cret-needle\n{}", "B,https://b.example,ada,pw\n".repeat(500_000));
+        std::fs::write(ws.join("people.csv"), csv).unwrap();
+        let records = r#"{"name":"b","login":{"username":"ada","password":"pw"}},"#.repeat(200_000);
+        std::fs::write(ws.join("people.json"), format!(r#"{{"items":[{{"name":"a","login":{{"username":"ada","password":"s3cret-needle"}}}},{records}]}}"#)).unwrap();
+        let out = search_files(&json!({"pattern": "s3cret"}), &c).await.unwrap();
+        assert!(out.matches("left out: it holds saved passwords").count() == 2 && !out.contains("s3cret-needle"), "{out}");
+    }
+
     #[tokio::test]
     async fn m4_globs_quotes_and_unlisted_secrets_ask() {
         let (_dir, ws, home) = dirs_for_test();

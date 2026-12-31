@@ -97,6 +97,10 @@ Heron can follow nested folders beyond 16 levels and keep indexing after 20,000
 files. Files that are unavailable, excluded or unsafe to read can still be left
 out. Check the list of omissions when a document is missing.
 
+A long or damaged document can be read only in part. **Your files** says how many
+were, so an answer may be missing what is further down. Files with the same name in
+different folders have numbers of their own.
+
 ## Search older email on Mac
 
 **Settings › Connections › Mac Mail** syncs up to 300 inbox messages from

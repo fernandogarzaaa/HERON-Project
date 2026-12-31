@@ -190,6 +190,19 @@ impl Store {
         self.try_kv_update(k, |old| Ok(change(old)))
     }
 
+    /// [`Store::kv_update`] together with a new value for `beside`: both are saved, or neither is.
+    pub(crate) fn kv_update_beside(&self, k: &str, change: impl FnOnce(Option<String>) -> String, (beside, value): (&str, &str)) -> Result<()> {
+        #[cfg(test)]
+        crate::backup_file::tests::has_a_place(k);
+        let mut db = self.db();
+        let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        let old: Option<String> = tx.query_row("SELECT v FROM kv WHERE k=?", [k], |r| r.get(0)).optional()?;
+        Self::kv_set_in(&tx, k, &change(old))?;
+        Self::kv_set_in(&tx, beside, value)?;
+        tx.commit()?;
+        Ok(())
+    }
+
     pub(crate) fn try_kv_update(&self, k: &str, change: impl FnOnce(Option<String>) -> Result<String>) -> Result<String> {
         #[cfg(test)]
         crate::backup_file::tests::has_a_place(k);
@@ -200,6 +213,23 @@ impl Store {
         tx.execute("INSERT INTO kv(k,v) VALUES (?,?) ON CONFLICT(k) DO UPDATE SET v=excluded.v", params![k, new])?;
         tx.commit()?;
         Ok(new)
+    }
+
+
+    /// [`Store::try_kv_update`] for values that change together. `change` gets the old values in the
+    /// order of `keys` and answers with the new ones. It must not use the store: the write lock is held.
+    pub(crate) fn try_kv_update_all<const N: usize>(&self, keys: [&str; N], change: impl FnOnce([Option<String>; N]) -> Result<[String; N]>) -> Result<()> {
+        let mut db = self.db();
+        let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        let mut old = [const { None }; N];
+        for (value, key) in old.iter_mut().zip(keys) {
+            *value = tx.query_row("SELECT v FROM kv WHERE k=?", [key], |r| r.get(0)).optional()?;
+        }
+        for (key, value) in keys.iter().zip(change(old)?) {
+            Self::kv_set_in(&tx, key, &value)?;
+        }
+        tx.commit()?;
+        Ok(())
     }
 
 

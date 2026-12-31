@@ -442,7 +442,7 @@ td select{padding:4px 8px;border:1px solid var(--line);border-radius:6px;backgro
 .waits div+div{border-top:1px solid var(--line)}
 .waits p{flex:1 1 220px;min-width:0;margin:0;overflow-wrap:anywhere;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
 .waits small{margin:0;padding:0;font-size:12.5px;max-width:none;flex:0 0 100%;order:9}
-.composer.drop form{border-color:var(--slate);border-style:dashed}
+.composer.dropping form{border-color:var(--slate);border-style:dashed}
 .stop{background:var(--surface);color:var(--danger);border-color:var(--danger)}
 
 /* ---------- pages ---------- */
@@ -600,7 +600,7 @@ td,.meta,.note,#hint,.usage{font-variant-numeric:tabular-nums}
 .btn,.ghost,.modes button,.rail button,.starters button{transition:background-color .15s ease,border-color .15s ease,color .15s ease,transform .1s ease}
 /* pressing a main button drops a ring into it, like the avatar's */
 .btn{position:relative;overflow:hidden}
-.drop{position:absolute;width:10px;height:10px;margin:-5px 0 0 -5px;border-radius:50%;box-shadow:0 0 0 1.5px currentColor;pointer-events:none;animation:drop .6s ease-out both}
+.btn>.drop{position:absolute;width:10px;height:10px;margin:-5px 0 0 -5px;border-radius:50%;box-shadow:0 0 0 1.5px currentColor;pointer-events:none;animation:drop .6s ease-out both}
 @keyframes drop{from{transform:scale(0);opacity:.7}to{transform:scale(16);opacity:0}}
 .page>.col{animation:arrive var(--spring-time) var(--spring)}
 @keyframes arrive{from{opacity:0;transform:translateY(var(--from,8px))}}
@@ -655,6 +655,7 @@ td,.meta,.note,#hint,.usage{font-variant-numeric:tabular-nums}
 .o-note{position:absolute;left:0;right:0;top:45%;margin:0;padding:0 24px;text-align:center;color:var(--muted)}
 .o-note:empty{display:none}
 #o-edit{position:absolute;top:12px;right:14px;z-index:1}
+#o-saved{position:absolute;top:12px;left:14px;max-width:60%;margin:0;z-index:1}
 #o-bar{position:absolute;left:14px;right:14px;bottom:14px;max-width:460px;margin:0 auto;z-index:1}
 #o-decor .row{align-items:center}
 #o-side,#o-decor{width:340px;flex:none;overflow:auto;border-left:1px solid var(--line);background:var(--surface);padding:16px 18px 28px}
@@ -885,7 +886,7 @@ td,.meta,.note,#hint,.usage{font-variant-numeric:tabular-nums}
     </form>
   </div></section>
   <section class="view" id="v-office" hidden>
-    <div id="o-room"><p class="o-note" id="o-note" role="status"></p><button class="btn quiet" id="o-edit" aria-expanded="false" aria-controls="o-decor" hidden>Change the room</button><div id="o-bar"></div></div>
+    <div id="o-room"><p class="o-note" id="o-note" role="status"></p><button class="btn quiet" id="o-edit" aria-expanded="false" aria-controls="o-decor" hidden>Change the room</button><p class="note" id="o-saved" role="alert"></p><div id="o-bar"></div></div>
     <aside id="o-side" aria-label="The chosen agent" hidden>
       <div class="row"><h2><span id="o-name"></span><small id="o-title"></small></h2><button class="btn quiet" id="o-close">Close</button></div>
       <p class="why" id="o-doing"></p>
@@ -902,7 +903,7 @@ td,.meta,.note,#hint,.usage{font-variant-numeric:tabular-nums}
     </aside>
     <aside id="o-decor" aria-label="Change the room" hidden>
       <div class="row"><h2>Your office</h2><button class="btn quiet" id="o-decorated">Done</button></div>
-      <p class="note" id="o-saved" role="alert"></p><div id="o-panel"></div>
+      <div id="o-panel"></div>
     </aside>
   </section>
 
@@ -1020,7 +1021,7 @@ td,.meta,.note,#hint,.usage{font-variant-numeric:tabular-nums}
         <label class="field"><span>Check</span><select id="pw-every"><option value="15">every 15 minutes</option><option value="60" selected>every hour</option><option value="360">every 6 hours</option><option value="1440">every day</option></select></label>
         <label class="field"><span>Then do this (optional)</span><textarea id="pw-do" rows="2" placeholder="e.g. Draft a message to my partner that the lamp is on sale"></textarea><small>Leave it empty and <bdi data-assistant>Heron</bdi> just tells you. If you fill it in, <bdi data-assistant>Heron</bdi> does it with the AI model. A web page can’t be trusted, so any step that changes or sends something waits for your approval.</small></label>
         <label class="field" style="display:flex;gap:10px;align-items:flex-start"><input id="pw-once" type="checkbox" style="width:18px;height:18px;margin-top:3px;accent-color:var(--slate)"><div><span style="margin:0">Stop after the first time</span></div></label>
-        <button class="btn">Watch this page</button>
+        <button class="btn" id="pw-save">Watch this page</button>
       </div>
       <div class="fail" id="pw-err" role="alert" hidden></div>
     </form>
@@ -1058,17 +1059,17 @@ td,.meta,.note,#hint,.usage{font-variant-numeric:tabular-nums}
     <p class="note">In US dollars, for models you pay for by use. Heron tells you when 80% of a limit is spent. When all of it is spent, Heron stops and says so, until the next day or month begins or you raise the limit. Subscriptions and models on this computer are not counted and not stopped.</p>
     <form id="u-money" aria-labelledby="u-money-title">
       <div class="grid2">
-        <label class="field"><span>Everything, per day</span><input id="u-usd-day" inputmode="decimal" autocomplete="off" placeholder="No limit"></label>
-        <label class="field"><span>Everything, per month</span><input id="u-usd-month" inputmode="decimal" autocomplete="off" placeholder="No limit"></label>
+        <label class="field"><span>Everything, per day</span><input id="u-usd-day" inputmode="decimal" autocomplete="off" placeholder="No limit" disabled></label>
+        <label class="field"><span>Everything, per month</span><input id="u-usd-month" inputmode="decimal" autocomplete="off" placeholder="No limit" disabled></label>
       </div>
       <table id="u-bots"><thead><tr><th>Bot</th><th>Spent this month</th><th>Limit per month</th></tr></thead><tbody></tbody></table>
       <div id="u-prices"></div>
       <p class="note" id="u-money-note"></p>
-      <button class="btn">Save spending limits</button><span class="saved" id="u-money-saved" role="status"></span>
+      <button class="btn" id="u-money-save" disabled>Save spending limits</button><span class="saved" id="u-money-saved" role="status"></span>
       <div class="fail" id="u-money-err" role="alert" hidden></div>
     </form>
     <h3>Token limits</h3>
-    <p class="note">Set a limit and Heron paces itself. With a quarter left it takes fewer steps and keeps answers short. Near the end it uses its cheapest model and stops everything it does on its own. A token limit never stops Heron from answering you.</p>
+    <p class="note">Set a limit and Heron paces itself. With a quarter left it takes fewer steps and keeps answers short. Near the end it takes as few steps as it can and stops everything it does on its own. A token limit never stops Heron from answering you.</p>
     <div class="grid2">
       <label class="field"><span>Per day</span><input id="u-day" inputmode="numeric" autocomplete="off"><small>Enter 0 for no token limit.</small></label>
       <label class="field"><span>Per month</span><input id="u-month" inputmode="numeric" autocomplete="off"><small>Enter 0 for no token limit.</small></label>
@@ -1597,6 +1598,12 @@ function showEmpty() {
   box.append(where, st, own); thread.append(box);
 }
 function addUser(text) { $('.empty', thread)?.remove(); thread.querySelectorAll('.second').forEach(b => b.remove()); const d = el('div', 'you', text); thread.append(d); return d; }
+// The requests on screen, by id, so an answer given elsewhere takes away the right one.
+const openAsks = new Map();
+function askSettled(ev) {
+  const ask = openAsks.get(ev.id);
+  if (ask && !ask.answering) ask.settled(ev.type === 'approval_parked' ? 'Moved to “Waiting for you”. You can answer it there.' : 'Answered.');
+}
 function newTurn(into = thread) {
   const turn = el('div', 'turn'); into.append(turn);
   let prose = null, raw = '', steps = {};
@@ -1644,14 +1651,27 @@ function newTurn(into = thread) {
       if (ev.tainted) box.append(el('p', 'outside', 'Heron has read content from outside (a web page, an email or a connected app) in this conversation. Check that this is something you asked for.'));
       box.append(el('pre', '', ev.detail || ev.summary));
       const row = el('div', 'row'), wider = el('div', 'wider');
-      const answer = async (decision, said) => { box.querySelectorAll('button').forEach(b => b.disabled = true); try { await api('/approve', { method: 'POST', body: { id: ev.id, decision } }); } catch (e) { said = e.message; } box.replaceWith(el('p', 'note', said)); scroll(); };
+      const problem = el('p', 'fail'); problem.hidden = true; problem.setAttribute('role', 'alert');
+      const settled = said => { if (openAsks.get(ev.id)?.box === box) openAsks.delete(ev.id); box.replaceWith(el('p', 'note', said)); scroll(); };
+      const ask = { box, answering: false, settled }; openAsks.set(ev.id, ask);
+      const answer = async (decision, said) => {
+        const buttons = box.querySelectorAll('button'); buttons.forEach(b => b.disabled = true); ask.answering = true; say(problem, '');
+        try { await api('/approve', { method: 'POST', body: { id: ev.id, decision } }); }
+        catch (e) {
+          // The answer may have been given elsewhere, or it never arrived: only the list of open requests knows.
+          const live = await api('/approvals/live').catch(() => null);
+          if (!Array.isArray(live) || live.some(a => a.id === ev.id)) { ask.answering = false; buttons.forEach(b => b.disabled = false); say(problem, 'Your answer did not arrive. ' + e.message); return; }
+          said = e.message;
+        }
+        settled(said);
+      };
       const yes = el('button', 'btn', 'Allow once'); yes.onclick = () => answer('once', 'You allowed this.');
       row.append(yes);
       // A middle choice between "every single time" and "forever": for the rest of this conversation.
       if (ev.can_session ?? ev.can_always) { const here = el('button', 'link', ev.tool === 'web_search' ? 'Allow searches for this conversation' : 'Allow for this conversation'); here.onclick = () => answer('session', ev.tool === 'shell' ? 'You allowed this, and the same command for the rest of this conversation.' : 'You allowed this, and the same kind of action for the rest of this conversation.'); wider.append(here); }
       if (ev.can_always) { const al = el('button', 'link', ev.tool === 'shell' ? `Always allow “${ev.always_rule.replace(/^shell:/, '').replace(/ \*$/, '')}” commands` : 'Always allow this kind of action'); al.onclick = () => answer('always', 'You allowed this, and similar actions from now on.'); wider.append(al); }
       const no = el('button', 'btn quiet', "Don't allow"); no.onclick = () => answer('deny', "You didn't allow this.");
-      row.append(no); box.append(row); if (wider.childElementCount) box.append(wider); track().append(box);
+      row.append(no); box.append(row); if (wider.childElementCount) box.append(wider); box.append(problem); track().append(box);
       // The keyboard never lands on a button, and stays where someone is writing. The question is read out there instead.
       const at = document.activeElement; if (at?.matches('input, textarea, select, [contenteditable]')) h.setAttribute('role', 'alert'); else { box.tabIndex = -1; box.focus(); }
     },
@@ -1686,7 +1706,7 @@ const savedDrafts = new Map(), earlierDrafts = new Set();
 function saveComposer(next) {
   const drafts = savedDrafts.get(current) || [];
   if (current !== next) {
-    const reattach = !!(shares.length || shareBatch.reading || !$('#reattach').hidden);
+    const reattach = !!(shares.length || shareBatch.reading || shareBatch.failed.length || !$('#reattach').hidden);
     if (input.value || reattach) drafts.unshift({ text: input.value, reattach });
     input.value = ''; grow(); takeShares();
   }
@@ -1764,7 +1784,7 @@ function setBusy(b) {
 function thinking(label) { const t = el('div', 'thinking'); t.setAttribute('role', 'status'); t.append(el('i'), el('i'), el('i'), el('span', '', label || 'Thinking…')); return t; }
 function recoverDraft(text, files, reattach = false) {
   const opening = chatRevision;
-  const empty = () => !input.value && !shares.length && !shareBatch.reading && $('#reattach').hidden;
+  const empty = () => !input.value && !shares.length && !shareBatch.reading && !shareBatch.failed.length && $('#reattach').hidden;
   const restore = () => {
     input.value = text; grow(); shares = files; renderShares(); input.focus();
     if (reattach) {
@@ -1820,7 +1840,7 @@ async function send(text, shared = []) {
 let waits = [];
 const taken = new Set();
 const FILES_WAIT = 'Files can’t be added to a reply. Send this message when the reply is done.';
-function offerAdd() { const on = busy && !team && !readOnly && !!current && !!input.value.trim() && !shares.length; $('#add').hidden = $('#later').hidden = !on; }
+function offerAdd() { const on = busy && !team && !readOnly && !!current && !!input.value.trim() && !shares.length && !shareBatch.reading; $('#add').hidden = $('#later').hidden = !on; }
 function renderWaits() {
   waits = waits.filter(w => !taken.has(w.id));
   const opening = chatRevision, session = current;
@@ -1862,7 +1882,7 @@ const listen = (signal, since) => fetch('/api/events' + (since != null ? '?since
 function release(at) { watch(async signal => { const r = await listen(signal); await api(at, { method: 'POST', body: { when: 'now' } }); return r; }, null, current); }
 async function add(when) {
   const opening = chatRevision;
-  const text = input.value.trim(), id = current; if (!text || !id) return; if (shares.length) { $('#hint').textContent = FILES_WAIT; return; }
+  const text = input.value.trim(), id = current; if (!text || !id) return; if (shares.length || shareBatch.reading || shareBatch.failed.length) { $('#hint').textContent = FILES_WAIT; return; }
   input.value = ''; $('#reattach').hidden = true; grow(); offerAdd(); const ctl = new AbortController();
   try {
     const r = await fetch('/api/chat', { method: 'POST', signal: ctl.signal, headers: { 'content-type': 'application/json', 'x-heron-token': token || '' }, body: JSON.stringify({ session_id: id, message: text, while_busy: when }) });
@@ -1996,9 +2016,30 @@ function renderCopy() {
 }
 
 // ----- sharing pictures, recordings and text with a message -----
-let shares = [], shareBatch = { reading: 0 };
+let shares = [], shareBatch = { reading: 0, failed: [] };
 const MAX_SHARES = 6, MAX_SHARE_BYTES = 15 * 1024 * 1024;
-function renderShares() { $('#shares').replaceChildren(...shares.map(s => { const c = el('span'), x = el('button', '', '✕'); x.type = 'button'; x.setAttribute('aria-label', 'Remove ' + s.name); x.onclick = () => { shares = shares.filter(o => o !== s); renderShares(); input.focus(); }; c.append(el('b', '', s.name), x); return c; })); offerAdd(); if (busy && !team && shares.length) $('#hint').textContent = FILES_WAIT; }
+function renderShares() { $('#shares').replaceChildren(...shares.map(s => { const c = el('span'), x = el('button', '', '✕'); x.type = 'button'; x.setAttribute('aria-label', 'Remove ' + s.name); x.onclick = () => { shares = shares.filter(o => o !== s); renderShares(); input.focus(); }; c.className = 'ready'; c.append(el('b', '', s.name), x); return c; }), ...unreadShares()); offerAdd(); if (busy && !team && shares.length) $('#hint').textContent = FILES_WAIT; }
+// Files that are still being read, and those that could not be. Neither may silently miss from a message.
+function unreadShares() {
+  const batch = shareBatch, chip = (words, label, stop, more = []) => {
+    const c = el('span'), x = el('button', '', '✕');
+    x.type = 'button'; x.setAttribute('aria-label', label); x.onclick = () => { stop(); renderShares(); input.focus(); };
+    c.append(el('b', '', words), ...more, x); return c;
+  };
+  const list = batch.failed.map(f => {
+    const drop = () => { batch.failed = batch.failed.filter(o => o !== f); }, again = el('button', '', 'Try again');
+    again.type = 'button'; again.onclick = () => { drop(); return share([f.file]); };
+    return chip(`Not attached: ${f.name}`, 'Go on without ' + f.name, drop, f.file ? [again] : []);
+  });
+  if (batch.reading) list.push(chip(`Reading ${count(batch.reading, 'file', 'files')}…`, 'Stop reading', () => { shareBatch = { reading: 0, failed: batch.failed }; }));
+  return list;
+}
+// A message goes out only with everything that was chosen for it.
+function sharesReady() {
+  if (!shareBatch.reading && !shareBatch.failed.length) return true;
+  $('#hint').textContent = shareBatch.reading ? 'Your files are still being read. Send when they are ready.' : 'A file is not attached. Try it again or remove it, then send.';
+  return false;
+}
 const base64 = blob => new Promise((ok, no) => { const r = new FileReader(); r.onload = () => ok(r.result.slice(r.result.indexOf(',') + 1)); r.onerror = () => no(new Error('The file could not be read.')); r.readAsDataURL(blob); });
 // A picture is drawn again at a size every provider takes, which also drops where and when it was taken.
 async function smaller(file) { let img; try { img = await createImageBitmap(file, { imageOrientation: 'from-image' }); } catch (e) { throw new Error(`Heron can't open ${file.name}.`); }
@@ -2006,27 +2047,27 @@ async function smaller(file) { let img; try { img = await createImageBitmap(file
   const g = c.getContext('2d'); g.fillStyle = '#fff'; g.fillRect(0, 0, c.width, c.height); g.drawImage(img, 0, 0, c.width, c.height); return new Promise((ok, no) => c.toBlob(b => b ? ok(b) : no(new Error(`Heron can't open ${file.name}.`)), 'image/jpeg', .85)); }
 async function share(files) {
   if (openingChat || readOnly) return;
-  const hint = $('#hint'), batch = shareBatch;
-  batch.reading++;
-  try { for (const f of files) {
-    if (shares.length >= MAX_SHARES) throw new Error(`Share at most ${MAX_SHARES} things at a time.`);
+  const hint = $('#hint'), batch = shareBatch, room = Math.max(0, MAX_SHARES - shares.length - batch.reading), extra = files.slice(room);
+  if (extra.length) { batch.failed.push({ name: extra.map(f => f.name).join(', ') }); hint.textContent = `Share at most ${MAX_SHARES} things at a time.`; }
+  files = files.slice(0, room); batch.reading += files.length; renderShares();
+  for (const f of files) { try {
     const picture = f.type.startsWith('image/') && f.type !== 'image/svg+xml';
     if (!picture && f.size > MAX_SHARE_BYTES) throw new Error(`${f.name} is too large to share.`);
     const data = await base64(picture ? await smaller(f) : f);
     if (batch !== shareBatch) return;
     if (!data) throw new Error(`${f.name} is empty.`);
-    shares.push({ name: f.name || 'Pasted picture', data }); $('#reattach').hidden = true; renderShares(); } }
-  catch (e) { if (batch !== shareBatch) return; hint.textContent = e.message; }
-  finally { batch.reading--; }
+    shares.push({ name: f.name || 'Pasted picture', data }); $('#reattach').hidden = true; }
+  catch (e) { if (batch !== shareBatch) return; batch.failed.push({ name: f.name || 'Pasted picture', file: f }); hint.textContent = e.message; }
+  finally { batch.reading--; if (batch === shareBatch) renderShares(); } }
   input.focus();
 }
 $('#attach').onclick = () => $('#files').click();
 $('#files').onchange = e => { share([...e.target.files]).finally(() => { e.target.value = ''; }); };
-$('#composer').addEventListener('dragover', e => { if (e.dataTransfer.types.includes('Files')) { e.preventDefault(); $('#composer').classList.add('drop'); } });
-$('#composer').addEventListener('dragleave', () => $('#composer').classList.remove('drop'));
-$('#composer').addEventListener('drop', e => { $('#composer').classList.remove('drop'); if (e.dataTransfer.files.length) { e.preventDefault(); if (!readOnly) share([...e.dataTransfer.files]); } });
+$('#composer').addEventListener('dragover', e => { if (e.dataTransfer.types.includes('Files')) { e.preventDefault(); $('#composer').classList.add('dropping'); } });
+$('#composer').addEventListener('dragleave', e => { if (!$('#composer').contains(e.relatedTarget)) $('#composer').classList.remove('dropping'); });
+$('#composer').addEventListener('drop', e => { $('#composer').classList.remove('dropping'); if (e.dataTransfer.files.length) { e.preventDefault(); if (!readOnly) share([...e.dataTransfer.files]); } });
 input.addEventListener('paste', e => { if (e.clipboardData.files.length) { e.preventDefault(); share([...e.clipboardData.files]); } });
-const takeShares = () => { const taken = shares; shareBatch = { reading: 0 }; shares = []; $('#reattach').hidden = true; renderShares(); return taken; };
+const takeShares = () => { const taken = shares; shareBatch = { reading: 0, failed: [] }; shares = []; $('#reattach').hidden = true; renderShares(); return taken; };
 // Joins the run a team is already on, from now on.
 const follow = id => watch(signal => fetch('/api/events', { signal, headers: { 'x-heron-token': token || '' } }), id);
 // The same for one ordinary conversation whose reply is already under way.
@@ -2103,7 +2144,7 @@ async function watch(open, only, next, joined) {
         else if (ev.type === 'tool_start') turn.step(ev.id, ev.name, ev.summary, 'run');
         else if (ev.type === 'tool_end') turn.end(ev.id, ev.name, ev.ok, ev.preview);
         else if (ev.type === 'approval') { if (asked.has(ev.id)) continue; turn.ask(ev); teamWaits(ev.bot, true); }
-        else if (ev.type === 'approval_resolved' || ev.type === 'approval_parked') teamWaits(null, false);
+        else if (ev.type === 'approval_resolved' || ev.type === 'approval_parked') { askSettled(ev); if (!$('.ask', thread)) teamWaits(null, false); }
         else if (ev.type === 'notice') turn.note(ev.text);
         else if (ev.type === 'model') turn.note(`Using ${ev.name || 'another model'}: ${ev.why}.`);
         else if (ev.type === 'learned') turn.note('Saved to memory: ' + ev.items.join(' / '));
@@ -2152,10 +2193,10 @@ async function watch(open, only, next, joined) {
 }
 async function stop() { if (current) await api('/cancel', { method: 'POST', body: { session_id: current } }).catch(() => {}); else abortCtl?.abort(); }
 function grow() { input.style.height = 'auto'; input.style.height = Math.min(input.scrollHeight + 2, innerHeight * .38) + 'px'; }
-$('#send').onsubmit = e => { e.preventDefault(); if (openingChat || preparingChat || readOnly) return; if (busy) return stop(); const t = input.value.trim(); if (!t && !shares.length) return; input.value = ''; grow(); send(t, takeShares()); };
-input.addEventListener('keydown', e => { if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) { e.preventDefault(); if (busy && team && (input.value.trim() || shares.length)) tellTeam(); else if (busy && !team) add('now'); else if (!busy) $('#send').requestSubmit(); } });
+$('#send').onsubmit = e => { e.preventDefault(); if (openingChat || preparingChat || readOnly) return; if (busy) return stop(); const t = input.value.trim(); if (!sharesReady() || (!t && !shares.length)) return; input.value = ''; grow(); send(t, takeShares()); };
+input.addEventListener('keydown', e => { if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) { e.preventDefault(); if (busy && team && (input.value.trim() || shares.length || shareBatch.reading)) tellTeam(); else if (busy && !team) add('now'); else if (!busy) $('#send').requestSubmit(); } });
 input.addEventListener('input', () => { grow(); offerAdd(); });
-document.addEventListener('keydown', e => { if ($('#feature-tour').open) return; if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'n' && !e.shiftKey) { e.preventDefault(); startNew(); } if (e.key === 'Escape') { if (document.body.classList.contains('nav-open')) document.body.classList.remove('nav-open'); else if (busy) stop(); } });
+document.addEventListener('keydown', e => { if ($('#feature-tour').open || $('#sheet').open || e.defaultPrevented) return; if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'n' && !e.shiftKey) { e.preventDefault(); startNew(); } if (e.key === 'Escape') { if (document.body.classList.contains('nav-open')) document.body.classList.remove('nav-open'); else if (busy) stop(); } });
 $('#new').onclick = startNew;
 $('#menu').onclick = () => document.body.classList.toggle('nav-open');
 new MutationObserver(() => $('#menu').setAttribute('aria-expanded', document.body.classList.contains('nav-open'))).observe(document.body, { attributes: true, attributeFilter: ['class'] });
@@ -2250,6 +2291,7 @@ function teamTurn(ev) { if (!team) return; team.busy = true; for (const m of tea
 function teamWaits(bot, on) { if (!team) return; for (const m of team.members) if (m.state) m.state = on && (!bot || m.name === bot) ? 'waiting' : 'working'; renderTeam(); }
 // The answer to this request is the run already on screen, so only its start is read.
 async function tellTeam() {
+  if (!sharesReady()) return;
   const opening = chatRevision, session = current, text = input.value.trim(), shared = takeShares();
   input.value = ''; grow();
   const ctl = new AbortController();
@@ -2479,9 +2521,12 @@ function renderPicks() {
 }
 const chosen = () => candidates().filter(c => ag.picked.includes(c.key)).map(c => c.pick);
 const ROLE_SKILL = { lead: ['planning', 'Plans the work and gives the final answer'], builder: ['building', 'Makes the changes'], reviewer: ['reviewing', 'Checks what the builder made'], researcher: ['researching', 'Finds things out'] };
+const teamFits = picks => picks.length >= 2 && picks.length <= 4;
+let startingTeam = false;
+function teamReady() { $('#t-go').disabled = startingTeam || !teamFits(chosen()); }
 async function renderRoles() {
-  const box = $('#t-roles'), picks = chosen(), key = JSON.stringify(picks); box.replaceChildren(); $('#t-go').disabled = picks.length < 2 || picks.length > 4; ag.roles = null; ag.key = key;
-  if ($('#t-go').disabled) { box.append(el('p', 'note', picks.length > 4 ? 'A team has at most four bots.' : 'Choose two to four bots. Add an account or an agent below if you have only one.')); return; }
+  const box = $('#t-roles'), picks = chosen(), key = JSON.stringify(picks); box.replaceChildren(); ag.roles = null; ag.key = key; teamReady();
+  if (!teamFits(picks)) { box.append(el('p', 'note', picks.length > 4 ? 'A team has at most four bots.' : 'Choose two to four bots. Add an account or an agent below if you have only one.')); return; }
   let plan; try { plan = await api('/teams/plan', { method: 'POST', body: { members: picks } }); } catch (e) { if (ag.key === key) box.append(el('p', 'note', e.message)); return; }
   if (ag.key !== key) return;
   ag.roles = { ...plan.roles }; const t = el('table', 'roles'), tb = el('tbody');
@@ -2496,11 +2541,11 @@ async function renderRoles() {
 }
 const teamCopy = { on: false, folder: '' };
 function renderTeamCopy() { $('#t-copy').replaceChildren(...copyChoice(teamCopy, 'All its bots share the copy. The project stays as it is until you bring the changes in.')); }
-$('#t-new').onsubmit = async e => { e.preventDefault(); const goal = $('#t-goal').value.trim(), err = $('#t-err'); say(err, ''); if (!goal) { say(err, 'Say what the team should do.'); $('#t-goal').focus(); return; }
+$('#t-new').onsubmit = async e => { e.preventDefault(); if (startingTeam) return; const typed = $('#t-goal').value, goal = typed.trim(), err = $('#t-err'); say(err, ''); if (!goal) { say(err, 'Say what the team should do.'); $('#t-goal').focus(); return; }
   if (busy && !team) { say(err, `${assistantName()} is still replying in another conversation. Stop it first, or wait.`); return; }
-  $('#t-go').disabled = true;
-  try { const r = await api('/teams', { method: 'POST', body: { goal, members: chosen(), ...(ag.roles ? { roles: ag.roles } : {}), ...(teamCopy.on ? { copy: true, folder: teamCopy.folder.trim() || null } : {}) } }); $('#t-goal').value = ''; teamCopy.on = false; renderTeamCopy(); await openSession(r.session_id); }
-  catch (er) { say(err, er.message === 'risk_notice_not_accepted' ? 'Accept Heron’s risk notice first.' : er.message); } finally { $('#t-go').disabled = false; } };
+  startingTeam = true; teamReady();
+  try { const r = await api('/teams', { method: 'POST', body: { goal, members: chosen(), ...(ag.roles ? { roles: ag.roles } : {}), ...(teamCopy.on ? { copy: true, folder: teamCopy.folder.trim() || null } : {}) } }); if ($('#t-goal').value === typed) $('#t-goal').value = ''; teamCopy.on = false; renderTeamCopy(); await openSession(r.session_id); }
+  catch (er) { say(err, er.message === 'risk_notice_not_accepted' ? 'Accept Heron’s risk notice first.' : er.message); } finally { startingTeam = false; teamReady(); } };
 
 // ----- second opinions -----
 const SO_STAGE = { answering: 'Answering', arguing: 'Arguing', comparing: 'Comparing', done: 'Finished', stopped: 'Stopped', failed: 'Not finished' };
@@ -2715,6 +2760,9 @@ $('#m-add').onsubmit = async e => { e.preventDefault(); const err = $('#m-err');
   const body = { name: $('#m-name').value.trim() || $('#m-kind').selectedOptions[0].textContent.replace(/ \(.*/, ''), provider: kind === 'cli' ? id : p.provider, model: $('#m-model').value.trim(), base_url: kind === 'cli' ? '' : $('#m-url').value.trim(), separate_login: $('#m-separate').checked, ...(kind === 'key' && $('#m-key').value ? { key: $('#m-key').value } : {}) };
   try { await api('/accounts', { method: 'POST', body }); for (const f of ['name', 'model', 'key']) $('#m-' + f).value = ''; ag.picked = null; await loadAgents(); } catch (er) { say(err, er.message); } };
 
+// Only the Mac app signs in to Google and Microsoft. This page connects other mailboxes.
+const CONNECT_MAIL = 'Connect Google or Microsoft in Settings › Connections on your Mac, or another mailbox under “Getting to know you”.';
+
 // ----- calls -----
 const cl = { cards: new Map(), past: '', timer: null, address: '' };
 const phases = { joining: 'On its way in', listening: 'In the call, listening', leaving: 'Leaving', finishing: 'Writing the notes' };
@@ -2745,12 +2793,18 @@ function showCall(c) {
     box.setAttribute('role', 'group'); box.setAttribute('aria-label', `${c.agent_name} in a ${c.place} call`); lines.tabIndex = 0; lines.setAttribute('aria-label', 'What is said in the call'); err.hidden = true; err.setAttribute('role', 'alert');
     text.placeholder = `Have ${c.agent_name} say something`; text.setAttribute('aria-label', text.placeholder); text.maxLength = 1000; off.type = 'button';
     form.append(text, el('button', 'btn', 'Say it'), off); box.append(el('h4', '', `${c.agent_name} · ${c.place}`), st, note, lines, form, err); $('#c-live').append(box);
-    form.onsubmit = async e => { e.preventDefault(); const words = text.value.trim(); if (!words) return; say(err, ''); const b = form.querySelector('.btn'); b.disabled = true; try { await api(`/calls/${c.id}/say`, { method: 'POST', body: { text: words } }); text.value = ''; await loadCalls(); } catch (er) { say(err, er.message); } b.disabled = false; };
+    form.onsubmit = async e => {
+      e.preventDefault(); const typed = text.value, words = typed.trim(); if (!words || card.saying) return;
+      say(err, ''); const b = form.querySelector('.btn'); card.saying = b.disabled = true;
+      try { await api(`/calls/${c.id}/say`, { method: 'POST', body: { text: words } }); if (text.value === typed) text.value = ''; await loadCalls(true); }
+      catch (er) { say(err, er.message); }
+      card.saying = false; b.disabled = card.phase !== 'listening';
+    };
     off.onclick = async () => { off.disabled = true; say(err, ''); try { await api(`/calls/${c.id}/leave`, { method: 'POST', body: {} }); await loadCalls(); } catch (er) { say(err, er.message); off.disabled = false; } };
-    card = { box, st, note, lines, form, off, seen: '' }; cl.cards.set(c.id, card);
+    card = { box, st, note, lines, form, off, seen: '', saying: false }; cl.cards.set(c.id, card);
   }
   card.st.textContent = `${phases[c.phase]}. Shown there as “${c.shown_name}”.`; say(card.note, c.note); card.off.disabled = !['joining', 'listening'].includes(c.phase);
-  card.form.querySelector('.btn').disabled = c.phase !== 'listening';
+  card.phase = c.phase; card.form.querySelector('.btn').disabled = card.saying || c.phase !== 'listening';
   const mark = JSON.stringify(c.lines); if (mark === card.seen) return; card.seen = mark; card.lines.hidden = !c.lines.length;
   const end = card.lines.scrollHeight - card.lines.scrollTop - card.lines.clientHeight < 40; card.lines.replaceChildren(...c.lines.map(heard)); if (end) card.lines.scrollTop = card.lines.scrollHeight;
 }
@@ -2851,7 +2905,7 @@ function drawFollowUps(d) {
   $('#fu-mail').checked = d.mail; $('#fu-mail').disabled = !d.mail && !d.can_read_mail;
   $('#fu-wait').replaceChildren(...[...new Set([1, 2, 3, 5, 7, 14, d.wait_days])].sort((a, b) => a - b).map(n => option(String(n), n === 1 ? '1 day' : `${n} days`, String(d.wait_days))));
   $('#fu-forget').hidden = d.mail || !d.has_mail;
-  say($('#fu-note'), !d.can_read_mail ? 'Connect Google, Microsoft or a mailbox under “Getting to know you” first.' : !d.mail ? '' : d.note || (d.looked_at ? `Last looked ${fmtTime(d.looked_at)}.` : 'The first mail check starts within a few minutes.'));
+  say($('#fu-note'), !d.can_read_mail ? CONNECT_MAIL : !d.mail ? '' : d.note || (d.looked_at ? `Last looked ${fmtTime(d.looked_at)}.` : 'The first mail check starts within a few minutes.'));
 }
 function followUp(f) {
   const box = el('div', 'src'), err = el('div', 'fail'), row = el('div', 'row'), mine = f.side === 'mine', id = '/follow-ups/' + f.id;
@@ -2901,7 +2955,7 @@ function drawBills(d) {
   say($('#bl-total'), d.a_month.length ? `About ${d.a_month.map(blMoney).join(' and ')} a month.` : '');
   $('#bl-on').checked = d.on; $('#bl-on').disabled = !d.on && !d.can_read_mail; $('#bl-forget').hidden = d.on || !d.bills.length;
   $('#bl-days').replaceChildren(...[...new Set([1, 2, 3, 5, 7, 14, d.days])].sort((a, b) => a - b).map(n => option(String(n), n === 1 ? '1 day' : `${n} days`, String(d.days))));
-  say($('#bl-note'), !d.can_read_mail ? 'Connect your mail under “Getting to know you” first.' : !d.on ? '' : d.note || (d.looked_at ? `Last looked ${fmtTime(d.looked_at)}.` : 'The first mail check starts within a few minutes.'));
+  say($('#bl-note'), !d.can_read_mail ? CONNECT_MAIL : !d.on ? '' : d.note || (d.looked_at ? `Last looked ${fmtTime(d.looked_at)}.` : 'The first mail check starts within a few minutes.'));
 }
 function billNews(e) {
   const price = e.amount ? `, ${blMoney(e.amount)}` : '', day = blDay(e.day);
@@ -3055,8 +3109,8 @@ function sourceCard(name, st, info) {
 async function myFiles() {
   const s = sheet('Your files');
   s.add(namedLine('p', '', ' answers from these folders and shows the passage behind each answer.', 'lead'));
-  const list = el('ul', 'folders'), reading = el('div', 'reading'), left = el('details'), privacy = el('p', 'where'), form = el('form'), [path, field] = labelled('Add a folder', 'Paste its path, such as ~/Documents/Contracts', 'text'), go = el('button', 'btn', 'Add folder');
-  reading.setAttribute('role', 'status'); path.append(field); form.append(path, go); s.add(reading, list, left, form, privacy);
+  const list = el('ul', 'folders'), reading = el('div', 'reading'), left = el('details'), long = el('p', 'where'), privacy = el('p', 'where'), form = el('form'), [path, field] = labelled('Add a folder', 'Paste its path, such as ~/Documents/Contracts', 'text'), go = el('button', 'btn', 'Add folder');
+  reading.setAttribute('role', 'status'); path.append(field); form.append(path, go); s.add(reading, list, left, long, form, privacy);
   let next, revision = 0, saving = false;
   const many = (n, one) => `${n.toLocaleString()} ${one}${n === 1 ? '' : 's'}`;
   const draw = v => {
@@ -3087,6 +3141,8 @@ async function myFiles() {
     if (!v.left_out) left.replaceChildren();
     if (v.left_out) { const open = el('ul', 'folders'); open.style.marginTop = '10px'; for (const f of v.left_out_files) { const li = el('li'), d = el('div'); d.append(el('b', '', f.name), el('small', '', f.why)); li.append(d); open.append(li); }
       left.replaceChildren(el('summary', '', `${many(v.left_out, 'file')} left out`), open); if (v.left_out > v.left_out_files.length) left.append(el('p', 'where', `The first ${v.left_out_files.length} are listed.`)); }
+    const cut = v.in_part_files || []; long.hidden = !cut.length;
+    long.textContent = cut.length ? `Too long to read whole, so Heron knows only the first part: ${cut.map(f => f.name).join(', ')}.` : '';
     privacy.textContent = 'The index stays on this computer. ' + (v.model_is_local ? 'Heron’s AI model runs on this computer too, so the passages it uses stay here. An agent with a model of its own sends them to that one.' : `When you ask about your files, the passages Heron uses go to your AI model (${v.model}). An agent with a model of its own sends them to that one.`);
     clearTimeout(next); if (v.reading) next = setTimeout(() => { if (s.live()) load(); }, 1000);
   };
@@ -3775,6 +3831,7 @@ $('#task-add').onsubmit = async e => {
   finally { save.disabled = false; }
 };
 
+let savedJob = null;
 function renderSchedules(items) {
   const list = $('#rem-list'); list.replaceChildren();
   renderWatches(items.filter(s => s.page)); const live = items.filter(s => !s.page && (s.enabled || s.cron || s.trigger || s.next_run != null)); if (!live.length) $('#rem-new').open = true;
@@ -3828,7 +3885,16 @@ function renderSchedules(items) {
     };
     const may = el('select'); may.setAttribute('aria-label', 'What this job may do'); may.style.cssText = 'padding:3px 8px;border:1px solid var(--line);border-radius:6px;background:var(--surface);font-size:13px';
     for (const [v, t] of [['read', 'May only read and look things up'], ['write', 'May also edit files in my folder'], ['commands', 'May also run commands']]) { const o = el('option', '', t); o.value = v; o.selected = (!s.allow && v === 'read') || (s.allow && s.allow.includes('shell') ? v === 'commands' : s.allow && v === 'write'); may.append(o); }
-    may.onchange = async () => { await api('/schedules/' + s.id, { method: 'POST', body: { may: may.value } }); };
+    const allowed = !s.allow ? 'read' : s.allow.includes('shell') ? 'commands' : 'write';
+    may.onchange = async () => {
+      if (may.disabled) return;
+      may.disabled = true; out.textContent = '';
+      try { await api('/schedules/' + s.id, { method: 'POST', body: { may: may.value } }); }
+      catch (e) { may.value = allowed; may.disabled = false; out.textContent = 'What this job may do was not changed. ' + e.message; return; }
+      savedJob = s.id;
+      await loadReminders();
+    };
+    if (savedJob === s.id) { savedJob = null; out.textContent = 'Saved.'; }
     tools.append(run, may);
     if (s.outline && s.last_run) { const hist = el('button', 'btn quiet', 'Show last run'); hist.style.cssText = 'padding:3px 10px;font-size:13px'; hist.onclick = async () => { const runs = await api(`/schedules/${s.id}/runs`); const r = runs[0]; if (!r) return; const ol = el('ol'); ol.style.cssText = 'margin:8px 0 0;padding-left:1.4em;font-size:13.5px';
         for (const st of r.record.steps || []) { const item = el('li', '', `${label(st.what)} — ${({ ok: 'done', failed: 'failed', waiting: 'waiting for you' })[st.status] || st.status}${st.output ? ': ' + st.output.slice(0, 160) : ''}`); if (st.status !== 'ok') item.style.color = 'var(--danger)'; ol.append(item); }
@@ -3844,7 +3910,7 @@ function reminderError(list, what, error) {
   retry.onclick = () => { retry.disabled = true; return loadReminders(); };
   item.append(retry); list.append(item);
 }
-let reminderRequest = 0, answeringHabit = false;
+let reminderRequest = 0, reminderList = 0, answeringHabit = false;
 async function loadReminders() {
   if (answeringHabit) return;
   const request = ++reminderRequest;
@@ -3855,7 +3921,7 @@ async function loadReminders() {
     const list = $('#rem-list'); list.replaceChildren(); $('#pw-list').replaceChildren();
     reminderError(list, 'Could not load schedules.', schedules.reason);
   }
-  const il = $('#inbox-list'); il.replaceChildren();
+  const shown = ++reminderList, il = $('#inbox-list'); il.replaceChildren();
   const inbox = Array.isArray(messages.value) ? messages.value : [];
   const openHabits = Array.isArray(habits.value?.open) ? habits.value.open : [];
   if (!Array.isArray(habits.value?.open)) reminderError(il, 'Could not load habit proposals.', habits.reason);
@@ -3891,14 +3957,14 @@ async function loadReminders() {
   if (Array.isArray(habits.value?.open) && inbox.some(m => !m.read)) {
     const mark = el('button', 'btn quiet', 'Mark all messages as read');
     mark.onclick = async () => {
-      if (mark.disabled || request !== reminderRequest) return;
+      if (mark.disabled || shown !== reminderList) return;
       mark.disabled = true;
       try {
         await api('/inbox/read', { method: 'POST' });
         mark.remove();
         await refreshState();
       } catch (e) {
-        if (request !== reminderRequest) return;
+        if (shown !== reminderList) return;
         mark.disabled = false;
         reminderError(il, 'Could not confirm the unread count.', e);
       }
@@ -3953,9 +4019,12 @@ function renderWatches(items) {
     const small = (text, does) => { const b = el('button', 'btn quiet', text); b.style.cssText = 'padding:3px 10px;font-size:13px'; b.onclick = () => does(b); tools.append(b); };
     const out = el('span', 'meta'); out.style.margin = '0';
     const enable = on => api('/schedules/' + s.id, { method: 'POST', body: { enabled: on } }).then(loadReminders).catch(er => { out.textContent = er.message; });
-    if (s.enabled || p.owed) small(p.owed ? 'Run it now' : 'Check now', async b => { b.disabled = true; out.textContent = p.owed ? 'Running…' : 'Looking…'; await api(`/schedules/${s.id}/run`, { method: 'POST' }); const before = [p.checked_at, p.owed, s.last_run].join();
+    if (s.enabled || p.owed) small(p.owed ? 'Run it now' : 'Check now', async b => { b.disabled = true; out.textContent = p.owed ? 'Running…' : 'Looking…'; const before = [p.checked_at, p.owed, s.last_run].join();
+      let asked = false;
+      try { await api(`/schedules/${s.id}/run`, { method: 'POST' }); asked = true;
       for (let i = 0; i < 60; i++) { await new Promise(r => setTimeout(r, 1500)); const now = (await api('/schedules')).find(x => x.id === s.id); if (!now || ([now.page.checked_at, now.page.owed, now.last_run].join() !== before && !now.page.looking_again)) break; }
-      loadReminders(); refreshState(); });
+      await loadReminders(); refreshState().catch(() => {}); }
+      catch (e) { b.disabled = false; out.textContent = (asked ? 'It may still be looking. Check again in a moment. ' : '') + e.message; } });
     small(s.enabled ? 'Pause' : p.finished ? 'Watch again' : 'Resume', () => enable(!s.enabled));
     const link = el('a', '', 'Open the page'); link.href = p.url; link.target = '_blank'; link.rel = 'noopener noreferrer'; link.style.cssText = 'font-size:13px;color:var(--slate)'; tools.append(link, out); body.append(tools); list.append(li); }
 }
@@ -3975,12 +4044,14 @@ async function pwLook() { const b = $('#pw-look'), err = $('#pw-err'), url = $('
     $('#pw-rest').hidden = false; b.hidden = true; $('#pw-when').focus(); }
   catch (er) { err.textContent = er.message; err.hidden = false; } finally { b.disabled = false; b.textContent = 'Look at the page'; } }
 $('#pw-look').onclick = pwLook;
-$('#pw-add').onsubmit = async e => { e.preventDefault(); if ($('#pw-rest').hidden) return pwLook(); const err = $('#pw-err'); err.hidden = true;
+const pwDraft = () => JSON.stringify([...['url', 'when', 'text', 'price', 'amount', 'every', 'do'].map(k => $('#pw-' + k).value), $('#pw-once').checked]);
+let pwSaving = false;
+$('#pw-add').onsubmit = async e => { e.preventDefault(); if ($('#pw-rest').hidden) return pwLook(); if (pwSaving) return; const err = $('#pw-err'), draft = pwDraft(); err.hidden = true; pwSaving = $('#pw-save').disabled = true;
   const w = $('#pw-when').value, text = $('#pw-text').value.trim(), p = pwPrices[$('#pw-price').value || 0], amount = $('#pw-amount').value.trim();
   try { const when = w === 'about' ? { kind: 'changes', about: text } : w === 'price_at_most' ? { kind: w, amount, currency: p.currency } : ['says', 'stops_saying'].includes(w) ? { kind: w, text } : { kind: w };
     await api('/page-watches', { method: 'POST', body: { url: $('#pw-url').value.trim(), when, price: w.startsWith('price') ? p.pick : null, every: +$('#pw-every').value, once: $('#pw-once').checked, prompt: $('#pw-do').value } });
-    $('#pw-add').reset(); pwReset(); $('#pw-new').open = false; await loadReminders(); setTimeout(() => { if (!$('#v-reminders').hidden) loadReminders(); }, 9000); }
-  catch (er) { err.textContent = er.message; err.hidden = false; } };
+    if (pwDraft() === draft) { $('#pw-add').reset(); pwReset(); $('#pw-new').open = false; } await loadReminders(); setTimeout(() => { if (!$('#v-reminders').hidden) loadReminders(); }, 9000); }
+  catch (er) { err.textContent = er.message; err.hidden = false; } finally { pwSaving = $('#pw-save').disabled = false; } };
 const mayText = a => !a ? 'Read only' : a.includes('shell') ? 'May edit files and run commands' : 'May edit files';
 
 const tok = n => n >= 1e6 ? (n / 1e6).toFixed(n >= 1e7 ? 0 : 1).replace(/\.0$/, '') + 'M' : n >= 1e4 ? Math.round(n / 1e3) + 'k' : Number(n).toLocaleString();
@@ -3990,13 +4061,28 @@ function spendAmount(used, unpriced) {
   if (!unpriced) return usd(used);
   return used === 0 ? 'Cost unknown' : usd(used) + ' (partial)';
 }
+// What Heron last confirmed for each field on Usage. A field that differs was changed here and not saved yet.
+const usageSaved = new Map();
+const checks = new Set(['u-route', 'u-axiom']), valueOf = k => checks.has(k) ? 'checked' : 'value', fieldNow = (k, i) => i[valueOf(k)];
+const moneyFields = () => [['day', $('#u-usd-day')], ['month', $('#u-usd-month')],
+  ...[...document.querySelectorAll('#u-bots input')].map(i => ['bot ' + i.dataset.bot, i]),
+  ...[...document.querySelectorAll('#u-prices input')].map(i => [`price ${i.dataset.side} ${i.dataset.model}`, i])];
+const tokenFields = () => ['u-day', 'u-month', 'u-bg', 'u-fast', 'u-route', 'u-axiom'].map(id => [id, $('#' + id)]);
+const unsaved = fields => fields.filter(([k, i]) => usageSaved.has(k) && fieldNow(k, i) !== usageSaved.get(k)).map(([k, i]) => [k, fieldNow(k, i)]);
+// Remember what is confirmed now, then put back what was typed over it.
+function keepUnsaved(fields, typed) {
+  const kept = new Map(typed);
+  for (const [k, i] of fields) { usageSaved.set(k, fieldNow(k, i)); if (kept.has(k)) i[valueOf(k)] = kept.get(k); }
+}
 function renderSpending(m) {
+  const typed = unsaved(moneyFields());
   const show = n => n === null ? '' : String(n), rows = $('#u-bots tbody'); rows.replaceChildren(); $('#u-usd-day').value = show(m.day_limit); $('#u-usd-month').value = show(m.month_limit);
   const box = (label, value, data) => { const i = el('input'); i.inputMode = 'decimal'; i.autocomplete = 'off'; i.placeholder = 'No limit'; i.value = value; i.setAttribute('aria-label', label); Object.assign(i.dataset, data); return i; };
   for (const b of m.bots) { const tr = el('tr'), td = el('td'); td.append(box(`Limit per month for ${b.name}, in dollars`, show(b.limit), { bot: b.id })); tr.append(el('td', '', b.name), el('td', 'n', spendAmount(b.month, b.unpriced_calls)), td); rows.append(tr); }
   const prices = $('#u-prices'), known = Object.fromEntries(m.own_prices.map(p => [p.model, p])), names = [...m.unpriced, ...Object.keys(known)]; prices.replaceChildren();
   if (names.length) { prices.append(el('p', 'note', 'Heron does not know these models’ prices. Enter what your provider charges for a million tokens. With a limit set, a model without a price does not run.'));
     for (const name of names) { const g = el('div', 'grid2'); for (const [side, text] of [['input', 'sent to it'], ['output', 'written by it']]) { const f = el('label', 'field'), i = box('', show(known[name]?.[side] ?? null), { model: name, side }); i.removeAttribute('aria-label'); i.placeholder = 'Dollars'; f.append(el('span', '', `${name}, ${text}`), i); g.append(f); } prices.append(g); } }
+  keepUnsaved(moneyFields(), typed); $('#u-usd-day').disabled = $('#u-usd-month').disabled = false; $('#u-money-save').disabled = savingMoney;
   $('#u-money-note').textContent = `Amounts are estimates from the providers’ prices as published on ${new Date(m.prices_read + 'T12:00').toLocaleDateString([], { year: 'numeric', month: 'long', day: 'numeric' })}. Your provider’s bill is what counts, and a reply already being written is finished.` + (m.unpriced_calls ? ` ${m.unpriced_calls} ${m.unpriced_calls === 1 ? 'call' : 'calls'} this month had no known price and ${m.unpriced_calls === 1 ? 'is' : 'are'} left out.` : '');
 }
 // Empty is no limit. A comma counts as the decimal point: many people write amounts that way.
@@ -4014,14 +4100,24 @@ function dollars(input) {
   }
   return amount;
 }
-$('#u-money').onsubmit = async e => { e.preventDefault(); const err = $('#u-money-err'), saved = $('#u-money-saved'); say(err, ''); saved.textContent = '';
+let savingMoney = false;
+$('#u-money').onsubmit = async e => { e.preventDefault(); if (savingMoney || !usageSaved.has('day')) return; const err = $('#u-money-err'), saved = $('#u-money-saved'); say(err, ''); saved.textContent = '';
   try {
-    const body = { day: dollars($('#u-usd-day')), month: dollars($('#u-usd-month')), bots: Object.create(null), prices: Object.create(null) }, typed = Object.create(null);
-    for (const i of document.querySelectorAll('#u-bots input')) body.bots[i.dataset.bot] = dollars(i);
-    for (const i of document.querySelectorAll('#u-prices input')) (typed[i.dataset.model] ||= {})[i.dataset.side] = dollars(i);
-    for (const [name, p] of Object.entries(typed)) { if ((p.input === null) !== (p.output === null)) throw new Error(`Enter both prices for ${name}, or neither.`); body.prices[name] = p.input === null ? null : p; }
-    await api('/usage/spending', { method: 'POST', body }); await loadUsage(); saved.textContent = 'Saved'; setTimeout(() => { saved.textContent = ''; }, 1800);
-  } catch (er) { say(err, er.message); } };
+    // Only what was changed here is sent, so a limit set elsewhere meanwhile stays.
+    const edits = new Map(unsaved(moneyFields())), body = {}, typed = Object.create(null);
+    if (edits.has('day')) body.day = dollars($('#u-usd-day'));
+    if (edits.has('month')) body.month = dollars($('#u-usd-month'));
+    for (const i of document.querySelectorAll('#u-bots input')) if (edits.has('bot ' + i.dataset.bot)) (body.bots ||= Object.create(null))[i.dataset.bot] = dollars(i);
+    for (const i of document.querySelectorAll('#u-prices input')) if (['input', 'output'].some(side => edits.has(`price ${side} ${i.dataset.model}`))) (typed[i.dataset.model] ||= {})[i.dataset.side] = dollars(i);
+    for (const [name, p] of Object.entries(typed)) { if ((p.input === null) !== (p.output === null)) throw new Error(`Enter both prices for ${name}, or neither.`); (body.prices ||= Object.create(null))[name] = p.input === null ? null : p; }
+    if (!edits.size) { saved.textContent = 'Nothing to save'; return; }
+    savingMoney = $('#u-money-save').disabled = true;
+    await api('/usage/spending', { method: 'POST', body });
+    for (const [k, value] of edits) usageSaved.set(k, value);
+    saved.textContent = 'Saved'; setTimeout(() => { saved.textContent = ''; }, 1800);
+    try { await loadUsage(); } catch (er) { say(err, 'Your limits are saved. Could not refresh this page. ' + er.message); }
+  } catch (er) { say(err, er.message); }
+  finally { savingMoney = false; $('#u-money-save').disabled = !usageSaved.has('day'); } };
 // ----- plugins and connected apps -----
 let apps = [], pluginList = null, sheetTurn = 0;
 const plural = (n, one, many) => `${n} ${n === 1 ? one : many || one + 's'}`;
@@ -4587,8 +4683,11 @@ function openPlugin(p, fresh) {
 }
 $('#p-from').onsubmit = e => { e.preventDefault(); const v = $('#p-source').value.trim(); if (v) reviewPlugin(v); };
 
+let usageRequest = 0;
 async function loadUsage() {
-  const u = await api('/usage'), b = u.budget, tiles = $('#u-tiles'); tiles.replaceChildren();
+  const request = ++usageRequest, u = await api('/usage');
+  if (request !== usageRequest) return;
+  const typed = unsaved(tokenFields()), b = u.budget, tiles = $('#u-tiles'); tiles.replaceChildren();
   const tile = (title, big, small, w) => { const t = el('div', 'tile'); t.append(el('h4', '', title), el('b', '', big), el('small', '', small));
     if (w && w.limit) { const m = el('div', 'meter' + (w.left === 0 ? ' out' : w.left / w.limit <= .25 ? ' low' : '')), bar = el('i'); const percent = Math.min(100, Math.round(w.used / w.limit * 100)); bar.style.width = percent + '%'; m.append(bar); m.setAttribute('role', 'progressbar'); m.setAttribute('aria-valuenow', percent); m.setAttribute('aria-label', title + ' used'); t.append(m); }
     tiles.append(t); };
@@ -4604,7 +4703,7 @@ async function loadUsage() {
   if (u.provider && u.provider.credits_bought > 0) tile(u.provider.name + ' credit', '$' + u.provider.credits_left.toFixed(2), `left of $${u.provider.credits_bought.toFixed(2)} bought`, { used: u.provider.credits_used, limit: u.provider.credits_bought, left: u.provider.credits_left });
   else if (u.provider) tile(u.provider.name + ' credit', 'None', 'No credit bought on this account, so only free models will answer.');
   if (u.axiom) { $('#u-axiom').checked = u.axiom.enabled; if (u.axiom.enabled || u.axiom.saved_month > 0) tile('Saved by AXIOM', tok(Math.max(0, u.axiom.saved_month)), `this month, about ${tok(Math.max(0, u.axiom.saved_today))} today (estimate)`); }
-  $('#u-level').textContent = u.demo ? 'Demo mode uses no tokens. Connect a model to see real figures.' : b.level === 'normal' ? '' : ({ careful: 'Economy mode is on: a quarter or less of your allowance is left, so Heron is taking fewer steps, keeping answers short and doing nothing on its own.', minimal: 'Strict economy is on: your allowance is almost used up. Heron is using its cheapest model and the least work that answers you.', spent: 'Your allowance is used up. Heron still answers you, as cheaply as it can, and has stopped everything it does on its own. Raise the limit below to lift this.' })[b.level];
+  $('#u-level').textContent = u.demo ? 'Demo mode uses no tokens. Connect a model to see real figures.' : b.level === 'normal' ? '' : ({ careful: 'Economy mode is on: a quarter or less of your allowance is left, so Heron is taking fewer steps, keeping answers short and doing nothing on its own.', minimal: 'Strict economy is on: your allowance is almost used up. Heron is taking as few steps as it can and keeping answers very short.', spent: 'Your allowance is used up. Heron still answers you, in few steps and with short answers, and has stopped everything it does on its own. Raise the limit below to lift this.' })[b.level];
   const days = $('#u-days'), used = u.days.some(d => d[1]), max = Math.max(1, ...u.days.map(d => d[1])); days.replaceChildren(); days.hidden = !used;
   u.days.forEach(([day, n], i) => { const bar = el('i', i === u.days.length - 1 ? 'today' : ''); bar.style.height = Math.max(n ? 3 : 0, Math.round(n / max * 100)) + '%'; bar.title = `${new Date(day + 'T12:00').toLocaleDateString([], { month: 'short', day: 'numeric' })}: ${Number(n).toLocaleString()} tokens`; days.append(bar); });
   $('#u-pace').textContent = b.daily_average ? `About ${tok(b.daily_average)} tokens a day over the last week. Hover a bar for the day's figure; today is highlighted.` : 'Nothing used yet.';
@@ -4633,6 +4732,8 @@ async function loadUsage() {
     if (route.disabled && enabled && !available(u.fast_model || '')) route.checked = true;
     route.disabled = !enabled;
   };
+  keepUnsaved(tokenFields(), typed);
+  route.disabled = !available(fast.value.trim());
   $('#u-fast-note').textContent = `Your main model is ${u.main_model}. Name a cheaper one here to let Heron choose between them.`;
 }
 function tokenLimit(input) {
@@ -4653,7 +4754,9 @@ $('#u-save').onclick = async () => {
       background_tokens_per_day: tokenLimit($('#u-bg')), fast_model: $('#u-fast').value.trim(), axiom: $('#u-axiom').checked,
     };
     if (!route.disabled) body.routing = route.checked;
+    const sent = tokenFields().map(([k, i]) => [k, fieldNow(k, i)]);
     await api('/usage', { method: 'POST', body });
+    for (const [k, value] of sent) usageSaved.set(k, value);
     $('#u-saved').hidden = false; setTimeout(() => { $('#u-saved').hidden = true; }, 1800); await loadUsage(); refreshState().catch(() => {}); }
   catch (e) { say(err, e.message); }
 };
@@ -4734,9 +4837,9 @@ async function loadActivity() {
   const log = await api('/audit'); const items = log.entries; const box = $('#audit'); box.replaceChildren();
   if (!items.length) return box.append(namedLine('p', 'Nothing yet. Actions appear here as ', ' works.', 'blank'));
   const seal = el('p', 'note', log.intact ? `The log is intact: ${log.checked.toLocaleString()} entries checked, none altered or removed.` : 'Warning: this log has been altered outside Heron. Entries may have been changed or removed.'); if (!log.intact) seal.style.color = 'var(--danger)'; box.append(seal);
-  const t = el('table'); t.innerHTML = '<thead><tr><th>When</th><th>Action</th><th>Details</th><th>Outcome</th></tr></thead>'; const tb = el('tbody');
+  const t = el('table'); t.innerHTML = '<thead><tr><th>When</th><th>Action</th><th>Details</th><th>Decision</th></tr></thead>'; const tb = el('tbody');
   for (const a of items) { const tr = el('tr'); tr.append(el('td', '', fmtTime(a.ts)), el('td', '', label(a.tool)), details(a.args));
-    const d = el('td', a.decision.startsWith('denied') ? 'd-denied' : '', { allowed: 'Done', approved: 'You allowed', 'approved-always': 'You allowed (always)', 'approved-for-conversation': 'You allowed (this conversation)', 'approved-later': 'You allowed (later)', 'approved-via-phone': 'You allowed (on your phone)', 'approved-at-mac': 'You allowed (on the Mac)', 'approved-credential': 'You allowed', 'allowed-credential': 'Done', 'allowed-mcp': 'Done', 'denied-credential': "You didn't allow", 'denied-by-user': "You didn't allow", 'denied-by-policy': 'Blocked' }[a.decision] || a.decision); tr.append(d); tb.append(tr); }
+    const d = el('td', a.decision.startsWith('denied') ? 'd-denied' : '', { allowed: 'Allowed', approved: 'You allowed', 'approved-always': 'You allowed (always)', 'approved-for-conversation': 'You allowed (this conversation)', 'approved-later': 'You allowed (later)', 'approved-via-phone': 'You allowed (on your phone)', 'approved-at-mac': 'You allowed (on the Mac)', 'approved-credential': 'You allowed', 'allowed-credential': 'Allowed', 'allowed-mcp': 'Allowed', 'denied-credential': "You didn't allow", 'denied-by-user': "You didn't allow", 'denied-by-policy': 'Blocked' }[a.decision] || a.decision); tr.append(d); tb.append(tr); }
   t.append(tb); const wide = el('div', 'scroll'); wide.tabIndex = 0; wide.setAttribute('role', 'region'); wide.setAttribute('aria-label', 'Activity'); wide.append(t); box.append(wide);
 }
 
@@ -4940,7 +5043,7 @@ async function loadScene() {
 }
 async function loadOffice() {
   if (office || oLoading) return; const mine = oLoading = {}; const note = $('#o-note'); note.textContent = 'Opening the office…';
-  try { const [room] = await Promise.all([api('/office/room'), loadScene()]); if (oLoading !== mine) return; office = HeronOffice.mount($('#o-room'), { onPick: pickAgent, plan: HeronRoom.clean(room.plan) }); $('#o-edit').hidden = false; note.textContent = ''; }
+  try { const [room] = await Promise.all([api('/office/room'), loadScene()]); if (oLoading !== mine) return; office = HeronOffice.mount($('#o-room'), { onPick: pickAgent, plan: oPlan || HeronRoom.clean(room.plan) }); $('#o-edit').hidden = false; note.textContent = ''; }
   catch (e) { if (oLoading === mine) note.textContent = /WebGL/i.test(e.message) ? 'This browser cannot draw in 3D, so the office stays closed. Everything else works as usual.' : e.message; return; }
   finally { if (oLoading === mine) oLoading = null; }
   await refreshOffice(); listenOffice();
@@ -5048,24 +5151,40 @@ $('#o-say').onsubmit = async e => {
   if (mine === oAsk) tryState(false);
 };
 $('#o-words').onkeydown = e => { if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) { e.preventDefault(); $('#o-say').requestSubmit(); } };
-$('#o-keep').onclick = () => { const look = oTry.look; oTry = null; $('#o-note2').textContent = 'Saved.'; tryState(false); wearLook(look); };
+$('#o-keep').onclick = () => wearLook(oTry.look, true);
+// The saves under way, by agent: `was` is the look Heron last confirmed.
+const oWears = new Map();
 $('#o-undo').onclick = untry;
-function wearLook(look) {
-  const a = oAgent(); if (!a) return; if (oTry || $('#o-make').disabled) { oAsk++; oTry = null; $('#o-note2').textContent = ''; tryState(false); } if (look) { a.look = look; oTurn.set(look); drawOffice(); } $('#o-err').textContent = '';
+function wearLook(look, told) {
+  const a = oAgent(); if (!a) return; const mine = { was: oWears.get(a.id)?.was ?? (oTry?.id === a.id ? oTry.was : a.look) }, current = () => oWears.get(a.id) === mine; oWears.set(a.id, mine); if (oTry || $('#o-make').disabled) { oAsk++; oTry = null; $('#o-note2').textContent = ''; tryState(false); } if (look) { a.look = look; oTurn.set(look); drawOffice(); } $('#o-err').textContent = ''; $('#o-note2').textContent = told ? 'Saving…' : '';
   // One save at a time, in order, so the last choice is the one that stays.
-  oSave = (oSave || Promise.resolve()).then(() => api('/looks/' + encodeURIComponent(a.id), { method: 'POST', body: { look } })).then(r => { if (!look || (JSON.stringify(a.look) === JSON.stringify(look) && JSON.stringify(r.look) !== JSON.stringify(look))) { a.look = r.look; if (oPicked === a.id) { oEdit.set(r.look); oTurn.set(r.look); } drawOffice(); } loadLooks(); }, e => { if (oPicked === a.id) $('#o-err').textContent = 'The look was not saved. ' + e.message; });
+  oSave = (oSave || Promise.resolve()).then(() => api('/looks/' + encodeURIComponent(a.id), { method: 'POST', body: { look } })).then(r => { (oWears.get(a.id) || mine).was = r.look; if (current()) { oWears.delete(a.id); if (told && oPicked === a.id) $('#o-note2').textContent = 'Saved.'; } if (!look || (JSON.stringify(a.look) === JSON.stringify(look) && JSON.stringify(r.look) !== JSON.stringify(look))) { a.look = r.look; if (oPicked === a.id) { oEdit.set(r.look); oTurn.set(r.look); } drawOffice(); } loadLooks(); }, e => {
+    if (!current()) return;
+    oWears.delete(a.id); const now = oData.agents.find(x => x.id === a.id);
+    if (oPicked !== a.id) { if (now && look) { now.look = mine.was; drawOffice(); } return; }
+    // Back to trying it on: "Keep it" saves it again, "Undo" puts the last saved look back.
+    if (look) { oTry = { id: a.id, was: mine.was, look }; tryState($('#o-make').disabled); }
+    $('#o-note2').textContent = ''; $('#o-err').textContent = 'The look was not saved. ' + e.message;
+  });
 }
 $('#o-manner').onchange = async e => { const a = oAgent(); if (!a) return; $('#o-err').textContent = ''; try { a.manner = (await api('/office/manner/' + encodeURIComponent(a.id), { method: 'POST', body: { manner: e.target.value } })).manner; } catch (er) { e.target.value = a.manner; $('#o-err').textContent = 'That was not saved. ' + er.message; } };
 // ----- changing the room -----
 let oDecor = null, oPlan = null, oKeep = null, oRows = 0;
 function decorate(on) {
-  if (on === !!oDecor) return; $('#o-decor').hidden = !on; $('#o-edit').hidden = on; $('#o-edit').setAttribute('aria-expanded', on); $('#o-saved').textContent = '';
+  if (on === !!oDecor) return; $('#o-decor').hidden = !on; $('#o-edit').hidden = on; $('#o-edit').setAttribute('aria-expanded', on);
   if (!on) { oDecor.destroy(); oDecor = null; keepRoom(); return; } pickAgent(null); if (oTalk) { endTalk(); drawOffice(); }
   oDecor = HeronOffice.decorator($('#o-panel'), $('#o-bar'), office, { onChange: plan => { oPlan = plan; clearTimeout(oKeep); oKeep = setTimeout(keepRoom, 600); }, describe: async (words, plan) => { try { return await api('/office/room/describe', { method: 'POST', body: { words, plan } }); } catch (e) { throw new Error('That did not work. ' + e.message); } },
     examples: 'e.g. Blue walls and a red sofa', tip: 'Or click it in the room and drag it. Arrow keys move it, R turns it, Delete takes it out.' });
 }
 // One save at a time, in order, so the last room is the one that stays.
-function keepRoom() { clearTimeout(oKeep); if (!oPlan) return; const plan = HeronRoom.brief(oPlan); oPlan = null; oSave = (oSave || Promise.resolve()).then(() => api('/office/room', { method: 'POST', body: { plan } })).then(() => { $('#o-saved').textContent = ''; }, e => { $('#o-saved').textContent = 'Your office was not saved. ' + e.message; }); }
+function keepRoom() { clearTimeout(oKeep); if (!oPlan) return; const kept = oPlan, plan = HeronRoom.brief(kept); oPlan = null;
+  oSave = (oSave || Promise.resolve()).then(() => api('/office/room', { method: 'POST', body: { plan } })).then(() => { $('#o-saved').textContent = ''; }, e => {
+    // A newer change replaces this one. Otherwise it waits here until it can be saved.
+    oPlan ??= kept;
+    const again = el('button', 'link', 'Try again'); again.onclick = keepRoom;
+    $('#o-saved').replaceChildren(`Your office was not saved. ${e.message} `, again);
+  });
+}
 addEventListener('pagehide', keepRoom);
 $('#o-edit').onclick = () => { decorate(true); $('#o-decorated').focus(); };
 $('#o-decorated').onclick = () => { decorate(false); $('#o-edit').focus(); };

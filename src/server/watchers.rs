@@ -223,21 +223,26 @@ pub(super) async fn get_audit(State(st): super::S) -> super::ApiResult {
 }
 
 pub(super) async fn export_audit_head(State(st): super::S) -> super::ApiResult {
+    // The export is an entry too. It is written first, so that what is signed is the log with it.
+    if st.app.store.audit_chain()?.broken_at.is_none() {
+        st.app.store.audit("", "audit_head", "", "allowed", "exported the signed head");
+    }
     let chain = st.app.store.audit_chain()?;
     if chain.broken_at.is_some() {
         return Err(super::bad("the activity log does not check out, so it was not signed"));
     }
     let signed = crate::audit_head::export(&st.app.cfg().home, chain.entries, &chain.hash).map_err(|e| super::bad(&e.to_string()))?;
-    st.app.store.audit("", "audit_head", "", "allowed", "exported the signed head");
     Ok(Json(json!(signed)))
 }
 
 pub(super) async fn check_audit_head(State(st): super::S, Json(b): Json<Value>) -> super::ApiResult {
     let signed: crate::audit_head::SignedHead = serde_json::from_value(b).map_err(|_| super::bad("the export needs entries, hash, and signature"))?;
     let ok = crate::audit_head::signature_ok(&st.app.cfg().home, &signed).unwrap_or(false);
-    let chain = st.app.store.audit_chain()?;
-    let matches_live = ok && chain.broken_at.is_none() && chain.entries == signed.entries && chain.hash == signed.hash;
-    Ok(Json(json!({"signature_ok": ok, "matches_live": matches_live})))
+    // Entries written since then are not a change to the ones that were signed.
+    let (chain, then) = st.app.store.audit_chain_at(signed.entries)?;
+    let matches_live = ok && chain.broken_at.is_none() && then.as_deref() == Some(signed.hash.as_str());
+    let newer = if matches_live { chain.entries - signed.entries } else { 0 };
+    Ok(Json(json!({"signature_ok": ok, "matches_live": matches_live, "newer_entries": newer})))
 }
 
 pub(super) fn routes() -> Router<Arc<super::ServerState>> {

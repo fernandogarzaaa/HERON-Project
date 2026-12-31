@@ -46,7 +46,7 @@ const THIS_COMPUTER: &str = "k GLOB 'grants:*' OR k GLOB 'document_review:*' OR 
      OR k GLOB 'hook:*' OR k GLOB 'computer:*' OR k GLOB 'link:*' OR k GLOB 'copy:*' OR k GLOB 'copy_of:*' OR k GLOB 'pull:*' OR k GLOB 'piece:*' OR k GLOB 'runfiles:*' \
      OR k GLOB 'toolchain:*' OR k GLOB 'cli_version_ok:*' OR k GLOB 'inherit:*' OR k GLOB 'backup:*' OR k GLOB 'phones:*' OR k GLOB 'phone-sent:*' OR k GLOB 'job_proc:*' OR k GLOB 'check:*' OR k GLOB 'check_agent:*' \
      OR k GLOB 'answer_ticket:*' OR k GLOB 'trace:*' OR k GLOB 'traces:*' OR k GLOB 'evalrun:*' OR k GLOB 'evalruns:*' \
-     OR k IN ('phones', 'observe_settings', 'followups:settings', 'money:settings', 'allow_rules', 'calls:server', 'risk_notice_version', 'voice_owner_recorded', 'voice_clones', 'mail_local', 'calendar_local', 'wake_listening', 'browser_handoff_paused', 'ring:log')";
+     OR k IN ('phones', 'observe_settings', 'followups:settings', 'money:settings', 'allow_rules', 'calls:server', 'risk_notice_version', 'voice_owner_recorded', 'voice_clones', 'mail_local', 'calendar_local', 'wake_listening', 'browser_handoff_paused', 'ring:log', 'server_port')";
 /// Entries that go by a number only this database knows, so a restore keeps neither side's.
 const OF_ITS_OWN: &str = "k GLOB 'task-slack:*' OR k GLOB 'source-sync:*' OR k GLOB 'change:*' OR k GLOB 'phone_paused:*'";
 const PENDING: &str = ".restore-pending";
@@ -194,19 +194,23 @@ pub fn create(cfg: &Config, store: &Store, to: &Path, password: &str) -> Result<
             skills: kept.iter().filter(|(name, _)| name.starts_with("skills/") && name.ends_with(".md")).count() as i64,
         }
     };
-    let settings = settings::to_carry(&settings::read(&cfg.home.join("config.toml"))?);
+    let settings = toml::to_string(&settings::to_carry(&settings::read(&cfg.home.join("config.toml"))?))?;
+    let beside: Vec<(&str, PathBuf)> = FILES[1..].iter().map(|name| (*name, cfg.home.join(name))).filter(|(_, at)| std::fs::symlink_metadata(at).is_ok_and(|m| m.is_file())).collect();
+    // What a restore would refuse is said now, while the owner can still do something about it.
+    for (name, len) in beside.iter().map(|(name, at)| Ok((*name, std::fs::metadata(at)?.len()))).chain([Ok((FILES[0], settings.len() as u64))]).collect::<std::io::Result<Vec<_>>>()? {
+        if len > MOST_BYTES {
+            bail!("{name} in Heron's folder is larger than {} MB, so a backup can't hold it. Make it shorter, then try again.", MOST_BYTES >> 20);
+        }
+    }
     let part = to.with_extension(format!("{EXTENSION}.part-{}", uuid::Uuid::new_v4().simple()));
     let made = (|| -> Result<()> {
         let mut out = seal::Sealer::new(std::io::BufWriter::new(private_file(&part)?), password)?;
         put(&mut out, MANIFEST, &serde_json::to_vec(&manifest)?)?;
         put(&mut out, KEY, key.as_bytes())?;
         put_file(&mut out, DB, &db)?;
-        put(&mut out, FILES[0], toml::to_string(&settings)?.as_bytes())?;
-        for name in &FILES[1..] {
-            let at = cfg.home.join(name);
-            if std::fs::symlink_metadata(&at).is_ok_and(|m| m.is_file()) {
-                put_file(&mut out, name, &at)?;
-            }
+        put(&mut out, FILES[0], settings.as_bytes())?;
+        for (name, at) in &beside {
+            put_file(&mut out, name, at)?;
         }
         for (name, at) in &kept {
             put_file(&mut out, name, at)?;
@@ -215,7 +219,12 @@ pub fn create(cfg: &Config, store: &Store, to: &Path, password: &str) -> Result<
         out.finish()?.into_inner().map_err(|e| e.into_error())?.sync_all()?;
         // Read back whole: a backup that cannot be opened is worse than none.
         let mut entries = Entries::open(&part, password)?;
+        entries.manifest()?;
+        let mut count = 0;
         while let Some(mut entry) = entries.next()? {
+            if ![DB, KEY].contains(&entry.name.as_str()) {
+                entry.admit(&mut count)?;
+            }
             std::io::copy(&mut entry, &mut std::io::sink())?;
         }
         std::fs::rename(&part, to).with_context(|| format!("cannot save {}", to.display()))
@@ -263,11 +272,7 @@ pub fn prepare(cfg: &Config, from: &Path, password: &str) -> Result<Manifest> {
                 std::io::copy(&mut entry, &mut private_file(&raw.join(DB))?)?;
             }
             _ => {
-                let at = ready.join(place(&name)?);
-                count += 1;
-                if count > MOST_FILES || (FILES.contains(&name.as_str()) && entry.left.limit() > MOST_BYTES) {
-                    bail!("This backup holds more than Heron puts in one.");
-                }
+                let at = ready.join(entry.admit(&mut count)?);
                 private_dir(at.parent().unwrap_or(&ready))?;
                 std::io::copy(&mut entry, &mut private_file(&at)?)?;
                 let top = name.split('/').next().unwrap_or(&name).to_string();
@@ -666,6 +671,19 @@ struct Entries {
 struct Entry<'a> {
     name: String,
     left: std::io::Take<&'a mut seal::Opener<std::io::BufReader<File>>>,
+}
+
+impl Entry<'_> {
+    /// Where this file goes, when it may be in a backup beside the others counted so far. Making a
+    /// backup and restoring one ask the same, so what is made can be restored.
+    fn admit(&self, count: &mut usize) -> Result<PathBuf> {
+        let at = place(&self.name)?;
+        *count += 1;
+        if *count > MOST_FILES || (FILES.contains(&self.name.as_str()) && self.left.limit() > MOST_BYTES) {
+            bail!("This backup holds more than Heron puts in one.");
+        }
+        Ok(at)
+    }
 }
 
 impl Read for Entry<'_> {

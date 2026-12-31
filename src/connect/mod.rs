@@ -281,7 +281,12 @@ impl Hub {
         let mut apps = self.list()?;
         let out = change(&mut apps)?;
         apps.sort_by_key(|a| a.name.to_lowercase());
-        crate::connectors::write_own_file(&self.home.join(FILE), &serde_json::to_vec_pretty(&File { version: VERSION, apps })?)?;
+        let text = serde_json::to_vec_pretty(&File { version: VERSION, apps })?;
+        // A longer list could not be read back, and every app would be gone.
+        if text.len() as u64 > FILE_BYTES {
+            bail!("The list of connected apps is too large to save with this change, so Heron left it as it was. Remove an app you do not use, then try again.");
+        }
+        crate::connectors::write_own_file(&self.home.join(FILE), &text)?;
         Ok(out)
     }
 

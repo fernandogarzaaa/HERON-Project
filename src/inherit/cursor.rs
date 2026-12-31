@@ -138,9 +138,9 @@ fn ide(path: &Path, since: i64) -> Result<Vec<SessionFile>> {
     Ok(out)
 }
 
-pub fn read(path: &Path, session: &str, searching: bool) -> Result<Option<Parsed>> {
+pub fn read(path: &Path, session: &str) -> Result<Option<Parsed>> {
     if path.file_name().is_some_and(|n| n == "conversation-search.db") {
-        return search_one(path, session, searching);
+        return search_one(path, session);
     }
     if path.extension().is_some_and(|e| e == "vscdb" || e == "sqlite") || path.file_name().is_some_and(|n| n == "data.sqlite") {
         return ide_one(path, session);
@@ -148,7 +148,7 @@ pub fn read(path: &Path, session: &str, searching: bool) -> Result<Option<Parsed
     transcript(path)
 }
 
-fn search_one(path: &Path, id: &str, searching: bool) -> Result<Option<Parsed>> {
+fn search_one(path: &Path, id: &str) -> Result<Option<Parsed>> {
     let db = sqlite::open(path)?;
     let key = conversation_key(&db)?;
     let mut stmt = db.prepare(&format!("SELECT * FROM conversations WHERE {key} = ?1 COLLATE BINARY"))?;
@@ -159,7 +159,8 @@ fn search_one(path: &Path, id: &str, searching: bool) -> Result<Option<Parsed>> 
         .find(|value| !value.is_empty()).unwrap_or_default();
     let mut out = Parsed { id: id.into(), title: first(&["title", "name"]), cwd: first(&["cwd"]), ..Default::default() };
     let body = first(&["body", "content", "text"]);
-    if searching && body.trim_start().starts_with(['{', '[']) {
+    // Messages with their speakers, when Cursor kept them so. Tool output and thoughts are neither.
+    if body.trim_start().starts_with(['{', '[']) {
         let doc = serde_json::from_str::<Value>(&body)?;
         let messages = doc.as_array().or_else(|| doc["messages"].as_array()).map(Vec::as_slice).unwrap_or_else(|| std::slice::from_ref(&doc));
         for message in messages {

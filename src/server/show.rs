@@ -19,6 +19,15 @@ fn draft(st: &ServerState) -> std::result::Result<Draft, ApiError> {
     Draft::load(&st.app.cfg().home, crate::util::now_ts())?.ok_or_else(|| ApiError(StatusCode::NOT_FOUND, "That recording is no longer here.".into()))
 }
 
+/// Refuse what was decided about another recording, or about this one as it was before. An app that
+/// does not say what it showed is taken at its word.
+fn reviewed(d: &Draft, seen: &Value) -> std::result::Result<(), ApiError> {
+    if !seen.is_null() && seen.as_str() != Some(d.revision()?.as_str()) {
+        return Err(conflict("The recording has changed since you looked at it. Check it again."));
+    }
+    Ok(())
+}
+
 fn allowed(st: &ServerState) -> std::result::Result<(), ApiError> {
     if crate::risk_notice::blocks(&st.app.store) {
         return Err(ApiError(StatusCode::PRECONDITION_REQUIRED, "risk_notice_not_accepted".into()));
@@ -39,10 +48,10 @@ fn practice(st: &ServerState, d: &Draft) -> &'static str {
 fn view(st: &ServerState) -> ApiResult {
     let cfg = st.app.cfg();
     let d = Draft::load(&cfg.home, crate::util::now_ts())?;
-    let recording = d.map(|d| json!({
-        "id": d.id, "name": d.name, "at": d.at, "until": d.at + show::KEEP_SECS, "lines": d.lines, "plan": d.plan,
+    let recording = d.map(|d| anyhow::Ok(json!({
+        "id": d.id, "revision": d.revision()?, "name": d.name, "at": d.at, "until": d.at + show::KEEP_SECS, "lines": d.lines, "plan": d.plan,
         "practice": practice(st, &d), "practice_session": d.practice,
-    }));
+    }))).transpose()?;
     // A skill deleted in Settings is a task forgotten.
     let learned: Vec<_> = show::learned(&st.app.store).into_iter().filter(|t| show::owns_skill(&cfg, &t.skill).unwrap_or(true)).collect();
     Ok(Json(json!({"recording": recording, "learned": learned, "max_minutes": show::MAX_MINUTES})))
@@ -65,9 +74,13 @@ async fn record(State(st): super::S, Json(b): Json<Value>) -> ApiResult {
     view(&st)
 }
 
-async fn discard(State(st): super::S) -> ApiResult {
+async fn discard(State(st): super::S, Query(q): Query<BTreeMap<String, String>>) -> ApiResult {
     let _one = CHANGE.lock().await;
-    show::discard(&st.app.cfg().home)?;
+    let home = st.app.cfg().home.clone();
+    if let (Some(seen), Some(d)) = (q.get("revision"), Draft::load(&home, crate::util::now_ts())?) {
+        reviewed(&d, &json!(seen))?;
+    }
+    show::discard(&home)?;
     view(&st)
 }
 
@@ -79,6 +92,7 @@ async fn steps(State(st): super::S, Json(b): Json<Value>) -> ApiResult {
     let kept = {
         let _one = CHANGE.lock().await;
         let mut d = draft(&st)?;
+        reviewed(&d, &b["revision"])?;
         d.keep(&keep).map_err(|e| bad(&e.to_string()))?;
         d.save(&home)?;
         d
@@ -98,10 +112,12 @@ async fn steps(State(st): super::S, Json(b): Json<Value>) -> ApiResult {
 /// Do the steps once, as the owner left them. The conversation counts as outside content, so every change in it asks.
 async fn practise(State(st): super::S, Json(b): Json<Value>) -> ApiResult {
     allowed(&st)?;
+    let seen = b["revision"].clone();
     let plan: Plan = serde_json::from_value(b).map_err(|_| bad("These steps can't be read."))?;
     let plan = show::checked(plan).map_err(|e| bad(&e.to_string()))?;
     let _one = CHANGE.lock().await;
     let mut d = draft(&st)?;
+    reviewed(&d, &seen)?;
     if d.plan.is_none() {
         return Err(conflict("Write the steps first."));
     }
@@ -118,13 +134,16 @@ async fn practise(State(st): super::S, Json(b): Json<Value>) -> ApiResult {
     d.practice = Some(sid.clone());
     d.save(&st.app.cfg().home)?;
     let run_id = start_run(&st, session, brief);
-    Ok(Json(json!({"session_id": sid, "run_id": run_id})))
+    Ok(Json(json!({"session_id": sid, "run_id": run_id, "revision": d.revision()?})))
 }
 
 /// The owner says the practice run worked.
-async fn save(State(st): super::S) -> ApiResult {
+async fn save(State(st): super::S, body: axum::body::Bytes) -> ApiResult {
+    // An older app sends nothing here.
+    let seen: Value = if body.is_empty() { Value::Null } else { serde_json::from_slice(&body).map_err(|_| bad("This request can't be read."))? };
     let _one = CHANGE.lock().await;
     let d = draft(&st)?;
+    reviewed(&d, &seen["revision"])?;
     match practice(&st, &d) {
         "done" => {}
         "running" => return Err(conflict("The practice run is still going.")),

@@ -16,6 +16,9 @@ then **Web pages**). There, Heron first looks at the page and shows what it can 
 When a page has several prices, you pick which one. Heron takes the page's own price tag when there is
 one, and it never guesses between two prices.
 
+You can type the amount with its currency, such as €50. If the page's price is in another currency,
+Heron asks for the amount in that one.
+
 ## How a check works
 
 - Heron looks every 15 minutes at most, and every hour unless you choose otherwise, while it is running.

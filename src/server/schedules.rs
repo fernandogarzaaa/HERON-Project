@@ -140,7 +140,17 @@ pub(super) async fn add_page_watch(State(st): super::S, Json(b): Json<Value>) ->
     let mut when = b.get("when").cloned().unwrap_or(Value::Null);
     // An amount as the owner typed it: "49,90" or "$1,299".
     if let Some(typed) = when.get("amount").and_then(|a| a.as_str()) {
-        when["amount"] = json!(crate::page_watch::price::typed(typed).ok_or_else(|| super::bad("Type an amount, like 50 or 49.90."))?.amount);
+        let typed = crate::page_watch::price::typed(typed).ok_or_else(|| super::bad("Type an amount, like 50 or 49.90."))?;
+        when["amount"] = json!(typed.amount);
+        if !typed.currency.is_empty() {
+            let chosen = when.get("currency").and_then(|c| c.as_str()).unwrap_or("").to_string();
+            if !typed.same_currency(&chosen) {
+                return Err(super::bad(&format!("The amount is in {}, and the price on the page is in {chosen}. Type the amount in {chosen}.", typed.currency)));
+            }
+            if chosen.is_empty() {
+                when["currency"] = json!(typed.currency);
+            }
+        }
     }
     let when: crate::page_watch::When = serde_json::from_value(when).map_err(|_| super::bad("Say what should happen on the page."))?;
     let price = match b.get("price") {

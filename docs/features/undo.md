@@ -26,6 +26,7 @@ AI use runs on your own provider account. No credits are included.
 ## Rules
 
 - Undo never overwrites newer work. A change is only taken back while the thing is exactly as Heron left it. Otherwise the row says what is in the way, and there is no "undo anyway" here.
+- If you save a file while Heron is writing to it, your version is not lost: Heron leaves the file alone, or keeps your version so Undo can bring it back.
 - Two changes to one file go back newest first. **Undo all** on a job does that by itself, and lists anything it left alone.
 - Undo first shows what would happen. Nothing changes until the second press.
 - Only the owner can undo, on this computer. The model has no undo tool, and a paired phone can't call these routes.

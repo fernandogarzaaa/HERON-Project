@@ -122,8 +122,13 @@ pub(crate) fn published_price(model: &str) -> Option<Price> {
     models.get(&dated.captures(&name)?[1]).cloned()
 }
 
+/// A saved record. One that cannot be read is an error, never an empty one.
+fn parsed<T: Default + serde::de::DeserializeOwned>(raw: Option<String>) -> Result<T> {
+    Ok(raw.map(|raw| serde_json::from_str(&raw)).transpose()?.unwrap_or_default())
+}
+
 fn own_prices(store: &Store) -> Result<BTreeMap<String, Price>> {
-    Ok(store.kv_read(PRICES)?.map(|raw| serde_json::from_str(&raw)).transpose()?.unwrap_or_default())
+    parsed(store.kv_read(PRICES)?)
 }
 
 /// The owner's own price wins over the published one.
@@ -143,7 +148,7 @@ pub struct Limits {
 
 /// An unreadable record is an error: the owner's limit must not vanish.
 pub fn limits(store: &Store) -> Result<Limits> {
-    Ok(store.kv_read(LIMITS)?.map(|raw| serde_json::from_str(&raw)).transpose()?.unwrap_or_default())
+    parsed(store.kv_read(LIMITS)?)
 }
 
 /// The limits that hold after a restore, from the records here now and in the copy: the lower one where both
@@ -376,8 +381,16 @@ fn amount(n: f64) -> Result<f64> {
     Ok(n)
 }
 
+/// Limits and prices are read and written in one step, so a change made at the same time, by another
+/// screen or another part of Heron, is never put back.
 pub fn change(store: &Store, c: Change) -> Result<()> {
-    let mut limits = limits(store)?;
+    store.try_kv_update_all([LIMITS, PRICES], |[limits, prices]| {
+        let (limits, prices) = changed(c, parsed(limits)?, parsed(prices)?)?;
+        Ok([serde_json::to_string(&limits)?, serde_json::to_string(&prices)?])
+    })
+}
+
+fn changed(c: Change, mut limits: Limits, mut prices: BTreeMap<String, Price>) -> Result<(Limits, BTreeMap<String, Price>)> {
     if let Some(day) = c.day {
         limits.day = day.map(amount).transpose()?;
     }
@@ -390,7 +403,6 @@ pub fn change(store: &Store, c: Change) -> Result<()> {
             None => limits.bots.remove(&bot),
         };
     }
-    let mut prices = own_prices(store)?;
     for (model, p) in c.prices {
         let model = model.trim().to_string();
         match p {
@@ -399,7 +411,7 @@ pub fn change(store: &Store, c: Change) -> Result<()> {
             None => prices.remove(&model),
         };
     }
-    store.kv_set_many(&[(PRICES, &serde_json::to_string(&prices)?), (LIMITS, &serde_json::to_string(&limits)?)])
+    Ok((limits, prices))
 }
 
 /// The model `cfg` pays for by use, if it does.
@@ -508,6 +520,31 @@ mod tests {
 
     fn set(store: &Store, change_: serde_json::Value) {
         change(store, serde_json::from_value(change_).unwrap()).unwrap();
+    }
+
+    #[test]
+    fn changes_made_at_the_same_time_all_stay() {
+        let store = Store::in_memory().unwrap();
+        set(&store, serde_json::json!({"day": 0.0}));
+        let start = std::sync::Barrier::new(3);
+        std::thread::scope(|all| {
+            all.spawn(|| {
+                start.wait();
+                (0..200).for_each(|n| set(&store, serde_json::json!({"bots": {format!("a{n}"): 1.0}})));
+            });
+            all.spawn(|| {
+                start.wait();
+                (0..200).for_each(|n| set(&store, serde_json::json!({"prices": {format!("m{n}"): {"input": 1.0, "output": 2.0}}})));
+            });
+            all.spawn(|| {
+                start.wait();
+                (0..200).for_each(|n| set(&store, serde_json::json!({"month": n as f64})));
+            });
+        });
+        let kept = limits(&store).unwrap();
+        assert_eq!((kept.bots.len(), kept.month, kept.day), (200, Some(199.0), Some(0.0)));
+        assert_eq!(own_prices(&store).unwrap().len(), 200);
+        assert!(before(&store, "claude-opus-5-6").is_err_and(|e| is_stop(&e)), "a limit of zero still stops every call");
     }
 
     #[test]

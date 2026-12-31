@@ -27,6 +27,10 @@ pub const SOURCE: &str = "documents";
 /// The tool that reads on in a file.
 pub const READ_TOOL: &str = "read_my_file";
 
+/// Where the marks stand, kept in `heron.db`: a conversation outlives the index, which can be made
+/// again, and a mark in it must never come to name another file.
+const MARKS: &str = "files_marks";
+
 /// The most text one `read_my_file` call returns, in characters.
 const READ_CHARS: usize = 12_000;
 /// The most passages of one file in a search, while other files have something too.
@@ -72,16 +76,56 @@ pub fn search(store: &Store, cfg: &Config, session: &str, query: &str, limit: us
         if kept.is_empty() {
             return Ok(None);
         }
-        return Ok(Some(show(&mut index, session, &kept)?));
+        let mut out = show(store, &mut index, session, &kept)?;
+        let mut names: Vec<&str> = vec![];
+        for hit in &kept {
+            if !names.contains(&hit.name.as_str()) && index.is_in_part(&hit.path)? {
+                names.push(&hit.name);
+            }
+        }
+        for name in names {
+            out.push_str(&format!("\n---\n{} is too long to read whole. Heron knows only its first part.", cite::unmarked(name)));
+        }
+        return Ok(Some(out));
     }
 }
 
-fn show(index: &mut Index, session: &str, hits: &[index::Hit]) -> Result<String> {
+#[derive(Default, serde::Serialize, serde::Deserialize)]
+struct Marks {
+    /// The index the marks are in.
+    index: i64,
+    /// Marks from an earlier index go up to here.
+    after: i64,
+    last: i64,
+}
+
+/// Marks in this index start after the ones an earlier index gave out.
+fn marks_start(store: &Store, index: &Index) -> Result<i64> {
+    let made = index.made()?;
+    let saved: Option<Marks> = store.kv_read(MARKS)?.map(|raw| serde_json::from_str(&raw)).transpose()?;
+    Ok(saved.map_or(0, |m| if m.index == made { m.after } else { m.last }))
+}
+
+fn note_marks(store: &Store, index: &Index, after: i64) -> Result<()> {
+    let (made, last) = (index.made()?, index.last_mark()?.max(after));
+    let known: Marks = store.kv_read(MARKS)?.map(|raw| serde_json::from_str(&raw)).transpose()?.unwrap_or_default();
+    if known.index != made || known.last < last {
+        store.kv_update(MARKS, |raw| {
+            let old: Marks = raw.and_then(|raw| serde_json::from_str(&raw).ok()).unwrap_or_default();
+            serde_json::json!({"index": made, "after": after, "last": last.max(old.last)}).to_string()
+        })?;
+    }
+    Ok(())
+}
+
+fn show(store: &Store, index: &mut Index, session: &str, hits: &[index::Hit]) -> Result<String> {
     let mut out = vec![];
+    let after = marks_start(store, index)?;
     for hit in hits {
-        let mark = index.mark(session, hit)?;
+        let mark = index.mark(session, hit, after)?;
         out.push(format!("[f{mark}] {}\n{}", cite::unmarked(&hit.label()), cite::unmarked(&hit.text)));
     }
+    note_marks(store, index, after)?;
     Ok(out.join("\n---\n"))
 }
 
@@ -95,12 +139,27 @@ pub fn read(store: &Store, cfg: &Config, session: &str, file: &str, from: Option
     let (path, start) = match marked.map(|n| index.marked(session, n)).transpose()?.flatten() {
         Some(at) => (at.path, at.number),
         None => {
-            let mut names = index.files_named_if(asked, 20, |folder, path| sync::current_document(cfg, &index, folder, path).is_some())?;
+            let named = |part: &str| index.files_named_if(part, 20, |folder, path| sync::current_document(cfg, &index, folder, path).is_some());
+            let mut names = named(asked)?;
             match names.len() {
                 0 => bail!("{nothing}"),
                 1 => (names.remove(0).0, 0),
                 _ => {
-                    let list: Vec<String> = names.into_iter().map(|(_, name)| format!("- {}", cite::unmarked(&name))).collect();
+                    let mut list = vec![];
+                    for (path, name) in &names {
+                        let alone = !names.iter().any(|(other, same)| other != path && same.eq_ignore_ascii_case(name));
+                        // In two folders under the same name: as much of the path as names this one only.
+                        let path = path.replace('\\', "/");
+                        let mut label = name.as_str();
+                        while !alone && label.len() < path.len() {
+                            let up = path[..path.len() - label.len()].trim_end_matches('/');
+                            label = &path[up.rfind('/').map_or(0, |i| i + 1)..];
+                            if named(label)?.len() == 1 {
+                                break;
+                            }
+                        }
+                        list.push(format!("- {}", cite::unmarked(label)));
+                    }
                     return Ok(format!("Several files match. Give more of the name:\n{}", list.join("\n")));
                 }
             }
@@ -123,8 +182,8 @@ pub fn read(store: &Store, cfg: &Config, session: &str, file: &str, from: Option
         }
     }
     let end = start + fits;
-    let text = show(&mut index, session, &hits[..fits])?;
-    let rest = if end < total { format!("To read on, call `{READ_TOOL}` with the same file and from: {}.", end + 1) } else { "That is the end of the file.".into() };
+    let text = show(store, &mut index, session, &hits[..fits])?;
+    let rest = if end < total { format!("To read on, call `{READ_TOOL}` with the same file and from: {}.", end + 1) } else if index.is_in_part(&path)? { "That is the last part Heron has. The file goes on, but it is too long to read whole.".into() } else { "That is the end of the file.".into() };
     Ok(format!("Passages {}–{end} of {total}. {rest}\n\n{text}", start + 1))
 }
 

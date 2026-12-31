@@ -315,6 +315,8 @@ pub struct Known {
     pub site: Origin,
     pub username: Zeroizing<String>,
     password: Zeroizing<String>,
+    /// The seal itself. Every save makes a new one, so it tells whether the login was changed since.
+    pub seal: String,
 }
 
 impl Known {
@@ -336,7 +338,7 @@ pub fn known(cfg: &Config) -> Result<Vec<Known>> {
         .into_iter()
         .filter_map(|s| {
             let inside = s.open(&key).ok()?;
-            Some(Known { id: s.id, site: s.site, username: inside.username, password: inside.password })
+            Some(Known { id: s.id, site: s.site, username: inside.username, password: inside.password, seal: s.sealed })
         })
         .collect())
 }
@@ -364,6 +366,8 @@ pub fn available(cfg: &Config) -> bool {
 /// Another password for a saved login, for the site and username it was read for.
 pub struct NewPassword {
     pub id: LoginRef,
+    /// [`Known::seal`] of the login the owner was shown.
+    pub seal: String,
     pub site: Origin,
     pub username: Zeroizing<String>,
     pub password: Zeroizing<String>,
@@ -384,10 +388,15 @@ pub fn save_all(cfg: &Config, new: Vec<NewLogin>, passwords: Vec<NewPassword>) -
     }
     let mut taken: std::collections::HashSet<String> = Registry::load(&cfg.home)?.logins.iter().map(|e| e.id.as_str().to_string()).collect();
     let key = key_for(cfg, &file)?;
-    for NewPassword { id, site, username, password } in &passwords {
+    // Somebody may have added one of them while the owner was still choosing.
+    let saved: Vec<(&Origin, Zeroizing<String>)> = if new.is_empty() { vec![] } else { file.logins.iter().filter_map(|s| Some((&s.site, s.open(&key).ok()?.username))).collect() };
+    if let Some(double) = new.iter().find(|login| saved.iter().any(|(site, username)| **site == login.site && **username == *login.username)) {
+        bail!("A login for {} was added meanwhile. Import the file again.", double.site.host());
+    }
+    for NewPassword { id, seal, site, username, password } in &passwords {
         let entry = file.logins.iter_mut().find(|s| &s.id == id).ok_or_else(|| anyhow!("One of those logins was removed meanwhile. Import the file again."))?;
         let inside = entry.open(&key)?;
-        if entry.site != *site || *inside.username != **username {
+        if entry.sealed != *seal || entry.site != *site || *inside.username != **username {
             bail!("One of those logins was changed meanwhile. Import the file again.");
         }
         check_secret(&inside.username, password)?;

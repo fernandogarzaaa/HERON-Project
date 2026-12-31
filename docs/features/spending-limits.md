@@ -10,6 +10,9 @@ Settings › Usage in the Mac app, you see about what they cost and can limit it
 Amounts are US dollars. An empty box is no limit; 0 means nothing may be spent.
 Days and months are those of your computer's clock.
 
+Saving changes only the limits and prices you edited. Two changes made at the same
+time, for example a price in the browser and a limit on the Mac, are both kept.
+
 ## What happens at a limit
 
 - At 80% Heron says so once, in the conversation and in the Inbox.

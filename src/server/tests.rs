@@ -7929,6 +7929,26 @@ use super::voice::MAX_SPEAK_CHARS;
             assert_eq!(h.send("POST", "/page-watches", bad.clone()).await.status, 400, "{bad}");
         }
         assert_eq!(h.app.store.list_schedules().unwrap().len(), 1);
+        // The sign the owner typed with the amount counts, and one that says otherwise is not guessed at.
+        let ask = |amount: &str, currency: Value| json!({"url": url, "when": {"kind": "price_at_most", "amount": amount, "currency": currency}});
+        let made = h.json("POST", "/page-watches", ask("€50", json!(""))).await;
+        let list = h.json("GET", "/schedules", Value::Null).await;
+        assert_eq!(list.as_array().unwrap().iter().find(|r| r["id"] == made["id"]).unwrap()["trigger"], "When the price at api-shop.example is €50.00 or less");
+        assert_eq!(h.send("POST", "/page-watches", ask("€50", json!("$"))).await.status, 400);
+        assert_eq!(h.app.store.list_schedules().unwrap().len(), 2);
+    }
+
+    #[tokio::test]
+    async fn an_exported_log_head_still_matches_once_more_was_logged() {
+        let h = harness(scripted(vec![]), true, |_| {}).await;
+        h.app.store.audit("", "read_file", "", "allowed", "one");
+        let head = h.json("POST", "/audit/head", Value::Null).await;
+        assert_eq!(h.json("POST", "/audit/head/check", head.clone()).await, json!({"signature_ok": true, "matches_live": true, "newer_entries": 0}));
+        h.app.store.audit("", "read_file", "", "allowed", "two");
+        assert_eq!(h.json("POST", "/audit/head/check", head.clone()).await, json!({"signature_ok": true, "matches_live": true, "newer_entries": 1}));
+        let mut other = head.clone();
+        other["entries"] = json!(head["entries"].as_u64().unwrap() + 1);
+        assert_eq!(h.json("POST", "/audit/head/check", other).await["matches_live"], false);
     }
 
     #[tokio::test]

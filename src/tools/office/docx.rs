@@ -15,14 +15,18 @@ fn runs(spans: &[Span]) -> String {
         .iter()
         .map(|s| {
             let mut props = String::new();
+            // In the order the schema has them.
+            if s.code {
+                props.push_str("<w:rFonts w:ascii=\"Courier New\" w:hAnsi=\"Courier New\" w:cs=\"Courier New\"/>");
+            }
             if s.bold {
                 props.push_str("<w:b/>");
             }
             if s.italic {
                 props.push_str("<w:i/>");
             }
-            if s.code {
-                props.push_str("<w:rFonts w:ascii=\"Courier New\" w:hAnsi=\"Courier New\" w:cs=\"Courier New\"/>");
+            if s.strike {
+                props.push_str("<w:strike/>");
             }
             let props = if props.is_empty() { String::new() } else { format!("<w:rPr>{props}</w:rPr>") };
             format!("<w:r>{props}<w:t xml:space=\"preserve\">{}</w:t></w:r>", xml(&s.text))
@@ -184,6 +188,14 @@ mod tests {
     use super::*;
     use crate::tools::office::markdown::parse;
     use crate::tools::office::package::tests::{parts, well_formed};
+
+    #[test]
+    fn struck_text_stays_struck_and_code_keeps_its_tabs() {
+        let p = parts(&render(&parse("Pay ~~50~~ 40\n\n```\nif a:\n\tb\n```\n"), "x").unwrap());
+        let doc = &p["word/document.xml"];
+        assert!(doc.contains("<w:rPr><w:strike/></w:rPr><w:t xml:space=\"preserve\">50</w:t>"), "{doc}");
+        assert!(doc.contains(">    b</w:t>"), "{doc}");
+    }
 
     #[test]
     fn each_numbered_list_counts_for_itself() {

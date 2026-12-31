@@ -305,6 +305,12 @@ impl Draft {
         Ok(())
     }
 
+    /// Names exactly what the owner sees of the recording: its lines, steps and practice run. An answer
+    /// that names another one was given for something else.
+    pub fn revision(&self) -> Result<String> {
+        Ok(crate::util::sha256_hex(serde_json::to_string(self)?.as_bytes())[..32].to_string())
+    }
+
     /// Keep only these lines. The others are gone for good.
     pub fn keep(&mut self, keep: &BTreeSet<usize>) -> Result<()> {
         self.lines.retain(|l| keep.contains(&l.n));

@@ -94,6 +94,27 @@ pub fn write_agent(agents_dir: &Path, binary: &Path, log: &Path, home: &Path) ->
     Ok(path)
 }
 
+/// Write the plist and start it. When it does not start, the login item that was there before is put
+/// back and started, or none is left, so that a switch which says off is off.
+#[cfg(any(target_os = "macos", test))]
+fn install_agent(agents_dir: &Path, binary: &Path, log: &Path, home: &Path, start: &dyn Fn(&Path) -> Result<()>) -> Result<()> {
+    let path = plist_path(agents_dir);
+    let before = match std::fs::read(&path) {
+        Ok(body) => Some(body),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+        Err(e) => return Err(e).with_context(|| format!("reading {}", path.display())),
+    };
+    let Err(why) = write_agent(agents_dir, binary, log, home).and_then(|written| start(&written)) else { return Ok(()) };
+    let undone = match &before {
+        Some(body) => std::fs::write(&path, body).map_err(anyhow::Error::from).and_then(|()| start(&path)),
+        None => remove_agent(agents_dir).map(|_| ()),
+    };
+    match undone {
+        Ok(()) => Err(why),
+        Err(e) => Err(why.context(format!("The login item was left half changed ({e:#}). Turn it off and on again in Settings"))),
+    }
+}
+
 /// Remove the plist. True when a file was there.
 pub fn remove_agent(agents_dir: &Path) -> Result<bool> {
     let path = plist_path(agents_dir);
@@ -150,8 +171,7 @@ pub fn set_login_item(on: bool, log: &Path) -> Result<bool> {
         if on {
             let binary = std::env::current_exe().context("cannot find this Heron binary")?;
             let home = dirs::home_dir().context("no home directory")?;
-            let written = write_agent(&dir, &binary, log, &home)?;
-            bootstrap(&written)?;
+            install_agent(&dir, &binary, log, &home, &bootstrap)?;
             Ok(true)
         } else {
             let plist = plist_path(&dir);
@@ -249,6 +269,29 @@ mod tests {
         }
         assert!(remove_agent(written.parent().unwrap()).unwrap());
         assert!(!agent_installed(written.parent().unwrap()));
+    }
+
+    #[test]
+    fn a_login_item_that_does_not_start_leaves_what_was_there() {
+        let dir = tempfile::tempdir().unwrap();
+        let agents = dir.path().join("LaunchAgents");
+        let install = |binary: &str, start: &dyn Fn(&Path) -> Result<()>| install_agent(&agents, Path::new(binary), Path::new("/tmp/log"), dir.path(), start);
+        let refuse = |_: &Path| -> Result<()> { bail!("launchctl said no") };
+        assert!(install("/old/heron", &refuse).unwrap_err().to_string().contains("launchctl said no"));
+        assert!(!agent_installed(&agents), "nothing was there, so nothing is left");
+        install("/old/heron", &|_| Ok(())).unwrap();
+        let old = std::fs::read(plist_path(&agents)).unwrap();
+        // The new one does not start. The old one does.
+        let started = std::cell::RefCell::new(vec![]);
+        let only_old = |p: &Path| {
+            let is_old = std::fs::read(p).unwrap() == old;
+            started.borrow_mut().push(is_old);
+            if is_old { Ok(()) } else { bail!("launchctl said no") }
+        };
+        assert!(install("/new/heron", &only_old).is_err());
+        assert_eq!((std::fs::read(plist_path(&agents)).unwrap(), started.into_inner()), (old, vec![false, true]));
+        // Neither starts: the owner is told.
+        assert!(format!("{:#}", install("/new/heron", &refuse).unwrap_err()).contains("half changed"));
     }
 
     #[test]

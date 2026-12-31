@@ -230,12 +230,26 @@ fn store_key(cfg: &Config, account: &Account, key: &str) -> Result<()> {
     }
     let origin = origin(&account.base_url).context("the account has no address")?;
     let value = serde_json::to_string(&SavedKey { origin, key: key.into() })?;
-    let name = secret_name(&account.id);
+    put_secret(cfg, &account.id, &value)
+}
+
+fn put_secret(cfg: &Config, id: &str, value: &str) -> Result<()> {
+    let name = secret_name(id);
     if cfg.vault_available() {
-        cfg.store_vault_only_secret(&name, &value)
+        cfg.store_vault_only_secret(&name, value)
     } else {
-        cfg.store_secret(&name, &value)
+        cfg.store_secret(&name, value)
     }
+}
+
+/// Delete an account's key once the list without it is saved. When that fails, the list goes back to
+/// `old`, so the account is still there to try again.
+fn delete_key_or(cfg: &Config, store: &Store, id: &str, old: &[Account]) -> Result<()> {
+    let deleted = delete_key(cfg, id);
+    if deleted.is_err() {
+        save_all(store, old)?;
+    }
+    deleted
 }
 
 fn delete_key(cfg: &Config, id: &str) -> Result<()> {
@@ -302,23 +316,29 @@ pub fn update(cfg: &Config, store: &Store, id: &str, draft: &Draft) -> Result<Ac
     name_free(&accounts, &account.name, id)?;
     account.id = before.id.clone();
     let moved = origin(&before.base_url) != origin(&account.base_url);
-    account.has_key = match draft.key.as_deref().map(str::trim) {
-        Some(key) if !key.is_empty() => {
-            store_key(cfg, &account, key)?;
-            true
-        }
-        Some(_) => {
-            delete_key(cfg, id)?;
-            false
-        }
-        None if moved && before.has_key => {
-            delete_key(cfg, id)?;
-            false
-        }
-        None => before.has_key,
-    };
+    let key = draft.key.as_deref().map(str::trim);
+    let new_key = key.filter(|k| !k.is_empty());
+    let drop_key = new_key.is_none() && (key.is_some() || (moved && before.has_key));
+    account.has_key = new_key.is_some() || (before.has_key && !drop_key);
+    let old_list = accounts.clone();
     accounts[at] = account.clone();
-    save_all(store, &accounts)?;
+    if let Some(key) = new_key {
+        let old_key = cfg.secret(&secret_name(id));
+        store_key(cfg, &account, key)?;
+        if let Err(e) = save_all(store, &accounts) {
+            // The account stays as it was, and so does the key it is used with.
+            let _ = match old_key {
+                Some(old) => put_secret(cfg, id, &old),
+                None => delete_key(cfg, id),
+            };
+            return Err(e);
+        }
+    } else {
+        save_all(store, &accounts)?;
+        if drop_key {
+            delete_key_or(cfg, store, id, &old_list)?;
+        }
+    }
     Ok(account)
 }
 
@@ -331,11 +351,12 @@ pub fn remove(cfg: &Config, store: &Store, id: &str) -> Result<()> {
     if !users.is_empty() {
         bail!("in_use: {}", users.join(", "));
     }
+    let old_list = accounts.clone();
     let account = accounts.remove(at);
-    if account.has_key {
-        delete_key(cfg, id)?;
-    }
     save_all(store, &accounts)?;
+    if account.has_key {
+        delete_key_or(cfg, store, id, &old_list)?;
+    }
     clear_limit(store, id)?;
     if account.separate_login {
         let dir = login_dir(cfg, &account);
@@ -765,6 +786,24 @@ mod tests {
         let moved = update(&cfg, &store, &a.id, &Draft { base_url: "https://openrouter.ai/api/v1".into(), key: None, ..openai("") }).unwrap();
         assert!(!moved.has_key && blocker(&moved).is_some());
         assert_eq!(cfg.secret(&secret_name(&a.id)), None);
+    }
+
+    #[test]
+    fn a_change_that_cannot_be_saved_leaves_the_account_and_its_key() {
+        let (_d, cfg, store) = home();
+        let a = create(&cfg, &store, &openai("sk-one")).unwrap();
+        store.execute_batch_for_test("CREATE TEMP TRIGGER stuck BEFORE UPDATE ON kv WHEN new.k='model_accounts' BEGIN SELECT RAISE(ABORT, 'disk busy'); END;");
+        let elsewhere = Draft { base_url: "https://openrouter.ai/api/v1".into(), ..openai("sk-two") };
+        for (what, draft) in [("cleared", openai("")), ("moved", Draft { key: None, ..elsewhere.clone() }), ("moved with a key", elsewhere), ("another key", openai("sk-two"))] {
+            assert!(update(&cfg, &store, &a.id, &draft).is_err(), "{what}");
+            assert_eq!(list(&store).unwrap(), std::slice::from_ref(&a), "{what}");
+            assert_eq!(config_for(&cfg, &a, None).api_key().as_deref(), Some("sk-one"), "{what}");
+        }
+        assert!(remove(&cfg, &store, &a.id).is_err());
+        assert_eq!(config_for(&cfg, &a, None).api_key().as_deref(), Some("sk-one"));
+        store.execute_batch_for_test("DROP TRIGGER stuck;");
+        remove(&cfg, &store, &a.id).unwrap();
+        assert_eq!((list(&store).unwrap().len(), cfg.secret(&secret_name(&a.id))), (0, None));
     }
 
     #[test]
