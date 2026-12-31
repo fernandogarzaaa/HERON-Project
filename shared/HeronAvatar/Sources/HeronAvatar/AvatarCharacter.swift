@@ -50,6 +50,8 @@ public final class AvatarCharacter {
     /// Called when a look has been built and is on `node`.
     public var whenReady: (() -> Void)?
     public private(set) var isReady = false
+    /// Extra categories of lamps that light it.
+    private let lamps: Int
     /// Whose sound the mouth follows, and who hears the owner.
     public weak var voice: (any AvatarVoice)?
     /// Where whoever looks on is, as a turn from straight ahead. nil when nobody in particular does.
@@ -69,8 +71,9 @@ public final class AvatarCharacter {
     public convenience init(look: AgentLook, light: Bool = true, now: Bool = false) { self.init(look: look, light: light, film: true, now: now) }
 
     /// `model` is the one for this look, from somebody who has it already.
-    init(look: AgentLook, light: Bool, film: Bool, now: Bool, model: CharacterModel? = nil) {
+    init(look: AgentLook, light: Bool, film: Bool, now: Bool, model: CharacterModel? = nil, lamps: Int = 0) {
         self.look = look
+        self.lamps = lamps
         self.light = light
         self.film = film
         inner.simdScale = SIMD3(repeating: Self.tall)
@@ -106,6 +109,9 @@ public final class AvatarCharacter {
         }
         let again = self.model != nil
         guard let motion = CharacterMotion(model) else { return }
+        // SceneKit settles which lamps reach a shape when the shape enters the scene, so it goes in finished.
+        let holder = inner.parent
+        inner.removeFromParentNode()
         inner.childNodes.forEach { $0.removeFromParentNode() }
         self.model = model
         self.motion = motion
@@ -142,6 +148,8 @@ public final class AvatarCharacter {
             }
             bone.addChildNode(node)
         }
+        inner.enumerateHierarchy { node, _ in node.categoryBitMask |= lamps }
+        holder?.addChildNode(inner)
         grey = false
         isReady = true
         move(state.pose, seated: false, time: time, dt: 1, still: true)
