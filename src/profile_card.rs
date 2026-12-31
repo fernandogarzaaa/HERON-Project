@@ -7,6 +7,7 @@ use anyhow::Result;
 
 const KINDS: &[&str] = &["profile", "preference", "workflow"];
 const MAX_LINES: usize = 40;
+const ALL: usize = i64::MAX as usize;
 const EMPTY_CARD: &str = "No confirmed facts about you yet.";
 
 pub fn one_line(raw: &str) -> String {
@@ -57,14 +58,14 @@ pub fn save(store: &Store, was: &str, text: &str) -> Result<String> {
             .collect()
     };
     let (was, wanted) = (lines(was), lines(text));
-    for memory in &store.list_confirmed_memories(KINDS, 200)? {
+    for memory in &store.list_confirmed_memories(KINDS, ALL)? {
         let line = one_line(&memory.content);
         if was.contains(&line) && !wanted.contains(&line) {
             store.retire_memory(memory.id)?;
         }
     }
     let mut known: std::collections::HashSet<_> = was.into_iter().collect();
-    known.extend(store.list_confirmed_memories(KINDS, 200)?.iter().map(|m| one_line(&m.content)));
+    known.extend(store.list_confirmed_memories(KINDS, ALL)?.iter().map(|m| one_line(&m.content)));
     for line in &wanted {
         if known.insert(line.clone()) {
             store.insert_memory("profile", line, "profile-card", 0.8, "user", None, true, "")?;
@@ -76,6 +77,17 @@ pub fn save(store: &Store, was: &str, text: &str) -> Result<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_removed_line_goes_however_many_facts_there_are() {
+        let store = Store::in_memory().unwrap();
+        for n in 0..260 {
+            store.insert_memory("profile", &format!("Fact {n}"), "user", 0.5, "user", None, true, "").unwrap();
+        }
+        let last = store.list_confirmed_memories(KINDS, 300).unwrap().last().unwrap().content.clone();
+        save(&store, &last, "").unwrap();
+        assert!(!store.list_confirmed_memories(KINDS, 300).unwrap().iter().any(|m| m.content == last));
+    }
 
     #[test]
     fn saving_a_stale_card_only_adds_the_lines_this_editor_added() {

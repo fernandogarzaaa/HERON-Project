@@ -514,7 +514,7 @@ pub fn add(store: &Store, found: Vec<Found>) -> Result<()> {
             row.facts.drain(..extra);
         }
         let seen = |b: &Bill| b.facts.iter().map(|f| f.at).max().unwrap_or(0);
-        items.sort_by_key(|b| std::cmp::Reverse(seen(b)));
+        items.sort_by_key(|b| (!b.mine, std::cmp::Reverse(seen(b))));
         items.truncate(KEEP);
     })
 }

@@ -496,7 +496,7 @@ impl App {
             let title = match (theirs, due.len() - theirs) {
                 (1, 0) => "Someone owes you an answer".to_string(),
                 (n, 0) => format!("{n} people or promises to follow up"),
-                (0, 1) => "You promised something for today".into(),
+                (0, 1) => "One of your promises is due".into(),
                 (0, n) => format!("{n} of your promises are due"),
                 (a, b) => format!("{} follow-ups are due", a + b),
             };

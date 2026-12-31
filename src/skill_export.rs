@@ -324,14 +324,15 @@ fn card_from_summary(store: &Store, cfg: &Config, summary: &RunSummary) -> Resul
 }
 
 fn markdown_for(card: &SkillCard) -> String {
+    let line = |text: &str| text.replace(['\n', '\r'], " ");
     format!(
         "---\ndescription: {}\nwhen_to_use: {}\ntools: {}\ntags: {}\nsource_run_id: {}\neditable: true\n---\n# {}\n\n{}\n\n{}\n",
-        card.description.replace('\n', " "),
-        card.when_to_use.replace('\n', " "),
-        card.tools.join(", "),
-        card.tags.join(", "),
-        card.source_run_id,
-        card.title,
+        line(&card.description),
+        line(&card.when_to_use),
+        line(&card.tools.join(", ")),
+        line(&card.tags.join(", ")),
+        line(&card.source_run_id),
+        line(&card.title),
         card.when_to_use,
         card.prompt_body
     )
@@ -579,6 +580,19 @@ mod tests {
         crate::runs::identify(store, id, session).unwrap();
         crate::runs::note(store, id, session, "write_file", "notes.md").unwrap();
         crate::runs::finish(store, id, status).unwrap();
+    }
+
+    #[test]
+    fn a_line_break_in_a_field_adds_no_line_to_the_skill() {
+        let (_dir, cfg, store) = setup();
+        let sid = store.create_session("Plan the week", "user").unwrap();
+        finished_run(&store, "turn:ok", &sid, "done");
+        let mut card = save_run(&store, &cfg, "turn:ok").unwrap();
+        card.title = "Plan\nextra: 1".into();
+        card.tools = vec!["shell\nextra: 2".into()];
+        card.tags = vec!["week\r\nextra: 3".into()];
+        card.description = "Weekly\rextra: 4".into();
+        assert!(!markdown_for(&card).lines().any(|l| l.starts_with("extra")) && !markdown_for(&card).contains('\r'));
     }
 
     #[test]

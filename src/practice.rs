@@ -496,12 +496,14 @@ fn tidy(reply: &str, name: &str) -> String {
     let mut out = String::new();
     let mut closes = None;
     let speech = reply.trim().trim_start_matches(&format!("{name}:")).trim();
-    for c in speech.chars() {
+    for (at, c) in speech.char_indices() {
+        // A mark that nothing closes hides no words.
+        let closed_by = |end: char| speech[at + 1..].contains(end).then_some(end);
         match (closes, c) {
             (Some(end), c) if c == end => closes = None,
             (Some(_), _) => {}
-            (None, '*') => closes = Some('*'),
-            (None, '[') => closes = Some(']'),
+            (None, '*') => closes = closed_by('*'),
+            (None, '[') => closes = closed_by(']'),
             (None, c) => out.push(c),
         }
     }
@@ -659,6 +661,8 @@ mod tests {
         assert_eq!(tidy("Quill: *adjusts glasses* So, tell me\nmore. [pauses]", "Quill"), "So, tell me more.");
         assert_eq!(tidy("*Really?*", "Quill"), "Really?");
         assert_eq!(tidy("Quill: *Really?*", "Quill"), "Really?");
+        assert_eq!(tidy("That is 5 * 3, so go on.", "Quill"), "That is 5 3, so go on.");
+        assert_eq!(tidy("*nods* Tell me [more about it.", "Quill"), "Tell me more about it.");
         assert!(tidy("Quill: [pauses]", "Quill").is_empty());
         assert!(tidy("*adjusts glasses*", "Quill").is_empty());
         assert!(tidy("[pauses] *smiles*", "Quill").is_empty());

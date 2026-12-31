@@ -1700,7 +1700,7 @@ async fn run_with_generation(app: Arc<App>, api_base: String, token: String, sta
                 continue;
             }
             if let Some(Inbound { chat, text, forwarded, date }) = inbound(&u) {
-                let text_is_catchup = text.as_deref().is_some_and(|t| t.trim().eq_ignore_ascii_case("/catchup"));
+                let text_is_catchup = !forwarded && text.as_deref().is_some_and(|t| t.trim().eq_ignore_ascii_case("/catchup"));
                 if should_hold(reconnecting, catchup, date, now) && !text_is_catchup {
                     if paired_chat(&app) == Some(chat) {
                         if let Some(text) = text {
@@ -3324,6 +3324,9 @@ mod tests {
     async fn stale_updates_after_reconnect_wait_for_catchup() {
         use std::collections::VecDeque;
         let queue = Arc::new(Mutex::new(VecDeque::from([json!({
+            "update_id": 6,
+            "message": {"message_id": 6, "date": 1, "chat": {"id": 42, "type": "private"}, "from": {"id": 42}, "forward_date": 1, "text": "/catchup"}
+        }), json!({
             "update_id": 7,
             "message": {"message_id": 7, "date": 1, "chat": {"id": 42, "type": "private"}, "from": {"id": 42}, "text": "SECRET-NOTE"}
         })])));
@@ -3353,7 +3356,7 @@ mod tests {
         cfg.agent.auto_memory = false;
         cfg.agent.ambient_context = false;
         cfg.ensure_home().unwrap();
-        let llm = Arc::new(ScriptedLlm::new(vec![Message::assistant("Done.")]));
+        let llm = Arc::new(ScriptedLlm::new(vec![Message::assistant("Done."), Message::assistant("Done.")]));
         let app = Arc::new(App::assemble(cfg, dir.path().join("ws"), Store::open(&dir.path().join("home/heron.db")).unwrap(), llm.clone()).await.unwrap());
         crate::risk_notice::accept_current(&app.store).unwrap();
         let _ = pairing_epoch(&app);

@@ -87,6 +87,9 @@ async fn connect(app: Arc<App>) -> Result<()> {
 }
 
 /// The bot's access token, cached until shortly before it expires.
+/// The longest a token or a socket is kept, whatever the answer says.
+const A_DAY: u64 = 24 * 60 * 60;
+
 struct Tokens {
     client: reqwest::Client,
     login: String,
@@ -113,7 +116,7 @@ impl Tokens {
             let code: String = v["error"].as_str().unwrap_or("").chars().filter(|c| c.is_ascii_alphanumeric() || *c == '_').take(40).collect();
             bail!("Microsoft sign-in refused the bot (HTTP {}, {code})", status.as_u16());
         };
-        let secs = v["expires_in"].as_u64().unwrap_or(3600).saturating_sub(300).max(60);
+        let secs = v["expires_in"].as_u64().unwrap_or(3600).saturating_sub(300).clamp(60, A_DAY);
         *self.cached.lock().unwrap_or_else(|e| e.into_inner()) = Some((token.to_string(), std::time::Instant::now() + Duration::from_secs(secs)));
         Ok(token.to_string())
     }
@@ -291,7 +294,7 @@ async fn open_region(client: &reqwest::Client, tokens: &Tokens, endpoints: &Endp
         bail!("Teams offered a socket protocol Heron does not speak");
     }
     let (mut url, mut access) = (v["url"].as_str().ok_or_else(|| anyhow!("Teams gave no socket address"))?.to_string(), v["accessToken"].as_str().ok_or_else(|| anyhow!("Teams gave no socket token"))?.to_string());
-    let expires_in = v["expiresIn"].as_u64().unwrap_or(3600);
+    let expires_in = v["expiresIn"].as_u64().unwrap_or(3600).min(A_DAY);
     // SignalR negotiate, following at most two redirects.
     let mut negotiated = Value::Null;
     for _ in 0..3 {
@@ -626,6 +629,16 @@ mod tests {
         *fake.base.lock().unwrap() = base.clone();
         tokio::spawn(async move { axum::serve(api, router).await.unwrap() });
         base
+    }
+
+    #[tokio::test]
+    async fn a_sign_in_that_claims_to_last_forever_is_kept_for_a_day() {
+        let router = Router::new().route("/TENANT/oauth2/v2.0/token", post(|| async { Json(json!({"access_token": "BOT-TOKEN", "expires_in": u64::MAX})) }));
+        let api = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let login = format!("http://{}", api.local_addr().unwrap());
+        tokio::spawn(async move { axum::serve(api, router).await.unwrap() });
+        let tokens = Tokens { client: reqwest::Client::new(), login, tenant: "TENANT".into(), app_id: "APP".into(), secret: "S".into(), cached: Default::default() };
+        assert_eq!(tokens.get().await.unwrap(), "BOT-TOKEN");
     }
 
     #[test]

@@ -432,6 +432,7 @@ fn push_brief(out: &mut Vec<Notice>, store: &Store, agent: &AgentConfig, clock: 
         clock.day_end.saturating_sub(1),
         QUERY_LIMIT,
     );
+    let going: Vec<_> = events.iter().filter(|e| attendance(&e.body) != Attendance::Declined).collect();
     let mail = mail_between(
         store,
         clock.now.saturating_sub(DAY_SECS),
@@ -448,7 +449,7 @@ fn push_brief(out: &mut Vec<Notice>, store: &Store, agent: &AgentConfig, clock: 
     let mut lines = vec![
         format!("Open tasks: {}", tasks.len()),
         format!("Due today or overdue: {}", due.len()),
-        format!("Events today: {}", events.len()),
+        format!("Events today: {}", going.len()),
         mail_line,
         String::new(),
         "Calendar and task text is shown as data. Nothing was opened, joined, or sent.".into(),
@@ -465,7 +466,7 @@ fn push_brief(out: &mut Vec<Notice>, store: &Store, agent: &AgentConfig, clock: 
             quoted(&task.title, 120)
         ));
     }
-    for event in events.iter().take(LIST_CAP) {
+    for event in going.iter().take(LIST_CAP) {
         let when = first_clock(&event.body).unwrap_or_else(|| "scheduled".into());
         lines.push(format!("- {when} {}", quoted(&event.title, 120)));
     }
@@ -881,6 +882,17 @@ mod tests {
         assert!(store.kv_get("daemon:brief:2026-12-06").as_deref() == Some("1"));
         let again = due_notices(&store, &cfg, &clock(9 * 60), false);
         assert!(again.iter().all(|n| n.title != "Morning brief"));
+    }
+
+    #[test]
+    fn the_brief_leaves_out_events_the_owner_declined() {
+        let store = store();
+        let at = clock(8 * 60);
+        store.upsert_knowledge("calendar_local", "a", "Standup", "When: 09:00", at.now + 3600).unwrap();
+        store.upsert_knowledge("calendar_local", "b", "Offsite", "When: 10:00\nOrganizer: sam@example.com\nReply: declined", at.now + 7200).unwrap();
+        let notes = due_notices(&store, &enabled(), &at, false);
+        let brief = &notes.iter().find(|n| n.title == "Morning brief").unwrap().body;
+        assert!(brief.contains("Events today: 1") && brief.contains("Standup") && !brief.contains("Offsite"), "{brief}");
     }
 
     #[test]

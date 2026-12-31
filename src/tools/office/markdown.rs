@@ -54,6 +54,8 @@ pub fn parse(md: &str) -> Vec<Block> {
     let mut in_quote = 0u32;
     let mut heading: Option<u8> = None;
     let mut code: Option<String> = None;
+    // An open link: its address, and how much text there was before it.
+    let mut link: Option<(String, usize)> = None;
     let push = |text: &str, spans: &mut Vec<Span>, (bold, italic, strike): (u32, u32, u32), code: bool| {
         if text.is_empty() {
             return;
@@ -152,6 +154,14 @@ pub fn parse(md: &str) -> Vec<Block> {
             Event::End(TagEnd::Emphasis) => italic = italic.saturating_sub(1),
             Event::Start(Tag::Strikethrough) => strike += 1,
             Event::End(TagEnd::Strikethrough) => strike = strike.saturating_sub(1),
+            Event::Start(Tag::Link { dest_url, .. }) => link = Some((dest_url.to_string(), plain(&spans).len())),
+            Event::End(TagEnd::Link) => {
+                if let Some((to, from)) = link.take() {
+                    if !to.starts_with('#') && plain(&spans).get(from..) != Some(to.as_str()) {
+                        push(&format!(" ({to})"), &mut spans, (bold, italic, strike), false);
+                    }
+                }
+            }
             Event::Text(t) => match code.as_mut() {
                 Some(c) => c.push_str(&t),
                 None => push(&t, &mut spans, (bold, italic, strike), false),
@@ -232,6 +242,15 @@ mod tests {
         assert!(b.contains(&Block::Quote(vec![Span { text: "quoted".into(), ..Default::default() }])));
         assert!(b.contains(&Block::Code("fn x() {}".into())));
         assert_eq!(b.last(), Some(&Block::Rule));
+    }
+
+    #[test]
+    fn a_link_keeps_its_address() {
+        let text = |md: &str| plain(parse(md)[0].spans());
+        assert_eq!(text("See [the **plan**](https://example.com/plan) today."), "See the plan (https://example.com/plan) today.");
+        assert_eq!(text("<https://example.com>"), "https://example.com");
+        assert_eq!(text("[https://example.com](https://example.com)"), "https://example.com");
+        assert_eq!(text("[above](#top) and [notes](notes.md)"), "above and notes (notes.md)");
     }
 
     #[test]

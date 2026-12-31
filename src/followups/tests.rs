@@ -425,6 +425,20 @@ async fn an_own_promise_is_offered_once_and_starts_nothing() {
 }
 
 #[tokio::test]
+async fn one_late_promise_is_told_as_due() {
+    let r = rig(Provider::Google, &[]).await;
+    let store = &r.app.store;
+    save_settings(store, &Settings::default()).unwrap();
+    set_me(store, "c0", "Sam", true).unwrap();
+    let reply = json!({"promises": [{"what": "the price list", "quote": "I will send the price list", "due": null}]});
+    add(store, from_call(&reply, "c1", "Zoom", now_ts() - 5 * DAY, &[line("Sam", "I will send the price list.", false)], &my_names(store))).unwrap();
+    set_me(store, "c1", "Sam", true).unwrap();
+    r.tick().await;
+    let told: Vec<String> = store.inbox(false, 10).unwrap().into_iter().map(|m| m.title).collect();
+    assert_eq!(told, ["One of your promises is due"]);
+}
+
+#[tokio::test]
 async fn a_guess_that_it_was_the_owner_offers_nothing_before_the_yes() {
     let r = rig(Provider::Google, &[]).await;
     let store = &r.app.store;

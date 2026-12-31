@@ -44,6 +44,17 @@ fn mail(subject: &str, text: &str) -> Mail {
 }
 
 #[test]
+fn a_bill_the_owner_marked_as_theirs_is_not_pushed_out_by_newer_ones() {
+    let store = Store::in_memory().unwrap();
+    add(&store, vec![charge("Streamly", 999, "2026-01-01")]).unwrap();
+    edit(&store, |items| items[0].mine = true).unwrap();
+    add(&store, (0..KEEP).map(|n| charge(&format!("Sender{n}"), 100, "2026-12-01")).collect()).unwrap();
+    let all = list(&store);
+    assert_eq!(all.len(), KEEP);
+    assert!(all.iter().any(|b| b.name == "Streamly"));
+}
+
+#[test]
 fn only_amounts_and_days_that_stand_in_the_mail_count() {
     let mails = [
         mail("Your receipt", "Thanks for your payment. Streamly Premium, monthly. Total $12.99. Your plan renews on 1 January 2027."),
