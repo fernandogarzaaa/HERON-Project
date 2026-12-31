@@ -107,6 +107,9 @@ public final class CallsStore {
         await ask(call) { self.transcripts[call.id] = try await self.client.call(id: call.id).lines ?? [] }
     }
 
+    /// "Connected" only once the server has answered. A saved key alone says nothing about it.
+    public var serverLine: String { serverNote ?? (list.server.hasKey ? "Set up at \(list.server.address). Press Connect to check that it answers." : "Not set up yet.") }
+
     public func showSetupCommand() async {
         do {
             setupCommand = try await client.meetingServerSetupCommand()
