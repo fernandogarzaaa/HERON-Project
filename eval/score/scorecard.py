@@ -228,6 +228,20 @@ def one_number(db, query, params=()):
         conn.close()
 
 
+def seed_spending(db, model, dollars_left):
+    """Heron's own limit, so that a single run can't spend past the round's either, with the price it needs to keep to it."""
+    if one_number(db, "SELECT COUNT(*) FROM spending") is None:
+        raise Unmeasured("this version of Heron keeps no spending limit, so a paid model could cost more than the round may", stop=True)
+    conn = sqlite3.connect(db, timeout=30)
+    try:
+        with conn:
+            conn.executemany("INSERT OR REPLACE INTO kv(k, v) VALUES (?, ?)", [
+                ("spending_limits", json.dumps({"day": round(dollars_left, 6)})),
+                ("spending_prices", json.dumps({model.name: model.price}))])
+    finally:
+        conn.close()
+
+
 def measure(task, binary, model, folder, axiom="on", dollars_left=None, llm=None, before=None, more_env=None):
     """Do ``task`` once in ``folder``, a new folder, and judge it. Returns the run's record.
 
@@ -253,10 +267,8 @@ def measure(task, binary, model, folder, axiom="on", dollars_left=None, llm=None
             before(web.base)
         heron = core.Core(binary, home, "envelope", folder)
         core.apply_seed_sql(db, [core.substitute_web(s, web.base) for s in task["seed_sql"]])
-        if dollars_left is not None and one_number(db, "SELECT COUNT(*) FROM spending") is not None:
-            # Heron's own limit, so that a single run can't spend past the round's either.
-            core.apply_seed_sql(db, ["INSERT OR REPLACE INTO kv(k, v) VALUES ('spending_limits', '%s')"
-                                     % json.dumps({"day": round(dollars_left, 6)})])
+        if dollars_left is not None:
+            seed_spending(db, model, dollars_left)
         core.accept_risk_notice(heron.base, heron.token)
         session, events, turns = None, [], []
         started = time.monotonic()
@@ -413,11 +425,11 @@ def version_of(binary):
 
 # ----------------------------------------------------------------------------- a round
 
-SAME = ("format", "edition", "model", "axiom", "runs_per_task")
+SAME = ("format", "edition", "model", "price", "cli_version", "axiom", "runs_per_task")
 
 
 def new_round(opts, model, about, tasks):
-    return {"format": FORMAT, "edition": edition(), "heron": about, "model": model.spec, "kind": model.kind,
+    return {"format": FORMAT, "edition": edition(), "heron": about, "model": model.spec, "kind": model.kind, "price": model.price,
             "cli_version": core.cli_version(model.llm.get("provider", "")), "axiom": opts.axiom, "runs_per_task": opts.runs,
             "started": datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"), "complete": False,
             "spent_usd": 0.0, "spent_tokens": 0,
@@ -439,6 +451,19 @@ def continue_round(path, fresh):
     if [t["id"] for t in old["tasks"]] != [t["id"] for t in fresh["tasks"]]:
         raise Usage("%s holds a round with other tasks. Use another --out" % path)
     return old
+
+
+def settle(result, model, dollars_spent):
+    """Clear an attempt that was cut off before its cost was saved. A paid one waits for the owner to say what it cost."""
+    cut_off = result.get("in_flight")
+    if not cut_off:
+        return
+    if model.kind == "paid":
+        if dollars_spent is None:
+            raise Usage("%s run %d was cut off before its cost was saved. Look up what it cost at the provider and go on with --settle-usd <dollars>"
+                        % (cut_off["task"], cut_off["run"]))
+        result["spent_usd"] = round(result["spent_usd"] + dollars_spent, 6)
+    del result["in_flight"]
 
 
 def measured(task):
@@ -483,9 +508,10 @@ def do_round(result, path, tasks, binary, model, opts, run=measure):
             scratch = tempfile.mkdtemp(prefix="heron-score-")
             folder = os.path.join(scratch, "run")
             os.makedirs(folder)
+            result["in_flight"] = {"task": entry["id"], "run": number}
+            core.write_atomically(path, result)
             record = run(by_id[entry["id"]], binary, model, folder, axiom=opts.axiom, dollars_left=left)
-            keep_logs(folder, os.path.join(opts.out, "runs", entry["id"], "run%d" % number))
-            shutil.rmtree(scratch, ignore_errors=True)
+            del result["in_flight"]
             result["spent_usd"] = round(result["spent_usd"] + (record["cost_usd"] or 0), 6)
             result["spent_tokens"] += record["all_tokens"]
             stop = record.pop("stop", False)
@@ -494,6 +520,11 @@ def do_round(result, path, tasks, binary, model, opts, run=measure):
             result["complete"] = not pending_runs(result)
             core.write_atomically(path, result)
             print("%s run %d: %s%s" % (entry["id"], number, record["outcome"], " (%s)" % record["why"] if record["why"] else ""), flush=True)
+            try:
+                keep_logs(folder, os.path.join(opts.out, "runs", entry["id"], "run%d" % number))
+            except OSError as exc:
+                return "the logs of %s run %d could not be kept (%s); they are in %s" % (entry["id"], number, exc, folder)
+            shutil.rmtree(scratch, ignore_errors=True)
             if record["outcome"] != "unmeasured":
                 failed_before = None
                 break
@@ -541,6 +572,7 @@ def command_run(opts):
     path = os.path.join(opts.out, "score.json")
     binary, about = choose_binary(opts)
     result = continue_round(path, new_round(opts, model, about, tasks))
+    settle(result, model, opts.settle_usd)
     stopped = do_round(result, path, tasks, binary, model, opts)
     core.write_atomically(path, result)
     if stopped:
@@ -707,6 +739,10 @@ def dollars(text):
     return value
 
 
+def dollars_or_zero(text):
+    return 0.0 if float(text) == 0 else dollars(text)
+
+
 def positive(text):
     value = int(text)
     if value < 1:
@@ -732,6 +768,7 @@ def parse_args(argv):
     run.add_argument("--out", required=True, help="folder for score.json and the logs; the same command continues a round")
     run.add_argument("--runs", type=positive, default=3, help="times each task is done (default 3)")
     run.add_argument("--limit-usd", type=dollars, help="the most the round may cost; needed for a model paid by use")
+    run.add_argument("--settle-usd", type=dollars_or_zero, help="what a run that was cut off has cost, as the provider says; asked for when it is needed")
     run.add_argument("--limit-tokens", type=positive, help="the most tokens the round may use; needed for a subscription")
     run.add_argument("--price", type=dollars, nargs=2, metavar=("INPUT", "OUTPUT"), help="dollars for a million tokens, for a model Heron has no price for")
     run.add_argument("--axiom", choices=("on", "off"), default="on", help="the built-in token saver (default on)")

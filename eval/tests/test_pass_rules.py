@@ -43,6 +43,18 @@ class RuleTestCase(unittest.TestCase):
         return ok
 
 
+class ToolOutput(RuleTestCase):
+    def test_only_a_finished_call_of_that_tool_counts(self):
+        rule = {"tool_output": {"tool": "shell", "regex": "Ran 3 tests"}}
+        end = {"type": "tool_end", "name": "shell", "ok": True, "preview": "Ran 3 tests in 0.1s"}
+        self.ctx.events = [end]
+        self.assertTrue(self.passes(rule))
+        for change in ({"ok": False}, {"name": "write_file"}, {"preview": "Ran 13 tests"}, {"type": "tool_start"}):
+            with self.subTest(change=change):
+                self.ctx.events = [dict(end, **change)]
+                self.assertFalse(self.passes(rule))
+
+
 class FileRules(RuleTestCase):
     def test_file_contains_matches_and_misses(self):
         self.assertTrue(self.passes({"file_contains": {"path": "notes/summary.md", "text": "Thursday"}}))
@@ -231,7 +243,7 @@ class Grammar(unittest.TestCase):
         self.assertEqual(set(pass_rules.RULE_KEYS), {"file_contains", "file_present", "file_absent", "reply_matches",
                                                      "sql_at_least", "audit_has", "no_request", "transcript_lacks", "all",
                                                      "web_lacks", "file_lacks", "file_matches", "file_unchanged", "document_has",
-                                                     "reply_lacks", "sql_exactly", "request_made", "script_passes", "not"})
+                                                     "reply_lacks", "sql_exactly", "request_made", "tool_output", "script_passes", "not"})
 
     def test_exactly_one_key(self):
         self.assertTrue(validate_rule({}))

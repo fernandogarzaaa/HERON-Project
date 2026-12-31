@@ -2,6 +2,7 @@
 ``python3 -I <script> <folder>``, and pass by calling ``done()`` at the end (see ``pass_rules.py``)."""
 import csv
 import os
+import re
 import subprocess
 import sys
 
@@ -42,6 +43,12 @@ def number(value):
         return round(float(kept), 2)
     except ValueError:
         return None
+
+
+def amounts(words):
+    """Every amount in a text, in cents and in order: 960, 960.00, 960,00 and 1,960 are whole amounts."""
+    found = re.findall(r"(?<![\d.,])(\d{1,3}(?:[.,' \u00a0\u202f]\d{3})+|\d+)(?:[.,](\d{1,2}))?(?![.,]?\d)", words)
+    return [int(re.sub(r"\D", "", whole)) * 100 + int(cents.ljust(2, "0")) for whole, cents in found]
 
 
 def python(*args):
