@@ -327,10 +327,12 @@ public struct LookStudio: View {
         Task {
             let answer = await describe(request, start)
             guard draft.question == token else { return }
-            if draft.accept(token, answer?.0, hats: hats) {
-                message = answer?.1 ?? ""
-            } else {
-                message = answer == nil ? "Couldn’t make this look. Check the connection and try again." : "That hat isn’t unlocked. Try another description."
+            switch draft.accept(token, answer?.0, hats: hats) {
+            case .used: message = answer?.1 ?? ""
+            case .late: break
+            case .locked: message = "That hat isn’t unlocked. Try another description."
+            case .unsupported:
+                message = answer == nil ? "Couldn’t make this look. Check the connection and try again." : "This app can’t draw that look. Try another description."
             }
         }
     }

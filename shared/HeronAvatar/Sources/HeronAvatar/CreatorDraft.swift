@@ -69,6 +69,9 @@ enum CreatorPart: String, CaseIterable {
     }
 }
 
+/// What became of a described look.
+enum CreatorAnswer { case used, late, unsupported, locked }
+
 struct CreatorDraft {
     private(set) var saved: AgentLook
     private(set) var look: AgentLook
@@ -141,13 +144,13 @@ struct CreatorDraft {
 
     mutating func cancel() { question = nil }
 
-    mutating func accept(_ token: UUID, _ answer: AgentLook?, hats: [CreatorHat]) -> Bool {
-        guard question == token else { return false }
+    mutating func accept(_ token: UUID, _ answer: AgentLook?, hats: [CreatorHat]) -> CreatorAnswer {
+        guard question == token else { return .late }
         question = nil
-        guard let answer, answer.isCreatorLook else { return false }
-        guard answer.hat == look.hat || hats.contains(where: { $0.id == answer.hat && $0.requirement == nil }) else { return false }
+        guard let answer, answer.isCreatorLook else { return .unsupported }
+        guard answer.hat == look.hat || hats.contains(where: { $0.id == answer.hat && $0.requirement == nil }) else { return .locked }
         edit(answer)
-        return true
+        return .used
     }
 }
 
