@@ -92,7 +92,7 @@ struct VisitRetry: Codable, Equatable {
 extension LinkError {
     var isOffline: Bool {
         switch self {
-        case .unreachable, .relayFull: true
+        case .unreachable, .anotherComputer, .relayFull: true
         default: false
         }
     }

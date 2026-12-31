@@ -1349,9 +1349,9 @@ public final class PhoneModel {
                 pause()
             }
             throw CancellationError()
-        } catch LinkError.unreachable {
+        } catch let error as LinkError where error == .unreachable || error == .anotherComputer {
             if practice === room, isCurrent(link), !room.isConnecting { room.suspend() }
-            throw LinkError.unreachable
+            throw error
         }
     }
 

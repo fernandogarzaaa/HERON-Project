@@ -576,6 +576,33 @@ final class PhoneModelTests: XCTestCase {
         XCTAssertEqual(try Wire.decode(HeronEvent.self, Data(#"{"type":"artifact_changed","id":7}"#.utf8)).type, "artifact_changed")
     }
 
+    func testAnotherCertificateIsToldFromAComputerThatDoesNotAnswer() async throws {
+        final class Space: URLProtectionSpace, @unchecked Sendable {
+            var trust: SecTrust?
+            override var serverTrust: SecTrust? { trust }
+        }
+        final class Sender: NSObject, URLAuthenticationChallengeSender {
+            func use(_ credential: URLCredential, for challenge: URLAuthenticationChallenge) {}
+            func continueWithoutCredential(for challenge: URLAuthenticationChallenge) {}
+            func cancel(_ challenge: URLAuthenticationChallenge) {}
+        }
+        let shown = try XCTUnwrap(Data(base64Encoded: "MIIBbzCCARWgAwIBAgIUf2fkNA1Oyx1BC0hzmxEvxsC/PnkwCgYIKoZIzj0EAwIwDDEKMAgGA1UEAwwBaDAgFw0yNjEyMzExMTE2MDNaGA8yMTI2MTIwNzExMTYwM1owDDEKMAgGA1UEAwwBaDBZMBMGByqGSM49AgEGCCqGSM49AwEHA0IABDvS1QAfUFsyr+yqnpPW3p5mmOzreT+aKkH6XDFUvwuYhKnsJY0iKkQ+Os1PSxD4GEZKSUsDIZ8WBetVopUWFWujUzBRMB0GA1UdDgQWBBSkhiFmZbo6SGiPZXumq3Iw9RWeYzAfBgNVHSMEGDAWgBSkhiFmZbo6SGiPZXumq3Iw9RWeYzAPBgNVHRMBAf8EBTADAQH/MAoGCCqGSM49BAMCA0gAMEUCIAXc6mh1YNZn9Yfv3jUtg4Csp2h4ubHrYOfc5acEE311AiEAhtpD1YOUULkwumksi8G5dB6V7Qna18a5qKbesEcde0Y="))
+        let certificate = try XCTUnwrap(SecCertificateCreateWithData(nil, shown as CFData))
+        let space = Space(host: "one.local", port: 7879, protocol: "https", realm: nil, authenticationMethod: NSURLAuthenticationMethodServerTrust)
+        XCTAssertEqual(SecTrustCreateWithCertificates(certificate, SecPolicyCreateBasicX509(), &space.trust), errSecSuccess)
+        let challenge = URLAuthenticationChallenge(protectionSpace: space, proposedCredential: nil, previousFailureCount: 0, failureResponse: nil, error: nil, sender: Sender())
+        let pinned = SHA256.hash(data: shown).map { String(format: "%02X", $0) }.joined()
+        for (fingerprint, isAnother) in [(pinned, false), (String(repeating: "AB", count: 32), true)] {
+            let trust = PinnedTrust(fingerprint: fingerprint)
+            let session = URLSession(configuration: .ephemeral, delegate: trust, delegateQueue: nil)
+            defer { session.invalidateAndCancel() }
+            let (answer, _) = await trust.urlSession(session, didReceive: challenge)
+            XCTAssertEqual(answer, isAnother ? .cancelAuthenticationChallenge : .useCredential)
+            XCTAssertEqual(ComputerLink.silence(nil, session), isAnother ? .anotherComputer : .unreachable)
+            XCTAssertEqual(ComputerLink.isCancelled(URLError(.cancelled), session), !isAnother)
+        }
+    }
+
     func testConsentFromTheOldComputerLeavesTheNewAnswerInProgress() async throws {
         let link = DemoLink()
         let model = consentPhone(link)
