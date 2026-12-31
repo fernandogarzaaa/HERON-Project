@@ -1081,6 +1081,7 @@ final class PhoneModelTests: XCTestCase {
 
     func testBotsBroughtTogetherTalkInOneChatAndTheOneCalledAnswers() async throws {
         let model = await demo()
+        await until("the teams are read") { model.teams != nil }
         XCTAssertEqual(model.teams, [])
         let alone = await model.startTeam("Write the news", bots: ["willow"])
         XCTAssertNil(alone)

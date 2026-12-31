@@ -510,12 +510,13 @@ public final class SettingsStore {
         let memoryStamp = beginMemoryRead()
         let revision = latestUnrestricted.revision
         let speechRead = beginSpeechRead()
-        async let s = Self.read { [client] in try await client.state() }
-        async let st = Self.read { [client] in try await client.settings() }
-        async let p = Self.read { [client] in try await client.providers() }
-        async let g = Self.read { [client] in try await client.grants() }
-        async let u = Self.read { [client] in try await client.usage() }
-        let (newState, newSettings, newProviders, newGrants, newUsage) = await (s, st, p, g, u)
+        // Tasks, not `async let`: with these the Swift runtime of macOS 15 stops the app while it frees them.
+        let s = Task { [client] in try await client.state() }
+        let st = Task { [client] in try await client.settings() }
+        let p = Task { [client] in try await client.providers() }
+        let g = Task { [client] in try await client.grants() }
+        let u = Task { [client] in try await client.usage() }
+        let (newState, newSettings, newProviders, newGrants, newUsage) = await (s.result, st.result, p.result, g.result, u.result)
         // Each part that was read is shown, and the first one that wasn't says why.
         var problem: String?
         switch newState { case .success(let value): state = value; case .failure(let error): problem = problem ?? describe(error) }
@@ -537,10 +538,6 @@ public final class SettingsStore {
         // Its own request: a core that can't list "never" rules still lets the rest of Settings load.
         do { nevers = try await client.nevers(); neverError = nil } catch { neverError = describe(error) }
         await loadToolchain()
-    }
-
-    private nonisolated static func read<T: Sendable>(_ body: @Sendable () async throws -> T) async -> Result<T, any Error> {
-        do { return .success(try await body()) } catch { return .failure(error) }
     }
 
     // MARK: Token saver (Settings › Usage)

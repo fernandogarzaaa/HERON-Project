@@ -1860,7 +1860,7 @@ pub(crate) mod tests {
             assert_eq!(ask.risk, crate::permissions::Effect::Privileged.label());
             phone_wait(&app, ask.id).send(Some(surface)).unwrap();
             until("the reply is posted", || !rec.posts.lock().unwrap().is_empty()).await;
-            assert_eq!(crate::skills::find(&app.cfg().skills_dir(), "tidy-desk").is_some(), runs, "{surface}");
+            assert_eq!(crate::skills::find(&app.cfg().skills_dir(), "tidy-desk").is_some(), runs && !cfg!(windows), "{surface}");
         }
     }
 

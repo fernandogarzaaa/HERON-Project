@@ -114,5 +114,8 @@ async fn only_a_request_that_surely_cost_nothing_says_so() {
     }
     server.abort();
     let _ = server.await;
-    assert!(free("200").await, "no connection");
+    // Windows takes two seconds to say that nobody listens.
+    let client = reqwest::Client::builder().no_proxy().timeout(Duration::from_secs(30)).build().unwrap();
+    let request = client.post(format!("{at}/200")).build().unwrap();
+    assert!(send(&client, request).await.unwrap_err().is::<NotCharged>(), "no connection");
 }

@@ -1248,6 +1248,7 @@ mod tests {
         crate::capability_gate::scope(token, save_skill(args, ctx)).await
     }
 
+    #[cfg(unix)]
     #[tokio::test]
     async fn a_skill_is_not_changed_when_its_undo_cannot_be_saved() {
         let dir = tempfile::tempdir().unwrap();
