@@ -108,7 +108,8 @@ struct AsksView: View {
 
     var body: some View {
         let asks = model.glance?.asks ?? []
-        if asks.count == 1 { AskView(model: model, ask: asks[0]) } else {
+        // Another question starts anew, also when it takes the place of one that was sent to the phone.
+        if asks.count == 1 { AskView(model: model, ask: asks[0]).id("\(model.glance?.computer ?? "")|\(asks[0].id)") } else {
             List(asks) { ask in
                 NavigationLink { AskView(model: model, ask: ask) } label: { Text(ask.words).privacySensitive() }
             }
