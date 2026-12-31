@@ -669,7 +669,7 @@ pub fn limit_from_error(text: &str, now: chrono::DateTime<chrono::Local>) -> Opt
     });
     let lower = text.to_lowercase();
     let used_up = ["usage limit", "hit your limit", "limit reached", "quota exceeded", "exceeded your current quota", "insufficient_quota", "resource_exhausted", "out of credits", "weekly limit"].iter().any(|p| lower.contains(p));
-    let busy = ["429", "rate limit", "rate_limit", "too many requests"].iter().any(|p| lower.contains(p));
+    let busy = crate::provider_failover::status_in(text) == Some(429) || ["rate limit", "rate_limit", "too many requests"].iter().any(|p| lower.contains(p));
     if !used_up && !busy {
         return None;
     }
@@ -902,7 +902,7 @@ mod tests {
         assert_eq!(after("usage limit; try again in 2 days 1 hour"), Some(49 * 3600));
         assert_eq!(after("You exceeded your current quota, please check your plan"), Some(3600));
         assert_eq!(after("429 Too Many Requests from https://api.openai.com/v1"), Some(600));
-        for other in ["401 Unauthorized", "network error", "the model's reply was cut off before it finished"] {
+        for other in ["401 Unauthorized", "400 Bad Request: 14290 tokens in request 429", "invalid id a1429f", "network error", "the model's reply was cut off before it finished"] {
             assert_eq!(after(other), None, "{other}");
         }
     }

@@ -107,7 +107,7 @@ fn reason_for_status(status: u16) -> &'static str {
     }
 }
 
-fn status_in(error: &str) -> Option<u16> {
+pub(crate) fn status_in(error: &str) -> Option<u16> {
     let bytes = error.as_bytes();
     for i in 0..bytes.len().saturating_sub(2) {
         if bytes[i].is_ascii_digit() && bytes[i + 1].is_ascii_digit() && bytes[i + 2].is_ascii_digit() {
