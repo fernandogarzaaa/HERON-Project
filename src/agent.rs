@@ -1967,9 +1967,9 @@ impl Agent {
                 };
             }
             if name == DELEGATE {
-                let text = self.delegate(&args, ctx, &call.id, sink).await;
+                let (text, settled) = self.delegate(&args, ctx, &call.id, sink).await;
                 // A sub-agent may have read outside content; its summary is not known to be clean.
-                return Done { text, settled: Settled::Ran, outside: ctx.tainted.load(std::sync::atomic::Ordering::SeqCst) };
+                return Done { text, settled, outside: ctx.tainted.load(std::sync::atomic::Ordering::SeqCst) };
             }
             // Code mode: every call the program makes comes back through this function.
             if name == crate::code_mode::RUN_PROGRAM && self.cfg.agent.code_mode {
@@ -2254,6 +2254,8 @@ impl Agent {
             };
             // What a stored-credential call returned is not copied into the log, only that it ran.
             let recorded = if ok && matches!(risk, Effect::SensitiveRead | Effect::SensitiveWrite) { format!("[not recorded: {} characters]", text.chars().count()) } else { crate::util::clean_preview(&text, 300) };
+            // The model gets the command's own words; the log also says that it failed.
+            let recorded = if ok && !exit_ok { format!("Error: {recorded}") } else { recorded };
             self.audit(&ctx.session_id, name, &audit_args, credential_decision(risk, decision), &recorded, tainted);
             if ok {
                 if let Some(run) = current_run() {
@@ -2267,7 +2269,7 @@ impl Agent {
             // Redact the tool's own text, before present_tool_output shortens or clips it.
             let traced = if ok && matches!(risk, Effect::SensitiveRead | Effect::SensitiveWrite) { format!("[not recorded: {} characters]", raw.chars().count()) } else { raw.clone() };
             tool_span.finish(shown_ok, &traced, ctx.tainted.load(std::sync::atomic::Ordering::SeqCst));
-            Done { text, settled: if ok { Settled::Ran } else { Settled::Failed }, outside }
+            Done { text, settled: if shown_ok { Settled::Ran } else { Settled::Failed }, outside }
         })
     }
 
@@ -2285,12 +2287,12 @@ impl Agent {
         answer
     }
 
-    async fn delegate(&self, args: &Value, ctx: &ToolCtx, call_id: &str, sink: &EventSink) -> String {
+    async fn delegate(&self, args: &Value, ctx: &ToolCtx, call_id: &str, sink: &EventSink) -> (String, Settled) {
         if self.depth >= self.cfg.agent.max_delegate_depth {
-            return "Error: maximum delegation depth reached; do this task yourself.".into();
+            return ("Error: maximum delegation depth reached; do this task yourself.".into(), Settled::Failed);
         }
         let Some(task) = args.get("task").and_then(|t| t.as_str()).filter(|t| !t.trim().is_empty()) else {
-            return "Error: 'task' is required".into();
+            return ("Error: 'task' is required".into(), Settled::Failed);
         };
         sink(Event::ToolStart { id: call_id.into(), name: DELEGATE.into(), summary: preview(task, 160), risk: Effect::LocalRead });
         let mut child = self.clone();
@@ -2298,7 +2300,7 @@ impl Agent {
         if let Some(seat) = &self.seat {
             match seat.open() {
                 Ok(llm) => child.llm = llm,
-                Err(e) => return format!("Error: sub-agent failed: {e:#}"),
+                Err(e) => return (format!("Error: sub-agent failed: {e:#}"), Settled::Failed),
             }
         }
         // A sub-agent gets a smaller allowance than its parent, so delegation cannot multiply the work without bound.
@@ -2325,7 +2327,7 @@ impl Agent {
             Err(e) => (false, format!("Error: sub-agent failed: {e:#}")),
         };
         sink(Event::ToolEnd { id: call_id.into(), name: DELEGATE.into(), ok, preview: preview(&text, 200) });
-        text
+        (text, if ok { Settled::Ran } else { Settled::Failed })
     }
 
     /// What the model sees for a tool result. A script still receives the text directly, capped as
@@ -4088,6 +4090,9 @@ pub(crate) mod tests {
         assert!(!ends[1].1 && ends[1].2.contains("exit code 3"), "{ends:?}");
         // The model still gets the command's own output, unchanged.
         assert!(tool_results(&llm)[1].contains("broke") && !tool_results(&llm)[1].starts_with("Error:"));
+        // The activity log says that it failed, which is what the recap counts by.
+        let log: Vec<bool> = agent.store.audit_log(10).unwrap().iter().rev().filter(|a| a.tool == "shell").map(|a| a.result.starts_with("Error")).collect();
+        assert_eq!(log, [false, true]);
     }
 
     #[tokio::test]

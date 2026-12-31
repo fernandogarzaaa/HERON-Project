@@ -875,6 +875,15 @@ mod tests {
         assert!(matches!(r.agent.call_tool(&ctx, "read_broken", &json!({})).await, Err(crate::workflow::ToolError::Failed(m)) if m.contains("it broke")));
     }
 
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_program_can_catch_a_command_that_failed() {
+        let r = rig(vec![], Mode::Yolo, Arc::new(AllowAll), true);
+        let (text, settled) = typed(&r, RUN_PROGRAM, json!({"code": "try { shell(#{command: \"echo half; exit 3\"}); print(\"went on\"); } catch(e) { print(\"caught \" + e); }"})).await;
+        assert!(text.contains("caught") && text.contains("half") && text.contains("[exit code 3]") && !text.contains("went on"), "{text}");
+        assert_eq!(settled, Settled::Ran);
+    }
+
     #[tokio::test]
     async fn an_automation_step_that_is_refused_gets_the_refusal() {
         let policy = Policy::new(Mode::Auto, &[], &["count_item:*".to_string()]);

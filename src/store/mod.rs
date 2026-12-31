@@ -72,6 +72,7 @@ pub use knowledge::KnowledgeItem;
 pub(crate) use knowledge::LearningBatch;
 pub(crate) use memory::MemoryGuard;
 pub use suggestions::{Card, NewCard, Suggestion, SuggestionRule};
+pub(crate) use suggestions::SUGGESTION_WAITING;
 pub use audit::{AuditChain, AuditEntry, AuditRow, EgressEntry};
 pub use changes::{ChangeRow, PutBack, RowJson, RowTable};
 pub(crate) use changes::{ROW_CHANGED, ROW_GONE};

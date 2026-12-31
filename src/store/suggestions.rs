@@ -6,6 +6,9 @@ const MAX_DELETED_ID: &str = "proactive_suggestions_max_deleted_id";
 const NEXT_ID: &str = "1 + MAX((SELECT COALESCE(MAX(id), 0) FROM suggestions),
     (SELECT COALESCE(MAX(CAST(v AS INTEGER)), 0) FROM kv WHERE k IN (?, 'proactive_cards_announced')))";
 
+/// The status of self-started work with a step that waits for the owner's approval.
+pub(crate) const SUGGESTION_WAITING: &str = "waiting";
+
 /// Work Heron proposed on its own initiative.
 #[derive(Debug, Clone, Serialize)]
 pub struct Suggestion {
@@ -14,7 +17,7 @@ pub struct Suggestion {
     pub title: String,
     pub why: String,
     pub prompt: String,
-    /// new | prepared | done | failed | accepted | dismissed
+    /// new | prepared | waiting | done | failed | accepted | dismissed
     pub status: String,
     pub result: Option<String>,
     pub session_id: Option<String>,
@@ -89,7 +92,7 @@ impl Store {
         let db = self.read();
         let mut st = db.prepare(
             "SELECT id, ts, title, why, prompt, status, result, session_id FROM suggestions
-             WHERE kind='legacy' AND (?1=0 OR status IN ('new','prepared','done','failed')) ORDER BY id DESC LIMIT ?2",
+             WHERE kind='legacy' AND (?1=0 OR status IN ('new','prepared','waiting','done','failed')) ORDER BY id DESC LIMIT ?2",
         )?;
         let v = st
             .query_map(params![open_only as i64, limit as i64], |r| {
@@ -106,6 +109,23 @@ impl Store {
             params![id, status, result, session_id],
         )?;
         Ok(n > 0)
+    }
+
+
+    /// Self-started work whose last waiting step was answered is done when every step was carried
+    /// out. When one was declined or did not work, it says so.
+    pub(super) fn settle_waiting_suggestions(db: &Connection) -> Result<()> {
+        db.execute(
+            "UPDATE suggestions SET
+                 status=CASE WHEN EXISTS(SELECT 1 FROM approvals a WHERE a.session_id=suggestions.session_id)
+                              AND NOT EXISTS(SELECT 1 FROM approvals a WHERE a.session_id=suggestions.session_id AND a.status<>'approved') THEN 'done' ELSE 'failed' END,
+                 result=CASE WHEN EXISTS(SELECT 1 FROM approvals a WHERE a.session_id=suggestions.session_id)
+                              AND NOT EXISTS(SELECT 1 FROM approvals a WHERE a.session_id=suggestions.session_id AND a.status<>'approved') THEN result
+                             ELSE COALESCE(result || char(10) || char(10), '') || 'Not all of it was done: a step was declined or did not work.' END
+             WHERE status=?1 AND kind='legacy' AND NOT EXISTS(SELECT 1 FROM approvals a WHERE a.session_id=suggestions.session_id AND a.status IN ('new','running'))",
+            [SUGGESTION_WAITING],
+        )?;
+        Ok(())
     }
 
 

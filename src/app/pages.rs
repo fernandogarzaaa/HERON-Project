@@ -228,7 +228,7 @@ impl App {
         }
         if !tells_only(job) && matches!(may_run, Ok(true)) {
             match self.run_page_job(job, &news, attended).await {
-                Ok(RunStatus::Ok) => return,
+                Ok(RunStatus::Ok | RunStatus::Waiting) => return,
                 Err(_) => {
                     // A one-time watch is off by now and keeps what it saw.
                     news.push_str("\n\nThe waiting job could not be saved. Check the watch before trying again.");

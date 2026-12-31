@@ -2,6 +2,8 @@
 
 use super::*;
 
+const PENDING: &str = "SELECT id, ts, session_id, tool, args, summary, detail, risk, tainted, origin, status, result FROM approvals WHERE status='new'";
+
 /// Something Heron wanted to do while nobody was there to approve it, kept for the user to decide.
 #[derive(Debug, Clone, Serialize)]
 pub struct ParkedApproval {
@@ -42,7 +44,7 @@ impl Store {
         // that reads differently is another question. Compared after opening, because the stored
         // text is encrypted with a fresh nonce.
         let same = |row: &ParkedApproval| row.tool == tool && row.origin == origin && row.tainted == tainted && row.risk == risk && row.args == args && row.detail == detail;
-        for row in self.pending_approvals().unwrap_or_default().into_iter().filter(same) {
+        for row in self.approval_rows(&format!("{PENDING} AND tool=?1 AND origin=?2 ORDER BY id"), &[&tool, &origin]).unwrap_or_default().into_iter().filter(same) {
             if row.session_id == session_id || self.same_job(&row.session_id, session_id)? {
                 return Ok(row.id);
             }
@@ -57,7 +59,13 @@ impl Store {
 
 
     pub fn pending_approvals(&self) -> Result<Vec<ParkedApproval>> {
-        self.approval_rows("SELECT id, ts, session_id, tool, args, summary, detail, risk, tainted, origin, status, result FROM approvals WHERE status='new' ORDER BY id DESC LIMIT 50", &[])
+        self.approval_rows(&format!("{PENDING} ORDER BY id DESC LIMIT 50"), &[])
+    }
+
+
+    /// Whether something from this conversation still waits for the owner, however many others do.
+    pub(crate) fn waits_for_approval(&self, session_id: &str) -> Result<bool> {
+        Ok(self.read().query_row("SELECT EXISTS(SELECT 1 FROM approvals WHERE session_id=? AND status IN ('new','running'))", [session_id], |r| r.get(0))?)
     }
 
 
@@ -83,14 +91,20 @@ impl Store {
             "UPDATE approvals SET status='unknown', result='Heron stopped while doing this, so it is not known whether it finished. Check before asking for it again.' WHERE status='running'{}",
             if skip.is_empty() { String::new() } else { format!(" AND id NOT IN ({holes})") }
         );
-        Ok(self.db().execute(&sql, rusqlite::params_from_iter(skip))?)
+        let db = self.db();
+        let interrupted = db.execute(&sql, rusqlite::params_from_iter(skip))?;
+        Self::settle_waiting_suggestions(&db)?;
+        Ok(interrupted)
     }
 
 
     /// Dismiss a waiting request. Like [`Store::claim_approval`], exactly one caller wins and only
     /// while the request is still new: one that is running or already answered is left as it is.
     pub fn dismiss_approval(&self, id: i64) -> Result<bool> {
-        Ok(self.db().execute("UPDATE approvals SET status='dismissed' WHERE id=? AND status='new'", [id])? == 1)
+        let db = self.db();
+        let dismissed = db.execute("UPDATE approvals SET status='dismissed' WHERE id=? AND status='new'", [id])? == 1;
+        Self::settle_waiting_suggestions(&db)?;
+        Ok(dismissed)
     }
 
 
@@ -126,7 +140,8 @@ impl Store {
         // The action has already run or been refused: the status is always written. A result that
         // cannot be sealed is replaced by a note, never stored as plain text.
         let result = result.map(|text| self.seal_text(text).unwrap_or_else(|_| super::AUDIT_TEXT_NOT_SAVED.to_string()));
-        self.db().execute("UPDATE approvals SET status=?, result=? WHERE id=?", params![status, result, id])?;
-        Ok(())
+        let db = self.db();
+        db.execute("UPDATE approvals SET status=?, result=? WHERE id=?", params![status, result, id])?;
+        Self::settle_waiting_suggestions(&db)
     }
 }

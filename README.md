@@ -207,7 +207,7 @@ An automation is a job made of fixed steps. You normally get one by asking ("eve
 
 | Step | What it does |
 |---|---|
-| `tool` | Calls one of Heron's tools (files, commands, web, memory, tasks, connected apps), with optional `retry` |
+| `tool` | Calls one of Heron's tools (files, commands, web, memory, tasks, connected apps), with optional `retry`. A step that fails, or a command that ends with an error, stops the automation |
 | `ask` | One answer from the AI model, no tools |
 | `agent` | A full agent run, for a step that needs both judgment and tools |
 | `if` | Chooses between `then` and `else` steps |

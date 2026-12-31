@@ -1700,7 +1700,7 @@ impl App {
     }
 
     /// [`App::notify`] for a notice that is about nothing in particular, at its title's priority.
-    fn notify_other(&self, cfg: &Config, title: &str, body: &str) {
+    pub(crate) fn notify_other(&self, cfg: &Config, title: &str, body: &str) {
         self.notify(cfg, title, body, crate::brief::NoticeKind::Other, crate::alerts::priority_of(title));
     }
 
@@ -2104,7 +2104,7 @@ impl App {
     /// that is not done but kept in the "waiting for you" list. `event` describes what set off a trigger
     /// and is outside content, so a triggered job starts under the outside-content rule. `attended` is
     /// true only for "Run now": the user is there, so a subscription login is not held.
-    /// A refusal that is waiting for approval counts as done. `run` is the job's `job_runs` row,
+    /// A step that needs an approval nobody can give ends it as waiting. `run` is the job's `job_runs` row,
     /// when it has one; all of the job's work runs inside its run frame.
     async fn run_job(&self, job: &crate::store::Schedule, run: Option<i64>, event: Option<String>, attended: bool) -> RunStatus {
         let mut privacy = job.model_policy.max(crate::model_policy::ModelPolicy::schedule(&self.store, job.id));
@@ -2240,7 +2240,11 @@ impl App {
         let _ = self.store.record_schedule_run(job.id, &preview(&body, 500), tokens);
         let _ = self.store.add_inbox(&job.name, &body);
         self.notify_other(&self.cfg(), &job.name, &body);
-        if worked { RunStatus::Ok } else { RunStatus::Failed }
+        match worked {
+            true if self.store.waits_for_approval(&sid).unwrap_or(false) => RunStatus::Waiting,
+            true => RunStatus::Ok,
+            false => RunStatus::Failed,
+        }
     }
 
     /// Run a job whose work is a fixed list of steps. Steps run as plain code through the same permission
@@ -2310,12 +2314,16 @@ impl App {
             let _ = self.store.record_schedule_run(job.id, RISK_NOTICE_WAITING, tokens);
             return RunStatus::RiskNoticeNotAccepted;
         }
-        let _ = self.store.add_run(job.id, &record.status, tokens, &record_json(&record, &session_id));
         for (title, text) in &record.notices {
-            let title = title.clone().unwrap_or_else(|| job.name.clone());
-            let _ = self.store.add_inbox(&title, text);
-            self.notify_other(&cfg, &title, text);
+            let title = title.as_deref().unwrap_or(&job.name);
+            if let Err(e) = self.store.add_inbox(title, text) {
+                // Nobody was told, so the run did not do what it was for.
+                record.status = RunStatus::Failed.as_str().into();
+                record.error = Some(format!("a message for you could not be saved: {e:#}"));
+            }
+            self.notify_other(&cfg, title, text);
         }
+        let _ = self.store.add_run(job.id, &record.status, tokens, &record_json(&record, &session_id));
         let summary = match record.status.as_str() {
             "ok" | "stopped" => format!("Ran {} step{}.", record.steps.len(), if record.steps.len() == 1 { "" } else { "s" }),
             "waiting" => {
@@ -2333,7 +2341,8 @@ impl App {
         };
         let _ = self.store.record_schedule_run(job.id, &summary, tokens);
         match record.status.as_str() {
-            "ok" | "stopped" | "waiting" => RunStatus::Ok,
+            "ok" | "stopped" => RunStatus::Ok,
+            "waiting" => RunStatus::Waiting,
             _ if held => RunStatus::HeldSubscription,
             _ => RunStatus::Failed,
         }
@@ -2592,6 +2601,8 @@ impl App {
             Err(err) => return block(err.to_string()),
         };
         let limit = std::time::Duration::from_secs(self.cfg().agent.tool_timeout_secs.max(120));
+        let mut exit_ok = true;
+        let work = crate::tools::shell::track_exit(&parked.tool, crate::egress::with_approval(id, crate::capability_gate::invoke(capability, tool.call(&args, &ctx))), &mut exit_ok);
         let outcome = if risk.mutates() {
             if let Some(frame) = crate::agent::current_run() {
                 frame.before_mutating_call(&parked.session_id, &self.cfg()).await;
@@ -2610,7 +2621,7 @@ impl App {
                 workspace: folder.clone(),
                 label: None,
             };
-            match crate::journal::guarded(&self.store, &self.cfg().home, intent, limit, crate::egress::with_approval(id, crate::capability_gate::invoke(capability, tool.call(&args, &ctx)))).await {
+            match crate::journal::guarded(&self.store, &self.cfg().home, intent, limit, work).await {
                 crate::journal::Guarded::Ran(r) => r,
                 crate::journal::Guarded::NotRun(text) => {
                     self.store.resolve_approval(id, "failed", Some(&text))?;
@@ -2618,10 +2629,11 @@ impl App {
                 }
             }
         } else {
-            tokio::time::timeout(limit, crate::egress::with_approval(id, crate::capability_gate::invoke(capability, tool.call(&args, &ctx)))).await.unwrap_or_else(|_| Err(anyhow::anyhow!("it took too long and was stopped")))
+            tokio::time::timeout(limit, work).await.unwrap_or_else(|_| Err(anyhow::anyhow!("it took too long and was stopped")))
         };
         let (status, text) = match outcome {
-            Ok(t) => ("approved", crate::util::truncate_middle(&t, 4000)),
+            // A command that ran and ended with an error has not done what was approved.
+            Ok(t) => (if exit_ok { "approved" } else { "failed" }, crate::util::truncate_middle(&t, 4000)),
             Err(e) => ("failed", format!("{e:#}")),
         };
         self.store.audit_row(&crate::store::AuditRow { session_id: &parked.session_id, tool: &parked.tool, args: &crate::util::clean_preview(&parked.args, 600), decision: "approved-later", result: &crate::util::clean_preview(&text, 300), tainted: parked.tainted, ..Default::default() });
@@ -2957,7 +2969,7 @@ impl App {
             crate::ambient::describe(&seen),
             if knowledge.is_empty() { "(nothing yet)".into() } else { knowledge },
             tasks.iter().filter(|t| !t.outside).take(10).map(|t| format!("- {}{}", t.title, t.due.as_ref().map(|d| format!(" (due {d})")).unwrap_or_default())).collect::<Vec<_>>().join("\n"),
-            list(&["new", "prepared", "done", "accepted"]),
+            list(&["new", "prepared", "done", "accepted", crate::store::SUGGESTION_WAITING]),
             list(&["dismissed"]),
         );
         let req = crate::llm::ChatRequest { messages: vec![crate::llm::Message::user(prompt)], tools: vec![], model: Some(cfg.fast_model().to_string()), max_tokens: Some(700) };
@@ -3056,8 +3068,20 @@ impl App {
         self.spend_background(&used);
         match run {
             Ok((sid, text)) => {
-                let _ = self.store.update_suggestion(id, if takeover { "done" } else { "prepared" }, Some(&text), Some(&sid));
-                if takeover {
+                // The reply is only what the model says. What it left waiting has not happened.
+                let waits = self.store.waits_for_approval(&sid).unwrap_or(true);
+                let status = match takeover {
+                    true if waits => crate::store::SUGGESTION_WAITING,
+                    true => "done",
+                    false => "prepared",
+                };
+                let _ = self.store.update_suggestion(id, status, Some(&text), Some(&sid));
+                if takeover && waits {
+                    let title = format!("Waiting for your approval: {}", s.title);
+                    let body = format!("Heron needs your approval to finish this. Look under \"Waiting for you\". Until then it is not done. What Heron says about it:\n\n{text}");
+                    let _ = self.store.add_inbox(&title, &body);
+                    self.notify_other(&cfg, &title, &body);
+                } else if takeover {
                     let _ = self.store.add_inbox(&format!("Done for you: {}", s.title), &text);
                     self.notify_other(&cfg, &s.title, &text);
                 }
@@ -3464,6 +3488,8 @@ impl std::error::Error for Held {}
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RunStatus {
     Ok,
+    /// Something it wanted to do waits for the owner's approval.
+    Waiting,
     Failed,
     /// A step needed the model, and the provider is a subscription login unattended work may not use.
     HeldSubscription,
@@ -3475,6 +3501,7 @@ impl RunStatus {
     pub fn as_str(&self) -> &'static str {
         match self {
             RunStatus::Ok => "ok",
+            RunStatus::Waiting => "waiting",
             RunStatus::Failed => "failed",
             RunStatus::HeldSubscription => "held-subscription",
             RunStatus::RiskNoticeNotAccepted => "risk-notice-not-accepted",
@@ -4345,6 +4372,90 @@ mod tests {
         assert_eq!(notes.len(), 1, "{notes:?}");
         assert_eq!(notes[0].0, "broken job");
         assert!(notes[0].1.starts_with("This automation did not finish:"), "{notes:?}");
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn an_automation_stops_at_a_command_that_failed() {
+        let dir = tempfile::tempdir().unwrap();
+        let app = plain_app(dir.path(), vec![]).await;
+        let steps = |command: &str| json!([
+            {"id": "build", "do": "tool", "tool": "shell", "args": {"command": command}},
+            {"id": "todo", "do": "tool", "tool": "task_add", "args": {"title": "Report built"}},
+        ]).to_string();
+        let id = app.store.add_schedule("report", "", "automation", 1, "shell:*").unwrap();
+        app.store.set_schedule_workflow(id, &steps("echo half a report; exit 3")).unwrap();
+        app.run_now(id).await.unwrap();
+        let runs = app.store.list_runs(id, 5).unwrap();
+        assert_eq!(runs[0].1, "failed", "{}", runs[0].3);
+        assert!(runs[0].3.contains("half a report") && runs[0].3.contains("[exit code 3]"), "the output is kept: {}", runs[0].3);
+        assert!(app.store.list_tasks(Some("open")).unwrap().is_empty(), "nothing after the failed command runs");
+        // Text that only talks about a failure is not one.
+        app.store.set_schedule_workflow(id, &steps("echo 'Error: [exit code 3]'")).unwrap();
+        app.run_now(id).await.unwrap();
+        assert_eq!(app.store.list_runs(id, 5).unwrap()[0].1, "ok");
+        assert_eq!(app.store.list_tasks(Some("open")).unwrap().len(), 1);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_command_allowed_later_that_fails_is_not_recorded_as_done() {
+        let dir = tempfile::tempdir().unwrap();
+        let app = plain_app(dir.path(), vec![]).await;
+        let session = Session::create(&app.store, "job").unwrap();
+        let args = json!({"command": "echo tried; exit 4"});
+        let risk = app.tools.get("shell").unwrap().risk(&args, &app.agent(Arc::new(DenyAll)).tool_ctx(&session.id));
+        let id = app.store.park_approval(&session.id, "shell", &args.to_string(), "echo tried; exit 4", "", risk.label(), false, "a job").unwrap();
+        let said = app.run_parked(id).await.map_err(|e| format!("{e:#}"));
+        assert!(matches!(&said, Err(e) if e.contains("tried") && e.contains("[exit code 4]")), "{said:?}");
+        assert_eq!(app.store.get_approval(id).unwrap().status, "failed");
+    }
+
+    #[tokio::test]
+    async fn a_notice_that_cannot_be_kept_fails_the_automation() {
+        let dir = tempfile::tempdir().unwrap();
+        let app = plain_app(dir.path(), vec![]).await;
+        let id = app.store.add_schedule("tickets", "", "automation", 1, "").unwrap();
+        app.store.set_schedule_workflow(id, &json!([{"id": "tell", "do": "notify", "text": "Still sold out."}]).to_string()).unwrap();
+        app.store.execute_batch_for_test("ALTER TABLE inbox RENAME TO inbox_away");
+        app.run_now(id).await.unwrap();
+        app.store.execute_batch_for_test("ALTER TABLE inbox_away RENAME TO inbox");
+        assert_eq!(app.store.list_runs(id, 5).unwrap()[0].1, "failed");
+        let said = app.store.get_schedule(id).unwrap().last_result.unwrap();
+        assert!(said.contains("did not finish"), "{said}");
+    }
+
+    #[tokio::test]
+    async fn a_self_started_job_is_done_only_when_what_waited_was_done() {
+        let dir = tempfile::tempdir().unwrap();
+        let write = |path: &str| ScriptedLlm::tool_call("write_file", json!({"path": path, "content": "x"}));
+        let script = vec![write("a.md"), write("b.md"), Message::assistant("All written."), write("c.md"), Message::assistant("Written.")];
+        let app = plain_app(dir.path(), script).await;
+        let start = |title: &'static str| {
+            let app = &app;
+            async move {
+                let id = app.store.add_suggestion(title, "", "write the files").unwrap();
+                app.act_on_suggestion(id, true).await;
+                id
+            }
+        };
+        let status = |id: i64| app.store.get_suggestion(id).unwrap().status;
+        let both = start("Write both").await;
+        assert_eq!(status(both), "waiting");
+        assert!(app.store.list_suggestions(true, 5).unwrap().iter().any(|s| s.id == both), "it is still open");
+        let waiting = app.store.pending_approvals().unwrap();
+        assert_eq!(waiting.len(), 2);
+        app.run_parked(waiting[0].id).await.unwrap();
+        assert_eq!(status(both), "waiting", "one of the two still waits");
+        app.run_parked(waiting[1].id).await.unwrap();
+        assert_eq!(status(both), "done");
+
+        let declined = start("Write one").await;
+        assert_eq!(status(declined), "waiting");
+        assert!(app.store.dismiss_approval(app.store.pending_approvals().unwrap()[0].id).unwrap());
+        assert_eq!(status(declined), "failed");
+        assert!(!app.workspace.join("c.md").exists());
+        assert!(app.store.inbox(false, 20).unwrap().iter().all(|m| !m.title.starts_with("Done for you")));
     }
 
     #[tokio::test]
@@ -6296,7 +6407,7 @@ mod tests {
         let ids = app.proactive_tick().await.unwrap();
         assert_eq!(ids.len(), 1);
         let done = app.store.get_suggestion(ids[0]).unwrap();
-        assert_eq!(done.status, "done");
+        assert_eq!(done.status, "waiting");
         // The brief came from a model, so the session starts as if outside content were in it (M-6):
         // even the granted write waits for the user, and so does the ungranted command.
         assert!(!app.workspace.join("summary.md").exists(), "a write in a self-started session waits for the user");
@@ -6305,7 +6416,8 @@ mod tests {
         let tools: Vec<&str> = parked.iter().map(|a| a.tool.as_str()).collect();
         assert!(tools.contains(&"write_file") && tools.contains(&"shell"), "the steps wait for the user instead of being lost: {tools:?}");
         assert!(parked.iter().all(|a| a.tainted), "they are parked with the session's taint");
-        assert!(app.store.inbox(true, 5).unwrap()[0].title.starts_with("Done for you"));
+        let told = &app.store.inbox(true, 5).unwrap()[0];
+        assert!(told.title.starts_with("Waiting for your approval"), "{}: {}", told.title, told.body);
         // Approved later, the write happens in the suggestion's own conversation, so it can be
         // reviewed and undone there.
         let write = parked.iter().find(|a| a.tool == "write_file").unwrap();
@@ -6482,7 +6594,7 @@ mod tests {
         assert_ne!(before, after);
         assert!(!app.store.get_approval(after).unwrap().tainted);
         app.store.kv_set(&format!("tainted:{}", session.id), "1").unwrap();
-        let out = app.run_parked(after).await.unwrap();
+        let out = app.run_parked(after).await.unwrap_err().to_string();
         assert!(!out.contains("GRANTED-FOR-THIS-CONVERSATION"), "{out}");
         assert!(out.contains("[exit code"), "{out}");
     }
