@@ -9,8 +9,13 @@ struct AgentsView: View {
     @Environment(\.heronTheme) private var theme
     @State private var pendingArchive: NamedAgent?
     @State private var showsHeronsWork = false
-    /// Models to pick from for the provider chosen in the editor. Any other name can be typed.
-    @State private var offeredModels: [String] = []
+    /// The models of the provider chosen in the editor.
+    @State private var models: ModelMenuStore
+
+    init(model: AppModel) {
+        self.model = model
+        _models = State(initialValue: ModelMenuStore(client: model.teams.client))
+    }
 
     private var store: AgentsStore { model.agents }
     private var desktop: PermissionMode { model.state?.mode ?? .ask }
@@ -266,15 +271,7 @@ struct AgentsView: View {
                 .pickerStyle(.segmented)
                 .labelsHidden()
                 if store.draftOwnModel {
-                    HStack(spacing: Spacing.s2) {
-                        TextField("Model name, such as claude-haiku", text: Bindable(store).draftModel)
-                            .textFieldStyle(.roundedBorder)
-                            .accessibilityLabel("Model name")
-                        if !offeredModels.isEmpty {
-                            Menu("Choose") { ForEach(offeredModels, id: \.self) { name in Button(name) { store.draftModel = name } } }
-                                .fixedSize()
-                        }
-                    }
+                    ModelMenu(selection: Bindable(store).draftModel, store: models, question: model.teams.question(for: store.draftAccount))
                 }
                 Text(modelNote)
                     .font(HeronFont.callout).foregroundStyle(theme.ink2)
@@ -292,7 +289,6 @@ struct AgentsView: View {
         }
         .disabled(store.isSaving)
         .task(id: store.editingID) { if let id = store.editingID { await store.work.load(.agent(id)) } }
-        .task(id: store.draftAccount) { offeredModels = await model.teams.models(for: store.draftAccount) }
         .onChange(of: desktop) { _, mode in store.draftCeiling = store.draftCeiling.clamped(to: mode) }
         .heronCard()
     }

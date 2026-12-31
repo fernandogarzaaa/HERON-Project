@@ -611,6 +611,8 @@ public final class PreviewCoreClient: CoreClientProtocol, @unchecked Sendable {
         switch request {
         case .teams: return Data(#"{"teams":[]}"#.utf8)
         case .accounts: return Data(#"{"accounts":[],"presets":[],"clis":[]}"#.utf8)
+        case let .offeredModels(_, baseURL, _):
+            return Data((baseURL.contains("anthropic") ? #"{"models":["claude-opus-5-6","claude-sonnet-5-6"]}"# : #"{"models":["gpt-6.2-sol","gpt-5.5"]}"#).utf8)
         case .opinion(.all): return Data(#"{"opinions":[]}"#.utf8)
         default: throw CoreError.failed("The preview has no teams.")
         }

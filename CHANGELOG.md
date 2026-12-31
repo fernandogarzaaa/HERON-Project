@@ -2,6 +2,7 @@
 
 ## 0.4.2 — 2027-01-01
 
+- Choose a model from a menu of the ones your API key offers, in Settings, for a new account and for each bot. A button gets the latest list, also on iPhone. You can still type a name.
 - All eleven [characters](docs/features/avatars.md) are new sculptures in felt, knitwear and painted metal, in the office, on the lake, on calls, on visits and in the look editor. The colours, clothes, hats and glasses you chose stay. Maple in the Practice Room has finer fur and knitwear.
 - On iPhone, a call goes straight to whoever you call and shows their face higher up. On Apple Watch the character is no longer behind the button. Names on the lake wait until the characters are there.
 - In video calls and visits, the character's face stays in view, also while you type or pick a trip or a treat. What was said in a call wraps instead of being cut.

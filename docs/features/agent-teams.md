@@ -21,6 +21,13 @@ A model account is a provider, a model, and a way to pay for it:
   another provider is not sent. If Heron had no model yet, it uses this one from
   then on (`POST /api/accounts/key`).
 
+Wherever you choose a model, the menu lists what your key or account offers, the
+newest first when the provider gives dates. The button beside it asks for the list
+again. Models that only make pictures or sound are left out. You can type any other
+name, also when the list can't be read (`POST /api/accounts/models`). The key goes
+only to the provider it belongs to. A subscription can't list its models, so Heron
+offers the names it knows.
+
 API keys are paid for by use. You can [limit what they may cost](spending-limits.md),
 for each bot and in total.
 
