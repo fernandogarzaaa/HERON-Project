@@ -144,6 +144,8 @@ struct MacPersonaView: View {
 struct MacGeneralView: View {
     let model: PhoneModel
     @State private var expiryDays = 0
+    /// A time that deletes more than now, until the owner says yes.
+    @State private var expiryAsk: Int?
     @State private var readAloud = false
     @State private var autoMemory = true
     @State private var loaded = false
@@ -169,11 +171,26 @@ struct MacGeneralView: View {
                         ForEach(Self.expiryChoices, id: \.days) { choice in
                             Text(choice.label).tag(choice.days)
                         }
+                        if !Self.expiryChoices.contains(where: { $0.days == expiryDays }) {
+                            Text("After \(expiryDays) days").tag(expiryDays)
+                        }
                     }
                     .disabled(isSaving || model.status != .awake)
                     .onChange(of: expiryDays) { _, days in
-                        guard loaded, model.computerSettings?.general.conversationsExpireAfterDays != days else { return }
-                        Task { await update(ComputerSettingsPatch(conversationsExpireAfterDays: days)) }
+                        guard loaded, let general = model.computerSettings?.general, general.conversationsExpireAfterDays != days else { return }
+                        if general.deletesMore(after: days) { expiryAsk = days } else {
+                            Task { await update(ComputerSettingsPatch(conversationsExpireAfterDays: days)) }
+                        }
+                    }
+                    .confirmationDialog("Delete conversations older than \(expiryAsk ?? 0) days?",
+                                        isPresented: Binding(get: { expiryAsk != nil }, set: { if !$0 { expiryAsk = nil; sync() } }),
+                                        titleVisibility: .visible, presenting: expiryAsk) { days in
+                        Button("Delete after \(days) days", role: .destructive) {
+                            Task { await update(ComputerSettingsPatch(conversationsExpireAfterDays: days)) }
+                        }
+                        Button("Cancel", role: .cancel) {}
+                    } message: { days in
+                        Text("Within a day, Heron deletes the conversations on your Mac you have not touched for \(days) days. You can't get them back. Pinned conversations and ones still replying are kept.")
                     }
                 } header: { Text("Conversations") } footer: {
                     Text("Heron deletes conversations you have not touched for that long, once a day. Pinned conversations and ones still replying are kept.")
@@ -206,6 +223,7 @@ struct MacGeneralView: View {
         .navigationBarTitleDisplayMode(.inline)
         .task(id: model.chosen) {
             loaded = false
+            expiryAsk = nil
             await model.loadComputerSettings()
             if model.computerSettingsProblem == nil { sync() }
         }
