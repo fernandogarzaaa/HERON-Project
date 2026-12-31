@@ -527,13 +527,19 @@ public final class AgentLinkStore {
 
     /// What is shown in place of a spoken alert. Never what was to be said: that may name a meeting or a sender, for the owner
     /// alone, and a notification stays on a screen that others may see.
-    public static func quietLine(kind: String) -> String? {
+    public static func quietLine(kind: String, text: String) -> String? {
         switch kind {
         case "brief": "Your brief is on screen."
-        case "meeting": "Your meeting starts in 5 minutes."
+        case "meeting": meetingLine(text)
         case "urgent": "You have an urgent email."
         default: nil
         }
+    }
+
+    /// Only the time is taken from what was to be said. The meeting's name follows it.
+    private static func meetingLine(_ text: String) -> String {
+        let time = #"^Your meeting starts in (less than a minute|1 minute|[0-9]{1,3} minutes)\."#
+        return text.range(of: time, options: .regularExpression).map { String(text[$0]) } ?? "Your meeting starts soon."
     }
 
     /// The event stream restarted its numbering.

@@ -175,6 +175,14 @@ final class StepAsideTests: XCTestCase {
         XCTAssertEqual(poster.bodies.count, 2)
     }
 
+    func test_theMeetingNoticeSaysTheMinutesLeftAndNothingElse() {
+        let line = { AgentLinkStore.quietLine(kind: "meeting", text: $0) }
+        XCTAssertEqual(line("Your meeting starts in 3 minutes. It is Layoffs."), "Your meeting starts in 3 minutes.")
+        XCTAssertEqual(line("Your meeting starts in 1 minute."), "Your meeting starts in 1 minute.")
+        XCTAssertEqual(line("Your meeting starts in less than a minute. It is Layoffs."), "Your meeting starts in less than a minute.")
+        XCTAssertEqual(line("Layoffs starts in 3 minutes."), "Your meeting starts soon.")
+    }
+
     func test_aVideoIsNotTakenForAFollowUp() async {
         let preview = client()
         let rig = LinkRig(preview: preview, now: now)
