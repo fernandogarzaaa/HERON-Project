@@ -963,6 +963,7 @@ args = { url = "[[url]]" }
         let app = app_in(dir.path()).await;
         let r = Recipe::parse(bundled("topic-digest").unwrap()).unwrap();
         let filled = r.fill(&values(&[("topic", "Rust async runtimes")]), &app.tools.names()).unwrap();
+        assert!(r.description.ends_with("adds a task to read that summary."), "the task names no link: {}", r.description);
         let todo = needs(&app, &filled.workflow).into_iter().find(|n| n.step == "todo").unwrap();
         assert!(!todo.waits, "{todo:?}");
         // The policy an imported recipe's run gets (`App::job_work`, no grants), after `web_search`.
