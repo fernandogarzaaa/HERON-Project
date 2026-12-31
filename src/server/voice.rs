@@ -368,7 +368,7 @@ pub(super) async fn take_utterance(st: Arc<super::ServerState>, body: Value, tur
     let attachments = body.get("attachments").and_then(Value::as_array).filter(|_| input.source == crate::link::Source::Talk);
     let shared = crate::senses::parse(attachments.map_or(&[], Vec::as_slice)).map_err(|e| super::bad(&e))?;
     let team = input.session_id.as_deref().filter(|id| input.source == crate::link::Source::Talk && crate::team::is_team(&st.app.store, id)).is_some();
-    let input = if team { input } else { st.app.link.direct(&st.app.store, &st.app.cfg().agent, input).map_err(utterance_error)? };
+    let input = if team { input } else { st.app.link.direct(&st.app.store, &st.app.cfg().agent, &st.app.played, input).map_err(utterance_error)? };
     let screened = crate::link::screen_utterance(&st.app.store, &st.app.cfg().agent, &st.app.played, &input).map_err(utterance_error)?;
     let input = match screened {
         // Only quieter, so no verdict and no risk notice stand in front of it.
