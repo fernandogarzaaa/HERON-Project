@@ -75,6 +75,10 @@ fn escape(text: &str) -> String {
     text.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;")
 }
 
+fn unescape(text: &str) -> String {
+    text.replace("&lt;", "<").replace("&gt;", ">").replace("&amp;", "&")
+}
+
 #[async_trait]
 impl Transport for Slack {
     async fn post(&self, chat_id: &str, thread_id: Option<&str>, text: &str) -> Delivery {
@@ -144,7 +148,7 @@ fn heard_from(payload: &Value, team: &str, bot_user: &str) -> Option<Heard> {
         message_id: format!("{channel}:{ts}"),
         // A mention in a channel starts a thread on it; a DM is answered in the DM.
         thread_id: if direct { thread } else { thread.or(Some(ts)) },
-        text: text.trim().to_string(),
+        text: unescape(text.trim()),
         direct,
         mentioned,
         from_bot,
@@ -335,6 +339,12 @@ mod tests {
         assert_eq!(heard_from(&p, "T1", "UHERON").unwrap().text, "fix this:\n```\nif a:\n    b()\n\nc()\n```\nand ask <@U7>");
         let p = json!({"team_id": "T1", "event": {"type": "app_mention", "user": "U2", "channel": "C1", "text": "hey <@UHERON> status?", "ts": "5.5"}});
         assert_eq!(heard_from(&p, "T1", "UHERON").unwrap().text, "hey status?");
+    }
+
+    #[test]
+    fn a_message_is_read_as_it_was_typed() {
+        let p = json!({"team_id": "T1", "event": {"type": "app_mention", "user": "U2", "channel": "C1", "text": "<@UHERON> is a &lt; b &amp;&amp; b &gt; c? write &amp;lt; and &lt;@UHERON&gt;", "ts": "5.5"}});
+        assert_eq!(heard_from(&p, "T1", "UHERON").unwrap().text, "is a < b && b > c? write &lt; and <@UHERON>");
     }
 
     #[test]
