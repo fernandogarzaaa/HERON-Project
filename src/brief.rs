@@ -172,7 +172,7 @@ pub fn spoken_brief(store: &Store, agent: &AgentConfig, clock: &Clock) -> Option
     }
     let tasks = store.list_tasks(Some("open")).unwrap_or_default();
     let due = tasks.iter().filter(|t| due_by(t.due.as_deref(), &clock.day)).count();
-    let events = attended(store, clock.day_start, clock.day_end.saturating_sub(1)).len();
+    let events = crate::sources::on_today(store, clock).iter().filter(|e| attendance(&e.body) != Attendance::Declined).count();
     let plural = |n: usize, one: &str| if n == 1 { format!("1 {one}") } else { format!("{n} {one}s") };
     Some(Alert {
         kind: Kind::Brief,
@@ -432,7 +432,8 @@ fn push_brief(out: &mut Vec<Notice>, store: &Store, agent: &AgentConfig, clock: 
         clock.day_end.saturating_sub(1),
         QUERY_LIMIT,
     );
-    let going: Vec<_> = events.iter().filter(|e| attendance(&e.body) != Attendance::Declined).collect();
+    let today = crate::sources::on_today(store, clock);
+    let going: Vec<_> = today.iter().filter(|e| attendance(&e.body) != Attendance::Declined).collect();
     let mail = mail_between(
         store,
         clock.now.saturating_sub(DAY_SECS),
@@ -467,7 +468,7 @@ fn push_brief(out: &mut Vec<Notice>, store: &Store, agent: &AgentConfig, clock: 
         ));
     }
     for event in going.iter().take(LIST_CAP) {
-        let when = first_clock(&event.body).unwrap_or_else(|| "scheduled".into());
+        let when = if event.ts < clock.day_start { "still on".into() } else { first_clock(&event.body).unwrap_or_else(|| "scheduled".into()) };
         lines.push(format!("- {when} {}", quoted(&event.title, 120)));
     }
     if tell(out, store, &key, Notice { title: "Morning brief".into(), body: lines.join("\n"), kind: NoticeKind::Brief }) {
@@ -613,6 +614,10 @@ fn explicit_end(line: &str, start: i64) -> Option<i64> {
     // Without a range, a second time is no end but the offset in "2026-12-06T09:00:00+02:00".
     if !line.contains('–') {
         return None;
+    }
+    let long = line.split_once('–').and_then(|(_, end)| chrono::NaiveDateTime::parse_from_str(end.trim(), crate::sources::LONG_END).ok());
+    if let Some(end) = long.and_then(|end| Local.from_local_datetime(&end).earliest()) {
+        return Some(end.timestamp());
     }
     let times = clock_times(line);
     if times.len() < 2 {
@@ -894,9 +899,11 @@ mod tests {
         let at = clock(8 * 60);
         store.upsert_knowledge("calendar_local", "a", "Standup", "When: 09:00", at.now + 3600).unwrap();
         store.upsert_knowledge("calendar_local", "b", "Offsite", "When: 10:00\nOrganizer: sam@example.com\nReply: declined", at.now + 7200).unwrap();
+        let until = Local.timestamp_opt(at.now + 40 * 3600, 0).unwrap().format(crate::sources::LONG_END);
+        store.upsert_knowledge("calendar_local", "c", "Festival", &format!("When: Friday 2027-01-01 18:00–{until}"), at.now - 30 * 3600).unwrap();
         let notes = due_notices(&store, &enabled(), &at, false);
         let brief = &notes.iter().find(|n| n.title == "Morning brief").unwrap().body;
-        assert!(brief.contains("Events today: 1") && brief.contains("Standup") && !brief.contains("Offsite"), "{brief}");
+        assert!(brief.contains("Events today: 2") && brief.contains("still on") && brief.contains("Festival") && brief.contains("Standup") && !brief.contains("Offsite"), "{brief}");
     }
 
     #[test]

@@ -2495,9 +2495,11 @@ function modelMenu(input, ask, add) {
   const take = () => { if (!pick.value) return; const typed = input.value.trim().replace(/,$/, ''); input.value = add && typed ? `${typed}, ${pick.value}` : pick.value; if (add) pick.value = ''; input.dispatchEvent(new Event('input', { bubbles: true })); };
   again.onclick = e => { e.preventDefault(); load(); };
   // Arrow keys on a closed drop-down pass over each name. A field for one name follows them; one for several waits.
-  pick.onpointerdown = () => { keyed = false; }; pick.onkeydown = e => { keyed = true; if (add && e.key === 'Enter' && pick.value) { e.preventDefault(); take(); } };
+  // Passing over it with Tab asks for nothing: only opening it or moving through it does.
+  const look = () => { if (!state) load(); };
+  pick.onpointerdown = () => { keyed = false; look(); }; pick.onclick = look; pick.onkeydown = e => { keyed = true; if (['ArrowUp', 'ArrowDown', ' ', 'Enter'].includes(e.key)) look(); if (add && e.key === 'Enter' && pick.value) { e.preventDefault(); take(); } };
   pick.onchange = () => { if (!add || !keyed) take(); }; pick.onblur = () => { if (add) take(); };
-  pick.onfocus = () => { if (!state) load(); }; input.addEventListener('input', follow);
+  input.addEventListener('input', follow);
   const box = el('div', 'field'), label = input.closest('label'); if (label.dataset.for) { box.dataset.for = label.dataset.for; delete label.dataset.for; }
   label.replaceWith(box); label.classList.remove('field'); row.append(pick, again); box.append(label, row, note);
   reset(); return { load, reset };
