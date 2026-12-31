@@ -5597,6 +5597,40 @@ use super::voice::MAX_SPEAK_CHARS;
     }
 
     #[tokio::test]
+    async fn a_port_in_use_does_not_count_against_the_new_version() {
+        use crate::evolution::{health, EvolutionPaths};
+        let h = harness(scripted(vec![]), true, |_| {}).await;
+        let cfg = h.app.cfg();
+        let paths = EvolutionPaths::from_config(&cfg);
+        for (folder, text) in [(paths.known_good(), "good"), (paths.bundle.clone(), "new")] {
+            std::fs::create_dir_all(&folder).unwrap();
+            std::fs::write(folder.join("marker"), text).unwrap();
+        }
+        let pending = health::PendingUpgrade { candidate_id: "cand".into(), previous_bundle: paths.bundle.display().to_string(), known_good: paths.known_good().display().to_string(), ..Default::default() };
+        health::write_sentinel(&paths.sentinel(), &pending).unwrap();
+        assert!(!health::note_start(&paths).unwrap());
+        let taken = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        assert!(crate::server::start_server(h.app.clone(), taken.local_addr().unwrap().port()).await.is_err());
+        assert!(!health::note_start(&paths).unwrap(), "the next start is the first one that counts");
+        assert_eq!(std::fs::read_to_string(paths.bundle.join("marker")).unwrap(), "new");
+    }
+
+    #[tokio::test]
+    async fn only_the_named_messages_are_marked_as_read() {
+        let h = harness(scripted(vec![]), true, |_| {}).await;
+        for title in ["One", "Two"] {
+            h.app.store.add_inbox(title, "").unwrap();
+        }
+        let shown = h.app.store.inbox(false, 10).unwrap();
+        h.app.store.add_inbox("Came meanwhile", "").unwrap();
+        h.json("POST", "/inbox/read", json!({"ids": shown.iter().map(|m| m.id).collect::<Vec<_>>()})).await;
+        assert_eq!(h.app.store.inbox(true, 10).unwrap().iter().map(|m| m.title.as_str()).collect::<Vec<_>>(), ["Came meanwhile"]);
+        assert_eq!(h.send("POST", "/inbox/read", json!({"ids": "all"})).await.status, 400);
+        h.json("POST", "/inbox/read", json!({})).await;
+        assert_eq!(h.app.store.unread_count().unwrap(), 0);
+    }
+
+    #[tokio::test]
     async fn work_folders_are_checked_when_they_are_saved() {
         let h = harness(scripted(vec![]), true, |_| {}).await;
         let folder = h.dir.path().join("side");

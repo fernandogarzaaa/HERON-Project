@@ -22,7 +22,7 @@ fn native_startup() -> anyhow::Result<()> {
         let cfg = Config::load()?;
         anyhow::ensure!(cfg.home == home);
         crate::crash_reports::start(&home);
-        crate::evolution::health::note_start_on_boot(&cfg);
+        let _starting = crate::evolution::health::note_start_on_boot(&cfg);
         let workspace = cfg.app_workspace();
         anyhow::ensure!(workspace == root.join("Heron"));
         let config = clock.elapsed();

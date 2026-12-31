@@ -114,9 +114,8 @@ impl Store {
 
 
     /// Mark as read what was shown, and nothing else: one that came meanwhile is still new.
-    pub fn mark_inbox_shown(&self, shown: &[InboxItem]) -> Result<()> {
-        let ids: Vec<i64> = shown.iter().map(|m| m.id).collect();
-        self.db().execute("UPDATE inbox SET read=1 WHERE read=0 AND id IN (SELECT value FROM json_each(?))", [serde_json::to_string(&ids)?])?;
+    pub fn mark_inbox_shown(&self, ids: &[i64]) -> Result<()> {
+        self.db().execute("UPDATE inbox SET read=1 WHERE read=0 AND id IN (SELECT value FROM json_each(?))", [serde_json::to_string(ids)?])?;
         Ok(())
     }
 
@@ -138,7 +137,7 @@ mod tests {
         let (page, older) = store.inbox_page(true, None, 20).unwrap();
         assert_eq!((page.len(), page[0].title.as_str(), older), (20, "Reminder 21", 1));
         store.add_inbox("Came meanwhile", "").unwrap();
-        store.mark_inbox_shown(&page).unwrap();
+        store.mark_inbox_shown(&page.iter().map(|m| m.id).collect::<Vec<_>>()).unwrap();
         let unread: Vec<String> = store.inbox(true, 50).unwrap().into_iter().map(|m| m.title).collect();
         assert_eq!(unread, ["Came meanwhile", "Reminder 1"]);
         let (rest, older) = store.inbox_page(false, page.last().map(|m| m.id), 20).unwrap();

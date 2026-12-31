@@ -338,8 +338,15 @@ pub(super) async fn get_inbox(State(st): super::S) -> super::ApiResult {
     Ok(Json(json!(st.app.store.inbox(false, 100)?)))
 }
 
-pub(super) async fn read_inbox(State(st): super::S) -> super::ApiResult {
-    st.app.store.mark_inbox_read()?;
+/// Mark the messages in `ids` as read, or all of them when none are named.
+pub(super) async fn read_inbox(State(st): super::S, body: Option<Json<Value>>) -> super::ApiResult {
+    match body.as_ref().and_then(|b| b.get("ids")) {
+        Some(ids) => {
+            let ids: Vec<i64> = serde_json::from_value(ids.clone()).map_err(|_| super::bad("`ids` is a list of message numbers."))?;
+            st.app.store.mark_inbox_shown(&ids)?;
+        }
+        None => st.app.store.mark_inbox_read()?,
+    }
     Ok(Json(json!({"ok": true})))
 }
 

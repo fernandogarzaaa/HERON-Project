@@ -6,6 +6,7 @@ use super::{fence, CandidateStatus, EvolutionPaths, ProgressEvent};
 use crate::store::Store;
 use anyhow::Result;
 use serde::{Deserialize, Serialize};
+use std::fs::File;
 use std::path::Path;
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -142,16 +143,26 @@ fn note_start_detailed(paths: &EvolutionPaths) -> Result<(bool, Option<String>)>
     Ok((put_back, None))
 }
 
+/// `path`, locked. None when another Heron holds it, or when it cannot be opened.
+fn locked(path: &Path) -> Option<File> {
+    let file = std::fs::OpenOptions::new().create(true).truncate(false).write(true).open(path).ok()?;
+    file.try_lock().is_ok().then_some(file)
+}
+
+fn start_lock(paths: &EvolutionPaths) -> std::path::PathBuf {
+    paths.evolution_dir().join("start.lock")
+}
+
 /// `note_start` for this home, unless another Heron is running on it: that one may be starting now.
-pub fn note_start_on_boot(cfg: &crate::config::Config) {
+/// What it returns is kept until this process ends. Until then, a mark that is still there does not
+/// mean that this start failed.
+pub fn note_start_on_boot(cfg: &crate::config::Config) -> Option<File> {
     let paths = EvolutionPaths::from_config(cfg);
     if !paths.sentinel().exists() {
-        return;
+        return None;
     }
-    let Ok(lock) = std::fs::OpenOptions::new().create(true).truncate(false).write(true).open(cfg.home.join("background.lock")) else { return };
-    if lock.try_lock().is_err() {
-        return;
-    }
+    let start = locked(&start_lock(&paths))?;
+    let _background = locked(&cfg.home.join("background.lock"))?;
     match note_start_detailed(&paths) {
         Ok((true, note)) => {
             let extra = note.map(|note| format!(" {note}")).unwrap_or_default();
@@ -161,6 +172,27 @@ pub fn note_start_on_boot(cfg: &crate::config::Config) {
         Ok((false, None)) => {}
         Err(err) => eprintln!("heron: the start of the new version could not be noted: {err:#}"),
     }
+    Some(start)
+}
+
+/// This start ends for a reason that says nothing about the new version, so it is not counted against it.
+pub fn start_called_off(cfg: &crate::config::Config) {
+    let paths = EvolutionPaths::from_config(cfg);
+    if let Ok(Some(mut pending)) = read_sentinel(&paths.sentinel()) {
+        if pending.attempt_pid == Some(std::process::id()) && !pending.restored {
+            pending.boot_attempted = false;
+            pending.attempt_pid = None;
+            if let Err(err) = write_sentinel(&paths.sentinel(), &pending) {
+                eprintln!("heron: the start of the new version could not be taken back: {err:#}");
+            }
+        }
+    }
+}
+
+/// Whether another Heron marked the start that is waiting for its health check, and still runs.
+fn starting_elsewhere(paths: &EvolutionPaths) -> bool {
+    matches!(read_sentinel(&paths.sentinel()), Ok(Some(p)) if p.boot_attempted && !p.restored && p.attempt_pid != Some(std::process::id()))
+        && locked(&start_lock(paths)).is_none()
 }
 
 pub fn reconcile(paths: &EvolutionPaths, store: &Store, probe: &dyn HealthProbe, now: i64) -> Result<Option<BootOutcome>> {
@@ -233,6 +265,9 @@ fn stayed_on_current(err: &anyhow::Error) -> bool {
 
 pub fn reconcile_on_boot(store: &Store, cfg: &crate::config::Config) -> Result<Option<BootOutcome>> {
     let paths = EvolutionPaths::from_config(cfg);
+    if starting_elsewhere(&paths) {
+        return Ok(None);
+    }
     match reconcile(&paths, store, &LiveProbe, crate::util::now_ts()) {
         Ok(outcome) => {
             if cfg.evolution.driver == "macos" {
@@ -442,6 +477,31 @@ mod tests {
         assert!(matches!(reconcile(&paths, &store, &healthy(), 1_000).unwrap(), Some(BootOutcome::RolledBack { .. })));
         assert_eq!(marker(), b"started");
         assert!(!paths.sentinel().exists());
+    }
+
+    #[test]
+    fn a_second_start_leaves_the_new_version_alone_while_the_first_is_under_way() {
+        let dir = tempfile::tempdir().unwrap();
+        let cfg = crate::config::Config { home: dir.path().join("home"), ..Default::default() };
+        let paths = EvolutionPaths::from_config(&cfg);
+        rollback_ready(&paths);
+        let marker = || std::fs::read(paths.bundle.join("marker")).unwrap();
+        let store = Store::in_memory().unwrap();
+        let mut other = pending(&paths);
+        other.boot_attempted = true;
+        other.attempt_pid = Some(1);
+        write_sentinel(&paths.sentinel(), &other).unwrap();
+        let first = std::fs::File::create(dir.path().join("home/evolution/start.lock")).unwrap();
+        first.try_lock().unwrap();
+        let _second = note_start_on_boot(&cfg);
+        assert_eq!(marker(), b"bad", "the first start may still finish");
+        assert_eq!(reconcile_on_boot(&store, &cfg).unwrap(), None);
+        assert_eq!(marker(), b"bad");
+        assert_eq!(read_sentinel(&paths.sentinel()).unwrap(), Some(other));
+        // The first one stopped without finishing.
+        drop(first);
+        let _third = note_start_on_boot(&cfg);
+        assert_eq!(marker(), b"good");
     }
 
     #[test]

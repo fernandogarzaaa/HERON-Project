@@ -905,7 +905,7 @@ fn print_inbox(app: &App) -> Result<()> {
         if let Some(last) = unread.last().filter(|_| older > 0) {
             println!("{}", st.dim(&format!("{older} older one(s) are still unread. See them with `heron inbox --before {}`.", last.id)));
         }
-        app.store.mark_inbox_shown(&unread)?;
+        app.store.mark_inbox_shown(&unread.iter().map(|m| m.id).collect::<Vec<_>>())?;
     }
     Ok(())
 }
@@ -1912,9 +1912,7 @@ async fn real_main() -> Result<()> {
     }
     let mut cfg = finish_restore(cfg, load)?;
 
-    if matches!(command, Cmd::Serve { .. }) {
-        heron::evolution::health::note_start_on_boot(&cfg);
-    }
+    let _starting = matches!(command, Cmd::Serve { .. }).then(|| heron::evolution::health::note_start_on_boot(&cfg));
     if matches!(command, Cmd::Serve { server: true, .. }) {
         ready_for_server(&cfg)?;
     }
@@ -2056,7 +2054,7 @@ async fn real_main() -> Result<()> {
             if let Some(last) = all.last().filter(|_| older > 0) {
                 println!("{older} older message(s). See them with `heron inbox --before {}`.", last.id);
             }
-            app.store.mark_inbox_shown(&all)?;
+            app.store.mark_inbox_shown(&all.iter().map(|m| m.id).collect::<Vec<_>>())?;
             Ok(())
         }
         Cmd::Usage => {

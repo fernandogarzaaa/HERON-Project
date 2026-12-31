@@ -392,7 +392,7 @@ pub async fn start_server(app: Arc<App>, port: u16) -> Result<Started> {
     }
     app.mark_hosted_server();
     let token = kept_token(&app.cfg().home)?;
-    let listener = tokio::net::TcpListener::bind(("127.0.0.1", port)).await.with_context(|| format!("port {port} is in use on this computer"))?;
+    let listener = tokio::net::TcpListener::bind(("127.0.0.1", port)).await.inspect_err(|_| crate::evolution::health::start_called_off(&app.cfg())).with_context(|| format!("port {port} is in use on this computer"))?;
     start_on(app, listener, token).await
 }
 /// The token of a Heron on a server. Made on first use; delete the file and restart for a new one.
