@@ -103,6 +103,7 @@ final class AvatarStage {
         scene.rootNode.addChildNode(node)
     }
 
+    var isReady: Bool { body.isReady }
     private var studio = false
 
     func prepareStudio() -> Bool {
