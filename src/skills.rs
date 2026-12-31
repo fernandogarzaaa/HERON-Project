@@ -662,6 +662,10 @@ pub fn remove(dir: &Path, name: &str) -> std::io::Result<bool> {
             return Ok(false);
         }
         std::fs::remove_file(&canonical)?;
+        if kind.is_dir() {
+            // Only an empty folder goes. One with other files in it is the owner's.
+            let _ = std::fs::remove_dir(entry.path());
+        }
         return Ok(true);
     }
     Ok(false)

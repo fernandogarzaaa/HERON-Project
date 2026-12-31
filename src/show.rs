@@ -645,7 +645,8 @@ pub fn owns_skill(cfg: &crate::config::Config, skill: &str) -> Result<bool> {
 /// Take a task off the list, after its skill was deleted.
 pub(crate) fn drop_entry(store: &Store, cfg: &crate::config::Config, skill: &str) -> Result<()> {
     let _list = LIST.lock().unwrap_or_else(|e| e.into_inner());
-    if owns_skill(cfg, skill)? {
+    // A folder left under that name is not the task's file either.
+    if owns_skill(cfg, skill).unwrap_or(false) {
         return Ok(());
     }
     let mut all = learned(store);

@@ -500,8 +500,8 @@ impl Redactor {
         out = self.apply(&out, "github_token", r"github_pat_[A-Za-z0-9_]{20,}");
         out = self.apply(&out, "xai_key", r"xai-[A-Za-z0-9_\-]{8,}");
         out = self.apply(&out, "aws_key", r"AKIA[0-9A-Z]{16}");
-        out = self.apply(&out, "bearer", r"(?i)bearer\s+[A-Za-z0-9_\-\.=]{8,}");
-        out = self.apply(&out, "basic_auth", r"(?i)basic\s+[A-Za-z0-9+/=]{8,}");
+        out = self.apply(&out, "bearer", r#"(?i)(?:authorization['"]?\s*[:=]\s*['"]?bearer\s+[A-Za-z0-9_\-\.=]{8,}|\bbearer\s+(?:[A-Za-z0-9_\-\.=]{20,}|[A-Za-z0-9_\-\.=]{4,}[0-9][A-Za-z0-9_\-\.=]{3,}))"#);
+        out = self.apply(&out, "basic_auth", r#"(?i)(?:authorization['"]?\s*[:=]\s*['"]?basic\s+[A-Za-z0-9+/=]{8,}|\bbasic\s+(?:[A-Za-z0-9+/=]{20,}|[A-Za-z0-9+/=]{4,}[0-9][A-Za-z0-9+/=]{3,}))"#);
         out = self.apply(&out, "webhook_token", r"whsec_[A-Za-z0-9]{8,}");
         out = self.apply(&out, "webhook_token", r"https://hooks\.slack\.com/[A-Za-z0-9/_\-]+");
         out = self.apply(&out, "slack_token", r"xox[baprs]-[A-Za-z0-9\-]{10,}");
@@ -780,6 +780,38 @@ mod tests {
         assert!(crate::skills::find(&cfg.skills_dir(), &again.slug).is_some());
         assert!(std::fs::read_to_string(&file).unwrap().contains("another skill"));
         assert_eq!(list_cards(&store).unwrap(), vec![again]);
+    }
+
+    #[test]
+    fn a_skill_in_a_folder_is_deleted_without_an_error() {
+        let (_dir, cfg, store) = setup();
+        for (name, kept) in [("tidy-desk", false), ("water-plants", true)] {
+            let folder = cfg.skills_dir().join(name);
+            std::fs::create_dir_all(&folder).unwrap();
+            std::fs::write(folder.join("SKILL.md"), "---\ndescription: a skill\n---\nDo it.").unwrap();
+            if kept {
+                std::fs::write(folder.join("notes.txt"), "mine").unwrap();
+            }
+            assert!(delete_skill(&store, &cfg, name).unwrap());
+            assert!(crate::skills::find(&cfg.skills_dir(), name).is_none());
+            assert_eq!(folder.exists(), kept);
+        }
+        assert_eq!(crate::skills::review_target(&cfg.skills_dir(), "tidy-desk").unwrap(), "", "the name is free");
+    }
+
+    #[test]
+    fn export_keeps_ordinary_words_and_hides_sign_in_headers() {
+        let mut redactor = Redactor::new();
+        let plain = "Use basic formatting and Basic JavaScript. The bearer certificate stays in the drawer.";
+        assert_eq!(redactor.redact(plain), plain);
+        for secret in ["dXNlcjpwYXNzd29yZA==", "abcdefghijklmnop", "a1b2c3d4e5f6a7b8c9"] {
+            for text in [format!("Authorization: Basic {secret}"), format!("authorization=bearer {secret}"), format!("curl -H 'Authorization: Bearer {secret}'")] {
+                assert!(!redactor.redact(&text).contains(secret), "{text}");
+            }
+        }
+        for text in ["send Bearer a1b2c3d4e5f6a7b8", "with basic dXNlcjpwYXNzd29yZA=="] {
+            assert!(redactor.redact(text).contains("[REDACTED]"), "{text}");
+        }
     }
 
     #[test]
