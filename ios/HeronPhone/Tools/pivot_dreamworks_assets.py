@@ -299,26 +299,37 @@ def build_heron() -> None:
     head = base.UsdGeom.Xform.Define(stage, "/Root/head")
     head.AddTranslateOp().Set(base.Gf.Vec3d(0, 1.04, 0.04))
     base.write_mesh(stage, "/Root/head/mesh", *base.sphere(0.195, 48, 64, (1.04, 0.98, 0.90), (0, 0, 0)), looks["body"])
-    # Head front is about z=0.216 in head space. Eyes and beak sit fully in front of that surface.
-    base.write_mesh(stage, "/Root/head/blushL", *base.sphere(0.038, 16, 20, (1.15, 0.72, 0.28), (-0.12, -0.05, 0.155)), looks["blush"])
-    base.write_mesh(stage, "/Root/head/blushR", *base.sphere(0.038, 16, 20, (1.15, 0.72, 0.28), (0.12, -0.05, 0.155)), looks["blush"])
+    # The head is 0.195 * 0.90 deep: its front is z=0.175 on the middle line, 0.163 at the eyes and 0.134 at the
+    # cheeks. Every face part is seated in that surface, so nothing floats in front of it from the side.
+    base.write_mesh(stage, "/Root/head/blushL", *base.sphere(0.038, 16, 20, (1.15, 0.72, 0.28), (-0.12, -0.05, 0.136)), looks["blush"])
+    base.write_mesh(stage, "/Root/head/blushR", *base.sphere(0.038, 16, 20, (1.15, 0.72, 0.28), (0.12, -0.05, 0.136)), looks["blush"])
     base.write_mesh(stage, "/Root/head/browL", *base.sphere(0.028, 12, 16, (1.5, 0.26, 0.32), (-0.068, 0.088, 0.142)), looks["brow"])
     base.write_mesh(stage, "/Root/head/browR", *base.sphere(0.028, 12, 16, (1.5, 0.26, 0.32), (0.068, 0.088, 0.142)), looks["brow"])
     for side, tag in ((-1, "L"), (1, "R")):
         eye = base.UsdGeom.Xform.Define(stage, f"/Root/head/eye{tag}")
-        eye.AddTranslateOp().Set(base.Gf.Vec3d(side * 0.072, 0.02, 0.255))
+        eye.AddTranslateOp().Set(base.Gf.Vec3d(side * 0.072, 0.02, 0.150))
         base.write_mesh(stage, f"/Root/head/eye{tag}/eyeWhite", *base.sphere(0.058, 28, 36, (1, 1.08, 0.72), (0, 0, 0)), looks["eyeWhite"])
         base.write_mesh(stage, f"/Root/head/eye{tag}/iris", *base.sphere(0.034, 22, 28, (1, 1.05, 0.45), (0, 0, 0.028)), looks["iris"])
         base.write_mesh(stage, f"/Root/head/eye{tag}/pupil", *base.sphere(0.018, 16, 20, (1, 1.05, 0.4), (0, 0, 0.040)), looks["pupil"])
         base.write_mesh(stage, f"/Root/head/eye{tag}/catchlight", *base.sphere(0.012, 12, 14, center=(-side * 0.012, 0.016, 0.050)), looks["glint"])
         base.write_mesh(stage, f"/Root/head/eye{tag}/catchlightB", *base.sphere(0.006, 10, 12, center=(side * 0.010, -0.008, 0.048)), looks["glint"])
         base.write_mesh(stage, f"/Root/head/eye{tag}/lid", *base.sphere(0.060, 16, 20, (1.02, 0.28, 0.55), (0, 0.042, 0.01)), looks["lid"])
-    upper = [(0, -0.02, 0.20 + t * 0.13) for t in np.linspace(0, 1, 16)]
-    lower = [(0, -0.055, 0.20 + t * 0.11) for t in np.linspace(0, 1, 16)]
-    base.write_mesh(stage, "/Root/head/beakUpper", *base.tube(upper, [0.042 * (1 - t * 0.42) for t in np.linspace(0, 1, 16)], 22), looks["beak"])
-    base.write_mesh(stage, "/Root/head/beakLower", *base.tube(lower, [0.034 * (1 - t * 0.38) for t in np.linspace(0, 1, 16)], 22), looks["beak"])
-    smile = [(-0.028 + t * 0.056, -0.048 - 0.010 * math.sin(t * math.pi), 0.30) for t in np.linspace(0, 1, 12)]
-    base.write_mesh(stage, "/Root/head/smile", *base.tube(smile, [0.005] * 12, 8), looks["beak"])
+    # A short round beak. Each half starts inside the head and closes to a point, so it has no open end.
+    def beak_half(y, start, tip, radius):
+        steps = np.linspace(0, 1, 18)
+        path = [(0, y - 0.012 * t * t, start + (tip - start) * t) for t in steps]
+        radii = [max(radius * math.sqrt(1 - t ** 2.4), 0.0004) for t in steps]
+        verts, norms, uvs, faces = base.tube(path, radii, 24)
+        # tube() gives normals straight out from the path. Where the beak narrows they lean to the tip,
+        # so the rounded end takes the light as a round end does.
+        lean = -np.gradient(np.array(radii)) / np.gradient(np.linalg.norm(np.array(path) - np.array(path[0]), axis=1))
+        norms = np.array(norms, np.float32).reshape(len(steps), -1, 3)
+        norms[:, :, 2] += np.clip(lean, 0, 6)[:, None]
+        norms /= np.linalg.norm(norms, axis=2, keepdims=True)
+        return verts, norms.reshape(-1, 3), uvs, faces
+
+    base.write_mesh(stage, "/Root/head/beakUpper", *beak_half(-0.028, 0.10, 0.266, 0.046), looks["beak"])
+    base.write_mesh(stage, "/Root/head/beakLower", *beak_half(-0.060, 0.10, 0.246, 0.034), looks["beak"])
     crest = base.UsdGeom.Xform.Define(stage, "/Root/head/crest")
     crest.AddTranslateOp().Set(base.Gf.Vec3d(0, 0.16, -0.02))
     for i, x in enumerate((-0.046, -0.014, 0.018, 0.050)):
