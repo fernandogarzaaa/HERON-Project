@@ -336,6 +336,8 @@ fn rule_keys(call: &Call, ctx: &ToolCtx) -> Vec<String> {
         add(path.display().to_string());
         for inside in bases.iter().filter_map(|base| path.strip_prefix(base).ok()) {
             let inside = if inside.as_os_str().is_empty() { ".".into() } else { inside.display().to_string() };
+            // The folder's own path may go through a link: a rule may name it either way.
+            bases.iter().for_each(|base| add(base.join(&inside).display().to_string()));
             add(format!("./{inside}"));
             add(inside);
         }
@@ -3013,20 +3015,24 @@ mod tests {
     #[test]
     fn a_rule_about_a_file_holds_however_its_path_is_written() {
         let dir = tempfile::tempdir().unwrap();
-        for folder in ["contracts", "x"] {
-            std::fs::create_dir(dir.path().join(folder)).unwrap();
+        // The working folder is itself reached through a link, as `/var` and `/tmp` are on a Mac.
+        let root = dir.path().join(if cfg!(unix) { "ws" } else { "real" });
+        for folder in ["real/contracts", "real/x"] {
+            std::fs::create_dir_all(dir.path().join(folder)).unwrap();
         }
         #[cfg(unix)]
-        std::os::unix::fs::symlink(dir.path().join("contracts"), dir.path().join("link")).unwrap();
-        let ctx = ToolCtx { workspace: dir.path().to_path_buf(), ..test_ctx(false) };
-        let full = dir.path().join("contracts/a.txt").display().to_string();
+        for (to, link) in [("real", "ws"), ("real/contracts", "real/link")] {
+            std::os::unix::fs::symlink(dir.path().join(to), dir.path().join(link)).unwrap();
+        }
+        let ctx = ToolCtx { workspace: root.clone(), ..test_ctx(false) };
+        let full = root.join("contracts/a.txt").display().to_string();
         let mut ways = vec!["contracts/a.txt", "./contracts/a.txt", "x/../contracts/a.txt", "contracts//a.txt", full.as_str()];
         if cfg!(unix) {
             ways.push("link/a.txt");
         }
         let narrowed = |deny: &str| Narrowing { ceiling: Mode::Yolo, deny: compile(&[deny.to_string()]), ask: vec![] };
         for mode in [Mode::Auto, Mode::Yolo] {
-            for rule in ["write_file:contracts/*".to_string(), format!("write_file:{}/contracts/*", dir.path().display())] {
+            for rule in ["write_file:contracts/*".to_string(), format!("write_file:{}/contracts/*", root.display())] {
                 let never = Policy::new(mode, &[], std::slice::from_ref(&rule));
                 let open = Policy::new(mode, &[], &[]);
                 open.set_unrestricted(true);

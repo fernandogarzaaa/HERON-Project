@@ -4433,7 +4433,7 @@ pub(crate) mod tests {
         let asked = asked.0.lock().unwrap();
         assert_eq!(asked.len(), 1, "exactly one question: the credential read");
         assert_eq!((asked[0].tool.as_str(), asked[0].risk), ("read_file", Effect::SensitiveRead));
-        assert!(asked[0].always_serious() && asked[0].always_rule.as_deref().unwrap().ends_with("/.config/gh/hosts.yml"), "for good means this one file, after a warning: {:?}", asked[0].always_rule);
+        assert!(asked[0].always_serious() && asked[0].always_rule.as_deref().unwrap().replace('\\', "/").ends_with("/.config/gh/hosts.yml"), "for good means this one file, after a warning: {:?}", asked[0].always_rule);
         assert!(s.messages[4].text().starts_with("Permission denied"), "{}", s.messages[4].text());
         // The same read asks in every mode, Yolo included, and no rule opens it.
         let ctx = agent.tool_ctx(&s.id);

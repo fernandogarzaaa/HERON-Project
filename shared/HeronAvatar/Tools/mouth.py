@@ -53,7 +53,7 @@ def main(bear,src,dst):
     # the corners are shared, the thread lies on the cloth, and its jaw share runs evenly along it
     for q in(lines,weights): q[0][[0,-1]]=q[1][[0,-1]]=(q[0][[0,-1]]+q[1][[0,-1]])/2
     # closed, the lower thread lies against the upper one, so nothing shows between them
-    lines[1][:,1]=np.maximum(lines[1][:,1],lines[0][:,1]-1.5*THICK)
+    was=lines[1][:,1].copy(); lines[1][:,1]=np.maximum(lines[1][:,1],lines[0][:,1]-.8*THICK); lines[1][:,2]=np.maximum(lines[1][:,2],lines[0][:,2]+.4*THICK)
     P0=len(P); points=[P]; more=[]; NN=[y_up(np.array(m.GetNormalsAttr().Get(),float))]; Wn=[W.copy()]; Jn=[J]; base=P0
     for L,k in zip(lines,weights):
         L=smooth(L.copy(),40); k=smooth(k.copy(),40); L[:,2]+=THICK*.35; p,n,q=cord(L); points.append(p); NN.append(n); more.append(q+base); base+=len(p)
@@ -63,7 +63,18 @@ def main(bear,src,dst):
     keep=np.where(inside,1-.62*down,1); A=Wn[0]; at=J==jaw; gone=(A*at).sum(1)*(1-keep); A=np.where(at,A*keep[:,None],A)
     hs=(J==head)&(A>0); first=np.where(hs.any(1),hs.argmax(1),-1); r=np.arange(P0); fix=(gone>0)&(first>=0); A[r[fix],first[fix]]+=gone[fix]; lost=(gone>0)&(first<0)
     A[lost]/=A[lost].sum(1,keepdims=True); Wn[0]=A
+    # only cloth inside the open mouth: the nose lies beside the tongue in the picture
+    # what the eye sees between the lips, without what it sees around them
+    lo=lo+(lines[1][:,1]-was)*.4
+    c=V[T].mean(1); near_=T[(np.abs(c[:,0]-.016)<.09)&(c[:,1]>.6)&(c[:,1]<.76)&(c[:,2]>.05)]; grid=np.arange(x[0]-.012,x[-1]+.012,.0008)
+    def seen(ys): return {tuple(front(V,near_,g,y)[0]) for g in grid for y in ys(g)}
+    hi,low=(lambda g:np.interp(g,x,up)),(lambda g:np.interp(g,x,lo)); within=lambda g:x[0]+.006<g<x[-1]-.006
+    hole=seen(lambda g:np.arange(low(g)-THICK*.5,hi(g),.0008) if within(g) else []); fur=seen(lambda g:np.r_[np.arange(low(g)-.012,low(g)-THICK*.8,.0008),np.arange(hi(g)+THICK*.8,hi(g)+.012,.0008)])
     uvp=UsdGeom.PrimvarsAPI(m.GetPrim()).GetPrimvar('st'); uv=np.array(uvp.Get()); nose=THREAD
+    # the walls of the mouth face away from the lamps, so they stay dark. The tongue keeps its shine
+    cloth=np.asarray(Image.open(zipfile.ZipFile(bear).open('textures/CocoaCloth.png')).convert('RGB'),float); H,Wd=cloth.shape[:2]; at=cloth[((1-uv[:,1])*H).astype(int).clip(0,H-1),(uv[:,0]*Wd).astype(int).clip(0,Wd-1)]
+    tongue=(at[:,0]>105)&(at[:,0]>1.4*at[:,1]); wall=np.zeros(P0,bool); wall[list({i for t in hole-fur for i in t})]=True; wall[list({i for t in fur for i in t})]=False; wall&=~tongue&(V[:,1]>np.interp(V[:,0],x,lo)); NN[0]=np.where(wall[:,None],[0,-.35,-.94],NN[0]); print('walls',int(wall.sum()))
+    back=np.zeros(P0,bool); back[list({i for t in hole-fur for i in t})]=True; back&=tongue; back[list({i for t in fur for i in t})]=False; points[0]=P-np.where(back[:,None],[0,.001,.008],0)   # and lies a little deeper, out of sight behind closed lips
     allp=np.concatenate(points); set_(m.GetPointsAttr(),y_down(allp).astype('f4')); set_(m.GetNormalsAttr(),y_down(np.concatenate(NN)).astype('f4'))
     set_(uvp,np.r_[uv,np.tile(nose,(len(allp)-P0,1))].astype('f4')); set_(ji,np.concatenate(Jn).reshape(-1).astype('i4')); set_(jw,np.concatenate(Wn).reshape(-1).astype('f4'))
     N=np.array(m.GetFaceVertexCountsAttr().Get()); I=np.array(m.GetFaceVertexIndicesAttr().Get()); q=np.concatenate(more); set_(m.GetFaceVertexCountsAttr(),np.r_[N,np.full(len(q),4)].astype('i4')); set_(m.GetFaceVertexIndicesAttr(),np.r_[I,q.reshape(-1)].astype('i4'))
@@ -72,12 +83,6 @@ def main(bear,src,dst):
     if os.path.exists(pic):
         z=zipfile.ZipFile(bear); own=Image.open(pic).convert('RGB'); a=np.asarray(Image.open(z.open('textures/CocoaCloth.png')).convert('RGB').resize(own.size,Image.LANCZOS),float)
         pink=(a[:,:,0]>105)&(a[:,:,0]>1.55*a[:,:,1])&(a[:,:,2]>.82*a[:,:,1])
-        # only cloth inside the open mouth: the nose lies beside the tongue in the picture
-        # what the eye sees between the lips, without what it sees around them
-        c=V[T].mean(1); near_=T[(np.abs(c[:,0]-.016)<.09)&(c[:,1]>.6)&(c[:,1]<.76)&(c[:,2]>.05)]; grid=np.arange(x[0]-.012,x[-1]+.012,.0008)
-        def seen(ys): return {tuple(front(V,near_,g,y)[0]) for g in grid for y in ys(g)}
-        hi,low=(lambda g:np.interp(g,x,up)),(lambda g:np.interp(g,x,lo)); within=lambda g:x[0]+.006<g<x[-1]-.006
-        hole=seen(lambda g:np.arange(low(g)-THICK*.5,hi(g),.0008) if within(g) else []); fur=seen(lambda g:np.r_[np.arange(low(g)-.012,low(g)-THICK*.8,.0008),np.arange(hi(g)+THICK*.8,hi(g)+.012,.0008)])
         inner=Image.new('L',own.size); pen=ImageDraw.Draw(inner)
         for some,ink in((hole,255),(fur,0)): [pen.polygon([(u*own.width,(1-v)*own.height) for u,v in uv[list(t)]],fill=ink) for t in some]
         near=np.asarray(inner)>0; near&=(a[:,:,0]>45)&(a[:,:,0]>1.35*a[:,:,1])

@@ -20,7 +20,7 @@ The card says it before you press. Some examples:
 | Sign in with a saved login | Every login you saved, on the site it belongs to |
 
 It counts in new conversations and in your scheduled jobs. In a joined command, each program
-needs a yes of its own.
+needs a yes of its own. On Windows, a joined command is allowed only exactly as it stands.
 
 For everyday actions Heron still asks when one is risky, and once the conversation has read a
 web page, mail or other outside content.
