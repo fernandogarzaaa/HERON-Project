@@ -238,9 +238,9 @@ struct CompanionTraits: Sendable {
 
     static let person = CompanionTraits(
         model: "Person",
-        materials: ["IrisMerino", "Lash", "FaceChestnut", "BurnishedBrass", "Silk_cocoa", "Warm_linen", "Honey_flax", "CoatIrisMerino", "OutfitIrisMerino", "SkinIrisMerino"],
+        materials: ["IrisMerino", "Lash", "FaceChestnut", "BurnishedBrass", "Silk_cocoa", "Warm_linen", "Honey_flax", "SkinScalp", "OutfitIrisMerino", "SkinIrisMerino"],
         natural: [.coat: .night, .outfit: .lagoon],
-        base: [.coat: 0.0183, .outfit: 0.1054, .skin: 0.1444],
+        base: [.coat: 0.0226, .outfit: 0.1054, .skin: 0.1613],
         binding: CompanionBinding(
             head: [0, 0.6532, -0.0005], brim: [0, 0.8921, -0.0090], jaw: [0.0030, 0.7298, 0.0900],
             eyeL: [-0.0504, 0.7530, 0.1372], eyeR: [0.0474, 0.7621, 0.1329], hat: [0, 0.8800, -0.0002],
@@ -266,7 +266,7 @@ struct CompanionTraits: Sendable {
                 (0.9550, -0.0002, 0.0250, 0.0198)
             ]
         ),
-        centerZ: 0.04, top: 1.0019, width: 0.1870, back: -0.06,
+        centerZ: 0.04, top: 0.8900, width: 0.1870, back: -0.06,
         eyeRadius: 0.0304, tuck: [0.8, 0.12, 0.7],
         moustache: [[0.0032, 0.7140, 0.1795], [0.0192, 0.7116, 0.1764], [0.0392, 0.6980, 0.1625], [0.0544, 0.6980, 0.1563], [0.0640, 0.7116, 0.1598]],
         chin: [[0, 0.6600, 0.1395], [0.0340, 0.6630, 0.1404], [0.0612, 0.6860, 0.1430], [0.0850, 0.7220, 0.1478]],

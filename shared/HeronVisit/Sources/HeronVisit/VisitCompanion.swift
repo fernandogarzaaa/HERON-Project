@@ -105,6 +105,14 @@ final class VisitCompanion {
 
     private func dress(_ wardrobe: StageWardrobe) {
         let look = wardrobe.look
+        if let hair = body.hair(look), let part = Self.copy(body.hairURL(look)) {
+            VisitFabric.dress(part, body: body, wardrobe: wardrobe, tiled: true)
+            let mount = Entity()
+            mount.name = "hair:" + hair
+            mount.position = -body.binding.head
+            mount.addChild(part)
+            head.addChild(mount)
+        }
         var custom = Set<CompanionAccessory>()
         for accessory in CompanionAccessory.selected(by: look) {
             guard accessory.rawValue != body.sculptedGlasses else { continue }

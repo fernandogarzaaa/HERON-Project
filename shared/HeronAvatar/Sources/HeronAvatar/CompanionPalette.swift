@@ -6,7 +6,7 @@ struct CompanionPalette {
     let look: AgentLook
     let film: Bool
 
-    func apply(to material: SCNMaterial, accessory: CompanionAccessory? = nil) {
+    func apply(to material: SCNMaterial, accessory: CompanionAccessory? = nil, tiled: Bool = false) {
         let name = material.name ?? ""
         let role = accessory == nil ? body.colorRole(name) : accessory?.colorRole(name)
         var steps = material.shaderModifiers ?? [:]
@@ -14,7 +14,7 @@ struct CompanionPalette {
         let dye = role.flatMap { body.dye($0, look: look, accessory: accessory) }
         if dye != nil { steps[.surface] = Self.dye }
         for property in [material.diffuse, material.normal] {
-            if accessory != nil {
+            if accessory != nil || tiled {
                 property.wrapS = .repeat
                 property.wrapT = .repeat
             }

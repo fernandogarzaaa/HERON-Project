@@ -124,15 +124,13 @@ final class CompanionTests: XCTestCase {
         }
     }
 
-    func testUnsupportedBodiesKeepTheirExistingArtAndInvalidRigsAreRejected() async throws {
+    func testInvalidRigsAndUnknownBodiesAreRejected() async throws {
         var look = AgentLook()
-        look.body = "person"
-        look.hair = "short"
-        let actor = AvatarCharacter(look: look, now: true)
-        XCTAssertTrue(actor.isReady)
-        XCTAssertFalse(meshes(actor.node).isEmpty)
-        XCTAssertTrue(meshes(actor.node).allSatisfy { $0.skinner == nil })
-        XCTAssertNil(CompanionSkin(template: actor.node, pivots: CompanionBody.heron.binding.pivots))
+        look.body = "unicorn"
+        XCTAssertNil(CompanionBody(look: look))
+        let statue = SCNNode()
+        statue.addChildNode(SCNNode(geometry: SCNBox(width: 1, height: 1, length: 1, chamferRadius: 0)))
+        XCTAssertNil(CompanionSkin(template: statue, pivots: CompanionBody.heron.binding.pivots))
         for body in CompanionBody.allCases {
             for role in ["Face", "FaceNap", "FaceChestnut", "FinchChestnut", "Beak", "Feet", "Lash", "VelvetLash", "BurnishedBrass", "Patch", "Screen"] {
                 XCTAssertNil(body.colorRole(role))
@@ -181,6 +179,27 @@ final class CompanionTests: XCTestCase {
                 XCTAssertEqual(brass.count, glasses == own ? 1 : 0, "\(body) \(glasses)")
             }
         }
+    }
+
+    func testEveryHairstyleIsSculptedDyedAndFollowsTheHead() throws {
+        for body in CompanionBody.allCases where body != .person { XCTAssertNil(body.hairURL(plain(body))) }
+        var shapes = Set<URL>()
+        for style in AgentLook.hairs {
+            var look = plain(.person)
+            (look.hair, look.color) = (style, "#1746AB")
+            shapes.insert(try XCTUnwrap(CompanionBody.person.hairURL(look), style))
+            let actor = AvatarCharacter(look: look, light: true, now: true)
+            let skin = try XCTUnwrap(meshes(actor.node).compactMap(\.skinner).first, style)
+            let hair = meshes(try joint(skin, "head")).flatMap { $0.geometry?.materials ?? [] }.filter { $0.name?.hasPrefix("Coat") == true }
+            XCTAssertEqual(hair.count, 1, style)
+            XCTAssertNotNil(hair.first?.shaderModifiers?[.surface], style)
+            look.hat = "beanie"
+            XCTAssertEqual(CompanionBody.person.hair(look), ["long", "bald"].contains(style) ? style : "short")
+        }
+        XCTAssertEqual(shapes.count, AgentLook.hairs.count)
+        var old = plain(.person)
+        old.hair = "mohawk"
+        XCTAssertEqual(CompanionBody.person.hair(old), "short")
     }
 
     func testBorrowedPiecesSitOnTheHeadAndCollarOfWhoeverWearsThem() throws {

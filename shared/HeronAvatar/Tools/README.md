@@ -6,6 +6,7 @@ source models unzipped in `/tmp/uz/tx`.
 
 1. `build.py`: gives a Practice Room sculpture arms, legs and separate coat, outfit and skin surfaces (fox, owl, frog, dragon, person).
 2. `neck.py`: lifts the sculpted tie or bow tie off into a file of its own and mends the cloth under it, so a saved outfit decides.
+   `hair.py`: closes the person's head and makes the six hairstyles, each in a file of its own.
 3. `morph.py`: the dog and the rabbit from Cocoa, the cat from the fox. `robot.py`: the robot, built from hard surfaces.
 4. `finish.py`: tidies the names (`Coat…`, `Outfit…`, `Skin…` can be dyed) and writes the file into `Companions`.
 5. `meas.py` and `table.py`: measure hats, collars, glasses, feet and hips for `CompanionCast.swift`.

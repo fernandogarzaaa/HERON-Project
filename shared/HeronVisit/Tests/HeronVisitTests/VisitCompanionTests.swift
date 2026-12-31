@@ -90,25 +90,25 @@ final class VisitCompanionTests: XCTestCase {
 
     @MainActor
     func testPersonKeepsIndependentHairShirtAndSkinColours() throws {
-        let space = try XCTUnwrap(CGColorSpace(name: CGColorSpace.sRGB))
         let skins: [UInt32] = [0xF6D7C0, 0xE6B48F, 0xC68B62, 0x96613F, 0x5F3B28]
-        for (i, skin) in skins.enumerated() {
-            var saved = wardrobe(.bear)
-            saved.look.body = "person"
-            saved.look.hair = "short"
-            saved.look.color = "#412D22"
-            saved.look.outfit = "#128A93"
-            saved.look.skin = "s" + String(i + 1)
-            let figure = VisitActing().makeFigure(saved)
-            let parts: [(String, UInt32)] = [("body", 0x128A93), ("belly", 0x128A93), ("hair", 0x412D22), ("headMesh", skin), ("armL", skin)]
-            for (part, rgb) in parts {
-                let mesh = try XCTUnwrap(figure.findEntity(named: part) as? ModelEntity)
-                let coat = try XCTUnwrap(mesh.model?.materials.first as? PhysicallyBasedMaterial)
-                let displayed = try XCTUnwrap(coat.baseColor.tint.cgColor.converted(
-                    to: space, intent: .defaultIntent, options: nil
-                )?.components)
-                let expected = [rgb >> 16, (rgb >> 8) & 255, rgb & 255, 255]
-                XCTAssertEqual(displayed.map { Int(($0 * 255).rounded()) }, expected.map(Int.init), part)
+        for hair in AgentLook.hairs {
+            for (i, skin) in skins.enumerated() {
+                var saved = wardrobe(.person)
+                saved.look.hair = hair
+                saved.look.color = "#412D22"
+                saved.look.outfit = "#128A93"
+                saved.look.skin = "s" + String(i + 1)
+                func colour(_ role: CompanionColorRole) -> SIMD3<Float>? {
+                    CompanionBody.person.dye(role, look: saved.look).map { SIMD3($0.x, $0.y, $0.z) }
+                }
+                XCTAssertEqual(colour(.coat), OfficeColor(0x412D22).rgb)
+                XCTAssertEqual(colour(.outfit), OfficeColor(0x128A93).rgb)
+                // The fourth tone is the one the figure was sculpted in.
+                XCTAssertEqual(colour(.skin), i == 3 ? nil : OfficeColor(skin).rgb)
+                guard i == 0 else { continue }
+                let actor = try XCTUnwrap(VisitCompanion(saved))
+                let head = try XCTUnwrap(actor.root.findEntity(named: "companion-head"))
+                XCTAssertNotNil(head.findEntity(named: "hair:" + hair), hair)
             }
         }
     }

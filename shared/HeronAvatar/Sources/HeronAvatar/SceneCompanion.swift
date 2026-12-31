@@ -20,23 +20,31 @@ final class SceneCompanion {
         binding = style.body.binding
         rest = skin.joints.mapValues(\.simdTransform)
         cover = !style.accessories.contains(.cowboy)
-            && ["cap", "beanie", "tophat", "wizard", "cowboy", "hardhat", "chef", "graduate", "santa"].contains(look.hat)
+            && CompanionBody.closedHats.contains(look.hat)
         let palette = CompanionPalette(body: style.body, look: look, film: film)
         var paints = geometry.materials
         for paint in paints { palette.apply(to: paint) }
-        for accessory in style.accessories {
-            guard let mount = skin.joints[accessory.joint],
-                  let item = CompanionLibrary.accessory(accessory, for: style.body) else { return nil }
+        func wear(_ item: SCNNode, on joint: String, paint: (SCNMaterial) -> Void) -> Bool {
+            guard let mount = skin.joints[joint] else { return false }
             let holder = SCNNode()
             holder.simdTransform = mount.simdConvertTransform(matrix_identity_float4x4, from: skin.root)
             holder.addChildNode(item)
             mount.addChildNode(holder)
             for node in item.childNodes(passingTest: { node, _ in node.geometry != nil }) {
-                for paint in node.geometry?.materials ?? [] {
-                    palette.apply(to: paint, accessory: accessory)
-                    paints.append(paint)
+                for material in node.geometry?.materials ?? [] {
+                    paint(material)
+                    paints.append(material)
                 }
             }
+            return true
+        }
+        if style.hair != nil {
+            guard let item = CompanionLibrary.hair(look, for: style.body),
+                  wear(item, on: "head", paint: { palette.apply(to: $0, tiled: true) }) else { return nil }
+        }
+        for accessory in style.accessories {
+            guard let item = CompanionLibrary.accessory(accessory, for: style.body),
+                  wear(item, on: accessory.joint, paint: { palette.apply(to: $0, accessory: accessory) }) else { return nil }
         }
         materials = paints
         root = SCNNode()

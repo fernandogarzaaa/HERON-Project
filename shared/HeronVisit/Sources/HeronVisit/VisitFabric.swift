@@ -18,7 +18,7 @@ enum VisitFabric {
         return cache
     }()
 
-    static func dress(_ node: Entity, body: CompanionBody, wardrobe: StageWardrobe, accessory: CompanionAccessory? = nil) {
+    static func dress(_ node: Entity, body: CompanionBody, wardrobe: StageWardrobe, accessory: CompanionAccessory? = nil, tiled: Bool = false) {
         if var model = node.components[ModelComponent.self] {
             let names = accessory.map { body.ownsArt($0) && body != .heron && body != .bear ? ["Silk"] : $0.materialNames } ?? body.materialNames
             let count = model.materials.count
@@ -46,7 +46,7 @@ enum VisitFabric {
                     material.clearcoatRoughness = 0.11
                     return material
                 }
-                if accessory != nil {
+                if accessory != nil || tiled {
                     material.baseColor.texture = repeating(material.baseColor.texture)
                     material.normal.texture = repeating(material.normal.texture)
                 }
@@ -85,7 +85,7 @@ enum VisitFabric {
             }
             node.components.set(model)
         }
-        for child in node.children { dress(child, body: body, wardrobe: wardrobe, accessory: accessory) }
+        for child in node.children { dress(child, body: body, wardrobe: wardrobe, accessory: accessory, tiled: tiled) }
     }
 
     private static func repeating(_ input: MaterialParameters.Texture?) -> MaterialParameters.Texture? {

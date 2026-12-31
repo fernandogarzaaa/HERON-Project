@@ -42,7 +42,7 @@ enum CompanionLibrary {
 
     private static func resources(_ look: AgentLook) -> [URL] {
         guard let body = CompanionBody(look: look), let url = body.url else { return [] }
-        return [url] + CompanionAccessory.selected(by: look).compactMap { body.url(for: $0) }
+        return [url, body.hairURL(look)].compactMap { $0 } + CompanionAccessory.selected(by: look).compactMap { body.url(for: $0) }
     }
 
     private static func style(_ look: AgentLook) -> CompanionStyle? {
@@ -57,7 +57,12 @@ enum CompanionLibrary {
             radius = max(radius, abs(high.x), abs(low.x))
             return true
         }
-        return CompanionStyle(body: body, accessories: pieces, sculptedGlasses: body.wearsSculptedGlasses(look), accessoryTop: top, accessoryRadius: radius)
+        if let hair = body.hairURL(look), let item = templates[hair] {
+            let box = item.boundingBox
+            top = max(top, Float(box.max.y))
+            radius = max(radius, Float(max(box.max.x, -box.min.x)))
+        }
+        return CompanionStyle(body: body, accessories: pieces, hair: body.hair(look), sculptedGlasses: body.wearsSculptedGlasses(look), accessoryTop: top, accessoryRadius: radius)
     }
 
     private static func store(_ scene: SCNScene?, at url: URL) {
@@ -72,7 +77,17 @@ enum CompanionLibrary {
     }
 
     static func accessory(_ piece: CompanionAccessory, for body: CompanionBody) -> SCNNode? {
-        guard let url = body.url(for: piece), let source = templates[url] else { return nil }
+        guard let url = body.url(for: piece), let clone = copy(url) else { return nil }
+        let place = SCNNode()
+        place.simdTransform = body.placement(piece)
+        place.addChildNode(clone)
+        return place
+    }
+
+    static func hair(_ look: AgentLook, for body: CompanionBody) -> SCNNode? { body.hairURL(look).flatMap(copy) }
+
+    private static func copy(_ url: URL) -> SCNNode? {
+        guard let source = templates[url] else { return nil }
         let clone = source.clone()
         for node in clone.childNodes(passingTest: { node, _ in node.geometry != nil }) {
             guard node.skinner == nil, let copy = node.geometry?.copy() as? SCNGeometry else { return nil }
@@ -81,9 +96,6 @@ enum CompanionLibrary {
             copy.materials = materials
             node.geometry = copy
         }
-        let place = SCNNode()
-        place.simdTransform = body.placement(piece)
-        place.addChildNode(clone)
-        return place
+        return clone
     }
 }

@@ -58,8 +58,7 @@ public enum CompanionBody: String, Sendable, CaseIterable {
 
     /// The sculpted character a saved look asks for. nil shows the classic figure.
     public init?(look: AgentLook) {
-        guard let body = CompanionBody(rawValue: look.body), body != .person || look.hair == "bun" else { return nil }
-        self = body
+        self.init(rawValue: look.body)
     }
 
     private var model: String { self == .heron ? "Fledge" : traits?.model ?? "Cocoa" }
@@ -81,6 +80,17 @@ public enum CompanionBody: String, Sendable, CaseIterable {
     }
 
     public var url: URL? { resource(model) }
+
+    /// The hair this character wears for a look, as a file of its own. Tall hair lies flat under a closed hat.
+    public func hair(_ look: AgentLook) -> String? {
+        guard self == .person else { return nil }
+        let style = AgentLook.hairs.contains(look.hair) ? look.hair : "short"
+        return Self.closedHats.contains(look.hat) && ["curly", "bun", "spiky"].contains(style) ? "short" : style
+    }
+
+    public func hairURL(_ look: AgentLook) -> URL? { hair(look).flatMap { resource(model + $0.capitalized) } }
+
+    static let closedHats: Set = ["cap", "beanie", "tophat", "wizard", "cowboy", "hardhat", "chef", "graduate", "santa"]
 
     public func url(for accessory: CompanionAccessory) -> URL? {
         if sculptedGlasses == accessory.rawValue { return nil }

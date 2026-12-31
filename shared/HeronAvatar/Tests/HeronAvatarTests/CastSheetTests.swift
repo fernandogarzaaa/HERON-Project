@@ -44,6 +44,11 @@ final class CastSheetTests: XCTestCase {
             (other.hat, other.glasses, other.wear, other.face) = ("beanie", "monocle", body == "owl" || body == "dragon" ? "bowtie" : "tie", "moustache")
             looks.append((body + "-other", other))
         }
+        for hair in AgentLook.hairs {
+            var look = AgentLook()
+            (look.body, look.wear, look.hair, look.skin, look.color) = ("person", "none", hair, hair == "long" ? "s1" : "s3", hair == "long" ? "#C98A3C" : "night")
+            looks.append(("person-" + hair, look))
+        }
         for (name, look) in looks {
             for framing in [AvatarFraming.full, .portrait] {
                 let picture = try XCTUnwrap(AvatarPicture.image(look: look, mood: .idle, framing: framing, pixels: 420), name)

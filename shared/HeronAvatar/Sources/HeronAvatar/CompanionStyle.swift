@@ -3,12 +3,13 @@ import Foundation
 struct CompanionStyle: Sendable {
     let body: CompanionBody
     let accessories: [CompanionAccessory]
+    var hair: String?
     var sculptedGlasses = false
     let accessoryTop: Float
     let accessoryRadius: Float
 
     var key: String {
-        ([body.rawValue] + accessories.map(\.rawValue) + (sculptedGlasses ? ["own"] : [])).joined(separator: ".")
+        ([body.rawValue] + accessories.map(\.rawValue) + (hair.map { ["hair-" + $0] } ?? []) + (sculptedGlasses ? ["own"] : [])).joined(separator: ".")
     }
 
     var height: Float { body == .heron ? 1.78 : body.traits?.height ?? 1.60 }
