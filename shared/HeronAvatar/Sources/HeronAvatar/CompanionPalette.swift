@@ -16,7 +16,7 @@ struct CompanionPalette {
         let dye = role.flatMap { body.dye($0, look: look, accessory: accessory) }
         if dye != nil { steps[.surface] = role == .skin ? Self.tone : Self.dye }
         for property in [material.diffuse, material.normal] {
-            if light { property.contents = CompanionPictures.small(property.contents) }
+            if light { property.contents = CompanionPictures.small(property.contents, color: property === material.diffuse) }
             if accessory != nil || tiled {
                 property.wrapS = .repeat
                 property.wrapT = .repeat

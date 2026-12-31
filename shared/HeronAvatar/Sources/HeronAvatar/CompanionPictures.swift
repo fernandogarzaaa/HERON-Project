@@ -1,42 +1,46 @@
 import Foundation
 import ImageIO
+import MetalKit
 import SceneKit
 
-/// Smaller copies of the pictures inside the sculptures, one for everybody who wears the same one. Several characters at once
-/// don't need them in full, and in full they take four times the memory.
+/// The pictures inside the sculptures, at most 1024 wide and one for everybody who wears the same one. Several characters at
+/// once don't need them in full. They go straight to the graphics memory: SceneKit keeps a second copy of what it reads itself.
 enum CompanionPictures {
     static let side = 1024
     private final class Kept: @unchecked Sendable {
-        let cache = NSCache<NSURL, CGImage>()
-        init() { cache.totalCostLimit = 96 * 1024 * 1024 }
+        let cache = NSCache<NSString, MTLTexture>()
+        let loader = MTLCreateSystemDefaultDevice().map(MTKTextureLoader.init(device:))
+        init() { cache.totalCostLimit = 64 * 1024 * 1024 }
     }
     private static let kept = Kept()
 
-    /// What to draw instead of `contents`. The same thing when it is a color, or a picture that is small already.
-    static func small(_ contents: Any?) -> Any? {
+    /// What to draw instead of `contents`. The same thing when it is not a picture in a file.
+    static func small(_ contents: Any?, color: Bool) -> Any? {
         guard let url = contents as? URL else { return contents }
-        return picture(url) ?? contents
+        return picture(url, color: color) ?? contents
     }
 
     /// Reads them ahead, away from the main thread.
     static func prepare(_ scene: SCNScene?) {
         scene?.rootNode.enumerateHierarchy { node, _ in
             for material in node.geometry?.materials ?? [] {
-                for property in [material.diffuse, material.normal] { _ = small(property.contents) }
+                _ = small(material.diffuse.contents, color: true)
+                _ = small(material.normal.contents, color: false)
             }
         }
     }
 
-    private static func picture(_ url: URL) -> CGImage? {
-        if let known = kept.cache.object(forKey: url as NSURL) { return known }
-        guard let data = bytes(url), let source = CGImageSourceCreateWithData(data as CFData, nil),
-              let facts = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
-              let wide = facts[kCGImagePropertyPixelWidth] as? Int, let tall = facts[kCGImagePropertyPixelHeight] as? Int,
-              max(wide, tall) > side else { return nil }
-        let options: [CFString: Any] = [kCGImageSourceCreateThumbnailFromImageAlways: true, kCGImageSourceThumbnailMaxPixelSize: side,
-                                        kCGImageSourceShouldCacheImmediately: true]
-        guard let made = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary) else { return nil }
-        kept.cache.setObject(made, forKey: url as NSURL, cost: made.bytesPerRow * made.height)
+    private static func picture(_ url: URL, color: Bool) -> MTLTexture? {
+        let key = (color ? "c " : "n ") + url.absoluteString as NSString
+        if let known = kept.cache.object(forKey: key) { return known }
+        guard let loader = kept.loader, let data = bytes(url), let source = CGImageSourceCreateWithData(data as CFData, nil) else { return nil }
+        let options: [CFString: Any] = [kCGImageSourceCreateThumbnailFromImageAlways: true, kCGImageSourceThumbnailMaxPixelSize: side]
+        guard let image = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary),
+              let made = try? loader.newTexture(cgImage: image, options: [
+                  .SRGB: color, .generateMipmaps: true, .allocateMipmaps: true,
+                  .textureUsage: MTLTextureUsage.shaderRead.rawValue, .textureStorageMode: MTLStorageMode.private.rawValue
+              ]) else { return nil }
+        kept.cache.setObject(made, forKey: key, cost: made.width * made.height * 16 / 3)
         return made
     }
 
