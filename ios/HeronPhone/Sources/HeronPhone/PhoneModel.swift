@@ -1095,20 +1095,25 @@ public final class PhoneModel {
     /// not be the owner's.
     @discardableResult
     public func give(_ job: String, with things: [SharedThing] = [], to agent: String, outside: Bool = false) async -> Bool {
+        await begin(job, with: things, to: agent, outside: outside) != nil
+    }
+
+    /// The conversation it is done in, or nil when it did not go out.
+    func begin(_ job: String, with things: [SharedThing] = [], to agent: String, outside: Bool = false) async -> String? {
         let asked = chosen
         reply = nil
         await open(nil)
         do {
-            guard let id = try await deliver(job, things, to: agent == "heron" ? nil : agent, outside: outside) else { return false }
+            guard let id = try await deliver(job, things, to: agent == "heron" ? nil : agent, outside: outside) else { return nil }
             if chosen == asked {
                 given[id] = agent
                 // A quick answer may be over already.
                 if openID == id, transcript?.busy == false { await ended(id) }
             }
-            return true
+            return id
         } catch {
             if chosen == asked { problem = Self.describe(error) }
-            return false
+            return nil
         }
     }
 

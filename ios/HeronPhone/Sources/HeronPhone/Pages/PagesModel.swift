@@ -328,7 +328,10 @@ public extension PhoneModel {
     /// Ask Heron for a page in the owner's words. False when that did not go out.
     func makePage(_ words: String) async -> Bool {
         let wish = words.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !wish.isEmpty, await give(PageWish.make(wish), to: "heron"), let session = openID else { return false }
+        let asked = chosen
+        guard !wish.isEmpty, let session = await begin(PageWish.make(wish), to: "heron") else { return false }
+        // Another computer was chosen meanwhile. The page is made at the one that was asked.
+        guard chosen == asked else { return true }
         pages.expect(wish, in: session)
         // It may be there already.
         await pages.load()

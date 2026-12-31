@@ -560,6 +560,18 @@ final class PhoneModelTests: XCTestCase {
         await link.letFinishedAnswer()
     }
 
+    func testAPageAskedOfOneComputerIsNotCalledUnsentAfterAnotherIsChosen() async {
+        let link = LateLink(), model = consentPhone(link)
+        model.resume()
+        defer { model.pause() }
+        await link.letFinishedAnswer()
+        await until("awake") { model.status == .awake }
+        await link.beforeSendReturns { await MainActor.run { model.choose("two") } }
+        let sent = await model.makePage("a trip")
+        XCTAssertTrue(sent, "it did go out")
+        XCTAssertTrue(model.pages.making.isEmpty, "and it is made at the other computer")
+    }
+
     func testAnEndedToolMarksItsOwnStep() async throws {
         let model = await demo()
         defer { model.pause() }
