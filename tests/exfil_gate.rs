@@ -88,7 +88,9 @@ async fn m1_credential_read_then_fetch_asks_in_ask_mode() {
     let fetch = approvals(&events).into_iter().find(|e| e["tool"] == "web_fetch").unwrap();
     assert_eq!(fetch["summary"], LEAK);
     assert_eq!(fetch["can_session"], false, "once only: no conversation grant");
-    assert_eq!(fetch["can_always"], false, "once only: no standing rule");
+    // Only a yes for good that says a password could leave, after a second press, answers the next one.
+    assert_eq!((&fetch["always_rule"], &fetch["always_serious"]), (&json!("always=egress+secret:web_fetch:*"), &json!(true)), "{fetch}");
+    assert!(fetch["always_text"].as_str().unwrap().contains("password or key"), "{fetch}");
     assert!(!events.iter().any(|e| e["type"] == "tool_end" && e["name"] == "web_fetch" && e["ok"] == true), "the fetch never ran");
 }
 

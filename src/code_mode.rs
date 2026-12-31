@@ -735,11 +735,12 @@ mod tests {
         (r, approver, s)
     }
 
-    fn assert_gated(r: &Rig, approver: &ReadsOnly, s: &Session) {
+    /// `offered`: the rule a yes for good would add, which only a card at the owner's own computer offers.
+    fn assert_gated(r: &Rig, approver: &ReadsOnly, s: &Session, offered: Option<&str>) {
         let asked = approver.asked.lock().unwrap();
         assert!(asked.iter().any(|q| q.tool == "read_file" && q.risk == Effect::SensitiveRead), "the credential read asked: {:?}", asked.iter().map(|q| &q.tool).collect::<Vec<_>>());
         let fetch = asked.iter().find(|q| q.tool == "web_fetch").expect("the fetch inside the program asked");
-        assert!(fetch.once_only && fetch.always_rule.is_none() && !fetch.can_session() && !fetch.can_always(), "once only: {fetch:?}");
+        assert!(fetch.once_only && fetch.always_rule.as_deref() == offered && !fetch.can_session(), "{fetch:?}");
         let out = tool_result(s);
         assert!(out.starts_with("Permission denied") && !out.contains("sent"), "{out}");
         let fetches: Vec<_> = audit(&r.agent.store).into_iter().filter(|e| e.tool == "web_fetch").collect();
@@ -750,13 +751,13 @@ mod tests {
     #[tokio::test]
     async fn a_program_meets_the_egress_gate_after_a_credential_read() {
         let (r, approver, s) = program_exfil(Mode::Ask, crate::agent::Origin::User).await;
-        assert_gated(&r, &approver, &s);
+        assert_gated(&r, &approver, &s, Some("always=egress+secret:web_fetch:*"));
     }
 
     #[tokio::test]
     async fn a_program_in_an_outside_channel_meets_the_egress_gate_in_auto_mode() {
         let (r, approver, s) = program_exfil(Mode::Auto, crate::agent::Origin::Telegram).await;
-        assert_gated(&r, &approver, &s);
+        assert_gated(&r, &approver, &s, None);
     }
 
     #[tokio::test]
