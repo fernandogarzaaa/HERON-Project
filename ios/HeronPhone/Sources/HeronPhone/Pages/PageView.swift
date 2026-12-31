@@ -107,7 +107,13 @@ struct PageView: View {
             if page.reading != nil, let problem = page.problem {
                 note(problem, Look.danger)
                 if !page.edits.isEmpty {
-                    Button("Try again") { page.retry() }.font(.subheadline.weight(.semibold))
+                    HStack(spacing: 20) {
+                        Button("Try again") { page.retry() }
+                        if page.refused > 0 {
+                            Button(page.refused == 1 ? "Leave my change out" : "Leave my \(page.refused) changes out", role: .destructive) { page.leaveOut() }
+                        }
+                    }
+                    .font(.subheadline.weight(.semibold))
                 }
             }
             if let edit = page.unsure { UnsureEdit(page: page, edit: edit) }

@@ -3,10 +3,10 @@ import Foundation
 // The documents, trackers and pages Heron's bots make and the owner keeps ("artifacts" at the computer).
 // What they say was written by a model: show it, never act on it.
 
-public struct LittlePage: Decodable, Equatable, Identifiable, Sendable {
+public struct LittlePage: Codable, Equatable, Identifiable, Sendable {
     public enum Kind: String, Sendable { case document, tracker, page, other }
     /// How many things on it can be ticked off, and how many are.
-    public struct Ticks: Decodable, Equatable, Sendable {
+    public struct Ticks: Codable, Equatable, Sendable {
         public var done: Int
         public var of: Int
         public init(done: Int, of: Int) { (self.done, self.of) = (done, of) }
@@ -42,7 +42,7 @@ public struct LittlePage: Decodable, Equatable, Identifiable, Sendable {
 }
 
 /// One page as it is read.
-public struct PageReading: Decodable, Equatable, Sendable {
+public struct PageReading: Codable, Equatable, Sendable {
     /// What the list says about it.
     public var artifact: LittlePage
     /// Markdown for a document, a table for a tracker, and for a page the whole document, made safe by the computer.
@@ -92,7 +92,7 @@ public struct PageTable: Codable, Equatable, Sendable {
     }
 
     /// Finds a row again after Heron changed the table meanwhile. Rows that say the same are told apart by what was picked and ticked on them.
-    public struct Key: Equatable, Sendable {
+    public struct Key: Codable, Equatable, Sendable {
         /// What names the row.
         var words: [String: String]
         var picks: [String: String]
@@ -142,7 +142,7 @@ public struct PageTable: Codable, Equatable, Sendable {
 }
 
 /// One thing the owner did on a page. It is kept as what was meant and not as a new text, so it still fits when Heron changed the page meanwhile.
-public enum PageEdit: Equatable, Sendable {
+public enum PageEdit: Codable, Equatable, Sendable {
     /// Cells of one row of a tracker, by the columns' names. They change together, so the row is looked for once.
     case change(PageTable.Key, [String: String])
     case add([String: String])

@@ -329,6 +329,7 @@ public final class PhoneModel {
         try save(list)
         for old in computers where old.fingerprint == made.fingerprint && old.id != made.id {
             signer.forget(old.id)
+            outbox.pageEdits(for: old.id).map(pages.letGo)
             outbox.move(from: old.id, to: made.id)
         }
         computers = list
@@ -364,7 +365,7 @@ public final class PhoneModel {
         if outfit != AgentLook() { looks["heron"] = outfit }
         (teams, teamSaid) = (nil, nil)
         (approving, digits) = (.off, nil)
-        pages.follow(link)
+        pages.follow(link, edits: id == Self.demoID ? nil : outbox.pageEdits(for: id))
         (voices, chosenVoices, cloning, packs) = ([], [:], nil, nil)
         (askRules, rulesProblem, ruleOffer, computerSettings) = (nil, nil, nil, nil)
         (unrestricted, unrestrictedUntil, noticeUnavailable) = (false, nil, false)
@@ -390,6 +391,7 @@ public final class PhoneModel {
             computers = left
             pushKeys.forget(id)
             signer.forget(id)
+            outbox.pageEdits(for: id).map(pages.letGo)
             outbox.forget(id)
             settings.removeObject(forKey: Self.aiKey(id))
             Self.forgetRules(id, in: settings)
