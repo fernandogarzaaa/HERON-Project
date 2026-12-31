@@ -2,6 +2,7 @@
   {
     "kind": "tool",
     "last_used": null,
-    "rule": "shell:git *"
+    "rule": "shell:git *",
+    "text": "Heron stops asking before running commands that start with git. It still asks when one is risky, and once it has read a web page, mail or other outside content."
   }
 ]

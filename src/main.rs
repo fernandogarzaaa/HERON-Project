@@ -529,6 +529,9 @@ impl Approver for TerminalApprover {
                 eprintln!("  {}", st.yellow(&format!("That was {} in {lines} lines. Scroll up to read all of it before you answer.", req.tool)));
             }
             let can_always = req.can_always();
+            if let Some(text) = req.always_text() {
+                eprintln!("  Always: {}", if req.always_serious() { st.yellow(&text) } else { text });
+            }
             loop {
                 eprint!("{}", if can_always { "Allow? [y]es / [a]lways / [n]o: " } else { "Allow? [y]es / [n]o: " });
                 let _ = std::io::stderr().flush();

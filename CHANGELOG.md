@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- Every permission request has an **Always allow** button on your computer, also for commands, risky actions, paying and saved logins. The card says what it covers, and a risky one asks you to confirm. You can take each one back in Settings. Your "never" and "always ask" rules still win. See [Always allow](docs/features/always-allow.md).
+- "Always allow" also counts for scheduled jobs, and for steps joined in one command, such as `cd app && npm test`. A step a job left waiting can be allowed for good too.
+
 ## 0.4.2 — 2027-01-01
 
 - Choose a model from a menu of the ones your API key offers, in Settings, for a new account and for each bot. A button gets the latest list, also on iPhone. You can still type a name.

@@ -813,6 +813,7 @@ public final class ActivityStore {
         switch e.decision {
         case "allowed": "Allowed by mode"
         case "approved-always": "Allowed by grant"
+        case "allowed-always": "Always allowed"
         case "approved", "approved-once", "approved-later": "Approved"
         case "approved-for-conversation": "Approved for the conversation"
         case "refused", "denied": "Refused"

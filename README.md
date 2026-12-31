@@ -174,16 +174,16 @@ Reading a file outside the working folder asks first, in every mode except Yolo.
 
 This is new in v1: earlier versions let every mode read anywhere. "Elsewhere in your files" means the rest of your home folder, other users' folders and external drives; system and temporary folders are read without asking, as before. When you approve such a read you can choose once, this conversation, or always for that folder. In Yolo, these reads ask again once outside content has entered the conversation. Some places are never read in any mode, and no approval opens them: Heron's own folder, your CLIs' login folders, the Keychain, and your browser, Mail, Messages and Safari data.
 
-Two rules apply in every mode, `yolo` included, and no allow rule or setting switches them off:
+Two rules apply in every mode, `yolo` included, and no rule in the config switches them off:
 
-- **After outside content** (a web page, an email, a document, a connected app's output) has entered a conversation, anything that changes something, and anything Heron composes and sends out (a search query, an address it built, a form, a connected app's arguments), needs your approval. Only addresses you typed yourself are opened without asking. "Allow searches for this conversation" lets research continue.
+- **After outside content** (a web page, an email, a document, a connected app's output) has entered a conversation, anything that changes something, and anything Heron composes and sends out (a search query, an address it built, a form, a connected app's arguments), needs your approval. Only addresses you typed yourself are opened without asking. "Allow searches for this conversation" lets research continue, and only an "Always allow" given on such a request ends the question.
 - **Catastrophic commands** (wiping the disk or home folder, formatting drives) are refused outright.
 
 The whole table, cell by cell, is a test (`permissions::tests::the_decision_table`). The threat model and what is still open are in [docs/engineering](docs/engineering/).
 
 "Risky" means destructive or hard to undo (`rm -r`, `sudo`, `git push --force`, piping downloads into a shell…), touching credentials (`.ssh`, `.env`, key files), or writing outside the working folder. A small set of catastrophic commands (wiping the disk or home folder, formatting drives) is refused in every mode, including `yolo`.
 
-"Always allow" answers become rules like `shell:cargo *`. Rules never cover risky actions. You can also write rules in the config:
+Every request has an **Always allow** button, also for risky actions, paying and saved logins. The card says what it covers, and a risky one asks you to confirm first. See [Always allow](docs/features/always-allow.md). The rules you write in the config never cover risky actions:
 
 ```toml
 [permissions]

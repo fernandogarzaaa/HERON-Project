@@ -20,7 +20,8 @@ loosest:
   apps, scheduled jobs and bots. A conversation that works in its own copy of a
   project (a git worktree) has none of these folders, so it can't change the original.
 - **Let Heron ask to run a command outside the sandbox.** Some builds and tools
-  can't run inside it. Heron asks every time, in every mode, and shows the command.
+  can't run inside it. Heron asks in every mode, and shows the command, until you press
+  “Always allow” for that program on such a card.
   Once you say yes, nothing holds that command back: it can read your keys and
   passwords, and change Heron's own data and settings, even turn on unrestricted
   mode. What it prints counts as outside content. Off until you switch it on.

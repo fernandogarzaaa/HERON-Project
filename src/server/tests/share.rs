@@ -29,8 +29,13 @@ async fn live(h: &Harness) -> Value {
 }
 
 async fn deny(h: &Harness, tool: &str) -> String {
+    deny_offered(h, tool, false).await
+}
+
+/// `always`: whether the card offers a yes for good, which it never does for someone else's words.
+async fn deny_offered(h: &Harness, tool: &str, always: bool) -> String {
     let ask = live(h).await;
-    assert_eq!((&ask["tool"], &ask["can_always"], &ask["can_session"]), (&json!(tool), &json!(false), &json!(false)), "{ask}");
+    assert_eq!((&ask["tool"], &ask["can_always"], &ask["always_serious"], &ask["can_session"]), (&json!(tool), &json!(always), &json!(always), &json!(false)), "{ask}");
     h.json("POST", "/approve", json!({"id": ask["id"], "decision": "deny"})).await;
     ask["session_id"].as_str().unwrap().to_string()
 }
@@ -164,7 +169,7 @@ async fn a_ready_made_job_is_herons_own_but_still_asks_before_commands() {
     let h = harness(scripted(vec![ScriptedLlm::tool_call("shell", json!({"command": "touch b"})), Message::assistant("Stopped.")]), true, |_| {}).await;
     h.app.policy.set_mode(Mode::Yolo);
     let run = h.json("POST", "/shared/run", json!({"key": "ready:tidy-folder", "values": {"folder to tidy": "Desktop"}})).await;
-    let sid = deny(&h, "shell").await;
+    let sid = deny_offered(&h, "shell", true).await;
     assert_eq!(run["session_id"], json!(sid));
     idle(&h, &sid).await;
     assert!(h.app.store.kv_get(&format!("tainted:{sid}")).is_none());

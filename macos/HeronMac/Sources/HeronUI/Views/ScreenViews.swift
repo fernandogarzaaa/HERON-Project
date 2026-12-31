@@ -562,6 +562,8 @@ struct ParkedApprovalCard: View {
     /// Answers it in place of the approvals list, where the page keeps track of the answer.
     var onAnswer: ((ParkedAction) -> Void)?
     @Environment(\.heronTheme) private var theme
+    /// The request whose "Always allow" was pressed once: it says what that opens, and asks again.
+    @State private var confirmingID: ParkedApproval.ID?
 
     var body: some View {
         let request = item.asRequest
@@ -586,8 +588,18 @@ struct ParkedApprovalCard: View {
                         .fixedSize(horizontal: false, vertical: true)
                 }
             }
+            if let text = item.alwaysText, confirmingID == item.id {
+                AlwaysWarning(text: text)
+                HStack {
+                    Button("Go back") { confirmingID = nil }.buttonStyle(HButtonStyle(.secondary))
+                    Button("Yes, always allow") { answer(.always) }.buttonStyle(HButtonStyle(.danger))
+                }
+            }
             HStack {
                 Button("Dismiss") { answer(.dismiss) }.buttonStyle(HButtonStyle(.secondary))
+                if item.alwaysText != nil, confirmingID != item.id {
+                    Button("Always allow…") { confirmingID = item.id }.buttonStyle(HButtonStyle(.secondary))
+                }
                 Button(approveTitle) { answer(.approve) }
                     .buttonStyle(HButtonStyle(item.isHighRisk ? .danger : .primary))
                 Button {
@@ -598,7 +610,8 @@ struct ParkedApprovalCard: View {
                     }
                 } label: { Text(verbatim: "Open “\(item.origin)”") }.buttonStyle(HButtonStyle(.link))
             }
-            Text("Approving runs this one step now, with the job's permissions. It doesn't change what the job may do next time.")
+            Text(item.alwaysText == nil ? "Approving runs this one step now, with the job's permissions. It doesn't change what the job may do next time."
+                 : "Approving runs this one step now. “Always allow” also stops Heron from asking next time.")
                 .font(HeronFont.callout).foregroundStyle(theme.ink3)
         }
     }

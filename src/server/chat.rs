@@ -156,7 +156,7 @@ impl WebApprover {
         let app = &self.state.app;
         let (tx, mut rx) = oneshot::channel();
         let event = json!({"type": "approval", "id": id, "tool": req.tool, "summary": req.summary, "risk": req.risk.label(), "detail": req.detail,
-            "always_rule": req.always_rule, "can_always": req.can_always(), "can_session": req.can_session(), "tainted": req.tainted, "bot": self.bot});
+            "always_rule": req.always_rule, "can_always": req.can_always(), "always_text": req.always_text(), "always_serious": req.always_serious(), "can_session": req.can_session(), "tainted": req.tainted, "bot": self.bot});
         self.state.approvals.lock().unwrap().insert(id.to_string(), super::PendingApproval { session_id: self.session_id.clone(), run_id: self.run_id.clone(), event: event.clone(), call: super::approvals::AskedCall::of(req), tx });
         // The approval waits on the bus, not on one connection: any client can answer it.
         app.events.publish(&self.session_id, &self.run_id, event);

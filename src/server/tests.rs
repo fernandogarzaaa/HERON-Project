@@ -1,3 +1,4 @@
+    mod always;
     mod changes;
     mod calendar_links;
     mod local_refresh;

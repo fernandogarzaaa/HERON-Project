@@ -517,12 +517,11 @@ fn session_grants(ctx: &ToolCtx) -> Vec<String> {
 }
 
 fn session_grant(ctx: &ToolCtx, tool: &str, summary: &str, target: Option<&Path>) -> bool {
-    // The same shape as a standing rule: the tool, or for commands the program being run. A command
-    // with anything chained, piped or redirected is never covered.
-    if crate::permissions::runs_commands(tool) && crate::permissions::is_compound(summary) {
-        return false;
-    }
+    // The same shape as a standing rule: the tool, or for commands the programs being run.
     let grants = session_grants(ctx);
+    if crate::permissions::runs_commands(tool) {
+        return crate::always::command_covered(&grants.iter().map(String::as_str).collect::<Vec<_>>(), tool, summary);
+    }
     // A file read is covered by a folder grant that holds the file, or by a single-file grant
     // (`read=:`, given where the folder was too broad) for exactly that file.
     if READ_TOOLS.contains(&tool) {
@@ -541,7 +540,7 @@ fn credential_decision(risk: Effect, decision: &str) -> &str {
     match decision {
         "approved" | "approved-always" | "approved-for-conversation" => "approved-credential",
         "denied-by-user" | "denied-by-policy" => "denied-credential",
-        "allowed" => "allowed-credential",
+        "allowed" | "allowed-always" => "allowed-credential",
         other => other,
     }
 }
@@ -2091,6 +2090,8 @@ impl Agent {
                     "approved"
                 }
                 Verdict::Allow => "allowed",
+                // Allowed for good on a card that said it holds here too.
+                Verdict::Ask if self.policy.always_allowed(&call_seen, ctx, narrowing.as_ref()) => "allowed-always",
                 // Already allowed for this conversation by the user (never for risky actions, never once
                 // outside content is present, never for an ask rule or a spoken turn's change, and never
                 // for anything chained after the approved command).
@@ -2099,20 +2100,22 @@ impl Agent {
                     let once_only = self.policy.once_only_call(&call_seen, ctx, narrowing.as_ref()) || crate::egress::gate::holds(self.policy.mode_narrowed(narrowing.as_ref()), risk, ctx) || crate::show::holds(name, risk, &ctx.store, &ctx.session_id);
                     let shown = reveal(&summary);
                     // A rule the owner cannot read in full is never offered as a standing one.
-                    // Nor for a command that reads outside the working folder: only a folder grant opens that.
-                    let outside_read = name == "shell" && risk == Effect::OutsideRead;
-                    let standing = if once_only || outside_read || shown != summary { None } else { always_rule(name, &summary, target.as_deref()) };
+                    let standing = if shown != summary { None } else { self.policy.always_offer(&call_seen, ctx, narrowing.as_ref(), false) };
                     let lead = crate::share::card_note(&call_seen, ctx);
                     let req = ApprovalRequest { tool: name.into(), summary: shown.into_owned(), risk, detail: reveal(&format!("{lead}{}", tool.detail(&args, ctx))).into_owned(), tainted, args: args.clone(), session_id: ctx.session_id.clone(), always_rule: standing, once_only };
                     match self.ask(&req, &lead, tool.as_ref(), ctx).await {
                         Approval::Once => "approved",
                         Approval::Always => {
-                            // A standing rule is never created from a request that outside content may have
-                            // shaped, nor from a risky one: approving one deletion is not approving them all.
-                            // With no rule to add (a folder too broad to grant), "always" means once.
+                            // Only the rule the card offered and described. With none, "always" means once.
                             match req.always_rule.as_deref().filter(|_| req.can_always()) {
                                 Some(rule) => match self.policy.add_allow(rule) {
-                                    Ok(()) => "approved-always",
+                                    Ok(()) => {
+                                        // A run under a copy of the owner's rules: the owner's own get it too.
+                                        if let Some(live) = ctx.store.live_policy().filter(|live| !std::ptr::eq(Arc::as_ptr(live), Arc::as_ptr(&self.policy))) {
+                                            let _ = live.add_allow(rule);
+                                        }
+                                        "approved-always"
+                                    }
                                     Err(e) => {
                                         eprintln!("heron: not kept as a standing rule: {e:#}");
                                         "approved"
@@ -2160,7 +2163,10 @@ impl Agent {
 
             if decision != "allowed" {
                 crate::share::note_opened(&call_seen, ctx);
-                if let Some(surface) = self.approver.approval_surface() {
+                if decision == "allowed-always" {
+                    // Given at this computer, on a card.
+                    crate::capability_gate::note_approval_surface(&ctx.session_id, crate::capability_gate::DESKTOP);
+                } else if let Some(surface) = self.approver.approval_surface() {
                     crate::capability_gate::note_approval_surface(&ctx.session_id, surface);
                 }
                 if crate::capability_gate::changed_since_signed(ctx) {
@@ -2654,7 +2660,9 @@ pub(crate) mod tests {
             {
                 let reqs = approver.0.lock().unwrap();
                 assert_eq!(reqs.len(), 1, "{mode:?}: asked once");
-                assert!(reqs[0].once_only && !reqs[0].can_session() && !reqs[0].can_always(), "{mode:?}: answered for this look only");
+                assert!(reqs[0].once_only && !reqs[0].can_session(), "{mode:?}: answered for this look only");
+                // Only a yes for good answers a later look, and its card says so.
+                assert!(reqs[0].always_serious() && reqs[0].always_text().unwrap().contains("looking through the camera"), "{mode:?}");
                 assert_eq!(reqs[0].detail, "Send one camera frame to openrouter?");
             }
             assert_eq!(*asked.lock().unwrap(), 1, "{mode:?}: one frame");
@@ -3386,7 +3394,9 @@ pub(crate) mod tests {
         let mut s = Session::create(&agent.store, "").unwrap();
         agent.run_turn(&mut s, "touch", &null_sink()).await.unwrap();
         assert!(ws.path().join("made.txt").exists());
-        assert_eq!(agent.policy.allow_rules(), vec!["shell:echo *"]);
+        // It writes a file, which a rule for `echo` alone would not say: this one command it is.
+        let rules = agent.policy.allow_rules();
+        assert!(rules.len() == 1 && rules[0].starts_with("shell=") && rules[0].ends_with(":echo hi > made.txt"), "{rules:?}");
     }
 
     #[tokio::test]
@@ -4423,7 +4433,7 @@ pub(crate) mod tests {
         let asked = asked.0.lock().unwrap();
         assert_eq!(asked.len(), 1, "exactly one question: the credential read");
         assert_eq!((asked[0].tool.as_str(), asked[0].risk), ("read_file", Effect::SensitiveRead));
-        assert!(!asked[0].can_always(), "a secret read can never be allowed for good");
+        assert!(asked[0].always_serious() && asked[0].always_rule.as_deref().unwrap().ends_with("/.config/gh/hosts.yml"), "for good means this one file, after a warning: {:?}", asked[0].always_rule);
         assert!(s.messages[4].text().starts_with("Permission denied"), "{}", s.messages[4].text());
         // The same read asks in every mode, Yolo included, and no rule opens it.
         let ctx = agent.tool_ctx(&s.id);
@@ -4449,7 +4459,7 @@ pub(crate) mod tests {
 
             async fn approve(&self, req: &ApprovalRequest) -> Approval {
                 assert_eq!(req.risk, Effect::SensitiveRead);
-                assert!(!req.can_always(), "a credential read is never a standing allow");
+                assert!(req.always_serious(), "a yes for good to a credential read comes with a warning");
                 let n = {
                     let mut n = self.0.lock().unwrap();
                     let i = *n;
