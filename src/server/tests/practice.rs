@@ -424,6 +424,49 @@ async fn late_answers_cannot_replace_a_changed_transcript_even_if_the_line_count
     }
 }
 
+struct HoldFeedback {
+    waiting: tokio::sync::Notify,
+    release: tokio::sync::Notify,
+}
+
+#[async_trait]
+impl Llm for HoldFeedback {
+    async fn chat(&self, req: ChatRequest, _: DeltaFn<'_>) -> Result<ChatResponse> {
+        let text = if req.max_tokens == Some(4_000) {
+            self.waiting.notify_one();
+            self.release.notified().await;
+            r#"{"summary":"Clear.","good":[],"better":[],"next":"Add a result."}"#
+        } else {
+            "Ready."
+        };
+        Ok(ChatResponse { message: Message::assistant(text), usage: Default::default(), model: "scripted".into() })
+    }
+}
+
+#[tokio::test]
+async fn late_feedback_is_not_given_to_a_new_practice_of_the_same_start() {
+    let model = Arc::new(HoldFeedback { waiting: Default::default(), release: Default::default() });
+    let h = harness(model.clone(), true, |_| {}).await;
+    let mut start = setup();
+    start["start_id"] = json!(FIRST);
+    let begun = h.json("POST", "/practice", start.clone()).await;
+    let path = format!("/practice/{}", begun["id"].as_str().unwrap());
+    h.json("POST", &format!("{path}/say"), json!({"text":"I led", "after":1})).await;
+    let finish = format!("{path}/finish");
+    let late = h.send("POST", &finish, json!({}));
+    let again = async {
+        tokio::time::timeout(Duration::from_secs(5), model.waiting.notified()).await.unwrap();
+        h.json("DELETE", &path, Value::Null).await;
+        let again = h.json("POST", "/practice", start).await;
+        model.release.notify_one();
+        again
+    };
+    let (late, again) = tokio::join!(late, again);
+    assert_eq!(late.status, 409);
+    assert_eq!(h.json("GET", &path, Value::Null).await, again);
+    assert_eq!(h.send("POST", &format!("{path}/say"), json!({"text":"I led", "after":1})).await.status, 200);
+}
+
 #[tokio::test]
 async fn a_short_answer_that_arrives_after_its_continuation_cannot_replace_it() {
     let model = Arc::new(HoldReply { waiting: Default::default(), release: Default::default() });

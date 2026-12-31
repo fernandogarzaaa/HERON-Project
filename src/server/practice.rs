@@ -315,8 +315,10 @@ async fn finish(State(st): S, Path(id): Path<String>, body: Option<Json<Finish>>
     let feedback = practice::read_feedback(&reply, &p.lines).ok_or_else(|| {
         ApiError::new(StatusCode::BAD_GATEWAY, "The feedback could not be verified. Try again.")
     })?;
-    let saved = st.app.store.change_practice(&id, |p| {
-        p.feedback.get_or_insert(feedback);
+    let saved = st.app.store.change_practice(&id, |now| {
+        // It may have been deleted and started again while the feedback was written.
+        anyhow::ensure!(now.lines == p.lines && now.ended_at == p.ended_at, Changed);
+        now.feedback.get_or_insert(feedback);
         Ok(())
     }).map_err(record_error)?.ok_or_else(gone)?;
     Ok(Json(saved.json()))
