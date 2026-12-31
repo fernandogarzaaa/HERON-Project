@@ -323,6 +323,12 @@ async fn an_agent_opens_an_app_before_it_sees_its_tools() {
     assert_eq!(names(&[call(json!({"app": "Team Wiki"})), call(json!({"app": "team wiki", "tools": ["search"]}))]), ["mcp__team-wiki__search"]);
     assert_eq!(names(&[call(json!({"app": "Notes"}))]).len(), 2);
 
+    // A name the app does not have is no choice, so opening it again without one offers everything.
+    assert!(open.call(&json!({"app": "Notes", "tools": ["serach"]}), &ctx).await.is_err());
+    assert!(names(&[call(json!({"app": "Notes", "tools": ["serach"]}))]).is_empty());
+    assert_eq!(names(&[call(json!({"app": "Notes", "tools": ["serach"]})), call(json!({"app": "Notes"}))]).len(), 2);
+    assert_eq!(names(&[call(json!({"app": "Notes", "tools": ["search"]})), call(json!({"app": "Notes"}))]).len(), 2);
+    assert_eq!(names(&[call(json!({"app": "Team Wiki", "tools": ["search"]})), call(json!({"app": "Team Wiki"}))]), ["mcp__team-wiki__search"]);
     // An app that is known and not connected is named; a shared room gets nothing.
     let err = open.call(&json!({"app": "Linear"}), &ctx).await.unwrap_err().to_string();
     assert!(err.contains("Linear is not connected") && err.contains("Notes"), "{err}");
@@ -332,6 +338,35 @@ async fn an_agent_opens_an_app_before_it_sees_its_tools() {
     hub.set_enabled("notes", false).unwrap();
     assert!(names(&[call(json!({"app": "Notes"}))]).is_empty() && registry.get("mcp__notes__search").is_none());
     assert!(open.call(&json!({"app": "Notes"}), &ctx).await.unwrap_err().to_string().contains("switched off"));
+}
+
+/// Two tools whose names differ only in a sign the model's names cannot have are both there, each under
+/// a name that stays its own.
+#[tokio::test]
+async fn tools_whose_names_would_become_one_are_both_offered() {
+    let (desk, mock) = (desk(true), start(Options { modern: true, ..Default::default() }).await);
+    let tool = |name: &str| json!({"name": name, "description": name, "inputSchema": {"type": "object", "properties": {}}});
+    mock.seen.lock().unwrap().catalog = json!({"resultType": "complete", "tools": [tool("calendar.get"), tool("calendar/get")]});
+    let app = connected(&desk, &custom(&mock)).await;
+    let of = |hub: &Hub| hub.notes_of(&app.id).unwrap().into_iter().map(|n| (n.name, n.full_name)).collect::<Vec<_>>();
+    let both = of(&desk.hub);
+    assert_eq!(both.iter().map(|(name, _)| name.as_str()).collect::<Vec<_>>(), ["calendar.get", "calendar/get"]);
+    assert_eq!(both[0].1, "mcp__team-wiki__calendar_get");
+    assert!(both[1].1.starts_with("mcp__team-wiki__calendar_get_") && both[1].1.len() <= 64, "{both:?}");
+    mock.seen.lock().unwrap().catalog = json!({"resultType": "complete", "tools": [tool("calendar/get")]});
+    let again = Hub::new(&desk.cfg);
+    again.open(&app.id).await.unwrap();
+    assert_eq!(of(&again), both[1..], "the one that is left keeps its name");
+}
+
+#[test]
+fn a_list_of_apps_too_large_to_read_back_is_not_saved() {
+    let desk = desk(false);
+    let app = |id: &str| Connection { id: id.into(), name: id.into(), endpoint: "https://mcp.example.com/mcp".into(), ..Default::default() };
+    desk.hub.update(|apps| { apps.push(app("one")); Ok(()) }).unwrap();
+    let grown = desk.hub.update(|apps| { apps.push(Connection { pin: "x".repeat(FILE_BYTES as usize), ..app("two") }); Ok(()) });
+    assert!(grown.unwrap_err().to_string().contains("too large"));
+    assert_eq!(desk.hub.ready().iter().map(|a| a.id.as_str()).collect::<Vec<_>>(), ["one"]);
 }
 
 #[test]

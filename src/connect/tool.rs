@@ -30,7 +30,17 @@ pub fn opened(hub: &Hub, messages: &[Message]) -> BTreeMap<String, HashSet<Strin
     for call in messages.iter().flat_map(|m| &m.tool_calls).filter(|c| c.function.name == NAME) {
         let args: Value = serde_json::from_str(&call.function.arguments).unwrap_or(Value::Null);
         if let Some(app) = args.get("app").and_then(Value::as_str).and_then(|name| hub.named(name)).filter(|app| app.enabled) {
-            out.entry(app.id).or_default().extend(picked(&args));
+            let (asked, tools) = (picked(&args), hub.notes_of(&app.id).unwrap_or_default());
+            // Before the app is open there is nothing to check the names against, and nothing to offer.
+            let known: HashSet<String> = if tools.is_empty() { asked.clone() } else { asked.iter().filter(|a| tools.iter().any(|t| t.name == **a || t.full_name == **a)).cloned().collect() };
+            if known.is_empty() && !asked.is_empty() {
+                continue; // it was told that there are no such tools
+            }
+            let chosen = out.entry(app.id).or_default();
+            if asked.is_empty() && tools.len() <= ALL_AT_ONCE {
+                chosen.clear(); // opened whole, as the answer said
+            }
+            chosen.extend(known);
         }
     }
     out
