@@ -835,6 +835,36 @@ async fn i5_disconnect_during_an_incomplete_upgrade_stays_disconnected() {
 }
 
 #[tokio::test]
+async fn a_disconnect_that_stops_partway_through_an_upgrade_keeps_the_account_signed_out() {
+    for (op, key) in [(VaultOp::Read, "refresh_token"), (VaultOp::Read, "account_subject"), (VaultOp::Delete, "refresh_token")] {
+        let t = test_app().await;
+        let app = &t.app;
+        let cfg = app.cfg();
+        let a = acct(SUB_A);
+        plant_legacy(app, true, Some(SUB_A));
+        cfg.fail_next_on(VaultOp::Write, &a.record_key());
+        migrate_legacy_accounts(app);
+        assert!(is_listed(&cfg, &a).unwrap() && upgrade_pending(&cfg, G).unwrap());
+
+        cfg.fail_next_on(op, &G.legacy_key(key));
+        assert!(disconnect(app, &a).is_err(), "{op:?} {key}");
+        let signed_out = || {
+            let listed = accounts(&cfg, G).unwrap();
+            assert_eq!((listed.len(), listed[0].connected), (1, false), "{op:?} {key}: it can be removed again");
+        };
+        signed_out();
+        // Heron starts again before the retry.
+        migrate_legacy_accounts(app);
+        signed_out();
+        disconnect(app, &a).unwrap();
+        migrate_legacy_accounts(app);
+        assert!(read_registry(&cfg, G).unwrap().is_empty(), "{op:?} {key}");
+        assert!(record(app, &a).is_none() && !upgrade_pending(&cfg, G).unwrap());
+        assert_eq!(app.store.knowledge_count_family("google_email") + app.store.knowledge_count_family("google_calendar"), 0);
+    }
+}
+
+#[tokio::test]
 async fn migration_files_a_fallback_file_token_as_signed_out() {
     let t = test_app().await;
     let app = &t.app;

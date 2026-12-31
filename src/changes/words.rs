@@ -58,8 +58,8 @@ fn sends(action: &str) -> bool {
     )
 }
 
-/// Why this change can't be taken back.
-pub fn cannot(tool: &str) -> String {
+/// Why this change can't be taken back. A call that did not finish may have done nothing, or all of it.
+pub fn cannot(tool: &str, finished: bool) -> String {
     match tool {
         "forget" => "Heron keeps no copy of something it was asked to forget.".into(),
         "draft_email" => "I opened a draft in your mail app. I didn't send it.".into(),
@@ -75,6 +75,7 @@ pub fn cannot(tool: &str) -> String {
         t if t.starts_with("computer_") => "This happened in another app. That app's own Undo may still work.".into(),
         t if t.starts_with("phone_") => "This happened on your iPhone, so it can only be reversed there.".into(),
         t => match connected_app(t) {
+            Some((app, _)) if !finished => format!("This did not finish. Look in {} to see what was done.", app_name(&app)),
             Some((_, action)) if sends(&action) => "Already sent. Heron can't unsend it.".into(),
             Some((app, _)) => format!("This was done in {}, so it can only be reversed there.", app_name(&app)),
             None => "Heron can't take this back.".into(),
@@ -141,20 +142,27 @@ mod tests {
 
     #[test]
     fn a_sent_message_says_it_was_sent_and_a_draft_does_not() {
-        assert_eq!(cannot("mcp__gmail__send_email"), "Already sent. Heron can't unsend it.");
-        assert_eq!(cannot("mcp__gmail__create_draft_reply"), "This was done in Gmail, so it can only be reversed there.");
-        assert!(cannot("draft_email").contains("didn't send it"));
+        assert_eq!(cannot("mcp__gmail__send_email", true), "Already sent. Heron can't unsend it.");
+        assert_eq!(cannot("mcp__gmail__create_draft_reply", true), "This was done in Gmail, so it can only be reversed there.");
+        assert!(cannot("draft_email", true).contains("didn't send it"));
         assert_eq!(title("mcp__gmail__send_email", ""), "Gmail: send email");
+    }
+
+    #[test]
+    fn a_message_that_was_refused_is_not_called_sent() {
+        for tool in ["mcp__gmail__send_email", "mcp__gmail__archive"] {
+            assert_eq!(cannot(tool, false), "This did not finish. Look in Gmail to see what was done.");
+        }
     }
 
     #[test]
     fn only_a_message_action_gets_a_sent_receipt() {
         for action in ["list_senders", "get_reply", "forwarding_rules", "delete_scheduled_send", "prepare_send", "unpublish", "draft_reply"] {
-            let note = cannot(&format!("mcp__mail__{action}"));
+            let note = cannot(&format!("mcp__mail__{action}"), true);
             assert!(!note.contains("Already sent"), "{action}");
         }
         for action in ["send_email", "send_message", "reply", "forward_email", "post_message"] {
-            assert!(cannot(&format!("mcp__mail__{action}")).starts_with("Already sent."), "{action}");
+            assert!(cannot(&format!("mcp__mail__{action}"), true).starts_with("Already sent."), "{action}");
         }
     }
 
@@ -162,16 +170,16 @@ mod tests {
     fn an_app_named_send_does_not_turn_a_list_into_a_sent_message() {
         let wire = crate::mcp::mcp_wire_name("sample__send", "list_items");
         crate::mcp::remember_mcp_tool("sample__send", "list_items", &wire);
-        assert!(!cannot(&wire).contains("Already sent"));
+        assert!(!cannot(&wire, true).contains("Already sent"));
         assert!(title(&wire, "").ends_with(": list items"));
-        assert!(!cannot("mcp__unregistered__send__list_items").contains("Already sent"));
+        assert!(!cannot("mcp__unregistered__send__list_items", true).contains("Already sent"));
     }
 
     #[test]
     fn every_tool_that_changes_something_has_a_reason_or_a_record() {
         for tool in crate::tools::ToolRegistry::builtin().names() {
             if !always_recorded(&tool) {
-                assert!(!cannot(&tool).is_empty(), "{tool}");
+                assert!(!cannot(&tool, true).is_empty(), "{tool}");
             }
             assert!(!title(&tool, "x").is_empty(), "{tool}");
         }

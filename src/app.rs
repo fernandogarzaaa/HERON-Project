@@ -3246,7 +3246,6 @@ impl App {
         }
         crate::self_evolution::background_tick(self).await;
         for note in crate::alerts::health_notices(&self.store, crate::util::now_ts(), gap, self.paused()) {
-            let _ = self.store.add_inbox(&note.title, &note.body);
             self.notify(&self.cfg(), &note.title, &note.body, note.kind, crate::alerts::priority_of(&note.title));
         }
         crate::alerts::finish_tick(&self.store, crate::util::now_ts());
@@ -3261,8 +3260,8 @@ impl App {
 
     pub(crate) fn deliver_daemon_notices_at(&self, clock: &crate::brief::Clock) {
         let hold = self.paused() || crate::risk_notice::blocks(&self.store);
+        // Each one stands in the inbox already.
         for note in crate::brief::due_notices(&self.store, &self.cfg().agent, clock, hold) {
-            let _ = self.store.add_inbox(&note.title, &note.body);
             self.notify(&self.cfg(), &note.title, &note.body, note.kind, crate::alerts::priority_of(&note.title));
         }
     }

@@ -656,11 +656,11 @@ impl FakeProvider {
         let reply = self.tokens.lock().unwrap().get(&key).cloned();
         Ok(reply.unwrap_or((400, serde_json::json!({"error": "invalid_request"}))))
     }
-    fn pages(&self, access: &str, url: &str, replies: Vec<(u16, Value)>) {
+    pub(crate) fn pages(&self, access: &str, url: &str, replies: Vec<(u16, Value)>) {
         self.pages.lock().unwrap().insert((access.to_string(), url.to_string()), replies.into());
     }
 
-    fn requests_for(&self, url: &str) -> Vec<HashMap<String, String>> {
+    pub(crate) fn requests_for(&self, url: &str) -> Vec<HashMap<String, String>> {
         self.requests.lock().unwrap().iter().filter(|(address, _)| address == url).map(|(_, params)| params.clone()).collect()
     }
 
@@ -1050,16 +1050,28 @@ pub fn disconnect(app: &App, account: &AccountRef) -> Result<(usize, usize)> {
     let _guard = source_writes();
     let cfg = app.cfg();
     app.search_access.revoke(account);
-    cfg.delete_vault_only_secret(&account.record_key())?;
+    let legacy = legacy_entry(&cfg, account.provider);
+    // Old entries that cannot be read may be this account's.
+    let upgrading = legacy.as_ref().map_or(true, |l| l.as_ref().is_some_and(|l| l.target(account.provider) == *account));
+    if upgrading {
+        // The upgrade writes a record where there is none, and never over one. A signed-out one
+        // holds the place until the old entries are gone.
+        let label = read_record(&cfg, account).ok().flatten().and_then(|r| r.label);
+        write_record(&cfg, account, &AccountRecord { refresh_token: None, client_id: None, epoch: random_secret(), label, needs_sign_in: true })?;
+    } else {
+        cfg.delete_vault_only_secret(&account.record_key())?;
+    }
     let (mut items, mut memories) = clear_sources(app, &[&account.mail_source(), &account.calendar_source()])?;
     crate::followups::forget_origin(&app.store, &account.mail_source())?;
     crate::money::forget_origin(&app.store, &account.mail_source())?;
-    registry_remove(&cfg, account)?;
-    if legacy_entry(&cfg, account.provider)?.is_some_and(|legacy| legacy.target(account.provider) == *account) {
+    legacy?;
+    if upgrading {
         let (i, m) = remove_old_data(app, account.provider)?;
         items += i;
         memories += m;
+        cfg.delete_vault_only_secret(&account.record_key())?;
     }
+    registry_remove(&cfg, account)?;
     Ok((items, memories))
 }
 

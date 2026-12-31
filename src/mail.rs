@@ -183,16 +183,21 @@ async fn sent_session<S: AsyncRead + AsyncWrite + Unpin>(stream: S, username: &s
     }
     for id in waiting.iter().filter(|id| !id.contains(char::is_control) && id.is_ascii()) {
         let found = c.command(&format!("SEARCH OR HEADER \"In-Reply-To\" {0} HEADER \"References\" {0}", quote(id))).await?;
-        let numbers: Vec<&str> = found.iter().filter_map(|u| u.text.strip_prefix("* SEARCH")).flat_map(str::split_whitespace).filter(|n| n.bytes().all(|b| b.is_ascii_digit())).take(20).collect();
-        if numbers.is_empty() {
-            continue;
+        let numbers: Vec<&str> = found.iter().filter_map(|u| u.text.strip_prefix("* SEARCH")).flat_map(str::split_whitespace).filter(|n| n.bytes().all(|b| b.is_ascii_digit())).collect();
+        // The newest first, until a person's answer is found among the automatic ones.
+        let mut by_someone = false;
+        for some in numbers.rchunks(50) {
+            let heads = c.command(&format!("FETCH {} (BODY.PEEK[HEADER.FIELDS (FROM SUBJECT AUTO-SUBMITTED)])", some.join(","))).await?;
+            by_someone = heads.iter().filter_map(|u| u.literals.first()).any(|(_, raw)| {
+                let head = String::from_utf8_lossy(raw);
+                let from = header_value(&head, "From");
+                let automatic = crate::followups::read::automatic(&from, &header_value(&head, "Auto-Submitted"), &decode_header(&header_value(&head, "Subject")));
+                sender_address(&from).is_some_and(|a| !a.eq_ignore_ascii_case(username)) && !automatic
+            });
+            if by_someone {
+                break;
+            }
         }
-        let heads = c.command(&format!("FETCH {} (BODY.PEEK[HEADER.FIELDS (FROM SUBJECT AUTO-SUBMITTED)])", numbers.join(","))).await?;
-        let by_someone = heads.iter().filter_map(|u| u.literals.first()).any(|(_, raw)| {
-            let head = String::from_utf8_lossy(raw);
-            let from = header_value(&head, "From");
-            sender_address(&from).is_some_and(|a| !a.eq_ignore_ascii_case(username)) && !crate::followups::read::automatic(&from, &header_value(&head, "Auto-Submitted"), &decode_header(&header_value(&head, "Subject")))
-        });
         if by_someone {
             out.answered.push(id.clone());
         }
@@ -222,11 +227,13 @@ async fn about_session<S: AsyncRead + AsyncWrite + Unpin>(stream: S, username: &
     let mut numbers: Vec<u32> = found.iter().filter_map(|u| u.text.strip_prefix("* SEARCH")).flat_map(str::split_whitespace).filter_map(|n| n.parse().ok()).collect();
     numbers.sort_unstable();
     let mut out = About::default();
-    // The newest hundred, by what they are called. Only new ones are read.
-    let newest = &numbers[numbers.len().saturating_sub(100)..];
+    // A hundred at a time from the newest, by what they are called. Only new ones are read.
     let mut new = vec![];
-    if !newest.is_empty() {
-        let set = newest.iter().map(u32::to_string).collect::<Vec<_>>().join(",");
+    for hundred in numbers.rchunks(100) {
+        if new.len() > room {
+            break;
+        }
+        let set = hundred.iter().map(u32::to_string).collect::<Vec<_>>().join(",");
         for item in c.command(&format!("FETCH {set} (BODY.PEEK[HEADER.FIELDS ({HEADER_FIELDS})])")).await.context("could not read messages")? {
             let number = item.text.strip_prefix("* ").and_then(|t| t.split(' ').next()?.parse::<u32>().ok());
             let (Some(number), Some((_, raw))) = (number, item.literals.first()) else { continue };
@@ -584,12 +591,16 @@ fn whole_text(content_type: &str, encoding: &str, body: &[u8], html: Html, depth
     let boundary = param(content_type, "boundary");
     let text = if content_type.to_lowercase().starts_with("multipart/") && !boundary.is_empty() {
         let raw = String::from_utf8_lossy(body);
+        let alternative = content_type.to_lowercase().starts_with("multipart/alternative");
         let mut best: Option<(bool, String)> = None;
         for part in raw.split(&format!("--{boundary}")).skip(1) {
             let part = part.trim_start_matches(['\r', '\n']);
             let Some((head, content)) = part.split_once("\r\n\r\n").or_else(|| part.split_once("\n\n")) else { continue };
             let ct = header_value(head, "Content-Type");
             let lower = ct.to_lowercase();
+            if header_value(head, "Content-Disposition").trim_start().get(..10).is_some_and(|d| d.eq_ignore_ascii_case("attachment")) {
+                continue;
+            }
             if lower.starts_with("multipart/") {
                 let inner = if depth > 0 { whole_text(&ct, "", content.as_bytes(), html, depth - 1) } else { String::new() };
                 if !inner.trim().is_empty() && best.is_none() {
@@ -597,7 +608,7 @@ fn whole_text(content_type: &str, encoding: &str, body: &[u8], html: Html, depth
                 }
                 continue;
             }
-            if !(lower.starts_with("text/") || lower.is_empty()) {
+            if !(lower.starts_with("text/plain") || lower.starts_with("text/html") || lower.is_empty()) {
                 continue;
             }
             let decoded = decode_part(&ct, &header_value(head, "Content-Transfer-Encoding"), content.as_bytes(), html);
@@ -607,7 +618,8 @@ fn whole_text(content_type: &str, encoding: &str, body: &[u8], html: Html, depth
             if decoded.trim().is_empty() {
                 continue;
             }
-            if best.as_ref().map(|(was_plain, _)| plain && !was_plain).unwrap_or(true) {
+            // Elsewhere the first text is the message, and what follows it a file or a footer.
+            if best.as_ref().map(|(was_plain, _)| alternative && plain && !was_plain).unwrap_or(true) {
                 best = Some((plain, decoded));
             }
         }
@@ -1015,5 +1027,92 @@ mod tests {
         let seen = server.await.unwrap();
         assert!(seen.contains(&"SEARCH SINCE 17-Dec-2025 OR SUBJECT \"bill\" OR SUBJECT \"invoice\" SUBJECT \"receipt\"".to_string()), "{seen:?}");
         assert!(!seen.iter().any(|c| c.starts_with("SELECT") || c.contains("STORE") || c.contains("BODY[")), "read-only: {seen:?}");
+    }
+
+    /// A signed-in inbox that answers each command as `reply` says, and what it was asked.
+    async fn inbox(reply: impl Fn(&str) -> String + Send + 'static) -> (u16, tokio::task::JoinHandle<Vec<String>>) {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let asked = tokio::spawn(async move {
+            let (sock, _) = listener.accept().await.unwrap();
+            let mut s = BufReader::new(sock);
+            let mut seen = vec![];
+            s.get_mut().write_all(b"* OK ready\r\n").await.unwrap();
+            loop {
+                let mut line = String::new();
+                if s.read_line(&mut line).await.unwrap_or(0) == 0 {
+                    break;
+                }
+                let (tag, cmd) = line.trim_end().split_once(' ').unwrap();
+                seen.push(cmd.to_string());
+                s.get_mut().write_all(format!("{}{tag} OK done\r\n", reply(cmd)).as_bytes()).await.unwrap();
+                if cmd.starts_with("LOGOUT") {
+                    break;
+                }
+            }
+            seen
+        });
+        (port, asked)
+    }
+
+    /// The headers of the messages a `FETCH` names.
+    fn heads(cmd: &str, head: impl Fn(u32) -> String) -> String {
+        let set = cmd.split(' ').nth(1).unwrap_or("");
+        set.split(',').filter_map(|n| n.parse().ok()).map(|n: u32| {
+            let h = head(n);
+            format!("* {n} FETCH (BODY[HEADER.FIELDS (FROM)] {{{}}}\r\n{h})\r\n", h.len())
+        }).collect()
+    }
+
+    #[tokio::test]
+    async fn mail_about_money_is_found_beyond_the_newest_hundred() {
+        let (port, server) = inbox(|cmd| match cmd {
+            c if c.starts_with("SEARCH") => format!("* SEARCH {}\r\n", (1..=101).map(|n| n.to_string()).collect::<Vec<_>>().join(" ")),
+            c if c.contains("HEADER") => heads(c, |n| format!("From: Streamly <billing@streamly.test>\r\nSubject: Receipt\r\nMessage-ID: <r{n}@streamly.test>\r\nContent-Type: text/plain\r\n\r\n")),
+            c if c.starts_with("FETCH") => "* 1 FETCH (BODY[TEXT]<0> {9}\r\nTrial end)\r\n".into(),
+            _ => String::new(),
+        }).await;
+        let found = fetch_about("127.0.0.1", port, false, "me@example.com", "pass", &["receipt"], 1_766_000_000, 30, |id| id != "<r1@streamly.test>", |_| {}).await.unwrap();
+        assert_eq!(found.mails.iter().map(|m| m.id.as_str()).collect::<Vec<_>>(), ["<r1@streamly.test>"], "the oldest, once the newer ones were read");
+        assert!(!found.more);
+        let seen = server.await.unwrap();
+        assert!(seen.iter().filter(|c| c.contains("HEADER")).all(|c| c.split(',').count() <= 100), "a hundred at a time");
+    }
+
+    #[tokio::test]
+    async fn a_persons_answer_after_many_automatic_ones_counts() {
+        let answers = |from_person: bool| move |cmd: &str| match cmd {
+            c if c.starts_with("SEARCH") => format!("* SEARCH {}\r\n", (1..=45).map(|n| n.to_string()).collect::<Vec<_>>().join(" ")),
+            c if c.starts_with("FETCH") => heads(c, |n| format!("From: Dana <dana@example.com>\r\nSubject: Re: Contract\r\n{}\r\n", if n == 41 && from_person { "" } else { "Auto-Submitted: auto-replied\r\n" })),
+            _ => String::new(),
+        };
+        let waiting = ["<s1@me.test>".to_string()];
+        let (port, _server) = inbox(answers(true)).await;
+        assert_eq!(fetch_sent("127.0.0.1", port, false, "me@example.com", "pass", 0, &waiting).await.unwrap().answered, waiting);
+        let (port, _server) = inbox(answers(false)).await;
+        assert!(fetch_sent("127.0.0.1", port, false, "me@example.com", "pass", 0, &waiting).await.unwrap().answered.is_empty());
+    }
+
+    #[test]
+    fn an_attached_file_is_never_the_message() {
+        let part = |head: &str, text: &str| format!("Content-Type: {head}\r\n\r\n{text}\r\n");
+        let of = |kind: &str, parts: &[String]| {
+            let body = parts.iter().map(|p| format!("--b1\r\n{p}")).collect::<String>() + "--b1--";
+            body_text(&format!("multipart/{kind}; boundary=b1"), "", body.as_bytes())
+        };
+        let html = part("text/html", "<p>The real message</p>");
+        let attached = part("text/plain; name=log.txt\r\nContent-Disposition: attachment; filename=\"log.txt\"", "unrelated log");
+        for parts in [vec![html.clone(), attached.clone()], vec![attached.clone(), html.clone()]] {
+            assert_eq!(of("mixed", &parts).trim(), "The real message");
+        }
+        assert_eq!(of("mixed", std::slice::from_ref(&attached)), "");
+        // A file with no disposition of its own, after the message.
+        let csv = part("text/csv", "a,b,c");
+        let both = "Content-Type: multipart/alternative; boundary=b2\r\n\r\n--b2\r\nContent-Type: text/html\r\n\r\n<p>Rich words</p>\r\n--b2\r\nContent-Type: text/plain\r\n\r\nPlain words\r\n--b2--\r\n".to_string();
+        assert_eq!(of("mixed", &[both, csv.clone()]).trim(), "Plain words");
+        let rich = "Content-Type: multipart/alternative; boundary=b2\r\n\r\n--b2\r\nContent-Type: text/html\r\n\r\n<p>Rich words</p>\r\n--b2--\r\n".to_string();
+        assert_eq!(of("mixed", &[rich, csv]).trim(), "Rich words");
+        // The plain copy of a message is still the one that is read.
+        assert_eq!(of("alternative", &[html, part("text/plain", "Plain copy")]).trim(), "Plain copy");
     }
 }

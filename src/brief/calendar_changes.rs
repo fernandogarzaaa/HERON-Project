@@ -213,36 +213,34 @@ pub(crate) fn lines(store: &Store, clock: &Clock) -> Vec<String> {
 
 pub(super) fn poll(store: &Store, agent: &AgentConfig, clock: &Clock, out: &mut Vec<Notice>) {
     let quiet = crate::alerts::parse_quiet(&agent.quiet_hours).is_some_and(|window| crate::alerts::in_quiet(clock.minutes, window));
-    let mut count = 0;
-    for source in sources(store) {
-        let Ok(Some(State { brief: Some(brief), .. })) = store.checkpoint(&source) else { continue };
-        if agent.morning_brief && brief.matches(clock) && (quiet || brief.pending().is_empty()) {
-            continue;
-        }
-        let mut pending = 0;
-        let result = store.update_checkpoint(&source, None, |old: Option<State>| {
-            let mut state = old?;
-            let b = state.brief.as_mut()?;
-            if !agent.morning_brief || !b.matches(clock) {
-                state.brief = None;
-            } else if !quiet {
-                let fresh = b.pending();
-                pending = fresh.len();
-                b.delivered.extend(fresh);
-            }
-            Some(state)
-        });
-        if result.is_ok() {
-            count += pending;
-        }
+    let mine = |brief: &Brief| agent.morning_brief && brief.matches(clock);
+    let changed: Vec<String> = sources(store).filter(|source| {
+        let Ok(Some(State { brief: Some(brief), .. })) = store.checkpoint(source) else { return false };
+        !mine(&brief) || !(quiet || brief.pending().is_empty())
+    }).collect();
+    if changed.is_empty() {
+        return;
     }
-    if count > 0 {
-        let what = if count == 1 { "change" } else { "changes" };
-        out.push(Notice {
-            title: "Calendar update".into(),
-            body: format!("{count} calendar {what} since your morning brief. Open Today to see the details."),
-            kind: NoticeKind::Brief,
-        });
+    let count = std::cell::Cell::new(0);
+    let note = || (count.get() > 0).then(|| {
+        let what = if count.get() == 1 { "change" } else { "changes" };
+        ("Calendar update".to_string(), format!("{} calendar {what} since your morning brief. Open Today to see the details.", count.get()))
+    });
+    let told = store.update_checkpoints_telling(&changed, |mut state: State| {
+        let b = state.brief.as_mut()?;
+        if !mine(b) {
+            state.brief = None;
+        } else if !quiet {
+            let fresh = b.pending();
+            count.set(count.get() + fresh.len());
+            b.delivered.extend(fresh);
+        }
+        Some(state)
+    }, note);
+    match (told, note()) {
+        (Ok(()), Some((title, body))) => out.push(Notice { title, body, kind: NoticeKind::Brief }),
+        (Err(e), _) => eprintln!("heron: news about the calendar could not be put in the inbox and is tried again: {e:#}"),
+        _ => {}
     }
 }
 

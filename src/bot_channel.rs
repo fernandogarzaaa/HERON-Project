@@ -432,6 +432,15 @@ impl Heard {
         ChannelIdentity { kind: self.surface.kind(), account_id: self.account_id.clone(), chat_id: self.chat_id.clone(), sender_id: self.sender_id.clone() }
     }
 
+    /// What the reply is posted under. By email that is the one mail it answers: another may come in
+    /// the thread while the reply waits to go out.
+    fn reply_place(&self) -> Option<&str> {
+        match self.surface {
+            Surface::Email => Some(&self.message_id),
+            _ => self.thread_id.as_deref(),
+        }
+    }
+
     /// One conversation per room and thread. On Teams and Discord `thread_id` is only the message a
     /// reply answers (a real thread there has its own conversation or channel id), so it is no part
     /// of the key: every mention in a room would otherwise start a new conversation.
@@ -976,8 +985,8 @@ impl Gateway {
         let key = uuid::Uuid::new_v4().simple().to_string();
         let now = crate::util::now_ts();
         match answers {
-            Some(a) => self.spool.enqueue_answer(&identity, heard.thread_id.as_deref(), &parts, &key, now, &a.identity(), &a.message_id)?,
-            None => self.spool.enqueue_parts(&identity, heard.thread_id.as_deref(), &parts, &key, now)?,
+            Some(a) => self.spool.enqueue_answer(&identity, heard.reply_place(), &parts, &key, now, &a.identity(), &a.message_id)?,
+            None => self.spool.enqueue_parts(&identity, heard.reply_place(), &parts, &key, now)?,
         };
         Ok(())
     }

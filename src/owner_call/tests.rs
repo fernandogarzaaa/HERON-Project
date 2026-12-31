@@ -172,6 +172,33 @@ async fn an_urgent_call_put_off_rings_again_unless_it_is_settled() {
     assert_eq!(Log::read(&app.store).again, None);
 }
 
+#[tokio::test]
+async fn a_call_put_off_and_settled_makes_no_room_for_another() {
+    let (_dir, app) = heron(vec![], |a| a.call_waiting = true).await;
+    let session = app.store.create_session("Tidy", "user").unwrap();
+    let first = ask(&app, &session, clock(590).now);
+    let second = ask(&app, &session, clock(599).now);
+    let ring = look(&app, &clock(600)).await.unwrap();
+    assert_eq!(ring.keys, [waiting_key(first)]);
+    app.end_ring(&ring.id, End::Later, "", &clock(600)).unwrap();
+    assert!(app.store.claim_approval(first).unwrap());
+    assert_eq!(look(&app, &clock(610)).await, None, "ten minutes after the last one");
+    assert_eq!(look(&app, &clock(630)).await.unwrap().keys, [waiting_key(second)]);
+}
+
+#[tokio::test]
+async fn turning_mail_calls_off_leaves_what_waits_as_it_was() {
+    let (_dir, app) = heron(vec![], |a| (a.call_waiting, a.call_mail) = (true, true)).await;
+    let session = app.store.create_session("Tidy", "user").unwrap();
+    let id = ask(&app, &session, clock(590).now);
+    let before = app.cfg().agent.clone();
+    let after = AgentConfig { call_mail: false, ..before.clone() };
+    settings_changed(&app.store, &before, &after, &clock(599)).unwrap();
+    assert_eq!(look(&app, &clock(600)).await.unwrap().keys, [waiting_key(id)]);
+    let log = Log::read(&app.store);
+    assert_eq!((log.since, log.mail_since), (0, Some(clock(599).now)));
+}
+
 #[test]
 fn urgent_calls_are_few_and_apart() {
     let now = clock(900);

@@ -11,6 +11,8 @@ use anyhow::Result;
 /// kv keys this pass owns.
 const LAST: &str = "proactive_cards_last";
 const CURSOR: &str = "proactive_cards_cursor";
+/// The newest knowledge id at the first pass over mail.
+const BACKLOG: &str = "proactive_cards_backlog";
 const RECORD: &str = "proactive_cards_last_pass";
 const SESSION_RECORD: &str = "proactive_sessions_last_pass";
 /// The newest card the owner was told about.
@@ -161,7 +163,11 @@ impl App {
         }
         let ruleset = self.store.suggestion_rules()?;
         let cursor: i64 = self.store.kv_get(CURSOR).and_then(|v| v.parse().ok()).unwrap_or(0);
-        let (mut items, mail_cursor) = evidence::gather(&self.store, &cfg.agent.proactive_sources, cursor, now, &ruleset);
+        if cursor == 0 {
+            self.store.kv_set(BACKLOG, &self.store.max_knowledge_id_all().to_string())?;
+        }
+        let backlog: i64 = self.store.kv_get(BACKLOG).and_then(|v| v.parse().ok()).unwrap_or(0);
+        let (mut items, mail_cursor) = evidence::gather_with_backlog(&self.store, &cfg.agent.proactive_sources, cursor, backlog, now, &ruleset);
         // Only a finished pass has read this mail: after a model error it is offered again.
         let advance = || -> Result<()> {
             if let Some(id) = mail_cursor {

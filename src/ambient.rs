@@ -150,9 +150,9 @@ pub fn observe(store: &Store, workspace: &Path, cfg: Arc<Config>) -> usize {
         .collect();
     let (mut changes, mut result) = scan_changes(workspace, &cfg, window, usize::MAX, Some(&activity));
     changes.retain(|(path, _)| !own.contains(path));
-    if changes.len() > 400 {
+    if changes.len() > MAX_ENTRIES {
         result = ScanResult::Partial;
-        changes.truncate(400);
+        changes.truncate(MAX_ENTRIES);
     }
     store.finish_scan(epoch, now, result, &changes).unwrap_or_else(|_| {
         let _ = store.finish_scan(epoch, now, ScanResult::Error, &[]);

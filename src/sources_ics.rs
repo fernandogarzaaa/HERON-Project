@@ -3,8 +3,8 @@
 //! Times are read in the zone the feed gives them (`TZID=`, `Z` for UTC, or none for a time on the
 //! owner's own clock). When a feed names a zone that nothing explains, the hour can't be known: the event is
 //! listed for that day with the clock reading in its title, and nothing is timed by it. A repeating event becomes one event per occurrence for the coming weeks,
-//! following its rule (`FREQ`, `INTERVAL`, `BYDAY`, `BYMONTHDAY`, `BYMONTH`, `BYSETPOS`, `COUNT`,
-//! `UNTIL`), without the occurrences the feed cancelled (`EXDATE`, `STATUS:CANCELLED`) and with the
+//! following its rule (`FREQ`, `INTERVAL`, `BYDAY`, `BYMONTHDAY`, `BYMONTH`, `BYSETPOS`, `WKST`,
+//! `COUNT`, `UNTIL`), without the occurrences the feed cancelled (`EXDATE`, `STATUS:CANCELLED`) and with the
 //! ones it moved (`RECURRENCE-ID`) at their new time.
 
 use super::{organizer_email, Event, DAY};
@@ -17,7 +17,7 @@ use std::collections::HashSet;
 const EVERY_OCCURRENCE_DAYS: i64 = 35;
 /// How far ahead and back any event is kept.
 const AHEAD_DAYS: i64 = 120;
-const BACK_DAYS: i64 = 7;
+pub(super) const BACK_DAYS: i64 = 7;
 /// The most events one feed gives.
 pub(super) const MOST_EVENTS: usize = 5000;
 /// The most days one rule is followed for. A rule older than this many days shows nothing new.
@@ -25,6 +25,14 @@ const MOST_DAYS: i64 = 366 * 60;
 /// The most days all the rules of one feed are followed for together. A feed that needs more
 /// gives the events found up to there.
 const MOST_DAYS_A_FEED: i64 = 400_000;
+
+/// What one feed holds around today.
+#[derive(Debug)]
+pub(crate) struct Feed {
+    pub events: Vec<Event>,
+    /// False when there may be more events than these: a limit was reached before the end.
+    pub complete: bool,
+}
 
 struct Time {
     moment: i64,
@@ -46,9 +54,8 @@ fn time(params: &str, value: &str, zones: &Zones) -> Option<Time> {
     }
     let reading = NaiveDateTime::parse_from_str(v.trim_end_matches('Z'), "%Y%m%dT%H%M%S").ok()?;
     if v.ends_with('Z') {
-        // A UTC time repeats by the owner's clock, so a weekly meeting stays at the same hour all year.
-        let moment = reading.and_utc().timestamp();
-        return Some(Time { moment, all_day: false, reading: Zone::Own.reading(moment)?, zone: Zone::Own, unsure: None });
+        // It repeats by UTC too: when the owner's clocks change, its hour on them moves.
+        return Some(Time { moment: reading.and_utc().timestamp(), all_day: false, reading, zone: Zone::Named(chrono_tz::Tz::UTC), unsure: None });
     }
     let Some(zone) = zones.named(params) else {
         let day = reading.date().and_time(NaiveTime::MIN);
@@ -97,6 +104,7 @@ struct Rule {
     month_days: Vec<i32>,
     months: Vec<u32>,
     positions: Vec<i32>,
+    week_start: Weekday,
 }
 
 pub(super) fn weekday(code: &str) -> Option<Weekday> {
@@ -146,6 +154,7 @@ fn rule(raw: &str, zone: Zone) -> Option<Rule> {
         month_days: list("BYMONTHDAY").iter().filter_map(|d| d.parse().ok()).filter(|d: &i32| (1..=31).contains(&d.unsigned_abs())).collect(),
         months: list("BYMONTH").iter().filter_map(|d| d.parse().ok()).filter(|m| (1..=12).contains(m)).collect(),
         positions: list("BYSETPOS").iter().filter_map(|d| d.parse().ok()).filter(|p: &i32| *p != 0).collect(),
+        week_start: get("WKST").and_then(|d| weekday(&d.trim().to_uppercase())).unwrap_or(Weekday::Mon),
     })
 }
 
@@ -159,21 +168,26 @@ impl Rule {
     fn month_matches(&self, year: i32, month: u32, first: NaiveDate) -> Vec<NaiveDate> {
         let last = days_in_month(year, month);
         let all = (1..=last).filter_map(|d| NaiveDate::from_ymd_opt(year, month, d));
-        if !self.month_days.is_empty() {
-            let wanted: HashSet<u32> = self.month_days.iter().filter_map(|d| if *d > 0 { Some(*d as u32) } else { (last as i32 + 1 + d).try_into().ok() }).collect();
-            return all.filter(|d| wanted.contains(&d.day())).collect();
-        }
-        if !self.days.is_empty() {
+        if !self.month_days.is_empty() || !self.days.is_empty() {
             return all
                 .filter(|d| {
                     let nth = (d.day() as i32 - 1) / 7 + 1;
                     let from_end = -((last as i32 - d.day() as i32) / 7 + 1);
-                    self.days.iter().any(|(position, wd)| *wd == d.weekday() && (*position == 0 || *position == nth || *position == from_end))
+                    self.on_month_day(*d) && (self.days.is_empty() || self.days.iter().any(|(position, wd)| *wd == d.weekday() && (*position == 0 || *position == nth || *position == from_end)))
                 })
                 .collect();
         }
         // The day of the month the series started on; a month without it has no occurrence.
         NaiveDate::from_ymd_opt(year, month, first.day()).into_iter().collect()
+    }
+
+    fn on_month_day(&self, day: NaiveDate) -> bool {
+        let last = days_in_month(day.year(), day.month()) as i32;
+        self.month_days.is_empty() || self.month_days.iter().any(|d| if *d > 0 { *d } else { last + 1 + d } == day.day() as i32)
+    }
+
+    fn in_month(&self, day: NaiveDate) -> bool {
+        self.months.is_empty() || self.months.contains(&day.month())
     }
 
     fn picked(&self, mut matches: Vec<NaiveDate>, day: NaiveDate) -> bool {
@@ -192,13 +206,13 @@ impl Rule {
         }
         let months_apart = (day.year() - first.year()) as i64 * 12 + day.month() as i64 - first.month() as i64;
         match self.freq.as_str() {
-            "DAILY" => (day - first).num_days() % self.interval == 0 && (self.days.is_empty() || self.days.iter().any(|(_, wd)| *wd == day.weekday())) && (self.months.is_empty() || self.months.contains(&day.month())),
+            "DAILY" => (day - first).num_days() % self.interval == 0 && (self.days.is_empty() || self.days.iter().any(|(_, wd)| *wd == day.weekday())) && self.on_month_day(day) && self.in_month(day),
             "WEEKLY" => {
-                let monday = |d: NaiveDate| d - chrono::Duration::days(d.weekday().num_days_from_monday() as i64);
-                let on_day = if self.days.is_empty() { day.weekday() == first.weekday() } else { self.days.iter().any(|(_, wd)| *wd == day.weekday()) };
-                on_day && ((monday(day) - monday(first)).num_days() / 7) % self.interval == 0
+                let week = |d: NaiveDate| d - chrono::Duration::days(d.weekday().days_since(self.week_start) as i64);
+                let on_day = |d: &NaiveDate| self.in_month(*d) && if self.days.is_empty() { d.weekday() == first.weekday() } else { self.days.iter().any(|(_, wd)| *wd == d.weekday()) };
+                ((week(day) - week(first)).num_days() / 7) % self.interval == 0 && self.picked(week(day).iter_days().take(7).filter(on_day).collect(), day)
             }
-            "MONTHLY" => months_apart % self.interval == 0 && (self.months.is_empty() || self.months.contains(&day.month())) && self.picked(self.month_matches(day.year(), day.month(), first), day),
+            "MONTHLY" => months_apart % self.interval == 0 && self.in_month(day) && self.picked(self.month_matches(day.year(), day.month(), first), day),
             "YEARLY" => {
                 let years = (day.year() - first.year()) as i64;
                 let in_month = if self.months.is_empty() { day.month() == first.month() } else { self.months.contains(&day.month()) };
@@ -251,7 +265,7 @@ fn occurrences(r: &Rule, start: &Time, without: &HashSet<i64>, from: i64, to: i6
 }
 
 /// Parse an iCalendar feed into the events around `now`.
-pub(super) fn parse(feed: &str, now: i64) -> Vec<Event> {
+pub(super) fn parse(feed: &str, now: i64) -> Feed {
     let mut lines: Vec<String> = vec![];
     for raw in feed.lines() {
         let raw = raw.trim_end_matches('\r');
@@ -299,6 +313,7 @@ pub(super) fn parse(feed: &str, now: i64) -> Vec<Event> {
     let (from, to) = (now - BACK_DAYS * DAY, now + AHEAD_DAYS * DAY);
     let mut events = vec![];
     let mut days_left = MOST_DAYS_A_FEED;
+    let mut complete = true;
     for e in &raws {
         let Some(start) = &e.start else { continue };
         if e.cancelled {
@@ -327,18 +342,21 @@ pub(super) fn parse(feed: &str, now: i64) -> Vec<Event> {
             None => {}
         }
         if events.len() >= 2 * MOST_EVENTS {
-            keep_nearest(&mut events, now);
+            complete &= !keep_nearest(&mut events, now);
         }
     }
     events.retain(|e| (from..=to).contains(&e.start));
-    keep_nearest(&mut events, now);
+    complete &= !keep_nearest(&mut events, now);
     events.sort_by_key(|e| e.start);
-    events
+    Feed { events, complete: complete && days_left > 0 }
 }
 
-fn keep_nearest(events: &mut Vec<Event>, now: i64) {
-    if events.len() > MOST_EVENTS {
+/// Bring the events down to the limit. Returns whether any had to go.
+fn keep_nearest(events: &mut Vec<Event>, now: i64) -> bool {
+    let over = events.len() > MOST_EVENTS;
+    if over {
         events.sort_by_key(|e| (e.end.unwrap_or(e.start) < now, e.start.abs_diff(now)));
         events.truncate(MOST_EVENTS);
     }
+    over
 }

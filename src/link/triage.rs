@@ -330,9 +330,8 @@ mod tests {
         assert_eq!(candidates(&clock), ["older"]);
         clock.now += 1;
         let due = candidates(&clock);
-        assert_eq!(due.len(), 10);
-        assert_eq!(due[0], "waiting1");
-        assert_eq!(due[9], "waiting10");
+        assert_eq!(due.len(), 11, "the ones that are due hide no other");
+        assert_eq!((due[0].as_str(), due[9].as_str(), due[10].as_str()), ("waiting1", "waiting10", "older"));
     }
 
     #[tokio::test]

@@ -2546,7 +2546,8 @@ mod wal_pool_tests {
         store.store_embeddings("other", None, 4, generation, vec![(b, vec![0.0, 1.0, 0.0, 0.0])].into());
 
         let rewritten = blob(&[0.5, 0.5, 0.0, 0.0]);
-        store.set_memory_embedding(a, &rewritten, "hash-v1").unwrap();
+        assert!(!store.set_memory_embedding(a, "what it said before", &blob(&[0.0, 0.0, 1.0, 0.0]), "hash-v1").unwrap(), "made from other words");
+        assert!(store.set_memory_embedding(a, "alpha", &rewritten, "hash-v1").unwrap());
         let generation = store.embed_generation();
         let confirmed = store.cached_embeddings("hash-v1", Some(true), 4, generation).expect("confirmed vectors stay cached");
         assert_eq!(vector_for(&confirmed, a), vec![0.5, 0.5, 0.0, 0.0]);

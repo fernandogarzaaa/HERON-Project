@@ -132,6 +132,24 @@ async fn expiry_withholds_the_cached_answer_and_its_summary_but_keeps_the_transc
 }
 
 #[tokio::test]
+async fn a_short_fact_that_expired_hides_nothing_in_other_conversations() {
+    let store = Store::in_memory().unwrap();
+    let expire = |text: &str| {
+        let id = store.insert_memory("fact", text, "", 0.9, "user", None, true, "").unwrap();
+        store.kv_set(&format!("memory_until:{id}"), "1").unwrap();
+    };
+    expire("May");
+    let other = store.create_session("Permit", "user").unwrap();
+    store.set_session_summary(&other, "The task may be approved in July.").unwrap();
+    assert!(store.session_summary(&other).is_some());
+    assert_eq!(store.search_session_summaries("July", 5).unwrap().len(), 1);
+    // A whole sentence is the fact itself, wherever it stands.
+    expire("Moves to Porto in July");
+    store.set_session_summary(&other, "The owner moves to Porto in July.").unwrap();
+    assert!(store.session_summary(&other).is_none());
+}
+
+#[tokio::test]
 async fn compaction_moves_retained_attribution_and_does_not_revive_the_removed_reply() {
     let (h, _, chat, _, _) = example(Message::assistant("Try the canal path.")).await;
     let store = &h.app.store;

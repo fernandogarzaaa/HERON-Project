@@ -133,8 +133,10 @@ struct Log {
     rang: Vec<(i64, String)>,
     /// "In 10 minutes" for an urgent call: when, and about what.
     again: Option<(i64, Vec<String>)>,
-    /// Urgent calls were turned on here. What came before does not ring.
+    /// Calls about what waits were turned on here. What came before does not ring.
     since: i64,
+    /// The same for urgent mail. None counts from `since`, as both did once.
+    mail_since: Option<i64>,
 }
 
 impl Log {
@@ -227,9 +229,9 @@ fn room_for_urgent(log: &Log, clock: &Clock) -> bool {
     calls.len() < PER_DAY && calls.last().is_none_or(|last| clock.now - last >= APART_SECS)
 }
 
-/// Whether a call about `keys`, that came at `ts`, is still wanted and has not rung.
-fn is_news(log: &Log, key: &str, ts: i64, now: i64) -> bool {
-    ts >= log.since && now - ts < NEWS_SECS && !log.has_rung(key)
+/// Whether a call about `key`, that came at `ts` after such calls were turned on, is still wanted and has not rung.
+fn is_news(log: &Log, since: i64, key: &str, ts: i64, now: i64) -> bool {
+    ts >= since && now - ts < NEWS_SECS && !log.has_rung(key)
 }
 
 fn waiting_key(id: i64) -> String {
@@ -244,9 +246,8 @@ fn mail_key(item: &KnowledgeItem) -> String {
 /// tomorrow, and only what comes from now on is urgent, so that turning it on never rings at once.
 pub fn settings_changed(store: &Store, before: &AgentConfig, now: &AgentConfig, clock: &Clock) -> Result<()> {
     let morning = |a: &AgentConfig| (a.call_morning, a.call_morning_at.clone(), a.call_weekends);
-    let urgent = |a: &AgentConfig| (a.call_waiting, a.call_mail);
-    let (m, u) = (morning(before) != morning(now), urgent(before) != urgent(now));
-    if !m && !u {
+    let (m, waiting, mail) = (morning(before) != morning(now), before.call_waiting != now.call_waiting, before.call_mail != now.call_mail);
+    if !m && !waiting && !mail {
         return Ok(());
     }
     Log::change(store, |log| {
@@ -254,7 +255,9 @@ pub fn settings_changed(store: &Store, before: &AgentConfig, now: &AgentConfig, 
             let passed = clock.minutes >= crate::brief::brief_minutes(&now.call_morning_at);
             (log.day, log.tries, log.morning_done, log.morning_next) = (clock.day.clone(), 0, passed, 0);
         }
-        if u {
+        let mail_since = log.mail_since.unwrap_or(log.since);
+        log.mail_since = Some(if mail { clock.now } else { mail_since });
+        if waiting {
             log.since = clock.now;
         }
     })
@@ -303,12 +306,18 @@ impl App {
             return None;
         }
         let again = log.again.clone().map(|(_, keys)| keys).unwrap_or_default();
-        if again.is_empty() && !room_for_urgent(&log, clock) {
+        let room = room_for_urgent(&log, clock);
+        if again.is_empty() && !room {
             return None;
         }
-        let wanted = |key: &str, ts: i64| again.iter().any(|k| k == key) || is_news(&log, key, ts, clock.now);
+        // "In 10 minutes" makes room only for what was put off.
+        let put_off = |key: &str| again.iter().any(|k| k == key);
+        let wanted = |since: i64, key: &str, ts: i64| put_off(key) || is_news(&log, since, key, ts, clock.now);
         if agent.call_waiting {
-            let waiting: Vec<_> = self.store.pending_approvals().unwrap_or_default().into_iter().filter(|p| clock.now - p.ts >= WAITED_SECS && wanted(&waiting_key(p.id), p.ts)).collect();
+            let mut waiting: Vec<_> = self.store.pending_approvals().unwrap_or_default().into_iter().filter(|p| clock.now - p.ts >= WAITED_SECS && wanted(log.since, &waiting_key(p.id), p.ts)).collect();
+            if !room && !waiting.iter().any(|p| put_off(&waiting_key(p.id))) {
+                waiting.clear();
+            }
             if let Some(first) = waiting.last() {
                 let who = crate::agents::session_agent(&self.store, &first.session_id);
                 let same = waiting.iter().all(|p| crate::agents::session_agent(&self.store, &p.session_id) == who);
@@ -316,7 +325,10 @@ impl App {
             }
         }
         if agent.call_mail {
-            let mail: Vec<_> = crate::brief::recent_mail(&self.store, clock).into_iter().filter(|m| wanted(&mail_key(m), m.ts)).collect();
+            let mail: Vec<_> = crate::brief::recent_mail(&self.store, clock).into_iter().filter(|m| {
+                let key = mail_key(m);
+                (room || put_off(&key)) && wanted(log.mail_since.unwrap_or(log.since), &key, m.ts)
+            }).collect();
             if let Some(item) = self.first_urgent(mail, clock.now).await {
                 return Some(self.make(Kind::Mail, vec![mail_key(&item)], "heron", clock.now));
             }

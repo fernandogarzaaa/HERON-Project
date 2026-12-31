@@ -242,11 +242,12 @@ impl Store {
 
 
     /// Replace only the vector of a memory (re-indexing leaves its text, date and standing untouched).
-    pub fn set_memory_embedding(&self, id: i64, embedding: &[u8], embedder: &str) -> Result<()> {
+    /// Making one takes a while, so it is kept only while the memory still reads `content`.
+    pub fn set_memory_embedding(&self, id: i64, content: &str, embedding: &[u8], embedder: &str) -> Result<bool> {
         let db = self.db();
-        db.execute("UPDATE memories SET embedding=?, embedder=? WHERE id=?", params![embedding, embedder, id])?;
+        let kept = db.execute("UPDATE memories SET embedding=?, embedder=? WHERE id=? AND content=?", params![embedding, embedder, id, content])? > 0;
         self.note_memory_ids(&db, &[id]);
-        Ok(())
+        Ok(kept)
     }
 
 

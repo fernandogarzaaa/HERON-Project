@@ -40,11 +40,33 @@ impl Answer {
     }
 }
 
+/// The words of a fact that expired.
+struct Expired {
+    text: String,
+    /// An answer in this conversation rests on it.
+    used_here: bool,
+}
+
+impl Expired {
+    /// Whether `text`, in lower case, repeats the fact. In a conversation it was never used in, a word
+    /// or two say nothing: "May" is also a month.
+    fn stands_in(&self, text: &str) -> bool {
+        // Scripts written without spaces.
+        let dense = |c: char| c >= '\u{2e80}';
+        let words = self.text.split_whitespace().count() + self.text.chars().filter(|c| dense(*c)).count();
+        let joined = |a: Option<char>, b: Option<char>| matches!((a, b), (Some(a), Some(b)) if a.is_alphanumeric() && b.is_alphanumeric() && !dense(a) && !dense(b));
+        (self.used_here || words >= 3)
+            && text.match_indices(self.text.as_str()).any(|(at, found)| {
+                !joined(text[..at].chars().next_back(), found.chars().next()) && !joined(found.chars().next_back(), text[at + found.len()..].chars().next())
+            })
+    }
+}
+
 #[derive(Default)]
 pub(crate) struct Mask {
     withheld: BTreeSet<String>,
     clean_summary: Option<String>,
-    expired: Vec<String>,
+    expired: Vec<Expired>,
 }
 
 impl Mask {
@@ -62,7 +84,7 @@ impl Mask {
     fn contains_expired(&self, text: &str) -> bool {
         !self.expired.is_empty() && {
             let normalized = text.to_lowercase();
-            self.expired.iter().any(|fact| normalized.contains(fact))
+            self.expired.iter().any(|fact| fact.stands_in(&normalized))
         }
     }
 
@@ -193,13 +215,14 @@ fn current(db: &Connection, ids: impl Iterator<Item = i64>) -> Result<HashMap<i6
 
 pub(super) fn mask(db: &Connection, session: &str) -> Result<Mask> {
     let history = records(db, session)?;
+    let used: BTreeSet<i64> = history.iter().flat_map(|r| r.facts.iter().map(|f| f.id)).collect();
     let active = current(db, history.iter().flat_map(|r| r.facts.iter().map(|f| f.id)))?;
     let active: HashMap<_, _> = active.into_iter().map(|(id, m)| (id, m.revision())).collect();
     let withheld: BTreeSet<_> = history.into_iter()
         .filter(|r| r.facts.iter().any(|f| active.get(&f.id) != Some(&f.revision)))
         .map(|r| r.digest).collect();
-    let expired = db.prepare(&format!("SELECT content FROM memories WHERE id IN ({EXPIRED}) AND confirmed=1 AND content<>''"))?
-        .query_map([], |row| Ok(row.get::<_, String>(0)?.to_lowercase()))?.collect::<rusqlite::Result<_>>()?;
+    let expired = db.prepare(&format!("SELECT id, content FROM memories WHERE id IN ({EXPIRED}) AND confirmed=1 AND content<>''"))?
+        .query_map([], |row| Ok(Expired { used_here: used.contains(&row.get(0)?), text: row.get::<_, String>(1)?.trim().to_lowercase() }))?.collect::<rusqlite::Result<_>>()?;
     let clean_summary = if withheld.is_empty() {
         None
     } else {

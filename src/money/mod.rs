@@ -126,6 +126,9 @@ pub struct Fact {
     /// The owner's mail server confirmed who sent it.
     #[serde(default)]
     pub checked: bool,
+    /// The address it came from. Empty on facts kept before this was recorded.
+    #[serde(default)]
+    pub address: String,
 }
 
 /// A fact with what is needed to find its row.
@@ -157,6 +160,9 @@ pub struct Bill {
     /// When it ended, as the owner or the company said.
     #[serde(default)]
     pub ended: Option<i64>,
+    /// When the owner said that it ended. A mail that says so can go again with its account.
+    #[serde(default)]
+    pub ended_by_owner: Option<i64>,
     /// Events the owner has dealt with, by [`Event::key`].
     #[serde(default)]
     pub settled: Vec<String>,
@@ -261,6 +267,40 @@ impl Bill {
         let (first, last) = (self.facts.iter().map(|f| f.at).min(), self.facts.iter().map(|f| f.at).max());
         // Two mails on the same day may be one trick.
         !self.mine && (first.zip(last).is_none_or(|(a, b)| b - a < EARLY_DAYS * DAY) || !read::name_fits(&self.name, &self.address))
+    }
+
+    /// Take in whether a new fact ends it or takes it up again. Mail is not read in order, so a newer mail
+    /// may be here already.
+    fn follow(&mut self, fact: &Fact) {
+        let again = |f: &Fact| matches!(f.what, What::Renews | What::Trial);
+        if fact.what == What::Cancelled && fact.checked && !self.facts.iter().any(|f| f.at > fact.at && again(f)) {
+            self.ended = Some(self.ended.unwrap_or(fact.at).min(fact.at));
+        } else if again(fact) && self.ended.is_some_and(|end| fact.at > end) {
+            self.ended = None;
+            self.ended_by_owner = None;
+        }
+    }
+
+    /// Forget what one mail account said, and work out again from the rest whether it ended and whose
+    /// address is the newest. What the owner said stays.
+    fn leave(&mut self, origin: &str) {
+        let (gone, left): (Vec<Fact>, Vec<Fact>) = std::mem::take(&mut self.facts).into_iter().partition(|f| f.origin == origin);
+        // An end that no mail gave is the owner's, also on rows from before that was recorded.
+        let by_mail = |at: i64| gone.iter().chain(&left).any(|f| f.what == What::Cancelled && f.at == at);
+        let owners = self.ended_by_owner.or(self.ended.filter(|at| !by_mail(*at)));
+        // One that is not ended now stays so: the owner may have said that it goes on.
+        if self.ended.is_some() {
+            self.ended = owners;
+            for fact in &left {
+                self.follow(fact);
+                self.facts.push(fact.clone());
+            }
+            self.ended = owners.or(self.ended);
+        }
+        self.facts = left;
+        if let Some(address) = self.facts.last().map(|f| f.address.clone()).filter(|a| !a.is_empty()) {
+            self.address = address;
+        }
     }
 
     /// Where a cancellation could go. Empty when nobody reads that address.
@@ -417,6 +457,16 @@ fn edit<T>(store: &Store, how: impl FnOnce(&mut Vec<Bill>) -> T) -> Result<T> {
     out.context("The bills on this computer could not be read.")
 }
 
+/// Change the rows and put the note `how` gives in the inbox, both or neither. With no note, nothing changes.
+fn edit_telling(store: &Store, how: impl FnOnce(&mut Vec<Bill>) -> Option<(String, String)>) -> Result<Option<(String, String)>> {
+    store.kv_update_telling(ITEMS, |old| {
+        // Rows this version cannot read are left as they are.
+        let Some(mut items) = old.and_then(|t| serde_json::from_str::<Vec<Bill>>(&t).ok()) else { return Ok(None) };
+        let Some((title, body)) = how(&mut items) else { return Ok(None) };
+        Ok(Some((serde_json::to_string(&items)?, title, body)))
+    })
+}
+
 pub fn change(store: &Store, id: &str, how: impl FnOnce(&mut Bill)) -> Result<Bill> {
     edit(store, |items| {
         items.iter_mut().find(|b| b.id == id).map(|b| {
@@ -446,24 +496,18 @@ pub fn add(store: &Store, found: Vec<Found>) -> Result<()> {
             let row = match row {
                 Some(i) => &mut items[i],
                 None => {
-                    items.push(Bill { id: uuid::Uuid::new_v4().simple().to_string()[..12].to_string(), name, address: address.clone(), facts: vec![], mine: false, hidden: false, asked_to_cancel: None, ended: None, settled: vec![], told: vec![], draft: String::new() });
+                    items.push(Bill { id: uuid::Uuid::new_v4().simple().to_string()[..12].to_string(), name, address: address.clone(), facts: vec![], mine: false, hidden: false, asked_to_cancel: None, ended: None, ended_by_owner: None, settled: vec![], told: vec![], draft: String::new() });
                     items.last_mut().expect("just added")
                 }
             };
             if row.facts.iter().any(|f| f.what == fact.what && f.origin == fact.origin && f.reference == fact.reference) {
                 continue;
             }
+            let fact = Fact { address: address.clone(), ..fact };
             if row.facts.iter().all(|f| f.at <= fact.at) {
                 row.address = address;
             }
-            // Mail is not read in order, so a newer mail may be here already.
-            let (what, at, checked) = (fact.what, fact.at, fact.checked);
-            let again = |f: &Fact| matches!(f.what, What::Renews | What::Trial);
-            if what == What::Cancelled && checked && !row.facts.iter().any(|f| f.at > at && again(f)) {
-                row.ended = Some(row.ended.unwrap_or(at).min(at));
-            } else if again(&fact) && row.ended.is_some_and(|end| at > end) {
-                row.ended = None;
-            }
+            row.follow(&fact);
             row.facts.push(fact);
             row.facts.sort_by_key(|f| f.at);
             let extra = row.facts.len().saturating_sub(KEEP_FACTS);
@@ -478,8 +522,8 @@ pub fn add(store: &Store, found: Vec<Found>) -> Result<()> {
 /// Forget what came from a mail account that was disconnected.
 pub fn forget_origin(store: &Store, origin: &str) -> Result<()> {
     edit(store, |items| {
-        for b in items.iter_mut() {
-            b.facts.retain(|f| f.origin != origin);
+        for b in items.iter_mut().filter(|b| b.facts.iter().any(|f| f.origin == origin)) {
+            b.leave(origin);
         }
         items.retain(|b| !b.facts.is_empty());
     })?;

@@ -6,8 +6,10 @@ use super::*;
 use crate::mail::{dmarc_pass, sender_address, About, Email};
 use crate::money::read::{flat_html, LOOK_BACK_DAYS, SUBJECT_WORDS};
 
-/// Results looked at in one search.
+/// Results on one page of a search.
 const FOUND: usize = 100;
+/// Pages of one search that are looked through for mail that was not read before.
+const PAGES: usize = 30;
 
 /// Up to `room` mails that `known` has not seen, the newest first. `reading` is told each one before its
 /// text is worked on.
@@ -19,8 +21,11 @@ pub(crate) async fn bills(app: &App, http: &ProviderHttp, account: &AccountRef, 
     }
 }
 
-/// The first readable part of this kind, as text. HTML is taken flat: see [`flat_html`].
+/// The first readable part of this kind that is no attached file, as text. HTML is taken flat: see [`flat_html`].
 fn part_text(part: &Value, kind: &str, depth: usize) -> Option<String> {
+    if part["filename"].as_str().is_some_and(|f| !f.is_empty()) {
+        return None;
+    }
     if part["mimeType"].as_str() == Some(kind) {
         let bytes = URL_SAFE_NO_PAD.decode(part["body"]["data"].as_str()?.trim_end_matches('=')).ok()?;
         let text = String::from_utf8_lossy(&bytes);
@@ -37,8 +42,21 @@ async fn google(http: &ProviderHttp, token: &str, room: usize, known: impl Fn(&s
     let words = SUBJECT_WORDS.map(|w| format!("subject:{w}")).join(" ");
     // Braces mean "any of these". Gmail leaves out spam and trash by itself.
     let query = format!("newer_than:{LOOK_BACK_DAYS}d -in:sent -in:drafts {{{words}}}");
-    let list = get_json(http, token, GMAIL_MESSAGES, &[("maxResults", &FOUND.to_string()), ("q", &query)]).await?;
-    let new: Vec<String> = list["messages"].as_array().into_iter().flatten().map(|m| string(m, "id")).filter(|id| !id.is_empty() && id.bytes().all(|c| c.is_ascii_alphanumeric()) && !known(id)).collect();
+    let (mut new, mut next): (Vec<String>, String) = (vec![], String::new());
+    for _ in 0..PAGES {
+        let count = FOUND.to_string();
+        let mut params = vec![("maxResults", count.as_str()), ("q", &query)];
+        if !next.is_empty() {
+            params.push(("pageToken", &next));
+        }
+        let list = get_json(http, token, GMAIL_MESSAGES, &params).await?;
+        new.extend(list["messages"].as_array().into_iter().flatten().map(|m| string(m, "id")).filter(|id| !id.is_empty() && id.bytes().all(|c| c.is_ascii_alphanumeric()) && !known(id)));
+        let page = string(&list, "nextPageToken");
+        if new.len() > room || page.is_empty() || page == next {
+            break;
+        }
+        next = page;
+    }
     let mut out = About { more: new.len() > room, mails: vec![] };
     for id in new.into_iter().take(room) {
         reading(&id);
@@ -66,6 +84,20 @@ fn microsoft_failed(message: &Value) -> bool {
     headers(&message["internetMessageHeaders"], "Authentication-Results").first().is_some_and(|h| h.to_lowercase().split([';', ' ']).any(|w| w.trim() == "dmarc=fail"))
 }
 
+/// The token goes along, so only a further page of the same folder is asked for.
+fn is_next_page(link: &str, folder: &str) -> bool {
+    let Ok(url) = Url::parse(link) else { return false };
+    let path = url.path().to_ascii_lowercase();
+    link.len() <= 16_384
+        && url.scheme() == "https"
+        && url.host_str() == Some("graph.microsoft.com")
+        && url.port().is_none()
+        && url.username().is_empty()
+        && url.password().is_none()
+        && (path == format!("/v1.0/me/mailfolders/{folder}/messages") || path.ends_with(&format!("/mailfolders('{folder}')/messages")))
+        && url.query_pairs().any(|(k, _)| matches!(k.to_ascii_lowercase().as_str(), "$skiptoken" | "$skip"))
+}
+
 async fn microsoft(http: &ProviderHttp, token: &str, room: usize, known: impl Fn(&str) -> bool, reading: impl Fn(&str)) -> Result<About> {
     let words = SUBJECT_WORDS.map(|w| format!("subject:{w}")).join(" OR ");
     let search = format!("\"{words}\"");
@@ -73,15 +105,26 @@ async fn microsoft(http: &ProviderHttp, token: &str, room: usize, known: impl Fn
     // These two only: a search over everything also looks in junk and deleted mail.
     for folder in ["inbox", "archive"] {
         let url = format!("https://graph.microsoft.com/v1.0/me/mailFolders/{folder}/messages");
-        let list = match get_json(http, token, &url, &[("$search", &search), ("$top", &FOUND.to_string()), ("$select", "id,receivedDateTime")]).await {
+        let mut list = match get_json(http, token, &url, &[("$search", &search), ("$top", &FOUND.to_string()), ("$select", "id,receivedDateTime")]).await {
             Ok(list) => list,
             // Not every mailbox has an archive.
             Err(_) if folder == "archive" => continue,
             Err(e) => return Err(e),
         };
         let oldest = now_ts() - LOOK_BACK_DAYS * 86_400;
-        let found = list["value"].as_array().into_iter().flatten().map(|m| (parse_time(&string(m, "receivedDateTime")), string(m, "id")));
-        new.extend(found.filter(|(ts, id)| *ts >= oldest && !id.is_empty() && !known(id)));
+        let mut here = 0;
+        for _ in 1..PAGES {
+            let found = list["value"].as_array().into_iter().flatten().map(|m| (parse_time(&string(m, "receivedDateTime")), string(m, "id")));
+            let before = new.len();
+            new.extend(found.filter(|(ts, id)| *ts >= oldest && !id.is_empty() && !known(id)));
+            here += new.len() - before;
+            let next = string(&list, "@odata.nextLink");
+            if here > room || next.is_empty() {
+                break;
+            }
+            anyhow::ensure!(is_next_page(&next, folder), "Microsoft returned an invalid page of results.");
+            list = get_json(http, token, &next, &[]).await?;
+        }
     }
     new.sort_by_key(|(ts, _)| std::cmp::Reverse(*ts));
     let mut out = About { more: new.len() > room, mails: vec![] };

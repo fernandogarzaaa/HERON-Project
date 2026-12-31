@@ -169,6 +169,16 @@ fn edit<T>(store: &Store, how: impl FnOnce(&mut Vec<FollowUp>) -> T) -> Result<T
     out.context("The follow-ups on this computer could not be read.")
 }
 
+/// Change the rows and put the note `how` gives in the inbox, both or neither. With no note, nothing changes.
+fn edit_telling(store: &Store, how: impl FnOnce(&mut Vec<FollowUp>) -> Option<(String, String)>) -> Result<Option<(String, String)>> {
+    store.kv_update_telling(ITEMS, |old| {
+        // Rows this version cannot read are left as they are.
+        let Some(mut items) = old.and_then(|t| serde_json::from_str::<Vec<FollowUp>>(&t).ok()) else { return Ok(None) };
+        let Some((title, body)) = how(&mut items) else { return Ok(None) };
+        Ok(Some((serde_json::to_string(&items)?, title, body)))
+    })
+}
+
 pub fn change(store: &Store, id: &str, how: impl FnOnce(&mut FollowUp)) -> Result<FollowUp> {
     edit(store, |items| {
         items.iter_mut().find(|f| f.id == id).map(|f| {

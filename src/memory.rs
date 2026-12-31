@@ -193,8 +193,7 @@ impl Saved {
 
 /// Whether `a` and `b` are the same words: only case, surrounding whitespace and one trailing full stop
 /// are ignored. Symbols that change meaning count (`C++` is not `C`, `F#` is not `F`, `20%` is not `20`).
-/// Stricter than the loose comparison in `save_replacing` (which ignores all punctuation, so "$1,500"
-/// and "$15.00" match).
+/// Anything else is a new version, and the one before stays in its history.
 fn same_words(a: &str, b: &str) -> bool {
     let end = |s: &str| {
         let s = s.trim();
@@ -291,8 +290,7 @@ impl Memory {
             if tag != want {
                 break; // the preferred embedder is unavailable right now; try again later
             }
-            self.store.set_memory_embedding(id, &to_blob(&emb), tag)?;
-            done += 1;
+            done += usize::from(self.store.set_memory_embedding(id, &content, &to_blob(&emb), tag)?);
         }
         Ok(done)
     }
@@ -419,8 +417,8 @@ impl Memory {
         if let Some(old) = target {
             if !confirmed && old.confirmed {
                 // Outside material never rewrites what the user vouched for, not its text, not its
-                // importance. Only the very same words count as a restatement (the loose comparison
-                // below ignores punctuation, so "$1,500" and "$15.00" would pass as one fact).
+                // importance. Only the very same words count as a restatement: "$1,500" and
+                // "$15.00" are two facts.
                 if same_words(&content, &old.content) {
                     return Ok(Saved::settled(SaveOutcome::Unchanged(old.id)));
                 }
@@ -447,8 +445,7 @@ impl Memory {
                 return Ok(Saved { outcome: SaveOutcome::Created(id), standing: Standing::Unconfirmed });
             }
             let merged_tags = merge_tags(&old.tags, tags);
-            let same = |s: &str| s.to_lowercase().chars().filter(|c| c.is_alphanumeric()).collect::<String>();
-            if same(&old.content) == same(&content) {
+            if same_words(&old.content, &content) {
                 // Only the user's own save (or one written during onboarding), or the confirm route,
                 // vouches for an outside memory. Nothing else unconfirms a confirmed one.
                 self.store.update_memory_checked(old.id, &content, &merged_tags, old.importance.max(importance), Some(&to_blob(&emb)), old.confirmed || vouches, embedder, guard)?;
@@ -889,6 +886,17 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_correction_of_only_a_sign_keeps_the_version_before() {
+        for (was, is) in [("The user codes mainly in C++", "The user codes mainly in C"), ("The rent is $1,500", "The rent is $15.00")] {
+            let m = mem();
+            let old = m.save(was, "fact", "", 0.5, "user").await.unwrap().id();
+            let new = m.save_replacing(is, "fact", "", 0.5, "user", Some(old)).await.unwrap().id();
+            assert_eq!(m.store.get_memory(new).unwrap().unwrap().content, is);
+            assert_eq!(m.store.memory_history(new).unwrap(), [was]);
+        }
+    }
+
+    #[tokio::test]
     async fn near_duplicates_update_instead_of_duplicating() {
         let m = mem();
         let a = m.save("The user prefers dark mode in all apps", "preference", "ui", 0.5, "").await.unwrap();
@@ -970,7 +978,7 @@ mod tests {
         assert_eq!(m.preferred_embedder(), crate::embed::HASH_TAG);
         // Pretend this memory was embedded by another model whose vectors happen to have the same length.
         let foreign: Vec<u8> = local_embed("completely different text about tax returns").iter().flat_map(|f| f.to_le_bytes()).collect();
-        m.store.set_memory_embedding(id, &foreign, "some-other-model").unwrap();
+        m.store.set_memory_embedding(id, "The user keeps bees on the allotment", &foreign, "some-other-model").unwrap();
         // It is ignored for similarity (no false neighbours)...
         assert!(m.store.memory_embeddings(crate::embed::HASH_TAG).unwrap().is_empty());
         assert!(m.search("tax returns", 3).await.unwrap().is_empty());

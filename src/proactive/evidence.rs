@@ -185,6 +185,12 @@ pub fn meeting_item(k: &KnowledgeItem) -> Evidence {
     }
 }
 
+/// A pass over a store with no backlog left, or the first one.
+#[cfg(test)]
+pub fn gather(store: &Store, sources: &[String], mail_after: i64, now: i64, ruleset: &[SuggestionRule]) -> (Vec<Evidence>, Option<i64>) {
+    gather_with_backlog(store, sources, mail_after, if mail_after == 0 { i64::MAX } else { 0 }, now, ruleset)
+}
+
 /// Mail rows read per mail family in one pass.
 const MAIL_READ_LIMIT: usize = 200;
 
@@ -193,7 +199,10 @@ const MAIL_READ_LIMIT: usize = 200;
 /// oldest first, so what a pass leaves out is still past the cursor for the next one; the cursor
 /// is `None` when no mail was looked at. Items every rule-free kind they could lead is ruled out
 /// for are left out before the model sees them.
-pub fn gather(store: &Store, sources: &[String], mail_after: i64, now: i64, ruleset: &[SuggestionRule]) -> (Vec<Evidence>, Option<i64>) {
+///
+/// `backlog` is the newest id there was at the first pass: up to it, only mail of the last days counts,
+/// however many passes it takes to get there.
+pub fn gather_with_backlog(store: &Store, sources: &[String], mail_after: i64, backlog: i64, now: i64, ruleset: &[SuggestionRule]) -> (Vec<Evidence>, Option<i64>) {
     let on = |s: &str| sources.iter().any(|x| x == s);
     let mut items = vec![];
     let mut cursor = None;
@@ -225,7 +234,7 @@ pub fn gather(store: &Store, sources: &[String], mail_after: i64, now: i64, rule
                 break;
             }
             cursor = Some(k.id);
-            if mail_after == 0 && k.ts < now - FIRST_PASS_MAIL_SECS {
+            if k.id <= backlog && k.ts < now - FIRST_PASS_MAIL_SECS {
                 continue;
             }
             picked.extend(mail_item(k).filter(|e| !rules::excluded(ruleset, e)));
@@ -386,6 +395,25 @@ pub(crate) mod tests {
         let (items, cursor) = gather(&store, &mail, cursor.unwrap(), now, &[]);
         assert_eq!(items.len(), 1);
         assert!(cursor.unwrap() >= store.max_knowledge_id_all());
+    }
+
+    #[test]
+    fn mail_from_before_the_first_pass_stays_out_however_many_passes_it_takes() {
+        let store = Store::in_memory().unwrap();
+        let now = crate::util::now_ts();
+        let from = "From: ana@example.com\nDate: x\n\nhi";
+        for n in 0..=MAIL_READ_LIMIT {
+            store.upsert_knowledge("google_email", &format!("old{n}"), "Old", from, now - 30 * 86_400).unwrap();
+        }
+        let backlog = store.max_knowledge_id_all();
+        store.upsert_knowledge("google_email", "new", "New", from, now).unwrap();
+        // One that was sent long ago and came only now is news.
+        store.upsert_knowledge("google_email", "late", "Late", from, now - 5 * 86_400).unwrap();
+        let mail = vec!["mail".to_string()];
+        let (items, cursor) = gather_with_backlog(&store, &mail, 0, backlog, now, &[]);
+        assert!(items.is_empty());
+        let (items, _) = gather_with_backlog(&store, &mail, cursor.unwrap(), backlog, now, &[]);
+        assert_eq!(items.iter().map(|e| e.title.as_str()).collect::<Vec<_>>(), ["New", "Late"]);
     }
 
     #[test]

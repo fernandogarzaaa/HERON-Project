@@ -285,11 +285,17 @@ async fn awareness_scan_reports_empty_success_partial_and_errors_without_inventi
     for i in 0..401 {
         std::fs::write(folder.join(format!("{i}.md")), "private").unwrap();
     }
-    assert_eq!(scan(), 400);
+    assert_eq!(scan(), 401, "a busy half hour is kept whole: the next look starts after it");
+    let whole = h.json("GET", STATUS, Value::Null).await;
+    assert_eq!(whole["evidence"]["scan"]["result"], "success");
+    // Below this depth nothing is read, so the look was partial.
+    std::fs::create_dir_all(folder.join("1/2/3/4/5/6")).unwrap();
+    std::fs::write(folder.join("1/new.md"), "private").unwrap();
+    assert_eq!(scan(), 1);
     let partial = h.json("GET", STATUS, Value::Null).await;
     assert_eq!(partial["evidence"]["scan"]["result"], "partial");
-    assert_eq!(partial["evidence"]["scan"]["recorded"], 400);
-    assert_eq!(partial["evidence"]["files"]["count"], 400);
+    assert_eq!(partial["evidence"]["scan"]["recorded"], 1);
+    assert_eq!(partial["evidence"]["files"]["count"], 402);
     assert_eq!(partial["evidence"]["pending_memories"], json!({"count":0,"last_at":null}));
 }
 
