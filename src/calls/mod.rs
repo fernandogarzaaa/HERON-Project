@@ -863,7 +863,7 @@ impl Calls {
         let mut trouble = String::new();
         if call.meeting_id.is_some() && call.notes.is_empty() {
             if let Err(e) = self.write_notes(app, id).await {
-                trouble = format!("The transcript is saved, but the notes could not be written: {e:#}");
+                trouble = format!("{NO_NOTES}{e:#}");
             }
         }
         let call = change(store, id, |c| {
@@ -873,12 +873,13 @@ impl Calls {
             if !trouble.is_empty() {
                 c.note = trouble.chars().take(300).collect();
             } else if c.clipped {
-                c.note = "The call was longer than Heron can write down, so the transcript and the notes stop before its end.".into();
+                c.note = CLIPPED_NOTE.into();
             }
         })?;
         let promised = crate::followups::list(store).iter().filter(|f| f.reference == call.id && f.from_call()).count();
         let body = match (call.meeting_id.is_some(), call.suggestions.len()) {
             (false, _) => "Nobody said or wrote anything, so there are no notes.".to_string(),
+            (true, _) if call.notes.is_empty() => "The transcript is on the Calls screen. The notes could not be written. You can write them again there.".to_string(),
             (true, 0) => "The notes are on the Calls screen.".to_string(),
             (true, 1) => "The notes are on the Calls screen, with 1 suggested task.".to_string(),
             (true, n) => format!("The notes are on the Calls screen, with {n} suggested tasks."),
@@ -929,6 +930,9 @@ impl Calls {
         crate::followups::add(&app.store, promises)?;
         change(&app.store, id, |c| {
             c.notes = notes;
+            if c.note.starts_with(NO_NOTES) {
+                c.note = if c.clipped { CLIPPED_NOTE.into() } else { String::new() };
+            }
             c.suggestions.retain(|s| s.task.is_some());
             let kept: Vec<String> = c.suggestions.iter().map(|s| s.text.clone()).collect();
             c.suggestions.extend(tasks.into_iter().filter(|t| !kept.contains(t)).map(|text| Suggestion { text, task: None }));
@@ -968,6 +972,10 @@ impl Calls {
         Ok((crate::accounts::client(&cfg, &app.store)?, None))
     }
 }
+
+const CLIPPED_NOTE: &str = "The call was longer than Heron can write down, so the transcript and the notes stop before its end.";
+/// How the note of a call without its notes begins, before the reason.
+const NO_NOTES: &str = "The transcript is saved, but the notes could not be written: ";
 
 /// How far the loop has read, and how it stands with the server. Not kept: after a restart
 /// everything is read again, and lines already here are recognised.

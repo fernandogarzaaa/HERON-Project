@@ -206,6 +206,27 @@ fn notes_survive_a_reply_that_is_not_what_was_asked_for() {
 }
 
 #[tokio::test]
+async fn a_call_whose_notes_failed_says_so_and_forgets_it_once_they_are_written() {
+    let s = set(&["", r#"{"notes": "Sam said hello.", "tasks": []}"#], mute()).await;
+    let agent = crate::agents::create(&s.app.store, "Nova", "", "auto", vec![]).unwrap();
+    let call = s.join(&agent.id).await;
+    {
+        let mut room = s.room.lock().unwrap();
+        room.state = "joined_recording".into();
+        room.said.push(words_said("Sam", "Hello all.", 1000));
+    }
+    s.until("hears it", |s| !s.call(&call.id).lines.is_empty()).await;
+    s.room.lock().unwrap().state = "ended".into();
+    s.until("finishes", |s| s.call(&call.id).phase == Phase::Done).await;
+    assert!(s.call(&call.id).note.contains("could not be written"));
+    s.until("says so", |s| !s.app.store.inbox(false, 5).unwrap().is_empty()).await;
+    let told = s.app.store.inbox(false, 5).unwrap()[0].body.clone();
+    assert!(!told.contains("The notes are on") && told.contains("transcript") && told.contains("could not be written"), "{told}");
+    let done = s.calls.write_notes(&s.app, &call.id).await.unwrap();
+    assert_eq!((done.notes.as_str(), done.note.as_str()), ("Sam said hello.", ""));
+}
+
+#[tokio::test]
 async fn a_call_from_joining_to_the_notes() {
     let spoken: Arc<Mutex<Vec<String>>> = Default::default();
     let heard = spoken.clone();
