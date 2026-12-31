@@ -39,9 +39,13 @@ impl Store {
     /// A new conversation. `origin` says where it came from: `user`, `telegram`, `schedule`,
     /// `automation`, `proactive`, or `talk` and `desk` for words heard at the desk.
     pub fn create_session(&self, title: &str, origin: &str) -> Result<String> {
+        Self::create_session_in(&self.db(), title, origin)
+    }
+
+    pub(super) fn create_session_in(db: &Connection, title: &str, origin: &str) -> Result<String> {
         let id = uuid::Uuid::new_v4().simple().to_string()[..12].to_string();
         let now = now_ts();
-        self.db().execute("INSERT INTO sessions(id, title, created_at, updated_at, origin) VALUES (?,?,?,?,?)", params![id, title, now, now, origin])?;
+        db.execute("INSERT INTO sessions(id, title, created_at, updated_at, origin) VALUES (?,?,?,?,?)", params![id, title, now, now, origin])?;
         Ok(id)
     }
 

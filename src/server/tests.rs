@@ -7676,6 +7676,22 @@ use super::voice::MAX_SPEAK_CHARS;
     }
 
     #[tokio::test]
+    async fn a_conversation_that_cannot_join_its_project_is_not_made() {
+        let h = harness(scripted(vec![]), true, |_| {}).await;
+        let count = || h.app.store.with_conn(|c| Ok(c.query_row("SELECT count(*) FROM sessions", [], |r| r.get::<_, i64>(0))?)).unwrap();
+        let project = h.app.store.create_project("Garden", "").unwrap().id;
+        let id = h.json("POST", "/sessions", json!({"project_id": project})).await["id"].as_str().unwrap().to_string();
+        assert_eq!(h.app.store.session_project(&id).unwrap(), Some(project));
+        let before = count();
+        assert_eq!(h.send("POST", "/sessions", json!({"project_id": 999})).await.status, 404);
+        h.app.store.update_project(project, "Garden", "", true).unwrap();
+        assert_eq!(h.send("POST", "/sessions", json!({"project_id": project})).await.status, 409);
+        assert_eq!(count(), before);
+        let plain = h.json("POST", "/sessions", json!({"project_id": null})).await["id"].as_str().unwrap().to_string();
+        assert_eq!(h.app.store.session_project(&plain).unwrap(), None);
+    }
+
+    #[tokio::test]
     async fn a_server_beyond_loopback_speaks_https_and_still_knows_who_is_calling() {
         let dir = tempfile::tempdir().unwrap();
         let cfg = Config { home: dir.path().join("home"), ..Default::default() };

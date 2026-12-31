@@ -85,8 +85,17 @@ pub(super) async fn update_session(State(st): super::S, Path(id): Path<String>, 
     })))
 }
 
-pub(super) async fn new_session(State(st): super::S) -> super::ApiResult {
-    Ok(Json(json!({"id": st.app.store.create_session("", "user")?})))
+/// A new conversation, in the project `project_id` names. When it cannot join that one, none is made.
+pub(super) async fn new_session(State(st): super::S, body: axum::body::Bytes) -> super::ApiResult {
+    let body: Value = if body.is_empty() { Value::Null } else { serde_json::from_slice(&body).map_err(|_| super::bad("That is not JSON."))? };
+    let id = match body["project_id"].as_i64() {
+        Some(project) => {
+            super::intelligence_api::project_exists(&st, project)?;
+            st.app.store.create_session_in_project(project).map_err(super::intelligence_api::not_bound)?
+        }
+        None => st.app.store.create_session("", "user")?,
+    };
+    Ok(Json(json!({"id": id})))
 }
 
 pub(super) async fn get_session(State(st): super::S, Path(id): Path<String>) -> super::ApiResult {
