@@ -511,6 +511,8 @@ async fn run_chain(
     let mut last = anyhow::anyhow!("every fallback provider failed");
     let mut attempts = 0u32;
     let mut from = canonical_provider(primary_name);
+    // Why `from` could not answer.
+    let mut reason = reason;
     for hop in &failover.chain {
         if attempts >= failover.max_attempts {
             break;
@@ -573,9 +575,9 @@ async fn run_chain(
                         let to = canonical_provider(&hop.provider);
                         let _ = record_event(
                             store,
-                            &FailoverEvent { from_provider: from.clone(), to_provider: to.clone(), reason_code: hop_reason.into(), ts: crate::util::now_ts() },
+                            &FailoverEvent { from_provider: from.clone(), to_provider: to.clone(), reason_code: reason.into(), ts: crate::util::now_ts() },
                         );
-                        from = to;
+                        (from, reason) = (to, hop_reason);
                         last = e;
                     }
                     FailureKind::Other => {
