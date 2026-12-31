@@ -380,6 +380,10 @@ impl Store {
     }
 
 
+    pub(crate) fn knowledge_count_between_family(&self, base: &str, from: i64, to: i64) -> Result<i64> {
+        Ok(self.read().query_row(&format!("SELECT count(*) FROM knowledge WHERE {} AND ts>=?2 AND ts<=?3", family_match("source", "?1")), params![base, from, to], |r| r.get(0))?)
+    }
+
     /// Rename sources in one transaction: for each `(old, new)`, items and memories move from `old` to
     /// `new`, and memory tags equal to `old` become `new`. An `old` item whose reference `new` already
     /// has is dropped, keeping the one already renamed. Returns (items renamed, memories renamed).

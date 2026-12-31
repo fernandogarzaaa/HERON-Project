@@ -7644,6 +7644,22 @@ use super::voice::MAX_SPEAK_CHARS;
     }
 
     #[tokio::test]
+    async fn today_counts_all_unread_notices_and_new_mail() {
+        let h = harness(scripted(vec![]), true, |_| {}).await;
+        let now = crate::util::now_ts();
+        for n in 0..101 {
+            h.app.store.add_inbox("note", &n.to_string()).unwrap();
+        }
+        for n in 0..201 {
+            h.app.store.upsert_knowledge("email", &format!("m{n}"), "Hello", "body", now - 60).unwrap();
+        }
+        h.app.store.upsert_knowledge("mail_local", "m1", "Hello", "body", now - 60).unwrap();
+        h.app.store.upsert_knowledge("email", "old", "Hello", "body", now - 90_000).unwrap();
+        let today = h.json("GET", "/today", Value::Null).await;
+        assert_eq!((today["unread"].as_u64(), today["new_mail"].as_u64()), (Some(101), Some(202)));
+    }
+
+    #[tokio::test]
     async fn each_forgotten_memory_can_be_brought_back_for_the_whole_time() {
         let h = harness(scripted(vec![]), true, |_| {}).await;
         let id = h.app.store.insert_memory("fact", "The bike is blue", "", 0.5, "user", None, true, "").unwrap();
