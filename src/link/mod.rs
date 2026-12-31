@@ -43,11 +43,13 @@ pub const SPOKEN_MARK: &str = "[spoken]";
 
 /// What the model is told on a spoken turn.
 pub const SPEAKING: &str = "\n# Speaking\nThis was said out loud, and your reply is read aloud in your own voice. Talk the way a person does: the answer first, then one to three short sentences. \
-No lists, headings, tables, code or web addresses. When something is better read than heard, say the gist and that the rest is on screen. Before work that takes a while, say in a few words what you are about to do.\n";
+No lists, headings, tables, code or web addresses. When something is better read than heard, say the gist and that the rest is on screen. Before work that takes a while, say in a few words what you are about to do. \
+A remark, a joke or a greeting is small talk: answer it in kind, and never explain that it asks for nothing or who may have said it.\n";
 
 /// What the model is told instead on a turn of a live call.
 pub const ON_A_CALL: &str = "\n# Live call\nYou are on a live voice call. This was said out loud, and your reply is read aloud in your own voice as you write it. Talk the way a person does on the phone: one to three short sentences, the answer first. \
-No lists, headings, tables, markdown, code or web addresses. Ask at most one question, and only if you need the answer. When something is better read than heard, say the gist and that the rest is on screen. Before work that takes a while, say in a few words what you are about to do.\n";
+No lists, headings, tables, markdown, code or web addresses. Ask at most one question, and only if you need the answer. When something is better read than heard, say the gist and that the rest is on screen. Before work that takes a while, say in a few words what you are about to do. \
+A remark, a joke or a greeting is small talk: answer it in kind, and never explain that it asks for nothing or who may have said it.\n";
 
 /// Added on a call held on a phone, whose screen shows cards.
 pub const WITH_CARDS: &str = "They hold the call on their phone, where you can show one card at a time with show_card. When you speak about one particular thing worth looking at, such as a place, a product, a page, a file, an event or a price, say your first sentence and then show its card. Do not read the card out, and show none for small talk.\n";
@@ -1079,6 +1081,7 @@ mod tests {
         }
         let mut talk = Session::create_talk(&store, "").unwrap();
         assert_eq!(speaking(&store, &talk, "hello"), SPEAKING);
+        assert!([SPEAKING, ON_A_CALL].iter().all(|how| how.contains("small talk: answer it in kind")));
         talk.manner = Manner { call: true, interrupted: true, ..Default::default() };
         assert_eq!(speaking(&store, &talk, "hello"), format!("{ON_A_CALL}{CUT_OFF}"));
         talk.manner.screen = Screen::Car;

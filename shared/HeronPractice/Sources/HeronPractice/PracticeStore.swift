@@ -119,7 +119,7 @@ public final class PracticeStore {
     public private(set) var feedbackProblem: String?
 
     public init(voice: (any PracticeVoice)? = nil, now: @escaping () -> Date = Date.init,
-                sleep: @escaping @Sendable (Double) async throws -> Void = { try await Task.sleep(nanoseconds: UInt64($0 * 1_000_000_000)) },
+                sleep: @escaping @Sendable (Double) async throws -> Void = { try await Task.sleep(nanoseconds: UInt64(max(0, $0) * 1_000_000_000)) },
                 paired: Bool = false,
                 availability: @escaping @MainActor () -> String? = { nil },
                 activityChanged: @escaping @MainActor (PracticeStore) -> Void = { _ in },

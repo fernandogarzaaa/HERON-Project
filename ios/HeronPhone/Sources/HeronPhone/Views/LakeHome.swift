@@ -984,10 +984,10 @@ struct LakeHome: View {
         return Dictionary(wants.map { ($0.id, CGPoint(x: $0.at.x + (shown[$0.id]?.width ?? 0), y: $0.at.y + (shown[$0.id]?.height ?? 0))) }, uniquingKeysWith: { first, _ in first })
     }
 
-    /// The drawn size of a pill, from its text. `mark` and `waits` set the fonts and paddings this repeats.
+    /// The drawn size of a pill, from its text, which grows no further than the pill does. `mark` and `waits` set the fonts and paddings this repeats.
     private func markSize(_ words: String, asks: Bool) -> CGSize {
         let style: UIFont.TextStyle = asks ? .subheadline : .footnote
-        let font = UIFont.systemFont(ofSize: UIFont.preferredFont(forTextStyle: style).pointSize, weight: asks ? .bold : .semibold)
+        let font = UIFont.systemFont(ofSize: UIFont.preferredFont(forTextStyle: style, compatibleWith: .init(preferredContentSizeCategory: min(UIApplication.shared.preferredContentSizeCategory, .extraExtraExtraLarge))).pointSize, weight: asks ? .bold : .semibold)
         let text = (words as NSString).size(withAttributes: [.font: font])
         return CGSize(width: text.width.rounded(.up) + (asks ? 24 + 22 : 20), height: text.height.rounded(.up) + (asks ? 16 : 14))
     }
