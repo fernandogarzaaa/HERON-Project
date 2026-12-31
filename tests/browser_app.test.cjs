@@ -526,6 +526,7 @@ function officeStage(figures, render) {
     removeEventListener() {}
     toggleAttribute() {}
   }
+  const hears = new Set(), calm = { matches: false, addEventListener: (_, fn) => hears.add(fn), removeEventListener: (_, fn) => hears.delete(fn) };
   const document = {
     head: new StageElement('head'), documentElement: new StageElement('html'),
     getElementById() { return null; }, createElement: tag => new StageElement(tag),
@@ -534,7 +535,7 @@ function officeStage(figures, render) {
   const context = vm.createContext({
     document, devicePixelRatio: 1, performance, cancelAnimationFrame() {},
     ResizeObserver: class { observe() {} disconnect() {} },
-    matchMedia: () => ({ matches: false, addEventListener() {}, removeEventListener() {} }),
+    matchMedia: query => query.includes('reduced-motion') ? calm : ({ matches: false, addEventListener() {}, removeEventListener() {} }),
     HeronFigures: { ready: Promise.resolve(), room() { return { dispose() {} }; }, ...figures(() => context.HeronThree) },
   });
   const load = path => vm.runInContext(readFileSync(join(__dirname, '..', path), 'utf8'), context);
@@ -557,7 +558,9 @@ function officeStage(figures, render) {
   }
   context.HeronThree = { ...T, WebGLRenderer, Raycaster };
   load('assets/office/office.js');
-  return { handlers, mount: options => context.HeronOffice.mount(new StageElement('div'), { manual: true, still: true, plan: { things: [] }, ...options }) };
+  const reduceMotion = on => { calm.matches = on; hears.forEach(fn => fn()); };
+  const preview = look => context.HeronOffice.preview(new StageElement('div'), look, { manual: true });
+  return { handlers, hears, reduceMotion, preview, mount: options => context.HeronOffice.mount(new StageElement('div'), { manual: true, still: true, plan: { things: [] }, ...options }) };
 }
 
 test('cancelling an Office drag restores the drawn desk without saving a move', () => {
@@ -577,6 +580,33 @@ test('cancelling an Office drag restores the drawn desk without saving a move', 
   assert.deepEqual(pointer('pointercancel', 500), original);
   assert.equal(saved, 0);
   office.destroy();
+});
+
+test('the character on the turntable stops and starts with the reduced motion setting', () => {
+  let figure;
+  const calm = [];
+  const { handlers, hears, reduceMotion, preview } = officeStage(three => ({
+    aim() {}, lights(scene, env) { scene.environment = env; },
+    make: () => ({ root: figure = new (three().Group)(), model: {}, dispose() {}, frame({ still }) { calm.push(still); } }),
+  }), () => {});
+  const table = preview({});
+  const turn = () => { table.frame(0.1); return figure.parent.rotation.y; };
+  const first = turn();
+  assert.notEqual(turn(), first);
+  reduceMotion(true);
+  const resting = turn();
+  assert.equal(turn(), resting);
+  assert.equal(calm.at(-1), true);
+  handlers.pointerdown({ pointerId: 1, clientX: 100 });
+  handlers.pointermove({ pointerId: 1, clientX: 200 });
+  handlers.pointerup({ pointerId: 1 });
+  assert.notEqual(turn(), resting);
+  reduceMotion(false);
+  const again = turn();
+  assert.notEqual(turn(), again);
+  assert.equal(calm.at(-1), false);
+  table.destroy();
+  assert.equal(hears.size, 0);
 });
 
 test('a starter uses a free name, sends its id and cannot raise the desktop ceiling', async () => {

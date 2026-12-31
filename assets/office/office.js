@@ -414,7 +414,7 @@
 
   /** One character on a turntable, for choosing a look. Returns { set(look), destroy() }. */
   function preview(host, look, { manual = false } = {}) {
-    const still = calm.matches, { renderer, scene, camera, canvas } = studio(host), env = scene.environment;
+    let still = calm.matches; const { renderer, scene, camera, canvas } = studio(host), env = scene.environment, calmer = () => { still = calm.matches; dirty = true; };
     scene.add(new Shape().cyl(0.78, 0.84, 0.1, '#D9C3A2', 0, -0.05, 0, 0, 0, 0, 56).cyl(0.7, 0.7, 0.012, '#E7D5B9', 0, -0.002, 0, 0, 0, 0, 56).mesh(clay(), false));
     let body = null, item = null, spin = 0.35, want = 0.35, raf = 0, last = performance.now(), t = 0, hello = 0, drag = null, alive = true, dirty = true;
     function set(next) { const L = { ...DEFAULT, ...next }; for (const o of [body?.root, item]) if (o) { scene.remove(o); dispose(o); } body = character(L, { light: false }); item = trinket(L.desk); item.position.set(0.52, 0.01, 0.3); scene.add(body.root, item); if (!drag) want = 0.35 + Math.round((want - 0.35) / (Math.PI * 2)) * Math.PI * 2; hello = t + 1.6; if (host.clientWidth) aim(); dirty = true; }
@@ -423,8 +423,8 @@
     function frame(dt) { t += dt; if (!drag && !still) want += dt * 0.28; spin = still ? want : damp(spin, want, 9, dt); body.root.rotation.y = spin; body.tick(t < hello ? 'cheer' : 'stand', false, t, dt, still); renderer.render(scene, camera); dirty = false; }
     function loop(now) { raf = 0; if (!alive) return; const dt = Math.min(0.1, Math.max(0, now - last) / 1000); if (still ? dirty : dt >= 0.015) { last = now; if (!document.hidden && host.offsetParent) frame(dt); } raf = requestAnimationFrame(loop); }
     canvas.addEventListener('pointerdown', e => { canvas.setPointerCapture(e.pointerId); drag = { x: e.clientX, w: want }; }); canvas.addEventListener('pointermove', e => { if (drag) { want = drag.w + (e.clientX - drag.x) * 0.012; dirty = true; } }); canvas.addEventListener('pointerup', () => { drag = null; }); canvas.addEventListener('pointercancel', () => { drag = null; });
-    const size = new ResizeObserver(fit); size.observe(host); set(look); hello = 0; fit(); figures.ready.then(() => { dirty = true; }); if (!manual) raf = requestAnimationFrame(loop);
-    return { set, frame, destroy() { alive = false; cancelAnimationFrame(raf); size.disconnect(); dispose(scene); env.dispose(); renderer.dispose(); renderer.forceContextLoss(); canvas.remove(); } };
+    calm.addEventListener('change', calmer); const size = new ResizeObserver(fit); size.observe(host); set(look); hello = 0; fit(); figures.ready.then(() => { dirty = true; }); if (!manual) raf = requestAnimationFrame(loop);
+    return { set, frame, destroy() { alive = false; cancelAnimationFrame(raf); calm.removeEventListener('change', calmer); size.disconnect(); dispose(scene); env.dispose(); renderer.dispose(); renderer.forceContextLoss(); canvas.remove(); } };
   }
 
   // ---------- faces: an agent's avatar outside the office ----------
