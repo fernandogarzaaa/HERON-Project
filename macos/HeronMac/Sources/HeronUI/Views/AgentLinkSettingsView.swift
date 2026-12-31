@@ -200,7 +200,7 @@ struct AgentLinkTab: View {
 
     private func addSender() {
         let text = newSender
-        Task { if await link.addUrgentSender(text) { newSender = "" } }
+        Task { if await link.addUrgentSender(text), newSender == text { newSender = "" } }
     }
 }
 

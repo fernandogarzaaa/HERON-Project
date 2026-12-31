@@ -229,6 +229,9 @@ public final class SettingsStore {
     /// Why the last egress or port change was refused, shown inline beside the lists.
     public private(set) var sandboxError: String?
     public private(set) var isChangingSandbox = false
+    /// What is typed for the lists of hosts and ports and not added yet.
+    public var hostDraft = ""
+    public var portDraft = ""
     public private(set) var loadState: LoadState = .idle
     public private(set) var error: String?
     /// The macOS login item (`GET /api/service`). False until the settings screen asks.
@@ -591,6 +594,11 @@ public final class SettingsStore {
         return await applySandbox(hosts: current.egressAllow + [host])
     }
 
+    public func addDraftedHost() async {
+        let sent = hostDraft
+        if await addEgressHost(sent), hostDraft == sent { hostDraft = "" }
+    }
+
     public func removeEgressHost(_ host: String) async {
         guard let current = settings else { return }
         await applySandbox(hosts: current.egressAllow.filter { $0 != host })
@@ -651,6 +659,11 @@ public final class SettingsStore {
             return false
         }
         return await applySandbox(denyPorts: current.denyLocalPorts + [port])
+    }
+
+    public func addDraftedPort() async {
+        let sent = portDraft
+        if await addDeniedPort(sent), portDraft == sent { portDraft = "" }
     }
 
     public func removeDeniedPort(_ port: Int) async {
