@@ -453,8 +453,9 @@ struct DebuggerSpanWaterfall: View {
             if store.spanNodes.isEmpty {
                 Text("No spans recorded for this run.").font(HeronFont.callout).foregroundStyle(theme.ink3)
             }
+            let slowest = store.spans.max { ($0.latencyMs ?? 0) < ($1.latencyMs ?? 0) }.map { [$0] } ?? []
             ForEach(store.spanNodes) { node in
-                DebuggerSpanRow(node: node, fraction: DebuggerSpanTree.latencyFraction(node.span, among: store.spans))
+                DebuggerSpanRow(node: node, fraction: DebuggerSpanTree.latencyFraction(node.span, among: slowest))
             }
         }
     }

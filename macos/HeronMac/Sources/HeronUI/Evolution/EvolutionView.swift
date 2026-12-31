@@ -439,7 +439,7 @@ struct DiffBlock: View {
     @Environment(\.heronTheme) private var theme
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 0) {
+        LazyVStack(alignment: .leading, spacing: 0) {
             ForEach(Array(diff.split(separator: "\n", omittingEmptySubsequences: false).enumerated()), id: \.offset) { _, line in
                 Text(String(line))
                     .font(HeronFont.foot.monospaced())
