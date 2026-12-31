@@ -172,6 +172,26 @@ struct ReplyTo {
     message_id: String,
     references: String,
     subject: String,
+    /// When the mail was read. 0 in a record from before this was kept.
+    #[serde(default)]
+    at: i64,
+}
+
+/// How long what a reply needs is kept. A reply that waits for the network is given up after a day.
+const KEEP_REPLY_SECS: i64 = 30 * 24 * 3600;
+
+fn keep_reply(store: &crate::store::Store, mail: &str, mut reply: ReplyTo, now: i64) -> Result<()> {
+    for (key, value) in store.kv_with_prefix("bot:email:reply:")? {
+        let mut old: ReplyTo = serde_json::from_str(&value).unwrap_or_default();
+        if old.at == 0 {
+            old.at = now;
+            store.kv_set(&key, &serde_json::to_string(&old)?)?;
+        } else if old.at < now - KEEP_REPLY_SECS {
+            store.kv_delete(&key)?;
+        }
+    }
+    reply.at = now;
+    store.kv_set(&reply_key(mail), &serde_json::to_string(&reply)?)
 }
 
 fn reply_key(mail: &str) -> String {
@@ -210,7 +230,7 @@ fn heard_from(headers: &str, body: &[u8], me: &str) -> Option<(Heard, ReplyTo)> 
         from_bot,
     };
     let refs = if references.is_empty() { message_id.clone() } else { format!("{references} {message_id}") };
-    Some((heard, ReplyTo { message_id, references: refs, subject }))
+    Some((heard, ReplyTo { message_id, references: refs, subject, at: 0 }))
 }
 
 /// Where the reader left off in this mailbox: UIDVALIDITY and the last UID handled.
@@ -348,7 +368,7 @@ async fn read_new<S: AsyncRead + AsyncWrite + Unpin>(c: &mut Conn<S>, gateway: &
                 // What a reply needs is kept only for mail Heron may answer: a stranger's mail, or a
                 // forged one from an allowed address, must not write to (or overwrite) the store.
                 if bot_channel::is_answerable(store, &heard) {
-                    let _ = store.kv_set(&reply_key(&heard.message_id), &serde_json::to_string(&reply)?);
+                    let _ = keep_reply(store, &heard.message_id, reply, crate::util::now_ts());
                 }
                 gateway.hear(heard).await;
             }
@@ -672,8 +692,21 @@ mod tests {
     }
 
     #[test]
+    fn what_a_reply_needs_is_not_kept_for_ever() {
+        let store = crate::store::Store::in_memory().unwrap();
+        store.kv_set(&reply_key("before"), r#"{"message_id":"<b@x>","references":"","subject":"Hi"}"#).unwrap();
+        let keep = |mail: &str, now: i64| keep_reply(&store, mail, ReplyTo::default(), now).unwrap();
+        keep("first", 1_000);
+        keep("second", 1_000 + KEEP_REPLY_SECS);
+        assert_eq!(store.kv_with_prefix("bot:email:reply:").unwrap().len(), 3);
+        keep("third", 1_001 + KEEP_REPLY_SECS);
+        let left: Vec<String> = store.kv_with_prefix("bot:email:reply:").unwrap().into_iter().map(|(k, _)| k).collect();
+        assert_eq!(left, [reply_key("second"), reply_key("third")]);
+    }
+
+    #[test]
     fn a_reply_is_threaded_to_the_sender_only_and_cannot_be_header_injected() {
-        let reply = ReplyTo { message_id: "<m1@example.org>".into(), references: "<m0@example.org> <m1@example.org>".into(), subject: "Release?\r\nBcc: victim@example.com".into() };
+        let reply = ReplyTo { message_id: "<m1@example.org>".into(), references: "<m0@example.org> <m1@example.org>".into(), subject: "Release?\r\nBcc: victim@example.com".into(), ..Default::default() };
         let message = compose(ME, "sam@example.org", &reply, ".hidden line\nhello");
         assert!(message.contains("To: <sam@example.org>\r\n"));
         assert!(message.contains("In-Reply-To: <m1@example.org>\r\nReferences: <m0@example.org> <m1@example.org>\r\n"));
