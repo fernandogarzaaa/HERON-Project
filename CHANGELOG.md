@@ -117,6 +117,13 @@ AI use runs on your own provider account. No credits are included.
 
 ### Getting started
 
+- On a new computer, `heron init` writes the AI provider it found. Heron asks for a key only when the model you chose needs one.
+- The Windows installer starts the new version once before it replaces the old one. A download that is not complete leaves your Heron as it was.
+- Server setup says that Heron runs only when it answers at its link. The link also works with an IPv6 address.
+- Setup for your own meeting server keeps the port you chose and never replaces a folder it did not make.
+- Installing an AI app from Heron works on Windows again.
+- A working folder is checked before it is saved. The Mac shows why a folder was refused and keeps the one you picked.
+- A version that Heron built itself is no longer taken back because you opened Heron twice, or because its port was in use. When one is taken back, Heron uses the newest copy of your data from before it.
 - Name your main bot during Mac setup or keep Heron. Upgrading keeps the name you already chose.
 - The [Mac setup guide](docs/getting-started-mac.md#3-follow-heron-to-your-first-job) covers risks, connecting an AI, and a first job. Plan your week, review a folder, draft text, or ask your own question. Heron asks before saving. Optional steps stay on **Today**.
 - The Mac guide opens when the core is ready. The sidebar groups **Activity**, **Agents**, **Runs** and **Evolution** under your bot’s name. Reopen **Find Your Way Around** from **Help**. Keyboard shortcuts stay the same.
@@ -126,6 +133,11 @@ AI use runs on your own provider account. No credits are included.
 
 ### Bots and teams
 
+- A long request reaches the lead of a team whole, in any script.
+- Projects list all their entries, also after the first 100.
+- Pinned and archived chats stay in the list, however many newer ones there are. The list says there are more only when there are.
+- On the Mac, another bot name is asked for only when the name is taken.
+- The Mac shows work that waits for an approval.
 - Choose one of 13 [bot templates](docs/features/agent-teams.md) on Mac or iPhone. Pick a name, try another look on iPhone, or edit the role on Mac. Descriptions grant no permissions.
 - Give each bot a model and adjust roles before starting a [team chat](docs/features/agent-teams.md) with two to four bots. The Orchestrator can propose a teammate for your approval on the Mac.
 - On a [paired iPhone](docs/features/phone.md#several-bots-in-one-chat), tap a bot to answer first or start with `@Willow` or `Willow,`. Retrying a team message after a dropped connection delivers it once. Phone teams ask before changes.
@@ -134,6 +146,17 @@ AI use runs on your own provider account. No credits are included.
 
 ### Approvals and verification
 
+- A request from a messaging channel that you approve at the Mac now runs.
+- An approval request that was withdrawn is no longer shown as answered. One that still waits comes back when you open Chat again.
+- When the risk notice changed, the Mac shows it before you can accept it.
+- On the Mac, Return and Escape refuse what a dialog asks. An app's changed tools can be accepted with the keyboard.
+- `tree` and `grep` options that Heron can't be sure about ask first.
+- Commands on Linux see fewer browser profiles.
+- A phone that may only look can't change anything on the computer.
+- Asking Heron from Shortcuts needs an unlocked Mac.
+- Heron leaves a sign-in form that would put your password in the page address.
+- In a plan, the last step is no longer dropped when a private step is added.
+- A paused job is called paused, not finished.
 - Use [Face ID](docs/features/phone.md#allowing-with-face-id) on a paired iPhone for one eligible request at a time. Bot proposals to add teammates and financial orders, transfers, or withdrawals through connected tools require Mac approval.
 - Return no longer approves a new request on Mac or in the browser. Mac cards indicate when to scroll. After a one-second delay, Escape means **Don't allow**.
 - Approval cards show arguments, edits and files used by commands. They flag shortened actions. The Mac shows which files are in your working folder. Changed files or higher risk need fresh approval.
@@ -150,6 +173,11 @@ AI use runs on your own provider account. No credits are included.
 
 ### Model accounts and spending
 
+- A paid request that never left, or that the provider turned down, no longer counts against your limits. An answer you paid for is saved, also when a setting changed meanwhile.
+- **Usage** in the browser lists the paid requests whose cost was never confirmed.
+- When your privacy setting leaves out one account, the next one answers. With no other account, the model you chose is asked.
+- Each switch to another provider is recorded with the reason the one before it failed.
+- A sign-in ends when you close the browser page. A token limit has to be a usable number.
 - [Smart routing](docs/features/smart-routing.md) considers the request, likely tool use and remaining token allowance. A pinned model or a bot’s own model takes priority. Outside content cannot select a stronger model.
 - In **Usage**, set [daily and monthly spending limits](docs/features/spending-limits.md) plus monthly limits per bot. Heron warns at 80% and stops affected calls when estimated charges reach the limit. Subscriptions and local models are exempt.
 - The local spending API tracks token use and estimated cost by bot and routine. Set daily alerts, prices and backup providers on the computer. An alert leaves hard spending limits and approval rules in force.
@@ -162,12 +190,19 @@ AI use runs on your own provider account. No credits are included.
 
 ### Continuing AI sessions
 
+- Taking over a session that can't be saved, or a `/new` that fails, leaves no empty conversation behind.
+- On the Mac, a new conversation in a project is there at once, and a draft in Chat stays when another page starts a conversation. In the browser, a draft in a new conversation stays until you send it.
 - Enable [AI sessions](docs/designs/session-inheritance.md) to continue local work in Heron. The receiving provider gets text marked as outside content. You can continue finished work in a separate project copy.
 - Heron can read sessions from Codex, Claude Code, Claude Desktop, OpenCode, Kilo Code, Cline, Muse Code, Cursor, Grok Build, GitHub Copilot Chat, T3 Code, Qodo, Axiom, Gemini CLI, Aider, Windsurf, Continue and Zed.
 - With **AI sessions** enabled, select **Unfinished AI sessions** under task suggestions to get offers to resume work. Continuing in the original tool dismisses the suggestion.
 
 ### Memory and Evolution
 
+- Each of several memories you forgot can be brought back, for a full minute.
+- A line you remove from your profile card is gone, however many facts Heron knows.
+- A skill in a folder of its own can be deleted. An exported skill keeps ordinary words that only looked private.
+- Plugins of a local collection are found by their own folder.
+- An app that was opened whole keeps all its tools.
 - Review [memory and skill proposals](docs/features/self-evolution.md), timelines, revisions and scorecards on Mac or paired iPhone. Approve, reject or undo a skill revision on Mac. If memories changed during review, refresh before deciding.
 - When Heron is idle, it can flag duplicate or conflicting memories and suggest skills for repeated problems. You decide which changes to keep on Mac. Outside content stays unconfirmed.
 - Start or advance a long job on the Mac or through the local API. Each step still needs the usual permissions.
@@ -191,6 +226,11 @@ AI use runs on your own provider account. No credits are included.
 
 ### iPhone and Apple Watch
 
+- The phone asks before it continues several sessions at once.
+- Changes to a page on the phone are kept until they are saved. One that the computer refused can be let go.
+- The phone says so when something else answers at your computer's address. A page opens at the right computer.
+- Paired phones connect again as soon as their port on the computer is free. The phone no longer rings for a call that is over.
+- The focus widget says when a break ends. You can write before the slower parts of a page have loaded.
 - [Pair your iPhone](docs/features/phone.md#pair-a-phone) by scanning the code in Mac **Settings › Phone** or using `heron phone pair`. Revoke each phone separately. Heron names each new AI provider and asks before sending messages.
 - An [encrypted relay](docs/features/phone.md#away-from-home) connects your paired iPhone away from home while your Mac is awake and Heron is running. Both apps show the daily reset time. Set `phone_relay = ""` under `[server]` to disable it.
 - Setting up [Face ID](docs/features/phone.md#allowing-with-face-id) again uses a fresh six-digit code. The existing key works until your Mac accepts its replacement. Both apps need compatible versions.
@@ -207,12 +247,36 @@ AI use runs on your own provider account. No credits are included.
 
 ### Day-to-day changes
 
+- Saving settings in the browser changes the permission mode and the working folder only when you changed them there. **Don't ask** asks you first, as it does at the top of the page.
+- When a click in the browser fails, the page says so. This covers finishing setup, disconnecting the phone, tasks, and turning down a waiting request. Forgetting follow-ups found in mail asks first.
+- Long replies no longer slow the browser page down while they are written.
+- **Mark all messages as read** leaves alone the ones that came after the page was loaded.
+- The morning brief leaves out events you declined, and later updates count every calendar change. Today counts all unread notices and new mail.
+- Outlook shows your newest mail while the first reading still goes on.
+- One calendar link that does not answer no longer keeps you from adding another.
+- A follow-up says that your promise is due, not that it was for today. A bill you marked as yours stays in the list however many newer ones come.
+- A task you reopen is no longer kept as finished.
+- **Your files** finishes also when a document is locked or damaged. Search finds a folder by its name after something in it changed, and Heron says so when a folder did not open.
+- Word, PDF and slide files keep the addresses of links.
+- A Google file session goes on when one file is closed or Google is busy.
+- Messages from Slack are read as they were typed. A forwarded `/catchup` on Telegram is not taken as your command.
+- Runs that were cut off when Heron stopped are closed in the history. Replies you stopped are no longer reported as cut off.
+- When a task's Linux computer can't do something, Heron says so.
+- An artifact shows the text, number and history of the same version.
+- When a web address could not be looked up, Heron says that, not that it is private.
+- The lake says how many meetings are left when it shows fewer ducklings.
 - After three matching requests that you typed, Heron can [suggest a job](docs/features/habits.md). Schedules, forwarded messages and conversations with outside content do not count.
 - [Background checks](docs/features/idle.md) run less often while Heron is paused. Adding a watch, saving a job or resuming Heron wakes them up.
 - Choose **Confirm** in the browser Inbox to save the job once. Turn it on in **Schedules** when you want it to run. **Dismiss** stops future offers for the same request.
 
 ### Calls and voice
 
+- Heron checks again right before it calls you. Quiet hours, a meeting or another call that began meanwhile hold the call back.
+- Heron's own voice saying a bot's name no longer moves the conversation to that bot.
+- A voice that could not be prepared is tried again after ten minutes. A wake word that can never match is refused.
+- Changing an agent's voice in a call keeps the new instructions you gave it. Deleting a cloned voice keeps one that is saved at the same moment.
+- In practice, a stray star or bracket no longer cuts off the rest of a reply. Feedback no longer lands in a new practice after you deleted the old one.
+- On the Mac, the meeting notice says how many minutes are left.
 - Select **Call** or press Shift-Command-C on Mac to [talk to a bot](docs/features/voice-calls.md). Its 3D character answers aloud. Talk over it to interrupt or press Escape to minimize. Spoken replies never approve actions.
 - Address a bot by name in [Talk](docs/features/talk-and-share.md) or hands-free. Talk remembers your choice until you switch or pause for ten minutes. Review team dictation before sending. Kokoro gives bots distinct voices.
 - Choose each bot’s voice, including Apple’s Personal Voice for calls on iPhone. Apple silicon Macs support 54 [Kokoro voices](docs/features/voice-calls.md), including 13 bundled voices. Check sizes and languages before downloading packs to Mac.
