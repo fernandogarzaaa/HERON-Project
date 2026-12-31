@@ -289,9 +289,21 @@ struct Accepted {
     spool: ChannelStore,
     identity: ChannelIdentity,
     provider_message_id: String,
+    /// It waited for `/catchup`, and not for the moment the owner sent it.
+    was_held: bool,
 }
 
 impl Accepted {
+    /// A message from `/catchup` met a reply or a question that began a moment before it. It waits on.
+    fn wait_again(&self, forwarded: bool) -> bool {
+        if self.was_held {
+            if let Err(err) = self.spool.hold_again(&self.identity, &self.provider_message_id, forwarded) {
+                eprintln!("HERON Telegram: could not keep a held message: {err}");
+            }
+        }
+        self.was_held
+    }
+
     /// Done without a reply: an approval answer, or a turn the owner stopped.
     fn close(&self) {
         if let Err(err) = self.spool.complete_inbound(&self.identity, &self.provider_message_id, crate::util::now_ts()) {
@@ -324,8 +336,11 @@ struct Shared {
     reconnecting: std::sync::atomic::AtomicBool,
     /// Process stale messages instead of holding them. Set by `/catchup`.
     catchup: std::sync::atomic::AtomicBool,
-    /// `/catchup` found held messages. The poll loop runs them after the command returns.
-    replay: std::sync::atomic::AtomicBool,
+    /// The bot and chat `/catchup` runs held messages for, one after the other, until none is left or
+    /// the owner stops it.
+    replay: Mutex<Option<(Bot, i64)>>,
+    /// A reply ended or `/catchup` came: the next held message may run.
+    next_held: tokio::sync::Notify,
 }
 
 /// A reply in progress: one run on the bus.
@@ -991,7 +1006,10 @@ async fn handle_message(app: &Arc<App>, bot: &Bot, shared: &Arc<Shared>, chat: i
     // answer the question with "no" and let the work carry on.
     if lower == "/stop" {
         let stopped = stop_reply(app, shared).await;
-        bot.answer(chat, if stopped { "Stopped." } else { "Nothing is running." }, &accepted).await;
+        let said = if stopped { "Stopped." } else { "Nothing is running." };
+        let held = bot.held(chat);
+        let said = if held > 0 { format!("{said} {held} held message(s) still wait. Send /catchup to run them.") } else { said.to_string() };
+        bot.answer(chat, &said, &accepted).await;
         return;
     }
     if lower == "/pause" {
@@ -1017,7 +1035,8 @@ async fn handle_message(app: &Arc<App>, bot: &Bot, shared: &Arc<Shared>, chat: i
         };
         bot.answer(chat, &reply, &accepted).await;
         if n > 0 {
-            shared.replay.store(true, std::sync::atomic::Ordering::SeqCst);
+            *shared.replay.lock().unwrap() = Some((bot.clone(), chat));
+            shared.next_held.notify_one();
         }
         return;
     }
@@ -1056,6 +1075,9 @@ async fn handle_message(app: &Arc<App>, bot: &Bot, shared: &Arc<Shared>, chat: i
             return;
         }
         Some(Err(())) => {
+            if accepted.wait_again(forwarded) {
+                return;
+            }
             bot.answer(chat, "An approval is pending. Reply using the exact yes/no code displayed in the permission question, or send /stop.", &accepted).await;
             return;
         }
@@ -1109,6 +1131,9 @@ async fn handle_message(app: &Arc<App>, bot: &Bot, shared: &Arc<Shared>, chat: i
         bot.answer(chat, &reply_error(&e), &accepted).await;
         return;
     }
+    if accepted.wait_again(forwarded) {
+        return;
+    }
     bot.answer(chat, "Still working on your last message. Send /stop to halt it.", &accepted).await;
 }
 
@@ -1138,6 +1163,7 @@ fn start_reply(app: &Arc<App>, bot: &Bot, shared: &Arc<Shared>, chat: i64, mut s
         if !shared.finish(n) {
             return;
         }
+        let _next = NextHeld(shared.clone());
         app.publish_outcome(&sid, &run_id, outcome.as_deref());
         if let Ok(text_out) = &outcome {
             app.persist_rules();
@@ -1255,17 +1281,32 @@ fn phone_command(app: &App, shared: &Shared, held: usize, lower: &str) -> Option
     }
 }
 
-async fn replay_held(app: &Arc<App>, bot: &Bot, shared: &Arc<Shared>, chat: i64) {
+/// Lets the next held message run once a reply is out, however its task ends.
+struct NextHeld(Arc<Shared>);
+impl Drop for NextHeld {
+    fn drop(&mut self) {
+        self.0.next_held.notify_one();
+    }
+}
+
+/// Run what `/catchup` asked for: each held message is a turn of its own, begun when the one before it
+/// has ended. The poll loop goes on meanwhile, so a stop or an approval is heard at once.
+async fn run_held(app: Arc<App>, shared: Arc<Shared>) {
     loop {
-        match bot.spool.take_held(&bot.identity(chat)) {
-            Ok(Some((event, forwarded))) => {
-                let accepted = Accepted { spool: bot.spool.clone(), identity: event.identity, provider_message_id: event.provider_message_id };
-                handle_message(app, bot, shared, chat, event.text, forwarded, accepted).await;
-            }
-            Ok(None) => return,
-            Err(err) => {
-                eprintln!("HERON Telegram: cannot read a held message: {err}");
-                return;
+        shared.next_held.notified().await;
+        loop {
+            let busy = shared.running.lock().unwrap().is_some() || shared.pending.lock().unwrap().is_some();
+            let Some((bot, chat)) = shared.replay.lock().unwrap().clone().filter(|_| !busy) else { break };
+            match bot.spool.take_held(&bot.identity(chat)) {
+                Ok(Some((event, forwarded))) => {
+                    let accepted = Accepted { spool: bot.spool.clone(), identity: event.identity, provider_message_id: event.provider_message_id, was_held: true };
+                    handle_message(&app, &bot, &shared, chat, event.text, forwarded, accepted).await;
+                }
+                Ok(None) => *shared.replay.lock().unwrap() = None,
+                Err(err) => {
+                    eprintln!("HERON Telegram: cannot read a held message: {err}");
+                    *shared.replay.lock().unwrap() = None;
+                }
             }
         }
     }
@@ -1286,7 +1327,11 @@ async fn take_owner_update(app: &Arc<App>, bot: &Bot, shared: &Arc<Shared>, chat
     };
     match bot.spool.accept_inbound(&identity, &event, crate::util::now_ts()) {
         Ok(true) => {
-            let accepted = Accepted { spool: bot.spool.clone(), identity, provider_message_id: event.provider_message_id };
+            let accepted = Accepted { spool: bot.spool.clone(), identity, provider_message_id: event.provider_message_id, was_held: false };
+            // The owner stops everything with these, so what still waits is not started either.
+            if !forwarded && matches!(text.trim().to_lowercase().as_str(), "/stop" | "/pause") {
+                *shared.replay.lock().unwrap() = None;
+            }
             handle_message(app, bot, shared, chat, text, forwarded, accepted).await;
             Ok(())
         }
@@ -1588,6 +1633,7 @@ async fn run_with_generation(app: Arc<App>, api_base: String, token: String, sta
             tokio::time::sleep(Duration::from_millis(250)).await;
         }
     }));
+    let _held_worker = AbortTaskOnDrop(tokio::spawn(run_held(app.clone(), shared.clone())));
     let offset_key = offset_key(&bot.account_id);
     let mut offset = read_offset(&app.store, &bot.account_id);
     let poll_secs = if api_base.contains("127.0.0.1") { 0 } else { 25 };
@@ -1671,9 +1717,6 @@ async fn run_with_generation(app: Arc<App>, api_base: String, token: String, sta
                             if take_owner_update(&app, &bot, &shared, chat, t, forwarded, update_id).await.is_err() {
                                 tokio::time::sleep(storage_wait).await;
                                 break;
-                            }
-                            while shared.replay.swap(false, std::sync::atomic::Ordering::SeqCst) {
-                                replay_held(&app, &bot, &shared, chat).await;
                             }
                         }
                         None => bot.send(chat, "I can only read text messages for now.").await,
@@ -2627,7 +2670,7 @@ mod tests {
         let provider_message_id = uuid::Uuid::new_v4().simple().to_string();
         let event = InboundMessage { identity: identity.clone(), provider_message_id: provider_message_id.clone(), thread_id: None, text: "message".into() };
         assert!(bot.spool.accept_inbound(&identity, &event, crate::util::now_ts()).unwrap());
-        Accepted { spool: bot.spool.clone(), identity, provider_message_id }
+        Accepted { spool: bot.spool.clone(), identity, provider_message_id, was_held: false }
     }
 
     /// An accepted update in a journal of its own, for a reply built by hand.
@@ -2636,7 +2679,7 @@ mod tests {
         let identity = ChannelIdentity { kind: ChannelKind::Telegram, account_id: "bot".into(), chat_id: "42".into(), sender_id: "42".into() };
         let event = InboundMessage { identity: identity.clone(), provider_message_id: "1".into(), thread_id: None, text: "message".into() };
         assert!(spool.accept_inbound(&identity, &event, crate::util::now_ts()).unwrap());
-        Accepted { spool, identity, provider_message_id: "1".into() }
+        Accepted { spool, identity, provider_message_id: "1".into(), was_held: false }
     }
 
     /// A paired Heron, its risk notice accepted, whose model never answers. The flag turns true
@@ -3281,5 +3324,73 @@ mod tests {
         until("the held turn is answered", || sent.lock().unwrap().iter().any(|t| t == "Done.")).await;
         assert!(sent.lock().unwrap().iter().all(|t| !t.contains("SECRET-NOTE")), "catchup replies must not quote the held text");
         gateway.abort();
+    }
+
+    /// A phone whose messages come from `queue`, and what the bot sent to it.
+    async fn phone(token: &str) -> (String, Arc<Mutex<std::collections::VecDeque<Value>>>, Arc<Mutex<Vec<String>>>) {
+        let (queue, sent): (Arc<Mutex<std::collections::VecDeque<Value>>>, Arc<Mutex<Vec<String>>>) = Default::default();
+        let (q, s) = (queue.clone(), sent.clone());
+        let router = axum::Router::new()
+            .route(&format!("/bot{token}/getUpdates"), axum::routing::post(move || {
+                let q = q.clone();
+                async move { axum::Json(json!({"ok": true, "result": q.lock().unwrap().drain(..).collect::<Vec<Value>>()})) }
+            }))
+            .route(&format!("/bot{token}/sendMessage"), axum::routing::post(move |axum::Json(b): axum::Json<Value>| {
+                let s = s.clone();
+                async move {
+                    s.lock().unwrap().push(b["text"].as_str().unwrap_or("").to_string());
+                    axum::Json(json!({"ok": true, "result": {"message_id": 1}}))
+                }
+            }));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+        (base, queue, sent)
+    }
+
+    /// Answers after a moment, so a second message finds the first still at work.
+    struct Slow(ScriptedLlm);
+    #[async_trait::async_trait]
+    impl crate::llm::Llm for Slow {
+        async fn chat(&self, req: crate::llm::ChatRequest, on_delta: crate::llm::DeltaFn<'_>) -> Result<crate::llm::ChatResponse> {
+            let answer = self.0.chat(req, on_delta).await;
+            tokio::time::sleep(Duration::from_millis(400)).await;
+            answer
+        }
+    }
+
+    #[tokio::test]
+    async fn catchup_runs_every_held_message_one_after_the_other() {
+        let (base, queue, sent) = phone("QUEUE").await;
+        let message = |id: i64, text: &str, date: Option<i64>| json!({"update_id": id, "message": {"message_id": id, "date": date, "chat": {"id": 42, "type": "private"}, "from": {"id": 42}, "text": text}});
+        let dir = tempfile::tempdir().unwrap();
+        let mut cfg = Config { home: dir.path().join("home"), ..Default::default() };
+        cfg.agent.auto_memory = false;
+        cfg.agent.ambient_context = false;
+        cfg.ensure_home().unwrap();
+        let llm = Arc::new(Slow(ScriptedLlm::new(["First.", "Second.", "Third."].map(Message::assistant).into())));
+        let app = Arc::new(App::assemble(cfg, dir.path().join("ws"), Store::open(&dir.path().join("home/heron.db")).unwrap(), llm.clone()).await.unwrap());
+        crate::risk_notice::accept_current(&app.store).unwrap();
+        let _ = pairing_epoch(&app);
+        app.store.kv_set("telegram_chat", "42").unwrap();
+        queue.lock().unwrap().extend([message(7, "question one", Some(1)), message(8, "question two", Some(1)), message(9, "question three", Some(1))]);
+        let _gateway = AbortTaskOnDrop(tokio::spawn(run_test(app.clone(), base, "QUEUE".into())));
+        let said = |text: &str| sent.lock().unwrap().iter().any(|t| t.contains(text));
+        until("the messages are held", || said("Held 3")).await;
+        queue.lock().unwrap().push_back(message(10, "/catchup", None));
+        until("the first is answered", || said("First.")).await;
+        // A stop is heard at once, and what still waits is kept for the next catch-up.
+        until("the second reaches the model", || llm.0.requests.lock().unwrap().len() == 2).await;
+        queue.lock().unwrap().push_back(message(11, "/stop", None));
+        until("it stops", || said("Stopped. 1 held message(s) still wait.")).await;
+        tokio::time::sleep(Duration::from_millis(600)).await;
+        assert_eq!(llm.0.requests.lock().unwrap().len(), 2);
+        queue.lock().unwrap().push_back(message(12, "/catchup", None));
+        until("the last is answered", || said("Third.")).await;
+        assert!(!said("Still working"));
+        let asked: Vec<String> = llm.0.requests.lock().unwrap().iter().map(|r| r.messages.last().unwrap().text().to_string()).collect();
+        for (asked, question) in asked.iter().zip(["question one", "question two", "question three"]) {
+            assert!(asked.contains(question), "{asked}");
+        }
     }
 }
