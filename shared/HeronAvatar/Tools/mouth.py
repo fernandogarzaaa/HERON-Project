@@ -56,8 +56,11 @@ def main(bear,src,dst):
     was=lines[1][:,1].copy(); lines[1][:,1]=np.maximum(lines[1][:,1],lines[0][:,1]-.8*THICK); lines[1][:,2]=np.maximum(lines[1][:,2],lines[0][:,2]+.4*THICK)
     P0=len(P); points=[P]; more=[]; NN=[y_up(np.array(m.GetNormalsAttr().Get(),float))]; Wn=[W.copy()]; Jn=[J]; base=P0
     for L,k in zip(lines,weights):
-        L=smooth(L.copy(),40); k=smooth(k.copy(),40); L[:,2]+=THICK*.35; p,n,q=cord(L); points.append(p); NN.append(n); more.append(q+base); base+=len(p)
+        lower=lines[1]; last=L is lower; L=smooth(L.copy(),40); k=smooth(k.copy(),40); L[:,2]+=THICK*.35; p,n,q=cord(L); points.append(p); NN.append(n); more.append(q+base); base+=len(p)
         a=np.zeros((len(p),e)); b=np.full((len(p),e),head); a[:,0]=k.repeat(SIDES); a[:,1]=1-a[:,0]; b[:,0]=jaw; Jn.append(b); Wn.append(a)
+        if last:   # a shelf reaches back from the thread to under the upper lip, so the tongue never shows between closed lips from above
+            back_=L.copy(); back_[:,2]=np.minimum(L[:,2],np.interp(L[:,0],x,lines[0][:,2]))-.006; back_[:,1]+=.001; p=np.concatenate([L,back_]); q=np.array([(i,i+1,STEPS+i+1,STEPS+i) for i in range(STEPS-1)])
+            points.append(p); NN.append(np.tile([0,-.35,-.94],(len(p),1))); more.append(q+base); base+=len(p); hem=np.zeros((len(p),e)); hem[:,0]=np.tile(k,2); hem[:,1]=1-hem[:,0]; b=np.full((len(p),e),head); b[:,0]=jaw; Jn.append(b); Wn.append(hem)
     # below the lip the jaw's pull fades towards the seam of the muzzle, so the chin keeps its shape
     ylip=np.interp(P[:,0],x,lines[1][:,1]); down=np.clip((ylip-P[:,1]-.008)/.045,0,1); down=down*down*(3-2*down); inside=(w>0)&(P[:,2]>.12)
     keep=np.where(inside,1-.62*down,1); A=Wn[0]; at=J==jaw; gone=(A*at).sum(1)*(1-keep); A=np.where(at,A*keep[:,None],A)
@@ -65,11 +68,13 @@ def main(bear,src,dst):
     A[lost]/=A[lost].sum(1,keepdims=True); Wn[0]=A
     # only cloth inside the open mouth: the nose lies beside the tongue in the picture
     # what the eye sees between the lips, without what it sees around them
-    lo=lo+(lines[1][:,1]-was)*.4
     c=V[T].mean(1); near_=T[(np.abs(c[:,0]-.016)<.09)&(c[:,1]>.6)&(c[:,1]<.76)&(c[:,2]>.05)]; grid=np.arange(x[0]-.012,x[-1]+.012,.0008)
     def seen(ys): return {tuple(front(V,near_,g,y)[0]) for g in grid for y in ys(g)}
-    hi,low=(lambda g:np.interp(g,x,up)),(lambda g:np.interp(g,x,lo)); within=lambda g:x[0]+.006<g<x[-1]-.006
-    hole=seen(lambda g:np.arange(low(g)-THICK*.5,hi(g),.0008) if within(g) else []); fur=seen(lambda g:np.r_[np.arange(low(g)-.012,low(g)-THICK*.8,.0008),np.arange(hi(g)+THICK*.8,hi(g)+.012,.0008)])
+    hi=lambda g:np.interp(g,x,up); within=lambda g:x[0]+.006<g<x[-1]-.006
+    def split(lo):
+        low=lambda g:np.interp(g,x,lo)
+        return seen(lambda g:np.arange(low(g)-THICK*.5,hi(g),.0008) if within(g) else []),seen(lambda g:np.r_[np.arange(low(g)-.012,low(g)-THICK*.8,.0008),np.arange(hi(g)+THICK*.8,hi(g)+.012,.0008)])
+    hole,fur=split(lo)
     uvp=UsdGeom.PrimvarsAPI(m.GetPrim()).GetPrimvar('st'); uv=np.array(uvp.Get()); nose=THREAD
     # the walls of the mouth face away from the lamps, so they stay dark. The tongue keeps its shine
     cloth=np.asarray(Image.open(zipfile.ZipFile(bear).open('textures/CocoaCloth.png')).convert('RGB'),float); H,Wd=cloth.shape[:2]; at=cloth[((1-uv[:,1])*H).astype(int).clip(0,H-1),(uv[:,0]*Wd).astype(int).clip(0,Wd-1)]
@@ -84,6 +89,7 @@ def main(bear,src,dst):
         z=zipfile.ZipFile(bear); own=Image.open(pic).convert('RGB'); a=np.asarray(Image.open(z.open('textures/CocoaCloth.png')).convert('RGB').resize(own.size,Image.LANCZOS),float)
         pink=(a[:,:,0]>105)&(a[:,:,0]>1.55*a[:,:,1])&(a[:,:,2]>.82*a[:,:,1])
         inner=Image.new('L',own.size); pen=ImageDraw.Draw(inner)
+        hole,fur=split(lo+lines[1][:,1]-was)   # the raised thread shows a little more of the lip
         for some,ink in((hole,255),(fur,0)): [pen.polygon([(u*own.width,(1-v)*own.height) for u,v in uv[list(t)]],fill=ink) for t in some]
         near=np.asarray(inner)>0; near&=(a[:,:,0]>45)&(a[:,:,0]>1.35*a[:,:,1])
         soft=np.asarray(Image.fromarray((near*255).astype('uint8')).filter(ImageFilter.MedianFilter(5)).filter(ImageFilter.MaxFilter(7)).filter(ImageFilter.GaussianBlur(2)),float)[:,:,None]/255*(np.asarray(inner)>0)[:,:,None]
