@@ -850,3 +850,52 @@ async fn picking_up_and_showing_a_face_goes_on_from_what_heron_said_first() {
     assert_eq!((heard["verdict"].as_str(), heard["session_id"].as_str()), (Some("owner"), Some(sid.as_str())));
     assert!(is_tainted(&mac, &sid), "what it read out came from outside");
 }
+
+#[tokio::test]
+async fn nothing_is_learned_from_a_known_call() {
+    let mac = mac((0..4).map(|n| Message::assistant(format!("Answer {n}."))).collect(), |_| {}).await;
+    let (phone, hand) = trusted(&mac).await;
+    let pass = hand.begin_call(&phone).await;
+    for _ in 0..4 {
+        assert_eq!(say(&phone, "plan my whole week for me", json!({"known_call": pass})).await["verdict"], "owner");
+    }
+    assert!(mac.st.app.store.kv_get(crate::habits::KEY).is_none());
+}
+
+/// Talking over an answer, or over a question that waits, takes its place. So does the first phrase after the phone was locked.
+#[tokio::test]
+async fn a_new_phrase_on_a_call_takes_the_place_of_what_waits() {
+    let make = || shell("echo hi > made.txt");
+    let mac = mac(vec![make(), make(), Message::assistant("Fine.")], |_| {}).await;
+    let (phone, hand) = trusted(&mac).await;
+    let pass = hand.begin_call(&phone).await;
+    let waiting = || mac.st.approvals.lock().unwrap().keys().next().cloned();
+    let first = say(&phone, "make it", json!({"known_call": pass}));
+    let rest = async {
+        wait_for("the first asks", || waiting().is_some()).await;
+        let one = waiting();
+        let second = say(&phone, "no, the other one", json!({"known_call": pass}));
+        let last = async {
+            wait_for("the second asks", || waiting().is_some() && waiting() != one).await;
+            phone.json("POST", "/voice/call/end", json!({"pass": pass})).await;
+            let sid = mac.st.approvals.lock().unwrap().values().next().unwrap().session_id.clone();
+            let heard = say(&phone, "never mind", json!({"session_id": sid})).await;
+            assert_eq!((heard["verdict"].as_str(), heard["session_id"].as_str()), (Some("outside"), Some(sid.as_str())));
+            assert!(is_tainted(&mac, &sid));
+        };
+        tokio::join!(second, last)
+    };
+    tokio::join!(first, rest);
+    assert!(waiting().is_none());
+    assert!(!mac.st.app.workspace.join("made.txt").exists());
+}
+
+#[tokio::test]
+async fn removing_the_phone_ends_its_known_call() {
+    let mac = mac(vec![], |_| {}).await;
+    let (phone, hand) = trusted(&mac).await;
+    let pass = hand.begin_call(&phone).await;
+    assert!(known_call(&mac.st, &phone.id, Some(&pass)).is_some());
+    cards(&mac.st).forget(&phone.id);
+    assert!(known_call(&mac.st, &phone.id, Some(&pass)).is_none());
+}

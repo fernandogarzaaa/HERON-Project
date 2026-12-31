@@ -1320,7 +1320,8 @@ impl Agent {
                 reply.message_to_save.content = Some(format!("{}{gap}{note}", reply.message_to_save.text().trim_end()));
             }
         }
-        if session.persist {
+        // Others may speak near a phone, so what is said on its calls makes no habit.
+        if session.persist && !self.policy.is_known_call() {
             match crate::habits::notice(&self.store, input, session.owner_typed, tainted) {
                 Ok(Some(proposal)) => sink(Event::Notice(format!("{} A schedule would stay off until you turn it on.", proposal.title))),
                 Ok(None) => {}

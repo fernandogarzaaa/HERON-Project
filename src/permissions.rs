@@ -796,6 +796,10 @@ impl Policy {
         if self.spoken_turn_asks(effect) {
             return Verdict::Ask;
         }
+        //     On a call from a phone others may speak near it, so what Heron keeps changes only after a yes. A new task doesn't.
+        if self.known_call && effect == Effect::LocalStateWrite && !own_state_write(tool, effect) {
+            return Verdict::Ask;
+        }
         // 4d. A conversation that repeats a task the owner showed Heron: commands, sends, work set up for later and
         //     anything hard to undo ask in every mode but unrestricted, once only, as 4b is. Its steps were written from words on the screen.
         if crate::show::holds(tool, effect, &ctx.store, &ctx.session_id) {

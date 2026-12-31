@@ -4,7 +4,6 @@ import HeronAvatar
 import Observation
 import QuartzCore
 import Speech
-import UIKit
 
 /// A voice call with one agent. The microphone stays open from the first word to the last: the owner speaks, the agent answers
 /// out loud, and speaking over it stops it. Words are recognized on this phone, and only the words go to the computer, which
@@ -131,18 +130,16 @@ final class PhoneCall: AvatarVoice {
         guard !isInCar, let line = model.line, let given = await model.proveCall() else { return }
         pass = (given, line)
         // A call given up meanwhile, or taken into the car, has no use for it.
-        if isGivenUp || isInCar || Self.isLocked { forgetOwner() } else { knowsOwner = true }
+        if isGivenUp || isInCar { forgetOwner() } else { knowsOwner = true }
     }
 
-    /// From here on the call can't show who speaks: it ended, the phone was locked, or it went on in the car.
+    /// From here on the call can't show who speaks: it ended, it went on out of sight or with the phone locked, or in the car.
     func forgetOwner() {
         knowsOwner = false
         guard let old = pass else { return }
         pass = nil
         Task { try? await old.line.endCall(old.word) }
     }
-
-    private static var isLocked: Bool { UIApplication.running?.isProtectedDataAvailable == false }
 
     /// False when there will be no call. `note` then says why.
     private func openSound() async -> Bool {
@@ -302,7 +299,6 @@ final class PhoneCall: AvatarVoice {
     private func ask(_ phrase: HeardPhrase) {
         guard let line = model.line, model.mayTalk() else { return }
         _ = add(phrase.words, mine: true)
-        if Self.isLocked { forgetOwner() }
         let now = HostClock.nowMs()
         let said = Said(text: phrase.words, agent: agent, session: session, start: phrase.startMs ?? now, end: now, interrupted: cutIn, inCar: isInCar, pass: pass?.word)
         (cutIn, note, isAsking) = (false, nil, true)

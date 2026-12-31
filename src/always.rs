@@ -80,8 +80,9 @@ impl Policy {
             .filter(|s| s.secret || !leaks)
             .map(|s| s.kind)
             .collect();
-        // On a call the owner is known to hold, only a yes at the Mac orders, pays out or adds a teammate.
-        let here = self.at_the_computer(ctx) || (self.is_known_call() && !self.is_spoken() && !crate::capability_gate::requires_mac_desktop_approval(call.tool));
+        // On a call the owner is known to hold, others may speak near the phone: what orders, pays or adds a teammate asks each time.
+        let asks_each_time = crate::capability_gate::requires_mac_desktop_approval(call.tool) || pays(call.tool, call.effect.label());
+        let here = self.at_the_computer(ctx) || (self.is_known_call() && !self.is_spoken() && !asks_each_time);
         here && !kinds.is_empty() && kinds_cover(&kinds, call) && self.always_holds(call, ctx, narrowing)
     }
 
@@ -307,7 +308,7 @@ pub fn describe(rule: &str) -> String {
         let what = what(rule, "");
         return if folder { format!("Heron stops asking before {what}.") } else { format!("Heron stops asking before {what}. It still asks when one is risky, and once it has read a web page, mail or other outside content.") };
     };
-    let pays = pays(&s);
+    let pays = s.kind.strip_suffix(":*").is_some_and(|tool| pays(tool, s.effect));
     let signs_in = signs_in(s.kind);
     let mut out = format!("Heron stops asking before {}, also after it has read web pages, mail or other outside content.", what(s.kind, s.effect));
     out.push_str(if pays {
@@ -333,8 +334,8 @@ fn signs_in(kind: &str) -> bool {
     kind.strip_suffix(":*").is_some_and(|tool| crate::login_broker::TOOLS.contains(&tool))
 }
 
-fn pays(s: &Strong) -> bool {
-    s.kind.strip_suffix(":*").is_some_and(|tool| crate::mcp::is_financial_order_tool(tool) || (s.effect == Effect::SensitiveWrite.label() && matches!(tool, "browser_click" | "computer_act")))
+fn pays(tool: &str, effect: &str) -> bool {
+    crate::mcp::is_financial_order_tool(tool) || (effect == Effect::SensitiveWrite.label() && matches!(tool, "browser_click" | "computer_act"))
 }
 
 fn what(kind: &str, effect: &str) -> String {
@@ -482,6 +483,45 @@ mod tests {
         assert_eq!(rule, "always=egress+secret:web_fetch:*");
         assert!(describe(&rule).contains("after it has read a password or key"));
         assert!(runs(&policy(&[&rule]), &fetch, &ctx));
+    }
+
+    /// Others may speak near the phone, so a call that began with Face ID asks for all but the small things.
+    #[test]
+    fn a_known_call_asks_for_everything_risky_and_offers_nothing() {
+        let financial = "mcp__broker__place_order";
+        assert!(crate::mcp::is_financial_order_tool(financial));
+        let risky = [
+            ("write_file", Effect::WorkspaceWrite, true),
+            ("shell", Effect::ProcessExec, true),
+            ("shell", Effect::Privileged, true),
+            ("send_email", Effect::ExternalWrite, true),
+            ("schedule_add", Effect::LocalStateWrite, true),
+            ("remember", Effect::LocalStateWrite, true),
+            ("forget", Effect::LocalStateWrite, true),
+            ("read_file", Effect::SensitiveRead, true),
+            ("browser_click", Effect::ExternalWrite, true),
+            ("browser_click", Effect::SensitiveWrite, false),
+            ("computer_act", Effect::SensitiveWrite, false),
+            (financial, Effect::ExternalWrite, false),
+            (financial, Effect::SensitiveWrite, false),
+            ("propose_team_bot", Effect::Privileged, false),
+        ];
+        for tainted in [false, true] {
+            for (tool, effect, may_be_always) in risky {
+                let (c, ctx) = (call(tool, "x", effect), test_ctx(tainted));
+                let on_a_call = |rules: &[&str]| policy(rules).for_known_call();
+                assert_eq!(on_a_call(&[]).decide(&c, &ctx), Verdict::Ask, "{tool} {effect:?} {tainted}");
+                assert!(!runs(&on_a_call(&[]), &c, &ctx), "{tool} {effect:?} {tainted}");
+                let rule = format!("always={}:{tool}:*", effect.label());
+                assert!(runs(&policy(&[&rule]), &c, &ctx) || !may_be_always, "at the Mac: {tool} {effect:?} {tainted}");
+                assert_eq!(runs(&on_a_call(&[&rule]), &c, &ctx), may_be_always, "{tool} {effect:?} {tainted}");
+                assert_eq!(on_a_call(&[]).always_offer(&c, &ctx, None, false), None, "{tool}");
+                assert!(on_a_call(&[]).once_only_call(&c, &ctx, None), "{tool}");
+                assert!(!runs(&on_a_call(&[&rule]).with_ask(&[format!("{tool}:*")]), &c, &ctx), "the owner's ask rule: {tool}");
+            }
+        }
+        assert!(matches!(Policy::new(Mode::ReadOnly, &[], &[]).for_known_call().decide(&call("write_file", "a", Effect::WorkspaceWrite), &test_ctx(false)), Verdict::Deny(_)));
+        assert_eq!(policy(&[]).for_known_call().decide(&call("task_add", "milk", Effect::LocalStateWrite), &test_ctx(false)), Verdict::Allow);
     }
 
     #[test]

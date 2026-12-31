@@ -181,14 +181,15 @@ then says "Knows it's you", and your words count as if you had typed them on the
 
 - Heron talks with you as usual, and what you said is not marked as coming from outside.
 - It still asks before anything risky, on the screen and with Face ID each time.
-- What you chose **Always allow** for on the Mac goes ahead. Adding a teammate and moving money still wait for a
-  yes on the Mac.
-- Nothing new can be allowed for good on a call, and Heron learns no habits from it.
+- What you chose **Always allow** for on the Mac goes ahead, but not paying: that asks each time. Adding a teammate, and
+  orders and transfers through a connected financial tool, wait for a yes on the Mac.
+- Remembering or forgetting something asks first. Nothing new can be allowed for good on a call, and Heron learns no
+  habits from it.
 
 Heron knows that you held the phone when the call began, not whose voice it hears. Someone who speaks beside you is
 heard as you, so the risky things keep asking.
 
-This ends when you hang up, when the phone locks, in the car, when Face ID is switched off for this phone, when Heron
+This ends when you hang up, when the phone locks or you leave the app, in the car, when Face ID is switched off for this phone, when Heron
 restarts, and after an hour. The call goes on, and what is said from then on counts as heard from outside. Hang up and
 call again to be known again.
 

@@ -435,7 +435,7 @@ pub(super) fn begin(st: &Arc<super::ServerState>, running: &mut HashMap<String, 
         st.app.events.publish(&sid, &run_id, first);
     }
     st.app.publish_run_start(&sid, &run_id);
-    if turn == Turn::Spoken {
+    if matches!(turn, Turn::Spoken | Turn::PhoneCall | Turn::KnownCall) {
         st.spoken.lock().unwrap().insert(run_id.clone());
     }
     // Boxed, because a run can start the one after it.
