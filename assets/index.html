@@ -2789,12 +2789,18 @@ function showCall(c) {
     box.setAttribute('role', 'group'); box.setAttribute('aria-label', `${c.agent_name} in a ${c.place} call`); lines.tabIndex = 0; lines.setAttribute('aria-label', 'What is said in the call'); err.hidden = true; err.setAttribute('role', 'alert');
     text.placeholder = `Have ${c.agent_name} say something`; text.setAttribute('aria-label', text.placeholder); text.maxLength = 1000; off.type = 'button';
     form.append(text, el('button', 'btn', 'Say it'), off); box.append(el('h4', '', `${c.agent_name} · ${c.place}`), st, note, lines, form, err); $('#c-live').append(box);
-    form.onsubmit = async e => { e.preventDefault(); const words = text.value.trim(); if (!words) return; say(err, ''); const b = form.querySelector('.btn'); b.disabled = true; try { await api(`/calls/${c.id}/say`, { method: 'POST', body: { text: words } }); text.value = ''; await loadCalls(); } catch (er) { say(err, er.message); } b.disabled = false; };
+    form.onsubmit = async e => {
+      e.preventDefault(); const typed = text.value, words = typed.trim(); if (!words || card.saying) return;
+      say(err, ''); const b = form.querySelector('.btn'); card.saying = b.disabled = true;
+      try { await api(`/calls/${c.id}/say`, { method: 'POST', body: { text: words } }); if (text.value === typed) text.value = ''; await loadCalls(true); }
+      catch (er) { say(err, er.message); }
+      card.saying = false; b.disabled = card.phase !== 'listening';
+    };
     off.onclick = async () => { off.disabled = true; say(err, ''); try { await api(`/calls/${c.id}/leave`, { method: 'POST', body: {} }); await loadCalls(); } catch (er) { say(err, er.message); off.disabled = false; } };
-    card = { box, st, note, lines, form, off, seen: '' }; cl.cards.set(c.id, card);
+    card = { box, st, note, lines, form, off, seen: '', saying: false }; cl.cards.set(c.id, card);
   }
   card.st.textContent = `${phases[c.phase]}. Shown there as “${c.shown_name}”.`; say(card.note, c.note); card.off.disabled = !['joining', 'listening'].includes(c.phase);
-  card.form.querySelector('.btn').disabled = c.phase !== 'listening';
+  card.phase = c.phase; card.form.querySelector('.btn').disabled = card.saying || c.phase !== 'listening';
   const mark = JSON.stringify(c.lines); if (mark === card.seen) return; card.seen = mark; card.lines.hidden = !c.lines.length;
   const end = card.lines.scrollHeight - card.lines.scrollTop - card.lines.clientHeight < 40; card.lines.replaceChildren(...c.lines.map(heard)); if (end) card.lines.scrollTop = card.lines.scrollHeight;
 }

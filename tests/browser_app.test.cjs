@@ -3788,3 +3788,28 @@ for (const [view, note, data] of [['followups', 'fu-note', { open: [], closed: [
     assert.match(get(note).textContent, /mailbox.*Getting to know you/);
   });
 }
+
+test('a second line for a call survives the delivery of the first', async () => {
+  const call = { id: 'c1', agent_name: 'Pip', place: 'Zoom', shown_name: 'Pip', phase: 'listening', lines: [], started_at: 1 };
+  let finish;
+  const timers = [];
+  const { get, show, sent } = await openApp({
+    'GET /calls': { calls: [call], server: { address: 'x', has_key: true } }, 'GET /follow-ups': { open: [], closed: [] },
+    'POST /calls/c1/say': () => new Promise(resolve => { finish = resolve; }),
+  }, {}, run => timers.push(run));
+  new Element('div').append(get('c-live'), get('c-past'));
+  await show('calls');
+  const form = get('c-live').querySelector('form'), line = form.querySelector('input'), go = form.button('Say it');
+  line.value = 'Hello';
+  const first = form.onsubmit(submit);
+  line.value = 'One more thing';
+  timers.splice(0).forEach(run => run());
+  await settle();
+  assert.ok(go.disabled);
+  await form.onsubmit(submit);
+  assert.equal(sent('POST /calls/c1/say').length, 1);
+  finish({});
+  await first;
+  assert.equal(line.value, 'One more thing');
+  assert.ok(!go.disabled);
+});
