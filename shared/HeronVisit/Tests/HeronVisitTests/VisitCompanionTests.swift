@@ -299,6 +299,12 @@ final class VisitCompanionTests: XCTestCase {
             var clean = wardrobe(kind)
             // The person's own colour, so the picture is the one from the file.
             if kind == .person { clean.look.outfit = "lagoon" }
+            // The others in their own colour too. A dyed picture is made again whenever the cache has dropped it.
+            if kind != .person, let own = AgentLook.colors.first(where: { color in
+                var look = clean.look
+                look.color = color
+                return kind.dye(.coat, look: look) == nil
+            }) { clean.look.color = own }
             var dyed = clean
             dyed.look.color = "#227CA6"
             dyed.look.outfit = "#F2B125"
