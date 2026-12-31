@@ -639,8 +639,9 @@ struct LakeHome: View {
     /// Points the camera at whoever it is about, in the part of the screen that is free.
     private func aim() {
         guard let world, size.height > 0 else { return }
+        // A panel that leaves only sky free shows who it is about itself. Framed there, they would stand above the horizon.
         let free = LakeKeyboard.free(foothold: foothold.top)
-        if inCall || call.isConnecting && panel == nil { world.face(call.agent, free: size.height * 0.8) } else if LakeKeyboard.framesHeron(typing: typing, panelOpen: panel != nil, inCall: inCall) { world.lookWhileTyping(free: free) } else if let focus { world.look(at: focus, free: free) } else if circle != nil { world.lookAtCircle(free: max(140, foothold.top + 24)) } else if panel == .place || panel == .newBot { world.lookAtAll(free: max(140, foothold.top + 24)) } else { world.lookAtAll() }
+        if inCall || call.isConnecting && panel == nil { world.face(call.agent, free: size.height * 0.8) } else if LakeKeyboard.framesHeron(typing: typing, panelOpen: panel != nil, inCall: inCall) { world.lookWhileTyping(free: free) } else if let focus, free > size.height * 0.3 { world.look(at: focus, free: free) } else if circle != nil { world.lookAtCircle(free: max(140, foothold.top + 24)) } else if panel == .place || panel == .newBot { world.lookAtAll(free: max(140, foothold.top + 24)) } else { world.lookAtAll() }
         world.isStale = true
     }
 
