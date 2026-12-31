@@ -246,6 +246,10 @@ enum Owner {
 /// Whether the computer answers, in a word.
 struct StatusPill: View {
     let model: PhoneModel
+    /// The widest the pill gets when the row has room. It still shrinks first when the row is full.
+    static let widest: CGFloat = 200
+    /// The dot, the gap after it and the padding on both sides.
+    static let around: CGFloat = 9 + 7 + 20
 
     private var words: (String, Color) {
         switch model.status {
@@ -262,7 +266,7 @@ struct StatusPill: View {
             Text(words.0).lineLimit(1).truncationMode(.tail)
         }
         .font(.subheadline.weight(.semibold))
-        .padding(.horizontal, 10).frame(minHeight: 36).frame(maxWidth: 132)
+        .padding(.horizontal, 10).frame(minHeight: 36).frame(maxWidth: Self.widest)
         .foregroundStyle(Look.ink)
         .background(Look.window.opacity(0.92), in: .capsule)
     }
