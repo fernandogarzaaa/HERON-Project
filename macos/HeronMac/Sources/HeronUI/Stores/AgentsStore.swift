@@ -244,6 +244,8 @@ public final class AgentsStore {
 
     /// Changes only an agent's voice. Returns why it could not.
     func setVoice(_ voice: AgentVoice, of id: String) async -> String? {
+        // The instructions go along, so they are read again: they may have been changed somewhere else.
+        await load()
         guard let agent = agents.first(where: { $0.id == id }) else { return "That agent is not on this Mac." }
         do {
             _ = try await client.editAgent(id: id, instructions: agent.instructions, ceiling: agent.modeCeiling, voice: voice, model: nil)

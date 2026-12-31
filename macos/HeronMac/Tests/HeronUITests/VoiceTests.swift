@@ -38,6 +38,20 @@ final class VoiceTests: XCTestCase {
         XCTAssertNil(preferences.legacyVoice(), "an unrecorded clone is not carried over")
     }
 
+    func testAVoiceChosenInACallKeepsInstructionsThatWereChangedMeanwhile() async throws {
+        let preview = try await client()
+        _ = try await preview.addAgent(name: "Mango")
+        let store = AgentsStore(client: preview)
+        await store.load()
+        _ = try await preview.editAgent(id: "mango", instructions: "Answer in Spanish.", ceiling: .ask, voice: nil, model: nil)
+        let problem = await store.setVoice(AgentVoice(engine: "pocket", voiceID: "alba"), of: "mango")
+        XCTAssertNil(problem)
+        let mango = try XCTUnwrap(store.agents.first { $0.id == "mango" })
+        XCTAssertEqual(mango.voice.voiceID, "alba")
+        XCTAssertEqual(mango.instructions, "Answer in Spanish.")
+        XCTAssertEqual(mango.modeCeiling, .ask)
+    }
+
     func testANamedAgentKeepsTheVoiceItWasGiven() async throws {
         let preview = try await client()
         _ = try await preview.addAgent(name: "Mango")
