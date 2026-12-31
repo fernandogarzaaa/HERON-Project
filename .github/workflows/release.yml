@@ -9,12 +9,13 @@ on:
     tags: ["v*"]
 permissions:
   contents: read
-# Uncomment after the owner creates the GitHub Environment named `release`:
-# environment: release
 
 jobs:
   source:
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      actions: read # to see how CI ended
     outputs:
       target: ${{ steps.resolve.outputs.target }}
       tag: ${{ steps.resolve.outputs.tag }}
@@ -46,6 +47,17 @@ jobs:
         run: |
           git merge-base --is-ancestor "$RELEASE_TARGET" origin/main \
             || { echo "::error::$RELEASE_TARGET is not on main. Merge it first, then tag it."; exit 1; }
+      - name: Require a successful CI run of this commit
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TARGET: ${{ steps.resolve.outputs.target }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          # A pull request's run tests less than one of a branch, and of another commit.
+          passed=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/runs?head_sha=$RELEASE_TARGET&status=success" \
+            --jq '[.workflow_runs[] | select(.event != "pull_request")] | length')
+          [[ "$passed" -gt 0 ]] || { echo "::error::CI has not passed on $RELEASE_TARGET. Wait for it, or run it again, then re-run this workflow."; exit 1; }
       - name: Validate package, lockfile and changelog versions
         env:
           RELEASE_TAG: ${{ steps.resolve.outputs.tag }}
@@ -116,7 +128,9 @@ jobs:
   macos:
     needs: [source, mac-files]
     runs-on: macos-latest
-    # Uncomment after the owner creates the GitHub Environment named `release`:
+    # To keep the key behind a protected environment: create one named `release` with required reviewers and
+    # a rule for v* tags, move SPARKLE_ED_PRIVATE_KEY into it, and then uncomment the next line. Not before:
+    # GitHub makes a missing environment by itself, without any protection.
     # environment: release
     outputs:
       # Sparkle (docs/designs/sparkle-updater.md).
@@ -162,10 +176,8 @@ jobs:
         env:
           HERON_REQUIRE_SEATBELT: "1"
       - run: cargo clippy --locked --all-targets -- -D warnings
-      - name: Swift tests
-        run: |
-          swift test --package-path shared/HeronAvatar
-          swift test --package-path macos/HeronMac
+      - name: Swift tests on Mac and iPhone Simulator
+        run: bash scripts/check-swift.sh
       - name: Build the unsigned app
         run: bash packaging/macos/build-app.sh --unsigned
       - name: Upgrade test

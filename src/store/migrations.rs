@@ -1,4 +1,4 @@
-//! Schema steps. Format 19 is the current database. Old steps are never edited.
+//! Schema steps. Old steps are never edited.
 
 use super::*;
 

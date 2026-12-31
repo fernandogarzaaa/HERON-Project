@@ -11,10 +11,11 @@ on:
 permissions:
   contents: read
 concurrency:
-  group: ci-${{ github.ref }}
-  # Cancel superseded runs on PR and feature branches, but let every push to main finish, so
-  # each merged commit gets its own result instead of being cancelled by the next merge.
-  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+  # Cancel superseded runs on PR and feature branches. Every commit merged into main or an integration
+  # branch has a group of its own, so it gets its own result: a waiting run in a shared group is
+  # cancelled by the next merge too.
+  group: ci-${{ github.ref }}${{ (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/heads/integration/')) && github.sha || '' }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' && !startsWith(github.ref, 'refs/heads/integration/') }}
 jobs:
   changes:
     runs-on: ubuntu-latest
