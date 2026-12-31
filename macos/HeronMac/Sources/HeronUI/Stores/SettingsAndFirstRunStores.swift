@@ -1761,7 +1761,7 @@ public final class InstallStore {
     }
 
     private func poll(providerID: String) async {
-        var from = 0
+        var from = 0, failures = 0
         while !Task.isCancelled {
             do {
                 let status = try await client.installStatus(providerID: providerID, from: from)
@@ -1778,8 +1778,13 @@ public final class InstallStore {
                     return
                 }
             } catch {
-                phase = .failed(describe(error))
-                return
+                // The install goes on in the core, so a check that fails is tried again. One the core does not know is over.
+                failures += 1
+                if case CoreError.notFound = error { failures = 6 }
+                guard failures < 6 else {
+                    phase = .failed(describe(error))
+                    return
+                }
             }
             do { if let sleep { try await sleep(pollInterval) } else { try await Task.sleep(for: pollInterval) } } catch { return }
         }
@@ -1799,6 +1804,7 @@ public final class InstallStore {
         guard !isRunning else { return }
         phase = .idle
         provider = nil
+                failures = 0
         lines = []
     }
 
