@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- In video calls and visits, the character's face stays in view, also while you type or pick a trip or a treat. What was said in a call wraps instead of being cut.
+- On Mac, a new conversation keeps the files you added to its draft. Speech goes on after the sound device changes.
+- Heron asks before it imports several AI sessions at once, and before it deletes more than one old conversation. You can stop an import.
+- Spending limits say whether a request without a confirmed cost was charged.
+- An app being installed is still watched after one failed check, and an open sign-in step stays through a failed refresh.
+- On iPhone, Heron asks before it removes something that was not sent, and closing Travel no longer keeps a place you only tried.
+- In a second opinion, two voices with the same name each show their own words.
+- Small scanned pages are read at full size.
 - Heron merges a pull request on its own only when at least one check passed and every check is known. Skipped, missing or unread checks leave the merge to you.
 - An automation stops at a command that ended with an error, and the activity log shows it as failed.
 - A job or suggestion with a step that waits for your approval shows as waiting, not as done. A notice that could not be saved makes the run fail.

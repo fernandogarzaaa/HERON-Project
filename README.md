@@ -2,7 +2,7 @@
 
 [![CI](https://github.com/fernandogarzaaa/HERON-Project/actions/workflows/ci.yml/badge.svg)](https://github.com/fernandogarzaaa/HERON-Project/actions/workflows/ci.yml)
 
-A personal AI agent that runs on your own Mac, with a full command-line interface. Written in Rust. macOS is the only qualified platform for the research preview. Windows and Linux builds still exist, but they are unqualified: the preview's security checks, risk notice and task tests cover macOS only.
+A personal AI agent that runs on your own Mac, with a full command-line interface. Written in Rust. macOS is the only qualified platform. Windows and Linux builds exist, but they are unqualified: the security checks, risk notice and task tests cover macOS only.
 
 ![Heron asking permission before writing a file](docs/screenshots/mac-approval.png)
 
@@ -55,49 +55,49 @@ Heron reads and writes files, runs commands, searches and reads the web, keeps l
 
 ## Install
 
-Heron v1 is a research preview, qualified on macOS only. **No v1 release has been published yet.** The preview ships after the owner's 14-day trial (G9) and the [release checklist](docs/release-checklist.md). Until then, build it from source as shown below, then follow [Getting started on a Mac](docs/getting-started-mac.md): it takes you from installing a CLI to a first reply. The beta installers below are for [v0.4.1](https://github.com/fernandogarzaaa/HERON-Project/releases/tag/v0.4.1), not the preview. They check the download against the published checksums before installing anything.
+Heron is qualified on macOS. The Windows and Linux builds are unqualified. After installing, follow [Getting started on a Mac](docs/getting-started-mac.md): it takes you from choosing an AI account to a first reply. The installers below check the download against the published checksums before installing anything.
 
 **macOS** (Apple silicon and Intel, macOS 14 or later; the qualified platform)
 
-To build the preview yourself (needs Rust and Xcode 15.3 or later), run this from the repository root, then drag `dist/Heron.app` onto Applications:
+To build it yourself (needs Rust and Xcode 15.3 or later), run this from the repository root, then drag `dist/Heron.app` onto Applications:
 
 ```bash
 ./packaging/macos/build-app.sh --unsigned
 ```
 
-That build has an ad-hoc signature, not a notarized one, so macOS may ask you to allow it the first time, under System Settings › Privacy & Security. When the preview is released, its `Heron-macos-universal.dmg` will be signed and notarized and open with a normal double-click.
+That build has an ad-hoc signature, not a notarized one, so macOS may ask you to allow it the first time, under System Settings › Privacy & Security. The `Heron-macos-universal.dmg` on the release page is signed and notarized and opens with a normal double-click.
 
-The v0.4.1 files, named as the release workflow publishes them:
+The v0.4.2 files, named as the release workflow publishes them:
 
-- [Heron-macos-universal.dmg](https://github.com/fernandogarzaaa/HERON-Project/releases/download/v0.4.1/Heron-macos-universal.dmg)
-- [Heron-Setup-windows-x64.exe](https://github.com/fernandogarzaaa/HERON-Project/releases/download/v0.4.1/Heron-Setup-windows-x64.exe)
-- [Heron-windows-x64.zip](https://github.com/fernandogarzaaa/HERON-Project/releases/download/v0.4.1/Heron-windows-x64.zip)
-- [Heron-linux-x64.tar.gz](https://github.com/fernandogarzaaa/HERON-Project/releases/download/v0.4.1/Heron-linux-x64.tar.gz)
-- [SHA256SUMS.txt](https://github.com/fernandogarzaaa/HERON-Project/releases/download/v0.4.1/SHA256SUMS.txt)
+- [Heron-macos-universal.dmg](https://github.com/fernandogarzaaa/HERON-Project/releases/download/v0.4.2/Heron-macos-universal.dmg)
+- [Heron-Setup-windows-x64.exe](https://github.com/fernandogarzaaa/HERON-Project/releases/download/v0.4.2/Heron-Setup-windows-x64.exe)
+- [Heron-windows-x64.zip](https://github.com/fernandogarzaaa/HERON-Project/releases/download/v0.4.2/Heron-windows-x64.zip)
+- [Heron-linux-x64.tar.gz](https://github.com/fernandogarzaaa/HERON-Project/releases/download/v0.4.2/Heron-linux-x64.tar.gz)
+- [SHA256SUMS.txt](https://github.com/fernandogarzaaa/HERON-Project/releases/download/v0.4.2/SHA256SUMS.txt)
 
-The v0.4.1 one-line installer downloads the macOS or Linux asset above and checks it:
+The v0.4.2 one-line installer downloads the macOS or Linux asset above and checks it:
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/fernandogarzaaa/HERON-Project/v0.4.1/scripts/install.sh | sh
+curl -fsSL https://raw.githubusercontent.com/fernandogarzaaa/HERON-Project/v0.4.2/scripts/install.sh | sh
 ```
 
 **Windows** (10 or 11, 64-bit; unqualified)
 
 ```powershell
-irm https://raw.githubusercontent.com/fernandogarzaaa/HERON-Project/v0.4.1/scripts/install.ps1 | iex
+irm https://raw.githubusercontent.com/fernandogarzaaa/HERON-Project/v0.4.2/scripts/install.ps1 | iex
 ```
 
-Or download [Heron-Setup-windows-x64.exe](https://github.com/fernandogarzaaa/HERON-Project/releases/download/v0.4.1/Heron-Setup-windows-x64.exe) and run it (no administrator rights needed), or unzip [Heron-windows-x64.zip](https://github.com/fernandogarzaaa/HERON-Project/releases/download/v0.4.1/Heron-windows-x64.zip) anywhere and open `Heron.exe`.
+Or download [Heron-Setup-windows-x64.exe](https://github.com/fernandogarzaaa/HERON-Project/releases/download/v0.4.2/Heron-Setup-windows-x64.exe) and run it (no administrator rights needed), or unzip [Heron-windows-x64.zip](https://github.com/fernandogarzaaa/HERON-Project/releases/download/v0.4.2/Heron-windows-x64.zip) anywhere and open `Heron.exe`.
 
 **Linux** (x86_64; unqualified)
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/fernandogarzaaa/HERON-Project/v0.4.1/scripts/install.sh | sh
+curl -fsSL https://raw.githubusercontent.com/fernandogarzaaa/HERON-Project/v0.4.2/scripts/install.sh | sh
 ```
 
 Then connect a model. The main path is a CLI you already use: install Claude Code or Codex, log in inside the CLI itself (for example `claude auth login`), then open Heron, which looks for it (or pick it as the provider in Settings). The Tier 1 CLIs and their login commands are in [docs/cli-providers.md](docs/cli-providers.md#tier-1-clis). On first launch Heron shows the risk notice, then walks you through the rest: tell Heron about yourself, and connect what you like. An API key, or the built-in demo, which needs no key, also works.
 
-Notes for the preview:
+Notes:
 - On Windows and Linux, Heron keeps its earlier behaviour and shows no risk notice. Windows binaries are unsigned and SmartScreen may require More info → Run anyway; Windows also has no command sandbox.
 - The window is the Mac app. Windows and Linux packages are the command-line tool.
 - Your data lives in the `.heron` folder in your home folder. Uninstalling Heron leaves it in place.
@@ -281,7 +281,7 @@ description: Write my weekly status update
 
 Only the name and description go in the prompt; the body is loaded when needed.
 
-> **Research preview.** Heron v1 is a research preview for macOS. It has known security gaps that the owner reviewed and accepted, listed in plain language in [docs/ACCEPTED_RISKS.md](docs/ACCEPTED_RISKS.md). Read them before you install. On macOS, Heron shows the same list before your first conversation and runs nothing until you accept it.
+> **Known risks.** Heron has known security gaps that the owner reviewed and accepted, listed in plain language in [docs/ACCEPTED_RISKS.md](docs/ACCEPTED_RISKS.md). Read them before you install. On macOS, Heron shows the same list before your first conversation and runs nothing until you accept it.
 
 ## Architecture
 
@@ -354,7 +354,7 @@ Platform verification: every pull request, and every push to the main and releas
 - The outside-content rule is per conversation and coarse: it does not track which specific data came from where, and files you downloaded and then ask Heron to read are not treated as outside content. A page that lists many addresses could still be used to signal a few bits by which one is fetched. HERON's web-fetch/search client now disables inherited HTTP(S)/ALL_PROXY settings by default to keep the connect-time internal-address check effective, including redirects. If your network requires a **trusted proxy**, explicitly set `HERON_TRUST_WEB_PROXY=1` before starting Heron; the proxy then resolves target hosts and **must enforce its own internal-address/metadata SSRF restrictions**. `HERON_ALLOW_LOCAL_FETCH=1` is a separate, more permissive local-fetch override; `0`, `false`, or an empty value no longer enable it.
 - Telegram turns are capped by a per-channel ceiling (ask by default, never yolo). The desktop settings screen is the only place that changes it. High-risk actions and anything after outside content are still approved at the Mac, not from the phone.
 - The Telegram gateway was tested against a stand-in for Telegram's API, not the real service. Messages pass through Telegram's servers. It works only while Heron is running on your computer.
-- [Talking and calls](docs/features/voice-calls.md) and the [iPhone app](docs/features/phone.md) are part of the current preview. The iPhone app is still being tested and needs a paired computer that is on. There is no Android app.
+- [Talking and calls](docs/features/voice-calls.md) and the [iPhone app](docs/features/phone.md) are included. The iPhone app is still being tested and needs a paired computer that is on. There is no Android app.
 - Heron does not send email itself: it opens a filled-in draft. It writes to a calendar only on a paired iPhone, after you say yes. Connected apps were tested against a stand-in service, not yet against the real ones.
 - Browser control needs Chrome, Edge, Chromium or Brave to be installed. It reads pages as text and a numbered list of controls (no screenshots or vision), sees only the top page (not embedded frames), lists at most 80 controls, and does not upload or download files. It has been tested against a local test site with a real browser, not against the public web's sign-in walls and bot checks.
 
