@@ -208,10 +208,18 @@ async fn reveal(State(st): super::S, Json(b): Json<Shown>) -> super::ApiResult {
     Ok(Json(json!({"shown": path})))
 }
 
+#[cfg(any(target_os = "macos", test))]
+fn run(command: &mut std::process::Command) -> std::io::Result<()> {
+    match command.status()? {
+        status if status.success() => Ok(()),
+        status => Err(std::io::Error::other(status.to_string())),
+    }
+}
+
 #[cfg(not(test))]
 fn show_in_folder(path: &str) -> std::io::Result<()> {
     #[cfg(target_os = "macos")]
-    return std::process::Command::new("/usr/bin/open").arg("-R").arg(path).status().map(|_| ());
+    return run(std::process::Command::new("/usr/bin/open").arg("-R").arg(path));
     #[cfg(windows)]
     return std::process::Command::new("explorer").arg(format!("/select,{path}")).status().map(|_| ());
     #[cfg(not(any(target_os = "macos", windows)))]
@@ -226,4 +234,13 @@ pub(super) fn routes() -> Router<Arc<super::ServerState>> {
         .route("/files/folders/remove", post(remove))
         .route("/files/refresh", post(refresh))
         .route("/files/reveal", post(reveal))
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    #[test]
+    fn a_folder_that_did_not_open_is_an_error() {
+        assert!(super::run(&mut std::process::Command::new("true")).is_ok());
+        assert!(super::run(&mut std::process::Command::new("false")).is_err());
+    }
 }

@@ -3183,6 +3183,9 @@ impl App {
         }
         let _ = self.store.recover_interrupted_approvals(&crate::journal::live_parked_approvals(&self.store, &cfg.home));
         let _ = self.store.recover_interrupted_jobs(INTERRUPTED_JOB_NOTICE, |proc| !crate::journal::Lease::is_dead(&cfg.home, proc));
+        if let Err(e) = crate::trace::recover(&self.store, |proc| proc == crate::journal::proc_id() || !crate::journal::Lease::is_dead(&cfg.home, proc)) {
+            eprintln!("heron: the recorded runs that were cut off could not be closed: {e:#}");
+        }
         // Account migration reads the Keychain. It runs in `run_server`, after the endpoint
         // line is printed, so a Keychain prompt cannot hold up the Mac app's launch.
         *held = Some(BackgroundLock(file));
@@ -3870,6 +3873,31 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_restart_closes_the_recorded_turns_that_were_cut_off() {
+        let dir = tempfile::tempdir().unwrap();
+        let cfg = Config { home: dir.path().join("home"), ..Default::default() };
+        cfg.ensure_home().unwrap();
+        {
+            let store = Store::open(&cfg.db_path()).unwrap();
+            for (id, proc) in [("turn:cut", "gone"), ("turn:elsewhere", "other")] {
+                crate::trace::begin_run(&store, id);
+                store.try_kv_update(&format!("trace:{id}"), |old| {
+                    let mut trace: serde_json::Value = serde_json::from_str(&old.unwrap())?;
+                    trace["proc"] = proc.into();
+                    Ok(trace.to_string())
+                }).unwrap();
+            }
+        }
+        let _other = crate::journal::lease::tests::hold_lease(&cfg.home, "other");
+        let app = App::assemble(cfg.clone(), dir.path().join("ws"), Store::open(&cfg.db_path()).unwrap(), Arc::new(ScriptedLlm::new(vec![]))).await.unwrap();
+        crate::trace::begin_run(&app.store, "turn:now");
+        assert!(app.own_background_work());
+        let status = |id: &str| crate::trace::list(&app.store).unwrap().into_iter().find(|r| r["id"] == id).unwrap()["status"].clone();
+        assert_eq!((status("turn:cut"), status("turn:elsewhere"), status("turn:now")), ("cancelled".into(), "running".into(), "running".into()));
+        assert!(crate::trace::begin_run(&app.store, "turn:cut") || status("turn:cut") == "running", "one that is taken up again runs again");
+    }
+
+    #[tokio::test]
     async fn room_ceiling_capped_at_ask_in_channel_policy() {
         let dir = tempfile::tempdir().unwrap();
         let app = plain_app(dir.path(), vec![]).await;
@@ -4022,7 +4050,7 @@ mod tests {
         set_agent(&app, |a| a.quiet_hours = "08:00-10:00".into());
         assert_eq!(app.speak_first_at(&meeting_alert("meeting:b"), &someone, &clock), Delivery::Silent);
         let spoken: Vec<serde_json::Value> = drain(&mut bus).await.iter().filter(|e| e.kind() == "speak").map(|e| e.json.clone()).collect();
-        assert_eq!(spoken, vec![serde_json::json!({"type": "speak", "kind": "meeting", "key": "meeting:a", "text": "Your meeting starts in 5 minutes."})]);
+        assert_eq!(spoken, vec![serde_json::json!({"type": "speak", "kind": "meeting", "key": "meeting:a", "text": "Your meeting starts in 5 minutes.", "line": "Your meeting starts in 5 minutes."})]);
         assert!(crate::link::speak_first::was_spoken(&app.store, "meeting:a"), "remembered across a restart");
         let rows = app.store.audit_log(20).unwrap();
         let row = rows.iter().find(|r| r.tool == "speak first").expect("an audit row");

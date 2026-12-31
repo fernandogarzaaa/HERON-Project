@@ -723,3 +723,25 @@ pub(crate) fn has_a_place(k: &str) {
     drop(known);
     panic!("Does `{k}` go along to another computer? Add it to THIS_COMPUTER in src/backup_file/mod.rs if it lets Heron do, read or reach something, or names something on this computer. Otherwise add it to MOVES in src/backup_file/tests.rs.");
 }
+
+#[cfg(unix)]
+#[test]
+fn a_file_whose_name_a_backup_cannot_hold_is_named_and_not_left_out() {
+    let (old, _) = old_computer();
+    let to = old.dir.path().join("mine.heronbackup");
+    for name in ["skills/weekly/a:b.md", "plugins/back\\slash.json"] {
+        old.write(name, "x");
+        let why = said(create(&old.cfg, &old.store(), &to, PASSWORD));
+        assert!(why.contains(name) && why.contains("Rename"), "{why}");
+        std::fs::remove_file(old.cfg.home.join(name)).unwrap();
+    }
+    #[cfg(target_os = "linux")]
+    {
+        use std::os::unix::ffi::OsStrExt;
+        let odd = old.cfg.home.join("skills").join(std::ffi::OsStr::from_bytes(b"caf\xe9.md"));
+        std::fs::write(&odd, "x").unwrap();
+        assert!(said(create(&old.cfg, &old.store(), &to, PASSWORD)).contains("Rename"));
+        std::fs::remove_file(odd).unwrap();
+    }
+    create(&old.cfg, &old.store(), &to, PASSWORD).unwrap();
+}

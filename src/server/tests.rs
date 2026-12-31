@@ -7657,6 +7657,61 @@ use super::voice::MAX_SPEAK_CHARS;
         assert!(notes.is_empty(), "{notes:?}");
     }
 
+    #[test]
+    fn the_link_leads_to_the_address_the_server_listens_on() {
+        for (addr, link) in [("127.0.0.1:7", "127.0.0.1:7"), ("0.0.0.0:7", "127.0.0.1:7"), ("192.168.1.5:7", "192.168.1.5:7"), ("[::1]:7", "[::1]:7"), ("[::]:7", "[::1]:7"), ("[fd00::5]:7", "[fd00::5]:7")] {
+            assert_eq!(super::reachable(addr.parse().unwrap()), link, "{addr}");
+        }
+    }
+
+    #[tokio::test]
+    async fn today_counts_all_unread_notices_and_new_mail() {
+        let h = harness(scripted(vec![]), true, |_| {}).await;
+        let now = crate::util::now_ts();
+        for n in 0..101 {
+            h.app.store.add_inbox("note", &n.to_string()).unwrap();
+        }
+        for n in 0..201 {
+            h.app.store.upsert_knowledge("email", &format!("m{n}"), "Hello", "body", now - 60).unwrap();
+        }
+        h.app.store.upsert_knowledge("mail_local", "m1", "Hello", "body", now - 60).unwrap();
+        h.app.store.upsert_knowledge("email", "old", "Hello", "body", now - 90_000).unwrap();
+        let today = h.json("GET", "/today", Value::Null).await;
+        assert_eq!((today["unread"].as_u64(), today["new_mail"].as_u64()), (Some(101), Some(202)));
+    }
+
+    #[tokio::test]
+    async fn each_forgotten_memory_can_be_brought_back_for_the_whole_time() {
+        let h = harness(scripted(vec![]), true, |_| {}).await;
+        let id = h.app.store.insert_memory("fact", "The bike is blue", "", 0.5, "user", None, true, "").unwrap();
+        let (forget, restore) = (format!("/memories/{id}"), format!("/memories/{id}/restore"));
+        h.json("DELETE", &forget, Value::Null).await;
+        h.json("POST", &restore, Value::Null).await;
+        tokio::time::sleep(super::memory::UNDO_FOR * 6 / 10).await;
+        h.json("DELETE", &forget, Value::Null).await;
+        tokio::time::sleep(super::memory::UNDO_FOR * 6 / 10).await;
+        assert_eq!(h.send("POST", &restore, Value::Null).await.status, 200);
+        h.json("DELETE", &forget, Value::Null).await;
+        tokio::time::sleep(super::memory::UNDO_FOR * 11 / 10).await;
+        assert_eq!(h.send("POST", &restore, Value::Null).await.status, 404);
+    }
+
+    #[tokio::test]
+    async fn a_conversation_that_cannot_join_its_project_is_not_made() {
+        let h = harness(scripted(vec![]), true, |_| {}).await;
+        let count = || h.app.store.with_conn(|c| Ok(c.query_row("SELECT count(*) FROM sessions", [], |r| r.get::<_, i64>(0))?)).unwrap();
+        let project = h.app.store.create_project("Garden", "").unwrap().id;
+        let id = h.json("POST", "/sessions", json!({"project_id": project})).await["id"].as_str().unwrap().to_string();
+        assert_eq!(h.app.store.session_project(&id).unwrap(), Some(project));
+        let before = count();
+        assert_eq!(h.send("POST", "/sessions", json!({"project_id": 999})).await.status, 404);
+        h.app.store.update_project(project, "Garden", "", true).unwrap();
+        assert_eq!(h.send("POST", "/sessions", json!({"project_id": project})).await.status, 409);
+        assert_eq!(count(), before);
+        let plain = h.json("POST", "/sessions", json!({"project_id": null})).await["id"].as_str().unwrap().to_string();
+        assert_eq!(h.app.store.session_project(&plain).unwrap(), None);
+    }
+
     #[tokio::test]
     async fn a_server_beyond_loopback_speaks_https_and_still_knows_who_is_calling() {
         let dir = tempfile::tempdir().unwrap();

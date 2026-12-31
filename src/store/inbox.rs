@@ -56,6 +56,10 @@ impl Store {
     }
 
 
+    pub fn unread_count(&self) -> Result<i64> {
+        Ok(self.read().query_row("SELECT count(*) FROM inbox WHERE read=0", [], |r| r.get(0))?)
+    }
+
     pub fn inbox(&self, unread_only: bool, limit: usize) -> Result<Vec<InboxItem>> {
         let db = self.read();
         let mut st = db.prepare("SELECT id, ts, title, body, read FROM inbox WHERE (?1=0 OR read=0) ORDER BY id DESC LIMIT ?2")?;

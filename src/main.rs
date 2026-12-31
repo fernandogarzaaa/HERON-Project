@@ -1934,6 +1934,8 @@ async fn real_main() -> Result<()> {
         cfg.mcp.servers.clear(); // acting as a server: do not spawn our own MCP clients
     }
     let app = Arc::new(App::build(cfg, workspace).await?);
+    // Held until this process ends, so another Heron can tell that its runs are still going.
+    let _ = heron::journal::Lease::acquire(&app.cfg().home);
     app.share();
     if matches!(command, Cmd::Chat { .. } | Cmd::Run { .. }) {
         ensure_risk_notice(&app)?;

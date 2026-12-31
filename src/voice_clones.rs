@@ -82,10 +82,6 @@ pub fn sweep(store: &Store, home: &Path, older: Duration) -> Result<()> {
     Ok(())
 }
 
-fn save(store: &Store, all: &[VoiceClone]) -> Result<()> {
-    store.kv_set(KEY, &serde_json::to_string(all)?)
-}
-
 /// Refuses a copy that is not here (any more). Other voices pass.
 pub fn check(store: &Store, voice: &AgentVoice) -> Result<()> {
     if voice.engine.trim() == POCKET && voice.voice_id.trim().starts_with(CLONE) && !list(store).iter().any(|c| c.id == voice.voice_id.trim()) {
@@ -101,24 +97,27 @@ pub fn folder(home: &Path) -> PathBuf {
 
 /// Delete a copy and its recording. False when there is none. The caller gives its agents another voice first.
 pub fn remove(store: &Store, home: &Path, id: &str) -> Result<bool> {
-    let mut all = list(store);
-    let before = all.len();
-    all.retain(|c| c.id != id);
-    if all.len() == before {
-        return Ok(false);
-    }
-    // `id` is one Heron made, since it was on the list.
-    let clip = folder(home).join(format!("{id}.wav"));
-    for file in [clip.with_extension("sha256"), clip.clone()] {
-        match std::fs::remove_file(file) {
-            Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e).context("The recording could not be deleted"),
-            _ => {}
+    let mut found = false;
+    // The list stays locked until the files are gone, so a copy saved meanwhile is kept.
+    store.try_kv_update(KEY, |saved| {
+        let mut all: Vec<VoiceClone> = saved.map(|s| serde_json::from_str(&s)).transpose()?.unwrap_or_default();
+        found = all.iter().any(|c| c.id == id);
+        if found {
+            all.retain(|c| c.id != id);
+            // `id` is one Heron made, since it was on the list.
+            let clip = folder(home).join(format!("{id}.wav"));
+            for file in [clip.with_extension("sha256"), clip.clone()] {
+                match std::fs::remove_file(file) {
+                    Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e).context("The recording could not be deleted"),
+                    _ => {}
+                }
+            }
+            crate::qwen::forget(&clip).context("The recording could not be deleted")?;
+            crate::pocket::forget();
         }
-    }
-    crate::qwen::forget(&clip).context("The recording could not be deleted")?;
-    crate::pocket::forget();
-    save(store, &all)?;
-    Ok(true)
+        Ok(serde_json::to_string(&all)?)
+    })?;
+    Ok(found)
 }
 
 // ---------- reading aloud ----------
@@ -483,6 +482,10 @@ pub(crate) mod tests {
         result.unwrap_err().downcast_ref::<Refused>().expect("a refusal in words").0.clone()
     }
 
+    fn save(store: &Store, all: &[VoiceClone]) -> Result<()> {
+        store.kv_set(KEY, &serde_json::to_string(all)?)
+    }
+
     #[test]
     fn a_person_who_reads_every_text_gets_a_copy_that_can_be_deleted() {
         let (home, store, studio) = (tempfile::tempdir().unwrap(), Store::in_memory().unwrap(), Studio::default());
@@ -505,6 +508,29 @@ pub(crate) mod tests {
         assert!(remove(&store, home.path(), &id).unwrap());
         assert!(!clip.exists() && list(&store).is_empty() && check(&store, &made.voice()).is_err());
         assert!(!remove(&store, home.path(), &id).unwrap());
+    }
+
+    #[test]
+    fn deleting_a_copy_keeps_one_that_is_saved_meanwhile() {
+        let (home, store) = (tempfile::tempdir().unwrap(), Store::in_memory().unwrap());
+        let copy = |id: &str| VoiceClone { id: format!("{CLONE}{id}"), name: id.into(), mine: true, made_at: 0, agreed: String::new() };
+        for round in 0..300 {
+            save(&store, &[copy("old")]).unwrap();
+            let start = std::sync::Barrier::new(2);
+            std::thread::scope(|s| {
+                s.spawn(|| {
+                    start.wait();
+                    store.try_kv_update(KEY, |saved| {
+                        let mut all: Vec<VoiceClone> = serde_json::from_str(&saved.unwrap())?;
+                        all.push(copy("new"));
+                        Ok(serde_json::to_string(&all)?)
+                    }).unwrap();
+                });
+                start.wait();
+                assert!(remove(&store, home.path(), &copy("old").id).unwrap());
+            });
+            assert_eq!(list(&store).iter().map(|c| c.name.as_str()).collect::<Vec<_>>(), ["new"], "round {round}");
+        }
     }
 
     #[test]

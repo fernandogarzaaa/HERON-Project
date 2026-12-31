@@ -92,24 +92,25 @@ pub(super) async fn delete_memory(State(st): super::S, Path(id): Path<i64>) -> s
 fn offer_undo(st: Arc<super::ServerState>, id: i64, gone: Option<crate::store::ForgottenMemory>) -> super::ApiResult {
     let deleted = gone.is_some();
     if let Some(gone) = gone {
-        *st.forgotten.lock().unwrap() = Some((id, gone));
+        let until = tokio::time::Instant::now() + UNDO_FOR;
+        *st.forgotten.lock().unwrap() = Some((id, gone, until));
         memory_changed(&st);
         tokio::spawn(async move {
-            tokio::time::sleep(UNDO_FOR).await;
-            st.forgotten.lock().unwrap().take_if(|(kept, _)| *kept == id);
+            tokio::time::sleep_until(until).await;
+            st.forgotten.lock().unwrap().take_if(|(.., end)| *end <= until);
         });
     }
     Ok(Json(json!({"deleted": deleted})))
 }
 
 /// How long the last deleted memory can be put back. Only in the process, never on disk.
-const UNDO_FOR: std::time::Duration = std::time::Duration::from_secs(60);
+pub(super) const UNDO_FOR: std::time::Duration = std::time::Duration::from_secs(if cfg!(test) { 2 } else { 60 });
 
 /// Undo the last delete: the same memory comes back, with its dates, uses, standing and earlier wordings.
 pub(super) async fn restore_memory(State(st): super::S, Path(id): Path<i64>) -> super::ApiResult {
     let mut kept = st.forgotten.lock().unwrap();
     let gone = || super::ApiError(StatusCode::NOT_FOUND, "That memory can no longer be brought back.".into());
-    let (_, memory) = kept.as_ref().filter(|(last, _)| *last == id).ok_or_else(gone)?;
+    let (_, memory, _) = kept.as_ref().filter(|(last, ..)| *last == id).ok_or_else(gone)?;
     if !st.app.store.restore_memory(memory)? {
         return Err(gone());
     }

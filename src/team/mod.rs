@@ -680,11 +680,12 @@ impl Team {
             }
             let text = clip(text, POST_CHARS);
             let text = if m.role == "user" { format!("**The user** wrote:\n{text}") } else { text };
-            if text.len() > room {
+            let length = text.chars().count();
+            if length > room {
                 news.push("(Earlier posts are left out.)".into());
                 break;
             }
-            room -= text.len();
+            room -= length;
             news.push(text);
         }
         news.reverse();
@@ -963,6 +964,12 @@ mod tests {
         let brief = t.brief(1, &Step::Wrap, &chat, &["There is no task 9.".into()]);
         assert!(brief.contains("theirs") && brief.contains("**The user** wrote:\nhurry") && brief.contains("no task 9"));
         assert!(!brief.contains("old") && !brief.contains("mine"));
+    }
+
+    #[test]
+    fn a_long_request_reaches_the_lead_in_any_script() {
+        let brief = team().brief(0, &Step::Plan, &[Message::user("𠮷".repeat(POST_CHARS))], &[]);
+        assert!(brief.contains(&"𠮷".repeat(POST_CHARS)), "{}", crate::util::preview(&brief, 200));
     }
 
     #[test]

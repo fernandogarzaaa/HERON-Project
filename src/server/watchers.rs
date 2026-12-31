@@ -140,7 +140,7 @@ pub(super) async fn get_today(State(st): super::S) -> super::ApiResult {
     let now = crate::util::now_ts();
     let mail_progress = crate::oauth::mail_sync::pending(store);
     let new_mail = if mail_progress.is_empty() {
-        crate::sources::mail_between(store, now - 86_400, now + 3600, 200).len()
+        crate::sources::mail_count_between(store, now - 86_400, now + 3600)?
     } else {
         0
     };
@@ -156,7 +156,7 @@ pub(super) async fn get_today(State(st): super::S) -> super::ApiResult {
         "unconfirmed": store.unconfirmed_memory_count(),
         "new_mail": new_mail,
         "mail_progress": mail_progress,
-        "unread": store.inbox(true, 100)?.len(),
+        "unread": store.unread_count()?,
         "paused": st.app.paused(),
     })))
 }

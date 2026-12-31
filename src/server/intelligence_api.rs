@@ -112,19 +112,26 @@ async fn get_session_project(State(st): S, Path(id): Path<String>) -> ApiResult 
     Ok(Json(json!({ "project_id": st.app.store.session_project(&id)? })))
 }
 
+pub(super) fn project_exists(st: &ServerState, id: i64) -> Result<(), ApiError> {
+    st.app.store.project(id)?.ok_or_else(|| not_found("project"))?;
+    Ok(())
+}
+
+pub(super) fn not_bound(e: anyhow::Error) -> ApiError {
+    let msg = format!("{e:#}");
+    let status = if msg.contains("new conversation") || msg.contains("archived") { StatusCode::CONFLICT } else { StatusCode::BAD_REQUEST };
+    ApiError(status, msg)
+}
+
 async fn bind_session_project(State(st): S, Path(id): Path<String>, Json(b): Json<Value>) -> ApiResult {
     if !session_exists(&st, &id)? {
         return Err(not_found("conversation"));
     }
     let project = b.get("project_id").and_then(Value::as_i64);
     if let Some(p) = project {
-        st.app.store.project(p)?.ok_or_else(|| not_found("project"))?;
+        project_exists(&st, p)?;
     }
-    if let Err(e) = st.app.store.bind_session_project(&id, project) {
-        let msg = format!("{e:#}");
-        let status = if msg.contains("new conversation") || msg.contains("archived") { StatusCode::CONFLICT } else { StatusCode::BAD_REQUEST };
-        return Err(ApiError(status, msg));
-    }
+    st.app.store.bind_session_project(&id, project).map_err(not_bound)?;
     Ok(Json(json!({ "project_id": st.app.store.session_project(&id)? })))
 }
 

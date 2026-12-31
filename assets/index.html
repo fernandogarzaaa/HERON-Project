@@ -1711,7 +1711,7 @@ function saveComposer(next) {
     input.value = ''; grow(); takeShares();
   }
   drafts.push(...earlierDrafts);
-  if (current && drafts.length) savedDrafts.set(current, drafts);
+  if (drafts.length) savedDrafts.set(current, drafts);
   earlierDrafts.clear(); $('#unsent').replaceChildren();
 }
 function restoreComposer() {
@@ -1771,7 +1771,7 @@ async function openSession(id) {
 let readOnly = false;
 function setReadOnly(on) { readOnly = on; thread.classList.toggle('ro', on); $('#send').hidden = on; $('#hint').hidden = on; $('#ro').hidden = !on; offerWork(); if (on) takeShares(); }
 $('#ro-new').onclick = () => startNew();
-function startNew() { if (!leave()) return; current = null; workNext = null; setReadOnly(false); setTitle('New conversation'); $('#undo').hidden = true; show('chat'); showEmpty(); refreshSessions(); refreshState().catch(() => {}); document.body.classList.remove('nav-open'); input.focus(); }
+function startNew() { if (!leave(null)) return; current = null; workNext = null; setReadOnly(false); restoreComposer(); setTitle('New conversation'); $('#undo').hidden = true; show('chat'); showEmpty(); refreshSessions(); refreshState().catch(() => {}); document.body.classList.remove('nav-open'); input.focus(); }
 
 // ----- sending -----
 function setBusy(b) {
@@ -5192,7 +5192,7 @@ $('#o-close').onclick = () => pickAgent(null);
 $('#o-mix').onclick = () => { const l = HeronOffice.shuffle(); oEdit.set(l); wearLook(l); };
 $('#o-first').onclick = () => wearLook(null);
 $('#o-open').onclick = () => { const a = oAgent(); if (busy && !team) $('#o-err').textContent = `${assistantName()} is still replying in another conversation. Stop it first, or wait.`; else openSession(a.session_id); };
-$('#o-talk').onclick = () => { const a = oAgent(); startNew(); if (!current && a.id !== 'heron') { input.value = `@${a.name} `; grow(); } };
+$('#o-talk').onclick = () => { const a = oAgent(); startNew(); if (!current && a.id !== 'heron') { const to = `@${a.name} `; if (!input.value.startsWith(to)) input.value = to + input.value; grow(); } };
 
 // ----- start -----
 (async () => {

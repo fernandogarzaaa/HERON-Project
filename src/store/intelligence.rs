@@ -237,6 +237,22 @@ impl Store {
     pub fn bind_session_project(&self, session_id: &str, project_id: Option<i64>) -> Result<()> {
         let mut db = self.db();
         let tx = db.transaction()?;
+        self.bind_session_project_in(&tx, session_id, project_id)?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// A new conversation of the owner's in a project. Both are saved, or neither is.
+    pub fn create_session_in_project(&self, project_id: i64) -> Result<String> {
+        let mut db = self.db();
+        let tx = db.transaction()?;
+        let id = Self::create_session_in(&tx, "", "user")?;
+        self.bind_session_project_in(&tx, &id, Some(project_id))?;
+        tx.commit()?;
+        Ok(id)
+    }
+
+    fn bind_session_project_in(&self, tx: &Connection, session_id: &str, project_id: Option<i64>) -> Result<()> {
         if let Some(id) = project_id {
             let raw: String = tx.query_row("SELECT payload FROM projects WHERE id=?", [id], |r| r.get(0))?;
             let project: Project = self.open_intelligence(&raw)?;
@@ -250,7 +266,6 @@ impl Store {
         if let Some(id) = project_id {
             tx.execute("INSERT INTO session_projects(session_id,project_id) VALUES (?,?)", params![session_id,id])?;
         }
-        tx.commit()?;
         Ok(())
     }
 

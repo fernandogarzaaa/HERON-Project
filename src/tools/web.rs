@@ -313,10 +313,19 @@ fn note_web(ctx: &ToolCtx, url: &str, bytes: i64, allowed: bool) {
 
 /// Keyless public search. Evolution research uses this seam and still treats every hit as outside content.
 pub async fn search_public(query: &str, limit: usize) -> Result<Vec<SearchResult>> {
+    Ok(search(query, limit).await?.0)
+}
+
+async fn search(query: &str, limit: usize) -> Result<(Vec<SearchResult>, i64)> {
     let limit = limit.clamp(1, 20);
     let url = url::Url::parse_with_params("https://html.duckduckgo.com/html/", &[("q", query)])?;
     let (_, body) = get_limited(url).await?;
-    Ok(parse_ddg(&String::from_utf8_lossy(&body)).into_iter().take(limit).collect())
+    Ok(results_in(&body, limit))
+}
+
+/// The first `limit` results on a results page, and the size of that page in bytes.
+fn results_in(body: &[u8], limit: usize) -> (Vec<SearchResult>, i64) {
+    (parse_ddg(&String::from_utf8_lossy(body)).into_iter().take(limit).collect(), body.len() as i64)
 }
 
 async fn web_search(args: &Value, ctx: &ToolCtx) -> Result<String> {
@@ -324,11 +333,11 @@ async fn web_search(args: &Value, ctx: &ToolCtx) -> Result<String> {
     let permit = crate::capability_gate::take(crate::capability_gate::ActionKind::WebFetch, &crate::capability_gate::target_of("web_search", args), ctx)?;
     permit.ensure(crate::capability_gate::ActionKind::WebFetch)?;
     let limit = opt_i64(args, "limit").unwrap_or(8).clamp(1, 20) as usize;
-    let results = search_public(query, limit).await.map_err(|err| {
+    let (results, size) = search(query, limit).await.map_err(|err| {
         note_web(ctx, "https://html.duckduckgo.com/html/", 0, true);
         anyhow!("search failed: {err}")
     })?;
-    note_web(ctx, "https://html.duckduckgo.com/html/", results.len() as i64, true);
+    note_web(ctx, "https://html.duckduckgo.com/html/", size, true);
     if results.is_empty() {
         return Ok("no results (the search provider returned nothing parseable; try rephrasing or fetch a known URL directly)".into());
     }
@@ -416,6 +425,15 @@ mod tests {
         <div class="result"><a class="result__a" href="https://two.example/">Two</a><a class="result__snippet" href="x">About two</a></div>"#;
         let got: Vec<_> = parse_ddg(html).into_iter().map(|r| (r.title, r.snippet)).collect();
         assert_eq!(got, [("One".to_string(), String::new()), ("Two".into(), "About two".into())]);
+    }
+
+    #[test]
+    fn a_search_is_noted_with_the_size_of_the_page_whatever_the_limit() {
+        let html = br#"<a class="result__a" href="https://one.example/">One</a><a class="result__a" href="https://two.example/">Two</a>"#;
+        for limit in [1, 2] {
+            let (results, size) = results_in(html, limit);
+            assert_eq!((results.len(), size), (limit, html.len() as i64));
+        }
     }
 
     #[test]

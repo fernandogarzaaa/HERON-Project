@@ -616,12 +616,15 @@ fn files_in(home: &Path, folder: &str) -> Result<Vec<(String, PathBuf)>> {
         }
         for entry in std::fs::read_dir(&at)? {
             let entry = entry?;
-            let Some(part) = entry.file_name().to_str().map(String::from) else { continue };
-            let (name, kind) = (format!("{name}/{part}"), entry.file_type()?);
+            let (path, kind) = (entry.path(), entry.file_type()?);
+            let name = format!("{name}/{}", entry.file_name().to_string_lossy());
             if kind.is_dir() {
-                todo.push((name, entry.path()));
-            } else if kind.is_file() && place(&name).is_ok() {
-                found.push((name, entry.path()));
+                todo.push((name, path));
+            } else if kind.is_file() {
+                if path.to_str().is_none() || place(&name).is_err() {
+                    bail!("A backup can't hold {} in Heron's folder because of its name. Rename it or move it out of there, then try again.", crate::util::preview(&name, 200));
+                }
+                found.push((name, path));
             }
         }
     }

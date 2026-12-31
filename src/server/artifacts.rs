@@ -4,7 +4,7 @@
 
 use super::*;
 use crate::artifacts::{self as arts, Kind};
-use crate::store::artifacts::{Artifact, ArtifactChanged};
+use crate::store::artifacts::{Artifact, ArtifactChanged, Shown};
 use base64::Engine;
 
 fn missing() -> ApiError {
@@ -38,15 +38,14 @@ struct Which {
 
 /// One artifact and the content of the version asked for. A page's content is the whole safe document.
 async fn show(State(st): super::S, Path(id): Path<i64>, Query(q): Query<Which>) -> super::ApiResult {
-    let a = st.app.store.artifact(id)?.ok_or_else(missing)?;
-    let (title, content) = st.app.store.artifact_content(id, q.version)?.ok_or_else(missing)?;
+    let Shown { artifact: a, title, content, versions } = st.app.store.artifact_shown(id, q.version)?.ok_or_else(missing)?;
     let (content, links) = if a.kind == Kind::Page.as_str() {
         let page = arts::page_document(&content)?;
         (page.html, page.links)
     } else {
         (content, vec![])
     };
-    Ok(Json(json!({"artifact": describe(&st, &a), "shown_version": q.version.unwrap_or(a.version), "shown_title": title, "content": content, "links": links, "versions": st.app.store.artifact_versions(id)?})))
+    Ok(Json(json!({"artifact": describe(&st, &a), "shown_version": q.version.unwrap_or(a.version), "shown_title": title, "content": content, "links": links, "versions": versions})))
 }
 
 #[derive(Deserialize)]

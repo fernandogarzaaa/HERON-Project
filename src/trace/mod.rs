@@ -181,6 +181,9 @@ pub struct RunTrace {
     pub steps: Vec<Step>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub model_attempts: Vec<ModelAttempt>,
+    /// The process that records it, as in the journal.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub proc: Option<String>,
 }
 
 impl RunTrace {
@@ -203,6 +206,7 @@ impl RunTrace {
             span_count: 1,
             step_count: 1,
             model_attempts: Vec::new(),
+            proc: Some(crate::journal::proc_id().into()),
             spans: vec![Span {
                 id: root_span_id.clone(),
                 otel_span_id,
@@ -328,6 +332,15 @@ pub(crate) fn identify_turn(store: &Store, run_id: &str, session_id: &str, origi
             }
         }
     });
+}
+
+/// Close the recorded runs whose process stopped before they ended. A run that is taken up again
+/// opens its record again.
+pub(crate) fn recover(store: &Store, alive: impl Fn(&str) -> bool) -> anyhow::Result<()> {
+    for id in store::abandoned(store, alive)? {
+        end_run(store, &id, "cancelled");
+    }
+    Ok(())
 }
 
 pub fn end_run(store: &Store, run_id: &str, status: &str) {

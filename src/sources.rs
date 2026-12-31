@@ -455,6 +455,10 @@ pub fn mail_between(store: &Store, from: i64, to: i64, limit: usize) -> Vec<Know
     all
 }
 
+pub fn mail_count_between(store: &Store, from: i64, to: i64) -> anyhow::Result<i64> {
+    EMAIL_BASES.iter().map(|base| store.knowledge_count_between_family(base, from, to)).sum()
+}
+
 /// Calendar events in the next `hours`, as short lines for the prompt.
 pub fn upcoming(store: &Store, hours: i64, limit: usize) -> Vec<String> {
     upcoming_and_more(store, hours, limit).0
