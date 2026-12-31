@@ -101,6 +101,32 @@ final class PhoneModelTests: XCTestCase {
         }
     }
 
+    func testTheCardIsSaidAgainWhenTheOwnersChoiceChangesWhileItIsOnItsWay() async {
+        typealias Registration = CardKeeper.Registration
+        let shown = Registration(activity: "a", token: "t", computer: "one", names: true), hidden = Registration(activity: "a", token: "t", computer: "one", names: false)
+        var active: Registration? = shown, sent: [Registration] = [], retired = 0
+        let told = await CardKeeper.follow(current: { active }, after: {}, send: { request in
+            sent.append(request)
+            await Task.yield()
+            active = hidden
+            return DemoLink()
+        }, retire: { _ in retired += 1 })
+        XCTAssertEqual(sent, [shown, hidden], "the computer hears that names were switched off")
+        XCTAssertTrue(told.isLatest && told.follower != nil)
+        XCTAssertEqual(retired, 0)
+
+        // The card goes away while it is said.
+        active = shown
+        sent = []
+        let gone = await CardKeeper.follow(current: { active }, after: {}, send: { request in
+            sent.append(request)
+            active = nil
+            return DemoLink()
+        }, retire: { _ in retired += 1 })
+        XCTAssertNil(gone.follower)
+        XCTAssertEqual([sent.count, retired], [1, 1])
+    }
+
     func testEndingWorkKeepsAReplacementActivity() async {
         for next in ["a", "b"] {
             var active: String? = "a"
