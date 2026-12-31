@@ -1634,6 +1634,98 @@ final class ScreenStoreTests: XCTestCase {
         XCTAssertEqual(TextSizeChoice.allCases.map(\.scale), TextSizeChoice.allCases.map(\.scale).sorted())
         XCTAssertEqual(TextSizeChoice.m.scale, 1)
     }
+
+    func testReturnPressedTwiceAddsATaskOnce() async throws {
+        let client = try await makeClient()
+        let store = TasksStore(client: client, now: { self.now })
+        await store.load()
+        let gate = Gate()
+        client.beforeCalls { if $0 == "addTask Call Sam" { await gate.wait() } }
+        store.newTitle = "Call Sam"
+        let first = Task { await store.add() }
+        await gate.reached()
+        let second = Task { await store.add() }
+        for _ in 0..<20 { await Task.yield() }
+        await gate.open()
+        await first.value
+        await second.value
+        XCTAssertEqual(store.tasks.filter { $0.title == "Call Sam" }.count, 1)
+        store.newTitle = "Call Sam"
+        await store.add()
+        XCTAssertEqual(store.tasks.filter { $0.title == "Call Sam" }.count, 2, "asked for again later, it is a second task")
+    }
+
+    func testAnInboxThatWasNotReadIsNotEmpty() async throws {
+        let client = PreviewCoreClient()
+        let approvals = ApprovalsStore(client: client)
+        await approvals.load()
+        for item in approvals.parked { await approvals.answerParked(item, .dismiss) }
+        let store = InboxStore(client: client, approvals: approvals)
+        client.beforeCalls { if $0 == "inbox" { throw CoreError.failed("offline") } }
+        await store.load()
+        XCTAssertEqual(store.loadState.failureText, "offline")
+        XCTAssertTrue(store.isEmpty)
+        XCTAssertFalse(store.hasNothing)
+    }
+
+    func testTheLogIsOnlyIntactOnceItWasRead() async throws {
+        let client = PreviewCoreClient()
+        let store = ActivityStore(client: client)
+        XCTAssertNil(store.logIntact)
+        client.beforeCalls { if $0 == "audit" { throw CoreError.failed("offline") } }
+        await store.load()
+        XCTAssertNil(store.logIntact)
+        client.beforeCalls(nil)
+        await store.load()
+        XCTAssertEqual(store.logIntact, true)
+        client.beforeCalls { if $0 == "audit" { throw CoreError.failed("offline") } }
+        await store.load()
+        XCTAssertNil(store.logIntact, "the last answer says nothing about the log now")
+    }
+
+    func testAnUndoConflictBelongsToItsRun() async throws {
+        let client = try await makeClient()
+        client.addRun(RunSummary(id: "turn:other", sessionID: "s2", title: "Receipts", origin: "user", status: "done", started: now, ended: now,
+                                 files: [RunChange(tool: "write_file", summary: "receipts.md")], memories: [], schedules: [], shell: []))
+        let store = RunsStore(client: client)
+        await store.load()
+        let ids = store.runs.map(\.id)
+        let (a, b) = (try XCTUnwrap(ids.first), try XCTUnwrap(ids.dropFirst().first))
+        client.setUndoResult(RunUndoResult(undone: [], conflict: "notes.md changed since", confirm: "yes-a"), for: a)
+        store.selectedID = a
+        await store.undo(restoreAnyway: false)
+        XCTAssertEqual(store.undoConfirm, "yes-a")
+        store.selectedID = b
+        XCTAssertNil(store.undoConfirm)
+        XCTAssertNil(store.undoMessage)
+        // An answer that comes after the owner chose another run stays with its own run.
+        store.selectedID = a
+        let gate = Gate()
+        client.beforeCalls { if $0.hasPrefix("undoRunFiles \(a)") { await gate.wait() } }
+        let slow = Task { await store.undo(restoreAnyway: false) }
+        await gate.reached()
+        store.selectedID = b
+        await gate.open()
+        await slow.value
+        XCTAssertNil(store.undoConfirm)
+        XCTAssertNil(store.undoMessage)
+        store.selectedID = a
+        XCTAssertEqual(store.undoMessage, "notes.md changed since")
+    }
+
+    func testUsageShowsWhenAnotherPartOfSettingsFails() async throws {
+        let client = PreviewCoreClient()
+        client.beforeCalls { if $0 == "providers" { throw CoreError.failed("no providers") } }
+        let store = SettingsStore(client: client)
+        await store.load()
+        XCTAssertNotNil(store.usage)
+        XCTAssertNotNil(store.settings)
+        XCTAssertEqual(store.loadState.failureText, "no providers")
+        client.beforeCalls(nil)
+        await store.load()
+        XCTAssertEqual(store.loadState, .loaded)
+        XCTAssertFalse(store.providers.isEmpty)
+    }
 }
 
 

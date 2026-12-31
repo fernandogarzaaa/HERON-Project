@@ -806,6 +806,7 @@ public final class AppModel {
             link.resynchronized()
             Task { await incoming.catchUp() }
             Task { await resynchronize() }
+            if settings.folderWaiting != nil { Task { await settings.checkFolder(); await refreshState() } }
             if selection == .plugins { Task { await plugins.refreshVisible() } }
             Task { await refreshOffice() }
         case .runEnd, .approvalParked:
@@ -1313,13 +1314,22 @@ public final class AppModel {
         await chat.open(id: id, readOnly: true)
     }
 
+    /// Why the last Done on Today did nothing, for the row it was pressed on.
+    public private(set) var dueProblem: (task: Int, text: String)?
+
     /// Today › Due › Done. Loads the tasks first when Tasks was never opened. False when the task is gone, already done,
     /// or the core did not save it.
     public func finishDueTask(_ id: Int) async -> Bool {
         if !tasks.tasks.contains(where: { $0.id == id }) { await tasks.load() }
-        guard let task = tasks.tasks.first(where: { $0.id == id }), task.status != "done" else { return false }
-        await tasks.toggle(task)
-        return tasks.tasks.first { $0.id == id }?.status == "done"
+        dueProblem = nil
+        guard let task = tasks.tasks.first(where: { $0.id == id }) else {
+            if let why = tasks.loadState.failureText { dueProblem = (id, "That task didn't change. \(why)") }
+            return false
+        }
+        guard task.status != "done" else { return false }
+        let saved = await tasks.toggle(task)
+        if !saved { dueProblem = (id, tasks.actionError ?? "That task didn't change.") }
+        return saved
     }
 
     /// "Prep my day": a new conversation titled "Prep · Tue 18 Nov" that sends the D6 prompt.

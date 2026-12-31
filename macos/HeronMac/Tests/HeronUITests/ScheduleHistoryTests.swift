@@ -57,7 +57,7 @@ final class ScheduleHistoryTests: XCTestCase {
     func test_historyReportsAFailedLoad() async throws {
         let model = AppModel(client: makeClient(), preferences: DisplayPreferences(defaults: TestDefaults.make()), userFirstName: "Sam")
         await model.schedules.loadHistory(scheduleID: 999)
-        XCTAssertNotNil(model.schedules.historyError)
+        XCTAssertNotNil(model.schedules.historyError(for: 999))
         XCTAssertTrue(model.schedules.history(for: 999).isEmpty)
     }
 
@@ -112,5 +112,22 @@ final class ScheduleHistoryTests: XCTestCase {
         await store.setConversationExpiry(days: 12)
         XCTAssertEqual(store.conversationExpiryDays, 7)
         XCTAssertNotNil(store.expiryError)
+    }
+
+    func test_oneSchedulesFailureIsNotShownUnderAnother() async throws {
+        let client = makeClient()
+        let gate = Gate()
+        client.beforeCalls { if $0 == "scheduleRuns 1" { await gate.wait(); throw CoreError.failed("offline") } }
+        let store = SchedulesStore(client: client)
+        let slow = Task { await store.loadHistory(scheduleID: 1) }
+        await gate.reached()
+        await store.loadHistory(scheduleID: 2)
+        XCTAssertTrue(store.isLoadingHistory(1), "the first one is still being read")
+        XCTAssertFalse(store.isLoadingHistory(2))
+        await gate.open()
+        await slow.value
+        XCTAssertNil(store.historyError(for: 2))
+        XCTAssertEqual(store.historyError(for: 1), "offline")
+        XCTAssertFalse(store.isLoadingHistory(1))
     }
 }

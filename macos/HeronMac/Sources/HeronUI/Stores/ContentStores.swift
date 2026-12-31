@@ -121,6 +121,9 @@ public final class InboxStore {
     public var showsDelivered: Bool { filter != .waiting }
     public var isEmpty: Bool { approvals.waitingCount == 0 && suggestions.isEmpty && habits.isEmpty && items.isEmpty }
 
+    /// Everything was read, and there is nothing in it.
+    public var hasNothing: Bool { isEmpty && !loadState.isLoading && loadState.failureText == nil }
+
     public func load() async {
         loadState = .loading
         async let suggestionsFromHabits: Void = loadHabits()
@@ -436,9 +439,13 @@ public final class TasksStore {
         do { tasks = try await client.tasks(); loadState = .loaded } catch { loadState = .failed(describe(error)) }
     }
 
+    /// Titles on their way to the core, so a second Return doesn't add the same task again.
+    @ObservationIgnored private var adding: Set<String> = []
+
     public func add(due: String? = nil) async {
         let title = newTitle.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !title.isEmpty else { return }
+        guard !title.isEmpty, adding.insert(title).inserted else { return }
+        defer { adding.remove(title) }
         do {
             _ = try await client.addTask(title: title, due: due)
             // Something typed meanwhile stays.
@@ -448,12 +455,16 @@ public final class TasksStore {
         await load()
     }
 
-    public func toggle(_ task: TaskItem) async {
+    /// False when the core did not save the change.
+    @discardableResult
+    public func toggle(_ task: TaskItem) async -> Bool {
         do {
             try await client.setTaskDone(id: task.id, done: task.status != "done")
             actionError = nil
         } catch { actionError = "“\(task.title)” didn't change. \(describe(error))" }
+        let saved = actionError == nil
         await load()
+        return saved
     }
 }
 
@@ -482,8 +493,11 @@ public final class SchedulesStore {
 
     /// Recent runs per schedule, newest first, for Schedules › History.
     private var runs: [Int: [ScheduleRun]] = [:]
-    public private(set) var historyError: String?
-    public private(set) var historyLoading: Int?
+    private var historyErrors: [Int: String] = [:]
+    /// The latest read of each schedule's runs that has not been answered yet.
+    private var historyReads: [Int: UUID] = [:]
+    public func historyError(for scheduleID: Int) -> String? { historyErrors[scheduleID] }
+    public func isLoadingHistory(_ scheduleID: Int) -> Bool { historyReads[scheduleID] != nil }
     /// The schedule whose History is open.
     public var historyOpenID: Int?
     public static let historyLimit = 10
@@ -491,15 +505,19 @@ public final class SchedulesStore {
     public func history(for scheduleID: Int) -> [ScheduleRun] { runs[scheduleID] ?? [] }
 
     public func loadHistory(scheduleID: Int) async {
-        historyLoading = scheduleID
-        defer { historyLoading = nil }
+        let read = UUID()
+        historyReads[scheduleID] = read
         do {
-            runs[scheduleID] = try await client.scheduleRuns(id: scheduleID, limit: Self.historyLimit)
-            historyError = nil
+            let found = try await client.scheduleRuns(id: scheduleID, limit: Self.historyLimit)
+            guard historyReads[scheduleID] == read else { return }
+            runs[scheduleID] = found
+            historyErrors[scheduleID] = nil
         } catch {
+            guard historyReads[scheduleID] == read else { return }
             runs[scheduleID] = []
-            historyError = describe(error)
+            historyErrors[scheduleID] = describe(error)
         }
+        historyReads[scheduleID] = nil
     }
 
     public func toggleHistory(_ s: ScheduleItem) async {
@@ -572,9 +590,12 @@ public final class RunsStore {
     public private(set) var runs: [RunSummary] = []
     public var selectedID: String?
     public private(set) var loadState: LoadState = .idle
-    public private(set) var undoMessage: String?
+    private struct UndoAnswer { var message: String; var confirm: String? }
+    /// What the last undo of each run came to. An answer is only ever shown with its own run.
+    private var undoAnswers: [String: UndoAnswer] = [:]
+    public var undoMessage: String? { selectedID.flatMap { undoAnswers[$0]?.message } }
     /// The confirmation a conflict returned, quoted back to restore that one file anyway.
-    public private(set) var undoConfirm: String?
+    public var undoConfirm: String? { selectedID.flatMap { undoAnswers[$0]?.confirm } }
     /// What the selected run did to each file, from `GET /api/runs/{id}/diff`.
     public private(set) var diffs: [RunFileDiff] = []
     /// The run `diffs` belongs to, so a slow answer for an earlier selection is never shown.
@@ -628,16 +649,14 @@ public final class RunsStore {
         do {
             let result = try await client.undoRunFiles(id: id, restoreAnyway: restoreAnyway ? undoConfirm : nil)
             if let why = result.conflict {
-                undoMessage = why
-                undoConfirm = result.confirm
+                undoAnswers[id] = UndoAnswer(message: why, confirm: result.confirm)
             } else {
-                undoConfirm = nil
-                undoMessage = result.undone.isEmpty ? "Nothing to put back." : "Restored \(result.undone.count) file\(result.undone.count == 1 ? "" : "s")."
+                undoAnswers[id] = UndoAnswer(message: result.undone.isEmpty ? "Nothing to put back." : "Restored \(result.undone.count) file\(result.undone.count == 1 ? "" : "s").")
             }
             await load()
             await loadDiff()
         } catch {
-            undoMessage = describe(error)
+            undoAnswers[id] = UndoAnswer(message: describe(error), confirm: undoAnswers[id]?.confirm)
         }
     }
 }
@@ -651,6 +670,8 @@ public final class ActivityStore {
 
     public let client: any CoreClientProtocol
     public private(set) var log = AuditLog(entries: [], intact: true)
+    /// Whether the log was found unchanged. Nil until it has been read, and after a read that failed.
+    public private(set) var logIntact: Bool?
     /// Every outbound connection the core recorded, newest first. Empty on a core that doesn't serve `/api/egress`.
     public private(set) var egress: [EgressEntry] = []
     private var egressError: String?
@@ -729,7 +750,7 @@ public final class ActivityStore {
 
     public func load() async {
         loadState = .loading
-        do { log = try await client.audit(); loadState = .loaded } catch { loadState = .failed(describe(error)) }
+        do { log = try await client.audit(); logIntact = log.intact; loadState = .loaded } catch { logIntact = nil; loadState = .failed(describe(error)) }
         // The network list is extra: an older core without the route still shows the timeline.
         do {
             egress = try await client.egress()
