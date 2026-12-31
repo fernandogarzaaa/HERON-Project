@@ -85,6 +85,8 @@ struct LakeHome: View {
     var idleAllowed = true
 
     @State private var world: LakeWorld?
+    /// Where the pills went in the frame before. A class, so that writing it while drawing asks for no new drawing.
+    @State private var markMemory = MarkMemory()
     @State private var sky = LakeSky.now
     @State private var panel: Panel?
     /// A task whose words may not be the owner's. They read all of it before Heron starts.
@@ -938,13 +940,13 @@ struct LakeHome: View {
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
             } else {
+                let spots = markSpots(placed)
                 ZStack {
                     ForEach(placed) { one in
-                        mark(one.bot).position(x: min(max(one.at.x, 84), max(84, size.width - 84)), y: one.at.y - 16)
+                        if let at = spots[one.id] { mark(one.bot).position(at) }
                     }
-                    if let world, world.hasArrived("heron") {
-                        let at = world.spot("heron", up: 1.98)
-                        Group { if model.needs(of: "heron").isEmpty { mark(model.name(of: "heron"), "heron", nil) } else { waits(model.name(of: "heron"), "heron") } }.position(x: at.x, y: at.y - 16)
+                    if let at = spots["heron"] {
+                        Group { if model.needs(of: "heron").isEmpty { mark(model.name(of: "heron"), "heron", nil) } else { waits(model.name(of: "heron"), "heron") } }.position(at)
                     }
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -953,6 +955,38 @@ struct LakeHome: View {
         .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
         .ignoresSafeArea()
         .ignoresSafeArea(.keyboard)
+    }
+
+    /// Where each pill is drawn, after `LakeMarks` moved those that covered another pill or somebody's face.
+    private func markSpots(_ placed: [Placed]) -> [String: CGPoint] {
+        guard let world else { return [:] }
+        var wants: [LakeMarks.Want] = [], faces: [String: CGRect] = [:]
+        func face(_ id: String, top: Float) {
+            let crown = world.spot(id, up: top), chin = world.spot(id, up: top * 0.55), tall = max(0, chin.y - crown.y)
+            faces[id] = CGRect(x: crown.x - tall / 2, y: crown.y, width: tall, height: tall)
+        }
+        if world.hasArrived("heron") {
+            let at = world.spot("heron", up: 1.98), asks = !model.needs(of: "heron").isEmpty
+            wants.append(.init(id: "heron", at: CGPoint(x: at.x, y: at.y - 16), size: markSize(model.name(of: "heron"), asks: asks)))
+            face("heron", top: 1.98)
+        }
+        // A question comes before plain names, so it is the one that keeps its place.
+        for one in placed.sorted(by: { !model.needs(of: $0.id).isEmpty && model.needs(of: $1.id).isEmpty }) {
+            let asks = !model.needs(of: one.id).isEmpty
+            wants.append(.init(id: one.id, at: CGPoint(x: one.at.x, y: one.at.y - 16), size: markSize(asks ? one.bot.name : one.bot.isBusy ? one.bot.detail ?? "Working" : one.bot.name, asks: asks)))
+            face(one.id, top: 1.55)
+        }
+        let moved = LakeMarks.settle(wants, faces: faces, width: size.width, last: markMemory.last)
+        markMemory.last = moved
+        return Dictionary(uniqueKeysWithValues: wants.map { ($0.id, CGPoint(x: $0.at.x + (moved[$0.id]?.width ?? 0), y: $0.at.y + (moved[$0.id]?.height ?? 0))) })
+    }
+
+    /// The drawn size of a pill, from its text. `mark` and `waits` set the fonts and paddings this repeats.
+    private func markSize(_ words: String, asks: Bool) -> CGSize {
+        let style: UIFont.TextStyle = asks ? .subheadline : .footnote
+        let font = UIFont.systemFont(ofSize: UIFont.preferredFont(forTextStyle: style).pointSize, weight: asks ? .bold : .semibold)
+        let text = (words as NSString).size(withAttributes: [.font: font])
+        return CGSize(width: text.width.rounded(.up) + (asks ? 24 + 22 : 20), height: text.height.rounded(.up) + (asks ? 16 : 14))
     }
 
     /// The names of the kept pages, above their sails.
@@ -1386,6 +1420,10 @@ private struct OfficeTimerButton: View {
             Button("Reset focus", action: reset)
         }
     }
+}
+
+private final class MarkMemory {
+    var last: [String: CGSize] = [:]
 }
 
 private extension View {
