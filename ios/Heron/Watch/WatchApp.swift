@@ -48,11 +48,11 @@ struct HomeView: View {
                 if dim { Color.black } else {
                     GlanceLake(date: context.date)
                         // Behind the clock and the name, which are white by day too.
-                        .overlay(alignment: .top) { LinearGradient(colors: [.black.opacity(0.45), .clear], startPoint: .top, endPoint: .bottom).frame(height: 90) }
+                        .overlay(alignment: .top) { LinearGradient(colors: [GlanceLook.deep.opacity(0.6), GlanceLook.deep.opacity(0)], startPoint: .top, endPoint: .bottom).frame(height: 90) }
                 }
             }
         }
-        .navigationTitle(GlanceLook.app)
+        .navigationTitle { Text(GlanceLook.app).foregroundStyle(GlanceLook.ink) }
         .toolbar {
             // Without a computer there is nobody to talk to.
             if let glance = model.glance {
@@ -67,8 +67,12 @@ struct HomeView: View {
     private func words(_ glance: Glance?, _ news: Glance.News) -> some View {
         if let glance, news != .old {
             if news == .needs {
-                NavigationLink { AsksView(model: model) } label: { Text(glance.needsWords).font(.headline) }
-                    .buttonStyle(.borderedProminent).controlSize(.small).tint(GlanceLook.gold).foregroundStyle(GlanceLook.onGold)
+                NavigationLink { AsksView(model: model) } label: {
+                    // Lower than the system's button, which would leave no room for the character.
+                    Text(glance.needsWords).font(.headline).foregroundStyle(GlanceLook.onGold)
+                        .frame(maxWidth: .infinity, minHeight: 40).background(GlanceLook.gold, in: .capsule).contentShape(.capsule)
+                }
+                .buttonStyle(.plain)
             }
             NavigationLink { TeamView(model: model) } label: {
                 VStack(spacing: 0) {
