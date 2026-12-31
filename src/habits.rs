@@ -11,6 +11,8 @@ use serde::{Deserialize, Serialize};
 /// How many times the owner must ask before Heron offers to automate it.
 pub const THRESHOLD: u32 = 3;
 const MAX_OPEN: usize = 8;
+/// How many requests are remembered while they wait to be asked again.
+const MAX_PATTERNS: usize = 200;
 pub(crate) const KEY: &str = "habits";
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -105,14 +107,13 @@ fn record(book: &mut Book, key: String, text: &str) -> Option<Proposal> {
     if book.proposals.iter().any(|p| p.key == key) {
         return None;
     }
-    let count = if let Some(p) = book.patterns.iter_mut().find(|p| p.key == key) {
-        p.count = p.count.saturating_add(1);
-        p.sample = text.into();
-        p.count
-    } else {
-        book.patterns.push(Pattern { key: key.clone(), sample: text.into(), count: 1 });
-        1
-    };
+    let count = book.patterns.iter().position(|p| p.key == key).map_or(0, |at| book.patterns.remove(at).count).saturating_add(1);
+    // The latest is last. Of too many, the oldest that was asked only once goes first.
+    book.patterns.push(Pattern { key: key.clone(), sample: text.into(), count });
+    while book.patterns.len() > MAX_PATTERNS {
+        let at = book.patterns[..MAX_PATTERNS].iter().position(|p| p.count == 1).unwrap_or(0);
+        book.patterns.remove(at);
+    }
     if count < THRESHOLD || book.proposals.iter().filter(|p| p.status == "proposed").count() >= MAX_OPEN {
         return None;
     }
@@ -196,6 +197,22 @@ mod tests {
         assert!(proposal.schedule_id.is_none());
         assert!(store.list_schedules().unwrap().is_empty(), "a proposal never creates a job");
         assert_eq!(open(&store).unwrap().len(), 1);
+    }
+
+    #[test]
+    fn old_requests_that_never_came_back_are_forgotten() {
+        let store = store();
+        let (twice, once) = ("plan my week from the calendar", "find the blue folder please");
+        for text in [twice, twice, once] {
+            notice(&store, text, true, false).unwrap();
+        }
+        for n in 0..MAX_PATTERNS {
+            notice(&store, &format!("tell me about number {n}"), true, false).unwrap();
+        }
+        let saved = store.kv_get(KEY).unwrap();
+        assert_eq!(store.habit_book().unwrap().patterns.len(), MAX_PATTERNS);
+        assert!(!saved.contains(once) && saved.contains(&format!("number {}", MAX_PATTERNS - 1)));
+        assert!(notice(&store, twice, true, false).unwrap().is_some(), "one that did come back is kept");
     }
 
     #[test]
