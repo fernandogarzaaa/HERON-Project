@@ -58,9 +58,9 @@ final class StudioCast: ObservableObject {
     private let lens = SCNCamera()
     private let study = SCNNode()
     private var backdropRatio: Float = 1
-    private var height: Float = 0
+    private(set) var height: Float = 0
     private var width: Float = 0
-    private var front: Float = 0
+    private(set) var front: Float = 0
     private var performance = PracticePerformance()
     var preview: CastPreview?
     private var loadTask: Task<Void, Never>?
@@ -140,11 +140,14 @@ final class StudioCast: ObservableObject {
         let aspect = Float(size.width / size.height)
         let slope = tan(Float(lens.fieldOfView) * .pi / 360)
         let portraitCenter = 0.778 * height
-        let aim = SIMD3<Float>(0, portraitCenter, 0)
+        var aim = SIMD3<Float>(0, portraitCenter, 0)
         let span = max(height * 0.495, width * 1.17 / aspect)
         let nearExtent = max(height - aim.y, width / (2 * aspect))
         let muzzleClearance = front + nearExtent * 1.05 / slope
         let distance = max(span / (2 * slope) + height * 0.12, muzzleClearance)
+        // The highest point in front stays a tenth of the picture below its top edge, so ears, horns and
+        // a frog's eyes are not cut when the head moves. The camera looks a little higher; it does not step back.
+        aim.y += max(0, height - aim.y - slope * (distance - front) * 0.8)
         let lift: Float = 0.045
         camera.simdPosition = aim + SIMD3(0, sin(lift), cos(lift)) * distance
         camera.simdLook(at: aim)

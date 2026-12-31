@@ -58,6 +58,25 @@ final class PracticePartnerStageTests: XCTestCase {
         XCTAssertEqual(cast.camera.simdPosition.z, wide, accuracy: 0.001)
     }
 
+    /// Ears, horns and a frog's eyes stay inside the picture with room to nod, in the wide preview and on a phone.
+    @MainActor
+    func testEveryPartnerKeepsHeadroomInThePicture() throws {
+        for size in [CGSize(width: 366, height: 214), phone] {
+            for body in ["fox", "bear", "owl", "frog", "person", "dragon"] {
+                var look = vesper
+                look.body = body
+                let cast = StudioCast(look: look, size: size, immediate: true)
+                guard case .ready = cast.presentation else { return XCTFail("Missing \(body)") }
+                let slope = tan(Float(try XCTUnwrap(cast.camera.camera).fieldOfView) * .pi / 360)
+                let top = cast.camera.simdConvertPosition([0, cast.height, cast.front], from: nil)
+                // 1 is the top edge of the picture and 0 its middle.
+                let up = top.y / (-top.z * slope)
+                XCTAssertLessThan(up, 0.84, "\(body) at \(size) touches the top edge")
+                XCTAssertGreaterThan(up, 0.2, "\(body) at \(size) sits low in the picture")
+            }
+        }
+    }
+
     @MainActor
     func testChangingPartnersReplacesTheWholeStageAndMovesOnlyTheCurrentRig() throws {
         let canvas = PracticeCanvas()
