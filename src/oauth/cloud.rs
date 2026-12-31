@@ -14,6 +14,8 @@ const DRIVE_METADATA: &str = "https://www.googleapis.com/auth/drive.metadata.rea
 #[serde(rename_all = "snake_case")]
 pub(crate) enum Failure {
     Registration,
+    /// A mail account of this provider was never fully saved, so its registration can't be compared.
+    UnfinishedAccount,
     Consent,
     Expired,
     Cancelled,
@@ -62,8 +64,10 @@ fn client_id(cfg: &Config, provider: Provider, supplied: &str) -> Result<String,
     }
     for account in super::read_registry(cfg, provider).map_err(|_| Failure::Registration)? {
         let record = super::read_record(cfg, &AccountRef::new(provider, account)).map_err(|_| Failure::Registration)?;
-        if record.and_then(|r| r.client_id).is_none_or(|v| v.trim().is_empty() || v.trim().eq_ignore_ascii_case(id)) {
-            return Err(Failure::Registration);
+        match record.and_then(|r| r.client_id).filter(|v| !v.trim().is_empty()) {
+            None => return Err(Failure::UnfinishedAccount),
+            Some(theirs) if theirs.trim().eq_ignore_ascii_case(id) => return Err(Failure::Registration),
+            Some(_) => {}
         }
     }
     if super::upgrade_pending(cfg, provider).map_err(|_| Failure::Registration)? {

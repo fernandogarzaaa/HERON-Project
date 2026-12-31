@@ -100,6 +100,9 @@ async fn only_the_native_owner_may_start_and_client_ids_must_be_separate() {
     let saved = crate::oauth::read_record(&cfg, &mail).unwrap();
     assert_eq!(h.json("POST", API, registration(Provider::Google)).await, failed("registration"));
     assert_eq!(crate::oauth::read_record(&cfg, &mail).unwrap(), saved);
+    // An account that was listed and never saved: which registration it uses is not known.
+    cfg.delete_vault_only_secret(&mail.record_key()).unwrap();
+    assert_eq!(h.json("POST", API, registration(Provider::Google)).await, failed("unfinished_account"));
     assert_eq!(fake.token_request_count(), 0);
 }
 

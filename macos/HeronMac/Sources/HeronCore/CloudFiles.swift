@@ -30,6 +30,7 @@ public enum CloudFilesIssue: String, Error, Sendable {
     case registration, consent, expired, cancelled, permission, provider, throttled, unavailable
     case invalidQuery = "invalid_query"
     case restartSearch = "restart_search"
+    case unfinishedAccount = "unfinished_account"
 }
 
 public struct CloudFile: Decodable, Sendable, Equatable, Identifiable {

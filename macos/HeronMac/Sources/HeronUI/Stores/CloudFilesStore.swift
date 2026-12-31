@@ -200,11 +200,12 @@ final class CloudFilesStore {
 
     private func fail(_ issue: CloudFilesIssue) {
         let signingIn = phase == .signingIn
-        if signingIn || [.permission, .expired, .consent, .registration].contains(issue) {
+        if signingIn || [.permission, .expired, .consent, .registration, .unfinishedAccount].contains(issue) {
             disconnect()
         }
         switch issue {
         case .registration: message = "Use a separate desktop client ID for file search. Check its registration and make sure your Mac can verify the existing account settings."
+        case .unfinishedAccount: message = "One of your \(provider.displayName) accounts in Connections was not saved completely. Sign in to it again or remove it, then try again."
         case .consent: message = "Allow file search for this session to continue."
         case .expired: message = "This file session ended. Sign in again to search."
         case .permission: message = "File search needs read access. Check the permissions for this app with \(provider.displayName), then try again."
