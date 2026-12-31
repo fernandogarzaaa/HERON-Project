@@ -3838,3 +3838,15 @@ test('a team starts once even when its members or goal change meanwhile', async 
   assert.equal(get('t-goal').value, 'And another thing');
   assert.equal(get('t-go').disabled, false);
 });
+
+test('messages can be marked as read after a habit answer fails', async () => {
+  const { get, show, sent } = await openApp({
+    'GET /habits': { open: [proposal] }, 'GET /inbox': [{ title: 'Reminder', body: 'Unread', ts: 1, read: false }],
+    'POST /habits/h7/confirm': { error: 'Offline' }, 'POST /inbox/read': {},
+  });
+  await show('reminders');
+  const list = get('inbox-list');
+  await list.button('Confirm').onclick();
+  await list.button('Mark all messages as read').onclick();
+  assert.equal(sent('POST /inbox/read').length, 1);
+});

@@ -3907,7 +3907,7 @@ function reminderError(list, what, error) {
   retry.onclick = () => { retry.disabled = true; return loadReminders(); };
   item.append(retry); list.append(item);
 }
-let reminderRequest = 0, answeringHabit = false;
+let reminderRequest = 0, reminderList = 0, answeringHabit = false;
 async function loadReminders() {
   if (answeringHabit) return;
   const request = ++reminderRequest;
@@ -3918,7 +3918,7 @@ async function loadReminders() {
     const list = $('#rem-list'); list.replaceChildren(); $('#pw-list').replaceChildren();
     reminderError(list, 'Could not load schedules.', schedules.reason);
   }
-  const il = $('#inbox-list'); il.replaceChildren();
+  const shown = ++reminderList, il = $('#inbox-list'); il.replaceChildren();
   const inbox = Array.isArray(messages.value) ? messages.value : [];
   const openHabits = Array.isArray(habits.value?.open) ? habits.value.open : [];
   if (!Array.isArray(habits.value?.open)) reminderError(il, 'Could not load habit proposals.', habits.reason);
@@ -3954,14 +3954,14 @@ async function loadReminders() {
   if (Array.isArray(habits.value?.open) && inbox.some(m => !m.read)) {
     const mark = el('button', 'btn quiet', 'Mark all messages as read');
     mark.onclick = async () => {
-      if (mark.disabled || request !== reminderRequest) return;
+      if (mark.disabled || shown !== reminderList) return;
       mark.disabled = true;
       try {
         await api('/inbox/read', { method: 'POST' });
         mark.remove();
         await refreshState();
       } catch (e) {
-        if (request !== reminderRequest) return;
+        if (shown !== reminderList) return;
         mark.disabled = false;
         reminderError(il, 'Could not confirm the unread count.', e);
       }
