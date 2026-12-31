@@ -1581,6 +1581,29 @@ mod tests {
         LocalEvent { uid: uid.into(), title: title.into(), start, end: Some(start + 1800), all_day: false, location: "Room 4".into(), organizer_is_self: false, organizer: String::new(), reply: String::new() }
     }
 
+    #[test]
+    fn an_item_that_is_gone_leaves_its_id_to_no_other() {
+        let store = Store::in_memory().unwrap();
+        let row = |r: &str| (r.to_string(), r.to_string(), String::new(), 5);
+        store.replace_knowledge_snapshot("calendar", &[row("a"), row("b")]).unwrap();
+        for (gone, came) in [("b", "c"), ("c", "d")] {
+            let seen = store.max_knowledge_id_all();
+            if came == "c" {
+                store.replace_knowledge_snapshot("calendar", &[row("a"), row(came)]).unwrap();
+            } else {
+                store.replace_knowledge_snapshot("calendar", &[row("a")]).unwrap();
+                store.upsert_knowledge("calendar", came, came, "", 5).unwrap();
+            }
+            let new: Vec<String> = store.knowledge_after_family("calendar", seen, 9).unwrap().into_iter().map(|k| k.title).collect();
+            assert_eq!(new, [came], "after {gone}");
+        }
+        // Everything gone, as when a calendar is disconnected and another is added.
+        let seen = store.max_knowledge_id_all();
+        store.clear_knowledge("calendar").unwrap();
+        store.upsert_knowledge("google_calendar:x", "e", "e", "", 5).unwrap();
+        assert_eq!(store.knowledge_after_family("google_calendar", seen, 9).unwrap().len(), 1);
+    }
+
     #[tokio::test]
     async fn mac_calendar_events_replace_each_sync_and_show_in_upcoming() {
         let dir = tempfile::tempdir().unwrap();

@@ -53,6 +53,20 @@ impl LearningBatch<'_> {
     }
 }
 
+/// The highest id an item ever had. What looks for new items remembers the last id it saw, so the id
+/// of an item that is gone is not given to another.
+const LAST_ID: &str = "knowledge_last_id";
+const NEXT_ID: &str = "(SELECT 1 + MAX(COALESCE((SELECT MAX(id) FROM knowledge), 0), COALESCE((SELECT CAST(v AS INTEGER) FROM kv WHERE k='knowledge_last_id'), 0)))";
+
+fn note_last_id(db: &Connection) -> Result<()> {
+    let highest: i64 = db.query_row("SELECT COALESCE(MAX(id), 0) FROM knowledge", [], |r| r.get(0))?;
+    let noted: Option<i64> = db.query_row("SELECT CAST(v AS INTEGER) FROM kv WHERE k=?", [LAST_ID], |r| r.get(0)).optional()?;
+    if noted.is_none_or(|n| n < highest) {
+        Store::kv_set_in(db, LAST_ID, &highest.to_string())?;
+    }
+    Ok(())
+}
+
 impl Store {
     pub(crate) fn learning_generation(&self, source: &str) -> uuid::Uuid {
         let mut generations = self.pool.learning_generations.lock().unwrap_or_else(|e| e.into_inner());
@@ -88,7 +102,8 @@ impl Store {
                 Ok(true)
             }
             None => {
-                db.execute("INSERT INTO knowledge(source, ref, title, body, ts) VALUES (?,?,?,?,?)", params![source, reference, title, body, ts])?;
+                db.execute(&format!("INSERT INTO knowledge(id, source, ref, title, body, ts) VALUES ({NEXT_ID},?,?,?,?,?)"), params![source, reference, title, body, ts])?;
+                note_last_id(&db)?;
                 Ok(true)
             }
         }
@@ -215,10 +230,12 @@ impl Store {
                    ts=excluded.ts,
                    digested=CASE WHEN knowledge.title=excluded.title
                      AND knowledge.body=excluded.body THEN knowledge.digested ELSE 0 END,
-                   title=excluded.title, body=excluded.body",
-                params![source, reference, title, body, ts],
-            )?;
+                   title=excluded.title, body=excluded.body");
+        let mut insert = tx.prepare(&insert)?;
+        for (reference, title, body, ts) in records {
+            insert.execute(params![source, reference, title, body, ts])?;
         }
+        note_last_id(tx)?;
         // Rows the new snapshot no longer holds go, one by one, so a large snapshot never runs
         // into the limit on values in one statement.
         let kept: std::collections::HashSet<&str> = records.iter().map(|row| row.0.as_str()).collect();
