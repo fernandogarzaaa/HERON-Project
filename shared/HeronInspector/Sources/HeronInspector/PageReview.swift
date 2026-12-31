@@ -14,6 +14,9 @@ final class PageReview {
 
     private let scanner = PageScanner()
     private(set) var state = State.empty
+    /// What the owner wrote before the page went away. It stays until they let it go.
+    private(set) var kept: [KeptStep] = []
+    @ObservationIgnored private var written: [KeptStep] = []
 
     var request: ScanRequest? {
         switch state {
@@ -31,12 +34,22 @@ final class PageReview {
         if let id = request?.id {
             Task { await scanner.close(id) }
         }
+        written = []
         state = failure.map(State.failed) ?? .empty
     }
 
     func changed(_ id: UUID) {
-        if request?.id == id { clear(.changed) }
+        guard request?.id == id else { return }
+        if !written.isEmpty { kept = written }
+        clear(.changed)
     }
+
+    /// Follows the owner's changes, so they are not lost when the page goes away. Call it with none once they are saved.
+    func follow(_ drafts: [NoteDraft], of id: UUID) {
+        if request?.id == id { written = drafts.compactMap(KeptStep.init) }
+    }
+
+    func letGo() { kept = [] }
 
     func load() async {
         guard case let .reading(input) = state else { return }
