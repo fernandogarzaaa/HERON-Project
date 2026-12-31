@@ -147,6 +147,85 @@ extension AgentLinkTests {
         XCTAssertFalse(identity.trustVerifiedVoice, "trust stays off after enrolling")
     }
 
+    private func readFaces(_ identity: IdentityStore, clock: ManualClock) {
+        for _ in 0..<(EnrollmentSession.minimumFaces * 2) {
+            clock.now += 200
+            identity.faceSampled(faces: 1, embedding: FakeIdentityScorer.ownerFace, atMs: clock.now)
+        }
+    }
+
+    private func speak(_ voices: VoiceRing, clock: ManualClock) {
+        clock.now += 3_000
+        voices.append([Float](repeating: 0.1, count: 48_000), sampleRate: 16_000, atMs: clock.now)
+    }
+
+    func test_pressingDoneTwiceCountsASentenceOnce() async throws {
+        let preview = try await identityClient()
+        let clock = ManualClock(100_000)
+        let scorer = FakeIdentityScorer()
+        let hold = DispatchSemaphore(value: 0)
+        scorer.hold = hold
+        let (identity, voices) = identityRig(preview, scorer: scorer, clock: clock)
+        identity.beginEnrollment()
+        readFaces(identity, clock: clock)
+        speak(voices, clock: clock)
+        let first = Task { await identity.finishSentence() }, second = Task { await identity.finishSentence() }
+        try await Task.sleep(for: .milliseconds(50))
+        XCTAssertTrue(identity.isScoring)
+        scorer.hold = nil
+        hold.signal(); hold.signal()
+        await first.value
+        await second.value
+        XCTAssertEqual(identity.step, .sentence(index: 1, text: EnrollmentSession.sentences[1]))
+        XCTAssertFalse(identity.isScoring)
+        for _ in 1..<EnrollmentSession.sentences.count {
+            speak(voices, clock: clock)
+            await identity.finishSentence()
+        }
+        XCTAssertTrue(identity.isEnrolled)
+        XCTAssertEqual(scorer.voiceCalls, 3, "one voice embedding per sentence")
+    }
+
+    func test_aSentenceScoredAfterCancelChangesNothing() async throws {
+        let preview = try await identityClient()
+        let clock = ManualClock(100_000)
+        let scorer = FakeIdentityScorer()
+        let (identity, voices) = identityRig(preview, scorer: scorer, clock: clock)
+        identity.beginEnrollment()
+        readFaces(identity, clock: clock)
+        for restarts in [false, true] {
+            let hold = DispatchSemaphore(value: 0)
+            scorer.hold = hold
+            speak(voices, clock: clock)
+            let late = Task { await identity.finishSentence() }
+            try await Task.sleep(for: .milliseconds(50))
+            identity.cancelEnrollment()
+            if restarts { identity.beginEnrollment() }
+            scorer.hold = nil
+            hold.signal()
+            await late.value
+            XCTAssertEqual(identity.step, restarts ? .face(collected: 0) : .idle)
+            identity.beginEnrollment()
+            readFaces(identity, clock: clock)
+        }
+        let answer = try await preview.linkEnrollment()
+        XCTAssertNil(answer.enrollment)
+    }
+
+    /// Once the templates are on their way there is nothing left to cancel, so the page never says it was.
+    func test_savingAnEnrollmentCannotBeCancelled() async throws {
+        let preview = try await identityClient()
+        let clock = ManualClock(100_000)
+        let (identity, voices) = identityRig(preview, clock: clock)
+        preview.runBeforeEnrollReturns { @MainActor in
+            identity.cancelEnrollment()
+            XCTAssertEqual(identity.step, .saving)
+        }
+        await enroll(identity, voices: voices, clock: clock)
+        XCTAssertEqual(identity.step, .idle)
+        XCTAssertTrue(identity.isEnrolled)
+    }
+
     func test_enrollDeleteRemovesTemplates() async throws {
         let preview = try await identityClient()
         let clock = ManualClock(100_000)
@@ -294,6 +373,9 @@ final class FakeIdentityScorer: IdentityScoring, @unchecked Sendable {
     var voiceMean: [Float]? { nil }
     private let lock = NSLock()
     private var voices = 0
+    private var held: DispatchSemaphore?
+    /// A score waits here while it is set.
+    var hold: DispatchSemaphore? { get { lock.withLock { held } } set { lock.withLock { held = newValue } } }
     var voiceCalls: Int { lock.withLock { voices } }
 
     func faceEmbedding(rgb: [UInt8]) throws -> [Float] { Self.ownerFace }
@@ -301,6 +383,7 @@ final class FakeIdentityScorer: IdentityScoring, @unchecked Sendable {
     func voiceEmbedding(samples: [Float]) throws -> [Float] {
         guard samples.count >= 16_000 else { throw IdentityError("Too little speech.") }
         lock.withLock { voices += 1 }
+        hold?.wait()
         return (0..<IdentityModelID.voiceDimension).map { $0 == 0 ? 1 : 0 }
     }
 }

@@ -107,7 +107,7 @@ struct AgentLinkTab: View {
                 VStack(alignment: .leading, spacing: Spacing.s1) {
                     Text("Read aloud (\(index + 1) of \(EnrollmentSession.sentences.count)):").font(HeronFont.callout).foregroundStyle(theme.ink2)
                     Text("“\(text)”").foregroundStyle(theme.ink).fixedSize(horizontal: false, vertical: true)
-                    Button("Done reading") { Task { await identity.finishSentence() } }.buttonStyle(HButtonStyle(.secondary))
+                    Button("Done reading") { Task { await identity.finishSentence() } }.buttonStyle(HButtonStyle(.secondary)).disabled(identity.isScoring)
                 }
             case .saving:
                 Text("Saving…").font(HeronFont.callout).foregroundStyle(theme.ink2)
@@ -119,7 +119,7 @@ struct AgentLinkTab: View {
                     if identity.step == .idle || isFailed {
                         Button(identity.isEnrolled ? "Re-enroll" : "Enroll my face and voice") { identity.beginEnrollment() }
                             .buttonStyle(HButtonStyle(identity.needsReenroll || !identity.isEnrolled ? .primary : .secondary))
-                    } else {
+                    } else if identity.step != .saving {
                         Button("Cancel") { identity.cancelEnrollment() }.buttonStyle(HButtonStyle(.secondary))
                     }
                     if identity.isEnrolled {
