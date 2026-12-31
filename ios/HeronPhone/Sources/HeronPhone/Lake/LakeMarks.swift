@@ -22,13 +22,15 @@ public enum LakeMarks {
     /// How far a pill may leave its character. Further away it would read as somebody else's, so when nothing nearer
     /// is free it rather covers a little.
     static let reach: CGFloat = 40
+    /// How far down it may go. That is onto its own character's crest or aerial, which hides less than a pill on a face.
+    static let dip: CGFloat = 16
     private static let step: CGFloat = 8
 
-    /// Every way a pill may move, the shortest first. Never down, where its own character stands.
+    /// Every way a pill may move, the shortest first.
     private static let moves: [CGSize] = {
         var all: [CGSize] = []
         for across in stride(from: -reach, through: reach, by: step) {
-            for up in stride(from: CGFloat(0), through: reach, by: step) { all.append(CGSize(width: across, height: -up)) }
+            for up in stride(from: -dip, through: reach, by: step) { all.append(CGSize(width: across, height: -up)) }
         }
         return all.filter { hypot($0.width, $0.height) <= reach }.sorted { hypot($0.width, $0.height) < hypot($1.width, $1.height) }
     }()

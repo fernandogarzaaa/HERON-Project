@@ -47,6 +47,17 @@ final class LakeMarksTests: XCTestCase {
         XCTAssertEqual(LakeMarks.glide(from: nil, to: CGSize(width: 12, height: 0), still: false), CGSize(width: 12, height: 0), "A new pill starts in its place")
     }
 
+    /// On the demo lake the robot's work touched the frog's face. Going up sent it into the frog's own pill, which then
+    /// fled too. A small step down is the shorter way.
+    func testAPillDipsALittleBeforeItPushesAnotherAway() {
+        let wants = [LakeMarks.Want(id: "mango", at: CGPoint(x: 323, y: 384), size: CGSize(width: 134, height: 31)),
+                     .init(id: "reed", at: CGPoint(x: 248, y: 318), size: CGSize(width: 140, height: 31))]
+        let faces = ["reed": CGRect(x: 228, y: 348, width: 40, height: 36), "mango": CGRect(x: 310, y: 410, width: 80, height: 80)]
+        let moved = LakeMarks.settle(wants, faces: faces, width: 393)
+        XCTAssertEqual(moved["reed"], .zero, "The frog's pill has room and stays")
+        XCTAssertLessThanOrEqual(hypot(moved["mango"]!.width, moved["mango"]!.height), 24)
+    }
+
     func testAPillWithRoomStaysWhereItWants() {
         let wants = [LakeMarks.Want(id: "heron", at: CGPoint(x: 200, y: 300), size: CGSize(width: 60, height: 31)),
                      .init(id: "willow", at: CGPoint(x: 80, y: 200), size: CGSize(width: 70, height: 31))]
