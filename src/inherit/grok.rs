@@ -69,7 +69,7 @@ pub fn sessions(root: &Path, since: i64, limited: &mut bool) -> Vec<SessionFile>
 
 pub fn read(dir: &Path, session: &str) -> Result<Option<Parsed>> {
     if dir.extension().is_some_and(|e| e == "sqlite") {
-        return super::cursor::read(dir, session, false);
+        return super::cursor::read(dir, session);
     }
     anyhow::ensure!(super::guard::regular_dir(dir), "not a folder");
     let mut out = Parsed::default();

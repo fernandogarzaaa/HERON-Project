@@ -169,7 +169,7 @@ pub(super) fn read(file: &SessionFile, format: Format, scan: &mut Scan) -> Resul
         Format::OpenCode => super::opencode::read(&file.path, &file.session)?,
         Format::Cline if file.path.extension().is_some_and(|e| e == "db") => super::cline::read_db(&file.path, &file.session, scan)?,
         Format::Cline => super::cline::read(&file.path, scan)?,
-        Format::Cursor => super::cursor::read(&file.path, &file.session, scan.searching())?,
+        Format::Cursor => super::cursor::read(&file.path, &file.session)?,
         Format::Grok => super::grok::read(&file.path, &file.session)?,
         Format::Muse => super::muse::read(&file.path)?,
         Format::Copilot => super::copilot::read(&file.path, &file.session)?,

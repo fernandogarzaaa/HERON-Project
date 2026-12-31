@@ -1573,6 +1573,14 @@ fn history_search_excludes_internal_rows_helpers_and_secret_files() {
     ]});
     db.execute("INSERT INTO conversations VALUES (42, 'Chat', ?1, ?2)", (body.to_string(), now_ts())).unwrap();
     drop(db);
+    let detail = find(&cfg, "cursor-ide:42").unwrap().unwrap();
+    assert_eq!(detail.parsed.turns.iter().map(|t| (t.user, t.text.as_str())).collect::<Vec<_>>(), [(true, "Real question"), (false, "Visible answer")]);
+    let store = crate::store::Store::in_memory().unwrap();
+    ingest(&store, &cfg).unwrap();
+    let kept = store.list_memories(None, 10).unwrap().into_iter().find(|m| m.content.starts_with("Chat")).unwrap().content;
+    for text in [brief(&detail), kept] {
+        assert!(text.contains("Real question") && text.contains("Visible answer") && !text.contains("PrivateMarker"), "{text}");
+    }
     assert_eq!(search(&cfg, "PrivateMarker", 10).unwrap().total, 0);
     let visible = search(&cfg, "Visible answer", 10).unwrap();
     assert_eq!(visible.total, 3);
