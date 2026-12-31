@@ -107,6 +107,131 @@ final class VMTests: XCTestCase {
         XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: root.path), ["disk.img"])
     }
 
+    func testAScreenActionThatFailedInTheGuestIsAFailure() throws {
+        func answer(_ gui: String, _ code: Int) -> String {
+            #"{"v":1,"id":"a","stream":"gui",\#(gui)}"# + "\n" + #"{"v":1,"id":"a","stream":"exit","code":\#(code)}"# + "\n"
+        }
+        XCTAssertThrowsError(try VMFrames.collectGui(transcript: answer(#""ok":false,"error":"no display in the guest""#, 1), action: "click")) {
+            XCTAssertTrue($0.localizedDescription.contains("no display in the guest"), $0.localizedDescription)
+        }
+        XCTAssertThrowsError(try VMFrames.collectGui(transcript: answer(#""ok":true"#, 1), action: "click"))
+        XCTAssertThrowsError(try VMFrames.collectGui(transcript: answer(#""ok":true"#, 0), action: "screenshot"), "no picture")
+        XCTAssertThrowsError(try VMFrames.collectGui(transcript: #"{"v":1,"id":"a","stream":"exit","code":0}"#, action: "click"), "nothing about the click")
+        XCTAssertEqual(try VMFrames.collectGui(transcript: answer(#""ok":true"#, 0), action: "click").message, "click ok")
+        XCTAssertEqual(try VMFrames.collectGui(transcript: answer(#""ok":true,"png_base64":"cG5n""#, 0), action: "screenshot").pngBase64, "cG5n")
+    }
+
+    func testALinuxVMKeepsItsDiskAndSettings() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let home = root.appendingPathComponent("home"), workspace = root.appendingPathComponent("ws")
+        try FileManager.default.createDirectory(at: workspace, withIntermediateDirectories: true)
+        let image = VMPathPolicy.defaultImage(home: home)
+        try FileManager.default.createDirectory(at: image.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try Data("image".utf8).write(to: image)
+        func backend() -> LinuxVMBackend {
+            let backend = LinuxVMBackend(userHome: root.appendingPathComponent("user"))
+            backend.setLocations(home: home, workspace: workspace)
+            return backend
+        }
+        let first = backend()
+        _ = try await first.create(VMCreateSpec(resources: VMResources(cpu: 2, memoryMib: 2048, diskGib: 8)))
+        let shared = try await first.setShares(id: "linux", grants: [VMShareGrant(hostPath: workspace.path)])
+        let directory = try VMPathPolicy.machineDirectory(home: home, id: "linux")
+        func length() throws -> Int { try XCTUnwrap(directory.appendingPathComponent("disk.img").resourceValues(forKeys: [.fileSizeKey]).fileSize) }
+        XCTAssertEqual(try length(), 8 << 30)
+
+        do {
+            _ = try await first.create(VMCreateSpec())
+            XCTFail("created the VM a second time")
+        } catch {
+            XCTAssertTrue(error.localizedDescription.contains("already exists"), error.localizedDescription)
+        }
+        var listed = try await first.list()
+        XCTAssertEqual(listed, [shared])
+
+        do {
+            _ = try await first.configure(id: "linux", resources: VMResources(cpu: 2, memoryMib: 2048, diskGib: 64))
+            XCTFail("took a disk size it does not apply")
+        } catch {
+            XCTAssertTrue(error.localizedDescription.contains("disk"), error.localizedDescription)
+        }
+        XCTAssertEqual(try length(), 8 << 30)
+        let configured = try await first.configure(id: "linux", resources: VMResources(cpu: 3, memoryMib: 2048, diskGib: 8))
+        XCTAssertEqual(configured.resources.cpu, 3)
+
+        // Settings written down with another size than the disk has.
+        let config = directory.appendingPathComponent("config.json")
+        let text = try String(contentsOf: config, encoding: .utf8)
+        XCTAssertTrue(text.contains(#""disk_gib" : 8"#), text)
+        try text.replacingOccurrences(of: #""disk_gib" : 8"#, with: #""disk_gib" : 64"#).write(to: config, atomically: true, encoding: .utf8)
+        listed = try await backend().list()
+        XCTAssertEqual(listed.map(\.resources), [VMResources(cpu: 3, memoryMib: 2048, diskGib: 8)])
+    }
+
+    func testAMacDesktopKeepsTheDiskSizeItWasMadeWith() async throws {
+        let home = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: home) }
+        let backend = MacOSDesktopVMBackend(userHome: home, installer: MockMacOSInstaller(), identifiers: MockMacIdentifiers())
+        backend.setLocations(home: home, workspace: home.appendingPathComponent("ws"))
+        let made = try await backend.create(VMCreateSpec(id: "desktop", resources: .persistentDefault))
+        var bigger = made.resources
+        bigger.diskGib = 64
+        do {
+            _ = try await backend.configure(id: "desktop", resources: bigger)
+            XCTFail("took a disk size it does not apply")
+        } catch {
+            XCTAssertTrue(error.localizedDescription.contains("disk"), error.localizedDescription)
+        }
+    }
+
+    func testABrokenRestoreImageIsFetchedAgain() async throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let saved = folder.appendingPathComponent("macOS.ipsw")
+        var next = "error page", downloads = 0
+        func fetch() async throws -> String {
+            try await RestoreImageCache.image(saved: saved, load: { url in
+                let text = try String(contentsOf: url, encoding: .utf8)
+                guard text.hasPrefix("image") else { throw VMError.unavailable("not a restore image") }
+                return text
+            }, download: { url in
+                downloads += 1
+                try Data(next.utf8).write(to: url)
+            })
+        }
+        // A bad download is not kept.
+        do {
+            _ = try await fetch()
+            XCTFail("took a bad download")
+        } catch {}
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: folder.path), [])
+        // One kept from before is replaced, and stays until its successor was read.
+        try Data("half".utf8).write(to: saved)
+        do {
+            _ = try await fetch()
+            XCTFail("took a bad download")
+        } catch {}
+        XCTAssertEqual(downloads, 2, "one download for each try")
+        next = "image 2"
+        let fetched = try await fetch()
+        XCTAssertEqual(fetched, "image 2")
+        XCTAssertEqual(try String(contentsOf: saved, encoding: .utf8), "image 2")
+        let again = try await fetch()
+        XCTAssertEqual(again, "image 2")
+        XCTAssertEqual(downloads, 3, "a good one is used again")
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: folder.path), ["macOS.ipsw"])
+    }
+
+    func testAnErrorAnswerIsNotARestoreImage() throws {
+        let url = try XCTUnwrap(URL(string: "https://example.com/macOS.ipsw"))
+        for (status, fine) in [(200, true), (206, true), (403, false), (503, false)] {
+            let response = HTTPURLResponse(url: url, statusCode: status, httpVersion: nil, headerFields: nil)
+            XCTAssertEqual(RestoreImageCache.refusal(response) == nil, fine, "\(status)")
+        }
+    }
+
     func testMockLifecycleNeverTouchesTheHost() async throws {
         let backend = MockVMBackend()
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
@@ -337,6 +462,39 @@ final class VMTests: XCTestCase {
         try encoder.encode(instance).write(to: directory.appendingPathComponent("config.json"))
         let listed = try await backend.list()
         XCTAssertFalse(listed.contains { $0.kind == .macOSDesktop })
+    }
+
+    func testTearDownLeavesTheOtherPlatformsTaskAlone() async throws {
+        let home = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: home) }
+        let workspace = home.appendingPathComponent("ws")
+        let linux = LinuxVMBackend(userHome: home)
+        let mac = MacOSDesktopVMBackend(userHome: home, installer: MockMacOSInstaller(), identifiers: MockMacIdentifiers())
+        linux.setLocations(home: home, workspace: workspace)
+        mac.setLocations(home: home, workspace: workspace)
+        let encoder = JSONEncoder()
+        encoder.keyEncodingStrategy = .convertToSnakeCase
+        func clone(_ task: String, _ kind: VMBackendKind) throws -> URL {
+            let directory = try VMPathPolicy.ephemeralDirectory(home: home, taskId: task)
+            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+            try encoder.encode(VMInstance(id: "eph-\(task)", kind: kind, power: .stopped, resources: .ephemeralDefault, ephemeral: true, taskId: task))
+                .write(to: directory.appendingPathComponent("config.json"))
+            return directory
+        }
+        let macs = try clone("sample", .macOSDesktop), linuxs = try clone("other", .linux)
+        for (backend, task, directory) in [(linux as any HeronVMBackend, "sample", macs), (mac, "other", linuxs)] {
+            do {
+                try await backend.teardownEphemeral(taskId: task)
+                XCTFail("tore down a task it does not have")
+            } catch {
+                XCTAssertTrue(error.localizedDescription.contains("another kind of VM"), error.localizedDescription)
+            }
+            XCTAssertTrue(FileManager.default.fileExists(atPath: directory.appendingPathComponent("config.json").path))
+        }
+        try await linux.teardownEphemeral(taskId: "other")
+        try await mac.teardownEphemeral(taskId: "sample")
+        XCTAssertFalse(FileManager.default.fileExists(atPath: macs.path))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: linuxs.path))
     }
 
     func testAVMLeftRunningIsListedAsStopped() async throws {

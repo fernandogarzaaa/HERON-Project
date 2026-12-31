@@ -195,6 +195,8 @@ public protocol CoreClientProtocol: Sendable {
     /// `conversations_expire_after_days`: 0, 7, 30 or 90. The core refuses any other value.
     func setAutomaticMemory(_ on: Bool) async throws
     func setKeepWorking(_ on: Bool) async throws                             // POST /api/settings
+    /// `workspace`, a full path. The core works in it from its next start.
+    func setWorkspace(_ path: String) async throws                           // POST /api/settings
     func setConversationsExpireAfterDays(_ days: Int) async throws           // POST /api/settings
     func setCLIModel(_ model: String) async throws                           // POST /api/settings
     /// Saves an API-key endpoint: `base_url`, `model`, and `api_key` when one is given (write-only; the core keeps it in

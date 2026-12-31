@@ -32,7 +32,7 @@ struct ChatView: View {
                     Picker("Project", selection: Binding(get: { chat.projectID }, set: { id in Task { await chat.selectProject(id) } })) {
                         Text("No project").tag(nil as Int?)
                         ForEach(model.intelligence.projects) { Text($0.name + ($0.archived ? " · Archived" : "")).tag(Optional($0.id)) }
-                    }.disabled(chat.isRunning || !chat.messages.isEmpty)
+                    }.disabled(chat.isRunning || !chat.messages.isEmpty || chat.isChangingProject)
                     Button("Projects…") { showsProjects = true }
                     if !model.copies.copies.isEmpty { Button("Copies (\(model.copies.copies.count))") { showsCopies = true } }
                     // Each bot of a team has its own choice.
@@ -516,7 +516,7 @@ private struct MessageRow: View {
                     if message.finished, !message.sources.isEmpty {
                         SourceList(sources: message.sources, session: model.chat.currentSessionID, client: model.chat.client)
                     }
-                    if let error = message.error { ErrorCardView(card: error, model: model) }
+                    if let error = message.error { ErrorCardView(card: error, reply: message.id, model: model) }
                     if let session = secondOpinionSession {
                         HStack(spacing: Spacing.s3) {
                             Button("Second opinion") { Task { await model.opinions.ask(about: session) } }
@@ -614,6 +614,8 @@ private struct StepRow: View {
 /// An error under a reply: a `dangerSoft` card with a title, text and actions.
 struct ErrorCardView: View {
     let card: ChatErrorCard
+    /// The reply it stands under. Nil on the composer.
+    var reply: ChatMessage.ID?
     @Bindable var model: AppModel
     @Environment(\.heronTheme) private var theme
     @Environment(\.openSettings) private var openSettings
@@ -638,14 +640,12 @@ struct ErrorCardView: View {
             Button("Copy command") { NSPasteboard.general.clearContents(); NSPasteboard.general.setString(c, forType: .string) }
                 .buttonStyle(HButtonStyle(.secondary))
         case .tryAgain:
-            Button("Try again") { Task { await model.chat.retry() } }
-                .buttonStyle(HButtonStyle(.secondary))
+            Button("Try again") { Task { if let reply { await model.chat.retry(under: reply) } else { await model.chat.retry() } } }
+                .buttonStyle(HButtonStyle(.secondary)).disabled(reply != nil && model.chat.isRunning)
         case .continueUntested(let provider, let version):
             Button("Continue with \(version)") {
-                Task {
-                    if let p = model.settings.providers.first(where: { $0.displayName == provider || $0.id == provider }) { await model.settings.acceptVersion(p) }
-                }
-            }.buttonStyle(HButtonStyle(.primary))
+                Task { await model.continueUntested(provider: provider, version: version, reply: reply) }
+            }.buttonStyle(HButtonStyle(.primary)).disabled(reply != nil && model.chat.isRunning)
         case .modelSettings:
             Button("Model settings") { model.openSettings(.model); openSettings() }.buttonStyle(HButtonStyle(.secondary))
         case .stopReply:

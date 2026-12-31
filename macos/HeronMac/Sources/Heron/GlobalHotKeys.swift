@@ -18,7 +18,7 @@ enum GlobalHotKeys {
         remove(id)
         if handler == nil {
             var spec = EventTypeSpec(eventClass: OSType(kEventClassKeyboard), eventKind: UInt32(kEventHotKeyPressed))
-            InstallEventHandler(GetApplicationEventTarget(), hotKeyPressed, 1, &spec, nil, &handler)
+            guard InstallEventHandler(GetApplicationEventTarget(), hotKeyPressed, 1, &spec, nil, &handler) == noErr else { return false }
         }
         var ref: EventHotKeyRef?
         let status = RegisterEventHotKey(UInt32(key), UInt32(modifiers), EventHotKeyID(signature: signature, id: id.rawValue),

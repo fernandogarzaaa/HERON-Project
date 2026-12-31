@@ -41,7 +41,7 @@ struct RootContent: View {
     var body: some View {
         Group {
             if !model.hasBootstrapped {
-                StartingView(avatarStyle: model.preferences.avatarStyle)
+                StartingView(avatarStyle: model.preferences.avatarStyle, status: model.coreStatus, restart: { model.restartCore?() })
             } else if model.showsSetup {
                 FirstRunView(model: model).frame(minWidth: WindowMinimum.firstRun.width, minHeight: WindowMinimum.firstRun.height)
             } else {
@@ -56,14 +56,26 @@ struct RootContent: View {
 /// "Starting Heron…": nothing for the first 2 seconds, then the thinking avatar.
 struct StartingView: View {
     let avatarStyle: AvatarStyle
+    var status: CoreStatus = .starting
+    var restart: (() -> Void)?
     @Environment(\.heronTheme) private var theme
     @State private var visible = false
+
+    /// The core has taken long enough that it is probably updating what it keeps.
+    var offersRestart: Bool { status == .upgrading && restart != nil }
+    var line: String { status == .upgrading ? "This can take a while after an update." : "This usually takes a second or two." }
 
     var body: some View {
         VStack(spacing: Spacing.s3) {
             AvatarView(style: avatarStyle, state: .thinking, size: 56)
             Text("Starting Heron…").font(HeronFont.title3).foregroundStyle(theme.ink)
-            Text("This usually takes a second or two.").foregroundStyle(theme.ink2)
+            Text(line).foregroundStyle(theme.ink2)
+            if offersRestart {
+                HStack(spacing: Spacing.s2) {
+                    Button("Restart") { restart?() }.buttonStyle(HButtonStyle(.secondary))
+                    Button("Quit") { NSApp.terminate(nil) }.buttonStyle(HButtonStyle(.secondary))
+                }
+            }
         }
         .opacity(visible ? 1 : 0)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -283,13 +295,24 @@ struct MainView: View {
 
     private var riskNoticeSheet: some View {
         Group {
-            if let notice = model.firstRun.notice {
-                RiskNoticeScreen(notice: notice, sandboxOn: model.state?.sandboxOn ?? true, noticeUpdated: model.firstRun.noticeUpdated,
+            switch model.firstRun.noticeState {
+            case .ready(let notice):
+                RiskNoticeScreen(notice: notice, sandboxOn: model.state?.sandboxOn ?? true, noticeUpdated: model.firstRun.noticeUpdated, problem: model.firstRun.error,
                                  accepted: Bindable(model.firstRun).accepted, style: .sheet, avatarStyle: model.preferences.avatarStyle,
                                  onAccept: { Task { await model.acceptUpdatedRiskNotice() } },
                                  onQuit: { NSApp.terminate(nil) })
-            } else {
+            case .loading:
                 StartingView(avatarStyle: model.preferences.avatarStyle)
+            case .failed(let reason):
+                VStack(spacing: Spacing.s3) {
+                    Text("Heron couldn't load the risk notice").font(HeronFont.title3).foregroundStyle(theme.ink)
+                    Text(reason).foregroundStyle(theme.ink2).fixedSize(horizontal: false, vertical: true)
+                    HStack {
+                        Button("Quit Heron") { NSApp.terminate(nil) }.buttonStyle(HButtonStyle(.secondary))
+                        Button("Try again") { Task { await model.firstRun.load() } }.buttonStyle(HButtonStyle(.primary)).keyboardShortcut(.defaultAction)
+                    }
+                }
+                .padding(Spacing.s8).frame(maxWidth: .infinity, maxHeight: .infinity)
             }
         }
         .frame(width: 760, height: 700)
@@ -420,7 +443,7 @@ struct SidebarView: View {
             Section { ForEach(Destination.everyday) { destinationRow($0) } }
             Section { ForEach(Destination.behindTheScenes) { destinationRow($0) } } header: { SectionLabel("\(model.agentName)'s work") }
             PinnedArtifacts(model: model)
-            if !model.chat.conversations.isEmpty || model.chat.showsArchived {
+            if model.chat.showsConversations {
                 Section {
                     ForEach(model.chat.sidebarConversations) { s in conversationRow(s) }
                     Button { Task { await model.chat.toggleArchived() } } label: {
@@ -457,7 +480,7 @@ struct SidebarView: View {
             // Talk and hands-free sessions are outside content. They sit apart so they never read as the owner's own work.
             if !model.chat.heardAtDesk.isEmpty {
                 Section {
-                    ForEach(model.chat.heardAtDesk.prefix(8)) { s in conversationRow(s) }
+                    ForEach(model.chat.sidebarDeskConversations) { s in conversationRow(s) }
                 } header: { SectionLabel(Self.heardAtDeskTitle) }
             }
         }

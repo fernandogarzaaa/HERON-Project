@@ -938,6 +938,7 @@ public final class CoreClient: CoreClientProtocol, Sendable {
         return try CoreWire.toolchain(try await send("POST", "/toolchain/trust", body: body))
     }
 
+    public func setWorkspace(_ path: String) async throws { try await send("POST", "/settings", body: ["workspace": path]) }
     public func setWorkFolders(_ folders: [String]) async throws { try await send("POST", "/settings", body: ["work_folders": folders]) }
     public func setAskOutsideSandbox(_ on: Bool) async throws { try await send("POST", "/settings", body: ["ask_outside_sandbox": on]) }
     public func setSandbox(egress: String, hosts: [String], denyPorts: [Int], maxRepeats: Int) async throws {

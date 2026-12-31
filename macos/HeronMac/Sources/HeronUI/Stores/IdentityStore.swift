@@ -101,6 +101,8 @@ public final class IdentityStore {
         trustVerifiedVoice = false
         session = nil
         step = .idle
+        attempt += 1
+        isScoring = false
         timeline.clear()
         voices.clear()
     }
@@ -150,15 +152,27 @@ public final class IdentityStore {
 
     // MARK: Enrollment
 
+    /// The sentence just read is being scored.
+    public private(set) var isScoring = false
+    /// Counts enrollments started and left, so a slow answer only counts for its own.
+    @ObservationIgnored private var attempt = 0
+
     /// Starts (or restarts) enrollment: the face first.
     public func beginEnrollment() {
         guard scorer != nil else { step = .failed(unavailable ?? "Identity isn't available."); return }
+        guard step != .saving else { return }
+        attempt += 1
+        isScoring = false
         session = EnrollmentSession(startedMs: clock())
         step = .face(collected: 0)
         error = nil
     }
 
+    /// Not once it is being saved: the templates are on their way to the core.
     public func cancelEnrollment() {
+        guard step != .saving else { return }
+        attempt += 1
+        isScoring = false
         session = nil
         step = .idle
     }
@@ -170,9 +184,13 @@ public final class IdentityStore {
 
     /// The owner finished reading the sentence on screen: its audio, from when it was shown, is scored.
     public func finishSentence() async {
-        guard case .sentence(let index, _) = step, let scorer else { return }
+        guard case .sentence(let index, _) = step, let scorer, !isScoring else { return }
+        let mine = attempt
+        isScoring = true
         let audio = voices.slice(startMs: sentenceStartMs, endMs: clock())
         let embedding = await Task.detached { try? scorer.voiceEmbedding(samples: audio) }.value
+        guard mine == attempt else { return }
+        isScoring = false
         guard let embedding else {
             step = .failed("Heron didn't hear enough of that sentence. Try again, a little louder.")
             return
@@ -191,12 +209,16 @@ public final class IdentityStore {
             return
         }
         step = .saving
+        let mine = attempt
         do {
             _ = try await client.enroll(face: templates.face, voice: templates.voice, pins: scorer.pins)
-            self.session = nil
-            step = .idle
+            if mine == attempt {
+                self.session = nil
+                step = .idle
+            }
             await load()
         } catch {
+            guard mine == attempt else { return }
             step = .failed(describe(error))
         }
     }

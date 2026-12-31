@@ -35,6 +35,21 @@ struct SpendingDraft: Equatable {
         }
     }
 
+    /// The boxes once Heron has `saved` instead of `shown`. A box the owner changed after `sent` went out keeps what they typed.
+    func following(_ saved: SpendingDraft, from shown: SpendingDraft, sent: SpendingDraft?) -> SpendingDraft {
+        func box(_ typed: String, _ old: String?, _ out: String?, _ new: String) -> String { typed == old || typed == out ? new : typed }
+        var next = saved
+        next.day = box(day, shown.day, sent?.day, saved.day)
+        next.month = box(month, shown.month, sent?.month, saved.month)
+        for (id, new) in saved.bots { next.bots[id] = bots[id].map { box($0, shown.bots[id], sent?.bots[id], new) } ?? new }
+        for (model, new) in saved.prices {
+            guard let typed = prices[model] else { continue }
+            next.prices[model] = Price(input: box(typed.input, shown.prices[model]?.input, sent?.prices[model]?.input, new.input),
+                                       output: box(typed.output, shown.prices[model]?.output, sent?.prices[model]?.output, new.output))
+        }
+        return next
+    }
+
     func change() throws -> SpendingChange {
         var change = SpendingChange(day: try Self.amount(day), month: try Self.amount(month))
         for (id, text) in bots { change.bots.updateValue(try Self.amount(text), forKey: id) }

@@ -97,6 +97,29 @@ final class CallsStoreTests: XCTestCase {
         let requests = await sent.all
         XCTAssertEqual(requests, [.setupCommand, .checkServer, .calls, .server(address: "https://calls.example.com", key: "k"), .checkServer, .calls])
     }
+
+    func test_aServerThatDoesNotAnswerIsNotConnected() async {
+        let client = makeClient()
+        let ready = Sent()
+        client.interceptCalls { request in
+            switch request {
+            case .calls: return Data(#"{"server":{"address":"http://localhost:8000","has_key":true},"calls":[]}"#.utf8)
+            case .checkServer:
+                let first = await ready.all.isEmpty
+                await ready.add(request)
+                return Data(#"{"ready":\#(first),"note":"Is it running?","server":{"address":"http://localhost:8000","has_key":true}}"#.utf8)
+            default: return nil
+            }
+        }
+        let store = CallsStore(client: client)
+        await store.load()
+        XCTAssertEqual(store.serverLine, "Set up at http://localhost:8000. Press Connect to check that it answers.")
+        await store.connect()
+        XCTAssertEqual(store.serverLine, "Connected to http://localhost:8000. It answers.")
+        await store.connect()
+        XCTAssertFalse(store.serverLine.contains("Connected"))
+        XCTAssertEqual(store.serverError, "Is it running?")
+    }
 }
 
 private actor Sent {

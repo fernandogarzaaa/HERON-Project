@@ -9,6 +9,8 @@ import HeronCore
 public final class AgentsStore {
     public let client: any CoreClientProtocol
     public private(set) var agents: [NamedAgent] = []
+    /// The open editor is being saved: it stays as it is until that is done.
+    public private(set) var isSaving = false
     public private(set) var loadState: LoadState = .idle
     /// The agents that are talking or listening now.
     public private(set) var voices: [String: AgentVoiceState] = [:]
@@ -145,7 +147,7 @@ public final class AgentsStore {
 
     /// Opens the editor. Heron is edited in Settings, so this does nothing for the default agent.
     public func beginEdit(_ agent: NamedAgent, desktop: PermissionMode) {
-        guard !agent.isDefault else { return }
+        guard !agent.isDefault, !isSaving else { return }
         editingID = agent.id
         draftInstructions = agent.instructions
         draftCeiling = agent.modeCeiling.clamped(to: desktop)
@@ -203,6 +205,7 @@ public final class AgentsStore {
     }
 
     public func cancelEdit() {
+        guard !isSaving else { return }
         editingID = nil
         editorStarter = nil
         saveError = nil
@@ -210,7 +213,7 @@ public final class AgentsStore {
 
     /// Saves the open editor. `draftCeiling` is clamped to `desktop` before it is sent.
     public func saveEdit(desktop: PermissionMode) async {
-        guard let id = editingID, id != NamedAgent.defaultID else { return }
+        guard !isSaving, let id = editingID, id != NamedAgent.defaultID else { return }
         let ceiling = draftCeiling.clamped(to: desktop)
         draftCeiling = ceiling
         guard VoiceCatalog.isAllowed(draftVoice) else {
@@ -224,6 +227,8 @@ public final class AgentsStore {
             saveError = "Name a model or choose Same as \(mainName)."
             return
         }
+        isSaving = true
+        defer { isSaving = false }
         do {
             _ = try await client.editAgent(id: id, instructions: draftInstructions, ceiling: ceiling, voice: draftVoice, model: model, account: draftAccount, identity: draftIdentity)
             // After the account: which harness fits depends on it. The editor stays open and shows why it could not.

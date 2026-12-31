@@ -84,4 +84,19 @@ final class SpendingTests: XCTestCase {
         XCTAssertEqual(store.spendingError, "Enter both prices for my-own-model, or neither.")
         XCTAssertEqual(store.usage?.spending, before)
     }
+
+    func test_anAmountTypedDuringASaveStays() throws {
+        let shown = { var d = SpendingDraft(Spending(today: 0, month: 0)); d.month = "20"; d.bots = ["heron": "", "gone": "3"]; return d }()
+        var sent = shown
+        sent.month = "15,00"
+        var typed = sent
+        typed.day = "2"
+        var saved = shown
+        saved.month = "15"
+        saved.bots = ["heron": "", "new": "4"]
+        let next = typed.following(saved, from: shown, sent: sent)
+        XCTAssertEqual(next.day, "2", "typed after Save was pressed")
+        XCTAssertEqual(next.month, "15", "saved, and shown the way Heron has it")
+        XCTAssertEqual(next.bots, ["heron": "", "new": "4"], "a bot that is gone has no box any more")
+    }
 }

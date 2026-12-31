@@ -161,4 +161,20 @@ final class LakeViewTests: XCTestCase {
         }
         XCTAssertEqual(Set(pictures).count, 4, "each sky looks different")
     }
+
+    func test_aTaskThatCouldNotBeFinishedSaysWhy() async throws {
+        let client = PreviewCoreClient(endpoint: CoreEndpoint(port: 1, token: "t", backgroundOwner: true, version: "test"), now: now)
+        let model = AppModel(client: client, preferences: DisplayPreferences(defaults: TestDefaults.make()), userFirstName: "Sam")
+        await model.today.load()
+        let due = try XCTUnwrap(model.today.summary?.dueTasks.first)
+        client.failWrites(with: .failed("disk full"))
+        let finished = await model.finishDueTask(due.id)
+        XCTAssertFalse(finished)
+        XCTAssertEqual(model.dueProblem?.task, due.id)
+        XCTAssertEqual(model.dueProblem?.text.contains("disk full"), true)
+        client.failWrites(with: nil)
+        let again = await model.finishDueTask(due.id)
+        XCTAssertTrue(again)
+        XCTAssertNil(model.dueProblem)
+    }
 }

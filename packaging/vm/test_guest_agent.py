@@ -1,11 +1,15 @@
 """python3 -m unittest discover -s packaging/vm"""
 
+import base64
 import importlib.util
 import json
+import os
 import pathlib
 import socket
+import tempfile
 import time
 import unittest
+from unittest import mock
 
 spec = importlib.util.spec_from_file_location("guest_agent", pathlib.Path(__file__).with_name("guest-agent.py"))
 agent = importlib.util.module_from_spec(spec)
@@ -55,6 +59,57 @@ class Exec(unittest.TestCase):
         self.assertTrue(out.startswith("first\n") and out.endswith("last\n"))
         self.assertIn("bytes left out", out)
         self.assertLess(size, agent.MAX_FRAME)
+
+
+class Gui(unittest.TestCase):
+    """With stand-ins for the guest's screenshot and pointer tools."""
+
+    def setUp(self):
+        self.tools = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tools.cleanup)
+        patch = mock.patch.dict(os.environ, {"PATH": f"{self.tools.name}:/usr/bin:/bin", "DISPLAY": ":0"})
+        patch.start()
+        self.addCleanup(patch.stop)
+
+    def tool(self, name, script):
+        path = pathlib.Path(self.tools.name, name)
+        path.write_text("#!/bin/sh\n" + script)
+        path.chmod(0o755)
+
+    def act(self, action, **more):
+        lines = Lines()
+        agent.run_gui(lines, {"id": "a", "action": action, **more})
+        gui, last = [json.loads(line) for line in lines.data.splitlines()]
+        self.assertEqual((gui["stream"], last["stream"]), ("gui", "exit"))
+        self.assertEqual(gui["ok"], last["code"] == 0)
+        self.assertLess(len(lines.data), agent.MAX_FRAME)
+        return gui
+
+    def test_a_failed_screenshot_is_not_answered_with_the_last_one(self):
+        self.tool("scrot", 'printf first > "$2"\n')
+        self.assertEqual(base64.b64decode(self.act("screenshot")["png_base64"]), b"first")
+        self.tool("scrot", "exit 2\n")
+        failed = self.act("screenshot")
+        self.assertFalse(failed["ok"])
+        self.assertNotIn("png_base64", failed)
+        self.tool("scrot", "exit 0\n")
+        self.assertFalse(self.act("screenshot")["ok"], "it says it worked and leaves no picture")
+
+    def test_a_screenshot_is_whole_or_refused(self):
+        self.tool("scrot", 'head -c 2000000 /dev/zero > "$2"\n')
+        self.assertEqual(len(base64.b64decode(self.act("screenshot")["png_base64"])), 2_000_000)
+        self.tool("scrot", 'head -c 7000000 /dev/zero > "$2"\n')
+        self.assertIn("too large", self.act("screenshot")["error"])
+
+    def test_an_action_that_failed_says_so(self):
+        actions = [("click", {"x": 1, "y": 2}), ("double_click", {"x": 1, "y": 2}), ("type_text", {"text": "a"}),
+                   ("key_press", {"key": "Return"}), ("scroll", {"dy": 3})]
+        self.tool("xdotool", "exit 0\n")
+        for action, more in actions:
+            self.assertTrue(self.act(action, **more)["ok"], action)
+        self.tool("xdotool", "echo no such window >&2\nexit 1\n")
+        for action, more in actions:
+            self.assertIn("no such window", self.act(action, **more).get("error", ""), action)
 
 
 class Reconnect(unittest.TestCase):

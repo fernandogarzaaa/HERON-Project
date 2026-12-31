@@ -1421,6 +1421,18 @@ final class ScreenStoreTests: XCTestCase {
         XCTAssertEqual(store.step, .model)
     }
 
+    func testARiskNoticeThatDidNotLoadSaysSoAndLoadsOnTheNextTry() async throws {
+        let client = try await makeClient(accepted: false)
+        let store = FirstRunStore(client: client)
+        XCTAssertEqual(store.noticeState, .loading)
+        client.failStateReads(with: .failed("The connection was lost."))
+        await store.load()
+        XCTAssertEqual(store.noticeState, .failed("The connection was lost."))
+        client.failStateReads(with: nil)
+        await store.load()
+        XCTAssertEqual(store.noticeState, .ready(try XCTUnwrap(store.notice)))
+    }
+
     func testFirstRunHandlesAChangedRiskRegister() async throws {
         let client = try await makeClient(accepted: false)
         let store = FirstRunStore(client: client)
@@ -1622,6 +1634,159 @@ final class ScreenStoreTests: XCTestCase {
         XCTAssertEqual(TextSizeChoice.allCases.map(\.scale), TextSizeChoice.allCases.map(\.scale).sorted())
         XCTAssertEqual(TextSizeChoice.m.scale, 1)
     }
+
+    func testReturnPressedTwiceAddsATaskOnce() async throws {
+        let client = try await makeClient()
+        let store = TasksStore(client: client, now: { self.now })
+        await store.load()
+        let gate = Gate()
+        client.beforeCalls { if $0 == "addTask Call Sam" { await gate.wait() } }
+        store.newTitle = "Call Sam"
+        let first = Task { await store.add() }
+        await gate.reached()
+        let second = Task { await store.add() }
+        for _ in 0..<20 { await Task.yield() }
+        await gate.open()
+        await first.value
+        await second.value
+        XCTAssertEqual(store.tasks.filter { $0.title == "Call Sam" }.count, 1)
+        store.newTitle = "Call Sam"
+        await store.add()
+        XCTAssertEqual(store.tasks.filter { $0.title == "Call Sam" }.count, 2, "asked for again later, it is a second task")
+    }
+
+    func testAnInboxThatWasNotReadIsNotEmpty() async throws {
+        let client = PreviewCoreClient()
+        let approvals = ApprovalsStore(client: client)
+        await approvals.load()
+        for item in approvals.parked { await approvals.answerParked(item, .dismiss) }
+        let store = InboxStore(client: client, approvals: approvals)
+        client.beforeCalls { if $0 == "inbox" { throw CoreError.failed("offline") } }
+        await store.load()
+        XCTAssertEqual(store.loadState.failureText, "offline")
+        XCTAssertTrue(store.isEmpty)
+        XCTAssertFalse(store.hasNothing)
+    }
+
+    func testTheLogIsOnlyIntactOnceItWasRead() async throws {
+        let client = PreviewCoreClient()
+        let store = ActivityStore(client: client)
+        XCTAssertNil(store.logIntact)
+        client.beforeCalls { if $0 == "audit" { throw CoreError.failed("offline") } }
+        await store.load()
+        XCTAssertNil(store.logIntact)
+        client.beforeCalls(nil)
+        await store.load()
+        XCTAssertEqual(store.logIntact, true)
+        client.beforeCalls { if $0 == "audit" { throw CoreError.failed("offline") } }
+        await store.load()
+        XCTAssertNil(store.logIntact, "the last answer says nothing about the log now")
+    }
+
+    func testAnUndoConflictBelongsToItsRun() async throws {
+        let client = try await makeClient()
+        client.addRun(RunSummary(id: "turn:other", sessionID: "s2", title: "Receipts", origin: "user", status: "done", started: now, ended: now,
+                                 files: [RunChange(tool: "write_file", summary: "receipts.md")], memories: [], schedules: [], shell: []))
+        let store = RunsStore(client: client)
+        await store.load()
+        let ids = store.runs.map(\.id)
+        let (a, b) = (try XCTUnwrap(ids.first), try XCTUnwrap(ids.dropFirst().first))
+        client.setUndoResult(RunUndoResult(undone: [], conflict: "notes.md changed since", confirm: "yes-a"), for: a)
+        store.selectedID = a
+        await store.undo(restoreAnyway: false)
+        XCTAssertEqual(store.undoConfirm, "yes-a")
+        store.selectedID = b
+        XCTAssertNil(store.undoConfirm)
+        XCTAssertNil(store.undoMessage)
+        // An answer that comes after the owner chose another run stays with its own run.
+        store.selectedID = a
+        let gate = Gate()
+        client.beforeCalls { if $0.hasPrefix("undoRunFiles \(a)") { await gate.wait() } }
+        let slow = Task { await store.undo(restoreAnyway: false) }
+        await gate.reached()
+        store.selectedID = b
+        await gate.open()
+        await slow.value
+        XCTAssertNil(store.undoConfirm)
+        XCTAssertNil(store.undoMessage)
+        store.selectedID = a
+        XCTAssertEqual(store.undoMessage, "notes.md changed since")
+    }
+
+    func testUsageShowsWhenAnotherPartOfSettingsFails() async throws {
+        let client = PreviewCoreClient()
+        client.beforeCalls { if $0 == "providers" { throw CoreError.failed("no providers") } }
+        let store = SettingsStore(client: client)
+        await store.load()
+        XCTAssertNotNil(store.usage)
+        XCTAssertNotNil(store.settings)
+        XCTAssertEqual(store.loadState.failureText, "no providers")
+        client.beforeCalls(nil)
+        await store.load()
+        XCTAssertEqual(store.loadState, .loaded)
+        XCTAssertFalse(store.providers.isEmpty)
+    }
+
+    func testALongStartSaysSoAndOffersARestart() {
+        let usual = StartingView(avatarStyle: .monogram)
+        XCTAssertFalse(usual.offersRestart)
+        let long = StartingView(avatarStyle: .monogram, status: .upgrading, restart: {})
+        XCTAssertTrue(long.offersRestart)
+        XCTAssertNotEqual(long.line, usual.line)
+    }
+
+    func testAMailboxThatWasNotReadKeepsItsMail() async throws {
+        let client = try await makeClient()
+        let mail = FakeMail(result: .success([sampleMail("<a@x>"), sampleMail("<b@x>")]))
+        let store = await mailStore(client, mail: mail)
+        _ = await store.connectLocalMail()
+        XCTAssertEqual(store.localMailSkipped, 0)
+        let sent = client.sourceRequests.count
+        // The second mailbox can't be read, so its message is missing from the answer.
+        mail.result = .success([sampleMail("<a@x>")])
+        mail.skipped = 1
+        await store.refreshLocalMailIfConnected()
+        XCTAssertEqual(client.sourceRequests.count, sent, "sending it would drop the other mailbox")
+        XCTAssertEqual(store.localMailSkipped, 1)
+        let refreshed = await store.connectLocalMail()
+        XCTAssertFalse(refreshed)
+        XCTAssertEqual(client.sourceRequests.count, sent)
+        XCTAssertNotNil(store.sourceErrors["mail_local"])
+        let accepted = await store.connectLocalMail(evenIfPartial: true)
+        XCTAssertTrue(accepted, "the owner may go on without that mailbox")
+        XCTAssertEqual(client.sourceRequests.last, .localMail(messages: [sampleMail("<a@x>")]))
+        mail.skipped = 0
+        await store.refreshLocalMailIfConnected()
+        XCTAssertEqual(store.localMailSkipped, 0)
+    }
+
+    func testContinueWithAnUntestedVersionReadsTheProvidersFirst() async throws {
+        let client = try await makeClient()
+        let model = AppModel(client: client, preferences: DisplayPreferences(defaults: TestDefaults.make()), userFirstName: "Sam")
+        XCTAssertTrue(model.settings.providers.isEmpty, "Settings was never opened")
+        let listed = try await client.providers()
+        let untested = try XCTUnwrap(listed.first { $0.rowState == .untested })
+        await model.continueUntested(provider: untested.displayName, version: "0.0.1")
+        var now = try await client.providers()
+        XCTAssertEqual(now.first { $0.id == untested.id }?.versionAccepted, false, "only the version on the card is accepted")
+        XCTAssertNotNil(model.actionError)
+        await model.continueUntested(provider: "Nobody", version: "1")
+        XCTAssertNotNil(model.actionError)
+        await model.continueUntested(provider: untested.displayName, version: try XCTUnwrap(untested.version))
+        now = try await client.providers()
+        XCTAssertEqual(now.first { $0.id == untested.id }?.versionAccepted, true)
+        XCTAssertNil(model.actionError)
+    }
+
+    func testTheMenuPanelSaysTheMicrophoneIsOn() async throws {
+        let client = try await makeClient()
+        let model = AppModel(client: client, preferences: DisplayPreferences(defaults: TestDefaults.make()), userFirstName: "Sam", capture: FakeTalkCapture())
+        XCTAssertFalse(MenuBarWords.header(model).contains("Microphone on"))
+        await model.voice.toggle()
+        XCTAssertTrue(model.voice.microphoneIsOn)
+        XCTAssertTrue(MenuBarWords.header(model).contains("Microphone on"))
+        await model.voice.toggle()
+    }
 }
 
 
@@ -1630,6 +1795,7 @@ final class FakeMail: LocalMailAccess, @unchecked Sendable {
     var result: Result<[LocalMailMessage], MailAccessError>
     var running = true
     var cancelled = false
+    var skipped = 0
     let delay: Duration?
     private let lock = NSLock()
     private var count = 0
@@ -1638,6 +1804,7 @@ final class FakeMail: LocalMailAccess, @unchecked Sendable {
     init(result: Result<[LocalMailMessage], MailAccessError>, delay: Duration? = nil) { self.result = result; self.delay = delay }
 
     func isMailRunning() -> Bool { running }
+    func recent() async throws -> LocalMailRead { LocalMailRead(messages: try await messages(), skipped: skipped) }
     func messages() async throws -> [LocalMailMessage] {
         lock.withLock { count += 1 }
         if let delay { try await Task.sleep(for: delay) }

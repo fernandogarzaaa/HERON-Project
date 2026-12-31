@@ -278,6 +278,7 @@ struct AgentsView: View {
                 Button("Cancel") { store.cancelEdit() }.buttonStyle(HButtonStyle(.secondary))
             }
         }
+        .disabled(store.isSaving)
         .task(id: store.editingID) { if let id = store.editingID { await store.work.load(.agent(id)) } }
         .task(id: store.draftAccount) { offeredModels = await model.teams.models(for: store.draftAccount) }
         .onChange(of: desktop) { _, mode in store.draftCeiling = store.draftCeiling.clamped(to: mode) }
@@ -322,7 +323,7 @@ struct AgentsView: View {
                     .help("Who leads \(agent.name)'s work, and when it counts as done")
             } else {
                 VStack(alignment: .trailing, spacing: Spacing.s2) {
-                    Button("Edit") { store.beginEdit(agent, desktop: desktop) }.buttonStyle(HButtonStyle(.secondary))
+                    Button("Edit") { store.beginEdit(agent, desktop: desktop) }.buttonStyle(HButtonStyle(.secondary)).disabled(store.isSaving)
                     Button("Share…") { Task { await share(agent) } }.buttonStyle(HButtonStyle(.secondary)).disabled(model.jobs.isBusy)
                     Button("Archive") { pendingArchive = agent }.buttonStyle(HButtonStyle(.secondary))
                 }

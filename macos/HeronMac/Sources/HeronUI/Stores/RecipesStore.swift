@@ -49,14 +49,22 @@ public final class RecipesStore {
 
     public func refreshPreview() async {
         guard let source else { return }
-        await work { preview = try await client.previewRecipe(source, values: trimmedValues) }
+        await work {
+            let answer = try await client.previewRecipe(source, values: trimmedValues)
+            if self.source == source { preview = answer }
+        }
     }
 
     public func runDry() async {
         guard let source else { return }
         await refreshPreview()
         guard canDryRun else { return }
-        await work { dryRun = try await client.dryRunRecipe(source, values: trimmedValues) }
+        let tried = trimmedValues
+        await work {
+            let answer = try await client.dryRunRecipe(source, values: tried)
+            // A dry run of values that were changed meanwhile says nothing about the ones on screen.
+            if self.source == source, trimmedValues == tried { dryRun = answer }
+        }
     }
 
     public func importRecipe() async {

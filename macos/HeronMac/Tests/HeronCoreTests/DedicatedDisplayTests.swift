@@ -37,7 +37,7 @@ final class DedicatedDisplayTests: XCTestCase {
         let id = book.current!.permit.id
         let refused = await bridge.handle(DriverRequest(id: "r", permit: id, action: .observe(app: "com.apple.reminders")))
         XCTAssertEqual(refused.error, .appNotInPermit, "Reminders isn't on the allow list, so it's not in the permit")
-        let o = await bridge.handle(DriverRequest(id: "o", permit: id, action: .observe(app: Fixture.notes)))
+        let o = await bridge.handle(DriverRequest(id: "o", permit: id, action: .openApp(Fixture.notes)))
         XCTAssertTrue(o.ok)
         let moves = desktop.calls.compactMap { call -> String? in if case let .moveWindow(b, _) = call { return b }; return nil }
         XCTAssertEqual(moves, [Fixture.notes], "only the permitted window moved")
@@ -86,7 +86,7 @@ final class DedicatedDisplayTests: XCTestCase {
         let (bridge, book) = makeBridge(desktop, presenter: presenter, overlay: overlay)
         _ = await bridge.handle(DriverRequest(id: "s", permit: nil, action: .start(goal: "g", apps: [Fixture.notes], allowTyping: true, maxSteps: 60, minutes: 20, tainted: false)))
         let id = book.current!.permit.id
-        _ = await bridge.handle(DriverRequest(id: "o", permit: id, action: .observe(app: Fixture.notes)))
+        _ = await bridge.handle(DriverRequest(id: "o", permit: id, action: .openApp(Fixture.notes)))
         let a = await bridge.handle(DriverRequest(id: "a", permit: id, action: .act(DriverAct(kind: .click, element: 5))))
         XCTAssertTrue(a.ok, "\(String(describing: a.error))")
         XCTAssertTrue(presenter.pauses.isEmpty)
@@ -108,9 +108,43 @@ final class DedicatedDisplayTests: XCTestCase {
         let view = RecordingGhostView()
         let desktop = FakeDesktop(Fixture.notesTree())
         let composite = CompositeOverlay([GhostCursorOverlay(view: view, primaryHeight: { 1000 }), DedicatedDisplayOverlay(desktop: desktop, policy: second)])
-        XCTAssertTrue(composite.didFirstObserve(bundleID: Fixture.notes, windowFrame: CGRect(x: 0, y: 0, width: 100, height: 100)))
+        XCTAssertTrue(composite.place(bundleID: Fixture.notes, windowFrame: CGRect(x: 0, y: 0, width: 100, height: 100)))
         XCTAssertEqual(composite.refusal(forWindow: CGRect(x: 0, y: 0, width: 100, height: 100), bundleID: Fixture.notes), .windowOutsideDisplay)
         await composite.willAct(on: CGRect(x: 1500, y: 10, width: 10, height: 10), bundleID: Fixture.notes)
         XCTAssertEqual(view.glides.count, 1)
+    }
+
+    func test_observationNeverMovesWindow() async {
+        let desktop = FakeDesktop(Fixture.notesTree())
+        let presenter = FakePresenter()
+        presenter.pauseAnswer = .resume
+        let overlay = DedicatedDisplayOverlay(desktop: desktop, policy: second)
+        let (bridge, book) = makeBridge(desktop, presenter: presenter, overlay: overlay)
+        _ = await bridge.handle(DriverRequest(id: "s", permit: nil, action: .start(goal: "g", apps: [Fixture.notes], allowTyping: true, maxSteps: 60, minutes: 20, tainted: false)))
+        let id = book.current!.permit.id
+        let before = desktop.trees[Fixture.notes]!.windowFrame
+        let o = await bridge.handle(DriverRequest(id: "o", permit: id, action: .observe(app: Fixture.notes)))
+        XCTAssertTrue(o.ok)
+        XCTAssertEqual(o.observation?.windowFrame, before)
+        XCTAssertEqual(desktop.trees[Fixture.notes]?.windowFrame, before, "reading a window leaves it where the owner has it")
+        // Acting on it there asks the owner, and only their answer moves it.
+        let a = await bridge.handle(DriverRequest(id: "a", permit: id, action: .act(DriverAct(kind: .click, element: 5))))
+        XCTAssertEqual(a.error, .windowOutsideDisplay)
+        XCTAssertEqual(presenter.pauses, [.windowLeftDisplay])
+        XCTAssertTrue(second.contains(window: desktop.trees[Fixture.notes]!.windowFrame))
+    }
+
+    func test_openingAnAppPutsItsWindowOnTheDisplay() async {
+        let desktop = FakeDesktop(Fixture.notesTree())
+        let overlay = DedicatedDisplayOverlay(desktop: desktop, policy: second)
+        let presenter = FakePresenter()
+        let (bridge, book) = makeBridge(desktop, presenter: presenter, overlay: overlay)
+        _ = await bridge.handle(DriverRequest(id: "s", permit: nil, action: .start(goal: "g", apps: [Fixture.notes], allowTyping: true, maxSteps: 60, minutes: 20, tainted: false)))
+        let id = book.current!.permit.id
+        // Also when Heron looked at the window before.
+        _ = await bridge.handle(DriverRequest(id: "o", permit: id, action: .observe(app: Fixture.notes)))
+        _ = desktop.moveWindow(bundleID: Fixture.notes, to: CGRect(x: 0, y: 0, width: 1200, height: 800))
+        let opened = await bridge.handle(DriverRequest(id: "p", permit: id, action: .openApp(Fixture.notes)))
+        XCTAssertTrue(second.contains(window: opened.observation!.windowFrame))
     }
 }

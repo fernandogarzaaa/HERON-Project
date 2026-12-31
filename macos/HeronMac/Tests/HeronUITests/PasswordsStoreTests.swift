@@ -170,4 +170,12 @@ final class PasswordsStoreTests: XCTestCase {
         XCTAssertEqual(Destination.passwords.title, "Passwords")
         XCTAssertNil(Destination.passwords.shortcutDigit)
     }
+
+    func test_aSearchCanAlwaysBeCleared() async {
+        let store = makeStore()
+        await store.load()
+        XCTAssertFalse(store.showsSearch, "a short list needs no search")
+        store.search = "bank"
+        XCTAssertTrue(store.showsSearch)
+    }
 }

@@ -90,6 +90,26 @@ public struct MenuBarContent: View {
     }
 }
 
+enum MenuBarWords {
+    /// The header as one sentence for VoiceOver: the lines the panel shows, not only the avatar's state.
+    @MainActor static func header(_ model: AppModel) -> String {
+        var lines = [AvatarLook.accessibilityLabel(name: model.agentName, state: model.avatar.state), status(model)]
+        if let line = model.voice.outsideLine { lines.append(line) }
+        if model.keepWorking.isHoldingAwake { lines.append(awake) }
+        if model.link.isOn {
+            lines.append(link(model))
+            if let muted = model.link.mutedLine { lines.append(muted) }
+        }
+        return lines.joined(separator: ". ")
+    }
+
+    @MainActor static func status(_ model: AppModel) -> String {
+        model.voice.microphoneIsOn ? "\(model.statusLine) · Microphone on" : model.statusLine
+    }
+    @MainActor static func link(_ model: AppModel) -> String { "Agent Link · \(model.link.statusText)" }
+    static let awake = "Keeping this Mac awake"
+}
+
 private struct Panel: View {
     @Bindable var model: AppModel
     let openMain: () -> Void
@@ -112,16 +132,16 @@ private struct Panel: View {
                            image: model.preferences.avatarStyle == .image ? NSImage(contentsOf: DisplayPreferences.avatarImageURL) : nil)
                 VStack(alignment: .leading, spacing: 1) {
                     Text(model.agentName).font(HeronFont.title3).foregroundStyle(theme.ink)
-                    Text(model.voice.microphoneIsOn ? "\(model.statusLine) · Microphone on" : model.statusLine)
+                    Text(MenuBarWords.status(model))
                         .font(HeronFont.sub).foregroundStyle(model.voice.microphoneIsOn ? theme.danger : theme.ink2)
                     if let line = model.voice.outsideLine {
                         Text(line).font(HeronFont.sub).foregroundStyle(theme.outside)
                     }
                     if model.keepWorking.isHoldingAwake {
-                        Text("Keeping this Mac awake").font(HeronFont.sub).foregroundStyle(theme.ink2)
+                        Text(MenuBarWords.awake).font(HeronFont.sub).foregroundStyle(theme.ink2)
                     }
                     if model.link.isOn {
-                        Text("Agent Link · \(model.link.statusText)").font(HeronFont.sub).foregroundStyle(theme.ink2)
+                        Text(MenuBarWords.link(model)).font(HeronFont.sub).foregroundStyle(theme.ink2)
                         if let muted = model.link.mutedLine {
                             Text(muted).font(HeronFont.sub).foregroundStyle(theme.ink3)
                         }
@@ -131,7 +151,7 @@ private struct Panel: View {
             }
             .padding(Spacing.s4)
             .accessibilityElement(children: .combine)
-            .accessibilityLabel(AvatarLook.accessibilityLabel(name: model.agentName, state: model.avatar.state))
+            .accessibilityLabel(MenuBarWords.header(model))
 
             if !waiting.isEmpty {
                 RowDivider()

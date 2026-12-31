@@ -134,7 +134,7 @@ private struct ArtifactReader: View {
 
     @ViewBuilder private var actions: some View {
         if store.draft != nil {
-            Button("Cancel") { store.cancelEditing() }.buttonStyle(HButtonStyle(.secondary))
+            Button("Cancel") { store.cancelEditing() }.buttonStyle(HButtonStyle(.secondary)).disabled(store.isSaving)
             Button("Save") { Task { await store.saveDocument() } }.buttonStyle(HButtonStyle(.primary)).disabled(store.isSaving)
         } else {
             if artifact.kind == .document { Button("Edit") { store.beginEditing() }.buttonStyle(HButtonStyle(.secondary)).disabled(!store.canEdit) }

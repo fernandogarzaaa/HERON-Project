@@ -33,7 +33,11 @@ public final class SystemTalkCapture: TalkCapture, @unchecked Sendable {
     }
 
     public func start(onUtterance: @escaping @Sendable (HeardPhrase) -> Void) throws {
-        try startCall(practice: nil, onWords: { _ in }, onUtterance: onUtterance, onProblem: { _ in })
+        try start(onUtterance: onUtterance, onProblem: { _ in })
+    }
+
+    public func start(onUtterance: @escaping @Sendable (HeardPhrase) -> Void, onProblem: @escaping @Sendable (String) -> Void) throws {
+        try startCall(practice: nil, onWords: { _ in }, onUtterance: onUtterance, onProblem: onProblem)
     }
 
     public func startCall(practice: PracticeListening?, onWords: @escaping @Sendable (String) -> Void, onUtterance: @escaping @Sendable (HeardPhrase) -> Void,

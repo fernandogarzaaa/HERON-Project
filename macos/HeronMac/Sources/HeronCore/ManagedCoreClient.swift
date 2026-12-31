@@ -318,6 +318,7 @@ public final class ManagedCoreClient: CoreClientProtocol, @unchecked Sendable {
     public func setSpending(_ change: SpendingChange) async throws -> UsageReport { try await current().setSpending(change) }
     public func toolchain() async throws -> ToolchainStatus { try await current().toolchain() }
     public func trustToolchain(since: Int?) async throws -> ToolchainStatus { try await current().trustToolchain(since: since) }
+    public func setWorkspace(_ path: String) async throws { try await current().setWorkspace(path) }
     public func setWorkFolders(_ folders: [String]) async throws { try await current().setWorkFolders(folders) }
     public func setAskOutsideSandbox(_ on: Bool) async throws { try await current().setAskOutsideSandbox(on) }
     public func setSandbox(egress: String, hosts: [String], denyPorts: [Int], maxRepeats: Int) async throws {

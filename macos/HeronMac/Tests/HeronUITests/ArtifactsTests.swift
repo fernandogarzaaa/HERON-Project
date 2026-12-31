@@ -138,6 +138,59 @@ final class ArtifactsTests: XCTestCase {
         XCTAssertNil(store.draft)
     }
 
+    func test_whatIsTypedDuringASaveStaysAsAnUnsavedDraft() async {
+        let kept = Kept("One")
+        await kept.set(kind: "document")
+        let gate = Gate()
+        let client = PreviewCoreClient(endpoint: CoreEndpoint(port: 1, token: "t", backgroundOwner: true, version: "test"), now: Date(timeIntervalSince1970: 1_795_003_200))
+        client.interceptArtifacts { request in
+            if case .change = request { await gate.wait() }
+            return try await kept.answer(request)
+        }
+        let store = ArtifactsStore(client: client)
+        await store.open(1)
+        store.beginEditing()
+        store.draft = "Two"
+        let save = Task { await store.saveDocument() }
+        await gate.reached()
+        store.draft = "Two more"
+        await gate.open()
+        await save.value
+        XCTAssertEqual(store.draft, "Two more")
+        XCTAssertEqual(store.opened?.content, "Two")
+        XCTAssertTrue(store.hasUnsaved)
+        XCTAssertFalse(store.hasConflict)
+        await store.saveDocument()
+        XCTAssertNil(store.draft, "nothing was typed during this save")
+        XCTAssertFalse(store.hasUnsaved)
+        let saved = await kept.content
+        XCTAssertEqual(saved, "Two more")
+    }
+
+    /// The save went through and the read after it failed. The editor is not left on the old version.
+    func test_aSaveWhoseReadFailsKeepsItsVersion() async {
+        let kept = Kept("One")
+        await kept.set(kind: "document")
+        let client = PreviewCoreClient(endpoint: CoreEndpoint(port: 1, token: "t", backgroundOwner: true, version: "test"), now: Date(timeIntervalSince1970: 1_795_003_200))
+        client.interceptArtifacts { try await kept.answer($0) }
+        let store = ArtifactsStore(client: client)
+        await store.open(1)
+        store.beginEditing()
+        store.draft = "Two"
+        client.interceptArtifacts { request in
+            if case .show = request { throw CoreError.failed("The connection was lost.") }
+            return try await kept.answer(request)
+        }
+        await store.saveDocument()
+        client.interceptArtifacts { try await kept.answer($0) }
+        store.beginEditing()
+        store.draft = "Three"
+        await store.saveDocument()
+        XCTAssertFalse(store.hasConflict)
+        let saved = await kept.content
+        XCTAssertEqual(saved, "Three")
+    }
+
     func test_thePageIsInTheSidebarWithoutMovingAShortcut() async {
         XCTAssertTrue(Destination.everyday.contains(.artifacts))
         XCTAssertNil(Destination.artifacts.shortcutDigit)
@@ -212,6 +265,21 @@ final class ArtifactsTests: XCTestCase {
             let found = try file.resourceValues(forKeys: [.quarantinePropertiesKey]).quarantineProperties
             XCTAssertEqual(found?["LSQuarantineAgentName"] as? String, marked ? "Heron" : nil)
         }
+    }
+
+    func test_anExportThatFailsLeavesTheFileThatWasThere() throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let file = dir.appendingPathComponent("page.html")
+        try Data("prior".utf8).write(to: file)
+        XCTAssertThrowsError(try ArtifactFile.write(Data("new".utf8), to: file, marked: true) { _ in throw CoreError.failed("No mark.") })
+        XCTAssertEqual(try Data(contentsOf: file), Data("prior".utf8))
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: dir.path), ["page.html"])
+        try ArtifactFile.write(Data("new".utf8), to: file, marked: true)
+        XCTAssertEqual(try Data(contentsOf: file), Data("new".utf8))
+        XCTAssertNotNil(try file.resourceValues(forKeys: [.quarantinePropertiesKey]).quarantineProperties)
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: dir.path), ["page.html"])
     }
 
     // MARK: Pages

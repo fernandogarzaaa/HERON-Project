@@ -86,6 +86,34 @@ final class WorkStoreTests: XCTestCase {
         XCTAssertEqual(store.harness, "claude-code")
     }
 
+    /// Save on one agent is slow, and the owner opens another meanwhile.
+    func test_savingOneAgentNeverSavesAnothersWork() async throws {
+        let (client, desk) = make()
+        let first = try await client.addAgent(name: "Ada"), second = try await client.addAgent(name: "Bo")
+        let store = AgentsStore(client: client)
+        await store.load()
+        store.beginEdit(first, desktop: .ask)
+        await store.work.load(.agent(first.id))
+        store.work.command = "make a"
+        let gate = Gate()
+        client.runBeforeAgentReturns { await gate.wait() }
+        let save = Task { await store.saveEdit(desktop: .ask) }
+        await gate.reached()
+        XCTAssertTrue(store.isSaving)
+        store.cancelEdit()
+        store.beginEdit(second, desktop: .ask)
+        // What the editor does when it opens.
+        if store.editingID == second.id {
+            await store.work.load(.agent(second.id))
+            store.work.command = "make b"
+        }
+        await gate.open()
+        await save.value
+        let sent = desk.requests.filter { if case .setAgent = $0 { true } else { false } }
+        XCTAssertEqual(sent, [.setAgent(first.id, WorkChoice(harness: "claude-code", check: WorkCheck(command: "make a", tries: 2)))])
+        XCTAssertFalse(store.isSaving)
+    }
+
     func test_aChoiceMadeBeforeTheFirstMessageIsSavedBeforeItIsSent() async throws {
         let (client, desk) = make()
         try await client.acceptRiskNotice(version: 3)

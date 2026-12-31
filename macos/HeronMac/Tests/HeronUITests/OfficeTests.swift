@@ -692,6 +692,38 @@ final class OfficeTests: XCTestCase {
         for child in view.subviews { if let hit = find(kind, in: child) { return hit } }
         return nil
     }
+
+    func test_aRoomThatWasNotSavedSaysSoAfterDone() async throws {
+        let (client, model) = try await makeModel()
+        let room = model.office.room
+        client.interceptOffice { request in
+            if request == .room { return Data(#"{"plan":{"style":"lakeside"}}"#.utf8) }
+            throw CoreError.failed("disk full")
+        }
+        await room.load()
+        room.edit()
+        room.style("garden")
+        room.finish()
+        await room.settle()
+        XCTAssertFalse(room.isEditing)
+        XCTAssertEqual(room.saveFailure?.contains("disk full"), true)
+        room.edit()
+        XCTAssertNotNil(room.saveFailure, "opening the editor again does not save it")
+        room.finish()
+        client.interceptOffice { _ in Data("{}".utf8) }
+        await room.settle()
+        XCTAssertNil(room.saveFailure)
+    }
+
+    func test_theFirstFrameAfterTheWindowComesBackIsDrawn() {
+        // The first tick has no frame before it to measure from.
+        XCTAssertTrue(OfficeCanvas.draws(first: true, still: false, stale: false, moving: false, passed: 1.0 / 60))
+        XCTAssertFalse(OfficeCanvas.draws(first: false, still: false, stale: false, moving: false, passed: 1.0 / 60))
+        XCTAssertTrue(OfficeCanvas.draws(first: false, still: false, stale: false, moving: false, passed: 0.04))
+        XCTAssertTrue(OfficeCanvas.draws(first: false, still: false, stale: false, moving: true, passed: 1.0 / 60))
+        XCTAssertFalse(OfficeCanvas.draws(first: true, still: true, stale: false, moving: true, passed: 1), "a still office draws only what changed")
+        XCTAssertTrue(OfficeCanvas.draws(first: false, still: true, stale: true, moving: false, passed: 0))
+    }
 }
 
 private actor Sent {

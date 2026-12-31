@@ -109,4 +109,21 @@ final class RecipesTests: XCTestCase {
         XCTAssertGreaterThan(image.height, 0)
         throw XCTSkip("No reference for \(name) yet: record it on the owner's Mac with HERON_RECORD_SNAPSHOTS=1.")
     }
+
+    func testADryRunOfOldValuesDoesNotAllowImport() async throws {
+        let (store, client) = await chosen()
+        store.values["url"] = "https://example.com/tickets"
+        store.values["phrase"] = "red"
+        let gate = Gate()
+        client.beforeCalls { if $0 == "dryRunRecipe" { await gate.wait() } }
+        let slow = Task { await store.runDry() }
+        await gate.reached()
+        store.values["phrase"] = "blue"
+        await gate.open()
+        await slow.value
+        XCTAssertNil(store.dryRun)
+        XCTAssertFalse(store.canImport)
+        await store.runDry()
+        XCTAssertTrue(store.canImport)
+    }
 }

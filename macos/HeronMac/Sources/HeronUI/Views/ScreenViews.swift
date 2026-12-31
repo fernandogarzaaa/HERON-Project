@@ -236,6 +236,11 @@ struct TodayView: View {
                             }.buttonStyle(HButtonStyle(.link)).disabled(finished.contains(t.id))
                         }
                         .padding(.horizontal, Spacing.s4).padding(.vertical, 10)
+                        if let problem = model.dueProblem, problem.task == t.id {
+                            Text(problem.text).font(HeronFont.callout).foregroundStyle(theme.danger).fixedSize(horizontal: false, vertical: true)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .padding(.horizontal, Spacing.s4).padding(.bottom, 10)
+                        }
                     }
                 }
             } else {
@@ -311,6 +316,14 @@ struct InboxView: View {
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .padding(.horizontal, Spacing.s4).padding(.bottom, Spacing.s2)
             }
+            if let problem = inbox.loadState.failureText {
+                HStack(alignment: .firstTextBaseline) {
+                    Text("Couldn't load the Inbox. \(problem)").font(HeronFont.callout).foregroundStyle(theme.danger).fixedSize(horizontal: false, vertical: true)
+                    Button("Try again") { Task { await inbox.load() } }.buttonStyle(HButtonStyle(.link))
+                    Spacer(minLength: 0)
+                }
+                .padding(.horizontal, Spacing.s4).padding(.bottom, Spacing.s2)
+            }
             if inbox.showsDelivered { habitFeedback }
             Rectangle().fill(theme.hairline).frame(height: 1)
             let sections = inbox.byDecision ? inbox.decisionSections(followUps: openFollowUps) : []
@@ -318,7 +331,9 @@ struct InboxView: View {
                 SkeletonRows()
             } else if inbox.isEmpty && sections.isEmpty && inbox.showsDelivered && (inbox.habitError != nil || inbox.savedHabitScheduleID != nil || inbox.habitDismissed) {
                 Spacer()
-            } else if inbox.isEmpty && sections.isEmpty && !inbox.loadState.isLoading && (!inbox.includesFollowUps || loadedFollowUps) {
+            } else if inbox.isEmpty && sections.isEmpty && inbox.loadState.failureText != nil {
+                Spacer()
+            } else if inbox.hasNothing && sections.isEmpty && (!inbox.includesFollowUps || loadedFollowUps) {
                 EmptyStateView(title: "Nothing waiting for you",
                                text: "Approvals \(model.agentName) couldn't ask about, suggestions and schedule results land here.",
                                actionTitle: "New schedule") { model.go(.schedules) }
@@ -1040,9 +1055,9 @@ struct ScheduleHistoryView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: Spacing.s2) {
             SectionLabel("History · \(schedule.name)")
-            if schedules.historyLoading == schedule.id {
+            if schedules.isLoadingHistory(schedule.id) {
                 Text("Loading runs…").font(HeronFont.callout).foregroundStyle(theme.ink3)
-            } else if let error = schedules.historyError {
+            } else if let error = schedules.historyError(for: schedule.id) {
                 Text(error).font(HeronFont.callout).foregroundStyle(theme.danger)
             } else if schedules.history(for: schedule.id).isEmpty {
                 Text("No runs yet.").font(HeronFont.callout).foregroundStyle(theme.ink3)
@@ -1100,8 +1115,8 @@ struct ActivityView: View {
                 Button("Always ask…") { showsAskRules = true }
                     .buttonStyle(HButtonStyle(.secondary))
                     .help("Rules that make one action ask every time, in every mode.")
-                if activity.log.intact { Label("Log intact", systemImage: "checkmark.seal").font(HeronFont.sub).foregroundStyle(theme.ok) }
-                else { Label("Log was changed", systemImage: "exclamationmark.triangle").font(HeronFont.sub).foregroundStyle(theme.danger) }
+                if activity.logIntact == true { Label("Log intact", systemImage: "checkmark.seal").font(HeronFont.sub).foregroundStyle(theme.ok) }
+                else if activity.logIntact == false { Label("Log was changed", systemImage: "exclamationmark.triangle").font(HeronFont.sub).foregroundStyle(theme.danger) }
             }
             .padding(.horizontal, Spacing.s4).padding(.vertical, Spacing.s2)
             Rectangle().fill(theme.hairline).frame(height: 1)

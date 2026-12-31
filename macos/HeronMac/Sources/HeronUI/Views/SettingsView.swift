@@ -38,6 +38,13 @@ struct SettingsTabContent: View {
                 if let problem = model.settings.error {
                     Text(problem).font(HeronFont.callout).foregroundStyle(theme.danger).fixedSize(horizontal: false, vertical: true)
                 }
+                if let problem = model.settings.loadState.failureText {
+                    HStack(alignment: .firstTextBaseline, spacing: Spacing.s3) {
+                        Text("Part of Settings couldn't be loaded. \(problem)").font(HeronFont.callout).foregroundStyle(theme.danger)
+                            .fixedSize(horizontal: false, vertical: true)
+                        Button("Try again") { Task { await model.settings.load() } }.buttonStyle(HButtonStyle(.link))
+                    }
+                }
                 switch tab {
                 case .general: GeneralTab(model: model)
                 case .heron: PersonaTab(model: model)
@@ -115,10 +122,19 @@ private struct GeneralTab: View {
             }
             group("Working folder") {
                 HStack {
-                    Text(model.settings.settings?.workspace ?? model.state?.workspace ?? "~/Work").font(HeronFont.mono).foregroundStyle(theme.ink)
+                    Text(model.settings.workspace ?? model.state?.workspace ?? "~/Work").font(HeronFont.mono).foregroundStyle(theme.ink)
                     Spacer()
-                    Button("Choose…") { chooseFolder() }.buttonStyle(HButtonStyle(.secondary)).disabled(true)
-                        .help("Changing the folder arrives with the live client.")
+                    Button("Choose…") { chooseFolder() }.buttonStyle(HButtonStyle(.secondary)).disabled(model.settings.settings == nil)
+                }
+                if let waiting = model.settings.folderWaiting {
+                    HStack(alignment: .firstTextBaseline, spacing: Spacing.s3) {
+                        Text("Heron works in \(waiting) once its core has restarted.").font(HeronFont.callout).foregroundStyle(theme.ink)
+                            .fixedSize(horizontal: false, vertical: true)
+                        Button("Restart Heron's core") { model.restartCore?() }.buttonStyle(HButtonStyle(.secondary))
+                    }
+                }
+                if let problem = model.settings.folderError {
+                    Text(problem).font(HeronFont.callout).foregroundStyle(theme.danger).fixedSize(horizontal: false, vertical: true)
                 }
                 Text("Heron reads and writes here. Folders that hold secrets are refused in every mode.").font(HeronFont.callout).foregroundStyle(theme.ink2)
             }
@@ -205,6 +221,13 @@ private struct GeneralTab: View {
             CrashReportsView(store: model.crashReports)
         }
         .task { await model.settings.refreshLaunchAtLogin(); await model.keepWorking.load() }
+        .confirmationDialog("Change the working folder?", isPresented: Binding(get: { model.settings.folderChoice != nil }, set: { if !$0 { model.settings.cancelFolder() } }),
+                            presenting: model.settings.folderChoice) { _ in
+            Button("Change and restart the core") { Task { if await model.settings.confirmFolder(), model.settings.folderWaiting != nil { model.restartCore?() } } }
+            Button("Cancel", role: .cancel) { model.settings.cancelFolder() }
+        } message: { folder in
+            Text("Heron will read and write in \(folder) instead of \(model.settings.workspace ?? "the folder it uses now"). Files stay where they are. Heron's core restarts, which stops a reply under way.")
+        }
     }
 
     /// What still stands in the way while the switch is on.
@@ -233,8 +256,10 @@ private struct GeneralTab: View {
         let panel = NSOpenPanel()
         panel.canChooseDirectories = true
         panel.canChooseFiles = false
+        panel.canCreateDirectories = true
         panel.prompt = "Choose"
-        _ = panel.runModal()
+        if let folder = model.settings.workspace { panel.directoryURL = URL(fileURLWithPath: (folder as NSString).expandingTildeInPath) }
+        if panel.runModal() == .OK, let folder = panel.url { model.settings.pickFolder(folder) }
     }
 
     private func group<C: View>(_ title: String, @ViewBuilder _ content: () -> C) -> some View {
@@ -558,7 +583,7 @@ private struct UsageTab: View {
                 }
                 if let spending = usage.spending { SpendingSection(store: model.settings, spending: spending) }
                 if let axiom = usage.axiom { tokenSaver(axiom) }
-            } else {
+            } else if model.settings.loadState.failureText == nil {
                 SkeletonRows(count: 3)
             }
         }

@@ -2067,6 +2067,15 @@ final class FakeDeskCapture: DeskCapture, @unchecked Sendable {
     var startCount: Int { lock.withLock { starts } }
     var stopCount: Int { lock.withLock { stops } }
 
+    private var problem: (@Sendable (String) -> Void)?
+    /// The classifier or the recognizer failed for good.
+    func fail(_ why: String) { lock.withLock { problem }?(why) }
+
+    func start(onPhrase: @escaping @Sendable (HeardPhrase) -> Void, onProblem: @escaping @Sendable (String) -> Void) throws {
+        try start(onPhrase: onPhrase)
+        lock.withLock { problem = onProblem }
+    }
+
     func start(onPhrase: @escaping @Sendable (HeardPhrase) -> Void) throws {
         lock.withLock {
             starts += 1

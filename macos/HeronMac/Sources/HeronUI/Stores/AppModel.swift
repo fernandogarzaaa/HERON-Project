@@ -468,6 +468,27 @@ public final class AppModel {
         return "\(sandbox) · \(mode)"
     }
 
+    /// "Continue with 3.0.1": accepts that version, then sends the message again. The core is asked what is installed now, because
+    /// the card can be old and Settings may never have been opened. Only the version on the card is accepted.
+    public func continueUntested(provider: String, version: String, reply: ChatMessage.ID? = nil) async {
+        do {
+            guard let found = try await client.providers().first(where: { $0.displayName == provider || $0.id == provider }) else {
+                actionError = "Heron couldn't find \(provider). Check it in Settings, under Model."
+                return
+            }
+            guard found.version == version else {
+                actionError = "\(provider) is now version \(found.version ?? "unknown"), not \(version). Check it in Settings, under Model."
+                return
+            }
+            if !found.versionAccepted { try await client.acceptProviderVersion(id: found.id, version: version) }
+            actionError = nil
+        } catch {
+            actionError = "Heron couldn't accept \(provider) \(version). \(describe(error))"
+            return
+        }
+        if let reply { await chat.retry(under: reply) } else { await chat.retry() }
+    }
+
     // MARK: Start
 
     /// A store for one sheet, so an error or an open plan in one sheet never shows in another.
@@ -806,6 +827,7 @@ public final class AppModel {
             link.resynchronized()
             Task { await incoming.catchUp() }
             Task { await resynchronize() }
+            if settings.folderWaiting != nil { Task { await settings.checkFolder(); await refreshState() } }
             if selection == .plugins { Task { await plugins.refreshVisible() } }
             Task { await refreshOffice() }
         case .runEnd, .approvalParked:
@@ -1313,13 +1335,22 @@ public final class AppModel {
         await chat.open(id: id, readOnly: true)
     }
 
+    /// Why the last Done on Today did nothing, for the row it was pressed on.
+    public private(set) var dueProblem: (task: Int, text: String)?
+
     /// Today › Due › Done. Loads the tasks first when Tasks was never opened. False when the task is gone, already done,
     /// or the core did not save it.
     public func finishDueTask(_ id: Int) async -> Bool {
         if !tasks.tasks.contains(where: { $0.id == id }) { await tasks.load() }
-        guard let task = tasks.tasks.first(where: { $0.id == id }), task.status != "done" else { return false }
-        await tasks.toggle(task)
-        return tasks.tasks.first { $0.id == id }?.status == "done"
+        dueProblem = nil
+        guard let task = tasks.tasks.first(where: { $0.id == id }) else {
+            if let why = tasks.loadState.failureText { dueProblem = (id, "That task didn't change. \(why)") }
+            return false
+        }
+        guard task.status != "done" else { return false }
+        let saved = await tasks.toggle(task)
+        if !saved { dueProblem = (id, tasks.actionError ?? "That task didn't change.") }
+        return saved
     }
 
     /// "Prep my day": a new conversation titled "Prep · Tue 18 Nov" that sends the D6 prompt.

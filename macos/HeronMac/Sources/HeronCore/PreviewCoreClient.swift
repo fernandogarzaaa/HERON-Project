@@ -77,15 +77,21 @@ public final class PreviewCoreClient: CoreClientProtocol, @unchecked Sendable {
     private var subscribers: [UUID: AsyncStream<CoreEvent>.Continuation] = [:]
     /// What each scripted run left in the working folder, as `runDiff` tells it.
     private var runFiles: [String: [RunFileDiff]] = [:]
+    private var moreRuns: [RunSummary] = []
+    private var undoResults: [String: RunUndoResult] = [:]
     private var waiters: [String: (sid: String, continuation: CheckedContinuation<ApprovalDecision, Never>)] = [:]
     private var activeRuns: Set<String> = []
     /// Approvals a run is waiting on, as `GET /api/approvals/live` returns them.
     private var liveRequests: [String: ApprovalRequest] = [:]
     private var beforeSendReturns: (@Sendable (String) async -> Void)?
     private var beforeCancelReturns: (@Sendable () async -> Void)?
+    private var beforeWaitingReturns: (@Sendable () async -> Void)?
+    private var beforeAgentReturns: (@Sendable () async -> Void)?
+    private var beforeEnrollReturns: (@Sendable () async -> Void)?
     private var beforeStateReturns: (@Sendable () async -> Void)?
     private var sendFailure: CoreError?
     private var writeFailure: CoreError?
+    private var callHook: (@Sendable (String) async throws -> Void)?
     private var starterResult: Result<[AgentStarter], CoreError> = .success([])
     private var createdStarter: String?
     private var previewVisit = VisitRecord()
@@ -184,6 +190,7 @@ public final class PreviewCoreClient: CoreClientProtocol, @unchecked Sendable {
     public func simulateCoreRestart() {
         let stranded = lock.withLock { () -> [CheckedContinuation<ApprovalDecision, Never>] in
             for sid in activeRuns { data.sessions[sid]?.detail.interrupted = true }
+            if let folder = data.savedWorkspace { data.workspace = folder }
             activeRuns.removeAll()
             liveRequests.removeAll()
             defer { waiters.removeAll() }
@@ -199,6 +206,10 @@ public final class PreviewCoreClient: CoreClientProtocol, @unchecked Sendable {
 
     /// Every answer to an approval, and every change to the Inbox, memories, tasks, schedules, the mode, the pause, the name and
     /// the setup state throws `error` until it is set back to nil.
+    /// Runs `body` with the name of each call that announces itself, before the call does its work. It can wait, or throw to fail the call.
+    public func beforeCalls(_ body: (@Sendable (String) async throws -> Void)?) { lock.withLock { callHook = body } }
+    func announce(_ call: String) async throws { try await lock.withLock { callHook }?(call) }
+
     public func failWrites(with error: CoreError?) { lock.withLock { writeFailure = error } }
 
     /// Runs `body` after `session(id:)` has read a conversation and before it answers.
@@ -208,6 +219,15 @@ public final class PreviewCoreClient: CoreClientProtocol, @unchecked Sendable {
     public func failCancels(with error: CoreError?) { lock.withLock { cancelFailure = error } }
 
     public func runBeforeCancelReturns(_ body: @escaping @Sendable () async -> Void) { lock.withLock { beforeCancelReturns = body } }
+
+    /// Runs `body` after `removeWaiting` took a message back and before it answers.
+    public func runBeforeWaitingReturns(_ body: (@Sendable () async -> Void)?) { lock.withLock { beforeWaitingReturns = body } }
+
+    /// Runs `body` before `editAgent` answers.
+    public func runBeforeAgentReturns(_ body: (@Sendable () async -> Void)?) { lock.withLock { beforeAgentReturns = body } }
+
+    /// Runs `body` after `enroll` kept the templates and before it answers.
+    public func runBeforeEnrollReturns(_ body: (@Sendable () async -> Void)?) { lock.withLock { beforeEnrollReturns = body } }
 
     /// The next conversation-project lookup throws `error`, then lookups work again.
     public func failNextProjectLookup(with error: CoreError) { lock.withLock { projectLookupFailure = error } }
@@ -855,6 +875,7 @@ public final class PreviewCoreClient: CoreClientProtocol, @unchecked Sendable {
     public func removeWaiting(sessionID: String, id: String) async throws -> String {
         guard let item = with({ $0.sessions[sessionID]?.detail.waiting.first { $0.id == id } }) else { throw CoreError.notFound }
         changeWaiting(sessionID) { $0.removeAll { $0.id == id } }
+        if let hook = lock.withLock({ beforeWaitingReturns }) { await hook() }
         return item.text
     }
 
@@ -1006,12 +1027,18 @@ public final class PreviewCoreClient: CoreClientProtocol, @unchecked Sendable {
         }
     }
 
-    public func inbox() async throws -> [InboxItem] { with { $0.inbox } }
+    public func inbox() async throws -> [InboxItem] {
+        try await announce("inbox")
+        return with { $0.inbox }
+    }
     public func markInboxRead() async throws {
         if let failure = lock.withLock({ writeFailure }) { throw failure }
         with { d in for i in d.inbox.indices { d.inbox[i].read = true } }
     }
-    public func suggestions() async throws -> [Suggestion] { with { $0.suggestions } }
+    public func suggestions() async throws -> [Suggestion] {
+        try await announce("suggestions")
+        return with { $0.suggestions }
+    }
 
     @discardableResult
     public func answerSuggestion(id: Int, answer: SuggestionAnswer) async throws -> String? {
@@ -1115,8 +1142,11 @@ public final class PreviewCoreClient: CoreClientProtocol, @unchecked Sendable {
         lock.withLock { launchAtLogin = on }
     }
 
+    /// More runs for `runs()`, before the sample one (a test hook).
+    public func addRun(_ run: RunSummary) { lock.withLock { moreRuns.append(run) } }
+
     public func runs() async throws -> [RunSummary] {
-        [RunSummary(id: "turn:preview", sessionID: "s", title: "Planning the trip", origin: "user", status: "done",
+        lock.withLock { moreRuns } + [RunSummary(id: "turn:preview", sessionID: "s", title: "Planning the trip", origin: "user", status: "done",
                     started: now, ended: now,
                     files: [RunChange(tool: "write_file", summary: "notes.md")],
                     memories: [RunChange(tool: "remember", summary: "Prefers the morning ferry")],
@@ -1124,8 +1154,12 @@ public final class PreviewCoreClient: CoreClientProtocol, @unchecked Sendable {
                     shell: [RunChange(tool: "shell", summary: "ls")])]
     }
 
-    public func undoRunFiles(id _: String, restoreAnyway _: String?) async throws -> RunUndoResult {
-        RunUndoResult(undone: ["notes.md"], conflict: nil, confirm: nil)
+    /// What `undoRunFiles` answers for one run (a test hook). Every other run is put back.
+    public func setUndoResult(_ result: RunUndoResult, for run: String) { lock.withLock { undoResults[run] = result } }
+
+    public func undoRunFiles(id: String, restoreAnyway: String?) async throws -> RunUndoResult {
+        try await announce("undoRunFiles \(id) \(restoreAnyway ?? "")")
+        return lock.withLock { undoResults[id] } ?? RunUndoResult(undone: ["notes.md"], conflict: nil, confirm: nil)
     }
 
     public func runDiff(id: String) async throws -> [RunFileDiff] {
@@ -1136,6 +1170,7 @@ public final class PreviewCoreClient: CoreClientProtocol, @unchecked Sendable {
     }
 
     public func addTask(title: String, due: String?) async throws -> Int {
+        try await announce("addTask \(title)")
         if let failure = lock.withLock({ writeFailure }) { throw failure }
         return with { d in
             let id = (d.tasks.map(\.id).max() ?? 0) + 1
@@ -1199,6 +1234,7 @@ public final class PreviewCoreClient: CoreClientProtocol, @unchecked Sendable {
     public func dryRunRecipe(_ source: RecipeSource, values: [String: String]) async throws -> RecipeDryRun {
         let preview = try await previewRecipe(source, values: values)
         if let name = preview.missing.first { throw CoreError.failed("no value for [[\(name)]]") }
+        try await announce("dryRunRecipe")
         return RecipeDryRun(status: "ok", steps: [RecipeDryRunStep(id: "page", what: "web_fetch", status: "ok", output: "(dry run: would call web_fetch with {\"url\":\"\(values["url"] ?? "")\"})"),
                                                   RecipeDryRunStep(id: "check", what: "if", status: "ok", output: "no")],
                             check: Self.checkFor(values))
@@ -1235,7 +1271,8 @@ public final class PreviewCoreClient: CoreClientProtocol, @unchecked Sendable {
     }
 
     public func scheduleRuns(id: Int, limit: Int) async throws -> [ScheduleRun] {
-        try with { d in
+        try await announce("scheduleRuns \(id)")
+        return try with { d in
             guard d.schedules.contains(where: { $0.id == id }) else { throw CoreError.notFound }
             let runs = (d.scheduleRuns[id] ?? []).map { run -> ScheduleRun in
                 var run = run
@@ -1290,7 +1327,10 @@ public final class PreviewCoreClient: CoreClientProtocol, @unchecked Sendable {
         }
     }
 
-    public func audit() async throws -> AuditLog { with { AuditLog(entries: $0.audit, intact: true) } }
+    public func audit() async throws -> AuditLog {
+        try await announce("audit")
+        return with { AuditLog(entries: $0.audit, intact: true) }
+    }
     public func egress() async throws -> [EgressEntry] { with { $0.egressLog } }
 
     /// The agent id the last `sendMessage` named, if it named one.
@@ -1336,7 +1376,8 @@ public final class PreviewCoreClient: CoreClientProtocol, @unchecked Sendable {
     }
 
     public func editAgent(id: String, instructions: String, ceiling: PermissionMode, voice: AgentVoice?, model: String?, account: String?, identity: AgentIdentity?) async throws -> NamedAgent {
-        try with { d in
+        if let hook = lock.withLock({ beforeAgentReturns }) { await hook() }
+        return try with { d in
             if id == NamedAgent.defaultID { throw CoreError.failed("\(d.persona.name) is edited in Settings.") }
             guard let index = d.namedAgents.firstIndex(where: { $0.id == id }) else { throw CoreError.notFound }
             if let voice {
@@ -1399,7 +1440,10 @@ public final class PreviewCoreClient: CoreClientProtocol, @unchecked Sendable {
         }
     }
 
-    public func providers() async throws -> [ProviderStatus] { with { $0.providers } }
+    public func providers() async throws -> [ProviderStatus] {
+        try await announce("providers")
+        return with { $0.providers }
+    }
 
     public func acceptProviderVersion(id: String, version: String) async throws {
         try with { d in
@@ -1623,7 +1667,8 @@ public final class PreviewCoreClient: CoreClientProtocol, @unchecked Sendable {
 
     /// Refuses what the core refuses (an empty rule, one with no `tool:`, an unbalanced `[`), with a sentence like its own.
     public func addAskRule(rule: String) async throws -> [AskRule] {
-        try with { d in
+        try await announce("addAskRule \(rule)")
+        return try with { d in
             guard !rule.isEmpty, rule == rule.trimmingCharacters(in: .whitespacesAndNewlines) else {
                 throw CoreError.failed("an ask rule cannot be empty or start or end with a space")
             }
@@ -1860,6 +1905,12 @@ public final class PreviewCoreClient: CoreClientProtocol, @unchecked Sendable {
         with { $0.askOutsideSandbox = on }
     }
 
+    public func setWorkspace(_ path: String) async throws {
+        try await announce("setWorkspace \(path)")
+        if let failure = lock.withLock({ writeFailure }) { throw failure }
+        with { $0.savedWorkspace = path }
+    }
+
     /// Checks the fields as the core does (same sentences), then keeps them.
     public func setSandbox(egress: String, hosts: [String], denyPorts: [Int], maxRepeats: Int) async throws {
         try with { d in
@@ -2037,6 +2088,12 @@ public final class PreviewCoreClient: CoreClientProtocol, @unchecked Sendable {
 
     /// As the core does: refused while Agent Link is off, and for templates of the wrong length.
     public func enroll(face: [Float], voice: [Float], pins: IdentityModelPins) async throws -> String {
+        let version = try keepEnrollment(face: face, voice: voice, pins: pins)
+        if let hook = lock.withLock({ beforeEnrollReturns }) { await hook() }
+        return version
+    }
+
+    private func keepEnrollment(face: [Float], voice: [Float], pins: IdentityModelPins) throws -> String {
         try with { d in
             guard d.agentLink else { throw CoreError.failed("Agent Link is off, so there is nothing to enroll for.") }
             guard face.count == IdentityModelID.faceDimension, voice.count == IdentityModelID.voiceDimension else {
