@@ -69,15 +69,17 @@ async fn only_work(st: &Arc<ServerState>) {
 }
 
 #[tokio::test]
-async fn rejected_add_does_not_import_a_new_feed_when_an_existing_one_fails() {
+async fn a_calendar_can_be_added_while_an_older_one_does_not_answer() {
     let (_dir, st) = with_work().await;
     let result = feeds(add(&st, HOME), |url| match url {
         WORK => anyhow::bail!("calendar offline"),
         HOME => Ok(meeting("Dentist")),
         _ => panic!("unexpected calendar"),
     }).await;
-    assert!(matches!(result, Err(ApiError(StatusCode::BAD_REQUEST, _))));
-    only_work(&st).await;
+    assert_eq!(result.ok().expect("added").0["indexed"], 1);
+    assert_eq!(status(&st).await["hosts"], json!(["work.example.test", "home.example.test"]));
+    let shown = upcoming(&st.app.store, 2, 5);
+    assert!(shown.len() == 2 && shown.iter().any(|line| line.contains("Planning")) && shown.iter().any(|line| line.contains("Dentist")), "{shown:?}");
 }
 
 #[tokio::test]

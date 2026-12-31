@@ -237,6 +237,8 @@ async fn refresh_calendar(app: &App, adding: Option<&str>) -> Result<(usize, Vec
                 all.extend(refs.iter().cloned().zip(events));
                 answered.push((link, refs));
             }
+            // The other links keep the events they had. Only the new one has to answer.
+            Err(e) if adding.is_some_and(|link| normalize_calendar_url(link) == normalize_calendar_url(raw)) => return Err(e),
             Err(e) => {
                 silent.push(mark(raw));
                 failed.push(e);
@@ -246,11 +248,6 @@ async fn refresh_calendar(app: &App, adding: Option<&str>) -> Result<(usize, Vec
     // Replace rather than merge, so cancelled events disappear. Events that did not change keep
     // their place, so nothing that watches for new ones sees them again.
     // Read once: each call reads every account's record from the vault.
-    if adding.is_some() {
-        if let Some(error) = failed.pop() {
-            return Err(error);
-        }
-    }
     let owners = owner_emails(&app.cfg());
     let rows: Vec<(String, String, String, i64)> = all
         .iter()
