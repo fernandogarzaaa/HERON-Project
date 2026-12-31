@@ -674,7 +674,7 @@ async fn mail_resume_graph_disconnect_mid_round_forgets_the_page_without_repopul
 }
 
 #[tokio::test]
-async fn mail_resume_graph_bounded_round_resumes_at_the_saved_page_without_publishing_partial_mail() {
+async fn mail_resume_graph_shows_the_newest_mail_while_the_first_reading_goes_on() {
     let t = test_app().await;
     let a = install(&t.app.cfg(), M, "cid", &ms_token("ms-refresh", "user8"), None).unwrap().account;
     let (fake, http) = graph_setup();
@@ -686,11 +686,11 @@ async fn mail_resume_graph_bounded_round_resumes_at_the_saved_page_without_publi
     fake.api("ms-access", &page(mail_sync::PAGE_BUDGET), json!({"value":[],"@odata.deltaLink":format!("{GRAPH_DELTA}?$deltatoken=final")}));
     let sync = || sync_with(&t.app, &http, &a);
     sync().await.unwrap();
-    assert_eq!(pending(&t.app.store).len(), 1);
-    assert!(titles(&t.app, &a.mail_source()).is_empty());
-    assert!(fake.requests_for(&format!("{GRAPH_INBOX}/messages")).is_empty());
+    let waiting = pending(&t.app.store);
+    assert!(waiting.len() == 1 && waiting[0].contains("Your newest mail is already here."), "{waiting:?}");
+    assert_eq!(titles(&t.app, &a.mail_source()), ["Only once"]);
     assert_eq!(sync().await.unwrap(), (1, 0));
     assert!(pending(&t.app.store).is_empty());
     assert_eq!(fake.requests_for(GRAPH_DELTA).len(), 1);
-    assert_eq!(fake.requests_for(&format!("{GRAPH_INBOX}/messages")).len(), 1);
+    assert_eq!(fake.requests_for(&format!("{GRAPH_INBOX}/messages")).len(), 2);
 }

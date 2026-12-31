@@ -50,13 +50,16 @@ pub(super) struct State {
     stalled: bool,
     retry_at: i64,
     strikes: u8,
+    /// The newest previews were saved while the first reading of the inbox still goes on.
+    #[serde(default)]
+    newest_saved: bool,
 }
 
 impl State {
     fn fresh(generation: String) -> Self {
         Self {
             generation, confirmed: None, step: Some(Step::Start), partial: None, pages: 0, changes: 0,
-            completed_at: None, stalled: false, retry_at: 0, strikes: 0,
+            completed_at: None, stalled: false, retry_at: 0, strikes: 0, newest_saved: false,
         }
     }
 
@@ -116,7 +119,8 @@ impl State {
         } else {
             "The summary will wait.".into()
         };
-        (false, format!("Mail catch-up · {seen}, {more}. {action}"))
+        let newest = if self.newest_saved { " Your newest mail is already here." } else { "" };
+        (false, format!("Mail catch-up · {seen}, {more}.{newest} {action}"))
     }
 }
 
@@ -330,6 +334,13 @@ pub(super) async fn read(session: &ReadSession<'_>, state: &mut State) -> Result
     loop {
         let step = state.step.clone().context("Missing mail refresh step.")?;
         if pages == PAGE_BUDGET && !matches!(&step, Step::Snapshot(_)) {
+            // The first reading of a large inbox takes many rounds. Its newest mail doesn't wait for that.
+            if state.confirmed.is_none() && matches!(&step, Step::Microsoft { .. }) {
+                let newest = microsoft_previews(session, state).await?;
+                state.partial = None;
+                state.newest_saved = newest.is_some();
+                return Ok(newest);
+            }
             return Ok(None);
         }
         let id = sha256_hex(&serde_json::to_vec(&step)?);
@@ -365,6 +376,7 @@ pub(super) async fn read(session: &ReadSession<'_>, state: &mut State) -> Result
                 state.step = None;
                 state.retry_at = 0;
                 state.strikes = 0;
+                state.newest_saved = false;
                 return Ok(email);
             }
         };
@@ -377,7 +389,7 @@ pub(super) async fn read(session: &ReadSession<'_>, state: &mut State) -> Result
 }
 
 pub(super) fn commit(session: &ReadSession<'_>, state: &State, rows: Option<&[(String, String, String, i64)]>) -> Result<()> {
-    if state.step.is_none() {
+    if state.step.is_none() || rows.is_some() {
         session.app.store.update_checkpoint(&session.account.mail_source(), rows, |_| Some(state.clone()))?;
     }
     Ok(())
