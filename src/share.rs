@@ -298,6 +298,8 @@ struct Scrub {
     found: Vec<(&'static str, String, String)>,
     /// Names already in the text, which mean something else.
     taken: BTreeSet<String>,
+    /// Where in `found` this job's own things start. Another job's names can mean something else here.
+    since: usize,
     /// The owner's name on this computer.
     owner: Option<Regex>,
 }
@@ -372,11 +374,11 @@ impl Scrub {
     fn new(owner: Option<&str>) -> Scrub {
         // A short or common account name is an ordinary word.
         let owner = owner.map(str::trim).filter(|o| o.chars().count() >= 3 && !["root", "user", "admin", "home", "mac", "heron", "runner"].contains(&o.to_lowercase().as_str()));
-        Scrub { found: vec![], taken: BTreeSet::new(), owner: owner.and_then(|o| Regex::new(&format!(r"(?i)\b{}\b", regex::escape(o))).ok()) }
+        Scrub { found: vec![], taken: BTreeSet::new(), since: 0, owner: owner.and_then(|o| Regex::new(&format!(r"(?i)\b{}\b", regex::escape(o))).ok()) }
     }
 
     fn label(&mut self, kind: &'static str, was: &str) -> String {
-        if let Some((_, _, label)) = self.found.iter().find(|(k, w, _)| *k == kind && w == was && kind != "private value") {
+        if let Some((_, _, label)) = self.found[self.since..].iter().find(|(k, w, _)| *k == kind && w == was && kind != "private value") {
             return label.clone();
         }
         let label = std::iter::once(kind.to_string()).chain((2..).map(|n| format!("{kind} {n}"))).find(|l| !self.taken.contains(l)).unwrap_or_default();
@@ -422,11 +424,11 @@ impl Scrub {
             job.name = whole_word(&found, &job.name, name);
         }
         self.taken = job.inputs.iter().map(|i| i.name.clone()).collect();
-        let before = self.found.len();
+        self.since = self.found.len();
         let steps: Vec<Step> = job.steps.into_iter().map(|s| Step { text: self.steps(&s.text), ..s }).collect();
         let rules = self.steps(&job.rules);
         let mut inputs: Vec<Input> = job.inputs.into_iter().map(|i| Input { name: self.plain(&i.name, "", ""), value: String::new(), changes: i.changes }).collect();
-        inputs.extend(self.found[before..].iter().map(|(_, _, label)| Input { name: label.clone(), value: String::new(), changes: false }));
+        inputs.extend(self.found[self.since..].iter().map(|(_, _, label)| Input { name: label.clone(), value: String::new(), changes: false }));
         let mut job = tidy_job(Job { name: self.plain(&job.name, "", ""), about: self.plain(&job.about, "", ""), steps, inputs, rules })?;
         // A value never goes out, whoever filled it in.
         job.inputs.iter_mut().for_each(|i| i.value.clear());
@@ -444,7 +446,8 @@ impl Scrub {
     /// What was taken out, by kind.
     fn removed(&self) -> Value {
         let mut kinds: BTreeMap<&str, usize> = BTreeMap::new();
-        self.found.iter().for_each(|(kind, _, _)| *kinds.entry(kind).or_default() += 1);
+        let mut seen = BTreeSet::new();
+        self.found.iter().filter(|(kind, was, _)| *kind == "private value" || seen.insert((kind, was))).for_each(|(kind, _, _)| *kinds.entry(kind).or_default() += 1);
         json!(kinds.into_iter().map(|(what, count)| json!({"what": what, "count": count})).collect::<Vec<_>>())
     }
 }
@@ -604,13 +607,15 @@ pub fn add(store: &Store, file: &str, check: &str, name: Option<&str>, now: i64)
         }
         Thing::Bot(bot) => {
             let name = name.map(|n| show::word(n, 40)).filter(|n| !n.is_empty()).unwrap_or(bot.name);
-            let id = crate::agents::id_from_name(&name);
+            let mut id = crate::agents::id_from_name(&name);
             let others = crate::agents::list(store)?;
             let (seen, all_names) = (looks_like(&name), ["heron".to_string(), "heronpro".into()]);
             let taken = others.iter().flat_map(|a| a.call_names.iter().chain([&a.name])).map(|n| looks_like(n)).chain(all_names).any(|n| n == seen);
             if taken || others.iter().any(|a| a.id == id) {
                 bail!("name_taken");
             }
+            // The jobs and conversations of a bot that was removed don't pass to this one.
+            id = crate::agents::free_id(&id, &name, &others, &crate::agents::used_ids(store)?)?;
             let voice = bot.voice.unwrap_or_else(|| crate::voices::cast(0, &others.into_iter().map(|a| a.voice).collect::<Vec<_>>()));
             let who = Identity { title: bot.title, personality: bot.personality, expertise: bot.expertise };
             let agent = NamedAgent {
@@ -629,9 +634,8 @@ pub fn add(store: &Store, file: &str, check: &str, name: Option<&str>, now: i64)
                 borrowed: true,
                 harness: None,
             };
-            crate::agents::save(store, &agent)?;
             all.extend(bot.jobs.iter().map(|j| entry(j, Some(id.clone()))));
-            store.kv_set(JOBS, &serde_json::to_string(&all)?)?;
+            crate::agents::save_with(store, &agent, Some((JOBS, serde_json::to_string(&all)?)))?;
             store.audit("", "share.add", &agent.name, "user-local", "a bot from a file");
             Ok(Kept::Bot(Box::new(agent)))
         }
@@ -968,6 +972,47 @@ mod tests {
         assert!(["sam@example.com", "https://bills.example.com/a?id=42", "evil.example", "10.0.0.7"].iter().all(|a| seen.contains(a)) && !seen.contains("notes.txt"), "{seen}");
         assert_eq!(r["hidden"], 1);
         assert_eq!(review(&store, crate::recipes::BUNDLED[0].text).unwrap()["automation"], "Watch a page for a phrase");
+    }
+
+    #[test]
+    fn a_found_value_never_takes_the_name_of_the_jobs_own() {
+        let one = Job { name: "First".into(), about: String::new(), steps: vec![step("Write to a@example.com")], inputs: vec![], rules: String::new() };
+        let two = Job { name: "Second".into(), about: String::new(), steps: vec![step("Tell [[email address]] and b@example.com, then a@example.com")], inputs: vec![input("email address", "", false)], rules: String::new() };
+        let shared = Bot { instructions: "Be kind.".into(), jobs: vec![one, two], ..bot() };
+        let (Thing::Bot(out), _) = outgoing(Thing::Bot(Box::new(shared)), None).unwrap() else { panic!() };
+        assert_eq!(out.jobs[0].steps[0].text, "Write to [[email address]]");
+        assert_eq!(out.jobs[1].steps[0].text, "Tell [[email address]] and [[email address 2]], then [[email address 3]]");
+        assert_eq!(out.jobs[1].inputs.iter().map(|i| i.name.as_str()).collect::<Vec<_>>(), ["email address", "email address 2", "email address 3"]);
+    }
+
+    #[test]
+    fn a_bot_is_added_with_its_jobs_or_not_at_all() {
+        let store = Store::in_memory().unwrap();
+        let file = Thing::Bot(Box::new(bot())).json().to_string();
+        let check = review(&store, &file).unwrap()["check"].as_str().unwrap().to_string();
+        store.with_conn(|db| Ok(db.execute_batch("CREATE TRIGGER full_disk BEFORE INSERT ON kv WHEN NEW.k='shared_jobs' BEGIN SELECT RAISE(ABORT, 'disk is full'); END")?)).unwrap();
+        assert!(add(&store, &file, &check, None, 5).is_err());
+        assert!(crate::agents::list(&store).unwrap().is_empty());
+        store.with_conn(|db| Ok(db.execute_batch("DROP TRIGGER full_disk")?)).unwrap();
+        assert!(add(&store, &file, &check, None, 5).is_ok());
+        assert_eq!(added(&store).unwrap().len(), 1);
+    }
+
+    #[test]
+    fn a_new_bot_of_a_removed_ones_name_does_not_get_its_jobs() {
+        let store = Store::in_memory().unwrap();
+        let cfg = crate::config::Config::default();
+        let file = Thing::Bot(Box::new(bot())).json().to_string();
+        let check = || review(&store, &file).unwrap()["check"].as_str().unwrap().to_string();
+        add(&store, &file, &check(), None, 5).unwrap();
+        let key = format!("file:{}", added(&store).unwrap()[0].id);
+        crate::agents::remove(&store, "mango").unwrap();
+        let mine = crate::agents::create(&store, "Mango", "", "ask", vec!["Mango".into()]).unwrap();
+        assert_eq!(find(&store, &cfg, &key).unwrap().bot, None, "the job stays with Heron");
+        crate::agents::remove(&store, &mine.id).unwrap();
+        let Kept::Bot(theirs) = add(&store, &file, &check(), None, 5).unwrap() else { panic!() };
+        assert!(theirs.id != "mango" && theirs.id != mine.id);
+        assert_eq!(find(&store, &cfg, &key).unwrap().bot, None);
     }
 
     #[test]

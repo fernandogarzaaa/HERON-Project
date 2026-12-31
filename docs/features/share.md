@@ -43,7 +43,7 @@ What came from someone else is marked **From someone else**, and it can do less 
 - It can't set up work for later, change what Heron is told to be, open its settings, or save new skills. What happens there is not added to Heron's memories.
 - A step it asks of *you* is marked too. Think before you do it, as you would with a stranger's advice.
 
-A bot whose name looks like one you have needs another name. **Remove** on the Jobs page takes a job away again, and a bot is archived on the Agents page.
+A bot whose name looks like one you have needs another name. **Remove** on the Jobs page takes a job away again, and a bot is archived on the Agents page. A bot and its jobs are added together. If one can't be saved, nothing is added.
 
 ## Limits
 
