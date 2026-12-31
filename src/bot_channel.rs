@@ -550,6 +550,15 @@ impl RateBook {
     }
 }
 
+/// `text` without `mention`, the bot's own name in it, and without the spaces that followed it.
+/// Line breaks and indentation are part of what the person wrote, in code above all.
+pub(crate) fn without_mention(text: &str, mention: &str) -> String {
+    let mut parts = text.split(mention);
+    let mut out = parts.next().unwrap_or("").to_string();
+    parts.for_each(|p| out.push_str(p.trim_start_matches([' ', '\u{a0}'])));
+    out
+}
+
 /// D1 and D5, in order. Pure apart from the rate book and the daily count.
 pub fn admit(store: &crate::store::Store, heard: &Heard, paused: bool, rate: &mut RateBook, now: i64) -> Admit {
     if heard.from_bot {
