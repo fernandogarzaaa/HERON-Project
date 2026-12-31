@@ -200,7 +200,7 @@ public struct LookStudio: View {
     @ViewBuilder private func thumb(_ value: String, known: Bool) -> some View {
         if part.showsPictures, known, AvatarPicture.canDraw {
             let shape = RoundedRectangle(cornerRadius: 10)
-            AvatarPicture(look: part.trying(value, on: look), pixels: 144)
+            AvatarStill(look: part.trying(value, on: look), pixels: 144)
                 .frame(width: 64, height: 64)
                 .background(Color.secondary.opacity(0.10), in: shape)
                 .clipShape(shape)
