@@ -8023,6 +8023,28 @@ use super::voice::MAX_SPEAK_CHARS;
         assert!(listed(&h.json("GET", "/sessions?archived=true", Value::Null).await).is_empty());
     }
 
+    #[tokio::test]
+    async fn old_pins_and_archived_chats_stay_listed_however_many_are_newer() {
+        let h = harness(scripted(vec![]), true, |_| {}).await;
+        let (pin, archived) = (saved_session(&h, "pinned long ago"), saved_session(&h, "archived long ago"));
+        h.json("POST", &format!("/sessions/{pin}"), json!({"pinned": true})).await;
+        h.json("POST", &format!("/sessions/{archived}"), json!({"archived": true})).await;
+        h.app.store.with_conn(|db| {
+            db.execute("UPDATE sessions SET updated_at=1", [])?;
+            for n in 0..510 {
+                db.execute("INSERT INTO sessions(id, title, created_at, updated_at, origin) VALUES ('new'||?1, 'x', ?1+10, ?1+10, 'user')", [n])?;
+                // The newest ones are empty, so they are not listed and take no one's place.
+                if n < 400 {
+                    db.execute("INSERT INTO messages(session_id, json, created_at) SELECT 'new'||?1, json, 1 FROM messages WHERE session_id=?2", rusqlite::params![n, pin])?;
+                }
+            }
+            Ok(())
+        }).unwrap();
+        let list = listed(&h.json("GET", "/sessions", Value::Null).await);
+        assert_eq!((list.len(), &list[0], list[1].0.as_str()), (100, &(pin, true, false), "new399"));
+        assert_eq!(listed(&h.json("GET", "/sessions?archived=true", Value::Null).await), vec![(archived, false, true)]);
+    }
+
     /// A bad request changes nothing, not even the parts of it that were fine.
     #[tokio::test]
     async fn session_update_refuses_bad_names_and_unknown_conversations() {

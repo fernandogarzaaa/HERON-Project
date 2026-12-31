@@ -18,27 +18,20 @@ pub(super) struct SessionsQuery {
 /// `?include_scheduled=true`, before the limit, so they never push out the owner's chats. The activity
 /// log shows them. The archived list holds whatever was archived, runs included.
 pub(super) async fn list_sessions(State(st): super::S, Query(q): Query<SessionsQuery>) -> super::ApiResult {
-    use crate::store::SessionFlag;
     let want_archived = q.archived.unwrap_or(false);
     let include_runs = want_archived || matches!(q.include_scheduled.as_deref(), Some("true" | "1"));
-    let pinned = st.app.store.sessions_with_flag(SessionFlag::Pinned)?;
-    let archived = st.app.store.sessions_with_flag(SessionFlag::Archived)?;
-    let mut out: Vec<Value> = st
+    let out: Vec<Value> = st
         .app
         .store
-        .list_sessions(500, include_runs)?
+        .chats(100, include_runs, want_archived)?
         .into_iter()
-        .filter(|s| s.messages > 0 && archived.contains(&s.id) == want_archived)
-        .take(100)
-        .map(|s| {
+        .map(|(s, pinned)| {
             let mut v = json!(s);
-            v["pinned"] = json!(pinned.contains(&s.id));
+            v["pinned"] = json!(pinned);
             v["archived"] = json!(want_archived);
             v
         })
         .collect();
-    // Stable, so the most recent stay first within each group.
-    out.sort_by_key(|v| v["pinned"] != true);
     Ok(Json(json!(out)))
 }
 
