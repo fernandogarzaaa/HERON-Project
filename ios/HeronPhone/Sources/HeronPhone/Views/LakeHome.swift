@@ -782,22 +782,39 @@ struct LakeHome: View {
                 // The owner may have gone on to something else meanwhile.
                 if panel == shown { panel = .bot(id) }
                 if model.reply == nil { say("On it!", by: id) }
-            } else if drafts[.agent(id)].isEmpty, !outside { drafts[.agent(id)] = job }
+            } else { drafts.giveBack(job, to: .agent(id), outside: outside) }
         }
     }
 
-    private func write(_ text: String, in team: TeamChat) {
+    private func write(_ text: String, in team: TeamChat, to name: String?) {
         typing = false
         Buzz.tap()
-        let name = called
-        called = nil
         Task { [selection = model.visitSelection, drafts] in
             guard selection == model.visitSelection else { return }
-            if await !model.write(text, in: team.id, to: name), drafts[.team(team.id)].isEmpty {
-                drafts[.team(team.id)] = text
-                if selection == model.visitSelection, panel == .team(team.id) { called = name }
+            guard await !model.write(text, in: team.id, to: name) else { return }
+            let isShown = selection == model.visitSelection && panel == .team(team.id)
+            if drafts.giveBack(text, to: .team(team.id), name: name, canName: isShown && called == nil), isShown, let name { called = name }
+        }
+    }
+
+    /// Words that did not go out and found their field taken.
+    private var unsent: some View {
+        ForEach(drafts.unsent) { one in
+            switch one.target {
+            case .agent(let id):
+                UnsentCard(one: one, to: model.name(of: id), off: model.status != .awake || model.sending != nil) {
+                    if drafts.take(one) != nil { give(one.words, to: id, outside: one.outside) }
+                } discard: { drafts.take(one) }
+            case .team(let id):
+                let team = model.team(id)
+                UnsentCard(one: one, to: team?.names, off: team == nil || model.status != .awake || model.sending != nil) {
+                    if let team, drafts.take(one) != nil { write(one.words, in: team, to: one.name) }
+                } discard: { drafts.take(one) }
+            // It shows in its conversation.
+            case .conversation: EmptyView()
             }
         }
+        .padding(.horizontal, 14).padding(.bottom, 8)
     }
 
     private func read(_ session: String) {
@@ -807,7 +824,33 @@ struct LakeHome: View {
 
     // MARK: Over the lake
 
+    /// Everything in a row where it fits. On a narrow phone, or with large words, the smaller things go into a menu, so the
+    /// computer's name and the settings keep their room.
     private var hud: some View {
+        ViewThatFits(in: .horizontal) {
+            hudRow(isShort: false)
+            hudRow(isShort: true)
+        }
+        .frame(maxWidth: .infinity)
+        .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
+        .padding(.horizontal, 8).padding(.top, 6)
+    }
+
+    private func toggle(_ next: Panel) { panel = panel == next ? nil : next }
+
+    private var hudMenu: some View {
+        Menu {
+            Button("Change the place", systemImage: "mountain.2") { toggle(.place) }
+            Button("Take it somewhere", systemImage: "airplane") { toggle(.travel) }
+            Button("Dress it up", systemImage: "tshirt") { toggle(.dressUp) }
+            Button("Feed treat", systemImage: "fork.knife") { toggle(.feed) }
+            Button("Voice Morning Briefing", systemImage: "sun.max") { runOfficeProp(.morningBriefing) }
+                .disabled(call.isOn || call.isConnecting || model.usesVoices)
+        } label: { Image(systemName: "ellipsis").hudIcon() }
+        .accessibilityLabel("More things to do")
+    }
+
+    private func hudRow(isShort: Bool) -> some View {
         HStack(spacing: 6) {
             // An iPad shows an iPhone app in a window, with the window's buttons over this corner.
             if UIDevice.current.model.hasPrefix("iPad") { Color.clear.frame(width: 44, height: 1) }
@@ -820,21 +863,25 @@ struct LakeHome: View {
             }
             .scaleEffect(bump ? 1.2 : 1).animation(.bouncy, value: bump).animation(.default, value: model.finished.total)
             .accessibilityLabel("Catch book, \(model.finished.total) finished jobs")
-            Button { panel = panel == .place ? nil : .place } label: { Image(systemName: "mountain.2").hudIcon() }
-                .accessibilityLabel("Change the place").accessibilityValue(PlaceBook.shared.scenes[place.scene]?.name ?? "")
-            Button { panel = panel == .travel ? nil : .travel } label: { Image(systemName: "airplane").hudIcon() }
-                .accessibilityLabel("Take it somewhere").accessibilityValue(shownVisit.title)
-            Button { panel = panel == .dressUp ? nil : .dressUp } label: { Image(systemName: "tshirt").hudIcon() }
-                .accessibilityLabel("Dress it up")
-            Button { panel = panel == .feed ? nil : .feed } label: { Image(systemName: "fork.knife").hudIcon() }
-                .accessibilityLabel("Feed treat")
+            if isShort { hudMenu } else {
+                Button { toggle(.place) } label: { Image(systemName: "mountain.2").hudIcon() }
+                    .accessibilityLabel("Change the place").accessibilityValue(PlaceBook.shared.scenes[place.scene]?.name ?? "")
+                Button { toggle(.travel) } label: { Image(systemName: "airplane").hudIcon() }
+                    .accessibilityLabel("Take it somewhere").accessibilityValue(shownVisit.title)
+                Button { toggle(.dressUp) } label: { Image(systemName: "tshirt").hudIcon() }
+                    .accessibilityLabel("Dress it up")
+                Button { toggle(.feed) } label: { Image(systemName: "fork.knife").hudIcon() }
+                    .accessibilityLabel("Feed treat")
+            }
             OfficeTimerButton(focus: .shared, run: runOfficeProp) {
                 PhoneFocus.shared.reset()
                 say("Focus reset.", by: "heron")
             }
-            Button { runOfficeProp(.morningBriefing) } label: { Image(systemName: "sun.max").hudIcon() }
-                .accessibilityLabel("Voice Morning Briefing")
-                .disabled(call.isOn || call.isConnecting || model.usesVoices)
+            if !isShort {
+                Button { runOfficeProp(.morningBriefing) } label: { Image(systemName: "sun.max").hudIcon() }
+                    .accessibilityLabel("Voice Morning Briefing")
+                    .disabled(call.isOn || call.isConnecting || model.usesVoices)
+            }
             Spacer(minLength: 4)
             if call.isOn {
                 Button { call.isSmall = false; panel = nil } label: {
@@ -850,9 +897,6 @@ struct LakeHome: View {
             Button { page = .settings } label: { Image(systemName: "gearshape").hudIcon() }
                 .accessibilityLabel("Settings")
         }
-        .frame(maxWidth: .infinity)
-        .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
-        .padding(.horizontal, 8).padding(.top, 6)
     }
 
     private struct Placed: Identifiable, Equatable {
@@ -1054,6 +1098,7 @@ struct LakeHome: View {
                 }
                 .padding(.horizontal, 14).padding(.bottom, 10)
             } else if !typing { quests }
+            if !isMaking { unsent }
             if isMaking { Color.clear.frame(height: 8) } else { writing }
         }
         .frame(maxWidth: .infinity)
@@ -1087,7 +1132,11 @@ struct LakeHome: View {
                 guard current === drafts else { return }
                 let job = current[target]
                 current[target] = ""
-                if let team { write(job, in: team) } else { give(job, to: to) }
+                if let team {
+                    let name = called
+                    called = nil
+                    write(job, in: team, to: name)
+                } else { give(job, to: to) }
             } label: {
                 Image(systemName: "arrow.up").font(.body.weight(.bold)).frame(width: 48, height: 48)
                     .foregroundStyle(empty ? Look.ink2 : Look.onAccent).background(empty ? Look.window : Look.accent, in: .circle)
@@ -1232,6 +1281,7 @@ struct LakeHome: View {
                 panel = .bot(id)
             }
         case .tryPlace(let new):
+            guard panel == .place else { return }
             Buzz.tap()
             tried = new
         case .keepPlace(let new):

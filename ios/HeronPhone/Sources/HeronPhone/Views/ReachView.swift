@@ -80,6 +80,7 @@ struct ReachView: View {
             switch await reach.places.save(job) {
             case .yes: break
             case .notYet: model.problem = "The job is saved, but iOS doesn't let \(AppName.text) notice places while it is closed yet. In Settings, under \(AppName.text), set Location to Always and switch on Precise Location."
+            case .notKept: model.problem = "Your phone could not save this job. Free some space on it and try again."
             case .no: model.problem = "This job can't be saved. A job needs a place and words, and there can be \(PlaceJobs.most) at most."
             }
         }
@@ -204,7 +205,8 @@ struct ReachCard: View {
                 card {
                     Text(job.title).font(Look.panelTitle)
                     let when = job.last.map { "At \($0.formatted(date: .abbreviated, time: .shortened)), your" } ?? "Your"
-                    Text(model.isDemo ? "With your own computer paired, this job would have started by itself:" : "\(when) computer didn't take this job:")
+                    Text(model.isDemo ? "With your own computer paired, this job would have started by itself:"
+                         : job.unconfirmed == true ? "\(when) computer didn't confirm this job. It may have started already, so look at your conversations first:" : "\(when) computer didn't take this job:")
                     Text(job.words).frame(maxWidth: .infinity, alignment: .leading).padding(12).background(Look.raised, in: .rect(cornerRadius: 12))
                     Button("Start it now") { Task { await model.start(job) } }.buttonStyle(WideButton())
                     Button("Skip it this time") { reach.places.settle(job.id) }.buttonStyle(WideButton(quiet: true))

@@ -19,6 +19,9 @@ public final class VisitActing {
     private var mouth: RealityBodies.PracticeMouth?
     private var eat: Float = 0
     private var curious: Float = 0
+    private static let eyes = ["eyeL", "eyeR", "eyeWhiteL", "eyeWhiteR", "irisL", "irisR", "pupilL", "pupilR", "catchlightL", "catchlightR"]
+    /// The shape of each part of the eyes when they are open.
+    private var openEyes: [String: SIMD3<Float>] = [:]
     /// Set before binding a rehearsal figure. Return zero for silence. A nil source uses call audio.
     public var practiceVoice: (() -> Float)?
     public private(set) var practiceCamera: (eye: SIMD3<Float>, aim: SIMD3<Float>, fov: Float)?
@@ -27,7 +30,7 @@ public final class VisitActing {
         didSet {
             guard still, !oldValue else { return }
             mouth?.speak(0)
-            if let figure, mouth != nil {
+            if let figure {
                 blink = 0
                 setEyeHeight(1, on: figure)
             }
@@ -47,7 +50,7 @@ public final class VisitActing {
 
     public func bind(_ figure: Entity) {
         if self.figure === figure, practiceVoice != nil, mouth != nil { return }
-        if self.figure !== figure { build = figure.scale }
+        if self.figure !== figure { build = figure.scale } else { setEyeHeight(1, on: figure) }
         self.figure = figure
         figure.scale = build
         let head = figure.findEntity(named: "head")
@@ -64,8 +67,11 @@ public final class VisitActing {
         headY = head?.position.y ?? 0
         mouth = nil
         practiceCamera = nil
+        openEyes = Self.eyes.reduce(into: [:]) { $0[$1] = figure.findEntity(named: $1)?.scale }
         guard practiceVoice != nil, let head else { return }
         mouth = RealityBodies.prepareSpeaker(figure, head: head)
+        // A speaker's eyes are round when they are open.
+        if mouth != nil { openEyes = Self.eyes.reduce(into: [:]) { $0[$1] = figure.findEntity(named: $1).map { SIMD3($0.scale.x, 1, $0.scale.z) } } }
         let focus = figure.position + head.position(relativeTo: figure)
         let distance: Float = 1.75
         let halfHeight = head.visualBounds(relativeTo: head).max.y + 0.155
@@ -208,13 +214,8 @@ public final class VisitActing {
     }
 
     private func setEyeHeight(_ eyeHeight: Float, on figure: Entity) {
-        for name in ["eyeL", "eyeR", "eyeWhiteL", "eyeWhiteR", "irisL", "irisR", "pupilL", "pupilR", "catchlightL", "catchlightR"] {
-            guard let eye = figure.findEntity(named: name) else { continue }
-            if mouth != nil {
-                eye.scale.y = eyeHeight
-            } else {
-                eye.scale = SIMD3(1, eyeHeight, 1)
-            }
+        for (name, open) in openEyes {
+            figure.findEntity(named: name)?.scale = SIMD3(open.x, open.y * eyeHeight, open.z)
         }
     }
 }

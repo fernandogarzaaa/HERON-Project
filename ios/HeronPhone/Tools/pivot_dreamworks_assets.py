@@ -230,7 +230,7 @@ def heron_pattern(kind: str, color: tuple[int, int, int], seed: int):
 
 
 def scarf_torus(major_x, major_z, minor_xz, minor_y, center, slices=48, sides=20):
-    """Chunky knit collar: circular in Y as well as XZ, unlike the flat tube() ring."""
+    """Chunky knit collar: an oval cross-section, taller than it is deep."""
     verts, norms, uvs, faces = [], [], [], []
     for i in range(slices):
         u = i / slices * math.tau
@@ -363,7 +363,7 @@ def build_heron() -> None:
         base.write_mesh(stage, f"/Root/foot{tag}", *base.sphere(0.048, 12, 16, (1.15, 0.28, 1.15), (side * 0.10, 0.022, 0.05)), looks["leg"])
         for toe, dx in enumerate((-0.028, 0.0, 0.028)):
             base.write_mesh(stage, f"/Root/toe{tag}{toe}", *base.sphere(0.016, 8, 10, (1.0, 0.45, 1.6), (side * 0.10 + dx, 0.016, 0.11)), looks["leg"])
-    # tube() offsets only in XZ, so a neck ring became a flat saucer. A torus keeps a tall knit cross-section.
+    # tube() is round across. This ring is taller than it is deep, as a thick knit is.
     base.write_mesh(stage, "/Root/scarf", *scarf_torus(0.143, 0.118, 0.058, 0.095, (0, 0.80, 0.03)), looks["scarf"])
     scarf_tail = base.UsdGeom.Xform.Define(stage, "/Root/scarfTail")
     scarf_tail.AddTranslateOp().Set(base.Gf.Vec3d(-0.06, 0.76, 0.52))

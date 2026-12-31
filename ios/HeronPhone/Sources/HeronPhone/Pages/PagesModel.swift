@@ -13,11 +13,18 @@ public final class OpenPage: Identifiable {
     public private(set) var waits = false
     /// Why the page isn't here, or why an edit was not taken.
     public private(set) var problem: String?
+    /// The oldest edit, when only the owner can say where it goes now. The later ones wait behind it.
+    public private(set) var unsure: PageEdit?
 
     @ObservationIgnored private let link: any HeronLink
     @ObservationIgnored private let settle: Duration
     @ObservationIgnored private var saving: Task<Void, Never>?
     @ObservationIgnored private var changed: () -> Void
+    /// The page may have changed at the computer since it was read here.
+    @ObservationIgnored private var stale = false
+    /// A save that got no answer. It may have arrived all the same.
+    private struct Unanswered { let before: PageReading; let content: String; let count: Int }
+    @ObservationIgnored private var unanswered: Unanswered?
 
     init(_ id: Int, link: any HeronLink, settle: Duration, changed: @escaping () -> Void) {
         (self.id, self.link, self.settle, self.changed) = (id, link, settle, changed)
@@ -31,9 +38,15 @@ public final class OpenPage: Identifiable {
     /// Reads it, and saves what waited. What the owner did stays on top of whatever Heron changed.
     func load() async {
         guard saving == nil else { return }
+        guard edits.isEmpty else {
+            stale = true
+            return save()
+        }
         do {
-            reading = try await link.page(id)
-            problem = nil
+            let fresh = try await link.page(id)
+            // An edit made meanwhile reads it again if it has to.
+            guard saving == nil else { return }
+            (reading, problem) = (fresh, nil)
         } catch is CancellationError { return } catch {
             if reading == nil { problem = PhoneModel.describe(error) }
             return
@@ -55,6 +68,34 @@ public final class OpenPage: Identifiable {
         save()
     }
 
+    // MARK: What only the owner can say
+
+    /// The lines the owner can choose from for `unsure`.
+    public var choices: PageTable? { reading.flatMap { PageTable($0.content) } }
+
+    /// This is the line that was meant.
+    public func means(_ row: Int) {
+        guard saving == nil, let edit = unsure, let table = choices, table.rows.indices.contains(row) else { return }
+        settled(edit.moved(to: table.key(row)))
+    }
+
+    /// The line is not on the page yet.
+    public func addAgain() {
+        guard saving == nil, case .addAgain(let cells) = unsure else { return }
+        settled(.add(cells))
+    }
+
+    public func leaveOut() {
+        guard saving == nil, unsure != nil else { return }
+        settled(nil)
+    }
+
+    private func settled(_ edit: PageEdit?) {
+        if let edit { edits[0] = edit } else { edits.removeFirst() }
+        (unsure, problem) = (nil, nil)
+        save()
+    }
+
     private func save() {
         guard saving == nil else { return }
         saving = Task {
@@ -66,10 +107,20 @@ public final class OpenPage: Identifiable {
 
     private func keep() async {
         var tries = 0
-        while !edits.isEmpty, let now = reading {
+        while !edits.isEmpty, reading != nil {
             // A few quick ticks go together.
             try? await Task.sleep(for: settle)
-            let sent = edits.count, kind = now.artifact.shape, content = PageEdit.apply(edits, to: now.content, kind)
+            // What may have arrived is not sent again before the page was read.
+            if stale || unanswered != nil {
+                guard await refresh() else { return waits = true }
+            }
+            guard let now = reading, !edits.isEmpty else { break }
+            let kind = now.artifact.shape, (content, sent) = PageEdit.fitting(edits, to: now.content, kind)
+            if sent == 0 {
+                (unsure, waits) = (edits[0], false)
+                return
+            }
+            unsure = nil
             if PageEdit.same(content, now.content, kind) {
                 edits.removeFirst(sent)
                 continue
@@ -83,24 +134,45 @@ public final class OpenPage: Identifiable {
             } catch LinkError.changed where tries < 4 {
                 // Heron or another device was faster. The edits go onto what is there now.
                 tries += 1
-                guard let fresh = try? await link.page(id) else { return waits = true }
-                reading = fresh
-            } catch LinkError.unreachable {
-                // It may have arrived all the same, so it is not sent again before the page was read.
-                guard let fresh = try? await link.page(id) else { return waits = true }
-                reading = fresh
-                if PageEdit.same(fresh.content, content, kind) { edits.removeFirst(sent) } else {
-                    tries += 1
-                    if tries > 4 { return waits = true }
-                }
+                stale = true
             } catch {
+                switch error as? LinkError {
+                // The computer did answer.
+                case .changed?: stale = true
+                case .refused?, .busy?, .notPaired?: break
+                default: unanswered = Unanswered(before: now, content: content, count: sent)
+                }
+                tries += 1
+                if error as? LinkError == .unreachable {
+                    if tries > 4 { return waits = true }
+                    continue
+                }
                 // Keep the edits: a full relay, a refusal or a conflict that keeps coming is not a reason to throw the work away.
                 waits = false
                 problem = PhoneModel.describe(error)
                 return
             }
         }
-        waits = false
+        (waits, unsure) = (false, nil)
+    }
+
+    /// Reads the page again and finds out what became of a save without an answer. False when the computer doesn't answer.
+    private func refresh() async -> Bool {
+        guard let fresh = try? await link.page(id) else { return false }
+        if let asked = unanswered {
+            let kind = fresh.artifact.shape, next = asked.before.artifact.version + 1
+            if PageEdit.same(fresh.content, asked.content, kind) { edits.removeFirst(asked.count) } else if fresh.artifact.version > next {
+                // Somebody else saved since. The version after the one it was made on tells whether it arrived.
+                if let then = try? await link.page(id, version: next) {
+                    if PageEdit.same(then.content, asked.content, kind) { edits.removeFirst(asked.count) }
+                } else {
+                    edits.replaceSubrange(..<asked.count, with: PageEdit.left(of: Array(edits.prefix(asked.count)), before: asked.before.content, now: fresh.content))
+                }
+            }
+            unanswered = nil
+        }
+        (reading, stale) = (fresh, false)
+        return true
     }
 }
 
@@ -128,6 +200,9 @@ public final class PagesModel {
     @ObservationIgnored private var opened: [Int: OpenPage] = [:]
     @ObservationIgnored private let settle: Duration
     @ObservationIgnored private var soon: Task<Void, Never>?
+    /// Conversations that ended while the list could not be read. Nobody knows yet whether they made a page.
+    @ObservationIgnored private var ended: Set<String> = []
+    @ObservationIgnored private var again: Task<Void, Never>?
 
     init(settle: Duration = .milliseconds(350)) { self.settle = settle }
 
@@ -135,6 +210,8 @@ public final class PagesModel {
     func follow(_ link: (any HeronLink)?) {
         soon?.cancel()
         soon = nil
+        again?.cancel()
+        (again, ended) = (nil, [])
         self.link = link
         (all, isLoaded, making, empty, arrived, problem, opened) = ([], false, [:], [:], nil, nil, [:])
     }
@@ -164,8 +241,13 @@ public final class PagesModel {
         }
     }
 
-    public func load() async {
-        guard let link, let now = try? await link.pages(), isCurrent(link) else { return }
+    public func load() async { _ = await read() }
+
+    /// False when the list could not be read.
+    private func read() async -> Bool {
+        guard let link, let now = try? await link.pages(), isCurrent(link) else { return false }
+        let over = ended
+        ended = []
         (all, isLoaded) = (now, true)
         for page in opened.values where page.reading != nil {
             guard let listed = now.first(where: { $0.id == page.id }) else {
@@ -181,6 +263,24 @@ public final class PagesModel {
             // It was asked for to be kept.
             if !page.pinned { await keep(page, true) }
         }
+        for session in over { if let words = making.removeValue(forKey: session) { empty[session] = words } }
+        return true
+    }
+
+    /// Reads the list until it is known what the conversations that ended have made.
+    private func readAgain() {
+        guard again == nil else { return }
+        again = Task { [weak self, settle] in
+            var pause = max(settle, .milliseconds(20))
+            while !Task.isCancelled {
+                try? await Task.sleep(for: pause)
+                pause = min(pause * 2, .seconds(30))
+                guard !Task.isCancelled, let self else { return }
+                if ended.isEmpty { break }
+                _ = await read()
+            }
+            if !Task.isCancelled { self?.again = nil }
+        }
     }
 
     public func keep(_ page: LittlePage, _ kept: Bool) async {
@@ -194,6 +294,7 @@ public final class PagesModel {
     func expect(_ words: String, in session: String) {
         making[session] = words
         empty[session] = nil
+        ended.remove(session)
     }
 
     /// Whether an event may have changed a page.
@@ -203,8 +304,8 @@ public final class PagesModel {
         case "tool_end" where event.ok != false && ["create_artifact", "update_artifact"].contains(event.name ?? ""): loadSoon()
         case "run_end":
             guard let session = event.sessionId, making[session] != nil else { return }
-            await load()
-            if let words = making.removeValue(forKey: session) { empty[session] = words }
+            ended.insert(session)
+            if await !read(), ended.contains(session) { readAgain() }
         default: break
         }
     }

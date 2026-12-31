@@ -24,7 +24,12 @@ public final class ShareModel {
     public private(set) var left: [String] = []
     /// What went wrong the last time, when it can be tried again.
     public private(set) var problem: String?
-    public var note = ""
+    /// It stays as it is while it is on its way, so the sheet never shows other words than went out.
+    public var note: String {
+        get { words }
+        set { if phase != .sending { words = newValue } }
+    }
+    private var words = ""
 
     /// The computer it goes to: the one the app shows.
     public let computer: Computer?

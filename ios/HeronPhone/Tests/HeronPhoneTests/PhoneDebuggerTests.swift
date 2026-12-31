@@ -87,6 +87,20 @@ final class PhoneDebuggerTransportTests: XCTestCase {
     }
 }
 
+final class DebuggerNumberTests: XCTestCase {
+    func testNumbersInAStepStayAsTheComputerSentThem() throws {
+        for number in ["9007199254740992", "9007199254740993", "-9007199254740993", "9223372036854775807", "18446744073709551615", "0", "-7"] {
+            let read = try JSONDecoder().decode(DebuggerJSON.self, from: Data(#"{"id":\#(number)}"#.utf8))
+            XCTAssertEqual(read.pretty, "{\n  \"id\": \(number)\n}")
+            XCTAssertEqual(String(decoding: try JSONEncoder().encode(read), as: UTF8.self), #"{"id":\#(number)}"#)
+        }
+        func pretty(_ json: String) throws -> String { try JSONDecoder().decode(DebuggerJSON.self, from: Data(json.utf8)).pretty }
+        XCTAssertEqual(try pretty("[1.5]"), "[\n  1.5\n]")
+        XCTAssertEqual(try pretty("[true]"), "[\n  true\n]")
+        XCTAssertEqual(try pretty(#"["9007199254740993"]"#), "[\n  \"9007199254740993\"\n]")
+    }
+}
+
 @MainActor
 final class PhoneDebuggerTests: XCTestCase {
     private func paired(with link: InspectorLink) -> PhoneModel {

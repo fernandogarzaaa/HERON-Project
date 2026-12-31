@@ -109,6 +109,23 @@ struct ScanText: Sendable {
     var suggestions: [NoteDraft] { rows.filter(NoteDraft.isSuggestion).map(NoteDraft.init) }
 }
 
+/// The owner's own words for one step. It holds nothing that was only read from the page.
+struct KeptStep: Identifiable, Equatable, Sendable {
+    let id: Int
+    let title: String
+    let due: Date?
+
+    /// Nil when the owner wrote nothing of their own.
+    init?(_ draft: NoteDraft) {
+        let own = draft.title.trimmingCharacters(in: .whitespacesAndNewlines)
+        let wrote = !own.isEmpty && own != NoteDraft(draft.source).title.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard wrote || draft.due != nil else { return nil }
+        (id, title, due) = (draft.id, wrote ? own : "Row \(draft.id)", draft.due)
+    }
+
+    var line: String { "• " + title + (due.map { " · " + $0.formatted(date: .long, time: .omitted) } ?? "") }
+}
+
 struct NoteDraft: Identifiable, Sendable {
     let source: ScanRow
     var title: String { didSet { included = false } }

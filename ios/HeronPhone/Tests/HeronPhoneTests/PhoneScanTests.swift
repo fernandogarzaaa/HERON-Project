@@ -67,4 +67,40 @@ final class PhoneScanTests: XCTestCase {
         XCTAssertNil(reader.request)
         if case .empty = reader.state {} else { XCTFail("A cleared page should have no preview") }
     }
+
+    @MainActor
+    func testOwnWordsOutliveAPageThatChanged() throws {
+        let page = ScanText(cells: [word("Call the site next Friday", 0.1, 0.8), word("Send all files", 0.1, 0.6), word("Check the lamps", 0.1, 0.4)])
+        var drafts = page.suggestions
+        XCTAssertEqual(drafts.count, 3)
+        drafts[0].title = "Call Ana about the site"
+        drafts[1].due = Date(timeIntervalSince1970: 1_800_000_000)
+        drafts[2].included = true
+        let review = PageReview(), url = FileManager.default.temporaryDirectory.appendingPathComponent("sample.pdf")
+        review.choose(url)
+        let first = try XCTUnwrap(review.request)
+        review.follow(drafts, of: first.id)
+        review.changed(first.id)
+        XCTAssertNil(review.request, "the old page closes")
+        guard case .failed = review.state else { return XCTFail("It should say that the page is gone") }
+        XCTAssertEqual(review.kept.map(\.title), ["Call Ana about the site", "Row \(drafts[1].id)"])
+        XCTAssertEqual(review.kept.map(\.due), [nil, drafts[1].due])
+        XCTAssertFalse(review.kept.contains { $0.line.contains("Send all files") || $0.line.contains("lamps") }, "what was read goes with the page")
+
+        // A page that is read again starts anew, and the words stay until the owner lets them go.
+        review.choose(url)
+        let second = try XCTUnwrap(review.request)
+        review.follow(drafts, of: first.id)
+        review.changed(second.id)
+        XCTAssertEqual(review.kept.count, 2)
+        review.letGo()
+        XCTAssertTrue(review.kept.isEmpty)
+        // What the owner saved or removed by themselves is not brought back.
+        review.choose(url)
+        let third = try XCTUnwrap(review.request)
+        review.follow(drafts, of: third.id)
+        review.follow([], of: third.id)
+        review.changed(third.id)
+        XCTAssertTrue(review.kept.isEmpty)
+    }
 }

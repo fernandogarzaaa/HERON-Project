@@ -9,11 +9,12 @@ struct PlacePanel: View {
     let model: PhoneModel
     let show: (HeronPlace) -> Void
     let keep: (HeronPlace) -> Void
-    @State private var place: HeronPlace
+    @State private var trial: PlaceTrial
+    private var place: HeronPlace { trial.place }
 
     init(model: PhoneModel, show: @escaping (HeronPlace) -> Void, keep: @escaping (HeronPlace) -> Void) {
         (self.model, self.show, self.keep) = (model, show, keep)
-        _place = State(initialValue: model.place)
+        _trial = State(initialValue: PlaceTrial(model.place))
     }
 
     private static let hours = [("clock", "My time"), ("dawn", "Dawn"), ("day", "Day"), ("dusk", "Dusk"), ("night", "Night")]
@@ -21,9 +22,7 @@ struct PlacePanel: View {
     private static let waters = [("#4f86a6", "Blue"), ("#2f9a93", "Lagoon"), ("#e58fb0", "Pink"), ("#74a552", "Green"), ("#e07a45", "Orange"), ("#3a4656", "Night blue")]
 
     private func go(_ next: HeronPlace) {
-        guard next != place else { return }
-        place = next
-        show(next)
+        if trial.go(next) { show(next) }
     }
 
     private func change(_ edit: (inout HeronPlace) -> Void) {
@@ -37,9 +36,7 @@ struct PlacePanel: View {
         VStack(alignment: .leading, spacing: 14) {
             PanelHead("Where should we live?", book.scenes[place.scene]?.about ?? "")
             DescribeBox(hint: "A pink beach at sunset", label: "Make this place") { words in
-                guard let made = await model.imagine(words, from: place) else { return nil }
-                go(made.place)
-                return made.note ?? ""
+                await trial.imagine({ await model.imagine(words, from: $0) }, show: show)
             }
             PanelRow {
                 ForEach(PlaceBook.sceneOrder, id: \.self) { id in
@@ -69,6 +66,7 @@ struct PlacePanel: View {
             title("Colour of the water")
             dots(\.water, Self.waters)
         }
+        .onDisappear { trial.life.end() }
     }
 
     private func title(_ text: String) -> some View { Text(text).font(.subheadline.weight(.semibold)).accessibilityAddTraits(.isHeader).padding(.bottom, -6) }

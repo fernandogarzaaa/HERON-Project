@@ -31,7 +31,8 @@ public struct ScanReviewView: View {
                 case let .page(input, page):
                     VStack(spacing: 8) {
                         controls(input, count: page.pageCount)
-                        ScanWorkspace(page: page, number: input.number, edited: $edited)
+                        if !review.kept.isEmpty { DisclosureGroup("Your earlier drafts") { earlier }.padding(.horizontal) }
+                        ScanWorkspace(page: page, number: input.number, edited: $edited) { review.follow($0, of: input.id) }
                             .id(input.id)
                     }
                     .privacySensitive()
@@ -49,7 +50,7 @@ public struct ScanReviewView: View {
         #if os(macOS)
         .frame(minWidth: 530, idealWidth: 660, maxWidth: 880, minHeight: 470, idealHeight: 680, maxHeight: 840)
         #endif
-        .interactiveDismissDisabled(edited)
+        .interactiveDismissDisabled(edited || !review.kept.isEmpty)
         .confirmationDialog("Discard your draft changes?", isPresented: Binding(
             get: { pending != nil }, set: { if !$0 { pending = nil } }
         ), titleVisibility: .visible, presenting: pending) { action in
@@ -67,6 +68,25 @@ public struct ScanReviewView: View {
         .onChange(of: review.request?.id) { edited = false }
     }
 
+    /// The page is gone, and what was read from it. What the owner wrote is still theirs.
+    private var earlier: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 6) {
+                    ForEach(review.kept) { Text(verbatim: $0.line).fixedSize(horizontal: false, vertical: true) }
+                }
+                .frame(maxWidth: .infinity, alignment: .leading).textSelection(.enabled)
+            }
+            .frame(maxHeight: 160)
+            HStack {
+                ShareLink("Copy or share…", item: review.kept.map(\.line).joined(separator: "\n"))
+                Spacer()
+                Button("Discard", role: .destructive) { review.letGo() }
+            }
+        }
+        .frame(maxWidth: 440)
+    }
+
     private func choose(title: String, detail: String) -> some View {
         ContentUnavailableView {
             Label(title, systemImage: "text.viewfinder")
@@ -74,6 +94,10 @@ public struct ScanReviewView: View {
             Text(detail)
         } actions: {
             VStack(spacing: 12) {
+                if !review.kept.isEmpty {
+                    Text("Your drafts are still here. Check them against the page again.").font(.subheadline)
+                    earlier
+                }
                 Button("Choose a PDF or photo…") { choosing = true }
                     .buttonStyle(.borderedProminent)
                 Text("Only the selected page is read. Nothing is attached to chat or sent to an AI provider.")
@@ -112,7 +136,8 @@ public struct ScanReviewView: View {
     }
 
     private func leave(_ action: Leave) {
-        if edited { pending = action } else { proceed(action) }
+        let closes = if case .close = action { true } else { false }
+        if edited || closes && !review.kept.isEmpty { pending = action } else { proceed(action) }
     }
 
     private func proceed(_ action: Leave) {
@@ -120,6 +145,7 @@ public struct ScanReviewView: View {
         switch action {
         case .close:
             review.clear()
+            review.letGo()
             dismiss()
         case .forget: review.clear()
         case let .page(n):
@@ -134,14 +160,16 @@ private struct ScanWorkspace: View {
     let page: ScannedPage
     let number: Int
     @Binding var edited: Bool
+    let follow: ([NoteDraft]) -> Void
     @State private var section = Section.search
     @State private var question = ""
     @State private var selected: ScanMatch?
     @State private var drafts: [NoteDraft]
     @FocusState private var typing: Bool
 
-    init(page: ScannedPage, number: Int, edited: Binding<Bool>) {
+    init(page: ScannedPage, number: Int, edited: Binding<Bool>, follow: @escaping ([NoteDraft]) -> Void) {
         self.page = page
+        self.follow = follow
         self.number = number
         _edited = edited
         _drafts = State(initialValue: page.text.suggestions)
@@ -177,6 +205,7 @@ private struct ScanWorkspace: View {
             }
             .scrollDismissesKeyboard(.interactively)
         }
+        .onChange(of: edited ? drafts.compactMap(KeptStep.init) : []) { follow(edited ? drafts : []) }
     }
 
     private func show(_ match: ScanMatch, in scroll: ScrollViewProxy) {

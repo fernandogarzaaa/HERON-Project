@@ -6,6 +6,38 @@ final class PhoneDrafts {
     enum Target: Hashable { case agent(String), team(String), conversation(String?) }
     private var text: [Target: String] = [:]
 
+    /// Words that did not go out, while something new stood in their field already. They keep whom they were for.
+    struct Unsent: Identifiable, Equatable {
+        let id = UUID()
+        let target: Target
+        let words: String
+        /// The one of a team they were for.
+        let name: String?
+        /// They may not be the owner's.
+        let outside: Bool
+    }
+    private(set) var unsent: [Unsent] = []
+
+    /// Puts words that did not go out back into their field, or beside it. True when they stand in the field.
+    @discardableResult
+    func giveBack(_ words: String, to target: Target, name: String? = nil, outside: Bool = false, canName: Bool = true) -> Bool {
+        if self[target].isEmpty, !outside, name == nil || canName {
+            self[target] = words
+            return true
+        }
+        if !unsent.contains(where: { $0.target == target && $0.words == words && $0.name == name && $0.outside == outside }) {
+            unsent.append(Unsent(target: target, words: words, name: name, outside: outside))
+        }
+        return false
+    }
+
+    /// The owner sends it again or lets it go. Nil when that was done already.
+    @discardableResult
+    func take(_ one: Unsent) -> Unsent? {
+        guard let at = unsent.firstIndex(of: one) else { return nil }
+        return unsent.remove(at: at)
+    }
+
     subscript(_ target: Target) -> String {
         get { text[target] ?? "" }
         set { text[target] = newValue.isEmpty ? nil : newValue }
@@ -15,7 +47,16 @@ final class PhoneDrafts {
         guard selection == model.visitSelection, session == model.openID, model.sending == nil else { return }
         let target = Target.conversation(session), words = self[target]
         self[target] = ""
-        if await !model.send(words), selection == model.visitSelection, self[target].isEmpty { self[target] = words }
+        await send(words, to: target, model: model, selection: selection)
+    }
+
+    func sendAgain(_ one: Unsent, model: PhoneModel, selection: UUID) async {
+        guard selection == model.visitSelection, one.target == .conversation(model.openID), model.sending == nil, take(one) != nil else { return }
+        await send(one.words, to: one.target, model: model, selection: selection)
+    }
+
+    private func send(_ words: String, to target: Target, model: PhoneModel, selection: UUID) async {
+        if await !model.send(words), selection == model.visitSelection { giveBack(words, to: target) }
     }
 }
 
@@ -181,7 +222,19 @@ struct ConversationView: View {
     private var composer: some View {
         let session = model.openID, selection = model.visitSelection
         let target = PhoneDrafts.Target.conversation(session), words = drafts[target]
-        return HStack(alignment: .bottom, spacing: 10) {
+        return VStack(spacing: 0) {
+            ForEach(drafts.unsent.filter { $0.target == target }) { one in
+                UnsentCard(one: one, off: model.status != .awake || working) { Task { await drafts.sendAgain(one, model: model, selection: selection) } } discard: { drafts.take(one) }
+                    .padding(.bottom, 8)
+            }
+            write(session, selection, target, words)
+        }
+        .padding(.horizontal, 14).padding(.vertical, 10)
+        .background(Look.window)
+    }
+
+    private func write(_ session: String?, _ selection: UUID, _ target: PhoneDrafts.Target, _ words: String) -> some View {
+        HStack(alignment: .bottom, spacing: 10) {
             TextField(team.map { "Write to \($0.names)" } ?? "Write here", text: $drafts[target], axis: .vertical)
                 .lineLimit(1...6).focused($typing)
                 .disabled(session == nil && model.sending != nil)
@@ -199,8 +252,6 @@ struct ConversationView: View {
                 .disabled(words.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || model.status != .awake || model.sending != nil)
             }
         }
-        .padding(.horizontal, 14).padding(.vertical, 10)
-        .background(Look.window)
     }
 
     private func round(_ symbol: String, _ label: String, action: @escaping () -> Void) -> some View {
@@ -208,6 +259,32 @@ struct ConversationView: View {
             Image(systemName: symbol).font(.body.weight(.bold)).foregroundStyle(Look.onAccent).frame(width: 46, height: 46).background(Look.accent, in: .circle)
         }
         .accessibilityLabel(label)
+    }
+}
+
+/// Words that did not go out, beside the field where something new is written already.
+struct UnsentCard: View {
+    let one: PhoneDrafts.Unsent
+    /// Whom they are for, where the screen doesn't say it.
+    var to: String?
+    let off: Bool
+    let send: () -> Void
+    let discard: () -> Void
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text((one.name ?? to).map { "This did not go out to \($0)" } ?? "This did not go out").font(.subheadline.weight(.semibold))
+            Text(one.words).font(.subheadline).lineLimit(4)
+            if one.outside { Label("These may not be your words", systemImage: "globe").font(.footnote).foregroundStyle(Look.outside) }
+            HStack(spacing: 18) {
+                Button("Send again", action: send).disabled(off).frame(minHeight: 44)
+                Button("Discard", role: .destructive, action: discard).frame(minHeight: 44)
+            }
+            .font(.subheadline.weight(.semibold))
+        }
+        .padding(.horizontal, 14).padding(.top, 10).frame(maxWidth: .infinity, alignment: .leading)
+        .foregroundStyle(Look.ink).background(Look.raised, in: .rect(cornerRadius: 16))
+        .accessibilityElement(children: .contain)
     }
 }
 

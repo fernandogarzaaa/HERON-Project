@@ -856,6 +856,7 @@ final class PracticeTests: XCTestCase {
         XCTAssertTrue(room.said.isEmpty)
         await store.sendText()
         XCTAssertEqual(room.said.map(\.text), ["I led a team of five."])
+        XCTAssertEqual(room.said.map(\.cutIn), [true], "how it was said comes along")
         XCTAssertEqual(room.voice.closes, 1)
         await store.end()
     }
@@ -1035,6 +1036,22 @@ final class PracticeTests: XCTestCase {
         await store.sendText()
         XCTAssertEqual(room.said.map(\.text), ["Fifty."])
         XCTAssertEqual(room.voice.opens, 1)
+        await store.end()
+    }
+
+    func testAReviewedAnswerThatCutInStillSaysSoWhenItIsFinishedInText() async {
+        let room = await Room.ready()
+        let store = room.store
+        store.reviewBeforeSending = true
+        await store.start(.voice)
+        room.voice.emit(.phrase("Fifteen.", cutIn: true))
+        await until { store.isReviewingVoice }
+        store.draft = "Fifty."
+        store.continueInText()
+        XCTAssertEqual(store.draft, "Fifty.")
+        await store.sendText()
+        XCTAssertEqual(room.said.map(\.text), ["Fifty."])
+        XCTAssertEqual(room.said.map(\.cutIn), [true])
         await store.end()
     }
 

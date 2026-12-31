@@ -127,15 +127,29 @@ def sphere(radius: float, stacks: int, slices: int, scale=(1, 1, 1), center=(0, 
 
 
 def tube(path, radii, slices=28):
+    """Rings around a path of points. Each ring stands square to the path, however it runs."""
+    points = np.array(path, np.float64)
+    ways = np.gradient(points, axis=0) if len(points) > 1 else np.array([[0.0, 1.0, 0.0]])
     verts, norms, uvs, faces = [], [], [], []
-    rings = len(path)
-    for i, (p, r) in enumerate(zip(path, radii)):
+    rings = len(points)
+    way, side = np.array([0.0, 1.0, 0.0]), np.array([1.0, 0.0, 0.0])
+    for i, (p, r) in enumerate(zip(points, radii)):
+        length = np.linalg.norm(ways[i])
+        if length > 1e-9:
+            way = ways[i] / length
+        # The next ring takes over the direction of the last one, so the tube never twists.
+        flat = side - way * np.dot(side, way)
+        if np.linalg.norm(flat) < 1e-3:
+            axis = np.eye(3)[np.argmin(np.abs(way))]
+            flat = axis - way * np.dot(axis, way)
+        side = flat / np.linalg.norm(flat)
+        across = np.cross(side, way)
         t = i / max(1, rings - 1)
         for j in range(slices + 1):
             u = j / slices
             a = u * math.tau
-            n = np.array([math.cos(a), 0, math.sin(a)], np.float32)
-            verts.append(np.array(p) + n * r)
+            n = side * math.cos(a) + across * math.sin(a)
+            verts.append(p + n * r)
             norms.append(n)
             uvs.append((u, t))
     for i in range(rings - 1):

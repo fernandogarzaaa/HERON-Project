@@ -159,6 +159,8 @@ public final class PhoneModel {
     var quietHours: QuietHours?
     var quietPhase = QuietPhase.idle
     var askRules: AskRules?
+    /// Why the rules could not be read, while there are none to show.
+    var rulesProblem: String?
     var computerSettings: ComputerSettings?
     var computerSettingsProblem: String?
     private(set) var startersProblem: String?
@@ -362,7 +364,7 @@ public final class PhoneModel {
         (approving, digits) = (.off, nil)
         pages.follow(link)
         (voices, chosenVoices, cloning, packs) = ([], [:], nil, nil)
-        (askRules, ruleOffer, computerSettings) = (nil, nil, nil)
+        (askRules, rulesProblem, ruleOffer, computerSettings) = (nil, nil, nil, nil)
         (unrestricted, unrestrictedUntil, noticeUnavailable) = (false, nil, false)
         clearEvolutionStudio()
         ring(nil)
@@ -1119,6 +1121,7 @@ public final class PhoneModel {
             await lookAtKept()
             return
         }
+        guard !one.isDamaged else { return problem = "What you shared can't be opened any more. Share it again, then remove this one." }
         guard ai != nil else { return }
         let session = reads.session
         emptying = true
@@ -1165,7 +1168,7 @@ public final class PhoneModel {
         // Taken off first, so a second tap doesn't start it twice.
         reach.places.settle(job.id)
         do { try await link.start(job) } catch {
-            reach.places.miss(job)
+            reach.places.miss(job, unconfirmed: job.unconfirmed == true || PlaceStart.mayHaveArrived(error))
             if isCurrent(link) { problem = Self.describe(error) }
         }
     }
@@ -2048,7 +2051,8 @@ public final class PhoneModel {
             guard isCurrent(link) else { return nil }
             await loadTeams()
             await loadWorkers()
-            return id
+            // Another computer may have been chosen meanwhile, and the team is not on that one.
+            return isCurrent(link) ? id : nil
         } catch {
             if isCurrent(link) { problem = Self.describe(error) }
             return nil

@@ -83,6 +83,13 @@ final class LinkTests: XCTestCase {
         XCTAssertNil(ComputerLink.request(.init(host: "mac.local", port: 1), "/phone", key: "").value(forHTTPHeaderField: "x-heron-token"))
     }
 
+    func testAPlusInAQueryArrivesAsAPlus() throws {
+        let request = ComputerLink.request(.init(host: "mac.local", port: 1), "/voice/speak", query: [URLQueryItem(name: "text", value: "A+B & 1")], key: "k")
+        let parts = try XCTUnwrap(URLComponents(url: XCTUnwrap(request.url), resolvingAgainstBaseURL: false))
+        XCTAssertEqual(parts.percentEncodedQuery, "text=A%2BB%20%26%201")
+        XCTAssertEqual(parts.queryItems?.first?.value, "A+B & 1")
+    }
+
     func testOnlyThePinnedCertificateMatches() {
         let der = Data("a certificate".utf8)
         let real = SHA256.hash(data: der).map { String(format: "%02x", $0) }.joined()

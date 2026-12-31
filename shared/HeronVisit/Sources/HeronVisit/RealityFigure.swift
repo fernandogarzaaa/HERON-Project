@@ -142,19 +142,21 @@ public enum RealityFigure {
 
     /// Applies Dress-Up color and `PBRFinish` to the USDZ figure and any later wardrobe pass.
     public static func paint(_ entity: Entity, wardrobe: StageWardrobe, force: OfficeColor? = nil) {
-        paint(entity, wardrobe: wardrobe, force: force, inherited: entity.name)
+        paint(entity, wardrobe: wardrobe, force: force, inherited: entity.name, worn: false)
     }
 
     /// Keeps the USDZ preview-surface textures. A custom Dress-Up color only tints plumage.
     /// Finish always rewrites roughness, metallic, clearcoat, and specular so Satin, Ceramic, and Anodized read apart.
-    private static func paint(_ entity: Entity, wardrobe: StageWardrobe, force: OfficeColor?, inherited: String) {
+    private static func paint(_ entity: Entity, wardrobe: StageWardrobe, force: OfficeColor?, inherited: String, worn: Bool) {
         let generic = entity.name.isEmpty || entity.name == "mesh" || entity.name.hasPrefix("plume_") || entity.name.hasPrefix("fringe_")
         let part = generic ? inherited : entity.name
+        // Every piece of what is worn has its own colour already, whatever the piece is called.
+        let worn = worn || entity.name.hasPrefix("wear:")
         if entity.name != "contact-shadow", var model = entity.components[ModelComponent.self] {
             let tint: OfficeColor?
             if let force, isAccessory(part) {
                 tint = force
-            } else if wardrobe.look.color != "slate", isPlumage(part) {
+            } else if !worn, wardrobe.look.color != "slate", isPlumage(part) {
                 tint = plumage(wardrobe)
             } else {
                 tint = nil
@@ -164,7 +166,7 @@ public enum RealityFigure {
                 entity.components.set(model)
             }
         }
-        for child in entity.children { paint(child, wardrobe: wardrobe, force: force, inherited: part) }
+        for child in entity.children { paint(child, wardrobe: wardrobe, force: force, inherited: part, worn: worn) }
     }
 
     private static func isPlumage(_ part: String) -> Bool {

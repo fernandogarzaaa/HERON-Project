@@ -1,3 +1,25 @@
+import Foundation
+
+/// The sound that is kept of one text read aloud: 24,000 samples a second, two bytes each, the low one first.
+enum VoiceSamples {
+    /// The computer takes thirty seconds and not a byte more.
+    static let most = 24_000 * 2 * 30
+
+    /// Adds what still fits, and says how loud that was. Nil when nothing did.
+    static func add(_ samples: UnsafeBufferPointer<Int16>, to sound: inout Data) -> Float? {
+        let fits = samples.prefix(max(0, most - sound.count) / 2)
+        guard !fits.isEmpty else { return nil }
+        var sum: Float = 0
+        for sample in fits {
+            let value = UInt16(bitPattern: sample), part = Float(sample) / 32_768
+            sound.append(UInt8(value & 0xff))
+            sound.append(UInt8(value >> 8))
+            sum += part * part
+        }
+        return max(0, min(1, (10 * log10(sum / Float(fits.count) + 1e-9) + 50) / 35))
+    }
+}
+
 #if os(iOS)
 import AVFoundation
 
@@ -7,8 +29,6 @@ final class VoiceRecorder: @unchecked Sendable {
     enum End { case full, interrupted }
 
     private static let format = AVAudioFormat(commonFormat: .pcmFormatInt16, sampleRate: 24_000, channels: 1, interleaved: true)!
-    /// The computer takes thirty seconds.
-    private static let most = 24_000 * 2 * 30
 
     /// Guards everything the audio thread touches.
     private let lock = NSLock()
@@ -111,16 +131,10 @@ final class VoiceRecorder: @unchecked Sendable {
     /// Whether the recording is full now.
     private func hear(_ buffer: AVAudioPCMBuffer) -> Bool {
         lock.withLock {
-            guard sound.count < Self.most, let out = convert(buffer), let samples = out.int16ChannelData?[0], out.frameLength > 0 else { return false }
-            var sum: Float = 0
-            for i in 0..<Int(out.frameLength) {
-                let value = UInt16(bitPattern: samples[i]), part = Float(samples[i]) / 32_768
-                sound.append(UInt8(value & 0xff))
-                sound.append(UInt8(value >> 8))
-                sum += part * part
-            }
-            loudness = max(0, min(1, (10 * log10(sum / Float(out.frameLength) + 1e-9) + 50) / 35))
-            return sound.count >= Self.most
+            guard sound.count < VoiceSamples.most, let out = convert(buffer), let samples = out.int16ChannelData?[0],
+                  let loud = VoiceSamples.add(UnsafeBufferPointer(start: samples, count: Int(out.frameLength)), to: &sound) else { return false }
+            loudness = loud
+            return sound.count >= VoiceSamples.most
         }
     }
 

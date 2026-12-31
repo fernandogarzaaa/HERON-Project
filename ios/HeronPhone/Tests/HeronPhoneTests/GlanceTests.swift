@@ -51,6 +51,7 @@ final class GlanceTests: XCTestCase {
         XCTAssertTrue(it.hear(working: 5, waiting: 0, from: "one", at: now.addingTimeInterval(50), now: now))
         XCTAssertEqual([it.working, it.waiting, it.agents.count, it.asks.count], [5, 0, 0, 0], "it doesn't say who")
         XCTAssertEqual(it.at, now, "a fast clock at the computer keeps nothing on screen for longer")
+        XCTAssertNil(it.finishedWords, "it doesn't say how many finished, and the old count is not news")
     }
 
     func testANoteFromAnOlderComputerHasNoNumbers() throws {

@@ -37,6 +37,8 @@ public final class GlanceKeeper: NSObject, WCSessionDelegate {
     @ObservationIgnored private var last: Glance?
     @ObservationIgnored private var reloadedAt = Date.distantPast
     @ObservationIgnored private var drawing: Task<Void, Never>?
+    /// Pictures the Watch asked for before they were drawn.
+    @ObservationIgnored private var wanted: Set<String> = []
     private nonisolated let store = GlanceStore()
     @ObservationIgnored private let talk: WatchTalk
 
@@ -117,6 +119,7 @@ public final class GlanceKeeper: NSObject, WCSessionDelegate {
                 guard let picture = await AvatarPicture.load(look: sketch.look, mood: sketch.mood, framing: sketch.framing, pixels: sketch.framing == .portrait ? 160 : 360),
                       let data = UIImage(cgImage: picture).pngData(), !Task.isCancelled else { continue }
                 store.add(data, named: name)
+                sendWanted()
             }
             guard !Task.isCancelled else { return }
             store.tidy(glance)
@@ -164,11 +167,23 @@ public final class GlanceKeeper: NSObject, WCSessionDelegate {
         if news, session.isComplicationEnabled, session.remainingComplicationUserInfoTransfers > 0 { session.transferCurrentComplicationUserInfo(packed) }
     }
 
+    /// What the Watch still waits for and is drawn now. What nothing shows any more is not drawn, so it is let go.
+    private func sendWanted() {
+        guard let store else { return }
+        wanted.formIntersection(last?.pictures ?? [])
+        for name in wanted {
+            guard let file = store.picture(name) else { continue }
+            wanted.remove(name)
+            WCSession.default.transferFile(file, metadata: ["name": name])
+        }
+    }
+
     private nonisolated func hear(_ packed: [String: Any]) {
         switch GlanceWire.open(packed) {
         case .want(let names):
-            for name in names.prefix(40) {
-                if let file = store?.picture(name) { WCSession.default.transferFile(file, metadata: ["name": name]) }
+            Task { @MainActor in
+                wanted.formUnion(names.prefix(40))
+                sendWanted()
             }
         case .question(let question): Task { @MainActor in asked = question }
         case .show(let need):
