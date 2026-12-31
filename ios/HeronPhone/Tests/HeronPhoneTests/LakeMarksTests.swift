@@ -26,9 +26,25 @@ final class LakeMarksTests: XCTestCase {
             XCTAssertLessThanOrEqual(box.maxX, 456, id)
             for (other, theirs) in now where other != id { XCTAssertFalse(box.intersects(theirs), "\(id) covers the pill of \(other)") }
             for (other, face) in faces where other != id { XCTAssertFalse(box.intersects(face), "\(id) covers the face of \(other)") }
-            XCTAssertLessThanOrEqual(hypot(moved[id]!.width, moved[id]!.height), 140, "\(id) left its character")
+            XCTAssertLessThanOrEqual(hypot(moved[id]!.width, moved[id]!.height), 40.5, "\(id) left its character")
         }
         XCTAssertEqual(moved["heron"], .zero, "The first pill keeps its place")
+    }
+
+    func testAPillWithNoFreePlaceNearbyStaysCloseAndCoversALittle() {
+        let wants = [LakeMarks.Want(id: "heron", at: CGPoint(x: 200, y: 300), size: CGSize(width: 60, height: 31))]
+        let wall = ["reed": CGRect(x: 0, y: 0, width: 400, height: 600)]
+        let moved = LakeMarks.settle(wants, faces: wall, width: 400)["heron"]!
+        XCTAssertLessThanOrEqual(hypot(moved.width, moved.height), 40.5)
+    }
+
+    func testAPillGlidesToANewPlaceAndArrives() {
+        var shown = LakeMarks.glide(from: .zero, to: CGSize(width: 0, height: -40), still: false)
+        XCTAssertEqual(shown.height, -8, accuracy: 0.01, "The first frame is a small step, not a jump")
+        for _ in 0..<60 { shown = LakeMarks.glide(from: shown, to: CGSize(width: 0, height: -40), still: false) }
+        XCTAssertEqual(shown, CGSize(width: 0, height: -40))
+        XCTAssertEqual(LakeMarks.glide(from: .zero, to: CGSize(width: 0, height: -40), still: true), CGSize(width: 0, height: -40), "With Reduce Motion it is simply there")
+        XCTAssertEqual(LakeMarks.glide(from: nil, to: CGSize(width: 12, height: 0), still: false), CGSize(width: 12, height: 0), "A new pill starts in its place")
     }
 
     func testAPillWithRoomStaysWhereItWants() {
@@ -39,11 +55,11 @@ final class LakeMarksTests: XCTestCase {
 
     func testAPillThatMovedStaysThereWhileThatIsFree() {
         let wants = [LakeMarks.Want(id: "heron", at: CGPoint(x: 200, y: 300), size: CGSize(width: 60, height: 31)),
-                     .init(id: "reed", at: CGPoint(x: 210, y: 304), size: CGSize(width: 80, height: 31))]
+                     .init(id: "reed", at: CGPoint(x: 210, y: 290), size: CGSize(width: 80, height: 31))]
         let first = LakeMarks.settle(wants, faces: [:], width: 400)
         XCTAssertNotEqual(first["reed"], .zero)
         // The camera drifted. Going left would now be shorter, but the pill keeps the side it chose.
-        let drifted = [wants[0], LakeMarks.Want(id: "reed", at: CGPoint(x: 150, y: 304), size: wants[1].size)]
+        let drifted = [wants[0], LakeMarks.Want(id: "reed", at: CGPoint(x: 140, y: 290), size: wants[1].size)]
         XCTAssertEqual(LakeMarks.settle(drifted, faces: [:], width: 400, last: first)["reed"], first["reed"])
     }
 }

@@ -32,6 +32,8 @@ final class LakeCharacter {
     var onReady: (() -> Void)?
 
     var isReady: Bool { body.isReady }
+    /// Its highest point above its feet, before the lake scales it.
+    var height: Float? { body.height }
 
     /// `rich` draws every feather, for the one closest to the camera.
     init(_ look: AgentLook, rich: Bool) {

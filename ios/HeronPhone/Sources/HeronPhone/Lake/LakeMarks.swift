@@ -19,9 +19,10 @@ public enum LakeMarks {
 
     /// The room kept between two pills.
     public static let gap: CGFloat = 6
-    /// How far a pill may leave its character. Further away it would read as somebody else's.
-    static let reach: CGFloat = 96
-    private static let step: CGFloat = 12
+    /// How far a pill may leave its character. Further away it would read as somebody else's, so when nothing nearer
+    /// is free it rather covers a little.
+    static let reach: CGFloat = 40
+    private static let step: CGFloat = 8
 
     /// Every way a pill may move, the shortest first. Never down, where its own character stands.
     private static let moves: [CGSize] = {
@@ -29,8 +30,15 @@ public enum LakeMarks {
         for across in stride(from: -reach, through: reach, by: step) {
             for up in stride(from: CGFloat(0), through: reach, by: step) { all.append(CGSize(width: across, height: -up)) }
         }
-        return all.sorted { hypot($0.width, $0.height) < hypot($1.width, $1.height) }
+        return all.filter { hypot($0.width, $0.height) <= reach }.sorted { hypot($0.width, $0.height) < hypot($1.width, $1.height) }
     }()
+
+    /// One frame of a pill gliding to where it belongs now, so it never jumps when its place changes.
+    public static func glide(from shown: CGSize?, to goal: CGSize, still: Bool) -> CGSize {
+        guard let shown, !still else { return goal }
+        let next = CGSize(width: shown.width + (goal.width - shown.width) * 0.2, height: shown.height + (goal.height - shown.height) * 0.2)
+        return hypot(next.width - goal.width, next.height - goal.height) < 0.5 ? goal : next
+    }
 
     /// How far each pill moves from where it wants to be. The first in the list keep their places, so give the most
     /// important first. `faces` are the faces by character; a pill may touch only its own. `last` is the answer of the

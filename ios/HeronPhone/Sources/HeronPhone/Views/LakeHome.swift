@@ -927,7 +927,7 @@ struct LakeHome: View {
     private var marks: some View {
         LakePaced(world: animatedLake, still: still) {
             // The places are part of what is listed. SwiftUI doesn't work a row out again when only the world behind it moved.
-            let here = Set(world?.here ?? []), placed = bots.filter { here.contains($0.id) && (shownVisit.usesReality || world?.hasArrived($0.id) == true) }.map { Placed(bot: $0, at: markPoint($0.id, up: 1.55)) }
+            let here = Set(world?.here ?? []), placed = bots.filter { here.contains($0.id) && (shownVisit.usesReality || world?.hasArrived($0.id) == true) }.map { Placed(bot: $0, at: markPoint($0.id, up: world?.crown($0.id) ?? 1.55)) }
             if shownVisit.usesReality {
                 VStack(spacing: 0) {
                     Color.clear.frame(height: 112)
@@ -966,19 +966,22 @@ struct LakeHome: View {
             faces[id] = CGRect(x: crown.x - tall / 2, y: crown.y, width: tall, height: tall)
         }
         if world.hasArrived("heron") {
-            let at = world.spot("heron", up: 1.98), asks = !model.needs(of: "heron").isEmpty
+            let at = world.spot("heron", up: world.crown("heron")), asks = !model.needs(of: "heron").isEmpty
             wants.append(.init(id: "heron", at: CGPoint(x: at.x, y: at.y - 16), size: markSize(model.name(of: "heron"), asks: asks)))
-            face("heron", top: 1.98)
+            face("heron", top: world.crown("heron"))
         }
         // A question comes before plain names, so it is the one that keeps its place.
         for one in placed.sorted(by: { !model.needs(of: $0.id).isEmpty && model.needs(of: $1.id).isEmpty }) {
             let asks = !model.needs(of: one.id).isEmpty
             wants.append(.init(id: one.id, at: CGPoint(x: one.at.x, y: one.at.y - 16), size: markSize(asks ? one.bot.name : one.bot.isBusy ? one.bot.detail ?? "Working" : one.bot.name, asks: asks)))
-            face(one.id, top: 1.55)
+            face(one.id, top: world.crown(one.id))
         }
         let moved = LakeMarks.settle(wants, faces: faces, width: size.width, last: markMemory.last)
         markMemory.last = moved
-        return Dictionary(uniqueKeysWithValues: wants.map { ($0.id, CGPoint(x: $0.at.x + (moved[$0.id]?.width ?? 0), y: $0.at.y + (moved[$0.id]?.height ?? 0))) })
+        // A pill that just appeared starts where it belongs. One that is there glides.
+        let shown = Dictionary(uniqueKeysWithValues: moved.map { ($0.key, LakeMarks.glide(from: markMemory.shown[$0.key], to: $0.value, still: still)) })
+        markMemory.shown = shown
+        return Dictionary(uniqueKeysWithValues: wants.map { ($0.id, CGPoint(x: $0.at.x + (shown[$0.id]?.width ?? 0), y: $0.at.y + (shown[$0.id]?.height ?? 0))) })
     }
 
     /// The drawn size of a pill, from its text. `mark` and `waits` set the fonts and paddings this repeats.
@@ -1424,6 +1427,8 @@ private struct OfficeTimerButton: View {
 
 private final class MarkMemory {
     var last: [String: CGSize] = [:]
+    /// Where each pill is drawn now, on its way to `last`.
+    var shown: [String: CGSize] = [:]
 }
 
 private extension View {
