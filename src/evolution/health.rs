@@ -283,10 +283,11 @@ fn restore_db_for_previous(paths: &EvolutionPaths, pending: &PendingUpgrade) -> 
     }
     let backups = crate::store::backup_dir(&db);
     let snapshot = locate_pre_upgrade_snapshot(pending, &db, previous).ok_or_else(|| missing_snapshot_error(&db, previous, found, &backups))?;
+    let taken = std::fs::metadata(&snapshot).and_then(|m| m.modified()).map(|at| chrono::DateTime::<chrono::Local>::from(at).format(" It is from %Y-%m-%d %H:%M.").to_string()).unwrap_or_default();
     match Store::restore(&db, &snapshot) {
         Ok(preserved) => {
             let kept = preserved.map(|path| path.display().to_string()).unwrap_or_else(|| backups.display().to_string());
-            Ok(Some(format!("The database was restored to schema {previous}. The newer database was kept at {kept}.")))
+            Ok(Some(format!("The database was restored to schema {previous}.{taken} The newer database was kept at {kept}.")))
         }
         Err(err) => Err(anyhow::anyhow!(
             "{err:#}. The database could not be restored to schema {previous}. Restore a copy with `heron restore <path>` from {}.",
@@ -295,14 +296,13 @@ fn restore_db_for_previous(paths: &EvolutionPaths, pending: &PendingUpgrade) -> 
     }
 }
 
+/// The newest copy. The recorded one is from when the owner accepted the change, and the old version
+/// may have gone on working for days after that.
 fn locate_pre_upgrade_snapshot(pending: &PendingUpgrade, db: &Path, previous: i64) -> Option<std::path::PathBuf> {
-    if !pending.pre_upgrade_snapshot.is_empty() {
-        let recorded = Path::new(&pending.pre_upgrade_snapshot);
-        if recorded.exists() && crate::store::peek_user_version(recorded).ok().flatten() == Some(previous) {
-            return Some(recorded.to_path_buf());
-        }
-    }
-    crate::store::find_pre_upgrade_snapshot(db, previous)
+    crate::store::find_pre_upgrade_snapshot(db, previous).or_else(|| {
+        let recorded = std::path::PathBuf::from(&pending.pre_upgrade_snapshot);
+        (recorded.exists() && crate::store::peek_user_version(&recorded).ok().flatten() == Some(previous)).then_some(recorded)
+    })
 }
 
 fn missing_snapshot_error(db: &Path, previous: i64, found: i64, backups: &Path) -> anyhow::Error {
@@ -549,6 +549,32 @@ mod tests {
         let opened = Store::open(&db).unwrap();
         assert_eq!(opened.schema_version().unwrap(), n);
         assert_eq!(opened.list_tasks(None).unwrap()[0].title, "Keep me");
+    }
+
+    #[test]
+    fn a_rollback_keeps_what_was_written_between_the_yes_and_the_restart() {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = paths(dir.path());
+        rollback_ready(&paths);
+        let db = file_db(&paths.home);
+        let n = crate::store::SCHEMA_VERSION;
+        let store = Store::open(&db).unwrap();
+        store.add_task("Before the yes", "", 2, None).unwrap();
+        let copy = |stamp: &str| store.backup(Some(&crate::store::backup_dir(&db).join(format!("heron-before-upgrade-from-v{n}-{stamp}.db")))).unwrap();
+        let accepted = copy("20260101-000000");
+        std::fs::File::options().write(true).open(&accepted).unwrap().set_modified(std::time::SystemTime::now() - std::time::Duration::from_secs(86_400)).unwrap();
+        store.add_task("The day after", "", 2, None).unwrap();
+        copy("20260102-000000");
+        drop(store);
+        bump_user_version(&db, n + 1);
+
+        let mut pending = pending(&paths);
+        pending.boot_attempted = true;
+        pending.previous_schema_version = n;
+        pending.pre_upgrade_snapshot = accepted.display().to_string();
+        write_sentinel(&paths.sentinel(), &pending).unwrap();
+        assert!(note_start(&paths).unwrap());
+        assert_eq!(Store::open(&db).unwrap().list_tasks(None).unwrap().len(), 2);
     }
 
     #[test]
