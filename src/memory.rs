@@ -195,9 +195,10 @@ impl Saved {
 /// Such a pair is never taken for one fact. A correction names the memory it replaces.
 /// The first word of a sentence always has a capital, so there it is a name only when it is no usual way to begin.
 fn names_another(a: &str, b: &str) -> bool {
-    const BEGINNINGS: [&str; 44] = [
+    const BEGINNINGS: [&str; 56] = [
         "a", "an", "the", "this", "that", "these", "those", "my", "your", "his", "her", "its", "our", "their", "i", "you", "he", "she", "it", "we", "they", "user", "user's", "owner", "there", "in", "on", "at", "for", "when",
         "if", "always", "never", "prefers", "likes", "loves", "enjoys", "wants", "uses", "works", "lives", "has", "is", "dislikes",
+        "usually", "mostly", "generally", "often", "sometimes", "favourite", "favorite", "wife", "husband", "spouse", "partner", "currently",
     ];
     let words = |s: &str| -> Vec<String> { s.split(|c: char| c.is_whitespace() || ",;!?()\"".contains(c)).map(|w| w.trim_matches(['.', ':']).to_string()).filter(|w| !w.is_empty()).collect() };
     let (a, b) = (words(a), words(b));

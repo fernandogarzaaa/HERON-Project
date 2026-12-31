@@ -3,8 +3,7 @@ The chin moves less than the lip, and the dog and the rabbit get the bear's tong
 Run once on files that don't have the cord yet: python3 mouth.py Bear.usdz In.usdz Out.usdz"""
 import os,sys,tempfile,zipfile
 import numpy as np
-from PIL import Image,ImageFilter
-from scipy.ndimage import binary_dilation,binary_propagation,label
+from PIL import Image,ImageDraw,ImageFilter
 from pxr import Sdf,Usd,UsdGeom,UsdSkel,Vt
 JAW,DROP,PITCH=np.array([.02,.703,.194]),-.0325,.068   # `CompanionBinding.cocoa` when the edges were traced
 OPEN=.7
@@ -53,6 +52,8 @@ def main(bear,src,dst):
         lines.append(np.array([k@P[t] for t,k in hit])); weights.append(np.array([k@w[t] for t,k in hit]))
     # the corners are shared, the thread lies on the cloth, and its jaw share runs evenly along it
     for q in(lines,weights): q[0][[0,-1]]=q[1][[0,-1]]=(q[0][[0,-1]]+q[1][[0,-1]])/2
+    # closed, the lower thread lies against the upper one, so nothing shows between them
+    lines[1][:,1]=np.maximum(lines[1][:,1],lines[0][:,1]-1.5*THICK)
     P0=len(P); points=[P]; more=[]; NN=[y_up(np.array(m.GetNormalsAttr().Get(),float))]; Wn=[W.copy()]; Jn=[J]; base=P0
     for L,k in zip(lines,weights):
         L=smooth(L.copy(),40); k=smooth(k.copy(),40); L[:,2]+=THICK*.35; p,n,q=cord(L); points.append(p); NN.append(n); more.append(q+base); base+=len(p)
@@ -71,9 +72,16 @@ def main(bear,src,dst):
     if os.path.exists(pic):
         z=zipfile.ZipFile(bear); own=Image.open(pic).convert('RGB'); a=np.asarray(Image.open(z.open('textures/CocoaCloth.png')).convert('RGB').resize(own.size,Image.LANCZOS),float)
         pink=(a[:,:,0]>105)&(a[:,:,0]>1.55*a[:,:,1])&(a[:,:,2]>.82*a[:,:,1])
-        near=binary_propagation(pink,mask=(a[:,:,0]>70)&(a[:,:,0]>1.5*a[:,:,1])&(a[:,:,2]>.78*a[:,:,1])&binary_dilation(pink,iterations=30)); lab,n=label(near)
-        near=lab==1+int(np.argmax([(pink&(lab==i)).sum() for i in range(1,n+1)]))
-        soft=np.asarray(Image.fromarray((near*255).astype('uint8')).filter(ImageFilter.MedianFilter(5)).filter(ImageFilter.MaxFilter(7)).filter(ImageFilter.GaussianBlur(2)),float)[:,:,None]/255
+        # only cloth inside the open mouth: the nose lies beside the tongue in the picture
+        # what the eye sees between the lips, without what it sees around them
+        c=V[T].mean(1); near_=T[(np.abs(c[:,0]-.016)<.09)&(c[:,1]>.6)&(c[:,1]<.76)&(c[:,2]>.05)]; grid=np.arange(x[0]-.012,x[-1]+.012,.0008)
+        def seen(ys): return {tuple(front(V,near_,g,y)[0]) for g in grid for y in ys(g)}
+        hi,low=(lambda g:np.interp(g,x,up)),(lambda g:np.interp(g,x,lo)); within=lambda g:x[0]+.006<g<x[-1]-.006
+        hole=seen(lambda g:np.arange(low(g)-THICK*.5,hi(g),.0008) if within(g) else []); fur=seen(lambda g:np.r_[np.arange(low(g)-.012,low(g)-THICK*.8,.0008),np.arange(hi(g)+THICK*.8,hi(g)+.012,.0008)])
+        inner=Image.new('L',own.size); pen=ImageDraw.Draw(inner)
+        for some,ink in((hole,255),(fur,0)): [pen.polygon([(u*own.width,(1-v)*own.height) for u,v in uv[list(t)]],fill=ink) for t in some]
+        near=np.asarray(inner)>0; near&=(a[:,:,0]>45)&(a[:,:,0]>1.35*a[:,:,1])
+        soft=np.asarray(Image.fromarray((near*255).astype('uint8')).filter(ImageFilter.MedianFilter(5)).filter(ImageFilter.MaxFilter(7)).filter(ImageFilter.GaussianBlur(2)),float)[:,:,None]/255*(np.asarray(inner)>0)[:,:,None]
         Image.fromarray((np.asarray(own,float)*(1-soft)+a*soft).round().astype('uint8')).save(pic,quality=93); print('tongue',int(near.sum()),'pixels')
     new=os.path.join(d,'w_'+os.path.basename(root)); s.GetRootLayer().Export(new); os.replace(new,root); dst=os.path.abspath(dst); cwd=os.getcwd(); os.chdir(d)
     if os.path.exists(dst): os.remove(dst)
