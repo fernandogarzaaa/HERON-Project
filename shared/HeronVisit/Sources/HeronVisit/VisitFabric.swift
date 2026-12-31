@@ -35,7 +35,7 @@ enum VisitFabric {
                     return item
                 }
                 if name == hidden {
-                    material.blending = .transparent(opacity: 0)
+                    material.blending = .transparent(opacity: .init(floatLiteral: 0))
                     material.opacityThreshold = 0.5
                     return material
                 }
