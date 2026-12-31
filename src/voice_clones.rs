@@ -60,6 +60,28 @@ pub fn list(store: &Store) -> Vec<VoiceClone> {
     store.kv_get(KEY).and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default()
 }
 
+/// Every file of one copy: the recording, its checksum and what the closer engine made of it.
+fn files_of(home: &Path, is: impl Fn(&str) -> bool) -> Result<Vec<PathBuf>> {
+    let all = match std::fs::read_dir(folder(home)) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(vec![]),
+        all => all?,
+    };
+    let of = |path: &Path| path.file_name().and_then(|n| n.to_str()).and_then(|n| n.split('.').next()).is_some_and(|id| id.starts_with(CLONE) && is(id));
+    Ok(all.flatten().map(|f| f.path()).filter(|path| path.is_file() && of(path)).collect())
+}
+
+/// Delete recordings that never became a copy, such as when Heron stopped while it saved one. Only
+/// after an hour: another Heron may be saving one now.
+pub fn sweep(store: &Store, home: &Path, older: Duration) -> Result<()> {
+    let known: Vec<VoiceClone> = store.kv_read(KEY)?.map(|s| serde_json::from_str(&s)).transpose()?.unwrap_or_default();
+    for path in files_of(home, |id| !known.iter().any(|c| c.id == id))? {
+        if std::fs::metadata(&path)?.modified()?.elapsed().is_ok_and(|age| age >= older) {
+            std::fs::remove_file(path)?;
+        }
+    }
+    Ok(())
+}
+
 fn save(store: &Store, all: &[VoiceClone]) -> Result<()> {
     store.kv_set(KEY, &serde_json::to_string(all)?)
 }
@@ -308,10 +330,21 @@ impl Studio {
             return Ok(None);
         }
         let made = VoiceClone { id: session.id.clone(), name: session.name.clone(), mine: session.mine, made_at: crate::util::now_ts(), agreed: session.pages[0].text.clone() };
-        keep(home, &made.id, &session.takes)?;
-        let mut all = list(store);
-        all.push(made.clone());
-        save(store, &all)?;
+        let kept = keep(home, &made.id, &session.takes).and_then(|()| {
+            store.try_kv_update(KEY, |saved| {
+                let mut all: Vec<VoiceClone> = saved.map(|s| serde_json::from_str(&s)).transpose()?.unwrap_or_default();
+                all.push(made.clone());
+                Ok(serde_json::to_string(&all)?)
+            })
+        });
+        if let Err(e) = kept {
+            // No recording stays without its place on the list, where it could be deleted. The page can be read again.
+            session.takes.pop();
+            for file in files_of(home, |id| id == made.id).unwrap_or_default() {
+                let _ = std::fs::remove_file(file);
+            }
+            return Err(e);
+        }
         *slot = None;
         crate::qwen::prepare_all(home);
         Ok(Some(made))
@@ -472,6 +505,40 @@ pub(crate) mod tests {
         assert!(remove(&store, home.path(), &id).unwrap());
         assert!(!clip.exists() && list(&store).is_empty() && check(&store, &made.voice()).is_err());
         assert!(!remove(&store, home.path(), &id).unwrap());
+    }
+
+    #[test]
+    fn a_recording_that_cannot_be_kept_whole_leaves_nothing_and_the_page_can_be_read_again() {
+        let (home, store, studio) = (tempfile::tempdir().unwrap(), Store::in_memory().unwrap(), Studio::default());
+        let started = studio.start(&store, "Ana", false).unwrap();
+        let (id, texts) = (started["id"].as_str().unwrap().to_string(), texts(&started));
+        for page in 0..2 {
+            studio.take(&store, home.path(), &id, page, said(&texts[page], 120.0)).unwrap();
+        }
+        let files = || std::fs::read_dir(folder(home.path())).map(|all| all.flatten().map(|f| f.file_name().to_string_lossy().into_owned()).collect::<Vec<_>>()).unwrap_or_default();
+        let last = || studio.take(&store, home.path(), &id, 2, said(&texts[2], 120.0));
+        // The checksum beside the recording cannot be written.
+        let taken = folder(home.path()).join(format!("{id}.sha256"));
+        std::fs::create_dir_all(&taken).unwrap();
+        assert!(last().is_err());
+        assert_eq!(files(), [format!("{id}.sha256")]);
+        std::fs::remove_dir(&taken).unwrap();
+        // The list cannot be saved.
+        store.execute_batch_for_test("CREATE TEMP TRIGGER stuck BEFORE INSERT ON kv WHEN new.k='voice_clones' BEGIN SELECT RAISE(ABORT, 'disk full'); END;");
+        assert!(last().is_err());
+        assert_eq!(files(), Vec::<String>::new());
+        store.execute_batch_for_test("DROP TRIGGER stuck;");
+        assert!(last().unwrap().is_some());
+        assert_eq!(list(&store).len(), 1);
+        // One that was left when Heron stopped goes later. What is on the list, and the engine's own files, stay.
+        std::fs::write(folder(home.path()).join("clone-lost.wav"), "x").unwrap();
+        std::fs::write(folder(home.path()).join("engine.onnx"), "x").unwrap();
+        sweep(&store, home.path(), Duration::from_secs(3600)).unwrap();
+        assert_eq!(files().len(), 4);
+        sweep(&store, home.path(), Duration::ZERO).unwrap();
+        let mut left = files();
+        left.sort();
+        assert_eq!(left, [format!("{id}.sha256"), format!("{id}.wav"), "engine.onnx".into()]);
     }
 
     #[test]

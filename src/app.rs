@@ -2735,10 +2735,11 @@ impl App {
     /// One minute's worth of background awareness.
     pub(crate) async fn observer_tick(&self) {
         // Before the switches are looked at: what was recorded is deleted on time whatever is on or paused.
-        let home = self.cfg().home.clone();
+        let (home, store) = (self.cfg().home.clone(), self.store.clone());
         let _ = tokio::task::spawn_blocking(move || {
             let now = crate::util::now_ts();
             crate::show::prune(&home, now);
+            let _ = crate::voice_clones::sweep(&store, &home, std::time::Duration::from_secs(3600));
             crate::observe::Log::existing(&home).map(|l| l.prune(now))
         }).await;
         // Another Heron on this home (the app and a terminal `heron serve`) does this work; doing it
