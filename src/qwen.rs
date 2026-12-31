@@ -7,13 +7,13 @@
 
 use crate::voices::CLONE;
 use anyhow::{bail, Context, Result};
-use std::collections::HashSet;
+use std::collections::HashMap;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
 use std::sync::{mpsc, Arc, Mutex, OnceLock};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 pub const QWEN: &str = "qwen";
 /// The commit of the public repository the files come from.
@@ -83,12 +83,14 @@ fn print_file(clip: &Path) -> PathBuf {
 
 /// One at a time: two would take twice the memory.
 static ENGINE: Mutex<()> = Mutex::new(());
-/// Voices whose preparation has begun or has failed since Heron started.
-static BEGUN: Mutex<Option<HashSet<PathBuf>>> = Mutex::new(None);
+/// Voices being prepared, and those that failed with when to try them again.
+static BEGUN: Mutex<Option<HashMap<PathBuf, Option<Instant>>>> = Mutex::new(None);
+/// How long a voice that could not be prepared is left alone, so it isn't tried with every sentence.
+const AGAIN: Duration = if cfg!(test) { Duration::from_millis(500) } else { Duration::from_secs(600) };
 /// How many are being prepared now.
 static PREPARING: AtomicUsize = AtomicUsize::new(0);
 
-fn begun() -> std::sync::MutexGuard<'static, Option<HashSet<PathBuf>>> {
+fn begun() -> std::sync::MutexGuard<'static, Option<HashMap<PathBuf, Option<Instant>>>> {
     BEGUN.lock().unwrap_or_else(|e| e.into_inner())
 }
 
@@ -137,8 +139,13 @@ pub fn prepare_all(home: &Path) {
 }
 
 fn prepare(program: &'static Path, model: &Path, clip: &Path) {
-    if !begun().get_or_insert_default().insert(clip.to_path_buf()) {
-        return;
+    {
+        let mut begun = begun();
+        let begun = begun.get_or_insert_default();
+        if begun.get(clip).is_some_and(|again| again.is_none_or(|at| Instant::now() < at)) {
+            return;
+        }
+        begun.insert(clip.to_path_buf(), None);
     }
     PREPARING.fetch_add(1, SeqCst);
     let (model, clip) = (model.to_path_buf(), clip.to_path_buf());
@@ -147,8 +154,10 @@ fn prepare(program: &'static Path, model: &Path, clip: &Path) {
             Ok(()) => {
                 begun().get_or_insert_default().remove(&clip);
             }
-            // It stays on the list, so a voice that can't be prepared isn't tried again with every sentence.
-            Err(e) => eprintln!("a voice could not be prepared for closer copies: {e:#}"),
+            Err(e) => {
+                eprintln!("a voice could not be prepared for closer copies: {e:#}");
+                begun().get_or_insert_default().insert(clip, Some(Instant::now() + AGAIN));
+            }
         }
         PREPARING.fetch_sub(1, SeqCst);
     });
@@ -301,6 +310,34 @@ mod tests {
         let deleted = format!("/bin/rm \"{}\"; {save}", clip.display());
         make_print(script(home.path(), &deleted), home.path(), &clip).unwrap();
         assert_eq!(std::fs::read_dir(&pocket).unwrap().count(), 0, "nothing of a deleted voice stays");
+    }
+
+    #[test]
+    fn a_voice_that_failed_once_is_prepared_later_and_not_at_once() {
+        let home = tempfile::tempdir().unwrap();
+        let clip = home.path().join("clone-again.wav");
+        std::fs::write(&clip, "a recording").unwrap();
+        let (tries, well) = (home.path().join("tries"), home.path().join("well"));
+        let engine = script(home.path(), &format!(
+            "echo x >> \"{}\"; [ -f \"{}\" ] || exit 1; while [ \"$1\" != --save-voice ]; do shift; done; /bin/dd if=/dev/zero of=\"$2\" bs=4096 count=1 2>/dev/null; printf 'ab'",
+            tries.display(), well.display()
+        ));
+        let tried = || std::fs::read_to_string(&tries).map_or(0, |t| t.lines().count());
+        let settle = || {
+            while Shelf::path(&clip).exists() || PREPARING.load(SeqCst) > 0 {
+                std::thread::sleep(Duration::from_millis(10));
+            }
+        };
+        prepare(engine, home.path(), &clip);
+        settle();
+        std::fs::write(&well, "").unwrap();
+        prepare(engine, home.path(), &clip);
+        settle();
+        assert_eq!((tried(), prepared(&print_file(&clip))), (1, false), "not with every sentence");
+        std::thread::sleep(Duration::from_millis(700));
+        prepare(engine, home.path(), &clip);
+        settle();
+        assert_eq!((tried(), prepared(&print_file(&clip))), (2, true));
     }
 
     #[test]
