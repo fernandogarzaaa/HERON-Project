@@ -181,6 +181,23 @@ fn rows_that_cannot_be_read_are_not_overwritten() {
 
 const GMAIL: &str = "https://gmail.googleapis.com/gmail/v1/users/me";
 
+/// Stands in for a model service: it gives what the script says, and an error for "outage".
+struct Unsteady(Arc<ScriptedLlm>);
+
+#[async_trait::async_trait]
+impl crate::llm::Llm for Unsteady {
+    async fn chat(&self, req: crate::llm::ChatRequest, on_delta: crate::llm::DeltaFn<'_>) -> Result<crate::llm::ChatResponse> {
+        let reply = self.0.chat(req, on_delta).await?;
+        if reply.message.text() == "outage" {
+            bail!("the service is down");
+        }
+        Ok(reply)
+    }
+    fn audit_identity(&self) -> (String, String) {
+        self.0.audit_identity()
+    }
+}
+
 struct Rig {
     _dir: tempfile::TempDir,
     app: Arc<App>,
@@ -202,7 +219,7 @@ async fn rig(provider: Provider, replies: &[&str]) -> Rig {
     cfg.agent.proactive = "suggest".into();
     cfg.agent.proactive_sources = vec!["mail".into()];
     let llm = Arc::new(ScriptedLlm::new(replies.iter().map(|r| Message::assistant(*r)).collect()));
-    let app = App::assemble(cfg, dir.path().join("ws"), Store::in_memory().unwrap(), llm.clone()).await.unwrap();
+    let app = App::assemble(cfg, dir.path().join("ws"), Store::in_memory().unwrap(), Arc::new(Unsteady(llm.clone()))).await.unwrap();
     crate::risk_notice::accept_current(&app.store).unwrap();
     app.cfg().enroll_test_vault();
     let scope = if provider == Provider::Google { "https://www.googleapis.com/auth/gmail.readonly https://www.googleapis.com/auth/calendar.readonly" } else { "Mail.Read Calendars.Read" };
@@ -296,6 +313,68 @@ async fn a_model_that_gives_no_list_is_asked_three_times_and_then_left() {
         r.tick().await;
     }
     assert_eq!(r.asked(), 3);
+}
+
+#[tokio::test]
+async fn mail_that_came_during_an_outage_is_read_after_it() {
+    let r = rig(Provider::Google, &["outage", "outage", "outage", "outage", ASKED]).await;
+    r.sent("m1", "dana@example.com", "could you send the signed contract?", now_ts() - DAY);
+    for _ in 0..3 {
+        r.tick().await;
+        assert_eq!(run::status(&r.app.store).1, "The AI model did not answer. Heron tries again.");
+    }
+    assert!(list(&r.app.store).is_empty());
+    for _ in 0..3 {
+        r.app.store.kv_set("followups:failures", "").unwrap();
+        r.tick().await;
+    }
+    assert_eq!(list(&r.app.store).len(), 1, "{:?}", run::status(&r.app.store));
+}
+
+#[tokio::test]
+async fn an_answer_is_noticed_while_the_model_is_out() {
+    let r = rig(Provider::Google, &["outage"]).await;
+    let at = now_ts() - 5 * DAY;
+    let asked = FollowUp { kind: Kind::Reply, thread: "thread1".into(), origin: r.account.mail_source(), reference: "old".into(), told: true, ..a_promise(Side::Theirs, "it", at) };
+    add(&r.app.store, vec![asked]).unwrap();
+    r.sent("m2", "dana@example.com", "could you send the signed contract?", now_ts() - DAY);
+    r.thread(json!([{"internalDate": ((at + 90) * 1000).to_string(), "labelIds": ["INBOX"], "payload": {"headers": [{"name": "From", "value": "dana@example.com"}]}}]));
+    r.tick().await;
+    assert_eq!(list(&r.app.store)[0].state, State::Answered);
+}
+
+#[tokio::test]
+async fn a_reminder_the_inbox_did_not_take_goes_out_once_at_the_next_look() {
+    let r = rig(Provider::Google, &[]).await;
+    save_settings(&r.app.store, &Settings::default()).unwrap();
+    let due = |what: &str| a_promise(Side::Theirs, what, now_ts() - 5 * DAY);
+    add(&r.app.store, vec![due("the plan"), due("the room")]).unwrap();
+    r.app.store.execute_batch_for_test("CREATE TRIGGER no_inbox BEFORE INSERT ON inbox BEGIN SELECT RAISE(ABORT, 'disk busy'); END;");
+    assert!(r.app.follow_up_tick_with(&ProviderHttp::Fake(r.fake.clone())).await.is_err());
+    r.app.store.execute_batch_for_test("DROP TRIGGER no_inbox");
+    r.tick().await;
+    r.tick().await;
+    let told = r.app.store.inbox(true, 10).unwrap();
+    assert_eq!(told.len(), 1);
+    assert!(told[0].body.contains("the plan") && told[0].body.contains("the room"));
+}
+
+#[tokio::test]
+async fn with_many_open_questions_an_answered_one_is_never_brought_up() {
+    let r = rig(Provider::Google, &[]).await;
+    let now = now_ts();
+    let ask = |n: i64| FollowUp { kind: Kind::Reply, thread: format!("t{n}"), origin: r.account.mail_source(), reference: format!("m{n}"), quote: format!("could you send file {n}"), ..a_promise(Side::Theirs, &format!("file {n}"), now - 9 * DAY - n) };
+    // The oldest of 41 is the one somebody answered.
+    add(&r.app.store, (0..41).map(ask).collect()).unwrap();
+    let answer = json!([{"internalDate": ((now - DAY) * 1000).to_string(), "labelIds": ["INBOX"], "payload": {"headers": [{"name": "From", "value": "dana@example.com"}]}}]);
+    r.fake.api("access", &format!("{GMAIL}/threads/t40"), json!({"messages": answer}));
+    r.tick().await;
+    let oldest = |store: &Store| list(store).into_iter().find(|f| f.thread == "t40").unwrap();
+    assert!(!oldest(&r.app.store).told, "nobody looked for its answer yet");
+    r.tick().await;
+    let f = oldest(&r.app.store);
+    assert_eq!((f.state, f.told), (State::Answered, false));
+    assert!(list(&r.app.store).iter().filter(|f| f.thread != "t40").all(|f| f.told), "the others were");
 }
 
 #[tokio::test]

@@ -107,10 +107,12 @@ async fn mark(State(st): super::S, Path(id): Path<String>, Json(b): Json<Mark>) 
         Said::AskedToCancel => money::change(store, &id, |b| b.asked_to_cancel = Some(now)),
         Said::Ended => money::change(store, &id, |b| {
             b.ended = Some(now);
+            b.ended_by_owner = Some(now);
             b.mine = true;
         }),
         Said::Resumed => money::change(store, &id, |b| {
             b.ended = None;
+            b.ended_by_owner = None;
             b.asked_to_cancel = None;
         }),
     };

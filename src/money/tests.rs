@@ -21,7 +21,7 @@ pub(crate) fn a_fact(name: &str, what: What, cents: i64, every: Option<Every>, d
     Found {
         name: name.into(),
         address: format!("billing@{slug}.test"),
-        fact: Fact { what, amount: usd(cents).filter(|m| m.cents > 0), before: None, every, day: day.map(Into::into), at, quote: format!("Your {name} plan costs this"), subject: "Your receipt".into(), origin: "gmail:x".into(), reference: format!("{slug}{what:?}{at}"), checked: true },
+        fact: Fact { what, amount: usd(cents).filter(|m| m.cents > 0), before: None, every, day: day.map(Into::into), at, quote: format!("Your {name} plan costs this"), subject: "Your receipt".into(), origin: "gmail:x".into(), reference: format!("{slug}{what:?}{at}"), checked: true, address: String::new() },
     }
 }
 
@@ -69,6 +69,106 @@ fn only_amounts_and_days_that_stand_in_the_mail_count() {
     assert!(with("M7", "charge", json!({})).is_empty());
     assert!(facts("I can't do that.", &mails).is_none());
     assert_eq!(facts("[]", &mails), Some(vec![]));
+}
+
+#[test]
+fn an_amount_counts_only_with_the_currency_beside_it() {
+    let read = |text: &str, amount: &str, currency: &str| {
+        let reply = json!([{"item": "M1", "kind": "charge", "name": "Streamly", "amount": amount, "currency": currency, "quote": "Thanks for your payment"}]).to_string();
+        facts(&reply, &[mail("Your receipt", &format!("Thanks for your payment. {text}"))]).unwrap().first().and_then(|f| f.fact.amount.clone()).map(|m| m.text())
+    };
+    let receipt = "Order 4821. Total $12.99. Your plan renews on 1 January 2027.";
+    assert_eq!(read(receipt, "$2027", "USD"), None, "a year is not a price");
+    assert_eq!(read(receipt, "$4821", "USD"), None, "an order number is not a price");
+    for (text, amount, currency, want) in [
+        (receipt, "$12.99", "USD", Some("USD 12.99")),
+        ("Total: USD 1,299.00", "1,299.00", "USD", Some("USD 1299")),
+        ("Total 12,99 € incl. VAT", "12,99", "EUR", Some("EUR 12.99")),
+        ("You paid 1 299 kr today", "1 299", "SEK", Some("SEK 1299")),
+        ("Total PHP549.00", "549.00", "PHP", Some("PHP 549")),
+        ("Total ₱549.00", "₱549.00", "PHP", Some("PHP 549")),
+        ("Total R$ 39,90", "R$ 39,90", "BRL", Some("BRL 39.90")),
+        ("Total 30 euros", "30", "EUR", Some("EUR 30")),
+        ("Was €9.99 $5.00 now", "9.99", "USD", None),
+        ("Total $12.99 CAD", "$12.99", "CAD", Some("CAD 12.99")),
+        ("Total $12.99 CAD", "$12.99", "USD", None),
+        ("Pay 12.99 in total. We take USD.", "12.99", "USD", None),
+        ("2 kraken tickets", "2", "SEK", None),
+    ] {
+        assert_eq!(read(text, amount, currency).as_deref(), want, "{text} as {currency}");
+    }
+}
+
+#[test]
+fn a_day_counts_only_as_a_whole_date() {
+    // The mail came on 1 December 2026.
+    let read = |text: &str, day: &str| {
+        let reply = json!([{"item": "M1", "kind": "renews", "name": "Streamly", "day": day, "quote": "Your plan renews"}]).to_string();
+        facts(&reply, &[mail("Renewal", &format!("Your plan renews {text}"))]).unwrap().len() == 1
+    };
+    let receipt = "on 1 January 2027. Total $12.99, order 14.";
+    assert!(read(receipt, "2027-01-01"));
+    for wrong in ["2027-02-01", "2026-12-14", "2026-12-12", "2026-12-01"] {
+        assert!(!read(receipt, wrong), "{wrong}");
+    }
+    for (text, day) in [
+        ("January 5, 2027", "2027-01-05"),
+        ("on Jan. 5th", "2027-01-05"),
+        ("on the 5th of January", "2027-01-05"),
+        ("2027-01-05", "2027-01-05"),
+        ("05/01/2027", "2027-01-05"),
+        ("1/5/27", "2027-01-05"),
+        ("5.1.2027", "2027-01-05"),
+        ("el 5 de enero de 2027", "2027-01-05"),
+        ("le 5 février 2027", "2027-02-05"),
+        ("am 5. März 2027", "2027-03-05"),
+        ("2027年1月5日", "2027-01-05"),
+        ("5 января 2027", "2027-01-05"),
+        ("in 14 days", "2026-12-15"),
+        ("tomorrow", "2026-12-02"),
+    ] {
+        assert!(read(text, day), "{text}");
+    }
+    for (text, day) in [("5 January 2028", "2027-01-05"), ("in 5 months", "2027-01-05"), ("5 marketing tips", "2027-03-05"), ("January 15", "2027-01-05"), ("version 1.5.2", "2027-01-05"), ("15 days", "2026-12-15")] {
+        assert!(!read(text, day), "{text}");
+    }
+}
+
+#[test]
+fn a_disconnected_accounts_cancellation_goes_with_it() {
+    let from = |origin: &str, mut f: Found| {
+        f.fact.origin = origin.into();
+        f
+    };
+    let now = noon("2026-12-20");
+    let renews = || from("gmail:a", a_fact("Streamly", What::Renews, 12000, Some(Every::Year), Some("2027-01-05"), noon("2026-11-04")));
+    let ends = || from("gmail:b", a_fact("Streamly", What::Cancelled, 0, None, None, noon("2026-12-10")));
+    for both in [vec![renews(), ends()], vec![ends(), renews()]] {
+        let store = Store::in_memory().unwrap();
+        add(&store, both).unwrap();
+        assert!(only(&store).ended.is_some());
+        forget_origin(&store, "gmail:b").unwrap();
+        let b = only(&store);
+        assert_eq!((b.ended, b.view(now).events.first().map(|e| e.what)), (None, Some(Happens::Renews)));
+    }
+    // Its own cancellation, and what the owner said, stay.
+    let store = Store::in_memory().unwrap();
+    add(&store, vec![renews(), from("gmail:a", a_fact("Streamly", What::Cancelled, 0, None, None, noon("2026-12-12"))), ends()]).unwrap();
+    forget_origin(&store, "gmail:b").unwrap();
+    assert_eq!(only(&store).ended, Some(noon("2026-12-12")));
+    let store = Store::in_memory().unwrap();
+    add(&store, vec![renews()]).unwrap();
+    let id = only(&store).id;
+    let at = Some(noon("2026-12-15"));
+    change(&store, &id, |b| (b.ended, b.ended_by_owner) = (at, at)).unwrap();
+    add(&store, vec![ends()]).unwrap();
+    forget_origin(&store, "gmail:b").unwrap();
+    assert_eq!(only(&store).ended, Some(noon("2026-12-15")), "the owner said it ended");
+    // The address to write to is one the account that is left has seen.
+    let store = Store::in_memory().unwrap();
+    add(&store, vec![renews(), Found { address: "other@streamly.test".into(), ..ends() }]).unwrap();
+    forget_origin(&store, "gmail:b").unwrap();
+    assert_eq!(only(&store).address, "billing@streamly.test");
 }
 
 #[test]
@@ -217,6 +317,23 @@ fn html_becomes_its_words_whatever_it_is_built_of() {
 
 const GMAIL: &str = "https://gmail.googleapis.com/gmail/v1/users/me/messages";
 
+/// Stands in for a model service: it gives what the script says, and an error for "outage".
+struct Unsteady(Arc<ScriptedLlm>);
+
+#[async_trait::async_trait]
+impl crate::llm::Llm for Unsteady {
+    async fn chat(&self, req: crate::llm::ChatRequest, on_delta: crate::llm::DeltaFn<'_>) -> Result<crate::llm::ChatResponse> {
+        let reply = self.0.chat(req, on_delta).await?;
+        if reply.message.text() == "outage" {
+            bail!("the service is down");
+        }
+        Ok(reply)
+    }
+    fn audit_identity(&self) -> (String, String) {
+        self.0.audit_identity()
+    }
+}
+
 struct Rig {
     _dir: tempfile::TempDir,
     app: Arc<App>,
@@ -230,7 +347,7 @@ async fn rig(provider: Provider, replies: &[&str]) -> Rig {
     let dir = tempfile::tempdir().unwrap();
     let cfg = crate::config::Config { home: dir.path().join("home"), ..Default::default() };
     let llm = Arc::new(ScriptedLlm::new(replies.iter().map(|r| Message::assistant(*r)).collect()));
-    let app = App::assemble(cfg, dir.path().join("ws"), Store::in_memory().unwrap(), llm.clone()).await.unwrap();
+    let app = App::assemble(cfg, dir.path().join("ws"), Store::in_memory().unwrap(), Arc::new(Unsteady(llm.clone()))).await.unwrap();
     crate::risk_notice::accept_current(&app.store).unwrap();
     app.cfg().enroll_test_vault();
     let scope = if provider == Provider::Google { "https://www.googleapis.com/auth/gmail.readonly https://www.googleapis.com/auth/calendar.readonly" } else { "Mail.Read Calendars.Read" };
@@ -319,6 +436,73 @@ async fn a_model_that_gives_no_list_is_asked_three_times_and_then_left() {
         r.tick().await;
     }
     assert_eq!(r.asked(), 3);
+}
+
+#[tokio::test]
+async fn a_trial_that_came_during_an_outage_is_read_after_it() {
+    let (text, reply) = trial();
+    let r = rig(Provider::Google, &["outage", "outage", "outage", "outage", &reply]).await;
+    // Two passes fail on another mail before the trial comes.
+    r.received("m0", "Your receipt", "Total $5.00", "dmarc=pass header.from=streamly.test", now_ts() - 7200);
+    r.tick().await;
+    r.tick().await;
+    r.received("m1", "Your trial", &text, "dmarc=pass header.from=streamly.test", now_ts() - 3600);
+    for _ in 0..3 {
+        r.tick().await;
+        r.app.store.kv_set("money:failures", "").unwrap();
+    }
+    assert_eq!(only(&r.app.store).name, "Streamly", "{:?}", run::status(&r.app.store));
+}
+
+#[tokio::test]
+async fn a_bill_reminder_the_inbox_did_not_take_goes_out_once_at_the_next_look() {
+    let r = rig(Provider::Google, &[]).await;
+    let day = day_of(now_ts() + DAY).to_string();
+    let due = |name: &str| a_fact(name, What::Due, 8000, None, Some(&day), now_ts() - DAY);
+    add(&r.app.store, vec![due("Power Co"), due("Water Co")]).unwrap();
+    r.app.store.execute_batch_for_test("CREATE TRIGGER no_inbox BEFORE INSERT ON inbox BEGIN SELECT RAISE(ABORT, 'disk busy'); END;");
+    assert!(r.app.money_tick_with(&ProviderHttp::Fake(r.fake.clone())).await.is_err());
+    r.app.store.execute_batch_for_test("DROP TRIGGER no_inbox");
+    r.tick().await;
+    r.tick().await;
+    let told = r.app.store.inbox(true, 10).unwrap();
+    assert_eq!(told.len(), 1);
+    assert!(told[0].body.contains("Power Co") && told[0].body.contains("Water Co"));
+}
+
+/// 150 mails that match on the first page and one more after it, the oldest, about a trial.
+#[tokio::test]
+async fn bills_beyond_the_first_page_of_results_are_read() {
+    let (text, _) = trial();
+    let r = rig(Provider::Google, &[]).await;
+    let page = |ids: Vec<String>, next: Option<&str>| (200, json!({"messages": ids.iter().map(|id| json!({"id": id})).collect::<Vec<_>>(), "nextPageToken": next}));
+    let old: Vec<String> = (0..100).map(|n| format!("r{n}")).collect();
+    let read: Vec<String> = old.iter().map(|id| format!("{} {id}", r.account.mail_source())).collect();
+    r.app.store.kv_set("money:read", &read.join("\n")).unwrap();
+    r.received("last", "Your trial", &text, "dmarc=pass header.from=streamly.test", now_ts() - 300 * DAY);
+    r.fake.pages("access", GMAIL, vec![page(old, Some("two")), page(vec!["last".into()], None)]);
+    r.tick().await;
+    assert!(r.app.store.kv_get("money:read").unwrap().contains("last") || r.asked() == 1, "{:?}", run::status(&r.app.store));
+    assert_eq!(r.asked(), 1);
+}
+
+#[tokio::test]
+async fn a_microsoft_mailbox_is_searched_past_its_first_page() {
+    let (text, reply) = trial();
+    let r = rig(Provider::Microsoft, &[&reply]).await;
+    let graph = "https://graph.microsoft.com/v1.0/me";
+    let at = chrono::DateTime::from_timestamp(now_ts() - 3600, 0).unwrap().to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
+    let (inbox, two) = (format!("{graph}/mailFolders/inbox/messages"), format!("{graph}/mailFolders/inbox/messages?$skiptoken=two"));
+    r.fake.api("access", &inbox, json!({"value": [], "@odata.nextLink": two}));
+    r.fake.api("access", &two, json!({"value": [{"id": "B", "receivedDateTime": at}]}));
+    r.fake.api("access", &format!("{graph}/messages/B"), json!({"id": "B", "subject": "Your trial", "from": {"emailAddress": {"name": "Streamly", "address": "billing@streamly.test"}}, "body": {"contentType": "text", "content": text}}));
+    r.tick().await;
+    assert_eq!(only(&r.app.store).name, "Streamly", "{:?}", run::status(&r.app.store));
+    // A next page that is not this mailbox's is not followed.
+    let r = rig(Provider::Microsoft, &[]).await;
+    r.fake.api("access", &inbox, json!({"value": [], "@odata.nextLink": "https://evil.test/messages"}));
+    r.tick().await;
+    assert!(r.fake.requests_for("https://evil.test/messages").is_empty());
 }
 
 #[tokio::test]

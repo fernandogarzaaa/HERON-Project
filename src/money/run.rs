@@ -4,7 +4,7 @@
 use super::read::{self, Mail};
 use super::{Bill, Event, Found, Happens};
 use crate::app::App;
-use crate::followups::run::{lines, mark, remember, MAILBOX};
+use crate::followups::run::{lines, mark, remember, NoList, SetAside, MAILBOX, NO_ANSWER, SOME_LEFT};
 use crate::llm::{ChatRequest, Llm, Message};
 use crate::oauth::{AccountRef, Provider, ProviderHttp};
 use crate::store::Store;
@@ -17,12 +17,12 @@ const READ: &str = "money:read";
 const KEEP_READ: usize = 3000;
 const LAST: &str = "money:last";
 const STATUS: &str = "money:status";
+/// Mail the model gave no list for: see [`SetAside`].
 const FAILS: &str = "money:failures";
 /// The mail whose text is being worked on. One still here at the next pass stopped Heron, or was cut off.
 const READING: &str = "money:reading";
 /// The one that was left behind the time before.
 const LEFT: &str = "money:left";
-const MAX_FAILS: u32 = 3;
 const EVERY: i64 = 60 * 60;
 /// Mails in one model call.
 const BATCH: usize = 10;
@@ -38,6 +38,7 @@ pub fn status(store: &Store) -> (i64, String) {
 }
 
 pub(super) fn start_over(store: &Store) -> Result<()> {
+    store.kv_delete(FAILS)?;
     store.kv_delete(READ)
 }
 
@@ -112,7 +113,7 @@ impl App {
                 Ok(note) => note,
                 Err(e) => {
                     eprintln!("heron: mail could not be looked through for bills: {e:#}");
-                    "The AI model did not answer. Heron tries again.".into()
+                    NO_ANSWER.into()
                 }
             };
             self.store.kv_set(STATUS, &format!("{now} {note}"))?;
@@ -124,7 +125,13 @@ impl App {
         let store = &self.store;
         let cfg = self.cfg();
         self.give_up_on_a_mail_left_twice()?;
+        let mut aside = SetAside::load(store, FAILS);
+        // Read before, or not to be tried again yet.
         let known: HashSet<String> = lines(store, READ).into_iter().collect();
+        let known = |origin: &str, id: &str| {
+            let mark = mark(origin, id);
+            known.contains(&mark) || aside.waits(&mark, now)
+        };
         let reading = |origin: &str, id: &str| {
             let _ = store.kv_set(READING, &mark(origin, id));
         };
@@ -148,7 +155,7 @@ impl App {
         let (mut mails, mut more) = (vec![], false);
         for account in &accounts {
             let origin = account.mail_source();
-            match crate::oauth::bills(self, http, account, room, |id| known.contains(&mark(&origin, id)), |id| reading(&origin, id)).await {
+            match crate::oauth::bills(self, http, account, room, |id| known(&origin, id), |id| reading(&origin, id)).await {
                 Ok(found) => {
                     more |= found.more;
                     mails.extend(found.mails.into_iter().map(|m| mail(&origin, m, "mx.google.com")));
@@ -160,7 +167,7 @@ impl App {
             let read = async {
                 let password = cfg.secret("email_password").context("The saved email password is missing.")?;
                 let since = now - read::LOOK_BACK_DAYS * super::DAY;
-                crate::mail::fetch_about(&email.host, email.port, email.tls, &email.username, &password, &read::SUBJECT_WORDS, since, room, |id| known.contains(&mark(MAILBOX, id)), |id| reading(MAILBOX, id)).await
+                crate::mail::fetch_about(&email.host, email.port, email.tls, &email.username, &password, &read::SUBJECT_WORDS, since, room, |id| known(MAILBOX, id), |id| reading(MAILBOX, id)).await
             };
             match read.await {
                 Ok(found) => {
@@ -173,7 +180,7 @@ impl App {
         }
         if local {
             let stored = crate::sources::mail_between(store, now - read::LOOK_BACK_DAYS * super::DAY, now, 1000);
-            let fresh = stored.iter().filter(|k| k.source == LOCAL && !known.contains(&mark(LOCAL, &k.reference)));
+            let fresh = stored.iter().filter(|k| k.source == LOCAL && !known(LOCAL, &k.reference));
             let own: Vec<(String, i64)> = mails.iter().map(|m| (m.address.clone(), m.at)).collect();
             // An account Heron reads itself has the same mail.
             mails.extend(fresh.filter_map(|k| local_mail(store, k)).filter(|m| !own.iter().any(|(a, at)| *a == m.address && (at - m.at).abs() < 120)));
@@ -185,11 +192,20 @@ impl App {
         // 2. What cannot be a bill never reaches the model.
         let (asked, skipped): (Vec<Mail>, Vec<Mail>) = mails.into_iter().partition(|m| !m.address.is_empty() && read::about_money(m));
         remember(store, READ, skipped.iter().map(|m| mark(&m.origin, &m.reference)).collect(), KEEP_READ)?;
-        for batch in asked.chunks(BATCH) {
+        let of = |m: &Mail| mark(&m.origin, &m.reference);
+        for batch in aside.groups(asked, BATCH, of).into_iter().take(CALLS) {
             if let Some(why) = self.background_model_held() {
                 return Ok(why.into());
             }
-            let mut found = self.ask_about_money(batch, now).await?;
+            let marks: Vec<String> = batch.iter().map(of).collect();
+            let mut found = match self.ask_about_money(&batch, now).await? {
+                Ok(found) => found,
+                // Nothing was read, which is not the same as nothing found.
+                Err(why) => {
+                    aside.failed(&marks, why, now)?;
+                    return Ok(NO_ANSWER.into());
+                }
+            };
             // An account disconnected, or the switch turned off, meanwhile leaves nothing behind.
             let cfg = self.cfg();
             found.retain(|f| match crate::sources::account_of_source(&f.fact.origin) {
@@ -201,7 +217,8 @@ impl App {
                 return Ok(String::new());
             }
             super::add(store, found)?;
-            remember(store, READ, batch.iter().map(|m| mark(&m.origin, &m.reference)).collect(), KEEP_READ)?;
+            aside.done(&marks, now)?;
+            remember(store, READ, marks, KEEP_READ)?;
         }
         trouble.dedup();
         if more {
@@ -210,6 +227,7 @@ impl App {
         Ok(match (trouble.is_empty(), more) {
             (false, _) => format!("Could not read mail from {}.", trouble.join(" and ")),
             (true, true) => "Heron is still going through older mail.".into(),
+            (true, false) if aside.waiting(now) > 0 => SOME_LEFT.into(),
             (true, false) => String::new(),
         })
     }
@@ -226,72 +244,59 @@ impl App {
         self.store.kv_delete(READING)
     }
 
-    /// One model call without tools. Mail that fails three times in a row is given up, so it is not paid for for ever.
-    async fn ask_about_money(&self, mails: &[Mail], now: i64) -> Result<Vec<Found>> {
+    /// One model call without tools.
+    async fn ask_about_money(&self, mails: &[Mail], now: i64) -> Result<std::result::Result<Vec<Found>, NoList>> {
         let request = ChatRequest { messages: vec![Message::user(read::prompt(mails, now))], tools: vec![], model: Some(self.cfg().fast_model().to_string()), max_tokens: Some(2500) };
-        let answer = match self.llm.chat(request, &|_| {}).await {
+        match self.llm.chat(request, &|_| {}).await {
             Ok(reply) => {
                 self.spend_background(&reply.usage);
-                read::facts(reply.message.text(), mails)
+                Ok(read::facts(reply.message.text(), mails).ok_or(NoList::Unreadable))
             }
-            Err(e) if crate::app::is_risk_notice_refusal(&e) => return Err(e),
-            Err(_) => None,
-        };
-        let fails: u32 = self.store.kv_get(FAILS).and_then(|v| v.parse().ok()).unwrap_or(0);
-        match answer {
-            Some(found) => {
-                self.store.kv_delete(FAILS)?;
-                Ok(found)
-            }
-            None if fails + 1 >= MAX_FAILS => {
-                self.store.kv_delete(FAILS)?;
-                Ok(vec![])
-            }
-            None => {
-                self.store.kv_set(FAILS, &(fails + 1).to_string())?;
-                bail!("the model gave no list");
+            Err(e) if crate::app::is_risk_notice_refusal(&e) => Err(e),
+            Err(e) => {
+                eprintln!("heron: the model gave no answer about mail for bills: {e:#}");
+                Ok(Err(NoList::Outage))
             }
         }
     }
 
-    /// One notice for everything that has just come near.
+    /// One notice for everything that has just come near. The rows are marked as told with it, or not at all.
     fn tell_money(&self, now: i64) -> Result<()> {
         let days = super::settings(&self.store).days;
-        let mut near: Vec<(Bill, Event)> = vec![];
-        for b in super::list(&self.store).into_iter().filter(Bill::counts) {
-            let view = b.view(now);
-            let due: Vec<Event> = view.events.iter().filter(|e| b.time_to_tell(e, &view, now, days)).cloned().collect();
-            near.extend(due.into_iter().map(|e| (b.clone(), e)));
+        let told = super::edit_telling(&self.store, |items| {
+            let mut near: Vec<(Bill, Event)> = vec![];
+            for b in items.iter_mut().filter(|b| b.counts()) {
+                let view = b.view(now);
+                let due: Vec<Event> = view.events.iter().filter(|e| b.time_to_tell(e, &view, now, days)).cloned().collect();
+                for e in due {
+                    near.push((b.clone(), e.clone()));
+                    b.told.push(e.key());
+                }
+                let extra = b.told.len().saturating_sub(40);
+                b.told.drain(..extra);
+            }
+            near.sort_by_key(|(_, e)| e.day.clone());
+            let title = match near.as_slice() {
+                [] => return None,
+                [(_, e)] => match e.what {
+                    Happens::Renews => "A subscription renews soon".to_string(),
+                    Happens::TrialEnds => "A free trial ends soon".into(),
+                    Happens::Due => "A bill is due".into(),
+                    Happens::Dearer => "A subscription costs more".into(),
+                    Happens::ChargedAfterEnd => "You were charged after cancelling".into(),
+                    Happens::SaysCancelled => "Is this subscription cancelled?".into(),
+                },
+                all => format!("{} bills and subscriptions to look at", all.len()),
+            };
+            let mut body: Vec<String> = near.iter().take(6).map(|(b, e)| told_line(b, e)).collect();
+            if near.len() > 6 {
+                body.push(format!("and {} more", near.len() - 6));
+            }
+            Some((title, body.join("\n")))
+        })?;
+        if let Some((title, body)) = told {
+            self.notify(&self.cfg(), &title, &body, crate::brief::NoticeKind::Other, crate::alerts::Priority::Normal);
         }
-        if near.is_empty() {
-            return Ok(());
-        }
-        for (b, e) in &near {
-            super::change(&self.store, &b.id, |row| {
-                row.told.push(e.key());
-                let extra = row.told.len().saturating_sub(40);
-                row.told.drain(..extra);
-            })?;
-        }
-        near.sort_by_key(|(_, e)| e.day.clone());
-        let title = match near.as_slice() {
-            [(_, e)] => match e.what {
-                Happens::Renews => "A subscription renews soon".to_string(),
-                Happens::TrialEnds => "A free trial ends soon".into(),
-                Happens::Due => "A bill is due".into(),
-                Happens::Dearer => "A subscription costs more".into(),
-                Happens::ChargedAfterEnd => "You were charged after cancelling".into(),
-                Happens::SaysCancelled => "Is this subscription cancelled?".into(),
-            },
-            all => format!("{} bills and subscriptions to look at", all.len()),
-        };
-        let mut body: Vec<String> = near.iter().take(6).map(|(b, e)| told_line(b, e)).collect();
-        if near.len() > 6 {
-            body.push(format!("and {} more", near.len() - 6));
-        }
-        let body = body.join("\n");
-        self.store.add_inbox(&title, &body)?;
-        self.notify(&self.cfg(), &title, &body, crate::brief::NoticeKind::Other, crate::alerts::Priority::Normal);
         Ok(())
     }
 
