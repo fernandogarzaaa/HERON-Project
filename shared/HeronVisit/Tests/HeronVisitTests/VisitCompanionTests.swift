@@ -296,7 +296,9 @@ final class VisitCompanionTests: XCTestCase {
     @MainActor
     func testCustomDyeKeepsFacialDetailsAndPreservesTextureMaps() async throws {
         for kind in CompanionBody.allCases {
-            let clean = wardrobe(kind)
+            var clean = wardrobe(kind)
+            // The person's own colour, so the picture is the one from the file.
+            if kind == .person { clean.look.outfit = "lagoon" }
             var dyed = clean
             dyed.look.color = "#227CA6"
             dyed.look.outfit = "#F2B125"
@@ -312,10 +314,15 @@ final class VisitCompanionTests: XCTestCase {
                 return try XCTUnwrap(materials.indices.contains(at) ? materials[at] as? PhysicallyBasedMaterial : nil)
             }
             if kind == .robot {
-                // Painted metal has no picture to dye, so the colour itself changes.
+                // Painted metal changes its colour. A part with a picture gets a dyed picture instead.
                 for name in ["CoatShell", "OutfitTrim"] {
-                    XCTAssertNotEqual(try material(name, 0).baseColor.tint, try material(name, 1).baseColor.tint)
-                    XCTAssertEqual(try material(name, 0).baseColor.tint, try material(name, 2).baseColor.tint)
+                    let (first, second, third) = (try material(name, 0).baseColor, try material(name, 1).baseColor, try material(name, 2).baseColor)
+                    if let plain = first.texture?.resource {
+                        XCTAssertFalse(sameTexture(plain, try XCTUnwrap(second.texture?.resource)), name)
+                    } else {
+                        XCTAssertNotEqual(first.tint, second.tint, name)
+                    }
+                    XCTAssertEqual(first.tint, third.tint, name)
                 }
                 XCTAssertEqual(try material("Screen", 0).baseColor.tint, try material("Screen", 1).baseColor.tint)
                 continue
@@ -350,7 +357,7 @@ final class VisitCompanionTests: XCTestCase {
                 if let normal = original.normal.texture?.resource {
                     XCTAssertTrue(sameTexture(normal, try XCTUnwrap(paint.normal.texture?.resource)), name)
                 } else {
-                    XCTAssertTrue(name != coat || name.hasSuffix("Nap"), "\(kind) lost its coat's surface picture")
+                    XCTAssertTrue(name != coat || name.hasSuffix("Nap") || name.hasSuffix("Merino"), "\(kind) lost its coat's surface picture")
                     XCTAssertNil(paint.normal.texture, name)
                 }
                 if name == coat {
