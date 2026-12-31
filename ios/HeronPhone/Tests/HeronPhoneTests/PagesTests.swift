@@ -209,6 +209,88 @@ final class PagesTests: XCTestCase {
         XCTAssertEqual(afterRefusal, "- [ ] Tram")
     }
 
+    func testAChangeTheComputerRefusesIsNotSentAgainByItselfAndCanBeLeftOut() async throws {
+        let (link, pages, page) = try await shelf(.document, "- [ ] Tram\n- [ ] Map")
+        await link.failSaves(.refused("This page is locked."))
+        page.change(.tick("Tram", nth: 0, true))
+        await until("refused") { page.problem != nil }
+        XCTAssertEqual(page.refused, 1)
+        await link.failSaves(nil)
+        await link.write("- [ ] Tram\n- [ ] Map\n- [ ] Socks")
+        await pages.load()
+        await page.load()
+        let saves = await link.saves
+        XCTAssertEqual(saves, 0, "a refusal is not asked again")
+        XCTAssertEqual(page.content, "- [x] Tram\n- [ ] Map\n- [ ] Socks", "the page goes on being read")
+        XCTAssertEqual(page.problem, "This page is locked.")
+        page.leaveOut()
+        XCTAssertTrue(page.edits.isEmpty)
+        XCTAssertNil(page.problem)
+        XCTAssertEqual(page.content, "- [ ] Tram\n- [ ] Map\n- [ ] Socks")
+        page.change(.tick("Map", nth: 0, true))
+        await until("the next change is saved") { page.edits.isEmpty }
+        let kept = await link.reading.content
+        XCTAssertEqual(kept, "- [ ] Tram\n- [x] Map\n- [ ] Socks")
+    }
+
+    private func editsFile() throws -> URL {
+        let folder = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        addTeardownBlock { try? FileManager.default.removeItem(at: folder) }
+        return try XCTUnwrap(Outbox(folder: folder).pageEdits(for: "one"))
+    }
+
+    func testUnsavedChangesComeBackWithTheirComputer() async throws {
+        let file = try editsFile(), link = ShelfLink(PageReading(artifact: LittlePage(id: 7, kind: .document, title: "Trip"), content: "- [ ] Tram"))
+        let pages = PagesModel(settle: .milliseconds(20))
+        pages.follow(link, edits: file)
+        let page = try XCTUnwrap(pages.open(7))
+        await page.load()
+        await link.set(answers: false)
+        page.change(.tick("Tram", nth: 0, true))
+        await until("it waits") { page.waits }
+        pages.follow(ShelfLink(PageReading(artifact: LittlePage(id: 7, kind: .document, title: "Other"), content: "- [ ] Tram")), edits: file.deletingLastPathComponent().appending(path: "other"))
+        let other = try XCTUnwrap(pages.open(7))
+        await other.load()
+        XCTAssertEqual(other.content, "- [ ] Tram", "the change belongs to the first computer")
+        await link.set(answers: true)
+        pages.follow(link, edits: file)
+        await pages.load()
+        await until("saved") { pages.open(7)?.edits.isEmpty == true }
+        let kept = await link.reading.content
+        XCTAssertEqual(kept, "- [x] Tram")
+    }
+
+    func testUnsavedChangesOutliveTheAppUntilTheyAreSavedOrTheComputerIsForgotten() async throws {
+        for forgets in [false, true] {
+            let file = try editsFile(), link = ShelfLink(PageReading(artifact: LittlePage(id: 7, kind: .document, title: "Trip"), content: "- [ ] Tram"))
+            let before = PagesModel(settle: .milliseconds(20))
+            before.follow(link, edits: file)
+            let page = try XCTUnwrap(before.open(7))
+            await page.load()
+            await link.set(answers: false)
+            page.change(.tick("Tram", nth: 0, true))
+            await until("it waits") { page.waits }
+            XCTAssertTrue(FileManager.default.fileExists(atPath: file.path))
+            if forgets {
+                before.letGo(of: file)
+                try FileManager.default.removeItem(at: file)
+                page.retry()
+                await until("tried again") { page.waits }
+                XCTAssertFalse(FileManager.default.fileExists(atPath: file.path))
+            }
+            await link.set(answers: true)
+            let after = PagesModel(settle: .milliseconds(20))
+            after.follow(link, edits: file)
+            await after.load()
+            let again = try XCTUnwrap(after.open(7))
+            await again.load()
+            await until("nothing waits") { again.edits.isEmpty }
+            let kept = await link.reading.content
+            XCTAssertEqual(kept, forgets ? "- [ ] Tram" : "- [x] Tram")
+            XCTAssertFalse(FileManager.default.fileExists(atPath: file.path), "saved, so nothing is kept")
+        }
+    }
+
     func testAConflictThatKeepsComingDoesNotWipeTheEdits() async throws {
         let (link, _, page) = try await shelf(.document, "- [ ] Tram")
         await link.failSaves(.changed)

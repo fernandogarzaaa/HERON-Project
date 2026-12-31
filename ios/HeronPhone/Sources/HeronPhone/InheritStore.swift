@@ -17,6 +17,9 @@ final class PhoneInheritStore {
     private(set) var continuing: String?
     private(set) var summary: String?
     var isAsking = false
+    /// An import of several sessions that waits for the owner's yes.
+    struct ImportAsk: Equatable { let source: String?; let count: Int }
+    var importAsk: ImportAsk?
     private(set) var showsFinished = false
 
     init(model: PhoneModel) {
@@ -178,6 +181,12 @@ final class PhoneInheritStore {
             if isCurrent { self.error = PhoneModel.describe(error) }
             return nil
         }
+    }
+
+    /// Each session goes on in a run of its own, so several are started only after the owner saw how many.
+    func startImport(from source: String? = nil) async {
+        let count = importable(from: source).count
+        if count > 1 { importAsk = ImportAsk(source: source, count: count) } else { await importSessions(from: source) }
     }
 
     func importSessions(from source: String? = nil) async {

@@ -129,7 +129,7 @@ private struct Panel: View {
         VStack(alignment: .leading, spacing: 0) {
             HStack(spacing: Spacing.s3) {
                 AvatarView(style: model.preferences.avatarStyle, state: model.avatar.state, name: model.agentName, size: 36,
-                           image: model.preferences.avatarStyle == .image ? NSImage(contentsOf: DisplayPreferences.avatarImageURL) : nil)
+                           image: model.preferences.avatarStyle == .image ? DisplayPreferences.avatarImage() : nil)
                 VStack(alignment: .leading, spacing: 1) {
                     Text(model.agentName).font(HeronFont.title3).foregroundStyle(theme.ink)
                     Text(MenuBarWords.status(model))

@@ -516,8 +516,9 @@ public final class PreviewCoreClient: CoreClientProtocol, @unchecked Sendable {
     public func intelligence(_ request: IntelligenceRequest) async throws -> Data {
         if let hook = lock.withLock({ intelligenceHook }), let data = try await hook(request) { return data }
         if let data = try slowAnswer(request) { return data }
-        if case .newSession = request {
+        if case .newSession(let project) = request {
             let id = UUID().uuidString
+            _ = try await intelligenceState.request(.bindProject(id, project))
             seedSession(id: id, title: "New conversation", origin: "user", messages: 0)
             return try JSONEncoder().encode(["id": id])
         }
@@ -718,12 +719,10 @@ public final class PreviewCoreClient: CoreClientProtocol, @unchecked Sendable {
         case .history: return Data(#"{"history":[]}"#.utf8)
         case .timeline, .memoryTimeline: return Data(#"{"items":[]}"#.utf8)
         case .proposals: return Data(#"{"memory":[],"skills":[]}"#.utf8)
-        case .proposal: return Data(#"{"kind":"memory","proposal":{"id":"","kind":"","status":"pending","memory_ids":[],"summary":"","detail":{},"origin_tainted":false,"outside":false,"created_at":0,"decided_at":0}}"#.utf8)
         case .approveProposal, .rejectProposal: return Data(#"{"kind":"memory","proposal":{"id":"","kind":"","status":"approved","memory_ids":[],"summary":"","detail":{},"origin_tainted":false,"outside":false,"created_at":0,"decided_at":0}}"#.utf8)
         case .revisions: return Data(#"{"revisions":[]}"#.utf8)
-        case .revision, .rollbackRevision: return Data(#"{"revision":{"id":"","proposal_id":"","name":"","previous_body":"","new_body":"","diff":"","applied_at":0,"rolled_back_at":0}}"#.utf8)
+        case .rollbackRevision: return Data(#"{"revision":{"id":"","proposal_id":"","name":"","previous_body":"","new_body":"","diff":"","applied_at":0,"rolled_back_at":0}}"#.utf8)
         case .scorecards: return Data(#"{"scorecards":[]}"#.utf8)
-        case .scorecard: return Data(#"{"name":"","uses":0,"successes":0,"failures":0,"done_check_pass":0,"done_check_fail":0,"undo_count":0,"updated_at":0,"done_check_pass_rate":0}"#.utf8)
         case .idlePass: return Data(#"{"memory_proposals":[],"skill_proposals":[]}"#.utf8)
         case .consolidate, .distill: return Data(#"{"proposals":[]}"#.utf8)
         case .organismRuns: return Data(#"{"runs":[]}"#.utf8)
@@ -750,7 +749,7 @@ public final class PreviewCoreClient: CoreClientProtocol, @unchecked Sendable {
         let snapshot = try with { d in
             if let failure = d.stateFailure { throw failure }
             var state = CoreState(name: d.persona.name, version: "1.0.0-preview", model: d.activeModel, modelLabel: d.servesModelLabel ? (d.modelLabel ?? d.activeModel) : nil, mode: d.mode,
-                      workspace: d.workspace, paused: d.paused, waiting: d.parked.filter { $0.status == "pending" }.count,
+                      workspace: d.workspace, paused: d.paused, waiting: d.parked.filter { $0.status == "new" }.count,
                       unread: d.inbox.filter { !$0.read }.count, memories: d.memories.count, onboarded: d.onboarded,
                       riskNoticeAccepted: d.riskNotice.acceptedVersion == d.riskNotice.version,
                       sandbox: d.sandbox, hasKey: true)
@@ -975,7 +974,7 @@ public final class PreviewCoreClient: CoreClientProtocol, @unchecked Sendable {
     }
 
     public func approvals() async throws -> [ParkedApproval] {
-        with { $0.parked.filter { $0.status == "pending" } }
+        with { $0.parked.filter { $0.status == "new" } }
     }
 
     public func liveApprovals() async throws -> [ApprovalRequest] {
@@ -1022,7 +1021,7 @@ public final class PreviewCoreClient: CoreClientProtocol, @unchecked Sendable {
                 .map { DueTask(id: $0.id, title: $0.title, due: $0.due, overdue: ($0.due ?? "") < today) },
                          openTasks: d.tasks.filter { $0.status == "open" && $0.owner == "user" }.count,
                          heronTasks: d.tasks.filter { $0.status == "open" && $0.owner == "heron" }.count,
-                         waiting: d.parked.filter { $0.status == "pending" }.count, unconfirmed: d.memories.filter { !$0.confirmed }.count,
+                         waiting: d.parked.filter { $0.status == "new" }.count, unconfirmed: d.memories.filter { !$0.confirmed }.count,
                          newMail: 4, unread: d.inbox.filter { !$0.read }.count, paused: d.paused)
         }
     }

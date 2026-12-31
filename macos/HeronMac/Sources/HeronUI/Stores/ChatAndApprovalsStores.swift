@@ -174,6 +174,8 @@ public final class ChatStore {
     /// What the owner sent to a working team, until the team's stream repeats it.
     @ObservationIgnored private var sentToTeam: [String] = []
     public var composer = ""
+    /// A draft that steps aside while words from another page go first. It comes back once they are sent.
+    @ObservationIgnored private var draftAside = ""
     /// What goes with the next message: pictures, recordings and documents.
     public private(set) var attachments: [SharedItem] = []
     /// Files being read now.
@@ -577,7 +579,7 @@ public final class ChatStore {
         do {
             let receipt = try await client.confirmText(session: session, message: first ? body : nil, check: offer.check)
             guard opening == openings, session == currentSessionID else { return }
-            if first && composer == draft { composer = "" }
+            if first { takeOut(draft) }
             await open(id: receipt.sessionId)
             guard currentSessionID == receipt.sessionId else { return }
             if receipt.paused && !receipt.available {
@@ -693,6 +695,7 @@ public final class ChatStore {
         }
     }
 
+    /// What is typed in the box stays there, as when another conversation is opened.
     public func startNewConversation() {
         leaveTextRequest()
         openings += 1
@@ -720,7 +723,6 @@ public final class ChatStore {
         outsideSource = nil
         readOnlyTranscript = false
         composerError = nil
-        composer = ""
         share([])
     }
 
@@ -847,6 +849,19 @@ public final class ChatStore {
         projectError = nil
     }
 
+    /// Sends words typed on another page before the draft in the box.
+    public func send(ahead words: String) async {
+        draftAside = [composer, draftAside].filter { !$0.isEmpty }.joined(separator: "\n")
+        composer = words
+        await send()
+    }
+
+    /// Takes what was sent out of the box, unless it was changed meanwhile.
+    private func takeOut(_ sent: String) {
+        guard composer == sent else { return }
+        (composer, draftAside) = (draftAside, "")
+    }
+
     /// Sends the composer text (or `text` when given, as "Prep my day" does). While Heron replies, what is typed
     /// is added to that reply, at its next step or after it.
     public func send(_ text: String? = nil, title: String? = nil, when: WaitingMessage.When = .now) async {
@@ -894,6 +909,7 @@ public final class ChatStore {
             guard opening == openings else { return }
             leaveTextRequest()
             let start = try await client.sendMessage(sessionID: currentSessionID, message: body, title: sent.title, agent: agent, attachments: shared)
+            if prompt == nil { takeOut(draft) }
             guard opening == openings else { return }
             remember(agent: agent, name: sent.agentName, ofRun: start.runID)
             currentSessionID = start.sessionID
@@ -901,10 +917,7 @@ public final class ChatStore {
             if hasTeamTranscript && isRunning { sentToTeam.append(Self.toTeam(body, shared)) }
             beginTurn(after: Self.shown(body, shared), sent: sent)
             isRunning = true
-            if prompt == nil {
-                clear(shared)
-                if composer == draft { composer = "" }
-            }
+            if prompt == nil { clear(shared) }
             release(hold)
             await loadSessions()
         } catch CoreError.sessionBusy {
@@ -937,6 +950,7 @@ public final class ChatStore {
         defer { release(hold) }
         do {
             let result = try await client.sendWhileBusy(sessionID: id, message: words, when: when)
+            takeOut(draft)
             guard opening == openings else { return }
             switch result {
             case .waiting(let kept):
@@ -949,7 +963,6 @@ public final class ChatStore {
                     isRunning = true
                 }
             }
-            if currentSessionID == id, composer == draft { composer = "" }
         } catch CoreError.riskNoticeNotAccepted {
             guard opening == openings else { return }
             needsRiskNotice = true
@@ -1280,8 +1293,7 @@ public final class ChatStore {
         if event.isRunEnding, let run = event.runID, let current = currentRunID, run != current { return }
         let inTeamSnapshot = event.seq > 0 && event.seq <= teamSnapshotThrough
         switch event.kind {
-        case .session(let id, let runID):
-            if currentSessionID == nil { currentSessionID = id }
+        case .session(_, let runID):
             currentRunID = runID
             isRunning = true
         case .text(let chunk):
@@ -1320,10 +1332,11 @@ public final class ChatStore {
                                             sentence: "Waiting for you: \(request.summary)", status: .waiting, durationMs: nil, untrusted: false))
                 }
             }
-        case .approvalResolved(let id, _):
+        case .approvalResolved(let id, let decision):
             if liveApproval?.id == id {
                 liveApproval = nil
-                if !locallyAnswered.contains(id) { answeredElsewhere = true }
+                // The core also takes a request back itself, when its reply ends.
+                if decision != "cancelled", !locallyAnswered.contains(id) { answeredElsewhere = true }
             }
             locallyAnswered.remove(id)
             mutateAssistant { m in

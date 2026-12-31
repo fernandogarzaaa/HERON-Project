@@ -10,9 +10,11 @@ final class JobsStoreTests: XCTestCase {
         private var seen: [SharedRequest] = []
         private var takesMore = false
         private var takenName = false
+        private var failsToAdd = false
 
         var requests: [SharedRequest] { lock.withLock { seen } }
         func takeMoreOut() { lock.withLock { takesMore = true } }
+        func failToAdd(_ on: Bool) { lock.withLock { failsToAdd = on } }
         func refuseTheName() { lock.withLock { takenName = true } }
 
         static let job = #"{"name":"Pay the bill","about":"","steps":[{"text":"Find [[bill]]","how":"files","asks":false}],"inputs":[{"name":"bill","value":"","changes":true}],"rules":""}"#
@@ -36,7 +38,8 @@ final class JobsStoreTests: XCTestCase {
                     return Data(#"{"name":"x.heron","text":"{}","file":\#(thing.isBot ? aBot : aJob),"removed":[],"changed":\#(changed)}"#.utf8)
                 case .read: return Data(#"{"file":\#(aBot),"check":"c1","addresses":[],"hidden":0}"#.utf8)
                 case let .add(_, _, name):
-                    if takenName, name == nil { throw CoreError.failed("You already have a bot with that name.") }
+                    if failsToAdd { throw CoreError.failed("Heron's core did not answer.") }
+                    if takenName, name == nil { throw CoreError.nameTaken("You already have a bot with that name.") }
                     return Data(#"{"bot":{"name":"Mango"}}"#.utf8)
                 }
             }
@@ -115,6 +118,11 @@ final class JobsStoreTests: XCTestCase {
         await store.open(url)
         XCTAssertEqual(store.incoming?.arrival.file.name, "Mango")
         XCTAssertEqual(core.requests, [.read(text: "{}")])
+        core.failToAdd(true)
+        let unreachable = await store.add()
+        XCTAssertFalse(unreachable)
+        XCTAssertEqual(store.incoming?.needsName, false, "another name does not help when the core does not answer")
+        core.failToAdd(false)
         core.refuseTheName()
         let first = await store.add()
         XCTAssertFalse(first)

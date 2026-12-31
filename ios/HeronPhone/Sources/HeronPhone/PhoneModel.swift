@@ -21,6 +21,8 @@ public final class PhoneModel {
         public enum State: Equatable, Sendable { case doing, done, failed }
         public var text: String
         public var state = State.doing
+        /// The computer's name for this call. Several can run at once.
+        var call: String?
     }
 
     /// A job that has just really finished.
@@ -327,6 +329,7 @@ public final class PhoneModel {
         try save(list)
         for old in computers where old.fingerprint == made.fingerprint && old.id != made.id {
             signer.forget(old.id)
+            outbox.pageEdits(for: old.id).map(pages.letGo)
             outbox.move(from: old.id, to: made.id)
         }
         computers = list
@@ -362,7 +365,7 @@ public final class PhoneModel {
         if outfit != AgentLook() { looks["heron"] = outfit }
         (teams, teamSaid) = (nil, nil)
         (approving, digits) = (.off, nil)
-        pages.follow(link)
+        pages.follow(link, edits: id == Self.demoID ? nil : outbox.pageEdits(for: id))
         (voices, chosenVoices, cloning, packs) = ([], [:], nil, nil)
         (askRules, rulesProblem, ruleOffer, computerSettings) = (nil, nil, nil, nil)
         (unrestricted, unrestrictedUntil, noticeUnavailable) = (false, nil, false)
@@ -388,6 +391,7 @@ public final class PhoneModel {
             computers = left
             pushKeys.forget(id)
             signer.forget(id)
+            outbox.pageEdits(for: id).map(pages.letGo)
             outbox.forget(id)
             settings.removeObject(forKey: Self.aiKey(id))
             Self.forgetRules(id, in: settings)
@@ -528,7 +532,7 @@ public final class PhoneModel {
             let fading = self.fading
             // Listening first, so nothing that happens while the rest loads is missed.
             let events = link.events(since: lastSeq ?? hello.eventsSince)
-            await refresh(includingHello: false)
+            let filled = await refreshLake(includingHello: false)
             guard !Task.isCancelled, session == reads.session else { return reached }
             if case .notPaired = status { return reached }
             fading?.cancel()
@@ -543,6 +547,9 @@ public final class PhoneModel {
                 practice?.suspend()
                 asksAI = true
             }
+            // The owner can write already while these come in.
+            if let filled { await refreshRest(over: link, heard: filled) }
+            guard !Task.isCancelled, session == reads.session else { return reached }
             Task { await enrol() }
             Task { await sendKept() }
             for try await event in events {
@@ -645,10 +652,15 @@ public final class PhoneModel {
             (target.session == nil || openID == target.session)
     }
 
-    public func refresh() async { await refresh(includingHello: true) }
+    public func refresh() async {
+        guard let link, let heard = await refreshLake(includingHello: true) else { return }
+        await refreshRest(over: link, heard: heard)
+    }
 
-    private func refresh(includingHello: Bool) async {
-        guard let link else { return }
+    /// What the lake shows first. Nil when another connection has begun meanwhile, else whether the computer said who works
+    /// and what waits.
+    private func refreshLake(includingHello: Bool) async -> Bool? {
+        guard let link else { return nil }
         officeRequest += 1
         let request = officeRequest, nameAtStart = mainName
         let session = reads.session, needsRequest = UUID()
@@ -665,7 +677,7 @@ public final class PhoneModel {
         if includingHello { _ = try? await readHello(link, for: .all) }
         let got = await (today, workers, conversations, needs, place, chosenVoices)
         await looks
-        guard session == reads.session, selection === visitSession, !Task.isCancelled else { return }
+        guard session == reads.session, selection === visitSession, !Task.isCancelled else { return nil }
         if let v = got.0 { self.today = v }
         if request == officeRequest, let v = got.1 { meet(v, nameAtStart: nameAtStart) }
         if let v = got.2 { self.conversations = v }
@@ -677,6 +689,11 @@ public final class PhoneModel {
         if let v = got.4 { live(in: v) }
         if let v = got.5 { self.chosenVoices = v }
         if request == officeRequest { self.lakeWeather = got.0?.lakeWeather }
+        return got.1 != nil && got.3 != nil
+    }
+
+    private func refreshRest(over link: any HeronLink, heard: Bool) async {
+        let session = reads.session
         await pullVisit()
         guard session == reads.session, !Task.isCancelled else { return }
         await loadRinging()
@@ -684,7 +701,7 @@ public final class PhoneModel {
         await refreshProvidersIfNeeded(over: link)
         await pages.load()
         await loadJobs()
-        if got.1 != nil, got.3 != nil, isCurrent(link) { heardAt = .now }
+        if heard, isCurrent(link) { heardAt = .now }
         await loadTeams()
         if let openID { await load(openID) }
     }
@@ -887,11 +904,11 @@ public final class PhoneModel {
         case "tool_start":
             let what = event.summary.flatMap { $0.isEmpty ? nil : $0 } ?? event.name
             live[id, default: Live()].doing = what
-            if let what { steps[id, default: []].append(Step(text: what)) }
+            if let what { steps[id, default: []].append(Step(text: what, call: event.call)) }
             await loadWorkers()
         case "tool_end":
-            live[id]?.doing = nil
-            if let i = steps[id]?.firstIndex(where: { $0.state == .doing }) { steps[id]?[i].state = event.ok == false ? .failed : .done }
+            if let i = steps[id]?.firstIndex(where: { $0.state == .doing && $0.call == event.call }) { steps[id]?[i].state = event.ok == false ? .failed : .done }
+            live[id]?.doing = steps[id]?.last { $0.state == .doing }?.text
         case "approval", "approval_resolved", "approval_parked":
             await loadNeeds()
             await loadWorkers()
@@ -1080,20 +1097,25 @@ public final class PhoneModel {
     /// not be the owner's.
     @discardableResult
     public func give(_ job: String, with things: [SharedThing] = [], to agent: String, outside: Bool = false) async -> Bool {
+        await begin(job, with: things, to: agent, outside: outside) != nil
+    }
+
+    /// The conversation it is done in, or nil when it did not go out.
+    func begin(_ job: String, with things: [SharedThing] = [], to agent: String, outside: Bool = false) async -> String? {
         let asked = chosen
         reply = nil
         await open(nil)
         do {
-            guard let id = try await deliver(job, things, to: agent == "heron" ? nil : agent, outside: outside) else { return false }
+            guard let id = try await deliver(job, things, to: agent == "heron" ? nil : agent, outside: outside) else { return nil }
             if chosen == asked {
                 given[id] = agent
                 // A quick answer may be over already.
                 if openID == id, transcript?.busy == false { await ended(id) }
             }
-            return true
+            return id
         } catch {
             if chosen == asked { problem = Self.describe(error) }
-            return false
+            return nil
         }
     }
 
@@ -1334,9 +1356,9 @@ public final class PhoneModel {
                 pause()
             }
             throw CancellationError()
-        } catch LinkError.unreachable {
+        } catch let error as LinkError where error == .unreachable || error == .anotherComputer {
             if practice === room, isCurrent(link), !room.isConnecting { room.suspend() }
-            throw LinkError.unreachable
+            throw error
         }
     }
 

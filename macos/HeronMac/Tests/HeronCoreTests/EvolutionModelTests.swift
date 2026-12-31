@@ -49,6 +49,6 @@ final class EvolutionModelTests: XCTestCase {
          "approval_expires_at":10,"origin_tainted":false,"research_tainted":true,"regression_test_summary":"",
          "rollback_reason":"","references":[]}
         """.data(using: .utf8)!
-        return try! EvolutionWire.candidate(Data("{\"candidate\":\(String(decoding: json, as: UTF8.self))}".utf8))
+        return try! EvolutionWire.candidates(Data("{\"candidates\":[\(String(decoding: json, as: UTF8.self))]}".utf8))[0]
     }
 }

@@ -522,6 +522,99 @@ final class PhoneModelTests: XCTestCase {
                           outbox: Outbox(folder: folder), reach: reach, connect: { _ in link })
     }
 
+    private actor LateLink: HeronLink {
+        private var waiting: [CheckedContinuation<Void, Never>] = []
+        private var isLate = true
+        private var onSend: (@Sendable () async -> Void)?
+        func beforeSendReturns(_ work: @escaping @Sendable () async -> Void) { onSend = work }
+        func letFinishedAnswer() {
+            isLate = false
+            waiting.forEach { $0.resume() }
+            waiting = []
+        }
+        func finished() async throws -> Finished {
+            if isLate { await withCheckedContinuation { waiting.append($0) } }
+            throw LinkError.unreachable
+        }
+        func send(_ message: Outgoing) async -> String {
+            await onSend?()
+            return "asked"
+        }
+        func hello() -> Hello { Hello(computer: "one", hosts: [], ready: true, ai: []) }
+        func today() -> Today { Today() }
+        func workers() -> [Worker] { [] }
+        func conversations() -> [Conversation] { [] }
+        func transcript(_ id: String) -> Transcript { Transcript(id: id, title: "", messages: [], busy: true, team: false) }
+        func needs() -> [Need] { [] }
+        func answer(_ need: Need, allow: Bool) {}
+        func stop(_ session: String) {}
+        func notify(at address: PushAddress?) {}
+        nonisolated func events(since: Int?) -> AsyncThrowingStream<HeronEvent, Error> { AsyncThrowingStream { _ in } }
+    }
+
+    func testTheOwnerCanWriteBeforeTheSlowReadsAreIn() async {
+        let link = LateLink(), model = consentPhone(link)
+        model.resume()
+        defer { model.pause() }
+        await until("awake while a read is still out") { model.status == .awake }
+        await link.letFinishedAnswer()
+    }
+
+    func testAPageAskedOfOneComputerIsNotCalledUnsentAfterAnotherIsChosen() async {
+        let link = LateLink(), model = consentPhone(link)
+        model.resume()
+        defer { model.pause() }
+        await link.letFinishedAnswer()
+        await until("awake") { model.status == .awake }
+        await link.beforeSendReturns { await MainActor.run { model.choose("two") } }
+        let sent = await model.makePage("a trip")
+        XCTAssertTrue(sent, "it did go out")
+        XCTAssertTrue(model.pages.making.isEmpty, "and it is made at the other computer")
+    }
+
+    func testAnEndedToolMarksItsOwnStep() async throws {
+        let model = await demo()
+        defer { model.pause() }
+        func say(_ json: String) async throws { await model.take(try Wire.decode(HeronEvent.self, Data(json.utf8))) }
+        for (call, what) in [("a", "Reading the plan"), ("b", "Reading the mail")] {
+            try await say(#"{"type":"tool_start","session_id":"two-tools","id":"\#(call)","name":"read_file","summary":"\#(what)"}"#)
+        }
+        try await say(#"{"type":"tool_end","session_id":"two-tools","id":"b","name":"read_file","ok":false}"#)
+        XCTAssertEqual(model.steps["two-tools"]?.map(\.state), [.doing, .failed])
+        XCTAssertEqual(model.live["two-tools"]?.doing, model.steps["two-tools"]?.first?.text, "the other one still runs")
+        try await say(#"{"type":"tool_end","session_id":"two-tools","id":"a","name":"read_file","ok":true}"#)
+        XCTAssertEqual(model.steps["two-tools"]?.map(\.state), [.done, .failed])
+        XCTAssertNil(model.live["two-tools"]?.doing)
+        XCTAssertEqual(try Wire.decode(HeronEvent.self, Data(#"{"type":"artifact_changed","id":7}"#.utf8)).type, "artifact_changed")
+    }
+
+    func testAnotherCertificateIsToldFromAComputerThatDoesNotAnswer() async throws {
+        final class Space: URLProtectionSpace, @unchecked Sendable {
+            var trust: SecTrust?
+            override var serverTrust: SecTrust? { trust }
+        }
+        final class Sender: NSObject, URLAuthenticationChallengeSender {
+            func use(_ credential: URLCredential, for challenge: URLAuthenticationChallenge) {}
+            func continueWithoutCredential(for challenge: URLAuthenticationChallenge) {}
+            func cancel(_ challenge: URLAuthenticationChallenge) {}
+        }
+        let shown = try XCTUnwrap(Data(base64Encoded: "MIIBbzCCARWgAwIBAgIUf2fkNA1Oyx1BC0hzmxEvxsC/PnkwCgYIKoZIzj0EAwIwDDEKMAgGA1UEAwwBaDAgFw0yNjEyMzExMTE2MDNaGA8yMTI2MTIwNzExMTYwM1owDDEKMAgGA1UEAwwBaDBZMBMGByqGSM49AgEGCCqGSM49AwEHA0IABDvS1QAfUFsyr+yqnpPW3p5mmOzreT+aKkH6XDFUvwuYhKnsJY0iKkQ+Os1PSxD4GEZKSUsDIZ8WBetVopUWFWujUzBRMB0GA1UdDgQWBBSkhiFmZbo6SGiPZXumq3Iw9RWeYzAfBgNVHSMEGDAWgBSkhiFmZbo6SGiPZXumq3Iw9RWeYzAPBgNVHRMBAf8EBTADAQH/MAoGCCqGSM49BAMCA0gAMEUCIAXc6mh1YNZn9Yfv3jUtg4Csp2h4ubHrYOfc5acEE311AiEAhtpD1YOUULkwumksi8G5dB6V7Qna18a5qKbesEcde0Y="))
+        let certificate = try XCTUnwrap(SecCertificateCreateWithData(nil, shown as CFData))
+        let space = Space(host: "one.local", port: 7879, protocol: "https", realm: nil, authenticationMethod: NSURLAuthenticationMethodServerTrust)
+        XCTAssertEqual(SecTrustCreateWithCertificates(certificate, SecPolicyCreateBasicX509(), &space.trust), errSecSuccess)
+        let challenge = URLAuthenticationChallenge(protectionSpace: space, proposedCredential: nil, previousFailureCount: 0, failureResponse: nil, error: nil, sender: Sender())
+        let pinned = SHA256.hash(data: shown).map { String(format: "%02X", $0) }.joined()
+        for (fingerprint, isAnother) in [(pinned, false), (String(repeating: "AB", count: 32), true)] {
+            let trust = PinnedTrust(fingerprint: fingerprint)
+            let session = URLSession(configuration: .ephemeral, delegate: trust, delegateQueue: nil)
+            defer { session.invalidateAndCancel() }
+            let (answer, _) = await trust.urlSession(session, didReceive: challenge)
+            XCTAssertEqual(answer, isAnother ? .cancelAuthenticationChallenge : .useCredential)
+            XCTAssertEqual(ComputerLink.silence(nil, session), isAnother ? .anotherComputer : .unreachable)
+            XCTAssertEqual(ComputerLink.isCancelled(URLError(.cancelled), session), !isAnother)
+        }
+    }
+
     func testConsentFromTheOldComputerLeavesTheNewAnswerInProgress() async throws {
         let link = DemoLink()
         let model = consentPhone(link)

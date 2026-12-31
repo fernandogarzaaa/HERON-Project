@@ -263,20 +263,6 @@ public struct SkillEvolutionScorecard: Decodable, Identifiable, Sendable, Equata
     }
 }
 
-/// `POST /api/evolution/idle-pass` → `{ memory_proposals, skill_proposals }`.
-public struct IdlePassReport: Decodable, Sendable, Equatable {
-    public var memoryProposals: [MemoryEvolutionProposal]
-    public var skillProposals: [SkillEvolutionProposal]
-
-    public init(from decoder: Decoder) throws {
-        let c = try decoder.container(keyedBy: CodingKeys.self)
-        memoryProposals = try c.decodeIfPresent([MemoryEvolutionProposal].self, forKey: .memoryProposals) ?? []
-        skillProposals = try c.decodeIfPresent([SkillEvolutionProposal].self, forKey: .skillProposals) ?? []
-    }
-
-    private enum CodingKeys: String, CodingKey { case memoryProposals, skillProposals }
-}
-
 /// A named check on a supplied sample. It never runs a tool or proves that a job finished.
 public struct EvolutionTextCheck: Sendable, Equatable {
     public let goal: String
@@ -392,18 +378,6 @@ public enum SelfEvolutionWire {
         try decoder().decode(ScorecardsEnvelope.self, from: data).scorecards ?? []
     }
 
-    public static func idlePass(_ data: Data) throws -> IdlePassReport {
-        try decoder().decode(IdlePassReport.self, from: data)
-    }
-
-    public static func memoryProposals(_ data: Data) throws -> [MemoryEvolutionProposal] {
-        try decoder().decode(MemoryProposalsEnvelope.self, from: data).proposals ?? []
-    }
-
-    public static func skillProposals(_ data: Data) throws -> [SkillEvolutionProposal] {
-        try decoder().decode(SkillProposalsEnvelope.self, from: data).proposals ?? []
-    }
-
     public static func decidedProposal(_ data: Data) throws -> (kind: String, memory: MemoryEvolutionProposal?, skill: SkillEvolutionProposal?) {
         let envelope = try decoder().decode(DecidedEnvelope.self, from: data)
         return (envelope.kind ?? "", envelope.memory, envelope.skill)
@@ -424,8 +398,6 @@ public enum SelfEvolutionWire {
     private struct TimelineEnvelope: Decodable { var items: [EvolutionTimelineItem]? }
     private struct RevisionsEnvelope: Decodable { var revisions: [SkillEvolutionRevision]? }
     private struct ScorecardsEnvelope: Decodable { var scorecards: [SkillEvolutionScorecard]? }
-    private struct MemoryProposalsEnvelope: Decodable { var proposals: [MemoryEvolutionProposal]? }
-    private struct SkillProposalsEnvelope: Decodable { var proposals: [SkillEvolutionProposal]? }
     private struct RunsEnvelope: Decodable { var runs: [StudioOrganismRun]? }
     private struct RevisionEnvelope: Decodable { var revision: SkillEvolutionRevision? }
 

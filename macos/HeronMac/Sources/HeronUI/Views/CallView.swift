@@ -167,7 +167,7 @@ struct CallView: View {
             CallFigure(look: look, mood: mood, framing: .call, voice: call)
         } else {
             AvatarView(style: style == .figure ? .ripple : style, state: call.phase.avatar, name: model.callName, size: 220,
-                       image: style == .image ? NSImage(contentsOf: DisplayPreferences.avatarImageURL) : nil)
+                       image: style == .image ? DisplayPreferences.avatarImage() : nil)
                 .accessibilityHidden(true)
         }
     }
@@ -295,7 +295,7 @@ struct CallBar: View {
                     .frame(width: 40, height: 40).background(theme.surface).clipShape(Circle())
             } else {
                 AvatarView(style: style == .figure ? .ripple : style, state: call.phase.avatar, name: model.callName, size: 40,
-                           image: style == .image ? NSImage(contentsOf: DisplayPreferences.avatarImageURL) : nil)
+                           image: style == .image ? DisplayPreferences.avatarImage() : nil)
                     .accessibilityHidden(true)
             }
             Text("On a call with \(model.callName)").font(HeronFont.body.weight(.semibold)).foregroundStyle(theme.ink)

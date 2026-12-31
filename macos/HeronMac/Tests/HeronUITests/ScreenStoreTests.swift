@@ -153,6 +153,31 @@ final class ScreenStoreTests: XCTestCase {
         XCTAssertTrue(live.isEmpty)
     }
 
+    func testARequestThatCameOnAnotherPageWaitsInChatOnReturn() async throws {
+        let client = try await makeClient()
+        try await client.setOnboarded()
+        let model = AppModel(client: client, preferences: DisplayPreferences(defaults: TestDefaults.make()),
+                             userFirstName: "Sam", now: { self.now })
+        await model.bootstrap()
+        model.stopEvents()
+        let stream = client.events(since: nil)
+        model.selection = .chat
+        await model.chat.send("Draft a reply to Maria")
+        model.selection = .inbox
+        var asked: ApprovalRequest?
+        for await event in stream {
+            model.route(event)
+            if case .approval(let request) = event.kind { asked = request; break }
+        }
+        let request = try XCTUnwrap(asked)
+        XCTAssertEqual(model.approvals.live.map(\.id), [request.id])
+        model.selection = .chat
+        await model.load(.chat)
+        XCTAssertEqual(model.chat.liveApproval?.id, request.id)
+        XCTAssertTrue(model.approvals.live.isEmpty)
+        try await client.approve(id: request.id, decision: .deny)
+    }
+
     func testResyncPutsAnotherConversationsLiveApprovalInTheFeed() async throws {
         let client = try await makeClient()
         let model = AppModel(client: client, preferences: DisplayPreferences(defaults: TestDefaults.make()),
@@ -214,6 +239,21 @@ final class ScreenStoreTests: XCTestCase {
         XCTAssertNil(chat.liveApproval)
         XCTAssertTrue(chat.answeredElsewhere)
         chat.clearAnsweredElsewhere()
+        XCTAssertFalse(chat.answeredElsewhere)
+    }
+
+    func testARequestTheCoreTookBackIsNotCalledAnswered() async throws {
+        let client = try await makeClient()
+        let chat = ChatStore(client: client)
+        let stream = client.events(since: nil)
+        await chat.send("Draft a reply")
+        await pump(stream, handle: chat.handle) {
+            guard let request = chat.liveApproval, let session = chat.currentSessionID else { return XCTFail("nothing waits") }
+            chat.handle(CoreEvent(sessionID: session, runID: chat.currentRunID, kind: .approvalResolved(id: request.id, decision: "cancelled")))
+            XCTAssertNil(chat.liveApproval)
+            XCTAssertFalse(chat.answeredElsewhere)
+            try? await client.approve(id: request.id, decision: .deny)
+        }
         XCTAssertFalse(chat.answeredElsewhere)
     }
 
@@ -1643,6 +1683,23 @@ final class ScreenStoreTests: XCTestCase {
         let again = UserDefaults(suiteName: made.name)!
         XCTAssertNil(again.string(forKey: "theme"), "the suite plist does not survive the test")
         again.removePersistentDomain(forName: made.name)
+    }
+
+    func testTheAvatarPictureIsReadAgainOnlyWhenItsFileChanges() throws {
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent("\(UUID().uuidString).png")
+        defer { try? FileManager.default.removeItem(at: file) }
+        XCTAssertNil(DisplayPreferences.avatarImage(at: file))
+        func draw(_ side: Int, _ changed: Date) throws {
+            let bitmap = try XCTUnwrap(NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: side, pixelsHigh: side, bitsPerSample: 8, samplesPerPixel: 4,
+                                                        hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0))
+            try XCTUnwrap(bitmap.representation(using: .png, properties: [:])).write(to: file)
+            try FileManager.default.setAttributes([.modificationDate: changed], ofItemAtPath: file.path)
+        }
+        try draw(4, now)
+        let first = try XCTUnwrap(DisplayPreferences.avatarImage(at: file))
+        XCTAssertTrue(first === DisplayPreferences.avatarImage(at: file))
+        try draw(8, now.addingTimeInterval(1))
+        XCTAssertEqual(DisplayPreferences.avatarImage(at: file)?.representations.first?.pixelsWide, 8)
     }
 
     func testDisplayPreferencesPersistUnderTheDocumentedKeys() {

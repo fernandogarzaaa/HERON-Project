@@ -56,6 +56,27 @@ final class WorkingFolderTests: XCTestCase {
         XCTAssertEqual(settings.workspace, "~/Work")
     }
 
+    func test_aFolderTheCoreRefusesIsNamedAndStaysPicked() async throws {
+        let (model, client) = await loaded()
+        let settings = model.settings
+        client.failWrites(with: .failed("There is no folder at /Users/sam/Plans."))
+        settings.pickFolder(picked)
+        let folder = try XCTUnwrap(settings.folderChoice)
+        // The dialog closes before its button's work begins.
+        settings.cancelFolder()
+        let saved = await settings.confirmFolder(folder)
+        XCTAssertFalse(saved)
+        XCTAssertEqual(settings.folderError, "There is no folder at /Users/sam/Plans.")
+        XCTAssertEqual(settings.folderRefused, folder, "choosing again starts there")
+        XCTAssertNil(settings.folderWaiting)
+        client.failWrites(with: nil)
+        settings.pickFolder(picked)
+        XCTAssertNil(settings.folderRefused)
+        let again = await settings.confirmFolder(folder)
+        XCTAssertTrue(again)
+        XCTAssertNil(settings.folderError)
+    }
+
     func test_theWholeHomeFolderIsNotAWorkingFolder() async {
         let (model, _) = await loaded()
         for path in ["/", "/Users", "/Users/sam"] {

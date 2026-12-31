@@ -244,7 +244,7 @@ struct AppearancePickers: View {
                         Button { preferences.avatarStyle = style } label: {
                             VStack(spacing: Spacing.s2) {
                                 AvatarView(style: style, state: .idle, name: agentName.isEmpty ? "Heron" : agentName, size: 44,
-                                           image: style == .image ? NSImage(contentsOf: DisplayPreferences.avatarImageURL) : nil)
+                                           image: style == .image ? DisplayPreferences.avatarImage() : nil)
                                 Text(style.title).font(HeronFont.sub).foregroundStyle(theme.ink)
                             }
                             .padding(Spacing.s3).frame(width: 88)

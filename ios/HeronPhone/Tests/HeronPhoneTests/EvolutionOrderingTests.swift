@@ -110,11 +110,6 @@ private actor TimelineLink: HeronLink {
         return try EvolutionStudioWire.timeline(Data(#"{"items":[{"id":"memory:1","kind":"memory","title":"\#(title)"}]}"#.utf8))
     }
 
-    func memoryTimeline() throws -> [EvolutionTimelineItem] {
-        guard expiring else { return [] }
-        return try EvolutionStudioWire.timeline(Data(#"{"items":[{"kind":"memory","id":"memory:2","title":"Forgotten"}]}"#.utf8))
-    }
-
     func evolutionProposals() throws -> EvolutionProposalList {
         guard expiring else { return EvolutionProposalList() }
         return try EvolutionStudioWire.proposals(Data(#"{"memory":[{"id":"old","status":"pending","valid_until":1,"detail":{"members":[{"id":1,"content":"Expired correction"}]}},{"id":"keep","status":"pending","valid_until":4102444800}]}"#.utf8))

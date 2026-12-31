@@ -239,7 +239,7 @@ enum PlaceStart {
     /// Whether a start that failed like this may have arrived all the same.
     static func mayHaveArrived(_ error: Error) -> Bool {
         switch error as? LinkError {
-        case .refused?, .notPaired?, .busy?, .changed?, .relayFull?: false
+        case .refused?, .notPaired?, .busy?, .changed?, .relayFull?, .anotherComputer?: false
         case .unreachable?, nil: true
         }
     }

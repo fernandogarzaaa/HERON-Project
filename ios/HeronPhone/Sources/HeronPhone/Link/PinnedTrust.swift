@@ -1,11 +1,19 @@
 import CryptoKit
 import Foundation
 import Security
+import os
 
 /// Accepts the computer's certificate only when its SHA-256 is the one from the scanned code. No
 /// certificate authority is consulted, because Heron makes its own certificate.
 public final class PinnedTrust: NSObject, URLSessionDelegate, Sendable {
     let fingerprint: String
+    private let another = OSAllocatedUnfairLock(initialState: false)
+
+    /// A certificate other than the pinned one was shown. `URLSession` only says that the request was cancelled.
+    var sawAnother: Bool {
+        get { another.withLock { $0 } }
+        set { another.withLock { $0 = newValue } }
+    }
 
     public init(fingerprint: String) { self.fingerprint = fingerprint }
 
@@ -22,8 +30,11 @@ public final class PinnedTrust: NSObject, URLSessionDelegate, Sendable {
         guard challenge.protectionSpace.authenticationMethod == NSURLAuthenticationMethodServerTrust,
               let trust = challenge.protectionSpace.serverTrust,
               let chain = SecTrustCopyCertificateChain(trust) as? [SecCertificate],
-              let leaf = chain.first,
-              Self.matches(certificateDER: SecCertificateCopyData(leaf) as Data, fingerprint: fingerprint) else {
+              let leaf = chain.first else {
+            return (.cancelAuthenticationChallenge, nil)
+        }
+        guard Self.matches(certificateDER: SecCertificateCopyData(leaf) as Data, fingerprint: fingerprint) else {
+            sawAnother = true
             return (.cancelAuthenticationChallenge, nil)
         }
         return (.useCredential, URLCredential(trust: trust))

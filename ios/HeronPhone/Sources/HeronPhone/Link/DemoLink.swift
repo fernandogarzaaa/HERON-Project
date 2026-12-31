@@ -50,7 +50,6 @@ public actor DemoLink: HeronLink {
     private var listeners: [UUID: AsyncThrowingStream<HeronEvent, Error>.Continuation] = [:]
     private var inheritEnabled = false
     private var inheritOnLimit = InheritedSessions.OnLimit.auto
-    private var continuedKeys: Set<String> = []
 
     public init(visit: VisitRecord = VisitRecord(), look mainLook: AgentLook = AgentLook()) {
         stage = visit
@@ -140,7 +139,6 @@ public actor DemoLink: HeronLink {
     public func computerSettings() async throws -> ComputerSettings { demoSettings }
 
     public func evolutionTimeline() async throws -> [EvolutionTimelineItem] { [] }
-    public func memoryTimeline() async throws -> [EvolutionTimelineItem] { [] }
     public func evolutionProposals() async throws -> EvolutionProposalList { EvolutionProposalList() }
     public func evolutionRevisions() async throws -> [SkillEvolutionRevision] { [] }
     public func evolutionScorecards() async throws -> [SkillEvolutionScorecard] { [] }
@@ -569,7 +567,6 @@ extension DemoLink {
             throw LinkError.refused("That session is no longer on this computer.")
         }
         guard session.canContinue else { throw LinkError.refused("That session can't be continued.") }
-        continuedKeys.insert(key)
         let id = "demo-inherit-\(key.replacingOccurrences(of: ":", with: "-"))"
         if !chats.contains(where: { $0.id == id }) {
             chats.insert(Transcript(id: id, title: "↪ \(session.title)", messages: [

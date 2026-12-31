@@ -890,6 +890,32 @@ final class CoreClientTests: XCTestCase {
         XCTAssertFalse(s.awareness)
     }
 
+    func testAConversationIsMadeInItsProjectWithOneRequest() async throws {
+        let client = makeClient { _ in .init(200, json: #"{"id":"s1"}"#) }
+        _ = try await client.intelligence(.newSession(7))
+        let seen = try XCTUnwrap(StubProtocol.seen.first)
+        XCTAssertEqual([seen.method, seen.path], ["POST", "/api/sessions"])
+        XCTAssertEqual(try body(seen) as NSDictionary, ["project_id": 7] as NSDictionary)
+    }
+
+    func testASharedBotWithATakenNameIsToldFromOtherRefusals() async throws {
+        for status in [409, 400] {
+            let client = makeClient { _ in .init(status, json: #"{"error":"Why not."}"#) }
+            do {
+                _ = try await client.shared(.add(text: "{}", check: "c", name: nil))
+                XCTFail("the core refused it")
+            } catch { XCTAssertEqual(error as? CoreError, status == 409 ? .nameTaken("Why not.") : .failed("Why not.")) }
+        }
+    }
+
+    func testARefusedWorkingFolderSaysWhy() async throws {
+        let client = makeClient { _ in .init(400, json: #"{"error":"There is no folder at /Users/sam/Plans."}"#) }
+        do {
+            try await client.setWorkspace("/Users/sam/Plans")
+            XCTFail("the core refused it")
+        } catch { XCTAssertEqual(error as? CoreError, .failed("There is no folder at /Users/sam/Plans.")) }
+    }
+
     func testSandboxSettingsPostEveryValueToTheSettingsRoute() async throws {
         let client = makeClient { _ in .init(200, json: "{}") }
         try await client.setSandbox(egress: "open", hosts: ["github.com", "*.crates.io"], denyPorts: [5432], maxRepeats: 0)
@@ -1021,6 +1047,19 @@ final class ManagedCoreClientTests: XCTestCase {
         XCTAssertEqual(s.waiting, 1)
         XCTAssertEqual(managed.endpoint.port, 9001)
         XCTAssertEqual(StubProtocol.seen.first?.token, "token1", "the request used the endpoint the core printed")
+    }
+
+    func testAnAwarenessChangeMadeBeforeTheEndpointWaitsForIt() async throws {
+        let core = try FakeCore(.waitForStdin)
+        let process = CoreProcess(launch: .init(executable: core.script))
+        defer { process.stop(grace: 1) }
+        StubProtocol.reset { _ in .init(200, json: "{}") }
+        let managed = ManagedCoreClient(process: process, makeClient: { CoreClient(endpoint: $0, session: StubProtocol.session()) })
+        let pending = Task { try await managed.setAwareness(true, expectedRevision: "r1") }
+        try await Task.sleep(for: .milliseconds(100))
+        process.start()
+        try await pending.value
+        XCTAssertEqual(StubProtocol.seen.last?.token, "token1")
     }
 
     func testCallsFailOnceTheCoreHasStoppedForGood() async throws {

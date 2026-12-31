@@ -489,6 +489,53 @@ final class FirstRunGuideTests: XCTestCase {
         XCTAssertEqual(model.chat.composer, "")
     }
 
+    func testADraftInChatOutlivesWhatOtherPagesStart() async throws {
+        let (model, client, _) = try await makeModel()
+        model.chat.composer = "Dear Maria,"
+        await model.ask("What is on today?")
+        XCTAssertEqual(client.sentMessages, ["What is on today?"])
+        XCTAssertEqual(model.chat.composer, "Dear Maria,")
+        await model.prepMyDay()
+        XCTAssertEqual(client.sentMessages, ["What is on today?", TodayStore.prepPrompt])
+        XCTAssertEqual(model.chat.composer, "Dear Maria,")
+        model.newConversation()
+        XCTAssertEqual(model.chat.composer, "Dear Maria,")
+        model.newSchedule()
+        XCTAssertEqual(model.chat.composer, "Dear Maria,")
+    }
+
+    func testWordsFromTodayThatCannotBeSentWaitInTheBoxAndTheDraftReturnsAfterThem() async throws {
+        let (model, client, _) = try await makeModel()
+        model.chat.composer = "Dear Maria,"
+        client.failSends(with: .failed("The core is busy."))
+        await model.ask("What is on today?")
+        XCTAssertEqual(model.chat.composer, "What is on today?")
+        client.failSends(with: nil)
+        await model.chat.retry()
+        XCTAssertEqual(client.sentMessages.last, "What is on today?")
+        XCTAssertEqual(model.chat.composer, "Dear Maria,")
+    }
+
+    func testWordsThatWereSentDoNotFollowIntoANewConversation() async throws {
+        let (model, client, _) = try await makeModel()
+        client.runBeforeSendReturns { _ in await model.newConversation() }
+        model.chat.composer = "Plan Monday"
+        await model.chat.send()
+        XCTAssertEqual(client.sentMessages, ["Plan Monday"])
+        XCTAssertEqual(model.chat.composer, "")
+    }
+
+    func testWordsThatWereSentDoNotFollowIntoAConversationThatIsOpened() async throws {
+        let (model, client, _) = try await makeModel()
+        client.seedSession(id: "s-old", title: "Old", origin: "user", messages: 0)
+        client.runBeforeSendReturns { _ in await model.openConversation("s-old") }
+        model.chat.composer = "Plan Monday"
+        await model.chat.send()
+        XCTAssertEqual(model.chat.currentSessionID, "s-old")
+        XCTAssertEqual(client.sentMessages, ["Plan Monday"])
+        XCTAssertEqual(model.chat.composer, "")
+    }
+
     // MARK: Later
 
     func testConnectedGoogleOrMicrosoftCompletesSourcesAndLeavesNoReminderOnToday() async throws {

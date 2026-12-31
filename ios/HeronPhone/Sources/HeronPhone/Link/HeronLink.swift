@@ -116,7 +116,6 @@ public protocol HeronLink: Sendable {
     func debugger(_ request: DebuggerRequest) async throws -> Data
     /// Read-only Evolution and Memory studio. Approving, rejecting, and rolling back stay on the Mac.
     func evolutionTimeline() async throws -> [EvolutionTimelineItem]
-    func memoryTimeline() async throws -> [EvolutionTimelineItem]
     func evolutionProposals() async throws -> EvolutionProposalList
     func evolutionRevisions() async throws -> [SkillEvolutionRevision]
     func evolutionScorecards() async throws -> [SkillEvolutionScorecard]
@@ -162,7 +161,6 @@ public extension HeronLink {
     func saveComputerSettings(_ patch: ComputerSettingsPatch) async throws -> ComputerSettings { throw LinkError.tooOld }
     func debugger(_ request: DebuggerRequest) async throws -> Data { throw LinkError.tooOld }
     func evolutionTimeline() async throws -> [EvolutionTimelineItem] { throw LinkError.tooOld }
-    func memoryTimeline() async throws -> [EvolutionTimelineItem] { throw LinkError.tooOld }
     func evolutionProposals() async throws -> EvolutionProposalList { throw LinkError.tooOld }
     func evolutionRevisions() async throws -> [SkillEvolutionRevision] { throw LinkError.tooOld }
     func evolutionScorecards() async throws -> [SkillEvolutionScorecard] { throw LinkError.tooOld }
@@ -201,6 +199,8 @@ public enum LinkError: LocalizedError, Equatable {
     }
 
     case unreachable
+    /// Something answered with another certificate than the one this phone was paired with.
+    case anotherComputer
     /// The only way in from here is the relay, which carries nothing more before this moment.
     case relayFull(until: Date)
     /// The computer removed this phone.
@@ -215,6 +215,7 @@ public enum LinkError: LocalizedError, Equatable {
     public var errorDescription: String? {
         switch self {
         case .unreachable: "Your computer doesn't answer. Check that it is awake and online, and that Heron is open there."
+        case .anotherComputer: "Something else answered at your computer's address. If Heron was set up again there, pair this phone with it again."
         case .relayFull(let until): "Heron's free connection is full for today. It works again at \(until.formatted(date: .omitted, time: .shortened)). On the same Wi-Fi as your computer, Heron still works."
         case .notPaired(let why), .refused(let why): why
         case .busy: "A reply is still coming in. Stop it first, or wait."
@@ -264,7 +265,7 @@ public actor ComputerLink: HeronLink {
         // The code works once, so it goes to one address that is known to answer.
         let tunnel = link.relay.map { RelayTunnel($0) }
         defer { tunnel?.close() }
-        guard let host = await reach(link.hosts, port: link.port, tunnel: tunnel, session: session) else { throw silence(tunnel) }
+        guard let host = await reach(link.hosts, port: link.port, tunnel: tunnel, session: session) else { throw silence(tunnel, session) }
         let body = try JSONEncoder().encode(["code": link.code, "name": phoneName])
         let data = try await fetch(request(host, "/pair", key: "", body: body), session)
         let made = try Wire.decode(Paired.self, data)
@@ -336,7 +337,8 @@ public actor ComputerLink: HeronLink {
 
     /// Straight to the computer when it can be reached, and through the relay when it can't.
     private static func reach(_ hosts: [String], port: Int, tunnel: RelayTunnel?, session: URLSession) async -> Address? {
-        await withTaskGroup(of: Address?.self) { group in
+        (session.delegate as? PinnedTrust)?.sawAnother = false
+        return await withTaskGroup(of: Address?.self) { group in
             group.addTask { await firstToAnswer(hosts.map { Address(host: $0, port: port) }, session: session) }
             if let tunnel {
                 group.addTask {
@@ -357,11 +359,19 @@ public actor ComputerLink: HeronLink {
     }
 
     /// Why nothing answered.
-    private static func silence(_ tunnel: RelayTunnel?) -> LinkError { tunnel?.fullUntil.map { .relayFull(until: $0) } ?? .unreachable }
+    static func silence(_ tunnel: RelayTunnel?, _ session: URLSession) -> LinkError {
+        if sawAnother(session) { return .anotherComputer }
+        return tunnel?.fullUntil.map { .relayFull(until: $0) } ?? .unreachable
+    }
+
+    private static func sawAnother(_ session: URLSession) -> Bool { (session.delegate as? PinnedTrust)?.sawAnother == true }
+
+    /// The app gave the request up. A wrong certificate ends one in the same way.
+    static func isCancelled(_ error: URLError, _ session: URLSession) -> Bool { error.code == .cancelled && !sawAnother(session) }
 
     private func address() async throws -> Address {
         if let good { return good }
-        guard let found = await Self.reach(computer.hosts, port: computer.port, tunnel: tunnel, session: session) else { throw Self.silence(tunnel) }
+        guard let found = await Self.reach(computer.hosts, port: computer.port, tunnel: tunnel, session: session) else { throw Self.silence(tunnel, session) }
         good = found
         return found
     }
@@ -390,7 +400,7 @@ public actor ComputerLink: HeronLink {
     private static func fetch(_ request: URLRequest, _ session: URLSession) async throws -> Data {
         let (data, response): (Data, URLResponse)
         do { (data, response) = try await session.data(for: request) } catch let e as URLError {
-            if e.code == .cancelled { throw CancellationError() }
+            if isCancelled(e, session) { throw CancellationError() }
             throw LinkError.unreachable
         }
         try check(response, data)
@@ -664,7 +674,7 @@ public actor ComputerLink: HeronLink {
     private func sound(_ request: URLRequest) async throws -> Data? {
         let (data, response): (Data, URLResponse)
         do { (data, response) = try await session.data(for: request) } catch let e as URLError {
-            if e.code == .cancelled { throw CancellationError() }
+            if Self.isCancelled(e, session) { throw CancellationError() }
             good = nil
             throw LinkError.unreachable
         }
@@ -764,7 +774,7 @@ public actor ComputerLink: HeronLink {
                     var lines = EventLines()
                     for try await byte in bytes { if let event = lines.feed(byte) { out.yield(event) } }
                     out.finish()
-                } catch let e as URLError where e.code != .cancelled {
+                } catch let e as URLError where !Self.isCancelled(e, session) {
                     forgetAddress()
                     out.finish(throwing: LinkError.unreachable)
                 } catch { out.finish(throwing: error) }
@@ -846,10 +856,6 @@ extension ComputerLink {
 extension ComputerLink {
     public func evolutionTimeline() async throws -> [EvolutionTimelineItem] {
         try EvolutionStudioWire.timeline(try await call(PhoneEvolutionRead.evolutionTimeline.rawValue))
-    }
-
-    public func memoryTimeline() async throws -> [EvolutionTimelineItem] {
-        try EvolutionStudioWire.timeline(try await call(PhoneEvolutionRead.memoryTimeline.rawValue))
     }
 
     public func evolutionProposals() async throws -> EvolutionProposalList {

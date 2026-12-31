@@ -33,7 +33,7 @@ final class EvolutionTimelineTests: XCTestCase {
 
     func testPhoneStudioIsReadOnly() {
         XCTAssertEqual(Set(PhoneEvolutionRead.allCases.map(\.rawValue)), [
-            "/evolution/timeline", "/memory/timeline", "/evolution/proposals", "/evolution/revisions", "/evolution/scorecards",
+            "/evolution/timeline", "/evolution/proposals", "/evolution/revisions", "/evolution/scorecards",
         ])
         XCTAssertTrue(PhoneEvolutionRead.allCases.allSatisfy { $0.method == "GET" })
         for path in PhoneEvolutionRead.allCases.map(\.rawValue) {

@@ -222,8 +222,8 @@ private struct GeneralTab: View {
         }
         .task { await model.settings.refreshLaunchAtLogin(); await model.keepWorking.load() }
         .confirmationDialog("Change the working folder?", isPresented: Binding(get: { model.settings.folderChoice != nil }, set: { if !$0 { model.settings.cancelFolder() } }),
-                            presenting: model.settings.folderChoice) { _ in
-            Button("Change and restart the core") { Task { if await model.settings.confirmFolder(), model.settings.folderWaiting != nil { model.restartCore?() } } }
+                            presenting: model.settings.folderChoice) { folder in
+            Button("Change and restart the core") { Task { if await model.settings.confirmFolder(folder), model.settings.folderWaiting != nil { model.restartCore?() } } }
             // Return cancels.
             Button("Cancel", role: .cancel) { model.settings.cancelFolder() }.keyboardShortcut(.defaultAction)
         } message: { folder in
@@ -259,7 +259,7 @@ private struct GeneralTab: View {
         panel.canChooseFiles = false
         panel.canCreateDirectories = true
         panel.prompt = "Choose"
-        if let folder = model.settings.workspace { panel.directoryURL = URL(fileURLWithPath: (folder as NSString).expandingTildeInPath) }
+        if let folder = model.settings.folderRefused ?? model.settings.workspace { panel.directoryURL = URL(fileURLWithPath: (folder as NSString).expandingTildeInPath) }
         if panel.runModal() == .OK, let folder = panel.url { model.settings.pickFolder(folder) }
     }
 

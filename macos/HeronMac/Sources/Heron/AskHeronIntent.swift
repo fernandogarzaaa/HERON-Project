@@ -8,6 +8,7 @@ import HeronUI
 struct AskHeronIntent: AppIntent {
     static var title: LocalizedStringResource = "Ask Heron"
     static var description = IntentDescription("Ask Heron to do something on this Mac.")
+    static let authenticationPolicy: IntentAuthenticationPolicy = .requiresLocalDeviceAuthentication
 
     @Parameter(title: "Request", requestValueDialog: "What should Heron do?")
     var request: String

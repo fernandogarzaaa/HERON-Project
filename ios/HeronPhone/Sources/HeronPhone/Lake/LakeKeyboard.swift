@@ -20,7 +20,7 @@ public enum LakeKeyboard {
     }
 
     /// How much of the screen is free above the composer, in points.
-    public static func free(screen: CGFloat, foothold: CGFloat) -> CGFloat {
+    public static func free(foothold: CGFloat) -> CGFloat {
         max(140, foothold + 14)
     }
 

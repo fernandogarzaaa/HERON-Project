@@ -708,6 +708,8 @@ final class ModelDecodingTests: XCTestCase {
         XCTAssertEqual(presence.kind, .presence(faces: 1, owner: false))
         let speak = try XCTUnwrap(CoreWire.envelope(Data(#"{"seq":7,"type":"speak","kind":"brief","key":"brief:2026-12-14","text":"Good morning."}"#.utf8)).event)
         XCTAssertEqual(speak.kind, .speak(kind: "brief", key: "brief:2026-12-14", text: "Good morning."))
+        let meeting = try XCTUnwrap(CoreWire.envelope(Data(#"{"seq":8,"type":"speak","kind":"meeting","key":"m","text":"Your meeting starts in 3 minutes. It is Review.","line":"Your meeting starts in 3 minutes."}"#.utf8)).event)
+        XCTAssertEqual(meeting.kind, .speak(kind: "meeting", key: "m", text: "Your meeting starts in 3 minutes. It is Review.", line: "Your meeting starts in 3 minutes."))
         XCTAssertEqual(speak.seq, 7)
     }
 

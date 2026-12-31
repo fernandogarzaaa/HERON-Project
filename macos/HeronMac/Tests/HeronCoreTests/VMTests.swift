@@ -450,6 +450,22 @@ final class VMTests: XCTestCase {
         XCTAssertFalse(rendered.contains("VZNATNetworkDeviceAttachment"))
     }
 
+    func testALinuxCloneThatCannotStartIsCleanedUp() async throws {
+        let home = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: home) }
+        let backend = LinuxVMBackend(userHome: home)
+        backend.setLocations(home: home, workspace: home.appendingPathComponent("ws"))
+        let golden = VMPathPolicy.goldenDisk(home: home)
+        try FileManager.default.createDirectory(at: golden.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try Data("not a disk".utf8).write(to: golden)
+        do {
+            _ = try await backend.spawnEphemeral(taskId: "task1", resources: .ephemeralDefault)
+            XCTFail("a disk without a system started")
+        } catch {}
+        XCTAssertFalse(FileManager.default.fileExists(atPath: try VMPathPolicy.ephemeralDirectory(home: home, taskId: "task1").path))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: golden.path))
+    }
+
     func testLinuxBackendIgnoresMacOSClones() async throws {
         let home = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
         let backend = LinuxVMBackend(userHome: home)

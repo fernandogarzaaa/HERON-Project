@@ -48,14 +48,7 @@ final class SelfEvolutionModelTests: XCTestCase {
         XCTAssertEqual(try SelfEvolutionWire.scorecards(Data(#"{"scorecards":[{}]}"#.utf8))[0].uses, 0)
     }
 
-    func testIdlePassConsolidateDistillAndOrganismRunDecode() throws {
-        let idle = try SelfEvolutionWire.idlePass(Data(#"{"memory_proposals":[],"skill_proposals":[]}"#.utf8))
-        XCTAssertTrue(idle.memoryProposals.isEmpty)
-        XCTAssertTrue(try SelfEvolutionWire.idlePass(Data("{}".utf8)).skillProposals.isEmpty)
-
-        XCTAssertEqual(try SelfEvolutionWire.memoryProposals(Data(#"{"proposals":[]}"#.utf8)), [])
-        XCTAssertEqual(try SelfEvolutionWire.skillProposals(Data("{}".utf8)), [])
-
+    func testOrganismRunsDecode() throws {
         let run = try SelfEvolutionWire.organismRun(Data(#"{"id":"run1","goal":"Ship","status":"active","stop_reason":"","iteration":0,"created_at":1,"updated_at":1}"#.utf8))
         XCTAssertEqual(run.goal, "Ship")
         XCTAssertEqual(try SelfEvolutionWire.organismRuns(Data("{}".utf8)), [])

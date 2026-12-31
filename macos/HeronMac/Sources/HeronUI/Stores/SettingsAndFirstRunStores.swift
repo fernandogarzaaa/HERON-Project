@@ -285,13 +285,14 @@ public final class SettingsStore {
     /// A saved folder the core works in from its next start.
     public private(set) var folderWaiting: String?
     public private(set) var folderError: String?
+    /// The folder the core did not take, so choosing again starts there.
+    public private(set) var folderRefused: String?
     @ObservationIgnored var homeFolder = FileManager.default.homeDirectoryForCurrentUser
     /// The folder the running core works in.
     public var workspace: String? { settings?.workspace ?? state?.workspace }
 
     public func pickFolder(_ folder: URL) {
-        folderChoice = nil
-        folderError = nil
+        (folderChoice, folderError, folderRefused) = (nil, nil, nil)
         let path = Self.folderPath(folder.path), home = Self.folderPath(homeFolder.path)
         if path == "/" || path == home || home.hasPrefix(path + "/") {
             folderError = "That folder holds everything of yours. Choose a folder inside it."
@@ -303,10 +304,11 @@ public final class SettingsStore {
 
     public func cancelFolder() { folderChoice = nil }
 
-    /// Saves the picked folder. The core works in it once it has started again.
+    /// Saves the picked folder. The core works in it once it has started again. The dialog passes the folder it showed,
+    /// because closing it takes the choice back.
     @discardableResult
-    public func confirmFolder() async -> Bool {
-        guard let folder = folderChoice else { return false }
+    public func confirmFolder(_ shown: String? = nil) async -> Bool {
+        guard let folder = shown ?? folderChoice else { return false }
         folderChoice = nil
         do {
             try await client.setWorkspace(folder)
@@ -314,7 +316,7 @@ public final class SettingsStore {
             folderWaiting = folder == Self.folderPath(workspace ?? "") ? nil : folder
             return true
         } catch {
-            folderError = describe(error)
+            (folderError, folderRefused) = (describe(error), folder)
             return false
         }
     }

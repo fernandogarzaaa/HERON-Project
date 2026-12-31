@@ -34,20 +34,32 @@ public struct Outbox: Sendable {
 
     public func keep(_ message: Outgoing, for computer: String, at now: Date = .now) throws {
         guard let place = place(computer) else { throw LinkError.refused("This phone could not keep it. Try again.") }
-        try FileManager.default.createDirectory(at: place, withIntermediateDirectories: true)
+        try Self.prepare(place)
         guard try pending(in: place, at: now).count < Self.most else { throw LinkError.refused("\(Self.most) things are waiting already. Open the app where it can reach your computer first.") }
+        // The time stands first in the name, so the names sort by it.
+        try Self.write(try JSONEncoder().encode(message), to: place.appending(path: "\(Int(now.timeIntervalSince1970 * 1_000))-\(UUID().uuidString).json"))
+    }
+
+    private static func prepare(_ place: URL) throws {
+        try FileManager.default.createDirectory(at: place, withIntermediateDirectories: true)
         // It is sent soon or not at all, so it has no place in a backup.
         var kept = place, values = URLResourceValues()
         values.isExcludedFromBackup = true
         try kept.setResourceValues(values)
+    }
+
+    static func write(_ data: Data, to file: URL) throws {
+        try prepare(file.deletingLastPathComponent())
         var options: Data.WritingOptions = .atomic
         #if os(iOS)
         // Not readable while the phone is locked. It is only ever sent with the app on screen.
         options.insert(.completeFileProtection)
         #endif
-        // The time stands first in the name, so the names sort by it.
-        try JSONEncoder().encode(message).write(to: place.appending(path: "\(Int(now.timeIntervalSince1970 * 1_000))-\(UUID().uuidString).json"), options: options)
+        try data.write(to: file, options: options)
     }
+
+    /// What was done on this computer's pages and waits to be saved there.
+    func pageEdits(for computer: String) -> URL? { place(computer)?.appending(path: "pages") }
 
     /// The files that wait, the oldest first. They are read one at a time, because pictures are large.
     func waiting(for computer: String) -> [URL] {
@@ -123,7 +135,8 @@ public struct Outbox: Sendable {
 
     /// A computer that is paired again has a new id.
     func move(from old: String, to new: String) {
-        guard let from = place(old), let to = place(new), !waiting(for: old).isEmpty else { return }
+        guard let from = place(old), let to = place(new),
+              !waiting(for: old).isEmpty || FileManager.default.fileExists(atPath: from.appending(path: "pages").path) else { return }
         remove(to)
         try? FileManager.default.moveItem(at: from, to: to)
     }

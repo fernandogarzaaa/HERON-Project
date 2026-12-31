@@ -759,8 +759,9 @@ public final class AppModel {
             return
         }
         // What the core says about the desk, and what Heron should say unasked, belong to no conversation and no avatar state.
-        if case .speak(let kind, _, let text) = event.kind {
-            if !link.speak(text, seq: event.seq), let line = AgentLinkStore.quietLine(kind: kind, text: text) {
+        if case .speak(_, _, let text, let line) = event.kind {
+            // Never the spoken words: a notification stays on a screen that others may see.
+            if !link.speak(text, seq: event.seq), let line {
                 postNotification(seq: event.seq, title: agentName, body: line, suggestion: nil)
             }
             return
@@ -1103,7 +1104,10 @@ public final class AppModel {
     public func load(_ destination: Destination) async {
         switch destination {
         case .today: await today.load()
-        case .chat: await chat.loadSessions()
+        case .chat:
+            // A request that came while another page was open waits in the feed.
+            await sortLiveApprovals()
+            await chat.loadSessions()
         case .artifacts: await artifacts.refresh()
         case .inbox: await inbox.load()
         case .memory: await memory.load()
@@ -1227,7 +1231,7 @@ public final class AppModel {
     public func newSchedule() {
         chat.startNewConversation()
         chat.selectMainAgent()
-        chat.composer = "Every weekday at 7:30, brief me on my day."
+        if chat.composer.isEmpty { chat.composer = "Every weekday at 7:30, brief me on my day." }
         selection = .chat
     }
 
@@ -1353,16 +1357,15 @@ public final class AppModel {
         return saved
     }
 
-    /// "Prep my day": a new conversation titled "Prep · Tue 18 Nov" that sends the D6 prompt.
     /// What is typed on Today starts a conversation of its own. If it can't be sent, the words wait in Chat's box.
     public func ask(_ words: String) async {
         guard !practice.isActive else { return }
         newConversation()
         chat.selectMainAgent()
-        chat.composer = words
-        await chat.send()
+        await chat.send(ahead: words)
     }
 
+    /// "Prep my day": a new conversation titled "Prep · Tue 18 Nov" that sends the D6 prompt.
     public func prepMyDay() async {
         guard !practice.isActive else { return }
         chat.startNewConversation()
