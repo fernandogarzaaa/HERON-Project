@@ -525,6 +525,17 @@ final class FirstRunGuideTests: XCTestCase {
         XCTAssertEqual(model.chat.composer, "")
     }
 
+    func testWordsThatWereSentDoNotFollowIntoAConversationThatIsOpened() async throws {
+        let (model, client, _) = try await makeModel()
+        client.seedSession(id: "s-old", title: "Old", origin: "user", messages: 0)
+        client.runBeforeSendReturns { _ in await model.openConversation("s-old") }
+        model.chat.composer = "Plan Monday"
+        await model.chat.send()
+        XCTAssertEqual(model.chat.currentSessionID, "s-old")
+        XCTAssertEqual(client.sentMessages, ["Plan Monday"])
+        XCTAssertEqual(model.chat.composer, "")
+    }
+
     // MARK: Later
 
     func testConnectedGoogleOrMicrosoftCompletesSourcesAndLeavesNoReminderOnToday() async throws {
