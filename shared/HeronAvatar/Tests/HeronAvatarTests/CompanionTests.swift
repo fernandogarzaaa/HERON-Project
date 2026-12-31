@@ -360,6 +360,20 @@ final class CompanionTests: XCTestCase {
         XCTAssertNotNil(meshes(next.node).first { $0.skinner != nil }, "it is read again when somebody needs it")
     }
 
+    func testSeveralAtOnceShareSmallerPicturesAndACloseUpKeepsTheFullOnes() throws {
+        func pictures(_ light: Bool) throws -> [Any] {
+            let actor = AvatarCharacter(look: plain(.bear), light: light, now: true)
+            let skin = try XCTUnwrap(meshes(actor.node).first { $0.skinner != nil })
+            return (skin.geometry?.materials ?? []).flatMap { [$0.diffuse.contents, $0.normal.contents] }.compactMap { $0 }
+        }
+        func images(_ all: [Any]) -> [CGImage] { all.filter { CFGetTypeID($0 as CFTypeRef) == CGImage.typeID }.map { $0 as! CGImage } }
+        let first = images(try pictures(true)), second = images(try pictures(true))
+        XCTAssertFalse(first.isEmpty)
+        for image in first { XCTAssertEqual(max(image.width, image.height), CompanionPictures.side) }
+        XCTAssertEqual(Set(first.map(ObjectIdentifier.init)), Set(second.map(ObjectIdentifier.init)), "one copy for both")
+        XCTAssertTrue(images(try pictures(false)).isEmpty)
+    }
+
     func testLegacyMaterialSlotsMatchTheImportedAssetAndProtectTheFace() async throws {
         for body in CompanionBody.allCases {
             let actor = AvatarCharacter(look: plain(body), now: true)

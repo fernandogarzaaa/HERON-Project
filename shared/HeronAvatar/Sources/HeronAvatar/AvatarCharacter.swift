@@ -102,7 +102,7 @@ public final class AvatarCharacter {
     }
 
     private func put(_ model: CharacterModel) {
-        let companion = model.style.flatMap { SceneCompanion(style: $0, look: look, film: film) }
+        let companion = model.style.flatMap { SceneCompanion(style: $0, look: look, film: film, light: light) }
         if model.style != nil, companion == nil {
             if let fallback = CharacterWorkshop.shared.model(look, light: light) { put(fallback) }
             return

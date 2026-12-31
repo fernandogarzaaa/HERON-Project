@@ -12,7 +12,7 @@ final class SceneCompanion {
     private let cover: Bool
     private var sources = [String: SCNNode]()
 
-    init?(style: CompanionStyle, look: AgentLook, film: Bool) {
+    init?(style: CompanionStyle, look: AgentLook, film: Bool, light: Bool = false) {
         guard let skin = CompanionLibrary.skin(for: style.body, without: style.body.hiddenMaterial(look)),
               let geometry = skin.mesh.geometry else { return nil }
         self.skin = skin
@@ -21,7 +21,7 @@ final class SceneCompanion {
         rest = skin.joints.mapValues(\.simdTransform)
         cover = !style.accessories.contains(.cowboy)
             && CompanionBody.closedHats.contains(look.hat)
-        let palette = CompanionPalette(body: style.body, look: look, film: film)
+        let palette = CompanionPalette(body: style.body, look: look, film: film, light: light)
         var paints = geometry.materials
         for paint in paints { palette.apply(to: paint) }
         func wear(_ item: SCNNode, on joint: String, paint: (SCNMaterial) -> Void) -> Bool {
