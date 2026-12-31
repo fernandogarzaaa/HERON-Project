@@ -33,16 +33,24 @@ struct HomeView: View {
         // What it shows gets old by itself, and the sky changes.
         TimelineView(.everyMinute) { context in
             let glance = model.glance, news = glance?.news(at: context.date) ?? .old
-            ZStack(alignment: .bottom) {
+            VStack(spacing: 4) {
                 if dim { HeronGlyph().foregroundStyle(GlanceLook.ink2).frame(width: 64, height: 68).frame(maxHeight: .infinity) } else {
                     GlancePicture(glance?.figure(at: context.date), in: model.store).id(model.pictures)
                         .opacity(news == .old ? 0.5 : 1)
-                        .frame(maxHeight: .infinity).padding(.bottom, 34)
+                        .frame(maxHeight: .infinity)
                 }
-                VStack(spacing: 6) { words(glance, news) }
-                    .frame(maxWidth: .infinity).padding(.bottom, 4)
+                VStack(spacing: 2) { words(glance, news) }
+                    .frame(maxWidth: .infinity).padding(.bottom, 12)
             }
-            .containerBackground(for: .navigation) { if dim { Color.black } else { GlanceLake(date: context.date) } }
+            // The corners below are empty, and the character needs the room.
+            .ignoresSafeArea(edges: .bottom)
+            .containerBackground(for: .navigation) {
+                if dim { Color.black } else {
+                    GlanceLake(date: context.date)
+                        // Behind the clock and the name, which are white by day too.
+                        .overlay(alignment: .top) { LinearGradient(colors: [.black.opacity(0.45), .clear], startPoint: .top, endPoint: .bottom).frame(height: 90) }
+                }
+            }
         }
         .navigationTitle(GlanceLook.app)
         .toolbar {
@@ -60,7 +68,7 @@ struct HomeView: View {
         if let glance, news != .old {
             if news == .needs {
                 NavigationLink { AsksView(model: model) } label: { Text(glance.needsWords).font(.headline) }
-                    .buttonStyle(.borderedProminent).tint(GlanceLook.gold).foregroundStyle(GlanceLook.onGold)
+                    .buttonStyle(.borderedProminent).controlSize(.small).tint(GlanceLook.gold).foregroundStyle(GlanceLook.onGold)
             }
             NavigationLink { TeamView(model: model) } label: {
                 VStack(spacing: 0) {
