@@ -150,7 +150,7 @@ public final class ShowStore {
     public func discard() async {
         if isShowing { _ = probe?.stop(); phase = .off; clock?.cancel(); clock = nil; return }
         if unsent != nil { unsent = nil; return }
-        await busy { self.apply(try await self.client.showing(.discard)) }
+        await busy { self.apply(try await self.client.showing(.discard(revision: self.recording?.revision))) }
     }
 
     // MARK: Checking
@@ -166,9 +166,7 @@ public final class ShowStore {
         guard !isWriting else { return }
         isWriting = true
         defer { isWriting = false }
-        await busy { self.apply(try await self.client.showing(.steps(keep: self.kept))) }
-        // A failure may come after the lines were deleted.
-        if error != nil { await reload() }
+        await busy { self.apply(try await self.client.showing(.steps(keep: self.kept, revision: self.recording?.revision))) }
     }
 
     public func remove(_ step: ShownStep) { plan?.steps.removeAll { $0.id == step.id } }
@@ -202,7 +200,7 @@ public final class ShowStore {
         guard let plan else { return nil }
         var session: String?
         await busy {
-            session = try await self.client.startShown(.practise(plan))
+            session = try await self.client.startShown(.practise(plan, revision: self.recording?.revision))
             self.apply(try await self.client.showing())
         }
         return session
@@ -212,7 +210,7 @@ public final class ShowStore {
     public func save() async -> Bool {
         await busy {
             let name = self.recording?.name ?? ""
-            self.apply(try await self.client.showing(.save))
+            self.apply(try await self.client.showing(.save(revision: self.recording?.revision)))
             self.note = "Saved. Ask for “\(name)” in any conversation, or press Do it again here."
         }
         return recording == nil
@@ -226,14 +224,16 @@ public final class ShowStore {
 
     public func forget(_ task: LearnedTask) async { await busy { self.apply(try await self.client.showing(.forget(skill: task.skill))) } }
 
-    private func reload() async { if let fresh = try? await client.showing() { apply(fresh) } }
-
     private func busy(_ work: @MainActor () async throws -> Void) async {
         guard !isBusy else { return }
         isBusy = true
         defer { isBusy = false }
         error = nil
-        do { try await work() } catch { self.error = describe(error) }
+        do { try await work() } catch {
+            self.error = describe(error)
+            // The recording may have changed, here or on another screen.
+            if let fresh = try? await client.showing() { apply(fresh) }
+        }
     }
 
     // MARK: Words
