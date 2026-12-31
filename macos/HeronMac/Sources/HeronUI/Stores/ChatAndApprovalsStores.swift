@@ -1293,8 +1293,7 @@ public final class ChatStore {
         if event.isRunEnding, let run = event.runID, let current = currentRunID, run != current { return }
         let inTeamSnapshot = event.seq > 0 && event.seq <= teamSnapshotThrough
         switch event.kind {
-        case .session(let id, let runID):
-            if currentSessionID == nil { currentSessionID = id }
+        case .session(_, let runID):
             currentRunID = runID
             isRunning = true
         case .text(let chunk):
@@ -1333,7 +1332,7 @@ public final class ChatStore {
                                             sentence: "Waiting for you: \(request.summary)", status: .waiting, durationMs: nil, untrusted: false))
                 }
             }
-        case .approvalResolved(let id, _):
+        case .approvalResolved(let id, let decision):
             if liveApproval?.id == id {
                 liveApproval = nil
                 // The core also takes a request back itself, when its reply ends.

@@ -6,7 +6,6 @@ import HeronPlaces
 @Observable
 public final class FocusSessionStore {
     private let timer: FocusClock
-    public private(set) var note: String?
 
     public convenience init(defaults: UserDefaults = .standard) {
         let key = "focusSession"
