@@ -142,6 +142,7 @@ fn workflow_of(st: &ServerState, b: &Value) -> Result<crate::workflow::Workflow,
     let raw = b.get("workflow").cloned().ok_or_else(|| bad("a plan needs a workflow"))?;
     let workflow = crate::workflow::Workflow::parse(&raw)?;
     workflow.validate(&st.app.tools.names())?;
+    runner::validate_plan(&workflow)?;
     Ok(workflow)
 }
 
@@ -199,6 +200,7 @@ async fn plan_task(State(st): S, Path(task): Path<i64>, Json(b): Json<Value>) ->
         }
         let inputs = recipe.typed_values(&values)?;
         let filled = recipe.fill(&values, &st.app.tools.names())?;
+        runner::validate_plan(&filled.workflow)?;
         (filled.workflow, inputs, recipe.criteria.clone())
     } else {
         (workflow_of(&st, &b)?, b.get("inputs").cloned().unwrap_or(json!({})), criteria_of(&b)?)
@@ -294,10 +296,10 @@ async fn save_recipe(State(st): S, Path(id): Path<String>, Json(b): Json<Value>)
     if !matches!(execution.phase, ExecutionPhase::Verified | ExecutionPhase::Completed) {
         return Err(ApiError(StatusCode::CONFLICT, "Only a finished plan can be saved as a recipe.".into()));
     }
-    let steps = serde_json::to_value(&execution.workflow.steps)?.as_array().cloned().unwrap_or_default();
+    let (steps, placeholders) = crate::recipes::blanks_for_inputs(serde_json::to_value(&execution.workflow.steps)?, &execution.inputs)?;
     let doc = json!({
         "recipe": crate::recipes::FORMAT, "name": text(&b, "name"), "description": text(&b, "description"),
-        "when": text(&b, "when"), "placeholders": [], "steps": steps, "criteria": execution.criteria,
+        "when": text(&b, "when"), "placeholders": placeholders, "steps": steps, "criteria": execution.criteria,
     });
     let recipe = crate::recipes::Recipe::parse(&doc.to_string())?;
     Ok(Json(json!({ "recipe": recipe })))
@@ -370,6 +372,67 @@ mod tests {
         let Ok(axum::Json(reply)) = super::create_trigger(axum::extract::State(state), request("  ")).await else { panic!("optional pattern rejected") };
         assert_eq!(reply["cron"], "@file:**");
         assert_eq!(reply["enabled"], false);
+    }
+
+    async fn state(dir: &std::path::Path) -> Arc<super::ServerState> {
+        let cfg = crate::config::Config { home: dir.join("home"), ..Default::default() };
+        cfg.ensure_home().unwrap();
+        std::fs::create_dir_all(dir.join("ws")).unwrap();
+        let app = Arc::new(crate::app::App::assemble(cfg, dir.join("ws"), crate::store::Store::in_memory().unwrap(), Arc::new(ScriptedLlm::new(vec![]))).await.unwrap());
+        crate::risk_notice::accept_current(&app.store).unwrap();
+        super::ServerState::new(app, "test-token".into(), true, crate::oauth::ProviderHttp::Live)
+    }
+
+    /// A plan asks the owner before it does a failed step again, so it can't promise to do so alone.
+    #[tokio::test]
+    async fn a_plan_that_would_retry_alone_is_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        let st = state(dir.path()).await;
+        let steps = |retry: u32| json!([{"id": "c", "do": "if", "condition": "true", "then": [{"id": "read", "do": "tool", "tool": "read_file", "args": {"path": "a.txt"}, "retry": retry}]}]);
+        let body = |retry: u32| json!({"name": "Mail", "kind": "email", "pattern": "", "workflow": steps(retry)});
+        let refused = super::create_trigger(axum::extract::State(st.clone()), axum::Json(body(2))).await.err().expect("refused");
+        assert!(refused.1.contains("retry"), "{}", refused.1);
+        assert!(st.app.store.all_triggers().unwrap().is_empty());
+        assert!(super::create_trigger(axum::extract::State(st.clone()), axum::Json(body(0))).await.is_ok());
+        let task = st.app.store.add_task("Read", "", 2, None).unwrap();
+        assert!(super::plan_task(axum::extract::State(st.clone()), axum::extract::Path(task), axum::Json(json!({"workflow": steps(1)}))).await.is_err());
+        assert!(super::plan_task(axum::extract::State(st), axum::extract::Path(task), axum::Json(json!({"workflow": steps(0)}))).await.is_ok());
+    }
+
+    #[tokio::test]
+    async fn a_plans_inputs_become_blanks_of_its_recipe() {
+        let dir = tempfile::tempdir().unwrap();
+        let st = state(dir.path()).await;
+        std::fs::write(dir.path().join("ws/a.txt"), "DONE").unwrap();
+        let task = st.app.store.add_task("Read", "", 2, None).unwrap();
+        let finished = |steps: Value, inputs: Value| {
+            let st = st.clone();
+            async move {
+                let plan = st.app.store.create_execution(task, None, crate::workflow::Workflow::parse(&steps).unwrap(), inputs, vec![]).unwrap();
+                crate::intelligence::runner::claim(&st.app, &plan.id).unwrap();
+                crate::intelligence::runner::drive(&st.app, &plan.id, true).await.unwrap();
+                let body = json!({"name": "Read it", "description": "", "when": "daily 09:00"});
+                super::save_recipe(axum::extract::State(st), axum::extract::Path(plan.id), axum::Json(body)).await
+            }
+        };
+        let read = |path: &str| json!({"id": "read", "do": "tool", "tool": "read_file", "args": {"path": path}});
+        let Ok(axum::Json(said)) = finished(json!([read("{{ inputs.file }}"), {"id": "n", "do": "set", "value": "{{inputs.file}} has {{ inputs.count }} of {{ steps.read.out }}"}]), json!({"file": "a.txt", "count": 3, "unused": "private"})).await else { panic!("not saved") };
+        let recipe = &said["recipe"];
+        assert_eq!(recipe["steps"][0]["args"]["path"], "[[file]]");
+        assert_eq!(recipe["steps"][1]["value"], "[[file]] has [[count]] of {{ steps.read.out }}");
+        let blanks: Vec<(String, String)> = recipe["placeholders"].as_array().unwrap().iter().map(|p| (p["name"].as_str().unwrap().into(), p["type"].as_str().unwrap().into())).collect();
+        assert_eq!(blanks, [("count".into(), "number".into()), ("file".into(), "string".into())]);
+        assert!(!said.to_string().contains("a.txt") && !said.to_string().contains("private"), "the values stay here: {said}");
+        let again = crate::recipes::Recipe::parse(&recipe.to_string()).unwrap();
+        let tools = st.app.tools.names();
+        let filled = again.fill(&[("file".to_string(), "b.txt".to_string()), ("count".into(), "4".into())].into(), &tools).unwrap();
+        assert!(serde_json::to_string(&filled.workflow.steps).unwrap().contains("b.txt has 4 of"));
+
+        // What a blank can't stand for is said, and not left to fail in the recipe.
+        for text in ["{{ inputs.file | upper }}", "{{ inputs.list }}", "{{ inputs.list.0 }}"] {
+            let refused = finished(json!([{"id": "n", "do": "set", "value": text}]), json!({"file": "a.txt", "list": ["x"]})).await.err().unwrap_or_else(|| panic!("{text} was saved"));
+            assert!(refused.1.contains("inputs"), "{}", refused.1);
+        }
     }
 
     #[tokio::test]

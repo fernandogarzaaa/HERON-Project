@@ -344,22 +344,33 @@ pub fn validate_criteria(workflow: &Workflow, criteria: &[Criterion]) -> Result<
     Ok(())
 }
 
-fn step_ids(workflow: &Workflow) -> Vec<String> {
-    fn walk(steps: &[crate::workflow::Step], out: &mut Vec<String>) {
-        for s in steps {
-            out.push(s.id.clone());
-            match &s.kind {
-                crate::workflow::StepKind::If { then, otherwise, .. } => {
-                    walk(then, out);
-                    walk(otherwise, out);
-                }
-                crate::workflow::StepKind::ForEach { steps, .. } => walk(steps, out),
-                _ => {}
+/// A plan stops at a step that failed until the owner says what to do, so it can't also try again alone.
+pub fn validate_plan(workflow: &Workflow) -> Result<()> {
+    let mut found = None;
+    each_step(&workflow.steps, &mut |s| if s.retry > 0 { found.get_or_insert(s.id.clone()); });
+    if let Some(id) = found {
+        bail!("step \"{id}\" has a retry, and a plan does not try a failed step again by itself: it stops and asks you. Take the retry out, or save this as an automation instead.");
+    }
+    Ok(())
+}
+
+fn each_step(steps: &[crate::workflow::Step], look: &mut dyn FnMut(&crate::workflow::Step)) {
+    for s in steps {
+        look(s);
+        match &s.kind {
+            crate::workflow::StepKind::If { then, otherwise, .. } => {
+                each_step(then, look);
+                each_step(otherwise, look);
             }
+            crate::workflow::StepKind::ForEach { steps, .. } => each_step(steps, look),
+            _ => {}
         }
     }
+}
+
+fn step_ids(workflow: &Workflow) -> Vec<String> {
     let mut out = vec![];
-    walk(&workflow.steps, &mut out);
+    each_step(&workflow.steps, &mut |s| out.push(s.id.clone()));
     out
 }
 
@@ -370,7 +381,7 @@ pub async fn propose(app: &App, instruction: &str, project_id: Option<i64>) -> R
     let tools = app.tools.names().join(", ");
     let prompt = format!(
         "Propose a plan for the owner to review. Reply with one JSON object only: {{\"steps\":[...],\"criteria\":[...]}}.\n\
-         Steps use Heron's automation format (each has an id and a \"do\": tool, ask, agent, if, for_each, set, notify, stop).\n\
+         Steps use Heron's automation format (each has an id and a \"do\": tool, ask, agent, if, for_each, set, notify, stop). A plan has no \"retry\".\n\
          Criteria are acceptance checks: {{\"id\",\"description\",\"check\":{{\"kind\":\"output_contains\",\"step\",\"text\"}}}} or output_equals, artifact_digest, owner_confirmation.\n\
          Available tools: {tools}\n{context}\nThe owner's goal (their words):\n{instruction}"
     );
@@ -383,6 +394,7 @@ pub async fn propose(app: &App, instruction: &str, project_id: Option<i64>) -> R
     let value: Value = serde_json::from_str(plan).map_err(|e| anyhow!("the proposal is not valid JSON: {e}"))?;
     let workflow = Workflow::parse(&value)?;
     workflow.validate(&app.tools.names())?;
+    validate_plan(&workflow)?;
     let criteria: Vec<Criterion> = serde_json::from_value(value.get("criteria").cloned().unwrap_or(json!([]))).map_err(|e| anyhow!("the proposed criteria are not valid: {e}"))?;
     validate_criteria(&workflow, &criteria)?;
     Ok((workflow, criteria))

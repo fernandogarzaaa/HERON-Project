@@ -187,6 +187,62 @@ fn escape_open(v: &mut Value) -> bool {
     }
 }
 
+/// A finished plan's steps with a blank for each input they read, and those blanks. The inputs' values
+/// stay out of the recipe. An input that a blank can't stand for is refused, with the reason.
+pub(crate) fn blanks_for_inputs(mut steps: Value, inputs: &Value) -> Result<(Value, Vec<Placeholder>)> {
+    fn blank(text: &str, condition: bool, inputs: &Value, found: &mut BTreeMap<String, Placeholder>) -> Result<String> {
+        let mut out = text.to_string();
+        for expr in crate::workflow::expressions(text) {
+            let path = crate::workflow::path_of(expr);
+            if path[0] != "inputs" {
+                continue;
+            }
+            let shown = expr.trim();
+            let kind = match path[..] {
+                ["inputs", name] if !expr.contains('|') && name != "event" && valid_name(name) => match &inputs[name] {
+                    Value::String(_) => Some("string"),
+                    Value::Number(_) => Some("number"),
+                    Value::Bool(_) => Some("boolean"),
+                    _ => None,
+                },
+                _ => None,
+            };
+            let Some(kind) = kind else {
+                bail!("a recipe can only ask for single inputs, such as {{{{ inputs.file }}}}, and this plan reads {{{{ {shown} }}}}. Change that step, then save it again");
+            };
+            let whole = format!("{{{{{expr}}}}}");
+            if condition || (kind != "string" && text.trim() == whole) {
+                bail!("this plan needs {{{{ {shown} }}}} as it is in a {}, and a recipe's inputs are filled in as text. Change that step, then save it again", if condition { "condition" } else { "number or a yes or no" });
+            }
+            out = out.replace(&whole, &format!("[[{}]]", path[1]));
+            found.entry(path[1].to_string()).or_insert_with(|| Placeholder { name: path[1].into(), label: path[1].replace('_', " "), example: String::new(), kind: Some(kind.into()), required: Some(true), default: None });
+        }
+        Ok(out)
+    }
+    fn walk(v: &mut Value, condition: bool, inputs: &Value, found: &mut BTreeMap<String, Placeholder>) -> Result<()> {
+        match v {
+            Value::String(s) => *s = blank(s, condition, inputs, found)?,
+            Value::Array(a) => a.iter_mut().try_for_each(|x| walk(x, condition, inputs, found))?,
+            Value::Object(m) => {
+                let step = m.contains_key("do");
+                m.iter_mut().try_for_each(|(k, x)| walk(x, step && matches!(k.as_str(), "condition" | "items"), inputs, found))?;
+            }
+            _ => {}
+        }
+        Ok(())
+    }
+    let mut found = BTreeMap::new();
+    if escape_open(&mut steps) {
+        found.insert(LITERAL_OPEN.into(), literal_open());
+    }
+    walk(&mut steps, false, inputs, &mut found)?;
+    Ok((steps, found.into_values().collect()))
+}
+
+fn literal_open() -> Placeholder {
+    Placeholder { name: LITERAL_OPEN.into(), label: "Literal [[ (leave as it is)".into(), example: String::new(), kind: None, required: Some(false), default: Some(json!("[[")) }
+}
+
 fn fill_value(v: &Value, values: &BTreeMap<String, String>) -> Result<Value> {
     Ok(match v {
         Value::String(s) => Value::String(fill_text(s, values)?),
@@ -361,7 +417,7 @@ impl Recipe {
         let mut array = Value::Array(steps);
         let literal = escape_open(&mut array);
         steps = array.as_array().cloned().unwrap_or_default();
-        let placeholders = if literal { vec![Placeholder { name: LITERAL_OPEN.into(), label: "Literal [[ (leave as it is)".into(), example: String::new(), kind: None, required: Some(false), default: Some(json!("[[")) }] } else { vec![] };
+        let placeholders = if literal { vec![literal_open()] } else { vec![] };
         let recipe = Recipe { recipe: FORMAT, name: schedule.name.clone(), description: String::new(), when: schedule.cron.clone(), placeholders, steps, criteria: vec![] };
         recipe.check()?;
         Ok(recipe)
