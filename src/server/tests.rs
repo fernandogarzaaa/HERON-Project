@@ -418,6 +418,25 @@ use super::voice::MAX_SPEAK_CHARS;
         record
     }
 
+    #[tokio::test]
+    async fn a_sign_in_ends_when_the_browser_leaves_during_the_exchange() {
+        let (h, fake) = oauth_harness().await;
+        let (attempt, state, _) = start_sign_in(&h, "google", json!({"client_id": "cid"})).await;
+        let hold = fake.hold("code");
+        let pairs = [("state", state.as_str()), ("code", "code")];
+        tokio::select! {
+            _ = callback(&h, "google", &pairs) => panic!("the exchange ended before the provider replied"),
+            reached = tokio::time::timeout(Duration::from_secs(5), hold.reached.notified()) => reached.unwrap(),
+        }
+        for _ in 0..200 {
+            if poll(&h, &attempt).await["status"] != "waiting" {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        assert_eq!(poll(&h, &attempt).await["status"], "failed");
+    }
+
     async fn poll_until_synced(h: &Harness, attempt: &str) -> Value {
         for _ in 0..500 {
             let record = poll(h, attempt).await;

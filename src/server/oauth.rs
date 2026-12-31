@@ -225,6 +225,17 @@ pub(super) async fn oauth_callback(State(st): super::S, Path(provider): Path<Str
     let Some((attempt, pending)) = taken else {
         return (StatusCode::BAD_REQUEST, Html("OAuth sign-in expired or was already used. Start again in HERON.")).into_response();
     };
+    /// The browser can drop this request while the code is being exchanged. The sign-in then ends too.
+    struct Redeeming<'a>(&'a super::ServerState, &'a str);
+    impl Drop for Redeeming<'_> {
+        fn drop(&mut self) {
+            update_sign_in(self.0, self.1, |s| if matches!(s.phase, SignInPhase::Waiting { .. }) {
+                s.fail(crate::oauth::GENERIC_FAILURE.into());
+            });
+        }
+    }
+    let done = attempt.clone();
+    let _redeeming = Redeeming(&st, &done);
     let failed = |message: String| {
         update_sign_in(&st, &attempt, |s| s.fail(message.clone()));
         callback_page(StatusCode::BAD_REQUEST, "Sign-in not completed", &message)
