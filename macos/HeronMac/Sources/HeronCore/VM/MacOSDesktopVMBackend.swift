@@ -114,6 +114,7 @@ public final class MacOSDesktopVMBackend: HeronVMBackend {
         let resources = try resources.validated()
         return try update(id) { instance in
             guard instance.power == .stopped else { throw VMError.rejected("stop the VM before changing its size") }
+            try instance.requireSameDisk(resources)
             instance.resources = resources
         }
     }
@@ -170,7 +171,8 @@ public final class MacOSDesktopVMBackend: HeronVMBackend {
             throw VMError.rejected("there is no golden macOS disk yet")
         }
         try copyBundle(from: golden, to: directory, freshIdentifier: true)
-        let instance = VMInstance(id: "eph-\(taskId)", kind: .macOSDesktop, power: .stopped, resources: resources, shares: [], image: golden.path, message: "ephemeral clone", ephemeral: true, taskId: taskId)
+        var instance = VMInstance(id: "eph-\(taskId)", kind: .macOSDesktop, power: .stopped, resources: resources, shares: [], image: golden.path, message: "ephemeral clone", ephemeral: true, taskId: taskId)
+        instance.readDiskSize(directory.appendingPathComponent(MacOSVMBundle.diskName))
         try save(instance, in: directory)
         slots[instance.id] = MacSlot(instance: instance)
         return instance
@@ -339,6 +341,7 @@ public final class MacOSDesktopVMBackend: HeronVMBackend {
                     found.power = .stopped
                     found.message = "stopped"
                 }
+                found.readDiskSize(directory.appendingPathComponent(MacOSVMBundle.diskName))
                 slots[found.id] = MacSlot(instance: found)
             }
         }

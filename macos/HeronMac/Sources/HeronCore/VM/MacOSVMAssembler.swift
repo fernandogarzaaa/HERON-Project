@@ -136,14 +136,11 @@ public final class MacOSLiveInstaller: NSObject, MacOSGuestInstaller, URLSession
         let image = try await VZMacOSRestoreImage.latestSupported
         let fileName = image.url.lastPathComponent.isEmpty ? "RestoreImage.ipsw" : image.url.lastPathComponent
         let saved = imageDirectory.appendingPathComponent(fileName)
-        if FileManager.default.fileExists(atPath: saved.path) {
-            report(progress, phase: "download", fraction: 1)
-            let local = try await loadImage(from: saved)
-            return LoadedImage(image: local, url: saved)
-        }
-        let downloaded = try await download(image.url, to: saved, progress: progress)
-        let local = try await loadImage(from: downloaded)
-        return LoadedImage(image: local, url: downloaded)
+        let local = try await RestoreImageCache.image(saved: saved, load: { try await loadImage(from: $0) }, download: {
+            _ = try await download(image.url, to: $0, progress: progress)
+        })
+        report(progress, phase: "download", fraction: 1)
+        return LoadedImage(image: local, url: saved)
     }
 
     private func loadImage(from url: URL) async throws -> VZMacOSRestoreImage {
@@ -200,6 +197,7 @@ public final class MacOSLiveInstaller: NSObject, MacOSGuestInstaller, URLSession
     public func urlSession(_ session: URLSession, downloadTask: URLSessionDownloadTask, didFinishDownloadingTo location: URL) {
         guard let destination else { return }
         do {
+            if let refusal = RestoreImageCache.refusal(downloadTask.response) { throw refusal }
             if FileManager.default.fileExists(atPath: destination.path) {
                 try FileManager.default.removeItem(at: destination)
             }
