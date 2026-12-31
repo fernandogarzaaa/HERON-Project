@@ -366,6 +366,8 @@ public final class ChatStore {
         do {
             sessions = try await client.sessions(includeScheduled: false)
             sessionsError = nil
+            // With nothing left in the list, the sidebar needs to know whether there is an archive to offer.
+            if conversations.isEmpty, !showsArchived { await loadArchived() }
         } catch { sessionsError = describe(error) }
     }
 
@@ -378,10 +380,17 @@ public final class ChatStore {
 
     // MARK: Select mode and bulk delete
 
+    /// The section also holds the way to the archive, Done, and what went wrong, so it stays while any of those is needed.
+    public var showsConversations: Bool {
+        !conversations.isEmpty || showsArchived || !archivedSessions.isEmpty || isSelecting
+            || sessionActionError != nil || sessionsError != nil || bulkDeleteSummary != nil
+    }
+    /// The desk conversations the sidebar draws.
+    public var sidebarDeskConversations: [SessionSummary] { Array(heardAtDesk.prefix(8)) }
     /// The sidebar's rows in order. Select mode lists every conversation, not just the first eight.
     public var sidebarConversations: [SessionSummary] { isSelecting ? conversations : Array(conversations.prefix(8)) }
     /// What a click can select, in the order the sidebar draws it.
-    public var selectableIDs: [String] { sidebarConversations.map(\.id) + (showsArchived ? archivedSessions.map(\.id) : []) }
+    public var selectableIDs: [String] { sidebarConversations.map(\.id) + (showsArchived ? archivedSessions.map(\.id) : []) + sidebarDeskConversations.map(\.id) }
 
     public func beginSelecting() { isSelecting = true }
 
