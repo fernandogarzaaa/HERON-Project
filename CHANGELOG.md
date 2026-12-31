@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.4.2 — 2027-01-01
 
 - In video calls and visits, the character's face stays in view, also while you type or pick a trip or a treat. What was said in a call wraps instead of being cut.
 - On Mac, a new conversation keeps the files you added to its draft. Speech goes on after the sound device changes.
@@ -107,8 +107,6 @@
 
 - The Mac office visit stage, the iPhone visit stage, the lake, calls, Dress-Up, and look pickers share one warm cinematic light: a sunlit key, a cooler fill, a golden rim, contact shadows, and HDRI on PBR materials. Camera presets keep the figure clear of sheets and the toolbar. Feathers stay tactile under Dress-Up finishes. Mobile Office walls close the sky gap without a ceiling slab, the outdoor deck reads as warm timber, and the contact shadow fades out before the quad edge ([docs/features/living-world.md](docs/features/living-world.md), [docs/features/phone.md](docs/features/phone.md), [docs/features/avatars.md](docs/features/avatars.md)).
 - The iPhone lake and the names to call use the main bot's chosen name, including "Pip is on it" instead of a leftover "Heron".
-
-0.4.2 is in testing.
 
 AI use runs on your own provider account. No credits are included.
 - A [one-time page watch](docs/features/page-watches.md) saves its result and switches off in one step. An unsuccessful manual save appears in the Inbox.
