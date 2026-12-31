@@ -121,7 +121,8 @@ pub fn brief_minutes(text: &str) -> u16 {
 /// Notices that are due now. `hold` is set while Heron is paused or the risk notice is not accepted:
 /// nothing is written and nothing is marked, so the same note can still go out later.
 ///
-/// A note is marked before it is returned. A second call the same day does not repeat it.
+/// A note that is returned stands in the inbox and is marked, in one step. A second call the same day
+/// does not repeat it, and one the inbox did not take is made again at the next call.
 pub fn due_notices(store: &Store, agent: &AgentConfig, clock: &Clock, hold: bool) -> Vec<Notice> {
     if hold {
         return Vec::new();
@@ -457,13 +458,9 @@ fn push_brief(out: &mut Vec<Notice>, store: &Store, agent: &AgentConfig, clock: 
         let when = first_clock(&event.body).unwrap_or_else(|| "scheduled".into());
         lines.push(format!("- {when} {}", quoted(&event.title, 120)));
     }
-    calendar_changes::capture(store, clock, &events);
-    mark(store, &key);
-    out.push(Notice {
-        title: "Morning brief".into(),
-        body: lines.join("\n"),
-        kind: NoticeKind::Brief,
-    });
+    if tell(out, store, &key, Notice { title: "Morning brief".into(), body: lines.join("\n"), kind: NoticeKind::Brief }) {
+        calendar_changes::capture(store, clock, &events);
+    }
 }
 
 fn push_meetings(out: &mut Vec<Notice>, store: &Store, clock: &Clock) {
@@ -487,12 +484,7 @@ fn push_meetings(out: &mut Vec<Notice>, store: &Store, clock: &Clock) {
             "Starts at {when}. Shown as data. Nothing was opened, joined, or sent.\n- {}",
             quoted(&event.title, 160)
         );
-        mark(store, &key);
-        out.push(Notice {
-            title: "Next meeting".into(),
-            body,
-            kind: NoticeKind::Meeting,
-        });
+        tell(out, store, &key, Notice { title: "Next meeting".into(), body, kind: NoticeKind::Meeting });
         sent += 1;
     }
 }
@@ -529,12 +521,7 @@ fn push_conflicts(out: &mut Vec<Notice>, store: &Store, clock: &Clock) {
                 quoted(&a.title, 120),
                 quoted(&b.title, 120)
             );
-            mark(store, &key);
-            out.push(Notice {
-                title: "Calendar conflict".into(),
-                body,
-                kind: NoticeKind::Other,
-            });
+            tell(out, store, &key, Notice { title: "Calendar conflict".into(), body, kind: NoticeKind::Other });
             sent += 1;
         }
     }
@@ -557,12 +544,7 @@ fn push_mail(out: &mut Vec<Notice>, store: &Store, clock: &Clock) {
             "The subject says urgent. The message was not opened and nothing was sent.\n- {}",
             quoted(&item.title, 160)
         );
-        mark(store, &key);
-        out.push(Notice {
-            title: "Urgent mail".into(),
-            body,
-            kind: NoticeKind::Urgent,
-        });
+        tell(out, store, &key, Notice { title: "Urgent mail".into(), body, kind: NoticeKind::Urgent });
         sent += 1;
     }
 }
@@ -706,17 +688,36 @@ fn quoted(raw: &str, max_chars: usize) -> String {
 }
 
 pub(crate) fn subject_is_urgent(title: &str) -> bool {
-    title
-        .split(|c: char| !c.is_ascii_alphanumeric())
-        .any(|word| word.eq_ignore_ascii_case("urgent") || word.eq_ignore_ascii_case("asap"))
+    const TAKES_BACK: [&str; 9] = ["non", "not", "no", "isn't", "aren't", "never", "less", "nothing", "hardly"];
+    const BETWEEN: [&str; 11] = ["very", "so", "that", "too", "really", "as", "an", "a", "all", "super", "particularly"];
+    // A new part of the subject starts afresh: "Not a drill: urgent".
+    title.to_lowercase().replace('\u{2019}', "'").replace(" - ", ":").split([':', ';', ',', '.', '!', '?', '|', '[', ']', '(', ')', '\u{2013}', '\u{2014}']).any(|part| {
+        let words: Vec<&str> = part.split(|c: char| !c.is_alphanumeric() && c != '\'').filter(|w| !w.is_empty()).collect();
+        words.iter().enumerate().any(|(i, word)| {
+            let before = &words[..i];
+            let taken_back = before.iter().rev().find(|w| !BETWEEN.contains(w)).is_some_and(|w| TAKES_BACK.contains(w)) || before.windows(2).any(|w| matches!(w, ["no", "need" | "rush"]));
+            matches!(*word, "urgent" | "asap") && !taken_back
+        })
+    })
 }
 
 fn seen(store: &Store, key: &str) -> bool {
     store.kv_get(key).as_deref() == Some("1")
 }
 
-fn mark(store: &Store, key: &str) {
-    let _ = store.kv_set(key, "1");
+/// Put a note in the inbox, marked under `key`, and list it as told. Returns whether it was.
+fn tell(out: &mut Vec<Notice>, store: &Store, key: &str, note: Notice) -> bool {
+    match store.add_inbox_once(key, &note.title, &note.body) {
+        Ok(true) => {
+            out.push(note);
+            true
+        }
+        Ok(false) => false,
+        Err(e) => {
+            eprintln!("heron: \"{}\" could not be put in the inbox and is tried again: {e:#}", note.title);
+            false
+        }
+    }
 }
 
 fn day_key(day: &str) -> String {
@@ -797,6 +798,54 @@ mod tests {
         let notes = due_notices(&store, &AgentConfig::default(), &clock(8 * 60), false);
         assert!(notes.is_empty());
         assert!(store.kv_get("daemon:brief:2026-12-06").is_none());
+    }
+
+    #[tokio::test]
+    async fn a_note_the_inbox_did_not_take_goes_out_once_at_the_next_look() {
+        let dir = tempfile::tempdir().unwrap();
+        let cfg = Config { home: dir.path().join("home"), agent: enabled(), ..Default::default() };
+        let llm = std::sync::Arc::new(crate::llm::ScriptedLlm::new(vec![]));
+        let app = crate::app::App::assemble(cfg, dir.path().join("ws"), store(), llm).await.unwrap();
+        crate::risk_notice::accept_current(&app.store).unwrap();
+        let clock = clock(8 * 60);
+        let titles = || {
+            let mut all: Vec<String> = app.store.inbox(true, 50).unwrap().into_iter().map(|i| i.title).collect();
+            all.sort();
+            all
+        };
+        let row = |id: &str, title: &str, from: &str, start: i64| (id.to_string(), title.to_string(), format!("When: Sunday 2026-12-06 {from}"), start);
+        let meetings = [row("a", "Standup", "08:20–08:50", clock.now + 20 * 60), row("b", "Design review", "08:30–09:00", clock.now + 30 * 60)];
+        calendar_changes::save(&app.store, "calendar_local", &meetings, true, false, None).unwrap();
+        app.store.upsert_knowledge("email", "m1", "URGENT: sign", "From: x\n\nplease", clock.now - 60).unwrap();
+        let refuse = "CREATE TRIGGER no_inbox BEFORE INSERT ON inbox BEGIN SELECT RAISE(ABORT, 'disk busy'); END;";
+        app.store.execute_batch_for_test(refuse);
+        app.deliver_daemon_notices_at(&clock);
+        assert!(titles().is_empty());
+        app.store.execute_batch_for_test("DROP TRIGGER no_inbox");
+        app.deliver_daemon_notices_at(&clock);
+        let first = ["Calendar conflict", "Morning brief", "Next meeting", "Next meeting", "Urgent mail"];
+        assert_eq!(titles(), first);
+        app.deliver_daemon_notices_at(&clock);
+        assert_eq!(titles(), first, "each goes out once");
+        // The same for news about the calendar since the brief.
+        calendar_changes::save(&app.store, "calendar_local", &meetings[..1], true, false, None).unwrap();
+        app.store.execute_batch_for_test(refuse);
+        app.deliver_daemon_notices_at(&clock);
+        app.store.execute_batch_for_test("DROP TRIGGER no_inbox");
+        assert_eq!(titles(), first);
+        app.deliver_daemon_notices_at(&clock);
+        app.deliver_daemon_notices_at(&clock);
+        assert_eq!(titles().iter().filter(|t| *t == "Calendar update").count(), 1);
+    }
+
+    #[test]
+    fn a_subject_that_says_not_urgent_is_not() {
+        for urgent in ["Urgent update", "URGENT: sign", "Please sign ASAP", "[urgent] server down", "Not a drill: urgent", "Is it not done? Urgent!", "Invoice not paid - urgent", "Invoice not paid urgent"] {
+            assert!(subject_is_urgent(urgent), "{urgent}");
+        }
+        for calm in ["Non-urgent update", "Not urgent: lunch", "nonurgent", "This is not very urgent", "Isn't urgent", "No need to reply ASAP", "Less urgent items", "Insurgent news", "Non\u{2011}urgent"] {
+            assert!(!subject_is_urgent(calm), "{calm}");
+        }
     }
 
     #[test]

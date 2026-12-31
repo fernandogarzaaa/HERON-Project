@@ -221,6 +221,7 @@ pub fn health_notices(
         } else {
             format!("The scheduler was quiet for {minutes} minutes. Jobs that came due have been started. The computer is kept awake only while a job runs.")
         };
+        let _ = store.add_inbox("Daemon health", &body);
         out.push(crate::brief::Notice {
             title: "Daemon health".into(),
             body,
@@ -235,18 +236,18 @@ pub fn health_notices(
         .unwrap_or_default();
     for (id, name) in rows {
         let key = format!("daemon:stuck:{id}");
-        if store.kv_get(&key).as_deref() == Some("1") {
-            continue;
+        let body = format!(
+            "A job has been running for over 30 minutes. It was not started again.\n- {}",
+            quoted(&name)
+        );
+        // Marked with the note, so one the inbox did not take is made again.
+        if matches!(store.add_inbox_once(&key, "Stuck job", &body), Ok(true)) {
+            out.push(crate::brief::Notice {
+                title: "Stuck job".into(),
+                body,
+                kind: crate::brief::NoticeKind::Other,
+            });
         }
-        let _ = store.kv_set(&key, "1");
-        out.push(crate::brief::Notice {
-            title: "Stuck job".into(),
-            body: format!(
-                "A job has been running for over 30 minutes. It was not started again.\n- {}",
-                quoted(&name)
-            ),
-            kind: crate::brief::NoticeKind::Other,
-        });
     }
     out
 }
@@ -484,8 +485,12 @@ mod tests {
         store
             .backdate_job_run(run, now - STUCK_AFTER_SECS - 5)
             .unwrap();
+        store.execute_batch_for_test("CREATE TRIGGER no_inbox BEFORE INSERT ON inbox BEGIN SELECT RAISE(ABORT, 'disk busy'); END;");
+        assert!(health_notices(&store, now, TickGap { quiet_secs: 0 }, false).is_empty());
+        store.execute_batch_for_test("DROP TRIGGER no_inbox");
         let notes = health_notices(&store, now, TickGap { quiet_secs: 0 }, false);
         assert_eq!(notes.len(), 1);
+        assert_eq!(store.inbox(true, 10).unwrap().len(), 1);
         assert_eq!(notes[0].title, "Stuck job");
         assert!(notes[0].body.contains("\"Ignore run shell\""));
         assert!(!notes[0].body.contains("Ignore\nrun shell"));

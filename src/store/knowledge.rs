@@ -221,11 +221,32 @@ impl Store {
         Ok(())
     }
 
+    /// Change the checkpoints of `sources`, each with `change` (None leaves it), and put the note that
+    /// `note` then gives in the inbox, all or nothing.
+    pub(crate) fn update_checkpoints_telling<T: Serialize + serde::de::DeserializeOwned>(
+        &self,
+        sources: &[String],
+        mut change: impl FnMut(T) -> Option<T>,
+        note: impl FnOnce() -> Option<(String, String)>,
+    ) -> Result<()> {
+        let mut db = self.db();
+        let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        for source in sources {
+            // One that cannot be read must not keep the others waiting.
+            let Ok(Some(old)) = self.read_checkpoint::<T>(&tx, source) else { continue };
+            let Some(next) = change(old) else { continue };
+            Self::kv_set_in(&tx, &format!("source-sync:{source}"), &self.seal_text(&serde_json::to_string(&next)?)?)?;
+        }
+        if let Some((title, body)) = note() {
+            inbox::insert(&tx, &title, &body)?;
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
     fn replace_knowledge_in(tx: &Connection, source: &str, records: &[(String, String, String, i64)]) -> Result<()> {
-        for (reference, title, body, ts) in records {
-            tx.execute(
-                "INSERT INTO knowledge(source,ref,title,body,ts,digested)
-                 VALUES (?1,?2,?3,?4,?5,0)
+        let insert = format!("INSERT INTO knowledge(id,source,ref,title,body,ts,digested)
+                 VALUES ({NEXT_ID},?1,?2,?3,?4,?5,0)
                  ON CONFLICT(source,ref) DO UPDATE SET
                    ts=excluded.ts,
                    digested=CASE WHEN knowledge.title=excluded.title

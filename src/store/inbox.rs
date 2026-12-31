@@ -26,6 +26,36 @@ impl Store {
     }
 
 
+    /// Put a note in the inbox and remember it under `key`, both or neither. False when `key` says that
+    /// it is there already.
+    pub(crate) fn add_inbox_once(&self, key: &str, title: &str, body: &str) -> Result<bool> {
+        let mut db = self.db();
+        let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        let there: Option<String> = tx.query_row("SELECT v FROM kv WHERE k=?", [key], |r| r.get(0)).optional()?;
+        if there.as_deref() == Some("1") {
+            return Ok(false);
+        }
+        Self::kv_set_in(&tx, key, "1")?;
+        insert(&tx, title, body)?;
+        tx.commit()?;
+        Ok(true)
+    }
+
+
+    /// Change the value of `k` and put the note `change` gives in the inbox, both or neither. With no
+    /// note, nothing is written.
+    pub(crate) fn kv_update_telling(&self, k: &str, change: impl FnOnce(Option<String>) -> Result<Option<(String, String, String)>>) -> Result<Option<(String, String)>> {
+        let mut db = self.db();
+        let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        let old: Option<String> = tx.query_row("SELECT v FROM kv WHERE k=?", [k], |r| r.get(0)).optional()?;
+        let Some((new, title, body)) = change(old)? else { return Ok(None) };
+        Self::kv_set_in(&tx, k, &new)?;
+        insert(&tx, &title, &body)?;
+        tx.commit()?;
+        Ok(Some((title, body)))
+    }
+
+
     pub fn inbox(&self, unread_only: bool, limit: usize) -> Result<Vec<InboxItem>> {
         let db = self.read();
         let mut st = db.prepare("SELECT id, ts, title, body, read FROM inbox WHERE (?1=0 OR read=0) ORDER BY id DESC LIMIT ?2")?;
