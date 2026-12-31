@@ -560,6 +560,22 @@ final class PhoneModelTests: XCTestCase {
         await link.letFinishedAnswer()
     }
 
+    func testAnEndedToolMarksItsOwnStep() async throws {
+        let model = await demo()
+        defer { model.pause() }
+        func say(_ json: String) async throws { await model.take(try Wire.decode(HeronEvent.self, Data(json.utf8))) }
+        for (call, what) in [("a", "Reading the plan"), ("b", "Reading the mail")] {
+            try await say(#"{"type":"tool_start","session_id":"two-tools","id":"\#(call)","name":"read_file","summary":"\#(what)"}"#)
+        }
+        try await say(#"{"type":"tool_end","session_id":"two-tools","id":"b","name":"read_file","ok":false}"#)
+        XCTAssertEqual(model.steps["two-tools"]?.map(\.state), [.doing, .failed])
+        XCTAssertEqual(model.live["two-tools"]?.doing, model.steps["two-tools"]?.first?.text, "the other one still runs")
+        try await say(#"{"type":"tool_end","session_id":"two-tools","id":"a","name":"read_file","ok":true}"#)
+        XCTAssertEqual(model.steps["two-tools"]?.map(\.state), [.done, .failed])
+        XCTAssertNil(model.live["two-tools"]?.doing)
+        XCTAssertEqual(try Wire.decode(HeronEvent.self, Data(#"{"type":"artifact_changed","id":7}"#.utf8)).type, "artifact_changed")
+    }
+
     func testConsentFromTheOldComputerLeavesTheNewAnswerInProgress() async throws {
         let link = DemoLink()
         let model = consentPhone(link)

@@ -385,6 +385,15 @@ public struct Opening: Decodable, Equatable, Sendable {
 public struct HeronEvent: Decodable, Equatable, Sendable {
     public struct Agent: Decodable, Equatable, Sendable { public var id: String; public var name: String }
     public var type: String
+    /// The name of a tool call.
+    public var call: String? { id?.text }
+    /// Some events have a number here, which nothing on the phone reads.
+    struct Name: Decodable, Equatable, Sendable {
+        var text: String?
+        init(_ text: String?) { self.text = text }
+        init(from decoder: Decoder) throws { text = try? decoder.singleValueContainer().decode(String.self) }
+    }
+    var id: Name?
     public var seq: Int?
     public var sessionId: String?
     public var text: String?

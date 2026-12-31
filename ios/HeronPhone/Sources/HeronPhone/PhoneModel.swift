@@ -21,6 +21,8 @@ public final class PhoneModel {
         public enum State: Equatable, Sendable { case doing, done, failed }
         public var text: String
         public var state = State.doing
+        /// The computer's name for this call. Several can run at once.
+        var call: String?
     }
 
     /// A job that has just really finished.
@@ -900,11 +902,11 @@ public final class PhoneModel {
         case "tool_start":
             let what = event.summary.flatMap { $0.isEmpty ? nil : $0 } ?? event.name
             live[id, default: Live()].doing = what
-            if let what { steps[id, default: []].append(Step(text: what)) }
+            if let what { steps[id, default: []].append(Step(text: what, call: event.call)) }
             await loadWorkers()
         case "tool_end":
-            live[id]?.doing = nil
-            if let i = steps[id]?.firstIndex(where: { $0.state == .doing }) { steps[id]?[i].state = event.ok == false ? .failed : .done }
+            if let i = steps[id]?.firstIndex(where: { $0.state == .doing && $0.call == event.call }) { steps[id]?[i].state = event.ok == false ? .failed : .done }
+            live[id]?.doing = steps[id]?.last { $0.state == .doing }?.text
         case "approval", "approval_resolved", "approval_parked":
             await loadNeeds()
             await loadWorkers()
