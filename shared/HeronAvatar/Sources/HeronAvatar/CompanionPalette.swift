@@ -5,8 +5,6 @@ struct CompanionPalette {
     let body: CompanionBody
     let look: AgentLook
     let film: Bool
-    /// For several at once and small sizes.
-    var light = false
 
     func apply(to material: SCNMaterial, accessory: CompanionAccessory? = nil, tiled: Bool = false) {
         let name = material.name ?? ""
@@ -16,7 +14,6 @@ struct CompanionPalette {
         let dye = role.flatMap { body.dye($0, look: look, accessory: accessory) }
         if dye != nil { steps[.surface] = role == .skin ? Self.tone : Self.dye }
         for property in [material.diffuse, material.normal] {
-            if light { property.contents = CompanionPictures.small(property.contents, color: property === material.diffuse) }
             if accessory != nil || tiled {
                 property.wrapS = .repeat
                 property.wrapT = .repeat

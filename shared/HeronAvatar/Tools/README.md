@@ -10,4 +10,5 @@ source models unzipped in `/tmp/uz/tx`.
    `hair.py`: closes the person's head and makes the six hairstyles, each in a file of its own.
 3. `morph.py`: the dog and the rabbit from Cocoa, the cat from the fox. `robot.py`: the robot, built from hard surfaces.
 4. `finish.py`: tidies the names (`Coat…`, `Outfit…`, `Skin…` can be dyed) and writes the file into `Companions`.
-5. `meas.py` and `table.py`: measure hats, collars, glasses, feet and hips for `CompanionCast.swift`.
+5. `weld.py`: stores each point once, so a character takes a third of the points on the graphics card. Run it on every new file.
+6. `meas.py` and `table.py`: measure hats, collars, glasses, feet and hips for `CompanionCast.swift`.

@@ -1,4 +1,3 @@
-import Metal
 import XCTest
 import SceneKit
 import simd
@@ -359,21 +358,6 @@ final class CompanionTests: XCTestCase {
         XCTAssertNotNil(meshes(actor.node).first { $0.skinner != nil }?.geometry?.materials.first)
         let next = AvatarCharacter(look: look, now: true)
         XCTAssertNotNil(meshes(next.node).first { $0.skinner != nil }, "it is read again when somebody needs it")
-    }
-
-    func testSeveralAtOnceShareSmallerPicturesAndACloseUpKeepsTheFullOnes() throws {
-        try XCTSkipUnless(MTLCreateSystemDefaultDevice() != nil)
-        func pictures(_ light: Bool) throws -> [Any] {
-            let actor = AvatarCharacter(look: plain(.bear), light: light, now: true)
-            let skin = try XCTUnwrap(meshes(actor.node).first { $0.skinner != nil })
-            return (skin.geometry?.materials ?? []).flatMap { [$0.diffuse.contents, $0.normal.contents] }.compactMap { $0 }
-        }
-        func images(_ all: [Any]) -> [MTLTexture] { all.compactMap { $0 as? MTLTexture } }
-        let first = images(try pictures(true)), second = images(try pictures(true))
-        XCTAssertFalse(first.isEmpty)
-        for image in first { XCTAssertLessThanOrEqual(max(image.width, image.height), CompanionPictures.side) }
-        XCTAssertEqual(Set(first.map { ObjectIdentifier($0) }), Set(second.map { ObjectIdentifier($0) }), "one copy for both")
-        XCTAssertTrue(images(try pictures(false)).isEmpty)
     }
 
     func testLegacyMaterialSlotsMatchTheImportedAssetAndProtectTheFace() async throws {

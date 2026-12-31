@@ -55,7 +55,6 @@ enum CompanionLibrary {
             }
             let job = Task.detached(priority: .userInitiated) {
                 let scene = try? SCNScene(url: url, options: [.convertToYUp: true])
-                if light { CompanionPictures.prepare(scene) }
                 await loaded(scene)
             }
             loading[url] = job
