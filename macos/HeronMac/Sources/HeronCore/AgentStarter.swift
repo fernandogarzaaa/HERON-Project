@@ -86,8 +86,7 @@ public struct AgentStarter: Sendable, Equatable, Identifiable {
         guard !suggested.isEmpty else { return current }
         for n in 1...99 {
             let name = n == 1 ? suggested : "\(suggested) \(n)"
-            let id = NamedAgent.id(from: name)
-            if !NamedAgent.isReservedName(name), !agents.contains(where: { $0.id == id || $0.matchesName(name) }) {
+            if !NamedAgent.isReservedName(name), !agents.contains(where: { $0.matchesName(name) }) {
                 return name
             }
         }
