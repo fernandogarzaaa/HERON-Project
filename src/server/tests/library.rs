@@ -244,10 +244,10 @@ async fn mac_library_separates_readable_documents_from_locked_and_image_only_fil
     std::fs::write(root.join("sales.tsv"), "Item\tUnits\nClementines\t10\n").unwrap();
     std::fs::write(root.join("agenda.html"), "<p>Plenary meeting</p><script>concealedKeyword()</script>").unwrap();
     let report = finish(&h, "enable").await;
-    assert_eq!(report["state"], "partial", "{report}");
+    assert_eq!(report["state"], "complete", "{report}");
     assert_eq!(report["files"], 11);
     assert_eq!(report["content"], 9);
-    assert_eq!(report["unreadable"], 1);
+    assert_eq!(report["unreadable"], 0, "a locked document is no missing location");
     for (query, expected) in [
         ("eight seconds", vec!["manual.pdf"]),
         ("deposit", vec!["lease.docx", "lease.odt"]),

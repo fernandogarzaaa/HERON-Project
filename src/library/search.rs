@@ -327,6 +327,21 @@ mod tests {
     }
 
     #[test]
+    fn mac_library_finishes_with_a_locked_or_damaged_document_and_finds_it_by_name() {
+        let (_dir, cfg, root) = library();
+        let locked = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/documents/locked.pdf");
+        fs::copy(locked, root.join("Locked.pdf")).unwrap();
+        fs::write(root.join("Broken.docx"), "not a document").unwrap();
+        let (db, scan) = index::scan_fixture(&cfg);
+        assert!(scan.progress.state == State::Complete && scan.progress.message.is_none());
+        assert_eq!((scan.progress.files, scan.progress.content, scan.progress.unreadable), (2, 0, 0));
+        for query in ["Locked", "Broken"] {
+            let page = local(&cfg, &db, &scan, query, 1).unwrap();
+            assert!(page.matches.len() == 1 && page.issues.is_empty(), "{query}");
+        }
+    }
+
+    #[test]
     fn mac_library_matches_interior_accents_short_names_and_literal_punctuation() {
         let (_dir, cfg, root) = library();
         fs::write(root.join("Plum-Brûle\u{0301}e-Plan.jpg"), [0]).unwrap();

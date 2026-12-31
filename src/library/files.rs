@@ -577,10 +577,8 @@ impl Entry {
         if bytes.len() as u64 != self.bytes {
             return Err(Mode::Omit);
         }
-        let blocks = extract::read_apart(kind, &ext(path), bytes).map_err(|reason| match reason {
-            extract::Unread::NoText => Mode::NoText,
-            extract::Unread::Damaged | extract::Unread::Locked | extract::Unread::TooSlow => Mode::Failed,
-        })?;
+        // Locked, damaged or a scan: it is found by its name, and looked at again when it changes.
+        let blocks = extract::read_apart(kind, &ext(path), bytes).map_err(|_| Mode::NoText)?;
         let body = blocks.blocks.into_iter().map(|b| b.text).collect::<Vec<_>>().join("\n");
         if secrets::in_text(&body)
             || dunce::canonicalize(path).ok().as_deref() != Some(path)
