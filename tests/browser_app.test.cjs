@@ -3778,3 +3778,13 @@ test('the log says what was allowed without claiming that it worked', async () =
   assert.deepEqual(told, ['Allowed', 'Blocked']);
   assert.match(script, /<th>Decision<\/th>/);
 });
+
+for (const [view, note, data] of [['followups', 'fu-note', { open: [], closed: [], mail: false, can_read_mail: false }], ['bills', 'bl-note', { bills: [], a_month: [], days: 3, on: false, can_read_mail: false }]]) {
+  test(view + ' sends a Microsoft or Google user to a page that can connect them', async () => {
+    const path = view === 'followups' ? 'follow-ups' : 'bills';
+    const { get, show } = await openApp({ ['GET /' + path]: data });
+    await show(view);
+    assert.match(get(note).textContent, /Google or Microsoft.*Settings › Connections on your Mac/);
+    assert.match(get(note).textContent, /mailbox.*Getting to know you/);
+  });
+}

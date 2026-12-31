@@ -2756,6 +2756,9 @@ $('#m-add').onsubmit = async e => { e.preventDefault(); const err = $('#m-err');
   const body = { name: $('#m-name').value.trim() || $('#m-kind').selectedOptions[0].textContent.replace(/ \(.*/, ''), provider: kind === 'cli' ? id : p.provider, model: $('#m-model').value.trim(), base_url: kind === 'cli' ? '' : $('#m-url').value.trim(), separate_login: $('#m-separate').checked, ...(kind === 'key' && $('#m-key').value ? { key: $('#m-key').value } : {}) };
   try { await api('/accounts', { method: 'POST', body }); for (const f of ['name', 'model', 'key']) $('#m-' + f).value = ''; ag.picked = null; await loadAgents(); } catch (er) { say(err, er.message); } };
 
+// Only the Mac app signs in to Google and Microsoft. This page connects other mailboxes.
+const CONNECT_MAIL = 'Connect Google or Microsoft in Settings › Connections on your Mac, or another mailbox under “Getting to know you”.';
+
 // ----- calls -----
 const cl = { cards: new Map(), past: '', timer: null, address: '' };
 const phases = { joining: 'On its way in', listening: 'In the call, listening', leaving: 'Leaving', finishing: 'Writing the notes' };
@@ -2892,7 +2895,7 @@ function drawFollowUps(d) {
   $('#fu-mail').checked = d.mail; $('#fu-mail').disabled = !d.mail && !d.can_read_mail;
   $('#fu-wait').replaceChildren(...[...new Set([1, 2, 3, 5, 7, 14, d.wait_days])].sort((a, b) => a - b).map(n => option(String(n), n === 1 ? '1 day' : `${n} days`, String(d.wait_days))));
   $('#fu-forget').hidden = d.mail || !d.has_mail;
-  say($('#fu-note'), !d.can_read_mail ? 'Connect Google, Microsoft or a mailbox under “Getting to know you” first.' : !d.mail ? '' : d.note || (d.looked_at ? `Last looked ${fmtTime(d.looked_at)}.` : 'The first mail check starts within a few minutes.'));
+  say($('#fu-note'), !d.can_read_mail ? CONNECT_MAIL : !d.mail ? '' : d.note || (d.looked_at ? `Last looked ${fmtTime(d.looked_at)}.` : 'The first mail check starts within a few minutes.'));
 }
 function followUp(f) {
   const box = el('div', 'src'), err = el('div', 'fail'), row = el('div', 'row'), mine = f.side === 'mine', id = '/follow-ups/' + f.id;
@@ -2942,7 +2945,7 @@ function drawBills(d) {
   say($('#bl-total'), d.a_month.length ? `About ${d.a_month.map(blMoney).join(' and ')} a month.` : '');
   $('#bl-on').checked = d.on; $('#bl-on').disabled = !d.on && !d.can_read_mail; $('#bl-forget').hidden = d.on || !d.bills.length;
   $('#bl-days').replaceChildren(...[...new Set([1, 2, 3, 5, 7, 14, d.days])].sort((a, b) => a - b).map(n => option(String(n), n === 1 ? '1 day' : `${n} days`, String(d.days))));
-  say($('#bl-note'), !d.can_read_mail ? 'Connect your mail under “Getting to know you” first.' : !d.on ? '' : d.note || (d.looked_at ? `Last looked ${fmtTime(d.looked_at)}.` : 'The first mail check starts within a few minutes.'));
+  say($('#bl-note'), !d.can_read_mail ? CONNECT_MAIL : !d.on ? '' : d.note || (d.looked_at ? `Last looked ${fmtTime(d.looked_at)}.` : 'The first mail check starts within a few minutes.'));
 }
 function billNews(e) {
   const price = e.amount ? `, ${blMoney(e.amount)}` : '', day = blDay(e.day);
