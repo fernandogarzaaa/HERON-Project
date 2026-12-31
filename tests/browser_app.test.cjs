@@ -4037,7 +4037,9 @@ test('a key is asked for its models at once only when it names its provider, and
   assert.equal(model.value, '', 'another provider has other models');
   await paste('unknown-1234567890');
   assert.equal(sent('POST /accounts/models').length, 2);
-  pick.onfocus(); await settle();
+  pick.onkeydown({ key: 'Tab' }); await settle();
+  assert.equal(sent('POST /accounts/models').length, 2, 'passing by with Tab asks nobody');
+  pick.onpointerdown(); await settle();
   assert.equal(sent('POST /accounts/models').at(-1).base_url, 'https://third.test/v1', 'the owner asked');
 });
 
@@ -4046,7 +4048,7 @@ test('the arrow keys in a list of models for a field with several names add only
   await show('settings');
   const field = get('s-fallback'), pick = field.closest('div').querySelectorAll('select')[0];
   field.value = 'mine';
-  pick.onfocus(); await settle();
+  pick.onkeydown({ key: 'ArrowDown' }); await settle();
   for (const name of ['big', 'small']) { pick.onkeydown({ key: 'ArrowDown' }); pick.value = name; pick.onchange(); }
   assert.equal(field.value, 'mine');
   pick.onkeydown({ key: 'Enter', preventDefault() {} });

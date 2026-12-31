@@ -88,11 +88,15 @@ fn calendar_reference(link: &str, event: &Event) -> String {
 /// " until <its last day>" for a whole-day event over several days. A calendar gives the day after as its end.
 pub(crate) fn last_day(start: i64, end: Option<i64>) -> String {
     let day = |ts: i64| Local.timestamp_opt(ts, 0).single().map(|t| t.date_naive());
-    match (day(start), end.and_then(|end| day(end - 1))) {
+    // Two hours, because a series keeps its length in seconds and a day the clocks change on is an hour off.
+    match (day(start), end.and_then(|end| day(end - 2 * 3600))) {
         (Some(first), Some(last)) if last > first => format!("{UNTIL}{}", last.format("%Y-%m-%d")),
         _ => String::new(),
     }
 }
+
+/// How the end of a timed event over several days is written.
+pub(crate) const LONG_END: &str = "%Y-%m-%d %H:%M";
 
 const UNTIL: &str = " until ";
 
@@ -107,7 +111,9 @@ fn when_text(e: &Event) -> String {
     if e.all_day {
         format!("{} (all day){}", fmt(e.start, "%A %Y-%m-%d"), last_day(e.start, e.end))
     } else {
-        format!("{}{}", fmt(e.start, "%A %Y-%m-%d %H:%M"), e.end.map(|end| format!("–{}", fmt(end, "%H:%M"))).unwrap_or_default())
+        // Past a day, a time alone does not say when it ends.
+        let to = |end: i64| if end - e.start >= 24 * 3600 { LONG_END } else { "%H:%M" };
+        format!("{}{}", fmt(e.start, "%A %Y-%m-%d %H:%M"), e.end.map(|end| format!("–{}", fmt(end, to(end)))).unwrap_or_default())
     }
 }
 
@@ -492,9 +498,14 @@ pub fn upcoming_and_more(store: &Store, hours: i64, limit: usize) -> (Vec<String
 
 /// Every event of today on the owner's clock, from midnight to midnight, and whether there are more than `limit`.
 pub fn today_and_more(store: &Store, clock: &crate::brief::Clock, limit: usize) -> (Vec<String>, bool) {
+    event_lines(on_today(store, clock), limit)
+}
+
+/// The events of today, with those that began before it and are still going on.
+pub(crate) fn on_today(store: &Store, clock: &crate::brief::Clock) -> Vec<KnowledgeItem> {
     let mut all = events_between(store, clock.day_start - LONGEST_SECS, clock.day_end - 1, 5000);
     all.retain(|k| k.ts >= clock.day_start || crate::brief::ends_at(k).is_some_and(|end| end > clock.day_start));
-    event_lines(all, limit)
+    all
 }
 
 fn event_lines(mut all: Vec<KnowledgeItem>, limit: usize) -> (Vec<String>, bool) {
@@ -2073,23 +2084,39 @@ mod tests {
 
 
     #[test]
+    fn an_event_that_began_long_ago_is_kept_while_it_goes_on() {
+        let feed = |rule: &str, end: &str| format!("BEGIN:VCALENDAR\r\nBEGIN:VEVENT\r\nUID:a\r\nSUMMARY:Residency\r\nDTSTART:20260601T080000Z\r\nDTEND:{end}T080000Z\r\n{rule}END:VEVENT\r\nEND:VCALENDAR");
+        let now = chrono::Utc.with_ymd_and_hms(2026, 6, 20, 12, 0, 0).unwrap().timestamp();
+        assert_eq!(parse_ics(&feed("", "20260625"), now).len(), 1);
+        assert!(parse_ics(&feed("", "20260605"), now).is_empty(), "long over");
+        let monthly = parse_ics(&feed("RRULE:FREQ=MONTHLY\r\n", "20260625"), now);
+        assert!(monthly.iter().any(|e| e.start < now && e.end.unwrap() > now), "{monthly:?}");
+    }
+
+    #[test]
     fn a_trip_is_listed_until_its_last_day_is_over() {
         let store = crate::store::Store::in_memory().unwrap();
         let clock = crate::brief::Clock::local_now();
         let day = 24 * 3600;
         let midday = |n: i64| clock.day_start + n * day + day / 2;
         let start_of = |n: i64| Local.from_local_datetime(&Local.timestamp_opt(midday(n), 0).unwrap().date_naive().and_hms_opt(0, 0, 0).unwrap()).unwrap().timestamp();
-        for (title, from, to) in [("Trip", -2, 5), ("Over", -4, 0), ("Conference", 0, 3), ("One day", 0, 1), ("Yesterday", -1, 0)] {
-            let e = Event { uid: title.into(), occurrence: None, title: title.into(), start: start_of(from), end: Some(start_of(to)), all_day: true, location: String::new(), repeats: String::new(), organizer: String::new(), attendees: vec![] };
+        for (title, from, to) in [("Trip", -2, 5), ("Over", -4, 0), ("Conference", 0, 3), ("One day", 0, 1), ("Yesterday", -1, 0), ("Festival", -1, 2)] {
+            let e = Event { uid: title.into(), occurrence: None, title: title.into(), start: start_of(from), end: Some(start_of(to)), all_day: title != "Festival", location: String::new(), repeats: String::new(), organizer: String::new(), attendees: vec![] };
             store.upsert_knowledge("calendar", title, title, &format!("When: {}", when_text(&e)), e.start).unwrap();
         }
         for lines in [upcoming_and_more(&store, 14 * 24, 50).0, today_and_more(&store, &clock, 50).0] {
             let shown = lines.join("\n");
-            for title in ["Trip", "Conference", "One day"] {
+            for title in ["Trip", "Conference", "One day", "Festival"] {
                 assert!(shown.contains(title), "{title}: {shown}");
             }
             assert!(!shown.contains("Over") && !shown.contains("Yesterday"), "{shown}");
             assert_eq!(shown.matches(" until ").count(), 2, "{shown}");
+        }
+        assert_eq!(on_today(&store, &clock).len(), 4);
+        // An hour more or less, on a day the clocks change, is no other day.
+        for off in [-3600, 0, 3600] {
+            assert_eq!(last_day(start_of(0), Some(start_of(1) + off)), "");
+            assert_eq!(last_day(start_of(0), Some(start_of(3) + off)), last_day(start_of(0), Some(start_of(3))));
         }
     }
 }

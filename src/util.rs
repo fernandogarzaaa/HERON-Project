@@ -53,6 +53,10 @@ fn secret_patterns() -> &'static Vec<Regex> {
             r"AIza[0-9A-Za-z_\-]{35}",
             r"(?i)bearer\s+[A-Za-z0-9_\-\.=]{20,}",
             r"-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z ]*PRIVATE KEY-----",
+            // A quoted value to its closing quote, also with spaces or escaped quotes in it, and the same one level down
+            // in JSON that is itself a string.
+            r#"(?i)\b([a-z0-9_-]*(?:password|passwd|secret|(?:api|access|private|secret)[_-]?key|token))\b(\\"\s*:\s*\\")(?:[^"\\\n]|\\\\(?:\\"|[^"])){8,}\\""#,
+            r#"(?i)\b([a-z0-9_-]*(?:password|passwd|secret|(?:api|access|private|secret)[_-]?key|token))\b(["']?\s*[:=]\s*")(?:[^"\\\n]|\\[^\n]){8,}""#,
             // Also the end of a longer name (DB_PASSWORD, clientSecret), and a name and value in quotes, as in JSON.
             r#"(?i)\b([a-z0-9_-]*(?:password|passwd|secret|(?:api|access|private|secret)[_-]?key|token))\b(\\?["']?\s*[:=]\s*\\?["']?)(?:[^\s"'\\]|\\[^\s"']){8,}"#,
         ]
@@ -67,8 +71,19 @@ fn secret_patterns() -> &'static Vec<Regex> {
 pub fn redact_secrets(s: &str) -> String {
     let mut out = s.to_string();
     for (i, re) in secret_patterns().iter().enumerate() {
-        out = if i == secret_patterns().len() - 1 {
-            re.replace_all(&out, "$1$2[REDACTED]").into_owned()
+        out = if i == secret_patterns().len() - 3 {
+            re.replace_all(&out, "$1$2[REDACTED]\\\"").into_owned()
+        } else if i == secret_patterns().len() - 2 {
+            re.replace_all(&out, "$1$2[REDACTED]\"").into_owned()
+        } else if i == secret_patterns().len() - 1 {
+            re.replace_all(&out, |found: &regex::Captures| {
+                // A bare number in JSON is followed by the rest of the object, which stays JSON.
+                let whole = &found[0];
+                let end = whole.trim_end_matches([',', '}', ']']);
+                let bare = found[2].starts_with(['"', '\\']) && !found[2].ends_with(['"', '\'']) && end[found[1].len() + found[2].len()..].bytes().all(|b| b.is_ascii_digit());
+                let quote = if found[2].starts_with('\\') { "\\\"" } else { "\"" };
+                if bare { format!("{}{}{quote}[REDACTED]{quote}{}", &found[1], &found[2], &whole[end.len()..]) } else { format!("{}{}[REDACTED]", &found[1], &found[2]) }
+            }).into_owned()
         } else {
             re.replace_all(&out, "[REDACTED]").into_owned()
         };
@@ -283,6 +298,20 @@ mod tests {
         }
         let json: serde_json::Value = serde_json::from_str(&redact_secrets(r#"{"access_token":"tea4two-now","a":1}"#)).expect("still JSON");
         assert_eq!(json["a"], 1);
+        let json: serde_json::Value = serde_json::from_str(&redact_secrets(r#"[{"id_token":12345678,"a":1},{"id_token":123456789}]"#)).expect("still JSON");
+        assert_eq!((&json[0]["id_token"], &json[0]["a"], &json[1]["id_token"]), (&"[REDACTED]".into(), &1.into(), &"[REDACTED]".into()));
+        let json: serde_json::Value = serde_json::from_str(&redact_secrets(r#"{"password":"tea\"4two-now","a":1}"#)).expect("still JSON");
+        assert_eq!(json["password"], "[REDACTED]");
+        for inner in [r#"{"token":"tea\"4two-now-and-more","a":1}"#, r#"{"token":"tea 4 two","a":1}"#, r#"{"token":12345678,"a":1}"#] {
+            let outer = serde_json::json!({ "args": inner }).to_string();
+            let read: serde_json::Value = serde_json::from_str(&redact_secrets(&outer)).expect("still JSON");
+            let read: serde_json::Value = serde_json::from_str(read["args"].as_str().unwrap()).expect("still JSON inside");
+            assert_eq!((&read["token"], &read["a"]), (&"[REDACTED]".into(), &1.into()), "{outer}");
+        }
+        for text in [r#"export DB_PASSWORD="hunter2 with spaces""#, r#"{"password":"correct-horse battery staple"}"#] {
+            let hidden = redact_secrets(text);
+            assert!(!hidden.contains("spaces") && !hidden.contains("battery") && hidden.ends_with(['"', '}']), "{hidden}");
+        }
         for text in ["max_tokens: 100000000", "the secret to good bread: patience and time", "password reset: see the help page"] {
             assert_eq!(redact_secrets(text), text);
         }
