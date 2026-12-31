@@ -673,6 +673,13 @@ final class OfficeTests: XCTestCase {
         let dir = try proofDir()
         let (_, model) = try await makeModel()
         await model.looks.load()
+        // The look editor draws its small pictures in the background. Have them ready, as they are a moment after the page opens.
+        let worn = model.looks.look(of: NamedAgent.defaultID) ?? model.looks.shown.heron
+        for body in AgentLook.bodies {
+            var tried = worn
+            tried.body = body
+            _ = await AvatarPicture.load(look: tried, pixels: 144)
+        }
         for dark in [false, true] {
             let theme = HeronTheme.resolve(theme: .dusk, accent: .system, isDark: dark)
             let sizes: [CGFloat] = [28, 36, 44, 64]
