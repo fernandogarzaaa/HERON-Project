@@ -30,6 +30,7 @@ class Element {
   removeAttribute(key) { delete this[key]; }
   addEventListener(name, listener) { (this.listeners ??= {})[name] = listener; }
   focus() { this.focused = true; }
+  closest(tag) { for (let e = this; e; e = e.parent) if (e.tag === tag) return e; return null; }
   scrollIntoView() {}
   get lastChild() { return this.children.at(-1) ?? null; }
   insertBefore(node, before) {
@@ -137,6 +138,8 @@ async function openApp(routes = {}, window = {}, setTimer = () => {}, Clock = Da
   for (const [, tag, attrs, id] of html.matchAll(/<(\w+)([^>]*\bid="([^"]+)"[^>]*)>/g)) {
     controls.set(id, Object.assign(new Element(tag), { id, hidden: /\bhidden\b/.test(attrs), disabled: /\bdisabled\b/.test(attrs) }));
   }
+  // The page writes each field inside its label.
+  for (const n of controls.values()) if (n.tag === 'input' || n.tag === 'select') { const l = new Element('label'); l.className = 'field'; l.append(n); new Element('div').append(l); }
   const get = id => controls.get(id), views = [...controls.values()].filter(n => n.id.startsWith('v-'));
   get('u-bots').append(new Element('tbody'));
   const nav = new Element('nav'), main = new Element('main');

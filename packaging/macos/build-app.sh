@@ -288,9 +288,13 @@ cp -R shared/HeronVisit/Sources/HeronVisit/Assets3D/. "$APP/Contents/Resources/A
 # The characters everywhere else. CompanionBody looks in Contents/Resources/Companions.
 cp -R shared/HeronAvatar/Sources/HeronAvatar/Companions "$APP/Contents/Resources/"
 # A Swift package whose files are missing here stops the app when it first draws.
+swift_files() { grep -h 'resources: *\[' shared/*/Package.swift | grep -v testTarget; }
+if swift_files | grep -qv 'resources: *\[[^]]*\]'; then echo "Write a Swift package's resources on one line, so they can be checked here." >&2; exit 1; fi
+folders=$(swift_files | grep -oE '\.(copy|process|embedInCode)\("[^"]*"' | sed 's/.*"\([^"]*\)"$/\1/')
+[ -n "$folders" ] || { echo "No Swift package files were found to check." >&2; exit 1; }
 while IFS= read -r folder; do
-  [ -d "$APP/Contents/Resources/$folder" ] || { echo "A Swift package has the files $folder, which are not packed." >&2; exit 1; }
-done < <(grep -h 'resources:' shared/*/Package.swift | grep -v testTarget | sed -n 's/.*\.copy("\([^"]*\)").*/\1/p')
+  [ -e "$APP/Contents/Resources/$folder" ] || { echo "A Swift package has the files $folder, which are not packed." >&2; exit 1; }
+done <<<"$folders"
 cp LICENSE LICENSE-APACHE THIRD_PARTY_NOTICES.md "$APP/Contents/Resources/"
 # App Intents metadata ("Ask Heron" in Siri and Shortcuts). Xcode's own extract step does not see
 # AskHeronIntent: swiftbuild runs it on HeronCore and HeronUI, which have no intents, and writes nothing.
