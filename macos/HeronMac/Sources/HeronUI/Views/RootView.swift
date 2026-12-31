@@ -178,7 +178,7 @@ struct MainView: View {
             }
             // No dismiss button: it stays for as long as the mode does.
             if UnrestrictedCopy.showsBanner(unrestricted: model.state?.unrestricted) {
-                let status = UnrestrictedCopy.status(UnrestrictedCopy.bannerText(), window: model.state?.unrestrictedMode)
+                let status = UnrestrictedCopy.status(UnrestrictedCopy.banner, window: model.state?.unrestrictedMode)
                 BannerView(kind: .error, text: model.unrestrictedCheckFailed ? "\(status) \(UnrestrictedCopy.unconfirmed)" : status,
                            actionTitle: "Turn off", action: { Task { await model.endUnrestricted() } },
                            secondaryTitle: model.unrestrictedCheckFailed ? "Retry" : "Settings",
