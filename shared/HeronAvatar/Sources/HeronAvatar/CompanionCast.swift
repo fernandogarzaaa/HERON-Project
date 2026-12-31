@@ -28,7 +28,7 @@ struct CompanionTraits: Sendable {
         let shift = SIMD3<Float>(0, 0, muzzle)
         return Self(
             model: model,
-            materials: ["CoatBody", "OutfitKnit", "Face", "CoatLid", "Lash", "FaceChestnut", "CoatNap", "OutfitNap", "FaceNap"],
+            materials: ["Face", "Lash", "FaceChestnut", "FaceNap", "CoatBody", "OutfitKnit", "CoatLid", "CoatNap", "OutfitNap"],
             natural: [.coat: coat, .outfit: outfit], base: [.coat: bases.0, .outfit: bases.1],
             binding: .cocoa, fit: .cocoa, centerZ: 0.023, top: top, width: 0.326, back: -0.192, eyeRadius: 0.0391,
             tuck: [0.70, 0.36, 0.85],

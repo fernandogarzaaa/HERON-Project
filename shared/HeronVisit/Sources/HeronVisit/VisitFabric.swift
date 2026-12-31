@@ -114,10 +114,14 @@ enum VisitFabric {
             let relative = CGFloat(1 / dye.w)
             let luma = CIVector(x: 0.2126 * relative, y: 0.7152 * relative, z: 0.0722 * relative, w: 0)
             // Skin keeps less of the sculpture's shading, as in CompanionPalette.
-            let low: CGFloat = soft ? 0.35 : 0.07, high: CGFloat = soft ? 1.12 : 2.4
+            let low: CGFloat = soft ? 0.32 : 0.07, high: CGFloat = soft ? 1.0 : 2.4
             var shade = original.oriented(.downMirrored)
                 .applyingFilter("CIColorMatrix", parameters: ["inputRVector": luma, "inputGVector": luma, "inputBVector": luma])
-            if soft { shade = shade.applyingFilter("CIGammaAdjust", parameters: ["inputPower": 0.5]) }
+            if soft {
+                let ease = CIVector(x: 0.92, y: 0, z: 0, w: 0)
+                shade = shade.applyingFilter("CIGammaAdjust", parameters: ["inputPower": 0.5])
+                    .applyingFilter("CIColorMatrix", parameters: ["inputRVector": ease, "inputGVector": ease, "inputBVector": ease])
+            }
             let texture = shade
                 .applyingFilter("CIColorClamp", parameters: [
                     "inputMinComponents": CIVector(x: low, y: low, z: low, w: 0),

@@ -27,7 +27,7 @@ struct CompanionPalette {
     }
 
     /// Skin keeps less of the sculpture's shading, so light tones stay clean instead of going grey.
-    private static let tone = dye.replacingOccurrences(of: "clamp(heronLuma / heronDye.w, 0.07, 2.4)", with: "clamp(pow(heronLuma / heronDye.w, 0.5), 0.35, 1.12)")
+    private static let tone = dye.replacingOccurrences(of: "clamp(heronLuma / heronDye.w, 0.07, 2.4)", with: "clamp(pow(heronLuma / heronDye.w, 0.5) * 0.92, 0.32, 1.0)")
 
     private static let dye = """
     #pragma arguments
