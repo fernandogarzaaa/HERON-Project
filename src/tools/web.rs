@@ -266,10 +266,14 @@ pub fn parse_ddg(html: &str) -> Vec<SearchResult> {
     static S: OnceLock<Regex> = OnceLock::new();
     let a = A.get_or_init(|| Regex::new(r#"(?s)<a[^>]*class="result__a"[^>]*href="([^"]+)"[^>]*>(.*?)</a>"#).unwrap());
     let s = S.get_or_init(|| Regex::new(r#"(?s)class="result__snippet"[^>]*>(.*?)</(?:a|td|div)>"#).unwrap());
-    let snippets: Vec<String> = s.captures_iter(html).map(|c| strip_tags(&c[1])).collect();
-    a.captures_iter(html)
+    let links: Vec<_> = a.captures_iter(html).collect();
+    links
+        .iter()
         .enumerate()
         .filter_map(|(i, c)| {
+            // A result's own snippet is before the next result's link. Not every result has one.
+            let until = links.get(i + 1).map_or(html.len(), |next| next.get(0).unwrap().start());
+            let own = &html[c.get(0).unwrap().end()..until];
             let mut href = c[1].replace("&amp;", "&");
             if href.starts_with("//") {
                 href = format!("https:{href}");
@@ -283,7 +287,7 @@ pub fn parse_ddg(html: &str) -> Vec<SearchResult> {
             if href.contains("duckduckgo.com/y.js") {
                 return None; // ad
             }
-            Some(SearchResult { title: strip_tags(&c[2]), url: href, snippet: snippets.get(i).cloned().unwrap_or_default() })
+            Some(SearchResult { title: strip_tags(&c[2]), url: href, snippet: s.captures(own).map(|s| strip_tags(&s[1])).unwrap_or_default() })
         })
         .collect()
 }
@@ -391,6 +395,15 @@ mod tests {
         assert_eq!(r.len(), 2);
         assert_eq!(r[0], SearchResult { title: "Rust Programming Language".into(), url: "https://www.rust-lang.org/".into(), snippet: "A language empowering everyone & more.".into() });
         assert_eq!(r[1].url, "https://example.com/page");
+    }
+
+    #[test]
+    fn a_result_without_a_snippet_does_not_take_the_next_ones() {
+        let html = r#"<div class="result"><a class="result__a" href="https://one.example/">One</a></div>
+        <div class="result"><a class="result__a" href="https://duckduckgo.com/y.js?ad=1">Ad</a><a class="result__snippet" href="x">Buy now</a></div>
+        <div class="result"><a class="result__a" href="https://two.example/">Two</a><a class="result__snippet" href="x">About two</a></div>"#;
+        let got: Vec<_> = parse_ddg(html).into_iter().map(|r| (r.title, r.snippet)).collect();
+        assert_eq!(got, [("One".to_string(), String::new()), ("Two".into(), "About two".into())]);
     }
 
     #[test]
