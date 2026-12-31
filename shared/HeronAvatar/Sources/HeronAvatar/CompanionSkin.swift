@@ -15,7 +15,7 @@ struct CompanionSkin {
         elements.remove(at: slot)
         materials.remove(at: slot)
         // Imported shapes keep separate index lists for points, normals and texture places.
-        let kept = SCNGeometry(sources: source.sources, elements: elements, sourceChannels: source.sourceChannels)
+        let kept = SCNGeometry(sources: source.sources, elements: elements, sourceChannels: source.geometrySourceChannels)
         kept.materials = materials
         return kept
     }
