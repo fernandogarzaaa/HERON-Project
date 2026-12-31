@@ -128,6 +128,16 @@ final class VisitWave2Tests: XCTestCase {
     }
 
     @MainActor
+    func testATripAndATreatKeepTheMainCharacterInFrontOfTheCamera() {
+        XCTAssertEqual(LakeHome.subject(of: .travel), "heron")
+        XCTAssertEqual(LakeHome.subject(of: .feed), "heron")
+        XCTAssertEqual(LakeHome.subject(of: .dressUp), "heron")
+        XCTAssertEqual(LakeHome.subject(of: .bot("oak")), "oak")
+        XCTAssertNil(LakeHome.subject(of: .place))
+        XCTAssertNil(LakeHome.subject(of: nil))
+    }
+
+    @MainActor
     func testCallerOutsideTheFiveLakeSlotsReplacesOneBotEvenIfAllAreBusy() async throws {
         let busy = (1...LakeWorld.most).map { i in
             Worker(id: "a\(i)", name: "Agent \(i)", state: .working, saved: true, sessionId: nil, tool: nil, detail: nil)

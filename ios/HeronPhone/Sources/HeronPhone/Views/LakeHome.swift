@@ -162,12 +162,16 @@ struct LakeHome: View {
     }
 
     /// Whom the panel is about.
-    private var focus: String? {
+    private var focus: String? { Self.subject(of: panel) }
+
+    /// Whom a panel is about, which is whom the camera keeps in the free part of the screen.
+    /// Clothes, a trip and a treat are the main character's.
+    static func subject(of panel: Panel?) -> String? {
         switch panel {
         case .bot(let id), .ask(let id, _), .outfits(let id), .voice(let id), .mind(let id): id
         case .caught(let done), .hat(let done): done.job.agent
-        case .dressUp: "heron"
-        case .book, .everyone, .place, .newBot, .team, .gather, .travel, .feed, nil: nil
+        case .dressUp, .travel, .feed: "heron"
+        case .book, .everyone, .place, .newBot, .team, .gather, nil: nil
         }
     }
 
@@ -323,7 +327,7 @@ struct LakeHome: View {
         if shownVisit.usesReality {
             MeasuredStage(scene: idleStage) { meter in
                 RealityVisitStage(visit: shownVisit, wardrobe: shownWardrobe, night: isDark, still: still, meter: meter,
-                                  typing: typing, sheet: panel != nil, feedTick: snack?.tick ?? 0, treat: snack?.treat,
+                                  typing: typing, sheet: panel != nil, call: inCall, feedTick: snack?.tick ?? 0, treat: snack?.treat,
                                   weather: model.lakeWeather ?? (place.air == "rain" ? "rain" : place.air == "snow" ? "snow" : nil),
                                   speechLevel: { [live = call.isOn, animated = animatesVisit] in
                                       VisitSpeechPoll.amplitude(callIsOn: live, visitUsesReality: animated, level: visitSpeechLevel)

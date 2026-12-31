@@ -8,6 +8,9 @@ struct FeedPanel: View {
     let localOnly: Bool
     var most: CGFloat = 420
     let feed: (VisitTreat) -> Void
+    /// A chip is as wide as two short words, at any text size. The row scrolls sideways when four no longer fit.
+    @ScaledMetric(relativeTo: .caption) private var chipWidth: CGFloat = 84
+    @ScaledMetric(relativeTo: .caption) private var chipHeight: CGFloat = 78
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
@@ -41,9 +44,12 @@ struct FeedPanel: View {
         } label: {
             VStack(spacing: 6) {
                 Image(systemName: treat.symbol).font(.title3)
-                Text(treat.title).font(.caption.weight(.semibold)).lineLimit(1)
+                // "Espresso Bean" and "Warm Croissant" need a second line at this width.
+                Text(treat.title).font(.caption.weight(.semibold)).lineLimit(2).multilineTextAlignment(.center)
+                    .fixedSize(horizontal: false, vertical: true)
             }
-            .frame(width: 84, height: 72)
+            .padding(.horizontal, 6)
+            .frame(width: chipWidth).frame(minHeight: chipHeight)
             .background(Look.raised, in: .rect(cornerRadius: 16))
         }
         .accessibilityLabel(treat.title)

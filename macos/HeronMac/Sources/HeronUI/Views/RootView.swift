@@ -438,7 +438,18 @@ struct SidebarView: View {
     @State private var deleting: SessionSummary?
     @State private var confirmingBulkDelete = false
 
+    /// The name on top, the list, the status lines below. They are stacked, so a row never shows through a bar.
     var body: some View {
+        VStack(spacing: 0) {
+            header
+            list
+            if model.chat.isSelecting { BulkDeleteBar(chat: model.chat, confirming: $confirmingBulkDelete) }
+            footer
+        }
+        .background(reduceTransparency ? AnyShapeStyle(theme.sidebar) : AnyShapeStyle(theme.sidebar.opacity(0.88)))
+    }
+
+    private var list: some View {
         List(selection: Binding(get: { Optional(model.selection) }, set: { if let d = $0 { model.go(d) } })) {
             Section { ForEach(Destination.everyday) { destinationRow($0) } }
             Section { ForEach(Destination.behindTheScenes) { destinationRow($0) } } header: { SectionLabel("\(model.agentName)'s work") }
@@ -505,14 +516,6 @@ struct SidebarView: View {
         }
         .listStyle(.sidebar)
         .scrollContentBackground(.hidden)
-        .background(reduceTransparency ? AnyShapeStyle(theme.sidebar) : AnyShapeStyle(theme.sidebar.opacity(0.88)))
-        .safeAreaInset(edge: .top, spacing: 0) { header }
-        .safeAreaInset(edge: .bottom, spacing: 0) {
-            VStack(spacing: 0) {
-                if model.chat.isSelecting { BulkDeleteBar(chat: model.chat, confirming: $confirmingBulkDelete) }
-                footer
-            }
-        }
     }
 
     static func title(_ s: SessionSummary) -> String { s.title.isEmpty ? "New conversation" : s.title }
