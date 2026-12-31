@@ -8,7 +8,7 @@
 //!
 //! This runs only after Heron's own rules allowed the call. It reads nothing but whether the folder opens.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, OnceLock};
@@ -46,8 +46,16 @@ pub fn places(tool: &dyn crate::tools::Tool, args: &serde_json::Value, ctx: &cra
     out
 }
 
-fn waiting() -> &'static Mutex<HashSet<PathBuf>> {
-    static WAITING: OnceLock<Mutex<HashSet<PathBuf>>> = OnceLock::new();
+/// A look that has not come back yet. Calls that need the same folder wait for the same answer.
+struct Look {
+    /// None until it is back, then whether macOS said no.
+    answer: tokio::sync::watch::Receiver<Option<bool>>,
+    /// Somebody waited as long as Heron waits. Whoever comes after is not made to wait as well.
+    unanswered: bool,
+}
+
+fn waiting() -> &'static Mutex<HashMap<PathBuf, Look>> {
+    static WAITING: OnceLock<Mutex<HashMap<PathBuf, Look>>> = OnceLock::new();
     WAITING.get_or_init(Default::default)
 }
 
@@ -65,28 +73,46 @@ async fn open_with(paths: &[PathBuf], home: &Path, look: impl Fn(&Path) -> io::R
     let mut seen = HashSet::new();
     for (folder, name) in paths.iter().filter_map(|p| guarded(p, home)).filter(|(f, _)| seen.insert(f.clone())) {
         let unanswered = || format!("The Mac is still asking whether Heron may open {name}, and nobody has answered there. Nothing was done. Tell the user to click Allow on the Mac's screen and then tell you to go on.");
-        // One question at a time: the first look waits until it is answered.
-        if !waiting().lock().unwrap_or_else(|e| e.into_inner()).insert(folder.clone()) {
-            return Err(unanswered());
-        }
-        let (look, at) = (look.clone(), folder.clone());
-        // A thread of its own: it stays for as long as the question is on the screen.
-        let (done, mut answer) = tokio::sync::oneshot::channel();
-        std::thread::spawn(move || {
-            let result = look(&at);
-            waiting().lock().unwrap_or_else(|e| e.into_inner()).remove(&at);
-            let _ = done.send(result);
-        });
-        let result = match tokio::time::timeout(quiet, &mut answer).await {
-            Ok(result) => result,
-            Err(_) => {
-                tell(Some(&format!("Your Mac is asking whether Heron may open {name}. Click Allow on the Mac's screen and I'll go on.")));
-                let result = tokio::time::timeout(wait, &mut answer).await;
-                tell(None);
-                result.map_err(|_| unanswered())?
+        // One question at a time: the first look stays until it is answered, and the others share it.
+        let mut answer = {
+            let mut looks = waiting().lock().unwrap_or_else(|e| e.into_inner());
+            match looks.get(&folder) {
+                Some(there) if there.unanswered => return Err(unanswered()),
+                Some(there) => there.answer.clone(),
+                None => {
+                    let (done, answer) = tokio::sync::watch::channel(None);
+                    looks.insert(folder.clone(), Look { answer: answer.clone(), unanswered: false });
+                    let (look, at) = (look.clone(), folder.clone());
+                    // A thread of its own: it stays for as long as the question is on the screen.
+                    std::thread::spawn(move || {
+                        let refused = matches!(look(&at), Err(e) if e.kind() == io::ErrorKind::PermissionDenied);
+                        waiting().lock().unwrap_or_else(|e| e.into_inner()).remove(&at);
+                        let _ = done.send(Some(refused));
+                    });
+                    answer
+                }
             }
         };
-        if matches!(result, Ok(Err(e)) if e.kind() == io::ErrorKind::PermissionDenied) {
+        // A look that ended without an answer refused nothing: the tool finds out for itself.
+        let mut refused = async || answer.wait_for(Option::is_some).await.is_ok_and(|a| *a == Some(true));
+        let refused = match tokio::time::timeout(quiet, refused()).await {
+            Ok(refused) => refused,
+            Err(_) => {
+                tell(Some(&format!("Your Mac is asking whether Heron may open {name}. Click Allow on the Mac's screen and I'll go on.")));
+                let answered = tokio::time::timeout(wait, refused()).await;
+                tell(None);
+                match answered {
+                    Ok(refused) => refused,
+                    Err(_) => {
+                        if let Some(there) = waiting().lock().unwrap_or_else(|e| e.into_inner()).get_mut(&folder) {
+                            there.unanswered = true;
+                        }
+                        return Err(unanswered());
+                    }
+                }
+            }
+        };
+        if refused {
             return Err(format!(
                 "macOS does not let Heron open {name}: someone said no to it on the Mac before. This is the Mac's own setting, not a rule of Heron's, and the Mac does not ask twice. \
                  Tell the user to open System Settings on the Mac, then Privacy & Security, Files and Folders, and switch it on under Heron."
@@ -136,6 +162,21 @@ mod tests {
         open_with(&at("/Volumes/Slow1/x"), Path::new(HOME), slow, Duration::from_millis(10), WAIT, |t| said.push(t.map(String::from))).await.unwrap();
         assert!(said[0].as_ref().unwrap().contains("Your Mac is asking whether Heron may open the disk Slow1"), "{said:?}");
         assert_eq!((said.len(), said[1].clone()), (2, None));
+    }
+
+    #[tokio::test]
+    async fn two_reads_at_once_share_the_one_look() {
+        let looks = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let count = looks.clone();
+        let slow = move |_: &Path| {
+            count.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            std::thread::sleep(Duration::from_millis(150));
+            Ok(())
+        };
+        let read = |p: &'static str| { let slow = slow.clone(); async move { open_with(&at(p), Path::new(HOME), slow, WAIT, WAIT, |_| {}).await } };
+        let (a, b) = tokio::join!(read("/Volumes/Pair/x"), read("/Volumes/Pair/y"));
+        assert_eq!((a, b), (Ok(()), Ok(())));
+        assert_eq!(looks.load(std::sync::atomic::Ordering::SeqCst), 1);
     }
 
     #[tokio::test]
