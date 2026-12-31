@@ -287,7 +287,8 @@ final class PagesTests: XCTestCase {
             await until("nothing waits") { again.edits.isEmpty }
             let kept = await link.reading.content
             XCTAssertEqual(kept, forgets ? "- [ ] Tram" : "- [x] Tram")
-            XCTAssertFalse(FileManager.default.fileExists(atPath: file.path), "saved, so nothing is kept")
+            // The file goes just after the last edit is let go.
+            await until("saved, so nothing is kept") { !FileManager.default.fileExists(atPath: file.path) }
         }
     }
 
