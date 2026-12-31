@@ -13,7 +13,7 @@ public enum GlanceLook {
     public static let accent = Color(hex: 0x4FA3FF)
     public static let onAccent = Color(hex: 0x071A33)
     public static let deep = Color(hex: 0x0B1830)
-    public static let app = Bundle.main.object(forInfoDictionaryKey: "CFBundleDisplayName") as? String ?? "Heron Pro"
+    public static let app = Bundle.main.object(forInfoDictionaryKey: "CFBundleDisplayName") as? String ?? "Heron"
 }
 
 /// The heron in one colour, for places that have no more.

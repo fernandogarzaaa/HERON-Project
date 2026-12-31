@@ -149,7 +149,7 @@ struct PhoneFeatureTour {
         case .cost:
             return Step(title: "Choose AI and track costs", symbol: "chart.bar", status: mac,
                         benefit: "Compare models and see estimated spending before assigning more work.",
-                        data: "AI runs on your own provider account. Heron Pro includes no AI credits. Estimates can miss calls with no known price.",
+                        data: "AI runs on your own provider account. Heron Companion includes no AI credits. Estimates can miss calls with no known price.",
                         choice: "Set the main model, accounts and limits on your Mac. On iPhone, use Models to switch other bots between configured models and Usage to review estimates.",
                         destinations: active ? [.models, .usage] : [])
         case .appearance:

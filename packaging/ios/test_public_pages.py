@@ -25,7 +25,7 @@ def published_files():
     settings = json.loads(subprocess.check_output([
         "ruby", "-rjson", "-ryaml", "-e", "puts JSON.generate(YAML.safe_load(STDIN.read))"
     ], input=(DOCS / "_config.yml").read_bytes()))
-    if settings.get("include") or (DOCS / ".nojekyll").exists():
+    if settings.get("include") != [".well-known"] or (DOCS / ".nojekyll").exists():
         raise ValueError("Review the Pages build before adding publication overrides")
     patterns = settings["exclude"]
     for path in DOCS.rglob("*"):
@@ -36,6 +36,19 @@ def published_files():
             raise ValueError("The site should contain only local files")
         if path.is_file() and rel.name != "_config.yml":
             yield rel.as_posix()
+
+
+PUBLISHED = {
+    # The home page and its pictures.
+    "index.html", "site/asks-first.png", "site/today.png",
+    # What the iPhone app and the App Store link to.
+    "privacy.html", "support.html",
+    # The agent check on the home page, what other agents read, and the two made-up sites it is tried on.
+    ".well-known/agent-card.json", "agent-manifest.json", "agent_sigil.network.json", "links.json",
+    "app.js", "inspector.js", "site-actions.js", "runtime/runtime.js", "bridge/action-bridge.html",
+    "demo/harbor-transit/agent-manifest.json", "demo/harbor-transit/harbor_transit.network.json", "demo/harbor-transit/index.html",
+    "demo/shady-deals/agent-manifest.json", "demo/shady-deals/shady_deals.network.json", "demo/shady-deals/index.html",
+}
 
 
 class Page(HTMLParser):
@@ -84,7 +97,7 @@ class Page(HTMLParser):
 class PublicSite(unittest.TestCase):
     def test_preview(self):
         files = set(published_files())
-        self.assertEqual(files, {"index.html", "site/asks-first.png", "site/today.png"})
+        self.assertEqual(files, PUBLISHED)
         source = (DOCS / "index.html").read_text(encoding="utf-8")
         page = Page(source)
         self.assertTrue({"contact", "privacy", "terms", "free"} <= page.sections.keys())
@@ -92,10 +105,11 @@ class PublicSite(unittest.TestCase):
             body = " ".join(" ".join(page.sections[section]).split())
             for disclosure in disclosures:
                 self.assertIn(disclosure, body, f"Missing AI account or credits notice in {section}")
-        self.assertIsNone(re.search(r"(?:privacy|support)\.html", source, re.I))
         contact = re.compile(r"mailto:|[\w.+%-]+@[\w.-]+\.[a-z]{2,}", re.I)
-        if contact.search(unquote(html.unescape(source))) or contact.search("".join(page.text)):
-            self.fail("Review public contact details")
+        for name in sorted(files):
+            if not name.endswith(".png"):
+                shown = unquote(html.unescape((DOCS / name).read_text(encoding="utf-8")))
+                self.assertIsNone(contact.search(shown), f"Review public contact details in {name}")
         for link in page.links:
             if link.scheme == "data":
                 self.assertTrue(link.path.startswith("image/svg+xml,"))
@@ -110,7 +124,7 @@ class PublicSite(unittest.TestCase):
                 continue
             self.assertFalse(link.netloc or link.scheme)
             if link.path:
-                self.assertIn(link.path, files)
+                self.assertIn(link.path.removeprefix("./"), files)
             if link.fragment:
                 self.assertIn(link.fragment, page.ids)
 
@@ -122,13 +136,14 @@ class PublicSite(unittest.TestCase):
         ), "The preview site does not replace the approved iPhone pages")
 
     def test_phone_destinations(self):
-        page = Page((DOCS / "index.html").read_text(encoding="utf-8"))
         swift = ROOT / "ios/HeronPhone/Sources/HeronPhone/Views/Look.swift"
         links = dict(re.findall(r'static let (privacy|help) = URL\(string: "([^"]+)"\)',
                                 swift.read_text(encoding="utf-8")))
-        for name, section in {"privacy": "privacy", "help": "contact"}.items():
-            self.assertEqual(links[name], f"https://fernandogarzaaa.github.io/HERON-Project/#{section}")
-            self.assertIn(section, page.ids)
+        files = set(published_files())
+        for name, page in {"privacy": "privacy.html", "help": "support.html"}.items():
+            self.assertEqual(links[name], f"https://fernandogarzaaa.github.io/HERON-Project/{page}")
+            self.assertIn(page, files)
+            self.assertIn("for iPhone", (DOCS / page).read_text(encoding="utf-8"))
 
 
 if __name__ == "__main__":

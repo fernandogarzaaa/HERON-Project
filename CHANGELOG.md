@@ -399,7 +399,7 @@ AI use runs on your own provider account. No credits are included.
 - The Mac installer asks you to quit an open copy. It checks the new app's developer signature and Apple notarization before replacing the old app.
 - A second Mac copy using its own `HERON_HOME` keeps separate preferences and leaves the regular copy running. Only the regular copy can change the login item.
 - The legacy Slint window, `heron-desktop`, is gone. You can still use the command-line tool, background service, native Mac app, and iPhone companion.
-- See the [Heron Pro License](LICENSE) for the terms that apply starting with 0.4.2, the [previous license](LICENSE-APACHE) for earlier versions and the [third-party notices](THIRD_PARTY_NOTICES.md).
+- See the [Heron Companion License](LICENSE) for the terms that apply starting with 0.4.2, the [previous license](LICENSE-APACHE) for earlier versions and the [third-party notices](THIRD_PARTY_NOTICES.md).
 
 ## 0.4.1 — 2026-12-18
 

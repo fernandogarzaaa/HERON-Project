@@ -205,7 +205,7 @@ be allowed from a card; tapping one that needs you opens the question.
   not what starts at the Mac later. iOS ends a card after eight hours.
 - With the app closed, the computer keeps it up to date through the same relay as notifications, sealed with a key made
   for that one card. This needs notifications to be on. Without news for an hour, or ten minutes when the computer can't
-  send any, the card says "Open Heron Pro for the latest".
+  send any, the card says "Open Heron for the latest".
 - It names nobody unless you turn on "Show names and titles" in Settings. Then it shows the agent's name and the
   conversation's title. What Heron asks, commands and file names are never on it.
 - Swipe it away and it stays away until new work starts. "Show work that is going on" turns it off.

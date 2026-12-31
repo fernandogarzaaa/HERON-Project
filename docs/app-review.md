@@ -31,7 +31,7 @@ AI use runs on your own provider account. No credits are included.
 
 ## Notes for the reviewer
 
-> Heron Pro is a companion to the Heron assistant that runs on the user's own Mac. Both are free, and nothing is sold
+> Heron Companion goes with the Heron assistant that runs on the user's own Mac. Both are free, and nothing is sold
 > in the app or outside it. There is no account and no sign-in.
 >
 > AI use runs on the user's own account with an AI provider, connected in Heron on the Mac, or on a model on the Mac.

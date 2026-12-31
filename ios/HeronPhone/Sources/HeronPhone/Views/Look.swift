@@ -40,14 +40,14 @@ extension Color {
 
 /// The app's name as the owner sees it. It is set once, in Signing.xcconfig.
 enum AppName {
-    static let text = Bundle.main.object(forInfoDictionaryKey: "CFBundleDisplayName") as? String ?? "Heron Pro"
+    static let text = Bundle.main.object(forInfoDictionaryKey: "CFBundleDisplayName") as? String ?? "Heron"
 }
 
 /// The pages Apple wants within reach in the app.
 #if !HERON_SHARE_EXTENSION
 enum Web {
-    static let privacy = URL(string: "https://fernandogarzaaa.github.io/HERON-Project/#privacy")!
-    static let help = URL(string: "https://fernandogarzaaa.github.io/HERON-Project/#contact")!
+    static let privacy = URL(string: "https://fernandogarzaaa.github.io/HERON-Project/privacy.html")!
+    static let help = URL(string: "https://fernandogarzaaa.github.io/HERON-Project/support.html")!
 }
 
 /// An agent's face, as a still picture.

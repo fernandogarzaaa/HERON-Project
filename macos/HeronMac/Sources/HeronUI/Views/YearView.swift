@@ -130,7 +130,7 @@ struct YearView: View {
             Spacer()
             if let picture {
                 Button("Save…") { save(picture) }.buttonStyle(HButtonStyle(.secondary))
-                ShareLink(item: picture, preview: SharePreview("My year with Heron Pro", image: picture.preview)) { Text("Share…") }
+                ShareLink(item: picture, preview: SharePreview("My year with Heron Companion", image: picture.preview)) { Text("Share…") }
                     .buttonStyle(HButtonStyle(.secondary))
             }
             Button("Done") { dismiss() }.buttonStyle(HButtonStyle(.primary)).keyboardShortcut(.cancelAction)
@@ -155,7 +155,7 @@ struct YearView: View {
     private func save(_ picture: YearPicture) {
         let panel = NSSavePanel()
         panel.allowedContentTypes = [.png]
-        panel.nameFieldStringValue = "My year with Heron Pro.png"
+        panel.nameFieldStringValue = "My year with Heron Companion.png"
         guard panel.runModal() == .OK, let url = panel.url else { return }
         do {
             try picture.png.write(to: url)
@@ -180,7 +180,7 @@ struct YearPicture: Transferable {
     var preview: Image { Image(nsImage: NSImage(data: png) ?? NSImage()) }
 
     static var transferRepresentation: some TransferRepresentation {
-        DataRepresentation(exportedContentType: .png) { $0.png }.suggestedFileName("My year with Heron Pro.png")
+        DataRepresentation(exportedContentType: .png) { $0.png }.suggestedFileName("My year with Heron Companion.png")
     }
 }
 
@@ -217,7 +217,7 @@ struct YearPoster: View {
                 }
             }
             VStack(alignment: .leading, spacing: 0) {
-                Text(verbatim: "My \(year.year) with Heron Pro").font(.system(size: 22, weight: .semibold, design: .serif))
+                Text(verbatim: "My \(year.year) with Heron Companion").font(.system(size: 22, weight: .semibold, design: .serif))
                 Text(year.jobs.formatted()).font(.system(size: 112, weight: .semibold, design: .serif)).minimumScaleFactor(0.5).lineLimit(1)
                 Text(year.jobs == 1 ? "job finished" : "jobs finished").font(.system(size: 22, weight: .medium))
                 if let since = RecapWords.countingSince(year) {
