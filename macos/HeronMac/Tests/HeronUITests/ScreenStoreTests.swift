@@ -1471,6 +1471,30 @@ final class ScreenStoreTests: XCTestCase {
         XCTAssertFalse(store.noticeUpdated)
     }
 
+    func testAnUpdatedNoticeIsAcceptedOnlyAfterItWasShown() async throws {
+        let client = try await makeClient(accepted: false)
+        let model = AppModel(client: client, now: { self.now })
+        await model.firstRun.load()
+        model.firstRun.accepted = true
+        client.simulateRiskNoticeChange()
+        await model.acceptUpdatedRiskNotice()
+        let refused = try await client.state().riskNoticeAccepted
+        XCTAssertFalse(refused, "version 4 was not on screen")
+        XCTAssertFalse(model.firstRun.accepted)
+        XCTAssertTrue(model.firstRun.noticeUpdated)
+        XCTAssertEqual(model.firstRun.notice?.version, 4)
+
+        model.firstRun.accepted = true
+        client.simulateRiskNoticeChange()
+        await model.firstRun.load()
+        XCTAssertFalse(model.firstRun.accepted, "the tick was for version 4")
+        XCTAssertEqual(model.firstRun.notice?.version, 5)
+        model.firstRun.accepted = true
+        await model.acceptUpdatedRiskNotice()
+        let accepted = try await client.state().riskNoticeAccepted
+        XCTAssertTrue(accepted)
+    }
+
     func testFirstRunModelStepAndFinish() async throws {
         let client = try await makeClient(accepted: false)
         let store = FirstRunStore(client: client)

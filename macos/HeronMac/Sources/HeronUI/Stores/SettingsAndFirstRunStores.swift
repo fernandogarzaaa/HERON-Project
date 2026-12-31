@@ -1600,6 +1600,10 @@ public final class FirstRunStore {
             async let n = client.riskNotice()
             async let s = client.state()
             let (notice, state) = try await (n, s)
+            if let shown = self.notice, shown.version != notice.version {
+                noticeUpdated = true
+                accepted = false
+            }
             self.notice = notice
             sandboxOn = state.sandboxOn
             loadState = .loaded

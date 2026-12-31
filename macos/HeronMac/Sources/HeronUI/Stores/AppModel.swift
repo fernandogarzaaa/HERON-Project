@@ -1502,7 +1502,6 @@ public final class AppModel {
 
     /// Accept from the sheet shown after an update raised the register's version.
     public func acceptUpdatedRiskNotice() async {
-        await firstRun.load()
         await firstRun.accept()
         if firstRun.noticeUpdated == false && firstRun.step == .model {
             showsRiskNoticeSheet = false
