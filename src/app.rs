@@ -979,11 +979,15 @@ impl App {
     /// A computer that is not a Mac records that no snapshot was taken and the run continues.
     /// One taken in the last few minutes covers this run too, and one that takes long is not waited for.
     pub async fn snapshot_run(&self, run_id: &str) {
-        if !self.cfg().agent.run_snapshots || !crate::snapshot::due(std::time::Instant::now()) {
+        let now = std::time::Instant::now();
+        if !self.cfg().agent.run_snapshots || !crate::snapshot::due(now) {
             return;
         }
         let run = run_id.to_string();
-        let taking = tokio::task::spawn_blocking(move || crate::snapshot::take(&run, &crate::snapshot::run_tmutil));
+        let taking = tokio::task::spawn_blocking(move || {
+            // Told here and not below, so that one which is only slow still counts once it is there.
+            crate::snapshot::take(&run, &crate::snapshot::run_tmutil).inspect_err(|_| crate::snapshot::failed(now))
+        });
         let taken = match tokio::time::timeout(crate::snapshot::PATIENCE, taking).await {
             Ok(done) => done.unwrap_or_else(|_| Err(anyhow::anyhow!("the snapshot stopped"))),
             Err(_) => Err(anyhow::anyhow!("tmutil did not answer in time")),
