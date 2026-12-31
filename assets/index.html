@@ -2176,7 +2176,7 @@ function grow() { input.style.height = 'auto'; input.style.height = Math.min(inp
 $('#send').onsubmit = e => { e.preventDefault(); if (openingChat || preparingChat || readOnly) return; if (busy) return stop(); const t = input.value.trim(); if (!sharesReady() || (!t && !shares.length)) return; input.value = ''; grow(); send(t, takeShares()); };
 input.addEventListener('keydown', e => { if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) { e.preventDefault(); if (busy && team && (input.value.trim() || shares.length || shareBatch.reading)) tellTeam(); else if (busy && !team) add('now'); else if (!busy) $('#send').requestSubmit(); } });
 input.addEventListener('input', () => { grow(); offerAdd(); });
-document.addEventListener('keydown', e => { if ($('#feature-tour').open) return; if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'n' && !e.shiftKey) { e.preventDefault(); startNew(); } if (e.key === 'Escape') { if (document.body.classList.contains('nav-open')) document.body.classList.remove('nav-open'); else if (busy) stop(); } });
+document.addEventListener('keydown', e => { if ($('#feature-tour').open || $('#sheet').open || e.defaultPrevented) return; if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'n' && !e.shiftKey) { e.preventDefault(); startNew(); } if (e.key === 'Escape') { if (document.body.classList.contains('nav-open')) document.body.classList.remove('nav-open'); else if (busy) stop(); } });
 $('#new').onclick = startNew;
 $('#menu').onclick = () => document.body.classList.toggle('nav-open');
 new MutationObserver(() => $('#menu').setAttribute('aria-expanded', document.body.classList.contains('nav-open'))).observe(document.body, { attributes: true, attributeFilter: ['class'] });

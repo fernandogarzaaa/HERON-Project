@@ -3659,3 +3659,20 @@ test('a job keeps showing what it may do until a change to that is saved', async
   assert.match(row().textContent, /Read only/);
   assert.match(row().textContent, /Saved/);
 });
+
+test('Escape closes a dialog without stopping the reply behind it', async () => {
+  const { get, press, sent } = await openApp({
+    'GET /sessions': chatList, 'GET /sessions/A': { ...transcript('First'), busy: true }, 'GET /approvals/live': [], 'POST /cancel': {},
+    'GET /events': { ok: true, body: { getReader: () => ({ read: () => new Promise(() => {}) }) } },
+  });
+  await get('sessions').button('Chat A').onclick();
+  await settle();
+  get('sheet').open = true;
+  press('Escape');
+  await settle();
+  assert.equal(sent('POST /cancel').length, 0);
+  get('sheet').open = false;
+  press('Escape');
+  await settle();
+  assert.equal(sent('POST /cancel').length, 1);
+});
