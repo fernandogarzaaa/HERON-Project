@@ -3750,7 +3750,7 @@ pub(crate) mod tests {
         std::fs::create_dir_all(&agent.cfg.home).unwrap();
         let mut s = Session::create(&agent.store, "").unwrap();
         drop(crate::my_files::index::Index::open(&agent.cfg.home).unwrap());
-        crate::test_isolation::open_connection(&agent.cfg.home.join("files-index.db")).unwrap()
+        crate::test_isolation::open_connection(agent.cfg.home.join("files-index.db")).unwrap()
             .execute("INSERT INTO shown(session, mark, path, folder, name, number, place, heading, quote, ts) VALUES (?, 1, '/a', '/', 'a', 1, '', '', 'x', 0)", [&s.id]).unwrap();
         let (sink, events) = recording_sink();
         assert!(agent.run_turn(&mut s, "How do I reset it?", &sink).await.is_err());
