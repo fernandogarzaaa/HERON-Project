@@ -9,13 +9,15 @@ struct PointView: View {
     let agent: String
     /// The computer has it.
     let sent: () -> Void
-    @State private var things: [SharedThing] = []
-    @State private var reading = false
+    @State private var picture = PointPicture()
     @State private var note = ""
-    @State private var problem: String?
     @State private var picked: PhotosPickerItem?
     @FocusState private var typing: Bool
     @Environment(\.dismiss) private var dismiss
+
+    private var things: [SharedThing] { picture.things }
+    private var reading: Bool { picture.reading }
+    private var problem: String? { picture.problem }
 
     var body: some View {
         NavigationStack {
@@ -30,7 +32,7 @@ struct PointView: View {
                 ToolbarItem(placement: .cancellationAction) { if !showsCamera { Button("Cancel") { dismiss() } } }
                 // The owner picks one picture. The app sees no others, and needs no permission for it.
                 ToolbarItem(placement: .primaryAction) {
-                    PhotosPicker(selection: $picked, matching: .images) { Image(systemName: "photo.on.rectangle") }.accessibilityLabel("Choose a photo")
+                    PhotosPicker(selection: $picked, matching: .images) { Image(systemName: "photo.on.rectangle") }.accessibilityLabel("Choose a photo").disabled(model.sending != nil)
                 }
             }
         }
@@ -38,14 +40,7 @@ struct PointView: View {
         .onChange(of: picked) { _, item in
             guard let item else { return }
             picked = nil
-            reading = true
-            Task {
-                guard let data = try? await item.loadTransferable(type: Data.self) else {
-                    (reading, problem) = (false, "This photo could not be opened. Try another one.")
-                    return
-                }
-                await take(data)
-            }
+            Task { await picture.take(failed: "This photo could not be opened. Try another one.") { try? await item.loadTransferable(type: Data.self) } }
         }
     }
 
@@ -63,32 +58,13 @@ struct PointView: View {
         } else {
             Camera { image in
                 guard let image else { return dismiss() }
-                reading = true
-                Task {
-                    guard let data = image.jpegData(compressionQuality: 0.95) else {
-                        (reading, problem) = (false, "The picture could not be read. Try again.")
-                        return
-                    }
-                    await take(data)
-                }
+                Task { await picture.take(failed: "The picture could not be read. Try again.") { image.jpegData(compressionQuality: 0.95) } }
             }
             .ignoresSafeArea(edges: .bottom)
             .overlay(alignment: .top) {
                 if let problem { Text(problem).font(.subheadline).padding(14).background(Look.window, in: .rect(cornerRadius: 14)).padding(14) }
             }
         }
-    }
-
-    private func take(_ data: Data) async {
-        defer { reading = false }
-        do {
-            things = try await Task.detached {
-                let picture = try ShareReader.picture(data, name: "Photo")
-                // Some models can't see, and small print is read better from words.
-                return [picture] + [ShareReader.words(in: picture)].compactMap { $0 }
-            }.value
-            problem = nil
-        } catch { problem = PhoneModel.describe(error) }
     }
 
     // MARK: The question
@@ -100,6 +76,8 @@ struct PointView: View {
                     Image(uiImage: image).resizable().scaledToFit().frame(maxWidth: .infinity, maxHeight: 280)
                         .clipShape(.rect(cornerRadius: 18)).accessibilityLabel("The picture")
                 }
+                if reading { ProgressView("Reading the picture").frame(maxWidth: .infinity) }
+                if let problem { Text(problem).font(.subheadline).foregroundStyle(Look.danger) }
                 AwayNote(model: model)
                 Button("Explain it") { ask("Explain this to me in plain words. Tell me what matters and whether I have to do something, and by when.") }.buttonStyle(WideButton()).disabled(isAway)
                 Button("Deal with it") { ask("Take care of this for me. Tell me first what it is and what you will do, and ask me before you pay, send or sign anything.") }.buttonStyle(WideButton(quiet: true)).disabled(isAway)
@@ -115,7 +93,7 @@ struct PointView: View {
                     .disabled(empty || isAway).accessibilityLabel("Send")
                 }
                 if model.sending != nil { ProgressView("Sending").frame(maxWidth: .infinity) }
-                Button("Take another picture") { things = [] }.fontWeight(.semibold).frame(maxWidth: .infinity, minHeight: 44)
+                Button("Take another picture") { picture.clear() }.fontWeight(.semibold).frame(maxWidth: .infinity, minHeight: 44)
             }
             .disabled(model.sending != nil)
             .padding(20)
@@ -123,12 +101,13 @@ struct PointView: View {
         .scrollDismissesKeyboard(.interactively)
     }
 
-    private var isAway: Bool { model.status != .awake }
+    /// Nothing goes out now: the computer doesn't answer, or another picture is on its way in.
+    private var isAway: Bool { model.status != .awake || reading }
     private var empty: Bool { note.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
 
     private func ask(_ words: String) {
         typing = false
-        guard model.status == .awake else { return }
+        guard !isAway else { return }
         Task { if await model.give(words, with: things, to: agent) { sent() } }
     }
 
