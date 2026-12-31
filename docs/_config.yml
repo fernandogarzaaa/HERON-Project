@@ -11,5 +11,5 @@ exclude:
   - reviews
   - screenshots
   - spikes
-  - privacy.html
-  - support.html
+include:
+  - ".well-known"

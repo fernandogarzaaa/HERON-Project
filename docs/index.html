@@ -43,6 +43,24 @@ nav .name{font:600 22px var(--serif);margin-right:auto}
 .date{color:var(--soft);font-size:15px;margin-top:8px}
 footer{background:var(--deep);color:#fff;padding-block:36px}footer a{color:#fff;display:inline-flex;align-items:center;min-height:44px}footer div{display:flex;flex-wrap:wrap;gap:0 26px}footer p{margin:10px 0 0;font-size:15px;color:#d6e2ec}
 @media(max-width:820px){.does,.need{grid-template-columns:repeat(2,minmax(0,1fr))}.flow{grid-template-columns:minmax(0,1fr)}.two,.doc .in{grid-template-columns:minmax(0,1fr)}.two img{justify-self:start}}
+
+#sigil{--accent:#27587e;--border:#8886;--fail:#c0392b;--warn:#b7791f;--pass:#1e7d32}
+#sigil .row{display:flex;gap:8px;flex-wrap:wrap;margin:10px 0}
+#sigil input,#sigil textarea{width:100%;padding:10px;border:1px solid var(--border);border-radius:8px;background:transparent;color:inherit;font:inherit}
+#sigil .row input{flex:1;width:auto;min-width:220px}
+#sigil label{display:block;margin:10px 0}
+#sigil button{padding:10px 16px;border-radius:8px;border:1px solid var(--accent);background:var(--accent);color:#fff;cursor:pointer;font-weight:600;font:inherit}
+#sigil button[disabled]{opacity:.45;cursor:not-allowed}
+#sigil .hint{color:var(--soft);font-size:.92rem}
+#sigil .score{font-size:2rem;font-weight:800}
+#sigil .finding{border-left:4px solid var(--border);padding:6px 12px;margin:8px 0}
+#sigil .finding.fail{border-color:var(--fail)}#sigil .finding.warn{border-color:var(--warn)}#sigil .finding.pass{border-color:var(--pass)}
+#sigil .finding code{opacity:.75;word-break:break-all}
+#sigil .msg{padding:10px 14px;border-radius:12px;margin:8px 0;white-space:pre-wrap}
+#sigil .msg.user{background:#27587e22;margin-left:15%}#sigil .msg.agent{background:#8882;margin-right:15%}
+#sigil dialog{border-radius:14px;max-width:480px;color:var(--ink);background:var(--bg)}
+#sigil code{word-break:break-all}
+#sigil h3{margin-top:26px}
 @media(max-width:560px){.does,.need{grid-template-columns:minmax(0,1fr);gap:22px}.hero{min-height:840px}.hero svg{left:auto;right:-190px;width:calc(100% + 190px)}.hero p{font-size:17px}nav .name{flex-basis:100%}}
 </style></head><body>
 <header class="hero">
@@ -62,7 +80,7 @@ footer{background:var(--deep);color:#fff;padding-block:36px}footer a{color:#fff;
 <g fill="none" stroke="var(--pale)" stroke-linecap="round"><path stroke-width="1.6" d="M-16-66C-16-57-13-50-8-44M-12-62C-11-55-8-50-3-46"/><path stroke-width="8.5" d="M-9-72C-27-80-30-93-17-102-5-110-8-124-21-127"/></g>
 <path d="M-28-131.5C-24-137-13-136-9-129-12-122-24-121-29-125Z" fill="var(--pale)"/><path d="M-27-132C-20-138-8-135 14-123 2-126-8-127-18-129Z" fill="var(--dark)"/><path d="M-28-131-64-122.5-28-124.5Z" fill="#d98a5b"/><circle cx="-23" cy="-128.5" r="1.7" fill="var(--dark)"/></g>
 <g fill="none" stroke="var(--reed)" stroke-width="2.4" stroke-linecap="round"><path d="M812 222Q812 193 807 164"/><path d="M821 222Q821 174.5 828 127"/><path d="M828 127v14" stroke-width="6"/><path d="M830 222Q830 179 825 136"/><path d="M839 222Q839 183.5 846 145"/><path d="M846 145v14" stroke-width="6"/><path d="M848 222Q848 188 843 154"/><path d="M857 222Q857 192.5 864 163"/><path d="M864 163v14" stroke-width="6"/><path d="M866 222Q866 174 861 126"/><path d="M875 222Q875 178.5 882 135"/><path d="M882 135v14" stroke-width="6"/><path d="M884 222Q884 183 879 144"/><path d="M20 222Q20 193 15 164"/><path d="M29 222Q29 174.5 36 127"/><path d="M36 127v14" stroke-width="6"/><path d="M38 222Q38 179 33 136"/><path d="M47 222Q47 183.5 54 145"/><path d="M54 145v14" stroke-width="6"/><path d="M56 222Q56 188 51 154"/><path d="M65 222Q65 192.5 72 163"/><path d="M72 163v14" stroke-width="6"/><path d="M560 222Q560 207.5 555 193"/><path d="M569 222Q569 198.25 576 174.5"/><path d="M576 174.5v14" stroke-width="6"/><path d="M578 222Q578 200.5 573 179"/></g></svg>
-<div class="in"><nav aria-label="Main"><a class="name" href="#top">Heron Pro</a><a href="#free">Free</a><a href="#privacy">Privacy</a><a href="#contact">Contact</a></nav>
+<div class="in"><nav aria-label="Main"><a class="name" href="#top">Heron Pro</a><a href="#free">Free</a><a href="#sigil">Agent Sigil</a><a href="#privacy">Privacy</a><a href="#contact">Contact</a></nav>
 <h1 id="top">Give your Mac work to do</h1>
 <p>Heron Pro is an assistant that lives on your own computer. It writes, looks things up, works on files and keeps your day in order. It asks before it changes anything, unless you tell it not to.</p>
 <a class="btn" href="#free">Free to use</a></div></header>
@@ -79,29 +97,99 @@ footer{background:var(--deep);color:#fff;padding-block:36px}footer a{color:#fff;
 <section class="ask"><div class="in two"><div><h2>It asks first</h2><p>Heron shows exactly what it wants to do, and you decide how long your yes lasts. You can undo file changes. A log on your Mac keeps every action.</p><p>You choose how much freedom it gets, from only reading to working on its own.</p></div>
 <img src="site/asks-first.png" width="520" height="363" alt="Heron asks: Create a file in your working folder? The buttons are Don’t allow and Allow."></div></section>
 <section><div class="in"><h2>Where your things are</h2><div class="flow">
-<div class="mac"><h3>Stays on your Mac</h3><ul><li>Conversations, memory and tasks</li><li>The log of everything Heron did</li><li>Your keys, in the Keychain, and your saved logins, encrypted</li></ul></div>
+<div class="mac"><h3>Stays on your Mac</h3><ul><li>Conversations, memory and tasks</li><li>The log of everything Heron did</li><li>Your passwords and keys, in the Keychain</li></ul></div>
 <div class="out"><h3>Leaves when it is needed</h3><ul><li>To the AI you chose: your message and what it needs for the answer</li><li>To apps you connected: your requests to them</li></ul></div></div></div></section>
 <section class="price" id="free"><div class="in two"><div><div class="big">Free</div><p>Nothing to buy, and no subscription.</p></div>
 <ul><li><b>A new version is being tested</b>It isn’t out yet. Earlier beta versions are on <a href="https://github.com/fernandogarzaaa/HERON-Project/releases">GitHub</a>.</li><li><b>An iPhone app is on its way</b>It will be free too, and it is still being tested.</li><li><b>AI use runs on your own account</b>Heron comes with no AI credits. You connect your own account or key from an AI provider, and its prices and limits apply. A model that runs on your Mac costs nothing.</li></ul></div></section>
 <section><div class="in"><h2>What you need</h2><div class="need">
 <div><h3>A Mac with macOS 14 or later</h3><p>With Apple silicon or an Intel processor.</p></div><div><h3>An AI model</h3><p>Your own account or key from a provider such as OpenAI, Anthropic or OpenRouter, or a local model through Ollama or LM Studio.</p></div><div><h3>An internet connection, for most things</h3><p>AI providers, web search and connected apps need one. A local model works without it.</p></div></div></div></section>
+
+<section id="sigil"><div class="in">
+<h2>Agent Sigil: check before Heron trusts</h2>
+<p style="margin-top:16px;max-width:46em">Heron asks first and keeps an audit log. Agent Sigil is the same trust model turned outward. Before Heron trusts another agent site, it inspects the site's published manifest and network definition, scores them with deterministic code, and pins the report only with your confirmation. Every finding names the field it came from. No model grades its own homework here.</p>
+<p class="hint">This section is Heron's entry in the Open Agentic Web Challenge. The agent network published at <a href="./agent_sigil.network.json">agent_sigil.network.json</a> runs in your browser, per <a href="./agent-manifest.json">agent-manifest.json</a>. Bring your own key for any OpenAI-compatible router, including Mozilla Otari. Your key goes only to the router you choose. Without a key, the deterministic inspector still works, and chat answers from the same grounded actions.</p>
+
+<h3 id="inspect-h">Inspect an agent site</h3>
+<form id="inspect-form">
+<label for="target">Agent site or peer-network URL</label>
+<div class="row">
+<input id="target" type="url" placeholder="https://peer.example/agents/transit" autocomplete="off">
+<button type="submit">Inspect</button>
+<button type="button" id="inspect-self">Inspect this site</button>
+</div>
+<div class="row">
+<button type="button" id="inspect-demo-good">Inspect demo partner (clean)</button>
+<button type="button" id="inspect-demo-bad">Inspect demo site (deliberately untrusted)</button>
+</div>
+<p class="hint">Your browser fetches only the origin you approve. Nothing is sent to a server of ours; there is no server.</p>
+</form>
+<details>
+<summary>No CORS on that site? Paste its JSON instead</summary>
+<label>agent-manifest.json <textarea id="paste-manifest" rows="5" spellcheck="false"></textarea></label>
+<label>network definition JSON <textarea id="paste-network" rows="5" spellcheck="false"></textarea></label>
+<button type="button" id="inspect-paste">Inspect pasted JSON</button>
+</details>
+<div id="report" aria-live="polite"></div>
+<div class="row">
+<button type="button" id="pin" disabled>Pin this report</button>
+<button type="button" id="export" disabled>Export report JSON</button>
+</div>
+<h3>Pinned trust registry (this browser)</h3>
+<ul id="pinned"></ul>
+<div class="row">
+<button type="button" id="export-registry">Export trust registry</button>
+<label>Import trust registry <input type="file" id="import-registry" accept="application/json,.json"></label>
+</div>
+<p class="hint">A registry bundle carries only targets, scores, fingerprints, and per-agent digests. Importing asks you to confirm first, and an older imported pin never replaces a newer one you already hold.</p>
+
+<h3 id="ask-h">Ask Agent Sigil</h3>
+<details id="settings">
+<summary>AI model settings</summary>
+<label>Router base URL <input id="router" value="https://api.otari.ai/api/v1"></label>
+<label>Model <input id="model" value="alibaba/qwen3.8-flash"></label>
+<label>API key (stored only in this browser) <input id="key" type="password" autocomplete="off" data-agent-check="key"></label>
+<div class="row"><button type="button" id="save-settings" data-agent-check="key-save">Save and start</button><button type="button" id="clear-settings">Delete stored key</button></div>
+</details>
+<div id="chat" aria-live="polite"></div>
+<form id="chat-form" class="row">
+<input id="chat-input" data-agent-check="input" placeholder="Inspect this site itself and explain the score." autocomplete="off">
+<button type="submit" data-agent-check="send">Send</button>
+</form>
+<p class="hint" id="trace"></p>
+
+<h3>What gets checked</h3>
+<ul>
+<li>Manifest names a front agent that actually exists in the network.</li>
+<li>Every agent is reachable; no duplicates, no dangling tool references.</li>
+<li>Router and peer URLs are HTTPS; referenced peers match the allowlist.</li>
+<li>Published instructions are scanned for override, credential-reveal, bypass, act-without-asking, and concealment patterns.</li>
+<li>No secret-shaped values ship inside the public network definition.</li>
+<li>The network definition is fingerprinted with SHA-256 so a pinned report detects silent changes.</li>
+</ul>
+<p>Other agent sites can call this network as <code>agent_sigil</code> from this origin. The inspector is a reusable, dependency-free component (<code>inspector.js</code>) that runs in any browser or Node.</p>
+<dialog id="confirm-dialog">
+<h3 id="confirm-title"></h3><p id="confirm-body"></p>
+<div class="row"><button id="confirm-yes">Confirm</button><button id="confirm-no">Cancel</button></div>
+</dialog>
+</div></section>
 <section class="doc" id="terms"><div class="in"><div><h2>Terms of use</h2><p class="date">December 25, 2026</p></div><div class="t">
 <h3>Who makes Heron Pro</h3><p>Heron Pro is made by Cookie Inan Lab, the business name of Fernando Garza, an individual in the Philippines (“we”).</p>
 <h3>What you may do</h3><p>Use it for private or paid work. Each version comes with its own license, which says what you may do with the app and its source code. What you make with Heron is yours.</p>
 <h3>AI and other services</h3><p>Heron works with services that you choose and connect. Their prices and terms are between you and them. AI usage runs on your own account with the provider, and no AI credits come with Heron. AI makes mistakes, so check what matters before you rely on it. The known risks are <a href="https://github.com/fernandogarzaaa/HERON-Project/blob/main/docs/ACCEPTED_RISKS.md">listed on GitHub</a>.</p>
 <h3>Using it responsibly</h3><p>Don’t use Heron to break the law, to harm or watch other people, to send spam, or to break the rules of the services you use it with.</p>
 <h3>If something goes wrong</h3><p>Heron is provided as it is. As far as the law allows, we are not liable for damage from using it. Keep backups of important files. Nothing here takes away rights that the law gives you as a consumer.</p></div></div></section>
-<section class="doc" id="privacy"><div class="in"><div><h2>Privacy policy</h2><p class="date">December 31, 2026</p></div><div class="t">
+<section class="doc" id="privacy"><div class="in"><div><h2>Privacy policy</h2><p class="date">December 25, 2026</p></div><div class="t">
 <h3>In short</h3><p>Heron runs on your own computer. It has no advertising and no analytics, and we can’t see your conversations or files.</p>
-<h3>What stays with you</h3><p>Your conversations, memory, tasks and activity log are stored on your Mac. Keys are kept in the Mac’s Keychain. Website logins that you save in Heron are encrypted in a file on your Mac, and the key to that file is in the Keychain.</p>
+<h3>What stays with you</h3><p>Your conversations, memory, tasks and activity log are stored on your Mac. Passwords and keys are kept in the Mac’s Keychain.</p>
 <h3>What goes to an AI provider</h3><p>Heron sends your messages, and the files, emails or calendar entries it needs for an answer, to the AI model you chose. That provider’s privacy policy then applies. With a model that runs on your Mac, this stays on your Mac.</p>
 <h3>What goes to other services</h3><p>Things you turn on send what they need. Web search sends the query. A connected email, calendar or other app gets your sign-in and requests. Telegram gets your messages and Heron’s replies.</p>
 <h3>Microphone, camera and screen</h3><p>macOS asks you before Heron can use the microphone, the camera, your calendar or the Mail app. Speech is turned into text on the Mac, and the sound is not saved. If you choose to teach Heron your own face or voice, that stays on your Mac and you can delete it. When you ask Heron to look at something, it asks you before it sends one camera picture to your AI provider.</p>
-<p>Heron does not record which apps you use, the words on your screen or what you type. Awareness notes the names and change times of files in Heron’s working folder and when you chat. These notes stay on your Mac, and you can turn Awareness off and clear them. If you let Heron suggest memories from activity, which is off until you turn it on, your AI provider gets file and folder names, the Git branch and earlier Awareness memories.</p>
+<p>Heron can notice what you are working on and offer help. This is off until you turn it on. You choose what it may notice: the app in front, the words in its window, or what you type, never in password fields. The words and your typing are never sent to an AI provider. App names, window titles and times are. The notes are encrypted, kept for 14 days, and you can erase them at any time.</p>
 <h3>Tracking and children</h3><p>We don’t track you, and we don’t sell or share your data for advertising. Heron is not meant for children under 13.</p>
-<h3>Your choices</h3><p>You can delete conversations, memory and connected accounts in Heron. Deleting the app and the folder .heron in your home folder removes the rest, except keys, which you can remove in Keychain Access. You can edit what you wrote in a GitHub issue, or ask us there to delete it.</p>
+<h3>Your choices</h3><p>You can delete conversations, memory and connected accounts in Heron. Deleting the app and the folder .heron in your home folder removes the rest, except saved keys, which you can remove in Keychain Access. You can edit what you wrote in a GitHub issue, or ask us there to delete it.</p>
 <h3>Changes</h3><p>We will post changes on this page with a new date.</p></div></div></section>
 <section class="doc" id="contact"><div class="in"><div><h2>Contact and help</h2></div><div class="t"><p><a href="https://github.com/fernandogarzaaa/HERON-Project/issues">Open an issue on GitHub</a> about privacy or a problem with the app. Issues are public, so leave out anything private. For a problem, say which version you have, what you did and what happened. Please don’t send passwords or keys.</p></div></div></section>
 </main>
 <footer><div class="in"><a href="#terms">Terms of use</a><a href="#privacy">Privacy policy</a><a href="#contact">Contact</a></div><p class="in">© 2026 Fernando Garza. Heron Pro is made by Cookie Inan Lab, the business name of Fernando Garza, Philippines.</p></footer>
+<script type="module" src="./app.js"></script>
 </body></html>

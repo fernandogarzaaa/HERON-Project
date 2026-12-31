@@ -2,8 +2,6 @@
 
 [![CI](https://github.com/fernandogarzaaa/HERON-Project/actions/workflows/ci.yml/badge.svg)](https://github.com/fernandogarzaaa/HERON-Project/actions/workflows/ci.yml)
 
-> **Research preview.** Heron v1 is a research preview for macOS. It has known security gaps that the owner reviewed and accepted, listed in plain language in [docs/ACCEPTED_RISKS.md](docs/ACCEPTED_RISKS.md). Read them before you install. On macOS, Heron shows the same list before your first conversation and runs nothing until you accept it.
-
 A personal AI agent that runs on your own Mac, with a full command-line interface. Written in Rust. macOS is the only qualified platform for the research preview. Windows and Linux builds still exist, but they are unqualified: the preview's security checks, risk notice and task tests cover macOS only.
 
 ![Heron asking permission before writing a file](docs/screenshots/mac-approval.png)
@@ -282,6 +280,8 @@ description: Write my weekly status update
 ```
 
 Only the name and description go in the prompt; the body is loaded when needed.
+
+> **Research preview.** Heron v1 is a research preview for macOS. It has known security gaps that the owner reviewed and accepted, listed in plain language in [docs/ACCEPTED_RISKS.md](docs/ACCEPTED_RISKS.md). Read them before you install. On macOS, Heron shows the same list before your first conversation and runs nothing until you accept it.
 
 ## Architecture
 
