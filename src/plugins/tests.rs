@@ -115,6 +115,8 @@ async fn herons_own_plugins_come_from_the_program_and_no_file_can_pass_for_one()
     assert!(!has(&home, "stranger"));
 }
 
+// Windows can neither save nor load a skill file yet.
+#[cfg(unix)]
 #[tokio::test]
 async fn a_skill_that_is_not_there_is_not_counted_as_used() {
     let dir = tempfile::tempdir().unwrap();

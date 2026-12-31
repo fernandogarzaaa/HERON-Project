@@ -385,7 +385,9 @@ fn owns_file(_cfg: &Config, _card: &SkillCard) -> Result<bool> {
 pub fn delete_skill(store: &Store, cfg: &Config, name: &str) -> Result<bool> {
     {
         let _lock = crate::skills::lock_skill_writes(&cfg.home)?;
-        if !crate::skills::remove(&cfg.skills_dir(), name)? {
+        let had_card = store.kv_read(&card_key(name))?.is_some();
+        // A card can stand alone: Windows keeps no file for it.
+        if !crate::skills::remove(&cfg.skills_dir(), name)? && !had_card {
             return Ok(false);
         }
         store.kv_delete(&card_key(name))?;

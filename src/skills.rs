@@ -394,7 +394,7 @@ pub(crate) fn put_skill_file(
         let _ = (dir, filename, expected_root, body);
         Err(std::io::Error::new(
             std::io::ErrorKind::Unsupported,
-            "skill writes need handle-relative opens, which are not available here yet",
+            "Windows skill writes are disabled until reparse-safe handle-relative opens are available",
         ))
     }
 }
