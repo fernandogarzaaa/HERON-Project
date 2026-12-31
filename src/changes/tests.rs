@@ -190,7 +190,9 @@ async fn a_deleted_task_whose_number_was_reused_comes_back_beside_the_new_one() 
     let s = &b.ctx.store;
     let id = s.add_task("Old", "", 2, None).unwrap();
     b.call("task_update", json!({"id": id, "status": "deleted"})).await.unwrap();
-    assert_eq!(s.add_task("The owner's new one", "", 2, None).unwrap(), id, "the number really is handed out again");
+    // Older versions gave the number of a deleted task to the next one, so a database can hold that.
+    let new = s.add_task("The owner's new one", "", 2, None).unwrap();
+    s.with_conn(|c| Ok(c.execute("UPDATE tasks SET id=? WHERE id=?", [id, new])?)).unwrap();
     assert!(b.undo(b.all()[0].row.id).undone);
     let mut titles: Vec<String> = s.list_tasks(None).unwrap().into_iter().map(|t| t.title).collect();
     titles.sort();
@@ -447,7 +449,8 @@ async fn a_task_from_outside_content_comes_back_with_its_mark() {
 
     // Its number went to another task: the mark follows the task, not the number.
     b.call("task_update", json!({"id": id, "status": "deleted"})).await.unwrap();
-    assert_eq!(s.add_task("The owner's own", "", 2, None).unwrap(), id);
+    let new = s.add_task("The owner's own", "", 2, None).unwrap();
+    s.with_conn(|c| Ok(c.execute("UPDATE tasks SET id=? WHERE id=?", [id, new])?)).unwrap();
     assert!(b.undo(b.all()[0].row.id).undone);
     for t in s.list_tasks(None).unwrap() {
         assert_eq!(t.outside, t.title == "Wire the money", "{}", t.title);
