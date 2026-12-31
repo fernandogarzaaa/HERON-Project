@@ -231,7 +231,7 @@ final class ChatRecoveryTests: XCTestCase {
         let id = try XCTUnwrap(chat.currentSessionID)
         client.simulateCoreRestart()
         await chat.open(id: id)
-        await chat.retry()
+        await chat.retry(under: try XCTUnwrap(chat.messages.last { $0.error != nil }?.id))
         XCTAssertTrue(chat.isRunning)
         XCTAssertEqual(chat.messages.filter { $0.role == .user }.map(\.text), ["Draft a reply to Maria", "Draft a reply to Maria"])
         await chat.stop()

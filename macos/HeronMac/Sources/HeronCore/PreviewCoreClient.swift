@@ -83,6 +83,9 @@ public final class PreviewCoreClient: CoreClientProtocol, @unchecked Sendable {
     private var liveRequests: [String: ApprovalRequest] = [:]
     private var beforeSendReturns: (@Sendable (String) async -> Void)?
     private var beforeCancelReturns: (@Sendable () async -> Void)?
+    private var beforeWaitingReturns: (@Sendable () async -> Void)?
+    private var beforeAgentReturns: (@Sendable () async -> Void)?
+    private var beforeEnrollReturns: (@Sendable () async -> Void)?
     private var beforeStateReturns: (@Sendable () async -> Void)?
     private var sendFailure: CoreError?
     private var writeFailure: CoreError?
@@ -208,6 +211,15 @@ public final class PreviewCoreClient: CoreClientProtocol, @unchecked Sendable {
     public func failCancels(with error: CoreError?) { lock.withLock { cancelFailure = error } }
 
     public func runBeforeCancelReturns(_ body: @escaping @Sendable () async -> Void) { lock.withLock { beforeCancelReturns = body } }
+
+    /// Runs `body` after `removeWaiting` took a message back and before it answers.
+    public func runBeforeWaitingReturns(_ body: (@Sendable () async -> Void)?) { lock.withLock { beforeWaitingReturns = body } }
+
+    /// Runs `body` before `editAgent` answers.
+    public func runBeforeAgentReturns(_ body: (@Sendable () async -> Void)?) { lock.withLock { beforeAgentReturns = body } }
+
+    /// Runs `body` after `enroll` kept the templates and before it answers.
+    public func runBeforeEnrollReturns(_ body: (@Sendable () async -> Void)?) { lock.withLock { beforeEnrollReturns = body } }
 
     /// The next conversation-project lookup throws `error`, then lookups work again.
     public func failNextProjectLookup(with error: CoreError) { lock.withLock { projectLookupFailure = error } }
@@ -855,6 +867,7 @@ public final class PreviewCoreClient: CoreClientProtocol, @unchecked Sendable {
     public func removeWaiting(sessionID: String, id: String) async throws -> String {
         guard let item = with({ $0.sessions[sessionID]?.detail.waiting.first { $0.id == id } }) else { throw CoreError.notFound }
         changeWaiting(sessionID) { $0.removeAll { $0.id == id } }
+        if let hook = lock.withLock({ beforeWaitingReturns }) { await hook() }
         return item.text
     }
 
@@ -1336,7 +1349,8 @@ public final class PreviewCoreClient: CoreClientProtocol, @unchecked Sendable {
     }
 
     public func editAgent(id: String, instructions: String, ceiling: PermissionMode, voice: AgentVoice?, model: String?, account: String?, identity: AgentIdentity?) async throws -> NamedAgent {
-        try with { d in
+        if let hook = lock.withLock({ beforeAgentReturns }) { await hook() }
+        return try with { d in
             if id == NamedAgent.defaultID { throw CoreError.failed("\(d.persona.name) is edited in Settings.") }
             guard let index = d.namedAgents.firstIndex(where: { $0.id == id }) else { throw CoreError.notFound }
             if let voice {
@@ -2037,6 +2051,12 @@ public final class PreviewCoreClient: CoreClientProtocol, @unchecked Sendable {
 
     /// As the core does: refused while Agent Link is off, and for templates of the wrong length.
     public func enroll(face: [Float], voice: [Float], pins: IdentityModelPins) async throws -> String {
+        let version = try keepEnrollment(face: face, voice: voice, pins: pins)
+        if let hook = lock.withLock({ beforeEnrollReturns }) { await hook() }
+        return version
+    }
+
+    private func keepEnrollment(face: [Float], voice: [Float], pins: IdentityModelPins) throws -> String {
         try with { d in
             guard d.agentLink else { throw CoreError.failed("Agent Link is off, so there is nothing to enroll for.") }
             guard face.count == IdentityModelID.faceDimension, voice.count == IdentityModelID.voiceDimension else {

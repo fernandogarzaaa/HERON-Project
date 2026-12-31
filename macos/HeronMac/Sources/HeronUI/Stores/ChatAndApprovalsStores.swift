@@ -162,6 +162,12 @@ public final class ChatStore {
     public private(set) var projectID: Int?
     public private(set) var projectError: String?
     private var projectBindingKnown = true
+    /// The project each conversation still has to get before its first message goes out. An entry goes only once the core has it.
+    @ObservationIgnored private var owedProjects: [String: Int] = [:]
+    private var changingProject: Int?
+    public var isChangingProject: Bool { changingProject == openings }
+    /// Waiting messages taken back while another conversation was open, for the box of their own.
+    @ObservationIgnored private var takenBack: [String: String] = [:]
     public private(set) var messages: [ChatMessage] = []
     /// The team at work in this conversation, when it is a team chat.
     public private(set) var team: TeamInfo?
@@ -227,7 +233,19 @@ public final class ChatStore {
     private var openings = 0
     private var openingID: String?
     private var submitting: Int?
-    private var readyToSubmit: Bool { submitting != openings && openingID == nil }
+    private var readyToSubmit: Bool { submitting != openings && openingID == nil && !isChangingProject }
+    /// What one message sent, so "Try again" under its reply sends the same again.
+    private struct Submission {
+        var text: String
+        var title: String?
+        var shared: [SharedItem] = []
+        var agent: String
+        var agentName: String?
+    }
+    /// By the owner's message in the transcript, until its reply is done.
+    @ObservationIgnored private var submissions: [ChatMessage.ID: Submission] = [:]
+    /// A message that did not go out and is not in the box. The composer's card sends it again.
+    @ObservationIgnored private var unsent: Submission?
     /// A reply that was under way when its conversation was opened: the words so far are missing.
     @ObservationIgnored private var joined: JoinedReply?
     @ObservationIgnored private var teamSnapshotThrough = 0
@@ -591,8 +609,9 @@ public final class ChatStore {
             } catch { projectProblem = describe(error) }
             guard opening == openings else { return }
             leaveApproval()
-            projectID = project
-            projectBindingKnown = projectProblem == nil
+            if !detail.messages.isEmpty { owedProjects[id] = nil }
+            projectID = owedProjects[id] ?? project
+            projectBindingKnown = projectProblem == nil && owedProjects[id] == nil
             projectError = projectProblem
             if !detail.busy { dropHeldEventsOfFinishedRun(in: id) }
             opened = (id, detail.title, detail.isTeam)
@@ -620,7 +639,9 @@ public final class ChatStore {
             // The turn under way streams into a message of its own. A reply that already has steps goes on in that one.
             if detail.busy && (detail.isTeam || loaded.last?.role != .assistant) { loaded.append(ChatMessage(id: "\(detail.isTeam ? "team" : "a")-\(loaded.count)", role: .assistant, text: "", steps: [], finished: false, error: nil)) }
             messages = loaded
+            forgetSubmissions()
             waiting = detail.waiting
+            if let words = takenBack.removeValue(forKey: id) { putBack(words) }
             sentToTeam = []
             team = nil
             teamSpeaker = nil
@@ -679,6 +700,7 @@ public final class ChatStore {
         currentRunID = nil
         pendingStop = nil
         messages = []
+        forgetSubmissions()
         waiting = []
         team = nil
         teamSpeaker = nil
@@ -775,58 +797,85 @@ public final class ChatStore {
     }
 
     public func selectProject(_ id: Int?) async {
+        guard !isChangingProject else { return }
         guard readyToSubmit, !isRunning, messages.isEmpty else {
             projectError = "Start a new conversation to change projects."
             return
         }
+        let opening = openings
+        let session = currentSessionID
+        changingProject = opening
+        defer { if changingProject == opening { changingProject = nil } }
         do {
-            if let session = currentSessionID {
+            if let session {
                 _ = try await client.intelligence(.bindProject(session, id))
+                owedProjects[session] = nil
             }
+            guard opening == openings else { return }
             projectID = id
             projectBindingKnown = true
             projectError = nil
-        } catch { projectError = describe(error) }
+        } catch {
+            guard opening == openings else { return }
+            projectError = describe(error)
+            // The core may have it and only the answer was lost, so the next message asks first.
+            if session != nil { projectBindingKnown = false }
+        }
+    }
+
+    /// Before a message goes to a conversation whose project is not sure: asks which it has, and gives it the one it still has to get.
+    private func settleProject(opening: Int) async throws {
+        guard let session = currentSessionID, !projectBindingKnown || owedProjects[session] != nil else { return }
+        var project = try await IntelligenceStore(client: client).conversationProject(session: session)
+        if let owed = owedProjects[session] {
+            if project != owed { _ = try await client.intelligence(.bindProject(session, owed)) }
+            project = owed
+            owedProjects[session] = nil
+        }
+        guard opening == openings else { return }
+        projectID = project
+        projectBindingKnown = true
+        projectError = nil
     }
 
     /// Sends the composer text (or `text` when given, as "Prep my day" does). While Heron replies, what is typed
     /// is added to that reply, at its next step or after it.
     public func send(_ text: String? = nil, title: String? = nil, when: WaitingMessage.When = .now) async {
+        await submit(text.map { Submission(text: $0, title: title, agent: selectedAgentID, agentName: selectedAgent?.name) }, title: title, when: when)
+    }
+
+    /// Sends `prompt`, or what is in the box when there is none. A prompt leaves the box as it is.
+    private func submit(_ prompt: Submission?, title: String? = nil, when: WaitingMessage.When = .now) async {
         guard readyToSubmit else { return }
         let opening = openings
         let draft = composer
         submitting = opening
         defer { if submitting == opening { submitting = nil } }
-        let body = (text ?? draft).trimmingCharacters(in: .whitespacesAndNewlines)
-        if text == nil, addsToReply, !readOnlyTranscript, let id = currentSessionID {
+        let body = (prompt?.text ?? draft).trimmingCharacters(in: .whitespacesAndNewlines)
+        if prompt == nil, addsToReply, !readOnlyTranscript, let id = currentSessionID {
             if !body.isEmpty { await add(body, to: id, when: when) }
             return
         }
         // What is in the box goes with what is typed there, not with a prompt the app sends.
-        let shared = text == nil ? attachments : []
+        let shared = prompt?.shared ?? attachments
         guard !body.isEmpty || !shared.isEmpty, !readOnlyTranscript else { return }
         composerError = nil
+        unsent = nil
+        let agent = prompt?.agent ?? selectedAgentID
+        let sent = Submission(text: body, title: prompt?.title ?? title, shared: shared, agent: agent, agentName: prompt == nil ? selectedAgent?.name : prompt?.agentName)
         let hold = holdEvents()
         defer { release(hold) }
         do {
-            let agent = selectedAgentID
-            if !projectBindingKnown, let session = currentSessionID {
-                let project = try await IntelligenceStore(client: client).conversationProject(session: session)
-                guard opening == openings else { return }
-                projectID = project
-                projectBindingKnown = true
-                projectError = nil
-            }
-            guard projectBindingKnown else { throw CoreError.failed("Reload this conversation to check its project before sending.") }
-            if text == nil, currentSessionID == nil {
+            if prompt == nil, currentSessionID == nil {
+                let chosen = projectID
                 let copy = try await startInCopy?(Self.said(body, shared))
+                if let copy, let chosen { owedProjects[copy] = chosen }
                 guard opening == openings else { return }
-                if let id = copy {
-                    currentSessionID = id
-                    if let projectID { _ = try await client.intelligence(.bindProject(id, projectID)) }
-                    guard opening == openings else { return }
-                }
+                if let copy { currentSessionID = copy }
             }
+            try await settleProject(opening: opening)
+            guard opening == openings else { return }
+            guard projectBindingKnown else { throw CoreError.failed("Reload this conversation to check its project before sending.") }
             if currentSessionID == nil, let projectID {
                 let id = try await IntelligenceStore(client: client).newConversation(project: projectID)
                 guard opening == openings else { return }
@@ -835,21 +884,24 @@ public final class ChatStore {
             if let chosenWork { try await begin(with: chosenWork, agent: agent) }
             guard opening == openings else { return }
             leaveTextRequest()
-            let start = try await client.sendMessage(sessionID: currentSessionID, message: body, title: title, agent: agent, attachments: shared)
+            let start = try await client.sendMessage(sessionID: currentSessionID, message: body, title: sent.title, agent: agent, attachments: shared)
             guard opening == openings else { return }
-            remember(agent: agent, ofRun: start.runID)
+            remember(agent: agent, name: sent.agentName, ofRun: start.runID)
             currentSessionID = start.sessionID
             currentRunID = start.runID
             if hasTeamTranscript && isRunning { sentToTeam.append(Self.toTeam(body, shared)) }
-            beginTurn(after: Self.shown(body, shared))
-            clear(shared)
+            beginTurn(after: Self.shown(body, shared), sent: sent)
             isRunning = true
-            if text == nil, composer == draft { composer = "" }
+            if prompt == nil {
+                clear(shared)
+                if composer == draft { composer = "" }
+            }
             release(hold)
             await loadSessions()
         } catch CoreError.sessionBusy {
             guard opening == openings else { return }
             composerError = ChatErrorCard.from(message: "", code: "session_busy", provider: nil, version: nil, agentName: replyAgentName)
+            if prompt != nil { composerError?.text = "Try again when \(replyAgentName) finishes, or stop the current reply." }
         } catch CoreError.riskNoticeNotAccepted {
             guard opening == openings else { return }
             needsRiskNotice = true
@@ -857,9 +909,12 @@ public final class ChatStore {
             guard opening == openings else { return }
             coreWentAway()
             composerError = .coreStopped
+            if prompt != nil { composerError?.text = "It stopped and didn't start again. Try again, or restart the core from the card at the top of the window." }
+            unsent = prompt
         } catch {
             guard opening == openings else { return }
-            composerError = ChatErrorCard(title: describe(error), text: "Your message is kept in the box.", actions: [.tryAgain])
+            composerError = ChatErrorCard(title: describe(error), text: prompt == nil ? "Your message is kept in the box." : "Your message didn't go out. What is in the box stays there.", actions: [.tryAgain])
+            unsent = prompt
         }
     }
 
@@ -912,10 +967,16 @@ public final class ChatStore {
     public func editWaiting(_ message: WaitingMessage) async {
         await changeWaiting { [weak self] client, id in
             let words = try await client.removeWaiting(sessionID: id, id: message.id)
-            guard let self, self.currentSessionID == id else { return }
-            self.composer = self.composer.isEmpty ? words : self.composer + "\n" + words
+            guard let self else { return }
+            if self.currentSessionID == id {
+                self.putBack(words)
+            } else {
+                self.takenBack[id] = [self.takenBack[id], words].compactMap { $0 }.joined(separator: "\n")
+            }
         }
     }
+
+    private func putBack(_ words: String) { composer = composer.isEmpty ? words : composer + "\n" + words }
 
     /// The core answers with a `waiting` event, which is what changes the list here.
     private func changeWaiting(_ change: @MainActor (any CoreClientProtocol, String) async throws -> Void) async {
@@ -923,6 +984,7 @@ public final class ChatStore {
         do { try await change(client, id) } catch CoreError.notFound {
             // Heron read it a moment ago. The transcript shows it.
         } catch {
+            guard currentSessionID == id else { return }
             composerError = ChatErrorCard(title: describe(error), text: "The waiting message is as it was.", actions: [])
         }
     }
@@ -954,7 +1016,7 @@ public final class ChatStore {
         }
         switch outcome {
         case .started(let verdict, let runID):
-            remember(agent: verdict.agentID ?? agent, ofRun: runID)
+            remember(agent: verdict.agentID ?? agent, name: agent == verdict.agentID ?? agent ? selectedAgent?.name : nil, ofRun: runID)
             clear(shared)
         case .draft(let words):
             // What was typed stays, and the spoken words go after it.
@@ -964,7 +1026,7 @@ public final class ChatStore {
         }
         if case .started(let verdict, let runID) = outcome, verdict.sessionID == currentSessionID {
             currentRunID = runID
-            beginTurn(after: Self.shown(utterance.text, shared))
+            beginTurn(after: Self.shown(utterance.text, shared), sent: Submission(text: utterance.text, shared: shared, agent: verdict.agentID ?? agent))
             isRunning = true
         }
         release(hold)
@@ -973,9 +1035,10 @@ public final class ChatStore {
     }
 
     /// The owner's words, then an empty reply for what comes next.
-    private func beginTurn(after words: String) {
+    private func beginTurn(after words: String, sent: Submission? = nil) {
         joined?.needsReload = true
         mutateAssistant { $0.finished = true }
+        submissions["u-\(messages.count)"] = sent
         messages.append(ChatMessage(id: "u-\(messages.count)", role: .user, text: words, steps: [], finished: true, error: nil))
         messages.append(ChatMessage(id: "a-\(messages.count)", role: .assistant, text: "", steps: [], finished: false, error: nil))
     }
@@ -1044,8 +1107,8 @@ public final class ChatStore {
         chosenWork = nil
     }
 
-    func remember(agent: String, ofRun runID: String) {
-        runAgents.append((runID: runID, agent: agent, name: agent == selectedAgentID ? selectedAgentName : nil))
+    func remember(agent: String, name: String? = nil, ofRun runID: String) {
+        runAgents.append((runID: runID, agent: agent, name: name ?? (agent == selectedAgentID ? selectedAgentName : nil)))
         if runAgents.count > 32 { runAgents.removeFirst(runAgents.count - 32) }
     }
 
@@ -1078,13 +1141,43 @@ public final class ChatStore {
     /// A spoken turn needs the risk notice accepted first, as a typed one does.
     public func requestRiskNotice() { needsRiskNotice = true }
 
-    /// "Try again" on a card: sends what is kept in the box, or else the last message again.
+    /// "Try again" on the composer's card: sends the message that did not go out, which is in the box unless the app sent it.
     public func retry() async {
-        if !composer.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !attachments.isEmpty {
-            await send()
-        } else if let last = messages.last(where: { $0.role == .user })?.text {
-            await send(last)
+        await submit(unsent)
+    }
+
+    /// "Try again" under a reply that failed: sends the message it answered, with its files and to the same agent. What is
+    /// in the box stays there.
+    public func retry(under id: ChatMessage.ID) async {
+        guard readyToSubmit, !isRunning, liveApproval == nil, let reply = messages.firstIndex(where: { $0.id == id }),
+              let asked = messages[..<reply].last(where: { $0.role == .user }) else { return }
+        if let sent = submissions[asked.id] { return await submit(sent) }
+        // The transcript has the words and the names of the files, but not the files.
+        guard let words = Self.wordsWithoutFiles(asked.text) else {
+            return await submit(Submission(text: asked.text, agent: selectedAgentID, agentName: selectedAgent?.name))
         }
+        let isFree = composer.isEmpty && attachments.isEmpty
+        if isFree { composer = words }
+        composerError = ChatErrorCard(title: "The files that went with that message aren't here any more",
+                                      text: isFree ? "The words are in the box. Add the files again, then send it." : "Send or clear your draft first, then try again and add the files.", actions: [])
+        unsent = nil
+    }
+
+    /// The words of a message that went with files, as `shown` puts them. Nil when it had none.
+    private static func wordsWithoutFiles(_ shown: String) -> String? {
+        guard let gap = shown.range(of: "\n\n[Shared: ", options: .backwards),
+              shown[gap.lowerBound...].dropFirst(2).split(separator: "\n").allSatisfy({ $0.hasPrefix("[Shared: ") && $0.hasSuffix("]") }) else { return nil }
+        return String(shown[..<gap.lowerBound])
+    }
+
+    private func forgetSubmissions() {
+        submissions = [:]
+        unsent = nil
+    }
+
+    /// The last message got its answer, so nothing sends it again.
+    private func settleSubmission() {
+        if let last = messages.last(where: { $0.role == .user }) { submissions[last.id] = nil }
     }
 
     /// The Stop button and Esc. The core ends the run and sends `cancelled` and `run_end`. When it answers that
@@ -1240,6 +1333,7 @@ public final class ChatStore {
         // `done`, `error` and `cancelled` come once the core has freed the conversation: it takes the next
         // message from here, even while it still learns from this exchange before `run_end`.
         case .done(let text, _, let sources):
+            settleSubmission()
             if let reply = joined, !reply.needsReload {
                 // Its numbers go on from those of the part before it, and its sources are the whole reply's.
                 mutateAssistant { $0.text = reply.base + text; if !sources.isEmpty { $0.sources = sources } }
@@ -1256,6 +1350,7 @@ public final class ChatStore {
             }
             endRun()
         case .cancelled:
+            settleSubmission()
             mutateAssistant { $0.text = FileMarks.removed(from: $0.text, live: true) }
             joined = nil
             endRun()
