@@ -20,7 +20,11 @@ fn runs(spans: &[Span], size: u32) -> String {
         .iter()
         .map(|s| {
             let font = if s.code { "<a:latin typeface=\"Courier New\"/>" } else { "" };
-            format!("<a:r><a:rPr lang=\"en-US\" sz=\"{size}\" b=\"{}\" i=\"{}\" dirty=\"0\">{font}</a:rPr><a:t>{}</a:t></a:r>", s.bold as u8, s.italic as u8, xml(&s.text))
+            let strike = if s.strike { " strike=\"sngStrike\"" } else { "" };
+            let props = format!("<a:rPr lang=\"en-US\" sz=\"{size}\" b=\"{}\" i=\"{}\"{strike} dirty=\"0\">{font}</a:rPr>", s.bold as u8, s.italic as u8);
+            // Only a code block has lines of its own.
+            let lines: Vec<String> = s.text.split('\n').map(|line| if line.is_empty() { String::new() } else { format!("<a:r>{props}<a:t>{}</a:t></a:r>", xml(line)) }).collect();
+            lines.join(&format!("<a:br>{props}</a:br>"))
         })
         .collect()
 }
@@ -208,6 +212,16 @@ mod tests {
         assert!(s1.contains("Q3 plan &amp; &lt;scope&gt;"));
         assert!(s1.contains("b=\"1\"") && s1.contains("lvl=\"1\""), "bold run and a nested point");
         assert!(p["ppt/slides/slide2.xml"].contains("Courier New"));
+    }
+
+    #[test]
+    fn code_keeps_its_lines_and_struck_text_stays_struck() {
+        let p = parts(&render(&slides("# Plan\n\nPay ~~50~~ 40\n\n```\ndef f():\n\n\treturn 1\n```\n"), "x").unwrap());
+        let slide = &p["ppt/slides/slide1.xml"];
+        well_formed("slide1", slide);
+        assert!(slide.contains("strike=\"sngStrike\"") && slide.matches("strike=").count() == 1, "{slide}");
+        assert!(slide.contains("<a:t>def f():</a:t>") && slide.contains("<a:t>    return 1</a:t>"), "{slide}");
+        assert_eq!(slide.matches("<a:br>").count(), 2, "{slide}");
     }
 
     #[test]
