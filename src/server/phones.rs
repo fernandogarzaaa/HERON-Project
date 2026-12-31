@@ -98,6 +98,8 @@ fn code_waits(st: &super::ServerState) -> bool {
 
 /// How often the door is checked, for a code made by `heron phone pair` or one that ran out.
 const LOOK_EVERY: Duration = Duration::from_secs(3);
+/// The longest wait before a door that can't be opened is tried again.
+const LOOK_AT_LEAST: Duration = Duration::from_secs(60);
 
 fn hosts(st: &super::ServerState) -> Vec<String> {
     phones::hosts(st.app.cfg().server.phone_host.as_deref())
@@ -173,15 +175,18 @@ pub(super) async fn resume(st: &Arc<super::ServerState>) {
             false
         }
     };
+    let mut closed = false;
     if paired {
         if let Err(e) = open(st).await {
             eprintln!("heron: phones can't reach Heron: {e:#}");
             set_problem(st, Some(format!("{e:#}")));
+            closed = true;
         }
     }
     tend_away(st).await;
     let watched = Arc::downgrade(st);
     let mut known = ids(st);
+    let (mut wait, mut next) = (LOOK_EVERY, tokio::time::Instant::now());
     tokio::spawn(async move {
         loop {
             tokio::time::sleep(LOOK_EVERY).await;
@@ -192,10 +197,26 @@ pub(super) async fn resume(st: &Arc<super::ServerState>) {
                 put_out(&st, gone);
             }
             known = now;
-            if !code_waits(&st) {
+            let code = code_waits(&st);
+            if !code {
                 close_if_unused(&st).await;
-            } else if let Err(e) = open(&st).await {
-                set_problem(&st, Some(format!("{e:#}")));
+            }
+            if code || (!known.is_empty() && tokio::time::Instant::now() >= next) {
+                match open(&st).await {
+                    Ok(_) => {
+                        if std::mem::take(&mut closed) {
+                            set_problem(&st, None);
+                        }
+                        wait = LOOK_EVERY;
+                    }
+                    // What is in the way may go, so it looks again, less and less often.
+                    Err(e) => {
+                        set_problem(&st, Some(format!("{e:#}")));
+                        closed = true;
+                        next = tokio::time::Instant::now() + wait;
+                        wait = (wait * 2).min(LOOK_AT_LEAST);
+                    }
+                }
             }
             tend_away(&st).await;
         }
@@ -879,6 +900,31 @@ pub(super) mod tests {
         let _ = first.task.await;
         resume(&mac.st).await;
         assert_eq!(mac.st.phones.open.lock().await.as_ref().map(|o| (o.port, o.fingerprint.clone())), Some((first.port, first.fingerprint)));
+        assert_eq!(phone.send("GET", "/phone", Value::Null).await.status(), 200);
+    }
+
+    #[tokio::test]
+    async fn the_door_opens_once_its_port_is_free_again() {
+        let mac = mac(vec![], |_| {}).await;
+        let phone = mac.pair().await;
+        let first = mac.st.phones.open.lock().await.take().unwrap();
+        first.task.abort();
+        let _ = first.task.await;
+        let mut other = None;
+        for _ in 0..40 {
+            other = tokio::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, first.port)).await.ok();
+            if other.is_some() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        assert!(other.is_some(), "the port can be taken");
+        resume(&mac.st).await;
+        let problem = || mac.st.phones.problem.lock().unwrap().clone();
+        assert!(problem().is_some_and(|p| p.contains("can't be used")));
+        drop(other);
+        wait_for("the trouble is over", || problem().is_none()).await;
+        assert_eq!(mac.st.phones.open.lock().await.as_ref().map(|o| o.port), Some(first.port));
         assert_eq!(phone.send("GET", "/phone", Value::Null).await.status(), 200);
     }
 

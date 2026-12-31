@@ -408,7 +408,8 @@ Phones come in by a door of their own: a second listener (port 7879 unless it is
 one for as long as a phone is paired) that serves only what is listed in `router` in `src/server/phones.rs`. It is open only while a phone is
 paired or a code is waiting. It speaks only HTTPS, with the certificate in `~/.heron/tls/` or your own
 (`tls_cert`, `tls_key`), and the phone accepts only the certificate whose fingerprint was in the code. If that
-certificate changes, pair again. `[server] bind` is not needed and stays as it is.
+certificate changes, pair again. When something else uses the port, Settings says so, and Heron tries again
+until the port is free: after a few seconds first, then once a minute. `[server] bind` is not needed and stays as it is.
 
 | Route, at the Mac | What it does |
 |---|---|
