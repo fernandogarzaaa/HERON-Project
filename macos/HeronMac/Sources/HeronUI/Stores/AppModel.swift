@@ -468,6 +468,27 @@ public final class AppModel {
         return "\(sandbox) · \(mode)"
     }
 
+    /// "Continue with 3.0.1": accepts that version, then sends the message again. The core is asked what is installed now, because
+    /// the card can be old and Settings may never have been opened. Only the version on the card is accepted.
+    public func continueUntested(provider: String, version: String, reply: ChatMessage.ID? = nil) async {
+        do {
+            guard let found = try await client.providers().first(where: { $0.displayName == provider || $0.id == provider }) else {
+                actionError = "Heron couldn't find \(provider). Check it in Settings, under Model."
+                return
+            }
+            guard found.version == version else {
+                actionError = "\(provider) is now version \(found.version ?? "unknown"), not \(version). Check it in Settings, under Model."
+                return
+            }
+            if !found.versionAccepted { try await client.acceptProviderVersion(id: found.id, version: version) }
+            actionError = nil
+        } catch {
+            actionError = "Heron couldn't accept \(provider) \(version). \(describe(error))"
+            return
+        }
+        if let reply { await chat.retry(under: reply) } else { await chat.retry() }
+    }
+
     // MARK: Start
 
     /// A store for one sheet, so an error or an open plan in one sheet never shows in another.

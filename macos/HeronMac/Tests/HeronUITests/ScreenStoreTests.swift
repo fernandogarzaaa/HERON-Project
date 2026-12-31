@@ -1726,6 +1726,67 @@ final class ScreenStoreTests: XCTestCase {
         XCTAssertEqual(store.loadState, .loaded)
         XCTAssertFalse(store.providers.isEmpty)
     }
+
+    func testALongStartSaysSoAndOffersARestart() {
+        let usual = StartingView(avatarStyle: .monogram)
+        XCTAssertFalse(usual.offersRestart)
+        let long = StartingView(avatarStyle: .monogram, status: .upgrading, restart: {})
+        XCTAssertTrue(long.offersRestart)
+        XCTAssertNotEqual(long.line, usual.line)
+    }
+
+    func testAMailboxThatWasNotReadKeepsItsMail() async throws {
+        let client = try await makeClient()
+        let mail = FakeMail(result: .success([sampleMail("<a@x>"), sampleMail("<b@x>")]))
+        let store = await mailStore(client, mail: mail)
+        _ = await store.connectLocalMail()
+        XCTAssertEqual(store.localMailSkipped, 0)
+        let sent = client.sourceRequests.count
+        // The second mailbox can't be read, so its message is missing from the answer.
+        mail.result = .success([sampleMail("<a@x>")])
+        mail.skipped = 1
+        await store.refreshLocalMailIfConnected()
+        XCTAssertEqual(client.sourceRequests.count, sent, "sending it would drop the other mailbox")
+        XCTAssertEqual(store.localMailSkipped, 1)
+        let refreshed = await store.connectLocalMail()
+        XCTAssertFalse(refreshed)
+        XCTAssertEqual(client.sourceRequests.count, sent)
+        XCTAssertNotNil(store.sourceErrors["mail_local"])
+        let accepted = await store.connectLocalMail(evenIfPartial: true)
+        XCTAssertTrue(accepted, "the owner may go on without that mailbox")
+        XCTAssertEqual(client.sourceRequests.last, .localMail(messages: [sampleMail("<a@x>")]))
+        mail.skipped = 0
+        await store.refreshLocalMailIfConnected()
+        XCTAssertEqual(store.localMailSkipped, 0)
+    }
+
+    func testContinueWithAnUntestedVersionReadsTheProvidersFirst() async throws {
+        let client = try await makeClient()
+        let model = AppModel(client: client, preferences: DisplayPreferences(defaults: TestDefaults.make()), userFirstName: "Sam")
+        XCTAssertTrue(model.settings.providers.isEmpty, "Settings was never opened")
+        let listed = try await client.providers()
+        let untested = try XCTUnwrap(listed.first { $0.rowState == .untested })
+        await model.continueUntested(provider: untested.displayName, version: "0.0.1")
+        var now = try await client.providers()
+        XCTAssertEqual(now.first { $0.id == untested.id }?.versionAccepted, false, "only the version on the card is accepted")
+        XCTAssertNotNil(model.actionError)
+        await model.continueUntested(provider: "Nobody", version: "1")
+        XCTAssertNotNil(model.actionError)
+        await model.continueUntested(provider: untested.displayName, version: try XCTUnwrap(untested.version))
+        now = try await client.providers()
+        XCTAssertEqual(now.first { $0.id == untested.id }?.versionAccepted, true)
+        XCTAssertNil(model.actionError)
+    }
+
+    func testTheMenuPanelSaysTheMicrophoneIsOn() async throws {
+        let client = try await makeClient()
+        let model = AppModel(client: client, preferences: DisplayPreferences(defaults: TestDefaults.make()), userFirstName: "Sam", capture: FakeTalkCapture())
+        XCTAssertFalse(MenuBarWords.header(model).contains("Microphone on"))
+        await model.voice.toggle()
+        XCTAssertTrue(model.voice.microphoneIsOn)
+        XCTAssertTrue(MenuBarWords.header(model).contains("Microphone on"))
+        await model.voice.toggle()
+    }
 }
 
 
@@ -1734,6 +1795,7 @@ final class FakeMail: LocalMailAccess, @unchecked Sendable {
     var result: Result<[LocalMailMessage], MailAccessError>
     var running = true
     var cancelled = false
+    var skipped = 0
     let delay: Duration?
     private let lock = NSLock()
     private var count = 0
@@ -1742,6 +1804,7 @@ final class FakeMail: LocalMailAccess, @unchecked Sendable {
     init(result: Result<[LocalMailMessage], MailAccessError>, delay: Duration? = nil) { self.result = result; self.delay = delay }
 
     func isMailRunning() -> Bool { running }
+    func recent() async throws -> LocalMailRead { LocalMailRead(messages: try await messages(), skipped: skipped) }
     func messages() async throws -> [LocalMailMessage] {
         lock.withLock { count += 1 }
         if let delay { try await Task.sleep(for: delay) }

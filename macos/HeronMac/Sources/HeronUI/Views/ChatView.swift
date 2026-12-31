@@ -644,10 +644,8 @@ struct ErrorCardView: View {
                 .buttonStyle(HButtonStyle(.secondary)).disabled(reply != nil && model.chat.isRunning)
         case .continueUntested(let provider, let version):
             Button("Continue with \(version)") {
-                Task {
-                    if let p = model.settings.providers.first(where: { $0.displayName == provider || $0.id == provider }) { await model.settings.acceptVersion(p) }
-                }
-            }.buttonStyle(HButtonStyle(.primary))
+                Task { await model.continueUntested(provider: provider, version: version, reply: reply) }
+            }.buttonStyle(HButtonStyle(.primary)).disabled(reply != nil && model.chat.isRunning)
         case .modelSettings:
             Button("Model settings") { model.openSettings(.model); openSettings() }.buttonStyle(HButtonStyle(.secondary))
         case .stopReply:

@@ -214,4 +214,16 @@ final class LocalMailAccessTests: XCTestCase {
         XCTAssertEqual(try SystemMailAccess.run("return \"ok\"").trimmingCharacters(in: .whitespacesAndNewlines), "ok")
         XCTAssertThrowsError(try SystemMailAccess.run("error \"Not authorized\" number -1743")) { XCTAssertEqual($0 as? MailAccessError, .notAuthorized) }
     }
+
+    func testAMailboxThatFailedIsCounted() throws {
+        let us = String(SystemMailAccess.fieldSeparator), rs = String(SystemMailAccess.recordSeparator)
+        let record = ["<a@x>", "Dana", "Invoice", "30", "iCloud", ""].joined(separator: us) + rs
+        let now = Date(timeIntervalSince1970: 1_800_000_000)
+        XCTAssertEqual(try SystemMailAccess.parseRead(record, now: now).skipped, 0)
+        let partial = try SystemMailAccess.parseRead("skipped:2" + rs + record, now: now)
+        XCTAssertEqual(partial.skipped, 2)
+        XCTAssertEqual(partial.messages.map(\.id), ["<a@x>"])
+        let script = SystemMailAccess.script(daysBack: 14, bodyCharacters: 4000, bodyMessages: 25, bodySeconds: 60)
+        XCTAssertTrue(script.contains(#"set out to "skipped:" & skipped & (character id 30)"#))
+    }
 }

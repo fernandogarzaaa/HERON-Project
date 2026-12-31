@@ -4,6 +4,10 @@ import HeronCore
 
 /// The words on the Connections rows and sheets, in one place so a test can read them.
 enum SourceCopy {
+    static func mailSkipped(_ n: Int) -> String {
+        "Mail couldn't read \(n == 1 ? "one of your mailboxes" : "\(n) of your mailboxes"), so Heron kept the mail it had. Let Mail finish loading, then refresh."
+    }
+
     static let sourceNames = [
         "calendar_local": "Mac Calendar", "mail_local": "Mac Mail", "email": "iCloud Mail",
         "documents": "Your files", "computer": "This Mac", "calendar": "Calendar link",
@@ -531,6 +535,14 @@ struct LocalMailRow: View {
                 Button("Search older mail and other mailboxes…") { showingHistory = true }
                     .buttonStyle(HButtonStyle(.link))
             }
+            if store.localMailSkipped > 0 {
+                if store.sourceErrors["mail_local"] == nil {
+                    Text(SourceCopy.mailSkipped(store.localMailSkipped)).font(HeronFont.callout).foregroundStyle(theme.ink2).fixedSize(horizontal: false, vertical: true)
+                }
+                if connected, !busy {
+                    Button("Use what Mail could read") { Task { await store.connectLocalMail(evenIfPartial: true) } }.buttonStyle(HButtonStyle(.link))
+                }
+            }
             if let message = store.sourceErrors["mail_local"] {
                 Text(message).font(HeronFont.callout).foregroundStyle(theme.danger).fixedSize(horizontal: false, vertical: true)
                     .accessibilityLabel("Couldn't connect the Mac Mail. \(message)")
@@ -837,11 +849,13 @@ struct CalendarConnectSheet: View {
             HStack {
                 if busy { ProgressView().controlSize(.small); Text("Checking the link…").font(HeronFont.callout).foregroundStyle(theme.ink2) }
                 Spacer()
-                Button("Cancel") { dismiss() }.buttonStyle(HButtonStyle(.secondary)).keyboardShortcut(.cancelAction)
+                Button("Cancel") { dismiss() }.buttonStyle(HButtonStyle(.secondary)).keyboardShortcut(.cancelAction).disabled(busy)
                 Button("Connect") { submit() }.buttonStyle(HButtonStyle(.primary)).disabled(!canConnect).keyboardShortcut(.defaultAction)
             }
         }
         .onAppear { store.clearSourceError("calendar") }
+        // Once it is on its way it can't be taken back, so the sheet stays until it is answered.
+        .interactiveDismissDisabled(busy)
     }
 
     private func submit() {
@@ -890,6 +904,8 @@ struct ICloudConnectSheet: View {
             }
         }
         .onAppear { store.clearSourceError("email") }
+        // Once it is on its way it can't be taken back, so the sheet stays until it is answered.
+        .interactiveDismissDisabled(busy)
         .onDisappear { password = "" }
     }
 
@@ -942,6 +958,8 @@ struct EmailConnectSheet: View {
             }
         }
         .onAppear { store.clearSourceError("email") }
+        // Once it is on its way it can't be taken back, so the sheet stays until it is answered.
+        .interactiveDismissDisabled(busy)
         .onDisappear { password = "" }
     }
 

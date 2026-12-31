@@ -993,8 +993,11 @@ public final class SettingsStore {
 
     /// "Use your Mac's Mail": asks Mail for the recent inbox messages (macOS asks for Automation permission the first
     /// time, and Mail is opened if it isn't) and sends them to the core. The wait happens off the main thread.
+    /// Mailboxes Mail would not read at the last look. What Heron has of them is kept.
+    public private(set) var localMailSkipped = 0
+    /// `evenIfPartial`: the owner chose to go on without the mailboxes Mail can't read.
     @discardableResult
-    public func connectLocalMail() async -> Bool {
+    public func connectLocalMail(evenIfPartial: Bool = false) async -> Bool {
         let id = "mail_local"
         guard !busySources.contains(id) else { return false }
         busySources.insert(id)
@@ -1004,9 +1007,15 @@ public final class SettingsStore {
         await supersedeLocalRefresh(id)
         var found = 0
         do {
-            let messages = try await localMail.messages()
-            found = messages.count
-            try await client.connectSource(.localMail(messages: messages))
+            let read = try await localMail.recent()
+            localMailSkipped = read.skipped
+            // The core replaces what it has with what it gets, so a partial answer would drop the mailboxes missing from it.
+            if read.skipped > 0, !evenIfPartial, reportedConnection(id)?.connected == true {
+                sourceErrors[id] = SourceCopy.mailSkipped(read.skipped)
+                return false
+            }
+            found = read.messages.count
+            try await client.connectSource(.localMail(messages: read.messages))
         } catch is CancellationError {
             sourceErrors[id] = SourceCopy.cancelledBeforeFinishing
             return false
@@ -1034,7 +1043,10 @@ public final class SettingsStore {
     public func refreshLocalMailIfConnected() async {
         await refreshLocalIfConnected("mail_local") { revision in
             guard localMail.isMailRunning() else { return nil }
-            return .localMail(messages: try await localMail.messages(), refreshRevision: revision)
+            let read = try await localMail.recent()
+            localMailSkipped = read.skipped
+            guard read.skipped == 0 else { return nil }
+            return .localMail(messages: read.messages, refreshRevision: revision)
         }
     }
 
