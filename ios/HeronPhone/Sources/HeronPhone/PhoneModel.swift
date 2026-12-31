@@ -528,7 +528,7 @@ public final class PhoneModel {
             let fading = self.fading
             // Listening first, so nothing that happens while the rest loads is missed.
             let events = link.events(since: lastSeq ?? hello.eventsSince)
-            await refresh(includingHello: false)
+            let filled = await refreshLake(includingHello: false)
             guard !Task.isCancelled, session == reads.session else { return reached }
             if case .notPaired = status { return reached }
             fading?.cancel()
@@ -543,6 +543,9 @@ public final class PhoneModel {
                 practice?.suspend()
                 asksAI = true
             }
+            // The owner can write already while these come in.
+            if let filled { await refreshRest(over: link, heard: filled) }
+            guard !Task.isCancelled, session == reads.session else { return reached }
             Task { await enrol() }
             Task { await sendKept() }
             for try await event in events {
@@ -645,10 +648,15 @@ public final class PhoneModel {
             (target.session == nil || openID == target.session)
     }
 
-    public func refresh() async { await refresh(includingHello: true) }
+    public func refresh() async {
+        guard let link, let heard = await refreshLake(includingHello: true) else { return }
+        await refreshRest(over: link, heard: heard)
+    }
 
-    private func refresh(includingHello: Bool) async {
-        guard let link else { return }
+    /// What the lake shows first. Nil when another connection has begun meanwhile, else whether the computer said who works
+    /// and what waits.
+    private func refreshLake(includingHello: Bool) async -> Bool? {
+        guard let link else { return nil }
         officeRequest += 1
         let request = officeRequest, nameAtStart = mainName
         let session = reads.session, needsRequest = UUID()
@@ -665,7 +673,7 @@ public final class PhoneModel {
         if includingHello { _ = try? await readHello(link, for: .all) }
         let got = await (today, workers, conversations, needs, place, chosenVoices)
         await looks
-        guard session == reads.session, selection === visitSession, !Task.isCancelled else { return }
+        guard session == reads.session, selection === visitSession, !Task.isCancelled else { return nil }
         if let v = got.0 { self.today = v }
         if request == officeRequest, let v = got.1 { meet(v, nameAtStart: nameAtStart) }
         if let v = got.2 { self.conversations = v }
@@ -677,6 +685,11 @@ public final class PhoneModel {
         if let v = got.4 { live(in: v) }
         if let v = got.5 { self.chosenVoices = v }
         if request == officeRequest { self.lakeWeather = got.0?.lakeWeather }
+        return got.1 != nil && got.3 != nil
+    }
+
+    private func refreshRest(over link: any HeronLink, heard: Bool) async {
+        let session = reads.session
         await pullVisit()
         guard session == reads.session, !Task.isCancelled else { return }
         await loadRinging()
@@ -684,7 +697,7 @@ public final class PhoneModel {
         await refreshProvidersIfNeeded(over: link)
         await pages.load()
         await loadJobs()
-        if got.1 != nil, got.3 != nil, isCurrent(link) { heardAt = .now }
+        if heard, isCurrent(link) { heardAt = .now }
         await loadTeams()
         if let openID { await load(openID) }
     }

@@ -522,6 +522,44 @@ final class PhoneModelTests: XCTestCase {
                           outbox: Outbox(folder: folder), reach: reach, connect: { _ in link })
     }
 
+    private actor LateLink: HeronLink {
+        private var waiting: [CheckedContinuation<Void, Never>] = []
+        private var isLate = true
+        private var onSend: (@Sendable () async -> Void)?
+        func beforeSendReturns(_ work: @escaping @Sendable () async -> Void) { onSend = work }
+        func letFinishedAnswer() {
+            isLate = false
+            waiting.forEach { $0.resume() }
+            waiting = []
+        }
+        func finished() async throws -> Finished {
+            if isLate { await withCheckedContinuation { waiting.append($0) } }
+            throw LinkError.unreachable
+        }
+        func send(_ message: Outgoing) async -> String {
+            await onSend?()
+            return "asked"
+        }
+        func hello() -> Hello { Hello(computer: "one", hosts: [], ready: true, ai: []) }
+        func today() -> Today { Today() }
+        func workers() -> [Worker] { [] }
+        func conversations() -> [Conversation] { [] }
+        func transcript(_ id: String) -> Transcript { Transcript(id: id, title: "", messages: [], busy: true, team: false) }
+        func needs() -> [Need] { [] }
+        func answer(_ need: Need, allow: Bool) {}
+        func stop(_ session: String) {}
+        func notify(at address: PushAddress?) {}
+        nonisolated func events(since: Int?) -> AsyncThrowingStream<HeronEvent, Error> { AsyncThrowingStream { _ in } }
+    }
+
+    func testTheOwnerCanWriteBeforeTheSlowReadsAreIn() async {
+        let link = LateLink(), model = consentPhone(link)
+        model.resume()
+        defer { model.pause() }
+        await until("awake while a read is still out") { model.status == .awake }
+        await link.letFinishedAnswer()
+    }
+
     func testConsentFromTheOldComputerLeavesTheNewAnswerInProgress() async throws {
         let link = DemoLink()
         let model = consentPhone(link)
