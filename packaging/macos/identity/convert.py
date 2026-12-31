@@ -50,7 +50,8 @@ def check_pin(path, want):
 def cosine(a, b):
     a = np.asarray(a, dtype=np.float64).ravel()
     b = np.asarray(b, dtype=np.float64).ravel()
-    return float(a @ b / (np.linalg.norm(a) * np.linalg.norm(b)))
+    size = np.linalg.norm(a) * np.linalg.norm(b)
+    return float(a @ b / size) if size else 0.0
 
 
 def fbank(waveform):
@@ -236,14 +237,18 @@ def main():
     }
     with open(os.path.join(args.out, "parity.json"), "w") as f:
         json.dump(report, f, indent=2)
-    with open(args.reference_out, "w") as f:
-        json.dump({"face": face["reference"], "voice": voice["reference"], "voice_mean_sha256": hashlib.sha256(mean_json.encode()).hexdigest()}, f)
     print(json.dumps(report, indent=2))
-    failed = [m for m in ("face", "voice") if report[m]["min_cosine"] < PARITY_MIN]
+    # Every sample on its own: min() can step over a NaN, and an infinite score is no likeness either.
+    failed = [name for name, model in (("face", face), ("voice", voice))
+              if len(model["cosines"]) != PARITY_INPUTS or not all(PARITY_MIN <= s < math.inf for s in model["cosines"])]
     if failed:
         sys.exit("parity below %.3f for %s" % (PARITY_MIN, ", ".join(failed)))
     if face["embedding_dim"] != 128 or voice["embedding_dim"] != 256:
         sys.exit("unexpected embedding sizes: face %d, voice %d" % (face["embedding_dim"], voice["embedding_dim"]))
+    if not np.isfinite(voice["mean"] + face["reference"]["expected"] + voice["reference"]["expected"]).all():
+        sys.exit("an embedding has values that are not numbers")
+    with open(args.reference_out, "w") as f:
+        json.dump({"face": face["reference"], "voice": voice["reference"], "voice_mean_sha256": hashlib.sha256(mean_json.encode()).hexdigest()}, f)
 
 
 if __name__ == "__main__":
