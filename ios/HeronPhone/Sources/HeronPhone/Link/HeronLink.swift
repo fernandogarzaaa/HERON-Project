@@ -91,6 +91,8 @@ public protocol HeronLink: Sendable {
     /// What Heron made and keeps, the last changed first.
     func pages() async throws -> [LittlePage]
     func page(_ id: Int) async throws -> PageReading
+    /// An earlier version of it. The computer doesn't keep every one.
+    func page(_ id: Int, version: Int) async throws -> PageReading
     /// Save the owner's change over the version it was made on, and get the new one's number.
     func change(page id: Int, base: Int, content: String) async throws -> Int
     /// Keep a page on the lake, or take it off.
@@ -181,6 +183,7 @@ public extension HeronLink {
     func replaceFinish(expected: PBRFinish, next: PBRFinish) async throws -> VisitRecord { throw LinkError.tooOld }
     func keepVisit(_ record: VisitRecord, change: VisitChange) async throws -> VisitRecord { try await keepVisit(record) }
     func feed(_ treat: VisitTreat, at: Double) async throws -> VisitRecord { throw LinkError.tooOld }
+    func page(_ id: Int, version: Int) async throws -> PageReading { throw LinkError.tooOld }
     func start(_ job: PlaceJob) async throws { _ = try await send(Outgoing(job.words, agent: job.agent == "heron" ? nil : job.agent)) }
     #endif
 }
@@ -688,6 +691,7 @@ public actor ComputerLink: HeronLink {
 
     public func pages() async throws -> [LittlePage] { try await get(Shelf.self, "/artifacts").artifacts }
     public func page(_ id: Int) async throws -> PageReading { try await get(PageReading.self, "/artifacts/\(id)") }
+    public func page(_ id: Int, version: Int) async throws -> PageReading { try Wire.decode(PageReading.self, try await call("/artifacts/\(id)", query: [URLQueryItem(name: "version", value: String(version))])) }
 
     public func change(page id: Int, base: Int, content: String) async throws -> Int {
         try Wire.decode(Changed.self, try await call("/artifacts/\(id)", body: JSONEncoder().encode(Change(base: base, content: content)))).version

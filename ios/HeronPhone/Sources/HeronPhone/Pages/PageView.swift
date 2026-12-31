@@ -110,6 +110,7 @@ struct PageView: View {
                     Button("Try again") { page.retry() }.font(.subheadline.weight(.semibold))
                 }
             }
+            if let edit = page.unsure { UnsureEdit(page: page, edit: edit) }
             if let problem = model.pages.problem { note(problem, Look.danger) }
             if let asked { note(model.pageNotice(asked), Look.ink2) }
             WishField(prompt: "Tell \(model.mainName) what to change", label: "Send", words: $words, busy: asking, off: model.status != .awake) {
@@ -195,6 +196,64 @@ private struct LockedPage: View {
                 attempt += 1
             }
         }
+    }
+}
+
+// MARK: A change only the owner can place
+
+private struct UnsureEdit: View {
+    let page: OpenPage
+    let edit: PageEdit
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text(title).font(.subheadline.weight(.semibold))
+            Text(why).font(.footnote).foregroundStyle(Look.ink2)
+            HStack(spacing: 18) {
+                if case .addAgain = edit { Button("Add it again") { page.addAgain() }.frame(minHeight: 44) } else if let table = page.choices, !table.rows.isEmpty {
+                    Menu("Choose the line") {
+                        ForEach(Array(table.rows.enumerated()), id: \.offset) { i, cells in Button(line(cells, i)) { page.means(i) } }
+                    }
+                    .frame(minHeight: 44)
+                }
+                Button("Leave my change out", role: .destructive) { page.leaveOut() }.frame(minHeight: 44)
+            }
+            .font(.subheadline)
+        }
+        .padding(12).frame(maxWidth: .infinity, alignment: .leading).background(Look.raised, in: .rect(cornerRadius: 14))
+        .accessibilityElement(children: .contain)
+    }
+
+    private var title: String {
+        switch edit {
+        case .addAgain(let cells): "Is this line there already? \(said(cells))"
+        case .change(let key, let cells): "Which line is this for? \(said(key.words)): \(said(cells, names: true))"
+        case .remove(let key): "Which line should go? \(said(key.words))"
+        case .add, .tick: "This change needs you"
+        }
+    }
+
+    private var why: String {
+        if case .addAgain = edit { return "Your computer didn't confirm it, and the page changed since. Look before you add it again." }
+        return "The page changed meanwhile, and the line can't be told apart. Your later changes wait until you choose."
+    }
+
+    private func said(_ cells: [String: String], names: Bool = false) -> String {
+        let columns = page.choices?.columns ?? []
+        return columns.compactMap { column in
+            guard let cell = cells[column.name], !cell.isEmpty, names || !column.isState else { return nil }
+            let shown = column.type == "check" ? (cell == "true" ? "ticked" : "not ticked") : cell
+            return names ? "\(column.name) \(shown)" : shown
+        }
+        .joined(separator: ", ")
+    }
+
+    private func line(_ cells: [String], _ i: Int) -> String {
+        let all = zip(page.choices?.columns ?? [], cells).compactMap { column, cell -> String? in
+            if column.type == "check" { return cell == "true" ? "\(column.name) ticked" : nil }
+            return cell.isEmpty ? nil : cell
+        }
+        return "\(i + 1). " + all.joined(separator: ", ")
     }
 }
 
@@ -342,14 +401,11 @@ struct RowSheet: View {
     }
 
     private func save() {
-        let names = row.columns.map(\.name)
-        if var key = row.key {
-            for i in cells.indices where cells[i] != row.cells[i] {
-                page.change(.set(key, column: names[i], cells[i]))
-                // The line is found by what it says, and it says something else now.
-                if !row.columns[i].isState { key = key.saying(names[i], cells[i]) }
-            }
-        } else { page.change(.add(Dictionary(zip(names, cells)) { first, _ in first })) }
+        let said = zip(row.columns.map(\.name), cells)
+        if let key = row.key {
+            let new = zip(said, row.cells).filter { $0.1 != $1 }.map(\.0)
+            page.change(.change(key, Dictionary(new) { first, _ in first }))
+        } else { page.change(.add(Dictionary(said) { first, _ in first })) }
         dismiss()
     }
 }
