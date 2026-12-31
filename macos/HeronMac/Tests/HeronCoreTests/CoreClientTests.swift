@@ -1039,6 +1039,19 @@ final class ManagedCoreClientTests: XCTestCase {
         XCTAssertEqual(StubProtocol.seen.first?.token, "token1", "the request used the endpoint the core printed")
     }
 
+    func testAnAwarenessChangeMadeBeforeTheEndpointWaitsForIt() async throws {
+        let core = try FakeCore(.waitForStdin)
+        let process = CoreProcess(launch: .init(executable: core.script))
+        defer { process.stop(grace: 1) }
+        StubProtocol.reset { _ in .init(200, json: "{}") }
+        let managed = ManagedCoreClient(process: process, makeClient: { CoreClient(endpoint: $0, session: StubProtocol.session()) })
+        let pending = Task { try await managed.setAwareness(true, expectedRevision: "r1") }
+        try await Task.sleep(for: .milliseconds(100))
+        process.start()
+        try await pending.value
+        XCTAssertEqual(StubProtocol.seen.last?.token, "token1")
+    }
+
     func testCallsFailOnceTheCoreHasStoppedForGood() async throws {
         let core = try FakeCore(.exitAtOnce)
         let process = CoreProcess(launch: .init(executable: core.script), now: StepClock(step: 0).now)
