@@ -27,6 +27,8 @@ pub use timeline::TimelineItem;
 
 const IDLE_EVERY: i64 = 60 * 60;
 const LAST_IDLE: &str = "self_evolution:last_idle";
+/// The last try, finished or not, so one that fails waits its hour too.
+const TRIED_IDLE: &str = "self_evolution:tried_idle";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -195,12 +197,15 @@ pub async fn background_tick(app: &App) {
         return;
     }
     let now = crate::util::now_ts();
-    let last = app.store.kv_get(LAST_IDLE).and_then(|v| v.parse::<i64>().ok()).unwrap_or(0);
-    if now - last < IDLE_EVERY {
+    let last = [LAST_IDLE, TRIED_IDLE].iter().filter_map(|key| app.store.kv_get(key)?.parse::<i64>().ok()).max().unwrap_or(0);
+    if now - last < IDLE_EVERY || app.store.kv_set(TRIED_IDLE, &now.to_string()).is_err() {
         return;
     }
-    if let Err(err) = idle_pass(&app.store, app.cfg().as_ref()) {
-        eprintln!("heron: idle self-evolution pass failed: {err:#}");
+    let (store, cfg) = (app.store.clone(), app.cfg());
+    match tokio::task::spawn_blocking(move || idle_pass(&store, &cfg)).await {
+        Ok(Err(err)) => eprintln!("heron: idle self-evolution pass failed: {err:#}"),
+        Err(err) => eprintln!("heron: idle self-evolution pass stopped: {err}"),
+        Ok(Ok(_)) => {}
     }
 }
 

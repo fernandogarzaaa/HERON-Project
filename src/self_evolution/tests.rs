@@ -635,6 +635,23 @@ fn an_idle_pass_reports_a_failed_session_ingest() {
 }
 
 #[tokio::test]
+async fn an_idle_pass_that_fails_waits_before_the_next_try() {
+    let (dir, store, mut cfg) = home();
+    cfg.inherit.enabled = true;
+    std::fs::write(cfg.home.join(crate::inherit::directive::OVERRIDE_FILE), "[[[").unwrap();
+    let llm = std::sync::Arc::new(crate::llm::ScriptedLlm::new(vec![]));
+    let app = App::assemble(cfg, dir.path().join("ws"), store.clone(), llm).await.unwrap();
+    background_tick(&app).await;
+    waiting(&store, "The user lives in Lisbon near the river", "outside");
+    waiting(&store, "The user lives in Lisbon near the river bank", "outside");
+    background_tick(&app).await;
+    assert!(persist::list_memory_proposals(&store).unwrap().is_empty(), "the hour is not over");
+    store.kv_set(TRIED_IDLE, "0").unwrap();
+    background_tick(&app).await;
+    assert_eq!(persist::list_memory_proposals(&store).unwrap().len(), 1);
+}
+
+#[tokio::test]
 async fn timeline_lists_memory_and_proposals() {
     let (_dir, store, cfg) = home();
     waiting(&store, "The user lives in Lisbon near the river", "outside");
