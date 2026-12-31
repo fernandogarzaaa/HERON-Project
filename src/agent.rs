@@ -704,7 +704,9 @@ pub const INTERRUPTED_RESULT: &str = "[interrupted: Heron stopped before this to
 
 /// Every assistant tool call must be followed by a tool result. After an interruption
 /// (Ctrl-C, crash) some may be missing; fill them in so the transcript stays valid.
-pub fn repair_transcript(messages: &mut Vec<Message>) {
+/// Says whether anything was changed: one filled in and one removed leave the length as it was.
+pub fn repair_transcript(messages: &mut Vec<Message>) -> bool {
+    let mut changed = false;
     let mut i = 0;
     while i < messages.len() {
         if messages[i].role == "assistant" && !messages[i].tool_calls.is_empty() {
@@ -718,16 +720,19 @@ pub fn repair_transcript(messages: &mut Vec<Message>) {
             for id in ids {
                 if !answered.contains(&id) {
                     messages.insert(j, Message::tool(id, INTERRUPTED_RESULT));
+                    changed = true;
                     j += 1;
                 }
             }
             i = j;
         } else if messages[i].role == "tool" && (i == 0 || !(messages[i - 1].role == "tool" || !messages[i - 1].tool_calls.is_empty())) {
             messages.remove(i); // orphan tool result
+            changed = true;
         } else {
             i += 1;
         }
     }
+    changed
 }
 
 /// A compacted preview of outside content keeps the wrapper the original tool result had.
@@ -1484,9 +1489,7 @@ impl Agent {
             session.tainted.store(true, std::sync::atomic::Ordering::SeqCst);
             crate::show::mark_borrowed(&self.store, &session.id)?;
         }
-        let before = session.messages.len();
-        repair_transcript(&mut session.messages);
-        if session.persist && session.messages.len() != before {
+        if repair_transcript(&mut session.messages) && session.persist {
             let _ = self.store.replace_messages(&session.id, &session.messages);
         }
         if session.persist && session.messages.is_empty() && self.store.session_title(&session.id).is_empty() {
@@ -5215,6 +5218,20 @@ pub(crate) mod tests {
         assert_eq!(seen.len(), 1);
         assert_eq!(seen[0].0, "claude-haiku");
         assert!(seen[0].1.contains("Mango"), "{seen:?}");
+    }
+
+    #[tokio::test]
+    async fn a_repaired_conversation_is_saved_also_when_it_is_no_longer_or_shorter() {
+        let ws = tempfile::tempdir().unwrap();
+        let (agent, _) = agent_with(ScriptedLlm::new(vec![Message::assistant("one")]), Mode::Auto, Arc::new(DenyAll), ws.path());
+        let mut s = Session::create(&agent.store, "").unwrap();
+        // One result belongs to no call and one call has no result.
+        s.messages = vec![Message::user("go"), Message::tool("gone", "left over"), ScriptedLlm::tool_call("read_file", json!({"path": "a"}))];
+        agent.store.replace_messages(&s.id, &s.messages).unwrap();
+        agent.run_turn(&mut s, "and now?", &null_sink()).await.unwrap();
+        let saved = agent.store.load_messages(&s.id).unwrap();
+        assert!(!saved.iter().any(|m| m.text() == "left over"));
+        assert!(saved.iter().any(|m| m.role == "tool" && m.text() == INTERRUPTED_RESULT));
     }
 
     #[tokio::test]
