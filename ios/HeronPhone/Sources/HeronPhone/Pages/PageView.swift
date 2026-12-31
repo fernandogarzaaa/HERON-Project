@@ -114,11 +114,9 @@ struct PageView: View {
             if let problem = model.pages.problem { note(problem, Look.danger) }
             if let asked { note(model.pageNotice(asked), Look.ink2) }
             WishField(prompt: "Tell \(model.mainName) what to change", label: "Send", words: $words, busy: asking, off: model.status != .awake) {
-                let wish = words
-                words = ""
                 send(.change) {
-                    let went = await model.changePage(page.id, wish)
-                    if !went, words.isEmpty { words = wish }
+                    let went = await model.changePage(page.id, words)
+                    if went { words = "" }
                     return went
                 }
             }

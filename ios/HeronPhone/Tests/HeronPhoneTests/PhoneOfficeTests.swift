@@ -121,6 +121,60 @@ final class PhoneOfficeTests: VisitPhoneTestCase {
         let attempts = await office.attempts
         XCTAssertEqual(attempts, 1)
         XCTAssertEqual(drafts[.conversation("previous")], "A later edit")
+        let kept = drafts.unsent
+        XCTAssertEqual(kept.map(\.words), ["Hold this message"], "what did not go out is still there")
+        // It goes out again from there, and stays when that fails too.
+        await drafts.sendAgain(kept[0], model: model, selection: model.visitSelection)
+        let again = await office.attempts
+        XCTAssertEqual(again, 2)
+        XCTAssertEqual(drafts.unsent.map(\.words), ["Hold this message"])
+        XCTAssertEqual(drafts[.conversation("previous")], "A later edit")
+        drafts.take(drafts.unsent[0])
+        XCTAssertTrue(drafts.unsent.isEmpty)
+    }
+
+    func testWordsThatDidNotGoOutKeepWhomTheyWereForAndWhoseTheyAre() {
+        let drafts = PhoneDrafts()
+        XCTAssertTrue(drafts.giveBack("Draw it", to: .team("t"), name: "Reed"))
+        XCTAssertEqual(drafts[.team("t")], "Draw it")
+        XCTAssertFalse(drafts.giveBack("Check it", to: .team("t"), name: "Willow"))
+        XCTAssertFalse(drafts.giveBack("Pay the bill", to: .agent("heron"), outside: true), "words from outside never stand as the owner's own")
+        XCTAssertFalse(drafts.giveBack("Pay the bill", to: .agent("heron"), outside: true))
+        XCTAssertEqual(drafts.unsent.map(\.words), ["Check it", "Pay the bill"])
+        XCTAssertEqual(drafts.unsent.map(\.name), ["Willow", nil])
+        XCTAssertEqual(drafts.unsent.map(\.outside), [false, true])
+        XCTAssertEqual(drafts[.agent("heron")], "")
+    }
+
+    func testATeamIsNotOpenedOnAnotherComputer() async {
+        let office = OfficeLink()
+        let model = await connected(office)
+        defer { model.pause() }
+        await office.duringTeams { model.choose(PhoneModel.demoID) }
+        let id = await model.startTeam("Write the news", bots: ["heron", "reed"])
+        XCTAssertNil(id)
+        XCTAssertEqual(model.chosen, PhoneModel.demoID)
+    }
+
+    func testAPlaceFromWordsNeverReplacesALaterChoiceOrComesAfterThePanel() async {
+        let lake = HeronPlace(), beach = lake.moved(to: "beach"), snow = lake.moved(to: PlaceBook.sceneOrder.last { $0 != "beach" && $0 != lake.scene } ?? "")
+        var shown: [HeronPlace] = []
+        let open = PlaceTrial(lake)
+        let made = await open.imagine({ _ in ImaginedPlace(place: beach) }, show: { shown.append($0) })
+        XCTAssertEqual(made, "")
+        XCTAssertEqual(shown, [beach])
+        let late = await open.imagine({ _ in
+            _ = open.go(snow)
+            return ImaginedPlace(place: lake)
+        }, show: { shown.append($0) })
+        XCTAssertEqual(late, "You changed the place meanwhile, so it stays as you chose it.")
+        XCTAssertEqual(open.place, snow)
+        let closed = await open.imagine({ _ in
+            open.life.end()
+            return ImaginedPlace(place: lake)
+        }, show: { shown.append($0) })
+        XCTAssertNil(closed)
+        XCTAssertEqual(shown, [beach])
     }
 
     func testInboxAndBriefingReadFreshDataAndReportUnavailable() async {
@@ -329,6 +383,15 @@ private actor OfficeLink: HeronLink {
     }
     private var onNeeds: (@MainActor @Sendable () -> Void)?
     func duringNeeds(_ action: @escaping @MainActor @Sendable () -> Void) { onNeeds = action }
+    private var onTeams: (@MainActor @Sendable () -> Void)?
+    func duringTeams(_ action: @escaping @MainActor @Sendable () -> Void) { onTeams = action }
+    func startTeam(_ job: String, bots: [String]) -> String { "team" }
+    func teams() async -> [TeamChat] {
+        let action = onTeams
+        onTeams = nil
+        await action?()
+        return []
+    }
     func needs() async throws -> [Need] {
         guard let questions else { throw LinkError.unreachable }
         let action = onNeeds

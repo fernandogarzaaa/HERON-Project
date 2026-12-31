@@ -84,10 +84,9 @@ struct PagesView: View {
     private func ask(_ wish: String) {
         typing = false
         asking = true
-        words = ""
         Task {
-            // Words that did not go out come back, unless something new was typed.
-            if await !model.makePage(wish), words.isEmpty { words = wish }
+            // The words stay until they went out.
+            if await model.makePage(wish) { words = "" }
             asking = false
         }
     }
@@ -180,7 +179,7 @@ struct WishField: View {
     var body: some View {
         let empty = words.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         HStack(alignment: .bottom, spacing: 10) {
-            TextField(prompt, text: $words, axis: .vertical).lineLimit(1...5)
+            TextField(prompt, text: $words, axis: .vertical).lineLimit(1...5).disabled(busy)
                 .padding(.horizontal, 16).padding(.vertical, 12)
                 .background(Look.window, in: .rect(cornerRadius: 23))
                 .overlay { RoundedRectangle(cornerRadius: 23).stroke(Look.hairline) }

@@ -782,22 +782,39 @@ struct LakeHome: View {
                 // The owner may have gone on to something else meanwhile.
                 if panel == shown { panel = .bot(id) }
                 if model.reply == nil { say("On it!", by: id) }
-            } else if drafts[.agent(id)].isEmpty, !outside { drafts[.agent(id)] = job }
+            } else { drafts.giveBack(job, to: .agent(id), outside: outside) }
         }
     }
 
-    private func write(_ text: String, in team: TeamChat) {
+    private func write(_ text: String, in team: TeamChat, to name: String?) {
         typing = false
         Buzz.tap()
-        let name = called
-        called = nil
         Task { [selection = model.visitSelection, drafts] in
             guard selection == model.visitSelection else { return }
-            if await !model.write(text, in: team.id, to: name), drafts[.team(team.id)].isEmpty {
-                drafts[.team(team.id)] = text
-                if selection == model.visitSelection, panel == .team(team.id) { called = name }
+            guard await !model.write(text, in: team.id, to: name) else { return }
+            let isShown = selection == model.visitSelection && panel == .team(team.id)
+            if drafts.giveBack(text, to: .team(team.id), name: name, canName: isShown && called == nil), isShown, let name { called = name }
+        }
+    }
+
+    /// Words that did not go out and found their field taken.
+    private var unsent: some View {
+        ForEach(drafts.unsent) { one in
+            switch one.target {
+            case .agent(let id):
+                UnsentCard(one: one, to: model.name(of: id), off: model.status != .awake || model.sending != nil) {
+                    if drafts.take(one) != nil { give(one.words, to: id, outside: one.outside) }
+                } discard: { drafts.take(one) }
+            case .team(let id):
+                let team = model.team(id)
+                UnsentCard(one: one, to: team?.names, off: team == nil || model.status != .awake || model.sending != nil) {
+                    if let team, drafts.take(one) != nil { write(one.words, in: team, to: one.name) }
+                } discard: { drafts.take(one) }
+            // It shows in its conversation.
+            case .conversation: EmptyView()
             }
         }
+        .padding(.horizontal, 14).padding(.bottom, 8)
     }
 
     private func read(_ session: String) {
@@ -1081,6 +1098,7 @@ struct LakeHome: View {
                 }
                 .padding(.horizontal, 14).padding(.bottom, 10)
             } else if !typing { quests }
+            if !isMaking { unsent }
             if isMaking { Color.clear.frame(height: 8) } else { writing }
         }
         .frame(maxWidth: .infinity)
@@ -1114,7 +1132,11 @@ struct LakeHome: View {
                 guard current === drafts else { return }
                 let job = current[target]
                 current[target] = ""
-                if let team { write(job, in: team) } else { give(job, to: to) }
+                if let team {
+                    let name = called
+                    called = nil
+                    write(job, in: team, to: name)
+                } else { give(job, to: to) }
             } label: {
                 Image(systemName: "arrow.up").font(.body.weight(.bold)).frame(width: 48, height: 48)
                     .foregroundStyle(empty ? Look.ink2 : Look.onAccent).background(empty ? Look.window : Look.accent, in: .circle)
@@ -1259,6 +1281,7 @@ struct LakeHome: View {
                 panel = .bot(id)
             }
         case .tryPlace(let new):
+            guard panel == .place else { return }
             Buzz.tap()
             tried = new
         case .keepPlace(let new):

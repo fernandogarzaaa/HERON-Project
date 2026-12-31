@@ -1121,9 +1121,9 @@ public final class PhoneModel {
             await lookAtKept()
             return
         }
+        guard !one.isDamaged else { return problem = "What you shared can't be opened any more. Share it again, then remove this one." }
         guard ai != nil else { return }
         let session = reads.session
-        guard !one.isDamaged else { return problem = "What you shared can't be opened any more. Share it again, then remove this one." }
         emptying = true
         if await !post(one.id, over: link), session == reads.session { problem = "Your computer doesn't answer. It still waits here." }
         emptying = false
@@ -2051,7 +2051,8 @@ public final class PhoneModel {
             guard isCurrent(link) else { return nil }
             await loadTeams()
             await loadWorkers()
-            return id
+            // Another computer may have been chosen meanwhile, and the team is not on that one.
+            return isCurrent(link) ? id : nil
         } catch {
             if isCurrent(link) { problem = Self.describe(error) }
             return nil
