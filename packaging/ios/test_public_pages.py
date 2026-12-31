@@ -119,7 +119,6 @@ class PublicSite(unittest.TestCase):
                 self.assertIn(link.path, {
                     "/fernandogarzaaa/HERON-Project/issues",
                     "/fernandogarzaaa/HERON-Project/releases",
-                    "/fernandogarzaaa/HERON-Project/releases/latest",
                     "/fernandogarzaaa/HERON-Project/blob/main/docs/ACCEPTED_RISKS.md",
                 })
                 continue
