@@ -153,6 +153,31 @@ final class ScreenStoreTests: XCTestCase {
         XCTAssertTrue(live.isEmpty)
     }
 
+    func testARequestThatCameOnAnotherPageWaitsInChatOnReturn() async throws {
+        let client = try await makeClient()
+        try await client.setOnboarded()
+        let model = AppModel(client: client, preferences: DisplayPreferences(defaults: TestDefaults.make()),
+                             userFirstName: "Sam", now: { self.now })
+        await model.bootstrap()
+        model.stopEvents()
+        let stream = client.events(since: nil)
+        model.selection = .chat
+        await model.chat.send("Draft a reply to Maria")
+        model.selection = .inbox
+        var asked: ApprovalRequest?
+        for await event in stream {
+            model.route(event)
+            if case .approval(let request) = event.kind { asked = request; break }
+        }
+        let request = try XCTUnwrap(asked)
+        XCTAssertEqual(model.approvals.live.map(\.id), [request.id])
+        model.selection = .chat
+        await model.load(.chat)
+        XCTAssertEqual(model.chat.liveApproval?.id, request.id)
+        XCTAssertTrue(model.approvals.live.isEmpty)
+        try await client.approve(id: request.id, decision: .deny)
+    }
+
     func testResyncPutsAnotherConversationsLiveApprovalInTheFeed() async throws {
         let client = try await makeClient()
         let model = AppModel(client: client, preferences: DisplayPreferences(defaults: TestDefaults.make()),

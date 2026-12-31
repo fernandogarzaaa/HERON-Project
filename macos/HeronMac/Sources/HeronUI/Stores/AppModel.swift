@@ -1104,7 +1104,10 @@ public final class AppModel {
     public func load(_ destination: Destination) async {
         switch destination {
         case .today: await today.load()
-        case .chat: await chat.loadSessions()
+        case .chat:
+            // A request that came while another page was open waits in the feed.
+            await sortLiveApprovals()
+            await chat.loadSessions()
         case .artifacts: await artifacts.refresh()
         case .inbox: await inbox.load()
         case .memory: await memory.load()
