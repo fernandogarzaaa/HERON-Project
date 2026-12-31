@@ -19,6 +19,7 @@ struct ScannedPage: Sendable {
 
 enum ScanFailure: LocalizedError {
     case access
+    case link
     case changed
     case large
     case locked
@@ -28,6 +29,7 @@ enum ScanFailure: LocalizedError {
     var errorDescription: String? {
         switch self {
         case .access: "Choose a file you can open on this device."
+        case .link: "This is a link to another file. Choose the file itself."
         case .changed: "The file changed or became unavailable. Choose it again to read the current version."
         case .large: "Choose a smaller image or a PDF under 40 MB."
         case .locked: "This PDF restricts reading or copying."
@@ -50,11 +52,12 @@ private final class ScanAccess {
         let fd = url.withUnsafeFileSystemRepresentation { path in
             path.map { Darwin.open($0, O_RDONLY | O_NONBLOCK | O_NOFOLLOW | O_CLOEXEC) } ?? -1
         }
+        let isLink = fd < 0 && errno == ELOOP
         var attributes = stat()
         guard fd >= 0, fstat(fd, &attributes) == 0, attributes.st_mode & mode_t(S_IFMT) == mode_t(S_IFREG) else {
             if fd >= 0 { Darwin.close(fd) }
             if scoped { url.stopAccessingSecurityScopedResource() }
-            throw ScanFailure.access
+            throw isLink ? ScanFailure.link : .access
         }
         file = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
         watch = DispatchSource.makeFileSystemObjectSource(
@@ -104,18 +107,18 @@ actor PageScanner {
             guard let item = pdf.page(at: page) else { throw ScanFailure.unreadable }
             let crop = item.getBoxRect(.cropBox).intersection(item.getBoxRect(.mediaBox))
             guard !crop.isEmpty, crop.width.isFinite, crop.height.isFinite else { throw ScanFailure.unreadable }
-            let sideways = item.rotationAngle % 180 != 0
-            let scale = CGFloat(longEdge) / max(crop.width, crop.height)
-            let w = (sideways ? crop.height : crop.width) * scale
-            let h = (sideways ? crop.width : crop.height) * scale
+            let size = item.rotationAngle % 180 != 0 ? CGSize(width: crop.height, height: crop.width) : crop.size
+            let scale = CGFloat(longEdge) / max(size.width, size.height)
+            let w = (size.width * scale).rounded(), h = (size.height * scale).rounded()
             guard w >= 1, h >= 1, w.isFinite, h.isFinite,
                   let canvas = CGContext(data: nil, width: Int(w), height: Int(h), bitsPerComponent: 8, bytesPerRow: 0,
                                          space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue)
             else { throw ScanFailure.unreadable }
-            let rect = CGRect(x: 0, y: 0, width: canvas.width, height: canvas.height)
             canvas.setFillColor(gray: 1, alpha: 1)
-            canvas.fill(rect)
-            canvas.concatenate(item.getDrawingTransform(.cropBox, rect: rect, rotate: 0, preserveAspectRatio: true))
+            canvas.fill(CGRect(x: 0, y: 0, width: canvas.width, height: canvas.height))
+            // The drawing transform makes a page smaller to fit, but never larger.
+            canvas.scaleBy(x: scale, y: scale)
+            canvas.concatenate(item.getDrawingTransform(.cropBox, rect: CGRect(origin: .zero, size: size), rotate: 0, preserveAspectRatio: true))
             canvas.drawPDFPage(item)
             guard let image = canvas.makeImage() else { throw ScanFailure.unreadable }
             return (image, pdf.numberOfPages)
