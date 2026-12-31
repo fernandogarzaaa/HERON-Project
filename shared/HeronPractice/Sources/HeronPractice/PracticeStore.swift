@@ -100,7 +100,9 @@ public final class PracticeStore {
 
     private let voice: (any PracticeVoice)?
     private let now: () -> Date
-    private let sleep: @Sendable (Duration) async throws -> Void
+    /// Waits in seconds, not in `Duration`: with that type in this class, a debug build stops on macOS 15 ("freed pointer was
+    /// not the last allocation").
+    private let sleep: @Sendable (Double) async throws -> Void
     private let fetch: @Sendable (PracticeRequest) async throws -> Data
 
     public private(set) var room = PracticeRoom()
@@ -117,7 +119,7 @@ public final class PracticeStore {
     public private(set) var feedbackProblem: String?
 
     public init(voice: (any PracticeVoice)? = nil, now: @escaping () -> Date = Date.init,
-                sleep: @escaping @Sendable (Duration) async throws -> Void = { try await Task.sleep(for: $0) },
+                sleep: @escaping @Sendable (Double) async throws -> Void = { try await Task.sleep(nanoseconds: UInt64($0 * 1_000_000_000)) },
                 paired: Bool = false,
                 availability: @escaping @MainActor () -> String? = { nil },
                 activityChanged: @escaping @MainActor (PracticeStore) -> Void = { _ in },
@@ -288,7 +290,7 @@ public final class PracticeStore {
                     if store.callID == nil { voice.close() }
                     return
                 }
-                try await store.sleep(.seconds(10))
+                try await store.sleep(10)
                 guard store.callID == id else { return }
                 store.notice = "No complete phrase heard. Try again in a quieter place."
                 store.finishCheck()
@@ -494,8 +496,7 @@ public final class PracticeStore {
     private func waitThenSend() {
         guard turn != nil, !isSending, hearing.isEmpty else { return }
         launch(.pause) { store in
-            // The length has a line of its own: chosen inside the call, the Swift runtime of macOS 15 stops the app here.
-            let pause: Duration = store.reportPace ? .seconds(6) : .milliseconds(1_200)
+            let pause: Double = store.reportPace ? 6 : 1.2
             do { try await store.sleep(pause) }
             catch { return }
             guard !Task.isCancelled else { return }
@@ -653,7 +654,7 @@ public final class PracticeStore {
         quietCheck = Task { [weak self, sleep] in
             while !Task.isCancelled {
                 guard let interval = self?.nextCheck else { return }
-                do { try await sleep(.seconds(interval)) }
+                do { try await sleep(interval) }
                 catch { return }
                 guard !Task.isCancelled, let self else { return }
                 await self.endIfExpired()

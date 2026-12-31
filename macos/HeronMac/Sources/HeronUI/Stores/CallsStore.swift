@@ -58,8 +58,7 @@ public final class CallsStore {
     public func follow() async {
         while !Task.isCancelled {
             await load()
-            let pause = live.isEmpty ? 15 : 2.5
-            do { try await Task.sleep(for: .seconds(pause)) } catch { return }
+            do { try await Task.sleep(for: .seconds(live.isEmpty ? 15 : 2.5)) } catch { return }
         }
     }
 
