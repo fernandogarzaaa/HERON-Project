@@ -196,6 +196,17 @@ public struct LookStudio: View {
         }
     }
 
+    /// The same character with this one choice made, so a choice is seen before it is taken.
+    @ViewBuilder private func thumb(_ value: String, known: Bool) -> some View {
+        if part.showsPictures, known, AvatarPicture.canDraw {
+            let shape = RoundedRectangle(cornerRadius: 10)
+            AvatarPicture(look: part.trying(value, on: look), pixels: 144)
+                .frame(width: 64, height: 64)
+                .background(Color.secondary.opacity(0.10), in: shape)
+                .clipShape(shape)
+        }
+    }
+
     private func option(_ value: String, known: Bool) -> some View {
         let active = value == selected
         let lock = part == .hat ? hats.first(where: { $0.id == value })?.requirement : nil
@@ -207,13 +218,7 @@ public struct LookStudio: View {
             message = ""
         } label: {
             VStack(spacing: 4) {
-                if part.showsPictures, known, AvatarPicture.canDraw {
-                    // The same character with this one choice made, so a choice is seen before it is taken.
-                    AvatarPicture(look: part.trying(value, on: look), pixels: 144)
-                        .frame(width: 64, height: 64)
-                        .background(Color.secondary.opacity(0.10), in: RoundedRectangle(cornerRadius: 10))
-                        .clipShape(RoundedRectangle(cornerRadius: 10))
-                }
+                thumb(value, known: known)
                 if [.skin, .color, .outfit].contains(part) {
                     swatch(value, part).frame(width: 26, height: 26).clipShape(Circle())
                         .overlay(Circle().stroke(.primary.opacity(0.4)))
