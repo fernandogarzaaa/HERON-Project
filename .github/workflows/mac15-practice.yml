@@ -10,35 +10,33 @@ jobs:
   practice:
     runs-on: macos-15
     timeout-minutes: 50
-    strategy:
-      fail-fast: false
-      matrix:
-        mode: [debug, release]
     steps:
       - uses: actions/checkout@v4
       - run: sudo xcode-select --switch /Applications/Xcode_26.3.app/Contents/Developer
-      # Runs again for each try at the fix.
-      - name: Practice tests
+      - name: Each way to wait
         run: |
           export HERON_TEST_ISOLATION=1 HERON_HOME="$RUNNER_TEMP/home"; mkdir -p "$HERON_HOME"
-          flags=""; [ "${{ matrix.mode }}" = release ] && flags="-c release -Xswiftc -enable-testing"
-          swift build --build-tests --package-path macos/HeronMac $flags | tail -5
-          for n in 1 2 3; do swift test --skip-build --package-path macos/HeronMac $flags --filter MacPracticeTests 2>&1 | grep -vE "' started" | tail -30 || true; done
-          swift test --skip-build --package-path macos/HeronMac $flags > all.log 2>&1 || true
-          tail -15 all.log
-          swift test --skip-build --parallel --package-path macos/HeronMac $flags > each.log 2>&1 || true
-          grep -E "freed pointer|signal|error:|failed" each.log | sort | uniq -c | tail -40; tail -3 each.log
-      - name: Where it stopped
-        if: always()
-        run: |
-          sleep 20
-          cd ~/Library/Logs/DiagnosticReports 2>/dev/null || exit 0
-          ls -t | head
-          python3 - <<'P'
-          import json,glob
-          for f in sorted(glob.glob("*.ips"))[:4]:
-              head,body=open(f).read().split("\n",1); d=json.loads(body); im=d["usedImages"]; print("==",f,d.get("asi"))
-              for t in d["threads"]:
-                  if t.get("triggered"):
-                      for x in t["frames"][:45]: print(im[x["imageIndex"]].get("name"),x.get("symbol"),x.get("sourceFile"),x.get("sourceLine"))
+          cat > try.py <<'P'
+          import sys,subprocess
+          p='shared/HeronPractice/Sources/HeronPractice/PracticeStore.swift'
+          subprocess.run(['git','checkout','-q','--',p],check=True)
+          s=open(p).read(); v=sys.argv[1]
+          def r(a,b):
+              global s
+              assert s.count(a)==1,(v,a); s=s.replace(a,b)
+          default='{ try await Task.sleep(for: $0) }'
+          wait='            do { try await store.sleep(pause) }\n            catch { return }\n'
+          if v=='nanoseconds': r(default,'{ try await Task.sleep(nanoseconds: UInt64(max(0, $0 / .nanoseconds(1)))) }')
+          if v=='clock': r(default,'{ try await ContinuousClock().sleep(for: $0) }')
+          if v=='local': r(wait,'            let sleep = store.sleep\n            do { try await sleep(pause) }\n            catch { return }\n')
+          if v=='try': r(wait,'            try? await store.sleep(pause)\n')
+          if v=='helper':
+              r(wait,'            guard await store.waited(pause) else { return }\n')
+              r('    private func waitThenSend() {','    private nonisolated func waited(_ time: Duration) async -> Bool {\n        do { try await sleep(time) } catch { return false }\n        return true\n    }\n\n    private func waitThenSend() {')
+          open(p,'w').write(s)
           P
+          for v in none nanoseconds clock local try helper; do
+            echo "=== $v"; python3 try.py $v
+            swift build --build-tests --package-path macos/HeronMac 2>&1 | grep -E "error:|Compiling|Build complete" | tail -2
+            swift test --skip-build --package-path macos/HeronMac --filter MacPracticeTests 2>&1 | grep -E "freed pointer|error:|Executed" | tail -3
+          done
