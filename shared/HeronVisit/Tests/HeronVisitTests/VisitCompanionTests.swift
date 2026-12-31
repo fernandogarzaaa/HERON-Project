@@ -325,7 +325,7 @@ final class VisitCompanionTests: XCTestCase {
                 let slots = kind == .bear
                     ? [["Body", "CocoaNap", "CocoaLid"], ["Outfit", "KnitNap"]]
                     : kind == .heron ? [["Body", "BodyNap"], ["Crest", "CrestNap"]]
-                    : [[named(.coat)[0]], [named(.outfit)[0]]]
+                    : [[named(kind == .person ? .skin : .coat)[0]], [named(.outfit)[0]]]
                 let body = try XCTUnwrap(material(slots[0][0], 1).baseColor.texture?.resource)
                 let accent = try XCTUnwrap(material(slots[1][0], 1).baseColor.texture?.resource)
                 XCTAssertFalse(sameTexture(body, accent))
