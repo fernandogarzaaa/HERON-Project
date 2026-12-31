@@ -32,7 +32,13 @@ public enum LakeSky: String, CaseIterable, Sendable {
     public var sun: CGPoint {
         switch self {
         case .dawn: CGPoint(x: 0.2, y: 0.72)
-        case .day, .night: CGPoint(x: 0.8, y: 0.3)
+        case .day, .night:
+            #if os(watchOS)
+            // The clock is in that corner.
+            CGPoint(x: 0.6, y: 0.62)
+            #else
+            CGPoint(x: 0.8, y: 0.3)
+            #endif
         case .dusk: CGPoint(x: 0.17, y: 0.66)
         }
     }
