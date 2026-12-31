@@ -403,7 +403,8 @@ pub(super) fn walk<'a>(root: &'a Path, cfg: &'a Config) -> Box<dyn Iterator<Item
             {
                 return Ok(None);
             }
-            let meta = item.metadata()?;
+            // Windows lists a size and a time in the folder that can lag behind the file itself.
+            let meta = fs::symlink_metadata(&path)?;
             let Some(entry) = Entry::inspect(root, &path, cfg, &root_meta, &meta) else {
                 return Ok(None);
             };
@@ -458,6 +459,10 @@ fn stamp(meta: &fs::Metadata) -> (String, i64, bool) {
     };
     #[cfg(not(unix))]
     let ident = "";
+    if meta.is_dir() {
+        // A folder is found by its name and place, which stay the same when something in it changes.
+        return ("folder".into(), since.as_secs() as i64, cloud);
+    }
     (
         format!("{}:{ident}:{}:{}:{cloud}", extract::VERSION, meta.len(), since.as_nanos()),
         since.as_secs() as i64,

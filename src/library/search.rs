@@ -389,6 +389,22 @@ mod tests {
     }
 
     #[test]
+    fn mac_library_still_finds_a_folder_by_its_name_when_something_in_it_changed() {
+        let (_dir, cfg, root) = library();
+        fs::create_dir_all(root.join("Tamarind/0/1")).unwrap();
+        let (db, scan) = index::scan_fixture(&cfg);
+        let titles = || {
+            let page = local(&cfg, &db, &scan, "Tamarind", 20).unwrap();
+            assert!(page.issues.is_empty(), "{:?}", page.issues);
+            page.matches.into_iter().map(|hit| hit.title).collect::<Vec<_>>()
+        };
+        assert_eq!(titles(), ["Tamarind", "0", "1"], "the folder itself comes before what is in it");
+        fs::write(root.join("Tamarind/new.txt"), "later").unwrap();
+        fs::create_dir(root.join("Tamarind/later")).unwrap();
+        assert_eq!(titles(), ["Tamarind", "0", "1"]);
+    }
+
+    #[test]
     fn mac_library_queries_indexed_candidates_then_reads_only_selected_ids() -> Result<()> {
         let (_dir, cfg, root) = library();
         fs::write(root.join("Ledger.txt"), "saffron receipt")?;
