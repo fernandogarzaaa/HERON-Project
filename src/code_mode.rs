@@ -240,7 +240,7 @@ fn run_script(code: &str, tools: &[String], limits: &Limits, tx: tokio::sync::mp
                     *denied.borrow_mut() = Some(text.clone());
                     Err(terminate(format!("denied: {text}")))
                 }
-                Settled::Failed => Err(format!("{name} failed: {}", unwrap_untrusted(text.strip_prefix("Error: ").unwrap_or(&text))).into()),
+                Settled::Failed | Settled::EndedInError => Err(format!("{name} failed: {}", unwrap_untrusted(text.strip_prefix("Error: ").unwrap_or(&text))).into()),
                 Settled::Ran => Ok(unwrap_untrusted(&text).to_string()),
             }
         })

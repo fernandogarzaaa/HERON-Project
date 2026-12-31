@@ -1822,7 +1822,7 @@ impl Agent {
         let done = self.execute_typed(call, &ctx, &listening).await;
         let outcome = match done.settled {
             Settled::Ran if passed.load(std::sync::atomic::Ordering::SeqCst) => Outcome::Passed,
-            Settled::Ran => Outcome::Failed,
+            Settled::Ran | Settled::EndedInError => Outcome::Failed,
             _ => Outcome::NotRun,
         };
         let mut result = done.text;
@@ -1854,7 +1854,7 @@ impl Agent {
             // tool's own text, capped as before.
             Settled::Ran => Ok(self.caller_text(ctx, &done.text)),
             Settled::Refused => Err(crate::workflow::ToolError::Refused(done.text)),
-            Settled::Failed => Err(crate::workflow::ToolError::Failed(done.text)),
+            Settled::Failed | Settled::EndedInError => Err(crate::workflow::ToolError::Failed(done.text)),
         }
     }
 
@@ -1901,6 +1901,9 @@ fn note_network(store: &crate::store::Store, session_id: &str, args: &Value, sum
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Settled {
     Ran,
+    /// A command ran to its end and reported an error.
+    EndedInError,
+    /// The call itself failed: nothing can be said about what it was meant to do.
     Failed,
     Refused,
 }
@@ -2272,7 +2275,12 @@ impl Agent {
             // Redact the tool's own text, before present_tool_output shortens or clips it.
             let traced = if ok && matches!(risk, Effect::SensitiveRead | Effect::SensitiveWrite) { format!("[not recorded: {} characters]", raw.chars().count()) } else { raw.clone() };
             tool_span.finish(shown_ok, &traced, ctx.tainted.load(std::sync::atomic::Ordering::SeqCst));
-            Done { text, settled: if shown_ok { Settled::Ran } else { Settled::Failed }, outside }
+            let settled = match (ok, exit_ok) {
+                (true, true) => Settled::Ran,
+                (true, false) => Settled::EndedInError,
+                (false, _) => Settled::Failed,
+            };
+            Done { text, settled, outside }
         })
     }
 
