@@ -3,7 +3,9 @@
 
 A regression is an item that passed in the baseline and failed in the candidate.
 
-    python3 -I eval/diff_eval.py baseline.json candidate.json
+    python3 -I eval/diff_eval.py [--strict] baseline.json candidate.json
+
+Exit 1 on a regression, 2 when an item has no verdict or, with --strict, when the candidate lacks one.
 """
 
 import json
@@ -39,7 +41,10 @@ def items_of(doc):
             if not isinstance(tid, str) or not tid.strip():
                 raise SystemExit("each summary task needs a nonempty ID")
             for i, run in enumerate(rows(task, "runs")):
-                add(f"{tid}#{i}", run.get("pass"), run.get("error"))
+                number = run.get("run", i + 1)
+                if type(number) is not int or number < 1:
+                    raise SystemExit("each run number must be a positive integer")
+                add(f"{tid}#{number - 1}", run.get("pass"), run.get("error"))
     else:
         raise SystemExit("file is neither an eval run nor a schema-1 summary")
     return out
@@ -77,8 +82,10 @@ def diff(baseline, candidate):
 
 
 def main(argv):
+    strict = "--strict" in argv
+    argv = [arg for arg in argv if arg != "--strict"]
     if len(argv) != 3:
-        print("usage: python3 -I eval/diff_eval.py baseline.json candidate.json", file=sys.stderr)
+        print("usage: python3 -I eval/diff_eval.py [--strict] baseline.json candidate.json", file=sys.stderr)
         return 2
     try:
         with open(argv[1], encoding="utf-8") as f:
@@ -91,7 +98,7 @@ def main(argv):
     print(json.dumps(report, indent=2))
     if report["regressions"]:
         return 1
-    return 2 if report["unscored"] else 0
+    return 2 if report["unscored"] or (strict and report["baseline_only"]) else 0
 
 
 if __name__ == "__main__":

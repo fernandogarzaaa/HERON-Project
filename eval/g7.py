@@ -57,7 +57,7 @@ def limit_runs(part, cli):
             err = r.get("error") or ""
             if err and is_limit(err):
                 lines = [l.strip() for l in err.splitlines() if l.strip()]
-                out.append("G7 %s: limit stop %s run%d: %s" % (cli, t["id"], i, redact(" | ".join(lines))))
+                out.append("G7 %s: limit stop %s run%d: %s" % (cli, t["id"], r.get("run", i), redact(" | ".join(lines))))
     return out
 
 

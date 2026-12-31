@@ -3,6 +3,7 @@ import os
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 EVAL = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, EVAL)
@@ -116,6 +117,32 @@ class DiffTests(unittest.TestCase):
         summary = {"tasks": [{"id": "t01", "runs": [{"pass": True}, {"pass": False}]}]}
         items = diff_eval.items_of(summary)
         self.assertEqual(items, {"t01#0": True, "t01#1": False})
+
+    def runs(self, *runs):
+        return diff_eval.items_of({"tasks": [{"id": "t01", "runs": [dict(zip(("run", "pass"), r)) for r in runs]}]})
+
+    def test_numbered_runs_are_matched_by_their_number(self):
+        baseline = self.runs((1, False), (2, True), (3, True))
+        self.assertEqual(baseline, {"t01#0": False, "t01#1": True, "t01#2": True})
+        self.assertEqual(diff_eval.diff(baseline, self.runs((3, True), (1, False), (2, True)))["unchanged"], 3)
+        missing_middle = diff_eval.diff(baseline, self.runs((1, False), (3, True)))
+        self.assertEqual((missing_middle["unchanged"], missing_middle["baseline_only"]), (2, ["t01#1"]))
+        only_second = diff_eval.diff(baseline, self.runs((2, False)))
+        self.assertEqual([r["item_id"] for r in only_second["regressions"]], ["t01#1"])
+        for bad in ([(1, True), (1, False)], [(0, True)], [("1", True)], [(True, True)]):
+            with self.subTest(bad=bad), self.assertRaises(SystemExit):
+                self.runs(*bad)
+
+    def test_strict_fails_when_the_candidate_lacks_a_run(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            paths = [os.path.join(tmp, name) for name in ("baseline.json", "candidate.json")]
+            for path, count in zip(paths, (2, 1)):
+                with open(path, "w") as handle:
+                    json.dump({"tasks": [{"id": "t01", "runs": [{"run": n + 1, "pass": True} for n in range(count)]}]}, handle)
+            with mock.patch("builtins.print"):
+                self.assertEqual(diff_eval.main(["diff_eval.py", *paths]), 0)
+                self.assertEqual(diff_eval.main(["diff_eval.py", "--strict", *paths]), 2)
+                self.assertEqual(diff_eval.main(["diff_eval.py", "--strict", paths[1], paths[0]]), 0)
 
 
 if __name__ == "__main__":
