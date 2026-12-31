@@ -1165,7 +1165,7 @@ public final class PhoneModel {
         // Taken off first, so a second tap doesn't start it twice.
         reach.places.settle(job.id)
         do { try await link.start(job) } catch {
-            reach.places.miss(job)
+            reach.places.miss(job, unconfirmed: job.unconfirmed == true || PlaceStart.mayHaveArrived(error))
             if isCurrent(link) { problem = Self.describe(error) }
         }
     }

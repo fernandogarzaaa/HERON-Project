@@ -458,7 +458,7 @@ public actor ComputerLink: HeronLink {
 
     public func start(_ job: PlaceJob) async throws {
         if job.outside { try await checkMark() }
-        _ = try await send(try JSONEncoder().encode(Message(message: job.words, agent: job.agent == "heron" ? nil : job.agent, outside: job.outside ? true : nil)))
+        _ = try await send(try JSONEncoder().encode(Message(message: job.words, agent: job.agent == "heron" ? nil : job.agent, outside: job.outside ? true : nil)), name: job.run)
     }
 
     /// A computer that doesn't know the mark would take words from outside for the owner's own.
