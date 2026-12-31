@@ -268,6 +268,8 @@ pub struct Policy {
     review: RwLock<bool>,
     /// A spoken turn's policy (see [`Policy::spoken`]): every change and every send asks, once only.
     spoken: bool,
+    /// A call that the owner is known to hold (see [`Policy::for_known_call`]).
+    known_call: bool,
     /// A phone's turn (see [`Policy::for_phone`]): each question is answered for its one call.
     phone: bool,
     /// Unrestricted mode (see [`Policy::unbound`]). Only the app's live policy is ever given it. Every
@@ -396,7 +398,7 @@ impl Narrowing {
 impl Policy {
     pub fn new(mode: Mode, allow: &[String], deny: &[String]) -> Self {
         let (rejected, kept): (Vec<String>, Vec<String>) = allow.iter().cloned().partition(|r| unloadable(r).is_some());
-        Policy { mode: RwLock::new(mode), allow: RwLock::new(compile(&kept)), deny: RwLock::new(compile(deny)), ask: RwLock::new(vec![]), rejected: RwLock::new(rejected), standing: vec![], review: RwLock::new(false), spoken: false, phone: false, unrestricted: RwLock::new(false), unrestricted_until: RwLock::new(0) }
+        Policy { mode: RwLock::new(mode), allow: RwLock::new(compile(&kept)), deny: RwLock::new(compile(deny)), ask: RwLock::new(vec![]), rejected: RwLock::new(rejected), standing: vec![], review: RwLock::new(false), spoken: false, known_call: false, phone: false, unrestricted: RwLock::new(false), unrestricted_until: RwLock::new(0) }
     }
 
     /// The same policy, with ask rules loaded. An ask rule forces [`Verdict::Ask`] in every mode.
@@ -437,6 +439,18 @@ impl Policy {
 
     pub fn is_for_phone(&self) -> bool {
         self.phone
+    }
+
+    /// The same policy, for a call whose phone proved that its owner is there (`server/signed.rs`): what
+    /// they always allow, which they said at the computer, holds here too ([`Policy::always_allowed`]).
+    pub fn for_known_call(mut self) -> Self {
+        self.phone = true;
+        self.known_call = true;
+        self
+    }
+
+    pub fn is_known_call(&self) -> bool {
+        self.known_call
     }
 
     /// Step 4c: this policy is a spoken turn's and the effect changes or sends.

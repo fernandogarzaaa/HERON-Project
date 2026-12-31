@@ -25,6 +25,12 @@ public protocol HeronLink: Sendable {
     func card(for need: Need) async throws -> ApprovalCard
     /// Send the signed yes. It works once.
     func allow(_ card: ApprovalCard, signature: Data) async throws
+    /// What to sign so the computer knows that the owner holds the call about to start.
+    func callCard() async throws -> CallProof
+    /// Send it signed. Returns the pass that goes with each phrase of the call.
+    func beginCall(_ proof: CallProof, signature: Data) async throws -> String
+    /// The pass counts no longer: the call is over, or can't show who speaks.
+    func endCall(_ pass: String) async throws
     func finished() async throws -> Finished
     /// How every agent looks, by id.
     func looks() async throws -> [String: AgentLook]
@@ -537,6 +543,19 @@ public actor ComputerLink: HeronLink {
         _ = try await call("/approvals/yes", body: JSONEncoder().encode(["nonce": card.nonce, "signature": signature.base64EncodedString()]))
     }
 
+    private struct Passed: Decodable { var pass: String }
+
+    public func callCard() async throws -> CallProof {
+        let bytes = try Wire.decode(Answered.self, try await call("/voice/call/ask", body: Data("{}".utf8))).card
+        return try CallProof(bytes, computer: computer.fingerprint, phone: computer.id)
+    }
+
+    public func beginCall(_ proof: CallProof, signature: Data) async throws -> String {
+        try Wire.decode(Passed.self, try await call("/voice/call", body: JSONEncoder().encode(["nonce": proof.nonce, "signature": signature.base64EncodedString()]))).pass
+    }
+
+    public func endCall(_ pass: String) async throws { _ = try await call("/voice/call/end", body: JSONEncoder().encode(["pass": pass])) }
+
     public func report(_ answer: PhoneAnswer) async throws { _ = try await call("/phone/answer", body: JSONEncoder().encode(answer)) }
 
     public func finished() async throws -> Finished { try await get(Finished.self, "/jobs/finished") }
@@ -690,11 +709,11 @@ public actor ComputerLink: HeronLink {
     private struct Utterance: Encodable {
         struct Span: Encodable { var start_ms: Int64; var end_ms: Int64 }
         var text: String; var source = "talk"; var agent_id: String; var session_id: String?
-        var utterance: Span; var heron_speaking = false; var call = true; var interrupted: Bool; var screen: String
+        var utterance: Span; var heron_speaking = false; var call = true; var interrupted: Bool; var screen: String; var known_call: String?
     }
 
     public func say(_ said: Said) async throws -> AsyncThrowingStream<HeronEvent, Error> {
-        let body = Utterance(text: said.text, agent_id: said.agent, session_id: said.session, utterance: .init(start_ms: said.start, end_ms: said.end), interrupted: said.interrupted, screen: said.inCar ? "car" : "phone")
+        let body = Utterance(text: said.text, agent_id: said.agent, session_id: said.session, utterance: .init(start_ms: said.start, end_ms: said.end), interrupted: said.interrupted, screen: said.inCar ? "car" : "phone", known_call: said.inCar ? nil : said.pass)
         var request = Self.request(try await address(), "/voice/utterance", key: computer.key, body: try JSONEncoder().encode(body))
         // An answer may take a while to begin. The computer keeps the connection alive meanwhile.
         request.timeoutInterval = 120

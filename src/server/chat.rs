@@ -106,6 +106,10 @@ pub(super) async fn get_session(State(st): super::S, Path(id): Path<String>) -> 
         .iter()
         .map(|m| {
             let mut shown = m.client_json();
+            // What was said on a call reads as it was said.
+            if let Some(said) = Some(m).filter(|m| m.role == "user").and_then(|m| m.text().strip_prefix(crate::link::SPOKEN_MARK)) {
+                shown["content"] = json!(said.trim_start());
+            }
             // The model's marks become the sources the owner can open.
             if let Some((text, sources)) = Some(m).filter(|m| m.role == "assistant").and_then(|m| crate::my_files::cite::saved(&cfg, &id, m.text())) {
                 shown["content"] = json!(text);
@@ -510,6 +514,9 @@ pub(super) enum Turn {
     Spoken,
     /// Said on a paired phone's call: the `room` policy, held at the phone's ceiling as well.
     PhoneCall,
+    /// Said on a paired phone's call after its owner proved they are there (`signed.rs`): the phone's
+    /// policy, held at ask.
+    KnownCall,
     /// Heron, looking after the conversation's pull request (`look_after.rs`).
     PullRequest,
     /// Heron started it by itself: `App::self_started_policy` and a token allowance apply.
@@ -582,6 +589,9 @@ pub(super) async fn run_chat_turn(st: Arc<super::ServerState>, mut session: Sess
     if turn == Turn::PhoneCall {
         agent.policy = st.app.phone_call_policy();
     }
+    if turn == Turn::KnownCall {
+        agent.policy = st.app.known_call_policy();
+    }
     if turn == Turn::Phone {
         st.phones.note_run(&run_id);
         agent.policy = st.app.channel_policy(crate::permissions::PHONE_CALL);
@@ -604,7 +614,7 @@ pub(super) async fn run_chat_turn(st: Arc<super::ServerState>, mut session: Sess
     let sink = st.app.sink_for(&sid, &run_id);
     let frame = crate::agent::RunFrame::new(crate::agent::turn_run_id(&run_id), st.app.folder_for(&sid).unwrap_or_else(|_| st.app.workspace.clone()), st.app.store.clone(), sink.clone());
     st.app.snapshot_run(&run_id).await;
-    let attended = matches!(turn, Turn::Typed | Turn::Borrowed | Turn::Phone | Turn::Spoken | Turn::PhoneCall | Turn::Piece);
+    let attended = matches!(turn, Turn::Typed | Turn::Borrowed | Turn::Phone | Turn::Spoken | Turn::PhoneCall | Turn::KnownCall | Turn::Piece);
     let outcome = crate::agent::in_run(frame, async {
         let result = super::inherit::run_turn(&st, &agent, &mut session, &message, &sink, &run_id, attended).await;
         if result.is_err() {
@@ -633,7 +643,7 @@ pub(super) async fn run_chat_turn(st: Arc<super::ServerState>, mut session: Sess
     }
     // On a phone's call the reply is heard, so a model that could not be used is said in one sentence.
     let on_call = match (&outcome, turn) {
-        (Err(e), Turn::PhoneCall) => crate::events::call_failure_json(e, st.app.events.has_said(&run_id)),
+        (Err(e), Turn::PhoneCall | Turn::KnownCall) => crate::events::call_failure_json(e, st.app.events.has_said(&run_id)),
         _ => None,
     };
     match on_call {

@@ -40,7 +40,8 @@ An answer given without that sentence does not count there.
 - Your "never" rules, and what Heron never does in any mode.
 - Your "always ask" rules, and those of a bot.
 - What you ask by voice, from your phone, or from a chat app such as Telegram. Your iPhone says
-  yes once, with Face ID for risky actions.
+  yes once, with Face ID for risky actions. One exception: a call on your iPhone that
+  [began with Face ID](phone.md#so-heron-knows-its-you) goes by what you allowed here.
 - Jobs and bots that someone else wrote.
 - Read-only mode changes nothing, whatever you allowed.
 

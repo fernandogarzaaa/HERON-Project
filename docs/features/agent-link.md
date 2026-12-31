@@ -107,7 +107,8 @@ The core takes these steps, in order:
     [Talk to an agent by name](talk-and-share.md#talk-to-an-agent-by-name).
 5.  **Risk notice.** Until the owner has accepted it, the turn answers 428
     `risk_notice_not_accepted`. Stop commands come first, so they always work.
-6.  **Verdict.** In Phases 1 and 2 it is always outside content.
+6.  **Verdict.** In Phases 1 and 2 it is always outside content, except on an iPhone call that
+    [began with Face ID](phone.md#so-heron-knows-its-you).
 7.  **Conversation.** An outside turn goes to the open Talk or desk conversation for that agent, or
     a new one. It is tainted, and its text is wrapped as "heard at the desk". The app lists these
     under "Heard at the desk" in the sidebar. After 10 minutes without a turn, one is archived,

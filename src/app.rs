@@ -1565,6 +1565,14 @@ impl App {
         Arc::new(policy)
     }
 
+    /// The policy for a call whose phone proved that its owner is there: what they write on that phone
+    /// runs under, held at ask whatever the phone's ceiling is, since others may speak near it.
+    pub(crate) fn known_call_policy(&self) -> Arc<Policy> {
+        let policy = self.policy_for_channel(crate::permissions::PHONE_CALL).for_known_call();
+        policy.set_mode(crate::permissions::cap_mode(policy.mode(), Mode::Ask));
+        Arc::new(policy)
+    }
+
     fn policy_for_channel(&self, channel: &str) -> Policy {
         debug_assert!(crate::permissions::CHANNELS.contains(&channel), "channel_policy for a channel Settings has no ceiling for: {channel}");
         let stored = self.store.channel_ceiling(channel).ok().flatten();

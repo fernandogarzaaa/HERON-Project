@@ -4,6 +4,7 @@
 
 - Every permission request has an **Always allow** button on your computer, also for commands, risky actions, paying and saved logins. The card says what it covers, and a risky one asks you to confirm. You can take each one back in Settings. Your "never" and "always ask" rules still win. See [Always allow](docs/features/always-allow.md).
 - "Always allow" also counts for scheduled jobs, and for steps joined in one command, such as `cd app && npm test`. A step a job left waiting can be allowed for good too.
+- On iPhone, a call can begin with Face ID, so Heron knows that it's you and talks with you as usual. It still asks before anything risky, unless you chose "Always allow" for it on your Mac. This needs Face ID approvals switched on in the app, and the new Heron on both.
 
 ## 0.4.2 — 2027-01-01
 

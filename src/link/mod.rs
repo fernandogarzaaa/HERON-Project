@@ -397,6 +397,37 @@ pub fn route_utterance(store: &Store, input: &UtteranceInput, enrollment: Option
     Ok(Routed { verdict, session, message, agent_id })
 }
 
+/// One turn of a call that the owner is known to hold (`server/signed.rs`): their words, in the call's
+/// own conversation with this agent. `held` has the conversations the call already has, by agent.
+/// A new one starts clean, and what is read in it taints it as it does any other.
+pub fn route_known_call(store: &Store, input: &UtteranceInput, held: &HashMap<String, String>) -> Result<Routed> {
+    let agent_id = resolve_agent(store, input.agent_id.as_deref())?;
+    let session = match held.get(&agent_id).and_then(|id| store.resolve_session(id).ok()) {
+        Some(id) => {
+            store.touch_session(&id)?;
+            Session::load(store, &id)?
+        }
+        None => Session::create_with_origin(store, &crate::util::preview(&input.text, 60), Origin::Phone)?,
+    };
+    store.kv_set(&format!("session_agent:{}", session.id), &agent_id)?;
+    store.audit(&session.id, "desk utterance", "", "owner(known_call)", "source=talk");
+    let message = format!("{SPOKEN_MARK} {}", crate::hidden_text::strip(&input.text).0);
+    Ok(Routed { verdict: Verdict::Owner, session, message, agent_id })
+}
+
+/// One turn of a call that can no longer show who speaks, such as after the phone was locked. It goes
+/// on in the conversation it had, which holds outside words from here on. None when that conversation
+/// is not this agent's, and the turn is then routed as any heard one.
+pub fn route_after_known_call(store: &Store, input: &UtteranceInput, session: &str) -> Result<Option<Routed>> {
+    let agent_id = resolve_agent(store, input.agent_id.as_deref())?;
+    let Some(id) = store.resolve_session(session).ok().filter(|id| crate::agents::session_agent(store, id) == agent_id) else { return Ok(None) };
+    Session::mark_words_outside(store, &id)?;
+    store.touch_session(&id)?;
+    let verdict = Verdict::Outside(Reason::NoEvidence);
+    store.audit(&id, "desk utterance", "", &verdict.audit_text(), "source=talk");
+    Ok(Some(Routed { verdict, session: Session::load(store, &id)?, message: crate::util::wrap_untrusted(HEARD, &input.text), agent_id }))
+}
+
 /// Who a transcript calls by name.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Addressee {

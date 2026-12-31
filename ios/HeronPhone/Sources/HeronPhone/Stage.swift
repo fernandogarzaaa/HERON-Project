@@ -51,6 +51,7 @@ public final class Stage {
     var isTalkingOnWatch = false { didSet { if !isTalkingOnWatch { rest() } } }
     private var wasAsking = false
     @ObservationIgnored private var unlocks: (any NSObjectProtocol)?
+    @ObservationIgnored private var locks: (any NSObjectProtocol)?
 
     init(model: PhoneModel) {
         (self.model, call) = (model, PhoneCall(model))
@@ -71,6 +72,10 @@ public final class Stage {
         // The car can show the app before the phone was unlocked for the first time.
         unlocks = NotificationCenter.default.addObserver(forName: UIApplication.protectedDataDidBecomeAvailableNotification, object: nil, queue: .main) { [weak self] _ in
             MainActor.assumeIsolated { if let self, self.model.unread != nil, !self.screens.isEmpty { self.model.resume() } }
+        }
+        // A call may go on while the phone is locked, but then anyone could be speaking.
+        locks = NotificationCenter.default.addObserver(forName: UIApplication.protectedDataWillBecomeUnavailableNotification, object: nil, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated { self?.call.forgetOwner() }
         }
         cards.onToken = { [weak self] in self.map { $0.cards.tell($0.model) } }
         watch()
