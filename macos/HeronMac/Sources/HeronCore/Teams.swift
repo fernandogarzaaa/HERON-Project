@@ -7,6 +7,8 @@ public enum TeamRequest: Sendable, Equatable {
     case start(goal: String, [TeamPick], TeamRoles?, copy: TeamCopy? = nil)
     /// One step: a key makes a working account. An empty model lets Heron pick one.
     case connectKey(String, provider: String, model: String)
+    /// The models on offer at an address. An empty key means the one saved for it; an empty address, the model in Settings.
+    case offeredModels(provider: String, baseURL: String, key: String)
     case accounts, addAccount(ModelAccountDraft), removeAccount(String), checkAccount(String)
     case signIn(String, method: String), signInStatus(String), signInCode(String, String), cancelSignIn(String)
     case startSkillCheck(String), skillCheck(String)
@@ -34,6 +36,8 @@ public enum TeamRequest: Sendable, Equatable {
         case .addAccount(let draft): return ("POST", "/accounts", draft.json)
         case let .connectKey(key, provider, model):
             return ("POST", "/accounts/key", .object(["key": .string(key), "provider": .string(provider), "model": .string(model)]))
+        case let .offeredModels(provider, baseURL, key):
+            return ("POST", "/accounts/models", .object(["provider": .string(provider), "base_url": .string(baseURL), "key": .string(key)]))
         case .removeAccount(let id): return ("DELETE", account(id), nil)
         case .checkAccount(let id): return ("POST", account(id, "/check"), nothing)
         case let .signIn(id, method): return ("POST", account(id, "/login"), .object(["method": .string(method)]))
@@ -358,6 +362,7 @@ public struct SkillCheck: Sendable, Equatable, Decodable {
 
 // At file level: Swift allows no types inside a protocol extension's methods.
 private struct TeamListAnswer: Decodable { var teams: [TeamInfo] }
+private struct OfferedModels: Decodable { var models: [String] }
 private struct TeamStartAnswer: Decodable { var sessionId: String }
 
 public extension CoreClientProtocol {
@@ -377,6 +382,10 @@ public extension CoreClientProtocol {
     func modelAccounts() async throws -> ModelAccounts { try await teams(.accounts, as: ModelAccounts.self) }
     func connectModelKey(_ key: String, provider: String, model: String = "") async throws -> ConnectedKey {
         try await teams(.connectKey(key, provider: provider, model: model), as: ConnectedKey.self)
+    }
+    /// Asks the provider anew each time. The key goes to the core only, which never sends it back.
+    func offeredModels(provider: String = "", baseURL: String = "", key: String = "") async throws -> [String] {
+        try await teams(.offeredModels(provider: provider, baseURL: baseURL, key: key), as: OfferedModels.self).models
     }
     func checkModelAccount(id: String) async throws -> ModelAccountCheck { try await teams(.checkAccount(id), as: ModelAccountCheck.self) }
     func startModelSignIn(account: String, method: String) async throws -> ModelSignIn { try await teams(.signIn(account, method: method), as: ModelSignIn.self) }

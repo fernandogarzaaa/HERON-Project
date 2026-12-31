@@ -32,6 +32,18 @@ final class APIKeyModelStoreTests: XCTestCase {
         XCTAssertFalse(store.canSave)
         XCTAssertFalse(store.canUse)
         XCTAssertFalse(store.canRemove)
+        XCTAssertNil(store.question, "no key, so nobody is asked for models")
+    }
+
+    func testTheModelMenuAsksWithTheTypedKeyThenTheSavedOne() async throws {
+        let (_, _, store) = try await makeStore()
+        store.keyDraft = " sk-openai "
+        XCTAssertEqual(store.question, .key(provider: "http", baseURL: "https://api.openai.com/v1", key: "sk-openai"))
+        await store.save()
+        XCTAssertEqual(store.question, .key(provider: "http", baseURL: "https://api.openai.com/v1", key: ""))
+        XCTAssertTrue(store.loadsModels)
+        store.pick(.anthropic)
+        XCTAssertNil(store.question, "the OpenAI key is not used to ask Anthropic")
     }
 
     func testSavingAKeySendsItOnceClearsTheFieldAndKeepsTheCLIInUse() async throws {

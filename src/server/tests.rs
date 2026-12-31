@@ -1112,6 +1112,7 @@ use super::voice::MAX_SPEAK_CHARS;
         let r = h.send("POST", "/accounts/key", json!({"provider": "openai", "key": "sk-ant-api03-never-shown"})).await;
         assert_eq!(r.status, 400);
         assert_eq!(h.send("POST", "/accounts/key", json!({"key": "unmarked"})).await.status, 400);
+        assert_eq!(h.send("POST", "/accounts/models", json!({"base_url": "https://api.openai.com/v1", "key": "sk-ant-api03-never-shown"})).await.status, 400);
         assert_eq!(h.json("GET", "/accounts", Value::Null).await["accounts"], json!([]));
     }
 

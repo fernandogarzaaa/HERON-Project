@@ -450,6 +450,7 @@ td select{padding:4px 8px;border:1px solid var(--line);border-radius:6px;backgro
 .page h2+p{color:var(--ink2);margin:0 0 20px;max-width:68ch}
 .field{display:block;margin:0 0 16px}
 .field span{display:block;font-weight:500;font-size:14px;margin-bottom:5px}
+.models{display:flex;gap:8px;margin-top:6px}.models select{flex:1;min-width:0}.models button{flex:none}
 .field small{display:block;color:var(--muted);font-size:13px;margin-top:4px}
 .field input,.field select,.inline input,.inline select{width:100%;padding:7px 11px;border:1px solid var(--line);border-radius:8px;background:var(--surface)}
 .field textarea{width:100%;padding:8px 11px;border:1px solid var(--line);border-radius:8px;background:var(--surface);resize:vertical}
@@ -787,11 +788,11 @@ td,.meta,.note,#hint,.usage{font-variant-numeric:tabular-nums}
     <div id="m-list"></div>
     <form class="src" id="k-add">
       <h4>Connect with an API key</h4>
-      <p class="st">Paste a key. Heron checks it, picks a good model and tells you when it works. You pay that company for what Heron uses.</p>
+      <p class="st">Paste a key. Heron checks it, uses the model you choose or picks a good one, and tells you when it works. You pay that company for what Heron uses.</p>
       <div class="grid2">
         <label class="field"><span>Provider</span><select id="k-provider"></select><small id="k-page"></small></label>
         <label class="field"><span>API key</span><input id="k-key" type="password" autocomplete="off" required></label>
-        <label class="field" id="k-model-row" hidden><span>Model</span><select id="k-model"></select><small>Choose the model to use.</small></label>
+        <label class="field"><span>Model</span><input id="k-model" placeholder="Let Heron pick a good model"></label>
       </div>
       <button class="btn" id="k-go">Connect</button>
       <div class="st" id="k-note" role="status"></div>
@@ -802,7 +803,7 @@ td,.meta,.note,#hint,.usage{font-variant-numeric:tabular-nums}
       <div class="grid2">
         <label class="field"><span>Provider</span><select id="m-kind"></select></label>
         <label class="field"><span>Name</span><input id="m-name" placeholder="e.g. Work Claude"></label>
-        <label class="field"><span>Model</span><input id="m-model" list="m-models"><datalist id="m-models"></datalist></label>
+        <label class="field"><span>Model</span><input id="m-model"></label>
         <label class="field" id="m-key-row"><span>API key</span><input id="m-key" type="password" autocomplete="off"><small id="m-key-page"></small></label>
         <label class="field" id="m-url-row"><span>Address</span><input id="m-url" type="url" placeholder="https://"></label>
       </div>
@@ -2474,11 +2475,27 @@ const say = (box, text) => { box.hidden = !text; box.textContent = text || ''; }
 const option = (value, text, chosen) => { const o = el('option', '', text); o.value = value; o.selected = value === chosen; return o; };
 const field = (label, control) => { const l = el('label', 'field'); l.append(el('span', '', label), control); return l; };
 // What an account can run: a CLI's known models, or what the provider lists for the key.
-const modelLists = {};
-async function modelsOf(account) { const a = ag.accounts.find(x => x.id === account); if (!a) return [];
+async function modelsOf(account) { if (!account) return offered({}); const a = ag.accounts.find(x => x.id === account); if (!a) return [];
   if (a.cli) return ag.clis.find(c => c.id === a.provider)?.models || [];
-  return modelLists[account] ||= api(`/accounts/${account}/check`, { method: 'POST' }).then(r => r.models, () => []); }
-async function fillModels(list, account) { const names = await modelsOf(account); list.replaceChildren(...names.map(n => option(n, n))); }
+  const r = await api(`/accounts/${account}/check`, { method: 'POST' }); if (!r.ready) throw new Error(r.note || 'This account could not list its models.'); return r.models; }
+const offered = async body => (await api('/accounts/models', { method: 'POST', body })).models;
+// A drop-down of models under a name field, with a button that asks for the list again. `ask` returns the names, or null
+// when there is no key to ask with. The list loads when the field is first reached; any other name can be typed.
+function modelMenu(input, ask, add) {
+  const row = el('div', 'models'), pick = el('select'), again = el('button', 'btn quiet', '↻'), note = el('small'); let turn = 0, state = '';
+  again.type = 'button'; again.title = 'Get the latest models'; again.setAttribute('aria-label', 'Get the latest models'); pick.setAttribute('aria-label', 'Models to choose from'); note.setAttribute('role', 'status');
+  const show = (names, first) => { pick.replaceChildren(option('', first, ''), ...names.map(n => option(n, n))); };
+  const reset = () => { turn++; state = ''; again.disabled = false; note.textContent = ''; show([], 'Choose from the list'); };
+  const load = async () => { const mine = ++turn; state = 'busy'; again.disabled = true; note.textContent = 'Getting the models…';
+    try { const names = await ask(); if (mine !== turn) return; if (!names) { state = ''; note.textContent = 'Enter a key to see the models it can use.'; } else { state = 'done'; show(names, 'Choose from the list'); note.textContent = names.length ? `${names.length} model${names.length === 1 ? '' : 's'}.` : 'No list for this one. Type the model’s name.'; } }
+    catch (e) { if (mine !== turn) return; state = 'failed'; note.textContent = `${e.message} You can still type a model’s name.`; }
+    again.disabled = false; };
+  again.onclick = e => { e.preventDefault(); load(); };
+  pick.onchange = () => { if (!pick.value) return; input.value = add && input.value.trim() ? `${input.value.trim().replace(/,$/, '')}, ${pick.value}` : pick.value; pick.value = ''; input.dispatchEvent(new Event('input', { bubbles: true })); };
+  const box = el('div', 'field'), label = input.closest('label'); if (label.dataset.for) { box.dataset.for = label.dataset.for; delete label.dataset.for; }
+  label.replaceWith(box); label.classList.remove('field'); row.append(pick, again); box.append(label, row, note); const reached = () => { if (!state) load(); }; box.onpointerenter = reached; box.addEventListener('focusin', reached);
+  reset(); return { load, reset };
+}
 function fillStarters(select, empty) {
   select.replaceChildren(option('', empty, ''), ...ag.starters.map(s => option(s.id, s.title, '')));
   select.disabled = !ag.starters.length;
@@ -2668,9 +2685,9 @@ function renderAgentRows() {
     from.onchange = () => { const s = ag.starters.find(s => s.id === from.value); if (!s) return; title.value = s.title; skills.value = s.expertise.join(', '); nature.value = s.personality; words.value = starterInstructions(s); out.textContent = 'Not saved yet'; };
     const id = el('div', 'grid2'); id.append(field('Copy profile text from', from), field('Who it is', title));
     const acc = el('select'); acc.append(option('', 'Provider in Settings', a.account || ''), ...ag.accounts.map(x => option(x.id, x.name, a.account || '')));
-    const model = el('input'), list = el('datalist'); model.value = a.model || ''; model.placeholder = 'The account’s own model'; list.id = 'models-' + a.id; model.setAttribute('list', list.id); model.onfocus = () => fillModels(list, acc.value);
-    acc.onchange = () => { model.value = ''; list.replaceChildren(); };
-    g.append(field('AI provider', acc), field('Model', model), list); const words = el('textarea'); words.rows = 2; words.value = a.instructions; const out = el('span', 'saved'); out.setAttribute('role', 'status');
+    const model = el('input'), pickModel = el('div'); model.value = a.model || ''; model.placeholder = 'The account’s own model'; pickModel.append(field('Model', model)); const menu = modelMenu(model, () => modelsOf(acc.value));
+    acc.onchange = () => { model.value = ''; menu.reset(); };
+    g.append(field('AI provider', acc), pickModel); const words = el('textarea'); words.rows = 2; words.value = a.instructions; const out = el('span', 'saved'); out.setAttribute('role', 'status');
     const save = el('button', 'btn', 'Save'), no = el('button', 'btn quiet', 'Archive'); no.type = 'button';
     no.onclick = async () => { if (!confirm(`Archive ${a.name}? Conversations you already had stay.`)) return; try { await api('/agents/' + a.id, { method: 'DELETE' }); loadAgents(); } catch (e) { out.textContent = e.message; } };
     const lead = agentWork(a.id, card);
@@ -2744,16 +2761,21 @@ function renderKinds() {
   const sel = $('#m-kind'), was = sel.value; const group = (label, items) => { const g = el('optgroup'); g.label = label; g.append(...items); return g; };
   sel.replaceChildren(group('Subscription', ag.clis.map(c => option('cli:' + c.id, c.name + (c.installed ? '' : ' (not installed)'), was))), group('API key', [...ag.presets.map(p => option('key:' + p.id, p.name, was)), option('key:other', 'Another provider (OpenAI-compatible)', was)])); kindChanged();
 }
+const addMenu = modelMenu($('#m-model'), async () => { const [kind, id] = $('#m-kind').value.split(':'); if (kind === 'cli') return ag.clis.find(c => c.id === id)?.models || [];
+  const p = ag.presets.find(x => x.id === id), key = $('#m-key').value.trim(), base_url = $('#m-url').value.trim(); return base_url && (key || !p?.key_page) ? offered({ provider: p?.provider || 'http', base_url, key }) : null; });
+$('#m-key').oninput = $('#m-url').oninput = () => addMenu.reset(); $('#m-key').onchange = () => { if ($('#m-key').value) addMenu.load(); };
+const keyMenu = modelMenu($('#k-model'), async () => { const p = ag.presets.find(x => x.id === $('#k-provider').value), key = $('#k-key').value.trim(); return p && key ? offered({ provider: p.provider, base_url: p.base_url, key }) : null; });
+$('#k-key').onchange = () => { if ($('#k-key').value) keyMenu.load(); };
 function kindChanged() {
   const [kind, id] = $('#m-kind').value.split(':'), cli = kind === 'cli' && ag.clis.find(c => c.id === id), p = kind === 'key' && ag.presets.find(x => x.id === id); $('#m-url-row').hidden = !(kind === 'key' && (!p || !p.key_page)); $('#m-url').value = p?.base_url || '';
   $('#m-key-row').hidden = !!cli; $('#m-separate-row').hidden = !cli?.separate_login; if (!cli?.separate_login) $('#m-separate').checked = false;
-  $('#m-model').placeholder = cli ? 'Leave empty for its default' : 'e.g. the model’s id'; $('#m-models').replaceChildren(...(cli?.models || []).map(n => option(n, n)));
+  $('#m-model').placeholder = cli ? 'Leave empty for its default' : 'e.g. the model’s id'; addMenu.reset();
   const page = $('#m-key-page'); page.replaceChildren(); if (p?.key_page) { const a = el('a', '', 'Get a key'); a.href = p.key_page; a.target = '_blank'; a.rel = 'noopener noreferrer'; page.append(a); }
 }
-$('#m-kind').onchange = kindChanged;
+$('#m-kind').onchange = () => { $('#m-model').value = ''; kindChanged(); };
 // One step: the key alone. A key that names its provider picks it in the list.
 function keyChanged() {
-  const p = ag.presets.find(x => x.id === $('#k-provider').value), page = $('#k-page'); page.replaceChildren(); $('#k-model-row').hidden = true; $('#k-model').replaceChildren(); say($('#k-err'), '');
+  const p = ag.presets.find(x => x.id === $('#k-provider').value), page = $('#k-page'); page.replaceChildren(); $('#k-model').value = ''; keyMenu.reset(); say($('#k-err'), '');
   if (p) { const a = el('a', '', 'Get a key'); a.href = p.key_page; a.target = '_blank'; a.rel = 'noopener noreferrer'; page.append(a); }
 }
 function renderKeyProviders() { const sel = $('#k-provider'), was = sel.value; sel.replaceChildren(...ag.presets.filter(p => p.key_page).map(p => option(p.id, p.name, was))); if (sel.value !== was) keyChanged(); }
@@ -2762,7 +2784,7 @@ $('#k-key').oninput = () => { const key = $('#k-key').value.trim(), p = ag.prese
 $('#k-add').onsubmit = async e => { e.preventDefault(); const go = $('#k-go'), note = $('#k-note'), err = $('#k-err'); say(err, ''); go.disabled = true; note.textContent = 'Checking the key…';
   try {
     const r = await api('/accounts/key', { method: 'POST', body: { provider: $('#k-provider').value, key: $('#k-key').value, model: $('#k-model').value } }); note.textContent = '';
-    if (!r.account) { if (!r.models.length) throw new Error('This key opens no models.'); $('#k-model').replaceChildren(...r.models.map(m => option(m, m))); $('#k-model-row').hidden = false; $('#k-model').focus(); }
+    if (!r.account) { if (!r.models.length) throw new Error('This key opens no models.'); say(err, 'Choose a model, then connect.'); keyMenu.load(); $('#k-model').focus(); }
     else { $('#k-key').value = ''; keyChanged(); await loadAgents(); note.textContent = `${r.account.name} works, with ${r.account.model}.`; if (r.main) { note.append(' ', nameLabel(), ' uses it from now on.'); refreshState().catch(() => {}); } }
   } catch (er) { note.textContent = ''; say(err, er.message); } go.disabled = false; };
 $('#m-add').onsubmit = async e => { e.preventDefault(); const err = $('#m-err'); say(err, ''); const [kind, id] = $('#m-kind').value.split(':'), p = ag.presets.find(x => x.id === id) || { provider: 'http' };
@@ -4864,7 +4886,13 @@ async function loadActivity() {
 $('#set-jump').onclick = e => { const to = e.target.dataset.to; if (to) $('#set-' + to).scrollIntoView({ block: 'start' }); };
 // Only the fields the chosen way of reaching a model uses.
 function providerFields() { const cli = $('#s-provider').value !== 'http'; document.querySelectorAll('#settings [data-for]').forEach(f => { f.hidden = (f.dataset.for === 'cli') !== cli; }); }
-$('#s-provider').onchange = providerFields;
+const settingsAsk = async () => { const base_url = $('#s-base').value.trim(), key = $('#s-key').value.trim(); return base_url === 'demo' ? [] : offered({ base_url, key }); };
+const settingsMenus = [modelMenu($('#s-model'), settingsAsk), modelMenu($('#s-fallback'), settingsAsk, true)];
+const cliNames = async () => (await api('/accounts')).clis.find(c => c.id === $('#s-provider').value)?.models || [];
+const cliMenus = [modelMenu($('#s-cli-model'), cliNames), modelMenu($('#s-fast'), () => $('#s-provider').value === 'http' ? settingsAsk() : cliNames())];
+const resetModelMenus = () => [...settingsMenus, ...cliMenus].forEach(m => m.reset());
+$('#s-base').oninput = $('#s-key').oninput = resetModelMenus;
+$('#s-provider').onchange = () => { providerFields(); resetModelMenus(); };
 let settingsRequest = 0;
 const toolWrites = new Set();
 async function loadToolSettings() {
@@ -5033,7 +5061,7 @@ personaSave.onclick = () => writePersona(false);
 personaReset.onclick = () => writePersona(true);
 $('#s-backup').onclick = async () => { const b = $('#s-backup'), out = $('#s-backup-saved'); out.textContent = ''; b.disabled = true;
   try { const r = await api('/backup', { method: 'POST' }); out.textContent = 'Saved in the backups folder as ' + r.path.split(/[\\/]/).pop(); out.title = r.path; } catch (e) { out.textContent = 'Could not save a copy: ' + e.message; } finally { b.disabled = false; } };
-$('#presets').onclick = e => { const b = e.target.closest('button'); if (!b) return; $('#s-base').value = b.dataset.url; $('#s-model').value = b.dataset.model; };
+$('#presets').onclick = e => { const b = e.target.closest('button'); if (!b) return; $('#s-base').value = b.dataset.url; $('#s-model').value = b.dataset.model; resetModelMenus(); };
 // The saved mode is shown as it is, and sent back only when the owner chose another one.
 function daemonMode(saved) { const pick = $('#s-daemon'); pick.querySelector('[data-saved]')?.remove();
   if (![...pick.options].some(o => o.value === saved)) { const o = el('option', '', saved === 'yolo' ? 'Don’t ask' : saved); o.value = saved; o.dataset.saved = ''; pick.append(o); }

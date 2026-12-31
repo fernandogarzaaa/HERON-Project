@@ -399,7 +399,7 @@ private struct ModelTab: View {
             Text("Heron never stores your CLI password. It runs the app you're signed in to, inside the sandbox, with its own tools turned off.")
                 .font(HeronFont.callout).foregroundStyle(theme.ink2)
             if let active = store.activeCLIProvider {
-                CLIModelField(store: store, providerName: active.displayName)
+                CLIModelField(store: store, providerName: active.displayName).id(active.id)
             }
             if let on = store.settings?.switchAccounts {
                 VStack(alignment: .leading, spacing: Spacing.s1) {
@@ -457,23 +457,37 @@ private struct ModelTab: View {
 private struct CLIModelField: View {
     let store: SettingsStore
     let providerName: String
+    /// The names Heron knows for this app, if any. The app can't list its own.
+    @State private var models: ModelMenuStore
     @State private var draft = ""
     @FocusState private var focused: Bool
     @Environment(\.heronTheme) private var theme
 
+    init(store: SettingsStore, providerName: String) {
+        self.store = store
+        self.providerName = providerName
+        _models = State(initialValue: ModelMenuStore(client: store.client))
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: Spacing.s1) {
             SectionLabel("Model")
-            TextField("Let \(providerName) choose", text: $draft)
-                .textFieldStyle(.roundedBorder).frame(maxWidth: 360)
-                .focused($focused)
-                .onSubmit { save() }
-                .onChange(of: focused) { _, isFocused in if !isFocused { save() } }
-                .accessibilityLabel("Model for \(providerName)")
+            if models.models.isEmpty {
+                TextField("Let \(providerName) choose", text: $draft)
+                    .textFieldStyle(.roundedBorder).frame(maxWidth: 360)
+                    .focused($focused)
+                    .onSubmit { save() }
+                    .onChange(of: focused) { _, isFocused in if !isFocused { save() } }
+                    .accessibilityLabel("Model for \(providerName)")
+            } else {
+                ModelMenu(selection: Binding(get: { draft }, set: { draft = $0; save() }), store: models, question: .known(models.models),
+                          emptyTitle: "Let \(providerName) choose", label: "Model for \(providerName)")
+            }
             Text("The model name as \(providerName) writes it, for example opencode/deepseek-v4.1-flash-free or anthropic/claude-sonnet-5-5. Leave it empty and \(providerName) uses its own default, which may be a paid model.")
                 .font(HeronFont.callout).foregroundStyle(theme.ink2).fixedSize(horizontal: false, vertical: true)
         }
         .onAppear { draft = store.settings?.cliModel ?? "" }
+        .task { if models.models.isEmpty { await models.follow(.settings) } }
         .onChange(of: store.settings?.cliModel) { _, saved in if !focused { draft = saved ?? "" } }
     }
 

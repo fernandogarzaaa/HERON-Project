@@ -88,11 +88,13 @@ public final class APIKeyModelStore {
     public var modelDraft = ""
     public private(set) var error: String?
     public private(set) var isSaving = false
+    public let models: ModelMenuStore
     /// A short line after a save ("Saved. Heron uses Anthropic now."), cleared when the picker changes.
     public private(set) var notice: String?
 
     public init(settings: SettingsStore) {
         self.settings = settings
+        models = ModelMenuStore(client: settings.client)
         syncFromSettings()
     }
 
@@ -139,6 +141,15 @@ public final class APIKeyModelStore {
         let typed = modelDraft.trimmingCharacters(in: .whitespacesAndNewlines)
         return typed.isEmpty ? provider.defaultModel : typed
     }
+
+    /// Whose models the menu lists: the typed key's, or the saved one's. Nil until there is a key.
+    public var question: ModelQuestion? {
+        guard typedKey != nil || hasKeyForProvider else { return nil }
+        return .key(provider: "http", baseURL: provider.baseURL, key: typedKey ?? "")
+    }
+
+    /// A key found in the environment is used only when the owner asks for the list.
+    public var loadsModels: Bool { typedKey != nil || keyStatus == .saved }
 
     /// True when chat runs on this provider's API key: the provider is `http` and the endpoint is this one.
     public var isActive: Bool { saved?.provider == "http" && savedProvider == provider }
