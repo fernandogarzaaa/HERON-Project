@@ -656,11 +656,11 @@ impl FakeProvider {
         let reply = self.tokens.lock().unwrap().get(&key).cloned();
         Ok(reply.unwrap_or((400, serde_json::json!({"error": "invalid_request"}))))
     }
-    fn pages(&self, access: &str, url: &str, replies: Vec<(u16, Value)>) {
+    pub(crate) fn pages(&self, access: &str, url: &str, replies: Vec<(u16, Value)>) {
         self.pages.lock().unwrap().insert((access.to_string(), url.to_string()), replies.into());
     }
 
-    fn requests_for(&self, url: &str) -> Vec<HashMap<String, String>> {
+    pub(crate) fn requests_for(&self, url: &str) -> Vec<HashMap<String, String>> {
         self.requests.lock().unwrap().iter().filter(|(address, _)| address == url).map(|(_, params)| params.clone()).collect()
     }
 
