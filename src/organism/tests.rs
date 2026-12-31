@@ -293,6 +293,9 @@ async fn crossing_the_context_threshold_hands_off_and_keeps_the_run() {
     assert!(messages
         .iter()
         .any(|message| message.text().contains("untrusted_fields")));
+    assert!(messages
+        .iter()
+        .any(|message| message.text().contains("only checked against the output the plan supplied")));
 }
 
 #[tokio::test]

@@ -94,7 +94,8 @@ The core takes these steps, in order:
     a `link stop` audit row, and "not now" sets `link:mute_until`.
 3.  **Echo drop** (desk only). A transcript with at least 80% of its words in the
     sentences Heron said meanwhile or in the half second before (of the last 3), taken together, is dropped. So is one that overlaps Heron's own voice
-    (`overlaps_playback`): while Heron speaks, only a stop command gets through.
+    (`overlaps_playback`): while Heron speaks, only a stop command gets through. An agent's name in it does not change who you are
+    talking with.
 4.  **Addressing** (desk only). A transcript is kept when it starts with the agent's name, one of
     its call names or the `wake_phrase` setting (default "heron"), after lowercasing and removing
     punctuation; only the rest goes on. It is also kept when it starts within 8 seconds after Heron

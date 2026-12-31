@@ -919,6 +919,14 @@ const HELP: &str = "Commands:
   /tokens            token usage this run             /compact       summarize older context now
   /exit              quit            (Ctrl-C stops a running reply, Ctrl-D exits)";
 
+/// What stands between the owner and real answers, if anything does.
+fn model_notice(cfg: &Config) -> Option<String> {
+    if heron::llm::is_demo(cfg) {
+        return Some("Demo mode: canned replies, real actions. Set a model in ~/.heron/config.toml for real answers.".into());
+    }
+    (!heron::llm::model_credential(cfg).model_ready).then(|| format!("No API key found. Set {} (or run `heron doctor`).", cfg.llm.api_key_env))
+}
+
 async fn repl(app: Arc<App>, mut session: Session) -> Result<()> {
     let st = style();
     let cfg = app.cfg();
@@ -927,10 +935,8 @@ async fn repl(app: Arc<App>, mut session: Session) -> Result<()> {
     for s in &app.mcp_status {
         println!("{}", st.dim(&format!("  mcp {s}")));
     }
-    if heron::llm::is_demo(&cfg) {
-        println!("{}", st.yellow("Demo mode: canned replies, real actions. Set a model in ~/.heron/config.toml for real answers."));
-    } else if cfg.api_key().is_none() && !cfg.llm.base_url.contains("localhost") && !cfg.llm.base_url.contains("127.0.0.1") {
-        println!("{}", st.yellow(&format!("No API key found. Set {} (or run `heron doctor`).", cfg.llm.api_key_env)));
+    if let Some(notice) = model_notice(&cfg) {
+        println!("{}", st.yellow(&notice));
     }
     print_inbox(&app)?;
     println!("{}", st.dim("Type a request, or /help."));
@@ -2207,6 +2213,23 @@ fn default_workspace(uses_app_folder: bool, cfg: &Config, started_in: PathBuf) -
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_key_is_asked_for_only_when_the_model_needs_one() {
+        let notice = |provider: &str, base_url: &str| {
+            let mut cfg = Config { home: std::env::temp_dir().join("heron-no-such-home"), ..Default::default() };
+            cfg.llm.provider = provider.into();
+            cfg.llm.base_url = base_url.into();
+            cfg.llm.api_key_env = "HERON_TEST_NO_SUCH_KEY".into();
+            model_notice(&cfg)
+        };
+        assert_eq!(notice("claude-cli", "https://openrouter.ai/api/v1"), None, "it signs in through its own command");
+        assert_eq!(notice("http", "http://[::1]:11434/v1"), None, "a model on this computer needs none");
+        for far in ["https://openrouter.ai/api/v1", "https://localhost.example.com/v1"] {
+            assert!(notice("http", far).is_some_and(|n| n.contains("HERON_TEST_NO_SUCH_KEY")), "{far}");
+        }
+        assert!(notice("http", "demo").is_some_and(|n| n.starts_with("Demo mode")));
+    }
 
     #[test]
     fn contradictory_eval_modes_and_chat_targets_fail_before_any_work() {

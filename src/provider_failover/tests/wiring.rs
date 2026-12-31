@@ -141,6 +141,32 @@ async fn the_receipt_and_trace_follow_the_provider_that_finished_the_turn() {
 }
 
 #[tokio::test]
+async fn each_switch_names_the_provider_that_failed_and_why() {
+    let dir = tempfile::tempdir().unwrap();
+    let cfg = crate::config::Config { home: dir.path().join("home"), ..Default::default() };
+    cfg.ensure_home().unwrap();
+    let store = Store::in_memory().unwrap();
+    crate::risk_notice::accept_current(&store).unwrap();
+    let id = uuid::Uuid::new_v4().simple().to_string();
+    let target = |name: &str| FallbackTarget { provider: format!("{name}-{id}"), model: "x".into(), base_url: format!("https://{id}.example/{name}") };
+    let (second, third) = (target("second"), target("third"));
+    let (_, down) = hop("demo", Some("[m] 503 Service Unavailable from https://api.example: down"));
+    let (_, up) = hop("demo", None);
+    test_hops::set(&second.base_url, down);
+    test_hops::set(&third.base_url, up);
+    save_config(&store, FailoverConfig { enabled: true, chain: vec![second.clone(), third.clone()], ..Default::default() }).unwrap();
+    let primary = format!("http:first-{id}");
+    let llm = live_client(&store, &cfg, Arc::new(BusyThenOk { hits: AtomicUsize::new(0), identity: primary.clone() }));
+    llm.chat(req(), &|_| {}).await.unwrap();
+    test_hops::clear(&second.base_url);
+    test_hops::clear(&third.base_url);
+    let mut events: Vec<_> = recent_events(&store, 10).unwrap().into_iter().map(|e| (e.from_provider, e.to_provider, e.reason_code)).collect();
+    events.sort_by_key(|e| e.0 != canonical_provider(&primary));
+    let [a, b, c] = [&primary, &second.provider, &third.provider].map(|p| canonical_provider(p));
+    assert_eq!(events, [(a, b.clone(), "http_429".to_string()), (b, c, "http_503".to_string())]);
+}
+
+#[tokio::test]
 async fn overlapping_turns_keep_their_own_answering_provider() {
     use crate::llm::standby;
 

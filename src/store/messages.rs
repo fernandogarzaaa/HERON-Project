@@ -205,6 +205,30 @@ impl Store {
     }
 
 
+    /// The chat list: conversations with messages, archived or not, each with whether it is pinned.
+    /// Pinned ones come first, then the most recently changed. All of that is settled before the
+    /// limit, so an old pin or an old archived chat is not pushed out by newer ones.
+    pub fn chats(&self, limit: usize, include_runs: bool, archived: bool) -> Result<Vec<(SessionInfo, bool)>> {
+        let db = self.read();
+        let mut st = db.prepare(
+            "SELECT id, title, created_at, updated_at, (SELECT COUNT(*) FROM messages m WHERE m.session_id=c.id), origin, pinned FROM (
+                 SELECT s.id, s.title, s.created_at, s.updated_at, s.origin, EXISTS (SELECT 1 FROM kv WHERE k = ?4 || s.id) AS pinned
+                 FROM sessions s
+                 WHERE s.origin <> 'team' AND (?2 = 1 OR s.origin NOT IN ('schedule', 'automation', 'proactive', 'organism'))
+                     AND EXISTS (SELECT 1 FROM kv WHERE k = ?5 || s.id) = ?3
+                     AND EXISTS (SELECT 1 FROM messages m WHERE m.session_id=s.id)
+                 ORDER BY pinned DESC, s.updated_at DESC LIMIT ?1
+             ) c ORDER BY pinned DESC, updated_at DESC",
+        )?;
+        let v = st
+            .query_map(params![limit as i64, include_runs, archived, SessionFlag::Pinned.key(""), SessionFlag::Archived.key("")], |r| {
+                Ok((SessionInfo { id: r.get(0)?, title: r.get(1)?, created_at: r.get(2)?, updated_at: r.get(3)?, messages: r.get(4)?, origin: r.get(5)? }, r.get(6)?))
+            })?
+            .collect::<rusqlite::Result<_>>()?;
+        Ok(v)
+    }
+
+
     /// Conversations that came from `origin`, most recently changed first, each with when it last
     /// changed.
     pub fn sessions_by_origin(&self, origin: &str) -> Result<Vec<(String, i64)>> {

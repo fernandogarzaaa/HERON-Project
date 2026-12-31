@@ -111,6 +111,34 @@ async fn quiet_hours_a_meeting_not_now_pause_and_a_busy_mac_hold_it_back() {
     assert!(look(&app, &after).await.is_some(), "and it rings when they are free");
 }
 
+#[tokio::test]
+async fn what_changes_while_the_mac_app_is_asked_still_holds_the_call_back() {
+    let now = clock(480);
+    let edit = |app: &App, change: fn(&mut AgentConfig)| app.update_config(crate::app::ConfigChange::edit(move |c| change(&mut c.agent))).unwrap();
+    type Change = (&'static str, fn(&App));
+    let changes: [Change; 4] = [
+        ("turned off", |app| app.update_config(crate::app::ConfigChange::edit(|c| c.agent.call_morning = false)).unwrap()),
+        ("quiet hours", |app| app.update_config(crate::app::ConfigChange::edit(|c| c.agent.quiet_hours = "07:00-09:00".into())).unwrap()),
+        ("not now", |app| speak_first::set_mute(&app.store, 5, clock(480).now * 1_000).map(|_| ()).unwrap()),
+        ("a call with Heron", |app| app.rings.on_call(clock(480).now)),
+    ];
+    for (what, change) in changes {
+        let (_dir, app) = heron(vec![], |a| a.call_morning = true).await;
+        app.ring_tick(&now).await;
+        assert!(app.rings.lock().asking.is_some(), "{what}");
+        change(&app);
+        tokio::time::sleep(ASK_MAC * 4).await;
+        let state = app.rings.lock();
+        assert!(state.ring.is_none() && state.asking.is_none(), "{what}");
+    }
+    // The owner asked for this one.
+    let (_dir, app) = heron(vec![], |a| a.quiet_hours = "00:00-23:59".into()).await;
+    edit(&app, |a| a.call_morning = false);
+    assert!(app.ring_now());
+    tokio::time::sleep(ASK_MAC * 4).await;
+    assert!(app.rings.lock().ring.is_some());
+}
+
 #[test]
 fn turning_it_on_never_rings_at_once_and_weekends_are_a_choice() {
     let store = Store::in_memory().unwrap();

@@ -1,7 +1,7 @@
 {
   "recipe": 1,
   "name": "Weekly topic digest",
-  "description": "Once a week, searches the web for a topic, asks the AI model for a short summary, and adds a task to read the best link.",
+  "description": "Once a week, searches the web for a topic, asks the AI model for a short summary, and adds a task to read that summary.",
   "when": "every monday at 9:00",
   "placeholders": [
     {"name": "topic", "label": "Topic", "example": "Rust async runtimes"}

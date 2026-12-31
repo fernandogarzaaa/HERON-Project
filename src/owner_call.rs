@@ -73,6 +73,16 @@ impl Kind {
         }
     }
 
+    /// Whether the owner has such calls turned on.
+    fn is_on(self, agent: &AgentConfig) -> bool {
+        match self {
+            Kind::Morning => agent.call_morning,
+            Kind::Waiting => agent.call_waiting,
+            Kind::Mail => agent.call_mail,
+            Kind::Test => true,
+        }
+    }
+
     fn urgent(self) -> bool {
         matches!(self, Kind::Waiting | Kind::Mail)
     }
@@ -180,6 +190,12 @@ struct State {
     last_phrase: i64,
 }
 
+impl State {
+    fn on_call(&self, now: i64) -> bool {
+        (0..ON_CALL_SECS).contains(&(now - self.last_phrase))
+    }
+}
+
 impl Desk {
     fn lock(&self) -> std::sync::MutexGuard<'_, State> {
         self.now.lock().unwrap_or_else(|e| e.into_inner())
@@ -201,6 +217,13 @@ impl Desk {
             None => false,
         }
     }
+}
+
+/// `clock` after `passed`. The day stays the one the call is about.
+fn later(clock: &Clock, passed: Duration) -> Clock {
+    let secs = passed.as_secs() as i64;
+    let minutes = (i64::from(clock.minutes) + (clock.now.rem_euclid(60) + secs) / 60) % 1_440;
+    Clock { now: clock.now + secs, minutes: minutes as u16, ..clock.clone() }
 }
 
 /// Weekdays, for the morning call: `YYYY-MM-DD` that can't be read counts as one.
@@ -270,26 +293,30 @@ impl App {
         if !(cfg.agent.call_morning || cfg.agent.call_waiting || cfg.agent.call_mail) || self.held(&cfg.agent, clock) {
             return;
         }
+        let began = tokio::time::Instant::now();
         if let Some(ring) = self.due(&cfg.agent, clock).await {
-            self.ring(ring, clock.clone());
+            self.ring(ring, later(clock, began.elapsed()));
         }
     }
 
     /// Whether anything keeps Heron from calling now.
     fn held(&self, agent: &AgentConfig, clock: &Clock) -> bool {
+        self.kept_quiet(agent, clock) || self.on_the_line(clock.now)
+    }
+
+    fn kept_quiet(&self, agent: &AgentConfig, clock: &Clock) -> bool {
         self.paused()
             || crate::risk_notice::blocks(&self.store)
             || alerts::parse_quiet(&agent.quiet_hours).is_some_and(|window| alerts::in_quiet(clock.minutes, window))
             || speak_first::muted_until(&self.store, clock.now.saturating_mul(1_000)).is_some()
             || crate::brief::in_meeting(&self.store, clock)
-            || self.on_the_line(clock.now)
             || !self.can_ring()
     }
 
     /// A call rings, or the owner is on one with Heron.
     fn on_the_line(&self, now: i64) -> bool {
         let state = self.rings.lock();
-        state.ring.is_some() || state.asking.is_some() || (0..ON_CALL_SECS).contains(&(now - state.last_phrase))
+        state.ring.is_some() || state.asking.is_some() || state.on_call(now)
     }
 
     /// Someone has to be there to ring at: the Mac app, or a phone that takes notifications.
@@ -366,13 +393,19 @@ impl App {
         self.events.publish("", "", json!({"type": "ring_ask", "id": ring.id}));
         let app = self.clone();
         tokio::spawn(async move {
+            let asked = tokio::time::Instant::now();
             tokio::time::sleep(ASK_MAC).await;
+            let clock = later(&clock, asked.elapsed());
             {
-                let mut state = app.rings.lock();
                 // The owner clicked "Call me now", so nothing they have open stands in the way.
-                let busy = state.asking.take().is_some_and(|(_, busy)| busy) && ring.kind != Kind::Test;
+                let test = ring.kind == Kind::Test;
+                // The settings, or what the owner is doing, may have changed meanwhile.
+                let agent = &app.cfg().agent;
+                let unwanted = !test && (!ring.kind.is_on(agent) || app.kept_quiet(agent, &clock));
+                let mut state = app.rings.lock();
+                let busy = state.asking.take().is_some_and(|(_, busy)| busy) || state.on_call(clock.now);
                 // The next tick tries again.
-                if busy || (app.paused() && ring.kind != Kind::Test) {
+                if unwanted || (busy && !test) {
                     return;
                 }
                 state.ring = Some(ring.clone());

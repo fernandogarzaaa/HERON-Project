@@ -347,6 +347,8 @@ pub(crate) fn task_name(name: &str) -> Result<String> {
 
 /// The question that turns the lines into steps.
 pub fn prompt(draft: &Draft) -> String {
+    // A step of the owner's own is put first when the model leaves out what was private.
+    let most = MAX_STEPS - usize::from(draft.lines.iter().any(|l| l.private));
     let seen: Vec<String> = draft.lines.iter().map(|l| {
         let place = [l.app.as_str(), l.window.as_str()].iter().filter(|p| !p.is_empty()).copied().collect::<Vec<_>>().join(", ");
         format!("{}. {}{}", l.n, if place.is_empty() { String::new() } else { format!("[{place}] ") }, l.text)
@@ -355,7 +357,7 @@ pub fn prompt(draft: &Draft) -> String {
         "The owner of this Mac did a task once so that you can repeat it for them. They call it \"{}\". Below is everything \
          they did, in order. Work out what they were getting done and write it as a short list of steps for next time.\n\n\
          Describe the result of a step, not the clicks: \"Save the PDF from the newest bill\", not \"Click the attachment\". \
-         Leave out detours, mistakes and anything that doesn't matter to the result. Use at most {MAX_STEPS} steps.\n\
+         Leave out detours, mistakes and anything that doesn't matter to the result. Use at most {most} steps.\n\
          For each step say what will do it:\n\
          - connected: a connected mail, calendar or other service\n\
          - files: finding, moving, renaming, reading or writing files\n\
@@ -406,7 +408,7 @@ pub fn read_plan(reply: &str, draft: &Draft) -> Result<Plan> {
     // Heron can't do what it did not see.
     if draft.lines.iter().any(|l| l.private) && !plan.steps.iter().any(|s| s.how == How::You) {
         plan.steps.insert(0, Step { text: "Do the private part of this task yourself, such as signing in".into(), how: How::You, asks: false });
-        plan.steps.truncate(MAX_STEPS);
+        plan = checked(plan)?;
     }
     Ok(plan)
 }
@@ -794,6 +796,16 @@ mod tests {
         let mut d = draft();
         d.lines.push(Line { n: 3, app: "".into(), window: "".into(), text: "x".into(), private: true });
         assert_eq!(read_plan(REPLY, &d).unwrap().steps[0].how, How::You);
+        // Nor does it push out the last step.
+        let many = |n: usize| {
+            let steps: Vec<Value> = (1..=n).map(|i| serde_json::json!({"text": if i == n { "Send [[total]]".into() } else { format!("Step {i}") }, "how": "files"})).collect();
+            serde_json::json!({"steps": steps, "inputs": [{"name": "total", "value": "9"}]}).to_string()
+        };
+        assert_eq!(read_plan(&many(MAX_STEPS), &draft()).unwrap().steps.len(), MAX_STEPS);
+        let full = read_plan(&many(MAX_STEPS - 1), &d).unwrap();
+        assert_eq!((full.steps.len(), full.steps[0].how, full.steps[MAX_STEPS - 1].text.as_str()), (MAX_STEPS, How::You, "Send [[total]]"));
+        assert!(read_plan(&many(MAX_STEPS), &d).unwrap_err().to_string().contains("more than 20 steps"));
+        assert!(prompt(&d).contains("at most 19 steps") && prompt(&draft()).contains("at most 20 steps"));
         // An input the steps name but nobody described.
         let p = checked(Plan { steps: vec![Step { text: "Open [[file]]\u{200b}\nnow".into(), how: How::Files, asks: false }], ..Default::default() }).unwrap();
         assert_eq!((p.steps[0].text.as_str(), p.inputs[0].name.as_str(), p.inputs[0].changes), ("Open [[file]] now", "file", true));

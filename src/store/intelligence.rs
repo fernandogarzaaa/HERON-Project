@@ -323,7 +323,7 @@ impl Store {
 
     pub fn project_context(&self, project_id: i64) -> Result<Vec<ContextEntry>> {
         let db = self.read();
-        let mut stmt = db.prepare("SELECT payload FROM project_context WHERE project_id=? ORDER BY id LIMIT 100")?;
+        let mut stmt = db.prepare("SELECT payload FROM project_context WHERE project_id=? ORDER BY id")?;
         let raw = stmt.query_map([project_id], |r| r.get::<_, String>(0))?.collect::<rusqlite::Result<Vec<_>>>()?;
         raw.iter().map(|r| self.open_intelligence(r)).collect()
     }

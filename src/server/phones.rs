@@ -37,6 +37,8 @@ pub(super) struct Door {
     sending: Mutex<()>,
     /// What phones may sign now.
     pub(super) cards: Mutex<super::signed::Cards>,
+    /// Held per phone while it is told about a call, so the end of one never arrives before its start.
+    pub(super) calls: Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
     /// The jobs phones started.
     pub(super) jobs: Mutex<super::phone_jobs::Runs>,
     /// The way in through the relay.
@@ -78,7 +80,7 @@ impl Door {
 
 impl Default for Door {
     fn default() -> Self {
-        Door { open: Default::default(), problem: Default::default(), gone: tokio::sync::broadcast::channel(16).0, asked: Default::default(), told: Default::default(), sending: Default::default(), cards: Default::default(), away: Default::default(), follows: Default::default(), jobs: Default::default() }
+        Door { open: Default::default(), problem: Default::default(), gone: tokio::sync::broadcast::channel(16).0, asked: Default::default(), told: Default::default(), sending: Default::default(), cards: Default::default(), calls: Default::default(), away: Default::default(), follows: Default::default(), jobs: Default::default() }
     }
 }
 
@@ -98,6 +100,8 @@ fn code_waits(st: &super::ServerState) -> bool {
 
 /// How often the door is checked, for a code made by `heron phone pair` or one that ran out.
 const LOOK_EVERY: Duration = Duration::from_secs(3);
+/// The longest wait before a door that can't be opened is tried again.
+const LOOK_AT_LEAST: Duration = Duration::from_secs(60);
 
 fn hosts(st: &super::ServerState) -> Vec<String> {
     phones::hosts(st.app.cfg().server.phone_host.as_deref())
@@ -173,15 +177,18 @@ pub(super) async fn resume(st: &Arc<super::ServerState>) {
             false
         }
     };
+    let mut closed = false;
     if paired {
         if let Err(e) = open(st).await {
             eprintln!("heron: phones can't reach Heron: {e:#}");
             set_problem(st, Some(format!("{e:#}")));
+            closed = true;
         }
     }
     tend_away(st).await;
     let watched = Arc::downgrade(st);
     let mut known = ids(st);
+    let (mut wait, mut next) = (LOOK_EVERY, tokio::time::Instant::now());
     tokio::spawn(async move {
         loop {
             tokio::time::sleep(LOOK_EVERY).await;
@@ -192,10 +199,26 @@ pub(super) async fn resume(st: &Arc<super::ServerState>) {
                 put_out(&st, gone);
             }
             known = now;
-            if !code_waits(&st) {
+            let code = code_waits(&st);
+            if !code {
                 close_if_unused(&st).await;
-            } else if let Err(e) = open(&st).await {
-                set_problem(&st, Some(format!("{e:#}")));
+            }
+            if code || (!known.is_empty() && tokio::time::Instant::now() >= next) {
+                match open(&st).await {
+                    Ok(_) => {
+                        if std::mem::take(&mut closed) {
+                            set_problem(&st, None);
+                        }
+                        wait = LOOK_EVERY;
+                    }
+                    // What is in the way may go, so it looks again, less and less often.
+                    Err(e) => {
+                        set_problem(&st, Some(format!("{e:#}")));
+                        closed = true;
+                        next = tokio::time::Instant::now() + wait;
+                        wait = (wait * 2).min(LOOK_AT_LEAST);
+                    }
+                }
             }
             tend_away(&st).await;
         }
@@ -882,6 +905,31 @@ pub(super) mod tests {
         assert_eq!(phone.send("GET", "/phone", Value::Null).await.status(), 200);
     }
 
+    #[tokio::test]
+    async fn the_door_opens_once_its_port_is_free_again() {
+        let mac = mac(vec![], |_| {}).await;
+        let phone = mac.pair().await;
+        let first = mac.st.phones.open.lock().await.take().unwrap();
+        first.task.abort();
+        let _ = first.task.await;
+        let mut other = None;
+        for _ in 0..40 {
+            other = tokio::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, first.port)).await.ok();
+            if other.is_some() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        assert!(other.is_some(), "the port can be taken");
+        resume(&mac.st).await;
+        let problem = || mac.st.phones.problem.lock().unwrap().clone();
+        assert!(problem().is_some_and(|p| p.contains("can't be used")));
+        drop(other);
+        wait_for("the trouble is over", || problem().is_none()).await;
+        assert_eq!(mac.st.phones.open.lock().await.as_ref().map(|o| o.port), Some(first.port));
+        assert_eq!(phone.send("GET", "/phone", Value::Null).await.status(), 200);
+    }
+
     /// `heron phone` runs beside the Heron that serves, and only the saved code and list join them.
     #[tokio::test]
     async fn the_door_follows_what_another_program_saved() {
@@ -982,6 +1030,48 @@ pub(super) mod tests {
         mac.st.app.events.publish("", "", json!({"type": "notification", "title": "t", "body": "b", "priority": "normal"}));
         tokio::time::sleep(Duration::from_millis(500)).await;
         assert_eq!(got.lock().unwrap().len(), 2, "a phone that said no is left alone");
+    }
+
+    /// A relay that keeps the kinds of the notes it gets, turns the first away and takes `slow` over each.
+    async fn busy_relay(slow: Duration) -> (String, Arc<Mutex<Vec<String>>>) {
+        let got = Arc::new(Mutex::new(vec![]));
+        let (kept, came) = (got.clone(), Arc::new(std::sync::atomic::AtomicUsize::new(0)));
+        let app = Router::new().route("/v1/push", post(move |Json(b): Json<Value>| async move {
+            let first = came.fetch_add(1, std::sync::atomic::Ordering::SeqCst) == 0;
+            let note = super::super::phone_push::tests::open(b["box"].as_str().unwrap(), &[7; 32]).unwrap();
+            if first {
+                tokio::time::sleep(slow).await;
+            }
+            kept.lock().unwrap().push(note["kind"].as_str().unwrap().to_string());
+            if first { StatusCode::SERVICE_UNAVAILABLE } else { StatusCode::OK }
+        }));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        tokio::spawn(async move { axum::serve(listener, app).await });
+        (url, got)
+    }
+
+    #[tokio::test]
+    async fn a_phone_never_rings_for_a_call_that_is_over() {
+        for slow in [Duration::ZERO, Duration::from_millis(1500)] {
+            let (url, got) = busy_relay(slow).await;
+            let mac = mac(vec![], |c| c.server.push_relay = Some(url)).await;
+            let phone = mac.pair().await;
+            super::super::phone_push::start(&mac.st).unwrap();
+            phone.json("POST", "/phone/push", push_to()).await;
+            assert!(mac.st.app.ring_now());
+            wait_for("it rings", || !mac.st.app.ringing().is_null()).await;
+            if slow.is_zero() {
+                wait_for("the relay was asked", || got.lock().unwrap().len() == 1).await;
+            } else {
+                tokio::time::sleep(Duration::from_millis(500)).await;
+            }
+            let id = mac.st.app.ringing()["id"].as_str().unwrap().to_string();
+            assert!(mac.st.app.end_ring(&id, crate::owner_call::End::Answered, "", &crate::brief::Clock::local_now()).is_some());
+            wait_for("the end is told", || got.lock().unwrap().len() == 2).await;
+            tokio::time::sleep(Duration::from_secs(6)).await;
+            assert_eq!(*got.lock().unwrap(), ["call", "call_over"], "{slow:?}");
+        }
     }
 
     #[tokio::test]
