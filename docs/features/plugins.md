@@ -39,6 +39,8 @@ offers a remote MCP address over HTTPS, and Find an app also searches the public
 *   **Nothing loads until it is needed.** An agent sees one short tool, `open_connector`, that names
     your apps. An app's tools join the conversation only when an agent opens it.
     From then on they are described in full, and AXIOM does not leave them out.
+*   **Names that look the same.** When two of an app's tools would get the same name, the second gets a
+    few extra characters. A rule you set for one never covers the other.
 *   **Everything asks first.** The question names the app, its address and the tool, and shows all that
     would be sent, short values first. You can also set any tool to Never.
 *   **Look-ups without asking.** Apps in HERON's list where a look-up stays in your own account have a

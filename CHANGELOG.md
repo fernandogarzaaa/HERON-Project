@@ -2,6 +2,35 @@
 
 ## Unreleased
 
+- In the browser, a message waits until every file you chose for it has loaded. A file that could not be read stays beside the message with **Try again**. Escape closes a dialog and leaves the reply running.
+- In the browser, approvals answered on another device, page watches, team starts, call lines and **Mark all messages as read** recover after a slow or failed answer and are sent once. The activity log shows a decision as a decision.
+- The browser saves only the spending limits you edited, also when the page loads slowly or the limit is 0. Two limits or prices saved at the same time are both kept.
+- Heron no longer writes over a file you saved while it was editing it. The other version stays in Undo.
+- An account keeps its key when a change to it cannot be saved. A password import does not replace a login that changed after the preview.
+- **Your files** says when only part of a document was read, and numbers files with the same name in different folders apart. Your documents are read once more after this update.
+- Heron does not make a backup that it could not restore, and says what is in the way.
+- Search in imported conversations leaves out a tool's instructions, helper runs and internal entries. New messages in older OpenCode sessions and threads in older Zed versions are found.
+- In [calls](docs/features/calls.md), an answer that the voice could not finish is written in the chat in full. A pause stops an answer that is on its way. When the notes could not be written, Heron says so and you can write them again.
+- [Show Heron](docs/features/show-once.md) can check that a choice was made for the recording it is used on.
+- `/catchup` on Telegram runs the waiting messages one after the other. `/stop` and `/pause` end it and keep the rest. `/new` and `/mute` say when they could not be saved.
+- Slack, Discord and Teams messages keep their lines and indentation. Teams messages keep the names of other people and signs such as "<". A busy bot is no longer shown as last seen minutes ago.
+- A voice recording that could not be kept whole leaves nothing behind, and you can read the page again.
+- `heron inbox` marks only the messages it showed as read. `--before` shows older ones.
+- Heron searches inside files of up to 256 MB and names the larger ones it left out.
+- Word, PDF and slides keep struck text, and code keeps its indentation and blank lines.
+- A web search result no longer shows the snippet of another one.
+- The most a [second opinion](docs/features/second-opinion.md) should cost includes a comparison that another AI has to write again.
+- A [page watch](docs/features/page-watches.md) keeps the currency you type with the amount.
+- Two changes to Heron's character at the same time no longer leave the text and its history apart.
+- An exported activity log head still checks out after more was logged.
+- A login item that does not start is taken back. A snapshot that failed is tried again at the next run.
+- Token economy notices no longer promise a cheaper model.
+- [Connected apps](docs/features/plugins.md) and MCP servers offer all their tools, also when a list has several pages or two names are nearly the same. An app opens again after a wrong tool name. An app that is switched off is no longer suggested as ready.
+- Two reads in the same Mac folder at the same time wait for one answer from macOS.
+- A meeting that could not be saved no longer pushes out an older one.
+- `heron link` names the port that is open. `heron doctor` ends with an error when the model does not answer.
+- [Page checks](docs/features/check-own-work.md) refuse a step that does not say what to click or type.
+
 - Mac and iPhone check the selected AI session again before continuing. A failed refresh removes stale import choices. Changed session files can be picked up even when their size and modification time stay the same on Mac.
 
 - On Mac, you can opt into wider local search across accessible files, synced mail and calendars, saved chat summaries and allowed AI sessions. Review coverage and connected app lookups in Connections. You can stop the scan or remove its index at any time.

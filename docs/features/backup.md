@@ -49,6 +49,7 @@ and personality, and the settings that say how Heron works.
 - Restoring replaces what Heron keeps on that computer. What was there goes to `backups` in Heron's folder.
 - The file is checked in full before anything is replaced. If a restore fails, the data there stays as it was,
   and Heron says why.
+- If a file is too large or could not be restored, Heron says so and makes no backup.
 - `heron backup` without `--move` is something else: a copy of the database for this computer only, which
   other computers can't read.
 
