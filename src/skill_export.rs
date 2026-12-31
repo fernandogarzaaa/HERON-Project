@@ -367,6 +367,33 @@ fn persist_card(store: &Store, cfg: &Config, card: &SkillCard, lock: &crate::con
     }
 }
 
+/// Whether the skill file of that name is still the one this card wrote. The file names its run, so an
+/// owner's own edits do not make it another skill. Windows keeps cards without files.
+#[cfg(unix)]
+fn owns_file(cfg: &Config, card: &SkillCard) -> Result<bool> {
+    let text = crate::skills::review_target(&cfg.skills_dir(), &card.slug)?;
+    Ok(crate::skills::head_says(&text, &format!("source_run_id: {}", card.source_run_id)))
+}
+
+#[cfg(not(unix))]
+fn owns_file(_cfg: &Config, _card: &SkillCard) -> Result<bool> {
+    Ok(true)
+}
+
+/// Delete a skill, and what Heron kept about it: a saved run's card, or a shown task. Another skill can
+/// take the name afterwards.
+pub fn delete_skill(store: &Store, cfg: &Config, name: &str) -> Result<bool> {
+    {
+        let _lock = crate::skills::lock_skill_writes(&cfg.home)?;
+        if !crate::skills::remove(&cfg.skills_dir(), name)? {
+            return Ok(false);
+        }
+        store.kv_delete(&card_key(name))?;
+    }
+    crate::show::drop_entry(store, cfg, name)?;
+    Ok(true)
+}
+
 /// Save a stored run as a skill card.
 pub fn save_run(store: &Store, cfg: &Config, run_id: &str) -> Result<SkillCard> {
     let summary = load_summary(store, run_id)?;
@@ -383,7 +410,11 @@ pub fn save_summary(store: &Store, cfg: &Config, summary: RunSummary) -> Result<
     refuse_untrusted(&summary)?;
     let lock = crate::skills::lock_skill_writes(&cfg.home)?;
     if let Some(saved) = saved_for_run(store, &summary.id)? {
-        return Ok(saved);
+        if owns_file(cfg, &saved)? {
+            return Ok(saved);
+        }
+        // Its skill was deleted, so this saves the run anew.
+        store.kv_delete(&card_key(&saved.id))?;
     }
     let card = card_from_summary(store, cfg, &summary)?;
     persist_card(store, cfg, &card, &lock)?;
@@ -409,12 +440,22 @@ pub fn list_cards(store: &Store) -> Result<Vec<SkillCard>> {
     Ok(cards)
 }
 
+/// The saved cards whose skill is still there.
+pub fn current_cards(store: &Store, cfg: &Config) -> Result<Vec<SkillCard>> {
+    let mut cards = list_cards(store)?;
+    cards.retain(|card| owns_file(cfg, card).unwrap_or(true));
+    Ok(cards)
+}
+
 /// Update an editable card. The slug stays.
 pub fn update_card(store: &Store, cfg: &Config, id: &str, mut card: SkillCard) -> Result<SkillCard> {
     let lock = crate::skills::lock_skill_writes(&cfg.home)?;
     let current = get_card(store, id)?;
     if !current.editable {
         bail!("This skill card cannot be edited.");
+    }
+    if !owns_file(cfg, &current)? {
+        bail!("This skill was deleted or replaced by another one. Save the run again to get it back.");
     }
     card.id = current.id;
     card.slug = current.slug;
@@ -709,6 +750,34 @@ mod tests {
         assert_eq!(std::fs::read(file).unwrap(), bytes);
         store.kv_set(&format!("tainted:{sid}"), "1").unwrap();
         assert!(save_run(&store, &cfg, "turn:owned").is_err());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_card_whose_skill_was_deleted_never_touches_the_next_skill_of_that_name() {
+        let (_dir, cfg, store) = setup();
+        let sid = store.create_session("Weekly", "user").unwrap();
+        finished_run(&store, "turn:one", &sid, "done");
+        let card = save_run(&store, &cfg, "turn:one").unwrap();
+        let file = cfg.skills_dir().join(format!("{}.md", card.slug));
+        let first = std::fs::read(&file).unwrap();
+
+        // Deleted, then saved again from the same run: the file is there again.
+        std::fs::remove_file(&file).unwrap();
+        assert_eq!(save_run(&store, &cfg, "turn:one").unwrap().slug, card.slug);
+        assert_eq!(std::fs::read(&file).unwrap(), first);
+
+        // Deleted, and another skill took the name.
+        std::fs::write(&file, "---\ndescription: another\n---\nanother skill").unwrap();
+        let mut edit = card.clone();
+        edit.steps = "Open the notes.".into();
+        assert!(update_card(&store, &cfg, &card.id, edit).unwrap_err().to_string().contains("deleted or replaced"));
+        assert!(std::fs::read_to_string(&file).unwrap().contains("another skill"));
+        let again = save_run(&store, &cfg, "turn:one").unwrap();
+        assert_ne!(again.slug, card.slug);
+        assert!(crate::skills::find(&cfg.skills_dir(), &again.slug).is_some());
+        assert!(std::fs::read_to_string(&file).unwrap().contains("another skill"));
+        assert_eq!(list_cards(&store).unwrap(), vec![again]);
     }
 
     #[test]

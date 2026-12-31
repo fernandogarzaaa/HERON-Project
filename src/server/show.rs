@@ -44,8 +44,7 @@ fn view(st: &ServerState) -> ApiResult {
         "practice": practice(st, &d), "practice_session": d.practice,
     }));
     // A skill deleted in Settings is a task forgotten.
-    let here: BTreeSet<String> = crate::skills::load_all(&cfg.skills_dir()).into_iter().map(|s| s.name).collect();
-    let learned: Vec<_> = show::learned(&st.app.store).into_iter().filter(|t| here.contains(&t.skill)).collect();
+    let learned: Vec<_> = show::learned(&st.app.store).into_iter().filter(|t| show::owns_skill(&cfg, &t.skill).unwrap_or(true)).collect();
     Ok(Json(json!({"recording": recording, "learned": learned, "max_minutes": show::MAX_MINUTES})))
 }
 
@@ -142,6 +141,9 @@ async fn repeat(State(st): super::S, Path(skill): Path<String>, Json(b): Json<Va
         Some(v) => serde_json::from_value(v.clone()).map_err(|_| bad("values must be words by name."))?,
     };
     let task = show::learned(&st.app.store).into_iter().find(|t| t.skill == skill).ok_or_else(unknown)?;
+    if !show::owns_skill(&st.app.cfg(), &skill)? {
+        return Err(unknown());
+    }
     let session = Session::create_with_origin(&st.app.store, &task.name, Origin::User)?;
     show::ask_first(&st.app.store, &session.id)?;
     let sid = session.id.clone();

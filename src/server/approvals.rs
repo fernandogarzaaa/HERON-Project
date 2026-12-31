@@ -75,7 +75,7 @@ pub(super) async fn list_skills(State(st): super::S) -> super::ApiResult {
 
 /// Delete one local skill file. This does not change what Heron is allowed to do.
 pub(super) async fn delete_skill(State(st): super::S, Path(name): Path<String>) -> super::ApiResult {
-    let removed = crate::skills::remove(&st.app.cfg().skills_dir(), &name)
+    let removed = crate::skill_export::delete_skill(&st.app.store, &st.app.cfg(), &name)
         .map_err(|err| super::ApiError(StatusCode::BAD_REQUEST, format!("{err:#}")))?;
     if !removed {
         return Err(super::ApiError(StatusCode::NOT_FOUND, "That skill is not on this computer.".into()));

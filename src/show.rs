@@ -618,6 +618,27 @@ pub fn save(store: &Store, cfg: &crate::config::Config, draft: &Draft, now: i64)
     Ok(task)
 }
 
+/// Whether the skill of that name is still the shown task's own file. Once deleted, another skill can
+/// have the name.
+pub fn owns_skill(cfg: &crate::config::Config, skill: &str) -> Result<bool> {
+    Ok(crate::skills::head_says(&crate::skills::review_target(&cfg.skills_dir(), skill)?, "source: shown by the owner"))
+}
+
+/// Take a task off the list, after its skill was deleted.
+pub(crate) fn drop_entry(store: &Store, cfg: &crate::config::Config, skill: &str) -> Result<()> {
+    let _list = LIST.lock().unwrap_or_else(|e| e.into_inner());
+    if owns_skill(cfg, skill)? {
+        return Ok(());
+    }
+    let mut all = learned(store);
+    let before = all.len();
+    all.retain(|t| t.skill != skill);
+    if all.len() < before {
+        store.kv_set(LEARNED, &serde_json::to_string(&all)?)?;
+    }
+    Ok(())
+}
+
 /// Forget a learned task: its skill and its entry. False when there is none by that name.
 pub fn forget(store: &Store, cfg: &crate::config::Config, skill: &str) -> Result<bool> {
     let _list = LIST.lock().unwrap_or_else(|e| e.into_inner());
@@ -627,8 +648,11 @@ pub fn forget(store: &Store, cfg: &crate::config::Config, skill: &str) -> Result
     if all.len() == before {
         return Ok(false);
     }
-    // The owner may have deleted the skill in Settings already.
-    crate::skills::remove(&cfg.skills_dir(), skill)?;
+    // The owner may have deleted the skill already, and another one may have its name now.
+    let _lock = crate::skills::lock_skill_writes(&cfg.home)?;
+    if owns_skill(cfg, skill)? {
+        crate::skills::remove(&cfg.skills_dir(), skill)?;
+    }
     store.kv_set(LEARNED, &serde_json::to_string(&all)?)?;
     Ok(true)
 }
@@ -798,6 +822,14 @@ mod tests {
         assert!(forget(&store, &cfg, &task.skill).unwrap());
         assert!(!forget(&store, &cfg, "file-the-power-bill").unwrap(), "only what was shown can be forgotten here");
         assert!(crate::skills::find(&cfg.skills_dir(), &task.skill).is_none() && learned(&store).is_empty());
+
+        // The skill was deleted and another one has its name now: only the entry goes.
+        d.save(dir.path()).unwrap();
+        let task = save(&store, &cfg, &d, 6).unwrap();
+        let file = cfg.skills_dir().join(format!("{}.md", task.skill));
+        std::fs::write(&file, "---\ndescription: another\n---\nanother skill").unwrap();
+        assert!(forget(&store, &cfg, &task.skill).unwrap() && learned(&store).is_empty());
+        assert!(std::fs::read_to_string(&file).unwrap().contains("another skill"));
     }
 
     #[test]

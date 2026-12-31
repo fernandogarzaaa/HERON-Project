@@ -146,6 +146,11 @@ async fn save_run_as_skill_and_export_round_trip() {
     let got = h.json("GET", &format!("/skill-cards/{id}"), Value::Null).await;
     assert_eq!(got["slug"], card["slug"]);
 
+    // Deleting the skill takes its card along, and saving the run again brings both back.
+    assert_eq!(h.send("DELETE", &format!("/skills/{id}"), Value::Null).await.status, 200);
+    assert_eq!(h.json("GET", "/skill-cards", Value::Null).await["cards"], json!([]));
+    assert_eq!(h.json("POST", "/skill-cards/from-run", json!({"run_id": "turn:skill"})).await["id"], card["id"]);
+
     let mut edited = got.clone();
     edited["steps"] = json!("1. Open the calendar\n2. Keep the Monday review as written.\n3. sk-abcdefghijklmnopqrstuvwxyz1234 and owner@example.com at /Users/fernando/notes.md");
     edited["prompt_body"] = json!("Follow the Monday review.");
