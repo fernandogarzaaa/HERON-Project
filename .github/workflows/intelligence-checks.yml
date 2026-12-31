@@ -26,9 +26,9 @@ concurrency:
 env:
   # Changed production files of the feature (library code only).
   MUTANT_FILES: >-
-    src/workflow.rs src/store/intelligence.rs src/store.rs src/intelligence.rs
+    src/workflow.rs src/store/intelligence.rs src/store/mod.rs src/intelligence.rs
     src/intelligence/runner.rs src/intelligence/verification.rs
-    src/server/intelligence_api.rs src/recipes.rs src/app.rs src/server.rs src/agent.rs
+    src/server/intelligence_api.rs src/recipes.rs src/app.rs src/server/mod.rs src/agent.rs
   SHARDS: 16
 jobs:
   mutants:
@@ -54,6 +54,12 @@ jobs:
         run: sudo apt-get update && sudo apt-get install -y libssl-dev pkg-config
       - name: Install cargo-mutants
         run: cargo install --locked cargo-mutants
+      - name: The list above names every changed production file
+        run: |
+          git ls-files --error-unmatch $MUTANT_FILES > /dev/null
+          git diff --name-only --diff-filter=d origin/codex/heron-audit-performance...HEAD -- 'src/*.rs' ':!src/invariants' ':!src/bug_props' | sort > changed.txt
+          printf '%s\n' $MUTANT_FILES | sort | comm -23 changed.txt - > not-listed.txt
+          [ ! -s not-listed.txt ] || { echo "Changed, but not in MUTANT_FILES:"; cat not-listed.txt; exit 1; }
       - name: Changed lines in the feature's production files
         run: |
           git diff origin/codex/heron-audit-performance...HEAD -- $MUTANT_FILES > feature.diff
