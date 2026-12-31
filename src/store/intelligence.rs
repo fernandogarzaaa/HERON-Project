@@ -44,6 +44,9 @@ impl Store {
         let execution = Execution { id, task_id, project_id, schedule_id: None, session_id, phase: ExecutionPhase::Draft, workflow, inputs, criteria, definition_hash, created_at: now, updated_at: now };
         let mut db = self.db();
         let tx = db.transaction()?;
+        if !tx.query_row("SELECT EXISTS(SELECT 1 FROM tasks WHERE id=?)", [task_id], |r| r.get::<_, bool>(0))? {
+            bail!("the task was deleted, so its plan was not kept");
+        }
         tx.execute("INSERT INTO sessions(id,title,created_at,updated_at,origin) VALUES (?,'Work plan',?,?,'automation')", params![execution.session_id,now,now])?;
         let privacy = crate::model_policy::current();
         if privacy != crate::model_policy::ModelPolicy::Configured {

@@ -2,6 +2,11 @@
 
 use super::*;
 
+/// The highest number a deleted task had. No other task gets it: a plan that is still being written
+/// for the deleted one would land on the other.
+const MAX_DELETED_ID: &str = "tasks_max_deleted_id";
+const NEXT_ID: &str = "1 + MAX((SELECT COALESCE(MAX(id), 0) FROM tasks), (SELECT COALESCE(MAX(CAST(v AS INTEGER)), 0) FROM kv WHERE k=?))";
+
 #[derive(Debug, Clone, Serialize)]
 pub struct Task {
     pub id: i64,
@@ -66,7 +71,7 @@ impl Store {
     fn insert_task(&self, title: &str, notes: &str, priority: i64, due: Option<&str>, outside: bool, slack: Option<&str>) -> Result<i64> {
         let mut db = self.db();
         let tx = db.transaction()?;
-        tx.execute("INSERT INTO tasks(title, notes, priority, due, created_at) VALUES (?,?,?,?,?)", params![one_line(title), notes, priority, due, now_ts()])?;
+        tx.execute(&format!("INSERT INTO tasks(id, title, notes, priority, due, created_at) VALUES ({NEXT_ID},?,?,?,?,?)"), params![MAX_DELETED_ID, one_line(title), notes, priority, due, now_ts()])?;
         let id = tx.last_insert_rowid();
         Self::mark_task(&tx, id, outside)?;
         if let Some(link) = slack {
@@ -159,6 +164,9 @@ impl Store {
             if !pinned { Self::delete_session_in(&tx, &session)?; }
         }
         tx.execute("DELETE FROM tasks WHERE id=?", [id])?;
+        #[cfg(test)]
+        crate::backup_file::tests::has_a_place(MAX_DELETED_ID);
+        tx.execute("INSERT INTO kv(k,v) VALUES (?1,?2) ON CONFLICT(k) DO UPDATE SET v=?2 WHERE ?2>CAST(v AS INTEGER)", params![MAX_DELETED_ID, id])?;
         crate::changes::row_deleted(&tx, crate::store::RowTable::Tasks, id)?;
         Self::forget_task_metadata(&tx, id)?;
         tx.commit()?;
