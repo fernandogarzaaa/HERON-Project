@@ -29,11 +29,13 @@ public final class IntelligenceStore {
     private func fetch<T: Decodable>(_ request: IntelligenceRequest, as: T.Type = T.self) async throws -> T {
         try JSONDecoder().decode(T.self, from: await client.intelligence(request))
     }
-    private func perform(_ action: () async throws -> Void) async {
-        guard !busy else { return }
+    /// False when the action failed, or did not start because another one is still going.
+    @discardableResult
+    private func perform(_ action: () async throws -> Void) async -> Bool {
+        guard !busy else { return false }
         busy = true; error = nil; generation += 1
         defer { busy = false }
-        do { try await action() } catch { self.error = error.localizedDescription }
+        do { try await action(); return true } catch { self.error = error.localizedDescription; return false }
     }
     public func load() async {
         await perform {
@@ -53,11 +55,16 @@ public final class IntelligenceStore {
     public func loadContext(project: Int) async {
         await perform { context = try await fetch(.context(project), as: Entries.self).entries }
     }
-    public func addContext(project: Int, kind: ProjectContextEntry.Kind, content: String, source: String?) async {
+    /// True once the entry is saved, so the caller knows it may clear its field.
+    @discardableResult
+    public func addContext(project: Int, kind: ProjectContextEntry.Kind, content: String, source: String?) async -> Bool {
+        var saved = false
         await perform {
             _ = try await client.intelligence(.addContext(project, kind: kind, content: content, source: source))
+            saved = true
             context = try await fetch(.context(project), as: Entries.self).entries
         }
+        return saved
     }
     public func deleteContext(project: Int, entry: Int) async {
         await perform {

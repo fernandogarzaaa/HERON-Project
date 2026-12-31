@@ -237,4 +237,40 @@ import HeronCore
         XCTAssertNotNil(store.error)
         XCTAssertNil(store.detail)
     }
+
+    func testContextIsNotAddedWhileSomethingElseIsReadAndSaysSo() async throws {
+        let client = client()
+        let store = IntelligenceStore(client: client)
+        let saved = await store.saveProject(name: "Launch", summary: "")
+        let id = try XCTUnwrap(saved)
+        let gate = HeronUITests.Gate()
+        client.interceptIntelligence { request in
+            if case .context = request { await gate.wait() }
+            return nil
+        }
+        let slow = Task { await store.loadContext(project: id) }
+        await gate.reached()
+        let added = await store.addContext(project: id, kind: .decision, content: "Ship on Friday", source: nil)
+        XCTAssertFalse(added, "nothing was sent, so the words must stay in the box")
+        await gate.open()
+        await slow.value
+        client.interceptIntelligence(nil)
+        let again = await store.addContext(project: id, kind: .decision, content: "Ship on Friday", source: nil)
+        XCTAssertTrue(again)
+        XCTAssertEqual(store.context.map(\.content), ["Ship on Friday"])
+    }
+
+    func testAManualPlanNamesWhatTheOwnerWillConfirm() {
+        var plan = ManualPlan(output: "Done", ownerCheck: true, criterion: "  ")
+        XCTAssertNotNil(plan.problem)
+        plan.criterion = "The invoice is right"
+        XCTAssertNil(plan.problem)
+        let criteria = plan.body(project: nil)["criteria"].values
+        XCTAssertEqual(criteria.count, 1)
+        XCTAssertEqual(criteria.first?["check"]["kind"].text, "owner_confirmation")
+        plan.ownerCheck = false
+        plan.criterion = " "
+        XCTAssertNil(plan.problem, "the check on the output is optional")
+        XCTAssertTrue(plan.body(project: nil)["criteria"].values.isEmpty)
+    }
 }
