@@ -937,7 +937,7 @@ td,.meta,.note,#hint,.usage{font-variant-numeric:tabular-nums}
       <li id="ob-pro"><h3>Choose how <bdi data-assistant>Heron</bdi> can help between conversations</h3>
         <p>Open Awareness to check what is active, review saved activity and choose sources for suggestions. You can finish setup without changing anything.</p>
         <button class="btn quiet" id="ob-level">Review Awareness</button>
-        <button class="btn" id="ob-finish">Finish setup</button></li>
+        <button class="btn" id="ob-finish">Finish setup</button><div class="fail" id="ob-finish-err" role="alert" hidden></div></li>
     </ol>
   </div></section>
 
@@ -1068,6 +1068,11 @@ td,.meta,.note,#hint,.usage{font-variant-numeric:tabular-nums}
       <button class="btn" id="u-money-save" disabled>Save spending limits</button><span class="saved" id="u-money-saved" role="status"></span>
       <div class="fail" id="u-money-err" role="alert" hidden></div>
     </form>
+    <div id="u-open" hidden>
+      <h3>Paid requests without a confirmed cost</h3>
+      <p class="note">These ended before your provider said what they cost. Heron counts its estimate towards your limits. Your provider’s bill shows what you paid.</p>
+      <ul class="list" id="u-open-list"></ul>
+    </div>
     <h3>Token limits</h3>
     <p class="note">Set a limit and Heron paces itself. With a quarter left it takes fewer steps and keeps answers short. Near the end it takes as few steps as it can and stops everything it does on its own. A token limit never stops Heron from answering you.</p>
     <div class="grid2">
@@ -1606,16 +1611,19 @@ function askSettled(ev) {
 }
 function newTurn(into = thread) {
   const turn = el('div', 'turn'); into.append(turn);
-  let prose = null, raw = '', steps = {};
-  const track = () => { const last = turn.lastElementChild; if (last?.classList.contains('track')) return last; const t = el('ol', 'track'); turn.append(t); prose = null; return t; };
+  let prose = null, raw = '', steps = {}, undrawn = false;
+  const draw = () => { if (undrawn) { undrawn = false; prose.innerHTML = md(settle(unmarkLive(raw))); } };
+  const track = () => { draw(); const last = turn.lastElementChild; if (last?.classList.contains('track')) return last; const t = el('ol', 'track'); turn.append(t); prose = null; return t; };
   const T = {
     el: turn,
-    text(t, live) { if (!prose) { prose = el('div', 'prose'); raw = ''; turn.append(prose); } raw += t; prose.classList.toggle('live', !!live); prose.innerHTML = md(live ? settle(unmarkLive(raw)) : raw); },
+    text(t, live) { if (!prose) { prose = el('div', 'prose'); raw = ''; turn.append(prose); } raw += t; prose.classList.toggle('live', !!live);
+      // Many pieces can arrive between two frames: draw them together.
+      if (!live) { undrawn = false; prose.innerHTML = md(raw); } else if (!undrawn) { undrawn = true; requestAnimationFrame(draw); } },
     // What the text so far took from the owner's files.
-    cite(sources) { if (prose && sources?.length) { cite(prose, sources); prose = null; } },
+    cite(sources) { draw(); if (prose && sources?.length) { cite(prose, sources); prose = null; } },
     // The reply is complete: stop the writing cursor and offer what can be done with it.
     done(ev) {
-      const sources = ev?.sources || [];
+      const sources = ev?.sources || []; draw();
       turn.querySelectorAll('.prose.live').forEach(p => p.classList.remove('live'));
       // A step still marked running never got its result (Stop, an error, or a dropped connection):
       // stop its moving dot so the page does not claim work is still under way.
@@ -2244,10 +2252,11 @@ async function confirmMode(path, body) {
 }
 $('#mode-refresh').onclick = () => confirmMode();
 $('#unrestricted-off').onclick = () => confirmMode('/unrestricted', { on: false });
+const confirmYolo = () => confirm('Heron will change files and run commands without asking. Continue?');
 $('#modes').onclick = e => {
   const mode = e.target.dataset.mode;
   if (!mode || changingMode) return;
-  if (mode === 'yolo' && !confirm('Heron will change files and run commands without asking. Continue?')) return;
+  if (mode === 'yolo' && !confirmYolo()) return;
   return confirmMode('/mode', { mode });
 };
 
@@ -2934,7 +2943,7 @@ function followUp(f) {
   box.append(row, err); return box;
 }
 $('#fu-mail').onchange = e => fu.save({ mail: e.target.checked });
-$('#fu-forget').onclick = () => fu.save({ forget_mail: true });
+$('#fu-forget').onclick = () => { if (confirm('Remove all follow-ups found in your mail?')) return fu.save({ forget_mail: true }); };
 $('#fu-wait').onchange = e => fu.save({ wait_days: Number(e.target.value) });
 
 // ----- bills -----
@@ -3239,7 +3248,7 @@ $('#ob-about-form').onsubmit = async e => { e.preventDefault(); const v = id => 
     out.textContent = r.saved.length || v('notes').trim() ? 'Saved to memory' : 'Fill in at least one field first'; await loadOnboarding(); refreshState(); }
   catch (er) { out.textContent = er.message; } };
 $('#ob-level').onclick = () => show('awareness');
-$('#ob-finish').onclick = async () => { await api('/onboarded', { method: 'POST' }); await refreshState(); startNew(); };
+$('#ob-finish').onclick = async () => { const err = $('#ob-finish-err'); say(err, ''); try { await api('/onboarded', { method: 'POST' }); } catch (e) { return say(err, e.message); } await refreshState(); startNew(); };
 
 // Things Heron wanted to do while you were away. Nothing here has been done yet.
 async function renderWaiting(box) {
@@ -3252,7 +3261,7 @@ async function renderWaiting(box) {
     c.append(el('pre', '', a.detail || a.summary));
     const row = el('div', 'row'); const msg = el('p', 'why');
     const yes = el('button', 'btn', 'Do it now'); yes.onclick = async () => { yes.disabled = true; yes.textContent = 'Working…'; try { await api('/approvals/' + a.id, { method: 'POST', body: { action: 'approve', card: a.card } }); renderWaiting(box); refreshState(); } catch (e) { await renderWaiting(box); box.prepend(el('p', 'fail', e.message)); } };
-    const no = el('button', 'btn quiet', "Don't do it"); no.onclick = async () => { await api('/approvals/' + a.id, { method: 'POST', body: { action: 'dismiss' } }); renderWaiting(box); refreshState(); };
+    const no = el('button', 'btn quiet', "Don't do it"); no.onclick = async () => { no.disabled = true; try { await api('/approvals/' + a.id, { method: 'POST', body: { action: 'dismiss' } }); renderWaiting(box); refreshState(); } catch (e) { await renderWaiting(box); box.prepend(el('p', 'fail', e.message)); } };
     row.append(yes, no); c.append(row, msg); box.append(c);
   }
 }
@@ -3810,8 +3819,10 @@ let memTimer; $('#mem-q').oninput = () => { clearTimeout(memTimer); memTimer = s
 async function loadTasks() {
   const items = await api('/tasks'); const list = $('#task-list'); list.replaceChildren();
   if (!items.length) blank(list, `No tasks yet. Add one above, or ask ${assistantName()} to.`);
-  for (const t of items) { const li = row(t.title, [t.owner === 'heron' && `${assistantName()} is handling this`, t.notes].filter(Boolean).join('. '), async () => { await api('/tasks/' + t.id, { method: 'DELETE' }); loadTasks(); });
-    const cb = el('input'); cb.type = 'checkbox'; cb.checked = t.status === 'done'; cb.setAttribute('aria-label', 'Done: ' + t.title); cb.onchange = async () => { await api('/tasks/' + t.id, { method: 'POST', body: { status: cb.checked ? 'done' : 'open' } }); loadTasks(); };
+  for (const t of items) {
+    const change = async (method, body) => { const err = $('#task-err'); say(err, ''); try { await api('/tasks/' + t.id, { method, body }); } catch (e) { say(err, e.message); return false; } loadTasks(); return true; };
+    const li = row(t.title, [t.owner === 'heron' && `${assistantName()} is handling this`, t.notes].filter(Boolean).join('. '), () => change('DELETE'));
+    const cb = el('input'); cb.type = 'checkbox'; cb.checked = t.status === 'done'; cb.setAttribute('aria-label', 'Done: ' + t.title); cb.onchange = async () => { if (!await change('POST', { status: cb.checked ? 'done' : 'open' })) cb.checked = !cb.checked; };
     cb.className = 'check'; li.prepend(cb); if (cb.checked) li.classList.add('done'); if (t.due) $('.body', li).after(cb.checked ? el('span', 'tag', 'Due ' + t.due) : dueTag(t.due)); list.append(li); }
 }
 $('#task-add').onsubmit = async e => {
@@ -3960,7 +3971,7 @@ async function loadReminders() {
       if (mark.disabled || shown !== reminderList) return;
       mark.disabled = true;
       try {
-        await api('/inbox/read', { method: 'POST' });
+        await api('/inbox/read', { method: 'POST', body: { ids: inbox.map(m => m.id) } });
         mark.remove();
         await refreshState();
       } catch (e) {
@@ -4683,7 +4694,14 @@ function openPlugin(p, fresh) {
 }
 $('#p-from').onsubmit = e => { e.preventDefault(); const v = $('#p-source').value.trim(); if (v) reviewPlugin(v); };
 
-let usageRequest = 0;
+let usageRequest = 0, openCostsRequest = 0;
+async function loadOpenCosts() {
+  const request = ++openCostsRequest, box = $('#u-open'), list = $('#u-open-list'); let lines;
+  try { lines = (await api('/spend/unconfirmed')).requests.map(r => row(`${r.model}, ${r.provider}: about ${usd(r.estimate_usd)}`, fmtTime(r.at))); }
+  catch (e) { lines = [el('li', 'fail', 'Could not check for paid requests without a confirmed cost. ' + e.message)]; }
+  if (request !== openCostsRequest) return;
+  list.replaceChildren(...lines); box.hidden = !lines.length;
+}
 async function loadUsage() {
   const request = ++usageRequest, u = await api('/usage');
   if (request !== usageRequest) return;
@@ -4699,7 +4717,7 @@ async function loadUsage() {
     limit > 0 && unpriced === 0 ? { used, limit, left: Math.max(0, limit - used) } : null];
   tile('Spent today', ...paid(m.today, m.day_limit, m.today_unpriced_calls));
   tile('Spent this month', ...paid(m.month, m.month_limit, m.unpriced_calls));
-  renderSpending(m);
+  renderSpending(m); loadOpenCosts();
   if (u.provider && u.provider.credits_bought > 0) tile(u.provider.name + ' credit', '$' + u.provider.credits_left.toFixed(2), `left of $${u.provider.credits_bought.toFixed(2)} bought`, { used: u.provider.credits_used, limit: u.provider.credits_bought, left: u.provider.credits_left });
   else if (u.provider) tile(u.provider.name + ' credit', 'None', 'No credit bought on this account, so only free models will answer.');
   if (u.axiom) { $('#u-axiom').checked = u.axiom.enabled; if (u.axiom.enabled || u.axiom.saved_month > 0) tile('Saved by AXIOM', tok(Math.max(0, u.axiom.saved_month)), `this month, about ${tok(Math.max(0, u.axiom.saved_today))} today (estimate)`); }
@@ -4905,6 +4923,9 @@ async function loadToolSettings() {
     panel.replaceChildren(error, retry);
   }
 }
+// As loaded. Sent back only when the owner changed them here, so a choice made elsewhere meanwhile stays.
+let savedMode, savedFolder;
+const modeRadios = () => [...document.querySelectorAll('#s-mode input')], pickedMode = () => modeRadios().find(r => r.checked)?.value;
 async function loadSettings() {
   loadPersona();
   const request = ++settingsRequest, save = $('#s-save'), retry = $('#s-retry'), error = $('#s-err');
@@ -4925,13 +4946,13 @@ async function loadSettings() {
   $('#s-key').placeholder = s.key_source === 'none' ? 'Paste your key' : 'Leave empty to keep the current key';
   const where = s.secret_storage;
   $('#s-keynote').textContent = s.base_url === 'demo' ? 'Demo mode needs no key.' : { environment: 'Heron is using a key it found in an environment variable on this computer, not one entered here. Paste a key to use yours instead.', saved: `A key is saved in ${where}. It is never shown again or sent anywhere except to the service above.`, none: `Kept in ${where}. Not needed for models running locally, like Ollama.` }[s.key_source];
-  document.querySelectorAll('#s-mode input').forEach(r => r.checked = r.value === s.mode); daemonMode(s.daemon_mode);
-  $('#s-sandbox').textContent = state.unrestricted ? 'Unrestricted mode is on: commands in conversations you type on this computer run without the sandbox. Choosing one of the modes above ends it.' : state.sandbox && state.sandbox !== 'none' ? 'Commands run inside a sandbox on this computer: they can change files only in your working folder, and cannot read Heron\'s own data or your key folders, whatever the command says.' : (state.os === 'windows' ? 'Commands are not sandboxed on Windows yet, so the approval settings above are the safeguard.' : 'No sandbox is available on this computer (on Linux, install bubblewrap), so the approval settings above are the safeguard.');
+  savedMode = s.mode; savedFolder = s.workspace; modeRadios().forEach(r => r.checked = r.value === s.mode); daemonMode(s.daemon_mode);
+  $('#s-sandbox').textContent = state.unrestricted ? 'Unrestricted mode is on: commands in conversations you type on this computer run without the sandbox. Choosing a different mode above ends it, and so does Turn off at the top.' : state.sandbox && state.sandbox !== 'none' ? 'Commands run inside a sandbox on this computer: they can change files only in your working folder, and cannot read Heron\'s own data or your key folders, whatever the command says.' : (state.os === 'windows' ? 'Commands are not sandboxed on Windows yet, so the approval settings above are the safeguard.' : 'No sandbox is available on this computer (on Linux, install bubblewrap), so the approval settings above are the safeguard.');
   loadPhone().catch(() => {});
   loadToolSettings();
   const apps = $('#s-apps'); apps.replaceChildren();
   if (!s.mcp.length) apps.append(el('p', 'note', 'No apps connected through MCP.'));
-  for (const line of s.mcp) { const name = line.split(':')[0]; const p = el('p', 'note', line); if (s.mcp_changed.includes(name)) { p.style.color = 'var(--danger)'; const b = el('button', 'btn quiet', 'Accept the changed tools'); b.type = 'button'; b.style.marginLeft = '10px'; b.onclick = async () => { if (!confirm(`Only accept if you expected ${name} to change (for example after updating it). Accept?`)) return; const r = await api(`/mcp/${name}/accept`, { method: 'POST' }); p.textContent = `${name}: accepted. ${r.note}`; p.style.color = ''; }; p.append(b); } apps.append(p); }
+  for (const line of s.mcp) { const name = line.split(':')[0]; const p = el('p', 'note', line); if (s.mcp_changed.includes(name)) { p.style.color = 'var(--danger)'; const b = el('button', 'btn quiet', 'Accept the changed tools'); b.type = 'button'; b.style.marginLeft = '10px'; const failed = el('span', 'fail'); failed.hidden = true; failed.setAttribute('role', 'alert'); b.onclick = async () => { if (!confirm(`Only accept if you expected ${name} to change (for example after updating it). Accept?`)) return; try { const r = await api(`/mcp/${encodeURIComponent(name)}/accept`, { method: 'POST' }); p.textContent = `${name}: accepted. ${r.note}`; p.style.color = ''; } catch (e) { say(failed, e.message); } }; p.append(b, failed); } apps.append(p); }
   $('#s-browser').checked = !!s.browser_visible; $('#s-browser').disabled = !s.browser;
   $('#s-browser-note').textContent = s.browser ? 'Heron can open websites, follow links and fill in forms using its own copy of your browser, kept apart from yours: it has none of your logins unless you sign in there. Typing and pressing buttons ask you first. Normally it works out of sight; switch this on to watch, or to sign in to a site yourself.' : 'Heron can use websites for you (open pages, fill in forms) when Chrome, Edge, Chromium or Brave is installed. None was found on this computer.';
   $('#s-auto').checked = s.auto_memory; $('#s-neural').checked = s.neural_memory; $('#s-neural-row').hidden = !s.neural_available; $('#s-ws').value = s.workspace; $('#s-home').textContent = `Conversations, memory and settings are stored in ${s.home}.`;
@@ -4948,7 +4969,7 @@ async function loadPhone(t) {
 }
 $('#tg-confirm').onclick = async () => { try { await loadPhone(await api('/telegram', { method: 'POST', body: { confirm: true } })); } catch (e) { $('#tg-status').textContent = e.message; } };
 $('#tg-save').onclick = async () => { try { await loadPhone(await api('/telegram', { method: 'POST', body: { token: $('#tg-token').value } })); $('#tg-token').value = ''; } catch (e) { $('#tg-status').textContent = e.message; } };
-$('#tg-remove').onclick = async () => { if (!confirm('Disconnect your phone from Heron?')) return; const r = await api('/telegram', { method: 'DELETE' }); await loadPhone(r); $('#tg-status').textContent = r.note; };
+$('#tg-remove').onclick = async () => { if (!confirm('Disconnect your phone from Heron?')) return; try { const r = await api('/telegram', { method: 'DELETE' }); await loadPhone(r); $('#tg-status').textContent = r.note; } catch (e) { $('#tg-status').textContent = e.message; } };
 const personaName = $('#s-name'), character = $('#s-persona'), personaError = $('#s-persona-error'), personaRetry = $('#s-persona-retry');
 const personaSave = $('#s-persona-save'), personaReset = $('#s-persona-reset'), personaStatus = $('#s-persona-saved');
 let savedPersona = null, personaRequest = 0, writingPersona = false;
@@ -5018,8 +5039,11 @@ function daemonMode(saved) { const pick = $('#s-daemon'); pick.querySelector('[d
   if (![...pick.options].some(o => o.value === saved)) { const o = el('option', '', saved === 'yolo' ? 'Don’t ask' : saved); o.value = saved; o.dataset.saved = ''; pick.append(o); }
   pick.value = saved; pick.dataset.was = saved; }
 const chosenDaemonMode = () => { const pick = $('#s-daemon'); return pick.value === pick.dataset.was ? undefined : pick.value; };
-$('#settings').onsubmit = async e => { e.preventDefault(); const err = $('#s-err'), save = $('#s-save'); if (save.disabled) return; save.disabled = err.hidden = true; $('#s-saved').textContent = '';
-  try { await api('/settings', { method: 'POST', body: { base_url: $('#s-base').value, model: $('#s-model').value, fallback_models: $('#s-fallback').value, fast_model: $('#s-fast').value, provider: $('#s-provider').value, cli_command: $('#s-cli-command').value, cli_model: $('#s-cli-model').value, switch_accounts: $('#s-switch').checked, api_key: $('#s-key').value, mode: $('#s-mode input:checked')?.value, daemon_mode: chosenDaemonMode(), auto_memory: $('#s-auto').checked, neural_memory: $('#s-neural').checked, browser_visible: $('#s-browser').checked, workspace: $('#s-ws').value } });
+$('#settings').onsubmit = async e => { e.preventDefault(); const err = $('#s-err'), save = $('#s-save'); if (save.disabled) return;
+  const mode = pickedMode() === savedMode ? undefined : pickedMode(), workspace = $('#s-ws').value === savedFolder ? undefined : $('#s-ws').value;
+  if (mode === 'yolo' && !confirmYolo()) return;
+  save.disabled = err.hidden = true; $('#s-saved').textContent = '';
+  try { await api('/settings', { method: 'POST', body: { base_url: $('#s-base').value, model: $('#s-model').value, fallback_models: $('#s-fallback').value, fast_model: $('#s-fast').value, provider: $('#s-provider').value, cli_command: $('#s-cli-command').value, cli_model: $('#s-cli-model').value, switch_accounts: $('#s-switch').checked, api_key: $('#s-key').value, mode, daemon_mode: chosenDaemonMode(), auto_memory: $('#s-auto').checked, neural_memory: $('#s-neural').checked, browser_visible: $('#s-browser').checked, workspace } });
     await loadSettings(); $('#s-saved').textContent = personaEdited() ? 'Settings saved. Save your personality edits separately.' : 'Settings saved'; await refreshState(); }
   catch (er) { say(err, er.message); save.disabled = !$('#s-retry').hidden; } };
 

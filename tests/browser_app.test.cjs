@@ -151,6 +151,7 @@ async function openApp(routes = {}, window = {}, setTimer = () => {}, Clock = Da
     querySelectorAll: s => s === '.view' ? views
       : s === '#u-bots input' ? get('u-bots').querySelectorAll('input')
       : s === '#u-prices input' ? get('u-prices').querySelectorAll('input')
+      : s === '#s-mode input' ? get('s-mode').querySelectorAll('input')
       : [...controls.values()].flatMap(n => n.querySelectorAll(s)),
   };
   const calls = [], alerts = [];
@@ -174,7 +175,7 @@ async function openApp(routes = {}, window = {}, setTimer = () => {}, Clock = Da
   vm.runInNewContext(script, {
     Date: Clock, FileReader: window.FileReader, HeronOffice: window.HeronOffice, HeronRoom: window.HeronRoom, structuredClone, document, fetch, URL, URLSearchParams, location: { search: '' }, window, innerHeight: 640, AbortController, TextDecoder, NodeFilter: { SHOW_TEXT: 4 },
     matchMedia: () => ({ matches: true }), Option: Element, MutationObserver: Observer, ResizeObserver: Observer,
-    confirm: window.confirm ?? (() => true), alert: s => alerts.push(s), addEventListener() {}, requestAnimationFrame() {}, setTimeout: setTimer,
+    confirm: window.confirm ?? (() => true), alert: s => alerts.push(s), addEventListener() {}, requestAnimationFrame: window.requestAnimationFrame ?? (() => {}), setTimeout: setTimer,
     setInterval: repeat, clearTimeout() {}, clearInterval() {},
   });
   await settle();
@@ -3886,14 +3887,14 @@ test('a team starts once even when its members or goal change meanwhile', async 
 
 test('messages can be marked as read after a habit answer fails', async () => {
   const { get, show, sent } = await openApp({
-    'GET /habits': { open: [proposal] }, 'GET /inbox': [{ title: 'Reminder', body: 'Unread', ts: 1, read: false }],
+    'GET /habits': { open: [proposal] }, 'GET /inbox': [{ id: 7, title: 'Reminder', body: 'Unread', ts: 1, read: false }],
     'POST /habits/h7/confirm': { error: 'Offline' }, 'POST /inbox/read': {},
   });
   await show('reminders');
   const list = get('inbox-list');
   await list.button('Confirm').onclick();
   await list.button('Mark all messages as read').onclick();
-  assert.equal(sent('POST /inbox/read').length, 1);
+  assert.deepEqual(sent('POST /inbox/read'), [{ ids: [7] }], 'only what was shown');
 });
 
 test('the office keeps drawing when the chosen guest no longer has a desk', () => {
@@ -3968,4 +3969,138 @@ test('a look is called saved only once it is, and a refused one can be kept agai
   assert.equal(get('o-note2').textContent, 'Saved.');
   assert.equal(get('o-err').textContent, '');
   assert.equal(get('o-keep').hidden, true);
+});
+
+async function openModes(saved, window = {}) {
+  const routes = { 'GET /settings': { mcp: [], daemon_mode: 'ask', mode: 'ask', workspace: '/home/pip/Heron', ...saved }, 'POST /settings': {} };
+  const app = await openApp(routes, window);
+  const radios = ['readonly', 'ask', 'auto', 'yolo'].map(value => Object.assign(new Element('input'), { value }));
+  app.get('s-mode').append(...radios);
+  await app.show('settings');
+  const pick = value => radios.forEach(r => { r.checked = r.value === value; });
+  return { ...app, radios, pick, saved: () => app.sent('POST /settings').at(-1) };
+}
+
+test('saving another setting leaves the permission mode and working folder alone', async () => {
+  const { get, saved } = await openModes();
+  get('s-fallback').value = 'spare';
+  await get('settings').onsubmit(submit);
+  assert.equal(saved().fallback_models, 'spare');
+  assert.ok(!('mode' in saved()) && !('workspace' in saved()));
+});
+
+test('a mode and folder chosen in Settings are saved, and Don’t ask is confirmed first', async () => {
+  const asked = [];
+  let yes = false;
+  const { get, pick, sent, saved } = await openModes({}, { confirm: text => { asked.push(text); return yes; } });
+  pick('yolo');
+  await get('settings').onsubmit(submit);
+  assert.equal(asked.length, 1);
+  assert.equal(sent('POST /settings').length, 0);
+  assert.ok(!get('s-save').disabled);
+  yes = true;
+  await get('settings').onsubmit(submit);
+  assert.equal(saved().mode, 'yolo');
+  pick('readonly');
+  get('s-ws').value = '/home/pip/Other';
+  await get('settings').onsubmit(submit);
+  assert.equal(asked.length, 2);
+  assert.deepEqual([saved().mode, saved().workspace], ['readonly', '/home/pip/Other']);
+});
+
+test('follow-ups found in mail are forgotten only after a yes', async () => {
+  let yes = false;
+  const { get, show, sent } = await openApp({
+    'GET /follow-ups': { open: [], closed: [], mail: true, can_read_mail: true, wait_days: 3 }, 'POST /follow-ups': { open: [], closed: [], mail: true, can_read_mail: true, wait_days: 3 },
+  }, { confirm: () => yes });
+  await show('followups');
+  await get('fu-forget').onclick();
+  assert.equal(sent('POST /follow-ups').length, 0);
+  yes = true;
+  await get('fu-forget').onclick();
+  await settle();
+  assert.equal(sent('POST /follow-ups').length, 1);
+});
+
+test('a failed request on a one-click control says so', async () => {
+  const task = { id: 4, title: 'Buy tea', notes: '', status: 'open', owner: 'me' };
+  const { get, show } = await openApp({
+    'GET /tasks': [task], 'GET /sources': { about: {}, computer: {}, documents: {}, calendar: {}, email: {} },
+    'POST /onboarded': { error: 'Offline' }, 'DELETE /telegram': { error: 'Offline' },
+    'DELETE /tasks/4': { error: 'Offline' }, 'POST /tasks/4': { error: 'Offline' },
+  });
+  await show('tasks');
+  const box = get('task-list').querySelector('input');
+  box.checked = true;
+  await box.onchange();
+  assert.equal(get('task-err').textContent, 'Offline');
+  assert.equal(box.checked, false);
+  get('task-err').textContent = '';
+  await get('task-list').button('Remove').onclick();
+  assert.equal(get('task-err').textContent, 'Offline');
+  await get('tg-remove').onclick();
+  assert.equal(get('tg-status').textContent, 'Offline');
+  await get('ob-finish').onclick();
+  assert.equal(get('ob-finish-err').textContent, 'Offline');
+  assert.equal(get('ob-finish-err').hidden, false);
+});
+
+test('a dismissal that did not arrive keeps the request and says so', async () => {
+  const { get } = await openApp({
+    'GET /approvals': [{ id: 'a1', tool: 'shell', origin: 'Tidy up', ts: 1, summary: 'ls', card: 'c' }], 'POST /approvals/a1': { error: 'Offline' },
+  });
+  await settle();
+  const box = get('thread').querySelectorAll('.wait')[0];
+  await box.button("Don't do it").onclick();
+  assert.match(get('thread').textContent, /Offline/);
+  assert.equal(get('thread').querySelectorAll('.wait').length, 1);
+});
+
+test('changed app tools are accepted under their full name, and a refusal is shown', async () => {
+  const routes = { 'GET /settings': { mcp: ['my notes/work: 3 tools'], mcp_changed: ['my notes/work'], daemon_mode: 'ask' }, 'POST /mcp/my%20notes%2Fwork/accept': { error: 'Offline' } };
+  const { get, show, sent } = await openApp(routes);
+  await show('settings');
+  await get('s-apps').button('Accept the changed tools').onclick();
+  assert.equal(sent('POST /mcp/my%20notes%2Fwork/accept').length, 1);
+  assert.match(get('s-apps').textContent, /Offline/);
+});
+
+test('Usage lists paid requests without a confirmed cost and hides the list when there are none', async () => {
+  const routes = { 'GET /usage': usageWith(), 'GET /spend/unconfirmed': { requests: [{ id: 3, provider: 'api.openai.com', model: 'voice', estimate_usd: 0.03, at: 1000 }] } };
+  const { get, show } = await openApp(routes);
+  await show('usage');
+  await settle();
+  assert.equal(get('u-open').hidden, false);
+  assert.match(get('u-open-list').textContent, /voice.*api\.openai\.com.*\$0\.03/);
+  routes['GET /spend/unconfirmed'] = { requests: [] };
+  await show('usage');
+  await settle();
+  assert.equal(get('u-open').hidden, true);
+  routes['GET /spend/unconfirmed'] = { error: 'Offline' };
+  await show('usage');
+  await settle();
+  assert.match(get('u-open-list').textContent, /Offline/);
+});
+
+test('a streaming reply is drawn once a frame and is whole at the end', async () => {
+  const frames = [], encoder = new TextEncoder();
+  let push;
+  const lines = ['One ', 'two ', 'three'].map(text => `data: ${JSON.stringify({ type: 'text', text })}\n\n`);
+  const reader = { read: () => new Promise(resolve => { push = text => resolve(text === null ? { done: true } : { done: false, value: encoder.encode(text) }); }) };
+  const { get } = await openApp({ 'POST /chat': { ok: true, body: { getReader: () => reader } } }, { requestAnimationFrame: f => frames.push(f) });
+  get('input').value = 'Count';
+  get('send').onsubmit(submit);
+  await settle();
+  frames.length = 0;
+  push(lines.join(''));
+  await settle();
+  const prose = get('thread').querySelectorAll('.prose')[0];
+  assert.ok(prose, 'the reply is on the page');
+  assert.equal(frames.length, 1);
+  assert.equal(prose.innerHTML, undefined);
+  frames.shift()();
+  assert.match(prose.innerHTML, /One two three/);
+  push('data: {"type":"text","text":" four"}\n\ndata: {"type":"done"}\n\n');
+  await settle();
+  assert.match(prose.innerHTML, /One two three four/);
 });
