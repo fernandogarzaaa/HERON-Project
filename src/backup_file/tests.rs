@@ -595,6 +595,22 @@ fn only_a_backup_file_is_replaced() {
 }
 
 #[test]
+fn a_backup_that_could_not_be_restored_is_not_made() {
+    let (old, _) = old_computer();
+    let store = old.store();
+    let mine = backup(&old);
+    let (before, made) = (std::fs::read(&mine).unwrap(), last_made(&store));
+    store.kv_set(LAST, "7").unwrap();
+    assert!(made.is_some());
+    old.write("persona.md", &"#".repeat(MOST_BYTES as usize + 1));
+    let why = said(create(&old.cfg, &store, &mine, PASSWORD));
+    assert!(why.contains("persona.md"), "{why}");
+    old.write("persona.md", "Kind and brief.");
+    assert_eq!((std::fs::read(&mine).unwrap() == before, last_made(&store)), (true, Some(7)), "the backup from before stays, and so does its date");
+    assert_eq!(std::fs::read_dir(old.dir.path()).unwrap().filter(|e| e.as_ref().unwrap().file_name().to_string_lossy().contains(".part-")).count(), 0);
+}
+
+#[test]
 fn a_voice_made_from_a_recording_does_not_move() {
     let old = home("[agent]\nvoice_engine = \"pocket\"\nvoice_id = \"clone-1\"\n");
     let store = old.store();
