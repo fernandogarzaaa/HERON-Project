@@ -130,7 +130,7 @@ pub struct ServerState {
     /// The one CLI install job (owner routes only).
     installs: crate::install::Installs,
     /// The memory deleted last, for a moment, so Undo can put it back.
-    forgotten: Mutex<Option<(i64, crate::store::ForgottenMemory)>>,
+    forgotten: Mutex<Option<(i64, crate::store::ForgottenMemory, tokio::time::Instant)>>,
     /// The one voice download.
     voice_packs: crate::voice_packs::VoicePacks,
     /// Copying a person's voice, one at a time.

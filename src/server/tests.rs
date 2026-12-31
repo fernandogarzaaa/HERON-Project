@@ -7637,6 +7637,22 @@ use super::voice::MAX_SPEAK_CHARS;
     }
 
     #[tokio::test]
+    async fn each_forgotten_memory_can_be_brought_back_for_the_whole_time() {
+        let h = harness(scripted(vec![]), true, |_| {}).await;
+        let id = h.app.store.insert_memory("fact", "The bike is blue", "", 0.5, "user", None, true, "").unwrap();
+        let (forget, restore) = (format!("/memories/{id}"), format!("/memories/{id}/restore"));
+        h.json("DELETE", &forget, Value::Null).await;
+        h.json("POST", &restore, Value::Null).await;
+        tokio::time::sleep(super::memory::UNDO_FOR * 6 / 10).await;
+        h.json("DELETE", &forget, Value::Null).await;
+        tokio::time::sleep(super::memory::UNDO_FOR * 6 / 10).await;
+        assert_eq!(h.send("POST", &restore, Value::Null).await.status, 200);
+        h.json("DELETE", &forget, Value::Null).await;
+        tokio::time::sleep(super::memory::UNDO_FOR * 11 / 10).await;
+        assert_eq!(h.send("POST", &restore, Value::Null).await.status, 404);
+    }
+
+    #[tokio::test]
     async fn a_server_beyond_loopback_speaks_https_and_still_knows_who_is_calling() {
         let dir = tempfile::tempdir().unwrap();
         let cfg = Config { home: dir.path().join("home"), ..Default::default() };
