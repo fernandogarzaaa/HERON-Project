@@ -31,6 +31,8 @@ final class LakeCharacter {
     /// Its shapes are there, at first or after a new look.
     var onReady: (() -> Void)?
 
+    var isReady: Bool { body.isReady }
+
     /// `rich` draws every feather, for the one closest to the camera.
     init(_ look: AgentLook, rich: Bool) {
         body = AvatarCharacter(look: look, light: !rich)

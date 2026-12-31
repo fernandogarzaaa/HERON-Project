@@ -254,6 +254,7 @@ struct LakeHome: View {
         lakeVisitChanges
             .onChange(of: inCall) { sync(); aim(); next() }
             .onChange(of: call.isOn) { _, on in callChanged(on) }
+            .onChange(of: call.isConnecting) { aim() }
             .onChange(of: call.note) { _, note in callNoteChanged(note) }
             .onChange(of: call.agent) { sync(); aim() }
             .onChange(of: model.catches, initial: true) { next() }
@@ -348,7 +349,7 @@ struct LakeHome: View {
 
     @ViewBuilder private var lakeChrome: some View {
         if !inCall {
-            if panel == nil, LakeKeyboard.showsMarks(typing: typing) {
+            if panel == nil, !call.isConnecting, LakeKeyboard.showsMarks(typing: typing) {
                 marks
                 let floating = model.pages.floating
                 if !floating.isEmpty { sails(floating) }
@@ -639,7 +640,7 @@ struct LakeHome: View {
     private func aim() {
         guard let world, size.height > 0 else { return }
         let free = LakeKeyboard.free(foothold: foothold.top)
-        if inCall { world.face(call.agent, free: size.height * 0.8) } else if LakeKeyboard.framesHeron(typing: typing, panelOpen: panel != nil, inCall: inCall) { world.lookWhileTyping(free: free) } else if let focus { world.look(at: focus, free: free) } else if circle != nil { world.lookAtCircle(free: max(140, foothold.top + 24)) } else if panel == .place || panel == .newBot { world.lookAtAll(free: max(140, foothold.top + 24)) } else { world.lookAtAll() }
+        if inCall || call.isConnecting && panel == nil { world.face(call.agent, free: size.height * 0.8) } else if LakeKeyboard.framesHeron(typing: typing, panelOpen: panel != nil, inCall: inCall) { world.lookWhileTyping(free: free) } else if let focus { world.look(at: focus, free: free) } else if circle != nil { world.lookAtCircle(free: max(140, foothold.top + 24)) } else if panel == .place || panel == .newBot { world.lookAtAll(free: max(140, foothold.top + 24)) } else { world.lookAtAll() }
         world.isStale = true
     }
 
@@ -921,7 +922,7 @@ struct LakeHome: View {
     private var marks: some View {
         LakePaced(world: animatedLake, still: still) {
             // The places are part of what is listed. SwiftUI doesn't work a row out again when only the world behind it moved.
-            let here = Set(world?.here ?? []), placed = bots.filter { here.contains($0.id) }.map { Placed(bot: $0, at: markPoint($0.id, up: 1.55)) }
+            let here = Set(world?.here ?? []), placed = bots.filter { here.contains($0.id) && world?.hasArrived($0.id) == true }.map { Placed(bot: $0, at: markPoint($0.id, up: 1.55)) }
             if shownVisit.usesReality {
                 VStack(spacing: 0) {
                     Color.clear.frame(height: 112)
@@ -938,7 +939,8 @@ struct LakeHome: View {
                     ForEach(placed) { one in
                         mark(one.bot).position(x: min(max(one.at.x, 84), max(84, size.width - 84)), y: one.at.y - 16)
                     }
-                    if let at = world?.spot("heron", up: 1.98) {
+                    if let world, world.hasArrived("heron") {
+                        let at = world.spot("heron", up: 1.98)
                         Group { if model.needs(of: "heron").isEmpty { mark(model.name(of: "heron"), "heron", nil) } else { waits(model.name(of: "heron"), "heron") } }.position(x: at.x, y: at.y - 16)
                     }
                 }
@@ -1250,8 +1252,11 @@ struct LakeHome: View {
         case .show(let next): panel = next
         case .open(let next): page = next
         case .call(let id):
-            panel = nil
-            Task { await call.start(id) }
+            // Together, so the camera goes straight to whoever is called.
+            Task {
+                panel = nil
+                await call.start(id)
+            }
         case .read(let session): read(session)
         case .keep(let done): keep(done)
         case .readCatch(let done):

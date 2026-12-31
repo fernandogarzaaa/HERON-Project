@@ -44,6 +44,7 @@ final class LakeWorld {
         fileprivate(set) var isMoving = false
         fileprivate(set) var here: [String] = []
         fileprivate(set) var afloat: [String] = []
+        fileprivate(set) var arrived: Set<String> = []
     }
 
     private struct Mate {
@@ -302,7 +303,16 @@ final class LakeWorld {
             guard let self, let one else { return }
             self.isStale = true
             self.warm?(one.root)
+            self.welcome()
         }
+    }
+
+    /// Whose shapes are there. A name above empty water says nothing, so it waits for them, but not for ever.
+    func hasArrived(_ id: String) -> Bool { pace.arrived.contains(id) || time > 5 }
+
+    private func welcome() {
+        let there = Set(mates.filter { $0.body.isReady }.map(\.bot.id) + (heron.isReady ? ["heron"] : []))
+        if pace.arrived != there { pace.arrived = there }
     }
 
     private func light() {
@@ -375,6 +385,7 @@ final class LakeWorld {
         }
         let ids = mates.map(\.bot.id)
         if pace.here != ids { pace.here = ids }
+        welcome()
     }
 
     /// The pages the owner keeps, as paper boats.
@@ -702,7 +713,7 @@ final class LakeWorld {
         let left = simd_distance(SIMD2(now.x, now.z), SIMD2(aim.x, aim.z))
         over = still ? 0 : over + (passing * simd_smoothstep(0, 1.5, left) - over) * toward(9, dt)
         point()
-        let seen: CGFloat = heronBlocks ? 0 : 1, shown = heron.root.opacity
+        let seen: CGFloat = heronBlocks || !heron.isReady ? 0 : 1, shown = heron.root.opacity
         if shown != seen { heron.root.opacity = abs(seen - shown) < 0.01 ? seen : shown + (seen - shown) * CGFloat(toward(9, dt)) }
     }
 
@@ -729,6 +740,9 @@ final class LakeWorld {
             let from = SIMD2(eye.x - place.at.x, eye.z - place.at.y)
             mates[i].turn += (facing(mates[i], place) - mates[i].turn) * toward(4, dt)
             body.root.simdEulerAngles = SIMD3(0, mates[i].turn, 0)
+            // Whoever comes fades in, as Heron does.
+            let shown = body.root.opacity
+            if !body.isReady { body.root.opacity = 0 } else if shown < 1 { body.root.opacity = shown > 0.99 ? 1 : shown + (1 - shown) * CGFloat(toward(9, dt)) }
             body.show(mates[i].bot.mood)
             body.step(dt, still: still, voice: speaker == mates[i].bot.id ? voice : nil, eye: atan2(from.x, from.y) - mates[i].turn, at: clock)
         }
