@@ -337,19 +337,20 @@ final class VisitCompanionTests: XCTestCase {
                     }
                 }
             }
-            let coat = kind.materialNames.first { kind.colorRole($0) == .coat } ?? "", face = ["heron", "bear", "dog", "rabbit"].contains(kind.rawValue) ? "Face" : "Patch"
-            for name in kind == .person ? [coat] : [coat, face] {
+            let coat = try XCTUnwrap(kind.materialNames.first { kind.colorRole($0) == (kind == .person ? .outfit : .coat) })
+            let face = try XCTUnwrap(["Face", "Patch", "OchreThread", "IrisMerino"].first(where: kind.materialNames.contains))
+            for name in [coat, face] {
                 let original = try material(name, 0)
                 let paint = try material(name, 1)
                 let last = try material(name, 2)
                 let plain = try XCTUnwrap(original.baseColor.texture?.resource)
                 let painted = try XCTUnwrap(paint.baseColor.texture?.resource)
                 XCTAssertTrue(sameTexture(plain, try XCTUnwrap(last.baseColor.texture?.resource)), name)
-                // Some faces are painted smooth and have no surface picture to keep.
+                // Smooth faces and pure fuzz have no surface picture to keep.
                 if let normal = original.normal.texture?.resource {
                     XCTAssertTrue(sameTexture(normal, try XCTUnwrap(paint.normal.texture?.resource)), name)
                 } else {
-                    XCTAssertNotEqual(name, coat, "\(kind) lost its coat's surface picture")
+                    XCTAssertTrue(name != coat || name.hasSuffix("Nap"), "\(kind) lost its coat's surface picture")
                     XCTAssertNil(paint.normal.texture, name)
                 }
                 if name == coat {
