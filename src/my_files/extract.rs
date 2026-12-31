@@ -9,7 +9,7 @@ use std::io::{Cursor, Read, Write};
 use std::time::Duration;
 
 /// Raise this when a change here gives better text, so files already read are read again.
-pub const VERSION: i64 = 2;
+pub const VERSION: i64 = 3;
 
 /// The hidden command that runs [`child_main`].
 pub const CHILD_COMMAND: &str = "read-document";
@@ -25,6 +25,8 @@ const MAX_HEADING: usize = 256;
 const MAX_UNPACKED: u64 = 300_000_000;
 /// The most memory the reading process may use, in bytes.
 pub const CHILD_MEMORY: usize = 1_000_000_000;
+/// The most the reading process may answer with, in bytes.
+const CHILD_OUTPUT: usize = MAX_CHARS * 8;
 const CHILD_LIMIT: Duration = Duration::from_secs(60);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -103,13 +105,32 @@ pub struct Block {
     pub text: String,
 }
 
+/// What was read of a file.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Document {
+    pub blocks: Vec<Block>,
+    /// The file goes on after the last block: it is too long to read whole.
+    pub cut: bool,
+}
+
+impl std::ops::Deref for Document {
+    type Target = [Block];
+    fn deref(&self) -> &[Block] {
+        &self.blocks
+    }
+}
+
 /// Why a file has no text. The words are shown to the owner.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Unread {
     Locked,
     NoText,
     Damaged,
+    /// The reading process did not finish. The computer may have been busy, so it is tried again.
+    TooSlow,
 }
+
+pub const TOO_SLOW: &str = "It took too long to open";
 
 impl Unread {
     pub fn words(self) -> &'static str {
@@ -117,11 +138,12 @@ impl Unread {
             Unread::Locked => "It is locked with a password",
             Unread::NoText => "It has no text to read, such as a scan or a picture",
             Unread::Damaged => "Heron couldn't open it",
+            Unread::TooSlow => TOO_SLOW,
         }
     }
 }
 
-type Read1 = Result<Vec<Block>, Unread>;
+type Read1 = Result<Document, Unread>;
 
 /// Read a file's bytes in this process.
 pub fn read(kind: Kind, bytes: &[u8]) -> Read1 {
@@ -136,21 +158,22 @@ pub fn read(kind: Kind, bytes: &[u8]) -> Read1 {
         Kind::Slides => slides(bytes)?,
         Kind::Sheet => sheet(bytes)?,
     };
-    let mut room = MAX_CHARS;
-    let kept: Vec<Block> = blocks
+    let (mut room, mut cut) = (MAX_CHARS, false);
+    let blocks: Vec<Block> = blocks
         .into_iter()
         .filter(|b| !b.text.trim().is_empty())
         .take_while(|b| {
             let fits = room > 0;
+            cut |= !fits;
             // Headings are copied onto every block, so they count toward the same budget as the text.
             room = room.saturating_sub(b.text.len() + b.heading.len());
             fits
         })
         .collect();
-    if kept.iter().map(|b| b.text.chars().filter(|c| c.is_alphanumeric()).count()).sum::<usize>() < 3 {
+    if blocks.iter().map(|b| b.text.chars().filter(|c| c.is_alphanumeric()).count()).sum::<usize>() < 3 {
         return Err(Unread::NoText);
     }
-    Ok(kept)
+    Ok(Document { blocks, cut })
 }
 
 /// Read a file's bytes in a process of its own, unless it is plain text.
@@ -158,11 +181,21 @@ pub fn read_apart(kind: Kind, ext: &str, bytes: Vec<u8>) -> Read1 {
     if kind.is_plain() {
         return read(kind, &bytes);
     }
+    #[cfg(test)]
+    if FAKE_SLOW.get() {
+        return Err(Unread::TooSlow);
+    }
     // A test program is not Heron and has no such command.
     if cfg!(test) {
         return std::panic::catch_unwind(|| read(kind, &bytes)).unwrap_or(Err(Unread::Damaged));
     }
     child(ext, bytes).unwrap_or(Err(Unread::Damaged))
+}
+
+#[cfg(test)]
+thread_local! {
+    /// The reading process does not finish in time.
+    pub(super) static FAKE_SLOW: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
 fn child(ext: &str, bytes: Vec<u8>) -> Option<Read1> {
@@ -184,16 +217,19 @@ fn child(ext: &str, bytes: Vec<u8>) -> Option<Read1> {
     let (done, answer) = std::sync::mpsc::channel();
     let reader = std::thread::spawn(move || {
         let mut out = vec![];
-        let _ = output.by_ref().take(MAX_CHARS as u64 * 8).read_to_end(&mut out);
+        let _ = output.by_ref().take(CHILD_OUTPUT as u64).read_to_end(&mut out);
         let _ = done.send(out);
     });
-    let out = answer.recv_timeout(CHILD_LIMIT).ok();
+    let out = answer.recv_timeout(CHILD_LIMIT);
     // Finished or not, nothing more is wanted from it. Killing it also ends the two threads.
     let _ = child.kill();
     let _ = child.wait();
     let _ = writer.join();
     let _ = reader.join();
-    serde_json::from_slice(&out?).ok()
+    match out {
+        Ok(out) => serde_json::from_slice(&out).ok(),
+        Err(_) => Some(Err(Unread::TooSlow)),
+    }
 }
 
 /// `heron read-document <extension>`: the document on stdin, its blocks as JSON on stdout. It reads
@@ -202,9 +238,24 @@ pub fn child_main(ext: &str) -> anyhow::Result<()> {
     let kind = Kind::of(ext).ok_or_else(|| anyhow::anyhow!("unknown kind of document"))?;
     let mut bytes = vec![];
     std::io::stdin().take(MAX_DOCUMENT_BYTES + 1).read_to_end(&mut bytes)?;
-    let out = serde_json::to_vec(&read(kind, &bytes))?;
+    let out = answer(read(kind, &bytes))?;
     std::io::stdout().write_all(&out)?;
     Ok(())
+}
+
+/// The answer of the reading process. Many short lines take more room there than in the file, so what
+/// does not fit is left off and the document says it is cut.
+fn answer(mut read: Read1) -> serde_json::Result<Vec<u8>> {
+    loop {
+        let out = serde_json::to_vec(&read)?;
+        match &mut read {
+            Ok(document) if out.len() > CHILD_OUTPUT => {
+                document.blocks.truncate((document.blocks.len() as u64 * CHILD_OUTPUT as u64 / out.len() as u64 * 9 / 10) as usize);
+                document.cut = true;
+            }
+            _ => return Ok(out),
+        }
+    }
 }
 
 fn decode(bytes: &[u8]) -> Result<String, Unread> {
@@ -239,8 +290,10 @@ fn lines(text: &str, markdown: bool) -> Vec<Block> {
         }
         let body = line.trim_end().to_string();
         let kept = !body.trim().is_empty();
-        // Stop once the budget is gone, so a long heading is not copied onto every later line.
+        // Stop once the budget is gone, so a long heading is not copied onto every later line. The
+        // one line more tells `read` that the text went on.
         if kept && room == 0 {
+            out.push(Block { at: At::Line(i + 1), heading: String::new(), text: body });
             break;
         }
         if kept {
@@ -290,7 +343,7 @@ fn table(sheet: &str, rows: impl Iterator<Item = (usize, String)>) -> Vec<Block>
     out
 }
 
-fn html(bytes: &[u8]) -> Read1 {
+fn html(bytes: &[u8]) -> Result<Vec<Block>, Unread> {
     let text = html2text::from_read(bytes, 10_000).map_err(|_| Unread::Damaged)?;
     let mut blocks = lines(&text, true);
     // Lines of the text made from a page are not lines of the page.
@@ -298,7 +351,7 @@ fn html(bytes: &[u8]) -> Read1 {
     Ok(blocks)
 }
 
-fn pdf(bytes: &[u8]) -> Read1 {
+fn pdf(bytes: &[u8]) -> Result<Vec<Block>, Unread> {
     use pdf_extract::{output_doc_page, Document, PlainTextOutput};
     let mut doc = Document::load_mem(bytes).map_err(|_| Unread::Damaged)?;
     // Many files are encrypted with an empty password, only to carry printing rules.
@@ -487,7 +540,7 @@ const WORD: Names = Names {
     skip: &["w:del", "w:moveFrom", "mc:Fallback"],
 };
 
-fn word(bytes: &[u8]) -> Read1 {
+fn word(bytes: &[u8]) -> Result<Vec<Block>, Unread> {
     let mut zip = unzip(bytes)?;
     let body = part(&mut zip, "word/document.xml").ok_or(Unread::Damaged)?;
     let mut blocks = under_headings(xml(&body, &WORD)?, |s| s.to_ascii_lowercase().starts_with("heading") || s == "Title");
@@ -499,7 +552,7 @@ fn word(bytes: &[u8]) -> Read1 {
     Ok(blocks)
 }
 
-fn open_text(bytes: &[u8]) -> Read1 {
+fn open_text(bytes: &[u8]) -> Result<Vec<Block>, Unread> {
     let mut zip = unzip(bytes)?;
     let body = part(&mut zip, "content.xml").ok_or(Unread::Damaged)?;
     let names = Names {
@@ -514,7 +567,7 @@ fn open_text(bytes: &[u8]) -> Read1 {
     Ok(under_headings(xml(&body, &names)?, |s| !s.is_empty()))
 }
 
-fn slides(bytes: &[u8]) -> Read1 {
+fn slides(bytes: &[u8]) -> Result<Vec<Block>, Unread> {
     let mut zip = unzip(bytes)?;
     let mut numbers: Vec<usize> = zip.file_names().filter_map(|n| n.ok()?.strip_prefix("ppt/slides/slide")?.strip_suffix(".xml")?.parse().ok()).collect();
     numbers.sort_unstable();
@@ -554,7 +607,7 @@ fn slide_order(zip: &mut Zip) -> Option<Vec<usize>> {
         .collect()
 }
 
-fn sheet(bytes: &[u8]) -> Read1 {
+fn sheet(bytes: &[u8]) -> Result<Vec<Block>, Unread> {
     use calamine::{Data, Reader};
     // An `.xls` file starts like an encrypted one, so only a zip is checked here.
     if bytes.starts_with(b"PK") {

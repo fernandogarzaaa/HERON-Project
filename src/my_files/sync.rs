@@ -183,7 +183,7 @@ fn extension(path: &Path) -> String {
 
 /// Read one file into the index, or note why not. The knowledge row beside it is what "Learn from
 /// it" reads, so it follows the same rules.
-fn read_blocks(cfg: &Config, folder: &str, seen: &Seen) -> std::result::Result<Vec<extract::Block>, &'static str> {
+fn read_blocks(cfg: &Config, folder: &str, seen: &Seen) -> std::result::Result<extract::Document, &'static str> {
     let path = Path::new(&seen.path);
     let ext = extension(path);
     match classify_path(path, Path::new(folder), cfg, false) {
@@ -320,13 +320,16 @@ fn take(store: &Store, cfg: &Config, index: &mut Index, folder: &str, seen: &See
                 return Ok(FileResult::Inaccessible);
             }
             let pending = format!("pending:{}", seen.stamp);
-            index.put(folder, &seen.path, &seen.name, &pending, &passages::cut(&blocks))?;
+            let (passages, in_part) = passages::cut_most(&blocks);
+            index.put(folder, &seen.path, &seen.name, &pending, &passages, in_part)?;
             save_summary(store, seen, &blocks)?;
             index.confirm_summary(&seen.path, &pending, &seen.stamp)?;
             Ok(FileResult::Ready)
         }
         Err(why) => {
-            let stamp = if why == NO_ACCESS { "" } else { &seen.stamp };
+            // Without a stamp the file is looked at again by the next pass.
+            let again = why == NO_ACCESS || why == extract::TOO_SLOW;
+            let stamp = if again { "" } else { &seen.stamp };
             index.leave_out(folder, &seen.path, &seen.name, stamp, why)?;
             store.remove_knowledge(SOURCE, &seen.path)?;
             Ok(if why == NO_ACCESS { FileResult::Inaccessible } else { FileResult::LeftOut })

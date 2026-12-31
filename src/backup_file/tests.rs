@@ -677,7 +677,7 @@ fn a_team_at_work_does_not_go_on_by_itself_on_the_other_computer() {
 /// Entries of the database that go along to another computer, by their name up to the first `:`.
 const MOVES: &[&str] = &[
     // About conversations and the work in them.
-    "archived:", "pinned:", "calendar_link:", "tainted:", "opinion:", "words_outside:", "script_only:", "egress-gate:", "session_account:", "session_agent:", "session_covering:", "session_from:", "harness:", "check_result:", "verify:", "verify_pass:", "verify_work:", "habit_job:",
+    "archived:", "pinned:", "files_marks", "calendar_link:", "tainted:", "opinion:", "words_outside:", "script_only:", "egress-gate:", "session_account:", "session_agent:", "session_covering:", "session_from:", "harness:", "check_result:", "verify:", "verify_pass:", "verify_work:", "habit_job:",
     "team:", "team_member:", "team_phone:", "team_resumes:", "waiting:", "run:", "runs:", "call:", "calls:", "meeting:", "meetings:", "conversations_expired_at",
     "practice:", "model_answer:", "session_model_policy:", "job_model_policy:", "result_model_policy:", "memory_until:", "memory_revision:", "answer_context:", "memory_summary:",
     // What the owner made or chose.

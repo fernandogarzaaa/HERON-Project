@@ -113,10 +113,12 @@ async fn view(st: &Arc<ServerState>) -> super::ApiResult {
             }
             folders.push(row);
         }
+        let in_part = index.as_ref().map(|i| i.in_part(&available, LISTED)).transpose()?.unwrap_or_default();
+        let in_part: Vec<Value> = in_part.into_iter().map(|(folder, name)| json!({"folder": folder, "name": name})).collect();
         let listed = index.map(|i| i.left_out_for(Some(&available), LISTED)).transpose()?.unwrap_or_default();
         let listed: Vec<Value> = listed.into_iter().map(|(folder, name, why)| json!({"folder": folder, "name": name, "why": why})).collect();
         Ok(json!({
-            "folders": folders, "files": files, "left_out": left_out, "left_out_files": listed,
+            "folders": folders, "files": files, "left_out": left_out, "left_out_files": listed, "in_part_files": in_part,
             "reading": reading,
             // Passages in an answer go to the model that writes it, unless that runs here. The address
             // is left from another choice when a CLI provider is in use.

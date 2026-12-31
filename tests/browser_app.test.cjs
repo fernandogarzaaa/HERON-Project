@@ -3095,7 +3095,7 @@ test('folder progress and incomplete coverage stay visible until the folder is r
   const info = { about: {}, computer: {}, documents: { connected: true, indexed: 23, folders: ['/Papers'] }, calendar: {}, email: {} };
   const papers = { path: '/Papers', name: 'Papers', files: 23, found: true, left_out: 2 };
   const page = {
-    folders: [papers], left_out: 2, left_out_files: [{ name: 'old.doc', why: 'Unsupported file' }],
+    folders: [papers], left_out: 2, left_out_files: [{ name: 'old.doc', why: 'Unsupported file' }], in_part_files: [{ name: 'long.md' }, { name: 'log.txt' }],
     model: 'local', model_is_local: true, reading: { done: 23, total: 0 },
   };
   let finish;
@@ -3109,6 +3109,7 @@ test('folder progress and incomplete coverage stay visible until the folder is r
   await show('onboarding');
   await get('ob-sources').button('Folders and files').onclick();
   const sheet = get('sheet-in');
+  assert.match(sheet.textContent, /Too long to read whole, so Heron knows only the first part: long\.md, log\.txt\./);
   assert.match(sheet.textContent, /Checked 23 files so far/);
   routes['GET /files'] = () => new Promise(resolve => { finish = resolve; });
   timers.filter(timer => timer.delay === 1000).at(-1).fn();

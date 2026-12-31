@@ -3109,8 +3109,8 @@ function sourceCard(name, st, info) {
 async function myFiles() {
   const s = sheet('Your files');
   s.add(namedLine('p', '', ' answers from these folders and shows the passage behind each answer.', 'lead'));
-  const list = el('ul', 'folders'), reading = el('div', 'reading'), left = el('details'), privacy = el('p', 'where'), form = el('form'), [path, field] = labelled('Add a folder', 'Paste its path, such as ~/Documents/Contracts', 'text'), go = el('button', 'btn', 'Add folder');
-  reading.setAttribute('role', 'status'); path.append(field); form.append(path, go); s.add(reading, list, left, form, privacy);
+  const list = el('ul', 'folders'), reading = el('div', 'reading'), left = el('details'), long = el('p', 'where'), privacy = el('p', 'where'), form = el('form'), [path, field] = labelled('Add a folder', 'Paste its path, such as ~/Documents/Contracts', 'text'), go = el('button', 'btn', 'Add folder');
+  reading.setAttribute('role', 'status'); path.append(field); form.append(path, go); s.add(reading, list, left, long, form, privacy);
   let next, revision = 0, saving = false;
   const many = (n, one) => `${n.toLocaleString()} ${one}${n === 1 ? '' : 's'}`;
   const draw = v => {
@@ -3141,6 +3141,8 @@ async function myFiles() {
     if (!v.left_out) left.replaceChildren();
     if (v.left_out) { const open = el('ul', 'folders'); open.style.marginTop = '10px'; for (const f of v.left_out_files) { const li = el('li'), d = el('div'); d.append(el('b', '', f.name), el('small', '', f.why)); li.append(d); open.append(li); }
       left.replaceChildren(el('summary', '', `${many(v.left_out, 'file')} left out`), open); if (v.left_out > v.left_out_files.length) left.append(el('p', 'where', `The first ${v.left_out_files.length} are listed.`)); }
+    const cut = v.in_part_files || []; long.hidden = !cut.length;
+    long.textContent = cut.length ? `Too long to read whole, so Heron knows only the first part: ${cut.map(f => f.name).join(', ')}.` : '';
     privacy.textContent = 'The index stays on this computer. ' + (v.model_is_local ? 'Heron’s AI model runs on this computer too, so the passages it uses stay here. An agent with a model of its own sends them to that one.' : `When you ask about your files, the passages Heron uses go to your AI model (${v.model}). An agent with a model of its own sends them to that one.`);
     clearTimeout(next); if (v.reading) next = setTimeout(() => { if (s.live()) load(); }, 1000);
   };

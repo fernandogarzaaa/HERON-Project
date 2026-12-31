@@ -574,9 +574,9 @@ impl Entry {
         }
         let blocks = extract::read_apart(kind, &ext(path), bytes).map_err(|reason| match reason {
             extract::Unread::NoText => Mode::NoText,
-            extract::Unread::Damaged | extract::Unread::Locked => Mode::Failed,
+            extract::Unread::Damaged | extract::Unread::Locked | extract::Unread::TooSlow => Mode::Failed,
         })?;
-        let body = blocks.into_iter().map(|b| b.text).collect::<Vec<_>>().join("\n");
+        let body = blocks.blocks.into_iter().map(|b| b.text).collect::<Vec<_>>().join("\n");
         if secrets::in_text(&body)
             || dunce::canonicalize(path).ok().as_deref() != Some(path)
             || !fs::symlink_metadata(path).is_ok_and(|m| self.unchanged(&m))

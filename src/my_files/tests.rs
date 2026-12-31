@@ -3,14 +3,14 @@
 
 use super::extract::{read, At, Kind, Unread};
 use super::*;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 fn sample(name: &str) -> Vec<u8> {
     std::fs::read(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/documents").join(name)).unwrap()
 }
 
 fn blocks(name: &str) -> std::result::Result<Vec<extract::Block>, Unread> {
-    read(Kind::of(name.rsplit('.').next().unwrap()).unwrap(), &sample(name))
+    read(Kind::of(name.rsplit('.').next().unwrap()).unwrap(), &sample(name)).map(|d| d.blocks)
 }
 
 /// The first block with `text` in it: where it stands, its heading and its text.
@@ -738,4 +738,74 @@ fn a_folder_that_is_too_much_or_private_cannot_be_picked() {
     assert!(refusal(&dirs::home_dir().unwrap()).is_some());
     assert!(refusal(&desk.cfg.home).is_some());
     assert!(refusal(&desk.folder.join("missing")).is_some());
+}
+
+#[test]
+fn a_file_too_long_to_read_whole_says_so_at_its_end() {
+    let desk = Desk::new();
+    let sections = |n: usize| (1..=n).map(|i| format!("# Part {i}\nclause {i}\n")).collect::<String>();
+    desk.write("long.md", sections(passages::MAX_PASSAGES + 1)).write("whole.md", sections(3));
+    desk.index();
+    let read = |file: &str, from| super::read(&desk.store, &desk.cfg, "s1", file, Some(from)).unwrap();
+    let end = read("long.md", passages::MAX_PASSAGES);
+    assert!(!end.contains("That is the end of the file") && end.contains("too long to read whole"), "{end}");
+    assert!(desk.ask("clause 77").unwrap().contains("long.md is too long to read whole"));
+    let end = read("whole.md", 3);
+    assert!(end.contains("That is the end of the file") && !end.contains("too long"), "{end}");
+    // The other limit is on the text itself.
+    let text = format!("{}\nthe last clause\n", "word ".repeat(50).trim_end().to_string() + "\n");
+    desk.write("long.md", text.repeat(12_000));
+    desk.index();
+    let total: usize = read("long.md", 1).split(" of ").nth(1).unwrap().split('.').next().unwrap().parse().unwrap();
+    assert!(read("long.md", total).contains("too long to read whole"));
+    desk.write("long.md", "# Short now\nclause one");
+    desk.index();
+    assert!(read("long.md", 1).contains("That is the end of the file"));
+}
+
+#[test]
+fn a_mark_from_before_the_index_was_made_again_never_names_another_file() {
+    let desk = Desk::new();
+    desk.write("lease.md", "The deposit is 1,800 euros.").write("menu.md", "Soup costs nine euros.");
+    desk.index();
+    assert!(desk.ask("deposit").unwrap().contains("[f1] lease.md"));
+    for end in ["", "-wal", "-shm"] {
+        let _ = std::fs::remove_file(desk.cfg.home.join(format!("files-index.db{end}")));
+    }
+    std::fs::write(desk.cfg.home.join("files-index.db"), "not a database").unwrap();
+    desk.index();
+    let found = desk.ask("soup").unwrap();
+    assert!(found.contains("menu.md") && !found.contains("[f1]"), "{found}");
+    let sources = desk.cited("The deposit is 1,800 euros [f1].").map(|(_, s)| s).unwrap_or_default();
+    assert!(!serde_json::to_string(&sources).unwrap().contains("menu.md"));
+}
+
+#[test]
+fn a_document_that_took_too_long_once_is_read_the_next_time() {
+    let desk = Desk::new();
+    desk.write("lease.docx", sample("lease.docx"));
+    extract::FAKE_SLOW.set(true);
+    desk.index();
+    assert_eq!(desk.left_out(), [("lease.docx".to_string(), "It took too long to open".to_string())]);
+    extract::FAKE_SLOW.set(false);
+    desk.index();
+    assert!(desk.left_out().is_empty() && desk.ask("deposit").is_some());
+}
+
+#[test]
+fn files_with_the_same_name_in_two_folders_can_be_told_apart() {
+    let mut desk = Desk::new();
+    let folders: Vec<String> = ["home/Work", "shop/Work"].iter().map(|n| desk.folder.parent().unwrap().join("two").join(n).to_string_lossy().into()).collect();
+    for (folder, text) in folders.iter().zip(["rent 900", "wages 700"]) {
+        std::fs::create_dir_all(folder).unwrap();
+        std::fs::write(Path::new(folder).join("ledger.md"), text).unwrap();
+    }
+    desk.cfg.sources.folders = folders;
+    desk.index();
+    let read = |file: &str| super::read(&desk.store, &desk.cfg, "s1", file, None).unwrap();
+    let list = read("ledger.md");
+    let names: Vec<&str> = list.lines().filter_map(|l| l.strip_prefix("- ")).collect();
+    assert_eq!(names, ["home/Work/ledger.md", "shop/Work/ledger.md"], "{list}");
+    assert!(read(names[0]).contains("rent 900"));
+    assert!(read(names[1]).contains("wages 700"));
 }

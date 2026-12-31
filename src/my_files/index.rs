@@ -141,16 +141,19 @@ impl Index {
             if format(&tx)? != FORMAT {
                 tx.execute_batch(
                     "DROP TABLE IF EXISTS passages_fts; DROP TABLE IF EXISTS passages; DROP TABLE IF EXISTS files;
-                     DROP TABLE IF EXISTS shown; DROP TABLE IF EXISTS unfinished_scans; DROP TABLE IF EXISTS folder_targets;",
+                     DROP TABLE IF EXISTS shown; DROP TABLE IF EXISTS unfinished_scans; DROP TABLE IF EXISTS folder_targets;
+                     DROP TABLE IF EXISTS read_in_part;",
                 )?;
                 tx.execute_batch(SCHEMA)?;
                 tx.pragma_update(None, "user_version", FORMAT)?;
+                tx.pragma_update(None, "application_id", (uuid::Uuid::new_v4().as_u128() as i32 & i32::MAX).max(1))?;
             }
             tx.commit()?;
         }
         db.execute_batch(
             "CREATE TABLE IF NOT EXISTS unfinished_scans(folder TEXT PRIMARY KEY) WITHOUT ROWID;
              CREATE TABLE IF NOT EXISTS folder_targets(folder TEXT PRIMARY KEY, target TEXT NOT NULL) WITHOUT ROWID;
+             CREATE TABLE IF NOT EXISTS read_in_part(file INTEGER PRIMARY KEY REFERENCES files(id) ON DELETE CASCADE);
              CREATE INDEX IF NOT EXISTS files_by_folder ON files(folder, left_out);
              CREATE INDEX IF NOT EXISTS files_omitted ON files(left_out, name) WHERE left_out IS NOT NULL;",
         )?;
@@ -179,12 +182,15 @@ impl Index {
         Ok(current.as_ref() == Some(expected))
     }
 
-    /// Put a file's passages in place of what the index had for it.
-    pub fn put(&mut self, folder: &str, path: &str, name: &str, stamp: &str, passages: &[Passage]) -> Result<()> {
+    /// Put a file's passages in place of what the index had for it. `in_part`: the file goes on after them.
+    pub fn put(&mut self, folder: &str, path: &str, name: &str, stamp: &str, passages: &[Passage], in_part: bool) -> Result<()> {
         let tx = self.db.transaction()?;
         tx.execute("DELETE FROM files WHERE path=?", [path])?;
         tx.execute("INSERT INTO files(folder, path, name, stamp, passages) VALUES (?,?,?,?,?)", params![folder, path, name, stamp, passages.len() as i64])?;
         let file = tx.last_insert_rowid();
+        if in_part {
+            tx.execute("INSERT INTO read_in_part(file) VALUES (?)", [file])?;
+        }
         {
             let mut insert = tx.prepare("INSERT INTO passages(file, number, place, name, heading, body) VALUES (?,?,?,?,?,?)")?;
             for (n, p) in passages.iter().enumerate() {
@@ -295,6 +301,19 @@ impl Index {
         Ok(())
     }
 
+    /// Whether only the first part of a file is in the index.
+    pub fn is_in_part(&self, path: &str) -> Result<bool> {
+        let mut st = self.db.prepare("SELECT 1 FROM read_in_part WHERE file=(SELECT id FROM files WHERE path=?)")?;
+        Ok(st.exists([path])?)
+    }
+
+    /// The files of `folders` that are only read in part, as (folder, name).
+    pub(crate) fn in_part(&self, folders: &[String], limit: usize) -> Result<Vec<(String, String)>> {
+        let mut st = self.db.prepare("SELECT folder, name FROM files JOIN read_in_part ON file=id WHERE folder IN (SELECT value FROM json_each(?)) ORDER BY name LIMIT ?")?;
+        let rows = st.query_map(params![serde_json::to_string(folders)?, limit as i64], |r| Ok((r.get(0)?, r.get(1)?)))?.collect::<rusqlite::Result<_>>()?;
+        Ok(rows)
+    }
+
     pub(super) fn ready_after(&self, after: &str) -> Result<Vec<String>> {
         let mut st = self.db.prepare("SELECT path FROM files WHERE path>? AND left_out IS NULL ORDER BY path LIMIT 256")?;
         let rows = st.query_map([after], |r| r.get(0))?.collect::<rusqlite::Result<_>>()?;
@@ -351,16 +370,18 @@ impl Index {
             return Ok(vec![]);
         }
         let mut st = self.db.prepare(
-            "SELECT path, name, folder, (path=?1 OR name=?1 COLLATE NOCASE) AS exact_name
-             FROM files WHERE left_out IS NULL AND (instr(lower(name), lower(?1)) > 0 OR path=?1)
+            // The end of a path counts too, so a file can be told from one of the same name in another folder.
+            "SELECT path, name, folder, CASE WHEN path=?1 THEN 3 WHEN name=?1 COLLATE NOCASE THEN 2 WHEN at_end THEN 1 ELSE 0 END AS exact_name
+             FROM (SELECT *, instr(?1, '/') > 0 AND substr(lower(replace(path, '\\', '/')), -length(?1) - 1) = '/' || lower(?1) AS at_end FROM files WHERE left_out IS NULL)
+             WHERE instr(lower(name), lower(?1)) > 0 OR path=?1 OR at_end
              ORDER BY exact_name DESC, name, path",
         )?;
         let mut cursor = st.query([part])?;
         let mut rows = Vec::new();
-        let mut exact = false;
+        let mut exact = 0;
         while let Some(row) = cursor.next()? {
-            let exact_name = row.get::<_, bool>(3)?;
-            if exact && !exact_name {
+            let exact_name = row.get::<_, i64>(3)?;
+            if exact > exact_name {
                 break;
             }
             let path = row.get::<_, String>(0)?;
@@ -458,8 +479,19 @@ impl Index {
 
     // ---------- what a conversation was shown ----------
 
-    /// The mark of a passage in a conversation. The same passage keeps its mark.
-    pub fn mark(&mut self, session: &str, hit: &Hit) -> Result<i64> {
+    /// A number that names this index, so one that was made again is known as another. Zero for one
+    /// made before indexes had it.
+    pub(super) fn made(&self) -> Result<i64> {
+        Ok(self.db.query_row("PRAGMA application_id", [], |r| r.get(0))?)
+    }
+
+    /// The highest mark any conversation has.
+    pub(super) fn last_mark(&self) -> Result<i64> {
+        Ok(self.db.query_row("SELECT coalesce(max(mark), 0) FROM shown", [], |r| r.get(0))?)
+    }
+
+    /// The mark of a passage in a conversation, above `after`. The same passage keeps its mark.
+    pub fn mark(&mut self, session: &str, hit: &Hit, after: i64) -> Result<i64> {
         let tx = self.db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
         let same: Option<i64> = tx
             .query_row(
@@ -472,7 +504,7 @@ impl Index {
         if let Some(mark) = same {
             return Ok(mark);
         }
-        let mark: i64 = tx.query_row("SELECT coalesce(max(mark), 0) + 1 FROM shown WHERE session=?", [session], |r| r.get(0))?;
+        let mark: i64 = tx.query_row("SELECT max(coalesce(max(mark), 0), ?2) + 1 FROM shown WHERE session=?1", params![session, after], |r| r.get(0))?;
         tx.execute(
             "INSERT INTO shown(session, mark, path, folder, name, number, place, heading, quote, ts) VALUES (?,?,?,?,?,?,?,?,?,?)",
             params![session, mark, hit.path, hit.folder, hit.name, hit.number as i64, hit.place, hit.heading, hit.text, crate::util::now_ts()],
