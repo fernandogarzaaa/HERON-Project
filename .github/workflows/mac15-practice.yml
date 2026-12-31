@@ -17,6 +17,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - run: sudo xcode-select --switch /Applications/Xcode_26.3.app/Contents/Developer
+      # Runs again for each try at the fix.
       - name: Practice tests
         run: |
           export HERON_TEST_ISOLATION=1 HERON_HOME="$RUNNER_TEMP/home"; mkdir -p "$HERON_HOME"
@@ -24,7 +25,9 @@ jobs:
           swift build --build-tests --package-path macos/HeronMac $flags | tail -5
           for n in 1 2 3; do swift test --skip-build --package-path macos/HeronMac $flags --filter MacPracticeTests 2>&1 | grep -vE "' started" | tail -30 || true; done
           swift test --skip-build --package-path macos/HeronMac $flags > all.log 2>&1 || true
-          grep -E "error|freed pointer|unexpected|Executed" all.log | tail -15
+          tail -15 all.log
+          swift test --skip-build --parallel --package-path macos/HeronMac $flags > each.log 2>&1 || true
+          grep -E "freed pointer|signal|error:|failed" each.log | sort | uniq -c | tail -40; tail -3 each.log
       - name: Where it stopped
         if: always()
         run: |

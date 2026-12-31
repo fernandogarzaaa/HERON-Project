@@ -494,7 +494,9 @@ public final class PracticeStore {
     private func waitThenSend() {
         guard turn != nil, !isSending, hearing.isEmpty else { return }
         launch(.pause) { store in
-            do { try await store.sleep(store.reportPace ? .seconds(6) : .milliseconds(1_200)) }
+            // The length has a line of its own: chosen inside the call, the Swift runtime of macOS 15 stops the app here.
+            let pause: Duration = store.reportPace ? .seconds(6) : .milliseconds(1_200)
+            do { try await store.sleep(pause) }
             catch { return }
             guard !Task.isCancelled else { return }
             store.finishVoiceAnswer()
