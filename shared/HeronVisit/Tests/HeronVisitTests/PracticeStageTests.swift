@@ -222,6 +222,54 @@ final class PracticeStageTests: XCTestCase {
     }
 
     @MainActor
+    func testAVisitKeepsTheShapeOfTheEyesAndReduceMotionOpensThem() throws {
+        for body in ["owl", "cat", "robot"] {
+            var wardrobe = StageWardrobe()
+            wardrobe.look.body = body
+            let figure = RealityFigure.make(wardrobe)
+            let eyes = ["eyeL", "eyeR", "eyeWhiteL", "eyeWhiteR", "pupilL", "pupilR"].compactMap { figure.findEntity(named: $0) }
+            XCTAssertFalse(eyes.isEmpty, body)
+            let shapes = eyes.map(\.scale)
+            let acting = VisitActing()
+            acting.bind(figure)
+            acting.tick(dt: 1.0 / 60)
+            XCTAssertEqual(eyes.map(\.scale), shapes, "\(body) awake")
+            for _ in 0..<180 {
+                acting.tick(dt: 1.0 / 60)
+                if eyes[0].scale.y < shapes[0].y * 0.2 { break }
+            }
+            XCTAssertLessThan(eyes[0].scale.y, shapes[0].y * 0.2, body)
+            acting.reduceMotion(true)
+            XCTAssertEqual(eyes.map(\.scale), shapes, "\(body) with Reduce Motion")
+            acting.reduceMotion(false)
+            for _ in 0..<600 {
+                acting.tick(dt: 1.0 / 60)
+                if eyes[0].scale.y < shapes[0].y * 0.2 { break }
+            }
+            acting.bind(figure)
+            acting.tick(dt: 1.0 / 60)
+            XCTAssertEqual(eyes.map(\.scale), shapes, "\(body) shown again")
+        }
+    }
+
+    @MainActor
+    func testClothesKeepTheirColourWhenTheBodyHasAnother() throws {
+        func colours(_ wear: String, body: String) throws -> [String] {
+            var wardrobe = StageWardrobe()
+            (wardrobe.look.body, wardrobe.look.wear, wardrobe.look.outfit, wardrobe.look.color) = ("bear", wear, "reed", body)
+            let clothes = try XCTUnwrap(RealityFigure.make(wardrobe).findEntity(named: "wear:" + wear), wear)
+            return clothes.children.compactMap { part in
+                (part.components[ModelComponent.self]?.materials.first as? PhysicallyBasedMaterial).map { "\(part.name) \($0.baseColor.tint)" }
+            }
+        }
+        for wear in ["scarf", "tie", "bowtie", "cape", "backpack"] {
+            let plain = try colours(wear, body: "slate")
+            XCTAssertFalse(plain.isEmpty, wear)
+            XCTAssertEqual(try colours(wear, body: "rose"), plain, wear)
+        }
+    }
+
+    @MainActor
     func testRebindingTheSameSpeakerPreservesTheOriginalProportions() throws {
         var wardrobe = StageWardrobe()
         wardrobe.look.body = "owl"
