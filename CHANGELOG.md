@@ -8,6 +8,7 @@
 - Triggers no longer miss or repeat file changes when many arrive at once, or when a source can't be read for a while.
 - A plan's messages reach the inbox once each, and a plan that stops early says why. A check with nothing to look for is refused and never counts as verified.
 - A team takes a turn that was cut off again, so your request is not lost. When work is sent back, the next bot is told why.
+- The Agents screen lists older teams too, and names the model that really answers for a bot on your Settings model.
 - Mac and iPhone check the selected AI session again before continuing. A failed refresh removes stale import choices. Changed session files can be picked up even when their size and modification time stay the same on Mac.
 
 - On Mac, you can opt into wider local search across accessible files, synced mail and calendars, saved chat summaries and allowed AI sessions. Review coverage and connected app lookups in Connections. You can stop the scan or remove its index at any time.

@@ -52,7 +52,7 @@ fn known(provider: &str, own: &str, used: impl Iterator<Item = String>) -> Vec<S
 
 /// The model in Settings, which Heron itself always answers with.
 fn settled(cfg: &Config) -> &str {
-    if crate::cli_llm::is_cli_provider(cfg.llm.provider.trim()) { &cfg.llm.cli_model } else { &cfg.llm.model }
+    accounts::settings_model(cfg)
 }
 
 fn used(bots: &[crate::agents::NamedAgent], account: &str) -> impl Iterator<Item = String> {

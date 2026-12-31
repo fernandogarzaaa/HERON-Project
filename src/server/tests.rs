@@ -1213,6 +1213,25 @@ use super::voice::MAX_SPEAK_CHARS;
         assert_eq!(h.send("GET", &format!("/teams/{chat}"), Value::Null).await.status, 404);
     }
 
+    #[tokio::test]
+    async fn a_team_is_listed_however_many_chats_are_newer() {
+        use crate::team::{Member, Status, Team};
+        let h = harness(scripted(vec![]), true, |_| {}).await;
+        let member = Member { name: "a".into(), agent: None, account: "settings".into(), roles: vec![], session: "a-own".into(), covering: None, seen: 0 };
+        let mut made = vec![];
+        for origin in ["user", "proactive"] {
+            let chat = h.app.store.create_session("Team", origin).unwrap();
+            crate::team::save(&h.app.store, &Team { session: chat.clone(), members: vec![member.clone()], tasks: vec![], status: Status::Done, answered: 0, turn: 0, turn_after: 0, began: 0, open_turn: None }).unwrap();
+            made.push(chat);
+        }
+        h.app.store.with_conn(|db| Ok(db.execute_batch("UPDATE sessions SET updated_at=1; WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<501) INSERT INTO sessions(id,title,created_at,updated_at,origin) SELECT 'chat'||i, 'Chat', 2, 2, 'user' FROM n")?)).unwrap();
+        let said = h.json("GET", "/teams", Value::Null).await;
+        let mut listed: Vec<&str> = said["teams"].as_array().unwrap().iter().map(|t| t["session_id"].as_str().or(t["session"].as_str()).unwrap()).collect();
+        listed.sort();
+        made.sort();
+        assert_eq!(listed, made);
+    }
+
     /// Undo in a team chat takes back the newest change any of its bots made.
     #[tokio::test]
     async fn undo_in_a_team_chat_restores_what_a_bot_changed_last() {

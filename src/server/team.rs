@@ -715,7 +715,7 @@ fn team_of(st: &super::ServerState, id: &str) -> std::result::Result<Team, super
 
 /// Every team, the one that changed last first.
 fn all_teams(st: &super::ServerState) -> Result<Vec<Team>> {
-    Ok(st.app.store.list_sessions(500, false)?.iter().filter_map(|s| crate::team::load(&st.app.store, &s.id).ok().flatten()).collect())
+    Ok(crate::team::sessions(&st.app.store)?.iter().filter_map(|id| crate::team::load(&st.app.store, id).ok().flatten()).collect())
 }
 
 async fn get_team(State(st): super::S, Path(id): Path<String>) -> super::ApiResult {
@@ -743,7 +743,7 @@ fn check_target(st: &super::ServerState, account: &str, model: &str) -> Result<(
     let cfg = st.app.cfg();
     let model = model.trim();
     if account == SETTINGS {
-        return Ok((if model.is_empty() { cfg.llm.model.clone() } else { model.into() }, st.app.llm.clone()));
+        return Ok((if model.is_empty() { crate::accounts::settings_model(&cfg).to_string() } else { model.into() }, st.app.llm.clone()));
     }
     let found = crate::accounts::get(&st.app.store, account)?;
     if let Some(why) = crate::accounts::blocker(&found) {

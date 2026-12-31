@@ -455,6 +455,11 @@ pub fn plain(name: &str) -> Option<&str> {
     (!secret && !name.is_empty()).then_some(name)
 }
 
+/// The model in Settings: a sign-in through a program has a model of its own there.
+pub(crate) fn settings_model(cfg: &Config) -> &str {
+    if crate::cli_llm::is_cli_provider(cfg.llm.provider.trim()) { &cfg.llm.cli_model } else { &cfg.llm.model }
+}
+
 /// Whether the account can be used now, and what to do when it cannot. No keychain read.
 pub fn blocker(account: &Account) -> Option<String> {
     if account.is_cli() || account.has_key || crate::llm::endpoint_is_local(&account.base_url) {
