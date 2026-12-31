@@ -89,6 +89,11 @@ final class LakeWorld {
     /// The pool of a place without a lake, and its edge. Kept, and always hidden: scenes no longer stand on it.
     private let pool = SCNNode(), edge = SCNNode()
     private let waterPlane = SCNNode(), shadePlane = SCNNode(), dryPlane = SCNNode()
+    /// The place in real 3D, where `LakeScenery` has one, and which place and hour it was built for.
+    private var scenery: SCNNode?
+    private var sceneryOf = ""
+    /// A soft dark patch under everyone's feet, which ties them to the floor. Only shown on a 3D place.
+    private var grounding: [SCNNode] = []
     private struct Prop { let node: SCNNode; let size: Float; let height: Float; let floats: Bool; let since: Float }
     private var props: [Prop] = []
     let heron: LakeCharacter
@@ -269,10 +274,11 @@ final class LakeWorld {
 
     /// Water scenes keep the lake. Every other ground is a dry floor, never the circular pool.
     private func applyGround() {
+        surround()
         let water = isLake
         waterPlane.isHidden = !water
         shadePlane.isHidden = !water
-        dryPlane.isHidden = water
+        dryPlane.isHidden = water || scenery != nil
         (pool.isHidden, edge.isHidden) = (true, true)
         guard !water else { return }
         fish.isHidden = true
@@ -288,6 +294,59 @@ final class LakeWorld {
         }
     }
 
+    /// Builds the 3D surroundings of this place at this hour, or takes them away where the place is painted.
+    private func surround() {
+        let wanted = isLake || !LakeScenery.has(place.scene) ? "" : place.scene + "/" + sky.rawValue
+        guard wanted != sceneryOf else { return }
+        sceneryOf = wanted
+        scenery?.removeFromParentNode()
+        scenery = nil
+        let lens = camera.camera
+        if !wanted.isEmpty, let built = LakeScenery.build(place.scene, hour: sky.rawValue) {
+            scenery = built.node
+            scene.rootNode.addChildNode(built.node)
+            scene.background.contents = built.sky
+            (scene.fogColor, scene.fogStartDistance, scene.fogEndDistance, scene.fogDensityExponent) = (built.air, built.airFrom, built.airTo, 1.4)
+            lens?.zFar = 460
+            // The camera focuses on whoever it looks at. What is far behind them goes soft.
+            lens?.wantsDepthOfField = true
+            lens?.fStop = 1.1
+            lens?.focalBlurSampleCount = 16
+            lens?.apertureBladeCount = 7
+            // The town is too far to need a place in the shadow picture, which stays sharp for the characters.
+            key.maximumShadowDistance = 34
+            warm?(built.node)
+        } else {
+            scene.background.contents = UIColor.clear
+            (scene.fogStartDistance, scene.fogEndDistance) = (0, 0)
+            lens?.zFar = 80
+            lens?.wantsDepthOfField = false
+            key.maximumShadowDistance = 100
+        }
+        for patch in grounding { patch.isHidden = scenery == nil }
+        isStale = true
+    }
+
+    /// Whether this place stands in 3D, so nothing needs to be painted behind it.
+    var hasScenery: Bool { scenery != nil }
+
+    /// A dark soft patch under someone's feet.
+    private func ground(_ one: LakeCharacter) {
+        let fade = UIGraphicsImageRenderer(size: CGSize(width: 64, height: 64)).image { context in
+            let colors = [UIColor(white: 0, alpha: 0.5), UIColor(white: 0, alpha: 0.22), UIColor(white: 0, alpha: 0)].map(\.cgColor)
+            guard let shade = CGGradient(colorsSpace: CGColorSpaceCreateDeviceRGB(), colors: colors as CFArray, locations: [0, 0.5, 1]) else { return }
+            context.cgContext.drawRadialGradient(shade, startCenter: CGPoint(x: 32, y: 32), startRadius: 0, endCenter: CGPoint(x: 32, y: 32), endRadius: 32, options: [])
+        }
+        let paint = SCNMaterial()
+        paint.lightingModel = .constant
+        paint.diffuse.contents = fade
+        paint.writesToDepthBuffer = false
+        let patch = flat(paint, 1.1, 0.9, SIMD3(0, 0.006, 0.02), order: 0, opacity: 1)
+        patch.isHidden = scenery == nil
+        one.root.addChildNode(patch)
+        grounding.append(patch)
+    }
+
     private func placeHeron() {
         heron.root.simdScale = SIMD3(repeating: Self.heronSize)
         heron.onSplash = { [weak self] in
@@ -296,6 +355,7 @@ final class LakeWorld {
             self.onSplash?()
         }
         ready(heron)
+        ground(heron)
         scene.rootNode.addChildNode(heron.root)
     }
 
@@ -379,6 +439,7 @@ final class LakeWorld {
             } else if let slot = slots.indices.first(where: { n in !mates.contains { $0.slot == n } }) {
                 var mate = Mate(bot: bot, slot: slot, home: home(slot, night: night), body: LakeCharacter(bot.look, rich: false), since: time)
                 ready(mate.body)
+                ground(mate.body)
                 stand(&mate)
                 mates.append(mate)
                 warm?(mate.home)
@@ -571,6 +632,7 @@ final class LakeWorld {
         up = simd_cross(right, forward)
         camera.simdPosition = eye
         camera.simdLook(at: target)
+        if scenery != nil { camera.camera?.focusDistance = CGFloat(simd_distance(eye, target)) }
     }
 
     /// What `clearance` asks where the camera is now.

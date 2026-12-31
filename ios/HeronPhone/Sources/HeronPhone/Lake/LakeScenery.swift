@@ -1,0 +1,272 @@
+#if os(iOS)
+import HeronAvatar
+import HeronPlaces
+import SceneKit
+import UIKit
+
+/// The surroundings of a place as real 3D: a floor with a surface, things that stand at their true distance, a sky, and air
+/// that gets thicker with distance. The camera focuses on whoever it looks at, so what is far is soft, as behind someone on a
+/// video call. A place without an entry here keeps its painted backdrop.
+@MainActor
+enum LakeScenery {
+    struct Built {
+        /// Everything that stands there. Nothing in it casts a shadow or can be tapped.
+        let node: SCNNode
+        /// The whole sky, as a picture wrapped around the world.
+        let sky: UIImage
+        /// The colour things fade to with distance.
+        let air: UIColor
+        let airFrom: CGFloat, airTo: CGFloat
+    }
+
+    static func has(_ scene: String) -> Bool { scene == "city" }
+
+    static func build(_ scene: String, hour: String) -> Built? {
+        guard scene == "city" else { return nil }
+        let colors = PlaceBook.shared.scenes[scene]?.colors[hour] ?? PlaceBook.shared.scenes[scene]?.colors["day"] ?? []
+        guard colors.count >= 5 else { return nil }
+        return city(hour: hour, top: OfficeColor(css: colors[0]).rgb, low: OfficeColor(css: colors[1]).rgb, far: OfficeColor(css: colors[3]).rgb)
+    }
+
+    // MARK: City rooftop
+
+    /// A roof terrace of stone slabs behind a glass rail, some forty metres up, and the town around it.
+    private static func city(hour: String, top: SIMD3<Float>, low: SIMD3<Float>, far: SIMD3<Float>) -> Built {
+        let night = hour == "night", lit: Float = switch hour { case "night": 0.55; case "dusk": 0.42; case "dawn": 0.16; default: 0.03 }
+        var dice = Dice(7)
+        let root = SCNNode()
+
+        // The terrace. It takes the characters' shadows.
+        let deck = SCNPlane(width: 44, height: 30)
+        deck.materials = [slabs(night: night)]
+        let floor = SCNNode(geometry: deck)
+        floor.simdEulerAngles = SIMD3(-.pi / 2, 0, 0)
+        floor.simdPosition = SIMD3(0, 0, 2)
+        floor.renderingOrder = -1
+        root.addChildNode(floor)
+
+        // Its edge: a low wall, glass above it, posts and a rail.
+        let edge: Float = -13
+        let concrete = finish(SIMD3(0.63, 0.61, 0.58), rough: 0.82)
+        root.addChildNode(box(44, 0.46, 0.34, concrete, at: SIMD3(0, 0.23, edge - 0.17)))
+        let steel = finish(SIMD3(0.72, 0.73, 0.75), rough: 0.32, metal: 1)
+        root.addChildNode(box(44, 0.05, 0.09, steel, at: SIMD3(0, 1.3, edge - 0.17)))
+        for i in -11...11 { root.addChildNode(box(0.05, 0.84, 0.05, steel, at: SIMD3(Float(i) * 2, 0.88, edge - 0.17))) }
+        let glass = finish(SIMD3(0.78, 0.9, 0.95), rough: 0.04)
+        glass.transparency = 0.16
+        glass.isDoubleSided = true
+        glass.writesToDepthBuffer = false
+        let pane = box(44, 0.8, 0.015, glass, at: SIMD3(0, 0.87, edge - 0.17))
+        pane.renderingOrder = 1
+        root.addChildNode(pane)
+
+        // The town. Rows further away are wider, taller and fewer to a metre, and the air takes them one by one.
+        let faces = (0..<4).map { facade(seed: UInt64($0) + 11, lit: lit, night: night, tone: [SIMD3<Float>(0.63, 0.65, 0.69), SIMD3(0.72, 0.68, 0.62), SIMD3(0.33, 0.39, 0.47), SIMD3(0.52, 0.5, 0.52)][$0]) }
+        let roof = finish(SIMD3(0.36, 0.36, 0.38), rough: 0.9)
+        let beacon = SCNMaterial()
+        beacon.lightingModel = .constant
+        beacon.diffuse.contents = UIColor(red: 1, green: 0.22, blue: 0.16, alpha: 1)
+        let below: Float = -42
+        for (row, away) in [Float(26), 40, 58, 82, 112, 150, 196].enumerated() {
+            let reach = away * 1.05 + 14
+            var x = -reach
+            while x < reach {
+                let wide = dice.next(7, 15) * (1 + Float(row) * 0.12), deep = dice.next(8, 16)
+                // Nearer roofs are mostly below the terrace, so the eye goes over them. Further back they rise.
+                let over = row < 2 ? dice.next(-22, 7) : dice.next(-10, 16 + Float(row) * 11) * (dice.next(0, 1) < 0.2 ? 1.5 : 1)
+                let tall = over - below
+                let one = SCNBox(width: CGFloat(wide), height: CGFloat(tall), length: CGFloat(deep), chamferRadius: 0)
+                let face = faces[Int(dice.next(0, 3.999))].copy() as! SCNMaterial
+                // One window is about 1.6 m wide and a floor 3.2 m high. A picture holds eight by eight.
+                let repeatX = max(1, (wide / 12.8).rounded()), repeatY = max(1, (tall / 25.6).rounded())
+                for slot in [face.diffuse, face.emission, face.roughness] {
+                    slot.contentsTransform = SCNMatrix4MakeScale(repeatX, repeatY, 1)
+                    (slot.wrapS, slot.wrapT) = (.repeat, .repeat)
+                }
+                one.materials = [face, face, face, face, roof, roof]
+                let node = SCNNode(geometry: one)
+                node.simdPosition = SIMD3(x + wide / 2, below + tall / 2, edge - away - deep / 2 + dice.next(-4, 4))
+                node.simdEulerAngles = SIMD3(0, dice.next(-0.05, 0.05), 0)
+                root.addChildNode(node)
+                // Something on the roof: a plant room, and on the tall ones a mast with a light.
+                if dice.next(0, 1) < 0.6 {
+                    let hut = box(wide * dice.next(0.25, 0.5), dice.next(1.2, 3), deep * 0.4, roof, at: SIMD3(dice.next(-wide, wide) * 0.2, tall / 2 + 1, 0))
+                    node.addChildNode(hut)
+                }
+                if over > 24 {
+                    node.addChildNode(box(0.18, 7, 0.18, steel, at: SIMD3(0, tall / 2 + 3.5, 0)))
+                    if hour != "day" { node.addChildNode(box(0.5, 0.5, 0.5, beacon, at: SIMD3(0, tall / 2 + 7.2, 0))) }
+                }
+                x += wide + dice.next(1.5, 7)
+            }
+        }
+        // The streets far below, so no sky shows between the houses.
+        let streets = SCNPlane(width: 700, height: 500)
+        streets.materials = [finish(night ? SIMD3(0.05, 0.06, 0.09) : SIMD3(0.3, 0.31, 0.33), rough: 1)]
+        let ground = SCNNode(geometry: streets)
+        ground.simdEulerAngles = SIMD3(-.pi / 2, 0, 0)
+        ground.simdPosition = SIMD3(0, below, edge - 200)
+        root.addChildNode(ground)
+
+        root.enumerateHierarchy { node, _ in
+            node.castsShadow = false
+            node.categoryBitMask = 1
+        }
+        let air = simd_mix(low, far, SIMD3(repeating: 0.45))
+        return Built(node: root, sky: sky(top: top, low: low, air: air, night: night, clouds: hour == "night" ? 0 : 9),
+                     air: OfficeColor(rgb: air).platformColor, airFrom: 30, airTo: night ? 330 : 260)
+    }
+
+    // MARK: Surfaces
+
+    private static func finish(_ color: SIMD3<Float>, rough: Float, metal: Float = 0) -> SCNMaterial {
+        let material = SCNMaterial()
+        material.lightingModel = .physicallyBased
+        material.diffuse.contents = OfficeColor(rgb: color).platformColor
+        material.roughness.contents = NSNumber(value: rough)
+        material.metalness.contents = NSNumber(value: metal)
+        return material
+    }
+
+    private static func box(_ w: Float, _ h: Float, _ d: Float, _ material: SCNMaterial, at: SIMD3<Float>) -> SCNNode {
+        let shape = SCNBox(width: CGFloat(w), height: CGFloat(h), length: CGFloat(d), chamferRadius: 0)
+        shape.materials = [material]
+        let node = SCNNode(geometry: shape)
+        node.simdPosition = at
+        return node
+    }
+
+    /// Stone slabs, four by four to a picture of 2.4 m: each a little different in tone, speckled, with joints that sit deeper.
+    private static func slabs(night: Bool) -> SCNMaterial {
+        let side = 512, slab = side / 4, joint = 3
+        var dice = Dice(3)
+        let tones = (0..<16).map { _ in dice.next(-0.035, 0.035) }
+        var color = [UInt8](repeating: 255, count: side * side * 4), bump = [UInt8](repeating: 255, count: side * side * 4), rough = [UInt8](repeating: 255, count: side * side * 4)
+        // How deep a point lies: 0 in a joint, 1 on a slab.
+        func level(_ x: Int, _ y: Int) -> Float {
+            let a = (x % side + side) % side % slab, b = (y % side + side) % side % slab
+            let near = Float(min(a, slab - 1 - a, b, slab - 1 - b))
+            return min(1, max(0, (near - Float(joint) + 2) / 4))
+        }
+        for y in 0..<side {
+            for x in 0..<side {
+                let i = (y * side + x) * 4, up = level(x, y)
+                let speck = dice.next(-0.022, 0.022), tone = tones[(y / slab) * 4 + x / slab] + speck
+                let stone = SIMD3<Float>(0.73, 0.7, 0.655) + SIMD3(repeating: tone)
+                let shown = simd_mix(SIMD3<Float>(0.36, 0.35, 0.33), stone, SIMD3(repeating: up))
+                (color[i], color[i + 1], color[i + 2]) = (byte(shown.x), byte(shown.y), byte(shown.z))
+                let slope = SIMD3<Float>(level(x - 1, y) - level(x + 1, y), level(x, y - 1) - level(x, y + 1), 0.55), n = simd_normalize(slope) * 0.5 + 0.5
+                (bump[i], bump[i + 1], bump[i + 2]) = (byte(n.x), byte(n.y), byte(n.z))
+                let r = byte(0.5 + speck * 3 + (1 - up) * 0.35)
+                (rough[i], rough[i + 1], rough[i + 2]) = (r, r, r)
+            }
+        }
+        let material = SCNMaterial()
+        material.lightingModel = .physicallyBased
+        material.metalness.contents = NSNumber(value: 0)
+        for (slot, bytes) in [(material.diffuse, color), (material.normal, bump), (material.roughness, rough)] {
+            slot.contents = image(bytes, side)
+            slot.contentsTransform = SCNMatrix4MakeScale(44 / 2.4, 30 / 2.4, 1)
+            (slot.wrapS, slot.wrapT) = (.repeat, .repeat)
+            slot.mipFilter = .linear
+            slot.maxAnisotropy = 8
+        }
+        material.normal.intensity = 0.8
+        if night { material.multiply.contents = UIColor(red: 0.72, green: 0.76, blue: 0.9, alpha: 1) }
+        return material
+    }
+
+    /// The front of a house: eight windows by eight floors. Some windows have the light on, more of them as it gets dark.
+    private static func facade(seed: UInt64, lit: Float, night: Bool, tone: SIMD3<Float>) -> SCNMaterial {
+        let side = 256, cell = side / 8
+        var dice = Dice(seed)
+        var color = [UInt8](repeating: 255, count: side * side * 4), glow = [UInt8](repeating: 255, count: side * side * 4), rough = [UInt8](repeating: 255, count: side * side * 4)
+        let on = (0..<64).map { _ in dice.next(0, 1) < lit }, warm = (0..<64).map { _ in dice.next(0.75, 1.15) }
+        let pane = night ? SIMD3<Float>(0.07, 0.09, 0.13) : SIMD3(0.3, 0.38, 0.47)
+        for y in 0..<side {
+            for x in 0..<side {
+                let i = (y * side + x) * 4, a = x % cell, b = y % cell, which = (y / cell) * 8 + x / cell
+                let isWindow = a >= 6 && a < cell - 6 && b >= 7 && b < cell - 9
+                let lamp = isWindow && on[which]
+                let shown = isWindow ? (lamp ? SIMD3<Float>(1, 0.86, 0.6) * warm[which] : pane + SIMD3(repeating: dice.next(-0.015, 0.015))) : tone + SIMD3(repeating: dice.next(-0.012, 0.012))
+                (color[i], color[i + 1], color[i + 2]) = (byte(shown.x), byte(shown.y), byte(shown.z))
+                let shine = lamp ? SIMD3<Float>(1, 0.8, 0.5) * warm[which] * (night ? 1 : 0.7) : .zero
+                (glow[i], glow[i + 1], glow[i + 2]) = (byte(shine.x), byte(shine.y), byte(shine.z))
+                let r = byte(isWindow ? 0.12 : 0.85)
+                (rough[i], rough[i + 1], rough[i + 2]) = (r, r, r)
+            }
+        }
+        let material = SCNMaterial()
+        material.lightingModel = .physicallyBased
+        material.metalness.contents = NSNumber(value: 0)
+        for (slot, bytes) in [(material.diffuse, color), (material.emission, glow), (material.roughness, rough)] {
+            slot.contents = image(bytes, side)
+            slot.mipFilter = .linear
+        }
+        return material
+    }
+
+    /// The sky all around: deep above, pale at the horizon, with soft clouds low down. Below the horizon it is air.
+    private static func sky(top: SIMD3<Float>, low: SIMD3<Float>, air: SIMD3<Float>, night: Bool, clouds: Int) -> UIImage {
+        let size = CGSize(width: 1024, height: 512)
+        let format = UIGraphicsImageRendererFormat()
+        (format.scale, format.opaque) = (1, true)
+        return UIGraphicsImageRenderer(size: size, format: format).image { context in
+            let c = context.cgContext, space = CGColorSpaceCreateDeviceRGB()
+            func ui(_ v: SIMD3<Float>, _ alpha: CGFloat = 1) -> CGColor { UIColor(red: CGFloat(v.x), green: CGFloat(v.y), blue: CGFloat(v.z), alpha: alpha).cgColor }
+            let deep = simd_mix(top, top * 0.72, SIMD3(repeating: 0.6))
+            if let fall = CGGradient(colorsSpace: space, colors: [ui(deep), ui(top), ui(low), ui(air), ui(air * 0.8)] as CFArray, locations: [0, 0.26, 0.485, 0.52, 1]) {
+                c.drawLinearGradient(fall, start: .zero, end: CGPoint(x: 0, y: size.height), options: [])
+            }
+            var dice = Dice(5)
+            if night {
+                for _ in 0..<420 {
+                    let s = CGFloat(dice.next(0.6, 1.8))
+                    c.setFillColor(UIColor(white: 1, alpha: CGFloat(dice.next(0.25, 0.9))).cgColor)
+                    c.fillEllipse(in: CGRect(x: CGFloat(dice.next(0, 1024)), y: CGFloat(dice.next(0, 215)), width: s, height: s))
+                }
+            }
+            // A cloud is a handful of soft round puffs side by side, flat below.
+            let white = simd_mix(low, SIMD3(repeating: 1), SIMD3(repeating: 0.75))
+            for _ in 0..<clouds {
+                let x = CGFloat(dice.next(0, 1024)), y = CGFloat(dice.next(150, 232)), wide = CGFloat(dice.next(60, 150))
+                for _ in 0..<7 {
+                    let r = wide * CGFloat(dice.next(0.16, 0.3)), at = CGPoint(x: x + CGFloat(dice.next(-0.5, 0.5)) * wide, y: y - CGFloat(dice.next(0, 0.5)) * r)
+                    guard let puff = CGGradient(colorsSpace: space, colors: [ui(white, 0.5), ui(white, 0)] as CFArray, locations: [0, 1]) else { continue }
+                    c.saveGState()
+                    c.translateBy(x: at.x, y: at.y)
+                    c.scaleBy(x: 1.7, y: 0.62)
+                    c.drawRadialGradient(puff, startCenter: .zero, startRadius: 0, endCenter: .zero, endRadius: r, options: [])
+                    c.restoreGState()
+                    // The picture meets itself behind the viewer.
+                    if at.x < 160 || at.x > 864 {
+                        c.saveGState()
+                        c.translateBy(x: at.x + (at.x < 160 ? 1024 : -1024), y: at.y)
+                        c.scaleBy(x: 1.7, y: 0.62)
+                        c.drawRadialGradient(puff, startCenter: .zero, startRadius: 0, endCenter: .zero, endRadius: r, options: [])
+                        c.restoreGState()
+                    }
+                }
+            }
+        }
+    }
+
+    private static func byte(_ v: Float) -> UInt8 { UInt8(max(0, min(255, (v * 255).rounded()))) }
+
+    private static func image(_ bytes: [UInt8], _ side: Int) -> CGImage? {
+        guard let provider = CGDataProvider(data: Data(bytes) as CFData) else { return nil }
+        return CGImage(width: side, height: side, bitsPerComponent: 8, bitsPerPixel: 32, bytesPerRow: side * 4, space: CGColorSpaceCreateDeviceRGB(),
+                       bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.noneSkipLast.rawValue), provider: provider, decode: nil, shouldInterpolate: true, intent: .defaultIntent)
+    }
+
+    /// The same numbers every time, so a place looks the same on every phone and in every picture.
+    private struct Dice {
+        private var state: UInt64
+        init(_ seed: UInt64) { state = seed &* 0x9E37_79B9_7F4A_7C15 &+ 0x1234_5678 }
+        mutating func next(_ from: Float, _ to: Float) -> Float {
+            state = state &* 6_364_136_223_846_793_005 &+ 1_442_695_040_888_963_407
+            return from + (to - from) * Float((state >> 40) & 0xFF_FFFF) / Float(0xFF_FFFF)
+        }
+    }
+}
+#endif
