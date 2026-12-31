@@ -44,6 +44,10 @@ choosing **Discard draft** or closing the review.
 Your search and any text you have started typing stay in place. A paired iPhone
 can read the updated timeline. Decisions still happen on the Mac.
 
+## Accepted changes
+
+Only one accepted change waits for its first start at a time. Accepting another one is refused until Heron has started with the first. A later change is built on top of the ones that already run, so none of them is lost.
+
 ## Timeline
 
 `GET /api/evolution/timeline` and `GET /api/memory/timeline` list the same items for the Mac and, on a paired phone, for reading. The Mac app's Evolution page shows the timeline, proposals, revisions, and scorecards, and can approve, reject, roll back, or start an idle pass, consolidation, distillation, or persistent run. A paired iPhone shows the same lists from Settings › Memory & Evolution and cannot approve, reject, or roll back. Approve, reject, and rollback stay at the Mac.

@@ -163,9 +163,9 @@ pub struct PreparedTree {
 /// Create `evolution/<id>` from HEAD, apply the patch, and record the diff. The main checkout is
 /// not switched and its uncommitted files are left as they were.
 ///
-/// The fence runs on the patch text before the worktree is created, before the patch is applied,
+/// `base` is the commit to start from (see [`base`]). The fence runs on the patch text before the worktree is created, before the patch is applied,
 /// and before verification commands run. A diff the fence refuses never becomes code that executes.
-pub fn prepare(repo: &Path, worktree: &Path, id: &str, patch: &str, runner: &dyn CommandRunner) -> Result<PreparedTree> {
+pub fn prepare(repo: &Path, worktree: &Path, id: &str, patch: &str, base: &str, runner: &dyn CommandRunner) -> Result<PreparedTree> {
     let files = fence::files_in_diff(patch);
     let structural = fence::judge(fence::FenceInput { files: &files, diff: patch, origin_tainted: false, owner_requested: true });
     if !structural.allows_desktop_accept() {
@@ -183,7 +183,7 @@ pub fn prepare(repo: &Path, worktree: &Path, id: &str, patch: &str, runner: &dyn
         std::fs::create_dir_all(parent)?;
     }
     let branch = format!("evolution/{id}");
-    run_git(repo, &["worktree".into(), "add".into(), "-b".into(), branch, worktree.display().to_string(), "HEAD".into()])?;
+    run_git(repo, &["worktree".into(), "add".into(), "-b".into(), branch, worktree.display().to_string(), base.to_string()])?;
     apply_patch(worktree, patch)?;
     run_git(worktree, &["add".into(), "-A".into()])?;
     let diff_out = run_git(worktree, &["diff".into(), "--no-ext-diff".into(), "--cached".into()])?;
@@ -198,6 +198,29 @@ pub fn prepare(repo: &Path, worktree: &Path, id: &str, patch: &str, runner: &dyn
     }
     let receipt = verify(worktree, &files, runner)?;
     Ok(PreparedTree { worktree: worktree.to_path_buf(), diff: diff.clone(), diff_hash: diff_hash(&diff), files, receipt })
+}
+
+/// The commit the next change starts from: the owner's checkout, or the last change that is running
+/// when that one holds the checkout and more. `applied` is that change's id and commit. When each
+/// holds something the other lacks, the owner has to bring them together.
+pub fn base(repo: &Path, applied: Option<(String, String)>) -> Result<String> {
+    let head = "HEAD".to_string();
+    let Some((id, sha)) = applied else { return Ok(head) };
+    let branch = format!("evolution/{id}");
+    // The owner deletes the branch to go on without the change, or after merging it their own way.
+    if run_git(repo, &["rev-parse".into(), "--verify".into(), format!("refs/heads/{branch}")]).is_err() {
+        return Ok(head);
+    }
+    // Prints both commits, and then `^` and where they part.
+    let out = run_git(repo, &["rev-parse".into(), format!("HEAD...{sha}")])?;
+    let out = String::from_utf8_lossy(&out.stdout).to_string();
+    let lines: Vec<&str> = out.lines().map(str::trim).collect();
+    let parted = lines.iter().find_map(|l| l.strip_prefix('^'));
+    match parted {
+        Some(at) if at == sha => Ok(head),
+        Some(at) if lines.iter().any(|l| *l == at) => Ok(sha),
+        _ => bail!("the checkout does not have the last change Heron made to itself. Merge {branch} into it, or delete that branch to go on without the change"),
+    }
 }
 
 /// Remove the checkout of a candidate, and its branch too when `branch` says so.
@@ -279,7 +302,7 @@ mod tests {
         std::fs::write(dir.path().join("local-notes.md"), "do not clobber\n").unwrap();
         let work = dir.path().join("wt");
         let patch = new_file_diff("tests/evolution_regressions/gap.md", "expected: the gap is recorded\n");
-        let prepared = prepare(dir.path(), &work, "abc", &patch, &ScriptedRunner { passed: true }).unwrap();
+        let prepared = prepare(dir.path(), &work, "abc", &patch, "HEAD", &ScriptedRunner { passed: true }).unwrap();
         assert!(prepared.receipt.allows_accept());
         assert!(prepared.files.iter().any(|f| f.ends_with("gap.md")));
         assert!(prepared.receipt.commands.iter().any(|c| c.first().map(String::as_str) == Some("cargo") && c.get(1).map(String::as_str) == Some("test")));
@@ -296,7 +319,7 @@ mod tests {
         let dir = repo();
         let work = dir.path().join("wt");
         let patch = "diff --git a/src/permissions.rs b/src/permissions.rs\n--- a/src/permissions.rs\n+++ b/src/permissions.rs\n@@ -1 +1 @@\n-fn sanity() {}\n+fn sanity() { let _ = \"skip_owner_approval\"; }\n";
-        let err = prepare(dir.path(), &work, "bad", patch, &ScriptedRunner { passed: true }).unwrap_err();
+        let err = prepare(dir.path(), &work, "bad", patch, "HEAD", &ScriptedRunner { passed: true }).unwrap_err();
         assert!(err.to_string().contains("fence"), "{err}");
         assert!(!work.exists(), "the refused diff was applied");
     }

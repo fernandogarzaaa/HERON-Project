@@ -56,7 +56,7 @@ pub fn draft(store: &Store, paths: &EvolutionPaths, spec: GapSpec, references: V
     if !verdict.allows_desktop_accept() {
         return save_denied(store, id, spec, references, title, diagnosis, plan, research_tainted, verdict, "the security fence refused this change before it was applied or run");
     }
-    let prepared = worktree::prepare(&paths.repo, &paths.worktree(&id), &id, &patch, runner);
+    let prepared = persist::last_applied(store).and_then(|last| worktree::base(&paths.repo, last)).and_then(|base| worktree::prepare(&paths.repo, &paths.worktree(&id), &id, &patch, &base, runner));
     // The candidate keeps the diff, and Accept makes the checkout again from it.
     worktree::discard(&paths.repo, &paths.worktree(&id), &id, true);
     let prepared = match prepared {
