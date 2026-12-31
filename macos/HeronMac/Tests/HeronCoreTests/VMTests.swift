@@ -339,6 +339,39 @@ final class VMTests: XCTestCase {
         XCTAssertFalse(listed.contains { $0.kind == .macOSDesktop })
     }
 
+    func testTearDownLeavesTheOtherPlatformsTaskAlone() async throws {
+        let home = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: home) }
+        let workspace = home.appendingPathComponent("ws")
+        let linux = LinuxVMBackend(userHome: home)
+        let mac = MacOSDesktopVMBackend(userHome: home, installer: MockMacOSInstaller(), identifiers: MockMacIdentifiers())
+        linux.setLocations(home: home, workspace: workspace)
+        mac.setLocations(home: home, workspace: workspace)
+        let encoder = JSONEncoder()
+        encoder.keyEncodingStrategy = .convertToSnakeCase
+        func clone(_ task: String, _ kind: VMBackendKind) throws -> URL {
+            let directory = try VMPathPolicy.ephemeralDirectory(home: home, taskId: task)
+            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+            try encoder.encode(VMInstance(id: "eph-\(task)", kind: kind, power: .stopped, resources: .ephemeralDefault, ephemeral: true, taskId: task))
+                .write(to: directory.appendingPathComponent("config.json"))
+            return directory
+        }
+        let macs = try clone("sample", .macOSDesktop), linuxs = try clone("other", .linux)
+        for (backend, task, directory) in [(linux as any HeronVMBackend, "sample", macs), (mac, "other", linuxs)] {
+            do {
+                try await backend.teardownEphemeral(taskId: task)
+                XCTFail("tore down a task it does not have")
+            } catch {
+                XCTAssertTrue(error.localizedDescription.contains("another kind of VM"), error.localizedDescription)
+            }
+            XCTAssertTrue(FileManager.default.fileExists(atPath: directory.appendingPathComponent("config.json").path))
+        }
+        try await linux.teardownEphemeral(taskId: "other")
+        try await mac.teardownEphemeral(taskId: "sample")
+        XCTAssertFalse(FileManager.default.fileExists(atPath: macs.path))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: linuxs.path))
+    }
+
     func testAVMLeftRunningIsListedAsStopped() async throws {
         let home = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
         let encoder = JSONEncoder()

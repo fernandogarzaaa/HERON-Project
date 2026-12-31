@@ -143,8 +143,10 @@ public final class LinuxVMBackend: HeronVMBackend {
         let resolved = dir.resolvingSymlinksInPath().standardizedFileURL.path
         let plain = dir.standardizedFileURL.path
         guard resolved == plain else { throw VMError.rejected("refusing to delete a symlinked ephemeral path") }
+        try VMPathPolicy.requireOwnClone(dir, kind: kind, taskId: taskId)
         let id = "eph-\(taskId)"
-        if slots[id]?.machine != nil { _ = try? await power(id, to: .stopped) }
+        // A machine that did not stop still uses its files.
+        if let machine = slots[id]?.machine, machine.state != .stopped, machine.state != .error { _ = try await power(id, to: .stopped) }
         slots[id] = nil
         if FileManager.default.fileExists(atPath: plain) {
             try FileManager.default.removeItem(at: dir)
