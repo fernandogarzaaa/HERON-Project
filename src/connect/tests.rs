@@ -323,6 +323,8 @@ async fn an_agent_opens_an_app_before_it_sees_its_tools() {
     assert_eq!(names(&[call(json!({"app": "Team Wiki"})), call(json!({"app": "team wiki", "tools": ["search"]}))]), ["mcp__team-wiki__search"]);
     assert_eq!(names(&[call(json!({"app": "Notes"}))]).len(), 2);
 
+    assert_eq!(names(&[call(json!({"app": "Notes"})), call(json!({"app": "Notes", "tools": ["search"]}))]).len(), 2, "naming a tool later takes none away");
+
     // A name the app does not have is no choice, so opening it again without one offers everything.
     assert!(open.call(&json!({"app": "Notes", "tools": ["serach"]}), &ctx).await.is_err());
     assert!(names(&[call(json!({"app": "Notes", "tools": ["serach"]}))]).is_empty());

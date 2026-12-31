@@ -36,6 +36,10 @@ pub fn opened(hub: &Hub, messages: &[Message]) -> BTreeMap<String, HashSet<Strin
             if known.is_empty() && !asked.is_empty() {
                 continue; // it was told that there are no such tools
             }
+            // An app that was opened whole keeps all its tools when some are named later.
+            if tools.len() <= ALL_AT_ONCE && out.get(&app.id).is_some_and(HashSet::is_empty) {
+                continue;
+            }
             let chosen = out.entry(app.id).or_default();
             if asked.is_empty() && tools.len() <= ALL_AT_ONCE {
                 chosen.clear(); // opened whole, as the answer said
