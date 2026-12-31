@@ -283,13 +283,24 @@ struct MainView: View {
 
     private var riskNoticeSheet: some View {
         Group {
-            if let notice = model.firstRun.notice {
-                RiskNoticeScreen(notice: notice, sandboxOn: model.state?.sandboxOn ?? true, noticeUpdated: model.firstRun.noticeUpdated,
+            switch model.firstRun.noticeState {
+            case .ready(let notice):
+                RiskNoticeScreen(notice: notice, sandboxOn: model.state?.sandboxOn ?? true, noticeUpdated: model.firstRun.noticeUpdated, problem: model.firstRun.error,
                                  accepted: Bindable(model.firstRun).accepted, style: .sheet, avatarStyle: model.preferences.avatarStyle,
                                  onAccept: { Task { await model.acceptUpdatedRiskNotice() } },
                                  onQuit: { NSApp.terminate(nil) })
-            } else {
+            case .loading:
                 StartingView(avatarStyle: model.preferences.avatarStyle)
+            case .failed(let reason):
+                VStack(spacing: Spacing.s3) {
+                    Text("Heron couldn't load the risk notice").font(HeronFont.title3).foregroundStyle(theme.ink)
+                    Text(reason).foregroundStyle(theme.ink2).fixedSize(horizontal: false, vertical: true)
+                    HStack {
+                        Button("Quit Heron") { NSApp.terminate(nil) }.buttonStyle(HButtonStyle(.secondary))
+                        Button("Try again") { Task { await model.firstRun.load() } }.buttonStyle(HButtonStyle(.primary)).keyboardShortcut(.defaultAction)
+                    }
+                }
+                .padding(Spacing.s8).frame(maxWidth: .infinity, maxHeight: .infinity)
             }
         }
         .frame(width: 760, height: 700)

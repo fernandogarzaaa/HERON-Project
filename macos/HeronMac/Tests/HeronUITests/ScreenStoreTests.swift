@@ -1421,6 +1421,18 @@ final class ScreenStoreTests: XCTestCase {
         XCTAssertEqual(store.step, .model)
     }
 
+    func testARiskNoticeThatDidNotLoadSaysSoAndLoadsOnTheNextTry() async throws {
+        let client = try await makeClient(accepted: false)
+        let store = FirstRunStore(client: client)
+        XCTAssertEqual(store.noticeState, .loading)
+        client.failStateReads(with: .failed("The connection was lost."))
+        await store.load()
+        XCTAssertEqual(store.noticeState, .failed("The connection was lost."))
+        client.failStateReads(with: nil)
+        await store.load()
+        XCTAssertEqual(store.noticeState, .ready(try XCTUnwrap(store.notice)))
+    }
+
     func testFirstRunHandlesAChangedRiskRegister() async throws {
         let client = try await makeClient(accepted: false)
         let store = FirstRunStore(client: client)

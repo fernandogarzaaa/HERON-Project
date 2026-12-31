@@ -29,7 +29,7 @@ public struct FirstRunView: View {
             VStack(spacing: 0) {
                 if store.step == .risks, let notice = store.notice {
                     // It has its own step bar and buttons, and its own box to scroll in.
-                    RiskNoticeScreen(notice: notice, sandboxOn: store.sandboxOn, noticeUpdated: store.noticeUpdated,
+                    RiskNoticeScreen(notice: notice, sandboxOn: store.sandboxOn, noticeUpdated: store.noticeUpdated, problem: store.error,
                                      accepted: Bindable(store).accepted, avatarStyle: model.preferences.avatarStyle,
                                      onAccept: { Task { await store.accept() } },
                                      onQuit: { NSApp.terminate(nil) }, onClose: closeAction)

@@ -1494,6 +1494,10 @@ public final class FirstRunStore {
 
     public var canAccept: Bool { accepted && notice != nil }
 
+    public enum NoticeState: Equatable, Sendable { case loading, failed(String), ready(RiskNotice) }
+    /// What the page with the risk notice shows.
+    public var noticeState: NoticeState { notice.map(NoticeState.ready) ?? loadState.failureText.map(NoticeState.failed) ?? .loading }
+
     /// The best signed-in, tested provider, which gets the "Recommended" tag.
     public var recommendedID: String? { Self.recommendedID(in: providers) }
 
