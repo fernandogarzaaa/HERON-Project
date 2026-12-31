@@ -153,12 +153,16 @@ fn load(store: &Store, run_id: &str) -> Result<Option<RunRecord>> {
     }
 }
 
-/// The checkpoints filed under `run_id`, oldest first, as `(checkpoint id, path)`. `None` when no
-/// file write was recorded for the run. Read only, for [`crate::run_diff`].
-pub(crate) fn recorded_checkpoints(store: &Store, run_id: &str) -> Result<Option<Vec<(i64, String)>>> {
-    Ok(load(store, run_id)?
-        .filter(|rec| !rec.files.is_empty())
-        .map(|rec| rec.files.into_iter().map(|f| (f.id, f.path)).collect()))
+/// The saved copies filed under `run_id`, oldest first, each with its path. One that is gone is
+/// `None`, also when its number now belongs to another file's copy. `None` for the run when no file
+/// write was recorded for it. Read only, for [`crate::run_diff`].
+pub(crate) fn recorded_copies(store: &Store, run_id: &str) -> Result<Option<Vec<(String, Option<SavedFile>)>>> {
+    let Some(mut rec) = load(store, run_id)?.filter(|rec| !rec.files.is_empty()) else {
+        return Ok(None);
+    };
+    rec.files.sort_by_key(|f| f.id);
+    let copies = rec.files.iter().map(|f| Ok((f.path.clone(), store.saved_file(f.id)?.filter(|saved| same(saved, f, &rec.session_id)))));
+    Ok(Some(copies.collect::<Result<_>>()?))
 }
 
 /// A file the undo did not restore, and why.
@@ -884,6 +888,11 @@ mod tests {
         assert!(edited[1].note.as_deref().unwrap_or("").contains("changed again"));
 
         assert!(crate::run_diff::run_diff(&c.store, "no-such-run").unwrap().is_none());
+        // The number of a saved copy can be used again for another file once the first one is gone.
+        c.store.with_conn(|db| Ok(db.execute("UPDATE checkpoints SET ts=ts+9, session_id='other' WHERE path LIKE '%a.md' AND id=(SELECT MIN(id) FROM checkpoints)", [])?)).unwrap();
+        let taken = crate::run_diff::run_diff(&c.store, "run-diff").unwrap().unwrap();
+        assert!(taken[0].lines.is_empty(), "{:?}", taken[0].lines);
+        assert!(taken[0].note.as_deref().unwrap_or("").contains("is gone"), "{:?}", taken[0].note);
         // Reading the diff wrote nothing.
         assert_eq!(std::fs::read_to_string(c.workspace.join("a.md")).unwrap(), "rewritten\n");
     }
