@@ -181,6 +181,7 @@ public final class QuickStore {
         guard !isSending else { return }
         chat.startNewConversation()
         chat.composer = ""
+        chat.share([])
         chat.clearRiskNoticeRequest()
         reading = .nothing
         selection = nil

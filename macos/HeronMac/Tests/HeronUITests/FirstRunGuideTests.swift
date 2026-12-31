@@ -504,6 +504,40 @@ final class FirstRunGuideTests: XCTestCase {
         XCTAssertEqual(model.chat.composer, "Dear Maria,")
     }
 
+    func testFilesInChatOutliveWhatOtherPagesStart() async throws {
+        let (model, client, _) = try await makeModel()
+        let file = SharedItem(kind: .document, name: "lease.txt", text: "Lease")
+        model.chat.composer = "Dear Maria,"
+        model.chat.share([file])
+        model.newConversation()
+        XCTAssertEqual(model.chat.attachments, [file])
+        await model.ask("What is on today?")
+        XCTAssertEqual(client.sentMessages, ["What is on today?"])
+        XCTAssertEqual(client.lastAttachments, [], "the files belong to the draft")
+        XCTAssertEqual(model.chat.attachments, [file])
+        XCTAssertEqual(model.chat.composer, "Dear Maria,")
+        await model.prepMyDay()
+        XCTAssertEqual(client.lastAttachments, [])
+        XCTAssertEqual(model.chat.attachments, [file])
+        client.failSends(with: .failed("The core is busy."))
+        await model.ask("And tomorrow?")
+        XCTAssertEqual(model.chat.attachments, [], "they wait with the draft")
+        client.failSends(with: nil)
+        await model.chat.retry()
+        XCTAssertEqual(client.lastAttachments, [])
+        XCTAssertEqual(model.chat.attachments, [file])
+    }
+
+    func testFilesThatWereSentDoNotFollowIntoANewConversation() async throws {
+        let (model, client, _) = try await makeModel()
+        client.runBeforeSendReturns { _ in await model.newConversation() }
+        model.chat.composer = "Read this lease"
+        model.chat.share([SharedItem(kind: .document, name: "lease.txt", text: "Lease")])
+        await model.chat.send()
+        XCTAssertEqual(client.lastAttachments.map(\.name), ["lease.txt"])
+        XCTAssertEqual(model.chat.attachments, [])
+    }
+
     func testWordsFromTodayThatCannotBeSentWaitInTheBoxAndTheDraftReturnsAfterThem() async throws {
         let (model, client, _) = try await makeModel()
         model.chat.composer = "Dear Maria,"

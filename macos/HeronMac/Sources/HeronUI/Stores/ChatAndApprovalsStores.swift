@@ -174,8 +174,9 @@ public final class ChatStore {
     /// What the owner sent to a working team, until the team's stream repeats it.
     @ObservationIgnored private var sentToTeam: [String] = []
     public var composer = ""
-    /// A draft that steps aside while words from another page go first. It comes back once they are sent.
+    /// A draft that steps aside, with its files, while words from another page go first. It comes back once they are sent.
     @ObservationIgnored private var draftAside = ""
+    @ObservationIgnored private var filesAside: [SharedItem] = []
     /// What goes with the next message: pictures, recordings and documents.
     public private(set) var attachments: [SharedItem] = []
     /// Files being read now.
@@ -626,7 +627,10 @@ public final class ChatStore {
             projectError = projectProblem
             if !detail.busy { dropHeldEventsOfFinishedRun(in: id) }
             opened = (id, detail.title, detail.isTeam)
-            if currentSessionID != id || detail.isScheduledRun || readOnly == true { share([]) }
+            if currentSessionID != id || detail.isScheduledRun || readOnly == true {
+                share([])
+                filesAside = []
+            }
             currentSessionID = id
             chosenWork = nil
             currentRunID = nil
@@ -695,7 +699,7 @@ public final class ChatStore {
         }
     }
 
-    /// What is typed in the box stays there, as when another conversation is opened.
+    /// What is typed in the box and the files with it stay there.
     public func startNewConversation() {
         leaveTextRequest()
         openings += 1
@@ -723,7 +727,7 @@ public final class ChatStore {
         outsideSource = nil
         readOnlyTranscript = false
         composerError = nil
-        share([])
+        attachmentError = nil
     }
 
     // MARK: Attachments
@@ -853,6 +857,8 @@ public final class ChatStore {
     public func send(ahead words: String) async {
         draftAside = [composer, draftAside].filter { !$0.isEmpty }.joined(separator: "\n")
         composer = words
+        filesAside = attachments + filesAside
+        attachments = []
         await send()
     }
 
@@ -860,6 +866,8 @@ public final class ChatStore {
     private func takeOut(_ sent: String) {
         guard composer == sent else { return }
         (composer, draftAside) = (draftAside, "")
+        attachments += filesAside
+        filesAside = []
     }
 
     /// Sends the composer text (or `text` when given, as "Prep my day" does). While Heron replies, what is typed
@@ -909,7 +917,10 @@ public final class ChatStore {
             guard opening == openings else { return }
             leaveTextRequest()
             let start = try await client.sendMessage(sessionID: currentSessionID, message: body, title: sent.title, agent: agent, attachments: shared)
-            if prompt == nil { takeOut(draft) }
+            if prompt == nil {
+                clear(shared)
+                takeOut(draft)
+            }
             guard opening == openings else { return }
             remember(agent: agent, name: sent.agentName, ofRun: start.runID)
             currentSessionID = start.sessionID
@@ -917,7 +928,6 @@ public final class ChatStore {
             if hasTeamTranscript && isRunning { sentToTeam.append(Self.toTeam(body, shared)) }
             beginTurn(after: Self.shown(body, shared), sent: sent)
             isRunning = true
-            if prompt == nil { clear(shared) }
             release(hold)
             await loadSessions()
         } catch CoreError.sessionBusy {

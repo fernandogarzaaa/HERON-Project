@@ -103,7 +103,7 @@ final class TalkAndShareTests: XCTestCase {
 
     // MARK: Sharing
 
-    func testNewChatDoesNotInheritAnUnfinishedAttachment() async throws {
+    func testAFileThatIsStillBeingReadGoesWithTheDraftToANewChat() async throws {
         let preview = try await client()
         let chat = ChatStore(client: preview)
         chat.readAttachment = { [weak chat] file in
@@ -111,18 +111,19 @@ final class TalkAndShareTests: XCTestCase {
             return SharedItem(kind: .document, name: file.lastPathComponent, text: "Old draft")
         }
         await chat.attach([folder.appendingPathComponent("old.txt")])
-        XCTAssertTrue(chat.attachments.isEmpty)
+        XCTAssertEqual(chat.attachments.map(\.name), ["old.txt"])
         XCTAssertEqual(chat.readingAttachments, 0)
         chat.readAttachment = { [weak chat] _ in
             await chat?.startNewConversation()
             throw AttachmentError("Unavailable")
         }
         await chat.attach([folder.appendingPathComponent("missing.txt")])
-        XCTAssertNil(chat.attachmentError)
+        XCTAssertEqual(chat.attachmentError, "Unavailable")
         chat.readAttachment = { SharedItem(kind: .document, name: $0.lastPathComponent, text: "Current draft") }
         await chat.attach([folder.appendingPathComponent("here.txt")])
         await chat.send()
-        XCTAssertEqual(preview.lastAttachments.map(\.name), ["here.txt"])
+        XCTAssertEqual(preview.lastAttachments.map(\.name), ["old.txt", "here.txt"])
+        XCTAssertTrue(chat.attachments.isEmpty)
     }
 
     func testAttachmentSurvivesRefreshButNotChangingChatsAndBack() async throws {
