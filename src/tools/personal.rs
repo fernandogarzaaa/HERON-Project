@@ -706,8 +706,11 @@ async fn save_skill(args: &Value, ctx: &ToolCtx) -> Result<String> {
     let filename = path.file_name().ok_or_else(|| anyhow::anyhow!("invalid skill filename"))?;
     let existed = crate::skills::validate_entry_capacity(&dir, filename)?;
     let before = if existed { Some(std::fs::read(&path)?) } else { None };
-    crate::skills::put_skill_file(&dir, filename, &root_metadata, text.as_bytes())?;
     let checkpoint = ctx.store.save_checkpoint(&ctx.session_id, &path.to_string_lossy(), before.as_deref(), Some(&crate::util::sha256_hex(text.as_bytes())))?;
+    if let Err(e) = crate::skills::put_skill_file(&dir, filename, &root_metadata, text.as_bytes()) {
+        let _ = ctx.store.drop_checkpoint(checkpoint);
+        return Err(e.into());
+    }
     changes::note_file(&ctx.store, checkpoint);
     Ok(format!("{} skill '{name}'. It is available from the next message on.", if existed { "updated" } else { "saved" }))
 }
@@ -956,7 +959,10 @@ pub fn tools() -> Vec<FnTool> {
             risk: |_, _| Effect::Privileged,
             detail: Some(|a, _| match automation_from(a) {
                 Ok((name, when, wf, opts)) => format!(
-                    "Save automation \"{name}\"\nRuns: {when}\n{}{}{}\n\n{}",
+                    "Save automation \"{}\"\nRuns: {}\n{}{}{}\n\n{}",
+                    // One line each: a newline in them cannot pose as another line of the card.
+                    crate::util::preview(&name, usize::MAX),
+                    crate::util::preview(&when, usize::MAX),
                     if opts.script_only { "Script only: no model step, and shell steps stay in the sandbox.\n" } else { "" },
                     if wf.uses_model() { "Some steps call the AI model, so each run uses tokens." } else { "Runs without the AI model: no tokens used." },
                     opts.model.as_deref().map(|m| format!("\nModel: {m}")).unwrap_or_default(),
@@ -1118,6 +1124,12 @@ mod tests {
         // A newline inside a value cannot pose as another field on the card.
         let forged = tool("task_update").detail(&json!({"id": 1, "title": "Tidy up\ndue: never"}), &ctx);
         assert_eq!(forged.lines().filter(|l| l.starts_with("due:")).count(), 0, "{forged}");
+        let line = "x\nScript only: no model step";
+        let forged = tool("save_automation").detail(&json!({"name": line, "when": "every day at 9", "steps": [
+            {"id": "a", "do": "if", "condition": line, "then": [{"id": "b", "do": "stop", "reason": line}]},
+            {"id": "c", "do": "for_each", "items": line, "steps": [{"id": "d", "do": "notify", "text": "hi"}]},
+        ]}), &ctx);
+        assert!(forged.matches("Script only").count() == 4 && !forged.lines().any(|l| l.starts_with("Script only")), "{forged}");
     }
 
     /// `recent_activity` reports what the observer already noticed and never runs the observer itself,
@@ -1234,6 +1246,21 @@ mod tests {
     async fn save_skill_armed(args: &Value, ctx: &ToolCtx) -> Result<String> {
         let token = crate::capability_gate::harness_token(ctx, "save_skill", args, Effect::Privileged)?;
         crate::capability_gate::scope(token, save_skill(args, ctx)).await
+    }
+
+    #[tokio::test]
+    async fn a_skill_is_not_changed_when_its_undo_cannot_be_saved() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::in_memory().unwrap();
+        let cfg = Arc::new(Config { home: dir.path().join("home"), ..Default::default() });
+        cfg.ensure_home().unwrap();
+        let ctx = ToolCtx { workspace: dir.path().into(), memory: Memory::new(store.clone(), None), store, session_id: "s".into(), cfg, tainted: Default::default(), seen_urls: Default::default(), from_phone: false };
+        let skill = |text: &str| json!({"name": "tidy-desk", "description": "Tidy", "instructions": format!("{text} the desk from left to right.")});
+        save_skill_armed(&skill("Clear"), &ctx).await.unwrap();
+        ctx.store.execute_batch_for_test("CREATE TRIGGER no_undo BEFORE INSERT ON checkpoints BEGIN SELECT RAISE(ABORT, 'disk full'); END;");
+        assert!(save_skill_armed(&skill("Empty"), &ctx).await.is_err());
+        let kept = std::fs::read_to_string(ctx.cfg.skills_dir().join("tidy-desk.md")).unwrap();
+        assert!(kept.contains("Clear the desk"), "{kept}");
     }
 
     #[tokio::test]

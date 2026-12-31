@@ -502,7 +502,7 @@ impl Workflow {
                     StepKind::Ask { prompt } => out.push(format!("{n} Ask the AI model: {}", crate::util::preview(prompt, usize::MAX))),
                     StepKind::Agent { prompt } => out.push(format!("{n} Let Heron work on: {}", crate::util::preview(prompt, usize::MAX))),
                     StepKind::If { condition, then, otherwise } => {
-                        out.push(format!("{n} If {condition}:"));
+                        out.push(format!("{n} If {}:", crate::util::preview(condition, usize::MAX)));
                         lines(then, indent + 1, out);
                         if !otherwise.is_empty() {
                             out.push(format!("{pad}   Otherwise:"));
@@ -510,12 +510,12 @@ impl Workflow {
                         }
                     }
                     StepKind::ForEach { items, steps, max } => {
-                        out.push(format!("{n} For each of {items} (at most {}):", max.unwrap_or(DEFAULT_LOOP_MAX)));
+                        out.push(format!("{n} For each of {} (at most {}):", crate::util::preview(items, usize::MAX), max.unwrap_or(DEFAULT_LOOP_MAX)));
                         lines(steps, indent + 1, out);
                     }
                     StepKind::Set { value } => out.push(format!("{n} Work out {}", crate::util::preview(&value.to_string(), usize::MAX))),
                     StepKind::Notify { text, .. } => out.push(format!("{n} Tell you: {}", crate::util::preview(text, usize::MAX))),
-                    StepKind::Stop { reason } => out.push(format!("{n} Stop{}", if reason.is_empty() { String::new() } else { format!(" ({reason})") })),
+                    StepKind::Stop { reason } => out.push(format!("{n} Stop{}", if reason.is_empty() { String::new() } else { format!(" ({})", crate::util::preview(reason, usize::MAX)) })),
                 }
             }
         }
