@@ -3767,3 +3767,14 @@ for (const [what, routes, says] of [
     assert.doesNotMatch(get('pw-list').textContent, /Looking…/);
   });
 }
+
+test('the log says what was allowed without claiming that it worked', async () => {
+  const entry = decision => ({ ts: 1, tool: 'read_file', args: '{}', decision });
+  const { get, show } = await openApp({
+    'GET /audit': { intact: true, checked: 2, entries: [entry('allowed'), entry('denied-by-policy')] }, 'GET /changes?limit=100': { changes: [] }, 'GET /sessions?include_scheduled=true': [],
+  });
+  await show('activity');
+  const told = get('audit').querySelectorAll('tr').slice(-2).map(r => r.querySelectorAll('td').at(-1).textContent);
+  assert.deepEqual(told, ['Allowed', 'Blocked']);
+  assert.match(script, /<th>Decision<\/th>/);
+});
