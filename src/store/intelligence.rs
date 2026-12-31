@@ -15,6 +15,9 @@ CREATE TABLE IF NOT EXISTS trigger_receipts(trigger_id INTEGER NOT NULL REFERENC
     Ok(())
 }
 
+/// A message for the owner: its title, when it has one, and its text.
+type Notice = (Option<String>, String);
+
 impl Store {
     pub(crate) fn seal_intelligence<T: Serialize>(&self, value: &T) -> Result<String> {
         let plain = serde_json::to_string(value)?;
@@ -154,10 +157,24 @@ impl Store {
 
     #[cfg_attr(not(test), allow(dead_code))]
     pub(crate) fn save_execution_checkpoint(&self, id: &str, owner: &str, definition_hash: &str, state: &serde_json::Value, step: &Checkpoint) -> Result<()> {
-        self.save_execution_cursor(id, owner, definition_hash, state, Some(step))
+        self.save_execution_cursor(id, owner, definition_hash, state, Some(step), "Work plan")
     }
 
-    pub(crate) fn save_execution_cursor(&self, id: &str, owner: &str, definition_hash: &str, state: &serde_json::Value, step: Option<&Checkpoint>) -> Result<()> {
+    /// The notices this cursor has that the saved one had not.
+    fn new_notices(&self, tx: &rusqlite::Transaction, id: &str, state: &serde_json::Value) -> Result<Vec<Notice>> {
+        let mut notices: Vec<Notice> = serde_json::from_value(state["record"]["notices"].clone()).unwrap_or_default();
+        if notices.is_empty() {
+            return Ok(notices);
+        }
+        let saved: Option<String> = tx.query_row("SELECT checkpoint FROM executions WHERE id=?", [id], |r| r.get(0))?;
+        let saved = saved.map(|raw| self.open_intelligence::<serde_json::Value>(&raw)).transpose()?;
+        let told = saved.and_then(|s| s["record"]["notices"].as_array().map(Vec::len)).unwrap_or(0);
+        Ok(notices.split_off(told.min(notices.len())))
+    }
+
+    /// Save how far a run has come. What it told the owner since the last time goes into the inbox in
+    /// the same transaction, so a finished notify step always has its message there, and only once.
+    pub(crate) fn save_execution_cursor(&self, id: &str, owner: &str, definition_hash: &str, state: &serde_json::Value, step: Option<&Checkpoint>, untitled: &str) -> Result<()> {
         if serde_json::to_vec(state)?.len() > 1024 * 1024 { bail!("execution checkpoint exceeds 1 MiB"); }
         let mut db = self.db();
         let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
@@ -172,6 +189,9 @@ impl Store {
             if execution.phase != ExecutionPhase::Cancelled || !finishing_started { bail!("execution no longer running"); }
         }
         if execution.definition_hash != definition_hash { bail!("execution definition changed"); }
+        for (title, body) in self.new_notices(&tx, id, state)? {
+            super::inbox::insert(&tx, title.as_deref().unwrap_or(untitled), &body)?;
+        }
         tx.execute("UPDATE executions SET checkpoint=? WHERE id=?", params![self.seal_intelligence(state)?,id])?;
         if let Some(step) = step {
         tx.execute("INSERT INTO execution_steps(execution_id,address,payload) VALUES (?,?,?) ON CONFLICT(execution_id,address) DO UPDATE SET payload=excluded.payload", params![id,step.address,self.seal_intelligence(step)?])?;
@@ -484,7 +504,7 @@ pub(crate) fn phase_name(phase: ExecutionPhase) -> String {
 pub fn all_satisfied(criteria: &[Criterion], checks: &[CheckResult]) -> bool {
     use crate::intelligence::{Check, CheckOutcome};
     criteria.iter().all(|c| {
-        checks.iter().any(|r| {
+        !c.check.is_blank() && checks.iter().any(|r| {
             r.criterion_id == c.id
                 && match c.check {
                     Check::OwnerConfirmation => r.outcome == CheckOutcome::OwnerConfirmed,

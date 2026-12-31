@@ -23,7 +23,11 @@ use std::sync::Arc;
 
 /// Saves each cursor to the execution store under the owning process.
 struct StoreSink<'a> {
-    store: &'a Store,
+    app: &'a App,
+    /// The title of a notice that has none of its own.
+    untitled: String,
+    /// How many of the cursor's notices were told before.
+    told: std::sync::atomic::AtomicUsize,
     id: &'a str,
     owner: &'a str,
     hash: &'a str,
@@ -31,7 +35,14 @@ struct StoreSink<'a> {
 
 impl CheckpointSink for StoreSink<'_> {
     fn save(&self, cursor: &Cursor, step: Option<&super::Checkpoint>) -> Result<()> {
-        self.store.save_execution_cursor(self.id, self.owner, self.hash, &serde_json::to_value(cursor)?, step)
+        self.app.store.save_execution_cursor(self.id, self.owner, self.hash, &serde_json::to_value(cursor)?, step, &self.untitled)?;
+        // They are in the inbox now. This only points the owner to them.
+        let notices = &cursor.record().notices;
+        let told = self.told.swap(notices.len(), std::sync::atomic::Ordering::SeqCst);
+        for (title, text) in notices.iter().skip(told) {
+            self.app.notify_other(&self.app.cfg(), title.as_deref().unwrap_or(&self.untitled), text);
+        }
+        Ok(())
     }
 }
 
@@ -209,7 +220,9 @@ async fn run_claimed(app: &App, id: &str, attended: bool, owner: &str, execution
     session.seen_urls.note(&serde_json::to_string(&execution.workflow)?);
     ctx.seen_urls = session.seen_urls.clone();
     let host = ExecutionHost { app, agent: &agent, ctx: ctx.clone(), session: tokio::sync::Mutex::new(session), attended };
-    let sink = StoreSink { store: &app.store, id, owner, hash: &execution.definition_hash };
+    let untitled = app.store.task_title(execution.task_id).map(|title| format!("Work plan: {}", crate::util::preview(&title, 80))).unwrap_or_else(|| "Work plan".into());
+    let told = std::sync::atomic::AtomicUsize::new(cursor.record().notices.len());
+    let sink = StoreSink { app, untitled, told, id, owner, hash: &execution.definition_hash };
     let outcome = tokio::select! {
         outcome = crate::workflow::resume(&host, cursor, &sink) => outcome,
         // Dropping the step's future stops it; whether its effect landed is no longer known.
@@ -319,6 +332,9 @@ pub fn validate_criteria(workflow: &Workflow, criteria: &[Criterion]) -> Result<
     for c in criteria {
         if c.id.trim().is_empty() || !ids.insert(c.id.clone()) {
             bail!("each criterion needs its own id");
+        }
+        if c.check.is_blank() {
+            bail!("criterion \"{}\" has nothing to look for. Write what the result must say.", c.id);
         }
         match &c.check {
             Check::OutputContains { step, .. } | Check::OutputEquals { step, .. } if !steps.contains(step) => bail!("criterion \"{}\" checks a step the plan does not have: {step}", c.id),
@@ -615,6 +631,101 @@ mod tests {
         for job in [&all, &reports, &blank, &invalid] {
             assert_eq!(run_trigger(&app, job).await, 0);
         }
+    }
+
+    #[tokio::test]
+    async fn file_events_past_a_full_page_or_in_the_second_already_seen_still_arrive() {
+        let (_dir, app) = app_with(Arc::new(crate::llm::ScriptedLlm::new(vec![]))).await;
+        let job = trigger(&app, "file", "book/*.md");
+        assert_eq!(run_trigger(&app, &job).await, 0);
+        let now = crate::util::now_ts();
+        assert!(app.store.observe("file", "book/first.md", now + 1));
+        for i in 0..600 {
+            assert!(app.store.observe("file", &format!("other/{i}"), now + 2));
+        }
+        app.store.execute_batch_for_test("ALTER TABLE observations RENAME TO observations_away");
+        assert_eq!(run_trigger(&app, &job).await, 0);
+        app.store.execute_batch_for_test("ALTER TABLE observations_away RENAME TO observations");
+        assert_eq!(run_trigger(&app, &job).await + run_trigger(&app, &job).await, 1);
+        assert!(app.store.observe("file", "book/second.md", now + 2));
+        assert_eq!(run_trigger(&app, &job).await, 1);
+        assert_eq!(run_trigger(&app, &job).await, 0);
+    }
+
+    #[tokio::test]
+    async fn a_source_that_cannot_be_read_holds_the_cursor_for_all_of_them() {
+        let (_dir, app) = app_with(Arc::new(crate::llm::ScriptedLlm::new(vec![]))).await;
+        let job = trigger(&app, "email", "invoice");
+        assert_eq!(run_trigger(&app, &job).await, 0);
+        let now = crate::util::now_ts();
+        app.store.upsert_knowledge("google_email:abc", "a", "invoice one", "", now).unwrap();
+        app.store.upsert_knowledge("microsoft_email:xyz", "b", "invoice two", "", now).unwrap();
+        // One account's rows cannot be read this time.
+        app.store.execute_batch_for_test("UPDATE knowledge SET ts='unreadable' WHERE source='google_email:abc'");
+        run_trigger(&app, &job).await;
+        app.store.execute_batch_for_test("UPDATE knowledge SET ts=1 WHERE source='google_email:abc'");
+        run_trigger(&app, &job).await;
+        run_trigger(&app, &job).await;
+        assert_eq!(app.store.trigger_receipt_count(job.id).unwrap(), 2);
+    }
+
+    async fn run_plan(app: &App, workflow: Value, criteria: Vec<Criterion>) -> ExecutionDetail {
+        let task = app.store.add_task("Tickets", "", 1, None).unwrap();
+        let execution = app.store.create_execution(task, None, Workflow::parse(&workflow).unwrap(), json!({}), criteria).unwrap();
+        claim(app, &execution.id).unwrap();
+        let _ = drive(app, &execution.id, true).await;
+        app.store.execution_detail(&execution.id).unwrap().unwrap()
+    }
+
+    #[tokio::test]
+    async fn a_plan_that_notifies_leaves_each_notice_in_the_inbox_once() {
+        let (_dir, app) = app_with(Arc::new(crate::llm::ScriptedLlm::new(vec![]))).await;
+        let told = || app.store.inbox(false, 50).unwrap().into_iter().map(|m| (m.title, m.body)).collect::<Vec<_>>();
+        let sold_out = criterion("told", Check::OutputContains { step: "tell".into(), text: "sold out".into() });
+        let plan = json!([{"id": "tell", "do": "notify", "title": "Tickets", "text": "Still sold out."}, {"id": "again", "do": "notify", "text": "No title."}, {"id": "after", "do": "set", "value": 1}]);
+        let done = run_plan(&app, plan.clone(), vec![sold_out.clone()]).await;
+        assert_eq!(done.execution.phase, ExecutionPhase::Verified);
+        assert_eq!(told(), [("Work plan: Tickets".to_string(), "No title.".to_string()), ("Tickets".to_string(), "Still sold out.".to_string())]);
+
+        // A notice that could not be kept is not a finished step, and is told once the run goes on.
+        app.store.mark_inbox_read().unwrap();
+        app.store.execute_batch_for_test("ALTER TABLE inbox RENAME TO inbox_away");
+        let failed = run_plan(&app, plan, vec![sold_out]).await;
+        app.store.execute_batch_for_test("ALTER TABLE inbox_away RENAME TO inbox");
+        assert_eq!(failed.execution.phase, ExecutionPhase::Failed, "{:?}", failed.steps);
+        assert_eq!(told().len(), 2);
+        retry_pending(&app, &failed.execution.id, &failed.steps[0].address, true).unwrap();
+        claim(&app, &failed.execution.id).unwrap();
+        assert_eq!(drive(&app, &failed.execution.id, true).await.unwrap(), ExecutionPhase::Verified);
+        assert_eq!(told().len(), 4);
+    }
+
+    #[tokio::test]
+    async fn a_plan_that_stops_early_says_why() {
+        let (_dir, app) = app_with(Arc::new(crate::llm::ScriptedLlm::new(vec![]))).await;
+        let done = run_plan(&app, json!([{"id": "none", "do": "stop", "reason": "No records matched."}, {"id": "rest", "do": "set", "value": 1}]), vec![]).await;
+        assert_eq!(done.execution.phase, ExecutionPhase::Completed);
+        assert_eq!(done.steps.iter().map(|s| s.output.as_str()).collect::<Vec<_>>(), ["Stopped early: No records matched."]);
+    }
+
+    #[tokio::test]
+    async fn a_blank_check_proves_nothing() {
+        let plan = json!([{"id": "status", "do": "set", "value": "unfinished"}]);
+        let w = Workflow::parse(&plan).unwrap();
+        let (_dir, app) = app_with(Arc::new(crate::llm::ScriptedLlm::new(vec![]))).await;
+        for blank in ["", "  \n\t"] {
+            let check = criterion("sent", Check::OutputContains { step: "status".into(), text: blank.into() });
+            assert!(validate_criteria(&w, std::slice::from_ref(&check)).is_err(), "{blank:?}");
+            // One that was saved before.
+            let done = run_plan(&app, plan.clone(), vec![check.clone()]).await;
+            assert_eq!(done.execution.phase, ExecutionPhase::NeedsAttention, "{blank:?}");
+            assert_eq!(done.checks[0].outcome, CheckOutcome::Unverified);
+            assert_eq!(verdict(&[check], &[result("sent", CheckOutcome::Passed)]), ExecutionPhase::NeedsAttention);
+            assert!(validate_criteria(&w, &[criterion("sent", Check::OutputEquals { step: "status".into(), value: json!(blank) })]).is_err());
+        }
+        let real = criterion("sent", Check::OutputContains { step: "status".into(), text: "finished".into() });
+        assert!(validate_criteria(&w, std::slice::from_ref(&real)).is_ok());
+        assert_eq!(run_plan(&app, plan, vec![real]).await.execution.phase, ExecutionPhase::Verified);
     }
 
     #[tokio::test]

@@ -784,6 +784,7 @@ impl Run<'_> {
                 );
             }
             self.current = Some((address.clone(), step.id.clone(), false));
+            let mut notice = None;
             let started = std::time::Instant::now();
             let external = matches!(
                 step.kind,
@@ -968,13 +969,21 @@ impl Run<'_> {
                     };
                     self.log(&step.id, "notify", "ok", &body, started);
                     self.set_out(&step.id, json!(body.clone()));
-                    self.record.notices.push((title, body));
+                    notice = Some((title, body));
                 }
                 StepKind::Stop { reason } => {
                     self.log(&step.id, "stop", "ok", reason, started);
                     self.record.status = "stopped".into();
                     self.frames.clear();
-                    self.checkpoint(None)?;
+                    let why = if reason.trim().is_empty() { "Stopped early.".into() } else { format!("Stopped early: {reason}") };
+                    self.checkpoint(Some(&crate::intelligence::Checkpoint {
+                        address,
+                        step_id: step.id.clone(),
+                        phase: crate::intelligence::StepPhase::Succeeded,
+                        output: crate::util::preview(&why, 400),
+                        evidence_ref: None,
+                        updated_at: chrono::Utc::now().timestamp(),
+                    }))?;
                     return Ok(Flow::Stop);
                 }
             }
@@ -983,15 +992,27 @@ impl Run<'_> {
                 bail!("step output exceeds 64 KiB");
             }
             self.pending = None;
-            self.current = None;
-            self.checkpoint(Some(&crate::intelligence::Checkpoint {
+            let current = self.current.take();
+            let tells = notice.is_some();
+            self.record.notices.extend(notice);
+            let saved = self.checkpoint(Some(&crate::intelligence::Checkpoint {
                 address,
                 step_id: step.id.clone(),
                 phase: crate::intelligence::StepPhase::Succeeded,
                 output: crate::util::preview(&as_text(&output), 400),
                 evidence_ref: None,
                 updated_at: chrono::Utc::now().timestamp(),
-            }))?;
+            }));
+            if tells && saved.is_err() {
+                // The message is kept with the step or not at all, so this step did not happen.
+                self.record.notices.pop();
+                self.current = current;
+                if let (Some(logged), Err(e)) = (self.record.steps.last_mut(), &saved) {
+                    logged.status = "failed".into();
+                    logged.output = crate::util::preview(&format!("The message could not be saved: {e:#}"), 400);
+                }
+            }
+            saved?;
         }
         Ok(Flow::Continue)
     }

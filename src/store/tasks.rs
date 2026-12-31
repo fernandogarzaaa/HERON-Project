@@ -92,6 +92,11 @@ impl Store {
     }
 
 
+    pub fn task_title(&self, id: i64) -> Option<String> {
+        self.read().query_row("SELECT title FROM tasks WHERE id=?", [id], |r| r.get(0)).optional().ok().flatten()
+    }
+
+
     /// Say whether a task's words may come from outside content. The owner's own edit ends that.
     pub fn set_task_outside(&self, id: i64, outside: bool) -> Result<()> {
         Self::mark_task(&self.db(), id, outside)
