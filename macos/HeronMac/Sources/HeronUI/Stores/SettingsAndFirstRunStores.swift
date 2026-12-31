@@ -221,6 +221,10 @@ public final class SettingsStore {
     public private(set) var axiomError: String?
     /// Why the spending limits could not be saved, shown beside their button in Settings › Usage.
     public private(set) var spendingError: String?
+    /// Paid requests the owner still has to look up on the provider's bill.
+    public private(set) var unconfirmedCosts: [UnconfirmedCost] = []
+    public private(set) var unconfirmedCostError: String?
+    public private(set) var isSettlingCost = false
     /// Whether the Rust toolchain a sandboxed command reaches is still the one the owner trusted (`GET /api/toolchain`).
     public private(set) var toolchain: ToolchainStatus?
     /// Why the toolchain could not be read or trusted, in the core's words, shown inline in Settings › Permissions › Sandbox.
@@ -562,6 +566,29 @@ public final class SettingsStore {
     /// Its own request, like the "never" list: a core without the route still lets the rest of Settings load.
     public func loadToolchain() async {
         do { toolchain = try await client.toolchain(); toolchainError = nil } catch { toolchainError = describe(error) }
+    }
+
+    func loadUnconfirmedCosts() async {
+        do {
+            unconfirmedCosts = try await client.unconfirmedCosts()
+            unconfirmedCostError = nil
+        } catch CoreError.notFound {
+            // An older core doesn't keep this list.
+            unconfirmedCosts = []
+        } catch {
+            unconfirmedCostError = describe(error)
+        }
+    }
+
+    func settle(_ cost: UnconfirmedCost, charged: Bool) async {
+        guard !isSettlingCost, unconfirmedCosts.contains(cost) else { return }
+        isSettlingCost = true
+        defer { isSettlingCost = false }
+        var problem: String?
+        do { try await client.settle(cost, charged: charged) } catch { problem = describe(error) }
+        await loadUnconfirmedCosts()
+        if let problem { unconfirmedCostError = problem }
+        if let fresh = try? await client.usage() { usage = fresh }
     }
 
     /// "Trust the Rust toolchain as it is now". Sends the `since` the screen showed. If the core refuses because the toolchain

@@ -382,7 +382,10 @@ public final class PreviewCoreClient: CoreClientProtocol, @unchecked Sendable {
     }
 
     public func paidText(_ request: PaidTextRequest) async throws -> Data {
-        guard let hook = lock.withLock({ paidTextHook }) else { throw CoreError.failed("Paid text is off in previews.") }
+        guard let hook = lock.withLock({ paidTextHook }) else {
+            if request == .unconfirmedCosts { return Data(#"{"requests":[]}"#.utf8) }
+            throw CoreError.failed("Paid text is off in previews.")
+        }
         return try await hook(request)
     }
 
@@ -1471,13 +1474,13 @@ public final class PreviewCoreClient: CoreClientProtocol, @unchecked Sendable {
     public func installStatus(providerID: String, from: Int) async throws -> InstallJobStatus {
         try with { d in
             installCalls.append("status:\(providerID):\(from)")
-            guard let job = installJob, job.providerID == providerID else { throw CoreError.notFound }
-            let lines = installOutput
-            let done = !job.holds || job.cancelled
             if let failure = installStatusFailures, failure.left > 0 {
                 installStatusFailures = (failure.left - 1, failure.error)
                 throw failure.error
             }
+            guard let job = installJob, job.providerID == providerID else { throw CoreError.notFound }
+            let lines = installOutput
+            let done = !job.holds || job.cancelled
             return InstallJobStatus(lines: Array(lines.dropFirst(min(from, lines.count))), next: lines.count, done: done,
                                     exitCode: done ? (job.cancelled ? nil : 0) : nil, error: job.cancelled ? "Cancelled." : nil,
                                     installed: done && !job.cancelled ? true : nil)

@@ -804,6 +804,25 @@ final class CoreClientTests: XCTestCase {
         XCTAssertEqual(spending.bots.map(\.monthEstimate), ["$0.00", "Cost unknown"])
     }
 
+    func testWhetherARequestWasChargedIsSentAsTheOwnerSaidIt() async throws {
+        let listed = #"{"requests":[{"id":7,"provider":"api.openai.com","model":"voice","estimate_usd":0.03,"at":1700000000}]}"#
+        let client = makeClient { request in .init(200, json: request.path == "/api/spend/unconfirmed" ? listed : #"{"saved":true}"#) }
+        let costs = try await client.unconfirmedCosts()
+        let cost = try XCTUnwrap(costs.first)
+        XCTAssertEqual(cost.estimateUsd, 0.03)
+        try await client.settle(cost, charged: false)
+        var seen = try XCTUnwrap(StubProtocol.seen.last)
+        XCTAssertEqual(seen.path, "/api/spend/unconfirmed/7")
+        XCTAssertEqual(try body(seen) as NSDictionary, ["at": 1_700_000_000, "charged": false])
+        let id = String(repeating: "ab", count: 32)
+        try await client.discardReview(id, charged: true)
+        seen = try XCTUnwrap(StubProtocol.seen.last)
+        XCTAssertEqual(seen.path, "/api/document-reviews/\(id)/discard")
+        XCTAssertEqual(try body(seen) as NSDictionary, ["charged": true])
+        try await client.discardReview("../spend", charged: true)
+        XCTAssertEqual(StubProtocol.seen.last?.path, "/api/document-reviews/invalid/discard")
+    }
+
     func testSpendingLimitsAreSentWithNullForNoLimitAndReadBack() async throws {
         let report = #"{"budget":{"month":{"used":5}},"models":[],"spending":{"today":0.5,"month":2.25,"day_limit":null,"month_limit":20.0,"bots":[{"id":"heron","name":"Heron","month":2.25,"limit":5.0},{"id":"a","name":"Ada","month":0.0,"limit":null}],"unpriced":["mine"],"unpriced_calls":3,"own_prices":[{"model":"other","input":1.0,"output":2.0}],"prices_read":"2026-12-24"}}"#
         let client = makeClient { _ in .init(200, json: report) }
