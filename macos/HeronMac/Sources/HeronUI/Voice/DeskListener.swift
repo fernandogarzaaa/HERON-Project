@@ -213,17 +213,18 @@ public struct CoreAudioProcessList: AudioProcessListing {
     }
 
     func microphoneIsExclusive(to ownPID: Int32) -> Bool {
-        Self.microphoneIsExclusive(to: ownPID, objects: processObjects(),
+        Self.microphoneIsExclusive(to: ownPID, objects: processObjects,
                                    input: { number($0, kAudioProcessPropertyIsRunningInput) },
                                    pid: { number($0, kAudioProcessPropertyPID) })
     }
 
-    static func microphoneIsExclusive(to ownPID: Int32, objects: [AudioObjectID]?,
+    static func microphoneIsExclusive(to ownPID: Int32, objects: () -> [AudioObjectID]?,
                                       input: (AudioObjectID) -> UInt32?, pid: (AudioObjectID) -> Int32?) -> Bool {
-        guard let objects else { return false }
-        return objects.allSatisfy { object in
-            guard let running = input(object) else { return false }
-            return running == 0 || pid(object) == ownPID
+        guard let listed = objects() else { return false }
+        return listed.allSatisfy { object in
+            if let running = input(object) { return running == 0 || pid(object) == ownPID }
+            // An app that just quit can't be read, and is no longer in the list.
+            return objects()?.contains(object) == false
         }
     }
 
@@ -239,7 +240,8 @@ public struct CoreAudioProcessList: AudioProcessListing {
         var objects = [AudioObjectID](repeating: 0, count: Int(size) / MemoryLayout<AudioObjectID>.size)
         guard !objects.isEmpty else { return [] }
         guard AudioObjectGetPropertyData(system, &property, 0, nil, &size, &objects) == noErr else { return nil }
-        return objects
+        // The list may have become shorter since its size was read.
+        return Array(objects.prefix(Int(size) / MemoryLayout<AudioObjectID>.size))
     }
 
     private func number<T: FixedWidthInteger>(_ object: AudioObjectID, _ selector: AudioObjectPropertySelector) -> T? {

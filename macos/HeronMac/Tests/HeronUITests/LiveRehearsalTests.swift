@@ -280,7 +280,7 @@ final class LiveRehearsalTests: XCTestCase {
 
     func testOtherAudioInputsAndUnknownDeviceStateFailClosed() {
         func exclusive(_ objects: [UInt32]?, otherInput: UInt32? = 1, otherPID: Int32? = 2) -> Bool {
-            CoreAudioProcessList.microphoneIsExclusive(to: 1, objects: objects,
+            CoreAudioProcessList.microphoneIsExclusive(to: 1, objects: { objects },
                                                         input: { $0 == 10 ? 1 : otherInput },
                                                         pid: { $0 == 10 ? 1 : otherPID })
         }
@@ -291,6 +291,17 @@ final class LiveRehearsalTests: XCTestCase {
         XCTAssertFalse(exclusive([10, 20], otherPID: nil))
         XCTAssertFalse(exclusive([10, 20], otherInput: nil))
         XCTAssertFalse(exclusive(nil))
+    }
+
+    func testAnAppThatQuitsDuringTheCheckIsNotTakenForTheMicrophone() {
+        func exclusive(then later: [UInt32]?) -> Bool {
+            var lists: [[UInt32]?] = [[10, 20], later]
+            return CoreAudioProcessList.microphoneIsExclusive(to: 1, objects: { lists.removeFirst() },
+                                                              input: { $0 == 10 ? 1 : nil }, pid: { $0 == 10 ? 1 : nil })
+        }
+        XCTAssertTrue(exclusive(then: [10]))
+        XCTAssertFalse(exclusive(then: [10, 20]))
+        XCTAssertFalse(exclusive(then: nil))
     }
 
     func testPCMInterruptionCutsTheSpeakerTailAndKeepsMicrophoneSamples() throws {
