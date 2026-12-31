@@ -606,6 +606,9 @@ fn clear_old_work(home: &Path) {
     }
 }
 
+/// The most parts that a name in a backup has.
+const DEEPEST: usize = 16;
+
 /// The plain files under `home/folder`, by the name they have in a backup. Links are left out.
 fn files_in(home: &Path, folder: &str) -> Result<Vec<(String, PathBuf)>> {
     let mut found = vec![];
@@ -621,6 +624,9 @@ fn files_in(home: &Path, folder: &str) -> Result<Vec<(String, PathBuf)>> {
             if kind.is_dir() {
                 todo.push((name, path));
             } else if kind.is_file() {
+                if Path::new(&name).components().count() > DEEPEST {
+                    bail!("A backup can't hold {} because it is more than {DEEPEST} folders deep. Move it out of Heron's folder, then try again.", crate::util::preview(&name, 200));
+                }
                 if path.to_str().is_none() || place(&name).is_err() {
                     bail!("A backup can't hold {} in Heron's folder because of its name. Rename it or move it out of there, then try again.", crate::util::preview(&name, 200));
                 }
@@ -636,7 +642,7 @@ fn files_in(home: &Path, folder: &str) -> Result<Vec<(String, PathBuf)>> {
 /// outside.
 fn place(name: &str) -> Result<PathBuf> {
     let path = Path::new(name);
-    let plain = !name.contains(['\\', ':']) && !name.contains(char::is_control) && path.components().all(|c| matches!(c, Component::Normal(_))) && path.components().count() <= 16;
+    let plain = !name.contains(['\\', ':']) && !name.contains(char::is_control) && path.components().all(|c| matches!(c, Component::Normal(_))) && path.components().count() <= DEEPEST;
     let known = FILES.contains(&name) || FOLDERS.iter().any(|f| name.strip_prefix(f).is_some_and(|rest| rest.starts_with('/') && rest.len() > 1));
     if !plain || !known {
         bail!("This backup holds a file that Heron does not put in one ({}).", crate::util::preview(name, 80));

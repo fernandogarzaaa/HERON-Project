@@ -1719,6 +1719,8 @@ pub(super) mod tests {
         assert!(refused > 30, "{refused}");
         assert_eq!(mac.st.app.cfg().agent.name, before.agent.name);
         assert_eq!(phone.send("GET", "/computer-settings", Value::Null).await.status(), 200);
+        let told = phone.send("POST", "/chat", json!({"message": "Hello"})).await.status();
+        assert_eq!(told, 200, "a phone that may only look can still talk");
         mac.st.app.store.set_channel_ceiling(crate::permissions::PHONE_CALL, "ask").unwrap();
         assert_ne!(phone.send("POST", "/computer-settings", json!({})).await.status(), StatusCode::FORBIDDEN);
     }

@@ -243,6 +243,16 @@ async fn google_name_search_supports_docs_discards_expired_cursors_and_clears_re
 }
 
 #[tokio::test]
+async fn a_search_that_is_refused_ends_the_session_unless_it_was_only_too_often() {
+    let (h, fake) = oauth_harness().await;
+    let session = ready(&h, &fake, Provider::Google).await;
+    for (revision, reason, told) in [(1, "userRateLimitExceeded", "throttled"), (2, "accessNotConfigured", "permission"), (3, "forbidden", "expired")] {
+        fake.api_status("access-file-only", DRIVE, 403, json!({"error":{"code":403,"errors":[{"reason":reason}]}}));
+        assert_eq!(h.json("POST", API, search(&session, revision)).await, failed(told), "{reason}");
+    }
+}
+
+#[tokio::test]
 async fn google_shared_drive_pages_and_originals_keep_resource_keys_out_of_the_client() {
     let (h, fake) = oauth_harness().await;
     let session = ready(&h, &fake, Provider::Google).await;

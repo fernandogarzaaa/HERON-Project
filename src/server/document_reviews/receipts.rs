@@ -79,8 +79,13 @@ pub(super) fn withdraw(store: &Store, id: &str) -> Result<()> {
 }
 
 /// The owner is done with a review that has no answer, and says whether the provider charged for it.
+/// One the provider still works on will be charged, so its estimate can't be taken back.
 pub(super) fn discard(store: &Store, id: &str, charged: bool, now: i64) -> Result<()> {
-    remove(store, id, |job| !matches!(job.state, State::Done { .. }) && now - job.created >= paid_text::STILL_OPEN, charged)
+    remove(store, id, |job| now - job.created >= paid_text::STILL_OPEN && match job.state {
+        State::NoReceipt | State::Stopped => true,
+        State::Waiting { .. } => charged,
+        State::Done { .. } => false,
+    }, charged)
 }
 
 fn remove(store: &Store, id: &str, fits: impl Fn(&Job) -> bool, charged: bool) -> Result<()> {
@@ -89,7 +94,7 @@ fn remove(store: &Store, id: &str, fits: impl Fn(&Job) -> bool, charged: bool) -
         let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let raw: String = tx.query_row("SELECT v FROM kv WHERE k=?", [&key], |row| row.get(0))?;
         let job = receipt(store, &key, &raw)?;
-        ensure!(fits(&job), "Only a review without an answer can be removed, a quarter of an hour after it was sent.");
+        ensure!(fits(&job), "Only a review without an answer can be removed, a quarter of an hour after it was sent. One that the provider has started will be charged.");
         if let Some(held) = &job.held {
             held.resolve(&tx, charged)?;
         }

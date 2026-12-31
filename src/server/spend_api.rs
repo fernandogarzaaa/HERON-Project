@@ -96,7 +96,7 @@ async fn confirm(State(st): S, Path(id): Path<i64>, peer: Option<Extension<Conne
     }
     store.with_conn(|db| {
         let tx = db.transaction()?;
-        super::paid_text::resolve(&tx, id, Some(b.at), b.charged)?;
+        super::paid_text::resolve(&tx, id, Some(b.at), None, b.charged)?;
         Ok(tx.commit()?)
     })?;
     store.audit("spend", "spend.confirm", &id.to_string(), "user-local", if b.charged { "charged" } else { "not charged" });

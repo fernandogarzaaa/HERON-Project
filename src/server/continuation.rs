@@ -209,7 +209,7 @@ async fn confirm(State(st): S, peer: Peer, headers: HeaderMap, Json(input): Json
         let _held = held;
         let done = complete(&st, id.clone(), offer, key).await;
         if done.is_err() && fresh && st.app.store.load_messages(&id).is_ok_and(|m| m.is_empty()) {
-            st.app.store.delete_session(&id)?;
+            let _ = st.app.store.delete_session(&id);
         }
         done
     }).await.map_err(|_| bad("The request was interrupted. Check the answer and Usage. Heron will not retry."))??;
@@ -247,7 +247,7 @@ async fn complete(st: &ServerState, id: String, offer: Offer, key: String) -> Re
     let paused = response["stop_reason"] != "end_turn";
     let current = st.app.cfg();
     let as_asked = account(&current).is_ok_and(|now| now == key)
-        && context(store, &current, Some(&id), &messages)? == context(store, &cfg, Some(&id), &messages)?
+        && context(store, &current, Some(&id), &messages).is_ok_and(|now| context(store, &cfg, Some(&id), &messages).is_ok_and(|then| now == then))
         && history(store, Some(&id)).is_ok_and(|now| now == messages);
     let available = next.filter(|_| as_asked).and_then(|request| Offer::new(store, &current, Some(id.clone()), &messages, None, request).ok())
         .map(|offer| keep(st, offer)).is_some();

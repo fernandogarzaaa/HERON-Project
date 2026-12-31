@@ -455,6 +455,14 @@ fn the_owner_can_end_an_unconfirmed_review_either_way() {
     let (store, cfg, doc) = setup();
     let plan = &options(&store, &cfg, &doc).unwrap()[0].quote;
     let (job, _) = claim(&store, &cfg, "fixture", &doc, Window::Standard, plan).unwrap();
+    save(&store, job, &response("queued")).unwrap();
+    let later = now_ts() + paid_text::STILL_OPEN;
+    assert!(receipts::discard(&store, &doc.id(), false, later).is_err(), "the provider still works on it and will charge");
+    receipts::discard(&store, &doc.id(), true, later).unwrap();
+    assert_eq!(store.spent("", None).unwrap(), plan.hold_usd());
+    let (store, cfg, doc) = setup();
+    let plan = &options(&store, &cfg, &doc).unwrap()[0].quote;
+    let (job, _) = claim(&store, &cfg, "fixture", &doc, Window::Standard, plan).unwrap();
     save(&store, job, &response("completed")).unwrap();
     assert!(receipts::discard(&store, &doc.id(), false, now_ts() + paid_text::STILL_OPEN).is_err(), "an answer stays");
 }

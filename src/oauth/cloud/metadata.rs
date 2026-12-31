@@ -233,19 +233,18 @@ async fn bounded_get(http: &ProviderHttp, token: &str, url: &Url) -> Result<(u16
 }
 
 /// A 403 can mean that the permission is gone, that Heron asked too often, or only that this one item
-/// is closed to the owner. Only the first ends the session.
+/// is closed to the owner. Only the first ends the session. A search has no item, so there it is the first
+/// unless the answer says otherwise.
 fn refused(data: &Value, item: bool) -> Failure {
     let error = &data["error"];
     let reasons = [&error["errors"][0]["reason"], &error["details"][0]["reason"], &error["status"], &error["code"]];
     let says = |names: &[&str]| reasons.iter().any(|r| r.as_str().is_some_and(|r| names.iter().any(|n| r.eq_ignore_ascii_case(n))));
     if says(&["rateLimitExceeded", "userRateLimitExceeded", "dailyLimitExceeded", "sharingRateLimitExceeded", "RATE_LIMIT_EXCEEDED", "activityLimitReached"]) {
         Failure::Throttled
-    } else if says(&["insufficientPermissions", "insufficientScopes", "ACCESS_TOKEN_SCOPE_INSUFFICIENT", "authError", "InvalidAuthenticationToken"]) {
+    } else if says(&["insufficientPermissions", "insufficientScopes", "ACCESS_TOKEN_SCOPE_INSUFFICIENT", "authError", "InvalidAuthenticationToken"]) || !item {
         Failure::Permission
-    } else if item {
-        Failure::Unavailable
     } else {
-        Failure::Provider
+        Failure::Unavailable
     }
 }
 

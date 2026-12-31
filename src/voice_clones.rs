@@ -113,10 +113,13 @@ pub fn remove(store: &Store, home: &Path, id: &str) -> Result<bool> {
                 }
             }
             crate::qwen::forget(&clip).context("The recording could not be deleted")?;
-            crate::pocket::forget();
         }
         Ok(serde_json::to_string(&all)?)
     })?;
+    if found {
+        // Afterwards: it waits for a voice that is being loaded, and nothing else may be saved until the list is.
+        crate::pocket::forget();
+    }
     Ok(found)
 }
 

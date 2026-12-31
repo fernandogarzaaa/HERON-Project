@@ -76,7 +76,8 @@ pub fn save(store: &Store, title: &str, transcript: &str) -> Result<Meeting> {
     }
     if order.len() == KEEP {
         if let Some(oldest) = order.last().and_then(|id| get(store, id).ok().flatten()) {
-            let _ = store.add_inbox("Your list of meetings is full", &format!("Heron keeps your newest {KEEP} meetings. The next one you save replaces \"{}\", with its transcript and notes. Copy it first if you still need it.", oldest.title));
+            // Once, not at every meeting from here on.
+            let _ = store.add_inbox_once("meetings:full", "Your list of meetings is full", &format!("Heron keeps your newest {KEEP} meetings. Each one you save from now on replaces the oldest, with its transcript and notes. The next to go is \"{}\". Copy what you still need.", oldest.title));
         }
     }
     Ok(meeting)
@@ -218,9 +219,10 @@ mod tests {
         }
         assert!(get(&store, &first.id).unwrap().is_some());
         let told = store.inbox(true, 10).unwrap();
-        assert!(told.len() == 1 && told[0].body.contains("replaces \"First\""), "said before it goes: {told:?}");
+        assert!(told.len() == 1 && told[0].body.contains("The next to go is \"First\""), "said before it goes: {told:?}");
         let last = save(&store, "Last", "Sam: hello").unwrap();
         assert!(get(&store, &first.id).unwrap().is_none());
+        assert_eq!(store.inbox(true, 10).unwrap().len(), 1, "told once, not at every meeting");
         assert_eq!(store.kv_with_prefix("meeting:").unwrap().len(), KEEP + 1, "the listed ones, and the key that is not ours");
         // One that cannot be saved puts nothing off the list.
         store.execute_batch_for_test("CREATE TRIGGER no_body BEFORE INSERT ON kv WHEN NEW.v LIKE '%Never kept%' BEGIN SELECT RAISE(ABORT, 'disk full'); END;");

@@ -308,22 +308,37 @@ impl Hold {
 
     /// Give the estimate back, or keep it as the cost.
     pub(super) fn resolve(&self, tx: &Transaction<'_>, charged: bool) -> Result<()> {
-        resolve(tx, self.event, self.ts, charged)
+        resolve(tx, self.event, self.ts, Some(&self.day), charged)
     }
 }
 
 /// End a reservation whose real cost nobody reported: keep the estimate as its cost, or give it back.
-pub(super) fn resolve(tx: &Transaction<'_>, event: i64, at: Option<i64>, charged: bool) -> Result<()> {
+pub(super) fn resolve(tx: &Transaction<'_>, event: i64, at: Option<i64>, day: Option<&str>, charged: bool) -> Result<()> {
     let (bot, model, input, output, usd, status, ts) = tx.query_row(
         "SELECT bot_id,model,input_tokens,output_tokens,estimated_cost_usd,status,ts FROM spend_events
          WHERE id=?1 AND (?2 IS NULL OR ts=?2) AND (status='provider_pending' OR (status='unpriced' AND estimated_cost_usd>0))",
         params![event, at], |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?, row.get::<_, i64>(2)?,
             row.get::<_, i64>(3)?, row.get::<_, f64>(4)?, row.get::<_, String>(5)?, row.get::<_, i64>(6)?)))
         .optional()?.ok_or_else(|| anyhow::anyhow!("This cost is no longer open. Check Usage."))?;
-    let day = chrono::DateTime::from_timestamp(ts, 0).map(|t| crate::usage::day_key(t.with_timezone(&chrono::Local).date_naive()))
+    // The day it was counted on. Without a note of it: the day here, or the one beside it when the time zone changed since.
+    let here = chrono::DateTime::from_timestamp(ts, 0).map(|t| t.with_timezone(&chrono::Local).date_naive())
         .ok_or_else(|| anyhow::anyhow!("This cost has no date."))?;
+    let days = match day {
+        Some(day) => vec![day.to_string()],
+        None => [Some(here), here.pred_opt(), here.succ_opt()].into_iter().flatten().map(crate::usage::day_key).collect(),
+    };
     let unknown = i64::from(status == "unpriced");
     let back = if charged { 0 } else { (usd * 1e6).round() as i64 };
+    let mut counted = None;
+    for day in &days {
+        let there = tx.query_row("SELECT micros>=?3 AND unpriced>=?4 FROM spending WHERE day=?1 AND bot=?2",
+            params![day, bot, (usd * 1e6).round() as i64, unknown], |row| row.get::<_, bool>(0)).optional()?;
+        if there == Some(true) {
+            counted = Some(day);
+            break;
+        }
+    }
+    let day = counted.ok_or_else(|| anyhow::anyhow!("Usage changed. Check Usage and the provider bill."))?;
     let spending = tx.execute("UPDATE spending SET micros=micros-?1, unpriced=unpriced-?2
         WHERE day=?3 AND bot=?4 AND micros>=?1 AND unpriced>=?2", params![back, unknown, day, bot])?;
     ensure!(spending == 1, "Usage changed. Check Usage and the provider bill.");
