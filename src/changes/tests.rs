@@ -185,6 +185,16 @@ async fn tasks_added_changed_finished_and_deleted_are_taken_back() {
 }
 
 #[tokio::test]
+async fn the_number_of_a_task_that_was_taken_back_is_not_given_again() {
+    let b = bench();
+    let s = &b.ctx.store;
+    b.call("task_add", json!({"title": "Pay rent"})).await.unwrap();
+    let id = s.list_tasks(None).unwrap()[0].id;
+    assert!(b.undo(b.all()[0].row.id).undone);
+    assert!(s.add_task("Another", "", 2, None).unwrap() > id);
+}
+
+#[tokio::test]
 async fn a_deleted_task_whose_number_was_reused_comes_back_beside_the_new_one() {
     let b = bench();
     let s = &b.ctx.store;

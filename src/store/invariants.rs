@@ -445,4 +445,8 @@ fn a_due_date_can_be_taken_away() {
     assert_eq!(store.list_tasks(None).unwrap()[0].done_at, None);
     store.update_task(id, None, None, Some("done"), None, None).unwrap();
     assert!(store.list_tasks(None).unwrap()[0].done_at.is_some());
+    store.update_task(id, Some("Renamed"), None, None, None, None).unwrap();
+    assert!(store.list_tasks(None).unwrap()[0].done_at.is_some());
+    store.update_task(id, None, None, Some("open"), None, None).unwrap();
+    assert_eq!(store.list_tasks(None).unwrap()[0].done_at, None, "an open task is not done");
 }

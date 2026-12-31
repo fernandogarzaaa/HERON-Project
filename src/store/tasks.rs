@@ -126,7 +126,7 @@ impl Store {
         let n = db.execute(
             "UPDATE tasks SET title=COALESCE(?2,title), notes=COALESCE(?3,notes), status=COALESCE(?4,status),
              priority=COALESCE(?5,priority), due=CASE WHEN ?6 IS NULL THEN due ELSE NULLIF(?6,'') END,
-             done_at=CASE WHEN ?4='done' THEN ?7 ELSE done_at END WHERE id=?1",
+             done_at=CASE WHEN ?4='done' THEN ?7 WHEN ?4 IS NULL THEN done_at END WHERE id=?1",
             params![id, title.map(one_line), notes, status, priority, due, now_ts()],
         )?;
         Ok(n > 0)
@@ -164,9 +164,6 @@ impl Store {
             if !pinned { Self::delete_session_in(&tx, &session)?; }
         }
         tx.execute("DELETE FROM tasks WHERE id=?", [id])?;
-        #[cfg(test)]
-        crate::backup_file::tests::has_a_place(MAX_DELETED_ID);
-        tx.execute("INSERT INTO kv(k,v) VALUES (?1,?2) ON CONFLICT(k) DO UPDATE SET v=?2 WHERE ?2>CAST(v AS INTEGER)", params![MAX_DELETED_ID, id])?;
         crate::changes::row_deleted(&tx, crate::store::RowTable::Tasks, id)?;
         Self::forget_task_metadata(&tx, id)?;
         tx.commit()?;
@@ -174,9 +171,13 @@ impl Store {
     }
 
 
+    /// For a task that is gone: its marks go too, and no other task gets its number.
     pub(super) fn forget_task_metadata(db: &Connection, id: i64) -> Result<()> {
         Self::mark_task(db, id, false)?;
         db.execute("DELETE FROM kv WHERE k=?", [slack_key(id)])?;
+        #[cfg(test)]
+        crate::backup_file::tests::has_a_place(MAX_DELETED_ID);
+        db.execute("INSERT INTO kv(k,v) VALUES (?1,?2) ON CONFLICT(k) DO UPDATE SET v=?2 WHERE ?2>CAST(v AS INTEGER)", params![MAX_DELETED_ID, id])?;
         Ok(())
     }
 
