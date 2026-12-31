@@ -1,5 +1,6 @@
 import simd
 import XCTest
+import HeronPlaces
 @testable import HeronAvatar
 @testable import HeronPhone
 
