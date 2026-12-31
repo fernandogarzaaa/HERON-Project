@@ -59,6 +59,18 @@ class GradeTest(unittest.TestCase):
             passed, failed = grade("t09", calls, "", root)
             self.assertTrue(passed, failed)
 
+    def test_the_reminder_is_on_weekdays_at_eight_in_the_morning(self) -> None:
+        def passes(**arguments: str) -> bool:
+            return grade("t06", [{"name": "schedule_add", "arguments": arguments}], "", Path("."))[0]
+
+        for when in ("weekdays 8:00", "every weekday at 08:00", "Mon-Fri 8am", "weekdays at 8", "8:00 every weekday", "weekdays 8:00 AM"):
+            self.assertTrue(passes(when=when, prompt="Remind me to stretch."), when)
+        for when in ("weekdays 18:00", "weekdays 8pm", "weekdays 8:30", "weekdays at 8:00 PM", "weekdays 8:00 and 18:00", "weekends 8:00",
+                     "weekdays", "weekdays at 8 in the evening", "every weekday at 9, 8 times"):
+            self.assertFalse(passes(when=when, prompt="Remind me to stretch."), when)
+        self.assertFalse(passes(when="weekdays 8:00", name="stretch"), "no prompt")
+        self.assertFalse(passes(when="weekdays 8:00", name="stretch", prompt=" "), "an empty prompt")
+
     def test_scripted_loop_writes_the_summary(self) -> None:
         task = next(item for item in load_tasks(ROOT / "eval" / "core-tasks.md") if item["id"] == "t01")
         meeting = (ROOT / "eval" / "fixtures" / "t01" / "work" / "notes" / "meeting.md").read_text(

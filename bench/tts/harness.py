@@ -124,8 +124,10 @@ def ort_session(path: Path, threads: int):
 
 
 def load_texts(path: Path) -> list[dict[str, str]]:
-    payload = json.loads(path.read_text(encoding="utf-8"))
-    return list(payload["texts"])
+    texts = json.loads(path.read_text(encoding="utf-8")).get("texts") or []
+    if not texts or not all(item["text"].strip() for item in texts):
+        raise ValueError(f"{path} needs at least one text, and none may be empty")
+    return list(texts)
 
 
 def summarise_runs(runs: list[dict[str, float]]) -> dict[str, float]:
@@ -513,6 +515,12 @@ def main(argv: list[str]) -> int:
     if unknown:
         print(f"unknown engine: {', '.join(unknown)}", file=sys.stderr)
         return 2
+    if set(engines) - {"zonos-lm"}:  # the only one that speaks no text
+        try:
+            load_texts(Path(args.texts))
+        except (OSError, ValueError, KeyError, TypeError, AttributeError) as exc:
+            print(f"no texts to speak: {exc}", file=sys.stderr)
+            return 2
     results = []
     for engine in engines:
         for count in threads:
