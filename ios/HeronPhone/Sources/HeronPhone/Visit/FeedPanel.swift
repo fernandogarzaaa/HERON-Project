@@ -8,6 +8,9 @@ struct FeedPanel: View {
     let localOnly: Bool
     var most: CGFloat = 420
     let feed: (VisitTreat) -> Void
+    /// A chip is as wide as two short words, at any text size. The row scrolls sideways when four no longer fit.
+    @ScaledMetric(relativeTo: .caption) private var chipWidth: CGFloat = 84
+    @ScaledMetric(relativeTo: .caption) private var chipHeight: CGFloat = 78
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
@@ -46,7 +49,7 @@ struct FeedPanel: View {
                     .fixedSize(horizontal: false, vertical: true)
             }
             .padding(.horizontal, 6)
-            .frame(width: 84).frame(minHeight: 78)
+            .frame(width: chipWidth).frame(minHeight: chipHeight)
             .background(Look.raised, in: .rect(cornerRadius: 16))
         }
         .accessibilityLabel(treat.title)
