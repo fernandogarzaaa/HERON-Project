@@ -1961,10 +1961,10 @@ private enum Failure: LocalizedError {
     }
 
     var paired = false
-    lazy var store = PracticeStore(voice: voice, now: { [weak self] in self?.now ?? .distantPast }, sleep: { [weak self] duration in
-        if duration == .milliseconds(1_200) { await Task.yield() }
-        else if duration == .seconds(6) { await self?.longPause?.wait() }
-        else { try await Task.sleep(for: duration) }
+    lazy var store = PracticeStore(voice: voice, now: { [weak self] in self?.now ?? .distantPast }, sleep: { [weak self] seconds in
+        if seconds == 1.2 { await Task.yield() }
+        else if seconds == 6 { await self?.longPause?.wait() }
+        else { try await Task.sleep(nanoseconds: UInt64(seconds * 1_000_000_000)) }
     }, paired: paired, shortcut: shortcut, fetch: { [weak self] request in
         guard let self else { throw CancellationError() }
         return try await self.respond(request)

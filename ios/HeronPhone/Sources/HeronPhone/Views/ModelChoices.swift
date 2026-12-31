@@ -9,6 +9,7 @@ struct ModelChoices: View {
     /// What an account offered when the computer asked it.
     @State private var asked: [String: [String]] = [:]
     @State private var search = ""
+    @State private var isAsking = false
 
     private var chosen: ModelMenu.Choice? { menu.choices.first { $0.id == pick.account } }
 
@@ -33,6 +34,12 @@ struct ModelChoices: View {
                     ForEach(models(chosen), id: \.self) { name in Chip(text: name, isOn: pick.model == name) { pick.model = name } }
                 }
             }
+            if let chosen, chosen.more, chosen.ready {
+                Button { Task { await refresh(chosen.id) } } label: {
+                    Label(isAsking ? "Getting the models" : "Refresh models", systemImage: "arrow.clockwise").font(.subheadline.weight(.semibold)).frame(minHeight: 44).contentShape(.rect)
+                }
+                .buttonStyle(.plain).foregroundStyle(Look.accent).disabled(isAsking)
+            }
             if let chosen {
                 Label(chosen.company.map { "Its conversations go to \($0), and earlier ones do too when you continue them." } ?? "Its conversations stay on your computer.", systemImage: chosen.company == nil ? "house" : "arrow.up.right")
                     .font(.subheadline.weight(.semibold))
@@ -43,8 +50,15 @@ struct ModelChoices: View {
         .task(id: pick.account) {
             search = ""
             guard let chosen, chosen.more, chosen.ready, asked[chosen.id] == nil else { return }
-            asked[chosen.id] = await model.models(of: chosen.id)
+            await refresh(chosen.id)
         }
+    }
+
+    /// Has the computer ask the provider again. The list from before stays when it can't.
+    private func refresh(_ account: String) async {
+        isAsking = true
+        if let found = await model.models(of: account) { asked[account] = found }
+        isAsking = false
     }
 
     private func row(_ choice: ModelMenu.Choice) -> some View {

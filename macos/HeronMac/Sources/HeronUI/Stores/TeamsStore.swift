@@ -45,7 +45,13 @@ public final class TeamsStore {
 
     // An API key alone
     /// A preset's id.
-    public var keyProvider = "" { didSet { if keyProvider != oldValue { keyChanged() } } }
+    public var keyProvider = "" {
+        didSet {
+            guard keyProvider != oldValue else { return }
+            keyModel = ""
+            keyChanged()
+        }
+    }
     public var key = "" {
         didSet {
             guard key != oldValue else { return }
@@ -54,8 +60,9 @@ public final class TeamsStore {
             keyChanged()
         }
     }
-    /// What the key opens, when the owner has to choose. Empty otherwise.
-    public private(set) var keyModels: [String] = []
+    /// The models of the key being typed.
+    public let keyMenu: ModelMenuStore
+    /// Empty: Heron picks a good one.
     public var keyModel = ""
     public private(set) var isConnectingKey = false
     public private(set) var keyNote: String?
@@ -67,10 +74,14 @@ public final class TeamsStore {
     /// The open sign-in, with the page and the code to show.
     public private(set) var signIn: ModelSignIn?
     public var signInCode = ""
-    /// What an API key's provider listed, by account.
-    @ObservationIgnored private var listedModels: [String: [String]] = [:]
+    /// The models for the account being added.
+    public let draftMenu: ModelMenuStore
 
-    public init(client: any CoreClientProtocol) { self.client = client }
+    public init(client: any CoreClientProtocol) {
+        self.client = client
+        keyMenu = ModelMenuStore(client: client)
+        draftMenu = ModelMenuStore(client: client)
+    }
 
     public func load() async {
         do {
@@ -159,14 +170,11 @@ public final class TeamsStore {
 
     // MARK: Accounts
 
-    /// The models to offer for an account: a command-line app's known ones, or what the key's provider lists.
-    public func models(for account: String) async -> [String] {
-        guard let found = accounts.accounts.first(where: { $0.id == account }) else { return [] }
-        if found.cli { return accounts.clis.first { $0.id == found.provider }?.models ?? [] }
-        if let known = listedModels[account] { return known }
-        let listed = (try? await client.checkModelAccount(id: account))?.models ?? []
-        if !listed.isEmpty { listedModels[account] = listed }
-        return listed
+    /// Whose models a bot on this account can use. Empty is the provider in Settings.
+    public func question(for account: String) -> ModelQuestion? {
+        guard !account.isEmpty else { return .settings }
+        guard let found = accounts.accounts.first(where: { $0.id == account }) else { return nil }
+        return found.cli ? .known(accounts.clis.first { $0.id == found.provider }?.models ?? []) : .account(account)
     }
 
     public var draftCLI: ModelAccounts.CLI? { accounts.clis.first { "cli:" + $0.id == draftKind } }
@@ -176,8 +184,18 @@ public final class TeamsStore {
 
     private func draftKindChanged() {
         draftURL = draftPreset?.baseUrl ?? ""
+        draftModel = ""
         draftSeparateLogin = false
         accountError = nil
+    }
+
+    /// Whose models the form lists. Nil until there is a key, or an address where one is needed.
+    public var draftQuestion: ModelQuestion? {
+        if let cli = draftCLI { return .known(cli.models) }
+        let key = draftKey.trimmingCharacters(in: .whitespacesAndNewlines)
+        let address = draftURL.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !address.isEmpty, draftNeedsURL || !key.isEmpty else { return nil }
+        return .key(provider: draftPreset?.provider ?? "http", baseURL: address, key: key)
     }
 
     public func addAccount() async {
@@ -206,10 +224,23 @@ public final class TeamsStore {
     public var keyPresets: [ModelAccounts.Preset] { accounts.presets.filter { !$0.keyPage.isEmpty } }
 
     private func keyChanged() {
-        keyModels = []
-        keyModel = ""
         keyError = nil
         keyNote = nil
+    }
+
+    /// A key that names its provider is sent there for its models at once. Any other waits until the owner asks.
+    public var keyLoadsModels: Bool { names(key, accounts.presets.first { $0.id == keyProvider }) }
+    public var draftLoadsModels: Bool { draftCLI != nil || !draftNeedsURL && names(draftKey, draftPreset) }
+
+    private func names(_ key: String, _ preset: ModelAccounts.Preset?) -> Bool {
+        let typed = key.trimmingCharacters(in: .whitespacesAndNewlines)
+        return (preset?.keyStarts ?? []).contains { typed.hasPrefix($0) }
+    }
+
+    public var keyQuestion: ModelQuestion? {
+        let typed = key.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !typed.isEmpty, let preset = keyPresets.first(where: { $0.id == keyProvider }) else { return nil }
+        return .key(provider: preset.provider, baseURL: preset.baseUrl, key: typed)
     }
 
     /// Returns true when Heron itself uses the new account from now on.
@@ -223,12 +254,13 @@ public final class TeamsStore {
         do {
             let answer = try await client.connectModelKey(key, provider: keyProvider, model: keyModel)
             guard let account = answer.account else {
-                keyModels = answer.models
+                keyMenu.put(answer.models)
                 keyModel = answer.models.first ?? ""
-                if answer.models.isEmpty { keyError = "This key opens no models." }
+                if answer.models.isEmpty { keyError = "This key opens no models." } else { keyNote = "Choose a model, then connect." }
                 return false
             }
             key = ""
+            keyModel = ""
             keyNote = "\(account.name) works, with \(account.model)." + (answer.main ? " Heron uses it from now on." : "")
             await load()
             return answer.main

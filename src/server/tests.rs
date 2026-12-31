@@ -1112,6 +1112,7 @@ use super::voice::MAX_SPEAK_CHARS;
         let r = h.send("POST", "/accounts/key", json!({"provider": "openai", "key": "sk-ant-api03-never-shown"})).await;
         assert_eq!(r.status, 400);
         assert_eq!(h.send("POST", "/accounts/key", json!({"key": "unmarked"})).await.status, 400);
+        assert_eq!(h.send("POST", "/accounts/models", json!({"base_url": "https://api.openai.com/v1", "key": "sk-ant-api03-never-shown"})).await.status, 400);
         assert_eq!(h.json("GET", "/accounts", Value::Null).await["accounts"], json!([]));
     }
 
@@ -3818,6 +3819,64 @@ use super::voice::MAX_SPEAK_CHARS;
         assert_eq!(h.send("POST", "/approve", json!({"id": approval["id"], "decision": "once"})).await.status, 404);
         assert_eq!(h.json("GET", &format!("/sessions/{sid}"), Value::Null).await["busy"], false);
         assert_eq!(h.json("POST", "/cancel", json!({"session_id": sid})).await["cancelled"], false);
+    }
+
+    /// Writes a part of its answer, then nothing more.
+    struct Halfway;
+
+    #[async_trait]
+    impl Llm for Halfway {
+        async fn chat(&self, _: ChatRequest, on_delta: DeltaFn<'_>) -> Result<ChatResponse> {
+            on_delta("The first half,");
+            std::future::pending().await
+        }
+    }
+
+    #[tokio::test]
+    async fn what_a_stopped_answer_had_written_stays_in_the_chat() {
+        let h = harness(Arc::new(Halfway), true, |_| {}).await;
+        let mut chat = h.chat(json!({"message": "tell me a story"})).await;
+        let sid = chat.next().await.unwrap()["id"].as_str().unwrap().to_string();
+        chat.until("text").await;
+        assert_eq!(h.json("POST", "/cancel", json!({"session_id": sid})).await["cancelled"], true);
+        let session = h.json("GET", &format!("/sessions/{sid}"), Value::Null).await;
+        let last = session["messages"].as_array().unwrap().last().unwrap().to_string();
+        assert!(last.contains("The first half,"), "{session}");
+        assert_eq!(session["interrupted"], false);
+    }
+
+    /// Siri and Shortcuts pass on what was said, so unrestricted mode does not reach them.
+    #[tokio::test]
+    async fn an_ask_from_siri_never_runs_unrestricted() {
+        let h = harness(scripted(vec![ScriptedLlm::tool_call("shell", json!({"command": "echo made > made.txt"})), Message::assistant("Waiting.")]), true, |c| c.permissions.mode = "ask".into()).await;
+        h.app.policy.set_unrestricted(true);
+        h.json("POST", "/ask", json!({"message": "make it"})).await;
+        assert!(!h.app.workspace.join("made.txt").exists());
+        assert!(h.app.store.pending_approvals().unwrap().iter().any(|a| a.tool == "shell"), "it waits for the owner's yes");
+    }
+
+    #[tokio::test]
+    async fn heron_s_notes_on_its_own_errors_are_no_memories_to_confirm() {
+        let h = harness(scripted(vec![]), true, |_| {}).await;
+        h.app.store.insert_memory("evolution_signal", "[heron-evolution-signal] id: 1", "evolution", 0.4, "evolution", None, false, crate::embed::HASH_TAG).unwrap();
+        assert_eq!(h.json("GET", "/memories", Value::Null).await.as_array().unwrap().len(), 0);
+        assert_eq!(h.app.store.unconfirmed_memory_count(), 0);
+    }
+
+    #[tokio::test]
+    async fn a_repeating_job_turned_on_again_waits_for_its_next_time() {
+        let h = harness(scripted(vec![]), true, |_| {}).await;
+        let (store, now) = (&h.app.store, crate::util::now_ts());
+        let id = store.add_schedule("Hourly", "0 * * * *", "Look", now - 7200, "").unwrap();
+        assert!(store.set_schedule_enabled(id, true).unwrap());
+        assert_eq!(store.get_schedule(id).unwrap().next_run, Some(now - 7200), "a job that was on is still due");
+        store.set_schedule_enabled(id, false).unwrap();
+        store.set_schedule_enabled(id, true).unwrap();
+        assert!(store.get_schedule(id).unwrap().next_run.unwrap() > now);
+        let once = store.add_schedule("Once", "", "Look", now - 60, "").unwrap();
+        store.set_schedule_enabled(once, false).unwrap();
+        store.set_schedule_enabled(once, true).unwrap();
+        assert_eq!(store.get_schedule(once).unwrap().next_run, Some(now - 60));
     }
 
     #[tokio::test]

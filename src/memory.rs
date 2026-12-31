@@ -191,6 +191,26 @@ impl Saved {
     }
 }
 
+/// Whether two sentences differ in a name or a number on both sides: "Emma is allergic" and "Emily is allergic".
+/// Such a pair is never taken for one fact. A correction names the memory it replaces.
+/// The first word of a sentence always has a capital, so there it is a name only when it is no usual way to begin.
+fn names_another(a: &str, b: &str) -> bool {
+    const BEGINNINGS: [&str; 56] = [
+        "a", "an", "the", "this", "that", "these", "those", "my", "your", "his", "her", "its", "our", "their", "i", "you", "he", "she", "it", "we", "they", "user", "user's", "owner", "there", "in", "on", "at", "for", "when",
+        "if", "always", "never", "prefers", "likes", "loves", "enjoys", "wants", "uses", "works", "lives", "has", "is", "dislikes",
+        "usually", "mostly", "generally", "often", "sometimes", "favourite", "favorite", "wife", "husband", "spouse", "partner", "currently",
+    ];
+    let words = |s: &str| -> Vec<String> { s.split(|c: char| c.is_whitespace() || ",;!?()\"".contains(c)).map(|w| w.trim_matches(['.', ':']).to_string()).filter(|w| !w.is_empty()).collect() };
+    let (a, b) = (words(a), words(b));
+    let telling = |of: &[String], other: &[String]| {
+        of.iter().enumerate().any(|(i, w)| {
+            !other.iter().any(|o| o.to_lowercase() == w.to_lowercase())
+                && (w.chars().any(|c| c.is_numeric()) || (w.chars().next().is_some_and(char::is_uppercase) && (i > 0 || !BEGINNINGS.contains(&w.to_lowercase().as_str()))))
+        })
+    };
+    telling(&a, &b) && telling(&b, &a)
+}
+
 /// Whether `a` and `b` are the same words: only case, surrounding whitespace and one trailing full stop
 /// are ignored. Symbols that change meaning count (`C++` is not `C`, `F#` is not `F`, `20%` is not `20`).
 /// Anything else is a new version, and the one before stays in its history.
@@ -392,7 +412,8 @@ impl Memory {
             }
         }
 
-        let nearest = near.first().map(|(r, _)| r.clone());
+        // Close words about another person, date or amount are another fact, not a new version of this one.
+        let nearest = near.iter().find(|(r, _)| outside_row(r) || !names_another(&content, &r.content)).map(|(r, _)| r.clone());
         // The text of a model save (`agent`, `auto`, `about`) may echo an outside memory, and the model has no
         // untainted way to read outside text. So the similarity scan decides, whether or not `replaces` is
         // given and whatever it names: a source that doesn't vouch never carries outside text into
@@ -1747,6 +1768,26 @@ mod tests {
             let first = m.save(fact, "fact", "", 0.5, &other).await.unwrap().id();
             assert_eq!(m.save(fact, "fact", "", 0.5, &a).await.unwrap(), SaveOutcome::Updated(first), "{other}");
         }
+    }
+
+    #[tokio::test]
+    async fn a_like_sentence_about_another_person_date_or_amount_is_another_memory() {
+        for (first, second) in [
+            ("My daughter Emma is allergic to peanuts and shellfish", "My daughter Emily is allergic to peanuts and shellfish"),
+            ("The dentist appointment for the children is on 3 March at the clinic", "The dentist appointment for the children is on 10 March at the clinic"),
+            ("The wifi network upstairs in the cabin is called Cabin-2G", "The wifi network upstairs in the cabin is called Cabin-5G"),
+            ("Emma is allergic to peanuts, shellfish and strawberries", "Emily is allergic to peanuts, shellfish and strawberries"),
+            ("The dentist appointment is on Monday 3 March at 10:00", "The dentist appointment is on Monday 10 March at 10:00"),
+        ] {
+            let m = mem();
+            m.save(first, "fact", "", 0.7, "user").await.unwrap();
+            let second = m.save(second, "fact", "", 0.7, "user").await.unwrap();
+            assert!(matches!(second, SaveOutcome::Created(_)), "{first}");
+            assert!(m.store.list_memories(None, 10).unwrap().iter().any(|r| r.content == first), "{first} is still there");
+        }
+        assert!(!names_another("The user prefers dark mode in apps", "User prefers a dark mode in all apps"));
+        assert!(!names_another("Prefers dark mode in apps", "Likes dark mode in apps"));
+        assert!(!names_another("My flat is on the third floor", "The flat is on the third floor"));
     }
 }
 

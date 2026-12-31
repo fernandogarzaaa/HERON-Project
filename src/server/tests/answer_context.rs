@@ -163,7 +163,10 @@ async fn compaction_moves_retained_attribution_and_does_not_revive_the_removed_r
     assert!(view["ticket"].is_string());
     store.replace_after_compaction(&chat, &transcript[2..], 2).unwrap();
     assert_eq!(h.send("POST", &route, inspect_body()).await.status, 409);
-    let retained = h.json("POST", &route, json!({"action":"inspect","position":1,"answer":answer})).await;
+    // The client still shows the whole conversation, so the answer keeps its place in it.
+    let session = h.json("GET", &format!("/sessions/{chat}"), Value::Null).await;
+    assert_eq!(session["messages"].as_array().unwrap().len(), transcript.len());
+    let retained = h.json("POST", &route, json!({"action":"inspect","position":3,"answer":answer})).await;
     assert_eq!(retained["supplied"], view["supplied"]);
     assert_ne!(retained["ticket"], view["ticket"]);
 }

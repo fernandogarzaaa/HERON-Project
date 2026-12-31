@@ -67,7 +67,11 @@ fn can_retry(store: &Store, id: &str, answer: &Answer, messages: &[Message]) -> 
 
 fn inspect(st: &ServerState, id: &str, messages: &[Message], first: Option<usize>, shown: &str) -> ApiResult {
     let store = &st.app.store;
-    let position = display_position(messages, first).ok_or_else(stale)?;
+    // Clients count from the first message they show, also those only the summary stands for.
+    let earlier = if first.is_some() { store.earlier_messages(id)? } else { vec![] };
+    let shown_messages: Vec<Message> = earlier.iter().chain(messages).cloned().collect();
+    let position = display_position(&shown_messages, first).ok_or_else(stale)?;
+    let position = position.checked_sub(earlier.len()).ok_or_else(stale)?;
     let Some(answer) = record(store, id, messages, position)? else {
         return Ok(Json(json!({"supplied": []})));
     };

@@ -127,8 +127,7 @@ final class LibraryStore {
     func watchScan(interval: Duration? = nil) async {
         while visible, status?.state == .scanning {
             let delay = interval ?? .seconds(ProcessInfo.processInfo.isLowPowerModeEnabled ? 5 : 2)
-            let tolerance: Duration? = interval == nil ? .milliseconds(250) : nil
-            do { try await Task.sleep(for: delay, tolerance: tolerance) } catch { return }
+            do { try await Task.sleep(for: delay, tolerance: interval == nil ? .milliseconds(250) : nil) } catch { return }
             guard visible, status?.state == .scanning, !Task.isCancelled else { return }
             await load()
         }

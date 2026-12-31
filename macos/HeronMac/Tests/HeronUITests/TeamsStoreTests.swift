@@ -64,13 +64,23 @@ final class TeamsStoreTests: XCTestCase {
         store.key = "sk-proj-1"
         XCTAssertEqual(store.keyProvider, "openai", "the key says whose it is")
         XCTAssertNil(store.keyError)
+        XCTAssertTrue(store.keyLoadsModels)
+        store.keyModel = "two"
+        store.key = "sk-proj-12"
+        XCTAssertEqual(store.keyModel, "two", "a corrected key keeps the chosen model")
+        store.key = "sk-1"
+        XCTAssertFalse(store.keyLoadsModels, "nobody knows whose key this is, so the owner asks for the list")
+        store.keyProvider = "anthropic"
+        XCTAssertEqual(store.keyModel, "", "another provider has other models")
+        store.key = "sk-proj-1"
         main = await store.connectKey()
         XCTAssertFalse(main)
-        XCTAssertEqual(store.keyModels, ["one", "two"])
+        XCTAssertEqual(store.keyMenu.models, ["one", "two"])
         store.keyModel = "two"
         main = await store.connectKey()
         XCTAssertTrue(main)
         XCTAssertEqual(store.key, "", "the key does not stay in the form")
+        XCTAssertEqual(store.keyModel, "")
         XCTAssertEqual(store.keyNote, "ChatGPT works, with two. Heron uses it from now on.")
     }
 
@@ -351,4 +361,85 @@ final class TeamsStoreTests: XCTestCase {
         chat.handle(event(.runEnd))
         XCTAssertFalse(chat.isRunning)
     }
+
+    func test_theModelMenuFollowsTheKeyAndKeepsItsListWhenARefreshFails() async {
+        let client = makeClient()
+        let asked = Asked()
+        client.interceptTeams { request in
+            guard case let .offeredModels(_, _, key) = request else { return nil }
+            if asked.add(key) == 3 { throw CoreError.failed("OpenAI could not be reached.") }
+            return Data(#"{"models":["new","old"]}"#.utf8)
+        }
+        let menu = ModelMenuStore(client: client)
+        let key = "sk-proj-long-enough-to-ask"
+        func openAI(_ key: String) -> ModelQuestion { .key(provider: "http", baseURL: "https://api.openai.com/v1", key: key) }
+        await menu.follow(nil)
+        XCTAssertFalse(menu.canRefresh, "there is no key to ask with")
+        await menu.follow(openAI("sk-pr"), pause: .zero)
+        XCTAssertEqual(asked.keys, [], "half a key is not sent")
+        await menu.follow(openAI(key), pause: .zero)
+        XCTAssertEqual(menu.models, ["new", "old"])
+        await menu.follow(openAI(""), pause: .zero)
+        XCTAssertEqual(asked.keys, [key], "the key was saved, and its list stays")
+        await menu.refresh()
+        await menu.refresh()
+        XCTAssertEqual(asked.keys, [key, "", ""])
+        XCTAssertEqual(menu.error, "OpenAI could not be reached.")
+        XCTAssertEqual(menu.models, ["new", "old"])
+        await menu.follow(.key(provider: "http", baseURL: "https://api.anthropic.com/v1", key: ""), loads: false)
+        XCTAssertEqual(menu.models, [], "another provider's models are not shown")
+        XCTAssertNil(menu.error)
+        XCTAssertEqual(asked.keys.count, 3, "a key from the environment waits for the owner to ask")
+        await menu.follow(.known(["gpt"]))
+        XCTAssertEqual(menu.models, ["gpt"])
+        XCTAssertFalse(menu.canRefresh)
+    }
+
+    func test_returnInTheModelMenuTakesTheMarkedRow() {
+        func rows(_ search: String, selection: String = "") -> ModelRows {
+            ModelRows(search: search, models: ["gpt-6-sol", "gpt-6-astra", "o5"], selection: selection, emptyTitle: "Default")
+        }
+        XCTAssertEqual(rows("").rows.map(\.value), ["", "gpt-6-sol", "gpt-6-astra", "o5"])
+        XCTAssertNil(rows("").start(search: ""), "Return changes nothing before a row is marked")
+        XCTAssertEqual(rows("", selection: "mine").rows.map(\.value), ["", "mine", "gpt-6-sol", "gpt-6-astra", "o5"])
+        let found = rows("GPT-6")
+        XCTAssertEqual(found.rows.map(\.value), ["gpt-6-sol", "gpt-6-astra", "GPT-6"])
+        XCTAssertEqual(found.start(search: "GPT-6"), "gpt-6-sol", "a search takes a model from the list, not the words searched for")
+        XCTAssertEqual(found.next(after: "gpt-6-sol", by: 1), "gpt-6-astra")
+        XCTAssertEqual(found.next(after: "GPT-6", by: 1), "GPT-6", "the last row is the name as typed")
+        XCTAssertEqual(found.next(after: "gpt-6-sol", by: -1), "gpt-6-sol")
+        XCTAssertEqual(rows("o5").start(search: "o5"), "o5")
+        XCTAssertEqual(rows("new-model").start(search: "new-model"), "new-model")
+        XCTAssertEqual(rows("").next(after: nil, by: 1), "")
+    }
+
+    func test_eachFormAsksWithItsOwnKeyAndAddress() async {
+        let client = makeClient()
+        client.interceptTeams { if case .accounts = $0 { Self.accounts } else { nil } }
+        let store = TeamsStore(client: client)
+        await store.load()
+        XCTAssertEqual(store.draftQuestion, .known(["gpt"]))
+        store.draftModel = "gpt"
+        store.draftKind = "key:openai"
+        XCTAssertEqual(store.draftModel, "", "a model belongs to the provider it was chosen for")
+        XCTAssertNil(store.draftQuestion)
+        store.draftKey = " k "
+        XCTAssertEqual(store.draftQuestion, .key(provider: "http", baseURL: "https://api.openai.com/v1", key: "k"))
+        store.draftKey = ""
+        store.draftKind = "key:ollama"
+        XCTAssertEqual(store.draftQuestion, .key(provider: "http", baseURL: "http://localhost:11434/v1", key: ""))
+        XCTAssertNil(store.keyQuestion)
+        store.key = "sk-1"
+        XCTAssertEqual(store.keyQuestion, .key(provider: "http", baseURL: "https://api.openai.com/v1", key: "sk-1"))
+        XCTAssertEqual(store.question(for: ""), .settings)
+        XCTAssertEqual(store.question(for: "a"), .known(["gpt"]))
+        XCTAssertEqual(store.question(for: "b"), .account("b"))
+    }
+}
+
+private final class Asked: @unchecked Sendable {
+    private let lock = NSLock()
+    private var all: [String] = []
+    var keys: [String] { lock.withLock { all } }
+    func add(_ key: String) -> Int { lock.withLock { all.append(key); return all.count } }
 }

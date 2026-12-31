@@ -288,9 +288,22 @@ cp -R shared/HeronVisit/Sources/HeronVisit/Assets3D/. "$APP/Contents/Resources/A
 # The characters everywhere else. CompanionBody looks in Contents/Resources/Companions.
 cp -R shared/HeronAvatar/Sources/HeronAvatar/Companions "$APP/Contents/Resources/"
 # A Swift package whose files are missing here stops the app when it first draws.
-while IFS= read -r folder; do
-  [ -d "$APP/Contents/Resources/$folder" ] || { echo "A Swift package has the files $folder, which are not packed." >&2; exit 1; }
-done < <(grep -h 'resources:' shared/*/Package.swift | grep -v testTarget | sed -n 's/.*\.copy("\([^"]*\)").*/\1/p')
+checked=0
+for package in shared/*/Package.swift; do
+  listed=$(grep 'resources:' "$package" | grep -v testTarget || true)
+  [ -n "$listed" ] || continue
+  if grep -qv 'resources: *\[[^]]*\]' <<<"$listed"; then echo "Write the resources in $package on one line, so they can be checked here." >&2; exit 1; fi
+  name=$(basename "$(dirname "$package")")
+  while IFS= read -r files; do
+    from="shared/$name/Sources/$name"
+    [ -e "$from/$files" ] || { echo "$package lists $files, which is not in $from." >&2; exit 1; }
+    while IFS= read -r file; do
+      cmp -s "$from/$file" "$APP/Contents/Resources/$file" || { echo "The Swift package $name has the file $file, which is not packed." >&2; exit 1; }
+      checked=$((checked + 1))
+    done < <(cd "$from" && find "$files" -type f ! -name .DS_Store)
+  done < <(grep -oE '\.(copy|process|embedInCode)\("[^"]*"' <<<"$listed" | sed 's/.*"\([^"]*\)"$/\1/')
+done
+[ "$checked" -gt 0 ] || { echo "No Swift package files were found to check." >&2; exit 1; }
 cp LICENSE LICENSE-APACHE THIRD_PARTY_NOTICES.md "$APP/Contents/Resources/"
 # App Intents metadata ("Ask Heron" in Siri and Shortcuts). Xcode's own extract step does not see
 # AskHeronIntent: swiftbuild runs it on HeronCore and HeronUI, which have no intents, and writes nothing.

@@ -15,7 +15,8 @@ pub(super) async fn list_memories(State(st): super::S, Query(q): Query<SearchQue
         None => st.app.store.list_memories(None, 500)?,
     };
     let mut rows = Vec::with_capacity(items.len());
-    for item in items {
+    // Heron's notes on its own errors have a page of their own.
+    for item in items.into_iter().filter(|m| m.kind != "evolution_signal") {
         // The user sees what confirming a waiting memory would replace.
         let corrects = if item.confirmed { None } else { st.app.store.correction_of(item.id)? };
         let mut row = serde_json::to_value(&item).map_err(anyhow::Error::from)?;

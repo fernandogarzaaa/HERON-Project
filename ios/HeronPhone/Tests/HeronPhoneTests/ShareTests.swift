@@ -246,6 +246,32 @@ final class ShareTests: XCTestCase {
         XCTAssertTrue(queue.waiting(for: other.id).isEmpty)
     }
 
+    func testWordsSentAgainAfterALostAnswerKeepTheirName() async throws {
+        let link = ShareLink()
+        let reach = PhoneReach(data: NoPhoneData(), places: PlaceJobs(), settings: settings)
+        let app = PhoneModel(vault: MemoryVault([mac]), pushKeys: ShareTestPushKeys(), signer: OpenSigner(),
+                             settings: settings, outbox: Outbox(folder: folder), reach: reach) { _ in link }
+        defer { app.pause() }
+        app.resume()
+        for _ in 0..<500 where !app.asksAI { try await Task.sleep(for: .milliseconds(10)) }
+        app.allowAI()
+        await link.set(breaks: true)
+        var sent = [await app.send("Pay the bill"), await app.give("Pay the bill", to: "otter")]
+        XCTAssertEqual(sent, [false, false])
+        await link.set(breaks: false)
+        sent = [await app.give("Pay the bill", to: "otter")]
+        await app.open(nil)
+        sent.append(await app.send("Pay the bill"))
+        await app.open(nil)
+        sent.append(await app.send("Pay the bill"))
+        XCTAssertEqual(sent, [true, true, true])
+        let ids = await link.got.map(\.id)
+        XCTAssertEqual(ids.count, 5)
+        XCTAssertEqual(ids[2], ids[1], "the same words for the same bot")
+        XCTAssertEqual(ids[3], ids[0], "the same words for Heron")
+        XCTAssertEqual(Set(ids).count, 3, "words that were answered are new when they are said again")
+    }
+
     func testCachedSendWaitsUntilTheComputerIdentifiesItsAI() async throws {
         let queue = Outbox(folder: folder), link = ShareLink()
         try queue.keep(Outgoing("waiting"), for: mac.id)

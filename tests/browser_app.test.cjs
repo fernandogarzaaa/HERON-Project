@@ -29,7 +29,9 @@ class Element {
   getAttribute(key) { return this[key]; }
   removeAttribute(key) { delete this[key]; }
   addEventListener(name, listener) { (this.listeners ??= {})[name] = listener; }
+  dispatchEvent(event) { this['on' + event.type]?.(event); this.listeners?.[event.type]?.(event); }
   focus() { this.focused = true; }
+  closest(tag) { for (let e = this; e; e = e.parent) if (e.tag === tag) return e; return null; }
   scrollIntoView() {}
   get lastChild() { return this.children.at(-1) ?? null; }
   insertBefore(node, before) {
@@ -137,6 +139,8 @@ async function openApp(routes = {}, window = {}, setTimer = () => {}, Clock = Da
   for (const [, tag, attrs, id] of html.matchAll(/<(\w+)([^>]*\bid="([^"]+)"[^>]*)>/g)) {
     controls.set(id, Object.assign(new Element(tag), { id, hidden: /\bhidden\b/.test(attrs), disabled: /\bdisabled\b/.test(attrs) }));
   }
+  // The page writes each field inside its label.
+  for (const n of controls.values()) if (n.tag === 'input' || n.tag === 'select') { const l = new Element('label'); l.className = 'field'; l.append(n); new Element('div').append(l); }
   const get = id => controls.get(id), views = [...controls.values()].filter(n => n.id.startsWith('v-'));
   get('u-bots').append(new Element('tbody'));
   const nav = new Element('nav'), main = new Element('main');
@@ -173,7 +177,7 @@ async function openApp(routes = {}, window = {}, setTimer = () => {}, Clock = Da
   };
   class Observer { observe() {} }
   vm.runInNewContext(script, {
-    Date: Clock, FileReader: window.FileReader, HeronOffice: window.HeronOffice, HeronRoom: window.HeronRoom, structuredClone, document, fetch, URL, URLSearchParams, location: { search: '' }, window, innerHeight: 640, AbortController, TextDecoder, NodeFilter: { SHOW_TEXT: 4 },
+    Date: Clock, Event, FileReader: window.FileReader, HeronOffice: window.HeronOffice, HeronRoom: window.HeronRoom, structuredClone, document, fetch, URL, URLSearchParams, location: { search: '' }, window, innerHeight: 640, AbortController, TextDecoder, NodeFilter: { SHOW_TEXT: 4 },
     matchMedia: () => ({ matches: true }), Option: Element, MutationObserver: Observer, ResizeObserver: Observer,
     confirm: window.confirm ?? (() => true), alert: s => alerts.push(s), addEventListener() {}, requestAnimationFrame: window.requestAnimationFrame ?? (() => {}), setTimeout: setTimer,
     setInterval: repeat, clearTimeout() {}, clearInterval() {},
@@ -3969,6 +3973,51 @@ test('a look is called saved only once it is, and a refused one can be kept agai
   assert.equal(get('o-note2').textContent, 'Saved.');
   assert.equal(get('o-err').textContent, '');
   assert.equal(get('o-keep').hidden, true);
+});
+
+test('a key is asked for its models at once only when it names its provider, and choosing one keeps it', async () => {
+  const preset = (id, key_starts) => ({ id, name: id, provider: 'http', base_url: `https://${id}.test/v1`, key_page: `https://${id}.test/keys`, key_starts });
+  const { get, show, sent } = await openApp({
+    'GET /accounts': { accounts: [], clis: [], presets: [preset('first', ['one-']), preset('second', ['two-']), preset('third', [])] },
+    'POST /accounts/models': { models: ['big', 'small'] },
+  });
+  await show('agents');
+  get('k-provider').value = 'first';
+  const key = get('k-key'), model = get('k-model'), pick = get('k-model').closest('div').querySelectorAll('select')[0];
+  const paste = async text => { key.value = text; key.oninput(); key.onchange(); await settle(); };
+  await paste('unknown-1234567890');
+  assert.equal(sent('POST /accounts/models').length, 0, 'nobody knows whose key this is');
+  await paste('two-1234567890');
+  assert.equal(get('k-provider').value, 'second');
+  assert.deepEqual(sent('POST /accounts/models'), [{ provider: 'http', base_url: 'https://second.test/v1', key: 'two-1234567890' }]);
+  pick.value = 'small'; pick.onchange();
+  assert.equal(model.value, 'small');
+  await paste('two-1234567899');
+  assert.equal(model.value, 'small', 'a corrected key keeps the chosen model');
+  get('k-provider').value = 'third'; get('k-provider').onchange();
+  assert.equal(model.value, '', 'another provider has other models');
+  await paste('unknown-1234567890');
+  assert.equal(sent('POST /accounts/models').length, 2);
+  pick.onkeydown({ key: 'Tab' }); await settle();
+  assert.equal(sent('POST /accounts/models').length, 2, 'passing by with Tab asks nobody');
+  pick.onpointerdown(); await settle();
+  assert.equal(sent('POST /accounts/models').at(-1).base_url, 'https://third.test/v1', 'the owner asked');
+});
+
+test('the arrow keys in a list of models for a field with several names add only the one chosen', async () => {
+  const { get, show } = await openApp({ 'POST /accounts/models': { models: ['big', 'small'] } });
+  await show('settings');
+  const field = get('s-fallback'), pick = field.closest('div').querySelectorAll('select')[0];
+  field.value = 'mine';
+  pick.onkeydown({ key: 'ArrowDown' }); await settle();
+  for (const name of ['big', 'small']) { pick.onkeydown({ key: 'ArrowDown' }); pick.value = name; pick.onchange(); }
+  assert.equal(field.value, 'mine');
+  pick.onkeydown({ key: 'Enter', preventDefault() {} });
+  assert.equal(field.value, 'mine, small');
+  pick.onblur();
+  assert.equal(field.value, 'mine, small');
+  pick.onpointerdown(); pick.value = 'big'; pick.onchange();
+  assert.equal(field.value, 'mine, small, big');
 });
 
 async function openModes(saved, window = {}) {

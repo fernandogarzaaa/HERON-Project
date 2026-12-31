@@ -9,11 +9,24 @@
 
 ## 0.4.2 — 2027-01-01
 
+- Choose a model from a menu of the ones your API key offers, in Settings, for a new account and for each bot. A button gets the latest list, also on iPhone. You can still type a name.
 - All eleven [characters](docs/features/avatars.md) are new sculptures in felt, knitwear and painted metal, in the office, on the lake, on calls, on visits and in the look editor. The colours, clothes, hats and glasses you chose stay. Maple in the Practice Room has finer fur and knitwear.
+- On iPhone, the top bar shows more of your computer's name. With very large text, a card on a call stays short enough to see the character.
 - On iPhone, a call goes straight to whoever you call and shows their face higher up. On Apple Watch the character is no longer behind the button. Names on the lake wait until the characters are there.
 - In video calls and visits, the character's face stays in view, also while you type or pick a trip or a treat. What was said in a call wraps instead of being cut.
 - On Mac, a new conversation keeps the files you added to its draft. Speech goes on after the sound device changes.
 - Heron asks before it imports several AI sessions at once, and before it deletes more than one old conversation. You can stop an import.
+- A long conversation keeps all its messages. Only the model works from a summary of the first ones. What a stopped answer had written stays too.
+- Schedules keep to their times when the clocks change, and "every night at 12" means midnight. A repeating job you turn on again waits for its next time.
+- Your "never" and "always ask" rules about a file hold however its path is written.
+- What you ask through Siri and Shortcuts follows your normal permission mode, also while unrestricted mode is on.
+- Heron leaves out passwords and keys under more names, such as `DB_PASSWORD`, from what it saves and shows in its activity log.
+- Two similar facts that name different people, dates or amounts are both remembered. Heron's notes on its own errors no longer ask to be confirmed as memories.
+- A calendar event of several days is listed until its last day is over.
+- On iPhone, words you send again right after a lost answer are not done twice.
+- The bear, the dog and the rabbit have clean lips and a clear mouth while they talk.
+- On a call, Heron treats a casual remark or a joke as small talk.
+- On iPhone, the names on the lake sit just above their characters and keep off each other and off faces.
 - Spending limits say whether a request without a confirmed cost was charged.
 - An app being installed is still watched after one failed check, and an open sign-in step stays through a failed refresh.
 - On iPhone, Heron asks before it removes something that was not sent, and closing Travel no longer keeps a place you only tried.

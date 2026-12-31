@@ -62,7 +62,11 @@ fn google_id(item: &Value) -> Result<String> {
 pub(super) fn google_record(item: &Value) -> Result<Record> {
     let id = google_id(item)?;
     let timestamp = google_time(&item["start"])?;
-    let start = when(timestamp, item["start"]["date"].is_string())?;
+    let all_day = item["start"]["date"].is_string();
+    let mut start = when(timestamp, all_day)?;
+    if all_day {
+        start.push_str(&crate::sources::last_day(timestamp, google_time(&item["end"]).ok()));
+    }
     let organizer = &item["organizer"];
     let marker = if organizer["self"].as_bool().unwrap_or(false) {
         "\nOrganizer: self".to_string()
@@ -85,7 +89,12 @@ pub(super) fn microsoft_record(item: &Value) -> Result<Record> {
     let all_day = item["isAllDay"].as_bool() == Some(true);
     let start = &item["start"];
     let timestamp = time(start["dateTime"].as_str().unwrap_or_default(), start["timeZone"].as_str().or(Some("UTC")), all_day)?;
-    let local = when(timestamp, all_day)?;
+    let mut local = when(timestamp, all_day)?;
+    if all_day {
+        let end = &item["end"];
+        let end = time(end["dateTime"].as_str().unwrap_or_default(), end["timeZone"].as_str().or(Some("UTC")), true);
+        local.push_str(&crate::sources::last_day(timestamp, end.ok()));
+    }
     let marker = if item["isOrganizer"].as_bool().unwrap_or(false) {
         "\nOrganizer: self".to_string()
     } else {

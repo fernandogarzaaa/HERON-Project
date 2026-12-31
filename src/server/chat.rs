@@ -95,7 +95,8 @@ pub(super) async fn new_session(State(st): super::S, body: axum::body::Bytes) ->
 pub(super) async fn get_session(State(st): super::S, Path(id): Path<String>) -> super::ApiResult {
     let id = st.app.store.resolve_session(&id).map_err(|e| super::ApiError(StatusCode::NOT_FOUND, e.to_string()))?;
     let busy = st.running.lock().unwrap().contains_key(&id);
-    let messages = st.app.store.load_messages(&id)?;
+    let mut messages = st.app.store.earlier_messages(&id)?;
+    messages.extend(st.app.store.load_messages(&id)?);
     // Every step is saved as it happens, so a reply cut short (a crash, a closed window) can be picked up again.
     let interrupted = !busy && messages.last().map(|m| m.role == "tool" || m.role == "user" || !m.tool_calls.is_empty()).unwrap_or(false);
     let origin = st.app.store.session_origin(&id).unwrap_or_else(|| "user".into());
@@ -686,6 +687,9 @@ pub(super) async fn ask(State(st): super::S, peer: Option<axum::Extension<Connec
     // Telegram turn does, not at the desktop mode.
     if remote {
         agent.policy = st.app.channel_policy(crate::permissions::PHONE_CALL);
+    } else if st.app.policy.unrestricted() {
+        // Siri and Shortcuts pass on what was said: unrestricted mode is for what the owner types.
+        agent.policy = st.app.restricted_policy();
     }
     let sink = st.app.sink_for(&sid, &run_id);
     let frame = crate::agent::RunFrame::new(crate::agent::turn_run_id(&run_id), st.app.workspace.clone(), st.app.store.clone(), sink.clone());
@@ -748,8 +752,8 @@ pub(super) async fn cancel(State(st): super::S, Json(b): Json<SessionBody>) -> s
 }
 
 /// Stop a conversation's run and wait until it has. False when none was going. `for_a_call`, only
-/// the answer to something said out loud is stopped, never typed work, and what it had written is
-/// saved, so the next turn knows what was already said.
+/// the answer to something said out loud is stopped, never typed work. What it had written is
+/// saved, so it stays in the chat and the next turn knows what was already said.
 pub(super) async fn stop_run(st: &Arc<super::ServerState>, sid: &str, for_a_call: bool) -> bool {
     let (entry, cleared) = {
         let mut running = st.running.lock().unwrap();
@@ -797,7 +801,8 @@ pub(super) async fn stop_run(st: &Arc<super::ServerState>, sid: &str, for_a_call
         for (id, p) in late {
             st.app.events.publish(&p.session_id, &p.run_id, json!({"type": "approval_resolved", "id": id, "decision": "cancelled"}));
         }
-        if for_a_call {
+        // A team's chat holds whole posts only.
+        if for_a_call || !crate::team::is_team(&st.app.store, &sid) {
             let said = st.app.events.unfinished_text(&run_id);
             let saved = said.trim().is_empty() || st.app.store.load_messages(&sid).is_ok_and(|m| m.last().is_some_and(|m| m.role == "assistant" && m.text() == said));
             if !saved {

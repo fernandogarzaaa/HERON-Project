@@ -53,11 +53,9 @@ struct APIKeyModelSection: View {
 
                     VStack(alignment: .leading, spacing: Spacing.s1) {
                         Text("Model").font(HeronFont.body.weight(.semibold)).foregroundStyle(theme.ink)
-                        TextField(store.provider.defaultModel, text: $store.modelDraft)
-                            .textFieldStyle(.roundedBorder).frame(maxWidth: 360)
-                            .accessibilityLabel("Model for \(store.provider.title)")
-                        Text("The model name as \(store.provider.title) writes it. Leave it empty for \(store.provider.defaultModel).")
-                            .font(HeronFont.callout).foregroundStyle(theme.ink2).fixedSize(horizontal: false, vertical: true)
+                        ModelMenu(selection: $store.modelDraft, store: store.models, question: store.question,
+                                  emptyTitle: "\(store.provider.defaultModel) (default)", loads: store.loadsModels,
+                                  hint: "Enter a key to see the models it can use.", label: "Model for \(store.provider.title)")
                     }
 
                     HStack(spacing: Spacing.s2) {

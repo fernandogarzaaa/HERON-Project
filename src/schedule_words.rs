@@ -47,8 +47,16 @@ fn later_half(time: &str) -> String {
     }
 }
 
+/// The hour someone means by a bare "at 2" of a night: 12 to 4 are after midnight.
+fn after_midnight(time: &str) -> Option<String> {
+    let bare = !time.ends_with("am") && !time.ends_with("pm");
+    let t = super::parse_time(time)?;
+    let hour = t.hour() % 12;
+    (bare && t.hour() <= 12 && hour <= 4).then(|| format!("{hour}:{:02}", t.minute()))
+}
+
 /// Replace "morning", "this evening at 8", "tonight" and the like with a clock time.
-fn parts_of_day(words: &[&str]) -> Option<Vec<String>> {
+fn parts_of_day(words: &[&str], now: DateTime<Local>) -> Option<Vec<String>> {
     let at = words.iter().position(|w| part_of_day(w).is_some())?;
     let (usual, late) = part_of_day(words[at])?;
     let mut out: Vec<String> = words[..at].iter().map(|w| w.to_string()).collect();
@@ -63,9 +71,32 @@ fn parts_of_day(words: &[&str]) -> Option<Vec<String>> {
         out.push("day".into());
     }
     let rest: Vec<&str> = words[at + 1..].iter().copied().filter(|w| *w != "at").collect();
-    match rest.as_slice() {
-        [] => out.push(usual.to_string()),
-        time => out.push(if late { later_half(&time.join("")) } else { time.join("") }),
+    // The time can also come first: "at 8 in the evening".
+    let time = if !rest.is_empty() {
+        rest.join("")
+    } else if let Some(time) = out.last().filter(|w| super::parse_time(w).is_some() && !out.iter().rev().nth(1).is_some_and(|before| matches!(before.as_str(), "on" | "the"))).cloned() {
+        out.pop();
+        time
+    } else {
+        out.push(usual.to_string());
+        return Some(out);
+    };
+    let night = matches!(words[at], "night" | "nights" | "tonight");
+    match after_midnight(&time).filter(|_| night) {
+        // After midnight is the next date, so a night with a date of its own ("sunday night at 1") is not guessed at.
+        // Said after midnight, a time still to come is this same night's.
+        Some(time) if words[at] == "tonight" && now.hour() < 5 && super::parse_time(&time).is_some_and(|t| t > now.time()) => out.push(time),
+        Some(time) if words[at] == "tonight" || out.first().map(String::as_str) == Some("today") => {
+            out[0] = "tomorrow".into();
+            out.push(time);
+        }
+        Some(time) if out == ["every", "day"] || out == ["every", "day", "at"] => out.push(time),
+        Some(_) => return None,
+        None if late => out.push(later_half(&time)),
+        // Twelve in the morning is midnight.
+        None if time == "12" => out.push("0:00".into()),
+        None if time.starts_with("12:") && !time.ends_with('m') => out.push(time.replacen("12", "0", 1)),
+        None => out.push(time),
     }
     Some(out)
 }
@@ -192,7 +223,7 @@ pub(super) fn plain(expr: &str, now: DateTime<Local>) -> Option<String> {
     let mut changed = words.join(" ") != expr.trim().to_lowercase();
     {
         let refs: Vec<&str> = words.iter().map(String::as_str).collect();
-        if let Some(out) = parts_of_day(&refs) {
+        if let Some(out) = parts_of_day(&refs, now) {
             words = out;
             changed = true;
         }
@@ -399,5 +430,31 @@ mod tests {
         assert!(err.starts_with("could not understand 'every other day'. Try \"every day at 8:00\""), "{err}");
         // A time already gone today is still refused, not moved.
         assert!(parse_when("this morning", now()).is_err());
+    }
+
+    #[test]
+    fn a_time_said_before_or_after_the_part_of_the_day_is_kept() {
+        for (said, want) in [
+            ("every night at 12", "0 0 * * *"), ("every night at 2", "0 2 * * *"), ("every night at 9", "0 21 * * *"),
+            ("every day at 1 in the morning", "0 1 * * *"), ("every day at 12 in the morning", "0 0 * * *"),
+            ("every day at 12:30 in the morning", "30 0 * * *"), ("every month on the 15 in the evening", "0 18 15 * *"), ("every month on the 15th at 8 in the evening", "0 20 15 * *"),
+            ("every day at 8 in the evening", "0 20 * * *"), ("every day at 3 in the afternoon", "0 15 * * *"),
+        ] {
+            assert_eq!(cron(said), want, "{said}");
+        }
+        for (said, want) in [
+            ("tonight at 12", "2026-12-25 00:00"), ("tonight at 1:30", "2026-12-25 01:30"), ("tonight at 9", "2026-12-24 21:00"),
+            ("tonight at midnight", "2026-12-25 00:00"),
+            ("tomorrow at 1 in the morning", "2026-12-25 01:00"), ("tomorrow at 8 in the morning", "2026-12-25 08:00"), ("tomorrow at 8 in the evening", "2026-12-25 20:00"),
+        ] {
+            assert_eq!(once(said), want, "{said}");
+        }
+        let late = Local.with_ymd_and_hms(2026, 12, 25, 0, 20, 0).unwrap();
+        for (said, want) in [("tonight at 1", "2026-12-25 01:00"), ("tonight at 12", "2026-12-26 00:00"), ("tonight at 9", "2026-12-25 21:00")] {
+            assert_eq!(Local.timestamp_opt(parse_when(said, late).unwrap().next_run, 0).unwrap().format("%Y-%m-%d %H:%M").to_string(), want, "{said}, just after midnight");
+        }
+        for said in ["tomorrow night at 12", "every sunday night at 12", "every sunday night at 2"] {
+            assert!(parse_when(said, now()).is_err(), "{said} could mean two dates");
+        }
     }
 }

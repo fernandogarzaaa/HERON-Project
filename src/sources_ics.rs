@@ -18,6 +18,8 @@ const EVERY_OCCURRENCE_DAYS: i64 = 35;
 /// How far ahead and back any event is kept.
 const AHEAD_DAYS: i64 = 120;
 pub(super) const BACK_DAYS: i64 = 7;
+/// How far back one occurrence of a repeating event that is still going on is looked for.
+const LONGEST: i64 = 60 * DAY;
 /// The most events one feed gives.
 pub(super) const MOST_EVENTS: usize = 5000;
 /// The most days one rule is followed for. A rule older than this many days shows nothing new.
@@ -330,7 +332,7 @@ pub(super) fn parse(feed: &str, now: i64) -> Feed {
                 let mut without: HashSet<i64> = e.without.iter().copied().collect();
                 without.extend(replaced.iter().filter(|(uid, _)| *uid == e.uid).map(|(_, at)| *at));
                 // An occurrence that has begun today still belongs to today's list.
-                let found = occurrences(&r, start, &without, now - DAY, to, now + EVERY_OCCURRENCE_DAYS * DAY, &mut days_left);
+                let found = occurrences(&r, start, &without, now - length.unwrap_or(0).clamp(DAY, LONGEST), to, now + EVERY_OCCURRENCE_DAYS * DAY, &mut days_left);
                 let repeats = r.freq.to_lowercase();
                 // Keep what is still to come, and the one that has begun if it is today's or still going.
                 let today = Zone::Own.reading(now).map(|t| t.date());
@@ -338,14 +340,14 @@ pub(super) fn parse(feed: &str, now: i64) -> Feed {
                 let begun = found.iter().copied().rfind(|m| *m < now && still_on(*m));
                 events.extend(begun.into_iter().chain(found.iter().copied().filter(|m| *m >= now)).map(|m| one(m, &repeats)));
             }
-            None if (from..=to).contains(&start.moment) => events.push(one(start.moment, "")),
+            None if (from..=to).contains(&start.moment) || (start.moment < from && start.moment + length.unwrap_or(0) > now) => events.push(one(start.moment, "")),
             None => {}
         }
         if events.len() >= 2 * MOST_EVENTS {
             complete &= !keep_nearest(&mut events, now);
         }
     }
-    events.retain(|e| (from..=to).contains(&e.start));
+    events.retain(|e| (from..=to).contains(&e.start) || (e.start < from && e.end.is_some_and(|end| end > now)));
     complete &= !keep_nearest(&mut events, now);
     events.sort_by_key(|e| e.start);
     Feed { events, complete: complete && days_left > 0 }
