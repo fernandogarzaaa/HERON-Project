@@ -11,6 +11,7 @@
 - The Agents screen lists older teams too, and names the model that really answers for a bot on your Settings model.
 - Heron reads the time zone in a usage-limit message, so an account is tried again at the right time.
 - Restoring an older backup no longer turns on a schedule you turned off or deleted because another one looks the same.
+- Heron no longer suggests the same work twice at once.
 - Mac and iPhone check the selected AI session again before continuing. A failed refresh removes stale import choices. Changed session files can be picked up even when their size and modification time stay the same on Mac.
 
 - On Mac, you can opt into wider local search across accessible files, synced mail and calendars, saved chat summaries and allowed AI sessions. Review coverage and connected app lookups in Connections. You can stop the scan or remove its index at any time.

@@ -3033,12 +3033,14 @@ impl App {
         let Some(span) = crate::util::json_array_span(text) else { return Ok(vec![]) };
         let items: Vec<serde_json::Value> = serde_json::from_str(span).unwrap_or_default();
         let mut ids = vec![];
+        let plain = |title: &str| title.split_whitespace().collect::<Vec<_>>().join(" ").to_lowercase();
+        let mut offered: Vec<String> = history.iter().map(|s| plain(&s.title)).collect();
         for it in items.iter().take(2) {
             let (Some(title), Some(task)) = (it["title"].as_str().filter(|t| t.len() > 3), it["prompt"].as_str().filter(|p| p.len() > 10)) else { continue };
             // Unsolicited Takeover needs stronger evidence than a suggestion.
             // No model may omit confidence and silently inherit the default.
             let bar = if level == "takeover" { bar.max(0.85) } else { bar };
-            if history.iter().any(|s| s.title.eq_ignore_ascii_case(title))
+            if offered.contains(&plain(title))
                 || proactive_confidence(it).is_none_or(|c| c < bar)
                 || title.len() > 80 || task.len() > 4_000
             {
@@ -3049,6 +3051,7 @@ impl App {
             }
             let id = self.store.add_suggestion(&preview(title, 80), it["why"].as_str().unwrap_or(""), task)?;
             ids.push(id);
+            offered.push(plain(title));
             // The allowance is checked again before every piece of work, not once for the whole pass:
             // the first job may have used it up. What is not done stays as a suggestion.
             if level != "suggest" && self.background_budget_left() && still_allowed()? {
@@ -6424,6 +6427,25 @@ mod tests {
         // Exactly 70% is not "mostly accepted".
         assert_eq!(suggestion_bar(&answers(7, 3)), 0.6);
         assert_eq!(suggestion_bar(&answers(2, 2)), 0.6);
+    }
+
+    #[tokio::test]
+    async fn one_answer_cannot_propose_the_same_work_twice() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut cfg = Config { home: dir.path().join("home"), ..Default::default() };
+        cfg.agent.auto_memory = false;
+        cfg.agent.proactive_quiet_secs = 0;
+        cfg.agent.proactive = "suggest".into();
+        let offer = |title: &str| json!({"title": title, "why": "You edited three files", "prompt": "Write a summary of the files", "confidence": 0.95});
+        let said = json!([offer("Summarize chapter 3"), offer(" summarize  Chapter 3")]).to_string();
+        let app = App::assemble(cfg, dir.path().join("ws"), Store::in_memory().unwrap(), Arc::new(ScriptedLlm::new(vec![Message::assistant(said)]))).await.unwrap();
+        crate::risk_notice::accept_current(&app.store).unwrap();
+        for f in ["a.md", "b.md", "c.md"] {
+            std::fs::write(app.workspace.join(f), "x").unwrap();
+        }
+        crate::ambient::observe(&app.store, &app.workspace, app.cfg());
+        assert_eq!(app.proactive_tick().await.unwrap().len(), 1);
+        assert_eq!(app.store.list_suggestions(true, 5).unwrap().len(), 1);
     }
 
     #[tokio::test]
