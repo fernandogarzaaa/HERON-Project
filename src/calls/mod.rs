@@ -42,6 +42,7 @@ const PACE: Duration = Duration::from_millis(2500);
 const MAX_ANSWERS_PER_HOUR: usize = 40;
 const MAX_BRIEF: usize = 4000;
 const MAX_SAY: usize = 1000;
+const PAUSED_NOTE: &str = "Heron is paused, so it listens but does not answer.";
 /// The meeting's own limit is 200,000 bytes, so a call stops collecting a little before it.
 const MAX_HEARD_BYTES: usize = 180_000;
 /// What a line adds to the transcript besides its words and speaker: " (in the chat)", ": " and a line break.
@@ -664,7 +665,7 @@ impl Calls {
         let upto = call.lines.len();
         // Heron's pause stops what Heron does by itself, and answering strangers is that.
         if recent >= MAX_ANSWERS_PER_HOUR || app.paused() {
-            let note = if app.paused() { "Heron is paused, so it listens but does not answer." } else { "It has answered as often as it may in one hour." };
+            let note = if app.paused() { PAUSED_NOTE } else { "It has answered as often as it may in one hour." };
             let _ = change(&app.store, &call.id, |c| {
                 c.considered = upto;
                 c.note = note.into();
@@ -715,39 +716,68 @@ impl Calls {
         if !in_call(&call) {
             bail!("{} is not in the call.", call.agent_name);
         }
+        // Asked again before anything goes out: an answer takes a while to think of and to speak, and
+        // meanwhile the agent may have been sent away, or Heron paused. The owner's own words go out
+        // through a pause.
+        let hushed = || -> Result<bool> {
+            if who == "agent" && app.paused() {
+                change(&app.store, id, |c| c.note = PAUSED_NOTE.into())?;
+                return Ok(true);
+            }
+            Ok(!in_call(&get(&app.store, id)?))
+        };
+        if hushed()? {
+            return Ok(());
+        }
         let service = Service::open(&app.cfg(), &app.store)?;
         let audio = {
             let (speak, app, agent, text) = (self.speak.clone(), app.clone(), call.agent_id.clone(), text.to_string());
             tokio::task::spawn_blocking(move || speak(&app, &agent, &text)).await.ok().flatten()
         };
-        // Making speech takes a moment, and it may have been sent away meanwhile.
-        if !in_call(&get(&app.store, id)?) {
+        if hushed()? {
             return Ok(());
         }
-        let mut how = How::Written;
-        if let Some(audio) = audio {
-            let mut played = 0;
-            for piece in audio.chunks(SPEECH_PIECE * mpeg::SAMPLE_RATE) {
-                if service.play(&call.bot, &mpeg::encode(piece)).await.is_err() {
-                    break;
+        let audio = audio.unwrap_or_default();
+        let (mut played, mut left) = (0, audio.chunks(SPEECH_PIECE * mpeg::SAMPLE_RATE));
+        let mut stopped = false;
+        let whole = loop {
+            let Some(piece) = left.next() else { break played > 0 };
+            stopped = hushed()?;
+            if stopped || service.play(&call.bot, &mpeg::encode(piece)).await.is_err() {
+                break false;
+            }
+            played += 1;
+        };
+        stopped = stopped || (!whole && hushed()?);
+        if stopped && played == 0 {
+            return Ok(());
+        }
+        // The record holds what the room got, and no more.
+        let start_only = || format!("(Only the start of this was said.) {text}");
+        let mut trouble = None;
+        let (how, text) = if whole {
+            (How::Said, text.to_string())
+        } else if stopped {
+            (How::Said, start_only())
+        } else {
+            let all = if played > 0 { format!("My voice stopped partway. Here is all of it: {text}") } else { text.to_string() };
+            match service.write(&call.bot, &all).await {
+                Ok(()) => (How::Written, all),
+                Err(e) if played > 0 => {
+                    trouble = Some(e);
+                    (How::Said, start_only())
                 }
-                played += 1;
+                Err(e) => return Err(e.into()),
             }
-            if played > 0 {
-                how = How::Said;
-            }
-        }
-        if how == How::Written {
-            service.write(&call.bot, text).await?;
-        }
+        };
         egress(app, &call, text.len());
-        app.store.audit("calls", "call.say", id, who, text);
+        app.store.audit("calls", "call.say", id, who, &text);
         change(&app.store, id, |c| {
             // The line goes in after what was already looked at, and names nobody.
             let n = c.lines.len();
-            c.lines.push(Line { key: format!("own:{n}"), speaker: c.agent_name.clone(), text: text.into(), how, own: true });
+            c.lines.push(Line { key: format!("own:{n}"), speaker: c.agent_name.clone(), text, how, own: true });
         })?;
-        Ok(())
+        trouble.map_or(Ok(()), |e| Err(e.into()))
     }
 
     /// Take the agent out of the call.
