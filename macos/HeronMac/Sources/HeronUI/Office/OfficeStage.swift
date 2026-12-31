@@ -124,12 +124,6 @@ final class OfficeStage {
         lens.fieldOfView = 26
         lens.zNear = 0.5
         lens.zFar = 90
-        // A little shade where things meet: under desks, in corners and at feet. It gives the room depth without a second light.
-        lens.screenSpaceAmbientOcclusionIntensity = night ? 0.9 : 0.7
-        lens.screenSpaceAmbientOcclusionRadius = 0.45
-        lens.screenSpaceAmbientOcclusionBias = 0.03
-        lens.screenSpaceAmbientOcclusionDepthThreshold = 0.2
-        lens.screenSpaceAmbientOcclusionNormalThreshold = 0.3
         camera.camera = lens
         scene.rootNode.addChildNode(camera)
         let light = SCNLight()
