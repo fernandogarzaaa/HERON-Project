@@ -17,7 +17,8 @@ enum CompanionPictures {
     /// What to draw instead of `contents`. The same thing when it is not a picture in a file.
     static func small(_ contents: Any?, color: Bool) -> Any? {
         guard let url = contents as? URL else { return contents }
-        return picture(url, color: color) ?? contents
+        // The picture on its way to the graphics memory is let go at once.
+        return autoreleasepool { picture(url, color: color) } ?? contents
     }
 
     /// Reads them ahead, away from the main thread.
@@ -34,7 +35,8 @@ enum CompanionPictures {
         let key = (color ? "c " : "n ") + url.absoluteString as NSString
         if let known = kept.cache.object(forKey: key) { return known }
         guard let loader = kept.loader, let data = bytes(url), let source = CGImageSourceCreateWithData(data as CFData, nil) else { return nil }
-        let options: [CFString: Any] = [kCGImageSourceCreateThumbnailFromImageAlways: true, kCGImageSourceThumbnailMaxPixelSize: side]
+        let options: [CFString: Any] = [kCGImageSourceCreateThumbnailFromImageAlways: true, kCGImageSourceThumbnailMaxPixelSize: side,
+                                        kCGImageSourceShouldCache: false]
         guard let image = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary),
               let made = try? loader.newTexture(cgImage: image, options: [
                   .SRGB: color, .generateMipmaps: true, .allocateMipmaps: true,
