@@ -3676,3 +3676,47 @@ test('Escape closes a dialog without stopping the reply behind it', async () => 
   await settle();
   assert.equal(sent('POST /cancel').length, 1);
 });
+
+async function openAsked(routes = {}) {
+  let next;
+  const app = await openApp({
+    'GET /sessions': chatList, 'GET /sessions/A': { ...transcript('First'), busy: true },
+    'GET /approvals/live': [{ id: 'one', session_id: 'A', tool: 'shell', detail: 'first' }, { id: 'two', session_id: 'A', tool: 'shell', detail: 'second' }],
+    'GET /events': { ok: true, body: { getReader: () => ({ read: () => new Promise(resolve => { next = resolve; }) }) } }, ...routes,
+  });
+  await app.get('sessions').button('Chat A').onclick();
+  await settle();
+  const event = async e => { next({ done: false, value: new TextEncoder().encode('data: ' + JSON.stringify({ session_id: 'A', ...e }) + '\n\n') }); await settle(); };
+  return { ...app, event, asks: () => app.get('thread').querySelectorAll('.ask') };
+}
+
+test('a request answered or moved elsewhere leaves the conversation without touching the next one', async () => {
+  const { asks, event, get } = await openAsked();
+  assert.equal(asks().length, 2);
+  await event({ type: 'approval_resolved', id: 'one', decision: 'deny' });
+  assert.equal(asks().length, 1);
+  assert.match(asks()[0].textContent, /second/);
+  assert.match(get('thread').textContent, /answered/i);
+  await event({ type: 'approval_parked', id: 'two', parked_id: 5 });
+  assert.equal(asks().length, 0);
+  assert.match(get('thread').textContent, /Waiting for you/);
+});
+
+test('an answer that did not arrive can be given again while the request still waits', async () => {
+  const routes = { 'POST /approve': { error: 'Offline' } };
+  const { asks, get } = await openAsked(routes);
+  asks()[0].button('Allow once').onclick();
+  await settle();
+  assert.equal(asks().length, 2);
+  assert.match(asks()[0].textContent, /Offline/);
+  assert.ok(asks()[0].querySelectorAll('button').every(b => !b.disabled));
+});
+
+test('an answer to a request that is gone says so', async () => {
+  let live = [{ id: 'one', session_id: 'A', tool: 'shell', detail: 'first' }];
+  const { asks, get } = await openAsked({ 'GET /approvals/live': () => live, 'POST /approve': () => { live = []; return { error: 'That request is no longer waiting for an answer.' }; } });
+  asks()[0].button('Allow once').onclick();
+  await settle();
+  assert.equal(asks().length, 0);
+  assert.match(get('thread').textContent, /no longer waiting/);
+});

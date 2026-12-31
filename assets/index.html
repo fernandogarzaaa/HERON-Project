@@ -1597,6 +1597,12 @@ function showEmpty() {
   box.append(where, st, own); thread.append(box);
 }
 function addUser(text) { $('.empty', thread)?.remove(); thread.querySelectorAll('.second').forEach(b => b.remove()); const d = el('div', 'you', text); thread.append(d); return d; }
+// The requests on screen, by id, so an answer given elsewhere takes away the right one.
+const openAsks = new Map();
+function askSettled(ev) {
+  const ask = openAsks.get(ev.id);
+  if (ask && !ask.answering) ask.settled(ev.type === 'approval_parked' ? 'Moved to “Waiting for you”. You can answer it there.' : 'Answered.');
+}
 function newTurn(into = thread) {
   const turn = el('div', 'turn'); into.append(turn);
   let prose = null, raw = '', steps = {};
@@ -1644,14 +1650,27 @@ function newTurn(into = thread) {
       if (ev.tainted) box.append(el('p', 'outside', 'Heron has read content from outside (a web page, an email or a connected app) in this conversation. Check that this is something you asked for.'));
       box.append(el('pre', '', ev.detail || ev.summary));
       const row = el('div', 'row'), wider = el('div', 'wider');
-      const answer = async (decision, said) => { box.querySelectorAll('button').forEach(b => b.disabled = true); try { await api('/approve', { method: 'POST', body: { id: ev.id, decision } }); } catch (e) { said = e.message; } box.replaceWith(el('p', 'note', said)); scroll(); };
+      const problem = el('p', 'fail'); problem.hidden = true; problem.setAttribute('role', 'alert');
+      const settled = said => { if (openAsks.get(ev.id)?.box === box) openAsks.delete(ev.id); box.replaceWith(el('p', 'note', said)); scroll(); };
+      const ask = { box, answering: false, settled }; openAsks.set(ev.id, ask);
+      const answer = async (decision, said) => {
+        const buttons = box.querySelectorAll('button'); buttons.forEach(b => b.disabled = true); ask.answering = true; say(problem, '');
+        try { await api('/approve', { method: 'POST', body: { id: ev.id, decision } }); }
+        catch (e) {
+          // The answer may have been given elsewhere, or it never arrived: only the list of open requests knows.
+          const live = await api('/approvals/live').catch(() => null);
+          if (!Array.isArray(live) || live.some(a => a.id === ev.id)) { ask.answering = false; buttons.forEach(b => b.disabled = false); say(problem, 'Your answer did not arrive. ' + e.message); return; }
+          said = e.message;
+        }
+        settled(said);
+      };
       const yes = el('button', 'btn', 'Allow once'); yes.onclick = () => answer('once', 'You allowed this.');
       row.append(yes);
       // A middle choice between "every single time" and "forever": for the rest of this conversation.
       if (ev.can_session ?? ev.can_always) { const here = el('button', 'link', ev.tool === 'web_search' ? 'Allow searches for this conversation' : 'Allow for this conversation'); here.onclick = () => answer('session', ev.tool === 'shell' ? 'You allowed this, and the same command for the rest of this conversation.' : 'You allowed this, and the same kind of action for the rest of this conversation.'); wider.append(here); }
       if (ev.can_always) { const al = el('button', 'link', ev.tool === 'shell' ? `Always allow “${ev.always_rule.replace(/^shell:/, '').replace(/ \*$/, '')}” commands` : 'Always allow this kind of action'); al.onclick = () => answer('always', 'You allowed this, and similar actions from now on.'); wider.append(al); }
       const no = el('button', 'btn quiet', "Don't allow"); no.onclick = () => answer('deny', "You didn't allow this.");
-      row.append(no); box.append(row); if (wider.childElementCount) box.append(wider); track().append(box);
+      row.append(no); box.append(row); if (wider.childElementCount) box.append(wider); box.append(problem); track().append(box);
       // The keyboard never lands on a button, and stays where someone is writing. The question is read out there instead.
       const at = document.activeElement; if (at?.matches('input, textarea, select, [contenteditable]')) h.setAttribute('role', 'alert'); else { box.tabIndex = -1; box.focus(); }
     },
@@ -2124,7 +2143,7 @@ async function watch(open, only, next, joined) {
         else if (ev.type === 'tool_start') turn.step(ev.id, ev.name, ev.summary, 'run');
         else if (ev.type === 'tool_end') turn.end(ev.id, ev.name, ev.ok, ev.preview);
         else if (ev.type === 'approval') { if (asked.has(ev.id)) continue; turn.ask(ev); teamWaits(ev.bot, true); }
-        else if (ev.type === 'approval_resolved' || ev.type === 'approval_parked') teamWaits(null, false);
+        else if (ev.type === 'approval_resolved' || ev.type === 'approval_parked') { askSettled(ev); if (!$('.ask', thread)) teamWaits(null, false); }
         else if (ev.type === 'notice') turn.note(ev.text);
         else if (ev.type === 'model') turn.note(`Using ${ev.name || 'another model'}: ${ev.why}.`);
         else if (ev.type === 'learned') turn.note('Saved to memory: ' + ev.items.join(' / '));
