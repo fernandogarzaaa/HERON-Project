@@ -371,15 +371,30 @@ fn message_with(earlier: &mut [crate::llm::Message], image: ImagePart, label: &s
     message
 }
 
+/// A step that does not say what it is for would act on whatever comes first on the page.
+fn check_steps(args: &Value) -> Result<()> {
+    if steps(args).len() > MAX_STEPS {
+        bail!("at most {MAX_STEPS} steps in one check");
+    }
+    for (n, step) in (1..).zip(steps(args)) {
+        let (kind, on, _) = parts(step);
+        match kind {
+            "click" | "type" if on.trim().is_empty() => bail!("step {n} has no `on`: name the button, link or field. Nothing was opened"),
+            "type" if !step["text"].is_string() => bail!("step {n} has no `text` to type. Nothing was opened"),
+            "click" | "type" | "press_enter" | "wait" => {}
+            other => bail!("step {n}: '{other}' is not a step (use click, type, press_enter or wait). Nothing was opened"),
+        }
+    }
+    Ok(())
+}
+
 async fn check(args: &Value, ctx: &ToolCtx) -> Result<String> {
+    check_steps(args)?;
     let servers = dev_server::of(&ctx.session_id);
     let url = address(args, &servers)?;
     let hosts = hosts(args);
     for h in &hosts {
         crate::egress::validate_host(h)?;
-    }
-    if steps(args).len() > MAX_STEPS {
-        bail!("at most {MAX_STEPS} steps in one check");
     }
     let permit = crate::capability_gate::take(crate::capability_gate::ActionKind::Browser, &crate::capability_gate::target_of(TOOL, args), ctx)?;
     permit.ensure(crate::capability_gate::ActionKind::Browser)?;
@@ -489,8 +504,8 @@ pub fn tool() -> FnTool {
                 "screen": {"type": "string", "enum": ["desktop", "phone"]},
                 "steps": {"type": "array", "description": "Done in order before looking", "items": {"type": "object", "properties": {
                     "do": {"type": "string", "enum": ["click", "type", "press_enter", "wait"]},
-                    "on": {"type": "string", "description": "The visible name of the button, link or field, or a CSS selector"},
-                    "text": {"type": "string", "description": "What to type, or the choice to pick"}
+                    "on": {"type": "string", "description": "For click and type: the visible name of the button, link or field, or a CSS selector"},
+                    "text": {"type": "string", "description": "For type: what to type, or the choice to pick"}
                 }, "required": ["do"]}},
                 "load_from": {"type": "array", "items": {"type": "string"}, "description": "Public hosts the page needs, such as cdn.tailwindcss.com. Without this it reaches only your own servers"},
                 "max_chars": {"type": "integer", "description": "How much of the page's text to return. Default 6000"}
@@ -533,6 +548,18 @@ mod tests {
         assert_eq!(risk(json!({"steps": [{"do": "click", "on": "Send"}]})), Effect::ProcessExec);
         assert_eq!(risk(json!({"load_from": ["cdn.example.com"], "steps": []})), Effect::NetworkEgress);
         assert_eq!(summary(&json!({"path": "/x", "steps": [{"do": "type", "on": "Name", "text": "Ada"}, {"do": "press_enter"}], "load_from": ["a.example"]})), "look at /x, type \"Ada\" into \"Name\", press enter, loading from a.example");
+    }
+
+    #[tokio::test]
+    async fn a_step_that_names_nothing_is_refused_before_the_page_is_opened() {
+        let c = crate::permissions::test_ctx(false);
+        for (step, wants) in [(json!({"do": "click"}), "step 2 has no `on`"), (json!({"do": "type", "on": " ", "text": "Ada"}), "step 2 has no `on`"), (json!({"do": "type", "on": "Name"}), "step 2 has no `text`"), (json!({"do": "hover", "on": "Name"}), "'hover' is not a step")] {
+            let said = check(&json!({"steps": [{"do": "wait"}, step]}), &c).await.unwrap_err().to_string();
+            assert!(said.contains(wants), "{said}");
+        }
+        // A field can be emptied, and Enter needs no name.
+        let said = check(&json!({"steps": [{"do": "type", "on": "Name", "text": ""}, {"do": "press_enter"}]}), &c).await.unwrap_err().to_string();
+        assert!(said.contains("no server"), "{said}");
     }
 
     #[test]
