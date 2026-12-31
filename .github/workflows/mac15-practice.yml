@@ -26,17 +26,24 @@ jobs:
               assert s.count(a)==1,(v,a); s=s.replace(a,b)
           default='{ try await Task.sleep(for: $0) }'
           wait='            do { try await store.sleep(pause) }\n            catch { return }\n'
-          if v=='nanoseconds': r(default,'{ try await Task.sleep(nanoseconds: UInt64(max(0, $0 / .nanoseconds(1)))) }')
-          if v=='clock': r(default,'{ try await ContinuousClock().sleep(for: $0) }')
-          if v=='local': r(wait,'            let sleep = store.sleep\n            do { try await sleep(pause) }\n            catch { return }\n')
-          if v=='try': r(wait,'            try? await store.sleep(pause)\n')
-          if v=='helper':
-              r(wait,'            guard await store.waited(pause) else { return }\n')
-              r('    private func waitThenSend() {','    private nonisolated func waited(_ time: Duration) async -> Bool {\n        do { try await sleep(time) } catch { return false }\n        return true\n    }\n\n    private func waitThenSend() {')
+          old='        launch(.pause) { store in\n'
+          ini='        self.sleep = sleep\n'
+          if v=='print': r(wait,'            print("PAUSE", pause)\n            do { try await store.sleep(pause) }\n            catch { print("THREW", error); return }\n'); r(default,'{ print("GOT", $0); try await Task.sleep(for: $0) }')
+          if v in('direct','directns'):
+              r(default,'nil' if 0 else '{ try await Task.sleep(for: $0) }')
+              r(wait,'            do { try await Task.sleep('+('for: pause' if v=='direct' else 'nanoseconds: store.reportPace ? 6_000_000_000 : 1_200_000_000')+') }\n            catch { return }\n')
+          if v=='seconds':
+              s=s.replace('(Duration) async throws -> Void','(Double) async throws -> Void').replace('Task.sleep(for: $0)','Task.sleep(nanoseconds: UInt64($0 * 1_000_000_000))').replace('let pause: Duration = store.reportPace ? .seconds(6) : .milliseconds(1_200)','let pause: Double = store.reportPace ? 6 : 1.2').replace('store.sleep(.seconds(10))','store.sleep(10)').replace('sleep(.seconds(interval))','sleep(interval)')
+          if v=='static':
+              r(default,'PracticeStore.wait'); r('    private func waitThenSend() {','    @Sendable public nonisolated static func wait(_ time: Duration) async throws { try await Task.sleep(for: time) }\n\n    private func waitThenSend() {')
+          if v=='task':
+              r(old,'        cancel(.pause)\n        let pause: Duration = reportPace ? .seconds(6) : .milliseconds(1_200)\n        jobs[.pause] = Task { [weak self, sleep] in\n')
+              r('            let pause: Duration = store.reportPace ? .seconds(6) : .milliseconds(1_200)\n',''); r(wait,'            do { try await sleep(pause) }\n            catch { return }\n')
+              r('            guard !Task.isCancelled else { return }\n            store.finishVoiceAnswer()\n','            guard !Task.isCancelled, let self else { return }\n            self.jobs[.pause] = nil\n            self.finishVoiceAnswer()\n')
           open(p,'w').write(s)
           P
-          for v in none nanoseconds clock local try helper; do
+          for v in print direct directns seconds static task; do
             echo "=== $v"; python3 try.py $v
-            swift build --build-tests --package-path macos/HeronMac 2>&1 | grep -E "error:|Compiling|Build complete" | tail -2
-            swift test --skip-build --package-path macos/HeronMac --filter MacPracticeTests 2>&1 | grep -E "freed pointer|error:|Executed" | tail -3
+            swift build --build-tests --package-path macos/HeronMac 2>&1 | grep -E "error:|Build complete" | tail -4
+            swift test --skip-build --package-path macos/HeronMac --filter MacPracticeTests 2>&1 | grep -E "freed pointer|error:|Executed|PAUSE|GOT|THREW" | tail -12
           done
