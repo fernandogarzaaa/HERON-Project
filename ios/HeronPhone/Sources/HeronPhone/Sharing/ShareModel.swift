@@ -72,7 +72,8 @@ public final class ShareModel {
             _ = try await link.send(message)
             phase = .sent
         } catch let away as LinkError where away == .unreachable || away == .anotherComputer {
-            phase = .away
+            // Another computer may be here only for now. If Heron was set up again, waiting alone never helps.
+            (phase, problem) = (.away, away == .anotherComputer ? LinkError.describe(away) : nil)
         } catch LinkError.notPaired(let why) {
             phase = .stuck(why)
         } catch {

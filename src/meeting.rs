@@ -94,6 +94,8 @@ fn listed(store: &Store, id: &str) -> bool {
 /// Delete one meeting: its transcript and notes.
 pub fn remove(store: &Store, id: &str) -> Result<()> {
     store.kv_update(INDEX, |old| old.unwrap_or_default().lines().filter(|l| *l != id).collect::<Vec<_>>().join("\n"))?;
+    // There is room again, so a list that fills up later is worth saying again.
+    store.kv_set("meetings:full", "")?;
     store.delete_meeting(&key(id), id)
 }
 
@@ -231,6 +233,8 @@ mod tests {
         remove(&store, &last.id).unwrap();
         assert!(get(&store, &last.id).unwrap().is_none());
         assert_eq!(list(&store, 500).unwrap().len(), KEEP - 1);
+        save(&store, "Full again", "Sam: hello").unwrap();
+        assert_eq!(store.inbox(true, 10).unwrap().len(), 2, "a list that filled up again is told again");
     }
 
     #[test]

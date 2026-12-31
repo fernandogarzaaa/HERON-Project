@@ -123,6 +123,16 @@ final class ShareTests: XCTestCase {
         XCTAssertEqual(outbox.waiting(for: "one").map(\.lastPathComponent), [broken.lastPathComponent])
     }
 
+    func testAnotherComputerAtTheAddressMayBeWaitedForAndIsNamed() async {
+        let link = ShareLink(ai: [])
+        await link.fail(as: .anotherComputer)
+        let model = sheet(link)
+        model.take(links: [], things: [SharedThing(name: "n.txt", text: "hi")], left: [])
+        await model.send()
+        XCTAssertEqual(model.phase, .away)
+        XCTAssertEqual(model.problem, LinkError.describe(LinkError.anotherComputer))
+    }
+
     func testASecondTryIsTheSameMessageUntilTheWordsChange() async throws {
         let link = ShareLink(ai: [])
         await link.set(breaks: true)
@@ -394,10 +404,12 @@ private struct ShareTestPushKeys: PushKeys {
 private actor ShareLink: HeronLink {
     private(set) var got: [Outgoing] = []
     private var breaks = false
+    var failure = LinkError.unreachable
     private var beforeReply: (@Sendable () async -> Void)?
     private let ai: [String]
     init(ai: [String] = ["Anthropic"]) { self.ai = ai }
     func set(breaks: Bool) { self.breaks = breaks }
+    func fail(as error: LinkError) { (breaks, failure) = (true, error) }
     func beforeNextReply(_ action: @escaping @Sendable () async -> Void) { beforeReply = action }
 
     func hello() -> Hello { Hello(computer: "Mac", hosts: [], ready: true, ai: ai) }
@@ -412,7 +424,7 @@ private actor ShareLink: HeronLink {
         let action = beforeReply
         beforeReply = nil
         await action?()
-        if breaks { throw LinkError.unreachable }
+        if breaks { throw failure }
         return "s"
     }
     func stop(_ session: String) {}

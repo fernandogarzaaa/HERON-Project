@@ -63,6 +63,7 @@ public struct ShareView: View {
             Button("Not now") { model.back() }.buttonStyle(WideButton(quiet: true))
         case .away:
             words("\(name) doesn't answer", "It may be asleep or offline. This can wait on your iPhone. Open \(AppName.text) in the next few hours and it goes out by itself. After that \(AppName.text) asks you first.")
+            if let problem = model.problem { Text(problem).font(.subheadline).foregroundStyle(Look.ink2) }
             Button("Send it later") { model.keep() }.buttonStyle(WideButton())
             Button("Try again") { Task { await model.send() } }.buttonStyle(WideButton(quiet: true))
         case .sent: end("checkmark.circle.fill", Look.ok, "Heron has it", "The answer will be in \(AppName.text).")
