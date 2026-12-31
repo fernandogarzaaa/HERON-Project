@@ -153,10 +153,13 @@ fn load(store: &Store, run_id: &str) -> Result<Option<RunRecord>> {
     }
 }
 
+/// A saved copy with its path. `None` when the copy is gone.
+pub(crate) type RunCopy = (String, Option<SavedFile>);
+
 /// The saved copies filed under `run_id`, oldest first, each with its path. One that is gone is
 /// `None`, also when its number now belongs to another file's copy. `None` for the run when no file
 /// write was recorded for it. Read only, for [`crate::run_diff`].
-pub(crate) fn recorded_copies(store: &Store, run_id: &str) -> Result<Option<Vec<(String, Option<SavedFile>)>>> {
+pub(crate) fn recorded_copies(store: &Store, run_id: &str) -> Result<Option<Vec<RunCopy>>> {
     let Some(mut rec) = load(store, run_id)?.filter(|rec| !rec.files.is_empty()) else {
         return Ok(None);
     };

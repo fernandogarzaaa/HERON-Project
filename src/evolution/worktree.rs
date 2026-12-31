@@ -218,7 +218,7 @@ pub fn base(repo: &Path, applied: Option<(String, String)>) -> Result<String> {
     let parted = lines.iter().find_map(|l| l.strip_prefix('^'));
     match parted {
         Some(at) if at == sha => Ok(head),
-        Some(at) if lines.iter().any(|l| *l == at) => Ok(sha),
+        Some(at) if lines.contains(&at) => Ok(sha),
         _ => bail!("the checkout does not have the last change Heron made to itself. Merge {branch} into it, or delete that branch to go on without the change"),
     }
 }

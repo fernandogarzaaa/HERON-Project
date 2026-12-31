@@ -390,7 +390,7 @@ mod tests {
         let st = state(dir.path()).await;
         let steps = |retry: u32| json!([{"id": "c", "do": "if", "condition": "true", "then": [{"id": "read", "do": "tool", "tool": "read_file", "args": {"path": "a.txt"}, "retry": retry}]}]);
         let body = |retry: u32| json!({"name": "Mail", "kind": "email", "pattern": "", "workflow": steps(retry)});
-        let refused = super::create_trigger(axum::extract::State(st.clone()), axum::Json(body(2))).await.err().expect("refused");
+        let refused = super::create_trigger(axum::extract::State(st.clone()), axum::Json(body(2))).await.expect_err("refused");
         assert!(refused.1.contains("retry"), "{}", refused.1);
         assert!(st.app.store.all_triggers().unwrap().is_empty());
         assert!(super::create_trigger(axum::extract::State(st.clone()), axum::Json(body(0))).await.is_ok());
