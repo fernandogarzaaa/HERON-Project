@@ -2032,7 +2032,7 @@ test('chat drafts keep failed messages in their own chat and require files to be
   assert.equal(get('input').value, 'For B only');
   assert.equal(get('reattach').hidden, true);
   get('new').onclick();
-  assert.equal(get('input').value, '');
+  assert.equal(get('input').value, 'Never assigned a session');
 });
 
 test('chat drafts keep newer typing while opening and never expose earlier drafts in read-only chats', async () => {
@@ -2062,6 +2062,20 @@ test('chat drafts keep newer typing while opening and never expose earlier draft
   get('unsent').button('Restore draft').onclick();
   assert.equal(get('input').value, 'Earlier in A');
   assert.equal(get('unsent').textContent, '');
+});
+
+test('a draft in a new conversation is kept until it is sent', async () => {
+  const { get } = await openApp({ 'GET /sessions': chatList, 'GET /sessions/A': transcript('First') });
+  get('input').value = 'Half a thought';
+  get('new').onclick();
+  assert.equal(get('input').value, 'Half a thought');
+  await get('sessions').button('Chat A').onclick();
+  assert.equal(get('input').value, '');
+  get('input').value = 'For A';
+  get('new').onclick();
+  assert.equal(get('input').value, 'Half a thought');
+  await get('sessions').button('Chat A').onclick();
+  assert.equal(get('input').value, 'For A');
 });
 
 for (const when of ['before', 'during', 'after']) {
@@ -2125,7 +2139,7 @@ test('chat draft never mixes a rejected attachment with an incoming file', async
   assert.doesNotMatch(get('shares').textContent, /earlier\.txt/);
   assert.match(get('unsent').textContent, /earlier\.txt/);
   get('new').onclick();
-  assert.equal(get('unsent').textContent, '');
+  assert.match(get('unsent').textContent, /Reattach any files/);
 });
 
 test('chat actions ignore a late waiting list after reopening the same session', async () => {
