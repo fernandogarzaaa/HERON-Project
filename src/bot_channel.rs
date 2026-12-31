@@ -761,6 +761,8 @@ pub trait Transport: Send + Sync {
 }
 
 struct Running {
+    /// The message it answers.
+    heard: Heard,
     room: String,
     parked: Arc<AtomicI64>,
     session_id: String,
@@ -1066,7 +1068,7 @@ impl Gateway {
         self.app.publish_run_start(&sid, &run_id);
         let (stopped, done) = oneshot::channel::<()>();
         let gateway = self.clone();
-        let (task_sid, task_run) = (sid.clone(), run_id.clone());
+        let (task_sid, task_run, asked) = (sid.clone(), run_id.clone(), heard.clone());
         let parked = Arc::new(AtomicI64::new(0));
         let task_parked = parked.clone();
         let mut running = self.shared.running.lock().unwrap_or_else(|e| e.into_inner());
@@ -1102,7 +1104,7 @@ impl Gateway {
                 eprintln!("HERON {}: a reply could not be queued: {err}", gateway.surface.label());
             }
         });
-        running.insert(n, Running { room: key, parked, session_id: sid, run_id, handle: task.abort_handle(), done });
+        running.insert(n, Running { heard: asked, room: key, parked, session_id: sid, run_id, handle: task.abort_handle(), done });
     }
 
     /// The turn numbered `n` in this room is over. False when a stop got there first.
@@ -1122,6 +1124,8 @@ impl Gateway {
             }
             crate::journal::request_cancel(&crate::agent::turn_run_id(&r.run_id));
             r.handle.abort();
+            // Stopped on purpose, so a restart has nothing to say about it.
+            let _ = self.spool.complete_inbound(&r.heard.identity(), &r.heard.message_id, crate::util::now_ts());
             let events = self.app.events.clone();
             tokio::spawn(async move {
                 let _ = r.done.await;
@@ -1854,6 +1858,11 @@ pub(crate) mod tests {
         gateway.hear(dm).await;
         assert_eq!(app.store.get_approval(id).unwrap().status, "dismissed");
         assert!(app.store.pending_approvals().unwrap().is_empty(), "a halted turn leaves no ask for the owner to answer");
+        // A restart reports what was cut off, and not what the owner stopped.
+        let cut = heard(Surface::Slack, "UOWNER", "C2", "and this");
+        let inbound = InboundMessage { identity: cut.identity(), provider_message_id: cut.message_id.clone(), thread_id: None, text: cut.text.clone() };
+        assert!(gateway.spool.accept_inbound(&cut.identity(), &inbound, 1).unwrap());
+        assert_eq!(gateway.spool.mark_interrupted(ChannelKind::Slack, "T1", 2).unwrap(), 1);
     }
 
     #[test]
@@ -1987,7 +1996,7 @@ pub(crate) mod tests {
         let busy = heard(Surface::Slack, "UP", "C1", "busy");
         let task = tokio::spawn(std::future::pending::<()>());
         let (_stopped, done) = oneshot::channel::<()>();
-        gateway.shared.running.lock().unwrap().insert(99, Running { room: busy.room_thread(), parked: Arc::new(AtomicI64::new(0)), session_id: "s".into(), run_id: "r".into(), handle: task.abort_handle(), done });
+        gateway.shared.running.lock().unwrap().insert(99, Running { heard: busy.clone(), room: busy.room_thread(), parked: Arc::new(AtomicI64::new(0)), session_id: "s".into(), run_id: "r".into(), handle: task.abort_handle(), done });
         let again = heard(Surface::Slack, "UP", "C1", "again");
         gateway.hear(again.clone()).await;
         until("told it is busy", || rec.posts.lock().unwrap().len() == 1).await;
