@@ -65,8 +65,8 @@ public final class DedicatedDisplayOverlay: DriverOverlay, @unchecked Sendable {
         policy.contains(window: frame) ? nil : .windowOutsideDisplay
     }
 
-    /// The driver calls this only for apps in the live permit, so nothing else on the desktop moves.
-    public func didFirstObserve(bundleID: String, windowFrame: CGRect) -> Bool {
+    /// The driver calls this only for an app in the live permit that it opens or the owner asks back, so nothing else on the desktop moves.
+    public func place(bundleID: String, windowFrame: CGRect) -> Bool {
         guard !policy.contains(window: windowFrame) else { return false }
         return desktop.moveWindow(bundleID: bundleID, to: policy.placement(for: windowFrame))
     }
@@ -86,9 +86,9 @@ public final class CompositeOverlay: DriverOverlay, @unchecked Sendable {
         overlays.lazy.compactMap { $0.refusal(forWindow: frame, bundleID: bundleID) }.first
     }
 
-    public func didFirstObserve(bundleID: String, windowFrame: CGRect) -> Bool {
+    public func place(bundleID: String, windowFrame: CGRect) -> Bool {
         var moved = false
-        for o in overlays where o.didFirstObserve(bundleID: bundleID, windowFrame: windowFrame) { moved = true }
+        for o in overlays where o.place(bundleID: bundleID, windowFrame: windowFrame) { moved = true }
         return moved
     }
 }

@@ -33,7 +33,7 @@ enum ComputerUseApp {
             let book = PermitBook()
             let surface = AlertSurface()
             self.surface = surface
-            let presenter = CardPresenter(surface: surface)
+            let presenter = CardPresenter(surface: surface, stopKey: { StopHotKey.key.install() })
             self.presenter = presenter
             let desktop = SystemDesktop()
             let bridge = DriverBridge(desktop: desktop, book: book, presenter: presenter,
@@ -192,7 +192,7 @@ final class DrivingPill: NSObject {
             return
         }
         let panel = self.panel ?? make()
-        label.stringValue = "Heron is driving \(live.permit.apps.joined(separator: ", ")) · step \(live.steps)/\(live.permit.maxSteps) · ⌃⌥⌘. to stop"
+        label.stringValue = StopKey.pill(apps: live.permit.apps, step: live.steps, of: live.permit.maxSteps, keyWorks: StopHotKey.key.works)
         if let screen = NSScreen.main {
             let size = NSSize(width: 520, height: 34)
             panel.setFrame(NSRect(x: screen.frame.midX - size.width / 2, y: screen.visibleFrame.maxY - size.height - 8, width: size.width, height: size.height), display: true)
@@ -229,11 +229,16 @@ enum StopHotKey {
 
     static func install(_ onPress: @escaping @MainActor () -> Void) {
         self.onPress = onPress
-        guard hotKey == nil else { return }
-        var spec = EventTypeSpec(eventClass: OSType(kEventClassKeyboard), eventKind: UInt32(kEventHotKeyPressed))
-        InstallEventHandler(GetApplicationEventTarget(), stopHotKeyCallback, 1, &spec, nil, &handler)
-        RegisterEventHotKey(UInt32(kVK_ANSI_Period), UInt32(controlKey | optionKey | cmdKey), stopHotKeyID, GetApplicationEventTarget(), 0, &hotKey)
+        key.install()
     }
+
+    /// Whether macOS gave Heron the keys. Each permit sheet asks again while it did not.
+    static let key = StopKey(addHandler: {
+        var spec = EventTypeSpec(eventClass: OSType(kEventClassKeyboard), eventKind: UInt32(kEventHotKeyPressed))
+        return InstallEventHandler(GetApplicationEventTarget(), stopHotKeyCallback, 1, &spec, nil, &handler) == noErr
+    }, addKey: {
+        RegisterEventHotKey(UInt32(kVK_ANSI_Period), UInt32(controlKey | optionKey | cmdKey), stopHotKeyID, GetApplicationEventTarget(), 0, &hotKey) == noErr
+    })
 }
 
 /// Not the Talk key's signature, so the two handlers can tell their presses apart.
