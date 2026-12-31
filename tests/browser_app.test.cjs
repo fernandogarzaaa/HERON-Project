@@ -3850,3 +3850,19 @@ test('messages can be marked as read after a habit answer fails', async () => {
   await list.button('Mark all messages as read').onclick();
   assert.equal(sent('POST /inbox/read').length, 1);
 });
+
+test('the office keeps drawing when the chosen guest no longer has a desk', () => {
+  let frames = 0;
+  const office = officeStage(three => ({
+    make() { const root = new (three().Group)(); return { root, model: root, dispose() {}, frame() {} }; },
+  }), () => { frames++; }).mount();
+  const agents = n => Array.from({ length: n }, (_, i) => ({ id: 'a' + i, name: 'A' + i, state: 'idle', look: {} }));
+  const guest = { id: 'guest', name: 'Guest', state: 'idle', look: {} };
+  office.update({ agents: [...agents(11), guest], board: null });
+  office.select('guest');
+  office.frame(0.1);
+  office.update({ agents: [...agents(12), guest], board: null });
+  office.frame(0.1);
+  assert.equal(frames, 2);
+  office.destroy();
+});
