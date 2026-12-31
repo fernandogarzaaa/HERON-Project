@@ -12,7 +12,9 @@ use std::path::Path;
 
 pub fn sessions(path: &Path, since: i64) -> Result<Vec<SessionFile>> {
     let db = sqlite::open(path)?;
-    let mut rows = db.prepare("SELECT id, CAST(updated_at AS TEXT), parent_id FROM threads")?;
+    // Older stores have no parent_id. Every thread there is the owner's own.
+    let has_parent = db.prepare("SELECT parent_id FROM threads LIMIT 0").is_ok();
+    let mut rows = db.prepare(if has_parent { "SELECT id, CAST(updated_at AS TEXT), parent_id FROM threads" } else { "SELECT id, CAST(updated_at AS TEXT), NULL FROM threads" })?;
     let mut out = vec![];
     let found = rows.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, Option<String>>(1)?.unwrap_or_default(), r.get::<_, Option<String>>(2)?)));
     let Ok(found) = found else { return Ok(out) };

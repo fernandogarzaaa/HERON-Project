@@ -765,6 +765,43 @@ fn an_opencode_v2_store_is_read_from_session_v2() {
 }
 
 #[test]
+fn a_new_message_in_an_older_opencode_v2_session_is_found() {
+    let (dir, mut cfg) = setup();
+    cfg.inherit.days = 2;
+    let db = opencode_v2_db(&dir);
+    let now = now_ts() * 1000;
+    db.execute_batch("UPDATE session_v2 SET time_updated=1; INSERT INTO session_v2 SELECT 'ses_kid', 'ses_v2', directory, title, revert, model, 1, NULL FROM session_v2; INSERT INTO session_v2 SELECT 'ses_gone', NULL, directory, title, revert, model, 1, 1 FROM session_v2 WHERE id='ses_v2'; INSERT INTO session_v2 SELECT 'ses_quiet', NULL, directory, title, revert, model, 1, NULL FROM session_v2 WHERE id='ses_v2';").unwrap();
+    let say = |id: &str, session: &str, at: i64| db.execute("INSERT INTO session_message VALUES (?1, ?2, 'user', 1, ?3, ?3, ?4)", (id, session, at, json!({"text": "Fresh saffron", "time": {"created": at}}).to_string())).unwrap();
+    for (id, session) in [("m1", "ses_v2"), ("m2", "ses_kid"), ("m3", "ses_gone")] {
+        say(id, session, now - 60_000);
+    }
+    say("m4", "ses_quiet", 1);
+    let path = dir.path().join("opencode/opencode.db");
+    let seen = |since: i64| super::opencode::sessions(&path, since, &mut false).unwrap();
+    let first = seen(now_ts() - 86_400);
+    assert_eq!(first.iter().map(|f| f.session.as_str()).collect::<Vec<_>>(), ["ses_v2"]);
+    // What is kept from an earlier look is dropped when the size and time change.
+    say("m5", "ses_v2", now);
+    let later = seen(now_ts() - 86_400);
+    assert!(later[0].changed > first[0].changed && later[0].size != first[0].size);
+}
+
+#[test]
+fn an_older_zed_store_without_parents_is_listed_and_read() {
+    let (dir, cfg) = setup();
+    let folder = dir.path().join("zed/threads");
+    std::fs::create_dir_all(&folder).unwrap();
+    let db = rusqlite::Connection::open(folder.join("threads.db")).unwrap();
+    db.execute_batch("CREATE TABLE threads (id TEXT PRIMARY KEY, summary TEXT NOT NULL, updated_at TEXT NOT NULL, data_type TEXT NOT NULL, data BLOB NOT NULL);").unwrap();
+    let body = json!({"title": "Cart page", "messages": [{"User": {"content": [{"Text": "Add a cart page"}]}}, {"Agent": {"content": [{"Text": "Done."}]}}]}).to_string();
+    let updated = chrono::DateTime::from_timestamp(now_ts(), 0).unwrap().to_rfc3339();
+    db.execute("INSERT INTO threads VALUES ('zed-1', 'Cart page', ?2, 'json', ?1)", (body.as_bytes(), &updated)).unwrap();
+    drop(db);
+    let f = only(&cfg);
+    assert_eq!((f.key.as_str(), f.title.as_str(), &f.stop), ("zed:zed-1", "Cart page", &Stop::Finished));
+}
+
+#[test]
 fn a_copilot_chat_session_is_read_from_its_store() {
     let (dir, cfg) = setup();
     let path = dir.path().join("copilot-chat/session-store.db");

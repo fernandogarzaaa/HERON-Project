@@ -58,7 +58,14 @@ fn list_v1(db: &rusqlite::Connection, path: &Path, since: i64) -> Result<Vec<Ses
 
 fn list_v2(db: &rusqlite::Connection, path: &Path, since: i64) -> Result<Vec<SessionFile>> {
     let mut rows = db.prepare(
-        "SELECT id, time_updated FROM session_v2 WHERE parent_id IS NULL AND time_archived IS NULL AND time_updated >= ?1 ORDER BY time_updated DESC LIMIT ?2",
+        "WITH recent AS (
+            SELECT session_id, max(time_updated) AS latest FROM session_message
+            WHERE time_updated >= ?1 GROUP BY session_id
+         )
+         SELECT s.id, max(s.time_updated, coalesce(recent.latest, 0)) AS changed
+         FROM session_v2 s LEFT JOIN recent ON recent.session_id = s.id
+         WHERE s.parent_id IS NULL AND s.time_archived IS NULL AND (s.time_updated >= ?1 OR recent.latest IS NOT NULL)
+         ORDER BY changed DESC, s.id LIMIT ?2",
     )?;
     let most = if since > 0 { PROBE_FILES as i64 } else { -1 };
     let found = rows.query_map((since * 1000, most), |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?)))?;
