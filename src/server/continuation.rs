@@ -19,7 +19,19 @@ pub(super) struct Offer {
     quote: Quote,
 }
 
+/// The conversation as it may be sent now. One with an answer that rests on a fact that expired or
+/// changed since is not continued here: the text would go out with what is withheld elsewhere.
 fn history(store: &Store, id: Option<&str>) -> Result<Vec<Message>> {
+    let messages = transcript(store, id)?;
+    if let Some(id) = id {
+        let mut shown = messages.clone();
+        store.memory_mask(id)?.filter_history(&mut shown);
+        ensure!(shown == messages, "{UNAVAILABLE}");
+    }
+    Ok(messages)
+}
+
+fn transcript(store: &Store, id: Option<&str>) -> Result<Vec<Message>> {
     let Some(id) = id else {
         ensure!(!crate::harness::herons_auto(store) && crate::harness::herons(store) == crate::harness::Harness::Heron, "{TEXT_ONLY}");
         return Ok(vec![]);
@@ -219,7 +231,7 @@ async fn complete(st: &ServerState, id: String, offer: Offer, key: String) -> Re
     })?;
     let current = st.app.cfg();
     ensure!(context(store, &current, offer.session.as_deref(), &messages)? == offer.context
-        && account(&current)? == key && history(store, Some(&id))? == messages, "{UNAVAILABLE}");
+        && account(&current)? == key && transcript(store, Some(&id))? == messages, "{UNAVAILABLE}");
     let (answer, next) = offer.request.finish(&response)?;
     store.save_text_answer(&id, &messages, offer.question.as_deref(), &answer.message)?;
     if let Some(question) = offer.question {

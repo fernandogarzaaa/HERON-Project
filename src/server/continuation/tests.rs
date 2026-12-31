@@ -80,6 +80,27 @@ fn cap_and_taint_are_rechecked_before_any_continuation() {
 }
 
 #[tokio::test]
+async fn an_answer_whose_fact_expired_is_not_sent_again() {
+    for turned in ["expired", "changed"] {
+        let (store, cfg, id, offer) = setup();
+        let client = paid_text::client(610).await.unwrap();
+        let fact = store.insert_memory("fact", "The owner lives at 5 Example Road", "", 0.9, "user", None, true, "hash-v1").unwrap();
+        let item = store.get_memory(fact).unwrap().unwrap();
+        store.record_answer(&id, &store.load_messages(&id).unwrap(), None, vec![(&item).into()]).unwrap();
+        assert!(offer.validate(&store, &cfg, "fixture", now_ts()).is_ok());
+        if turned == "expired" {
+            store.kv_set(&format!("memory_until:{fact}"), "1").unwrap();
+        } else {
+            store.delete_memory(fact).unwrap();
+        }
+        assert!(history(&store, Some(&id)).is_err(), "{turned}: no new quote");
+        assert!(offer.reserve(&store, &cfg, "fixture", &id, &client).is_err(), "{turned}: nor the one shown before");
+        assert_eq!(store.load_messages(&id).unwrap().len(), 2, "the transcript stays");
+        paid_text::assert_no_dispatch(&store);
+    }
+}
+
+#[tokio::test]
 async fn invalid_continuation_headers_leave_the_answer_and_budget_untouched() {
     let key = "fixture\ninvalid-header";
     let (store, cfg, id, offer) = paused(key, "private");
