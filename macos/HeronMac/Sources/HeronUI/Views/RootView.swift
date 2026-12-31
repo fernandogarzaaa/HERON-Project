@@ -437,6 +437,8 @@ struct SidebarView: View {
     @State private var renameDraft = ""
     @State private var deleting: SessionSummary?
     @State private var confirmingBulkDelete = false
+    /// The folded headings, by name with commas between.
+    @AppStorage("sidebar.folded") private var folded = Destination.Group.foldedAtFirst
 
     /// The name on top, the list, the status lines below. They are stacked, so a row never shows through a bar.
     var body: some View {
@@ -451,8 +453,13 @@ struct SidebarView: View {
 
     private var list: some View {
         List(selection: Binding(get: { Optional(model.selection) }, set: { if let d = $0 { model.go(d) } })) {
-            Section { ForEach(Destination.everyday) { destinationRow($0) } }
-            Section { ForEach(Destination.behindTheScenes) { destinationRow($0) } } header: { SectionLabel("\(model.agentName)'s work") }
+            ForEach(Destination.Group.allCases) { group in
+                if let title = group.title(agent: model.agentName) {
+                    Section { ForEach(group.rows(folded: folded, selection: model.selection)) { destinationRow($0) } } header: { groupHeader(group, title) }
+                } else {
+                    Section { ForEach(group.pages) { destinationRow($0) } }
+                }
+            }
             PinnedArtifacts(model: model)
             if model.chat.showsConversations {
                 Section {
@@ -519,6 +526,39 @@ struct SidebarView: View {
     }
 
     static func title(_ s: SessionSummary) -> String { s.title.isEmpty ? "New conversation" : s.title }
+
+    /// A heading that folds its pages away. Folded, it shows how many things in it wait.
+    private func groupHeader(_ group: Destination.Group, _ title: String) -> some View {
+        let isFolded = Destination.Group.isFolded(group, in: folded)
+        let waiting = isFolded ? group.pages.filter { $0 != model.selection }.reduce(0) { $0 + attention($1) } : 0
+        return Button {
+            withAnimation(Motion.animation(Motion.spring, reduceMotion: reduceMotion)) { folded = Destination.Group.toggled(group, in: folded) }
+        } label: {
+            HStack(spacing: Spacing.s1) {
+                SectionLabel(title)
+                Image(systemName: "chevron.right").font(.system(size: 8, weight: .semibold)).foregroundStyle(theme.ink3)
+                    .rotationEffect(.degrees(isFolded ? 0 : 90)).accessibilityHidden(true)
+                Spacer()
+                if waiting > 0 { plain(waiting) }
+            }
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(title)
+        .accessibilityValue(isFolded ? (waiting > 0 ? "Folded, \(waiting) waiting" : "Folded") : "Open")
+        .accessibilityHint(isFolded ? "Shows its pages" : "Hides its pages")
+        .help(isFolded ? "Show \(group.pages.map(\.title).joined(separator: ", "))" : "Hide these pages")
+    }
+
+    /// How many things on a page wait for the owner.
+    private func attention(_ d: Destination) -> Int {
+        switch d {
+        case .inbox: model.waitingCount
+        case .tasks: model.tasks.openCount
+        case .evolution: model.evolution.readyCount + model.evolution.pendingProposalCount
+        default: 0
+        }
+    }
 
     /// One page: its icon, name and count.
     private func destinationRow(_ d: Destination) -> some View {

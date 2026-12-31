@@ -4,6 +4,7 @@
 
 - On the iPhone's lake, names no longer cover each other or a neighbour's face. Each name sits just above its own character and follows it smoothly.
 - The [look editor](docs/features/avatars.md) shows a small picture of the character on each choice of character, hair, face, clothes, hat and glasses, on Mac and iPhone.
+- The Mac sidebar groups its 22 pages under four headings: Keeping track, Heron's team, Automation and Tools. Click a heading to fold it. Automation and Tools start folded and still show the page you have open. The Go menu and ⌘1 to ⌘9 reach every page as before.
 - On Mac, the controls over the team room and the lake sit in frosted bars, as rounded buttons with icons.
 
 ## 0.4.2 — 2027-01-01
