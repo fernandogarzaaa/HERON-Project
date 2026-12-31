@@ -203,7 +203,7 @@ private struct OpinionResult: View {
             }
         }
         SectionLabel("What each one said")
-        ForEach(opinion.voices, id: \.name) { voice in answers(of: voice, isOver: opinion.stage.isOver) }
+        ForEach(Array(opinion.voices.enumerated()), id: \.offset) { _, voice in answers(of: voice, isOver: opinion.stage.isOver) }
         if !opinion.footnote.isEmpty {
             Text(opinion.footnote).font(HeronFont.callout).foregroundStyle(theme.ink2).fixedSize(horizontal: false, vertical: true)
         }
