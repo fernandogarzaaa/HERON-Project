@@ -5920,6 +5920,29 @@ use super::voice::MAX_SPEAK_CHARS;
     }
 
     #[tokio::test]
+    #[tokio::test]
+    async fn a_mail_port_has_to_be_a_real_port() {
+        let h = harness(scripted(vec![]), true, |_| {}).await;
+        for port in [json!(65536 + 993), json!(0), json!(-1), json!("993x")] {
+            let reply = h.send("POST", "/sources/email", json!({"host": "127.0.0.1", "port": port, "username": "me@example.com", "password": "app pass"})).await;
+            assert_eq!(reply.status, 400, "{port}");
+            assert_eq!(reply.json().await["error"], "The mail port is a number from 1 to 65535, such as 993.");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_token_limit_that_is_no_number_is_refused_and_changes_nothing() {
+        let h = harness(scripted(vec![]), true, |c| c.agent.daily_token_limit = 500).await;
+        for key in ["daily_token_limit", "monthly_token_limit", "background_tokens_per_day"] {
+            let reply = h.send("POST", "/usage", json!({"daily_token_limit": 900, key: "a lot"})).await;
+            assert_eq!(reply.status, 400, "{key}");
+            assert_eq!(reply.json().await["error"], "Type a whole number of tokens, or 0 for no limit.");
+        }
+        assert_eq!(h.app.cfg().agent.daily_token_limit, 500);
+        h.json("POST", "/usage", json!({"daily_token_limit": "1 000,000"})).await;
+        assert_eq!(h.app.cfg().agent.daily_token_limit, 1_000_000);
+    }
+
     async fn settings_save_does_not_bring_back_a_revoked_rule() {
         let dir = tempfile::tempdir().unwrap();
         let home = dir.path().join("home");

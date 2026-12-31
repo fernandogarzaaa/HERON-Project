@@ -464,7 +464,10 @@ pub(super) async fn connect_source(State(st): super::S, Path(name): Path<String>
             let host = text("host").ok_or_else(|| super::bad("Enter your mail server, for example imap.gmail.com."))?;
             let username = text("username").ok_or_else(|| super::bad("Enter your email address."))?;
             let password = text("password").ok_or_else(|| super::bad("Enter the app password for this account."))?;
-            let port = b.get("port").and_then(|p| p.as_u64()).unwrap_or(993) as u16;
+            let port = match b.get("port").filter(|p| !p.is_null()) {
+                None => 993,
+                Some(port) => port.as_u64().and_then(|p| u16::try_from(p).ok()).filter(|p| *p > 0).ok_or_else(|| super::bad("The mail port is a number from 1 to 65535, such as 993."))?,
+            };
             let tls = b.get("tls").and_then(|t| t.as_bool()).unwrap_or(true);
             // Prove the sign-in works before saving anything.
             crate::mail::fetch_recent(host, port, tls, username, password, 1).await?;

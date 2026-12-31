@@ -759,9 +759,12 @@ pub(super) async fn get_usage(State(st): super::S) -> super::ApiResult {
     Ok(Json(out))
 }
 
+fn tokens(v: &Value) -> Option<u64> {
+    v.as_u64().or_else(|| v.as_str().and_then(|s| s.replace([',', ' ', '_'], "").parse().ok()))
+}
+
 /// Set in `cfg` what a `POST /api/usage` body asks for.
 fn apply_usage(b: &Value, cfg: &mut Config) {
-    let tokens = |v: &Value| v.as_u64().or_else(|| v.as_str().and_then(|s| s.replace([',', ' ', '_'], "").parse().ok()));
     if let Some(v) = b.get("daily_token_limit").and_then(tokens) {
         cfg.agent.daily_token_limit = v;
     }
@@ -787,6 +790,9 @@ fn apply_usage(b: &Value, cfg: &mut Config) {
 
 /// Change the limits and whether simple requests go to the cheaper model.
 pub(super) async fn set_usage(State(st): super::S, Json(b): Json<Value>) -> super::ApiResult {
+    if ["daily_token_limit", "monthly_token_limit", "background_tokens_per_day"].iter().any(|k| b.get(k).is_some_and(|v| !v.is_null() && tokens(v).is_none())) {
+        return Err(super::bad("Type a whole number of tokens, or 0 for no limit."));
+    }
     st.app.update_config(ConfigChange::edit(|cfg| apply_usage(&b, cfg)))?;
     get_usage(State(st)).await
 }
