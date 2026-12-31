@@ -442,7 +442,7 @@ td select{padding:4px 8px;border:1px solid var(--line);border-radius:6px;backgro
 .waits div+div{border-top:1px solid var(--line)}
 .waits p{flex:1 1 220px;min-width:0;margin:0;overflow-wrap:anywhere;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
 .waits small{margin:0;padding:0;font-size:12.5px;max-width:none;flex:0 0 100%;order:9}
-.composer.drop form{border-color:var(--slate);border-style:dashed}
+.composer.dropping form{border-color:var(--slate);border-style:dashed}
 .stop{background:var(--surface);color:var(--danger);border-color:var(--danger)}
 
 /* ---------- pages ---------- */
@@ -600,7 +600,7 @@ td,.meta,.note,#hint,.usage{font-variant-numeric:tabular-nums}
 .btn,.ghost,.modes button,.rail button,.starters button{transition:background-color .15s ease,border-color .15s ease,color .15s ease,transform .1s ease}
 /* pressing a main button drops a ring into it, like the avatar's */
 .btn{position:relative;overflow:hidden}
-.drop{position:absolute;width:10px;height:10px;margin:-5px 0 0 -5px;border-radius:50%;box-shadow:0 0 0 1.5px currentColor;pointer-events:none;animation:drop .6s ease-out both}
+.btn>.drop{position:absolute;width:10px;height:10px;margin:-5px 0 0 -5px;border-radius:50%;box-shadow:0 0 0 1.5px currentColor;pointer-events:none;animation:drop .6s ease-out both}
 @keyframes drop{from{transform:scale(0);opacity:.7}to{transform:scale(16);opacity:0}}
 .page>.col{animation:arrive var(--spring-time) var(--spring)}
 @keyframes arrive{from{opacity:0;transform:translateY(var(--from,8px))}}
@@ -1686,7 +1686,7 @@ const savedDrafts = new Map(), earlierDrafts = new Set();
 function saveComposer(next) {
   const drafts = savedDrafts.get(current) || [];
   if (current !== next) {
-    const reattach = !!(shares.length || shareBatch.reading || !$('#reattach').hidden);
+    const reattach = !!(shares.length || shareBatch.reading || shareBatch.failed.length || !$('#reattach').hidden);
     if (input.value || reattach) drafts.unshift({ text: input.value, reattach });
     input.value = ''; grow(); takeShares();
   }
@@ -1764,7 +1764,7 @@ function setBusy(b) {
 function thinking(label) { const t = el('div', 'thinking'); t.setAttribute('role', 'status'); t.append(el('i'), el('i'), el('i'), el('span', '', label || 'Thinking…')); return t; }
 function recoverDraft(text, files, reattach = false) {
   const opening = chatRevision;
-  const empty = () => !input.value && !shares.length && !shareBatch.reading && $('#reattach').hidden;
+  const empty = () => !input.value && !shares.length && !shareBatch.reading && !shareBatch.failed.length && $('#reattach').hidden;
   const restore = () => {
     input.value = text; grow(); shares = files; renderShares(); input.focus();
     if (reattach) {
@@ -1820,7 +1820,7 @@ async function send(text, shared = []) {
 let waits = [];
 const taken = new Set();
 const FILES_WAIT = 'Files can’t be added to a reply. Send this message when the reply is done.';
-function offerAdd() { const on = busy && !team && !readOnly && !!current && !!input.value.trim() && !shares.length; $('#add').hidden = $('#later').hidden = !on; }
+function offerAdd() { const on = busy && !team && !readOnly && !!current && !!input.value.trim() && !shares.length && !shareBatch.reading; $('#add').hidden = $('#later').hidden = !on; }
 function renderWaits() {
   waits = waits.filter(w => !taken.has(w.id));
   const opening = chatRevision, session = current;
@@ -1862,7 +1862,7 @@ const listen = (signal, since) => fetch('/api/events' + (since != null ? '?since
 function release(at) { watch(async signal => { const r = await listen(signal); await api(at, { method: 'POST', body: { when: 'now' } }); return r; }, null, current); }
 async function add(when) {
   const opening = chatRevision;
-  const text = input.value.trim(), id = current; if (!text || !id) return; if (shares.length) { $('#hint').textContent = FILES_WAIT; return; }
+  const text = input.value.trim(), id = current; if (!text || !id) return; if (shares.length || shareBatch.reading || shareBatch.failed.length) { $('#hint').textContent = FILES_WAIT; return; }
   input.value = ''; $('#reattach').hidden = true; grow(); offerAdd(); const ctl = new AbortController();
   try {
     const r = await fetch('/api/chat', { method: 'POST', signal: ctl.signal, headers: { 'content-type': 'application/json', 'x-heron-token': token || '' }, body: JSON.stringify({ session_id: id, message: text, while_busy: when }) });
@@ -1996,9 +1996,30 @@ function renderCopy() {
 }
 
 // ----- sharing pictures, recordings and text with a message -----
-let shares = [], shareBatch = { reading: 0 };
+let shares = [], shareBatch = { reading: 0, failed: [] };
 const MAX_SHARES = 6, MAX_SHARE_BYTES = 15 * 1024 * 1024;
-function renderShares() { $('#shares').replaceChildren(...shares.map(s => { const c = el('span'), x = el('button', '', '✕'); x.type = 'button'; x.setAttribute('aria-label', 'Remove ' + s.name); x.onclick = () => { shares = shares.filter(o => o !== s); renderShares(); input.focus(); }; c.append(el('b', '', s.name), x); return c; })); offerAdd(); if (busy && !team && shares.length) $('#hint').textContent = FILES_WAIT; }
+function renderShares() { $('#shares').replaceChildren(...shares.map(s => { const c = el('span'), x = el('button', '', '✕'); x.type = 'button'; x.setAttribute('aria-label', 'Remove ' + s.name); x.onclick = () => { shares = shares.filter(o => o !== s); renderShares(); input.focus(); }; c.className = 'ready'; c.append(el('b', '', s.name), x); return c; }), ...unreadShares()); offerAdd(); if (busy && !team && shares.length) $('#hint').textContent = FILES_WAIT; }
+// Files that are still being read, and those that could not be. Neither may silently miss from a message.
+function unreadShares() {
+  const batch = shareBatch, chip = (words, label, stop, more = []) => {
+    const c = el('span'), x = el('button', '', '✕');
+    x.type = 'button'; x.setAttribute('aria-label', label); x.onclick = () => { stop(); renderShares(); input.focus(); };
+    c.append(el('b', '', words), ...more, x); return c;
+  };
+  const list = batch.failed.map(f => {
+    const drop = () => { batch.failed = batch.failed.filter(o => o !== f); }, again = el('button', '', 'Try again');
+    again.type = 'button'; again.onclick = () => { drop(); return share([f.file]); };
+    return chip(`Not attached: ${f.name}`, 'Go on without ' + f.name, drop, f.file ? [again] : []);
+  });
+  if (batch.reading) list.push(chip(`Reading ${count(batch.reading, 'file', 'files')}…`, 'Stop reading', () => { shareBatch = { reading: 0, failed: batch.failed }; }));
+  return list;
+}
+// A message goes out only with everything that was chosen for it.
+function sharesReady() {
+  if (!shareBatch.reading && !shareBatch.failed.length) return true;
+  $('#hint').textContent = shareBatch.reading ? 'Your files are still being read. Send when they are ready.' : 'A file is not attached. Try it again or remove it, then send.';
+  return false;
+}
 const base64 = blob => new Promise((ok, no) => { const r = new FileReader(); r.onload = () => ok(r.result.slice(r.result.indexOf(',') + 1)); r.onerror = () => no(new Error('The file could not be read.')); r.readAsDataURL(blob); });
 // A picture is drawn again at a size every provider takes, which also drops where and when it was taken.
 async function smaller(file) { let img; try { img = await createImageBitmap(file, { imageOrientation: 'from-image' }); } catch (e) { throw new Error(`Heron can't open ${file.name}.`); }
@@ -2006,27 +2027,27 @@ async function smaller(file) { let img; try { img = await createImageBitmap(file
   const g = c.getContext('2d'); g.fillStyle = '#fff'; g.fillRect(0, 0, c.width, c.height); g.drawImage(img, 0, 0, c.width, c.height); return new Promise((ok, no) => c.toBlob(b => b ? ok(b) : no(new Error(`Heron can't open ${file.name}.`)), 'image/jpeg', .85)); }
 async function share(files) {
   if (openingChat || readOnly) return;
-  const hint = $('#hint'), batch = shareBatch;
-  batch.reading++;
-  try { for (const f of files) {
-    if (shares.length >= MAX_SHARES) throw new Error(`Share at most ${MAX_SHARES} things at a time.`);
+  const hint = $('#hint'), batch = shareBatch, room = Math.max(0, MAX_SHARES - shares.length - batch.reading), extra = files.slice(room);
+  if (extra.length) { batch.failed.push({ name: extra.map(f => f.name).join(', ') }); hint.textContent = `Share at most ${MAX_SHARES} things at a time.`; }
+  files = files.slice(0, room); batch.reading += files.length; renderShares();
+  for (const f of files) { try {
     const picture = f.type.startsWith('image/') && f.type !== 'image/svg+xml';
     if (!picture && f.size > MAX_SHARE_BYTES) throw new Error(`${f.name} is too large to share.`);
     const data = await base64(picture ? await smaller(f) : f);
     if (batch !== shareBatch) return;
     if (!data) throw new Error(`${f.name} is empty.`);
-    shares.push({ name: f.name || 'Pasted picture', data }); $('#reattach').hidden = true; renderShares(); } }
-  catch (e) { if (batch !== shareBatch) return; hint.textContent = e.message; }
-  finally { batch.reading--; }
+    shares.push({ name: f.name || 'Pasted picture', data }); $('#reattach').hidden = true; }
+  catch (e) { if (batch !== shareBatch) return; batch.failed.push({ name: f.name || 'Pasted picture', file: f }); hint.textContent = e.message; }
+  finally { batch.reading--; if (batch === shareBatch) renderShares(); } }
   input.focus();
 }
 $('#attach').onclick = () => $('#files').click();
 $('#files').onchange = e => { share([...e.target.files]).finally(() => { e.target.value = ''; }); };
-$('#composer').addEventListener('dragover', e => { if (e.dataTransfer.types.includes('Files')) { e.preventDefault(); $('#composer').classList.add('drop'); } });
-$('#composer').addEventListener('dragleave', () => $('#composer').classList.remove('drop'));
-$('#composer').addEventListener('drop', e => { $('#composer').classList.remove('drop'); if (e.dataTransfer.files.length) { e.preventDefault(); if (!readOnly) share([...e.dataTransfer.files]); } });
+$('#composer').addEventListener('dragover', e => { if (e.dataTransfer.types.includes('Files')) { e.preventDefault(); $('#composer').classList.add('dropping'); } });
+$('#composer').addEventListener('dragleave', e => { if (!$('#composer').contains(e.relatedTarget)) $('#composer').classList.remove('dropping'); });
+$('#composer').addEventListener('drop', e => { $('#composer').classList.remove('dropping'); if (e.dataTransfer.files.length) { e.preventDefault(); if (!readOnly) share([...e.dataTransfer.files]); } });
 input.addEventListener('paste', e => { if (e.clipboardData.files.length) { e.preventDefault(); share([...e.clipboardData.files]); } });
-const takeShares = () => { const taken = shares; shareBatch = { reading: 0 }; shares = []; $('#reattach').hidden = true; renderShares(); return taken; };
+const takeShares = () => { const taken = shares; shareBatch = { reading: 0, failed: [] }; shares = []; $('#reattach').hidden = true; renderShares(); return taken; };
 // Joins the run a team is already on, from now on.
 const follow = id => watch(signal => fetch('/api/events', { signal, headers: { 'x-heron-token': token || '' } }), id);
 // The same for one ordinary conversation whose reply is already under way.
@@ -2152,8 +2173,8 @@ async function watch(open, only, next, joined) {
 }
 async function stop() { if (current) await api('/cancel', { method: 'POST', body: { session_id: current } }).catch(() => {}); else abortCtl?.abort(); }
 function grow() { input.style.height = 'auto'; input.style.height = Math.min(input.scrollHeight + 2, innerHeight * .38) + 'px'; }
-$('#send').onsubmit = e => { e.preventDefault(); if (openingChat || preparingChat || readOnly) return; if (busy) return stop(); const t = input.value.trim(); if (!t && !shares.length) return; input.value = ''; grow(); send(t, takeShares()); };
-input.addEventListener('keydown', e => { if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) { e.preventDefault(); if (busy && team && (input.value.trim() || shares.length)) tellTeam(); else if (busy && !team) add('now'); else if (!busy) $('#send').requestSubmit(); } });
+$('#send').onsubmit = e => { e.preventDefault(); if (openingChat || preparingChat || readOnly) return; if (busy) return stop(); const t = input.value.trim(); if (!sharesReady() || (!t && !shares.length)) return; input.value = ''; grow(); send(t, takeShares()); };
+input.addEventListener('keydown', e => { if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) { e.preventDefault(); if (busy && team && (input.value.trim() || shares.length || shareBatch.reading)) tellTeam(); else if (busy && !team) add('now'); else if (!busy) $('#send').requestSubmit(); } });
 input.addEventListener('input', () => { grow(); offerAdd(); });
 document.addEventListener('keydown', e => { if ($('#feature-tour').open) return; if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'n' && !e.shiftKey) { e.preventDefault(); startNew(); } if (e.key === 'Escape') { if (document.body.classList.contains('nav-open')) document.body.classList.remove('nav-open'); else if (busy) stop(); } });
 $('#new').onclick = startNew;
@@ -2250,6 +2271,7 @@ function teamTurn(ev) { if (!team) return; team.busy = true; for (const m of tea
 function teamWaits(bot, on) { if (!team) return; for (const m of team.members) if (m.state) m.state = on && (!bot || m.name === bot) ? 'waiting' : 'working'; renderTeam(); }
 // The answer to this request is the run already on screen, so only its start is read.
 async function tellTeam() {
+  if (!sharesReady()) return;
   const opening = chatRevision, session = current, text = input.value.trim(), shared = takeShares();
   input.value = ''; grow();
   const ctl = new AbortController();

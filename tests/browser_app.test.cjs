@@ -17,7 +17,13 @@ class Element {
     this.children = [];
     this.dataset = {};
     this.style = { setProperty() {} };
-    this.classList = { add() {}, remove() {}, toggle() {} };
+    const names = () => this.className.split(' ').filter(Boolean);
+    this.classList = {
+      contains: name => names().includes(name),
+      add: (...more) => { this.className = [...new Set([...names(), ...more])].join(' '); },
+      remove: (...gone) => { this.className = names().filter(n => !gone.includes(n)).join(' '); },
+      toggle: (name, on = !names().includes(name)) => { this.classList[on ? 'add' : 'remove'](name); return on; },
+    };
   }
   setAttribute(key, value) { this[key] = value; }
   getAttribute(key) { return this[key]; }
@@ -42,6 +48,7 @@ class Element {
     node.parent = this.parent;
     this.parent.children.splice(this.parent.children.indexOf(this) + 1, 0, node);
   }
+  replaceWith(node) { this.after(node); this.remove(); }
   remove() { if (this.parent) this.parent.children = this.parent.children.filter(n => n !== this); }
   append(...nodes) {
     for (const n of nodes) {
@@ -133,8 +140,10 @@ async function openApp(routes = {}, window = {}, setTimer = () => {}, Clock = Da
   const get = id => controls.get(id), views = [...controls.values()].filter(n => n.id.startsWith('v-'));
   get('u-bots').append(new Element('tbody'));
   const nav = new Element('nav'), main = new Element('main');
+  const pageKeys = [];
   const document = {
-    body: new Element('body'), createElement: tag => new Element(tag), createTextNode: String, addEventListener() {},
+    body: new Element('body'), createElement: tag => new Element(tag), createTextNode: String,
+    addEventListener(name, listener) { if (name === 'keydown') pageKeys.push(listener); },
     createTreeWalker: () => ({ nextNode: () => false }),
     querySelector: s => s === 'nav' ? nav : s === 'main' ? main : s === '#c-cmd button' ? new Element('button')
       : s === '#u-bots tbody' ? get('u-bots').querySelector('tbody')
@@ -163,7 +172,7 @@ async function openApp(routes = {}, window = {}, setTimer = () => {}, Clock = Da
   };
   class Observer { observe() {} }
   vm.runInNewContext(script, {
-    Date: Clock, FileReader: window.FileReader, structuredClone, document, fetch, URL, URLSearchParams, location: { search: '' }, window, innerHeight: 640, AbortController, TextDecoder, NodeFilter: { SHOW_TEXT: 4 },
+    Date: Clock, FileReader: window.FileReader, HeronOffice: window.HeronOffice, HeronRoom: window.HeronRoom, structuredClone, document, fetch, URL, URLSearchParams, location: { search: '' }, window, innerHeight: 640, AbortController, TextDecoder, NodeFilter: { SHOW_TEXT: 4 },
     matchMedia: () => ({ matches: true }), Option: Element, MutationObserver: Observer, ResizeObserver: Observer,
     confirm: window.confirm ?? (() => true), alert: s => alerts.push(s), addEventListener() {}, requestAnimationFrame() {}, setTimeout: setTimer,
     setInterval: repeat, clearTimeout() {}, clearInterval() {},
@@ -174,7 +183,8 @@ async function openApp(routes = {}, window = {}, setTimer = () => {}, Clock = Da
     await settle();
     assert.deepEqual(alerts, []);
   };
-  return { get, show, requests: () => calls.map(c => c.key), sent: key => calls.filter(c => c.key === key).map(c => c.body) };
+  const press = key => { const e = { key, preventDefault() { this.defaultPrevented = true; } }; pageKeys.forEach(listener => listener(e)); };
+  return { get, show, press, requests: () => calls.map(c => c.key), sent: key => calls.filter(c => c.key === key).map(c => c.body) };
 }
 
 test('a new user can tour every goal and skip without saving settings, losing a draft or fetching any source', async () => {
@@ -406,9 +416,13 @@ test('spending saves exact bot and model keys, zero prices and cleared limits', 
   fields[1].value = '0,125';
   await get('u-money').onsubmit(submit);
   assert.deepEqual(sent('POST /usage/spending'), [{
-    day: 1234.5, month: null, bots: { 'río': 0 },
-    prices: { '例/小': { input: 0, output: 0.125 }, 'plan/à': { input: 0, output: 0.5 } },
+    day: 1234.5, month: null, prices: { '例/小': { input: 0, output: 0.125 } },
   }]);
+  get('u-bots').querySelector('input').value = '2';
+  get('u-prices').querySelectorAll('input')[2].value = '1';
+  await get('u-money').onsubmit(submit);
+  const next = sent('POST /usage/spending')[1];
+  assert.deepEqual([next.bots, next.prices['plan/à']], [{ 'río': 2 }, { input: 1, output: 0.5 }]);
 });
 
 test('spending rejects invalid amounts instead of clearing a cap', async () => {
@@ -498,7 +512,8 @@ const planner = {
   suggested_ceiling: 'ask', suggested_rules: [{ verdict: 'ask', pattern: 'mail:*' }], suggested_harness: 'codex',
 };
 
-test('cancelling an Office drag restores the drawn desk without saving a move', () => {
+// The scene code with a fake canvas and renderer. `figures`: the characters, `render`: what is drawn.
+function officeStage(figures, render) {
   const handlers = {}, ctx2d = new Proxy({ measureText: text => ({ width: text.length * 10 }), createLinearGradient: () => ({ addColorStop() {} }) },
     { get: (target, name) => target[name] ?? (() => {}) });
   class StageElement extends Element {
@@ -520,21 +535,18 @@ test('cancelling an Office drag restores the drawn desk without saving a move', 
     document, devicePixelRatio: 1, performance, cancelAnimationFrame() {},
     ResizeObserver: class { observe() {} disconnect() {} },
     matchMedia: () => ({ matches: false, addEventListener() {}, removeEventListener() {} }),
-    HeronFigures: { ready: Promise.resolve(), room() { return { dispose() {} }; } },
+    HeronFigures: { ready: Promise.resolve(), room() { return { dispose() {} }; }, ...figures(() => context.HeronThree) },
   });
   const load = path => vm.runInContext(readFileSync(join(__dirname, '..', path), 'utf8'), context);
   load('assets/office/three.min.js');
   load('shared/HeronAvatar/Characters/room.js');
   const T = context.HeronThree;
-  let drawn, saved = 0;
   class WebGLRenderer {
     domElement = new StageElement('canvas');
     shadowMap = {};
     setPixelRatio() {}
     setSize() {}
-    render(scene) {
-      scene.traverse(obj => { if (obj.userData.piece === 'desk0') drawn = obj.position.clone(); });
-    }
+    render(scene) { render(scene); }
     dispose() {}
     forceContextLoss() {}
   }
@@ -545,7 +557,15 @@ test('cancelling an Office drag restores the drawn desk without saving a move', 
   }
   context.HeronThree = { ...T, WebGLRenderer, Raycaster };
   load('assets/office/office.js');
-  const office = context.HeronOffice.mount(new StageElement('div'), { manual: true, still: true, plan: { things: [] } });
+  return { handlers, mount: options => context.HeronOffice.mount(new StageElement('div'), { manual: true, still: true, plan: { things: [] }, ...options }) };
+}
+
+test('cancelling an Office drag restores the drawn desk without saving a move', () => {
+  let drawn, saved = 0;
+  const { handlers, mount } = officeStage(() => ({}), scene => {
+    scene.traverse(obj => { if (obj.userData.piece === 'desk0') drawn = obj.position.clone(); });
+  });
+  const office = mount();
   office.edit({ onPick() {}, onRefuse() {}, onChange() { saved++; } });
   function pointer(type, clientX) {
     handlers[type]({ type, pointerId: 1, clientX, clientY: 120 });
@@ -2098,7 +2118,7 @@ test('chat draft never mixes a rejected attachment with an incoming file', async
   choose('incoming.txt');
   finish({ error: 'Offline' });
   await settle();
-  assert.equal(get('shares').textContent, '');
+  assert.match(get('shares').textContent, /^Reading 1 file/);
   read();
   await settle();
   assert.match(get('shares').textContent, /incoming\.txt/);
@@ -3432,4 +3452,110 @@ test('a delayed retry cannot focus a hidden page, interrupt the tour or override
     assert.equal(page.focused, false);
     if (next === 'newer') assert.ok(get('ob-sources').querySelector('.fail'));
   }
+});
+
+const pick = (get, ...names) => get('files').onchange({ target: { files: names.map(name => ({ name, type: 'text/plain', size: 1 })) } });
+function heldFiles() {
+  const reads = [];
+  class FileReader {
+    readAsDataURL(file) {
+      reads.push({ name: file.name, finish: () => { this.result = 'data:text/plain;base64,QQ=='; this.onload(); }, fail: () => this.onerror() });
+    }
+  }
+  return { reads, FileReader };
+}
+
+test('a message waits until every selected file has been read', async () => {
+  const { reads, FileReader } = heldFiles();
+  const { get, sent } = await openApp({ 'POST /chat': { error: 'Offline' } }, { FileReader });
+  pick(get, 'first.txt', 'second.txt');
+  reads[0].finish();
+  await settle();
+  get('input').value = 'Use the attached revision';
+  get('send').onsubmit(submit);
+  await settle();
+  assert.equal(sent('POST /chat').length, 0);
+  assert.equal(get('input').value, 'Use the attached revision');
+  assert.match(get('shares').textContent, /Reading 1 file/);
+  reads[1].finish();
+  await settle();
+  get('send').onsubmit(submit);
+  await settle();
+  assert.deepEqual(sent('POST /chat').map(b => b.attachments.map(a => a.name)), [['first.txt', 'second.txt']]);
+});
+
+test('a file that cannot be read stays with the draft until it is retried or removed', async () => {
+  const { reads, FileReader } = heldFiles();
+  const { get, sent } = await openApp({ 'POST /chat': { error: 'Offline' } }, { FileReader });
+  pick(get, 'broken.txt', 'fine.txt');
+  reads[0].fail();
+  await settle();
+  reads[1].finish();
+  await settle();
+  get('input').value = 'Compare these';
+  get('send').onsubmit(submit);
+  await settle();
+  assert.equal(sent('POST /chat').length, 0);
+  assert.match(get('shares').textContent, /broken\.txt/);
+  get('shares').button('Try again').onclick();
+  await settle();
+  reads[2].finish();
+  await settle();
+  get('send').onsubmit(submit);
+  await settle();
+  assert.deepEqual(sent('POST /chat')[0].attachments.map(a => a.name).sort(), ['broken.txt', 'fine.txt']);
+});
+
+test('removing a failed or stuck file lets the message go without it', async () => {
+  const { reads, FileReader } = heldFiles();
+  const { get, sent } = await openApp({ 'POST /chat': { error: 'Offline' } }, { FileReader });
+  pick(get, 'broken.txt');
+  reads[0].fail();
+  await settle();
+  get('shares').querySelectorAll('button').at(-1).onclick();
+  pick(get, 'stuck.txt');
+  await settle();
+  get('shares').querySelectorAll('button').at(-1).onclick();
+  get('input').value = 'Just the words';
+  get('send').onsubmit(submit);
+  await settle();
+  reads[1].finish();
+  await settle();
+  assert.deepEqual(sent('POST /chat').map(b => [b.message, b.attachments.length]), [['Just the words', 0]]);
+});
+
+test('two selections made at once still share one limit on attachments', async () => {
+  const { reads, FileReader } = heldFiles();
+  const { get } = await openApp({}, { FileReader });
+  const names = from => Array.from({ length: 4 }, (_, i) => from + i + '.txt');
+  pick(get, ...names('a'));
+  pick(get, ...names('b'));
+  for (let i = 0; i < 8; i++) { reads.splice(0).forEach(r => r.finish()); await settle(); }
+  assert.equal(get('shares').querySelectorAll('.ready').length, 6);
+  assert.match(get('shares').textContent, /Not attached: b2\.txt, b3\.txt/);
+});
+
+test('neither Add nor a team message leaves a file behind that is still being read', async () => {
+  const { reads, FileReader } = heldFiles();
+  const { get, sent } = await openApp({
+    'GET /sessions': chatList, 'GET /sessions/A': { ...transcript('First'), busy: true }, 'GET /approvals/live': [],
+    'GET /events': { ok: true, body: { getReader: () => ({ read: () => new Promise(() => {}) }) } },
+  }, { FileReader });
+  await get('sessions').button('Chat A').onclick();
+  await settle();
+  assert.equal(get('go').textContent, 'Stop');
+  pick(get, 'note.txt');
+  get('input').value = 'Read this too';
+  await get('add').onclick();
+  await get('later').onclick();
+  await settle();
+  assert.equal(sent('POST /chat').length, 0);
+  assert.equal(get('input').value, 'Read this too');
+  reads[0].finish();
+});
+
+test('a file held over the composer never makes it a passing ring', () => {
+  const rings = [...html.matchAll(/([^{}]+)\{[^{}]*animation:drop /g)].map(m => m[1].trim());
+  assert.deepEqual(rings, ['.btn>.drop']);
+  assert.doesNotMatch(script, /\$\('#composer'\)\.classList\.\w+\('drop'\)/);
 });
