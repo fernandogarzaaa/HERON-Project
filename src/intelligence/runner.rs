@@ -858,6 +858,17 @@ mod tests {
     }
 
     #[test]
+    fn every_saved_entry_of_a_project_is_listed_and_used() {
+        let store = Store::in_memory().unwrap();
+        let p = store.create_project("Alpha", "").unwrap();
+        for n in 1..=101 {
+            store.add_project_context(p.id, ContextKind::Decision, &format!("entry-{n}."), None, super::super::Provenance::Owner).unwrap();
+        }
+        assert_eq!(store.project_context(p.id).unwrap().last().unwrap().content, "entry-101.");
+        assert!(render_project(&store, p.id).contains("entry-101."));
+    }
+
+    #[test]
     fn project_context_renders_only_its_project_and_wraps_outside_entries() {
         let store = Store::in_memory().unwrap();
         let a = store.create_project("Alpha", "First").unwrap();
