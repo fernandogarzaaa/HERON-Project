@@ -718,6 +718,7 @@ impl Approver for OwnerApprover {
         match tokio::time::timeout(wait, rx).await {
             Ok(Ok(Some(surface))) => {
                 crate::telegram::close_approved(app, id, req, surface);
+                crate::capability_gate::note_approval_surface(&req.session_id, surface);
                 Approval::Once
             }
             Ok(Ok(None)) => Approval::Deny(Some("the owner denied it".into())),
@@ -1841,6 +1842,26 @@ pub(crate) mod tests {
         let row = app.store.get_approval(id).unwrap();
         assert_eq!(row.status, "approved", "the Approvals list must not show it as running for ever");
         assert!(row.result.unwrap_or_default().contains("Approved at the Mac"));
+    }
+
+    #[tokio::test]
+    async fn a_yes_at_the_mac_runs_a_high_risk_ask_and_one_from_elsewhere_does_not() {
+        for (surface, runs) in [("desktop", true), ("phone", false)] {
+            let skill = json!({"name": "tidy-desk", "description": "Tidy", "instructions": "Clear the desk from left to right."});
+            let (_dir, app, _llm) = app_with(vec![ScriptedLlm::tool_call("save_skill", skill), Message::assistant("ok")]).await;
+            turn_on(&app.store, Some(Surface::Slack)).unwrap();
+            pair_owner(&app.store, Surface::Slack, "UOWNER");
+            let rec = Arc::new(Recorder::default());
+            let gateway = Gateway::new(app.clone(), Surface::Slack, "T1", rec.clone()).unwrap();
+            let _outbox = gateway.start_outbox();
+            gateway.hear(heard(Surface::Slack, "UOWNER", "C1", "save this as a skill")).await;
+            until("the ask is parked", || app.store.pending_approvals().unwrap().len() == 1).await;
+            let ask = app.store.pending_approvals().unwrap().remove(0);
+            assert_eq!(ask.risk, crate::permissions::Effect::Privileged.label());
+            phone_wait(&app, ask.id).send(Some(surface)).unwrap();
+            until("the reply is posted", || !rec.posts.lock().unwrap().is_empty()).await;
+            assert_eq!(crate::skills::find(&app.cfg().skills_dir(), "tidy-desk").is_some(), runs, "{surface}");
+        }
     }
 
     #[tokio::test]
