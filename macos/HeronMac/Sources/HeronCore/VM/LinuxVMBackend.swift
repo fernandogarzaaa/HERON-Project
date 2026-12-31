@@ -135,8 +135,12 @@ public final class LinuxVMBackend: HeronVMBackend {
         instance.readDiskSize(disk)
         try save(instance, in: dir)
         slots[instance.id] = Slot(instance: instance)
-        instance = try await bootExisting(instance.id)
-        return instance
+        do {
+            return try await bootExisting(instance.id)
+        } catch {
+            try? await teardownEphemeral(taskId: taskId)
+            throw error
+        }
     }
 
     public func teardownEphemeral(taskId: String) async throws {
