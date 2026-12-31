@@ -210,6 +210,7 @@ struct PluginsSheet: View {
         }
         .frame(width: 620, height: 640, alignment: .topLeading)
         .background(theme.surface)
+        .defaultFocus($focus, .close)
         .onChange(of: startsOnClose, initial: true) { _, starts in if starts { focus = .close } }
     }
 
@@ -662,6 +663,8 @@ private struct ReportMonthForm: View {
                     Button("Decline") { Task { await store.advance(app.id, item, .decline) } }
                     if let value = LookupMonth.value(year: year, month: month) {
                         Button("Send \(value)") { Task { await store.advance(app.id, item, .month(value)) } }
+                            // The next question is another button, so the focus does not stay on it.
+                            .id(item.id)
                     }
                 }
                 .buttonStyle(HButtonStyle(.secondary))

@@ -71,7 +71,7 @@ public final class ShareModel {
             guard new.isEmpty else { return phase = .asks(new) }
             _ = try await link.send(message)
             phase = .sent
-        } catch LinkError.unreachable {
+        } catch let away as LinkError where away == .unreachable || away == .anotherComputer {
             phase = .away
         } catch LinkError.notPaired(let why) {
             phase = .stuck(why)

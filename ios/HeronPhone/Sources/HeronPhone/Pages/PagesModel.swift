@@ -160,7 +160,7 @@ public final class OpenPage: Identifiable {
                 default: break
                 }
                 tries += 1
-                if error as? LinkError == .unreachable {
+                if [.unreachable, .anotherComputer].contains(error as? LinkError) {
                     if tries > 4 { return waits = true }
                     continue
                 }

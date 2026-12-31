@@ -337,8 +337,9 @@ public actor ComputerLink: HeronLink {
 
     /// Straight to the computer when it can be reached, and through the relay when it can't.
     private static func reach(_ hosts: [String], port: Int, tunnel: RelayTunnel?, session: URLSession) async -> Address? {
-        (session.delegate as? PinnedTrust)?.sawAnother = false
-        return await withTaskGroup(of: Address?.self) { group in
+        let trust = session.delegate as? PinnedTrust
+        trust?.sawAnother = false
+        let answered = await withTaskGroup(of: Address?.self) { (group) -> Address? in
             group.addTask { await firstToAnswer(hosts.map { Address(host: $0, port: port) }, session: session) }
             if let tunnel {
                 group.addTask {
@@ -356,6 +357,9 @@ public actor ComputerLink: HeronLink {
             }
             return nil
         }
+        // The computer answered, so an old address that now belongs to another one says nothing about it.
+        if answered != nil { trust?.sawAnother = false }
+        return answered
     }
 
     /// Why nothing answered.
