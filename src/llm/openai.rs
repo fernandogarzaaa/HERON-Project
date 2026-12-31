@@ -13,7 +13,6 @@ use anyhow::{anyhow, bail, Result};
 use async_trait::async_trait;
 use futures_util::StreamExt;
 use serde_json::{json, Value};
-use std::time::Duration;
 
 pub struct HttpLlm {
     client: LazyClient,
@@ -129,7 +128,7 @@ impl HttpLlm {
         let resp = request.json(&body).send().await.map_err(|e| CallError::retryable(format!("network error: {e}")))?;
         let status = resp.status();
         if !status.is_success() {
-            let retry_after = resp.headers().get("retry-after").and_then(|v| v.to_str().ok()).and_then(|v| v.trim().parse::<f64>().ok()).filter(|s| *s >= 0.0).map(Duration::from_secs_f64);
+            let retry_after = super::retry::retry_after_header(resp.headers());
             let text = resp.text().await.unwrap_or_default();
             let msg = format!("{} from {}: {}", status, self.base_url, crate::util::preview(&text, 400));
             return Err(if status.as_u16() == 429 || status.is_server_error() || status.as_u16() == 408 {
@@ -572,6 +571,7 @@ mod tests {
     }
 
     use super::*;
+    use std::time::Duration;
     use crate::llm::ThinkingBlock;
 
     fn http_llm(base_url: &str) -> HttpLlm {

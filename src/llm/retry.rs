@@ -81,8 +81,7 @@ pub(super) fn retry_after_header(headers: &reqwest::header::HeaderMap) -> Option
         .get("retry-after")
         .and_then(|v| v.to_str().ok())
         .and_then(|v| v.trim().parse::<f64>().ok())
-        .filter(|s| *s >= 0.0)
-        .map(Duration::from_secs_f64)
+        .and_then(|s| Duration::try_from_secs_f64(s).ok())
 }
 
 /// 429, 408, 5xx, and Anthropic's 529 overloaded are worth another try.
@@ -95,6 +94,19 @@ mod tests {
     use super::*;
     use axum::{http::StatusCode, response::Redirect, routing::{any, post}, Router};
     use std::sync::{Arc, atomic::{AtomicUsize, Ordering}};
+
+    #[test]
+    fn a_wait_no_clock_can_hold_is_left_out() {
+        let after = |value: &str| {
+            let mut headers = reqwest::header::HeaderMap::new();
+            headers.insert("retry-after", value.parse().unwrap());
+            retry_after_header(&headers)
+        };
+        assert_eq!(after("1.5"), Some(Duration::from_millis(1500)));
+        for value in ["inf", "1e400", "1e30", "-1", "NaN", "soon"] {
+            assert_eq!(after(value), None, "{value}");
+        }
+    }
 
     #[test]
     fn both_trial_adapters_require_the_approved_key_at_dispatch() -> anyhow::Result<()> {
