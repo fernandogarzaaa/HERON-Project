@@ -130,9 +130,15 @@ jobs:
       - name: Linux installer smoke test
         if: runner.os == 'Linux'
         run: bash tests/linux-install-smoke.sh
+      - name: Server setup test
+        if: runner.os == 'Linux'
+        run: bash tests/server-setup-smoke.sh
       - name: Meeting server setup test
         if: runner.os == 'Linux'
         run: bash tests/meeting-server-smoke.sh
+      - name: Windows download installer
+        if: runner.os == 'Linux'
+        run: pwsh -NoProfile -File tests/windows-install-smoke.ps1
       - name: Mac download installer and identity models
         if: runner.os == 'Linux'
         run: |
