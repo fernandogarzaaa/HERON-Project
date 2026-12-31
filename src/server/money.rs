@@ -58,15 +58,15 @@ async fn set(State(st): super::S, Json(b): Json<Change>) -> super::ApiResult {
     let store = &st.app.store;
     let was = money::settings(store);
     let now = Settings { on: b.on.unwrap_or(was.on), days: b.days.unwrap_or(was.days) };
+    if b.forget && now.on {
+        return Err(super::bad("Turn off the mail switch first."));
+    }
     money::save_settings(store, &now).map_err(failed)?;
     if now.on != was.on {
         store.audit("bills", "bills.mail", if now.on { "on" } else { "off" }, "user-local", "");
         money::run::look_soon(store)?;
     }
     if b.forget {
-        if now.on {
-            return Err(super::bad("Turn off the mail switch first."));
-        }
         money::forget_all(store)?;
         store.audit("bills", "bills.forget", "", "user-local", "");
     }
