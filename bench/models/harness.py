@@ -276,6 +276,19 @@ def not_measured(reason: str) -> dict:
     }
 
 
+def bad_selection(selected: str, known: set[str], rounds: int) -> str:
+    """Why these options would measure nothing, or nothing when they are fine."""
+    wanted = {item for item in selected.split(",") if item}
+    if rounds < 1:
+        return "--rounds must be 1 or more"
+    if selected and not wanted:
+        return "--tasks names no task"
+    unknown = sorted(wanted - known)
+    if unknown:
+        return f"unknown task: {', '.join(unknown)}"
+    return ""
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Heron core-task tool-call probe")
     parser.add_argument("--base-url", default="")
@@ -299,10 +312,18 @@ def main(argv: list[str] | None = None) -> int:
     if not args.model:
         print("pass --model with --base-url", flush=True)
         return 2
+    tasks = load_tasks(TASKS)
+    problem = bad_selection(args.tasks, {task["id"] for task in tasks}, args.rounds)
+    if problem:
+        text = json.dumps(not_measured(problem), indent=2)
+        if args.out:
+            Path(args.out).write_text(text + "\n", encoding="utf-8")
+        print(text)
+        return 2
     spec = json.loads((HERE / "tools.json").read_text(encoding="utf-8"))
     tools = tool_payload(spec)
     wanted = {item for item in args.tasks.split(",") if item}
-    selected = [task for task in load_tasks(TASKS) if not wanted or task["id"] in wanted]
+    selected = [task for task in tasks if not wanted or task["id"] in wanted]
     client = OpenAIClient(args.base_url, args.model, args.api_key, args.timeout)
     rows = [run_task(task, client, tools, args.rounds) for task in selected]
     payload = {

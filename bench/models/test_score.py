@@ -2,10 +2,13 @@
 
 from __future__ import annotations
 
+import contextlib
+import io
 import json
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 import harness
 from score import grade, load_tasks
@@ -114,6 +117,18 @@ class MissingEndpointTest(unittest.TestCase):
         self.assertFalse(payload["measured"])
         self.assertIn("t01", payload["tasks_loaded"])
         self.assertEqual(payload["baseline_model_in_heron"], "llama3.3")
+
+    def test_a_run_that_can_not_measure_anything_is_refused(self) -> None:
+        for extra in (["--tasks", "t99"], ["--tasks", "t01,t99"], ["--tasks", ","], ["--tasks", "p1", "--rounds", "0"], ["--rounds", "-1"]):
+            with self.subTest(extra=extra), tempfile.TemporaryDirectory() as temporary:
+                out = Path(temporary) / "out.json"
+                argv = ["--base-url", "http://fixture.test/v1", "--model", "m", "--out", str(out), *extra]
+                with mock.patch.object(harness, "run_task", return_value={"pass": True}) as run, contextlib.redirect_stdout(io.StringIO()):
+                    self.assertEqual(harness.main(argv), 2)
+                run.assert_not_called()
+                payload = json.loads(out.read_text(encoding="utf-8"))
+                self.assertFalse(payload["measured"])
+                self.assertTrue(payload["reason"])
 
 
 if __name__ == "__main__":
