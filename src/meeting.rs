@@ -57,14 +57,14 @@ pub fn save(store: &Store, title: &str, transcript: &str) -> Result<Meeting> {
     let text = serde_json::to_string(&meeting)?;
     let mut order: Vec<String> = vec![];
     let mut full = false;
-    // The list first, so a meeting being saved is never taken for a leftover.
-    store.kv_update(INDEX, |old| {
+    // The list and the meeting together: one that cannot be saved puts no other off the list, and one
+    // being saved is never taken for a leftover.
+    store.kv_update_beside(INDEX, |old| {
         order = std::iter::once(id.clone()).chain(old.unwrap_or_default().lines().filter(|s| !s.is_empty()).map(str::to_string)).collect();
         full = order.len() > KEEP;
         order.truncate(KEEP);
         order.join("\n")
-    })?;
-    store.kv_set(&key(&id), &text)?;
+    }, (&key(&id), &text))?;
     if full {
         // What fell off the list goes for good, also what an older version left behind.
         for (k, _) in store.kv_with_prefix("meeting:")? {
@@ -215,6 +215,10 @@ mod tests {
         let last = save(&store, "Last", "Sam: hello").unwrap();
         assert!(get(&store, &first.id).unwrap().is_none());
         assert_eq!(store.kv_with_prefix("meeting:").unwrap().len(), KEEP + 1, "the listed ones, and the key that is not ours");
+        // One that cannot be saved puts nothing off the list.
+        store.execute_batch_for_test("CREATE TRIGGER no_body BEFORE INSERT ON kv WHEN NEW.v LIKE '%Never kept%' BEGIN SELECT RAISE(ABORT, 'disk full'); END;");
+        assert!(save(&store, "Never kept", "Sam: hello").is_err());
+        assert_eq!(list(&store, 500).unwrap().len(), KEEP);
         remove(&store, &last.id).unwrap();
         assert!(get(&store, &last.id).unwrap().is_none());
         assert_eq!(list(&store, 500).unwrap().len(), KEEP - 1);

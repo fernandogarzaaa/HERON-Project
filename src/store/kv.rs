@@ -190,6 +190,19 @@ impl Store {
         self.try_kv_update(k, |old| Ok(change(old)))
     }
 
+    /// [`Store::kv_update`] together with a new value for `beside`: both are saved, or neither is.
+    pub(crate) fn kv_update_beside(&self, k: &str, change: impl FnOnce(Option<String>) -> String, (beside, value): (&str, &str)) -> Result<()> {
+        #[cfg(test)]
+        crate::backup_file::tests::has_a_place(k);
+        let mut db = self.db();
+        let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        let old: Option<String> = tx.query_row("SELECT v FROM kv WHERE k=?", [k], |r| r.get(0)).optional()?;
+        Self::kv_set_in(&tx, k, &change(old))?;
+        Self::kv_set_in(&tx, beside, value)?;
+        tx.commit()?;
+        Ok(())
+    }
+
     pub(crate) fn try_kv_update(&self, k: &str, change: impl FnOnce(Option<String>) -> Result<String>) -> Result<String> {
         #[cfg(test)]
         crate::backup_file::tests::has_a_place(k);
