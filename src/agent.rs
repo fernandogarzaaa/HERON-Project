@@ -276,8 +276,9 @@ pub async fn in_run<F: std::future::Future>(frame: RunFrame, fut: F) -> F::Outpu
     let status = if crate::journal::cancel_requested(&frame.run_id) { "cancelled" } else { status };
     let _ = crate::runs::finish(&frame.store, &frame.run_id, status);
     crate::trace::finish_run(&frame.store, &frame.run_id, status, verification, tainted, Some(actions));
-    crate::trace::export_if_opted_in(&frame.store, &frame.run_id).await;
+    // Everything is written down. A Stop during the export must not report the files a second time.
     end.finished = true;
+    crate::trace::export_if_opted_in(&frame.store, &frame.run_id).await;
     out
 }
 
@@ -1082,6 +1083,16 @@ impl Agent {
         (text, prefix, supplied)
     }
 
+    /// Whether the prompt has to be written again: its summary or a fact in it is no longer the current one.
+    fn prompt_is_stale(&self, session: &mut Session, summary_shown: &Option<String>, supplied: &[Supplied]) -> Result<bool> {
+        if let Some(summary) = session.summary.as_deref() {
+            if !self.store.memory_mask(&session.id)?.summary_visible(summary) {
+                session.summary = None;
+            }
+        }
+        Ok(session.summary != *summary_shown || self.store.supplied_facts(supplied)?.len() != supplied.len())
+    }
+
     fn prepared_messages(&self, session: &Session, system: String, cache_prefix: usize, supplied: &[Supplied]) -> Result<Vec<Message>> {
         let mask = self.store.memory_mask(&session.id)?;
         if (!supplied.is_empty() && (self.in_shared_room(session) || crate::show::borrowed(&self.store, &session.id)
@@ -1582,6 +1593,7 @@ impl Agent {
                 };
                 if step > 0 && used >= limit {
                     sink(Event::Notice("token allowance used up — wrapping up".into()));
+                    stopped = Some("The token allowance for this task is used up.".into());
                     break;
                 }
             }
@@ -1593,12 +1605,7 @@ impl Agent {
                 }
             }
             self.compact_if_needed(session, sink).await;
-            if let Some(summary) = session.summary.as_deref() {
-                if !self.store.memory_mask(&session.id)?.summary_visible(summary) {
-                    session.summary = None;
-                }
-            }
-            if session.summary != summary_shown || self.store.supplied_facts(&supplied)?.len() != supplied.len() {
+            if self.prompt_is_stale(session, &summary_shown, &supplied)? {
                 let (again, prefix, refreshed) = self.system_prompt(session, input).await;
                 (system, cache_prefix, supplied) = (with_guidance(again), prefix, refreshed);
                 summary_shown = session.summary.clone();
@@ -1652,9 +1659,12 @@ impl Agent {
                     let (model, _) = select_model(route.escalate_after.is_some_and(|n| step >= n));
                     let request = ChatRequest { messages, tools: offered.tools, model, max_tokens: budget.reply_tokens(self.cfg.llm.max_tokens) };
                     let (retry, cut) = crate::llm::cut::watch(self.traced_chat(session, request, reason, &on_delta)).await;
-                    (retry?, cut)
+                    (retry.inspect_err(|_| live.end())?, cut)
                 }
-                Err(e) => return Err(e),
+                Err(e) => {
+                    live.end();
+                    return Err(e);
+                }
             };
             live.end();
             self.report_model_reply(session, &resp, sink, &mut stood_in);
@@ -1775,6 +1785,11 @@ impl Agent {
             None => "[system notice] You have reached the step limit for this turn. Without calling any tools, tell the user what you accomplished, what is unfinished, and how to continue.".to_string(),
         };
         self.push(session, Message::user(closing), sink);
+        // The last step may have changed a fact the prompt still gives.
+        if self.prompt_is_stale(session, &summary_shown, &supplied)? {
+            let (again, prefix, refreshed) = self.system_prompt(session, input).await;
+            (system, cache_prefix, supplied) = (with_guidance(again), prefix, refreshed);
+        }
         let messages = self.prepared_messages(session, system, cache_prefix, &supplied)?;
         let s = sink.clone();
         // The closing report is subject to the same economy as the rest of the turn: the cheaper model
@@ -1783,8 +1798,8 @@ impl Agent {
         let live = self.live_text(session, s);
         let request = ChatRequest { messages, tools: vec![], model, max_tokens: budget.reply_tokens(self.cfg.llm.max_tokens) };
         let (answered, cut) = crate::llm::cut::watch(self.traced_chat(session, request, reason, &|t| live.add(t))).await;
-        let resp = answered?;
         live.end();
+        let resp = answered?;
         self.report_model_reply(session, &resp, sink, &mut stood_in);
         if cut && self.depth == 0 {
             sink(Event::Notice(crate::llm::cut::NOTICE.into()));
@@ -3699,6 +3714,48 @@ pub(crate) mod tests {
         let requests = llm.requests.lock().unwrap();
         assert_eq!(requests.len(), 2);
         assert!(requests[1].tools.is_empty(), "the last call is for a report only, with no tools offered");
+        let told = requests[1].messages.last().unwrap().text();
+        assert!(told.contains("token allowance") && !told.contains("step limit"), "{told}");
+    }
+
+    #[tokio::test]
+    async fn a_fact_that_goes_in_the_last_step_does_not_stop_the_closing_report() {
+        let ws = tempfile::tempdir().unwrap();
+        let llm = ScriptedLlm::new(vec![ScriptedLlm::tool_call("forget", json!({"id": 1})), Message::assistant("Forgotten.")]);
+        let (mut agent, llm) = agent_with(llm, Mode::Auto, Arc::new(crate::permissions::AllowAll), ws.path());
+        Arc::make_mut(&mut agent.cfg).agent.max_steps = 1;
+        let id = agent.store.insert_memory("profile", "Prefers window seats", "", 0.9, "user", None, true, "").unwrap();
+        assert_eq!(id, 1);
+        let mut s = Session::create(&agent.store, "").unwrap();
+        assert_eq!(agent.run_turn(&mut s, "Forget which seat I like", &null_sink()).await.unwrap(), "Forgotten.");
+        let requests = llm.requests.lock().unwrap();
+        assert!(requests[0].messages[0].text().contains("window seats"));
+        assert!(!requests[1].messages[0].text().contains("window seats"));
+    }
+
+    #[tokio::test]
+    async fn the_words_held_back_for_a_source_are_shown_when_the_reply_breaks_off() {
+        struct Breaks;
+        #[async_trait::async_trait]
+        impl Llm for Breaks {
+            async fn chat(&self, _: ChatRequest, on_delta: crate::llm::DeltaFn<'_>) -> Result<crate::llm::ChatResponse> {
+                on_delta("Hold the button [");
+                anyhow::bail!("the line went dead")
+            }
+        }
+
+        let ws = tempfile::tempdir().unwrap();
+        let (mut agent, _) = agent_with(ScriptedLlm::new(vec![]), Mode::Auto, Arc::new(DenyAll), ws.path());
+        agent.llm = Arc::new(Breaks);
+        std::fs::create_dir_all(&agent.cfg.home).unwrap();
+        let mut s = Session::create(&agent.store, "").unwrap();
+        drop(crate::my_files::index::Index::open(&agent.cfg.home).unwrap());
+        crate::test_isolation::open_connection(&agent.cfg.home.join("files-index.db")).unwrap()
+            .execute("INSERT INTO shown(session, mark, path, folder, name, number, place, heading, quote, ts) VALUES (?, 1, '/a', '/', 'a', 1, '', '', 'x', 0)", [&s.id]).unwrap();
+        let (sink, events) = recording_sink();
+        assert!(agent.run_turn(&mut s, "How do I reset it?", &sink).await.is_err());
+        let shown: String = events.lock().unwrap().iter().filter_map(|e| if let Event::Text(t) = e { Some(t.clone()) } else { None }).collect();
+        assert_eq!(shown, "Hold the button [");
     }
 
     #[tokio::test]
