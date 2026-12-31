@@ -41,9 +41,12 @@ struct FeedPanel: View {
         } label: {
             VStack(spacing: 6) {
                 Image(systemName: treat.symbol).font(.title3)
-                Text(treat.title).font(.caption.weight(.semibold)).lineLimit(1)
+                // "Espresso Bean" and "Warm Croissant" need a second line at this width.
+                Text(treat.title).font(.caption.weight(.semibold)).lineLimit(2).multilineTextAlignment(.center)
+                    .fixedSize(horizontal: false, vertical: true)
             }
-            .frame(width: 84, height: 72)
+            .padding(.horizontal, 6)
+            .frame(width: 84).frame(minHeight: 78)
             .background(Look.raised, in: .rect(cornerRadius: 16))
         }
         .accessibilityLabel(treat.title)
