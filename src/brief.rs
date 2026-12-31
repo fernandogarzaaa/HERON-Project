@@ -151,8 +151,6 @@ pub const SPEAK_BEFORE_SECS: i64 = 5 * 60;
 pub const SPOKEN_BRIEF_UNTIL: u16 = 12 * 60;
 /// Mail older than this is not spoken about: its notification already went out.
 pub const SPEAK_MAIL_WITHIN_SECS: i64 = 2 * 60 * 60;
-/// Most mails looked at for a spoken alert in one pass.
-const SPEAK_MAIL_CAP: usize = 10;
 
 /// Set once today's brief has been spoken.
 pub fn brief_spoken_key(day: &str) -> String {
@@ -174,7 +172,7 @@ pub fn spoken_brief(store: &Store, agent: &AgentConfig, clock: &Clock) -> Option
     }
     let tasks = store.list_tasks(Some("open")).unwrap_or_default();
     let due = tasks.iter().filter(|t| due_by(t.due.as_deref(), &clock.day)).count();
-    let events = events_between(store, clock.day_start, clock.day_end.saturating_sub(1), QUERY_LIMIT).len();
+    let events = attended(store, clock.day_start, clock.day_end.saturating_sub(1)).len();
     let plural = |n: usize, one: &str| if n == 1 { format!("1 {one}") } else { format!("{n} {one}s") };
     Some(Alert {
         kind: Kind::Brief,
@@ -184,20 +182,35 @@ pub fn spoken_brief(store: &Store, agent: &AgentConfig, clock: &Clock) -> Option
     })
 }
 
+/// Events in `[from, to]` the owner has not said no to, soonest first.
+fn attended(store: &Store, from: i64, to: i64) -> Vec<KnowledgeItem> {
+    let mut events = events_between(store, from, to, QUERY_LIMIT);
+    events.retain(|e| attendance(&e.body) != Attendance::Declined);
+    events
+}
+
+fn starts_in(secs: i64) -> String {
+    match secs {
+        ..60 => "Your meeting starts in less than a minute.".into(),
+        60..90 => "Your meeting starts in 1 minute.".into(),
+        _ => format!("Your meeting starts in {} minutes.", (secs + 30) / 60),
+    }
+}
+
 /// Meetings that start in the next [`SPEAK_BEFORE_SECS`] and have not been spoken about, when the
 /// next-meeting watcher is on.
 pub fn spoken_meetings(store: &Store, agent: &AgentConfig, clock: &Clock) -> Vec<Alert> {
     if !agent.watch_next_meeting {
         return Vec::new();
     }
-    events_between(store, clock.now.saturating_add(1), clock.now.saturating_add(SPEAK_BEFORE_SECS), QUERY_LIMIT)
+    attended(store, clock.now.saturating_add(1), clock.now.saturating_add(SPEAK_BEFORE_SECS))
         .into_iter()
         .filter(|event| !Span::from_item(event).all_day)
         .take(MEETING_CAP)
         .map(|event| Alert {
             kind: Kind::Meeting,
             key: format!("meeting:{}:{}:{}", event.source, event.reference, event.ts),
-            line: "Your meeting starts in 5 minutes.".into(),
+            line: starts_in(event.ts - clock.now),
             details: format!("It is {}.", spoken(&event.title)),
         })
         .filter(|alert| !speak_first::was_spoken(store, &alert.key))
@@ -216,7 +229,6 @@ pub fn mail_to_triage(store: &Store, agent: &AgentConfig, clock: &Clock) -> Vec<
             crate::link::triage::pending_alert(store, &fingerprint, clock.now)
                 && !speak_first::was_spoken(store, &urgent_key(&fingerprint))
         })
-        .take(SPEAK_MAIL_CAP)
         .collect()
 }
 
@@ -314,8 +326,7 @@ pub fn morning_call(store: &Store, name: &str, clock: &Clock) -> Opening {
         _ => "Good evening",
     };
     let mut say = vec![format!("{hello}, it's {name}. Today is {}.", at(clock.now, "%A, %B %-d"))];
-    let mut events = events_between(store, clock.day_start, clock.day_end.saturating_sub(1), QUERY_LIMIT);
-    events.retain(|e| attendance(&e.body) != Attendance::Declined);
+    let events = attended(store, clock.day_start, clock.day_end.saturating_sub(1));
     let (whole, timed): (Vec<Span>, Vec<Span>) = events.iter().map(Span::from_item).partition(|s| s.all_day);
     // Anyone can send an invite, so it is not called the owner's own.
     let mut named = |s: &Span| format!("{}{}", if s.invite { "an invite to " } else { "" }, quotes.add(&s.title));
@@ -467,7 +478,7 @@ fn push_meetings(out: &mut Vec<Notice>, store: &Store, clock: &Clock) {
     let from = clock.now.saturating_sub(PREP_AFTER_SECS);
     let to = clock.now.saturating_add(PREP_BEFORE_SECS);
     let mut sent = 0;
-    for event in events_between(store, from, to, QUERY_LIMIT) {
+    for event in attended(store, from, to) {
         if sent >= MEETING_CAP {
             break;
         }
@@ -490,12 +501,7 @@ fn push_meetings(out: &mut Vec<Notice>, store: &Store, clock: &Clock) {
 }
 
 fn push_conflicts(out: &mut Vec<Notice>, store: &Store, clock: &Clock) {
-    let events = events_between(
-        store,
-        clock.day_start,
-        clock.day_end.saturating_sub(1),
-        QUERY_LIMIT,
-    );
+    let events = attended(store, clock.day_start, clock.day_end.saturating_sub(1));
     let spans: Vec<Span> = events
         .iter()
         .map(Span::from_item)
@@ -590,6 +596,12 @@ impl Span {
             invite: attendance(&item.body) != Attendance::Going,
         }
     }
+}
+
+/// When an event ends, as far as it is known. One for the whole day ends with that day.
+pub(crate) fn ends_at(item: &KnowledgeItem) -> Option<i64> {
+    let span = Span::from_item(item);
+    if span.all_day { Some(item.ts.saturating_add(DAY_SECS)) } else { span.end }
 }
 
 fn explicit_end(line: &str, start: i64) -> Option<i64> {
@@ -791,15 +803,6 @@ mod tests {
         assert!(parse_hm("24:00").is_none());
     }
 
-    #[test]
-    fn off_by_default_writes_nothing() {
-        let store = store();
-        seed(&store, &clock(8 * 60));
-        let notes = due_notices(&store, &AgentConfig::default(), &clock(8 * 60), false);
-        assert!(notes.is_empty());
-        assert!(store.kv_get("daemon:brief:2026-12-06").is_none());
-    }
-
     #[tokio::test]
     async fn a_note_the_inbox_did_not_take_goes_out_once_at_the_next_look() {
         let dir = tempfile::tempdir().unwrap();
@@ -846,6 +849,15 @@ mod tests {
         for calm in ["Non-urgent update", "Not urgent: lunch", "nonurgent", "This is not very urgent", "Isn't urgent", "No need to reply ASAP", "Less urgent items", "Insurgent news", "Non\u{2011}urgent"] {
             assert!(!subject_is_urgent(calm), "{calm}");
         }
+    }
+
+    #[test]
+    fn off_by_default_writes_nothing() {
+        let store = store();
+        seed(&store, &clock(8 * 60));
+        let notes = due_notices(&store, &AgentConfig::default(), &clock(8 * 60), false);
+        assert!(notes.is_empty());
+        assert!(store.kv_get("daemon:brief:2026-12-06").is_none());
     }
 
     #[test]
@@ -1046,7 +1058,7 @@ mod tests {
         assert_eq!(PREP_BEFORE_SECS, 45 * 60, "the notification still comes 45 minutes ahead");
         let first = &alerts[0];
         assert_eq!(first.kind, Kind::Meeting);
-        assert_eq!(first.line, "Your meeting starts in 5 minutes.");
+        assert_eq!(first.line, "Your meeting starts in 4 minutes.");
         assert!(first.key.starts_with("meeting:calendar:soon:"), "{}", first.key);
         assert!(!first.text(false).contains("Design"), "the line names nothing");
         // Once spoken, it is not offered again.
@@ -1134,9 +1146,9 @@ mod tests {
         store.replace_knowledge_snapshot("mail_local", &rows).unwrap();
         let cfg = AgentConfig { watch_urgent_mail: true, ..AgentConfig::default() };
         let offered = mail_to_triage(&store, &cfg, &at);
-        assert_eq!(offered.len(), 10);
+        assert_eq!(offered.len(), QUERY_LIMIT);
         assert_eq!(offered[0].reference, "m0");
-        assert_eq!(offered[9].reference, "m9");
+        assert_eq!(offered[QUERY_LIMIT - 1].reference, "m199");
         assert!(due_notices(&store, &cfg, &at, true).is_empty());
         let notices = due_notices(&store, &cfg, &at, false);
         assert_eq!(notices.len(), 1);
@@ -1184,6 +1196,53 @@ mod tests {
         }
         let offered: Vec<String> = mail_to_triage(&store, &on, &at).into_iter().map(|m| m.reference).collect();
         assert_eq!(offered, ["fresh", "hour_and_a_half", "just_inside"], "newest first, nothing older than two hours");
+    }
+
+    #[test]
+    fn a_declined_invitation_brings_no_reminder_and_no_conflict() {
+        let store = store();
+        let at = clock(9 * 60);
+        let on = AgentConfig { watch_next_meeting: true, watch_calendar_conflicts: true, ..AgentConfig::default() };
+        let event = |reference: &str, title: &str, reply: &str| {
+            let ts = at.now + 240;
+            let time = |ts: i64| Local.timestamp_opt(ts, 0).unwrap().format("%H:%M").to_string();
+            store.upsert_knowledge("calendar", reference, title, &format!("When: Friday {}–{}\nOrganizer: sam@example.com\nReply: {reply}", time(ts), time(ts + 1800)), ts).unwrap();
+        };
+        for n in 0..5 {
+            event(&format!("no{n}"), "Skipped", "declined");
+        }
+        event("yes", "Review", "going");
+        let spoken: Vec<String> = spoken_meetings(&store, &on, &at).into_iter().map(|a| a.details).collect();
+        assert_eq!(spoken, ["It is Review."]);
+        let notes = due_notices(&store, &on, &at, false);
+        assert_eq!(notes.len(), 1, "{notes:?}");
+        assert!(notes[0].body.contains("Review"));
+        // The same time with a second one the owner goes to is a conflict.
+        event("also", "Call", "going");
+        assert!(due_notices(&store, &on, &at, false).iter().any(|n| n.title == "Calendar conflict"));
+    }
+
+    #[test]
+    fn a_spoken_reminder_says_the_minutes_that_are_left() {
+        let on = AgentConfig { watch_next_meeting: true, ..AgentConfig::default() };
+        for (secs, said) in [(300, "in 5 minutes"), (299, "in 5 minutes"), (240, "in 4 minutes"), (90, "in 2 minutes"), (60, "in 1 minute"), (59, "in less than a minute"), (1, "in less than a minute")] {
+            let store = store();
+            let at = clock(9 * 60);
+            store.upsert_knowledge("calendar", "r", "Review", "When: Friday 09:05", at.now + secs).unwrap();
+            assert_eq!(spoken_meetings(&store, &on, &at)[0].line, format!("Your meeting starts {said}."), "{secs}");
+        }
+    }
+
+    #[test]
+    fn mail_that_waits_for_the_model_never_hides_an_older_one() {
+        let store = store();
+        let at = clock(15 * 60);
+        for n in 0..25 {
+            store.upsert_knowledge("email", &format!("m{n}"), "Hello", "From: z\n\nhi", at.now - 60 - n).unwrap();
+        }
+        let offered = mail_to_triage(&store, &enabled(), &at);
+        assert_eq!(offered.len(), 25);
+        assert_eq!(offered.last().unwrap().reference, "m24");
     }
 
     #[test]
