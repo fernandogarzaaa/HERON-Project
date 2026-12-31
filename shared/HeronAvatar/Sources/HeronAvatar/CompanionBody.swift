@@ -95,10 +95,11 @@ public enum CompanionBody: String, Sendable, CaseIterable {
     public func url(for accessory: CompanionAccessory) -> URL? {
         if sculptedGlasses == accessory.rawValue { return nil }
         if ownsArt(accessory) { return resource(model + accessory.rawValue.capitalized) }
+        if accessory == .tie { return resource("FoxTie") }
         return traits == nil ? nil : resource("Cocoa" + accessory.rawValue.capitalized)
     }
 
-    /// Whether the piece was made for this character. Otherwise it borrows Cocoa's, moved by `placement`.
+    /// Whether the piece was made for this character. Otherwise it borrows Cocoa's, or the fox's tie, moved by `placement`.
     public func ownsArt(_ accessory: CompanionAccessory) -> Bool {
         switch self {
         case .heron, .bear: accessory != .tie
@@ -110,7 +111,7 @@ public enum CompanionBody: String, Sendable, CaseIterable {
 
     /// Where a piece goes, in the space of the character's own model.
     public func placement(_ accessory: CompanionAccessory) -> simd_float4x4 {
-        guard traits != nil, !ownsArt(accessory) else { return matrix_identity_float4x4 }
+        guard traits != nil || accessory == .tie, !ownsArt(accessory) else { return matrix_identity_float4x4 }
         let from = CompanionBinding.cocoa, size = CompanionFit.cocoa
         func moved(_ a: SIMD3<Float>, _ b: SIMD3<Float>, _ scale: SIMD3<Float>) -> simd_float4x4 {
             var move = simd_float4x4(diagonal: SIMD4(scale, 1))
@@ -124,7 +125,17 @@ public enum CompanionBody: String, Sendable, CaseIterable {
             return moved(from.hat, binding.hat, [head.x, (head.x + head.y) / 2, head.y])
         case .monocle:
             return moved(size.lensL, fit.lensL, SIMD3(repeating: fit.lensRadius / size.lensRadius))
-        case .bowtie, .tie:
+        case .tie:
+            let fox = CompanionTraits.fox
+            let size = min(1.35, max(0.8, fit.collarRadii.x / fox.fit.collarRadii.x))
+            // Leans the tie so it lies along this chest.
+            func slope(_ body: CompanionBinding) -> Float { (body.chest.z - body.collar.z) / (body.chest.y - body.collar.y) }
+            let lean = slope(binding) - slope(fox.binding)
+            var lie = matrix_identity_float4x4
+            lie.columns.1.z = lean
+            lie.columns.3.z = 0.008 - lean * binding.collar.y
+            return lie * moved(fox.binding.collar, binding.collar, SIMD3(repeating: size))
+        case .bowtie:
             return moved(from.collar, binding.collar, SIMD3(repeating: min(1, max(0.62, neck.x))))
         case .scarf:
             return moved(from.collar, binding.collar, [neck.x, (neck.x + neck.y) / 2, neck.y])

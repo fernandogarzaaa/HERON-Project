@@ -45,7 +45,7 @@ struct CompanionTraits: Sendable {
         model: "Fox",
         materials: ["Vesper_Felt", "FoxNap", "FaceChestnut", "Lash", "CoatVesper_Felt", "OutfitVesper_Felt", "CoatFoxNap", "OutfitFoxNap", "Patch"],
         natural: [.coat: .clay, .outfit: .night],
-        base: [.coat: 0.1912, .outfit: 0.0326],
+        base: [.coat: 0.1912, .outfit: 0.0351],
         binding: CompanionBinding(
             head: [0, 0.6700, 0], brim: [0, 0.9000, 0], jaw: [-0.0032, 0.7650, 0.1018],
             eyeL: [-0.0584, 0.8212, 0.0558], eyeR: [0.0547, 0.8212, 0.0558], hat: [0, 0.8850, -0.0409],
@@ -84,7 +84,7 @@ struct CompanionTraits: Sendable {
         model: "Cat",
         materials: ["Vesper_Felt", "FoxNap", "FaceChestnut", "Lash", "CoatVesper_Felt", "OutfitVesper_Felt", "CoatFoxNap", "OutfitFoxNap", "Patch"],
         natural: [.coat: .slate, .outfit: .rose],
-        base: [.coat: 0.3683, .outfit: 0.0921],
+        base: [.coat: 0.3683, .outfit: 0.0954],
         binding: CompanionBinding(
             head: [0, 0.6700, 0], brim: [0, 0.9000, 0], jaw: [-0.0032, 0.7650, 0.1018],
             eyeL: [-0.0584, 0.8212, 0.0558], eyeR: [0.0547, 0.8212, 0.0558], hat: [0, 0.8800, -0.0403],
@@ -123,7 +123,7 @@ struct CompanionTraits: Sendable {
         model: "Owl",
         materials: ["Body", "QuillNap", "Lash", "FaceChestnut", "BurnishedBrass", "CoatBody", "OutfitBody", "CoatQuillNap", "OutfitQuillNap", "Patch"],
         natural: [.coat: .slate, .outfit: .reed],
-        base: [.coat: 0.1109, .outfit: 0.1574],
+        base: [.coat: 0.1109, .outfit: 0.1448],
         binding: CompanionBinding(
             head: [0, 0.5761, 0.0120], brim: [0.0153, 0.9023, 0.0240], jaw: [0.0247, 0.6927, 0.1570],
             eyeL: [-0.0740, 0.7447, 0.1660], eyeR: [0.1147, 0.7540, 0.1860], hat: [0, 0.9050, 0.0135],
@@ -162,7 +162,7 @@ struct CompanionTraits: Sendable {
         model: "Frog",
         materials: ["BasilNap", "Lash", "FaceChestnut", "OchreThread", "CoatBasilNap", "OutfitBasilNap", "OutfitPatch"],
         natural: [.coat: .reed, .outfit: .sky],
-        base: [.coat: 0.2741, .outfit: 0.3014],
+        base: [.coat: 0.2741, .outfit: 0.2975],
         binding: CompanionBinding(
             head: [0, 0.6650, 0], brim: [0, 0.9630, 0.1050], jaw: [0.0080, 0.7847, 0.1070],
             eyeL: [-0.1060, 0.9013, 0.1290], eyeR: [0.1120, 0.9013, 0.1280], hat: [0, 0.9550, 0.0082],
@@ -202,7 +202,7 @@ struct CompanionTraits: Sendable {
         model: "Dragon",
         materials: ["EmberNap", "Lash", "FaceChestnut", "BurnishedBrass", "WarmIvory", "BrushedWool", "CoatEmberNap", "OutfitEmberNap", "CoatBrushedWool", "OutfitBrushedWool", "Patch"],
         natural: [.coat: .clay, .outfit: .night],
-        base: [.coat: 0.1407, .outfit: 0.0482],
+        base: [.coat: 0.1407, .outfit: 0.0505],
         binding: CompanionBinding(
             head: [0.0031, 0.6328, 0.0360], brim: [0.0061, 0.8891, 0.0470], jaw: [0.0183, 0.7060, 0.1300],
             eyeL: [-0.0631, 0.8037, 0.1405], eyeR: [0.0885, 0.8057, 0.1330], hat: [0, 0.8900, -0.0641],
@@ -240,7 +240,7 @@ struct CompanionTraits: Sendable {
         model: "Person",
         materials: ["IrisMerino", "Lash", "FaceChestnut", "BurnishedBrass", "Silk_cocoa", "Warm_linen", "Honey_flax", "SkinScalp", "OutfitIrisMerino", "SkinIrisMerino"],
         natural: [.coat: .night, .outfit: .lagoon],
-        base: [.coat: 0.0226, .outfit: 0.1054, .skin: 0.1613],
+        base: [.coat: 0.0226, .outfit: 0.1069, .skin: 0.1613],
         binding: CompanionBinding(
             head: [0, 0.6532, -0.0005], brim: [0, 0.8921, -0.0090], jaw: [0.0030, 0.7298, 0.0900],
             eyeL: [-0.0504, 0.7530, 0.1372], eyeR: [0.0474, 0.7621, 0.1329], hat: [0, 0.8800, -0.0002],

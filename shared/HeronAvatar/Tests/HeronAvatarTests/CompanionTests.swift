@@ -203,7 +203,7 @@ final class CompanionTests: XCTestCase {
     }
 
     func testBorrowedPiecesSitOnTheHeadAndCollarOfWhoeverWearsThem() throws {
-        for body in CompanionBody.allCases where body.traits != nil {
+        for body in CompanionBody.allCases {
             for piece in CompanionAccessory.allCases where !body.ownsArt(piece) {
                 guard let url = body.url(for: piece) else { continue }
                 let scene = try SCNScene(url: url, options: [.convertToYUp: true])
