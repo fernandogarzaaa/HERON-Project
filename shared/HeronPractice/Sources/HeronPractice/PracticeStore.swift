@@ -531,6 +531,7 @@ public final class PracticeStore {
     public func continueInText() {
         guard phase == .live(.voice) else { return }
         let edited = isReviewingVoice ? draft : nil
+        let reviewed: Turn? = if case .editing(let original) = review { original } else { nil }
         append(hearing)
         hearing = ""
         if let turn, recoverLongAnswer(turn) { return }
@@ -542,6 +543,8 @@ public final class PracticeStore {
             }
         } else {
             draft = edited ?? turn?.words ?? ""
+            // The words go out as the same answer, so what is known of how it was said stays with it.
+            draftTurn = reviewed ?? turn
             turn = nil
             problem = nil
         }
