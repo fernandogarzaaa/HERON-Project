@@ -207,11 +207,13 @@ final class VisitCompanionTests: XCTestCase {
             var w = wardrobe(body)
             w.look.hat = "cowboy"
             w.look.wear = "bowtie"
-            w.look.glasses = "monocle"
+            // One of the team has its monocle sculpted on, so that one tries another pair.
+            let glasses = body.sculptedGlasses == "monocle" ? "shades" : "monocle"
+            w.look.glasses = glasses
             let actor = try XCTUnwrap(VisitCompanion(w))
             let root = actor.root
             let hat = try XCTUnwrap(root.findEntity(named: "hat:cowboy"))
-            let monocle = try XCTUnwrap(root.findEntity(named: "glasses:monocle"))
+            let monocle = try XCTUnwrap(root.findEntity(named: "glasses:" + glasses), body.rawValue)
             let knot = try XCTUnwrap(root.findEntity(named: "wear:bowtie"))
             let beforeHat = hat.transformMatrix(relativeTo: root)
             let beforeChain = monocle.transformMatrix(relativeTo: root)
@@ -342,9 +344,14 @@ final class VisitCompanionTests: XCTestCase {
                 let last = try material(name, 2)
                 let plain = try XCTUnwrap(original.baseColor.texture?.resource)
                 let painted = try XCTUnwrap(paint.baseColor.texture?.resource)
-                let normal = try XCTUnwrap(original.normal.texture?.resource)
                 XCTAssertTrue(sameTexture(plain, try XCTUnwrap(last.baseColor.texture?.resource)), name)
-                XCTAssertTrue(sameTexture(normal, try XCTUnwrap(paint.normal.texture?.resource)), name)
+                // Some faces are painted smooth and have no surface picture to keep.
+                if let normal = original.normal.texture?.resource {
+                    XCTAssertTrue(sameTexture(normal, try XCTUnwrap(paint.normal.texture?.resource)), name)
+                } else {
+                    XCTAssertNotEqual(name, coat, "\(kind) lost its coat's surface picture")
+                    XCTAssertNil(paint.normal.texture, name)
+                }
                 if name == coat {
                     if #available(macOS 15, iOS 18, *) {
                         XCTAssertFalse(sameTexture(plain, painted), name)
