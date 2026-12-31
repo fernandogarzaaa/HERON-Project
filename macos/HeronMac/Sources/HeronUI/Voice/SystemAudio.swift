@@ -42,14 +42,19 @@ public final class SharedAudioEngine: @unchecked Sendable {
     private var voiceProcessingError: String?
     /// The microphone when it is read beside the engine, what it was opened for, and who gets its sound.
     private var direct: (microphone: DirectMicrophone, use: MicrophoneUse, capture: Capture)?
-    /// Watches for the sound device changing under an open capture, such as headphones connecting during a call.
+    /// Watches for the sound device changing, such as headphones connecting during a call.
     private var deviceWatch: (id: UUID, observer: any NSObjectProtocol)?
     /// Held only to touch `pending` and `lastTicket`, never while a node is stopped.
     private let lock = NSLock()
     private var pending: [UInt64: @Sendable (Bool) -> Void] = [:]
     private var lastTicket: UInt64 = 0
 
-    public init() {}
+    private let makeEngine: (() -> AVAudioEngine)?
+
+    public init() { makeEngine = nil }
+
+    /// Plays on engines that reach no speaker.
+    init(engine: @escaping () -> AVAudioEngine) { makeEngine = engine }
 
     /// Why the echo canceller is off for the open capture, or nil while it is on (or nothing listens). Without it,
     /// Heron's voice reaches Talk at full strength and only the playback spans and the echo drop keep it out.
@@ -271,7 +276,7 @@ public final class SharedAudioEngine: @unchecked Sendable {
     // MARK: Engine (call with `lifecycle` held)
 
     private func ensureRunningLocked() throws {
-        try SystemSideEffects.refuse("the shared audio engine")
+        if makeEngine == nil { try SystemSideEffects.refuse("the shared audio engine") }
         if engine == nil { try buildLocked() }
         guard let engine, let player else { return }
         if !engine.isRunning {
@@ -282,7 +287,7 @@ public final class SharedAudioEngine: @unchecked Sendable {
     }
 
     private func buildLocked() throws {
-        let engine = AVAudioEngine()
+        let engine = makeEngine?() ?? AVAudioEngine()
         voiceProcessingError = nil
         if let handler = capture?.handler {
             // Voice processing first: it decides the input and output formats the rest is connected with.
@@ -316,7 +321,7 @@ public final class SharedAudioEngine: @unchecked Sendable {
         // A direct microphone can change hands without replacing the playback engine.
         if let deviceWatch { NotificationCenter.default.removeObserver(deviceWatch.observer) }
         deviceWatch = nil
-        guard let engine, capture != nil || direct?.use == .conversation else { return }
+        guard let engine else { return }
         let id = UUID()
         // Posted on a thread of AVFoundation's, which must not be the one that rebuilds the engine.
         let observer = NotificationCenter.default.addObserver(forName: .AVAudioEngineConfigurationChange, object: engine, queue: nil) { [weak self] _ in
@@ -328,8 +333,12 @@ public final class SharedAudioEngine: @unchecked Sendable {
     /// A new input or output device stops the engine. Without a fresh one a call would go deaf and mute.
     private func deviceChanged(under old: UUID) {
         let notify = lifecycle.withLock { () -> (() -> Void)? in
-            guard deviceWatch?.id == old, let engine, !engine.isRunning,
-                  let session = capture ?? direct?.capture else { return nil }
+            guard deviceWatch?.id == old, let engine, !engine.isRunning else { return nil }
+            guard let session = capture ?? (direct?.use == .conversation ? direct?.capture : nil) else {
+                // Only speaking: nothing says that the old engine's sound ended. The next sentence opens a new one.
+                let dropped = tearDownLocked()
+                return { dropped.forEach { $0(false) } }
+            }
             let dropped = headsetIsGone ? takeOverFromDirectLocked() : tearDownLocked()
             return session.recover(at: HostClock.nowMs(), dropping: dropped, restart: ensureRunningLocked, stop: endCaptureLocked)
         }

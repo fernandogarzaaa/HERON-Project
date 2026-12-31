@@ -26,6 +26,8 @@ final class LibraryStore {
     private let send: Send
     @ObservationIgnored private var revision = 0
     @ObservationIgnored private var visible = true
+    /// The last status that was read, also through a failure. What is typed is for this access only.
+    @ObservationIgnored private var known: LibraryStatus?
     @ObservationIgnored private var statusTask: Task<Bool, Never>?
     @ObservationIgnored private(set) var operation: Task<Void, Never>?
     @ObservationIgnored private(set) var searchTask: Task<Void, Never>?
@@ -70,6 +72,7 @@ final class LibraryStore {
         revision &+= 1
         statusTask?.cancel()
         statusTask = nil
+        known = nil
         reset()
         if operation == nil { phase = .checking }
     }
@@ -96,13 +99,15 @@ final class LibraryStore {
             do {
                 guard case let .status(fresh) = try await send(.status) else { throw CoreError.notFound }
                 guard request == revision, !Task.isCancelled else { return false }
-                if status?.enabled != fresh.enabled || status?.scopeRevision != fresh.scopeRevision { reset() }
+                if known?.enabled != fresh.enabled || known?.scopeRevision != fresh.scopeRevision { reset() }
+                known = fresh
                 phase = .available(fresh)
                 if case let .found(page) = results { show(page) }
                 return true
             } catch {
                 guard request == revision, !Task.isCancelled else { return false }
-                reset()
+                clearResults()
+                review = nil
                 phase = .unknown("Heron couldn’t check search access. Results are hidden.")
                 return false
             }
@@ -162,6 +167,7 @@ final class LibraryStore {
             do {
                 guard case let .status(fresh) = try await send(.change(command)) else { throw CoreError.notFound }
                 guard request == revision else { phase = .checking; return }
+                known = fresh
                 phase = .available(fresh)
             } catch {
                 guard request == revision else { phase = .checking; return }

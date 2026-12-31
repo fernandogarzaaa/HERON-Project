@@ -38,6 +38,18 @@ struct VisitDraft<Value: Equatable> {
     }
 }
 
+/// The place that the Travel panel shows. It goes with the panel, unless the owner chose to stay there.
+struct TravelTrial {
+    private(set) var draft: VisitDraft<VisitPlace>?
+    private var stays = false
+
+    mutating func show(_ next: VisitDraft<VisitPlace>) { (draft, stays) = (next, false) }
+    mutating func stay(_ next: VisitDraft<VisitPlace>) { (draft, stays) = (next, true) }
+    mutating func panelClosed() { if !stays { draft = nil } }
+    /// The computer answered. A place that was tried since then stays.
+    mutating func answered() { if stays { self = TravelTrial() } }
+}
+
 struct VisitRetry: Codable, Equatable {
     var travel: VisitPlace?
     var outfit: StageWardrobe? {

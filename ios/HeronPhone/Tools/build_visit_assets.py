@@ -1,8 +1,7 @@
-#!/usr/bin/env python3
-"""Build bundled visit-stage USDZ assets and tonemap the CC0 HDRI.
+"""The parts that pivot_dreamworks_assets.py builds the visit-stage USDZ assets with.
 
-Furniture comes from Poly Haven glTF (CC0). The heron, accessories, shelf, sofa,
-and architectural maps are high-detail authored meshes with 1024 PBR textures.
+Furniture comes from Poly Haven glTF (CC0). The authored meshes get
+1024 PBR textures.
 """
 from __future__ import annotations
 
@@ -11,6 +10,7 @@ import math
 import os
 import shutil
 import zipfile
+import zlib
 from pathlib import Path
 
 import numpy as np
@@ -18,8 +18,7 @@ import trimesh
 from PIL import Image
 from pxr import Gf, Sdf, Usd, UsdGeom, UsdShade, UsdUtils, Vt
 
-ROOT = Path(__file__).resolve().parents[1]
-OUT = ROOT / "Sources/HeronPhone/Resources/Assets3D"
+OUT = Path(__file__).resolve().parents[3] / "shared/HeronVisit/Sources/HeronVisit/Assets3D"
 PH = Path("/tmp/ph")
 WORK = Path("/tmp/heron-usdz")
 TEX = 1024
@@ -160,34 +159,6 @@ def tube(path, radii, slices=28):
     return np.array(verts), np.array(norms), np.array(uvs), faces
 
 
-def wing(side: float):
-    verts, norms, uvs, faces = [], [], [], []
-    rows, cols = 18, 28
-    for i in range(rows + 1):
-        v = i / rows
-        for j in range(cols + 1):
-            u = j / cols
-            x = side * (0.16 + u * 0.34)
-            y = 0.78 - v * 0.42 + math.sin(u * math.pi) * 0.04
-            z = (v - 0.5) * 0.22 * (0.4 + 0.6 * u)
-            # feather ridges
-            z += 0.008 * math.sin(u * 28 + v * 6)
-            verts.append((x, y, z))
-            norms.append((side * 0.2, 0.3, 0.9 if side > 0 else -0.9))
-            uvs.append((u, 1 - v))
-    for i in range(rows):
-        for j in range(cols):
-            a = i * (cols + 1) + j
-            b = a + cols + 1
-            if side > 0:
-                faces += [(a, a + 1, b), (a + 1, b + 1, b)]
-            else:
-                faces += [(a, b, a + 1), (a + 1, b, b + 1)]
-    n = np.array(norms, np.float32)
-    n /= np.linalg.norm(n, axis=1, keepdims=True) + 1e-8
-    return np.array(verts, np.float32), n, np.array(uvs, np.float32), faces
-
-
 def prepare_stage(stage) -> None:
     """Meter units and Y-up. USD defaults metersPerUnit to 0.01, and RealityKit honors that."""
     UsdGeom.SetStageUpAxis(stage, UsdGeom.Tokens.y)
@@ -316,7 +287,7 @@ def convert_gltf(name: str, dest_name: str, emissive_mesh: str | None = None) ->
                 albedo.convert("RGB").resize((TEX, TEX), Image.Resampling.LANCZOS).save(p, quality=74, optimize=True)
                 maps["albedo"] = p.name
             else:
-                maps.update(solid_maps(work / mat_name, (90, 96, 104), 90, 40, seed=hash(mat_name) % 1000))
+                maps.update(solid_maps(work / mat_name, (90, 96, 104), 90, 40, seed=zlib.crc32(mat_name.encode()) % 1000))
             ntex = getattr(material, "normalTexture", None)
             if ntex is not None:
                 p = work / f"{mat_name}_normal.jpg"
@@ -356,72 +327,6 @@ def convert_gltf(name: str, dest_name: str, emissive_mesh: str | None = None) ->
     package_usdz(work / f"{dest_name}.usda", OUT / f"{dest_name}.usdz")
 
 
-def build_heron() -> None:
-    work = WORK / "heron_cyber"
-    if work.exists():
-        shutil.rmtree(work)
-    work.mkdir(parents=True)
-    maps = {
-        "body": feather_maps(work / "body", (92, 118, 138), 11),
-        "belly": feather_maps(work / "belly", (214, 196, 168), 19),
-        "beak": solid_maps(work / "beak", (214, 122, 58), 70, 8, seed=4),
-        "eye": solid_maps(work / "eye", (18, 20, 24), 18, 10, seed=5),
-        "leg": solid_maps(work / "leg", (196, 112, 62), 90, 6, seed=6),
-        "scarf": solid_maps(work / "scarf", (196, 92, 64), 150, 4, seed=7),
-        "visor": solid_maps(work / "visor", (20, 28, 36), 22, 180, emit=(20, 210, 230), seed=8),
-        "crest": feather_maps(work / "crest", (70, 92, 112), 23),
-    }
-    stage = Usd.Stage.CreateNew(str(work / "heron_cyber.usda"))
-    prepare_stage(stage)
-    UsdGeom.Xform.Define(stage, "/Root")
-    stage.SetDefaultPrim(stage.GetPrimAtPath("/Root"))
-    looks = {k: make_material(stage, k, v, work) for k, v in maps.items()}
-
-    def feather(u, v, p):
-        return 0.035 * math.sin(u * 46) * math.sin(v * 28) + 0.02 * math.sin(v * 60)
-
-    write_mesh(stage, "/Root/body", *sphere(0.23, 48, 64, (1.05, 1.22, 0.95), (0, 0.78, 0.02), feather), looks["body"])
-    write_mesh(stage, "/Root/belly", *sphere(0.15, 36, 48, (0.95, 1.1, 0.55), (0, 0.74, 0.13), feather), looks["belly"])
-    neck_path = [(0, 0.98 + i * 0.018, 0.04 + i * 0.004) for i in range(22)]
-    neck_r = [0.062 - i * 0.0007 for i in range(22)]
-    write_mesh(stage, "/Root/neck", *tube(neck_path, neck_r, 32), looks["body"])
-    write_mesh(stage, "/Root/head", *sphere(0.145, 40, 56, (1.02, 0.96, 1.08), (0, 1.40, 0.08), feather), looks["body"])
-    write_mesh(stage, "/Root/crown", *sphere(0.08, 24, 32, (1.35, 0.42, 0.75), (0, 1.52, 0.02), feather), looks["crest"])
-    for i, x in enumerate((-0.04, 0.0, 0.04)):
-        path = [(x, 1.54 + t * 0.16, -0.02 - t * 0.10) for t in np.linspace(0, 1, 12)]
-        radii = [0.018 * (1 - t * 0.7) for t in np.linspace(0, 1, 12)]
-        write_mesh(stage, f"/Root/plume_{i}", *tube(path, radii, 16), looks["crest"])
-    beak_path = [(0, 1.35, 0.18 + t * 0.28) for t in np.linspace(0, 1, 16)]
-    beak_r = [0.038 * (1 - t * 0.82) for t in np.linspace(0, 1, 16)]
-    write_mesh(stage, "/Root/beak", *tube(beak_path, beak_r, 24), looks["beak"])
-    write_mesh(stage, "/Root/eye_l", *sphere(0.032, 20, 28, (1, 1.05, 0.85), (-0.055, 1.41, 0.19)), looks["eye"])
-    write_mesh(stage, "/Root/eye_r", *sphere(0.032, 20, 28, (1, 1.05, 0.85), (0.055, 1.41, 0.19)), looks["eye"])
-    write_mesh(stage, "/Root/glint_l", *sphere(0.009, 10, 12, center=(-0.046, 1.422, 0.214)), looks["eye"])
-    write_mesh(stage, "/Root/glint_r", *sphere(0.009, 10, 12, center=(0.064, 1.422, 0.214)), looks["eye"])
-    write_mesh(stage, "/Root/wing_l", *wing(-1), looks["body"])
-    write_mesh(stage, "/Root/wing_r", *wing(1), looks["body"])
-    for side, tag in ((-1, "l"), (1, "r")):
-        path = [(side * 0.09, 0.08 + t * 0.42, 0.01) for t in np.linspace(0, 1, 14)]
-        write_mesh(stage, f"/Root/leg_{tag}", *tube(path, [0.02] * 14, 16), looks["leg"])
-        write_mesh(stage, f"/Root/foot_{tag}", *sphere(0.045, 12, 16, (1.1, 0.28, 1.6), (side * 0.09, 0.03, 0.05)), looks["leg"])
-    scarf_path = [(math.sin(t * 3) * 0.02, 1.05, 0.12) for t in [0]]
-    # woven scarf as a thick torus-like band plus hanging tail
-    band = []
-    radii = []
-    for i in range(36):
-        a = i / 36 * math.tau
-        band.append((math.cos(a) * 0.13, 1.05, 0.04 + math.sin(a) * 0.10))
-        radii.append(0.028)
-    band.append(band[0])
-    radii.append(radii[0])
-    write_mesh(stage, "/Root/scarf", *tube(band, radii, 18), looks["scarf"])
-    tail = [(0.04, 1.02 - t * 0.28, 0.14) for t in np.linspace(0, 1, 12)]
-    write_mesh(stage, "/Root/scarf_tail", *tube(tail, [0.03 - t * 0.008 for t in np.linspace(0, 1, 12)], 16), looks["scarf"])
-    write_mesh(stage, "/Root/visor", *sphere(0.16, 16, 28, (1.05, 0.28, 0.55), (0, 1.41, 0.16)), looks["visor"])
-    stage.GetRootLayer().Save()
-    package_usdz(work / "heron_cyber.usda", OUT / "heron_cyber.usdz")
-
-
 def build_simple(name: str, builder) -> None:
     work = WORK / name
     if work.exists():
@@ -437,168 +342,3 @@ def build_simple(name: str, builder) -> None:
         write_mesh(stage, f"/Root/{mesh_name}", *data, looks[mat])
     stage.GetRootLayer().Save()
     package_usdz(work / f"{name}.usda", OUT / f"{name}.usdz")
-
-
-def sofa_builder(work: Path):
-    maps = {
-        "cloth": solid_maps(work / "cloth", (48, 54, 62), 160, 6, seed=31),
-        "metal": solid_maps(work / "metal", (70, 76, 84), 50, 210, seed=32),
-    }
-    meshes = [
-        ("seat", sphere(0.42, 24, 32, (1.7, 0.28, 0.85), (0, 0.38, 0)), "cloth"),
-        ("back", sphere(0.38, 24, 32, (1.7, 0.7, 0.22), (0, 0.72, -0.28)), "cloth"),
-        ("arm_l", sphere(0.16, 16, 20, (0.35, 0.7, 0.9), (-0.72, 0.52, 0)), "cloth"),
-        ("arm_r", sphere(0.16, 16, 20, (0.35, 0.7, 0.9), (0.72, 0.52, 0)), "cloth"),
-    ]
-    for x in (-0.55, 0.55):
-        meshes.append((f"leg_{'l' if x < 0 else 'r'}", tube([(x, 0.02, 0.22), (x, 0.28, 0.22)], [0.025, 0.025], 12), "metal"))
-    return {"maps": maps, "meshes": meshes}
-
-
-def shelf_builder(work: Path):
-    maps = {
-        "wood": solid_maps(work / "wood", (62, 42, 30), 120, 8, seed=41),
-        "metal": solid_maps(work / "metal", (80, 86, 94), 40, 220, seed=42),
-    }
-    meshes = []
-    for i, y in enumerate((0.12, 0.52, 0.92, 1.32)):
-        meshes.append((f"board_{i}", sphere(0.04, 8, 12, (18, 0.4, 4.2), (0, y, 0)), "wood"))
-    for x in (-0.72, 0.72):
-        meshes.append((f"post_{'l' if x < 0 else 'r'}", tube([(x, 0.02, 0), (x, 1.4, 0)], [0.03, 0.03], 12), "metal"))
-    return {"maps": maps, "meshes": meshes}
-
-
-def hat_builder(work: Path):
-    maps = {"cloth": solid_maps(work / "cloth", (70, 78, 92), 140, 10, seed=51)}
-    meshes = [
-        ("crown", sphere(0.14, 20, 28, (1, 0.78, 1), (0, 0.10, 0)), "cloth"),
-        ("brim", sphere(0.19, 12, 28, (1, 0.14, 1), (0, 0.02, 0.02)), "cloth"),
-    ]
-    return {"maps": maps, "meshes": meshes}
-
-
-def glasses_builder(work: Path):
-    maps = {
-        "frame": solid_maps(work / "frame", (24, 28, 34), 30, 200, seed=61),
-        "lens": solid_maps(work / "lens", (40, 80, 90), 12, 40, emit=(10, 40, 50), seed=62),
-    }
-    meshes = [
-        ("lens_l", sphere(0.045, 12, 18, (1, 0.8, 0.2), (-0.055, 0, 0)), "lens"),
-        ("lens_r", sphere(0.045, 12, 18, (1, 0.8, 0.2), (0.055, 0, 0)), "lens"),
-        ("bridge", tube([(-0.02, 0, 0), (0.02, 0, 0)], [0.008, 0.008], 10), "frame"),
-    ]
-    return {"maps": maps, "meshes": meshes}
-
-
-def wear_builder(work: Path):
-    maps = {"cloth": solid_maps(work / "cloth", (180, 86, 64), 150, 4, seed=71)}
-    meshes = [("cape", sphere(0.22, 16, 24, (1.1, 1.3, 0.12), (0, 0, 0)), "cloth")]
-    return {"maps": maps, "meshes": meshes}
-
-
-def architectural_maps() -> None:
-    # walnut floor, concrete wall, neon skyline
-    grain = noise(TEX, TEX, 8, 90)
-    boards = np.linspace(0, 18, TEX)
-    plank = (np.sin(boards)[:, None] * 0.5 + 0.5)
-    albedo = np.zeros((TEX, TEX, 3), np.float32)
-    albedo[..., 0] = 62 + 28 * grain + 10 * plank
-    albedo[..., 1] = 40 + 16 * grain + 6 * plank
-    albedo[..., 2] = 28 + 10 * grain
-    save_rgb(OUT / "floor_walnut_albedo.jpg", albedo)
-    save_rgb(OUT / "floor_walnut_normal.jpg", normal_from_height(0.6 * grain + 0.4 * plank, 5))
-    save_gray(OUT / "floor_walnut_roughness.jpg", 70 + 40 * (1 - grain))
-    wall = noise(TEX, TEX, 22, 91)
-    walbedo = np.stack([38 + 18 * wall, 40 + 16 * wall, 46 + 18 * wall], axis=-1)
-    save_rgb(OUT / "wall_concrete_albedo.jpg", walbedo)
-    save_rgb(OUT / "wall_concrete_normal.jpg", normal_from_height(wall, 3.2))
-    save_gray(OUT / "wall_concrete_roughness.jpg", 150 + 40 * wall)
-    # skyline
-    w, h = 2048, 1024
-    sky = np.zeros((h, w, 3), np.float32)
-    for y in range(h):
-        t = y / h
-        sky[y, :, 0] = 8 + 18 * t
-        sky[y, :, 1] = 10 + 22 * t
-        sky[y, :, 2] = 22 + 40 * t
-    rng = np.random.default_rng(7)
-    x = 0
-    while x < w:
-        bw = int(rng.integers(40, 140))
-        bh = int(rng.integers(180, 620))
-        color = rng.integers(12, 28, size=3)
-        sky[h - bh : h, x : min(w, x + bw)] = color
-        for wy in range(h - bh + 8, h - 8, 14):
-            for wx in range(x + 6, min(w, x + bw) - 6, 12):
-                if rng.random() > 0.35:
-                    neon = rng.choice([(40, 220, 255), (255, 60, 180), (255, 180, 60), (180, 255, 220)])
-                    sky[wy : wy + 6, wx : wx + 6] = neon
-        x += bw + int(rng.integers(4, 16))
-    save_rgb(OUT / "skyline_night.jpg", sky, quality=80)
-
-
-def tonemap_hdri() -> None:
-    path = OUT / "shanghai_bund_1k.hdr"
-    data = path.read_bytes()
-    idx = data.find(b"\n\n")
-    rest = data[idx + 2 :]
-    nl = rest.find(b"\n")
-    parts = rest[:nl].decode().split()
-    height, width = int(parts[1]), int(parts[3])
-    raw = rest[nl + 1 :]
-    rgbe = np.zeros((height, width, 4), np.uint8)
-    i = 0
-    for y in range(height):
-        if i + 4 <= len(raw) and raw[i] == 2 and raw[i + 1] == 2 and ((raw[i + 2] << 8) | raw[i + 3]) == width:
-            i += 4
-            for c in range(4):
-                x = 0
-                while x < width:
-                    count = raw[i]
-                    i += 1
-                    if count > 128:
-                        run = count - 128
-                        rgbe[y, x : x + run, c] = raw[i]
-                        i += 1
-                        x += run
-                    else:
-                        rgbe[y, x : x + count, c] = np.frombuffer(raw[i : i + count], np.uint8)
-                        i += count
-                        x += count
-        else:
-            rgbe[y] = np.frombuffer(raw[i : i + width * 4], np.uint8).reshape(width, 4)
-            i += width * 4
-    rgb = rgbe[..., :3].astype(np.float32)
-    exp = rgbe[..., 3].astype(np.int32)
-    scale = np.where(exp == 0, 0.0, np.ldexp(1.0, exp - 136))
-    hdr = rgb * scale[..., None]
-    mapped = np.clip(hdr / (hdr + 1.0), 0, 1) ** (1 / 2.2)
-    Image.fromarray((mapped * 255).astype(np.uint8), "RGB").save(OUT / "shanghai_bund_1k.png", optimize=True)
-
-
-def main() -> None:
-    OUT.mkdir(parents=True, exist_ok=True)
-    WORK.mkdir(parents=True, exist_ok=True)
-    convert_gltf("metal_office_desk", "cyber_desk")
-    convert_gltf("modern_arm_chair_01", "cyber_chair")
-    convert_gltf("classic_laptop", "cyber_monitor", emissive_mesh="screen")
-    convert_gltf("desk_lamp_arm_01", "cyber_lamp", emissive_mesh="light")
-    convert_gltf("potted_plant_04", "cyber_plant")
-    build_heron()
-    build_simple("cyber_sofa", sofa_builder)
-    build_simple("cyber_shelf", shelf_builder)
-    build_simple("wear_hat", hat_builder)
-    build_simple("wear_glasses", glasses_builder)
-    build_simple("wear_cape", wear_builder)
-    architectural_maps()
-    tonemap_hdri()
-    print("assets:")
-    total = 0
-    for p in sorted(OUT.iterdir()):
-        print(f"  {p.name:28} {p.stat().st_size/1024:8.1f} KB")
-        total += p.stat().st_size
-    print(f"total {total/1024/1024:.2f} MB")
-
-
-if __name__ == "__main__":
-    main()

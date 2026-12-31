@@ -201,7 +201,7 @@ enum DrillQuestionWriter {
         #if canImport(FoundationModels) && (os(iOS) || os(macOS))
         if #available(iOS 26.0, macOS 26.0, *), available(for: language) {
             let instruction = language.text(
-                "Rephrase this interview question in plain English. Return only one question with the same meaning. Do not answer.",
+                "Rephrase this question in plain English. Return only one question with the same meaning. Do not answer.",
                 "Reformula esta pregunta en español claro. Devuelve solo una pregunta con el mismo sentido. No la contestes."
             )
             let session = LanguageModelSession()

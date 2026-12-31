@@ -111,6 +111,23 @@ final class DocumentReviewStore {
         } catch { problem = describe(error) }
     }
 
+    /// Gives up on a review without an answer. The text can be sent again afterwards.
+    func remove(_ receipt: ReviewReceipt, charged: Bool) async {
+        guard !busy, receipt.canRemove(at: now()), saved.contains(receipt) else { return }
+        busy = true
+        problem = nil
+        notice = nil
+        defer { busy = false }
+        do {
+            try await client.discardReview(receipt.id, charged: charged)
+            saved.removeAll { $0.id == receipt.id }
+            notice = "Review removed. You can send this text again."
+        } catch {
+            if let current = try? await client.savedReviews() { saved = current }
+            problem = describe(error)
+        }
+    }
+
     private func save(_ result: ReviewReceipt) {
         saved.removeAll { $0.id == result.id }
         saved.insert(result, at: 0)

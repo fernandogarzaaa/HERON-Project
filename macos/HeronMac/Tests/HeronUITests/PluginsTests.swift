@@ -642,6 +642,7 @@ private final class PluginRefreshReplies: URLProtocol, @unchecked Sendable {
         var pin = ""
         var saved = false
         var posts = [String]()
+        var pluginEnabled = true
     }
 
     static let scenario = OSAllocatedUnfairLock(initialState: Scenario())
@@ -674,7 +675,8 @@ private final class PluginRefreshReplies: URLProtocol, @unchecked Sendable {
             case "/api/apps":
                 data = try encoder.encode(AppList(apps: [app], vault: true))
             case "/api/plugins":
-                let plugin = PluginCard(id: "brief", name: "Brief", about: "Summarize notes", skills: [])
+                var plugin = PluginCard(id: "brief", name: "Brief", about: "Summarize notes", skills: [])
+                plugin.enabled = snapshot.pluginEnabled
                 data = try encoder.encode(PluginList(installed: [plugin], offered: [], suggested: []))
             case "/api/apps/notes":
                 app.id = snapshot.detailID
@@ -760,7 +762,7 @@ extension PluginsTests {
         return PluginsStore(client: client, open: { _ in XCTFail("Unexpected sign-in"); return false })
     }
 
-    func testAListFailureRetiresRowsAndOpenSettingsUntilRetry() async throws {
+    func testAListFailureRetiresRowsAndHoldsOpenSettingsUntilRetry() async throws {
         let owner = refreshStore()
         for store in [owner, owner.connectionsDirectory()] {
             await store.load()
@@ -771,17 +773,53 @@ extension PluginsTests {
             PluginRefreshReplies.scenario.withLock { $0.failure = failure }
             await store.load()
             XCTAssertNotNil(store.loadState.failureText)
-            XCTAssertNil(store.step)
+            XCTAssertEqual(try detail(store).app.id, "notes")
             XCTAssertTrue(store.apps.isEmpty && store.installed.isEmpty && store.available.isEmpty)
             await store.setLookups("notes", true)
             await store.setTool("notes", "search", "never")
+            await store.setEnabled("notes", false)
+            await store.disconnect("notes")
             XCTAssertTrue(PluginRefreshReplies.scenario.withLock { $0.posts.isEmpty })
+            XCTAssertNotNil(store.error)
             PluginRefreshReplies.scenario.withLock { $0.failure = nil }
             await store.load()
             XCTAssertEqual(store.loadState, .loaded)
             XCTAssertEqual(store.connected.map(\.id), ["notes"])
             XCTAssertNil(store.notice)
+            await store.setLookups("notes", true)
+            XCTAssertEqual(PluginRefreshReplies.scenario.withLock { $0.posts }, ["/api/apps/notes/settings"])
+            XCTAssertTrue(try detail(store).app.lookups)
+            PluginRefreshReplies.scenario.withLock { $0 = .init() }
         }
+    }
+
+    func testAFailedReadKeepsWhatTheOwnerIsFillingIn() async throws {
+        let store = refreshStore()
+        await store.load()
+        store.search = "wiki"
+        store.startAddress(name: "Wiki", url: "https://wiki.example/mcp")
+        PluginRefreshReplies.scenario.withLock { $0.failure = "/api/apps" }
+        await store.load()
+        XCTAssertNotNil(store.loadState.failureText)
+        XCTAssertEqual(store.step, .address(name: "Wiki", url: "https://wiki.example/mcp"))
+        XCTAssertEqual(store.search, "wiki")
+    }
+
+    func testAnOpenPluginIsReadAgainAfterAFailureBeforeItChanges() async throws {
+        let store = refreshStore()
+        await store.load()
+        store.openPlugin(try XCTUnwrap(store.installed.first))
+        PluginRefreshReplies.scenario.withLock { $0.failure = "/api/plugins" }
+        await store.load()
+        XCTAssertNotNil(store.step)
+        await store.setPluginEnabled("brief", false)
+        await store.removePlugin("brief")
+        XCTAssertTrue(PluginRefreshReplies.scenario.withLock { $0.posts.isEmpty })
+        XCTAssertNotNil(store.error)
+        PluginRefreshReplies.scenario.withLock { $0.failure = nil; $0.pluginEnabled = false }
+        await store.load()
+        XCTAssertNil(store.step, "it was switched off meanwhile")
+        XCTAssertNotNil(store.notice)
     }
 
     func testSuccessfulChangeWithUnreadableDetailRetiresSheetAndReloadsBothLists() async throws {

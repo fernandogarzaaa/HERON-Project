@@ -1,3 +1,4 @@
+import os
 import XCTest
 import HeronCore
 @testable import HeronUI
@@ -96,6 +97,32 @@ final class DocumentReviewTests: XCTestCase {
         await store.compare()
         XCTAssertNil(store.prices)
         XCTAssertNotNil(store.problem)
+    }
+
+    func testAReviewWithoutAnAnswerCanBeRemovedOnceItIsOldEnough() async throws {
+        let client = makeClient()
+        let asked = OSAllocatedUnfairLock(initialState: [PaidTextRequest]())
+        client.interceptPaidText { request in
+            if request == .savedReviews { return Data("{\"reviews\":[\(Self.waiting)]}".utf8) }
+            let first = asked.withLock { $0.append(request); return $0.count == 1 }
+            if first { throw CoreError.failed("Usage changed.") }
+            return Data(#"{"discarded":true}"#.utf8)
+        }
+        var now = Date(timeIntervalSince1970: 999)
+        let store = DocumentReviewStore(client: client, now: { now })
+        await store.load()
+        let stuck = try XCTUnwrap(store.saved.first)
+        await store.remove(stuck, charged: false)
+        XCTAssertEqual(asked.withLock { $0 }, [], "it may still be on its way")
+        now = Date(timeIntervalSince1970: 1000)
+        await store.remove(stuck, charged: false)
+        XCTAssertEqual(store.problem, "Usage changed.")
+        XCTAssertEqual(store.saved, [stuck])
+        await store.remove(stuck, charged: false)
+        XCTAssertEqual(asked.withLock { $0 }, [.discardReview("fixture", charged: false), .discardReview("fixture", charged: false)])
+        XCTAssertTrue(store.saved.isEmpty)
+        XCTAssertNil(store.problem)
+        XCTAssertNotNil(store.notice)
     }
 
     func testReloadAfterAnErrorShowsTheCurrentReceiptWithoutAnOldWarning() async throws {

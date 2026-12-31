@@ -120,7 +120,7 @@ struct NeedCard: View {
             (drawn, failed) = (nil, true)
             return
         }
-        if let card, !card.shows(new) { changed = true }
+        changed = card.map { !$0.shows(new) } ?? false
         (drawn, cardAt) = ((target, new), .now)
     }
 

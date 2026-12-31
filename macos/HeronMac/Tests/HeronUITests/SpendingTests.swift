@@ -1,3 +1,4 @@
+import os
 import XCTest
 import HeronCore
 @testable import HeronUI
@@ -66,6 +67,41 @@ final class SpendingTests: XCTestCase {
         }
         draft.month = " $ 0,125 "
         XCTAssertEqual(try draft.change().month, 0.125)
+    }
+
+    func testTheOwnerSaysWhetherAnUnconfirmedRequestWasCharged() async throws {
+        struct Core { var rows = [2, 1], settled = [PaidTextRequest](), failure: CoreError? }
+        let core = OSAllocatedUnfairLock(initialState: Core())
+        let client = PreviewCoreClient()
+        client.interceptPaidText { request in
+            try core.withLock { core in
+                if let failure = core.failure { throw failure }
+                if case let .settleCost(cost, _) = request {
+                    core.settled.append(request)
+                    core.rows.removeAll { $0 == cost.id }
+                    return Data(#"{"saved":true}"#.utf8)
+                }
+                let rows = core.rows.map { #"{"id":\#($0),"provider":"api.openai.com","model":"voice","estimate_usd":0.03,"at":\#($0 * 100)}"# }
+                return Data(#"{"requests":[\#(rows.joined(separator: ","))]}"#.utf8)
+            }
+        }
+        let store = SettingsStore(client: client)
+        await store.loadUnconfirmedCosts()
+        XCTAssertEqual(store.unconfirmedCosts.map(\.at), [200, 100])
+        XCTAssertNil(store.usage)
+        let first = try XCTUnwrap(store.unconfirmedCosts.first)
+        await store.settle(first, charged: false)
+        await store.settle(first, charged: true)
+        XCTAssertEqual(core.withLock { $0.settled }, [.settleCost(first, charged: false)], "one answer for each request")
+        XCTAssertEqual(store.unconfirmedCosts.map(\.id), [1])
+        XCTAssertNotNil(store.usage, "the amounts are read again")
+        core.withLock { $0.failure = .failed("Offline") }
+        await store.settle(try XCTUnwrap(store.unconfirmedCosts.first), charged: true)
+        XCTAssertEqual(store.unconfirmedCostError, "Offline")
+        XCTAssertEqual(store.unconfirmedCosts.map(\.id), [1])
+        core.withLock { $0.failure = .notFound }
+        await store.loadUnconfirmedCosts()
+        XCTAssertTrue(store.unconfirmedCosts.isEmpty)
     }
 
     func test_somethingElseThanAnAmountChangesNothing() async throws {

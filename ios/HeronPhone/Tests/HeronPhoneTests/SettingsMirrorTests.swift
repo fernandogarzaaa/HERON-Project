@@ -3,6 +3,17 @@ import Testing
 @testable import HeronPhone
 
 struct SettingsMirrorTests {
+    @Test func onlyAShorterTimeDeletesMoreConversations() {
+        var general = ComputerSettings.General(conversationsExpireAfterDays: 0, readRepliesAloud: false, autoMemory: true)
+        #expect(general.deletesMore(after: 90))
+        #expect(!general.deletesMore(after: 0))
+        general.conversationsExpireAfterDays = 30
+        #expect(general.deletesMore(after: 7))
+        #expect(!general.deletesMore(after: 30))
+        #expect(!general.deletesMore(after: 90))
+        #expect(!general.deletesMore(after: 0))
+    }
+
     @Test func decodesComputerSettingsFromSnakeCaseJSON() throws {
         let json = """
         {

@@ -94,7 +94,7 @@ struct LakeHome: View {
     /// A place or a look that is only tried, until it is kept or the panel goes.
     @State private var tried: HeronPlace?
     @State private var fitting: Dressed?
-    @State private var triedVisit: VisitDraft<VisitPlace>?
+    @State private var travel = TravelTrial()
     @State private var triedWardrobe: VisitDraft<StageWardrobe>?
     @State private var savingOutfit: UUID?
     @State private var checkingNotice = false
@@ -128,7 +128,7 @@ struct LakeHome: View {
 
     private var place: HeronPlace { tried ?? model.place }
     private var shownVisit: VisitPlace {
-        let selected = triedVisit?.preview(on: model.visitSelection, saved: model.visitRecord.visit) ?? model.visitRecord.visit
+        let selected = travel.draft?.preview(on: model.visitSelection, saved: model.visitRecord.visit) ?? model.visitRecord.visit
         return Self.stage(selected, caller: inCall ? call.agent : nil, mainBody: shownWardrobe.look.body, panel: panel)
     }
 
@@ -235,7 +235,7 @@ struct LakeHome: View {
                 sync()
             }
             .onChange(of: shownWardrobe) { sync() }
-            .onChange(of: model.visitRecord.visit) { triedVisit = nil }
+            .onChange(of: model.visitRecord.visit) { travel = TravelTrial() }
             .onChange(of: model.visitWardrobe) { triedWardrobe = nil }
             .onChange(of: model.visitFeedTick) {
                 if shownVisit.usesReality, let treat = VisitTreat(rawValue: model.visitRecord.favoriteTreat) {
@@ -428,17 +428,12 @@ struct LakeHome: View {
     }
 
     private func closePanel(_ old: Panel?) {
-        if old == .travel, let draft = triedVisit {
-            Task {
-                guard let next = draft.preview(on: model.visitSelection, saved: model.visitRecord.visit) else { return }
-                if await model.travel(to: next) { Buzz.joy() }
-            }
-        }
         switch old {
         case .dressUp, .hat: savingOutfit = nil
         default: break
         }
-        (tried, fitting, called, picked, triedVisit, triedWardrobe) = (nil, nil, nil, [], nil, nil)
+        (tried, fitting, called, picked, triedWardrobe) = (nil, nil, nil, [], nil)
+        travel.panelClosed()
         // What was said on the lake stays behind when it changes.
         if team != nil { said = nil }
         sync(); aim(); next()
@@ -470,7 +465,8 @@ struct LakeHome: View {
         stopOffice()
         drafts = PhoneDrafts()
         foreign = nil
-        (panel, said, fitting, triedVisit, triedWardrobe, savingOutfit, snack) = (nil, nil, nil, nil, nil, nil, nil)
+        (panel, said, fitting, triedWardrobe, savingOutfit, snack) = (nil, nil, nil, nil, nil, nil)
+        travel = TravelTrial()
     }
 
     private func keepOutfit(_ outfit: StageWardrobe) {
@@ -1292,11 +1288,15 @@ struct LakeHome: View {
             }
         case .tryVisit(let next):
             Buzz.tap()
-            triedVisit = VisitDraft(selection: model.visitSelection, original: model.visitRecord.visit, choice: next)
+            travel.show(VisitDraft(selection: model.visitSelection, original: model.visitRecord.visit, choice: next))
         case .keepVisit(let next):
             guard panel == .travel, next == shownVisit else { return }
-            triedVisit = VisitDraft(selection: model.visitSelection, original: model.visitRecord.visit, choice: next)
+            travel.stay(VisitDraft(selection: model.visitSelection, original: model.visitRecord.visit, choice: next))
             panel = nil
+            Task {
+                if await model.travel(to: next) { Buzz.joy() }
+                travel.answered()
+            }
         case .tryWardrobe(let next):
             triedWardrobe = VisitDraft(selection: model.visitSelection, original: model.visitWardrobe, choice: next)
         case .keepWardrobe(let next):

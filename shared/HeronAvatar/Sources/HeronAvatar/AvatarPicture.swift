@@ -63,11 +63,12 @@ public enum AvatarPicture {
     }
 
     /// Without a `model`, it is built here and now.
-    private static func draw(look: AgentLook, mood: AvatarMood, framing: AvatarFraming, pixels: Int, model: CharacterModel?) -> CGImage? {
+    static func draw(look: AgentLook, mood: AvatarMood, framing: AvatarFraming, pixels: Int, model: CharacterModel?) -> CGImage? {
         if let known = ready(look: look, mood: mood, framing: framing, pixels: pixels) { return known }
         guard canDraw else { return nil }
         let side = side(pixels), size = CGSize(width: side, height: side)
         let stage = AvatarStage(look: look, mood: mood, framing: framing, light: isLight(side), now: true, model: model)
+        guard stage.isReady else { return nil }
         stage.fit(size)
         stage.step(1, still: true)
         renderer.scene = stage.scene

@@ -181,7 +181,9 @@ final class VisitTests: XCTestCase {
     func testBundledUsdzEntriesAreAlignedStoredAndMetered() throws {
         let folder = try XCTUnwrap(VisitAssets.url("heron_dreamworks.usdz")).deletingLastPathComponent()
         let files = try FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil).filter { $0.pathExtension == "usdz" }
-        XCTAssertGreaterThanOrEqual(files.count, 15)
+        let models = VisitAssets.required.filter { $0.hasSuffix(".usdz") }
+        XCTAssertFalse(models.isEmpty)
+        XCTAssertTrue(Set(files.map(\.lastPathComponent)).isSuperset(of: models))
         for url in files {
             let data = try Data(contentsOf: url)
             let entries = try usdzEntries(data, file: url.lastPathComponent)

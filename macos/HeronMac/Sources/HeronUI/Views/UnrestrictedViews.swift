@@ -9,21 +9,6 @@ public enum UnrestrictedCopy {
     /// Whether the window's red line is shown.
     public static func showsBanner(unrestricted: Bool?) -> Bool { unrestricted == true }
 
-    /// The banner's words. Remaining time is shown only when the computer said when the mode ends.
-    public static func bannerText(until: Date? = nil, now: Date = .now) -> String {
-        guard let until else { return banner }
-        let left = until.timeIntervalSince(now)
-        if left <= 0 { return banner }
-        return "\(banner) \(remaining(left)) left."
-    }
-
-    static func remaining(_ seconds: TimeInterval) -> String {
-        let total = Int(seconds.rounded(.down))
-        let hours = total / 3600, minutes = (total % 3600) / 60
-        if hours > 0 { return minutes > 0 ? "\(hours) h \(minutes) min" : "\(hours) h" }
-        if minutes > 0 { return "\(minutes) min" }
-        return "less than a minute"
-    }
     public static let off = "Heron does what a task needs without asking you, except paying and signing in with a saved login. Its commands run without the sandbox. Only for conversations you type on this Mac."
     /// Under the permission modes, which still show the one chosen before.
     public static func underneath(_ mode: String) -> String {

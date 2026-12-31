@@ -25,6 +25,8 @@ private extension ReviewReceipt.Status {
 
 struct DocumentReviewSheet: View {
     @State private var store: DocumentReviewStore
+    /// The review the owner wants to remove, until they say whether it was charged.
+    @State private var removing: String?
     @Environment(\.dismiss) private var dismiss
 
     init(client: any CoreClientProtocol) {
@@ -143,14 +145,33 @@ struct DocumentReviewSheet: View {
                 Text("\(usd(review.reservedUsd)) remains reserved pending confirmed usage.").font(.callout)
             }
             if review.status == .unconfirmed {
-                Text("A charge is possible. Check your provider bill. Heron won’t submit this text again.")
+                Text("A charge is possible. Check your provider bill. Heron won’t submit this text again while this review is listed.")
             } else if review.canCheck {
                 Text("Check before the provider removes its temporary copy. Checking never sends the document again.").font(.caption)
+            }
+            TimelineView(.everyMinute) { clock in
+                if review.canRemove(at: clock.date) { removal(review) }
             }
             if let text = review.text {
                 DisclosureGroup("Read result") { Text(verbatim: text).textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading) }
             }
             Divider()
+        }
+    }
+
+    @ViewBuilder
+    private func removal(_ review: ReviewReceipt) -> some View {
+        if review.chargedUsd != nil {
+            Button("Remove") { Task { await store.remove(review, charged: true) } }.disabled(store.busy)
+        } else if removing == review.id {
+            Text("Did OpenAI charge for this review? Check your provider bill first. If it is still running, you won’t get its answer.").font(.callout)
+            HStack {
+                Button("Charged, remove it") { Task { await store.remove(review, charged: true) } }
+                Button("Not charged, remove it") { Task { await store.remove(review, charged: false) } }
+                Button("Keep it") { removing = nil }
+            }.disabled(store.busy)
+        } else {
+            Button("Remove…") { removing = review.id }.disabled(store.busy)
         }
     }
 

@@ -40,12 +40,16 @@ final class CreatorDraftTests: XCTestCase {
         next.hat = "wizard"
         draft.edit(next)
         draft.resolve(keepDraft: false)
-        XCTAssertFalse(draft.accept(first, next, hats: [CreatorHat("wizard")]))
+        XCTAssertEqual(draft.accept(first, next, hats: [CreatorHat("wizard")]), .late)
         let second = draft.ask()
-        XCTAssertFalse(draft.accept(second, next, hats: [CreatorHat("wizard", requirement: "At 25 jobs")]))
+        XCTAssertEqual(draft.accept(second, next, hats: [CreatorHat("wizard", requirement: "At 25 jobs")]), .locked)
+        XCTAssertFalse(draft.dirty)
+        var unknown = draft.look
+        unknown.hair = "antlers"
+        XCTAssertEqual(draft.accept(draft.ask(), unknown, hats: [CreatorHat("wizard")]), .unsupported)
         XCTAssertFalse(draft.dirty)
         let third = draft.ask()
-        XCTAssertTrue(draft.accept(third, next, hats: [CreatorHat("wizard")]))
+        XCTAssertEqual(draft.accept(third, next, hats: [CreatorHat("wizard")]), .used)
         XCTAssertEqual(draft.look, next)
     }
 
@@ -59,7 +63,7 @@ final class CreatorDraftTests: XCTestCase {
         draft.receive(remote)
         XCTAssertTrue(draft.conflict)
         XCTAssertEqual(draft.look, local)
-        XCTAssertFalse(draft.accept(token, remote, hats: [CreatorHat("none")]))
+        XCTAssertEqual(draft.accept(token, remote, hats: [CreatorHat("none")]), .late)
         draft.resolve(keepDraft: true)
         XCTAssertTrue(draft.dirty)
         XCTAssertFalse(draft.conflict)
@@ -93,7 +97,7 @@ final class CreatorDraftTests: XCTestCase {
             var invalid = valid
             invalid[keyPath: field.field] = "unknown"
             let token = draft.ask()
-            XCTAssertFalse(draft.accept(token, invalid, hats: allowed), field.rawValue)
+            XCTAssertNotEqual(draft.accept(token, invalid, hats: allowed), .used, field.rawValue)
             XCTAssertEqual(draft.look, valid)
             let keys = ["body", "build", "color", "outfit", "skin", "hair", "face", "wear", "hat", "glasses", "mark", "desk"]
             let fields = Dictionary(uniqueKeysWithValues: zip(keys, all.map { invalid[keyPath: $0.field] }))

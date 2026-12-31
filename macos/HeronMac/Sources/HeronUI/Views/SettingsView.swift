@@ -188,8 +188,20 @@ private struct GeneralTab: View {
             }
             group("Conversations") {
                 Picker("Delete old conversations", selection: Binding(get: { model.settings.conversationExpiryDays },
-                                                                     set: { days in Task { await model.settings.setConversationExpiry(days: days) } })) {
+                                                                     set: { days in Task { await model.settings.chooseConversationExpiry(days: days) } })) {
                     ForEach(SettingsStore.expiryChoices, id: \.days) { Text($0.label).tag($0.days) }
+                    if !SettingsStore.expiryChoices.contains(where: { $0.days == model.settings.conversationExpiryDays }) {
+                        Text("After \(model.settings.conversationExpiryDays) days").tag(model.settings.conversationExpiryDays)
+                    }
+                }
+                .confirmationDialog("Delete conversations older than \(model.settings.expiryAsk ?? 0) days?",
+                                    isPresented: Binding(get: { model.settings.expiryAsk != nil }, set: { if !$0 { model.settings.expiryAsk = nil } }),
+                                    titleVisibility: .visible, presenting: model.settings.expiryAsk) { days in
+                    Button("Delete after \(days) days", role: .destructive) { Task { await model.settings.setConversationExpiry(days: days) } }
+                    // Return cancels.
+                    Button("Cancel", role: .cancel) {}.keyboardShortcut(.defaultAction)
+                } message: { days in
+                    Text("Within a day, Heron deletes the conversations you have not touched for \(days) days. You can't get them back. Pinned conversations and ones still replying are kept.")
                 }
                 .frame(maxWidth: 320)
                 Text("Heron deletes conversations you have not touched for that long, once a day. Pinned conversations and ones still replying are kept.")

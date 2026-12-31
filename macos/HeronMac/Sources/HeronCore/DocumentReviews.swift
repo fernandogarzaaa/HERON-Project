@@ -52,6 +52,11 @@ public struct ReviewReceipt: Identifiable, Decodable, Sendable, Equatable {
     public let text: String?
 
     public var canCheck: Bool { status == .queued || status == .working }
+
+    /// One without an answer can be removed a quarter of an hour after it was sent.
+    public func canRemove(at date: Date) -> Bool {
+        status != .completed && date.timeIntervalSince1970 - created >= 900
+    }
 }
 
 private struct ReviewList: Decodable {
@@ -74,5 +79,9 @@ public extension CoreClientProtocol {
 
     func refreshReview(_ id: String) async throws -> ReviewReceipt {
         try CoreWire.decode(ReviewReceipt.self, try await paidText(.refreshReview(id)))
+    }
+
+    func discardReview(_ id: String, charged: Bool) async throws {
+        _ = try await paidText(.discardReview(id, charged: charged))
     }
 }

@@ -44,7 +44,9 @@ struct SpendingSection: View {
                     Text(error).font(HeronFont.callout).foregroundStyle(theme.danger).fixedSize(horizontal: false, vertical: true)
                 }
             }
+            if !store.unconfirmedCosts.isEmpty || store.unconfirmedCostError != nil { unconfirmed }
         }
+        .task { await store.loadUnconfirmedCosts() }
         // Heron saved something else, or a new bot appeared: show that, and keep what was typed since.
         .onChange(of: SpendingDraft(spending)) { shown, saved in draft = draft.following(saved, from: shown, sent: sent) }
     }
@@ -88,6 +90,44 @@ struct SpendingSection: View {
                 }
             }
         }
+    }
+
+    private var unconfirmed: some View {
+        VStack(alignment: .leading, spacing: Spacing.s2) {
+            SectionLabel("Were these charged?")
+            if !store.unconfirmedCosts.isEmpty {
+                note("Heron never heard what these requests cost, so it counts the estimate. Check your provider's bill, then answer. \"Not charged\" takes the estimate off.")
+                RowGroup {
+                    ForEach(Array(store.unconfirmedCosts.enumerated()), id: \.element.id) { index, cost in
+                        if index > 0 { RowDivider() }
+                        question(cost)
+                    }
+                }
+            }
+            if let error = store.unconfirmedCostError {
+                HStack(spacing: Spacing.s3) {
+                    Text(error).font(HeronFont.callout).foregroundStyle(theme.danger).fixedSize(horizontal: false, vertical: true)
+                    Button("Check again") { Task { await store.loadUnconfirmedCosts() } }.buttonStyle(HButtonStyle(.link))
+                }
+            }
+        }
+    }
+
+    private func question(_ cost: UnconfirmedCost) -> some View {
+        let sent = Date(timeIntervalSince1970: TimeInterval(cost.at)).formatted(date: .abbreviated, time: .shortened)
+        let request = "\(cost.model), \(sent), about \(Spending.dollars(cost.estimateUsd))"
+        return HStack(spacing: Spacing.s3) {
+            VStack(alignment: .leading, spacing: 2) {
+                Text(cost.model).foregroundStyle(theme.ink)
+                Text("\(cost.provider) · \(sent) · about \(Spending.dollars(cost.estimateUsd))")
+                    .font(HeronFont.callout).foregroundStyle(theme.ink2).monospacedDigit()
+            }
+            Spacer()
+            Button("Charged") { Task { await store.settle(cost, charged: true) } }.accessibilityLabel("Charged: \(request)")
+            Button("Not charged") { Task { await store.settle(cost, charged: false) } }.accessibilityLabel("Not charged: \(request)")
+        }
+        .buttonStyle(HButtonStyle(.secondary)).disabled(store.isSettlingCost)
+        .padding(.horizontal, Spacing.s4).padding(.vertical, 8)
     }
 
     private func limit(of bot: String) -> Binding<String> {

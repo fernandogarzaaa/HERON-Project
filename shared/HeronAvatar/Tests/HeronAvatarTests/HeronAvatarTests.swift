@@ -247,6 +247,19 @@ final class HeronAvatarTests: XCTestCase {
         XCTAssertTrue(first === loaded)
     }
 
+    func testACharacterThatCouldNotBeBuiltLeavesNoPictureBehind() throws {
+        guard MTLCreateSystemDefaultDevice() != nil else { throw XCTSkip("no 3D here") }
+        var look = AgentLook()
+        look.color = "#123457"
+        let good = try XCTUnwrap(CharacterWorkshop.shared.model(look, light: true))
+        let broken = CharacterModel(bones: good.bones, parts: good.parts, stretch: good.stretch, eye: good.eye, top: good.top, wide: good.wide,
+                                    low: good.low, high: good.high, chest: good.chest, plan: "")
+        XCTAssertNil(AvatarPicture.draw(look: look, mood: .idle, framing: .portrait, pixels: 64, model: broken))
+        XCTAssertNil(AvatarPicture.ready(look: look, pixels: 64))
+        let picture = try XCTUnwrap(AvatarPicture.image(look: look, pixels: 64))
+        XCTAssertGreaterThan(try alpha(picture, 0.5, 0.5), 200)
+    }
+
     private func alpha(_ picture: CGImage, _ x: Double, _ y: Double) throws -> Int {
         let w = picture.width, h = picture.height
         var bytes = [UInt8](repeating: 0, count: w * h * 4)

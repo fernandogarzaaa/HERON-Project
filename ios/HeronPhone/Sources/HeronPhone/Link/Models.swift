@@ -437,6 +437,11 @@ public struct ComputerSettings: Decodable, Equatable, Sendable {
         public var conversationsExpireAfterDays: Int
         public var readRepliesAloud: Bool
         public var autoMemory: Bool
+
+        /// Whether `days` deletes conversations that are kept now.
+        func deletesMore(after days: Int) -> Bool {
+            days > 0 && (conversationsExpireAfterDays == 0 || days < conversationsExpireAfterDays)
+        }
     }
     public struct Usage: Decodable, Equatable, Sendable {
         public struct Day: Decodable, Equatable, Sendable, Identifiable {

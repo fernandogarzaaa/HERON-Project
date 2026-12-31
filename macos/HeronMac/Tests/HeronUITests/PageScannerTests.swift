@@ -1,6 +1,7 @@
 import AppKit
 import CoreGraphics
 import CoreText
+import PDFKit
 import XCTest
 @testable import HeronInspector
 
@@ -95,6 +96,76 @@ final class PageScannerTests: XCTestCase {
         XCTAssertThrowsError(try PageScanner.render(bytes, page: 0))
         XCTAssertThrowsError(try PageScanner.render(bytes, page: 3))
         XCTAssertThrowsError(try PageScanner.render(Data("non-image".utf8), page: 1))
+    }
+
+    /// A page with a black edge all round and a red square in its lower left corner, and fine print in the middle.
+    private func framed(_ box: CGRect, rotation: Int) throws -> Data {
+        let data = NSMutableData()
+        let consumer = try XCTUnwrap(CGDataConsumer(data: data as CFMutableData))
+        var paper = box.insetBy(dx: -40, dy: -40)
+        let context = try XCTUnwrap(CGContext(consumer: consumer, mediaBox: &paper, nil))
+        context.beginPDFPage(nil)
+        context.setStrokeColor(gray: 0, alpha: 1)
+        context.setLineWidth(20)
+        context.stroke(box.insetBy(dx: 10, dy: 10))
+        context.setFillColor(red: 1, green: 0, blue: 0, alpha: 1)
+        context.fill(CGRect(x: box.minX, y: box.minY, width: 60, height: 60))
+        context.setFillColor(gray: 0, alpha: 1)
+        let font = CTFontCreateWithName("Helvetica" as CFString, 5, nil)
+        let line = NSAttributedString(string: "Late fee 418.96", attributes: [NSAttributedString.Key(kCTFontAttributeName as String): font])
+        context.textPosition = CGPoint(x: box.midX, y: box.midY)
+        CTLineDraw(CTLineCreateWithAttributedString(line as CFAttributedString), context)
+        context.endPDFPage()
+        context.closePDF()
+        let document = try XCTUnwrap(PDFDocument(data: data as Data)), page = try XCTUnwrap(document.page(at: 0))
+        page.setBounds(box, for: .cropBox)
+        page.rotation = rotation
+        return try XCTUnwrap(document.dataRepresentation())
+    }
+
+    func testAPageFillsThePictureThatIsReadHoweverItIsTurned() throws {
+        let box = CGRect(x: 70, y: 90, width: 595, height: 842)
+        let corners: [Int: (Double, Double)] = [0: (0, 1), 90: (0, 0), 180: (1, 0), 270: (1, 1)]
+        for (rotation, corner) in corners {
+            let (image, _) = try PageScanner.render(framed(box, rotation: rotation), page: 1)
+            XCTAssertEqual(max(image.width, image.height), 2048)
+            XCTAssertEqual(image.width > image.height, rotation % 180 != 0)
+            let bitmap = NSBitmapImageRep(cgImage: image)
+            let pixel = { (x: Double, y: Double) -> NSColor? in
+                bitmap.colorAt(x: Int(x * Double(image.width - 1)), y: Int(y * Double(image.height - 1)))?.usingColorSpace(.deviceRGB)
+            }
+            for (x, y) in [(0.5, 0.01), (0.5, 0.99), (0.01, 0.5), (0.99, 0.5)] {
+                XCTAssertLessThan(try XCTUnwrap(pixel(x, y)).redComponent, 0.3, "no page at \(x), \(y) turned \(rotation)")
+            }
+            let red = try XCTUnwrap(pixel(0.02 + 0.96 * corner.0, 0.02 + 0.96 * corner.1))
+            XCTAssertGreaterThan(red.redComponent - red.greenComponent, 0.5, "the corner turned \(rotation)")
+        }
+    }
+
+    @MainActor
+    func testFinePrintOnAPageIsRead() async throws {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString).appendingPathExtension("pdf")
+        try framed(CGRect(x: 0, y: 0, width: 595, height: 842), rotation: 0).write(to: url)
+        defer { try? FileManager.default.removeItem(at: url) }
+        let reader = PageReview()
+        reader.choose(url, page: 1)
+        await reader.load()
+        guard case let .page(_, page) = reader.state else { return XCTFail("Could not read the page") }
+        XCTAssertTrue(page.text.find("late fee").first?.row.text.contains("418.96") == true)
+    }
+
+    @MainActor
+    func testALinkToAPageSaysSo() async throws {
+        let folder = FileManager.default.temporaryDirectory
+        let file = folder.appendingPathComponent(UUID().uuidString + ".pdf"), link = folder.appendingPathComponent(UUID().uuidString + ".pdf")
+        try invoice().write(to: file)
+        try FileManager.default.createSymbolicLink(at: link, withDestinationURL: file)
+        defer { for item in [file, link] { try? FileManager.default.removeItem(at: item) } }
+        let reader = PageReview()
+        reader.choose(link, page: 1)
+        await reader.load()
+        guard case let .failed(problem) = reader.state else { return XCTFail("A link was opened") }
+        XCTAssertTrue(problem.localizedDescription.contains("link"), problem.localizedDescription)
     }
 
     @MainActor

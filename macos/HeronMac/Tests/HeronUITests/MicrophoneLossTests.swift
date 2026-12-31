@@ -1,3 +1,4 @@
+import AVFoundation
 import HeronCore
 import HeronPractice
 import XCTest
@@ -39,6 +40,31 @@ final class MicrophoneLossTests: XCTestCase {
         XCTAssertFalse(voice.microphoneIsOn)
         XCTAssertNil(input.session)
         XCTAssertTrue(store.note?.lowercased().contains("microphone") == true)
+    }
+
+    func testASoundDeviceThatChangesWhileHeronOnlySpeaksReleasesTheWaitingSpeech() async throws {
+        var engines: [AVAudioEngine] = []
+        let shared = SharedAudioEngine {
+            let engine = AVAudioEngine()
+            try? engine.enableManualRenderingMode(.offline, format: SharedAudioEngine.playbackFormat, maximumFrameCount: 4096)
+            XCTAssertTrue(engine.isInManualRenderingMode)
+            engines.append(engine)
+            return engine
+        }
+        try shared.startPlayback()
+        let released = expectation(description: "The sentence no longer waits for the old device")
+        shared.schedule([Float](repeating: 0.1, count: 2400)) { played in
+            XCTAssertFalse(played)
+            released.fulfill()
+        }
+        let old = try XCTUnwrap(engines.first)
+        old.stop()
+        NotificationCenter.default.post(name: .AVAudioEngineConfigurationChange, object: old)
+        await fulfillment(of: [released], timeout: 2)
+        try shared.startPlayback()
+        XCTAssertEqual(engines.count, 2)
+        XCTAssertEqual(engines.last?.isRunning, true)
+        shared.idle()
     }
 
     func testRepeatedDeviceChangesDropWaitingPlaybackAndOnlyEndTheOldCapture() async {

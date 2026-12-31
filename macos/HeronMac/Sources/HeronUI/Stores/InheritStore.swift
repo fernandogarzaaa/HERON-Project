@@ -61,6 +61,11 @@ public final class InheritStore {
     /// What the last import did.
     public private(set) var summary: ImportSummary?
 
+    /// An import of several sessions that waits for the owner's yes.
+    public struct ImportAsk: Equatable { public let source: String?, count: Int }
+    public var importAsk: ImportAsk?
+    public private(set) var stopsImport = false
+
     public init(client: any CoreClientProtocol) { self.client = client }
 
     /// The tools on this Mac whose sessions Heron can read.
@@ -229,6 +234,15 @@ public final class InheritStore {
         }
     }
 
+    /// Each session goes on in a run of its own, so several are started only after the owner saw how many.
+    public func startImport(from source: String? = nil) async {
+        let count = importable(from: source).count
+        if count > 1 { importAsk = ImportAsk(source: source, count: count) } else { await importSessions(from: source) }
+    }
+
+    /// Sessions that already started go on.
+    public func stopImport() { stopsImport = importing != nil }
+
     public func importSessions(from source: String? = nil) async {
         guard !busy else { return }
         revision += 1
@@ -236,6 +250,7 @@ public final class InheritStore {
         defer {
             importing = nil
             continuing = nil
+            stopsImport = false
         }
         error = nil
         summary = nil
@@ -245,7 +260,7 @@ public final class InheritStore {
         }
         guard let selected = selection(source) else { return }
         var imported = 0
-        for session in selected.sessions where session.canContinue {
+        for session in selected.sessions where session.canContinue && !stopsImport {
             continuing = session.key
             do {
                 _ = try await client.continueInherited(key: session.key, account: nil, sessionRef: session.sessionRef)

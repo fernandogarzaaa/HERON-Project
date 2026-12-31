@@ -102,6 +102,7 @@ public final class PreviewCoreClient: CoreClientProtocol, @unchecked Sendable {
     private var installJob: (providerID: String, holds: Bool, cancelled: Bool)?
     private var installOutput: [String] = ["added 1 package in 2s"]
     private var installHolds = false
+    private var installStatusFailures: (left: Int, error: CoreError)?
     /// Every install request in order, as `start:id`, `status:id:from` and `cancel:id` (test hook).
     private var installCalls: [String] = []
     private var cancelFailure: CoreError?
@@ -163,6 +164,8 @@ public final class PreviewCoreClient: CoreClientProtocol, @unchecked Sendable {
 
     /// What the next install prints, and whether it keeps running until `cancelInstall` (test hooks).
     public func scriptInstall(lines: [String], holds: Bool = false) { lock.withLock { installOutput = lines; installHolds = holds } }
+    /// The next `times` calls of `installStatus` throw `error` (test hook).
+    public func failInstallStatus(times: Int, with error: CoreError) { lock.withLock { installStatusFailures = (times, error) } }
     /// Adds a provider row (test hook), for example one whose install is a vendor page.
     public func addProvider(_ provider: ProviderStatus) { lock.withLock { data.providers.append(provider) } }
 
@@ -379,7 +382,10 @@ public final class PreviewCoreClient: CoreClientProtocol, @unchecked Sendable {
     }
 
     public func paidText(_ request: PaidTextRequest) async throws -> Data {
-        guard let hook = lock.withLock({ paidTextHook }) else { throw CoreError.failed("Paid text is off in previews.") }
+        guard let hook = lock.withLock({ paidTextHook }) else {
+            if request == .unconfirmedCosts { return Data(#"{"requests":[]}"#.utf8) }
+            throw CoreError.failed("Paid text is off in previews.")
+        }
         return try await hook(request)
     }
 
@@ -735,7 +741,7 @@ public final class PreviewCoreClient: CoreClientProtocol, @unchecked Sendable {
         switch request {
         case .listRuns: return Data(#"{"runs":[]}"#.utf8)
         case .listEvals: return Data(#"{"evals":[]}"#.utf8)
-        case .sharedTrial, .run, .spans, .steps, .step, .snapshot, .replay, .otlp, .eval, .evalDiff, .runDiff, .evalReplay, .calibrate:
+        case .sharedTrial, .run, .step, .snapshot, .replay, .otlp, .eval, .evalDiff, .runDiff, .evalReplay, .calibrate:
             throw CoreError.failed("The preview keeps no debugger traces.")
         }
     }
@@ -1468,6 +1474,10 @@ public final class PreviewCoreClient: CoreClientProtocol, @unchecked Sendable {
     public func installStatus(providerID: String, from: Int) async throws -> InstallJobStatus {
         try with { d in
             installCalls.append("status:\(providerID):\(from)")
+            if let failure = installStatusFailures, failure.left > 0 {
+                installStatusFailures = (failure.left - 1, failure.error)
+                throw failure.error
+            }
             guard let job = installJob, job.providerID == providerID else { throw CoreError.notFound }
             let lines = installOutput
             let done = !job.holds || job.cancelled

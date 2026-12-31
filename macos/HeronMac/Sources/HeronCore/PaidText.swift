@@ -5,6 +5,9 @@ public enum PaidTextRequest: Equatable, Sendable {
     case reviewPrices(ReviewDocument)
     case submitReview(ReviewDocument, check: String, window: ReviewWindow, storageOK: Bool)
     case refreshReview(String)
+    case discardReview(String, charged: Bool)
+    case unconfirmedCosts
+    case settleCost(UnconfirmedCost, charged: Bool)
     case status(session: String?)
     case quote(session: String?, message: String, model: String)
     case confirm(session: String?, message: String?, check: String)
@@ -20,8 +23,13 @@ public enum PaidTextRequest: Equatable, Sendable {
                 "document": document.body, "check": check, "window": window.rawValue, "storage_ok": storageOK
             ])
         case let .refreshReview(id):
-            let safe = id.count == 64 && id.allSatisfy(\.isHexDigit) ? id : "invalid"
-            return ("POST", "/document-reviews/\(safe)/refresh", [], nil)
+            return ("POST", "/document-reviews/\(Self.review(id))/refresh", [], nil)
+        case let .discardReview(id, charged):
+            return ("POST", "/document-reviews/\(Self.review(id))/discard", [], ["charged": charged])
+        case .unconfirmedCosts:
+            return ("GET", "/spend/unconfirmed", [], nil)
+        case let .settleCost(cost, charged):
+            return ("POST", "/spend/unconfirmed/\(cost.id)", [], ["at": cost.at, "charged": charged])
         case let .status(session):
             return ("GET", "/chat/text", session.map { [URLQueryItem(name: "session_id", value: $0)] } ?? [], nil)
         case let .quote(session, message, model):
@@ -35,6 +43,23 @@ public enum PaidTextRequest: Equatable, Sendable {
             return ("POST", "/chat/text", [], body)
         }
     }
+
+    private static func review(_ id: String) -> String {
+        id.count == 64 && id.allSatisfy(\.isHexDigit) ? id : "invalid"
+    }
+}
+
+/// A paid request whose cost the provider never reported. Heron counts the estimate until the owner says whether it was charged.
+public struct UnconfirmedCost: Decodable, Sendable, Equatable, Identifiable {
+    public let id: Int
+    public let provider: String
+    public let model: String
+    public let estimateUsd: Double
+    public let at: Int
+}
+
+private struct UnconfirmedCosts: Decodable {
+    let requests: [UnconfirmedCost]
 }
 
 public struct TextOffer: Decodable, Sendable, Equatable {
@@ -57,6 +82,14 @@ public struct TextReceipt: Decodable, Sendable {
 }
 
 public extension CoreClientProtocol {
+    func unconfirmedCosts() async throws -> [UnconfirmedCost] {
+        try CoreWire.decode(UnconfirmedCosts.self, try await paidText(.unconfirmedCosts)).requests
+    }
+
+    func settle(_ cost: UnconfirmedCost, charged: Bool) async throws {
+        _ = try await paidText(.settleCost(cost, charged: charged))
+    }
+
     func textAvailability(session: String?) async throws -> TextAvailability {
         try CoreWire.decode(TextAvailability.self, try await paidText(.status(session: session)))
     }

@@ -1,3 +1,4 @@
+import os
 import XCTest
 @testable import HeronInspector
 @testable import HeronCore
@@ -5,7 +6,7 @@ import XCTest
 
 @MainActor
 final class DebuggerStoreTests: XCTestCase {
-    func testEmptyListsKeepToolbarVisible() async {
+    func testEmptyListsAreSaid() async {
         let store = DebuggerStore(fetch: { @Sendable request in
             switch request {
             case .listRuns: return Data(#"{"runs":[]}"#.utf8)
@@ -16,10 +17,8 @@ final class DebuggerStoreTests: XCTestCase {
         await store.load()
         XCTAssertEqual(store.loadState, .loaded)
         XCTAssertNil(store.loadError)
-        XCTAssertTrue(store.toolbarVisible)
         XCTAssertTrue(store.showsEmptyRuns)
         store.tab = .evals
-        XCTAssertTrue(store.toolbarVisible)
         XCTAssertTrue(store.showsEmptyEvals)
         XCTAssertTrue(store.filteredRuns.isEmpty)
         XCTAssertTrue(store.filteredEvals.isEmpty)
@@ -34,7 +33,6 @@ final class DebuggerStoreTests: XCTestCase {
         XCTAssertEqual(store.loadState, .failed("debug runs unavailable"))
         XCTAssertTrue(store.runs.isEmpty)
         XCTAssertFalse(store.showsEmptyRuns)
-        XCTAssertTrue(store.toolbarVisible)
     }
 
     func testDecodeFailureSurfacesLoadError() async {
@@ -49,7 +47,6 @@ final class DebuggerStoreTests: XCTestCase {
         XCTAssertNotNil(store.loadError)
         XCTAssertTrue(store.runs.isEmpty)
         XCTAssertFalse(store.showsEmptyRuns)
-        XCTAssertTrue(store.toolbarVisible)
     }
 
     func testSelectingARunLoadsStepsSpansAndStepDetail() async throws {
@@ -87,7 +84,6 @@ final class DebuggerStoreTests: XCTestCase {
         await store.selectRun("turn:dbg")
         XCTAssertEqual(store.detailError, "no trace for that run")
         XCTAssertNil(store.selectedRun)
-        XCTAssertTrue(store.toolbarVisible)
     }
 
     func testEvalInspectAndDiff() async {
@@ -160,6 +156,70 @@ final class DebuggerStoreTests: XCTestCase {
         await retry.value
         XCTAssertNil(store.selectedEval)
         XCTAssertNotNil(store.evalState.error)
+    }
+
+    func testRefreshKeepsWhatIsOpenInTheRun() async throws {
+        let recorded = OSAllocatedUnfairLock<String?>(initialState: FakeDebugger.runJSON)
+        let store = DebuggerStore { request in
+            switch request {
+            case .listRuns:
+                let rows = String(decoding: try FakeDebugger.handle(request), as: UTF8.self)
+                let old = #"{"id":"turn:old","session_id":"sess","title":"Before","status":"done","started_ms":1,"ended_ms":2,"input_tokens":0,"output_tokens":0,"span_count":0,"step_count":0,"otel_trace_id":"o"},"#
+                return Data(rows.replacingOccurrences(of: #"{"runs":["#, with: #"{"runs":["# + old).utf8)
+            case .run:
+                guard let json = recorded.withLock({ $0 }) else { throw CoreError.failed("Offline") }
+                return Data(json.utf8)
+            default: return try FakeDebugger.handle(request)
+            }
+        }
+        await store.load()
+        await store.selectRun("turn:dbg")
+        await store.selectStep("turn:dbg:step:1")
+        store.baselineRunId = "turn:old"
+        await store.loadRunDiff()
+        await store.loadReplay()
+        _ = try await store.loadSnapshot()
+        let revision = store.recordingRevision
+
+        await store.refresh()
+        XCTAssertEqual(store.selectedStepId, "turn:dbg:step:1")
+        XCTAssertEqual(store.selectedStep?.decision, "allowed")
+        XCTAssertEqual(store.runDiff?.baseline.id, "turn:old")
+        XCTAssertEqual(store.replay?.replayed, true)
+        XCTAssertEqual(store.inspectorPane, .replay)
+        XCTAssertNotNil(store.snapshotJSON)
+        XCTAssertEqual(store.recordingRevision, revision, "an open sheet starts over only when the recording changed")
+
+        recorded.withLock { $0 = nil }
+        await store.refresh()
+        XCTAssertEqual(store.detailError, "Offline")
+        XCTAssertEqual(store.selectedRun?.title, "Read the note")
+        XCTAssertEqual(store.selectedStepId, "turn:dbg:step:1")
+        XCTAssertEqual(store.runDiff?.baseline.id, "turn:old")
+
+        recorded.withLock { $0 = FakeDebugger.runJSON.replacingOccurrences(of: "Read the note", with: "Read it again") }
+        await store.refresh()
+        XCTAssertNil(store.detailError)
+        XCTAssertEqual(store.selectedRun?.title, "Read it again")
+        XCTAssertEqual(store.selectedStep?.decision, "allowed")
+        XCTAssertEqual(store.inspectorPane, .replay)
+        XCTAssertEqual(store.baselineRunId, "turn:old")
+        XCTAssertNil(store.runDiff, "it compared the earlier recording")
+        XCTAssertNil(store.replay)
+        XCTAssertNil(store.snapshotJSON)
+        XCTAssertNotEqual(store.recordingRevision, revision)
+
+        recorded.withLock { $0 = FakeDebugger.runJSON.replacingOccurrences(of: "turn:dbg:step:1", with: "turn:dbg:step:9") }
+        await store.refresh()
+        XCTAssertNil(store.selectedStepId)
+        XCTAssertNil(store.selectedStep)
+    }
+
+    func testAnIDOfDotsNeverLeavesItsPath() {
+        for id in [".", ".."] {
+            XCTAssertFalse(DebuggerRequest.run(id).wire.path.hasSuffix("/" + id))
+            XCTAssertFalse(DebuggerRequest.step(runId: id, stepId: "s").wire.path.contains("/" + id + "/"))
+        }
     }
 
     func testSuccessfulRefreshDropsOnlyAMissingStatusAndPreservesSearch() async throws {
@@ -788,9 +848,6 @@ private enum FakeDebugger {
             """#.utf8)
         case .run:
             return Data(runJSON.utf8)
-        case .spans, .steps:
-            XCTFail("Steps and spans come from the selected run.")
-            throw CoreError.notFound
         case .step:
             return Data(policyStep.utf8)
         case .snapshot:

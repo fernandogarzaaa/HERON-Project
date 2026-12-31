@@ -110,6 +110,27 @@ final class ScheduleHistoryTests: XCTestCase {
         XCTAssertEqual(SettingsStore.expiryChoices.map(\.label), ["Never", "After 7 days", "After 30 days", "After 90 days"])
     }
 
+    func test_deletingMoreConversationsWaitsForTheOwnersYes() async {
+        let client = makeClient()
+        let store = SettingsStore(client: client)
+        await store.load()
+        await store.chooseConversationExpiry(days: 30)
+        XCTAssertEqual(store.expiryAsk, 30)
+        XCTAssertEqual(store.conversationExpiryDays, 0)
+        await store.setConversationExpiry(days: 30)
+        store.expiryAsk = nil
+        await store.chooseConversationExpiry(days: 7)
+        XCTAssertEqual(store.expiryAsk, 7)
+        XCTAssertEqual(store.conversationExpiryDays, 30)
+        store.expiryAsk = nil
+        await store.chooseConversationExpiry(days: 90)
+        XCTAssertNil(store.expiryAsk)
+        XCTAssertEqual(store.conversationExpiryDays, 90)
+        await store.chooseConversationExpiry(days: 0)
+        XCTAssertNil(store.expiryAsk)
+        XCTAssertEqual(store.conversationExpiryDays, 0)
+    }
+
     func test_expirySettingRefusesAnOddValueAndKeepsTheOldOne() async throws {
         let client = makeClient()
         let store = SettingsStore(client: client)

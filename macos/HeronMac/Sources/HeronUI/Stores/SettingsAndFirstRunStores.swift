@@ -221,6 +221,10 @@ public final class SettingsStore {
     public private(set) var axiomError: String?
     /// Why the spending limits could not be saved, shown beside their button in Settings › Usage.
     public private(set) var spendingError: String?
+    /// Paid requests the owner still has to look up on the provider's bill.
+    public private(set) var unconfirmedCosts: [UnconfirmedCost] = []
+    public private(set) var unconfirmedCostError: String?
+    public private(set) var isSettlingCost = false
     /// Whether the Rust toolchain a sandboxed command reaches is still the one the owner trusted (`GET /api/toolchain`).
     public private(set) var toolchain: ToolchainStatus?
     /// Why the toolchain could not be read or trusted, in the core's words, shown inline in Settings › Permissions › Sandbox.
@@ -338,6 +342,13 @@ public final class SettingsStore {
     public static let expiryChoices: [(days: Int, label: String)] = [(0, "Never"), (7, "After 7 days"), (30, "After 30 days"), (90, "After 90 days")]
     public var conversationExpiryDays: Int { settings?.conversationsExpireAfterDays ?? 0 }
     public private(set) var expiryError: String?
+    /// A time that deletes more than now, until the owner says yes.
+    public var expiryAsk: Int?
+
+    public func chooseConversationExpiry(days: Int) async {
+        let now = conversationExpiryDays
+        if days > 0, now == 0 || days < now { expiryAsk = days } else { await setConversationExpiry(days: days) }
+    }
 
     /// Posts the choice, then reads the setting back so the picker shows what the core kept.
     public func setConversationExpiry(days: Int) async {
@@ -555,6 +566,29 @@ public final class SettingsStore {
         } catch {
             spendingError = describe(error)
         }
+    }
+
+    func loadUnconfirmedCosts() async {
+        do {
+            unconfirmedCosts = try await client.unconfirmedCosts()
+            unconfirmedCostError = nil
+        } catch CoreError.notFound {
+            // An older core doesn't keep this list.
+            unconfirmedCosts = []
+        } catch {
+            unconfirmedCostError = describe(error)
+        }
+    }
+
+    func settle(_ cost: UnconfirmedCost, charged: Bool) async {
+        guard !isSettlingCost, unconfirmedCosts.contains(cost) else { return }
+        isSettlingCost = true
+        defer { isSettlingCost = false }
+        var problem: String?
+        do { try await client.settle(cost, charged: charged) } catch { problem = describe(error) }
+        await loadUnconfirmedCosts()
+        if let problem { unconfirmedCostError = problem }
+        if let fresh = try? await client.usage() { usage = fresh }
     }
 
     // MARK: Sandbox (egress, denied ports, toolchain)
@@ -1761,10 +1795,11 @@ public final class InstallStore {
     }
 
     private func poll(providerID: String) async {
-        var from = 0
+        var from = 0, failures = 0
         while !Task.isCancelled {
             do {
                 let status = try await client.installStatus(providerID: providerID, from: from)
+                failures = 0
                 lines += status.lines
                 if status.dropped { droppedLines = true }
                 from = status.next
@@ -1778,8 +1813,13 @@ public final class InstallStore {
                     return
                 }
             } catch {
-                phase = .failed(describe(error))
-                return
+                // The install goes on in the core, so a check that fails is tried again. One the core does not know is over.
+                failures += 1
+                if case CoreError.notFound = error { failures = 6 }
+                guard failures < 6 else {
+                    phase = .failed(describe(error))
+                    return
+                }
             }
             do { if let sleep { try await sleep(pollInterval) } else { try await Task.sleep(for: pollInterval) } } catch { return }
         }
