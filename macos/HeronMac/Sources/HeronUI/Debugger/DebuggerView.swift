@@ -666,7 +666,8 @@ struct DebuggerStatusBadge: View {
         switch status {
         case "error", "cancelled": theme.danger
         case "running": theme.waiting
-        default: theme.ok
+        case "ok", "done": theme.ok
+        default: theme.ink2
         }
     }
 
@@ -674,7 +675,8 @@ struct DebuggerStatusBadge: View {
         switch status {
         case "error", "cancelled": theme.dangerSoft
         case "running": theme.waitingSoft
-        default: theme.okSoft
+        case "ok", "done": theme.okSoft
+        default: theme.raised
         }
     }
 }
