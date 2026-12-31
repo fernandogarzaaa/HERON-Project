@@ -6566,6 +6566,27 @@ use super::voice::MAX_SPEAK_CHARS;
     }
 
     #[tokio::test]
+    async fn the_working_folder_is_checked_before_it_is_saved() {
+        let h = harness(scripted(vec![]), true, |_| {}).await;
+        let ok = tempfile::tempdir().unwrap();
+        let file = ok.path().join("a.txt");
+        std::fs::write(&file, "x").unwrap();
+        for bad in [ok.path().join("missing"), file, h.app.cfg().home.clone(), "relative/folder".into()] {
+            let refused = h.send("POST", "/settings", json!({"workspace": bad, "model": "other-model"})).await;
+            assert_eq!(refused.status, 400, "{}", bad.display());
+        }
+        assert_eq!(h.app.cfg().agent.workspace, "");
+        assert_ne!(h.app.cfg().llm.model, "other-model", "nothing of a refused request is saved");
+        h.json("POST", "/settings", json!({"workspace": ok.path()})).await;
+        assert_eq!(h.app.cfg().agent.workspace, ok.path().display().to_string());
+        // The page sends the folder in use with every save, also one that went away.
+        drop(ok);
+        for same in [h.app.cfg().agent.workspace.clone(), h.app.workspace.display().to_string()] {
+            h.json("POST", "/settings", json!({"workspace": same})).await;
+        }
+    }
+
+    #[tokio::test]
     async fn heron_init_does_not_lift_a_never() {
         let dir = tempfile::tempdir().unwrap();
         let home = home_with_a_never(dir.path(), &[]);

@@ -116,6 +116,7 @@ pub(crate) fn save_settings(app: &App, body: &Value) -> std::result::Result<bool
     }
     let mut preview = (*app.cfg()).clone();
     apply_settings(body, &mut preview)?;
+    let workspace = workspace_from(body, app)?;
     super::voice::check_voice_settings(app, body, &preview.agent)?;
     let text = |k: &str| body.get(k).and_then(|v| v.as_str()).map(|s| s.trim().to_string());
     // Read before the key is touched, so a bad value here changes nothing.
@@ -150,6 +151,9 @@ pub(crate) fn save_settings(app: &App, body: &Value) -> std::result::Result<bool
         restart_browser = body.get("browser_visible").and_then(|v| v.as_bool()).is_some_and(|v| v != cfg.agent.browser_visible)
             || body.get("browser_minimized").and_then(|v| v.as_bool()).is_some_and(|v| v != cfg.agent.browser_minimized);
         apply_settings(body, cfg).map_err(|e| anyhow::anyhow!(e.1))?;
+        if let Some(folder) = &workspace {
+            cfg.agent.workspace = folder.clone();
+        }
         // A key entered here belongs to the service it was entered for, and from now on comes ahead
         // of any key in the environment. Removing it forgets that too.
         if body.get("api_key").and_then(Value::as_str).is_some_and(|k| !k.trim().is_empty()) {
@@ -322,9 +326,6 @@ pub(super) fn apply_settings(body: &Value, cfg: &mut Config) -> std::result::Res
     }
     if let Some(v) = body.get("neural_memory").and_then(|v| v.as_bool()) {
         cfg.agent.neural_memory = v && crate::embed::neural_built_in();
-    }
-    if let Some(v) = text("workspace").filter(|v| !v.is_empty()) {
-        cfg.agent.workspace = v;
     }
     if let Some(v) = body.get("max_repeats") {
         let n = v.as_u64().and_then(|n| u32::try_from(n).ok()).ok_or_else(|| super::bad("max_repeats must be 0 or at least 2."))?;
@@ -529,6 +530,34 @@ pub(super) async fn set_unrestricted(State(st): super::S, peer: Option<axum::Ext
     Ok(Json(json!({"mode": st.app.policy.mode().name(), "unrestricted": st.app.policy.unrestricted(), "unrestricted_mode": st.app.unrestricted_status()})))
 }
 
+/// The working folder of a settings request: one that exists and that Heron may open.
+fn workspace_from(body: &Value, app: &App) -> std::result::Result<Option<String>, super::ApiError> {
+    let Some(raw) = body.get("workspace").and_then(Value::as_str).map(str::trim).filter(|v| !v.is_empty()) else { return Ok(None) };
+    let cfg = app.cfg();
+    // The one in use comes back with every save, also while its disk is away.
+    if raw == cfg.agent.workspace || raw == app.workspace.display().to_string() {
+        return Ok(Some(raw.to_string()));
+    }
+    let folder = crate::permissions::expand_tilde(raw);
+    if !folder.is_absolute() {
+        return Err(super::bad(&format!("Give the full path of the working folder, not {raw}.")));
+    }
+    openable(raw, &folder, &cfg)?;
+    Ok(Some(folder.display().to_string()))
+}
+
+/// Where the folder the owner typed as `raw` really is, if it exists and Heron may open it.
+fn openable(raw: &str, folder: &std::path::Path, cfg: &Config) -> std::result::Result<std::path::PathBuf, super::ApiError> {
+    if !folder.is_dir() {
+        return Err(super::bad(&format!("There is no folder at {raw}.")));
+    }
+    let real = dunce::canonicalize(folder).map_err(|e| super::bad(&format!("{raw} can't be opened: {e}.")))?;
+    for path in [folder, &real] {
+        crate::permissions::check_workspace(path, cfg).map_err(|_| super::bad(&format!("{raw} is in a place Heron never opens, such as its own data or another app's sign-in.")))?;
+    }
+    Ok(real)
+}
+
 /// The work folders of a settings request: each a folder that exists and that Heron may open.
 fn work_folders_from(v: &Value, cfg: &Config) -> std::result::Result<Vec<String>, super::ApiError> {
     let entries = v.as_array().ok_or_else(|| super::bad("work_folders must be a list of folders."))?;
@@ -538,13 +567,8 @@ fn work_folders_from(v: &Value, cfg: &Config) -> std::result::Result<Vec<String>
         // One already saved stays, also while its disk is away.
         if !cfg.agent.work_folders.iter().any(|f| f == raw) {
             crate::config::validate_work_folder(raw).map_err(|e| super::bad(&e.to_string()))?;
-            let folder = crate::permissions::expand_tilde(raw);
-            if !folder.is_dir() {
-                return Err(super::bad(&format!("There is no folder at {raw}.")));
-            }
-            let real = dunce::canonicalize(&folder).map_err(|e| super::bad(&format!("{raw} can't be opened: {e}.")))?;
+            let real = openable(raw, &crate::permissions::expand_tilde(raw), cfg)?;
             crate::config::validate_work_folder(&real.to_string_lossy()).map_err(|e| super::bad(&e.to_string()))?;
-            crate::permissions::check_workspace(&real, cfg).map_err(|_| super::bad(&format!("{raw} is in a place Heron never opens, such as its own data or another app's sign-in.")))?;
         }
         if !out.iter().any(|f| f == raw) {
             out.push(raw.to_string());
