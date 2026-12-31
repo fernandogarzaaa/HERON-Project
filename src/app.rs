@@ -592,7 +592,7 @@ struct CurrentState {
     servers_off: Vec<(String, String)>,
     ceilings: Vec<(String, String)>,
     /// The schedules enabled now.
-    enabled_jobs: Vec<JobKey>,
+    enabled_jobs: Vec<(i64, JobKey)>,
     spending: Vec<(String, String, i64, i64)>,
 }
 
@@ -606,7 +606,7 @@ fn peek_current(path: &std::path::Path) -> Result<CurrentState> {
     // A database from before channels had ceilings has no such table.
     let has_ceilings = Store::peek(path, |c| c.prepare("SELECT 1 FROM sqlite_master WHERE name='channel_settings'")?.exists([]))?.unwrap_or(false);
     let ceilings = if has_ceilings { pairs("SELECT channel, ceiling FROM channel_settings")?.unwrap_or_default() } else { vec![] };
-    let enabled_jobs = Store::peek(path, |c| job_keys(c, true))?.unwrap_or_default().into_iter().map(|(_, key)| key).collect();
+    let enabled_jobs = Store::peek(path, |c| job_keys(c, true))?.unwrap_or_default();
     let spending = Store::peek(path, |c| {
         let version: i64 = c.query_row("PRAGMA user_version", [], |r| r.get(0))?;
         if version < 17 {
@@ -812,9 +812,25 @@ fn write_current_into(work: &std::path::Path, current: &CurrentState, allow: &st
             tx.execute("INSERT INTO channel_settings(channel, ceiling) VALUES (?1, ?2) ON CONFLICT(channel) DO UPDATE SET ceiling=excluded.ceiling", [channel, lower.name()])?;
         }
     }
-    for (id, key) in job_keys(&tx, true)? {
-        if !current.enabled_jobs.contains(&key) {
-            tx.execute("UPDATE schedules SET enabled=0 WHERE id=?", [id])?;
+    // Two can be exactly alike, so each one that runs now keeps one on: the same one when it is in the
+    // copy, else one like it.
+    let mut now = current.enabled_jobs.clone();
+    let mut off = job_keys(&tx, true)?;
+    off.retain(|job| match now.iter().position(|j| j == job) {
+        Some(same) => {
+            now.remove(same);
+            false
+        }
+        None => true,
+    });
+    for (id, key) in off {
+        match now.iter().position(|(_, k)| *k == key) {
+            Some(like) => {
+                now.remove(like);
+            }
+            None => {
+                tx.execute("UPDATE schedules SET enabled=0 WHERE id=?", [id])?;
+            }
         }
     }
     // Which of the restored jobs go on is decided here, not from a phone.
@@ -5138,6 +5154,32 @@ mod tests {
         }
         assert_eq!(store.kv_get("deny_rules_damaged").as_deref(), Some("[\"old\"]"));
         assert_eq!(store.kv_get("not_a_switch").as_deref(), Some("from the copy"));
+    }
+
+    /// Two schedules can be exactly alike. The one the owner turned off or deleted does not come back
+    /// because the other one still runs.
+    #[test]
+    fn a_restore_turns_on_only_as_many_like_schedules_as_run_now() {
+        let dir = tempfile::tempdir().unwrap();
+        let cfg = Config { home: dir.path().join("home"), ..Default::default() };
+        cfg.ensure_home().unwrap();
+        for off in [true, false] {
+            let _ = std::fs::remove_file(cfg.db_path());
+            let store = Store::open(&cfg.db_path()).unwrap();
+            let ids: Vec<i64> = (0..2).map(|_| store.add_schedule("Water", "0 9 * * *", "Remind me", 0, "").unwrap()).collect();
+            let copy = dir.path().join(format!("twins-{off}.db"));
+            store.backup(Some(&copy)).unwrap();
+            if off {
+                store.set_schedule_enabled(ids[0], false).unwrap();
+            } else {
+                store.remove_schedule(ids[0]).unwrap();
+            }
+            drop(store);
+            restore_keeping_nevers(&cfg, &copy).unwrap();
+            let store = Store::open(&cfg.db_path()).unwrap();
+            let on: Vec<i64> = store.list_schedules().unwrap().into_iter().filter(|s| s.enabled).map(|s| s.id).collect();
+            assert_eq!(on, [ids[1]], "turned off: {off}");
+        }
     }
 
     /// Repeated damage is kept record by record, but the same record is kept once: restoring a copy
