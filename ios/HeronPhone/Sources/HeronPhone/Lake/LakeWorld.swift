@@ -102,6 +102,8 @@ final class LakeWorld {
     private var nowFree: Float = 0
     /// From 1 on the way past Heron to 0 where the camera comes to rest near it.
     private var passing: Float = 1
+    /// How much the last moment asked for.
+    private var asked: Float = 0
     /// How fast each number of the camera changes, in the order of `moveCamera`.
     private var speed = SIMD8<Float>.zero
     let pace = Pace()
@@ -563,7 +565,7 @@ final class LakeWorld {
         let tall = max(now.tall * h / free, now.wide * h / w)
         let far = tall / 2 / tan(LakeLens.half), y = now.y - (h - free) / 2 / h * tall
         let level = cos(LakeLens.lift) * far
-        let over = passing * clearance(x: now.x + sin(now.turn) * level, y: y + sin(LakeLens.lift) * far, z: now.z + cos(now.turn) * level)
+        let over = passing * height()
         let target = SIMD3<Float>(now.x, y + over, now.z)
         eye = target + SIMD3<Float>(sin(now.turn) * level, sin(LakeLens.lift) * far, cos(now.turn) * level)
         forward = simd_normalize(target - eye)
@@ -573,6 +575,15 @@ final class LakeWorld {
         camera.simdLook(at: target)
     }
 
+    /// What `clearance` asks where the camera is now.
+    private func height() -> Float { height(now, free: nowFree) }
+
+    private func height(_ aim: Aim, free: Float) -> Float {
+        let h = max(1, Float(size.height)), w = max(1, Float(size.width)), free = max(80, free)
+        let tall = max(aim.tall * h / free, aim.wide * h / w), far = tall / 2 / tan(LakeLens.half), level = cos(LakeLens.lift) * far
+        return clearance(x: aim.x + sin(aim.turn) * level, y: aim.y - (h - free) / 2 / h * tall + sin(LakeLens.lift) * far, z: aim.z + cos(aim.turn) * level)
+    }
+
     /// How much higher the camera flies on its way past Heron, who stands between it and the far lily pads. It keeps its angle,
     /// so the painted hills stay where they are.
     private func clearance(x: Float, y: Float, z: Float) -> Float {
@@ -580,11 +591,7 @@ final class LakeWorld {
         return max(0, 3.1 - y) * ahead * simd_smoothstep(1.9, 1.1, abs(x))
     }
 
-    private var restsBesideHeron: Bool {
-        let h = max(1, Float(size.height)), w = max(1, Float(size.width)), free = max(80, aim.free ?? h)
-        let tall = max(aim.tall * h / free, aim.wide * h / w), far = tall / 2 / tan(LakeLens.half), level = cos(LakeLens.lift) * far
-        return clearance(x: aim.x + sin(aim.turn) * level, y: aim.y - (h - free) / 2 / h * tall + sin(LakeLens.lift) * far, z: aim.z + cos(aim.turn) * level) > 0
-    }
+    private var restsBesideHeron: Bool { height(aim, free: aim.free ?? Float(size.height)) > 0 }
 
     /// Where a point of the world is on the screen.
     private func project(_ p: SIMD3<Float>) -> CGPoint {
@@ -718,7 +725,12 @@ final class LakeWorld {
         if pace.isMoving != moves { pace.isMoving = moves }
         // Where the camera rests beside Heron, it looks straight at whoever it is about.
         let left = simd_distance(SIMD2(now.x, now.z), SIMD2(aim.x, aim.z))
-        passing += ((restsBesideHeron ? simd_smoothstep(0, 1.5, left) : 1) - passing) * toward(18, dt)
+        let asks = height()
+        if restsBesideHeron { passing += (simd_smoothstep(0, 1.5, left) - passing) * toward(18, dt) } else if asks >= asked || still {
+            // It flies up only on the way to Heron. Going away from beside it, there is nothing to pass.
+            passing += (1 - passing) * toward(18, dt)
+        }
+        asked = asks
         point()
         let seen: CGFloat = heronBlocks || !heron.isReady ? 0 : 1, shown = heron.root.opacity
         if shown != seen { heron.root.opacity = abs(seen - shown) < 0.01 ? seen : shown + (seen - shown) * CGFloat(toward(9, dt)) }
@@ -731,6 +743,8 @@ final class LakeWorld {
         let h = Float(size.height), tall = max(aim.tall * h / max(80, free), aim.wide * h / Float(size.width))
         let level = cos(LakeLens.lift) * tall / 2 / tan(LakeLens.half)
         let from = SIMD2(aim.x + sin(aim.turn) * level, aim.z + cos(aim.turn) * level)
+        // It may also rest where Heron stands.
+        if simd_length(from) < 1 { return true }
         guard from.y > 0 else { return false }
         return abs(from.x + (aim.x - from.x) * from.y / (from.y - aim.z)) < 1.3
     }

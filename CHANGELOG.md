@@ -3,7 +3,7 @@
 ## 0.4.2 — 2027-01-01
 
 - All eleven [characters](docs/features/avatars.md) are new sculptures in felt, knitwear and painted metal, in the office, on the lake, on calls, on visits and in the look editor. The colours, clothes, hats and glasses you chose stay. Maple in the Practice Room has finer fur and knitwear.
-- On iPhone, a call goes straight to whoever you call and keeps the face above the card. Names on the lake wait until the characters are there.
+- On iPhone, a call goes straight to whoever you call and shows their face higher up. Names on the lake wait until the characters are there.
 - In video calls and visits, the character's face stays in view, also while you type or pick a trip or a treat. What was said in a call wraps instead of being cut.
 - On Mac, a new conversation keeps the files you added to its draft. Speech goes on after the sound device changes.
 - Heron asks before it imports several AI sessions at once, and before it deletes more than one old conversation. You can stop an import.

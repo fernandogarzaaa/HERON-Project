@@ -89,6 +89,41 @@ final class LakePageTests: XCTestCase {
         }
     }
 
+    func testTheCameraStaysLowWhenItLeavesSomeoneBesideHeron() {
+        let world = LakeWorld(heron: AgentLook(), sky: .day), size = CGSize(width: 390, height: 844), team = ["a", "b", "c", "d", "e"]
+        world.fit(size)
+        world.show(sky: .day, place: HeronPlace(), heron: AgentLook(), mood: .idle, bots: team.map { LakeBot(id: $0, look: AgentLook(), mood: .idle) })
+        for id in ["a", "b"] {
+            for (name, way) in [("ask", { world.look(at: id, free: size.height / 2) }), ("home", { world.lookAtAll() })] as [(String, () -> Void)] {
+                world.face(id, free: size.height * 0.8)
+                for _ in 0..<240 { world.step(1 / 60) }
+                var eyes = [world.eye.y]
+                way()
+                for _ in 0..<240 {
+                    world.step(1 / 60)
+                    eyes.append(world.eye.y)
+                }
+                XCTAssertLessThan(eyes.max()!, max(eyes.first!, eyes.last!) + 0.25, "\(id), \(name)")
+            }
+        }
+    }
+
+    func testTheCameraNeverRestsInsideAHeronThatShows() {
+        let world = LakeWorld(heron: AgentLook(), sky: .day), team = ["a", "b", "c", "d", "e"]
+        for size in [CGSize(width: 440, height: 956), CGSize(width: 390, height: 844), CGSize(width: 375, height: 667)] {
+            world.fit(size)
+            world.show(sky: .day, place: HeronPlace(), heron: AgentLook(), mood: .idle, bots: team.map { LakeBot(id: $0, look: AgentLook(), mood: .idle) })
+            world.still = true
+            for id in team {
+                for part in stride(from: 0.31, through: 0.95, by: 0.01) {
+                    world.look(at: id, free: size.height * part)
+                    world.step(1 / 60)
+                    if hypot(world.eye.x, world.eye.z) < 0.8, world.eye.y < 2.4 { XCTAssertTrue(world.heronBlocks, "\(id), \(part)") }
+                }
+            }
+        }
+    }
+
     func testDryGroundCancelsTheLeapAndDelayedRipplesAcrossAReturnToWater() {
         let world = LakeWorld(heron: AgentLook(), sky: .day)
         world.fit(CGSize(width: 390, height: 844))
