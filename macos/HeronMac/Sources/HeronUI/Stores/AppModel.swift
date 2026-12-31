@@ -1228,7 +1228,7 @@ public final class AppModel {
     public func newSchedule() {
         chat.startNewConversation()
         chat.selectMainAgent()
-        chat.composer = "Every weekday at 7:30, brief me on my day."
+        if chat.composer.isEmpty { chat.composer = "Every weekday at 7:30, brief me on my day." }
         selection = .chat
     }
 
@@ -1354,16 +1354,15 @@ public final class AppModel {
         return saved
     }
 
-    /// "Prep my day": a new conversation titled "Prep · Tue 18 Nov" that sends the D6 prompt.
     /// What is typed on Today starts a conversation of its own. If it can't be sent, the words wait in Chat's box.
     public func ask(_ words: String) async {
         guard !practice.isActive else { return }
         newConversation()
         chat.selectMainAgent()
-        chat.composer = words
-        await chat.send()
+        await chat.send(ahead: words)
     }
 
+    /// "Prep my day": a new conversation titled "Prep · Tue 18 Nov" that sends the D6 prompt.
     public func prepMyDay() async {
         guard !practice.isActive else { return }
         chat.startNewConversation()

@@ -180,6 +180,7 @@ public final class QuickStore {
     public func startOver() {
         guard !isSending else { return }
         chat.startNewConversation()
+        chat.composer = ""
         chat.clearRiskNoticeRequest()
         reading = .nothing
         selection = nil
