@@ -11,6 +11,26 @@ final class VisitIntentTests: VisitPhoneTestCase {
         XCTAssertThrowsError(try JSONDecoder().decode(ComputerLink.VisitHome.self, from: data))
     }
 
+    @MainActor
+    func testAPlaceThatWasOnlyTriedGoesWithItsPanel() {
+        func draft(_ place: VisitPlace) -> VisitDraft<VisitPlace> { VisitDraft(selection: UUID(), original: .lake, choice: place) }
+        var trial = TravelTrial()
+        trial.show(draft(deck))
+        XCTAssertEqual(trial.draft?.choice, deck)
+        trial.panelClosed()
+        XCTAssertNil(trial.draft)
+        trial.show(draft(deck))
+        trial.stay(draft(deck))
+        trial.panelClosed()
+        XCTAssertEqual(trial.draft?.choice, deck, "the place stays in sight while it is saved")
+        trial.answered()
+        XCTAssertNil(trial.draft)
+        trial.stay(draft(deck))
+        trial.show(draft(loft))
+        trial.answered()
+        XCTAssertEqual(trial.draft?.choice, loft)
+    }
+
     func testTravelAndFinishSendOnlyTheirIntentBesideACompleteVisit() throws {
         let record = VisitRecord(visit: deck, finish: .ceramic, care: VisitCare(lastFedAt: 3, favoriteTreat: "berry-tart", fedCount: 4))
         let intents: [(VisitChange?, String?)] = [(.travel, "travel"), (.finish, "finish"), (nil, nil)]
