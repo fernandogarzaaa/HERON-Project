@@ -162,12 +162,16 @@ struct LakeHome: View {
     }
 
     /// Whom the panel is about.
-    private var focus: String? {
+    private var focus: String? { Self.subject(of: panel) }
+
+    /// Whom a panel is about, which is whom the camera keeps in the free part of the screen.
+    /// Clothes, a trip and a treat are the main character's.
+    static func subject(of panel: Panel?) -> String? {
         switch panel {
         case .bot(let id), .ask(let id, _), .outfits(let id), .voice(let id), .mind(let id): id
         case .caught(let done), .hat(let done): done.job.agent
-        case .dressUp: "heron"
-        case .book, .everyone, .place, .newBot, .team, .gather, .travel, .feed, nil: nil
+        case .dressUp, .travel, .feed: "heron"
+        case .book, .everyone, .place, .newBot, .team, .gather, nil: nil
         }
     }
 
