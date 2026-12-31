@@ -1482,6 +1482,10 @@ public final class AppModel {
             if answer != .notNow { selection = .inbox }
             return
         }
+        if s.isWaiting {
+            if answer != .notNow { review(suggestion: id) }
+            return
+        }
         switch answer {
         case .approve: await approve(s, open: true)
         case .notNow: await inbox.answer(s, .snooze)

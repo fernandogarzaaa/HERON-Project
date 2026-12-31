@@ -290,7 +290,7 @@ public enum CoreWire {
         struct DTO: Decodable {
             var id: Int; var ts: Int; var title: String; var why: String; var prompt: String?; var status: String
             var `class`: String?
-            var evidence: [Evidence]?; var params: Params?
+            var evidence: [Evidence]?; var params: Params?; var sessionId: String?
         }
         // The label is only for show: an entry in another shape has none, and never takes the whole list down.
         struct Evidence: Decodable {
@@ -301,7 +301,7 @@ public enum CoreWire {
         struct Params: Decodable { var brief: String? }
         return try decode([DTO].self, data).map {
             Suggestion(id: $0.id, timestamp: date($0.ts), title: $0.title, why: $0.why, prompt: $0.prompt ?? "", status: $0.status, cardClass: $0.`class`,
-                       evidence: ($0.evidence ?? []).compactMap(\.label), brief: $0.params?.brief)
+                       evidence: ($0.evidence ?? []).compactMap(\.label), brief: $0.params?.brief, sessionID: $0.sessionId)
         }
     }
 

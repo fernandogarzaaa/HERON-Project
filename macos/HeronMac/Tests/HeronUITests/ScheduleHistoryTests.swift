@@ -54,6 +54,12 @@ final class ScheduleHistoryTests: XCTestCase {
         XCTAssertNotEqual(model.selection, .chat, "there is nothing to open")
     }
 
+    func test_aRunThatNeedsAnApprovalSaysSo() {
+        let label = { ScheduleRun(source: .automation, startedAt: self.now, finishedAt: self.now, status: $0, note: "", tokens: 0, sessionID: nil).statusLabel }
+        XCTAssertEqual(label("waiting"), "Waiting for you")
+        XCTAssertEqual(label("ok"), "Ok")
+    }
+
     func test_historyReportsAFailedLoad() async throws {
         let model = AppModel(client: makeClient(), preferences: DisplayPreferences(defaults: TestDefaults.make()), userFirstName: "Sam")
         await model.schedules.loadHistory(scheduleID: 999)

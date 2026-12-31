@@ -32,6 +32,7 @@ enum InboxEntry: Identifiable {
         case .parked: return (.decide, "A skipped step awaits your decision.")
         case .delivered: return (.read, "Delivered as a notice.")
         case .habit: return (.decide, "Save a schedule for later or dismiss the suggestion.")
+        case .suggestion(let item) where item.isWaiting: return (.decide, "A step of this work needs your approval.")
         case .suggestion(let item):
             switch item.cardClass {
             case "run": return (.decide, "This offer can start a run.")
@@ -64,10 +65,11 @@ extension InboxStore {
         if showsWaiting {
             entries += approvals.live.map(InboxEntry.live)
             entries += approvals.parked.map(InboxEntry.parked)
+            entries += waitingWork.map(InboxEntry.suggestion)
         }
         if showsDelivered {
             entries += habits.map(InboxEntry.habit)
-            entries += suggestions.map(InboxEntry.suggestion)
+            entries += offers.map(InboxEntry.suggestion)
             entries += items.map(InboxEntry.delivered)
         }
         if includesFollowUps {

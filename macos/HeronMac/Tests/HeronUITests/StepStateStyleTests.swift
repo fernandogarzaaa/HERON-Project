@@ -9,6 +9,7 @@ final class StepStateStyleTests: XCTestCase {
         XCTAssertEqual(StepState.run("done"), .done)
         XCTAssertEqual(StepState.run("error"), .failed)
         XCTAssertEqual(StepState.run("cancelled"), .stopped)
+        XCTAssertEqual(StepState.run("waiting"), .waiting)
         XCTAssertEqual(StepState.run("something-new"), .done, "an unknown status reads as finished, as before")
     }
 
