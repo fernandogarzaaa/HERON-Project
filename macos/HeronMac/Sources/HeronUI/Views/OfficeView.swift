@@ -80,6 +80,16 @@ struct OfficeView: View {
                     .padding(Spacing.s4)
                     .transition(reduceMotion ? .opacity : .opacity.combined(with: .offset(x: 12)))
             }
+            if !room.isEditing, let problem = room.saveFailure {
+                HStack(spacing: Spacing.s3) {
+                    Text(problem).font(HeronFont.callout).foregroundStyle(theme.danger).fixedSize(horizontal: false, vertical: true)
+                    Button("Try again") { room.saveNow() }.buttonStyle(HButtonStyle(.secondary))
+                }
+                .padding(Spacing.s3)
+                .background(RoundedRectangle(cornerRadius: Radius.card, style: .continuous).fill(theme.raised))
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+                .padding(Spacing.s4)
+            }
             if case .failed(let why) = store.loadState {
                 Text("\(model.agentName) is not answering, so the office may be behind. \(why)")
                     .font(HeronFont.callout).foregroundStyle(theme.ink2)

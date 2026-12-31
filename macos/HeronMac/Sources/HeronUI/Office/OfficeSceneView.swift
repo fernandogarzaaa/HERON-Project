@@ -174,9 +174,15 @@ final class OfficeCanvas: NSView {
         link = nil
     }
 
+    /// The first tick after a start has nothing to measure from, so it always draws. Without that, an office where nobody moves
+    /// would never get past it.
+    static func draws(first: Bool, still: Bool, stale: Bool, moving: Bool, passed: CFTimeInterval) -> Bool {
+        still ? stale : first || moving || passed >= 0.03
+    }
+
     @objc private func tick(_ link: CADisplayLink) {
         let passed = last == 0 ? 1.0 / 60 : link.timestamp - last
-        if stage.still ? !stage.stale : (!stage.isBusy && !dragged && passed < 0.03) { return }
+        guard Self.draws(first: last == 0, still: stage.still, stale: stage.stale, moving: stage.isBusy || dragged, passed: passed) else { return }
         last = link.timestamp
         draw(after: Float(min(0.1, passed)))
     }
