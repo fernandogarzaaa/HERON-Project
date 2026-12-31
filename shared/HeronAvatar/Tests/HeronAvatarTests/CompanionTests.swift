@@ -405,4 +405,24 @@ final class CompanionTests: XCTestCase {
             }
         }
     }
+
+    func testThePackedMacAppUsesItsOwnSculpturesAndNeverAsksForAPackageBundle() throws {
+        let app = FileManager.default.temporaryDirectory.appending(path: "\(UUID().uuidString).app")
+        defer { try? FileManager.default.removeItem(at: app) }
+        let folder = app.appending(path: "Contents/Resources/Companions")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        try Data("x".utf8).write(to: folder.appending(path: "Fox.usdz"))
+        var asked = false
+        let packed = CompanionBody.home(of: try XCTUnwrap(Bundle(url: app))) {
+            asked = true
+            return .main
+        }
+        XCTAssertFalse(asked)
+        XCTAssertNotNil(packed.url(forResource: "Fox", withExtension: "usdz", subdirectory: "Companions"))
+        _ = CompanionBody.home(of: .main) {
+            asked = true
+            return .main
+        }
+        XCTAssertTrue(asked, "tests and the iPhone app use the package's own files")
+    }
 }

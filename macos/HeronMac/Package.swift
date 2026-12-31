@@ -2,8 +2,8 @@
 import PackageDescription
 
 // No resource bundles (heron-v1.md item 40): `Bundle.module` can't find SwiftPM resource bundles
-// inside an app bundle's Contents/Resources, so the avatar is drawn in SwiftUI code and icons are
-// SF Symbols. The 3D characters are a package of this repository, shared with the iPhone app
+// inside an app bundle's Contents/Resources, so packaging/macos/build-app.sh copies the 3D files there itself, and icons
+// are SF Symbols. The 3D characters are a package of this repository, shared with the iPhone app
 // (shared/HeronAvatar), and so is the lake (shared/HeronLake). One outside dependency: Sparkle 2 for auto-updates (docs/designs/sparkle-updater.md), a binary
 // framework pinned to one exact release, used only by the app target. packaging/macos/build-app.sh
 // copies it into Contents/Frameworks; the release workflow fetches the same release's sign_update.

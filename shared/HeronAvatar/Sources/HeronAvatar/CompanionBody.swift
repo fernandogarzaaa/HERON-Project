@@ -144,7 +144,15 @@ public enum CompanionBody: String, Sendable, CaseIterable {
     }
 
     private func resource(_ name: String) -> URL? {
-        Bundle.module.url(forResource: name, withExtension: "usdz", subdirectory: "Companions")
+        Self.files.url(forResource: name, withExtension: "usdz", subdirectory: "Companions")
+    }
+
+    private static let files = home(of: .main) { .module }
+
+    /// The packed Mac app has the sculptures in its own Contents/Resources (packaging/macos/build-app.sh). `Bundle.module` stops
+    /// the program there, because that app has no package bundles, so it is asked only where the app has no such folder.
+    static func home(of app: Bundle, or package: () -> Bundle) -> Bundle {
+        app.url(forResource: "Companions", withExtension: nil) == nil ? package() : app
     }
 
     public var materialNames: [String] {

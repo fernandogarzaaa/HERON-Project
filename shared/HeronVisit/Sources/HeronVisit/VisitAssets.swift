@@ -38,10 +38,18 @@ public enum VisitAssets {
         "rug_weave_roughness.jpg",
     ]
 
+    private static let home = home(of: .main) { .module }
+
+    /// The packed Mac app has the files in its own Contents/Resources (packaging/macos/build-app.sh). `Bundle.module` stops the
+    /// program there, because that app has no package bundles, so it is asked only where the app has no such folder.
+    static func home(of app: Bundle, or package: () -> Bundle) -> Bundle {
+        app.url(forResource: subdirectory, withExtension: nil) == nil ? package() : app
+    }
+
     public static func url(_ file: String) -> URL? {
         let name = (file as NSString).deletingPathExtension
         let ext = (file as NSString).pathExtension
-        let bundles = [Bundle.module, Bundle.main] + Bundle.allBundles
+        let bundles = [home] + Bundle.allBundles
         for bundle in bundles {
             if let url = bundle.url(forResource: name, withExtension: ext, subdirectory: subdirectory)
                 ?? bundle.url(forResource: name, withExtension: ext, subdirectory: "Assets3D")
