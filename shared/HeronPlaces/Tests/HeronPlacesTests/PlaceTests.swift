@@ -29,6 +29,23 @@ final class PlaceTests: XCTestCase {
         XCTAssertEqual(try JSONDecoder().decode(HeronPlace.self, from: JSONEncoder().encode(beach)), beach)
     }
 
+    /// Each leaf is four pieces, one after the other. Neighbours meet halfway between them.
+    func testPalmLeavesHangTogether() throws {
+        let trees = [("the tree", try XCTUnwrap(book.things["palm"]).shapes, Float(0.049)), ("the desk's tree", try XCTUnwrap(book.homes["beachdesk"]), Float(0.035))]
+        for (name, shapes, thick) in trees {
+            let pieces = shapes.filter { $0.kind == .ball && $0.size[1] == thick }
+            XCTAssertEqual(pieces.count, 32, name)
+            for leaf in stride(from: 0, to: pieces.count, by: 4) {
+                for i in leaf..<leaf + 3 {
+                    let a = pieces[i], b = pieces[i + 1]
+                    let apart = SIMD2(b.at.x - a.at.x, b.at.z - a.at.z), half = (apart.x * apart.x + apart.y * apart.y).squareRoot() / 2
+                    let end = a.at.y + half * tan(a.turn.z), start = b.at.y - half * tan(b.turn.z)
+                    XCTAssertLessThan(abs(end - start), thick * 2.2, "\(name), piece \(i)")
+                }
+            }
+        }
+    }
+
     func testMovingAndThings() {
         var place = HeronPlace()
         XCTAssertTrue(place.isPlainLake)
