@@ -8,6 +8,8 @@ struct SpendingSection: View {
     let spending: Spending
     @State private var draft: SpendingDraft
     @State private var isSaving = false
+    /// What the last Save sent, so its answer replaces only that.
+    @State private var sent: SpendingDraft?
     @Environment(\.heronTheme) private var theme
 
     init(store: SettingsStore, spending: Spending) {
@@ -43,12 +45,14 @@ struct SpendingSection: View {
                 }
             }
         }
-        // Heron saved something else, or a new bot appeared: show that, and keep nothing typed for the old list.
-        .onChange(of: SpendingDraft(spending)) { _, saved in draft = saved }
+        // Heron saved something else, or a new bot appeared: show that, and keep what was typed since.
+        .onChange(of: SpendingDraft(spending)) { shown, saved in draft = draft.following(saved, from: shown, sent: sent) }
     }
 
     private func save() async {
+        guard !isSaving else { return }
         isSaving = true
+        sent = draft
         await store.saveSpending(draft)
         isSaving = false
     }
