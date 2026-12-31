@@ -40,6 +40,14 @@ public enum APIKeyProvider: String, CaseIterable, Identifiable, Sendable {
         }
     }
 
+    /// How this provider's keys begin, where that names it for certain.
+    var keyStarts: [String] {
+        switch self {
+        case .openAI: ["sk-proj-", "sk-svcacct-"]
+        case .anthropic: ["sk-ant-"]
+        }
+    }
+
     var host: String {
         switch self {
         case .openAI: "api.openai.com"
@@ -148,8 +156,12 @@ public final class APIKeyModelStore {
         return .key(provider: "http", baseURL: provider.baseURL, key: typedKey ?? "")
     }
 
-    /// A key found in the environment is used only when the owner asks for the list.
-    public var loadsModels: Bool { typedKey != nil || keyStatus == .saved }
+    /// A key found in the environment, or a typed one that does not name its provider, is used only when the owner
+    /// asks for the list.
+    public var loadsModels: Bool {
+        guard let typedKey else { return keyStatus == .saved }
+        return provider.keyStarts.contains { typedKey.hasPrefix($0) }
+    }
 
     /// True when chat runs on this provider's API key: the provider is `http` and the endpoint is this one.
     public var isActive: Bool { saved?.provider == "http" && savedProvider == provider }

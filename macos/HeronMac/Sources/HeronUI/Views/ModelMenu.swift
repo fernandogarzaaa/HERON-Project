@@ -69,6 +69,38 @@ struct ModelMenu: View {
     }
 }
 
+/// The rows of an open model menu, and the one that Return takes.
+struct ModelRows: Equatable {
+    struct Row: Equatable { var title: String, value: String }
+    let rows: [Row]
+
+    init(search: String, models: [String], selection: String, emptyTitle: String?) {
+        let typed = search.trimmingCharacters(in: .whitespacesAndNewlines)
+        if typed.isEmpty {
+            rows = (emptyTitle.map { [Row(title: $0, value: "")] } ?? [])
+                + (selection.isEmpty || models.contains(selection) ? [] : [Row(title: selection, value: selection)])
+                + models.map { Row(title: $0, value: $0) }
+        } else {
+            let found = models.filter { $0.localizedCaseInsensitiveContains(typed) }
+            rows = found.map { Row(title: $0, value: $0) } + (found.contains(typed) ? [] : [Row(title: "Use “\(typed)”", value: typed)])
+        }
+    }
+
+    /// Where the arrow keys start: the name as typed when the list has it, or else the first one found. With nothing
+    /// typed, no row, so Return changes nothing.
+    func start(search: String) -> String? {
+        let typed = search.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !typed.isEmpty else { return nil }
+        return rows.contains { $0.title == typed } ? typed : rows.first?.value
+    }
+
+    func next(after value: String?, by step: Int) -> String? {
+        guard !rows.isEmpty else { return nil }
+        guard let value, let at = rows.firstIndex(where: { $0.value == value }) else { return step > 0 ? rows.first?.value : rows.last?.value }
+        return rows[min(max(at + step, 0), rows.count - 1)].value
+    }
+}
+
 /// What the drop-down opens: a search over the list, which also takes a name that is not in it.
 struct ModelMenuChoices: View {
     @Binding var selection: String
@@ -76,10 +108,16 @@ struct ModelMenuChoices: View {
     let emptyTitle: String?
     let done: () -> Void
     @State private var search = ""
+    /// The row the arrow keys stand on. Return takes it.
+    @State private var marked: String?
     @Environment(\.heronTheme) private var theme
 
-    private var typed: String { search.trimmingCharacters(in: .whitespacesAndNewlines) }
-    private var found: [String] { typed.isEmpty ? store.models : store.models.filter { $0.localizedCaseInsensitiveContains(typed) } }
+    private var menu: ModelRows { ModelRows(search: search, models: store.models, selection: selection, emptyTitle: emptyTitle) }
+
+    private func move(_ step: Int) -> KeyPress.Result {
+        marked = menu.next(after: marked, by: step)
+        return .handled
+    }
 
     private func choose(_ name: String) {
         selection = name
@@ -90,15 +128,19 @@ struct ModelMenuChoices: View {
         VStack(alignment: .leading, spacing: Spacing.s2) {
             TextField("Find a model, or type its name", text: $search)
                 .textFieldStyle(.roundedBorder)
-                .onSubmit { if !typed.isEmpty { choose(found.count == 1 ? found[0] : typed) } }
+                .onKeyPress(.downArrow) { move(1) }
+                .onKeyPress(.upArrow) { move(-1) }
+                .onSubmit { if let marked, menu.rows.contains(where: { $0.value == marked }) { choose(marked) } }
+                .onChange(of: search) { marked = menu.start(search: search) }
+                .onChange(of: store.models) { marked = menu.start(search: search) }
                 .accessibilityLabel("Find a model, or type its name")
-            ScrollView {
-                LazyVStack(alignment: .leading, spacing: 0) {
-                    if typed.isEmpty, let emptyTitle { choice(emptyTitle, value: "") }
-                    if typed.isEmpty, !selection.isEmpty, !store.models.contains(selection) { choice(selection, value: selection) }
-                    ForEach(found, id: \.self) { choice($0, value: $0) }
-                    if !typed.isEmpty, !found.contains(typed) { choice("Use “\(typed)”", value: typed) }
+            ScrollViewReader { list in
+                ScrollView {
+                    LazyVStack(alignment: .leading, spacing: 0) {
+                        ForEach(menu.rows, id: \.value) { choice($0.title, value: $0.value) }
+                    }
                 }
+                .onChange(of: marked) { if let marked { list.scrollTo(marked) } }
             }
             .frame(maxHeight: 280)
             if store.isLoading {
@@ -120,6 +162,7 @@ struct ModelMenuChoices: View {
                 Spacer(minLength: 0)
             }
             .padding(.vertical, 5).contentShape(Rectangle())
+            .background(marked == value ? theme.accent.opacity(0.16) : .clear, in: RoundedRectangle(cornerRadius: 6))
         }
         .buttonStyle(.plain)
         .help(title)

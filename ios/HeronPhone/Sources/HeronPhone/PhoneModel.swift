@@ -148,6 +148,8 @@ public final class PhoneModel {
     /// What was just typed, until the computer has it.
     public private(set) var sending: String?
     @ObservationIgnored private var pendingSend: UUID?
+    /// Messages a computer did not answer, with the computer they went to.
+    @ObservationIgnored private var unanswered: [(message: Outgoing, computer: String?, at: Date)] = []
     public private(set) var live: [String: Live] = [:]
     /// The call that rings on this screen.
     public private(set) var ringing: Ringing?
@@ -1085,7 +1087,17 @@ public final class PhoneModel {
         defer {
             if pendingSend == request { (pendingSend, sending) = (nil, nil) }
         }
-        let id = try await link.send(Outgoing(text, session: from, agent: agent, things: things, outside: outside))
+        var message = Outgoing(text, session: from, agent: agent, things: things, outside: outside)
+        let computer = chosen
+        unanswered.removeAll { $0.at.timeIntervalSinceNow < -600 }
+        // Nobody knows if words without an answer arrived. Sent again, they keep their name, so they are done once.
+        if let before = unanswered.first(where: { var same = $0.message; same.id = message.id; return $0.computer == computer && same == message }) { message.id = before.message.id }
+        unanswered.removeAll { $0.message.id == message.id }
+        let id: String
+        do { id = try await link.send(message) } catch {
+            unanswered.append((message, computer, .now))
+            throw error
+        }
         if pendingSend == request, isCurrent(link), openID == from {
             openID = id
             await load(id)

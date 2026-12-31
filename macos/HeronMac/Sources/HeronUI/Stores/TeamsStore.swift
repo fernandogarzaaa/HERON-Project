@@ -45,7 +45,13 @@ public final class TeamsStore {
 
     // An API key alone
     /// A preset's id.
-    public var keyProvider = "" { didSet { if keyProvider != oldValue { keyChanged() } } }
+    public var keyProvider = "" {
+        didSet {
+            guard keyProvider != oldValue else { return }
+            keyModel = ""
+            keyChanged()
+        }
+    }
     public var key = "" {
         didSet {
             guard key != oldValue else { return }
@@ -218,9 +224,17 @@ public final class TeamsStore {
     public var keyPresets: [ModelAccounts.Preset] { accounts.presets.filter { !$0.keyPage.isEmpty } }
 
     private func keyChanged() {
-        keyModel = ""
         keyError = nil
         keyNote = nil
+    }
+
+    /// A key that names its provider is sent there for its models at once. Any other waits until the owner asks.
+    public var keyLoadsModels: Bool { names(key, accounts.presets.first { $0.id == keyProvider }) }
+    public var draftLoadsModels: Bool { draftCLI != nil || !draftNeedsURL && names(draftKey, draftPreset) }
+
+    private func names(_ key: String, _ preset: ModelAccounts.Preset?) -> Bool {
+        let typed = key.trimmingCharacters(in: .whitespacesAndNewlines)
+        return (preset?.keyStarts ?? []).contains { typed.hasPrefix($0) }
     }
 
     public var keyQuestion: ModelQuestion? {
@@ -246,6 +260,7 @@ public final class TeamsStore {
                 return false
             }
             key = ""
+            keyModel = ""
             keyNote = "\(account.name) works, with \(account.model)." + (answer.main ? " Heron uses it from now on." : "")
             await load()
             return answer.main

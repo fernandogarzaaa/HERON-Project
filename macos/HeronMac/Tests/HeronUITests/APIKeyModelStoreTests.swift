@@ -39,6 +39,9 @@ final class APIKeyModelStoreTests: XCTestCase {
         let (_, _, store) = try await makeStore()
         store.keyDraft = " sk-openai "
         XCTAssertEqual(store.question, .key(provider: "http", baseURL: "https://api.openai.com/v1", key: "sk-openai"))
+        XCTAssertFalse(store.loadsModels, "other companies' keys begin like this too, so the owner asks for the list")
+        store.keyDraft = "sk-proj-openai"
+        XCTAssertTrue(store.loadsModels)
         await store.save()
         XCTAssertEqual(store.question, .key(provider: "http", baseURL: "https://api.openai.com/v1", key: ""))
         XCTAssertTrue(store.loadsModels)

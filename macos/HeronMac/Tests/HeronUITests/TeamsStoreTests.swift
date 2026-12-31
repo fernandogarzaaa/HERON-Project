@@ -64,6 +64,15 @@ final class TeamsStoreTests: XCTestCase {
         store.key = "sk-proj-1"
         XCTAssertEqual(store.keyProvider, "openai", "the key says whose it is")
         XCTAssertNil(store.keyError)
+        XCTAssertTrue(store.keyLoadsModels)
+        store.keyModel = "two"
+        store.key = "sk-proj-12"
+        XCTAssertEqual(store.keyModel, "two", "a corrected key keeps the chosen model")
+        store.key = "sk-1"
+        XCTAssertFalse(store.keyLoadsModels, "nobody knows whose key this is, so the owner asks for the list")
+        store.keyProvider = "anthropic"
+        XCTAssertEqual(store.keyModel, "", "another provider has other models")
+        store.key = "sk-proj-1"
         main = await store.connectKey()
         XCTAssertFalse(main)
         XCTAssertEqual(store.keyMenu.models, ["one", "two"])
@@ -71,6 +80,7 @@ final class TeamsStoreTests: XCTestCase {
         main = await store.connectKey()
         XCTAssertTrue(main)
         XCTAssertEqual(store.key, "", "the key does not stay in the form")
+        XCTAssertEqual(store.keyModel, "")
         XCTAssertEqual(store.keyNote, "ChatGPT works, with two. Heron uses it from now on.")
     }
 
@@ -383,6 +393,24 @@ final class TeamsStoreTests: XCTestCase {
         await menu.follow(.known(["gpt"]))
         XCTAssertEqual(menu.models, ["gpt"])
         XCTAssertFalse(menu.canRefresh)
+    }
+
+    func test_returnInTheModelMenuTakesTheMarkedRow() {
+        func rows(_ search: String, selection: String = "") -> ModelRows {
+            ModelRows(search: search, models: ["gpt-6-sol", "gpt-6-astra", "o5"], selection: selection, emptyTitle: "Default")
+        }
+        XCTAssertEqual(rows("").rows.map(\.value), ["", "gpt-6-sol", "gpt-6-astra", "o5"])
+        XCTAssertNil(rows("").start(search: ""), "Return changes nothing before a row is marked")
+        XCTAssertEqual(rows("", selection: "mine").rows.map(\.value), ["", "mine", "gpt-6-sol", "gpt-6-astra", "o5"])
+        let found = rows("GPT-6")
+        XCTAssertEqual(found.rows.map(\.value), ["gpt-6-sol", "gpt-6-astra", "GPT-6"])
+        XCTAssertEqual(found.start(search: "GPT-6"), "gpt-6-sol", "a search takes a model from the list, not the words searched for")
+        XCTAssertEqual(found.next(after: "gpt-6-sol", by: 1), "gpt-6-astra")
+        XCTAssertEqual(found.next(after: "GPT-6", by: 1), "GPT-6", "the last row is the name as typed")
+        XCTAssertEqual(found.next(after: "gpt-6-sol", by: -1), "gpt-6-sol")
+        XCTAssertEqual(rows("o5").start(search: "o5"), "o5")
+        XCTAssertEqual(rows("new-model").start(search: "new-model"), "new-model")
+        XCTAssertEqual(rows("").next(after: nil, by: 1), "")
     }
 
     func test_eachFormAsksWithItsOwnKeyAndAddress() async {

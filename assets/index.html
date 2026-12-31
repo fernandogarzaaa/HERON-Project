@@ -2480,22 +2480,30 @@ async function modelsOf(account) { if (!account) return offered({}); const a = a
   const r = await api(`/accounts/${account}/check`, { method: 'POST' }); if (!r.ready) throw new Error(r.note || 'This account could not list its models.'); return r.models; }
 const offered = async body => (await api('/accounts/models', { method: 'POST', body })).models;
 // A drop-down of models under a name field, with a button that asks for the list again. `ask` returns the names, or null
-// when there is no key to ask with. The list loads when the field is first reached; any other name can be typed.
+// when there is no key to ask with. The list loads when the owner goes to the drop-down or the button, never while an
+// address or a key is still being typed; any other name can be typed. `add`: the field takes several names.
 function modelMenu(input, ask, add) {
-  const row = el('div', 'models'), pick = el('select'), again = el('button', 'btn quiet', '↻'), note = el('small'); let turn = 0, state = '';
+  const row = el('div', 'models'), pick = el('select'), again = el('button', 'btn quiet', '↻'), note = el('small'); let turn = 0, state = '', keyed = false;
   again.type = 'button'; again.title = 'Get the latest models'; again.setAttribute('aria-label', 'Get the latest models'); pick.setAttribute('aria-label', 'Models to choose from'); note.setAttribute('role', 'status');
-  const show = (names, first) => { pick.replaceChildren(option('', first, ''), ...names.map(n => option(n, n))); };
-  const reset = () => { turn++; state = ''; again.disabled = false; note.textContent = ''; show([], 'Choose from the list'); };
+  const follow = () => { const typed = input.value.trim(); pick.value = !add && [...pick.children].some(o => o.value === typed) ? typed : ''; };
+  const show = names => { pick.replaceChildren(option('', 'Choose from the list', ''), ...names.map(n => option(n, n))); follow(); };
+  const reset = () => { turn++; state = ''; again.disabled = false; note.textContent = ''; show([]); };
   const load = async () => { const mine = ++turn; state = 'busy'; again.disabled = true; note.textContent = 'Getting the models…';
-    try { const names = await ask(); if (mine !== turn) return; if (!names) { state = ''; note.textContent = 'Enter a key to see the models it can use.'; } else { state = 'done'; show(names, 'Choose from the list'); note.textContent = names.length ? `${names.length} model${names.length === 1 ? '' : 's'}.` : 'No list for this one. Type the model’s name.'; } }
+    try { const names = await ask(); if (mine !== turn) return; if (!names) { state = ''; note.textContent = 'Enter a key to see the models it can use.'; } else { state = 'done'; show(names); note.textContent = names.length ? `${names.length} model${names.length === 1 ? '' : 's'}.` : 'No list for this one. Type the model’s name.'; } }
     catch (e) { if (mine !== turn) return; state = 'failed'; note.textContent = `${e.message} You can still type a model’s name.`; }
     again.disabled = false; };
+  const take = () => { if (!pick.value) return; const typed = input.value.trim().replace(/,$/, ''); input.value = add && typed ? `${typed}, ${pick.value}` : pick.value; if (add) pick.value = ''; input.dispatchEvent(new Event('input', { bubbles: true })); };
   again.onclick = e => { e.preventDefault(); load(); };
-  pick.onchange = () => { if (!pick.value) return; input.value = add && input.value.trim() ? `${input.value.trim().replace(/,$/, '')}, ${pick.value}` : pick.value; pick.value = ''; input.dispatchEvent(new Event('input', { bubbles: true })); };
+  // Arrow keys on a closed drop-down pass over each name. A field for one name follows them; one for several waits.
+  pick.onpointerdown = () => { keyed = false; }; pick.onkeydown = e => { keyed = true; if (add && e.key === 'Enter' && pick.value) { e.preventDefault(); take(); } };
+  pick.onchange = () => { if (!add || !keyed) take(); }; pick.onblur = () => { if (add) take(); };
+  pick.onfocus = () => { if (!state) load(); }; input.addEventListener('input', follow);
   const box = el('div', 'field'), label = input.closest('label'); if (label.dataset.for) { box.dataset.for = label.dataset.for; delete label.dataset.for; }
-  label.replaceWith(box); label.classList.remove('field'); row.append(pick, again); box.append(label, row, note); const reached = () => { if (!state) load(); }; box.onpointerenter = reached; box.addEventListener('focusin', reached);
+  label.replaceWith(box); label.classList.remove('field'); row.append(pick, again); box.append(label, row, note);
   reset(); return { load, reset };
 }
+// A key that names its provider is sent there for its models at once. Any other waits until the owner asks.
+const madeFor = (key, preset) => !!preset && preset.key_starts.some(s => key.startsWith(s));
 function fillStarters(select, empty) {
   select.replaceChildren(option('', empty, ''), ...ag.starters.map(s => option(s.id, s.title, '')));
   select.disabled = !ag.starters.length;
@@ -2763,9 +2771,9 @@ function renderKinds() {
 }
 const addMenu = modelMenu($('#m-model'), async () => { const [kind, id] = $('#m-kind').value.split(':'); if (kind === 'cli') return ag.clis.find(c => c.id === id)?.models || [];
   const p = ag.presets.find(x => x.id === id), key = $('#m-key').value.trim(), base_url = $('#m-url').value.trim(); return base_url && (key || !p?.key_page) ? offered({ provider: p?.provider || 'http', base_url, key }) : null; });
-$('#m-key').oninput = $('#m-url').oninput = () => addMenu.reset(); $('#m-key').onchange = () => { if ($('#m-key').value) addMenu.load(); };
+$('#m-key').oninput = $('#m-url').oninput = () => addMenu.reset(); $('#m-key').onchange = () => { const [kind, id] = $('#m-kind').value.split(':'); if (kind === 'key' && madeFor($('#m-key').value.trim(), ag.presets.find(x => x.id === id))) addMenu.load(); };
 const keyMenu = modelMenu($('#k-model'), async () => { const p = ag.presets.find(x => x.id === $('#k-provider').value), key = $('#k-key').value.trim(); return p && key ? offered({ provider: p.provider, base_url: p.base_url, key }) : null; });
-$('#k-key').onchange = () => { if ($('#k-key').value) keyMenu.load(); };
+$('#k-key').onchange = () => { if (madeFor($('#k-key').value.trim(), ag.presets.find(x => x.id === $('#k-provider').value))) keyMenu.load(); };
 function kindChanged() {
   const [kind, id] = $('#m-kind').value.split(':'), cli = kind === 'cli' && ag.clis.find(c => c.id === id), p = kind === 'key' && ag.presets.find(x => x.id === id); $('#m-url-row').hidden = !(kind === 'key' && (!p || !p.key_page)); $('#m-url').value = p?.base_url || '';
   $('#m-key-row').hidden = !!cli; $('#m-separate-row').hidden = !cli?.separate_login; if (!cli?.separate_login) $('#m-separate').checked = false;
@@ -2780,7 +2788,7 @@ function keyChanged() {
 }
 function renderKeyProviders() { const sel = $('#k-provider'), was = sel.value; sel.replaceChildren(...ag.presets.filter(p => p.key_page).map(p => option(p.id, p.name, was))); if (sel.value !== was) keyChanged(); }
 $('#k-provider').onchange = keyChanged;
-$('#k-key').oninput = () => { const key = $('#k-key').value.trim(), p = ag.presets.find(x => x.key_starts.some(s => key.startsWith(s))); if (p) $('#k-provider').value = p.id; keyChanged(); };
+$('#k-key').oninput = () => { const key = $('#k-key').value.trim(), p = ag.presets.find(x => x.key_starts.some(s => key.startsWith(s))); if (p && p.id !== $('#k-provider').value) { $('#k-provider').value = p.id; keyChanged(); } else { keyMenu.reset(); say($('#k-err'), ''); } };
 $('#k-add').onsubmit = async e => { e.preventDefault(); const go = $('#k-go'), note = $('#k-note'), err = $('#k-err'); say(err, ''); go.disabled = true; note.textContent = 'Checking the key…';
   try {
     const r = await api('/accounts/key', { method: 'POST', body: { provider: $('#k-provider').value, key: $('#k-key').value, model: $('#k-model').value } }); note.textContent = '';

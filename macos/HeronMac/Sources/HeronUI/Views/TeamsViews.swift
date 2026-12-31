@@ -188,7 +188,7 @@ struct KeyConnectForm: View {
                 if let page = store.keyPresets.first(where: { $0.id == store.keyProvider }).flatMap({ URL(string: $0.keyPage) }) { Link("Get a key", destination: page) }
             }
             SecureField("API key", text: $store.key).textFieldStyle(.roundedBorder).accessibilityLabel("API key to connect")
-            ModelMenu(selection: $store.keyModel, store: store.keyMenu, question: store.keyQuestion, emptyTitle: "Let Heron pick a good model",
+            ModelMenu(selection: $store.keyModel, store: store.keyMenu, question: store.keyQuestion, emptyTitle: "Let Heron pick a good model", loads: store.keyLoadsModels,
                       hint: "Paste a key to see the models it can use.")
             if let error = store.keyError {
                 Text(error).font(HeronFont.callout).foregroundStyle(theme.danger).fixedSize(horizontal: false, vertical: true)
@@ -326,7 +326,7 @@ struct ModelAccountsSection: View {
             }
             // After the key, which it needs for its list. An address being typed is asked only on request.
             ModelMenu(selection: $store.draftModel, store: store.draftMenu, question: store.draftQuestion,
-                      emptyTitle: store.draftCLI == nil ? nil : "Its default model", loads: !store.draftNeedsURL,
+                      emptyTitle: store.draftCLI == nil ? nil : "Its default model", loads: store.draftLoadsModels,
                       hint: store.draftNeedsURL ? "Enter the address to see its models." : "Enter a key to see the models it can use.")
             if let error = store.accountError { Text(error).font(HeronFont.callout).foregroundStyle(theme.danger) }
             Button("Add account") { Task { await store.addAccount() } }.buttonStyle(HButtonStyle(.primary))
