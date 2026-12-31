@@ -735,7 +735,7 @@ public final class PreviewCoreClient: CoreClientProtocol, @unchecked Sendable {
         switch request {
         case .listRuns: return Data(#"{"runs":[]}"#.utf8)
         case .listEvals: return Data(#"{"evals":[]}"#.utf8)
-        case .sharedTrial, .run, .spans, .steps, .step, .snapshot, .replay, .otlp, .eval, .evalDiff, .runDiff, .evalReplay, .calibrate:
+        case .sharedTrial, .run, .step, .snapshot, .replay, .otlp, .eval, .evalDiff, .runDiff, .evalReplay, .calibrate:
             throw CoreError.failed("The preview keeps no debugger traces.")
         }
     }

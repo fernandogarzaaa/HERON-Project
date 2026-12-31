@@ -199,16 +199,15 @@ final class DebuggerWireTests: XCTestCase {
         XCTAssertEqual(run.spans[0].usage?.promptTokens, 9)
     }
 
-    func testSpanTreeStepsSnapshotAndReplayPayloads() throws {
-        let spans = try DebuggerWire.spans(Data("""
-        {"id":"turn:dbg","otel_trace_id":"t","status":"done","spans":[]}
-        """.utf8))
-        XCTAssertEqual(spans.id, "turn:dbg")
-        XCTAssertEqual(spans.otelTraceId, "t")
+    func testATimeNoClockCanHoldLeavesTheLengthOut() {
+        var run = DebuggerRunSummary(id: "r", sessionId: "s", title: "", status: "done", startedMs: 10, endedMs: 25,
+                                     inputTokens: 0, outputTokens: 0, spanCount: 0, stepCount: 0, otelTraceId: "t")
+        XCTAssertEqual(run.latencyMs, 15)
+        run.startedMs = .min
+        XCTAssertNil(run.latencyMs)
+    }
 
-        let steps = try DebuggerWire.steps(Data(#"{"id":"turn:dbg","steps":[]}"#.utf8))
-        XCTAssertEqual(steps.steps, [])
-
+    func testSnapshotAndReplayPayloads() throws {
         let snapshot = try DebuggerWire.snapshot(Data("""
         {"schema":1,"id":"turn:dbg","session_id":"sess","status":"done","verification":"ok",
          "started_ms":1,"ended_ms":2,"input_tokens":1,"output_tokens":1,"steps":[],"spans":[]}

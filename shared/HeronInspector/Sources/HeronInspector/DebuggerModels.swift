@@ -120,7 +120,8 @@ public struct DebuggerRunSummary: Codable, Equatable, Sendable, Identifiable {
 
     public var latencyMs: Int64? {
         guard let endedMs else { return nil }
-        return endedMs - startedMs
+        let (length, tooLong) = endedMs.subtractingReportingOverflow(startedMs)
+        return tooLong ? nil : length
     }
 }
 
@@ -238,26 +239,6 @@ public struct DebuggerRunTrace: Codable, Equatable, Sendable, Identifiable {
                            spanCount: spanCount, stepCount: stepCount, otelTraceId: otelTraceId,
                            verification: verification)
     }
-}
-
-/// `GET /api/debug/runs/{id}/spans`.
-public struct DebuggerSpanTreePayload: Codable, Equatable, Sendable {
-    public var id: String
-    public var otelTraceId: String
-    public var status: String
-    public var spans: [DebuggerSpan]
-
-    enum CodingKeys: String, CodingKey {
-        case id
-        case otelTraceId = "otel_trace_id"
-        case status, spans
-    }
-}
-
-/// `GET /api/debug/runs/{id}/steps`.
-public struct DebuggerStepListPayload: Codable, Equatable, Sendable {
-    public var id: String
-    public var steps: [DebuggerStep]
 }
 
 /// Replayable snapshot from `GET /api/debug/runs/{id}/snapshot`. No title, otel id, or counts.
@@ -567,8 +548,6 @@ public enum DebuggerBadge {
 public enum DebuggerRequest: Sendable, Equatable {
     case listRuns
     case run(String)
-    case spans(String)
-    case steps(String)
     case step(runId: String, stepId: String)
     case snapshot(String)
     case replay(String)
@@ -590,8 +569,6 @@ public enum DebuggerRequest: Sendable, Equatable {
         switch self {
         case .listRuns: return ("GET", "/debug/runs", [])
         case .run(let id): return ("GET", "/debug/runs/\(segment(id))", [])
-        case .spans(let id): return ("GET", "/debug/runs/\(segment(id))/spans", [])
-        case .steps(let id): return ("GET", "/debug/runs/\(segment(id))/steps", [])
         case .step(let runId, let stepId):
             return ("GET", "/debug/runs/\(segment(runId))/steps/\(segment(stepId))", [])
         case .snapshot(let id): return ("GET", "/debug/runs/\(segment(id))/snapshot", [])
@@ -610,6 +587,7 @@ public enum DebuggerRequest: Sendable, Equatable {
     }
 
     private func segment(_ value: String) -> String {
+        guard value != ".", value != ".." else { return "invalid" }
         let allowed = CharacterSet(charactersIn: "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-._~:")
         return value.addingPercentEncoding(withAllowedCharacters: allowed) ?? ""
     }
@@ -624,14 +602,6 @@ public enum DebuggerWire {
 
     public static func run(_ data: Data) throws -> DebuggerRunTrace {
         try decoder().decode(DebuggerRunTrace.self, from: data)
-    }
-
-    public static func spans(_ data: Data) throws -> DebuggerSpanTreePayload {
-        try decoder().decode(DebuggerSpanTreePayload.self, from: data)
-    }
-
-    public static func steps(_ data: Data) throws -> DebuggerStepListPayload {
-        try decoder().decode(DebuggerStepListPayload.self, from: data)
     }
 
     public static func step(_ data: Data) throws -> DebuggerStep {
