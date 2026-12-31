@@ -304,11 +304,25 @@ async fn schedule_add(args: &Value, ctx: &ToolCtx) -> Result<String> {
     ))
 }
 
+/// Whether a page watch that looks until something happens has seen it.
+fn page_watch_is_over(store: &crate::store::Store, s: &crate::store::Schedule) -> bool {
+    use crate::page_watch::state::{key, State};
+    store.kv_get(&key(s.id)).and_then(|v| serde_json::from_str::<State>(&v).ok()).is_some_and(|state| state.finished && state.trigger == s.cron)
+}
+
 async fn schedule_list(_args: &Value, ctx: &ToolCtx) -> Result<String> {
     let all = ctx.store.list_schedules()?;
     if all.is_empty() {
         return Ok("nothing scheduled".into());
     }
+    let state = |s: &crate::store::Schedule| {
+        let over = if s.cron.is_empty() { s.next_run.is_none() } else { page_watch_is_over(&ctx.store, s) };
+        if !s.enabled && over {
+            return "finished".to_string();
+        }
+        let when = if s.cron.starts_with('@') { crate::schedule::describe_trigger(&s.cron) } else if s.cron.is_empty() { "once".to_string() } else { s.cron.clone() };
+        if s.enabled { when } else { format!("paused, {when}") }
+    };
     Ok(all
         .iter()
         .map(|s| {
@@ -316,7 +330,7 @@ async fn schedule_list(_args: &Value, ctx: &ToolCtx) -> Result<String> {
                 "#{} {} [{}] next: {} — {}",
                 s.id,
                 s.name,
-                if !s.enabled { "finished".to_string() } else if s.cron.starts_with('@') { crate::schedule::describe_trigger(&s.cron) } else if s.cron.is_empty() { "once".to_string() } else { s.cron.clone() },
+                state(s),
                 s.next_run.map(fmt_ts).unwrap_or_else(|| "-".into()),
                 crate::util::preview(&s.prompt, 80)
             )
@@ -1174,6 +1188,29 @@ mod tests {
         let store = Store::in_memory().unwrap();
         let cfg = Config { home: ws.path().join("heron-home"), ..Default::default() };
         ToolCtx { workspace: dunce::canonicalize(ws.path()).unwrap(), memory: Memory::new(store.clone(), None), store, session_id: "s".into(), cfg: Arc::new(cfg), tainted: Default::default(), seen_urls: Default::default(), from_phone: false }
+    }
+
+    #[tokio::test]
+    async fn only_a_job_that_is_over_is_called_finished() {
+        let dir = tempfile::tempdir().unwrap();
+        let ctx = ctx_for(&dir);
+        let store = &ctx.store;
+        let next = crate::util::now_ts() + 3600;
+        let paused = store.add_schedule("standup", "0 9 * * 1", "x", next, "").unwrap();
+        let later = store.add_schedule("call", "", "x", next, "").unwrap();
+        let over = store.add_schedule("done", "", "x", next, "").unwrap();
+        let watch = |name: &str| store.add_trigger(name, "@page https://a.example/x every 30 once until says: open", "x", "").unwrap();
+        let (watched, seen) = (watch("paused watch"), watch("seen watch"));
+        for id in [paused, later, watched] {
+            assert!(store.pause_from_phone(id).unwrap());
+        }
+        store.advance_schedule(over, None).unwrap();
+        let trigger = store.get_schedule(seen).unwrap().cron;
+        assert!(store.save_check_and_disable_if_finished(seen, &crate::page_watch::state::State { trigger, finished: true, ..Default::default() }).unwrap());
+        let list = schedule_list(&json!({}), &ctx).await.unwrap();
+        let line = |id: i64| list.lines().find(|l| l.starts_with(&format!("#{id} "))).unwrap();
+        assert!(line(paused).contains("[paused, 0 9 * * 1]") && line(later).contains("[paused, once]"), "{list}");
+        assert!(line(watched).contains("[paused, ") && line(over).contains("[finished]") && line(seen).contains("[finished]"), "{list}");
     }
 
     #[tokio::test]
