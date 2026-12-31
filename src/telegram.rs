@@ -1085,8 +1085,11 @@ async fn handle_message(app: &Arc<App>, bot: &Bot, shared: &Arc<Shared>, chat: i
     }
     match lower.as_str() {
         "/new" => {
-            let _ = session_for(app, true);
-            bot.answer(chat, "Started a new conversation.", &accepted).await;
+            let said = match session_for(app, true) {
+                Ok(_) => "Started a new conversation.",
+                Err(_) => "I couldn't start a new conversation, so this one goes on. Try /new again.",
+            };
+            bot.answer(chat, said, &accepted).await;
             return;
         }
         "/resume" => {
@@ -1274,7 +1277,9 @@ fn phone_command(app: &App, shared: &Shared, held: usize, lower: &str) -> Option
                 return Some("Mute for how long? For example /mute 2h, /mute 15m, or /mute 1 hour.".to_string());
             };
             let until = crate::util::now_ts() + secs;
-            let _ = app.store.kv_set("telegram_mute_until", &until.to_string());
+            if app.store.kv_set("telegram_mute_until", &until.to_string()).is_err() {
+                return Some("I couldn't mute scheduled notes. Try again.".to_string());
+            }
             Some(format!("Muted for {} minute(s). Scheduled notes wait until then.", secs / 60 + i64::from(secs % 60 != 0)))
         }
         _ => None,
@@ -3159,9 +3164,11 @@ mod tests {
         }
         app.store.execute_batch_for_test(
             "CREATE TRIGGER reject_session BEFORE INSERT ON kv WHEN NEW.k = 'telegram_session'
-             BEGIN SELECT RAISE(ABORT, 'session unavailable'); END;",
+             BEGIN SELECT RAISE(ABORT, 'session unavailable'); END;
+             CREATE TRIGGER reject_mute BEFORE INSERT ON kv WHEN NEW.k = 'telegram_mute_until'
+             BEGIN SELECT RAISE(ABORT, 'mute unavailable'); END;",
         );
-        for (message, expected) in [("/staus", "Did you mean /status?"), ("hello", "I couldn't finish."), ("/pause", "/resume")] {
+        for (message, expected) in [("/new", "couldn't start a new conversation"), ("/mute 2h", "couldn't mute"), ("/staus", "Did you mean /status?"), ("hello", "I couldn't finish."), ("/pause", "/resume")] {
             handle_message(&app, &bot, &shared, 42, message.into(), false, accepted_update(&bot, 42)).await;
             let text = reply();
             assert!(text.contains(expected) && !text.contains("Heron") && !text.contains("Élan"), "{text}");
