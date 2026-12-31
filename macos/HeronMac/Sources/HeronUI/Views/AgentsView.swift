@@ -16,6 +16,18 @@ struct AgentsView: View {
     private var desktop: PermissionMode { model.state?.mode ?? .ask }
 
     var body: some View {
+        ScrollViewReader { scroll in
+            // The form opens above the list, so with many agents it would open out of sight.
+            page.onChange(of: store.editingID) { _, id in
+                guard id != nil else { return }
+                Task { scroll.scrollTo(Self.form, anchor: .top) }
+            }
+        }
+    }
+
+    private static let form = "agent-form"
+
+    private var page: some View {
         ScreenScaffold(loading: store.loadState.isLoading, failure: nil, isEmpty: store.agents.isEmpty,
                        empty: EmptyStateView(title: "Couldn't load your agents", text: store.loadState.failureText ?? "Try loading the list again.",
                                              actionTitle: "Try again") { Task { await store.load() } }) {
@@ -38,7 +50,7 @@ struct AgentsView: View {
                     Text(error).font(HeronFont.callout).foregroundStyle(theme.danger).fixedSize(horizontal: false, vertical: true)
                 }
                 if let note = model.jobs.note { Text(note).foregroundStyle(theme.ink).fixedSize(horizontal: false, vertical: true) }
-                if store.editingID != nil { editor }
+                if store.editingID != nil { editor.id(Self.form) }
                 RowGroup {
                     ForEach(Array(store.agents.enumerated()), id: \.element.id) { index, agent in
                         if index > 0 { RowDivider() }

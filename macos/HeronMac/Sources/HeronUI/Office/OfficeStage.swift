@@ -565,6 +565,23 @@ final class OfficeStage {
         return (lens.eye, lens.ray(Float(point.x / size.width) * 2 - 1, 1 - Float(point.y / size.height) * 2))
     }
 
+    /// Who is under a point of the view. A sculpted body bends with its bones, and SceneKit's own hit test only knows how it
+    /// stood before that, so this measures how close the line passes to where everyone is.
+    func person(at point: CGPoint) -> String? {
+        let (eye, way) = ray(through: point)
+        var best: (id: String, far: Float)?
+        for p in people {
+            let feet = p.body.root.simdWorldPosition, foot = feet + v3(0, 0.3 * Self.size, 0), tall = Self.size
+            // The nearest points of the line and of an upright line through the body.
+            let to = foot - eye, lean = way.y, flat = 1 - lean * lean
+            let up = flat < 0.0001 ? 0 : min(tall, max(0, (simd_dot(to, way) * lean - to.y) / flat))
+            let middle = foot + v3(0, up, 0), far = simd_dot(middle - eye, way)
+            guard far > 0, simd_distance(eye + way * far, middle) < 0.36 * Self.size else { continue }
+            if best == nil || far < best!.far { best = (p.id, far) }
+        }
+        return best?.id
+    }
+
     /// The piece of furniture under a point of the view.
     func piece(at point: CGPoint) -> String? {
         let (eye, way) = ray(through: point), end = eye + way * 80

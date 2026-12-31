@@ -98,6 +98,21 @@ final class OfficeTests: XCTestCase {
         XCTAssertTrue(stage.room.seats.contains(try XCTUnwrap(stage.whereabouts(of: "mango")?.spot)))
     }
 
+    func test_aClickOnSomeoneFindsThemWhereTheyStandNow() async throws {
+        let (_, model) = try await makeModel()
+        await model.office.load()
+        let stage = OfficeStage(night: false, still: false)
+        stage.resize(CGSize(width: 1200, height: 760))
+        stage.update(model.office.now)
+        settle(stage, seconds: 14)
+        for id in ["mango", "ada"] {
+            let at = try XCTUnwrap(stage.tags().first { $0.id == id }?.point)
+            // Just under the name is the head.
+            XCTAssertEqual(stage.person(at: CGPoint(x: at.x, y: at.y + 4)), id)
+        }
+        XCTAssertNil(stage.person(at: CGPoint(x: 1, y: 1)), "nobody stands outside the room")
+    }
+
     func test_whoSpeaksShowsItWhereTheyAreAndWaitingComesFirst() async throws {
         let (_, model) = try await makeModel()
         await model.office.load()

@@ -279,13 +279,7 @@ final class OfficeCanvas: NSView {
         if held != nil { return letGo() }
         guard pressed != nil, !dragged else { return }
         if let hands { return hands.onPick(nil) }
-        let point = picture.convert(event.locationInWindow, from: nil)
-        let hits = picture.hitTest(point, options: [.searchMode: SCNHitTestSearchMode.closest.rawValue])
-        var node = hits.first?.node
-        while let here = node {
-            if let name = here.name, name.hasPrefix("agent:") { return onPick(String(name.dropFirst(6))) }
-            node = here.parent
-        }
+        if let id = stage.person(at: convert(event.locationInWindow, from: nil)) { return onPick(id) }
         if let id = stage.piece(at: convert(event.locationInWindow, from: nil)),
            let piece = stage.room.standing.first(where: { $0.id == id }),
            let action = OfficePropShortcut.action(for: piece.kind) ?? OfficePropShortcut.action(for: id) {
