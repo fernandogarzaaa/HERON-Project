@@ -246,3 +246,11 @@ async fn only_a_desktop_owner_can_preview_expire_and_renew_a_fact() {
     assert_eq!(h.json("GET", "/memories/expired", Value::Null).await, json!([]));
     assert_eq!(h.app.store.get_memory(omit).unwrap().unwrap().content, PRIVATE);
 }
+
+#[test]
+fn a_fact_without_words_can_be_left_out_like_any_other() {
+    let store = Store::in_memory().unwrap();
+    let id = store.insert_memory("profile", ".", "", 0.9, "user", None, true, "").unwrap();
+    let facts = [store.get_memory(id).unwrap().unwrap()];
+    assert!(crate::server::answer_context::omit(&facts, id, QUESTION).is_ok());
+}

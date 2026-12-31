@@ -98,10 +98,10 @@ fn inspect(st: &ServerState, id: &str, messages: &[Message], first: Option<usize
     Ok(Json(json!({"supplied": snippets, "ticket": ticket})))
 }
 
-fn omit(facts: &[MemoryItem], selected: i64, question: &str) -> std::result::Result<Vec<Supplied>, ApiError> {
+pub(super) fn omit(facts: &[MemoryItem], selected: i64, question: &str) -> std::result::Result<Vec<Supplied>, ApiError> {
     let fact = facts.iter().find(|m| m.id == selected).ok_or_else(stale)?;
     let omit_text = fact.content.trim().trim_end_matches('.').to_lowercase();
-    let contains = |text: &str| text.to_lowercase().contains(&omit_text)
+    let contains = |text: &str| (!omit_text.is_empty() && text.to_lowercase().contains(&omit_text))
         || text.split('#').skip(1).any(|part| part.split(|c: char| !c.is_ascii_digit()).next()
             .and_then(|digits| digits.parse::<i64>().ok()) == Some(selected));
     if contains(question) {
