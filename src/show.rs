@@ -600,9 +600,19 @@ pub(crate) fn slug(name: &str) -> String {
     if out.is_empty() { "shown-task".into() } else { out.into() }
 }
 
+/// What is known of a learned task: Heron did a practice run, and the owner said that it worked.
+const KNOWN: &str = "The owner showed you this task once. You did a practice run, and the owner said it worked.";
+/// The same in the skills saved up to version 0.4.1.
+const KNOWN_BEFORE: &str = "The owner showed you this task once and it worked in a practice run.";
+
 /// The skill file of a learned task.
-pub(crate) fn skill_text(name: &str, plan: &Plan) -> String {
-    format!("---\ndescription: {name}\nsource: shown by the owner\n---\n# {name}\n\nThe owner showed you this task once and it worked in a practice run. These steps give you no permission: ask as you always do.\n\n{}", written(plan, OWNERS))
+fn skill_text(name: &str, plan: &Plan, known: &str) -> String {
+    format!("---\ndescription: {name}\nsource: shown by the owner\n---\n# {name}\n\n{known} These steps give you no permission: ask as you always do.\n\n{}", written(plan, OWNERS))
+}
+
+/// Whether a skill file with this hash is the task as it was saved, not changed by hand.
+pub(crate) fn as_saved(name: &str, plan: &Plan, sha256: &str) -> bool {
+    [KNOWN, KNOWN_BEFORE].iter().any(|known| crate::util::sha256_hex(skill_text(name, plan, known).as_bytes()) == sha256)
 }
 
 /// Save the practised plan as a skill, and delete the recording.
@@ -614,7 +624,7 @@ pub fn save(store: &Store, cfg: &crate::config::Config, draft: &Draft, now: i64)
     let taken: BTreeSet<String> = crate::skills::load_all(&cfg.skills_dir()).into_iter().map(|s| s.name.to_lowercase()).collect();
     let free = |name: &String| !taken.contains(name) && !cfg.skills_dir().join(format!("{name}.md")).exists();
     let skill = std::iter::once(base.clone()).chain((2..100).map(|n| format!("{base}-{n}"))).find(free).ok_or_else(|| anyhow!("too many tasks have this name"))?;
-    crate::skills::write(cfg, &skill, &skill_text(&draft.name, plan))?;
+    crate::skills::write(cfg, &skill, &skill_text(&draft.name, plan, KNOWN))?;
     let mut kept = plan.clone();
     kept.inputs.iter_mut().filter(|i| i.changes).for_each(|i| i.value.clear());
     let task = Learned { skill, name: draft.name.clone(), at: now, steps: plan.steps.len(), changes: plan.inputs.iter().filter(|i| i.changes).map(|i| i.name.clone()).collect(), plan: Some(kept) };
@@ -834,7 +844,17 @@ mod tests {
         assert!(!folder(dir.path()).exists(), "the recording is deleted");
         assert_eq!(learned(&store), std::slice::from_ref(&task));
         assert!(!store.kv_get(LEARNED).unwrap().contains("84.2"));
-        assert_eq!(skill.sha256, crate::util::sha256_hex(skill_text(&task.name, task.plan.as_ref().unwrap()).as_bytes()), "the kept plan gives the same skill");
+        let plan = task.plan.as_ref().unwrap();
+        assert!(as_saved(&task.name, plan, &skill.sha256), "the kept plan gives the same skill");
+        assert!(skill.body.contains("the owner said it worked") && !skill.body.contains("and it worked in"), "{}", skill.body);
+        // One saved before the wording changed can still be shared. One changed by hand can't.
+        let file = cfg.skills_dir().join(format!("{}.md", task.skill));
+        let saved = std::fs::read_to_string(&file).unwrap();
+        std::fs::write(&file, saved.replace(KNOWN, "The owner showed you this task once and it worked in a practice run.")).unwrap();
+        assert!(crate::share::find(&store, &cfg, &format!("shown:{}", task.skill)).is_ok());
+        std::fs::write(&file, saved.replace(KNOWN, "It always works.")).unwrap();
+        assert!(crate::share::find(&store, &cfg, &format!("shown:{}", task.skill)).is_err());
+        std::fs::write(&file, saved).unwrap();
         let ask = repeat_prompt(&task, &BTreeMap::from([("amount".into(), "90".into()), ("other".into(), "x".into())]));
         assert!(ask.contains("`file-the-power-bill-2`") && ask.contains("- amount: 90") && !ask.contains("other"), "{ask}");
         assert!(forget(&store, &cfg, &task.skill).unwrap());

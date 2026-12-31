@@ -691,7 +691,7 @@ pub fn find(store: &Store, cfg: &crate::config::Config, key: &str) -> Result<Fou
         "shown" => {
             let task = show::learned(store).into_iter().find(|t| t.skill == id).ok_or_else(gone)?;
             let skill = crate::skills::find(&cfg.skills_dir(), id).ok_or_else(gone)?;
-            let plan = task.plan.filter(|p| crate::util::sha256_hex(show::skill_text(&task.name, p).as_bytes()) == skill.sha256).ok_or_else(|| anyhow!("this task's file was changed by hand, so it can't be shared from here"))?;
+            let plan = task.plan.filter(|p| show::as_saved(&task.name, p, &skill.sha256)).ok_or_else(|| anyhow!("this task's file was changed by hand, so it can't be shared from here"))?;
             Ok(Found { job: Job { name: task.name, about: String::new(), steps: plan.steps, inputs: plan.inputs, rules: plan.rules }, borrowed: false, bot: None, skill: Some(task.skill) })
         }
         _ => Err(gone()),
