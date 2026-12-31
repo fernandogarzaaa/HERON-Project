@@ -19,6 +19,7 @@
 - Skill scores count a skill only when it was found and read, and a check only for the skills of its own run.
 - Replies through a CLI keep repeated words, and part of a reply that ended in an error is no longer shown as the answer.
 - A reply that arrives damaged is reported instead of shown with words missing, and a cut-off action is never run.
+- In long chats Heron keeps what you asked for earlier, and no longer counts a failed write as a changed file. It can also read very long lines to the end.
 - Mac and iPhone check the selected AI session again before continuing. A failed refresh removes stale import choices. Changed session files can be picked up even when their size and modification time stay the same on Mac.
 
 - On Mac, you can opt into wider local search across accessible files, synced mail and calendars, saved chat summaries and allowed AI sessions. Review coverage and connected app lookups in Connections. You can stop the scan or remove its index at any time.
