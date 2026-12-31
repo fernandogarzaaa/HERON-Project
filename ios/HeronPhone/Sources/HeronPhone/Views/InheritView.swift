@@ -77,6 +77,13 @@ private struct ComputerSessions: View {
             } message: {
                 Text(PhoneInheritStore.consent.joined(separator: " "))
             }
+            .confirmationDialog("Continue \(store.importAsk?.count ?? 0) sessions?", isPresented: Binding(get: { store.importAsk != nil }, set: { if !$0 { store.importAsk = nil } }),
+                                titleVisibility: .visible, presenting: store.importAsk) { ask in
+                Button("Continue \(ask.count) sessions") { Task { await store.importSessions(from: ask.source) } }.disabled(!ready)
+                Button("Cancel", role: .cancel) {}
+            } message: { _ in
+                Text("Each one starts now with your AI provider, finished ones too, and counts toward your usage.")
+            }
         }
         .modifier(Around(model: model))
         .task { await store.discover() }
@@ -101,7 +108,7 @@ private struct ComputerSessions: View {
                         }
                         if source.readable {
                             Button(store.importing == source.id ? "Importing…" : "Import") {
-                                Task { await store.importSessions(from: source.id) }
+                                Task { await store.startImport(from: source.id) }
                             }
                             .disabled(!ready || store.busy || !source.sessions.contains(where: \.canContinue))
                         }
@@ -109,7 +116,7 @@ private struct ComputerSessions: View {
                     .padding(.vertical, 4)
                 }
                 Button(store.importing == "*" ? "Importing…" : "Import every source") {
-                    Task { await store.importSessions() }
+                    Task { await store.startImport() }
                 }
                 .disabled(!ready || store.busy || store.importable(from: nil).isEmpty)
             }

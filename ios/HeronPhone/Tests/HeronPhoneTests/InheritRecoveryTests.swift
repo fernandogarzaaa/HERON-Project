@@ -29,6 +29,19 @@ final class InheritRecoveryTests: XCTestCase {
         XCTAssertTrue(link.started.isEmpty)
     }
 
+    func testSeveralSessionsAreImportedOnlyAfterTheOwnerSaidYes() async throws {
+        let store = PhoneInheritStore(model: paired())
+        await store.load()
+        await store.setShowsFinished(true)
+        await store.startImport()
+        XCTAssertEqual(store.importAsk, .init(source: nil, count: 2))
+        XCTAssertTrue(link.started.isEmpty)
+        store.importAsk = nil
+        await store.startImport(from: "home")
+        XCTAssertNil(store.importAsk, "one session needs no second question")
+        XCTAssertEqual(link.started, ["home:1"])
+    }
+
     func testAskFirstDoesNotEnableDiscoveryBeforeConsent() async {
         link.list.enabled = false
         let store = PhoneInheritStore(model: paired())
