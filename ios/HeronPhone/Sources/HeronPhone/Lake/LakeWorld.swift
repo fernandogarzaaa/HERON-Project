@@ -624,6 +624,14 @@ final class LakeWorld {
         return project(feet(mate) + SIMD3(0, up, 0))
     }
 
+    /// How far above its feet a name sits: just over the character's own highest point. A frog is shorter than a fox,
+    /// and a name at one height for all hung a head above the short ones.
+    func crown(_ id: String) -> Float {
+        if id == "heron" { return heron.height.map { $0 * Self.heronSize + Self.headroom } ?? 1.98 }
+        return mates.first { $0.bot.id == id }?.body.height.map { $0 * Self.botSize + Self.headroom } ?? 1.55
+    }
+    private static let headroom: Float = 0.1
+
     /// Who is under a finger, or which boat.
     func who(at point: CGPoint) -> String? {
         for name in afloat {

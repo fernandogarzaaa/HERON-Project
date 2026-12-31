@@ -58,6 +58,8 @@ public final class AvatarCharacter {
     public var eye: Float?
 
     private(set) var model: CharacterModel?
+    /// How high its highest point is above its feet, before whoever places it scales it. nil until a look is built.
+    public var height: Float? { model.map { $0.top * $0.stretch.y * Self.tall } }
     private let light: Bool, film: Bool
     private let inner = SCNNode()
     private var bones: [SCNNode] = []
