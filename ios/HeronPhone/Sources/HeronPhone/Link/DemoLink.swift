@@ -363,7 +363,7 @@ public actor DemoLink: HeronLink {
         asks.removeAll { $0.id == need.id }
         let id = need.sessionId
         guard allow else { return say(id, "All right, I left it alone.") }
-        Task { await work(id, ["Shrinking the pictures", "Checking the pages"], "The pictures are smaller now. The website loads 6 MB less.") }
+        Task { await work(id, runs[id], ["Shrinking the pictures", "Checking the pages"], "The pictures are smaller now. The website loads 6 MB less.") }
     }
 
     public func send(_ message: Outgoing) -> String {
@@ -376,6 +376,8 @@ public actor DemoLink: HeronLink {
         if !chats.contains(where: { $0.id == id }) { chats.insert(Transcript(id: id, title: message.text, messages: [], busy: true, team: false), at: 0) }
         change(id) { $0.messages.append(.init(role: "user", content: text)); $0.busy = true }
         working[id] = (agent ?? "heron", "Getting ready")
+        let run = UUID()
+        runs[id] = run
         if let ask = Self.ask(text) {
             Task { look(id, ask) }
             return id
@@ -384,9 +386,10 @@ public actor DemoLink: HeronLink {
         Task {
             if let wish {
                 try? await Task.sleep(for: .seconds(2))
+                guard runs[id] == run else { return }
                 draw(String(wish), in: id)
             }
-            await work(id, ["Reading your notes", "Writing it down"], "This is the demo, so I made this page up. With your own computer paired, I would really do it, and bring you what I made.")
+            await work(id, run, ["Reading your notes", "Writing it down"], "This is the demo, so I made this page up. With your own computer paired, I would really do it, and bring you what I made.")
         }
         return id
     }
@@ -410,6 +413,8 @@ public actor DemoLink: HeronLink {
     }
 
     private var looking: [String: String] = [:]
+    /// The message each conversation works on. One that was stopped, or has a newer message, does nothing more.
+    private var runs: [String: UUID] = [:]
 
     private func look(_ id: String, _ ask: PhoneAsk) {
         tell(HeronEvent("session", session: id))
@@ -425,16 +430,16 @@ public actor DemoLink: HeronLink {
     }
 
     /// Goes through the steps, then says the answer and counts the job.
-    private func work(_ id: String, _ steps: [String], _ answer: String) async {
+    private func work(_ id: String, _ run: UUID?, _ steps: [String], _ answer: String) async {
         tell(HeronEvent("session", session: id))
         for step in steps {
-            guard let who = working[id]?.0 else { return }
+            guard runs[id] == run, let who = working[id]?.0 else { return }
             working[id] = (who, step)
             tell(HeronEvent("tool_start", session: id, summary: step))
             try? await Task.sleep(for: .seconds(2.4))
             tell(HeronEvent("tool_end", session: id))
         }
-        guard let who = working[id]?.0 else { return }
+        guard runs[id] == run, let who = working[id]?.0 else { return }
         done.total += 1
         done.byAgent[who, default: 0] += 1
         done.latest.insert(.init(sessionId: id, title: chats.first { $0.id == id }?.title ?? "", agent: who, at: Date.now.timeIntervalSince1970), at: 0)
@@ -516,6 +521,7 @@ public actor DemoLink: HeronLink {
             return rest(session, .stopped)
         }
         working[session] = nil
+        runs[session] = UUID()
         change(session) { $0.busy = false }
         tell(HeronEvent("run_end", session: session))
     }

@@ -356,6 +356,18 @@ final class PagesTests: XCTestCase {
         XCTAssertEqual(model.pages.floating.first?.title, "Garden jobs")
     }
 
+    func testAPageThatWasStoppedInTheDemoIsNotMade() async throws {
+        let demo: any HeronLink = DemoLink()
+        let before = try await demo.pages().count
+        let session = try await demo.send(Outgoing(PageWish.make("Garden jobs")))
+        try await demo.stop(session)
+        // A new message is no leave for the old one to go on.
+        _ = try await demo.send(Outgoing("Something else", session: session))
+        try await Task.sleep(for: .seconds(2.5))
+        let after = try await demo.pages().count
+        XCTAssertEqual(after, before)
+    }
+
     // MARK: What goes over the line
 
     func testAPageReadsWhatTheComputerSends() throws {
