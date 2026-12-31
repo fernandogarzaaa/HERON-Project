@@ -326,19 +326,24 @@ def main(argv: list[str] | None = None) -> int:
     selected = [task for task in tasks if not wanted or task["id"] in wanted]
     client = OpenAIClient(args.base_url, args.model, args.api_key, args.timeout)
     rows = [run_task(task, client, tools, args.rounds) for task in selected]
+    unanswered = [row["error"] for row in rows if row["error"]]
+    measured = len(unanswered) < len(rows)
     payload = {
-        "measured": True,
+        "measured": measured,
         "model": args.model,
         "base_url": args.base_url,
         "passed": sum(1 for row in rows if row["pass"]),
         "total": len(rows),
+        "unanswered": len(unanswered),
         "runs": rows,
     }
+    if not measured:
+        payload["reason"] = f"No task was answered: {unanswered[0]}"
     text = json.dumps(payload, indent=2)
     if args.out:
         Path(args.out).write_text(text + "\n", encoding="utf-8")
     print(text)
-    return 0
+    return 0 if measured else 1
 
 
 if __name__ == "__main__":

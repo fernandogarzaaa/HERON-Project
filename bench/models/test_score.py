@@ -130,6 +130,22 @@ class MissingEndpointTest(unittest.TestCase):
                 self.assertFalse(payload["measured"])
                 self.assertTrue(payload["reason"])
 
+    def test_a_run_nobody_answered_is_not_a_measurement(self) -> None:
+        def run(answers: list) -> tuple[int, dict]:
+            argv = ["--base-url", "http://fixture.test/v1", "--model", "m", "--tasks", "t03,t05"]
+            out = io.StringIO()
+            with mock.patch.object(harness.OpenAIClient, "complete", side_effect=answers), contextlib.redirect_stdout(out):
+                code = harness.main(argv)
+            return code, json.loads(out.getvalue())
+
+        down = RuntimeError("HTTP 503: down")
+        code, payload = run([down, down])
+        self.assertEqual((code, payload["measured"]), (1, False))
+        self.assertIn("HTTP 503", payload["reason"])
+
+        code, payload = run([down, {"content": "Done.", "tool_calls": []}])
+        self.assertEqual((code, payload["measured"], payload["total"], payload["unanswered"]), (0, True, 2, 1))
+
 
 if __name__ == "__main__":
     unittest.main()
