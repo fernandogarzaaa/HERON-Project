@@ -137,7 +137,11 @@ enum Cmd {
         id: i64,
     },
     /// Show results delivered by scheduled jobs
-    Inbox,
+    Inbox {
+        /// Show the messages before this one. The command prints the number when there are older ones.
+        #[arg(long, value_name = "ID")]
+        before: Option<i64>,
+    },
     /// Heron runs this itself: one document on stdin, its text on stdout
     #[command(name = "read-document", hide = true)]
     ReadDocument { kind: String },
@@ -891,14 +895,17 @@ async fn turn(app: &App, agent: &Agent, session: &mut Session, input: &str) -> R
 }
 
 fn print_inbox(app: &App) -> Result<()> {
-    let unread = app.store.inbox(true, 20)?;
+    let (unread, older) = app.store.inbox_page(true, None, 20)?;
     if !unread.is_empty() {
         let st = style();
         println!("{}", st.bold(&format!("{} new result(s) from scheduled jobs:", unread.len())));
         for m in unread.iter().rev() {
             println!("{} {}\n{}\n", st.blue(&format!("[{}]", fmt_ts(m.ts))), st.bold(&m.title), m.body);
         }
-        app.store.mark_inbox_read()?;
+        if let Some(last) = unread.last().filter(|_| older > 0) {
+            println!("{}", st.dim(&format!("{older} older one(s) are still unread. See them with `heron inbox --before {}`.", last.id)));
+        }
+        app.store.mark_inbox_shown(&unread)?;
     }
     Ok(())
 }
@@ -2011,15 +2018,18 @@ async fn real_main() -> Result<()> {
             print!("{}", heron::dry_run::schedule(&app, &job)?.text());
             Ok(())
         }
-        Cmd::Inbox => {
-            let all = app.store.inbox(false, 20)?;
+        Cmd::Inbox { before } => {
+            let (all, older) = app.store.inbox_page(false, before, 20)?;
             if all.is_empty() {
-                println!("inbox is empty");
+                println!("{}", if before.is_some() { "nothing older" } else { "inbox is empty" });
             }
             for m in all.iter().rev() {
                 println!("[{}] {}\n{}\n", fmt_ts(m.ts), m.title, m.body);
             }
-            app.store.mark_inbox_read()?;
+            if let Some(last) = all.last().filter(|_| older > 0) {
+                println!("{older} older message(s). See them with `heron inbox --before {}`.", last.id);
+            }
+            app.store.mark_inbox_shown(&all)?;
             Ok(())
         }
         Cmd::Usage => {

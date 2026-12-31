@@ -67,8 +67,48 @@ impl Store {
     }
 
 
+    /// The newest messages before `before`, newest first, and how many are older than those.
+    pub fn inbox_page(&self, unread_only: bool, before: Option<i64>, limit: usize) -> Result<(Vec<InboxItem>, usize)> {
+        let db = self.read();
+        let mut st = db.prepare("SELECT id, ts, title, body, read FROM inbox WHERE (?1=0 OR read=0) AND (?2 IS NULL OR id<?2) ORDER BY id DESC LIMIT ?3")?;
+        let page: Vec<InboxItem> = st
+            .query_map(params![unread_only as i64, before, limit as i64], |r| Ok(InboxItem { id: r.get(0)?, ts: r.get(1)?, title: r.get(2)?, body: r.get(3)?, read: r.get::<_, i64>(4)? != 0 }))?
+            .collect::<rusqlite::Result<_>>()?;
+        let Some(last) = page.last() else { return Ok((page, 0)) };
+        let older: i64 = db.query_row("SELECT count(*) FROM inbox WHERE (?1=0 OR read=0) AND id<?2", params![unread_only as i64, last.id], |r| r.get(0))?;
+        Ok((page, older as usize))
+    }
+
+
+    /// Mark as read what was shown, and nothing else: one that came meanwhile is still new.
+    pub fn mark_inbox_shown(&self, shown: &[InboxItem]) -> Result<()> {
+        let ids: Vec<i64> = shown.iter().map(|m| m.id).collect();
+        self.db().execute("UPDATE inbox SET read=1 WHERE read=0 AND id IN (SELECT value FROM json_each(?))", [serde_json::to_string(&ids)?])?;
+        Ok(())
+    }
+
+
     pub fn mark_inbox_read(&self) -> Result<()> {
         self.db().execute("UPDATE inbox SET read=1 WHERE read=0", [])?;
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_the_messages_that_were_shown_are_marked_as_read() {
+        let store = Store::in_memory().unwrap();
+        (1..=21).for_each(|n| store.add_inbox(&format!("Reminder {n}"), "").unwrap());
+        let (page, older) = store.inbox_page(true, None, 20).unwrap();
+        assert_eq!((page.len(), page[0].title.as_str(), older), (20, "Reminder 21", 1));
+        store.add_inbox("Came meanwhile", "").unwrap();
+        store.mark_inbox_shown(&page).unwrap();
+        let unread: Vec<String> = store.inbox(true, 50).unwrap().into_iter().map(|m| m.title).collect();
+        assert_eq!(unread, ["Came meanwhile", "Reminder 1"]);
+        let (rest, older) = store.inbox_page(false, page.last().map(|m| m.id), 20).unwrap();
+        assert_eq!((rest.len(), rest[0].title.as_str(), older), (1, "Reminder 1", 0));
     }
 }
