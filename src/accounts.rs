@@ -637,13 +637,12 @@ pub fn available(store: &Store) -> Result<Vec<Account>> {
 /// other error. The providers word it differently, so an unreadable time counts as an hour, and a
 /// plain "too many requests" as ten minutes.
 pub fn limit_from_error(text: &str, now: chrono::DateTime<chrono::Local>) -> Option<i64> {
-    use chrono::{Datelike, TimeZone};
     static RE: std::sync::OnceLock<[regex::Regex; 3]> = std::sync::OnceLock::new();
     let [epoch, wait, clock] = RE.get_or_init(|| {
         [
             r"limit reached\|(\d{10})\b",
             r"(?:try again|resets?|available again|retry) (?:again )?in (?:about )?((?:\d+ ?(?:days?|d|hours?|hrs?|h|minutes?|mins?|m|seconds?|secs?|s)\b[ ,]*(?:and )?)+)",
-            r"(?:resets?|try again)(?: at)? (\d{1,2})(?::(\d{2}))? ?(am|pm)\b",
+            r"(?:resets?|try again)(?: at)? (\d{1,2})(?::(\d{2}))? ?(am|pm)\b(?: \(([a-z0-9_+/-]+)\))?",
         ]
         .map(|p| regex::Regex::new(p).expect("a fixed pattern"))
     });
@@ -670,10 +669,25 @@ pub fn limit_from_error(text: &str, now: chrono::DateTime<chrono::Local>) -> Opt
     if let Some(c) = clock.captures(&lower) {
         let hour = c[1].parse::<u32>().ok().filter(|h| (1..=12).contains(h))? % 12 + if &c[3] == "pm" { 12 } else { 0 };
         let minute = c.get(2).and_then(|m| m.as_str().parse().ok()).unwrap_or(0);
-        let at = chrono::Local.with_ymd_and_hms(now.year(), now.month(), now.day(), hour, minute, 0).earliest()?.timestamp();
-        return Some(if at > ts { at } else { at + 86_400 });
+        // The next time a clock there shows it. A name that is not known counts as the time here.
+        let zone = c.get(4).and_then(|z| chrono_tz::TZ_VARIANTS.iter().find(|t| t.name().eq_ignore_ascii_case(z.as_str())));
+        return match zone {
+            Some(zone) => next_at(*zone, ts, hour, minute),
+            None => next_at(chrono::Local, ts, hour, minute),
+        };
     }
     Some(ts + if used_up { 3_600 } else { 600 })
+}
+
+/// The first moment after `ts` at which a clock in `zone` shows this time.
+fn next_at<Z: chrono::TimeZone>(zone: Z, ts: i64, hour: u32, minute: u32) -> Option<i64> {
+    let today = zone.timestamp_opt(ts, 0).single()?.date_naive();
+    (0..3).filter_map(|day| {
+        let at = (today + chrono::Days::new(day)).and_hms_opt(hour, minute, 0)?;
+        // An hour that the clock skips has no moment of its own.
+        let at = zone.from_local_datetime(&at).earliest().or_else(|| zone.from_local_datetime(&(at + chrono::Duration::hours(1))).earliest())?;
+        Some(at.timestamp())
+    }).find(|at| *at > ts)
 }
 
 /// Tests put a scripted model behind an account id. Ids are random, so tests cannot collide.
@@ -843,7 +857,7 @@ mod tests {
         let ts = now.timestamp();
         let after = |text: &str| limit_from_error(text, now).map(|t| t - ts);
         assert_eq!(limit_from_error(&format!("Claude AI usage limit reached|{}", ts + 5000), now), Some(ts + 5000));
-        assert_eq!(after("You've hit your limit \u{b7} resets 3:30pm (Asia/Manila)"), Some(5400));
+        assert_eq!(after("You've hit your limit \u{b7} resets 3:30pm"), Some(5400));
         assert_eq!(after("You've hit your limit \u{b7} resets 1pm"), Some(23 * 3600), "already past today");
         assert_eq!(after("You've hit your usage limit. Try again in 3 hours 12 minutes."), Some(3 * 3600 + 720));
         assert_eq!(after("usage limit; try again in 2 days 1 hour"), Some(49 * 3600));
@@ -851,6 +865,22 @@ mod tests {
         assert_eq!(after("429 Too Many Requests from https://api.openai.com/v1"), Some(600));
         for other in ["401 Unauthorized", "network error", "the model's reply was cut off before it finished"] {
             assert_eq!(after(other), None, "{other}");
+        }
+    }
+
+    #[test]
+    fn a_reset_named_in_another_time_zone_is_that_instant() {
+        use chrono::TimeZone;
+        let at = |s: &str| chrono::DateTime::parse_from_rfc3339(s).unwrap();
+        for (now, said, reset) in [
+            ("2026-12-22T06:00:00Z", "resets 3:30pm (Asia/Manila)", "2026-12-22T07:30:00Z"),
+            ("2026-12-22T09:00:00Z", "resets 3:30pm (Asia/Manila)", "2026-12-23T07:30:00Z"),
+            ("2026-12-22T23:00:00Z", "resets 8am (Asia/Manila)", "2026-12-23T00:00:00Z"),
+            // The clock goes back that night: the next 1pm is 25 hours later.
+            ("2026-10-31T17:30:00Z", "resets 1pm (America/New_York)", "2026-11-01T18:00:00Z"),
+        ] {
+            let now = chrono::Local.timestamp_opt(at(now).timestamp(), 0).unwrap();
+            assert_eq!(limit_from_error(&format!("You've hit your limit \u{b7} {said}"), now), Some(at(reset).timestamp()), "{said} at {now}");
         }
     }
 
