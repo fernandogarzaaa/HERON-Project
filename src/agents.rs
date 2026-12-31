@@ -2,6 +2,7 @@
 //! rules that can only be "never" or "ask". An agent's rule cannot allow something.
 //! The default agent, `heron`, is not stored here and cannot be removed.
 
+use std::collections::HashSet;
 use crate::harness::Harness;
 use crate::permissions::{Mode, Narrowing};
 use crate::store::Store;
@@ -561,12 +562,20 @@ fn with_roster_settings<T>(store: &Store, write: impl FnOnce(&str, bool) -> Resu
 }
 
 fn write_roster<T>(store: &Store, edit: impl FnOnce(&mut Vec<NamedAgent>) -> Result<T>) -> Result<T> {
+    write_roster_and(store, None, edit)
+}
+
+/// `also` is one more entry that is kept together with the roster, or not at all.
+fn write_roster_and<T>(store: &Store, also: Option<(&str, String)>, edit: impl FnOnce(&mut Vec<NamedAgent>) -> Result<T>) -> Result<T> {
     use rusqlite::OptionalExtension;
     store.with_conn(|db| {
         let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
         let mut agents = read_roster(tx.query_row("SELECT v FROM kv WHERE k=?", [KEY], |row| row.get(0)).optional()?)?;
         let saved = edit(&mut agents)?;
         tx.execute("INSERT INTO kv(k,v) VALUES (?,?) ON CONFLICT(k) DO UPDATE SET v=excluded.v", [KEY, &serde_json::to_string(&agents)?])?;
+        if let Some((key, value)) = also {
+            Store::kv_set_in(&tx, key, &value)?;
+        }
         tx.commit()?;
         Ok(saved)
     })
@@ -601,6 +610,38 @@ pub fn id_from_name(name: &str) -> String {
     id.trim_matches('-').chars().take(40).collect()
 }
 
+/// Ids of agents that were removed. Their conversations and jobs still name them.
+const RETIRED: &str = "retired_agents";
+
+/// Every id that something here refers to, also when its agent is gone.
+pub(crate) fn used_ids(store: &Store) -> Result<HashSet<String>> {
+    let mut used: HashSet<String> = store.kv_read(RETIRED)?.and_then(|v| serde_json::from_str(&v).ok()).unwrap_or_default();
+    used.extend(store.kv_with_prefix("session_agent:")?.into_iter().map(|(_, id)| id));
+    used.extend(crate::share::added(store)?.into_iter().filter_map(|j| j.bot));
+    Ok(used)
+}
+
+/// `id`, or another one for this name when that is in use or was. The same name twice is refused.
+pub(crate) fn free_id(id: &str, name: &str, others: &[NamedAgent], used: &HashSet<String>) -> Result<String> {
+    let here = |id: &str| others.iter().any(|a| a.id == id);
+    if !id.is_empty() && !here(id) && !used.contains(id) {
+        return Ok(id.to_string());
+    }
+    // A name in another script has no id of its own, and "Zoë" would share "zo" with "Zo".
+    let name = name.to_lowercase();
+    for n in 1.. {
+        let seed = if n == 1 { name.clone() } else { format!("{name}#{n}") };
+        let id = format!("agent-{}", &crate::util::sha256_hex(seed.as_bytes())[..12]);
+        if here(&id) {
+            break;
+        }
+        if !used.contains(&id) {
+            return Ok(id);
+        }
+    }
+    bail!("name_taken")
+}
+
 /// Save a new agent. The id comes from the name. A name already used is refused.
 pub fn create(store: &Store, name: &str, instructions: &str, mode_ceiling: &str, call_names: Vec<String>) -> Result<NamedAgent> {
     create_with(store, name, instructions, mode_ceiling, call_names, |_, _| Ok(()))
@@ -612,18 +653,13 @@ pub(crate) fn create_with(
     configure: impl FnOnce(&mut NamedAgent, usize) -> Result<()>,
 ) -> Result<NamedAgent> {
     let name = name.trim();
-    let mut id = id_from_name(name);
+    let id = id_from_name(name);
     if name.is_empty() || id == "heron" {
         bail!("bad_agent name");
     }
+    let used = used_ids(store)?;
     edit_roster(store, |others, main| {
-        // A name in another script has no id of its own, and "Zoë" would share "zo" with "Zo".
-        if id.is_empty() || others.iter().any(|a| a.id == id) {
-            id = format!("agent-{}", &crate::util::sha256_hex(name.to_lowercase().as_bytes())[..12]);
-        }
-        if others.iter().any(|a| a.id == id) {
-            bail!("name_taken");
-        }
+        let id = free_id(&id, name, others, &used)?;
         let voice = crate::voices::cast(0, &others.iter().map(|a| a.voice.clone()).collect::<Vec<_>>());
         let mut agent = NamedAgent {
             id, name: name.into(), call_names, instructions: instructions.into(), mode_ceiling: mode_ceiling.into(),
@@ -855,7 +891,12 @@ pub fn clone_users(store: &Store) -> Vec<String> {
 
 /// Insert or replace one agent. A second agent with the same name is refused.
 pub fn save(store: &Store, agent: &NamedAgent) -> Result<()> {
-    edit_roster(store, |agents, main| {
+    save_with(store, agent, None)
+}
+
+/// [`save`], with one more entry that is kept only when the agent is.
+pub(crate) fn save_with(store: &Store, agent: &NamedAgent, also: Option<(&str, String)>) -> Result<()> {
+    with_roster_settings(store, |main, _| write_roster_and(store, also, |agents| {
         check_names(agent, agents, main)?;
         if let Some(existing) = agents.iter_mut().find(|a| a.id == agent.id) {
             *existing = agent.clone();
@@ -863,13 +904,21 @@ pub fn save(store: &Store, agent: &NamedAgent) -> Result<()> {
             agents.push(agent.clone());
         }
         Ok(())
-    })
+    }))
 }
 
 /// Remove one agent. False when it was not saved. The default agent cannot be removed.
 pub fn remove(store: &Store, id: &str) -> Result<bool> {
     if id == "heron" {
         bail!("heron is the default agent");
+    }
+    if list(store)?.iter().any(|a| a.id == id) {
+        // Kept first: an id that is still there and also on this list does no harm.
+        store.kv_update(RETIRED, |old| {
+            let mut all: HashSet<String> = old.and_then(|v| serde_json::from_str(&v).ok()).unwrap_or_default();
+            all.insert(id.to_string());
+            serde_json::to_string(&all).unwrap_or_default()
+        })?;
     }
     let removed = edit_roster(store, |agents, _| {
         let before = agents.len();
@@ -1267,6 +1316,26 @@ mod tests {
         for bad in ["-rf", "has space", "bad\nname", "", &"x".repeat(81)] {
             agent.model = Some(bad.into());
             assert!(validate(&agent).is_err(), "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn a_new_agent_does_not_take_over_a_removed_ones_conversations() {
+        let store = Store::in_memory().unwrap();
+        let chat = store.create_session("Notes", "user").unwrap();
+        let mut ids = vec![];
+        for _ in 0..4 {
+            let made = create(&store, "Mango", "", "ask", vec!["Mango".into()]).unwrap();
+            assert!(!ids.contains(&made.id), "{} was used before: {ids:?}", made.id);
+            assert_eq!(bound_agent(&store, &chat).unwrap(), None);
+            if ids.is_empty() {
+                store.kv_set(&format!("session_agent:{chat}"), &made.id).unwrap();
+                remove(&store, &made.id).unwrap();
+                assert_eq!(bound_agent(&store, &chat).unwrap(), None);
+            } else {
+                remove(&store, &made.id).unwrap();
+            }
+            ids.push(made.id);
         }
     }
 

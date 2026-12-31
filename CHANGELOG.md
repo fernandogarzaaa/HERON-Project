@@ -29,6 +29,7 @@
 - When two jobs are due together, one that reads the other's result runs after it.
 - "Every 90 seconds" is refused instead of rounded, and "in 2h" keeps its time.
 - A plan that asks for automatic retries is refused and says why. A plan saved as a recipe asks for the values it was started with.
+- A new agent with the name of one you removed starts fresh, without its conversations and jobs.
 - Mac and iPhone check the selected AI session again before continuing. A failed refresh removes stale import choices. Changed session files can be picked up even when their size and modification time stay the same on Mac.
 
 - On Mac, you can opt into wider local search across accessible files, synced mail and calendars, saved chat summaries and allowed AI sessions. Review coverage and connected app lookups in Connections. You can stop the scan or remove its index at any time.

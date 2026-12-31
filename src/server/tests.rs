@@ -2136,10 +2136,14 @@ use super::voice::MAX_SPEAK_CHARS;
         let made = h.json("POST", "/agents", json!({"name": "Mango", "instructions": "Garden notes."})).await;
         assert_eq!((made["id"].as_str(), made["mode_ceiling"].as_str()), (Some("mango"), Some("ask")));
         assert_eq!(h.send("POST", "/agents", json!({"name": "mango"})).await.status, 409);
-        assert_eq!(h.json("DELETE", "/agents/mango", Value::Null).await["deleted"], true);
+        h.json("POST", "/agents", json!({"name": "Fig"})).await;
+        assert_eq!(h.json("DELETE", "/agents/fig", Value::Null).await["deleted"], true);
         assert_eq!(h.send("DELETE", "/agents/heron", Value::Null).await.status, 409);
         assert_eq!(h.send("DELETE", "/agents/missing", Value::Null).await.status, 404);
-        let made = h.json("POST", "/agents", json!({"name": "Mango"})).await;
+        // Its conversations and jobs may still name the one that was removed.
+        let again = h.json("POST", "/agents", json!({"name": "Fig"})).await["id"].as_str().unwrap().to_string();
+        assert_ne!(again, "fig");
+        assert_eq!(h.json("DELETE", &format!("/agents/{again}"), Value::Null).await["deleted"], true);
         let edited = h.json("POST", "/agents/mango", json!({"instructions": "Keep the garden notes.", "mode_ceiling": "readonly"})).await;
         assert_eq!((edited["instructions"].as_str(), edited["mode_ceiling"].as_str()), (Some("Keep the garden notes."), Some("readonly")));
         if cfg!(feature = "kokoro") {
