@@ -3720,3 +3720,50 @@ test('an answer to a request that is gone says so', async () => {
   assert.equal(asks().length, 0);
   assert.match(get('thread').textContent, /no longer waiting/);
 });
+
+async function lookedAtPage(routes) {
+  const app = await openApp({ 'GET /habits': { open: [] }, 'POST /page-watches/look': { title: 'Shop', prices: [] }, ...routes });
+  app.get('pw-url').value = 'https://shop.example/a';
+  app.get('pw-when').append(Object.assign(new Element('option'), { value: 'changes' }));
+  await app.get('pw-look').onclick();
+  app.get('pw-do').value = 'Tell me';
+  return app;
+}
+
+test('a page watch is created once and a later edit stays in the form', async () => {
+  let finish;
+  const { get, sent } = await lookedAtPage({ 'POST /page-watches': () => new Promise(resolve => { finish = resolve; }) });
+  get('pw-add').reset = () => { get('pw-url').value = get('pw-do').value = ''; };
+  const first = get('pw-add').onsubmit(submit);
+  await get('pw-add').onsubmit(submit);
+  assert.equal(sent('POST /page-watches').length, 1);
+  get('pw-do').value = 'Tell me the price';
+  finish({ id: 3 });
+  await first;
+  assert.equal(get('pw-do').value, 'Tell me the price');
+  finish = null;
+  const again = get('pw-add').onsubmit(submit);
+  assert.equal(sent('POST /page-watches').length, 2);
+  finish({ error: 'Too many watches' });
+  await again;
+  assert.match(get('pw-err').textContent, /Too many/);
+  assert.equal(get('pw-do').value, 'Tell me the price');
+});
+
+const watched = { id: 4, name: 'Shop', trigger: 'Shop', enabled: true, prompt: '', page: { url: 'https://shop.example', history: [], how_often: 'every hour', checked_at: 10 } };
+for (const [what, routes, says] of [
+  ['the request is refused', { 'POST /schedules/4/run': { error: 'Offline' } }, /Offline/],
+  ['the result cannot be read', { 'POST /schedules/4/run': {} }, /may still be/],
+]) {
+  test('Check now can be used again when ' + what, async () => {
+    const all = { 'GET /habits': { open: [] }, 'GET /schedules': [watched], ...routes };
+    const { get, show } = await openApp(all, {}, run => run());
+    await show('reminders');
+    const check = get('pw-list').button('Check now');
+    all['GET /schedules'] = { error: 'Gone' };
+    await check.onclick();
+    assert.ok(!check.disabled);
+    assert.match(get('pw-list').textContent, says);
+    assert.doesNotMatch(get('pw-list').textContent, /Looking…/);
+  });
+}

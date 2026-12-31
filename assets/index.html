@@ -1020,7 +1020,7 @@ td,.meta,.note,#hint,.usage{font-variant-numeric:tabular-nums}
         <label class="field"><span>Check</span><select id="pw-every"><option value="15">every 15 minutes</option><option value="60" selected>every hour</option><option value="360">every 6 hours</option><option value="1440">every day</option></select></label>
         <label class="field"><span>Then do this (optional)</span><textarea id="pw-do" rows="2" placeholder="e.g. Draft a message to my partner that the lamp is on sale"></textarea><small>Leave it empty and <bdi data-assistant>Heron</bdi> just tells you. If you fill it in, <bdi data-assistant>Heron</bdi> does it with the AI model. A web page can’t be trusted, so any step that changes or sends something waits for your approval.</small></label>
         <label class="field" style="display:flex;gap:10px;align-items:flex-start"><input id="pw-once" type="checkbox" style="width:18px;height:18px;margin-top:3px;accent-color:var(--slate)"><div><span style="margin:0">Stop after the first time</span></div></label>
-        <button class="btn">Watch this page</button>
+        <button class="btn" id="pw-save">Watch this page</button>
       </div>
       <div class="fail" id="pw-err" role="alert" hidden></div>
     </form>
@@ -4004,9 +4004,12 @@ function renderWatches(items) {
     const small = (text, does) => { const b = el('button', 'btn quiet', text); b.style.cssText = 'padding:3px 10px;font-size:13px'; b.onclick = () => does(b); tools.append(b); };
     const out = el('span', 'meta'); out.style.margin = '0';
     const enable = on => api('/schedules/' + s.id, { method: 'POST', body: { enabled: on } }).then(loadReminders).catch(er => { out.textContent = er.message; });
-    if (s.enabled || p.owed) small(p.owed ? 'Run it now' : 'Check now', async b => { b.disabled = true; out.textContent = p.owed ? 'Running…' : 'Looking…'; await api(`/schedules/${s.id}/run`, { method: 'POST' }); const before = [p.checked_at, p.owed, s.last_run].join();
+    if (s.enabled || p.owed) small(p.owed ? 'Run it now' : 'Check now', async b => { b.disabled = true; out.textContent = p.owed ? 'Running…' : 'Looking…'; const before = [p.checked_at, p.owed, s.last_run].join();
+      let asked = false;
+      try { await api(`/schedules/${s.id}/run`, { method: 'POST' }); asked = true;
       for (let i = 0; i < 60; i++) { await new Promise(r => setTimeout(r, 1500)); const now = (await api('/schedules')).find(x => x.id === s.id); if (!now || ([now.page.checked_at, now.page.owed, now.last_run].join() !== before && !now.page.looking_again)) break; }
-      loadReminders(); refreshState(); });
+      await loadReminders(); refreshState().catch(() => {}); }
+      catch (e) { b.disabled = false; out.textContent = (asked ? 'It may still be looking. Check again in a moment. ' : '') + e.message; } });
     small(s.enabled ? 'Pause' : p.finished ? 'Watch again' : 'Resume', () => enable(!s.enabled));
     const link = el('a', '', 'Open the page'); link.href = p.url; link.target = '_blank'; link.rel = 'noopener noreferrer'; link.style.cssText = 'font-size:13px;color:var(--slate)'; tools.append(link, out); body.append(tools); list.append(li); }
 }
@@ -4026,12 +4029,14 @@ async function pwLook() { const b = $('#pw-look'), err = $('#pw-err'), url = $('
     $('#pw-rest').hidden = false; b.hidden = true; $('#pw-when').focus(); }
   catch (er) { err.textContent = er.message; err.hidden = false; } finally { b.disabled = false; b.textContent = 'Look at the page'; } }
 $('#pw-look').onclick = pwLook;
-$('#pw-add').onsubmit = async e => { e.preventDefault(); if ($('#pw-rest').hidden) return pwLook(); const err = $('#pw-err'); err.hidden = true;
+const pwDraft = () => JSON.stringify([...['url', 'when', 'text', 'price', 'amount', 'every', 'do'].map(k => $('#pw-' + k).value), $('#pw-once').checked]);
+let pwSaving = false;
+$('#pw-add').onsubmit = async e => { e.preventDefault(); if ($('#pw-rest').hidden) return pwLook(); if (pwSaving) return; const err = $('#pw-err'), draft = pwDraft(); err.hidden = true; pwSaving = $('#pw-save').disabled = true;
   const w = $('#pw-when').value, text = $('#pw-text').value.trim(), p = pwPrices[$('#pw-price').value || 0], amount = $('#pw-amount').value.trim();
   try { const when = w === 'about' ? { kind: 'changes', about: text } : w === 'price_at_most' ? { kind: w, amount, currency: p.currency } : ['says', 'stops_saying'].includes(w) ? { kind: w, text } : { kind: w };
     await api('/page-watches', { method: 'POST', body: { url: $('#pw-url').value.trim(), when, price: w.startsWith('price') ? p.pick : null, every: +$('#pw-every').value, once: $('#pw-once').checked, prompt: $('#pw-do').value } });
-    $('#pw-add').reset(); pwReset(); $('#pw-new').open = false; await loadReminders(); setTimeout(() => { if (!$('#v-reminders').hidden) loadReminders(); }, 9000); }
-  catch (er) { err.textContent = er.message; err.hidden = false; } };
+    if (pwDraft() === draft) { $('#pw-add').reset(); pwReset(); $('#pw-new').open = false; } await loadReminders(); setTimeout(() => { if (!$('#v-reminders').hidden) loadReminders(); }, 9000); }
+  catch (er) { err.textContent = er.message; err.hidden = false; } finally { pwSaving = $('#pw-save').disabled = false; } };
 const mayText = a => !a ? 'Read only' : a.includes('shell') ? 'May edit files and run commands' : 'May edit files';
 
 const tok = n => n >= 1e6 ? (n / 1e6).toFixed(n >= 1e7 ? 0 : 1).replace(/\.0$/, '') + 'M' : n >= 1e4 ? Math.round(n / 1e3) + 'k' : Number(n).toLocaleString();
