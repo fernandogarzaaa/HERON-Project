@@ -71,7 +71,6 @@ impl Store {
         if ids.is_empty() {
             return Ok(Vec::new());
         }
-        let ids = if ids.len() > 50 { &ids[..50] } else { ids };
         let marks = (1..=ids.len()).map(|i| format!("?{i}")).collect::<Vec<_>>().join(",");
         let sql = format!("SELECT id, ts, title, body, read FROM inbox WHERE id IN ({marks}) ORDER BY id");
         let db = self.read();

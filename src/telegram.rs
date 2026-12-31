@@ -3225,6 +3225,48 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn an_urgent_note_goes_out_past_a_night_full_of_ordinary_ones() {
+        let dir = tempfile::tempdir().unwrap();
+        let cfg = Config { home: dir.path().join("home"), ..Default::default() };
+        cfg.ensure_home().unwrap();
+        let app = Arc::new(App::assemble(cfg, dir.path().join("ws"), Store::in_memory().unwrap(), Arc::new(ScriptedLlm::new(vec![]))).await.unwrap());
+        app.store.kv_set("telegram_chat", "42").unwrap();
+        let _ = pairing_epoch(&app);
+        app.update_config(crate::app::ConfigChange::edit(|c| c.agent.quiet_hours = "00:00-23:59".into())).unwrap();
+        if crate::alerts::local_minutes() == 23 * 60 + 59 {
+            app.update_config(crate::app::ConfigChange::edit(|c| c.agent.quiet_hours = "23:00-22:00".into())).unwrap();
+        }
+        let bot = Bot {
+            client: reqwest::Client::new(),
+            base: "http://127.0.0.1:1/botOFFLINE".into(),
+            app: app.clone(),
+            account_id: "full-bot".into(),
+            pairing_epoch: pairing_epoch(&app),
+            spool: ChannelStore::open(&app.cfg().home.join("channels.db")).unwrap(),
+            dispatch_lock: Arc::new(tokio::sync::Mutex::new(())),
+        };
+        let queued = || {
+            let conn = crate::test_isolation::open_connection(app.cfg().home.join("channels.db")).unwrap();
+            conn.query_row("SELECT count(*) FROM channel_outbox", [], |r| r.get::<_, i64>(0)).unwrap()
+        };
+        for n in 0..60 {
+            app.store.add_inbox("Job finished", &format!("Report {n}")).unwrap();
+        }
+        for _ in 0..4 {
+            forward_inbox(&app, &bot, 42).await;
+        }
+        assert_eq!(queued(), 0, "quiet hours");
+        app.store.add_inbox("Urgent mail", "\"URGENT: invoice\"").unwrap();
+        forward_inbox(&app, &bot, 42).await;
+        assert_eq!(queued(), 1, "the urgent one goes at once");
+        forward_inbox(&app, &bot, 42).await;
+        assert_eq!(queued(), 1, "and once");
+        app.update_config(crate::app::ConfigChange::edit(|c| c.agent.quiet_hours.clear())).unwrap();
+        forward_inbox(&app, &bot, 42).await;
+        assert_eq!(queued(), 61, "the ordinary ones follow when quiet hours end");
+    }
+
+    #[tokio::test]
     async fn stale_updates_after_reconnect_wait_for_catchup() {
         use std::collections::VecDeque;
         let queue = Arc::new(Mutex::new(VecDeque::from([json!({

@@ -157,20 +157,23 @@ pub fn remember_sent(store: &Store, title: &str, body: &str, now: i64) {
     let _ = store.kv_set(RECENT_KEY, &text);
 }
 
+/// Notes kept for the phone until quiet hours end.
+const MOST_HELD: usize = 500;
+
 pub fn held_ids(store: &Store) -> Vec<i64> {
     store
         .kv_get(HELD_KEY)
         .unwrap_or_default()
         .split(',')
         .filter_map(|s| s.trim().parse().ok())
-        .take(50)
+        .take(MOST_HELD)
         .collect()
 }
 
 pub fn set_held(store: &Store, ids: &[i64]) {
     let text = ids
         .iter()
-        .take(50)
+        .take(MOST_HELD)
         .map(|id| id.to_string())
         .collect::<Vec<_>>()
         .join(",");
@@ -326,7 +329,8 @@ impl Drop for JobPower {
     }
 }
 
-/// Inbox rows the phone still owes, then new ones, oldest first. At most 50.
+/// Inbox rows the phone still owes, then new ones, oldest first. All of them, so that
+/// ordinary notes waiting for the end of quiet hours never keep an urgent one from being looked at.
 pub fn phone_batch(store: &Store, after_id: i64) -> Vec<InboxItem> {
     let held = held_ids(store);
     let mut batch = store.inbox_by_ids(&held).unwrap_or_default();
@@ -337,7 +341,6 @@ pub fn phone_batch(store: &Store, after_id: i64) -> Vec<InboxItem> {
         }
     }
     batch.sort_by_key(|item| item.id);
-    batch.truncate(50);
     batch
 }
 
