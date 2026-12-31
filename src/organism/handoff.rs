@@ -197,7 +197,7 @@ pub async fn perform(
     run.estimated_tokens = tokens;
     run.tokens_at_handoff = tokens;
     run.updated_at = now_ts();
-    org.save(run)?;
+    *run = org.save(run)?;
     inject(org, &capsule)?;
     super::memory_sync::sync_handoff(org, &capsule).await?;
     org.publish(
