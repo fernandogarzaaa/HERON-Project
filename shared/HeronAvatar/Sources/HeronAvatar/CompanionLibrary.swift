@@ -3,8 +3,32 @@ import simd
 
 @MainActor
 enum CompanionLibrary {
-    private static var templates = [URL: SCNNode]()
+    /// The sculptures as they were read. Whoever wears one has a copy, so one that nobody asked for lately can go.
+    private static var templates = [URL: SCNNode]() { didSet { tidyLater() } }
+    private static var used = [URL: ContinuousClock.Instant]()
+    private static var tidying: Task<Void, Never>?
+    static let keepsFor: Duration = .seconds(60)
+    static var kept: Int { templates.count }
     private static var loading = [URL: Task<Void, Never>]()
+
+    /// Lets go of what nobody has asked for in `time`.
+    static func tidy(unusedFor time: Duration = keepsFor) {
+        let now = ContinuousClock.now
+        for url in templates.keys where now - (used[url] ?? now) >= time {
+            templates[url] = nil
+            used[url] = nil
+        }
+    }
+
+    private static func tidyLater() {
+        guard tidying == nil, !templates.isEmpty else { return }
+        tidying = Task {
+            try? await Task.sleep(for: keepsFor)
+            tidying = nil
+            tidy()
+            tidyLater()
+        }
+    }
 
     static func now(_ look: AgentLook, light: Bool) -> CharacterModel? {
         for url in resources(look) where templates[url] == nil {
@@ -42,7 +66,10 @@ enum CompanionLibrary {
 
     private static func resources(_ look: AgentLook) -> [URL] {
         guard let body = CompanionBody(look: look), let url = body.url else { return [] }
-        return [url, body.hairURL(look)].compactMap { $0 } + CompanionAccessory.selected(by: look).compactMap { body.url(for: $0) }
+        let all = [url, body.hairURL(look)].compactMap { $0 } + CompanionAccessory.selected(by: look).compactMap { body.url(for: $0) }
+        let now = ContinuousClock.now
+        for url in all { used[url] = now }
+        return all
     }
 
     private static func style(_ look: AgentLook) -> CompanionStyle? {

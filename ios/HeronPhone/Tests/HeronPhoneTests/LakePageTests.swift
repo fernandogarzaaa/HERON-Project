@@ -45,6 +45,7 @@ final class LakePageTests: XCTestCase {
         XCTAssertFalse(world.heronBlocks, "the camera is past Heron")
         world.look(at: "c", free: 250)
         XCTAssertTrue(world.heronBlocks, "the camera had to go back behind Heron")
+        XCTAssertNotEqual(world.who(at: world.spot("heron", up: 1)), "heron", "nobody touches a Heron they can't see")
         world.look(at: "heron", free: 250)
         XCTAssertFalse(world.heronBlocks)
         world.lookAtAll()

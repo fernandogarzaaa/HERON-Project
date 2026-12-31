@@ -42,6 +42,7 @@ final class CastSheetTests: XCTestCase {
             looks.append((body + "-dressed", dressed))
             var other = look
             (other.hat, other.glasses, other.wear, other.face) = ("beanie", "monocle", body == "owl" || body == "dragon" ? "bowtie" : "tie", "moustache")
+            other.mark = "star"
             looks.append((body + "-other", other))
         }
         for (glasses, hat, wear) in [("goggles", "flower", "cape"), ("eyepatch", "headphones", "backpack"), ("shades", "tophat", "bowtie")] {

@@ -523,7 +523,7 @@ const HeronCharacters = (() => {
           continue;
         }
         const path = [[x, y + .16, zb - .03], [x, .885, -.075], [x, .900, .03], [x, .84, X(.84)], [x, .72, X(.72) + .004], [x * 1.12, .60, front(.60, x * 1.12)], [x * 1.75, .53, .06], [x * 1.62, .52, zb]]; M.put('body', 'cloth', sheet(round(48 * k), 10, (v, u) => { const p = flow(path, v), a = u * TAU; return [p[0] + cos(a) * .023, p[1] + (v < .32 ? sin(a) * .008 : 0), p[2] + (v < .32 ? 0 : sin(a) * .008)]; }, { closed: true, tiles: [3, 34] }), { color: tint(own, .72) }); } }
-    if (L.mark !== 'none') { const y = P.box ? .655 : bird ? .74 : .665, size = P.box ? .135 : .165, up = P.markLeft || L.wear === 'tie' || L.wear === 'scarf' ? bird ? [-.130, y - .085, size * .66] : [-.110, y - .05, size * .72] : [0, y, size], z0 = (X, Y) => front(up[1] + Y, up[0] + X) + (P.box ? .008 : bird ? .030 : 0); M.put('body', 'felt', badge(L.mark, up[2], .016, z0), { at: V(up[0], up[1], 0), color: bird || P.box ? ink : rgb('#FFF9EC') }); }
+    if (L.mark !== 'none') { const y = P.fit ? P.chest.badge : P.box ? .655 : bird ? .74 : .665, size = P.box ? .135 : .165, up = P.markLeft || L.wear === 'tie' || L.wear === 'scarf' ? bird ? [-.130, y - .085, size * .66] : [-.110, y - .05, size * .72] : [0, y, size], z0 = (X, Y) => front(up[1] + Y, up[0] + X) + (P.box ? .008 : bird ? .030 : 0); M.put('body', 'felt', badge(L.mark, up[2], .016, z0), { at: V(up[0], up[1], 0), color: bird || P.box ? ink : rgb('#FFF9EC') }); }
   }
 
   function accessories(M, L, r, P) {
@@ -645,9 +645,9 @@ const HeronCharacters = (() => {
       face: { eye: fit.lenses, size, turn: fit.yaw, width: fit.temple,
               nose: fit.nose[1], muzzle: fit.nose[2], points: fit.sections },
       hat: { y: fit.hat[1], r: fit.hatWidth, top: bird ? fit.height * .914 : fit.height },
-      chest: { y: fit.chest[1] }, tones: tonesOf(paint(L.color, COLORS.slate)),
+      chest: { y: fit.chest[1], badge: fit.chest[1] - (/bear|dog|rabbit/.test(L.body) ? .087 : bird ? .004 : .022) }, tones: tonesOf(paint(L.color, COLORS.slate)),
       rig: { arms: bird ? 'wing' : 'arm', sit: .008, companion: true },
-      markLeft: L.wear === 'scarf'
+      markLeft: L.wear === 'scarf' || L.wear === 'tie'
     };
   }
 

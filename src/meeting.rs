@@ -93,10 +93,14 @@ fn listed(store: &Store, id: &str) -> bool {
 
 /// Delete one meeting: its transcript and notes.
 pub fn remove(store: &Store, id: &str) -> Result<()> {
+    let known = listed(store, id);
     store.kv_update(INDEX, |old| old.unwrap_or_default().lines().filter(|l| *l != id).collect::<Vec<_>>().join("\n"))?;
-    // There is room again, so a list that fills up later is worth saying again.
-    store.kv_set("meetings:full", "")?;
-    store.delete_meeting(&key(id), id)
+    store.delete_meeting(&key(id), id)?;
+    if known {
+        // There is room again, so a list that fills up later is worth saying again. The meeting is gone either way.
+        let _ = store.kv_set("meetings:full", "");
+    }
+    Ok(())
 }
 
 pub fn get(store: &Store, id: &str) -> Result<Option<Meeting>> {

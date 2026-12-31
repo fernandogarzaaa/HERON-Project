@@ -594,7 +594,7 @@ final class LakeWorld {
             let boat = spot(name, up: 0.16)
             if hypot(boat.x - point.x, boat.y - point.y) < max(30, abs(spot(name, up: 0.42).y - boat.y)) { return name }
         }
-        let everyone = mates.map(\.bot.id) + ["heron"]
+        let everyone = mates.map(\.bot.id) + (heronBlocks ? [] : ["heron"])
         let near = everyone.map { id -> (String, CGFloat) in
             let middle = spot(id, up: id == "heron" ? 1 : 0.8), top = spot(id, up: 1.4)
             let reach = max(34, abs(top.y - spot(id, up: 0.8).y) * 2.2)

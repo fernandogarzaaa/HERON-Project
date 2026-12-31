@@ -339,6 +339,27 @@ final class CompanionTests: XCTestCase {
         }
     }
 
+    func testHeronsTieTakesTheOutfitColorBecauseNothingElseShowsIt() throws {
+        var look = AgentLook()
+        (look.body, look.wear, look.outfit) = ("heron", "tie", "lagoon")
+        let dye = try XCTUnwrap(CompanionBody.heron.dye(.outfit, look: look, accessory: .tie))
+        XCTAssertEqual(SIMD3(dye.x, dye.y, dye.z), OfficeColor.named("lagoon").rgb)
+        XCTAssertNil(CompanionBody.bear.dye(.outfit, look: look, accessory: .tie), "the bear's own knitwear shows it")
+        XCTAssertNotNil(CompanionBody.robot.dye(.outfit, look: look, accessory: .scarf))
+    }
+
+    func testAFigureStaysWholeAfterItsSculptureIsLetGo() throws {
+        let look = plain(.fox), actor = AvatarCharacter(look: look, now: true)
+        XCTAssertGreaterThan(CompanionLibrary.kept, 0)
+        CompanionLibrary.tidy()
+        XCTAssertGreaterThan(CompanionLibrary.kept, 0, "it was used just now")
+        CompanionLibrary.tidy(unusedFor: .zero)
+        XCTAssertEqual(CompanionLibrary.kept, 0)
+        XCTAssertNotNil(meshes(actor.node).first { $0.skinner != nil }?.geometry?.materials.first)
+        let next = AvatarCharacter(look: look, now: true)
+        XCTAssertNotNil(meshes(next.node).first { $0.skinner != nil }, "it is read again when somebody needs it")
+    }
+
     func testLegacyMaterialSlotsMatchTheImportedAssetAndProtectTheFace() async throws {
         for body in CompanionBody.allCases {
             let actor = AvatarCharacter(look: plain(body), now: true)
@@ -361,7 +382,9 @@ final class CompanionTests: XCTestCase {
                 XCTAssertFalse(slots.isEmpty)
                 if body.ownsArt(accessory), body.traits != nil {
                     XCTAssertEqual(slots, ["Silk"], "\(body) \(accessory)")
-                    XCTAssertNil(accessory.colorRole("Silk"))
+                    var look = plain(body)
+                    look.outfit = "rose"
+                    XCTAssertNil(body.dye(.outfit, look: look, accessory: accessory), "its own clothes show the color, the silk stays as it is")
                     continue
                 }
                 for (index, name) in slots.enumerated() {

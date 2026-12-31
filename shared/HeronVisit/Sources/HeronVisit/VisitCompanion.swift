@@ -46,7 +46,8 @@ final class VisitCompanion {
         self.rest = rest
         self.joints = joints
         let look = wardrobe.look
-        tucksCrest = kind == .heron && !["none", "headphones", "flower", "cowboy"].contains(look.hat)
+        tucksCrest = kind == .heron ? !["none", "headphones", "flower", "cowboy"].contains(look.hat)
+            : look.hat != "cowboy" && CompanionBody.closedHats.contains(look.hat)
         root.name = "heron"
         clothes.name = kind.rawValue
         let height: Float = kind.visit.height

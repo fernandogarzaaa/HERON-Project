@@ -49,7 +49,8 @@ public enum CompanionAccessory: String, Sendable, CaseIterable {
     }
 
     public func colorRole(_ name: String) -> CompanionColorRole? {
-        name == "Outfit" || name == "OutfitNap" ? .outfit : nil
+        // The silk of a made-to-measure tie takes the outfit's color only on who has no other clothes to show it: `dye` decides.
+        name == "Outfit" || name == "OutfitNap" || name == "Silk" ? .outfit : nil
     }
 }
 
@@ -90,7 +91,7 @@ public enum CompanionBody: String, Sendable, CaseIterable {
 
     public func hairURL(_ look: AgentLook) -> URL? { hair(look).flatMap { resource(model + $0.capitalized) } }
 
-    static let closedHats: Set = ["cap", "beanie", "tophat", "wizard", "cowboy", "hardhat", "chef", "graduate", "santa"]
+    public static let closedHats: Set = ["cap", "beanie", "tophat", "wizard", "cowboy", "hardhat", "chef", "graduate", "santa"]
 
     public func url(for accessory: CompanionAccessory) -> URL? {
         if sculptedGlasses == accessory.rawValue { return nil }
@@ -197,6 +198,9 @@ public enum CompanionBody: String, Sendable, CaseIterable {
             base = role == .crest ? 0.060 : (self == .heron ? 0.345 : 0.130)
         case .outfit:
             color = OfficeColor.named(look.outfit)
+            if let accessory, accessory == .tie || traits != nil && ownsArt(accessory) {
+                return self == .heron ? SIMD4(color.rgb, 0.256) : nil
+            }
             guard color != .cream else { return nil }
             base = accessory == nil ? 0.730 : 0.620
         }
