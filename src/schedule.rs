@@ -378,6 +378,8 @@ pub fn parse_when(expr: &str, now: DateTime<Local>) -> Result<When> {
             let d = parse_duration(rest).or_else(|| parse_duration(&format!("1 {rest}"))).ok_or_else(|| anyhow!(words::every_help(rest)))?;
             let mins = d.num_minutes();
             match mins {
+                // A clock schedule has whole minutes.
+                _ if d.num_seconds() % 60 != 0 => bail!("interval '{rest}' does not divide evenly into a clock schedule; use whole minutes instead"),
                 1..=59 if 60 % mins == 0 => format!("*/{mins} * * * *"),
                 60..=1439 if mins % 60 == 0 && 24 % (mins / 60) == 0 => format!("0 */{} * * *", mins / 60),
                 1440 => format!("{} {} * * *", now.minute(), now.hour()),
@@ -585,6 +587,11 @@ mod tests {
         assert!(parse_when("today 9:00", now).is_err());
         assert!(parse_when("2020-01-01 00:00", now).is_err());
         assert!(parse_when("every 7m", now).is_err());
+        for not_whole in ["every 90 seconds", "every 119s", "every 61 secs", "every 3601s"] {
+            assert!(parse_when(not_whole, now).is_err(), "{not_whole} is not rounded to something else");
+        }
+        assert_eq!(parse_when("every 120 seconds", now).unwrap().cron, "*/2 * * * *");
+        assert_eq!(parse_when("in 90 seconds", now).unwrap().next_run, now.timestamp() + 90);
         assert!(parse_when("whenever", now).is_err());
     }
 

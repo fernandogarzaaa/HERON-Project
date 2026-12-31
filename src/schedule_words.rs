@@ -242,7 +242,8 @@ pub fn due_date(said: &str, now: DateTime<Local>) -> anyhow::Result<String> {
         return Err(refused());
     }
     let at = Local.timestamp_opt(when.next_run, 0).single().ok_or_else(refused)?;
-    let timed = lower.contains(':') || lower.split_whitespace().any(|w| w.ends_with("am") || w.ends_with("pm") || part_of_day(w).is_some() || matches!(w, "noon" | "midday" | "midnight" | "minutes" | "minute" | "hour" | "hours" | "min" | "mins"));
+    let unit = lower.strip_prefix("in ").map_or("", |rest| rest.trim_start_matches(|c: char| c.is_ascii_digit() || c == ' ').trim_end());
+    let timed = matches!(unit, "s" | "sec" | "secs" | "m" | "min" | "mins" | "h" | "hr" | "hrs") || lower.contains(':') || lower.split_whitespace().any(|w| w.ends_with("am") || w.ends_with("pm") || part_of_day(w).is_some() || matches!(w, "noon" | "midday" | "midnight" | "minutes" | "minute" | "hour" | "hours" | "min" | "mins"));
     Ok(at.format(if timed { "%Y-%m-%d %H:%M" } else { "%Y-%m-%d" }).to_string())
 }
 
@@ -271,6 +272,13 @@ mod tests {
         let when = parse_when(phrase, now()).unwrap_or_else(|e| panic!("{phrase}: {e}"));
         assert!(when.cron.is_empty(), "{phrase} should happen once, got {}", when.cron);
         Local.timestamp_opt(when.next_run, 0).unwrap().format("%Y-%m-%d %H:%M").to_string()
+    }
+
+    #[test]
+    fn a_due_date_a_few_hours_away_keeps_its_time() {
+        for (said, due) in [("in 2h", "2026-12-24 16:30"), ("in 90m", "2026-12-24 16:00"), ("in 45min", "2026-12-24 15:15"), ("in 3 hrs", "2026-12-24 17:30"), ("in 2 hours", "2026-12-24 16:30"), ("in 3d", "2026-12-27"), ("in 3 days", "2026-12-27"), ("in 2w", "2027-01-07")] {
+            assert_eq!(super::due_date(said, now()).unwrap(), due, "{said}");
+        }
     }
 
     #[test]
