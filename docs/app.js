@@ -18,7 +18,8 @@ function confirmDialog(title, body) {
     $("confirm-yes").onclick = () => done(true);
     $("confirm-no").onclick = () => done(false);
     dialog.oncancel = () => done(false);
-    dialog.onclose = () => done(false);
+    // A previous card's close event can arrive late, after this card has opened. That isn't a no.
+    dialog.onclose = () => { if (!dialog.open) done(false); };
     dialog.showModal();
   });
 }
