@@ -1049,12 +1049,32 @@ pub struct ParkingApprover {
     pub store: crate::store::Store,
     /// What Heron was doing (shown to the user with the request).
     pub origin: String,
+    /// Where a new request is announced, as a chat's question is. `None` announces nothing.
+    pub events: Option<crate::events::EventBus>,
+    /// Set once this approver has kept a request, new or not.
+    pub asked: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    /// Set once this approver has announced a new request.
+    pub announced: std::sync::Arc<std::sync::atomic::AtomicBool>,
+}
+
+impl ParkingApprover {
+    pub fn new(store: crate::store::Store, origin: impl Into<String>, events: Option<crate::events::EventBus>) -> Self {
+        ParkingApprover { store, origin: origin.into(), events, asked: Default::default(), announced: Default::default() }
+    }
 }
 
 #[async_trait]
 impl Approver for ParkingApprover {
     async fn approve(&self, req: &ApprovalRequest) -> Approval {
-        let parked = self.store.park_approval(&req.session_id, &req.tool, &req.args.to_string(), &req.summary, &req.detail, req.risk.label(), req.tainted, &self.origin);
+        use std::sync::atomic::Ordering::SeqCst;
+        let parked = self.store.park_approval_once(&req.session_id, &req.tool, &req.args.to_string(), &req.summary, &req.detail, req.risk.label(), req.tainted, &self.origin);
+        if let Ok((id, new)) = &parked {
+            self.asked.store(true, SeqCst);
+            if let Some(events) = self.events.as_ref().filter(|_| *new) {
+                events.publish(&req.session_id, "", serde_json::json!({"type": "approval_parked", "id": uuid::Uuid::new_v4().to_string(), "parked_id": id, "tool": req.tool, "summary": req.summary, "risk": req.risk.label(), "detail": req.detail, "tainted": req.tainted}));
+                self.announced.store(true, SeqCst);
+            }
+        }
         Approval::Deny(Some(match parked {
             Ok(_) => PARKED_FOR_LATER.into(),
             Err(_) => "no human is available to approve this (unattended run)".into(),

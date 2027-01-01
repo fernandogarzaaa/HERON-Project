@@ -242,6 +242,8 @@ fn note_for(st: &super::ServerState, e: &crate::events::BusEvent) -> Option<Note
             let (title, body) = if e.kind() == "done" { (format!("{} is done", who(st, &e.session_id)), "text") } else { (format!("{} could not finish", who(st, &e.session_id)), "message") };
             Some(Note::new("done", title, text(&e.json, body), &e.session_id, level(Priority::Normal, quiet)))
         }
+        // The request it is about was pushed a moment ago.
+        "notification" if e.json["phones_told"].as_bool() == Some(true) => None,
         "notification" => {
             let priority = match e.json["priority"].as_str() {
                 Some("high") => Priority::High,

@@ -1788,6 +1788,21 @@ impl App {
     /// carries what the notice is about and its priority ([`crate::alerts::priority_of`]); quiet
     /// hours are not checked here.
     pub(crate) fn notify(&self, cfg: &Config, title: &str, body: &str, kind: crate::brief::NoticeKind, priority: crate::alerts::Priority) {
+        self.deliver(cfg, title, body, kind, priority, false);
+    }
+
+    /// The notice that a job waits for the owner's yes.
+    fn notify_waiting(&self, cfg: &Config, job: &str, body: &str, announced: bool) {
+        self.notify_asking(cfg, &format!("{job} is waiting for your yes"), body, crate::alerts::priority_of(job), announced);
+    }
+
+    /// A notice about a request that waits. `announced` says phones were just told of the request
+    /// itself, so they are not sent this too.
+    fn notify_asking(&self, cfg: &Config, title: &str, body: &str, priority: crate::alerts::Priority, announced: bool) {
+        self.deliver(cfg, title, body, crate::brief::NoticeKind::Other, priority, announced);
+    }
+
+    fn deliver(&self, cfg: &Config, title: &str, body: &str, kind: crate::brief::NoticeKind, priority: crate::alerts::Priority, phones_told: bool) {
         match self.delivery(cfg) {
             Delivery::Command => notify_with_command(&cfg.agent.notify_command, title, body),
             Delivery::InboxOnly if !crate::phones::list(&self.store).is_ok_and(|p| !p.is_empty()) => {}
@@ -1795,7 +1810,13 @@ impl App {
                 self.events.publish(
                     "",
                     "",
-                    serde_json::json!({"type": "notification", "title": title, "body": notification_body(body), "kind": kind.as_str(), "priority": priority.as_str()}),
+                    {
+                        let mut event = serde_json::json!({"type": "notification", "title": title, "body": notification_body(body), "kind": kind.as_str(), "priority": priority.as_str()});
+                        if phones_told {
+                            event["phones_told"] = true.into();
+                        }
+                        event
+                    },
                 );
             }
         }
@@ -2306,7 +2327,9 @@ impl App {
             return RunStatus::RiskNoticeNotAccepted;
         }
         let policy = self.job_policy(job);
-        let mut agent = self.agent(Arc::new(crate::permissions::ParkingApprover { store: self.store.clone(), origin: job.name.clone() }));
+        let approver = crate::permissions::ParkingApprover::new(self.store.clone(), job.name.clone(), Some(self.events.clone()));
+        let (asked, announced) = (approver.asked.clone(), approver.announced.clone());
+        let mut agent = self.agent(Arc::new(approver));
         agent.policy = Arc::new(policy);
         agent.usage = Default::default();
         let spent = agent.usage.clone();
@@ -2318,7 +2341,7 @@ impl App {
             }
         }
         if crate::job_opts::runs_as_automation(&job.workflow) {
-            return self.run_automation(job, run, agent, event, attended).await;
+            return self.run_automation(job, run, agent, event, attended, &announced).await;
         }
         if self.blocks_unattended_model(attended) {
             let msg = self.note_held(job);
@@ -2373,17 +2396,26 @@ impl App {
             }
         }
         let worked = outcome.is_ok();
-        let body = match outcome {
+        let mut body = match outcome {
             Ok(text) => text,
             Err(e) => format!("Scheduled job failed: {}", crate::llm::explain::for_user(&format!("{e:#}"))),
         };
+        let (asked, announced) = (asked.load(Ordering::SeqCst), announced.load(Ordering::SeqCst));
         if job.quiet && body.trim().trim_matches(['.', '`', '"']) == "NOTHING_TO_REPORT" {
-            let _ = self.store.record_schedule_run(job.id, "Checked: nothing needed your attention.", tokens);
-            return RunStatus::Ok;
+            // A step that newly waits for the owner is something they need to hear.
+            if !announced {
+                let _ = self.store.record_schedule_run(job.id, "Checked: nothing needed your attention.", tokens);
+                return RunStatus::Ok;
+            }
+            body = "A step needs your OK. Look under \"Waiting for you\".".into();
         }
         let _ = self.store.record_schedule_run(job.id, &preview(&body, 500), tokens);
         let _ = self.store.add_inbox(&job.name, &body);
-        self.notify_other(&self.cfg(), &job.name, &body);
+        if asked {
+            self.notify_waiting(&self.cfg(), &job.name, &body, announced);
+        } else {
+            self.notify_other(&self.cfg(), &job.name, &body);
+        }
         match worked {
             true if self.store.waits_for_approval(&sid).unwrap_or(false) => RunStatus::Waiting,
             true => RunStatus::Ok,
@@ -2395,7 +2427,7 @@ impl App {
     /// checks as the agent; the model is called only by steps that ask for it. A step that needs the
     /// model while it is held stops the run there: earlier steps' effects stay, and "Run now" runs the
     /// whole automation again.
-    async fn run_automation(&self, job: &crate::store::Schedule, run: Option<i64>, agent: Agent, event: Option<String>, attended: bool) -> RunStatus {
+    async fn run_automation(&self, job: &crate::store::Schedule, run: Option<i64>, agent: Agent, event: Option<String>, attended: bool, announced: &std::sync::atomic::AtomicBool) -> RunStatus {
         let cfg = self.cfg();
         let spent = agent.usage.clone();
         let held = std::sync::atomic::AtomicBool::new(false);
@@ -2480,6 +2512,7 @@ impl App {
             "waiting" => {
                 let msg = format!("This automation stopped at a step that needs your approval. It is in \"Waiting for you\". ({})", record.error.clone().unwrap_or_default());
                 let _ = self.store.add_inbox(&job.name, &msg);
+                self.notify_waiting(&cfg, &job.name, &msg, announced.load(std::sync::atomic::Ordering::SeqCst));
                 msg
             }
             _ if held => self.note_held(job),
@@ -3286,7 +3319,9 @@ impl App {
         let ask = self.policy.ask_rules();
         let policy = if takeover { Policy::new(Mode::Ask, &cfg.agent.proactive_allow, &deny).with_ask(&ask).with_review(cfg.agent.local_reviewer) } else { Policy::new(Mode::ReadOnly, &[], &deny).with_ask(&ask).with_review(cfg.agent.local_reviewer) };
         // In takeover mode, steps beyond what was granted wait for the user instead of being lost.
-        let mut agent = self.agent(Arc::new(crate::permissions::ParkingApprover { store: self.store.clone(), origin: s.title.clone() }));
+        let approver = crate::permissions::ParkingApprover::new(self.store.clone(), s.title.clone(), Some(self.events.clone()));
+        let announced = approver.announced.clone();
+        let mut agent = self.agent(Arc::new(approver));
         agent.policy = Arc::new(policy.for_own_work());
         agent.usage = Default::default(); // metered separately, against the daily background budget
         let spent = agent.usage.clone();
@@ -3338,7 +3373,7 @@ impl App {
                     let title = format!("Waiting for your approval: {}", s.title);
                     let body = format!("Heron needs your approval to finish this. Look under \"Waiting for you\". Until then it is not done. What Heron says about it:\n\n{text}");
                     let _ = self.store.add_inbox(&title, &body);
-                    self.notify_other(&cfg, &title, &body);
+                    self.notify_asking(&cfg, &title, &body, crate::alerts::priority_of(&title), announced.load(Ordering::SeqCst));
                 } else if takeover {
                     let _ = self.store.add_inbox(&format!("Done for you: {}", s.title), &text);
                     self.notify_other(&cfg, &s.title, &text);
@@ -4801,7 +4836,7 @@ mod tests {
             app.tools = Arc::new(tools);
             app.policy.add_allow("always=DANGEROUS:mcp__shop__refund:*").unwrap();
             let mut session = Session::create(&app.store, "").unwrap();
-            app.agent(Arc::new(crate::permissions::ParkingApprover { store: app.store.clone(), origin: "a job".into() })).run_turn(&mut session, "refund it", &crate::agent::null_sink()).await.unwrap();
+            app.agent(Arc::new(crate::permissions::ParkingApprover::new(app.store.clone(), "a job", None))).run_turn(&mut session, "refund it", &crate::agent::null_sink()).await.unwrap();
             let waiting = app.store.pending_approvals().unwrap();
             assert_eq!(waiting.len(), usize::from(changed), "{changed}");
             let id = app.store.park_approval(&session.id, "mcp__shop__refund", "{}", "{}", "", "DANGEROUS", false, "a job").unwrap();
@@ -4822,7 +4857,7 @@ mod tests {
             app.policy.add_allow(&format!("always={}:{name}:*", effect.label())).unwrap();
             let mut session = Session::create(&app.store, "").unwrap();
             crate::egress::gate::note_secret(&app.agent(Arc::new(DenyAll)).tool_ctx(&session.id));
-            let agent = app.agent(Arc::new(crate::permissions::ParkingApprover { store: app.store.clone(), origin: "a job".into() }));
+            let agent = app.agent(Arc::new(crate::permissions::ParkingApprover::new(app.store.clone(), "a job", None)));
             agent.run_turn(&mut session, "go", &crate::agent::null_sink()).await.unwrap();
             let waiting = app.store.pending_approvals().unwrap();
             assert_eq!(waiting.len(), 1, "{name} ran");
@@ -4842,7 +4877,7 @@ mod tests {
         let shell = || ScriptedLlm::tool_call("shell", json!({"command": "echo x > a.txt"}));
         let app = plain_app(dir.path(), vec![shell(), Message::assistant("It waits."), shell(), Message::assistant("Done.")]).await;
         app.policy.add_allow("always=exec:shell:*").unwrap();
-        let agent = app.agent(Arc::new(crate::permissions::ParkingApprover { store: app.store.clone(), origin: "chat".into() }));
+        let agent = app.agent(Arc::new(crate::permissions::ParkingApprover::new(app.store.clone(), "chat", None)));
         let mut from_telegram = Session::create_with_origin(&app.store, "", crate::agent::Origin::Telegram).unwrap();
         app.store.execute_batch_for_test("ALTER TABLE sessions RENAME COLUMN origin TO origin_away");
         agent.run_turn(&mut from_telegram, "go", &crate::agent::null_sink()).await.unwrap();
@@ -6128,6 +6163,34 @@ mod tests {
         app.store.advance_schedule(daily, Some(1)).unwrap();
         app.run_due_schedules().await;
         assert_eq!(notifications(&mut bus).await.len(), 1, "told again after it had run");
+    }
+
+    #[tokio::test]
+    async fn a_job_that_waits_for_a_yes_says_so() {
+        let dir = tempfile::tempdir().unwrap();
+        let write = || ScriptedLlm::tool_call("write_file", json!({"path": "a.txt", "content": "x"}));
+        let app = plain_app(dir.path(), vec![write(), Message::assistant("Here is the report."), write(), Message::assistant("Here is the report.")]).await;
+        app.attach_native_app();
+        let mut bus = app.events.subscribe(None);
+        let id = app.store.add_schedule("weekly", "", "write the report", 1, "").unwrap();
+        let job = app.store.get_schedule(id).unwrap();
+        for first in [true, false] {
+            app.run_job(&job, None, None, false).await;
+            let events = drain(&mut bus).await;
+            let parked: Vec<_> = events.iter().filter(|e| e.kind() == "approval_parked").collect();
+            assert_eq!(parked.len(), usize::from(first), "only a new request is announced");
+            let note = events.iter().find(|e| e.kind() == "notification").unwrap();
+            assert_eq!(note.json["title"], "weekly is waiting for your yes");
+            assert_eq!(note.json["phones_told"].as_bool() == Some(true), first);
+        }
+        // An automation that stops at such a step notifies too.
+        let steps = json!([{"id": "w", "do": "tool", "tool": "write_file", "args": {"path": "b.txt", "content": "x"}}]);
+        let auto = app.store.add_schedule("digest", "", "automation", 1, "").unwrap();
+        app.store.set_schedule_workflow(auto, &steps.to_string()).unwrap();
+        app.run_job(&app.store.get_schedule(auto).unwrap(), None, None, false).await;
+        let events = drain(&mut bus).await;
+        assert!(events.iter().any(|e| e.kind() == "approval_parked"));
+        assert!(events.iter().any(|e| e.kind() == "notification" && e.json["title"] == "digest is waiting for your yes"));
     }
 
     #[tokio::test]

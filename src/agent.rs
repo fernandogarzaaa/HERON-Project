@@ -5522,7 +5522,7 @@ pub(crate) mod tests {
         let ws = tempfile::tempdir().unwrap();
         let (args, call) = write_call("a.txt");
         let (mut agent, _) = agent_with(ScriptedLlm::new(vec![call, Message::assistant("ok")]), Mode::Ask, Arc::new(DenyAll), ws.path());
-        agent.approver = Arc::new(crate::permissions::ParkingApprover { store: agent.store.clone(), origin: "nightly".into() });
+        agent.approver = Arc::new(crate::permissions::ParkingApprover::new(agent.store.clone(), "nightly", None));
         let mut s = Session::create(&agent.store, "").unwrap();
         waiting_ask_again(&agent, &s.id, "write_file", &args);
         agent.run_turn(&mut s, "write a", &null_sink()).await.unwrap();

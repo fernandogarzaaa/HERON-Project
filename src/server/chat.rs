@@ -712,7 +712,7 @@ pub(super) async fn ask(State(st): super::S, peer: Option<axum::Extension<Connec
     let run_id = crate::events::new_run_id();
     st.app.publish_run_start(&sid, &run_id);
     let origin = if remote { "Phone" } else { "Shortcuts" };
-    let mut agent = st.app.agent(Arc::new(crate::permissions::ParkingApprover { store: st.app.store.clone(), origin: origin.into() }));
+    let mut agent = st.app.agent(Arc::new(crate::permissions::ParkingApprover::new(st.app.store.clone(), origin, Some(st.app.events.clone()))));
     // A turn asked from another device runs under that channel's ceiling (ask by default), as a
     // Telegram turn does, not at the desktop mode.
     if remote {

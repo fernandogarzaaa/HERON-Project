@@ -162,7 +162,7 @@ pub fn verdict(criteria: &[Criterion], checks: &[CheckResult]) -> ExecutionPhase
 
 fn agent_for(app: &App, execution: &Execution) -> Agent {
     let origin = format!("Work plan for task #{}", execution.task_id);
-    let mut agent = app.agent(Arc::new(crate::permissions::ParkingApprover { store: app.store.clone(), origin }));
+    let mut agent = app.agent(Arc::new(crate::permissions::ParkingApprover::new(app.store.clone(), origin, Some(app.events.clone()))));
     // Triggered work runs with the trigger's own grants, as an unattended job does.
     if let Some(job) = execution.schedule_id.and_then(|id| app.store.get_schedule(id)) {
         let cfg = app.cfg();
