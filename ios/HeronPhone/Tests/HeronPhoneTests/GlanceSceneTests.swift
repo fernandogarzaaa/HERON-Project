@@ -39,7 +39,7 @@ final class GlanceSceneTests: XCTestCase {
             let place = AvatarScenery(scene: HeronPlace.lake, hour: sky.rawValue, colors: colors)
             for (mood, name) in [(AvatarMood.fishing, "fishing"), (.waiting, "waving"), (.sleeping, "sleeping")] {
                 let cut = await AvatarPicture.load(look: AgentLook(), mood: mood, framing: .full, pixels: 360)
-                let standing = await PlacePicture.standing(look: AgentLook(), mood: mood, in: place, pixels: 360)
+                let standing = await PlacePicture.standing(look: AgentLook(), mood: mood, in: place, pixels: 512)
                 let scene = try XCTUnwrap(standing), figure = try XCTUnwrap(cut)
                 let before = ZStack(alignment: .topTrailing) {
                     Canvas { ctx, size in LakePainter(sky: sky, horizon: 0.5).draw(ctx, size) }

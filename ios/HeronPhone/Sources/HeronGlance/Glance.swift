@@ -105,7 +105,7 @@ public struct Glance: Codable, Equatable, Sendable {
     }
 
     /// The name of that picture at one hour. It follows from the figure's own, so nothing more is written down or sent.
-    public static func scenic(_ figure: String, _ sky: LakeSky) -> String { GlanceStore.name(for: "lake1|\(figure)|\(sky.rawValue)") }
+    public static func scenic(_ figure: String, _ sky: LakeSky) -> String { GlanceStore.name(for: "lake2|\(figure)|\(sky.rawValue)") }
 
     public var needsWords: String { waiting == 1 ? "1 needs you" : "\(waiting) need you" }
     public var workingWords: String { "\(working) working" }

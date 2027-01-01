@@ -214,7 +214,12 @@ extension OfficeModels {
                 // The pages show from above, and two bands cross the spine.
                 m.box(v3(w * 0.72, 0.004, 0.17), v3(x, y + h / 2, z - 0.008), tint: OfficeColor(0xE9DFC8).rgb, soft: 0)
                 for up: Float in [-0.3, 0.3] {
-                    m.box(v3(w * 0.8, 0.012, 0.002), v3(x, y + h * up, z + 0.101), tint: color * 0.5 + v3(0.3, 0.26, 0.18), soft: 0)
+                    let bandWide: Float = w * 0.8
+                    let bandY: Float = y + h * up
+                    let bandZ: Float = z + 0.101
+                    let darker: SIMD3<Float> = color * Float(0.5)
+                    let bandTint: SIMD3<Float> = darker + v3(0.3, 0.26, 0.18)
+                    m.box(v3(bandWide, 0.012, 0.002), v3(x, bandY, bandZ), tint: bandTint, soft: 0)
                 }
             }
         }
@@ -225,7 +230,10 @@ extension OfficeModels {
 
     /// A round top on a column, with the things that stand on it: the shapes from `items` on.
     private static func roundTable(_ parts: [OfficePart], height: Float, items: Int) -> SCNNode {
+        // Without a top, a column and a foot there is no table to build: the plain shapes are drawn as they are.
+        guard parts.count >= 3 else { return finished(parts) }
         let top = parts[0].numbers, column = parts[1].numbers, foot = parts[2].numbers
+        guard !top.isEmpty, column.count >= 5, foot.count >= 5 else { return finished(parts) }
         var kit = OfficeKit()
         kit.draw(wood(parts[0].color.rgb)) { m in m.rod(top[0], top[0], 0.04, v3(0, height - 0.02, 0), bevel: 0.014, sides: 40) }
         kit.draw(metal(parts[1].color.rgb)) { m in
@@ -339,8 +347,15 @@ extension OfficeModels {
                 switch (part.kind, n.count) {
                 case ("box", 10):
                     let thin = min(n[0], n[1], n[2]) < 0.05
-                    m.box(v3(n[0], n[1], n[2]), v3(n[3], n[4], n[5]), tint: tint, bevel: max(0.005, n[6]),
-                          soft: min(n[0], n[1], n[2]) < 0.012 ? 0 : (thin || n[6] < 0.04 ? 1 : 2), turn: OfficeShape.rotation(n[7], n[8], n[9]))
+                    let thinnest: Float = min(n[0], n[1], n[2])
+                    let narrow: Bool = thin || n[6] < 0.04
+                    var softness: Int = narrow ? 1 : 2
+                    if thinnest < 0.012 { softness = 0 }
+                    let size: SIMD3<Float> = v3(n[0], n[1], n[2])
+                    let place: SIMD3<Float> = v3(n[3], n[4], n[5])
+                    let bevel: Float = max(Float(0.005), n[6])
+                    let turned: simd_quatf = OfficeShape.rotation(n[7], n[8], n[9])
+                    m.box(size, place, tint: tint, bevel: bevel, soft: softness, turn: turned)
                 case ("cyl", 10):
                     m.rod(n[0], n[1], n[2], v3(n[3], n[4], n[5]), tint: tint, turn: OfficeShape.rotation(n[6], n[7], n[8]))
                 case ("ball", 7):

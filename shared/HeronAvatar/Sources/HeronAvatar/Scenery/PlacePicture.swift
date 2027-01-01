@@ -54,8 +54,10 @@ public enum PlacePicture {
 
     private static func character(look: AgentLook, mood: AvatarMood, place: AvatarScenery, pixels: Int, standing: Bool, model: CharacterModel?) -> CGImage? {
         let side = min(1024, max(16, pixels))
-        let about = "\(look)|\(place.scene)|\(place.hour)|\(place.colors.joined())|\(standing)"
-        let key = "\(about)|\(mood.rawValue)|\(side)" as NSString
+        let colors: String = place.colors.joined()
+        let about: String = "\(look)|\(place.scene)|\(place.hour)|\(colors)|\(standing)"
+        let words: String = "\(about)|\(mood.rawValue)|\(side)"
+        let key = words as NSString
         if let known = kept.object(forKey: key) { return known }
         let stage: AvatarStage
         if let held, held.key == about {
@@ -76,10 +78,16 @@ public enum PlacePicture {
         stage.step(1, still: true)
         if standing, let shape = model, let lens = stage.camera.camera {
             // Further round the character than on a call, and a little lower, so the water lies under its feet.
-            let wider: Float = 1.45, feet: Float = 0.72
+            let wider: Float = 1.45
+            let feet: Float = 0.72
             let framing = shape.framing(.full)
-            lens.fieldOfView = CGFloat(2 * atan(tan(11 * Float.pi / 180) * wider) * 180 / .pi)
-            stage.camera.simdPosition.y -= framing.middle - (feet - 0.5) * wider * framing.height
+            let halfView: Float = 11 * Float.pi / 180
+            let spread: Float = tan(halfView) * wider
+            let view: Float = 2 * atan(spread) * 180 / Float.pi
+            lens.fieldOfView = CGFloat(view)
+            let under: Float = (feet - 0.5) * wider * framing.height
+            let drop: Float = framing.middle - under
+            stage.camera.simdPosition.y -= drop
         }
         let picture = draw(stage.scene, from: stage.camera, width: side, height: side, larger: 2, opaque: standing)
         if let picture { kept.setObject(picture, forKey: key) }
@@ -93,7 +101,7 @@ public enum PlacePicture {
         paint.lightingModel = .constant
         if let space = CGColorSpace(name: CGColorSpace.sRGB),
            let c = CGContext(data: nil, width: 64, height: 64, bitsPerComponent: 8, bytesPerRow: 0, space: space, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue),
-           let fade = CGGradient(colorsSpace: space, colors: [CGColor(srgbRed: 0, green: 0, blue: 0, alpha: 0.42), CGColor(srgbRed: 0, green: 0, blue: 0, alpha: 0)] as CFArray, locations: [0, 1]) {
+           let fade = shade(in: space) {
             c.drawRadialGradient(fade, startCenter: CGPoint(x: 32, y: 32), startRadius: 0, endCenter: CGPoint(x: 32, y: 32), endRadius: 32, options: [])
             paint.diffuse.contents = c.makeImage()
         }
@@ -107,15 +115,27 @@ public enum PlacePicture {
         return node
     }
 
+    private static func shade(in space: CGColorSpace) -> CGGradient? {
+        let dark: CGColor = CGColor(srgbRed: 0, green: 0, blue: 0, alpha: 0.42)
+        let clear: CGColor = CGColor(srgbRed: 0, green: 0, blue: 0, alpha: 0)
+        let colors: [CGColor] = [dark, clear]
+        let stops: [CGFloat] = [0, 1]
+        return CGGradient(colorsSpace: space, colors: colors as CFArray, locations: stops)
+    }
+
     // MARK: A place alone
 
     /// A place without anyone, `width` by `height` pixels. `horizon` and `feet` (where someone would stand) are parts of
     /// the height from the top, and `tall` is how much of the height a character 1.8 metres high would take there. The
-    /// camera follows from these, so characters laid on top stand on its ground. nil where there is no such place.
-    public static func backdrop(of place: AvatarScenery, width: Int, height: Int, horizon: CGFloat, feet: CGFloat, tall: CGFloat) -> CGImage? {
+    /// camera follows from these, so characters laid on top stand on its ground. nil where there is no such place, and
+    /// with `keptOnly` also where it hasn't been drawn yet, so a view can ask without drawing.
+    public static func backdrop(of place: AvatarScenery, width: Int, height: Int, horizon: CGFloat, feet: CGFloat, tall: CGFloat, keptOnly: Bool = false) -> CGImage? {
         guard canDraw, width > 0, height > 0, tall > 0 else { return nil }
-        let key = "\(place.scene)|\(place.hour)|\(place.colors.joined())|\(width)|\(height)|\(horizon)|\(feet)|\(tall)" as NSString
+        let colors: String = place.colors.joined()
+        let parts: [String] = [place.scene, place.hour, colors, "\(width)", "\(height)", "\(horizon)", "\(feet)", "\(tall)"]
+        let key = parts.joined(separator: "|") as NSString
         if let known = kept.object(forKey: key) { return known }
+        if keptOnly { return nil }
         guard let built = PlaceScenery.build(place.scene, hour: place.hour, colors: place.colors),
               let light = PlaceScenery.light(place.scene, hour: place.hour, colors: place.colors) else { return nil }
         let scene = SCNScene()
@@ -128,7 +148,10 @@ public enum PlacePicture {
         AvatarCharacter.light(scene, place: light)
         // As bright as the lake itself.
         scene.lightingEnvironment.intensity = light.environmentStrength * (0.76 / 0.62)
-        for (color, strength, from) in [(light.sun, light.sunStrength, v3(5, 8.8, 8.8)), (light.rim, light.rimStrength, v3(-2.6, 3, -3.4))] {
+        let sunFrom: SIMD3<Float> = v3(5, 8.8, 8.8)
+        let rimFrom: SIMD3<Float> = v3(-2.6, 3, -3.4)
+        let lamps: [(PlatformColor, CGFloat, SIMD3<Float>)] = [(light.sun, light.sunStrength, sunFrom), (light.rim, light.rimStrength, rimFrom)]
+        for (color, strength, from) in lamps {
             let lamp = SCNLight()
             lamp.type = .directional
             lamp.color = color
@@ -140,23 +163,35 @@ public enum PlacePicture {
             scene.rootNode.addChildNode(node)
         }
         // The camera of the lake: 7 metres from whoever stands there.
-        let far: Float = 7, high = Float(height), half = high / 2
-        let focal = Float(tall) * high * far / 1.8
-        let pitch = atan((half - Float(horizon) * high) / focal)
+        let far: Float = 7
+        let high: Float = Float(height)
+        let half: Float = high / 2
+        let tallness: Float = Float(tall)
+        let focal: Float = tallness * high * far / 1.8
+        let skyline: Float = Float(horizon) * high
+        let above: Float = half - skyline
+        let pitch: Float = atan(above / focal)
         let lens = SCNCamera()
         lens.projectionDirection = .vertical
-        lens.fieldOfView = CGFloat(2 * atan(half / focal) * 180 / .pi)
+        let opening: Float = half / focal
+        let view: Float = 2 * atan(opening) * 180 / Float.pi
+        lens.fieldOfView = CGFloat(view)
         lens.zNear = 0.5
         lens.zFar = 460
         lens.wantsDepthOfField = true
         lens.focusDistance = CGFloat(far)
-        let ratio = tan(18 * Float.pi / 180) * focal / half
-        lens.fStop = CGFloat(1.1 * ratio * ratio)
+        let eighteen: Float = 18 * Float.pi / 180
+        let ratio: Float = tan(eighteen) * focal / half
+        let stop: Float = 1.1 * ratio * ratio
+        lens.fStop = CGFloat(stop)
         lens.focalBlurSampleCount = 16
         lens.apertureBladeCount = 7
         let eye = SCNNode()
         eye.camera = lens
-        eye.simdPosition = v3(0, PlaceScenery.waterLevel + Float(feet - horizon) * high / focal * far, far)
+        let down: Float = Float(feet - horizon)
+        let rise: Float = down * high / focal * far
+        let eyeHeight: Float = PlaceScenery.waterLevel + rise
+        eye.simdPosition = v3(0, eyeHeight, far)
         eye.simdEulerAngles = SIMD3<Float>(-pitch, 0, 0)
         scene.rootNode.addChildNode(eye)
         let picture = draw(scene, from: eye, width: width, height: height, larger: 1, opaque: true)

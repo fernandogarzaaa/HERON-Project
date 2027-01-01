@@ -69,12 +69,30 @@ public struct GlancePicture: View {
 /// A character standing by the lake in 3D, as the iPhone app drew it for the hour.
 public struct GlanceScene: View {
     private let picture: UIImage
+    /// Read once: a screen asks again every time it draws itself.
+    private static let kept: NSCache<NSString, UIImage> = {
+        let cache = NSCache<NSString, UIImage>()
+        cache.countLimit = 4
+        return cache
+    }()
 
-    /// nil until the app has drawn it; the flat lake and the cut-out picture stand in until then.
-    public init?(_ figure: String?, at date: Date, in store: GlanceStore?) {
+    /// nil until the app has drawn it; the flat lake and the cut-out picture stand in until then. `side` is the most
+    /// pixels across that are wanted: a card on the Lock Screen may refuse a picture much larger than itself.
+    public init?(_ figure: String?, at date: Date, in store: GlanceStore?, side: CGFloat? = nil) {
         let sky = LakeSky.at(hour: Calendar.current.component(.hour, from: date))
-        guard let figure, let file = store?.picture(Glance.scenic(figure, sky)), let picture = UIImage(contentsOfFile: file.path) else { return nil }
-        self.picture = picture
+        guard let figure, let file = store?.picture(Glance.scenic(figure, sky)) else { return nil }
+        // The file's length tells a redrawn picture from the old one. Its date would too, but reading dates needs a
+        // declared reason in the App Store privacy file, and the length needs none.
+        let length = (try? FileManager.default.attributesOfItem(atPath: file.path))?[.size] as? Int
+        let key = "\(file.path)|\(length ?? 0)|\(side ?? 0)" as NSString
+        if let known = Self.kept.object(forKey: key) {
+            picture = known
+            return
+        }
+        guard var read = UIImage(contentsOfFile: file.path) else { return nil }
+        if let side, read.size.width > side, let small = read.preparingThumbnail(of: CGSize(width: side, height: side)) { read = small }
+        Self.kept.setObject(read, forKey: key)
+        picture = read
     }
 
     public var body: some View { GlancePicture.plain(Image(uiImage: picture).resizable()).scaledToFill().accessibilityHidden(true) }
