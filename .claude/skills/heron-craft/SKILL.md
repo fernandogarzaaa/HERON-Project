@@ -77,6 +77,7 @@ The direction, approved by the owner: **a calm Mac app that looks like it ships 
 - **Consistency beats a local improvement.** A better button on one page is a worse app. Change the shared style or leave it.
 - **Flat next to detailed looks unfinished.** If the characters are rich and the room behind them is plain, raise the room or simplify the characters; don't leave the mismatch.
 - **Don't copy.** Other apps are reference for what works, never a source of logos, names, artwork or exact layouts.
+- **When the owner should choose a look, show options that truly differ.** Name each direction in one phrase before making it, and make the set differ on three or four things at once (layout, density, type, hierarchy, motion), never one design in five colours. Same content and same data in every option, so the comparison is about design. Three strong options beat five with filler. After a pick, hold its language fixed and vary only the smaller things.
 
 When judging, rank what you find by what a person notices first, give each a cause, and separate "broken" (fix now) from "could be nicer" (next version). Anything that moves or renames a page is the owner's choice: ask once, with a picture.
 
@@ -98,6 +99,19 @@ When judging, rank what you find by what a person notices first, give each a cau
 - Fast for what the hand does (under 200 ms), slower for what the eye follows. Nothing blocks input while it plays.
 - A drag stays under the finger: no overshoot on anything being held.
 - With Reduce Motion, state is still carried by colour and badge, and a still frame is exactly what it was before any motion work.
+
+How objects and characters move (doors, lids, drawers, props, tails): before animating, answer in one line each what these mean for this thing.
+
+- **Weight:** hard parts keep their size and show weight through speed; only soft parts squash, and by little. Light things are quick, heavy things take longer.
+- **Wind-up:** a small move the other way first, unless the part rests against something.
+- **One idea at a time, facing the viewer,** with the important part in view even where the real thing would hide it.
+- **The two end poses first,** then what lies between.
+- **Overlap:** parts neither start nor stop together. Start the next move while the last is slowing; lighter parts arrive a little later; loose ones go slightly past and settle. A row opens one after another, a matching pair together.
+- **Arcs** for anything hinged, hanging or flying; straight lines only for drawers and lifts.
+- **One small supporting action,** a little exaggeration, and it must hold from every side: nothing floats or passes through anything.
+- **The curve:** a quick start and a long, soft arrival, `1 - (1 + w*t) * exp(-w*t)`, with `w` near 4.6 for about a second and 3 to 3.6 for doors, drawers and things to show off. Give every move the whole curve. Never squeeze a move into a slice of a shared curve: it reaches its end at full speed and stops dead. The slowing is the longest part, opening and closing. Windows keep the one shared spring above.
+- **Loops end exactly where they began,** and neighbours turn opposite ways.
+- **Keep only the one to three moves that tell the story,** including the one people know the thing by. If a move looks rushed, give it more time or drop it.
 
 ### 3D scenes and characters
 
@@ -139,6 +153,8 @@ How to get there and still hold 60 frames a second on a phone:
 - **Fallbacks:** Low Power Mode, Reduce Motion, Reduce Transparency and old devices get the same place with baked light only and still pictures, never a different, flat design.
 
 Build order for a new place: grey boxes at true scale with the final camera and one light; get composition, horizon and contact right; then materials; then atmosphere; then life. Show the grey version first: if it does not read as a place in grey, textures will not save it.
+
+Props and furniture modelled on real things: first know exactly which thing (the same name covers many sizes and makes). Collect photos from front, side, back, above and close up, and the real dimensions, from the maker where possible. Build at real size in metres. Then compare render and photo from the same angle and camera distance, outline first, proportions second, then the details that show how it is made (layers, seams, joints). It is done when the outline alone is recognisable and nothing floats, gaps or flickers. Say where each dimension came from and what was guessed. Reference photos are for looking only and never ship.
 
 Judge an environment with this test: cover the character with your hand. Is what remains a place you could photograph? Then cover the world: does the character's lighting tell you what kind of place it stands in? Both must be yes.
 
@@ -351,5 +367,6 @@ Most of this skill was learned on Heron itself. The main files of these open ski
 - threejs-skills by CloudAI-X (MIT), `github.com/cloudai-x/threejs-skills`: three.js lighting, materials and post-processing.
 - Swift agent skills by Paul Hudson (MIT), `github.com/twostraws/Swift-Concurrency-Agent-Skill`, `SwiftUI-Agent-Skill` and `Swift-Testing-Agent-Skill`: Swift concurrency, SwiftUI and Swift Testing review points.
 - Skills by Thomas Ricouard (MIT), `github.com/Dimillian/Skills`: the SwiftUI performance audit.
+- powerups by Jacky Liang (MIT per its README), `github.com/jackyliang/powerups`: how objects move and the arrival curve, modelling props from photos and real sizes, and showing options that truly differ.
 
 Looked at and left out because its license does not allow reuse here: `dpearson2699/swift-ios-skills` (PolyForm Perimeter).
