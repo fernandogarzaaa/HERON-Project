@@ -29,7 +29,7 @@ struct LakeStage: View {
         ZStack {
             Group {
                 // A place that stands in 3D fills the whole picture itself.
-                if !place.isPlainLake, LakeScenery.has(place.scene) { Color.black } else if place.isPlainLake { LakeBackdrop(sky: sky, still: still, pan: { world?.pan ?? 0 }, moves: { world?.pace.isMoving ?? false }) } else {
+                if LakeScenery.has(place.scene), visit == .lake { Color.black } else if place.isPlainLake { LakeBackdrop(sky: sky, still: still, pan: { world?.pan ?? 0 }, moves: { world?.pace.isMoving ?? false }) } else {
                     PlaceBackdrop(place: place, sky: sky, still: still, pan: { world?.pan ?? 0 }, moves: { world?.pace.isMoving ?? false })
                 }
             }

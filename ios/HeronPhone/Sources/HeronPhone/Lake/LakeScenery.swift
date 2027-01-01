@@ -33,7 +33,9 @@ enum LakeScenery {
     }
 
     /// The places that stand in 3D, each built in a file of its own.
-    private static let builders: [String: @MainActor (Palette) -> Built] = ["city": city, "snow": snow, "desert": desert, "space": moon]
+    private static let builders: [String: @MainActor (Palette) -> Built] = [
+        "city": city, "snow": snow, "desert": desert, "space": moon, "lake": lake, "beach": beach, "forest": forest, "garden": garden,
+    ]
 
     static func has(_ scene: String) -> Bool { builders[scene] != nil }
 
@@ -226,6 +228,38 @@ enum LakeScenery {
             slot.mipFilter = .linear
         }
         return material
+    }
+
+    /// Still water to the horizon at the height the characters stand in it. It mirrors them and whatever stands around,
+    /// takes their shadows, and hides what is under it. `color` is the water's own, in linear light.
+    static func water(_ color: SIMD3<Float>, mirror: CGFloat = 0.34) -> SCNNode {
+        let sheet = SCNFloor()
+        sheet.reflectivity = mirror
+        sheet.reflectionFalloffEnd = 0
+        // Half the sharpness is enough for a mirror that ripples, and costs a quarter.
+        sheet.reflectionResolutionScaleFactor = 0.5
+        let ripples = textured(across: 1, along: 1, relief: 0.6,
+                               height: { x, y in noise(x, y, side: 256, cells: 6, seed: 21) * 0.6 + noise(x, y, side: 256, cells: 17, seed: 22) * 0.4 },
+                               color: { _, _, _ in SIMD3<Float>(1, 1, 1) }, rough: { _, _, h in 0.06 + h * 0.08 })
+        let surface = SCNMaterial()
+        surface.lightingModel = .physicallyBased
+        surface.diffuse.contents = OfficeColor(rgb: color).platformColor
+        surface.metalness.contents = NSNumber(value: 0)
+        surface.roughness.contents = ripples.roughness.contents
+        surface.normal.contents = ripples.normal.contents
+        surface.normal.intensity = 0.35
+        for slot in [surface.normal, surface.roughness] {
+            // One picture of ripples covers three metres.
+            slot.contentsTransform = SCNMatrix4MakeScale(1.0 / 3, 1.0 / 3, 1)
+            (slot.wrapS, slot.wrapT) = (.repeat, .repeat)
+            slot.mipFilter = .linear
+            slot.maxAnisotropy = 8
+        }
+        sheet.materials = [surface]
+        let node = SCNNode(geometry: sheet)
+        node.simdPosition = SIMD3(0, LakeWorld.water, 0)
+        node.name = "water"
+        return node
     }
 
     /// A colour of the palette, which is in linear light, as the screen shows it. Pictures are drawn in screen colours.
