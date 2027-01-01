@@ -413,9 +413,10 @@ td select{padding:4px 8px;border:1px solid var(--line);border-radius:6px;backgro
 .ask h3{font:600 17px/1.3 var(--sans)}
 .ask .why{margin:4px 0 0;color:var(--ink2);font-size:14px}
 .ask .outside{margin:10px 0 0;padding:8px 11px;border-radius:6px;background:var(--outside-soft);color:var(--outside);font-size:14px}
-.grant{display:flex;gap:12px;align-items:center;justify-content:space-between;padding:10px 0;border-bottom:1px solid var(--line);font-size:14px}.grant span{overflow-wrap:anywhere}.grant .btn{flex:none}
+.grant{display:flex;gap:12px;align-items:center;justify-content:space-between;padding:10px 0;border-bottom:1px solid var(--line);font-size:14px}.grant>div{min-width:0}.grant span{overflow-wrap:anywhere}.grant small{display:block;margin-top:2px;color:var(--muted);font-size:13px}.grant .btn{flex:none}
 .sure{margin-top:12px;padding:12px 14px;border:1px solid var(--danger);border-radius:10px}
 .ask .sure .warn,.sure .warn{color:var(--ink);font-weight:400;font-size:14px;margin:0 0 12px}
+.sure .choice{padding:12px 0;border-top:1px solid var(--line)}.sure .choice .warn{overflow-wrap:anywhere}.sure .choice .btn{max-width:100%;white-space:normal;overflow-wrap:anywhere;text-align:left}
 .ask .why+.row{margin-top:12px}
 .ask .warn{color:var(--danger);font-weight:600;font-size:14px;margin:4px 0 0}
 .ask pre{margin:12px 0 14px;padding:10px 12px;background:var(--raised);color:var(--ink);border-radius:6px;font:13px/1.5 var(--mono);white-space:pre-wrap;overflow-wrap:anywhere;max-height:260px;overflow:auto}
@@ -1684,7 +1685,7 @@ function newTurn(into = thread) {
       // A middle choice between "every single time" and "forever": for the rest of this conversation.
       if (ev.can_session ?? ev.can_always) { const here = el('button', 'link', ev.tool === 'web_search' ? 'Allow searches for this conversation' : 'Allow for this conversation'); here.onclick = () => answer('session', ev.tool === 'shell' ? 'You allowed this, and the same command for the rest of this conversation.' : 'You allowed this, and the same kind of action for the rest of this conversation.'); wider.append(here); }
       const no = el('button', 'btn quiet', "Don't allow"); no.onclick = () => answer('deny', "You didn't allow this.");
-      if (ev.can_always) box.append(alwaysAllow(row, ev.always_text, ev.always_serious, () => answer('always', 'You allowed this, and similar actions from now on.')));
+      if (ev.can_always) box.append(alwaysAllow(row, ev.always_text, ev.always_serious, () => answer('always', 'You allowed this, and similar actions from now on.'), ev.always_site && { host: ev.always_site, text: ev.always_site_text, give: () => answer('always_site', `You allowed this, and similar actions on ${ev.always_site} from now on.`) }));
       row.append(no); box.append(row); if (wider.childElementCount) box.append(wider); box.append(problem); track().append(box);
       // The keyboard never lands on a button, and stays where someone is writing. The question is read out there instead.
       const at = document.activeElement; if (at?.matches('input, textarea, select, [contenteditable]')) h.setAttribute('role', 'alert'); else { box.tabIndex = -1; box.focus(); }
@@ -1695,19 +1696,34 @@ function newTurn(into = thread) {
 }
 // The "Always allow" button of a card. What it covers stands on the card. For something serious a second
 // press gives it, after a warning; that button is somewhere else, and answers nothing for a moment.
-function alwaysAllow(row, text, serious, give) {
-  const says = [text || 'Heron stops asking before this kind of action.', el('br'), 'You can take this back in Settings.'], caption = el('p', 'why');
-  const always = el('button', 'btn quiet', serious ? 'Always allow…' : 'Always allow'); row.append(always);
-  if (!serious) { always.onclick = give; caption.append(el('b', '', 'Always allow: '), ...says); return caption; }
+// Where paying or a saved login can be allowed on one website, `site` is that narrower choice, and it
+// comes before the wider one.
+function alwaysAllow(row, text, serious, give, site) {
+  const says = () => [text || 'Heron stops asking before this kind of action.', el('br'), 'You can take this back in Settings.'], caption = el('p', 'why');
+  const second = serious || !!site, always = el('button', 'btn quiet', second ? 'Always allow…' : 'Always allow'); row.append(always);
+  if (!second) { always.onclick = give; caption.append(el('b', '', 'Always allow: '), ...says()); return caption; }
   always.onclick = () => {
     row.hidden = true;
-    const sure = el('div', 'sure'), p = el('p', 'warn'), buttons = el('div', 'row'), back = el('button', 'btn quiet', 'Go back'), yes = el('button', 'btn', 'Yes, always allow');
-    sure.setAttribute('role', 'alert'); p.append(el('b', '', 'Always allow this? '), ...says); const shown = Date.now();
-    back.onclick = () => { sure.remove(); row.hidden = false; }; yes.onclick = () => { if (Date.now() - shown > 1000) { sure.remove(); row.hidden = false; give(); } };
-    buttons.append(back, yes); sure.append(p, buttons); row.after(sure);
+    const sure = el('div', 'sure'), buttons = el('div', 'row'), back = el('button', 'btn quiet', 'Go back'), shown = Date.now();
+    const yes = (words, give) => { const b = el('button', site ? 'btn quiet' : 'btn', words); b.onclick = () => { if (Date.now() - shown > 1000) { sure.remove(); row.hidden = false; give(); } }; return b; };
+    sure.setAttribute('role', 'alert'); back.onclick = () => { sure.remove(); row.hidden = false; }; buttons.append(back);
+    if (!site) {
+      const p = el('p', 'warn'); p.append(el('b', '', 'Always allow this? '), ...says());
+      buttons.append(yes('Yes, always allow', give)); sure.append(p, buttons);
+    } else {
+      const id = 'always-' + ++alwaysShown;
+      const choice = (n, words, button) => { const box = el('div', 'choice'), p = el('p', 'warn', words); p.id = `${id}-${n}`; button.setAttribute('aria-describedby', p.id); box.append(p, button); return box; };
+      const head = el('p', 'warn'); head.append(el('b', '', 'Always allow this? '), 'Choose how far it reaches.');
+      sure.append(head,
+        choice(1, site.text || `Heron stops asking before this on ${site.host}. Any other site still asks.`, yes(`Always allow on ${site.host}`, site.give)),
+        choice(2, text || 'Heron stops asking before this kind of action.', yes('Always allow on any site', give)),
+        el('p', 'warn', 'You can take this back in Settings.'), buttons);
+    }
+    row.after(sure);
   };
   return caption;
 }
+let alwaysShown = 0;
 const argSummary = a => { try { const o = JSON.parse(a); return String(o.command ?? o.path ?? (o.file && /^\[?f\d+\]?$/i.test(o.file) ? 'the passage it found' : o.file) ?? o.url ?? o.query ?? o.pattern ?? o.glob ?? o.task ?? o.title ?? o.content ?? o.name ?? (o.when ? `${o.when} — ${o.prompt}` : null) ?? (o.id != null ? '#' + o.id : '')).slice(0, 160); } catch (e) { return ''; } };
 function renderHistory(messages) {
   thread.replaceChildren(); let turn = null; const pending = {};
@@ -3315,7 +3331,7 @@ async function renderWaiting(box) {
     const yes = el('button', 'btn', 'Do it now'); const carryOut = async action => { row.querySelectorAll('button').forEach(b => b.disabled = true); yes.textContent = 'Working…'; try { await api('/approvals/' + a.id, { method: 'POST', body: { action, card: a.card } }); renderWaiting(box); refreshState(); } catch (e) { await renderWaiting(box); box.prepend(el('p', 'fail', e.message)); } };
     yes.onclick = () => carryOut('approve');
     const no = el('button', 'btn quiet', "Don't do it"); no.onclick = async () => { no.disabled = true; try { await api('/approvals/' + a.id, { method: 'POST', body: { action: 'dismiss' } }); renderWaiting(box); refreshState(); } catch (e) { await renderWaiting(box); box.prepend(el('p', 'fail', e.message)); } };
-    row.append(yes); if (a.always_text) alwaysAllow(row, a.always_text, true, () => carryOut('always')); row.append(no); c.append(row, msg); box.append(c);
+    row.append(yes); if (a.always_text) alwaysAllow(row, a.always_text, true, () => carryOut('always'), a.always_site && { host: a.always_site, text: a.always_site_text, give: () => carryOut('always_site') }); row.append(no); c.append(row, msg); box.append(c);
   }
 }
 // What deserves attention today. Put together on this computer, no AI model involved.
@@ -4926,6 +4942,9 @@ $('#s-base').oninput = $('#s-key').oninput = resetModelMenus;
 $('#s-provider').onchange = () => { providerFields(); resetModelMenus(); };
 let settingsRequest = 0;
 const toolWrites = new Set();
+// When a rule was given and last ran. One from before that was kept has no first part.
+const grantDay = at => { const d = new Date(at); return d.toLocaleDateString([], { month: 'short', day: 'numeric', year: d.getFullYear() === new Date().getFullYear() ? undefined : 'numeric' }); };
+const grantDates = g => [g.given && `Allowed on ${grantDay(g.given)}`, g.last_used ? `Last used ${grantDay(g.last_used)}` : 'Not used lately'].filter(Boolean).join(' · ');
 // Every "Always allow", with a way to take it back.
 async function loadGrants(problem) {
   const box = $('#s-grants'); let grants;
@@ -4936,7 +4955,8 @@ async function loadGrants(problem) {
   for (const g of grants) {
     const row = el('div', 'grant'), back = el('button', 'btn quiet', 'Take back'); back.type = 'button'; back.setAttribute('aria-label', 'Take back: ' + g.text);
     back.onclick = async () => { back.disabled = true; let problem; try { await api('/grants', { method: 'DELETE', body: { rule: g.rule } }); } catch (e) { problem = 'It was not taken back. ' + e.message; } loadGrants(problem); };
-    row.append(el('span', '', g.text), back); box.append(row);
+    const words = el('div'); words.append(el('span', '', g.text), el('small', '', grantDates(g)));
+    row.append(words, back); box.append(row);
   }
 }
 async function loadToolSettings() {

@@ -161,6 +161,10 @@ public enum ApprovalCopy {
     /// What "Always allow" covers, in the core's words.
     public static func always(_ r: ApprovalRequest) -> String { r.alwaysText ?? "Heron stops asking before this kind of action." }
     public static let alwaysTakeBack = "You can take this back in Settings › Permissions."
+    public static func alwaysOnSite(_ site: String) -> String { "Always allow on \(site)" }
+    public static let alwaysOnAnySite = "Always allow on any site"
+    /// A serious permission, or a choice of where it holds, is given on a second question.
+    public static func asksAgain(_ r: ApprovalRequest) -> Bool { r.alwaysSerious || r.siteChoice != nil }
 
     public static let untaintedNoScope = "Because this conversation has read outside content, Heron asks every time. This permission can't be saved."
 }
@@ -327,8 +331,14 @@ public struct ApprovalSheetView: View {
         }
         if request.canAlways {
             if confirming {
-                AlwaysWarning(text: ApprovalCopy.always(request))
-            } else if !request.alwaysSerious {
+                if let choice = request.siteChoice {
+                    AlwaysSiteWarning(choice: choice, anyText: ApprovalCopy.always(request),
+                                      onSite: { if settled { onAnswer(.alwaysSite) } },
+                                      onAny: { if settled { onAnswer(.always) } })
+                } else {
+                    AlwaysWarning(text: ApprovalCopy.always(request))
+                }
+            } else if !ApprovalCopy.asksAgain(request) {
                 Text("Always allow: \(ApprovalCopy.always(request)) \(ApprovalCopy.alwaysTakeBack)")
                     .font(HeronFont.callout).foregroundStyle(theme.ink2).fixedSize(horizontal: false, vertical: true)
             }
@@ -359,16 +369,19 @@ public struct ApprovalSheetView: View {
                 Button("Go back") { confirming = false }
                     .buttonStyle(HButtonStyle(.secondary))
                     .keyboardShortcut(settled && answersKeys ? .cancelAction : nil)
-                Button("Yes, always allow") { if settled { onAnswer(.always) } }
-                    .buttonStyle(HButtonStyle(.danger))
+                // With a choice of site, the two answers sit with their sentences above.
+                if request.siteChoice == nil {
+                    Button("Yes, always allow") { if settled { onAnswer(.always) } }
+                        .buttonStyle(HButtonStyle(.danger))
+                }
             } else {
                 Button("Don't allow") { onAnswer(.deny) }
                     .buttonStyle(HButtonStyle(.secondary))
                     .keyboardShortcut(settled && answersKeys ? .cancelAction : nil)
                 if request.canAlways {
-                    Button(request.alwaysSerious ? "Always allow…" : "Always allow") {
+                    Button(ApprovalCopy.asksAgain(request) ? "Always allow…" : "Always allow") {
                         guard settled else { return }
-                        if request.alwaysSerious { confirming = true } else { onAnswer(.always) }
+                        if ApprovalCopy.asksAgain(request) { confirming = true } else { onAnswer(.always) }
                     }
                     .buttonStyle(HButtonStyle(.secondary))
                 }
@@ -402,5 +415,44 @@ struct AlwaysWarning: View {
         .frame(maxWidth: .infinity, alignment: .leading)
         .overlay(RoundedRectangle(cornerRadius: Radius.control, style: .continuous).stroke(theme.danger, lineWidth: 1))
         .accessibilityElement(children: .combine)
+    }
+}
+
+/// The second question where one website can be chosen: the narrower answer first, then any site,
+/// each under the core's sentence for it.
+struct AlwaysSiteWarning: View {
+    let choice: AlwaysSiteChoice
+    let anyText: String
+    let onSite: () -> Void
+    let onAny: () -> Void
+    @Environment(\.heronTheme) private var theme
+
+    var body: some View {
+        HStack(alignment: .firstTextBaseline, spacing: Spacing.s2) {
+            Image(systemName: "exclamationmark.triangle").foregroundStyle(theme.danger).frame(width: 18)
+            VStack(alignment: .leading, spacing: Spacing.s3) {
+                Text("Always allow this?").font(HeronFont.callout.weight(.semibold)).foregroundStyle(theme.ink)
+                answer(ApprovalCopy.alwaysOnSite(choice.site), choice.text, onSite)
+                Rectangle().fill(theme.hairline).frame(height: 1)
+                answer(ApprovalCopy.alwaysOnAnySite, anyText, onAny)
+                Text(ApprovalCopy.alwaysTakeBack).font(HeronFont.callout).foregroundStyle(theme.ink2)
+            }
+            .fixedSize(horizontal: false, vertical: true)
+        }
+        .padding(Spacing.s3)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .overlay(RoundedRectangle(cornerRadius: Radius.control, style: .continuous).stroke(theme.danger, lineWidth: 1))
+        .accessibilityElement(children: .contain)
+    }
+
+    private func answer(_ title: String, _ text: String, _ action: @escaping () -> Void) -> some View {
+        VStack(alignment: .leading, spacing: Spacing.s1) {
+            Text(text).foregroundStyle(theme.ink)
+            // A very long site keeps its start and its end.
+            Button(action: action) { Text(verbatim: title).lineLimit(1).truncationMode(.middle) }
+                .buttonStyle(HButtonStyle(.danger))
+                .accessibilityLabel(title)
+                .accessibilityHint(text)
+        }
     }
 }

@@ -395,6 +395,8 @@ fn members(deny: &[String]) -> Vec<(&'static str, &str, bool)> {
 const INTERRUPTED_JOB_NOTICE: &str = "Heron stopped while this job was running, so it is not known whether it finished. It was not run again. Check what it was meant to do, and use \"Run now\" under Reminders if it should be repeated.";
 
 const RULES_KEY: &str = "allow_rules";
+/// When each of those was given, as a JSON object of rule to Unix seconds. Only for showing.
+const RULES_SINCE_KEY: &str = "allow_rules_since";
 
 /// Every "never" rule, kept in `heron.db` so that no change to `config.toml` alone lifts one (see
 /// [`ConfigSeen`]). Written only under the config file lock.
@@ -558,7 +560,7 @@ fn peek_permissions(path: &std::path::Path) -> Result<SavedPermissions> {
 /// the copy was made does not go back: present now, it is copied over; absent now, it is removed from
 /// the copy. Those in [`STRICTER_KV`] are the exception: the copy's own value counts as well, so a
 /// restore never loosens them (see [`write_current_into`]).
-const KEPT_KV: &str = "k GLOB 'grants:*' OR k GLOB 'opened_here:*' OR k GLOB 'mcp_pin:*' OR k GLOB 'phones:*' OR k GLOB 'check:*' OR k GLOB 'check_agent:*' OR k IN ('phones', 'observe_settings', 'followups:settings', 'money:settings', 'spending_limits', 'deny_rules_damaged', 'paused', 'telegram_chat', 'telegram_code', 'telegram_code_expires', 'telegram_wrong', 'telegram_session', 'telegram_locked', 'telegram_ever_paired', 'telegram_rebind_chat', 'telegram_rebind_expires', 'telegram_rebind_announce', 'telegram_mute_until', 'telegram_catchup', 'show_learned')";
+const KEPT_KV: &str = "k GLOB 'grants:*' OR k GLOB 'opened_here:*' OR k GLOB 'mcp_pin:*' OR k GLOB 'phones:*' OR k GLOB 'check:*' OR k GLOB 'check_agent:*' OR k IN ('phones', 'observe_settings', 'followups:settings', 'money:settings', 'spending_limits', 'deny_rules_damaged', 'paused', 'telegram_chat', 'telegram_code', 'telegram_code_expires', 'telegram_wrong', 'telegram_session', 'telegram_locked', 'telegram_ever_paired', 'telegram_rebind_chat', 'telegram_rebind_expires', 'telegram_rebind_announce', 'telegram_mute_until', 'telegram_catchup', 'show_learned', 'allow_rules_since')";
 
 /// The entries of [`KEPT_KV`] that take the stricter of the current database's value and the copy's:
 /// the pause, the pairing lock, the spending limits, the record of damaged "never" rules, and the list
@@ -581,6 +583,14 @@ fn job_keys(conn: &rusqlite::Connection, enabled_only: bool) -> rusqlite::Result
     let mut st = conn.prepare(&sql)?;
     let rows = st.query_map([], |r| Ok((r.get(0)?, (r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?))))?;
     rows.collect()
+}
+
+/// How far an "Always allow" answer to a waiting step reaches.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Reach {
+    Anywhere,
+    /// The website the card names.
+    ThisSite,
 }
 
 /// What a restore keeps from the current database (see [`restore_keeping_nevers`]).
@@ -1357,7 +1367,8 @@ impl App {
             self.test_hooks.after_save();
         }
         self.policy.remove_allow(rule);
-        self.persist_rules_held(&mut saved_rules);
+        // Not saved, it would be back at the next look.
+        self.persist_rules_held(&mut saved_rules).map_err(|e| e.context("the permission is off now, but that could not be saved, so it may come back"))?;
         Ok(true)
     }
 
@@ -1419,8 +1430,7 @@ impl App {
         self.test_hooks.after_save();
         self.policy.set_tool_setting(tool, setting)?;
         // `cfg` already holds the choice, so an "allow" is not counted as this one's saved answer.
-        self.persist_rules_held(&mut saved_rules);
-        Ok(())
+        self.persist_rules_held(&mut saved_rules)
     }
 
     /// Every "never" rule in force: those saved in heron.db (the source), then any the file adds
@@ -1742,15 +1752,31 @@ impl App {
     /// It waits for the saved-rules lock, which a change holds while it waits up to
     /// [`RELOAD_LOCK_WAIT`] for `config.lock`, so it runs off the async threads: the end of a turn
     /// never parks one of the server's workers.
-    pub fn persist_rules(&self) {
+    ///
+    /// An error says that they hold only until this one closes; they are tried again at the next call.
+    pub fn persist_rules(&self) -> Result<()> {
         off_async(|| {
             let mut seen = self.lock_rules_seen();
-            self.persist_rules_held(&mut seen);
+            self.persist_rules_held(&mut seen)
         })
     }
 
+    /// [`App::persist_rules`] after a run, telling its conversation when they could not be saved.
+    pub fn persist_rules_after(&self, sid: &str, run_id: &str) {
+        if let Err(e) = self.persist_rules() {
+            eprintln!("heron: could not save what is always allowed: {e:#}");
+            self.events.publish(sid, run_id, serde_json::json!({"type": "notice", "text": crate::always::NOT_SAVED}));
+        }
+    }
+
+    /// When each standing rule was given, in Unix seconds. One from the settings file, or from before
+    /// this was kept, is not there.
+    pub fn rules_since(&self) -> std::collections::BTreeMap<String, i64> {
+        self.store.kv_get(RULES_SINCE_KEY).and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default()
+    }
+
     /// [`App::persist_rules`], with `rules_seen` already locked.
-    fn persist_rules_held(&self, seen: &mut Vec<String>) {
+    fn persist_rules_held(&self, seen: &mut Vec<String>) -> Result<()> {
         let cfg = self.cfg();
         let mine: Vec<String> = self.policy.allow_rules().into_iter().filter(|r| !cfg.permissions.allow.contains(r)).collect();
         let added: Vec<String> = mine.iter().filter(|r| !seen.contains(r)).cloned().collect();
@@ -1762,12 +1788,24 @@ impl App {
             rules.sort();
             rules.dedup();
             serde_json::to_string(&rules).unwrap_or_else(|_| "[]".into())
-        });
-        let Ok(written) = written else { return };
+        })?;
+        if !added.is_empty() || !removed.is_empty() {
+            let dated = self.store.kv_update(RULES_SINCE_KEY, |saved| {
+                let mut since: std::collections::BTreeMap<String, i64> = saved.and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default();
+                since.retain(|r, _| !removed.contains(r));
+                since.extend(added.iter().map(|r| (r.clone(), crate::util::now_ts())));
+                serde_json::to_string(&since).unwrap_or_else(|_| "{}".into())
+            });
+            // The rules themselves are saved; the list then shows one without its date.
+            if let Err(e) = dated {
+                eprintln!("heron: could not note when a rule was given: {e:#}");
+            }
+        }
         // This one's policy now reflects its own changes; what else is in the list came from others.
         seen.retain(|r| !removed.contains(r));
         seen.extend(added);
         self.take_saved_rules(seen, parse_rules(Some(&written)), &cfg);
+        Ok(())
     }
 
     /// Lock `rules_seen`, the first lock of every change to the standing rules.
@@ -2536,13 +2574,21 @@ impl App {
     /// [`App::run_parked`], when the request still has the card (`ParkedApproval::card`) that was allowed,
     /// for a yes that may have come from another device.
     pub async fn run_parked_as_shown(&self, id: i64, card: Option<&str>, by: By) -> Result<String> {
-        self.run_parked_with(id, card, by, false).await
+        self.run_parked_with(id, card, by, None).await
     }
 
     /// Carry out a parked call that the owner allowed at this computer for good: the next one like it
     /// runs without asking, in the job that asked too.
-    pub async fn run_parked_always(&self, id: i64, card: &str) -> Result<String> {
-        self.run_parked_with(id, Some(card), By::Mac, true).await
+    pub async fn run_parked_always(&self, id: i64, card: &str, reach: Reach) -> Result<String> {
+        self.run_parked_with(id, Some(card), By::Mac, Some(reach)).await
+    }
+
+    /// The website a parked call pays or signs in on, and the rule "Always allow on this site" adds.
+    /// `None` where the card does not offer that.
+    pub fn always_on_site_for_parked(&self, parked: &crate::store::ParkedApproval) -> Option<(String, String)> {
+        let site = crate::always::site_of(&parked.tool, &serde_json::from_str(&parked.args).ok()?)?;
+        let rule = crate::always::on_site(&self.always_for_parked(parked)?, &site)?;
+        Some((site, rule))
     }
 
     /// The rule "Always allow" on a parked call's card adds. `None` where it is not offered.
@@ -2566,7 +2612,7 @@ impl App {
         (call.effect.label() == parked.risk).then(|| self.policy.always_offer(&call, &ctx, narrowing.as_ref(), true)).flatten()
     }
 
-    async fn run_parked_with(&self, id: i64, card: Option<&str>, by: By, always: bool) -> Result<String> {
+    async fn run_parked_with(&self, id: i64, card: Option<&str>, by: By, always: Option<Reach>) -> Result<String> {
         let approval = self.store.get_approval(id);
         let privacy = approval.as_ref().map(|a| crate::model_policy::ModelPolicy::session(&self.store, &a.session_id)).unwrap_or_default();
         let folder = approval.and_then(|a| self.folder_for(&a.session_id).ok()).unwrap_or_else(|| self.workspace.clone());
@@ -2574,7 +2620,7 @@ impl App {
         privacy.scope(crate::agent::in_run(frame, self.carry_out_parked(id, card, by, always))).await
     }
 
-    async fn carry_out_parked(&self, id: i64, card: Option<&str>, by: By, always: bool) -> Result<String> {
+    async fn carry_out_parked(&self, id: i64, card: Option<&str>, by: By, always: Option<Reach>) -> Result<String> {
         // As for a turn (Q15): nothing is carried out before the risk notice is accepted, and the
         // request stays waiting.
         crate::risk_notice::check(&self.store)?;
@@ -2688,9 +2734,24 @@ impl App {
             Ok(token) => token,
             Err(err) => return block(err.to_string()),
         };
-        if let Some(rule) = always.then(|| self.always_for_parked(&parked)).flatten() {
-            self.policy.add_allow(&rule)?;
-            self.persist_rules();
+        let mut unkept = "";
+        if let Some(reach) = always {
+            let rule = match reach {
+                Reach::Anywhere => self.always_for_parked(&parked),
+                Reach::ThisSite => self.always_on_site_for_parked(&parked).map(|(_, rule)| rule),
+            };
+            match rule.map(|rule| self.policy.add_allow(&rule)) {
+                Some(Ok(())) => {
+                    if let Err(e) = self.persist_rules() {
+                        eprintln!("heron: could not save what is always allowed: {e:#}");
+                        unkept = crate::always::NOT_SAVED;
+                    }
+                }
+                _ => unkept = crate::always::NOT_KEPT,
+            }
+            if !unkept.is_empty() {
+                self.events.publish(&parked.session_id, "", serde_json::json!({"type": "notice", "text": unkept}));
+            }
         }
         let limit = std::time::Duration::from_secs(self.cfg().agent.tool_timeout_secs.max(120));
         let mut exit_ok = true;
@@ -2733,7 +2794,7 @@ impl App {
         if status == "failed" {
             anyhow::bail!("It did not work: {text}");
         }
-        Ok(text)
+        Ok(if unkept.is_empty() { text } else { format!("{text}\n\n{unkept}") })
     }
 
     /// Whether a parked call counts as made after outside content, as it stands now.
@@ -7194,7 +7255,7 @@ mod tests {
         let store = Store::in_memory().unwrap();
         let app = App::assemble(cfg.clone(), dir.path().join("ws"), store.clone(), Arc::new(ScriptedLlm::new(vec![]))).await.unwrap();
         app.policy.add_allow("shell:cargo *").unwrap();
-        app.persist_rules();
+        app.persist_rules().unwrap();
         let app2 = App::assemble(cfg, dir.path().join("ws"), store, Arc::new(ScriptedLlm::new(vec![]))).await.unwrap();
         assert_eq!(app2.policy.allow_rules(), vec!["shell:cargo *"]);
     }

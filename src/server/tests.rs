@@ -5515,7 +5515,7 @@ use super::voice::MAX_SPEAK_CHARS;
     async fn grants_say_when_they_were_last_used() {
         let h = harness(scripted(vec![]), true, |c| c.permissions.allow = vec!["task_add:*".into()]).await;
         h.app.policy.add_allow("shell:git *").unwrap();
-        h.app.persist_rules();
+        h.app.persist_rules().unwrap();
         h.app.store.kv_set("grants:chat-1", &serde_json::to_string(&["shell:ls *"]).unwrap()).unwrap();
         h.app.store.audit("chat-1", "shell", r#"{"command":"git status"}"#, "allowed", "");
         h.app.store.audit("chat-1", "shell", r#"{"command":"ls src"}"#, "approved-for-conversation", "");
@@ -5730,7 +5730,7 @@ use super::voice::MAX_SPEAK_CHARS;
         std::fs::create_dir_all(&notes).unwrap();
         h.app.policy.add_allow("shell:git *").unwrap();
         h.app.policy.add_allow(&format!("read:{}/**", notes.display())).unwrap();
-        h.app.persist_rules();
+        h.app.persist_rules().unwrap();
         let read_rule = h.app.policy.allow_rules().into_iter().find(|r| r.starts_with("read:")).unwrap();
         let grants = h.json("GET", "/grants", Value::Null).await;
         let listed: Vec<(String, String)> = grants.as_array().unwrap().iter().map(|g| (g["rule"].as_str().unwrap().to_string(), g["kind"].as_str().unwrap().to_string())).collect();
@@ -5812,7 +5812,7 @@ use super::voice::MAX_SPEAK_CHARS;
         // only what that core changed itself is written.
         ha.json("DELETE", "/grants", json!({"rule": "shell:make *"})).await;
         assert!(has(&b, "shell:make *"), "the other core has not looked yet");
-        b.persist_rules();
+        b.persist_rules().unwrap();
         assert_eq!(saved(), vec!["shell:ls *"]);
         assert!(!has(&b, "shell:make *"), "{:?}", b.policy.allow_rules());
 
@@ -5820,7 +5820,7 @@ use super::voice::MAX_SPEAK_CHARS;
         let fresh = core(scripted(vec![])).await;
         assert_eq!(fresh.policy.allow_rules(), vec!["shell:ls *"]);
         a.reload_rules();
-        a.persist_rules();
+        a.persist_rules().unwrap();
         assert_eq!(a.policy.allow_rules(), vec!["shell:ls *"]);
         assert_eq!(saved(), vec!["shell:ls *"]);
     }
@@ -6400,7 +6400,7 @@ use super::voice::MAX_SPEAK_CHARS;
             assert_eq!(state(), before, "{tool} {to}");
             assert_eq!(std::fs::read_to_string(&config).unwrap(), broken);
             // Nor does a later save of the "always" answers write it.
-            app.persist_rules();
+            app.persist_rules().unwrap();
             assert!(!saved_rules().contains(&format!("{tool}:*")), "{tool} {to}: {}", saved_rules());
             assert_eq!(app.policy.tool_setting(tool), from, "{tool} {to}");
         }
@@ -6569,7 +6569,7 @@ use super::voice::MAX_SPEAK_CHARS;
             // A tool setting lives in the file, never among the saved "always" answers.
             let kv = || app.store.kv_get("allow_rules").unwrap_or_default();
             assert!(!kv().contains(&rule), "{first} then {second}: {}", kv());
-            app.persist_rules();
+            app.persist_rules().unwrap();
             app.reload_rules();
             assert!(!kv().contains(&rule), "{first} then {second}: {}", kv());
             assert_eq!(app.policy.tool_setting("web_fetch"), on_disk, "{first} then {second}");
@@ -7308,7 +7308,7 @@ use super::voice::MAX_SPEAK_CHARS;
         let held = Config { home: home.clone(), ..Default::default() }.lock_file().unwrap();
         type Change = fn(&App);
         let changes: [(&str, Change); 5] = [
-            ("the end of a turn", |app| app.persist_rules()),
+            ("the end of a turn", |app| app.persist_rules().unwrap()),
             ("a tool setting", |app| drop(app.set_tool_setting("write_file", "never"))),
             ("a revoke", |app| drop(app.revoke_grant("shell:git *"))),
             ("a lifted never", |app| drop(app.lift_never("web_fetch:*"))),

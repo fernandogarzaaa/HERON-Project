@@ -1,5 +1,7 @@
 [
   {
+    "always_site": null,
+    "always_site_text": null,
     "always_text": "Heron stops asking before changing files in the working folder this way, also after it has read web pages, mail or other outside content. A harmful web page or message could misuse this.",
     "args": "{\"path\":\"later.txt\",\"content\":\"later\"}",
     "card": "d6575ad76f597d7416573333e3f91ce3",

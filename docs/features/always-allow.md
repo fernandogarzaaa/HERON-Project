@@ -16,8 +16,8 @@ The card says it before you press. Some examples:
 | Read a file in another folder | That folder |
 | Read a file that may hold a password | Exactly that file |
 | Click on a website | Clicking on any website, but not paying |
-| Press a button that buys something | Buying or paying on any website |
-| Sign in with a saved login | Every login you saved, on the site it belongs to |
+| Press a button that buys something | Buying or paying on that website, or on any website. You choose |
+| Sign in with a saved login | Your logins for that website, or every login you saved, each on the site it belongs to. You choose |
 
 It counts in new conversations and in your scheduled jobs. In a joined command, each program
 needs a yes of its own. On Windows, a joined command is allowed only exactly as it stands.
@@ -31,6 +31,14 @@ You can always allow these too: deleting, installing, paying, signing in, and an
 Heron has read outside content. The button then ends in dots. Press it, read what it opens, and
 confirm. Take care with these. A harmful web page or message can try to make Heron use what you
 allowed, and Heron will not ask you first.
+
+For paying and saved logins on a website, the card then gives two choices: **Always allow on**
+that one site, or **Always allow on any site**. With the first, every other site still asks. The
+site must match exactly: `shop.example` does not cover `www.shop.example`. Apps and connected
+services have no site, so there the answer covers that app's tool as a whole.
+
+Each time Heron pays, orders or signs in on such an answer, it tells you in the conversation and
+in your inbox, and says where to take the answer back.
 
 If a password or key is in the conversation, the card says that Heron could then send it out.
 An answer given without that sentence does not count there.
@@ -47,4 +55,8 @@ An answer given without that sentence does not count there.
 ## Taking it back
 
 **Settings › Permissions › What you've allowed** on the Mac, or Settings in the browser, lists
-every one. Take one back and Heron asks again at once, also in a job that is running.
+every one, with the day you allowed it and when it was last used. The last use comes from recent
+activity, so an old one shows as "Not used lately". Take one back and Heron asks again at once, also in a job that is running.
+
+If Heron can't save your answer, for example on a full disk, it says so. The answer then holds
+until Heron closes.

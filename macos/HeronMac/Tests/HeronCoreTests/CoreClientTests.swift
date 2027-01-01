@@ -132,6 +132,17 @@ final class CoreClientTests: XCTestCase {
         XCTAssertEqual(json["decision"] as? String, "always")
     }
 
+    func testAYesForOneSiteNeverSendsTheWiderOne() async throws {
+        let client = makeClient { _ in .init(200, json: #"{"ok":true}"#) }
+        try await client.approve(id: "approval-1", decision: .alwaysSite)
+        try await client.answerParked(id: 2, card: "c1", action: .alwaysSite)
+        let seen = StubProtocol.seen
+        XCTAssertEqual(seen.map(\.path), ["/api/approve", "/api/approvals/2"])
+        XCTAssertEqual(try body(seen[0])["decision"] as? String, "always_site")
+        XCTAssertEqual(try body(seen[1])["action"] as? String, "always_site")
+        XCTAssertEqual(try body(seen[1])["card"] as? String, "c1")
+    }
+
     func testDeleteGrantSendsTheRuleInTheBody() async throws {
         let client = makeClient { _ in .init(200, json: #"{"ok":true,"rule":"shell:git *"}"#) }
         try await client.revokeGrant(rule: "shell:git *")

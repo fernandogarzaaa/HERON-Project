@@ -4,6 +4,7 @@
 
 - Every permission request has an **Always allow** button on your computer, also for commands, risky actions, paying and saved logins. The card says what it covers, and a risky one asks you to confirm. You can take each one back in Settings. Your "never" and "always ask" rules still win. See [Always allow](docs/features/always-allow.md).
 - "Always allow" also counts for scheduled jobs, and for steps joined in one command, such as `cd app && npm test`. A step a job left waiting can be allowed for good too.
+- For paying and saved logins, "Always allow" can be held to the website you are on, or cover any site. Heron tells you each time it pays, orders or signs in without asking. Settings shows when you allowed something and when it was last used, and Heron says so when an answer could not be saved.
 - Choose a model from a menu of the ones your API key offers, in Settings, for a new account and for each bot. A button gets the latest list, also on iPhone. You can still type a name.
 - All eleven [characters](docs/features/avatars.md) are new sculptures in felt, knitwear and painted metal, in the office, on the lake, on calls, on visits and in the look editor. The colours, clothes, hats and glasses you chose stay. Maple in the Practice Room has finer fur and knitwear.
 - On iPhone, the top bar shows more of your computer's name. With very large text, a card on a call stays short enough to see the character.

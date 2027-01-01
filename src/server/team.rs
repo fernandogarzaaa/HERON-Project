@@ -302,7 +302,7 @@ async fn run(st: Arc<super::ServerState>, chat: String, run_id: String, away: Op
         set_status(&st, &chat, Status::Stopped);
     }
     if outcome.is_ok() {
-        st.app.persist_rules();
+        st.app.persist_rules_after(&chat, &run_id);
     }
     st.app.publish_outcome(&chat, &run_id, outcome.as_ref().map(String::as_str));
     st.app.publish_run_end(&chat, &run_id);

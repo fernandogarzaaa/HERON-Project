@@ -177,6 +177,8 @@ pub struct ApprovalRequestWire {
     pub can_always: bool,
     pub always_text: Option<String>,
     pub always_serious: bool,
+    pub always_site: Option<String>,
+    pub always_site_text: Option<String>,
     pub can_session: bool,
     pub tainted: bool,
     pub session_id: Option<String>,
@@ -196,6 +198,8 @@ pub struct ParkedApprovalWire {
     pub status: String,
     pub card: String,
     pub always_text: Option<String>,
+    pub always_site: Option<String>,
+    pub always_site_text: Option<String>,
 }
 
 #[derive(Serialize, JsonSchema)]
@@ -464,6 +468,8 @@ pub struct GrantWire {
     pub kind: String,
     pub rule: String,
     pub text: String,
+    pub given: Option<String>,
+    pub last_used: Option<String>,
 }
 
 #[derive(Serialize, JsonSchema)]

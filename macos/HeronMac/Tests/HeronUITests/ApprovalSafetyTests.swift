@@ -76,6 +76,65 @@ final class ApprovalSafetyTests: XCTestCase {
         XCTAssertEqual(answers, [.deny], "back at the first question, Escape is Don't allow")
     }
 
+    func testOneSiteIsOfferedOnlyWhenTheCoreSentAllOfIt() {
+        var r = request("browser_click", "sensitive-write")
+        r.canAlways = true
+        XCTAssertNil(r.siteChoice)
+        XCTAssertFalse(ApprovalCopy.asksAgain(r))
+        r.alwaysSite = "shop.example"
+        XCTAssertNil(r.siteChoice, "no sentence for it")
+        r.alwaysSiteText = ""
+        XCTAssertNil(r.siteChoice)
+        r.alwaysSiteText = "On shop.example only."
+        XCTAssertEqual(r.siteChoice?.site, "shop.example")
+        XCTAssertTrue(ApprovalCopy.asksAgain(r), "it always takes the second question")
+        r.canAlways = false
+        XCTAssertNil(r.siteChoice, "nothing may be saved")
+
+        var parked = ParkedApproval(id: 1, timestamp: Date(), sessionID: "s", tool: "browser_click", summary: "Pay", detail: "", risk: "sensitive-write",
+                                    tainted: false, origin: "Job", status: "new", card: "c1", alwaysSite: "shop.example", alwaysSiteText: "On shop.example only.")
+        XCTAssertNil(parked.siteChoice, "nothing may be saved")
+        parked.alwaysText = "Anywhere."
+        XCTAssertEqual(parked.siteChoice?.site, "shop.example")
+
+        XCTAssertEqual(ApprovalDecision.alwaysSite.rawValue, "always_site")
+        XCTAssertEqual(ParkedAction.alwaysSite.rawValue, "always_site")
+    }
+
+    /// The two answers for a site are no default button and take no key.
+    @MainActor
+    func testTheChoiceOfSiteIsNotAnsweredByAKey() throws {
+        var serious = request("browser_click", "sensitive-write")
+        serious.canAlways = true
+        serious.alwaysSerious = true
+        serious.alwaysText = "Heron stops asking before buying or paying on any website."
+        serious.alwaysSite = "shop.example"
+        serious.alwaysSiteText = "Heron stops asking before buying or paying on shop.example."
+        var answers: [ApprovalDecision] = []
+        let hosted = Snapshot.makeHosted(ApprovalSheetView(request: serious, confirming: true) { answers.append($0) }, size: CGSize(width: 520, height: 800))
+        let press = { (key: String, code: UInt16) in
+            let event = try XCTUnwrap(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0, windowNumber: hosted.window.windowNumber,
+                                                       context: nil, characters: key, charactersIgnoringModifiers: key, isARepeat: false, keyCode: code))
+            _ = hosted.window.performKeyEquivalent(with: event)
+            RunLoop.current.run(until: Date().addingTimeInterval(0.05))
+        }
+        RunLoop.current.run(until: Date().addingTimeInterval(1.4))
+        try press("\r", 36)
+        try press(" ", 49)
+        XCTAssertEqual(answers, [], "Return and Space")
+        try press("\u{1b}", 53)
+        XCTAssertEqual(answers, [], "Escape goes back")
+    }
+
+    @MainActor
+    func testAPermissionSaysWhenItWasGivenAndUsed() {
+        let day = Date(timeIntervalSince1970: 1_798_977_600)
+        let later = Date(timeIntervalSince1970: 1_799_150_400)
+        XCTAssertEqual(GrantCopy.dates(Grant(rule: "a", kind: "tool", given: day, lastUsed: later)), "Allowed on 3 Jan 2027 · Last used 5 Jan 2027")
+        XCTAssertEqual(GrantCopy.dates(Grant(rule: "a", kind: "tool", given: day)), "Allowed on 3 Jan 2027 · Not used lately")
+        XCTAssertEqual(GrantCopy.dates(Grant(rule: "a", kind: "tool")), "Not used lately")
+    }
+
     func testALongActionSaysThereIsMoreAndRepeatsWhatTheCoreAdded() {
         XCTAssertEqual(ApprovalCopy.moreBelow(request("shell", "exec", detail: "a\n\nb")), "There is more below. Scroll to read all 3 lines.")
         XCTAssertEqual(ApprovalCopy.moreBelow(request("shell", "exec", detail: "a")), "There is more below. Scroll to read all of it.")

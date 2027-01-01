@@ -3798,6 +3798,53 @@ test('Always allow says what it covers, and a serious one is given only after a 
   assert.deepEqual(sent('POST /approve')[1], { id: 'pays', decision: 'always' });
 });
 
+test('a website is offered only where the core names one, and each choice needs its own confirmation', async t => {
+  const ask = { session_id: 'A', tool: 'browser_click', detail: 'Buy', can_always: true, can_session: false, always_serious: true, always_text: 'It can spend your money.' };
+  const here = { always_site: 'shop.example', always_site_text: 'Buying on shop.example. Any other site still asks.' };
+  let now = 1e12; t.mock.method(Date, 'now', () => now);
+  const { asks, sent } = await openAsked({
+    'GET /approvals/live': [{ ...ask, ...here, id: 'near' }, { ...ask, ...here, id: 'wide' }, { ...ask, id: 'none', always_site: null, always_site_text: null }],
+    'POST /approve': {},
+  });
+  const [near, wide, none] = asks();
+  none.button('Always allow…').onclick();
+  assert.deepEqual(none.querySelector('.sure').querySelectorAll('button').map(b => b.textContent), ['Go back', 'Yes, always allow']);
+
+  near.button('Always allow…').onclick();
+  assert.deepEqual(near.querySelector('.sure').querySelectorAll('button').map(b => b.textContent), ['Always allow on shop.example', 'Always allow on any site', 'Go back']);
+  const [narrow, any] = near.querySelectorAll('.choice').map(c => c.textContent);
+  assert.match(narrow, /Any other site still asks\./);
+  assert.match(any, /spend your money/);
+  assert.ok(near.querySelectorAll('button').every(b => !b.focused));
+  near.button('Always allow on shop.example').onclick();
+  await settle();
+  assert.equal(sent('POST /approve').length, 0, 'a second click in the same moment gives nothing');
+  now += 1500;
+  near.button('Always allow on shop.example').onclick();
+  await settle();
+  assert.deepEqual(sent('POST /approve'), [{ id: 'near', decision: 'always_site' }]);
+
+  wide.button('Always allow…').onclick();
+  now += 1500;
+  wide.button('Always allow on any site').onclick();
+  await settle();
+  assert.deepEqual(sent('POST /approve')[1], { id: 'wide', decision: 'always' });
+});
+
+test('a waiting step can be allowed on one website, and sends the card that was shown', async t => {
+  let now = 1e12; t.mock.method(Date, 'now', () => now);
+  const waiting = { id: 7, tool: 'browser_click', detail: 'Buy', origin: 'job', ts: 1, card: 'c7', always_text: 'It can spend your money.', always_site: 'shop.example', always_site_text: 'Buying on shop.example.' };
+  const { get, sent } = await openApp({ 'GET /approvals': [waiting], 'POST /approvals/7': {} });
+  const card = () => get('thread').querySelector('.wait');
+  for (const [words, action] of [['Always allow on shop.example', 'always_site'], ['Always allow on any site', 'always']]) {
+    card().button('Always allow…').onclick();
+    now += 1500;
+    card().button(words).onclick();
+    await settle();
+    assert.deepEqual(sent('POST /approvals/7').at(-1), { action, card: 'c7' });
+  }
+});
+
 test('what is always allowed is listed in Settings and can be taken back', async () => {
   let grants = [{ kind: 'tool', rule: 'shell:git *', text: 'Commands that start with git.', last_used: null }];
   const { get, show, sent } = await openApp({ 'GET /settings': { mcp: [], daemon_mode: 'ask' }, 'GET /grants': () => grants, 'DELETE /grants': () => { grants = []; return {}; } });
@@ -3808,6 +3855,16 @@ test('what is always allowed is listed in Settings and can be taken back', async
   await settle();
   assert.deepEqual(sent('DELETE /grants'), [{ rule: 'shell:git *' }]);
   assert.match(get('s-grants').textContent, /Nothing yet/);
+});
+
+test('an allowed rule says when it was given and last used', async () => {
+  const rule = (text, given, last_used) => ({ kind: 'tool', rule: text, text, given, last_used });
+  const { get, show } = await openApp({ 'GET /grants': [rule('one', '2020-03-05T12:00:00Z', '2020-04-06T12:00:00Z'), rule('two', '2020-03-05T12:00:00Z', null), rule('three', null, null)] });
+  await show('settings');
+  await settle();
+  const day = at => new Date(at).toLocaleDateString([], { month: 'short', day: 'numeric', year: 'numeric' });
+  const given = `Allowed on ${day('2020-03-05T12:00:00Z')}`;
+  assert.deepEqual(get('s-grants').querySelectorAll('small').map(n => n.textContent), [`${given} · Last used ${day('2020-04-06T12:00:00Z')}`, `${given} · Not used lately`, 'Not used lately']);
 });
 
 async function lookedAtPage(routes) {

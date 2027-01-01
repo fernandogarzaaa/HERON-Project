@@ -156,7 +156,7 @@ impl WebApprover {
         let app = &self.state.app;
         let (tx, mut rx) = oneshot::channel();
         let event = json!({"type": "approval", "id": id, "tool": req.tool, "summary": req.summary, "risk": req.risk.label(), "detail": req.detail,
-            "always_rule": req.always_rule, "can_always": req.can_always(), "always_text": req.always_text(), "always_serious": req.always_serious(), "can_session": req.can_session(), "tainted": req.tainted, "bot": self.bot});
+            "always_rule": req.always_rule, "can_always": req.can_always(), "always_text": req.always_text(), "always_serious": req.always_serious(), "always_site": req.always_site.as_ref().filter(|_| req.always_site_rule().is_some()), "always_site_text": req.always_site_text(), "can_session": req.can_session(), "tainted": req.tainted, "bot": self.bot});
         self.state.approvals.lock().unwrap().insert(id.to_string(), super::PendingApproval { session_id: self.session_id.clone(), run_id: self.run_id.clone(), event: event.clone(), call: super::approvals::AskedCall::of(req), tx });
         // The approval waits on the bus, not on one connection: any client can answer it.
         app.events.publish(&self.session_id, &self.run_id, event);
@@ -625,9 +625,9 @@ pub(super) async fn run_chat_turn(st: Arc<super::ServerState>, mut session: Sess
         return;
     }
     *stage.lock().unwrap_or_else(|e| e.into_inner()) = RunStage::Freed;
-    if outcome.is_ok() {
-        st.app.persist_rules();
-    } else {
+    // Also after a reply that broke: an answer given for good is kept.
+    st.app.persist_rules_after(&sid, &run_id);
+    if outcome.is_err() {
         // What broke this reply would likely break the next one too.
         hold_waiting(&st, &sid, &run_id);
     }
@@ -733,6 +733,7 @@ pub(super) fn settle(st: &super::ServerState, b: ApproveBody, surface: &'static 
     let (answer, decision) = match b.decision.as_str() {
         "once" => (Approval::Once, "once"),
         "always" => (Approval::Always, "always"),
+        "always_site" => (Approval::AlwaysOnSite, "always_site"),
         "session" => (Approval::Session, "session"),
         _ => (Approval::Deny(None), "deny"),
     };
@@ -748,6 +749,9 @@ pub(super) struct SessionBody {
 
 pub(super) async fn cancel(State(st): super::S, Json(b): Json<SessionBody>) -> super::ApiResult {
     let cancelled = stop_run(&st, &b.session_id, false).await;
+    if cancelled {
+        st.app.persist_rules_after(&b.session_id, "");
+    }
     Ok(Json(json!({"ok": true, "cancelled": cancelled})))
 }
 

@@ -2025,7 +2025,12 @@ impl Agent {
             // Read per call, so a delegate (which shares the session id) and a ceiling the owner
             // lowers mid-run both hold.
             let narrowing = crate::agents::narrowing_for_session(&self.store, &ctx.session_id);
-            let audit_args = crate::util::clean_preview(&call.function.arguments, 600);
+            let site = crate::always::site_of(name, &args);
+            // A click's number says nothing later, so the log names the site money was spent on.
+            let audit_args = match site.as_deref().filter(|_| name == "browser_click" && risk == Effect::SensitiveWrite) {
+                Some(site) => crate::util::clean_preview(&json!({"id": args["id"], "site": format!("https://{site}")}).to_string(), 600),
+                None => crate::util::clean_preview(&call.function.arguments, 600),
+            };
             let tainted = ctx.tainted.load(std::sync::atomic::Ordering::SeqCst);
             let args_hash = crate::journal::args_hash(&args);
             let gate = if risk.mutates() { crate::journal::pending_ask_again(&ctx.store, &ctx.cfg.home, &ctx.session_id, name, &args_hash) } else { None };
@@ -2077,7 +2082,7 @@ impl Agent {
                         return Done::clean(format!("Permission denied: {text} Do not retry or work around this; tell the user."), Settled::Refused);
                     }
                     let lead = format!("{GATE_DETAIL}\n\n{}", crate::share::card_note(&call_seen, ctx));
-                    let req = ApprovalRequest { tool: name.into(), summary: reveal(&summary).into_owned(), risk, detail: reveal(&format!("{lead}{}", tool.detail(&args, ctx))).into_owned(), tainted, args: args.clone(), session_id: ctx.session_id.clone(), always_rule: None, once_only: false };
+                    let req = ApprovalRequest { tool: name.into(), summary: reveal(&summary).into_owned(), risk, detail: reveal(&format!("{lead}{}", tool.detail(&args, ctx))).into_owned(), tainted, args: args.clone(), session_id: ctx.session_id.clone(), always_rule: None, always_site: None, once_only: false };
                     if let Approval::Deny(reason) = self.ask(&req, &lead, tool.as_ref(), ctx).await {
                         let reason = reason.unwrap_or_else(|| "the user declined this action".into());
                         deny("denied-by-user", &reason, "Not allowed, so this was not done.".into());
@@ -2091,7 +2096,7 @@ impl Agent {
                 }
                 Verdict::Allow => "allowed",
                 // Allowed for good on a card that said it holds here too.
-                Verdict::Ask if self.policy.always_allowed(&call_seen, ctx, narrowing.as_ref()) => "allowed-always",
+                Verdict::Ask if self.policy.always_allowed_on(&call_seen, site.as_deref(), ctx, narrowing.as_ref()) => "allowed-always",
                 // Already allowed for this conversation by the user (never for risky actions, never once
                 // outside content is present, never for an ask rule or a spoken turn's change, and never
                 // for anything chained after the approved command).
@@ -2101,27 +2106,25 @@ impl Agent {
                     let shown = reveal(&summary);
                     // A rule the owner cannot read in full is never offered as a standing one.
                     let standing = if shown != summary { None } else { self.policy.always_offer(&call_seen, ctx, narrowing.as_ref(), false) };
+                    let always_site = site.clone().filter(|site| standing.as_deref().is_some_and(|rule| crate::always::on_site(rule, site).is_some()));
                     let lead = crate::share::card_note(&call_seen, ctx);
-                    let req = ApprovalRequest { tool: name.into(), summary: shown.into_owned(), risk, detail: reveal(&format!("{lead}{}", tool.detail(&args, ctx))).into_owned(), tainted, args: args.clone(), session_id: ctx.session_id.clone(), always_rule: standing, once_only };
+                    let req = ApprovalRequest { tool: name.into(), summary: shown.into_owned(), risk, detail: reveal(&format!("{lead}{}", tool.detail(&args, ctx))).into_owned(), tainted, args: args.clone(), session_id: ctx.session_id.clone(), always_rule: standing, always_site, once_only };
                     match self.ask(&req, &lead, tool.as_ref(), ctx).await {
                         Approval::Once => "approved",
-                        Approval::Always => {
+                        answer @ (Approval::Always | Approval::AlwaysOnSite) => {
                             // Only the rule the card offered and described. With none, "always" means once.
-                            match req.always_rule.as_deref().filter(|_| req.can_always()) {
-                                Some(rule) => match self.policy.add_allow(rule) {
-                                    Ok(()) => {
-                                        // A run under a copy of the owner's rules: the owner's own get it too.
-                                        if let Some(live) = ctx.store.live_policy().filter(|live| !std::ptr::eq(Arc::as_ptr(live), Arc::as_ptr(&self.policy))) {
-                                            let _ = live.add_allow(rule);
-                                        }
-                                        "approved-always"
-                                    }
-                                    Err(e) => {
+                            let rule = if answer == Approval::AlwaysOnSite { req.always_site_rule() } else { req.always_rule.clone().filter(|_| req.can_always()) };
+                            // A run under a copy of the owner's rules: the owner's own get it too.
+                            let live = ctx.store.live_policy().filter(|live| !std::ptr::eq(Arc::as_ptr(live), Arc::as_ptr(&self.policy)));
+                            match rule.map(|rule| self.policy.add_allow(&rule).and_then(|()| live.map_or(Ok(()), |live| live.add_allow(&rule)))) {
+                                Some(Ok(())) => "approved-always",
+                                kept => {
+                                    if let Some(Err(e)) = kept {
                                         eprintln!("heron: not kept as a standing rule: {e:#}");
-                                        "approved"
                                     }
-                                },
-                                None => "approved",
+                                    sink(Event::Notice(crate::always::NOT_KEPT.into()));
+                                    "approved"
+                                }
                             }
                         }
                         // Recorded once this call has run: a `read=:` grant on a walk's root covers
@@ -2292,6 +2295,14 @@ impl Agent {
             // A command that ran and ended with an error is shown as failed, not as done.
             let shown_ok = ok && exit_ok;
             sink(Event::ToolEnd { id: call.id.clone(), name: name.into(), ok: shown_ok, preview: preview(&text, 200) });
+            if decision == "allowed-always" && crate::always::told_each_time(name, risk) {
+                let (title, body) = crate::always::ran_on_a_rule(name, &summary, site.as_deref(), shown_ok);
+                sink(Event::Notice(format!("{title}. {body}")));
+                // Also where the owner finds it later: nobody may be watching this run.
+                if let Err(e) = ctx.store.add_inbox(&title, &body) {
+                    eprintln!("heron: could not note what ran under \"Always allow\": {e:#}");
+                }
+            }
             // Same rule as the activity log: a stored-credential result is not copied into the trace.
             // Redact the tool's own text, before present_tool_output shortens or clips it.
             let traced = if ok && matches!(risk, Effect::SensitiveRead | Effect::SensitiveWrite) { format!("[not recorded: {} characters]", raw.chars().count()) } else { raw.clone() };

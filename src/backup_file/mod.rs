@@ -46,7 +46,7 @@ const THIS_COMPUTER: &str = "k GLOB 'grants:*' OR k GLOB 'document_review:*' OR 
      OR k GLOB 'hook:*' OR k GLOB 'computer:*' OR k GLOB 'link:*' OR k GLOB 'copy:*' OR k GLOB 'copy_of:*' OR k GLOB 'pull:*' OR k GLOB 'piece:*' OR k GLOB 'runfiles:*' \
      OR k GLOB 'toolchain:*' OR k GLOB 'cli_version_ok:*' OR k GLOB 'inherit:*' OR k GLOB 'backup:*' OR k GLOB 'phones:*' OR k GLOB 'phone-sent:*' OR k GLOB 'job_proc:*' OR k GLOB 'check:*' OR k GLOB 'check_agent:*' \
      OR k GLOB 'answer_ticket:*' OR k GLOB 'trace:*' OR k GLOB 'traces:*' OR k GLOB 'evalrun:*' OR k GLOB 'evalruns:*' \
-     OR k IN ('phones', 'observe_settings', 'followups:settings', 'money:settings', 'allow_rules', 'calls:server', 'risk_notice_version', 'voice_owner_recorded', 'voice_clones', 'mail_local', 'calendar_local', 'wake_listening', 'browser_handoff_paused', 'ring:log', 'server_port')";
+     OR k IN ('phones', 'observe_settings', 'followups:settings', 'money:settings', 'allow_rules', 'allow_rules_since', 'calls:server', 'risk_notice_version', 'voice_owner_recorded', 'voice_clones', 'mail_local', 'calendar_local', 'wake_listening', 'browser_handoff_paused', 'ring:log', 'server_port')";
 /// Entries that go by a number only this database knows, so a restore keeps neither side's.
 const OF_ITS_OWN: &str = "k GLOB 'task-slack:*' OR k GLOB 'source-sync:*' OR k GLOB 'change:*' OR k GLOB 'phone_paused:*'";
 const PENDING: &str = ".restore-pending";

@@ -573,6 +573,9 @@ public struct ApprovalRequest: Sendable, Equatable, Identifiable {
     public var alwaysText: String?
     /// It also covers risky actions, or ones after outside content, so it takes a second press.
     public var alwaysSerious: Bool
+    /// The website "Always allow" can be held to, and the core's sentence for that. Nil where it isn't offered.
+    public var alwaysSite: String?
+    public var alwaysSiteText: String?
     public var canSession: Bool
     /// Not in the §4 event table: whether the conversation had read outside content, and what.
     /// The client derives them (see DESIGN-CHOICES.md); the stub sets them directly.
@@ -588,7 +591,7 @@ public struct ApprovalRequest: Sendable, Equatable, Identifiable {
     }
 
     public init(id: String, tool: String, summary: String, risk: String, detail: String, alwaysRule: String?, canAlways: Bool, canSession: Bool, tainted: Bool, outsideSource: String?, reason: String?, sessionID: String?,
-                alwaysText: String? = nil, alwaysSerious: Bool = false) {
+                alwaysText: String? = nil, alwaysSerious: Bool = false, alwaysSite: String? = nil, alwaysSiteText: String? = nil) {
         self.id = id
         self.tool = tool
         self.summary = summary
@@ -598,16 +601,36 @@ public struct ApprovalRequest: Sendable, Equatable, Identifiable {
         self.canAlways = canAlways
         self.alwaysText = alwaysText
         self.alwaysSerious = alwaysSerious
+        self.alwaysSite = alwaysSite
+        self.alwaysSiteText = alwaysSiteText
         self.canSession = canSession
         self.tainted = tainted
         self.outsideSource = outsideSource
         self.reason = reason
         self.sessionID = sessionID
     }
+
+    /// The choice of one website, only where "Always allow" is offered at all.
+    public var siteChoice: AlwaysSiteChoice? { canAlways ? AlwaysSiteChoice(site: alwaysSite, text: alwaysSiteText) : nil }
+}
+
+/// "Always allow" held to one website: the site, and the core's sentence for it.
+public struct AlwaysSiteChoice: Sendable, Equatable {
+    public var site: String
+    public var text: String
+
+    /// Nil unless the core sent both, so a half-sent offer is not shown.
+    public init?(site: String?, text: String?) {
+        guard let site, !site.isEmpty, let text, !text.isEmpty else { return nil }
+        self.site = site
+        self.text = text
+    }
 }
 
 public enum ApprovalDecision: String, Sendable, Equatable {
     case once, always, session, deny
+    /// "Always allow", on the offered website only.
+    case alwaysSite = "always_site"
 }
 
 /// A parked approval (`GET /api/approvals`, src/store.rs `ParkedApproval`).
@@ -627,12 +650,18 @@ public struct ParkedApproval: Sendable, Equatable, Identifiable {
     public var card: String
     /// What "Always allow" covers, in the core's words. Nil where it isn't offered.
     public var alwaysText: String?
+    /// The website "Always allow" can be held to, and the core's sentence for that. Nil where it isn't offered.
+    public var alwaysSite: String?
+    public var alwaysSiteText: String?
+
+    /// The choice of one website, only where "Always allow" is offered at all.
+    public var siteChoice: AlwaysSiteChoice? { alwaysText != nil ? AlwaysSiteChoice(site: alwaysSite, text: alwaysSiteText) : nil }
 
     public var isHighRisk: Bool {
         ["sensitive", "sensitive-write", "DANGEROUS", "refused", "forbidden", "external", "egress"].contains(risk)
     }
 
-    public init(id: Int, timestamp: Date, sessionID: String, tool: String, summary: String, detail: String, risk: String, tainted: Bool, origin: String, status: String, card: String = "", alwaysText: String? = nil) {
+    public init(id: Int, timestamp: Date, sessionID: String, tool: String, summary: String, detail: String, risk: String, tainted: Bool, origin: String, status: String, card: String = "", alwaysText: String? = nil, alwaysSite: String? = nil, alwaysSiteText: String? = nil) {
         self.id = id
         self.timestamp = timestamp
         self.sessionID = sessionID
@@ -645,11 +674,17 @@ public struct ParkedApproval: Sendable, Equatable, Identifiable {
         self.status = status
         self.card = card
         self.alwaysText = alwaysText
+        self.alwaysSite = alwaysSite
+        self.alwaysSiteText = alwaysSiteText
     }
 }
 
 /// `always` is yes, and yes to every later one like it.
-public enum ParkedAction: String, Sendable, Equatable { case approve, always, dismiss }
+/// `alwaysSite` is the same, for the offered website only.
+public enum ParkedAction: String, Sendable, Equatable {
+    case approve, always, dismiss
+    case alwaysSite = "always_site"
+}
 
 // MARK: Today, inbox, memory, tasks, schedules, activity
 
@@ -1211,12 +1246,18 @@ public struct Grant: Sendable, Equatable, Identifiable {
     public var kind: String
     /// What the rule covers, in the core's words. Empty from an older core.
     public var text: String
+    /// When it was allowed. Nil for one from the settings file or from before this was kept.
+    public var given: Date?
+    /// When it was last used, as far as recent activity shows. Nil says nothing about older use.
+    public var lastUsed: Date?
     public var id: String { rule }
 
-    public init(rule: String, kind: String, text: String = "") {
+    public init(rule: String, kind: String, text: String = "", given: Date? = nil, lastUsed: Date? = nil) {
         self.rule = rule
         self.kind = kind
         self.text = text
+        self.given = given
+        self.lastUsed = lastUsed
     }
 }
 

@@ -589,10 +589,15 @@ struct ParkedApprovalCard: View {
                 }
             }
             if let text = item.alwaysText, confirmingID == item.id {
-                AlwaysWarning(text: text)
-                HStack {
+                if let choice = item.siteChoice {
+                    AlwaysSiteWarning(choice: choice, anyText: text, onSite: { answer(.alwaysSite) }, onAny: { answer(.always) })
                     Button("Go back") { confirmingID = nil }.buttonStyle(HButtonStyle(.secondary))
-                    Button("Yes, always allow") { answer(.always) }.buttonStyle(HButtonStyle(.danger))
+                } else {
+                    AlwaysWarning(text: text)
+                    HStack {
+                        Button("Go back") { confirmingID = nil }.buttonStyle(HButtonStyle(.secondary))
+                        Button("Yes, always allow") { answer(.always) }.buttonStyle(HButtonStyle(.danger))
+                    }
                 }
             }
             HStack {
