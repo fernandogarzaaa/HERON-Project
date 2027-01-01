@@ -140,3 +140,22 @@ test("a partner that fails, renames its network or points elsewhere is reported,
     assert.ok(log.partner.every((p) => p.url.startsWith("https://factgate.vercel.app/")));
   }
 });
+
+test("a late close event from the last card doesn't turn the next yes into a no", async () => {
+  const source = readFileSync(new URL("../../docs/app.js", import.meta.url), "utf8");
+  const code = source.match(/function confirmDialog[\s\S]*?\n}\n/)[0];
+  const closeEvents = []; // Browsers send a dialog's close event on the next drawn frame.
+  const nodes = { "confirm-dialog": { open: false, showModal() { this.open = true; }, close() { this.open = false; closeEvents.push(() => this.onclose()); } } };
+  const $ = (id) => nodes[id] ??= {};
+  const confirmDialog = new Function("$", `${code}return confirmDialog;`)($);
+  const first = confirmDialog("one", "");
+  $("confirm-no").onclick();
+  const second = confirmDialog("two", "");
+  closeEvents.shift()();
+  $("confirm-yes").onclick();
+  assert.deepEqual([await first, await second], [false, true]);
+  const third = confirmDialog("three", "");
+  nodes["confirm-dialog"].close();
+  closeEvents.forEach((fire) => fire());
+  assert.equal(await third, false);
+});
