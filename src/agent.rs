@@ -2767,6 +2767,9 @@ pub(crate) mod tests {
             assert_eq!(*asked.lock().unwrap(), 0, "{origin:?}: no frame asked for");
             let result = s.messages.iter().find(|m| m.role == "tool").unwrap().text().to_string();
             assert!(result.contains(&crate::link::look::only_owner_text()), "{origin:?}: {result}");
+            // What to do: type it when it was spoken, and enroll while nobody is.
+            assert_eq!(result.contains("type it"), origin != Origin::User, "{origin:?}: {result}");
+            assert!(result.contains("Settings › Agent Link"), "{origin:?}: {result}");
             assert!(llm.requests.lock().unwrap().iter().all(|r| r.messages.iter().all(|m| m.images.is_empty())));
         }
         // Agent Link off: no camera at all.

@@ -8,6 +8,7 @@
 - A scheduled job or automation that needs your yes now says so: its notification reads "… is waiting for your yes", the Mac's Inbox number goes up and your iPhone is asked.
 - After you approve a step that was waiting, its conversation now says what happened, so you see the result and Heron no longer thinks the step was not done.
 - Removed advice to change a setting that does not exist when a reply is cut off, and corrected directions that named screens Heron does not have.
+- When Heron can't take a camera look, it now says what to do: type the request if you spoke it, or enroll your face and voice in Settings › Agent Link if you haven't.
 
 ## 0.4.2 — 2027-01-01
 
