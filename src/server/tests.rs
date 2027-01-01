@@ -5616,6 +5616,17 @@ use super::voice::MAX_SPEAK_CHARS;
     }
 
     #[tokio::test]
+    async fn run_now_on_a_watch_that_is_off_says_so() {
+        let h = harness(scripted(vec![]), true, |_| {}).await;
+        let watch = crate::page_watch::Watch::of(&crate::schedule::parse_trigger("when https://example.com/a changes").unwrap()).unwrap();
+        let id = h.app.store.add_trigger("w", &watch.trigger().unwrap(), "", "").unwrap();
+        h.app.store.set_schedule_enabled(id, false).unwrap();
+        let reply = h.send("POST", &format!("/schedules/{id}/run"), Value::Null).await;
+        assert_eq!(reply.status, 409);
+        assert_eq!(reply.json().await["error"], "This watch is off. Turn it on first.");
+    }
+
+    #[tokio::test]
     async fn undoing_a_forget_brings_back_the_same_memory() {
         let h = harness(scripted(vec![]), true, |_| {}).await;
         let id = h.json("POST", "/memories", json!({"content": "I drink tea", "kind": "fact"})).await["id"].as_i64().unwrap();

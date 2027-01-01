@@ -300,8 +300,9 @@ pub(super) async fn trigger_hook(State(st): super::S, Path(name): Path<String>, 
 }
 
 pub(super) async fn run_schedule(State(st): super::S, Path(id): Path<i64>) -> super::ApiResult {
-    if st.app.store.get_schedule(id).is_none() {
-        return Err(super::ApiError(StatusCode::NOT_FOUND, "That job no longer exists.".into()));
+    let job = st.app.store.get_schedule(id).ok_or_else(|| super::ApiError(StatusCode::NOT_FOUND, "That job no longer exists.".into()))?;
+    if !job.enabled && job.cron.starts_with(crate::page_watch::PREFIX) {
+        return Err(super::ApiError(StatusCode::CONFLICT, "This watch is off. Turn it on first.".into()));
     }
     let app = st.app.clone();
     tokio::spawn(async move {
