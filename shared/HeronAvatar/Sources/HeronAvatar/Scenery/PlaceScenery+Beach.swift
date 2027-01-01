@@ -814,6 +814,7 @@ extension PlaceScenery {
         bed.transparent.mipFilter = .linear
         bed.normal.intensity = 0.6
         bed.writesToDepthBuffer = false
+        fadeWhole(bed)
         var sheet = BeachMesh()
         // The mask is laid over the whole sheet; the other pictures repeat by their own transforms.
         sheet.sheet(4, 8) { u, v in
@@ -845,6 +846,7 @@ extension PlaceScenery {
         material.transparent.maxAnisotropy = 8
         material.writesToDepthBuffer = false
         material.isDoubleSided = true
+        fadeWhole(material)
         return material
     }
 

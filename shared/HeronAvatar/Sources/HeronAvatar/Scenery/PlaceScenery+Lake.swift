@@ -1356,6 +1356,7 @@ extension PlaceScenery {
         thin.transparent.contents = ramp
         (thin.transparent.wrapS, thin.transparent.wrapT) = (.clamp, .clamp)
         thin.writesToDepthBuffer = false
+        fadeWhole(thin)
         let node = mesh.node(thin)
         node.renderingOrder = 1
         return node
