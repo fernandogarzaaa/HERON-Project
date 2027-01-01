@@ -240,6 +240,7 @@ public final class AgentLinkStore {
         // Only scores leave the Mac: presence carries the latest one-face score, a phrase its face span and voice score.
         observer.identity = { [weak identity] in identity?.presenceScore() }
         listener.evidence = { [weak identity] phrase in await identity?.evidence(for: phrase) }
+        listener.isReadingAloud = { [weak identity] startMs in identity?.isReadingAloud(startMs: startMs) ?? false }
     }
 
     /// The store the running app uses: the real camera, microphone, permissions and lock watcher. All of them are inert until
@@ -329,6 +330,22 @@ public final class AgentLinkStore {
     public var handsFreeNote: String? {
         if case .unavailable(let reason) = listener.state { return reason }
         return nil
+    }
+
+    /// Why the owner can't enroll now, in words. Enrolling uses the camera and microphone Agent Link has open. Nil when it
+    /// can, also while nobody is in view yet.
+    public var enrollBlock: String? {
+        if !isOn || isPaused || isLocked { return "Resume Agent Link to enroll." }
+        if listener.state == .pausedForTalk { return "End Talk or the call to enroll." }
+        if status == .steppingAside || listener.state == .pausedForCall || observer.problem != nil || handsFreeNote != nil {
+            return "You can enroll when Heron can see and hear you."
+        }
+        return nil
+    }
+
+    public func beginEnrollment() {
+        guard enrollBlock == nil else { return }
+        identity.beginEnrollment()
     }
 
     // MARK: Start and stop
@@ -557,6 +574,7 @@ public final class AgentLinkStore {
         // desk at once, and the microphone closes with it.
         listener.tick()
         observer.tick()
+        if enrollBlock != nil { identity.interruptEnrollment("Enrolling stopped, because Heron could no longer see and hear you.") }
     }
 
     private func startTicking() {

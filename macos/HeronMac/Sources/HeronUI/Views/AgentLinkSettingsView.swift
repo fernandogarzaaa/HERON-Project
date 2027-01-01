@@ -120,9 +120,13 @@ struct AgentLinkTab: View {
                 Text(reason).font(HeronFont.callout).foregroundStyle(theme.danger).fixedSize(horizontal: false, vertical: true)
             }
             if identity.unavailable == nil {
+                if identity.step == .idle || isFailed, let block = link.enrollBlock {
+                    Text(block).font(HeronFont.callout).foregroundStyle(theme.ink2).fixedSize(horizontal: false, vertical: true)
+                }
                 HStack(spacing: Spacing.s2) {
                     if identity.step == .idle || isFailed {
-                        Button(identity.isEnrolled ? "Re-enroll" : "Enroll my face and voice") { identity.beginEnrollment() }
+                        Button(identity.isEnrolled ? "Re-enroll" : "Enroll my face and voice") { link.beginEnrollment() }
+                            .disabled(link.enrollBlock != nil)
                             .buttonStyle(HButtonStyle(identity.needsReenroll || !identity.isEnrolled ? .primary : .secondary))
                     } else if identity.step != .saving {
                         Button("Cancel") { identity.cancelEnrollment() }.buttonStyle(HButtonStyle(.secondary))

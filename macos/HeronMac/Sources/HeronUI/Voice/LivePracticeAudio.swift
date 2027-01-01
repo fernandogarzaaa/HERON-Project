@@ -13,7 +13,7 @@ protocol LivePracticeAudio: AnyObject {
 }
 
 enum LiveAudioError: Error {
-    case microphone, unavailable, format, overflow, stalled
+    case microphone, lidShut, unavailable, format, overflow, stalled
 }
 
 final class RehearsalBuffer: @unchecked Sendable {
@@ -141,11 +141,13 @@ final class SystemLivePracticeAudio: LivePracticeAudio {
         }
         try SystemSideEffects.refuse("the live rehearsal microphone")
         switch AVCaptureDevice.authorizationStatus(for: .audio) {
-        case .authorized: return
+        case .authorized: break
         case .notDetermined:
             guard await AVCaptureDevice.requestAccess(for: .audio) else { throw LiveAudioError.microphone }
         default: throw LiveAudioError.microphone
         }
+        // Before the paid part begins: the partner would hear only silence.
+        if SoundDevices.setup().choice(for: .conversation) == .lidShut { throw LiveAudioError.lidShut }
     }
 
     func open(interrupted: @escaping @MainActor @Sendable () -> Void) throws {

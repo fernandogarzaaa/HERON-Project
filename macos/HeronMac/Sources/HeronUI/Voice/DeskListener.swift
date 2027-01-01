@@ -377,6 +377,8 @@ public final class DeskListener {
     @ObservationIgnored public var onRiskNotice: (@MainActor () -> Void)?
     /// Face and voice scores for a phrase, once the owner is enrolled (U10). Nil: the phrase goes without evidence.
     @ObservationIgnored public var evidence: (@MainActor (SpokenUtterance) async -> UtteranceEvidence?)?
+    /// Whether a phrase that began then is read aloud for enrollment, and so meant for no agent.
+    @ObservationIgnored public var isReadingAloud: ((Int64) -> Bool)?
 
     /// Whether another app plays sound; nil when macOS can't say. A phrase reports it, so the core does not take a video's
     /// words for a follow-up: only a phrase that calls an agent by name goes through then.
@@ -578,6 +580,8 @@ public final class DeskListener {
         let earliest = max(heardUntilMs ?? end, playback?.lastPlaybackEndMs ?? .min)
         let start = min(phrase.startMs ?? earliest, end)
         heardUntilMs = end
+        // The microphone stays open, because it records what is read.
+        if isReadingAloud?(start) == true { return }
         noteOtherSound()
         var spoken = SpokenUtterance(text: words, source: .desk, startMs: start, endMs: end,
                                      heronSpeaking: playback?.heronSpeaking(from: start, to: end) ?? false,
