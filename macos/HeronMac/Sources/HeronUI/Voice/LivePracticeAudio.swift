@@ -44,9 +44,13 @@ final class RehearsalBuffer: @unchecked Sendable {
         }
     }
 
-    func capture(_ input: AVAudioPCMBuffer) -> Bool {
+    func capture(_ sound: AVAudioPCMBuffer) -> Bool {
         lock.withLock {
-            guard !stopped, !failed, input.frameLength > 0 else { return false }
+            guard !stopped, !failed, sound.frameLength > 0 else { return false }
+            guard let input = OneChannel.of(sound) else {
+                failed = true
+                return false
+            }
             guard input.format.sampleRate.isFinite, input.format.sampleRate >= 8000,
                   input.frameLength <= 24_000 else {
                 failed = true
