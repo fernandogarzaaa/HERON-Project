@@ -1,6 +1,7 @@
 import SwiftUI
 import AppKit
 import HeronCore
+import HeronText
 
 /// The standard Settings scene: the settings tabs, 780 pt wide.
 public struct SettingsView: View {
@@ -17,7 +18,7 @@ public struct SettingsView: View {
                         .tag(tab)
                 }
             }
-            .frame(width: 780, height: 560)
+            .frame(width: min(HeronText.room(780), 960), height: 600)
             .task { await model.settings.load(); await model.persona.load() }
         }
         .environment(\.heronURLOpener, model.urlOpener)
@@ -352,7 +353,7 @@ private struct AppearanceTab: View {
                 Picker("Text size", selection: Bindable(model.preferences).textSize) {
                     ForEach(TextSizeChoice.allCases) { Text($0.title).tag($0) }
                 }.pickerStyle(.segmented).labelsHidden().frame(maxWidth: 280)
-                Text("⌘+ and ⌘− change it inside a conversation too.").font(HeronFont.callout).foregroundStyle(theme.ink2)
+                Text("Changes the words everywhere in Heron. ⌘+ and ⌘− do it too.").font(HeronFont.callout).foregroundStyle(theme.ink2)
             }
         }
     }

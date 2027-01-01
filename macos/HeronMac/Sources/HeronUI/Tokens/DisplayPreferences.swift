@@ -1,6 +1,7 @@
 import AppKit
 import Observation
 import HeronCore
+import HeronText
 
 /// Display preferences, kept in `UserDefaults` under `avatarStyle`, `theme` and `accentColor`
 /// (heron-v1.md item 40), plus `appearance` and `textSize` from Settings › Appearance.
@@ -36,7 +37,12 @@ public final class DisplayPreferences {
     public var theme: ThemeName { didSet { defaults.set(theme.rawValue, forKey: Key.theme) } }
     public var accentColor: AccentName { didSet { defaults.set(accentColor.rawValue, forKey: Key.accentColor) } }
     public var appearance: AppearanceChoice { didSet { defaults.set(appearance.rawValue, forKey: Key.appearance) } }
-    public var textSize: TextSizeChoice { didSet { defaults.set(textSize.rawValue, forKey: Key.textSize) } }
+    public var textSize: TextSizeChoice {
+        didSet {
+            defaults.set(textSize.rawValue, forKey: Key.textSize)
+            HeronText.scale = textSize.scale
+        }
+    }
     public var showMenuBarExtra: Bool { didSet { defaults.set(showMenuBarExtra, forKey: Key.showMenuBarExtra) } }
     /// The keys that open Quick Heron from any app.
     public var quickShortcut: QuickShortcut { didSet { defaults.set(quickShortcut.rawValue, forKey: Key.quickShortcut) } }
@@ -84,6 +90,7 @@ public final class DisplayPreferences {
         sawWayAround = defaults.bool(forKey: Key.sawWayAround)
         ownerName = defaults.string(forKey: Key.ownerName) ?? ""
         setupLeftovers = (defaults.stringArray(forKey: Key.setupLeftovers) ?? []).compactMap(NextStep.init(rawValue:))
+        HeronText.scale = textSize.scale
     }
 
     /// `~/Library/Application Support/Heron/avatar.png`, the picture for the `image` avatar style.

@@ -101,7 +101,7 @@ public struct HButtonStyle: ButtonStyle {
             let pressed = configuration.isPressed
             let hovered = hovering && enabled
             configuration.label
-                .font(.body.weight(kind == .link ? .regular : .medium))
+                .font(HeronFont.body.weight(kind == .link ? .regular : .medium))
                 .foregroundStyle(foreground)
                 .padding(.horizontal, kind == .link ? 0 : Spacing.s3)
                 .padding(.vertical, kind == .link ? 0 : 5)
@@ -179,7 +179,7 @@ public struct ScenePillStyle: ButtonStyle {
             let filled = isOn || strong
             configuration.label
                 .labelStyle(.titleAndIcon)
-                .font(.body.weight(.medium))
+                .font(HeronFont.body.weight(.medium))
                 .foregroundStyle(filled ? theme.onAccent : theme.ink)
                 .padding(.horizontal, Spacing.s3).padding(.vertical, 6)
                 .background(Capsule().fill(filled ? theme.accent : theme.ink.opacity(hovering && enabled ? 0.12 : 0.06)))
@@ -424,7 +424,7 @@ struct BannerView: View {
 /// code. Text is never rewritten.
 struct MarkdownText: View {
     let markdown: String
-    var font: Font = .body
+    var font: Font = HeronFont.body
     @Environment(\.heronTheme) private var theme
 
     private enum Block: Hashable { case heading(Int, String), bullet(String), paragraph(String) }
@@ -456,7 +456,7 @@ struct MarkdownText: View {
             ForEach(Array(blocks.enumerated()), id: \.offset) { _, block in
                 switch block {
                 case .heading(let level, let t):
-                    Text(attributed(t)).font(level == 1 ? .title3.weight(.semibold) : .headline).foregroundStyle(theme.ink)
+                    Text(attributed(t)).font(level == 1 ? HeronFont.title3 : HeronFont.headline).foregroundStyle(theme.ink)
                 case .bullet(let t):
                     HStack(alignment: .firstTextBaseline, spacing: Spacing.s2) {
                         Text("•").foregroundStyle(theme.ink3)

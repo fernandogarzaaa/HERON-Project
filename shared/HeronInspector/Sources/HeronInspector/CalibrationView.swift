@@ -1,4 +1,5 @@
 #if os(iOS) || os(macOS)
+import HeronText
 import SwiftUI
 import UniformTypeIdentifiers
 
@@ -33,13 +34,13 @@ public struct DebuggerCalibrationView: View {
         InspectorSection(title: "Judge calibration") {
             VStack(alignment: .leading, spacing: 12) {
                 Text("Compare human labels with judge decisions. Your Mac computes the report without contacting a provider.")
-                    .font(.footnote).foregroundStyle(.secondary)
+                    .font(HeronText.footnote).foregroundStyle(.secondary)
                 if let eval = store.selectedEval {
                     SavedLabels(store: store, eval: eval).id(eval.id)
                 }
-                Text("Labelled examples (JSON)").font(.headline)
+                Text("Labelled examples (JSON)").font(HeronText.headline)
                 TextEditor(text: $store.calibrationInput)
-                    .font(.system(.callout, design: .monospaced))
+                    .font(HeronText.callout.monospaced())
                     .autocorrectionDisabled()
                     #if os(iOS)
                     .textInputAutocapitalization(.never)
@@ -48,7 +49,7 @@ public struct DebuggerCalibrationView: View {
                     .accessibilityLabel("Labelled examples as JSON")
                     .overlay(RoundedRectangle(cornerRadius: 6).stroke(.secondary.opacity(0.4)))
                 Text(verbatim: #"[{"item_id":"case-1","human":true,"judge":false}]"#)
-                    .font(.caption.monospaced()).foregroundStyle(.secondary)
+                    .font(HeronText.caption.monospaced()).foregroundStyle(.secondary)
                     .textSelection(.enabled)
                 Button("Calculate agreement") {
                     fileError = nil
@@ -61,7 +62,7 @@ public struct DebuggerCalibrationView: View {
                     CalibrationResults(report: report)
                     Button("Export report…") { Task { await prepareExport() } }
                     Text("The file includes metrics and disagreement labels. It omits model output and critiques.")
-                        .font(.footnote).foregroundStyle(.secondary)
+                        .font(HeronText.footnote).foregroundStyle(.secondary)
                 }
                 if let fileError { Text(verbatim: fileError).foregroundStyle(.red) }
             }
@@ -113,14 +114,14 @@ private struct SavedLabels: View {
         DisclosureGroup("Label the selected eval") {
             VStack(alignment: .leading, spacing: 10) {
                 Text("Use each saved pass or fail as the judge’s decision. Skip any item you haven’t reviewed.")
-                    .font(.footnote).foregroundStyle(.secondary)
+                    .font(HeronText.footnote).foregroundStyle(.secondary)
                 ForEach(Array(eval.results.enumerated()), id: \.offset) { index, item in
                     VStack(alignment: .leading) {
                         Text(verbatim: item.itemId)
                         if let error = item.error {
                             Text(verbatim: error).foregroundStyle(.secondary)
                         } else {
-                            Text(item.passed ? "Judge passed" : "Judge failed").font(.caption)
+                            Text(item.passed ? "Judge passed" : "Judge failed").font(HeronText.caption)
                             Picker("Your label", selection: Binding<Bool?>(
                                 get: { labels[index] },
                                 set: { store.setSavedLabel($0, at: index, in: eval) }
@@ -165,7 +166,7 @@ private struct CalibrationResults: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
-            Text("\(report.n) labelled examples").font(.headline)
+            Text("\(report.n) labelled examples").font(HeronText.headline)
             LabeledContent("Agreement", value: rate(report.agreement))
             LabeledContent("Precision", value: rate(report.precision))
             LabeledContent("Recall", value: rate(report.recall))
@@ -179,10 +180,10 @@ private struct CalibrationResults: View {
             LabeledContent("False negatives", value: c.fn.formatted())
             ForEach(Array(report.disagreements.enumerated()), id: \.offset) { _, item in
                 Text("\(item.itemId) · \(item.human ? "Human passed, judge failed" : "Human failed, judge passed")")
-                    .font(.callout)
+                    .font(HeronText.callout)
             }
             ForEach(report.advice, id: \.self) { advice in
-                Text(verbatim: advice).font(.footnote).foregroundStyle(.secondary)
+                Text(verbatim: advice).font(HeronText.footnote).foregroundStyle(.secondary)
             }
         }
         .monospacedDigit()

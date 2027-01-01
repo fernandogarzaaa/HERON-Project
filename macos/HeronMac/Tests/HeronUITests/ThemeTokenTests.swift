@@ -1,6 +1,7 @@
 import XCTest
 import SwiftUI
 import AppKit
+import HeronText
 @testable import HeronUI
 
 /// `tokens.json` is the only source of colour values: the Swift theme must match it, and the contrast
@@ -206,5 +207,67 @@ final class ThemeTokenTests: XCTestCase {
         XCTAssertEqual(widths, widths.sorted())
         XCTAssertEqual(Set(widths).count, widths.count, "every size renders at its own width")
         XCTAssertGreaterThan(Double(widths[3]) / Double(widths[1]), 1.2, "XL is at least 20% wider than M")
+    }
+
+    /// Not only what Heron answers: labels, notes and the sidebar grow too. `dynamicTypeSize` alone does nothing on a Mac.
+    @MainActor func testEveryFontGrowsWithTheTextSizeControl() throws {
+        defer { TestDefaults.removeAll() }
+        let preferences = DisplayPreferences(defaults: TestDefaults.make())
+        defer { preferences.textSize = .m }
+        func width(_ font: () -> Font) throws -> Int {
+            let renderer = ImageRenderer(content: Text("The quick brown fox jumps over the lazy dog").font(font()).fixedSize())
+            renderer.scale = 1
+            return try XCTUnwrap(renderer.cgImage).width
+        }
+        let fonts: [(String, () -> Font)] = [("body", { HeronFont.body }), ("callout", { HeronFont.callout }), ("sub", { HeronFont.sub }),
+                                             ("foot", { HeronFont.foot }), ("mono", { HeronFont.mono }), ("title3", { HeronFont.title3 }), ("large", { HeronFont.large })]
+        for (name, font) in fonts {
+            preferences.textSize = .m
+            let usual = try width(font)
+            preferences.textSize = .xl
+            XCTAssertGreaterThan(Double(try width(font)) / Double(usual), 1.2, name)
+        }
+    }
+
+    /// A page that is open is drawn again when the size changes.
+    @MainActor func testAnOpenPageFollowsTheTextSizeControl() throws {
+        struct Page: View {
+            let drawn: () -> Void
+            var body: some View { let _ = drawn(); Text("Words").font(HeronFont.callout) }
+        }
+        defer { TestDefaults.removeAll() }
+        let preferences = DisplayPreferences(defaults: TestDefaults.make())
+        defer { preferences.textSize = .m }
+        var times = 0
+        let hosted = Snapshot.makeHosted(Page { times += 1 }, size: CGSize(width: 200, height: 60))
+        Snapshot.settle(hosted.view)
+        let before = times
+        preferences.textSize = .xl
+        Snapshot.settle(hosted.view)
+        XCTAssertGreaterThan(times, before)
+        withExtendedLifetime(hosted) {}
+    }
+
+    func testNothingToReadIsSmallerThanTheSmallestSize() {
+        for style in HeronText.Style.allCases {
+            XCTAssertGreaterThanOrEqual(HeronText.points(style), 12, "\(style)")
+            XCTAssertGreaterThanOrEqual(HeronText.points(style) * TextSizeChoice.s.scale, HeronText.smallest, "\(style) at S")
+        }
+    }
+
+    /// The system's own styles are small on a Mac and never grow there.
+    func testNoScreenUsesTheSystemsTextStyles() throws {
+        let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+        let shared = root.deletingLastPathComponent().deletingLastPathComponent().appendingPathComponent("shared")
+        var folders = [root.appendingPathComponent("Sources")]
+        folders += ["HeronAvatar", "HeronInspector", "HeronPractice", "HeronVisit"].map { shared.appendingPathComponent("\($0)/Sources") }
+        let style = try Regex(#"\.font\(\.(system\(\.)?(largeTitle|title|title2|title3|headline|body|callout|subheadline|footnote|caption|caption2)\b"#)
+        for folder in folders {
+            let files = try XCTUnwrap(FileManager.default.enumerator(at: folder, includingPropertiesForKeys: nil)).compactMap { $0 as? URL }.filter { $0.pathExtension == "swift" }
+            XCTAssertFalse(files.isEmpty, folder.path)
+            for file in files where try String(contentsOf: file, encoding: .utf8).contains(style) {
+                XCTFail("\(file.lastPathComponent) has a text style of the system's. Use HeronFont or HeronText.")
+            }
+        }
     }
 }

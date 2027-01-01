@@ -38,7 +38,7 @@ struct SandboxStatusCard: View {
     var body: some View {
         HStack(alignment: .top, spacing: Spacing.s3) {
             Image(systemName: on ? "lock.shield" : "exclamationmark.triangle")
-                .font(.title2).foregroundStyle(on ? theme.ok : theme.danger).frame(width: 28)
+                .font(HeronFont.plain(.title2)).foregroundStyle(on ? theme.ok : theme.danger).frame(width: 28)
             if on {
                 (Text("Sandbox is on. ").fontWeight(.semibold) + Text("Commands and CLI models run inside the macOS sandbox. They can read your working folder, and nothing outside it unless you allow it."))
                     .foregroundStyle(theme.ink)

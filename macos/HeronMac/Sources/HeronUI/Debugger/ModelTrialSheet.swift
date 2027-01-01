@@ -165,7 +165,7 @@ struct ModelTrialSheet: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
             HStack {
-                Text("Compare models").font(.title2.bold())
+                Text("Compare models").font(HeronFont.title2.bold())
                 Spacer()
                 Button("Start over") {
                     share = false
@@ -209,7 +209,7 @@ struct ModelTrialSheet: View {
         case .failed(let reason): Text(verbatim: reason)
         case .choose(let options):
             VStack(alignment: .leading, spacing: 12) {
-                Text("Current · \(options.current)").font(.headline)
+                Text("Current · \(options.current)").font(HeronFont.headline)
                 if options.candidates.isEmpty {
                     Text("No other eligible model is configured. Check your saved accounts and model settings.")
                 } else {
@@ -228,13 +228,13 @@ struct ModelTrialSheet: View {
                 Divider()
                 ForEach(plan.cases, id: \.self) { name in Label(name, systemImage: "square.split.2x1") }
                 Text("Estimated total for \(plan.calls) requests · \(ModelTrialReport.dollars(plan.estimatedUsd))")
-                    .font(.headline)
+                    .font(HeronFont.headline)
                 Text("The selected providers receive synthetic tasks. The estimate allows 512 input and 2,048 output tokens per request. Actual charges may vary. The estimate expires after five minutes.")
                 if store.canShareEstimate {
                     Toggle("Show anonymous results, costs and timing on paired phones for five minutes", isOn: $share)
                 } else if !store.stopping {
                     Text("This comparison will stay on your Mac. To share a new result, start over for a fresh estimate.")
-                        .font(.footnote).foregroundStyle(.secondary)
+                        .font(HeronFont.foot).foregroundStyle(.secondary)
                 }
                 Button("Accept estimate and run comparison") {
                     let agreed = share && store.canShareEstimate

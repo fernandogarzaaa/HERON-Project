@@ -1,5 +1,6 @@
 #if os(macOS) || os(iOS)
 import Observation
+import HeronText
 import SwiftUI
 
 @MainActor @Observable
@@ -116,7 +117,7 @@ struct ObjectionDeckView: View {
 
     @ViewBuilder private func list(_ deck: ObjectionDeck) -> some View {
         Text("Save only prompts and notes you want kept on this device. Use made-up examples in place of customer details. Answers disappear when you leave a card.")
-            .font(.callout).foregroundStyle(.secondary)
+            .font(HeronText.callout).foregroundStyle(.secondary)
         if !deck.active.isEmpty {
             let count = deck.active.count
             Button(count == 1 ? "Practice one card" : "Practice \(count) cards") {
@@ -142,7 +143,7 @@ struct ObjectionDeckView: View {
             Divider()
             Text(card.objection).fontWeight(.medium).textSelection(.enabled)
             HStack {
-                Text(status(card)).foregroundStyle(.secondary).font(.callout)
+                Text(status(card)).foregroundStyle(.secondary).font(HeronText.callout)
                 Spacer()
                 Menu {
                     if card.status == .mastered {
@@ -196,7 +197,7 @@ private struct CardEditor: View {
                 Section("Optional context") {
                     TextField("We need delivery by Friday.", text: $detail, axis: .vertical).lineLimit(2...6)
                     Text("Give the buyer a fact to use when you ask a question. Each field can hold up to 400 characters.")
-                        .font(.footnote).foregroundStyle(.secondary)
+                        .font(HeronText.footnote).foregroundStyle(.secondary)
                 }
                 if let errorMessage { Text(errorMessage).foregroundStyle(.red) }
                 if tooLong { Text("Shorten the text to 400 characters per field.").foregroundStyle(.red) }

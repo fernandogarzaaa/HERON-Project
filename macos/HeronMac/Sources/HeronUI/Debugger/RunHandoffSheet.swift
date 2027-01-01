@@ -18,7 +18,7 @@ struct RunHandoffSheet: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             HStack {
-                Text("Run handoff").font(.title2.bold())
+                Text("Run handoff").font(HeronFont.title2.bold())
                 Spacer()
                 Button("Refresh") { Task { await refresh() } }.disabled(busy)
                 Button("Done") { dismiss() }.keyboardShortcut(.cancelAction).disabled(busy)
@@ -47,7 +47,7 @@ struct RunHandoffSheet: View {
             }
             HStack {
                 if busy { ProgressView().controlSize(.small) }
-                Text(message).font(.callout)
+                Text(message).font(HeronFont.callout)
                 Spacer()
                 if redacted, let handoff {
                     Button("Save redacted copy…") { save(handoff) }.disabled(busy)

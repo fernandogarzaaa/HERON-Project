@@ -325,7 +325,7 @@ private struct JobComparisonDetails: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: Spacing.s2) {
-            Text("Compared with “\(change.name)”").font(.headline)
+            Text("Compared with “\(change.name)”").font(HeronFont.headline)
             Text("Added \(Date(timeIntervalSince1970: change.at).formatted()) · \(String(change.key.suffix(6)))")
                 .font(HeronFont.callout).foregroundStyle(theme.ink2)
             if change.samePlan { Text("The steps, rules, description and inputs match.") }

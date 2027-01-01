@@ -459,7 +459,7 @@ struct GuideRow: View {
     var body: some View {
         Button(action: action) {
             HStack(spacing: Spacing.s3) {
-                Image(systemName: done ? "checkmark.circle" : symbol).font(.title2).foregroundStyle(done ? theme.ok : theme.accent).frame(width: 30)
+                Image(systemName: done ? "checkmark.circle" : symbol).font(HeronFont.plain(.title2)).foregroundStyle(done ? theme.ok : theme.accent).frame(width: 30)
                 VStack(alignment: .leading, spacing: 1) {
                     Text(title).font(HeronFont.body.weight(.semibold)).foregroundStyle(theme.ink)
                     Text(about).font(HeronFont.callout).foregroundStyle(theme.ink2)

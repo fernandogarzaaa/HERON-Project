@@ -1,4 +1,5 @@
 import SwiftUI
+import HeronText
 import HeronCore
 
 /// One look for the state of a step, shared by Runs and Activity, so the same state has the same dot,
@@ -119,7 +120,7 @@ struct ApprovalCardFacts: View {
 
     private func fact(_ name: String, _ value: String) -> some View {
         HStack(alignment: .firstTextBaseline, spacing: Spacing.s2) {
-            Text(name).font(HeronFont.subLabel).foregroundStyle(theme.ink3).frame(width: 56, alignment: .leading)
+            Text(name).font(HeronFont.subLabel).foregroundStyle(theme.ink3).frame(width: HeronText.room(62), alignment: .leading)
             Text(value).font(HeronFont.mono).foregroundStyle(theme.ink).lineLimit(2).textSelection(.enabled)
         }
     }

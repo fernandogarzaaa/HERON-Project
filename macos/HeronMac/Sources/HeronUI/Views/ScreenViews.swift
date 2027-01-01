@@ -1,4 +1,5 @@
 import SwiftUI
+import HeronText
 import AppKit
 import HeronCore
 
@@ -127,7 +128,7 @@ struct TodayView: View {
 
     private var inheritCard: some View {
         HStack(spacing: Spacing.s4) {
-            Image(systemName: "rectangle.stack").font(.title2).foregroundStyle(theme.accent).frame(width: 44)
+            Image(systemName: "rectangle.stack").font(HeronFont.plain(.title2)).foregroundStyle(theme.accent).frame(width: 44)
             VStack(alignment: .leading, spacing: Spacing.s1) {
                 Text("Import past AI sessions").font(HeronFont.title3).foregroundStyle(theme.ink)
                 Text("Find work you started in Claude Code, Codex, Cursor and other tools on this Mac, then continue it here.")
@@ -166,7 +167,7 @@ struct TodayView: View {
                     ForEach(Array(events.enumerated()), id: \.element.id) { i, e in
                         if i > 0 { RowDivider() }
                         HStack(alignment: .firstTextBaseline, spacing: Spacing.s3) {
-                            Text(Fmt.time(of: e)).font(HeronFont.body).monospacedDigit().foregroundStyle(theme.ink2).frame(width: 48, alignment: .leading)
+                            Text(Fmt.time(of: e)).font(HeronFont.body).monospacedDigit().foregroundStyle(theme.ink2).frame(width: HeronText.room(54), alignment: .leading)
                             VStack(alignment: .leading, spacing: 1) {
                                 Text(e.title).foregroundStyle(theme.ink)
                                 if let place = e.place { Text(place).font(HeronFont.callout).foregroundStyle(theme.ink2) }

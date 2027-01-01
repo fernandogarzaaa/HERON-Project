@@ -1,4 +1,5 @@
 #if os(macOS) || os(iOS)
+import HeronText
 import SwiftUI
 
 @MainActor
@@ -12,7 +13,7 @@ struct PracticeReview: View {
     var body: some View {
         Button { store.close() } label: { Label("All practices", systemImage: "chevron.left") }
         VStack(alignment: .leading, spacing: 6) {
-            Text("\(store.title(ofKind: practice.kind)) with \(name)").font(.title2.bold())
+            Text("\(store.title(ofKind: practice.kind)) with \(name)").font(HeronText.title2.bold())
                 .accessibilityAddTraits(.isHeader)
             Text(practice.about).foregroundStyle(.secondary)
         }
@@ -24,23 +25,23 @@ struct PracticeReview: View {
         if store.canPinDraft {
             Toggle("Pin this draft for Open Practice", isOn: Binding(get: { store.isPinned }, set: { store.setPinned($0) }))
             Text("The shortcut opens your pinned draft on this device after unlock. You choose when to resume or turn on the microphone.")
-                .font(.callout).foregroundStyle(.secondary)
+                .font(HeronText.callout).foregroundStyle(.secondary)
         }
         if store.canResume {
             PracticeModes(store: store, resuming: true) { mode in await store.resume(mode) }
         }
         if let feedback = practice.feedback {
-            Text(feedback.summary).font(.title3).textSelection(.enabled)
+            Text(feedback.summary).font(HeronText.title3).textSelection(.enabled)
             points("What worked", feedback.good)
             points("What to change", feedback.better)
             if !feedback.next.isEmpty {
                 VStack(alignment: .leading, spacing: 6) {
-                    Text("Next time").font(.headline)
+                    Text("Next time").font(HeronText.headline)
                     Text(feedback.next).textSelection(.enabled)
                 }
             }
             Text("Coaching uses your words. It can’t assess your expression or tone.")
-                .font(.callout).foregroundStyle(.secondary)
+                .font(HeronText.callout).foregroundStyle(.secondary)
         } else if store.isWritingFeedback {
             ProgressView("Reading your answers…")
         } else {
@@ -75,7 +76,7 @@ struct PracticeReview: View {
     @ViewBuilder private func points(_ title: String, _ points: [PracticePoint]) -> some View {
         if !points.isEmpty {
             VStack(alignment: .leading, spacing: 14) {
-                Text(title).font(.headline).accessibilityAddTraits(.isHeader)
+                Text(title).font(HeronText.headline).accessibilityAddTraits(.isHeader)
                 ForEach(Array(points.enumerated()), id: \.offset) { _, point in
                     VStack(alignment: .leading, spacing: 6) {
                         Text("“\(point.quote)”").italic()
@@ -93,7 +94,7 @@ struct PracticeReview: View {
     private var counts: some View {
         let numbers = practice.numbers
         return VStack(alignment: .leading, spacing: 6) {
-            Text("Your answers").font(.headline)
+            Text("Your answers").font(HeronText.headline)
             LabeledContent("Words", value: "\(numbers.yourWords)")
             LabeledContent("Share of conversation", value: "\(numbers.yourShare)%")
             LabeledContent("Longest answer", value: "\(numbers.longestAnswer) words")
@@ -110,10 +111,10 @@ struct PracticeScore: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
-            Text("Practice goals · \(rubric.earned) of \(rubric.possible)").font(.headline)
+            Text("Practice goals · \(rubric.earned) of \(rubric.possible)").font(HeronText.headline)
                 .accessibilityAddTraits(.isHeader)
             Text("These checks look for specific English phrases in your answers. They can miss context.")
-                .font(.callout).foregroundStyle(.secondary)
+                .font(HeronText.callout).foregroundStyle(.secondary)
             ForEach(rubric.criteria) { item in
                 Label {
                     VStack(alignment: .leading, spacing: 4) {
@@ -145,7 +146,7 @@ struct PracticeTranscript: View {
             LazyVStack(alignment: .leading, spacing: 14) {
                 ForEach(Array(practice.lines.enumerated()), id: \.offset) { _, line in
                     VStack(alignment: .leading, spacing: 3) {
-                        Text(line.you ? "You" : name).font(.callout.bold()).foregroundStyle(.secondary)
+                        Text(line.you ? "You" : name).font(HeronText.callout.bold()).foregroundStyle(.secondary)
                         Text(line.text).textSelection(.enabled)
                     }
                 }

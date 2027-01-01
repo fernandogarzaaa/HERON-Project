@@ -1,4 +1,5 @@
 import SwiftUI
+import HeronText
 
 /// "Find your way around": where to type, how to talk, and what each everyday page is for. It opens once, after the
 /// guide or an update, and from the Help menu whenever it is wanted.
@@ -45,7 +46,7 @@ struct WayAroundView: View {
                         if page != .today { RowDivider() }
                         HStack(spacing: Spacing.s3) {
                             Image(systemName: page.symbol).foregroundStyle(theme.accent).frame(width: 22)
-                            Text(page.title).font(HeronFont.body.weight(.semibold)).foregroundStyle(theme.ink).frame(width: 84, alignment: .leading)
+                            Text(page.title).font(HeronFont.body.weight(.semibold)).foregroundStyle(theme.ink).frame(width: HeronText.room(92), alignment: .leading)
                             Text(Self.about(page, agentName: agentName) ?? "").font(HeronFont.callout).foregroundStyle(theme.ink2)
                             Spacer(minLength: 0)
                         }
@@ -73,7 +74,7 @@ struct WayAroundView: View {
 
     private func way(_ symbol: String, _ title: String, _ text: String) -> some View {
         HStack(alignment: .top, spacing: Spacing.s3) {
-            Image(systemName: symbol).font(.title2).foregroundStyle(theme.accent).frame(width: 30)
+            Image(systemName: symbol).font(HeronFont.plain(.title2)).foregroundStyle(theme.accent).frame(width: 30)
             VStack(alignment: .leading, spacing: 1) {
                 Text(title).font(HeronFont.title3).foregroundStyle(theme.ink)
                 Text(text).foregroundStyle(theme.ink2).fixedSize(horizontal: false, vertical: true)

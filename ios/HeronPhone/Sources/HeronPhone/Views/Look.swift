@@ -38,6 +38,41 @@ extension Color {
     }
 }
 
+/// Heron says a lot in small print, so its words are one step larger than iOS would make them. The steps above the usual ones
+/// and the sizes somebody chose below the usual one are left as they are.
+extension DynamicTypeSize {
+    var comfortable: DynamicTypeSize {
+        switch self {
+        case .large: .xLarge
+        case .xLarge: .xxLarge
+        case .xxLarge: .xxxLarge
+        default: self
+        }
+    }
+}
+
+extension UIContentSizeCategory {
+    /// The same step, for words that are measured before they are drawn.
+    var comfortable: UIContentSizeCategory {
+        switch self {
+        case .large: .extraLarge
+        case .extraLarge: .extraExtraLarge
+        case .extraExtraLarge: .extraExtraExtraLarge
+        default: self
+        }
+    }
+}
+
+private struct ComfortableText: ViewModifier {
+    @Environment(\.dynamicTypeSize) private var chosen
+    func body(content: Content) -> some View { content.dynamicTypeSize(chosen.comfortable) }
+}
+
+extension View {
+    /// Once, around everything a window shows. Twice would make the words two steps larger.
+    func comfortableText() -> some View { modifier(ComfortableText()) }
+}
+
 /// The app's name as the owner sees it. It is set once, in Signing.xcconfig.
 enum AppName {
     static let text = Bundle.main.object(forInfoDictionaryKey: "CFBundleDisplayName") as? String ?? "Heron"

@@ -1,4 +1,5 @@
 #if os(macOS) || os(iOS)
+import HeronText
 import SwiftUI
 import UniformTypeIdentifiers
 
@@ -95,13 +96,13 @@ public struct ScanReviewView: View {
         } actions: {
             VStack(spacing: 12) {
                 if !review.kept.isEmpty {
-                    Text("Your drafts are still here. Check them against the page again.").font(.subheadline)
+                    Text("Your drafts are still here. Check them against the page again.").font(HeronText.subheadline)
                     earlier
                 }
                 Button("Choose a PDF or photo…") { choosing = true }
                     .buttonStyle(.borderedProminent)
                 Text("Only the selected page is read. Nothing is attached to chat or sent to an AI provider.")
-                    .font(.footnote).foregroundStyle(.secondary)
+                    .font(HeronText.footnote).foregroundStyle(.secondary)
                     .multilineTextAlignment(.center).frame(maxWidth: 340)
             }
         }
@@ -130,7 +131,7 @@ public struct ScanReviewView: View {
                 .buttonStyle(.bordered)
             }
         }
-        .font(.subheadline)
+        .font(HeronText.subheadline)
         .padding(.horizontal)
         .padding(.top, 8)
     }
@@ -227,7 +228,7 @@ private struct ScanWorkspace: View {
         }
         .onChange(of: question) { selected = nil }
         Text("Tap a result to see its location. Check the original before relying on names or numbers.")
-            .font(.footnote).foregroundStyle(.secondary)
+            .font(HeronText.footnote).foregroundStyle(.secondary)
         let matches = page.text.find(question)
         if matches.isEmpty {
             Text("No matching line. Try fewer words or another page.").foregroundStyle(.secondary)
@@ -238,13 +239,13 @@ private struct ScanWorkspace: View {
                     Button { show(match, in: scroll) } label: {
                         VStack(alignment: .leading, spacing: 5) {
                             Label("Page \(number) · Row \(match.id)", systemImage: "scope")
-                                .font(.caption.weight(.medium)).foregroundStyle(.tint)
+                                .font(HeronText.caption.weight(.medium)).foregroundStyle(.tint)
                             switch match.answer {
                             case let .amount(text):
-                                Text(verbatim: text).font(.title3.weight(.semibold)).monospacedDigit()
+                                Text(verbatim: text).font(HeronText.title3.weight(.semibold)).monospacedDigit()
                             case .uncertain:
                                 Label("Uncertain. Check the page.", systemImage: "exclamationmark.triangle")
-                                    .font(.subheadline.weight(.medium))
+                                    .font(HeronText.subheadline.weight(.medium))
                             case .words: EmptyView()
                             }
                             Text(verbatim: match.row.text).fixedSize(horizontal: false, vertical: true)
@@ -303,7 +304,7 @@ private struct ScanPreview: View {
             .onChange(of: selected?.id) { zoom = false }
         if let selected {
             HStack {
-                Text("Row \(selected.id) highlighted").font(.footnote).foregroundStyle(.secondary)
+                Text("Row \(selected.id) highlighted").font(HeronText.footnote).foregroundStyle(.secondary)
                 Spacer()
                 Button(zoom ? "Whole page" : "Zoom in") { zoom.toggle() }
             }

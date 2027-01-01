@@ -1,6 +1,7 @@
 import SwiftUI
 import AppKit
 import HeronCore
+import HeronText
 
 /// The smallest sizes the app's windows allow: the `minWidth` and `minHeight` it sets. The overflow snapshots
 /// (heron-v1.md item 41b) render at these, so the layouts are checked where space is tightest.
@@ -98,7 +99,7 @@ struct MainView: View {
     var body: some View {
         NavigationSplitView {
             SidebarView(model: model)
-                .navigationSplitViewColumnWidth(min: WindowMinimum.sidebarWidth, ideal: 240, max: 300)
+                .navigationSplitViewColumnWidth(min: WindowMinimum.sidebarWidth, ideal: HeronText.room(240), max: HeronText.room(300))
         } detail: {
             VStack(spacing: 0) {
                 if model.call.isOn && model.call.isMinimized { CallBar(model: model) }
@@ -336,7 +337,7 @@ struct CoreStoppedCard: View {
             Text("It stopped again within a minute of restarting, so Heron isn't trying again on its own. Your conversations and settings are safe.")
                 .foregroundStyle(theme.ink)
             if let command = recovery?.restoreCommand {
-                Text(command).font(.system(.body, design: .monospaced)).foregroundStyle(theme.ink).textSelection(.enabled)
+                Text(command).font(HeronFont.body.monospaced()).foregroundStyle(theme.ink).textSelection(.enabled)
             } else if recovery != nil {
                 Text("Open the backups folder and restore a heron-before-upgrade copy with heron restore and that file's path.")
                     .foregroundStyle(theme.ink).fixedSize(horizontal: false, vertical: true)
@@ -536,7 +537,7 @@ struct SidebarView: View {
         } label: {
             HStack(spacing: Spacing.s1) {
                 SectionLabel(title)
-                Image(systemName: "chevron.right").font(.system(size: 8, weight: .semibold)).foregroundStyle(theme.ink3)
+                Image(systemName: "chevron.right").font(.system(size: 10, weight: .semibold)).foregroundStyle(theme.ink3)
                     .rotationEffect(.degrees(isFolded ? 0 : 90)).accessibilityHidden(true)
                 Spacer()
                 if waiting > 0 { plain(waiting) }

@@ -58,7 +58,7 @@ struct FileReviewSheet: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             HStack {
-                Text("File review").font(.title2.bold())
+                Text("File review").font(HeronFont.title2.bold())
                 Spacer()
                 Button("Refresh") { request = UUID() }.disabled(refreshing)
                 Button("Done") { dismiss() }.keyboardShortcut(.cancelAction)
@@ -68,12 +68,12 @@ struct FileReviewSheet: View {
             if let review {
                 let snapshot = review.snapshot
                 Text(verbatim: snapshot.url).textSelection(.enabled)
-                Text("Head \(snapshot.head)").font(.caption.monospaced()).textSelection(.enabled)
-                Text("Base \(snapshot.base)").font(.caption.monospaced()).textSelection(.enabled)
+                Text("Head \(snapshot.head)").font(HeronFont.caption.monospaced()).textSelection(.enabled)
+                Text("Base \(snapshot.base)").font(HeronFont.caption.monospaced()).textSelection(.enabled)
                 if snapshot.hasFullFileList {
                     Text(review.complete ? "All \(snapshot.files.count) files marked read" :
                             "\(review.unread.count) of \(snapshot.files.count) files still to read")
-                        .font(.headline)
+                        .font(HeronFont.headline)
                 } else {
                     Label("File list empty or incomplete. Refresh before marking files.", systemImage: "exclamationmark.triangle")
                 }
@@ -111,9 +111,9 @@ struct FileReviewSheet: View {
         ForEach(files, id: \.path) { file in
             Toggle(isOn: Binding(get: { read }, set: { review?.mark(file, read: $0) })) {
                 VStack(alignment: .leading) {
-                    Text(verbatim: file.path).font(.body.monospaced()).textSelection(.enabled)
+                    Text(verbatim: file.path).font(HeronFont.body.monospaced()).textSelection(.enabled)
                     Text(verbatim: file.status + (file.previousPath.map { " from \($0)" } ?? ""))
-                        .font(.caption).foregroundStyle(.secondary)
+                        .font(HeronFont.caption).foregroundStyle(.secondary)
                 }
             }
             .toggleStyle(.checkbox)

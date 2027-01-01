@@ -1,4 +1,5 @@
 #if os(macOS) || os(iOS)
+import HeronText
 import SwiftUI
 import UniformTypeIdentifiers
 
@@ -36,7 +37,7 @@ struct DraftPlan: View {
                 .foregroundStyle(.secondary)
         } else {
             Text("Compare each draft with the words read from the page. Choose dates yourself. Only reviewed steps go in the text file.")
-                .font(.subheadline).foregroundStyle(.secondary)
+                .font(HeronText.subheadline).foregroundStyle(.secondary)
             LazyVStack(alignment: .leading, spacing: 18) {
                 ForEach(changes) { $draft in
                     DraftStep(draft: $draft, highlight: highlight)
@@ -64,9 +65,9 @@ struct DraftPlan: View {
                 }
             }
             .onChange(of: exporting) { if !exporting { copy = nil } }
-            if let notice { Text(notice).font(.footnote).foregroundStyle(.secondary) }
+            if let notice { Text(notice).font(HeronText.footnote).foregroundStyle(.secondary) }
             Text("This saves a file at the location you choose. It never starts tasks or sends messages.")
-                .font(.footnote).foregroundStyle(.secondary)
+                .font(HeronText.footnote).foregroundStyle(.secondary)
         }
     }
 }
@@ -79,10 +80,10 @@ private struct DraftStep: View {
         VStack(alignment: .leading, spacing: 10) {
             Button { highlight(draft.source) } label: {
                 VStack(alignment: .leading, spacing: 4) {
-                    Label("Source · Row \(draft.id)", systemImage: "scope").font(.caption.weight(.medium)).foregroundStyle(.tint)
-                    Text(verbatim: draft.source.text).font(.subheadline).multilineTextAlignment(.leading)
+                    Label("Source · Row \(draft.id)", systemImage: "scope").font(HeronText.caption.weight(.medium)).foregroundStyle(.tint)
+                    Text(verbatim: draft.source.text).font(HeronText.subheadline).multilineTextAlignment(.leading)
                     if draft.source.uncertain {
-                        Label("Check the original words", systemImage: "exclamationmark.triangle").font(.caption)
+                        Label("Check the original words", systemImage: "exclamationmark.triangle").font(HeronText.caption)
                     }
                 }
                 .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)

@@ -60,7 +60,7 @@ public struct IncomingCallView: View {
                 // Drawn away from the card, which has to be there at once.
                 AvatarStill(look: look, pixels: 192)
             } else {
-                Image(systemName: "phone.fill").font(.title).foregroundStyle(theme.accent)
+                Image(systemName: "phone.fill").font(HeronFont.plain(.title)).foregroundStyle(theme.accent)
             }
         }
     }

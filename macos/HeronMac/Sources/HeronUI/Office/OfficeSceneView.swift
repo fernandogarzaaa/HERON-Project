@@ -1,4 +1,5 @@
 import SwiftUI
+import HeronText
 import SceneKit
 import HeronAvatar
 import HeronCore
@@ -386,7 +387,7 @@ final class OfficeCanvas: NSView {
 @MainActor
 final class OfficeBubbleView: NSView {
     private static let tail: CGFloat = 7
-    private var text = "", words = NSAttributedString(), fits = NSSize.zero, tip: CGFloat = 0
+    private var text = "", words = NSAttributedString(), fits = NSSize.zero, tip: CGFloat = 0, scale: CGFloat = 0
     private var theme = HeronTheme.resolve(theme: .dusk, accent: .system, isDark: false)
 
     override var isFlipped: Bool { true }
@@ -394,14 +395,15 @@ final class OfficeBubbleView: NSView {
     override func hitTest(_ point: NSPoint) -> NSView? { nil }
 
     func show(_ text: String, theme: HeronTheme) {
-        guard text != self.text || theme != self.theme || fits == .zero else { return }
+        guard text != self.text || theme != self.theme || scale != HeronText.scale || fits == .zero else { return }
         self.text = text
         self.theme = theme
+        scale = HeronText.scale
         setAccessibilityElement(false)
         let style = NSMutableParagraphStyle()
         style.alignment = .center
-        words = NSAttributedString(string: text, attributes: [.font: NSFont.systemFont(ofSize: 13), .foregroundColor: NSColor(theme.surface), .paragraphStyle: style])
-        let box = words.boundingRect(with: NSSize(width: 170, height: 400), options: [.usesLineFragmentOrigin])
+        words = NSAttributedString(string: text, attributes: [.font: NSFont.systemFont(ofSize: HeronText.scaled(14)), .foregroundColor: NSColor(theme.surface), .paragraphStyle: style])
+        let box = words.boundingRect(with: NSSize(width: HeronText.room(184), height: 400), options: [.usesLineFragmentOrigin])
         fits = NSSize(width: box.width.rounded(.up) + 26, height: box.height.rounded(.up) + 16 + Self.tail)
         needsDisplay = true
     }
@@ -433,7 +435,7 @@ final class OfficeTagView: NSView {
     private var tag_: OfficeStage.Tag?
     private var theme = HeronTheme.resolve(theme: .dusk, accent: .system, isDark: false)
     private var says = NSAttributedString(), name = NSAttributedString()
-    private var fits = NSSize.zero
+    private var fits = NSSize.zero, saysTall: CGFloat = 0, scale: CGFloat = 0
 
     init(action: @escaping () -> Void) {
         self.action = action
@@ -458,15 +460,17 @@ final class OfficeTagView: NSView {
         guard !same(tag, theme) else { return }
         tag_ = tag
         self.theme = theme
+        scale = HeronText.scale
         let style = NSMutableParagraphStyle()
         style.alignment = .center
         style.lineBreakMode = .byTruncatingTail
         let ink = tag.state == .waiting ? theme.waiting : theme.ink
         let quiet = tag.state == .waiting ? theme.waiting : tag.state == .error ? theme.danger : theme.ink2
-        says = NSAttributedString(string: tag.says, attributes: [.font: NSFont.systemFont(ofSize: 11.5), .foregroundColor: NSColor(quiet), .paragraphStyle: style])
-        name = NSAttributedString(string: tag.name, attributes: [.font: NSFont.systemFont(ofSize: 12, weight: .semibold), .foregroundColor: NSColor(ink), .paragraphStyle: style])
-        let wide = min(180, max(says.size().width, name.size().width).rounded(.up) + 2)
-        fits = NSSize(width: wide + 18, height: tag.says.isEmpty ? 23 : 38)
+        says = NSAttributedString(string: tag.says, attributes: [.font: NSFont.systemFont(ofSize: HeronText.scaled(12.5)), .foregroundColor: NSColor(quiet), .paragraphStyle: style])
+        name = NSAttributedString(string: tag.name, attributes: [.font: NSFont.systemFont(ofSize: HeronText.scaled(13), weight: .semibold), .foregroundColor: NSColor(ink), .paragraphStyle: style])
+        let wide = min(HeronText.room(196), max(says.size().width, name.size().width).rounded(.up) + 2)
+        saysTall = tag.says.isEmpty ? 0 : says.size().height.rounded(.up)
+        fits = NSSize(width: wide + 18, height: saysTall + name.size().height.rounded(.up) + 8)
         // A free agent's line is its title, which alone would not say that it is free.
         let doing = tag.state == .idle ? (tag.says.isEmpty ? "Free" : "Free. " + tag.says) : tag.says.isEmpty ? "With the team" : tag.says
         setAccessibilityLabel("\(tag.name): \(doing)\(tag.outside ? ". Has read outside content" : "")")
@@ -476,7 +480,7 @@ final class OfficeTagView: NSView {
     private func same(_ tag: OfficeStage.Tag, _ theme: HeronTheme) -> Bool {
         guard let old = tag_ else { return false }
         return old.name == tag.name && old.says == tag.says && old.state == tag.state && old.outside == tag.outside
-            && old.chosen == tag.chosen && self.theme == theme
+            && old.chosen == tag.chosen && self.theme == theme && scale == HeronText.scale
     }
 
     override func draw(_ dirtyRect: NSRect) {
@@ -487,12 +491,12 @@ final class OfficeTagView: NSView {
         box.fill()
         NSColor(waiting ? theme.waitingMark : tag.state == .error ? theme.danger : tag.chosen ? theme.accent : theme.hairline).setStroke()
         box.stroke()
-        let inside = bounds.insetBy(dx: 9, dy: 3)
+        let inside = bounds.insetBy(dx: 9, dy: 4)
         if tag.says.isEmpty {
             name.draw(with: inside, options: [.usesLineFragmentOrigin, .truncatesLastVisibleLine])
         } else {
-            says.draw(with: CGRect(x: inside.minX, y: 4, width: inside.width, height: 15), options: [.usesLineFragmentOrigin, .truncatesLastVisibleLine])
-            name.draw(with: CGRect(x: inside.minX, y: 19, width: inside.width, height: 16), options: [.usesLineFragmentOrigin, .truncatesLastVisibleLine])
+            says.draw(with: CGRect(x: inside.minX, y: inside.minY, width: inside.width, height: saysTall), options: [.usesLineFragmentOrigin, .truncatesLastVisibleLine])
+            name.draw(with: CGRect(x: inside.minX, y: inside.minY + saysTall, width: inside.width, height: inside.height - saysTall), options: [.usesLineFragmentOrigin, .truncatesLastVisibleLine])
         }
     }
 
