@@ -634,7 +634,7 @@ fn inv95_a_yes_for_good_leaves_the_decision_table_as_it_was() {
 }
 
 /// INV-96: a yes for a project folder answers for reads there and ordinary commands started there, held
-/// by the sandbox, and for no other effect, tool or folder. It belongs to the owner at this computer, as
+/// by the sandbox, and for no other effect, tool or folder, and in no scheduled job. It belongs to the owner at this computer, as
 /// every yes for good does (INV-92), and the owner's ask rules win over it (INV-93).
 #[cfg(unix)]
 #[test]
@@ -654,6 +654,8 @@ fn inv96_a_yes_for_a_project_stays_in_it_and_out_of_what_is_hard_to_undo() {
                 c.ctx.workspace = here.clone();
                 let outside = gate::from_outside_channel(&c.ctx);
                 let leaks = gate::holds_secret(&c.ctx) && secret.is_empty();
+                // A job does not say which bot made it.
+                let a_job = matches!(c.origin, Some(Origin::Schedule | Origin::Automation));
                 for effect in Effect::ALL {
                     for (tool, summary, target, ours) in [
                         ("shell", "make", None, true), ("shell", "rm -rf x", None, false), ("shell", "git push", None, false), ("shell", "cp .env x", None, false), ("shell", "cd ../there && make", None, false),
@@ -668,7 +670,7 @@ fn inv96_a_yes_for_a_project_stays_in_it_and_out_of_what_is_hard_to_undo() {
                             _ => effect == Effect::OutsideRead,
                         };
                         let blocked = leaks && effect != Effect::OutsideRead;
-                        assert_eq!(answers(&plain(), &c.ctx), ours && kind && !outside && !blocked, "INV-96 {rule} {mode:?} {tool} {summary} {effect:?} {:?}", c.origin);
+                        assert_eq!(answers(&plain(), &c.ctx), ours && kind && !outside && !blocked && !a_job, "INV-96 {rule} {mode:?} {tool} {summary} {effect:?} {:?}", c.origin);
                         let phone = ToolCtx { from_phone: true, ..c.ctx.clone() };
                         for other in [plain().for_phone(), plain().spoken(), plain().for_own_work(), plain().with_ask(&[format!("{tool}:*")])] {
                             assert!(!answers(&other, &c.ctx) && !answers(&plain(), &phone), "INV-96 {mode:?} {tool} {effect:?}");

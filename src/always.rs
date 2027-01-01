@@ -181,8 +181,10 @@ fn project_of(call: &Call, ctx: &ToolCtx) -> Option<PathBuf> {
 /// Whether a yes for the project `folder` covers a call: a read there, or an ordinary command that
 /// starts there and asks for no folder elsewhere.
 fn covers_in(folder: &Path, call: &Call, ctx: &ToolCtx) -> bool {
+    // A job does not say which bot made it, so there a yes covers the programs in a command, as elsewhere.
+    let a_job = [crate::agent::Origin::Schedule, crate::agent::Origin::Automation].iter().any(|o| ctx.store.session_origin(&ctx.session_id).as_deref() == Some(o.as_str()));
     // A link put in its place since leads somewhere else.
-    if too_broad(folder) || dunce::canonicalize(folder).ok().as_deref() != Some(folder) {
+    if a_job || too_broad(folder) || dunce::canonicalize(folder).ok().as_deref() != Some(folder) {
         return false;
     }
     let reads_there = call.read_target.is_some_and(|t| t.starts_with(folder));
@@ -473,7 +475,7 @@ pub fn describe(rule: &str) -> String {
         let who = if bot == "heron" { "Other bots still ask.".to_string() } else { format!("This is for the bot \"{bot}\" only.") };
         let secret = if s.secret { " This holds after it has read a password or key too, which it could then send out." } else { "" };
         return format!(
-            "Heron stops asking before reading files and running ordinary commands in {folder}, also after it has read web pages, mail or other outside content. {who} Commands that start there can also use the other folders Heron may work in. \
+            "Heron stops asking before reading files and running ordinary commands in {folder}, also after it has read web pages, mail or other outside content. {who} Scheduled jobs still ask too. Commands that start there can also use the other folders Heron may work in. \
              It still asks before a command that deletes, installs, publishes, pushes with git or names a password file.{secret} Programs and scripts it runs there can still change or delete files in those folders, and in the download folders your build tools share. A harmful web page or message could misuse this to run code there or send your files out."
         );
     }
@@ -923,7 +925,7 @@ mod tests {
             format!("cd {at} && rm a.txt"), format!("cd {at} && rm -rf docs"), format!("cd {at} && git push"), format!("cd {at} && git reset --hard"), format!("cd {at} && npm install left-pad"),
             format!("cd {at} && cp .env x"), format!("cd {at} && cargo publish"), format!("cd {at} && sudo make"), "cd / && make".into(), "make".into(), format!("cd {at}/gone && make"), format!("cd {at}/.. && make"),
             format!("cd {at} && git pu\"sh\""), format!("cd {at} && r'm' a"), format!("cd {at} && r\\m a"), format!("cd {at} && npm ci"), format!("cd {at} && npm install"), format!("cd {at} && pip install -r requirements.txt"),
-            format!("cd {at} && git \\\npush"), format!("cd {at} && git -c x='a;b' push"), format!("cd {at} && a=pu; git ${{a}}sh"), format!("cd {at} && $x y"), format!("cd {at} && git restore ."), format!("cd {at} && git checkout -- ."), format!("cd {at} && git stash drop"), format!("cd {at} && npm unpublish"),
+            format!("cd {at} && git \\\npush"), format!("cd {at} && git -c x='a;b' push"), format!("cd {at} && a=pu; git ${{a}}sh"), format!("cd {at} && $x y"), format!("cd {at} && git pus?"), format!("cd {at} && git -c a=b p[u]sh"), format!("cd {at} && git restore ."), format!("cd {at} && git checkout -- ."), format!("cd {at} && git stash drop"), format!("cd {at} && npm unpublish"),
             format!("cd {at} && brew install x"), format!("cd {at} && twine upload d"), format!("cd {at} && uv publish"), format!("cd {at} && gh release create v1"), format!("cd {at} && yarn"), format!("cd {at} && make\u{a0}x"),
             format!("echo; cd {at} && make"), format!("cd \"$HOME\" && cd {at} && make"),
         ] {
@@ -957,6 +959,11 @@ mod tests {
             ctx
         };
         assert!(!call_of(&of("mango")));
+        // A job may be another bot's.
+        for origin in ["schedule", "automation"] {
+            let job = ToolCtx { session_id: ctx.store.create_session("", origin).unwrap(), ..ctx.clone() };
+            assert!(!call_of(&job), "{origin}");
+        }
         let (_, _, rule) = asked(&p, serde_json::json!({"command": command, "read_folders": [at]}), &of("mango"));
         let rule = rule.unwrap();
         assert_eq!(rule, format!("always=exec:in@mango:{at}"));

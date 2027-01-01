@@ -116,7 +116,8 @@ pub(crate) fn ordinary(command: &str, ctx: &ToolCtx) -> bool {
             r"|\bgit\s+(-\S+\s+([^-\s]\S*\s+)?)*(clean|restore|stash\s+(drop|clear)|(checkout|switch)\b[^|;&\n]*\s(--|-f|--force|--discard-changes|\.)(\s|$))",
             r"|\b(npm|pnpm|yarn|bun)\s+([^|;&\n]*\s)?(ci|i|in|add|update|up|upgrade|remove|exec|dlx|x|create|init|link)\b|\b(yarn|pnpm|bun)\s*($|[|;&\n])",
             r"|\b(pip3?|uv|poetry|gem|go|cargo|bundle|composer|docker|podman)\s+([^|;&\n]*\s)?(add|sync|get|update|upgrade|download|tool|remove|push|yank)\b",
-            // A program or its first word that a variable fills in.
+            // A program or its first word that a variable or the names of files fill in.
+            r"|\b(git|npm|pnpm|yarn|bun|pip3?|uv|cargo|gem|docker)\s+(-\S+\s+([^-\s]\S*\s+)?)*[^\s|;&]*[*?\[{]",
             r"|\b(git|npm|pnpm|yarn|bun|pip3?|uv|cargo|gem|docker)\s+[^|;&\n]*\$|(^|[|;&\n])\s*\$",
         )).unwrap());
     // As the shell joins a word that was split by quotes or backslashes.

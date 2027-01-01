@@ -493,7 +493,7 @@ fn reach_from(commands: &[Vec<Word>], place: &Place) -> Effect {
             for word in &reader.operands {
                 if word.glob {
                     effect = stricter(effect, matches_of(&word.text, false, place).unwrap_or(unsure));
-                } else if word.text.starts_with(['/', '~']) || word.text.split('/').any(|part| part == "..") {
+                } else if word.text.starts_with(['/', '~']) || word.text.split('/').any(|part| part == "..") || place.folder.join(&word.text).symlink_metadata().is_ok() {
                     effect = stricter(effect, place.read_of(&word.text));
                 }
             }
@@ -775,7 +775,8 @@ fn repository_runs_programs(workspace: &Path) -> bool {
         }
     }
     let Some(dot_git) = dot_git else { return false };
-    let git_dir = if dot_git.is_dir() {
+    let by_name = !dot_git.is_dir();
+    let git_dir = if !by_name {
         // Git passes over a `.git` that is no repository, and takes one further up.
         if !dot_git.join("objects").is_dir() || !dot_git.join("refs").is_dir() || !std::fs::read_to_string(dot_git.join("HEAD")).is_ok_and(|head| names_a_commit(&head)) {
             return true;
@@ -783,11 +784,15 @@ fn repository_runs_programs(workspace: &Path) -> bool {
         dot_git
     } else {
         // A worktree's `.git` file names its folder, which names the shared one.
-        let named = std::fs::read_to_string(&dot_git).ok().and_then(|t| t.trim().strip_prefix("gitdir:").map(|p| p.trim().to_string()));
+        let named = std::fs::read_to_string(&dot_git).ok().and_then(|t| t.trim_end_matches(['\n', '\r']).strip_prefix("gitdir: ").map(str::to_string));
         let Some(named) = named else { return true };
         dot_git.parent().unwrap_or(workspace).join(named)
     };
-    let shared = std::fs::read_to_string(git_dir.join("commondir")).map_or_else(|_| git_dir.clone(), |p| git_dir.join(p.trim()));
+    // Git takes both names as they stand, but for the end of the line.
+    let shared = std::fs::read_to_string(git_dir.join("commondir")).map_or_else(|_| git_dir.clone(), |p| git_dir.join(p.trim_end_matches(['\n', '\r'])));
+    if by_name && !(git_dir.is_dir() && shared.join("config").is_file()) {
+        return true;
+    }
     let files: [PathBuf; 3] = [shared.join("config"), git_dir.join("config"), git_dir.join("config.worktree")];
     files.iter().any(|file| match std::fs::read(file) {
         Ok(text) => sets_a_program(&String::from_utf8_lossy(&text)),
@@ -982,6 +987,12 @@ mod tests {
         }
         assert!(repository_runs_programs(&dir.path().join("thin")) && repository_runs_programs(&dir.path().join("junk")));
         assert_eq!(line_reads("cd ' ' && git diff", &[], &ctx), None);
+        // A name with a space at its end is another folder, and one that is not there is not known.
+        for (folder, text) in [("spaced", "gitdir: real \n"), ("lost", "gitdir: gone\n")] {
+            std::fs::create_dir_all(dir.path().join(folder).join("real")).unwrap();
+            std::fs::write(dir.path().join(folder).join(".git"), text).unwrap();
+            assert!(repository_runs_programs(&dir.path().join(folder)), "{folder}");
+        }
         for (folder, runs) in [("lib", true), ("lib/src", true), ("odd", true), ("fine", false)] {
             assert_eq!(repository_runs_programs(&dir.path().join(folder)), runs, "{folder}");
         }
@@ -1028,6 +1039,7 @@ mod tests {
         assert_eq!(read("cd app && grep -r K ."), Some(Effect::SensitiveRead));
         assert_eq!(read("cd app && cat .e*"), Some(Effect::SensitiveRead));
         assert_eq!(read("git diff a app/.en?"), Some(Effect::SensitiveRead));
+        assert_eq!(read("git diff a app/.env"), Some(Effect::SensitiveRead));
         assert_eq!(read("cat l*/a"), Some(Effect::SensitiveRead), "there is a link the pattern may go through");
         // The owner's own folders are asked about by where the files are, and open when this command may read them.
         let Some(home) = dirs::home_dir() else { return };

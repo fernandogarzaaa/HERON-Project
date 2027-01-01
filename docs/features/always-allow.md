@@ -31,7 +31,7 @@ without asking, also after it has read a web page or mail, or had a voice call. 
 means: a harmful page could make Heron run code in that project, change or delete files there,
 or send them out. It could also change the download folders your build tools share, such as
 Cargo's, which your own builds use later. The yes is for the bot that asked; another bot, also one
-that gets work handed over, asks for itself. The Mac's sandbox keeps commands to the folders Heron may work in and read, so
+that gets work handed over, asks for itself. Scheduled jobs don't use it. The Mac's sandbox keeps commands to the folders Heron may work in and read, so
 this is offered on a Mac with the sandbox on. On Linux and Windows a yes covers the programs in
 the command, as before.
 
@@ -41,7 +41,7 @@ once it runs is not asked about. To let commands change files in a
 project outside Heron's own folder, add it under **Settings › Permissions › Other folders Heron
 may work in**.
 
-It counts in new conversations and in your scheduled jobs. In a joined command, each program
+Other yeses count in new conversations and in your scheduled jobs. In a joined command, each program
 needs a yes of its own. On Windows, a joined command is allowed only exactly as it stands.
 
 For everyday actions Heron still asks when one is risky, and once the conversation has read a
