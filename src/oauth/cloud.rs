@@ -47,8 +47,7 @@ fn client_id(cfg: &Config, provider: Provider, supplied: &str) -> Result<String,
         supplied
     };
     let valid = match provider {
-        Provider::Microsoft => uuid::Uuid::parse_str(id)
-            .is_ok_and(|value| !value.is_nil() && value.hyphenated().to_string().eq_ignore_ascii_case(id)),
+        Provider::Microsoft => super::own_client::is_microsoft_client_id(id),
         Provider::Google => super::own_client::is_google_client_id(id),
     };
     if id.len() > 256 || !valid {

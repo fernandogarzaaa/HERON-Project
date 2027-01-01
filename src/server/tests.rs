@@ -684,7 +684,7 @@ use super::voice::MAX_SPEAK_CHARS;
         assert!(!query.values().any(|v| v.contains("made-up-secret")), "the browser never gets the secret");
         fake.token("code-2", 401, json!({"error": "invalid_client", "error_description": "PROVIDER-TEXT"}));
         let page = callback(&h, "google", &[("state", &state), ("code", "code-2")]).await.1;
-        assert!(page.contains("check both") && !page.contains("PROVIDER-TEXT") && !page.contains("made-up-secret"), "{page}");
+        assert!(page.contains("Check it in Settings") && !page.contains("PROVIDER-TEXT") && !page.contains("made-up-secret"), "{page}");
         assert_eq!(poll(&h, &attempt).await["status"], "failed");
         {
             let sent = fake.token_requests.lock().unwrap();
@@ -693,6 +693,31 @@ use super::voice::MAX_SPEAK_CHARS;
         }
         h.json("DELETE", "/oauth/google/client", Value::Null).await;
         assert_eq!(google().await["client_ready"], false);
+    }
+
+    #[tokio::test]
+    async fn the_owners_microsoft_app_turns_the_sign_in_on_without_a_secret() {
+        const ID: &str = "11111111-2222-4333-8444-555555555555";
+        let (h, fake) = oauth_harness().await;
+        let microsoft = || async { h.json("GET", "/oauth", Value::Null).await["providers"][1].clone() };
+        assert_eq!(microsoft().await["client_ready"], false);
+        for bad in [json!({"client_id": "me@outlook.com"}), json!({"client_id": "00000000-0000-0000-0000-000000000000"}), json!({"client_id": ID, "client_secret": "made-up-secret"})] {
+            assert_eq!(h.send("PUT", "/oauth/microsoft/client", bad).await.status, 400);
+        }
+        h.json("PUT", "/oauth/microsoft/client", json!({"client_id": ID})).await;
+        let now = microsoft().await;
+        assert_eq!((&now["client_ready"], &now["own_client_id"]), (&json!(true), &json!(ID)));
+        assert_eq!(h.json("GET", "/oauth", Value::Null).await["providers"][0]["client_ready"], false, "Google's stays off");
+        let mut token = provider_token(Provider::Microsoft, ID, "ms-access", "user-1", Some("you@outlook.com"));
+        token["refresh_token"] = json!("ms-refresh");
+        fake.token("code-1", 200, token);
+        let (attempt, state, query) = start_sign_in(&h, "microsoft", json!({})).await;
+        assert_eq!(query["client_id"], ID);
+        assert_eq!(callback(&h, "microsoft", &[("state", &state), ("code", "code-1")]).await.0, 200);
+        assert_eq!(poll(&h, &attempt).await["status"], "added");
+        assert!(fake.token_requests.lock().unwrap().iter().all(|r| !r.contains_key("client_secret")));
+        h.json("DELETE", "/oauth/microsoft/client", Value::Null).await;
+        assert_eq!(microsoft().await["own_client_id"], Value::Null);
     }
 
     #[tokio::test]

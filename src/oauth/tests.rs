@@ -551,7 +551,7 @@ async fn saving_the_secret_of_the_same_google_app_revives_its_accounts() {
     let err = sync_with(app, &http, &a).await.unwrap_err().to_string();
     assert!(err.contains("client secret"), "{err}");
     assert!(record(app, &a).unwrap().connected(), "with no app set up, the account stays as it is");
-    own_client::save(&app.cfg(), ID, "made-up-secret").unwrap();
+    own_client::save(&app.cfg(), G, ID, "made-up-secret").unwrap();
     script(&fake, "refresh-a", "access-a", None, "A");
     sync_with(app, &http, &a).await.unwrap();
     assert_eq!(fake.token_requests.lock().unwrap().last().unwrap()["client_secret"], "made-up-secret");

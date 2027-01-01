@@ -864,25 +864,25 @@ public final class SettingsStore {
         return task
     }
 
-    /// Saves (or with nil removes) the owner's own Google app, then reads the accounts again. True when the core took it.
-    public func setGoogleApp(_ app: (clientID: String, clientSecret: String)?) async -> Bool {
-        sourceErrors[Self.googleAppKey] = nil
+    /// Saves (or with nil removes) the owner's own Google or Microsoft app, then reads the accounts again. True when the core took it.
+    public func setSignInApp(_ provider: OAuthProviderID, _ app: (clientID: String, clientSecret: String)?) async -> Bool {
+        sourceErrors[Self.signInAppKey(provider)] = nil
         do {
             if let app {
-                try await client.saveGoogleApp(clientID: app.clientID, clientSecret: app.clientSecret)
+                try await client.saveSignInApp(provider, clientID: app.clientID, clientSecret: app.clientSecret)
             } else {
-                try await client.removeGoogleApp()
+                try await client.removeSignInApp(provider)
             }
         } catch {
-            sourceErrors[Self.googleAppKey] = describe(error)
+            sourceErrors[Self.signInAppKey(provider)] = describe(error)
             return false
         }
-        sourceErrors[OAuthProviderID.google.rawValue] = nil
+        sourceErrors[provider.rawValue] = nil
         await reloadConnections()
         return true
     }
 
-    static let googleAppKey = "google-app"
+    static func signInAppKey(_ provider: OAuthProviderID) -> String { provider.rawValue + "-app" }
 
     /// "Cancel" while waiting. It stops polling and clears the waiting state, and asks the core for nothing: the core's sign-in
     /// record expires by itself after ten minutes. If the user finishes in the browser anyway, the account is added, and shows

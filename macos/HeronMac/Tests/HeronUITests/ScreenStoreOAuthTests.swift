@@ -613,18 +613,28 @@ extension ScreenStoreTests {
         let client = try await makeClient()
         client.setOAuthConfigured(.google, false)
         let store = await signInStore(client)
-        let refused = await store.setGoogleApp(("me@example.com", "made-up"))
+        let refused = await store.setSignInApp(.google, ("me@example.com", "made-up"))
         XCTAssertFalse(refused)
-        XCTAssertNotNil(store.sourceErrors[SettingsStore.googleAppKey])
+        XCTAssertNotNil(store.sourceErrors[SettingsStore.signInAppKey(.google)])
         XCTAssertFalse(store.provider(.google).clientConfigured)
-        let saved = await store.setGoogleApp(("1-heron.apps.googleusercontent.com", "made-up"))
+        let saved = await store.setSignInApp(.google, ("1-heron.apps.googleusercontent.com", "made-up"))
         XCTAssertTrue(saved)
-        XCTAssertNil(store.sourceErrors[SettingsStore.googleAppKey])
+        XCTAssertNil(store.sourceErrors[SettingsStore.signInAppKey(.google)])
         XCTAssertTrue(store.provider(.google).clientConfigured)
         XCTAssertEqual(store.provider(.google).ownClientID, "1-heron.apps.googleusercontent.com")
-        let removed = await store.setGoogleApp(nil)
+        let removed = await store.setSignInApp(.google, nil)
         XCTAssertTrue(removed)
         XCTAssertFalse(store.provider(.google).clientConfigured)
+    }
+
+    func testSettingUpAMicrosoftAppNeedsOnlyItsID() async throws {
+        let client = try await makeClient()
+        client.setOAuthConfigured(.microsoft, false)
+        let store = await signInStore(client)
+        let saved = await store.setSignInApp(.microsoft, ("11111111-2222-4333-8444-555555555555", ""))
+        XCTAssertTrue(saved)
+        XCTAssertTrue(store.provider(.microsoft).clientConfigured)
+        XCTAssertNil(store.provider(.google).ownClientID, "only the provider that was set up changes")
     }
 
     func testAProviderTheCoreDidNotListFallsBackToTryingIt() async throws {
