@@ -351,6 +351,8 @@ The code works once, for five minutes. The phone gets a key of its own, kept in 
 only that key's SHA-256. Up to ten phones can be paired, and one phone can be paired with several computers.
 "Remove" in the same place ends a phone's key at once, also for a reply it is reading.
 
+When you pair the same computer again, the phone tells it to stop notifying the old pairing. If it can't be reached just then, remove the older entry there.
+
 "Look around first" shows the app with made-up data and no computer.
 
 ### A Heron without the Mac app

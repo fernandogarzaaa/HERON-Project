@@ -330,6 +330,10 @@ public final class PhoneModel {
         let list = [paired] + computers.filter { $0.fingerprint != made.fingerprint }
         try save(list)
         for old in computers where old.fingerprint == made.fingerprint && old.id != made.id {
+            // Only the old pairing's own link can end its notifications. Nothing waits for it, so pairing goes on when nobody answers.
+            let before = connect(old)
+            Task { try? await before.notify(at: nil) }
+            pushKeys.forget(old.id)
             signer.forget(old.id)
             outbox.pageEdits(for: old.id).map(pages.letGo)
             outbox.move(from: old.id, to: made.id)
