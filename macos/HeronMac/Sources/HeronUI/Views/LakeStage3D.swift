@@ -206,7 +206,11 @@ final class LakeStage3D {
         placeKey = wanted
         place?.removeFromParentNode()
         place = nil
-        let made = Self.built[wanted] ?? PlaceScenery.build(HeronPlace.lake, hour: sky.rawValue, colors: colors)
+        let made = Self.built[wanted] ?? PlaceScenery.build(HeronPlace.lake, hour: sky.rawValue, colors: colors).map { fresh in
+            // Once for each built place: its shapes and surfaces are shared with every copy.
+            Self.darken(fresh.node, sky: sky)
+            return fresh
+        }
         if let made {
             if Self.built.count > 5 { Self.built.removeAll() }
             Self.built[wanted] = made
@@ -223,14 +227,36 @@ final class LakeStage3D {
         lamps(sky, light: PlaceScenery.light(HeronPlace.lake, hour: sky.rawValue, colors: colors))
     }
 
-    /// The place's own light, as on the iPhone's lake.
+    /// Leaves, grass and water have colours of their own that a dim lamp alone leaves looking like day. They keep this
+    /// much of it, as behind the character on a call.
+    private static func darken(_ root: SCNNode, sky: LakeSky) {
+        let keep: CGFloat
+        switch sky {
+        case .dawn: keep = 0.86
+        case .day: return
+        case .dusk: keep = 0.72
+        case .night: keep = 0.34
+        }
+        let shade = NSColor(white: keep, alpha: 1)
+        root.enumerateHierarchy { node, _ in
+            for material in node.geometry?.materials ?? [] { material.multiply.contents = shade }
+        }
+    }
+
+    /// The place's own light. At night the moon draws Heron's edge and the rest stays low.
     private func lamps(_ sky: LakeSky, light: PlaceScenery.Light?) {
         AvatarCharacter.light(scene, place: light)
         if let light {
-            // The lake shows its characters a little brighter than a single stage does.
-            scene.lightingEnvironment.intensity = light.environmentStrength * (0.76 / 0.62)
-            (key.color, key.intensity) = (light.sun, light.sunStrength)
-            (back.color, back.intensity) = (light.rim, light.rimStrength)
+            // By day the lake shows its characters a little brighter than a single stage does.
+            let (room, front, edge): (CGFloat, CGFloat, CGFloat) = switch sky {
+            case .dawn: (1.15, 0.92, 1.1)
+            case .day: (0.76 / 0.62, 1, 1)
+            case .dusk: (1.05, 0.85, 1.25)
+            case .night: (0.85, 0.6, 1.8)
+            }
+            scene.lightingEnvironment.intensity = light.environmentStrength * room
+            (key.color, key.intensity) = (light.sun, light.sunStrength * front)
+            (back.color, back.intensity) = (light.rim, light.rimStrength * edge)
             return
         }
         let (color, strength): (UInt32, Float) = switch sky {
@@ -371,9 +397,32 @@ final class LakeStage3D {
                 for x: Float in [-0.1, 0.1] { s.cylinder(0.008, 0.008, 0.4, .night, x, 0.03, 0) }
             }
         }
+        if night {
+            // The lantern and the hut's window are the only warm lights out there.
+            if let lantern = all.childNode(withName: "lantern", recursively: false) { Self.glow(lantern, SIMD3(0.19, 0.18, 0.19), at: SIMD3(0, 0.96, 0)) }
+            if let hut = all.childNode(withName: "hut", recursively: false) { Self.glow(hut, SIMD3(0.22, 0.2, 0.03), at: SIMD3(0.28, 0.5, 0.53)) }
+        }
         scene.rootNode.addChildNode(all)
         guests = all
         if rainy { raise() }
+    }
+
+    /// A lit pane, with a little warm light that ends before it reaches Heron's face.
+    private static func glow(_ owner: SCNNode, _ size: SIMD3<Float>, at: SIMD3<Float>) {
+        let pane = SCNBox(width: CGFloat(size.x), height: CGFloat(size.y), length: CGFloat(size.z), chamferRadius: 0.02)
+        pane.materials = [OfficeLight.flat(OfficeColor(0xFFC46B))]
+        let node = SCNNode(geometry: pane)
+        node.name = "glow"
+        node.simdPosition = at
+        node.castsShadow = false
+        let light = SCNLight()
+        light.type = .omni
+        light.color = OfficeColor(0xFFB257).platformColor
+        light.intensity = 220
+        light.attenuationStartDistance = 0.2
+        light.attenuationEndDistance = 1.8
+        node.light = light
+        owner.addChildNode(node)
     }
 
     private static func duck(_ s: OfficeShape, _ coat: OfficeColor, head: OfficeColor) {

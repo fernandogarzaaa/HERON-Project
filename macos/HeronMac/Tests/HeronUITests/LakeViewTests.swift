@@ -136,6 +136,22 @@ final class LakeViewTests: XCTestCase {
         XCTAssertNotEqual(LakeStage3D.colors(sky: .day, day: lake()), LakeStage3D.colors(sky: .day, day: nil), "rain greys the place")
     }
 
+    func test_the3DLakeIsDarkAtNight() throws {
+        let grown = LakeDay(season: "summer", weather: "clear", focus: .init(grown: [.init(id: "lantern"), .init(id: "hut")]))
+        func stage(_ hour: Int) -> LakeStage3D { LakeStage3D(framing: .banner, shown: .init(look: AgentLook(), hour: hour, day: grown)) }
+        func lamps(_ stage: LakeStage3D) -> CGFloat {
+            stage.scene.rootNode.childNodes.compactMap(\.light).filter { $0.type == .directional }.reduce(0) { $0 + $1.intensity }
+        }
+        func glows(_ stage: LakeStage3D) -> Int { stage.scene.rootNode.childNodes { node, _ in node.name == "glow" }.count }
+        let day = stage(13), night = stage(23)
+        let water = try XCTUnwrap(night.scene.rootNode.childNode(withName: "water", recursively: true)?.geometry?.firstMaterial)
+        let kept = try XCTUnwrap((water.multiply.contents as? NSColor)?.usingColorSpace(.sRGB))
+        XCTAssertLessThan(kept.redComponent, 0.5, "the place itself is darker, not only its sky")
+        XCTAssertLessThan(lamps(night), lamps(day) * 0.7)
+        XCTAssertEqual(glows(day), 0)
+        XCTAssertEqual(glows(night), 2, "the lantern and the window are lit")
+    }
+
     /// The Today strip and the guide, painted as before and in 3D. Only when `HERON_PROOF_DIR` names a folder.
     func test_proofPicturesOfThe3DLake() throws {
         guard let path = ProcessInfo.processInfo.environment["HERON_PROOF_DIR"], !path.isEmpty else { throw XCTSkip("HERON_PROOF_DIR is not set") }
@@ -153,6 +169,7 @@ final class LakeViewTests: XCTestCase {
         let strips: [(String, Int, LakeDay?, CGSize)] = [
             ("dawn", 7, nil, CGSize(width: 900, height: 205)), ("day", 13, nil, CGSize(width: 900, height: 205)),
             ("dusk", 19, nil, CGSize(width: 900, height: 205)), ("night", 23, nil, CGSize(width: 900, height: 205)),
+            ("night-lit", 23, full, CGSize(width: 900, height: 205)),
             ("visitors", 13, full, CGSize(width: 900, height: 205)), ("wide", 13, full, CGSize(width: 1600, height: 300)),
             ("narrow", 13, full, CGSize(width: 500, height: 180)),
         ]

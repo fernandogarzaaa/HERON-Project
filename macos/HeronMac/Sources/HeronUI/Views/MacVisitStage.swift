@@ -194,25 +194,17 @@ final class MacVisitCanvas: NSView {
         showPlace(eye: shot.eye, aim: shot.aim, fov: shot.fov)
     }
 
-    /// The floor, with a real 3D place round it or behind it. Where the place can't be drawn, the floor is as it was.
+    /// A real 3D place for the floor. Where it can't be drawn, the floor is as it was.
     private func goOutside(_ floor: OutdoorFloor, rig: Entity) {
         let shot = VisitLighting.camera(visit: visit, typing: false, sheet: false, closeUp: false)
         let hour = MacVisitPlace.hour(air)
         guard let match = MacVisitPlace.match(floor.id),
-              MacVisitPlace.picture(match.scene, hour: hour, eye: shot.eye, aim: shot.aim, fov: shot.fov) != nil else {
+              MacVisitPlace.picture(match, hour: hour, eye: shot.eye, aim: shot.aim, fov: shot.fov) != nil else {
             root.addChild(RealityOutdoors.floor(floor, night: air.isNight))
             return
         }
-        let holder: Entity
-        if match.standsOnIt {
-            holder = Entity()
-            holder.name = "outdoor:" + floor.id
-        } else {
-            holder = RealityOutdoors.floor(floor, night: air.isNight)
-            // The painted sky and hills would hide the place.
-            let painted = ["sky", "high-cloud", "sun", "moon", "ridge-0", "ridge-1", "ridge-2", "shore-grove", "shore-frost"]
-            for part in Array(holder.children) where painted.contains(part.name) { part.removeFromParent() }
-        }
+        let holder = Entity()
+        holder.name = "outdoor:" + floor.id
         root.addChild(holder)
         outside = (holder, match)
         // Heron takes the colour of the place's sun and sky, so the two are one picture.
@@ -226,7 +218,7 @@ final class MacVisitCanvas: NSView {
     /// The picture belongs to one shot, so the close-up gets its own.
     private func showPlace(eye: SIMD3<Float>, aim: SIMD3<Float>, fov: Float) {
         guard let outside,
-              let image = MacVisitPlace.picture(outside.match.scene, hour: MacVisitPlace.hour(air), eye: eye, aim: aim, fov: fov),
+              let image = MacVisitPlace.picture(outside.match, hour: MacVisitPlace.hour(air), eye: eye, aim: aim, fov: fov),
               let plate = MacVisitPlace.plate(image, eye: eye, aim: aim, fov: fov,
                                               dull: air.weather == .overcast || air.weather == .rain) else { return }
         let name = "place:" + outside.match.scene

@@ -58,7 +58,7 @@ The Mac and a paired iPhone share a room, a finish and a feeding count. Giving a
 on either device updates both. A new treat animates once in the same room. Opening
 the office again only shows the saved count. Changing an outfit gives a brief sparkle on either device.
 With Reduce Motion, a treat appears briefly
-and disappears without moving. On the Mac, an outdoor floor has a real 3D place around or behind Heron (a city roof, dunes, snowy
+and disappears without moving. On the Mac, an outdoor floor stands Heron in a real 3D place (a city roof, dunes, snowy
 mountains, a lake or a garden), at the hour it is. The paper plane and steam also stay still.
 The Mac and iPhone share one window frame, without the planner’s overlapping panels.
 

@@ -10,15 +10,27 @@ import XCTest
 
 final class MacVisitPlaceTests: XCTestCase {
     @MainActor
-    func testEveryOutdoorFloorHasAPlaceAndOnlyDryOnesAreStoodOn() {
+    func testEveryOutdoorFloorHasAPlaceAndWaterIsNeverUnderfoot() {
         for floor in VisitCatalog.outdoors {
-            XCTAssertNotNil(MacVisitPlace.match(floor.id), floor.id)
-        }
-        for floor in VisitCatalog.outdoors where MacVisitPlace.match(floor.id)?.standsOnIt == true {
-            let scene = MacVisitPlace.match(floor.id)?.scene ?? ""
-            XCTAssertTrue(["city", "desert", "snow"].contains(scene), "\(floor.id) would stand Heron in the water of \(scene)")
+            let match = MacVisitPlace.match(floor.id)
+            XCTAssertNotNil(match, floor.id)
+            if match?.scene == "lake" || match?.scene == "garden" {
+                XCTAssertNotEqual(match?.ground, .own, "\(floor.id) would stand Heron in water")
+            }
         }
         XCTAssertNil(MacVisitPlace.match("nowhere"))
+    }
+
+    @MainActor
+    func testALaidFloorReachesHeronsFeetAndNoHigher() throws {
+        let colors = MacVisitPlace.colors("garden", hour: "day")
+        XCTAssertNil(MacVisitPlace.floor(.own, colors: colors))
+        for ground in [MacVisitPlace.Ground.boards, .lawn, .tiles] {
+            let floor = try XCTUnwrap(MacVisitPlace.floor(ground, colors: colors))
+            let top = Float(floor.boundingBox.max.y)
+            XCTAssertLessThan(top, 0.08, "\(ground) would bury Heron's feet")
+            XCTAssertGreaterThan(top, -0.01, "\(ground) would leave Heron floating")
+        }
     }
 
     @MainActor
@@ -29,13 +41,12 @@ final class MacVisitPlaceTests: XCTestCase {
         let view = try XCTUnwrap(canvas.subviews.compactMap { $0 as? ARView }.first)
         let root = try XCTUnwrap(view.scene.anchors.first)
         XCTAssertNotNil(root.findEntity(named: "place:desert"))
-        XCTAssertNil(root.findEntity(named: "ground"), "Heron stands on the desert's own sand")
 
         canvas.show(visit: VisitPlace(kind: .outdoor, id: "deck"), wardrobe: StageWardrobe(), still: true)
         XCTAssertNil(root.findEntity(named: "place:desert"))
         XCTAssertNotNil(root.findEntity(named: "place:lake"))
-        XCTAssertNotNil(root.findEntity(named: "ground"), "the deck keeps its boards")
-        XCTAssertNil(root.findEntity(named: "sky"))
+        XCTAssertNil(root.findEntity(named: "ground"), "the old flat deck is gone; its boards are in the picture")
+        XCTAssertNil(root.findEntity(named: "lake"), "and so is its strip of water")
     }
 
     /// Every outdoor floor on the stage as it was (a flat sky and painted hills) and with its real place, Heron and all,
