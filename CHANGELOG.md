@@ -5,6 +5,7 @@
 - On Mac, Agent Link uses the camera and listens again after music or a video has played. Heron took the moving bars macOS shows beside a playing song for a call, and kept both off.
 - Settings › Agent Link says whether Heron can see and hear you, and if not, why. It also says why macOS may not ask for the camera and microphone again.
 - With a MacBook's lid closed, Talk, calls and hands-free listening say that its microphone is off, instead of hearing nothing.
+- Enrolling your voice stops when the microphone picks up no sound. Before, silence could be saved as your voice.
 
 ## 0.4.2 — 2027-01-01
 

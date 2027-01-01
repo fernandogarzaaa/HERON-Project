@@ -188,6 +188,12 @@ public final class IdentityStore {
         let mine = attempt
         isScoring = true
         let audio = voices.slice(startMs: sentenceStartMs, endMs: clock())
+        // The model makes a voice out of silence too, and that would be saved as the owner's.
+        guard !VoiceRing.isSilent(audio) else {
+            isScoring = false
+            step = .failed("The microphone picked up no sound. Check which one is chosen in System Settings › Sound, then enroll again.")
+            return
+        }
         let embedding = await Task.detached { try? scorer.voiceEmbedding(samples: audio) }.value
         guard mine == attempt else { return }
         isScoring = false

@@ -26,7 +26,7 @@ This page describes what Phases 1 and 2 shipped, and Phase 3's identity and "loo
 ## Identity and enrollment
 
 *   **Enroll.** Settings › Agent Link › "Enroll my face and voice": about 10 seconds looking at the
-    camera, then three sentences read aloud. The app averages the embeddings (SFace for the face,
+    camera, then three sentences read aloud (a sentence with no sound in it is refused). The app averages the embeddings (SFace for the face,
     WeSpeaker ResNet34 for the voice, both as Core ML models in the app) and posts the two
     templates once to `POST /api/link/enrollment`. Nothing else is kept: no frame, no audio.
 *   **Scores, not pictures.** For each phrase the app sends `evidence`: the face count range, the
