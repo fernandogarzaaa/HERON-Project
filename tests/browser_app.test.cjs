@@ -587,6 +587,28 @@ test('cancelling an Office drag restores the drawn desk without saving a move', 
   office.destroy();
 });
 
+test('the office has made surfaces, shade on the ground and a view with depth', () => {
+  let scene;
+  const { handlers, mount } = officeStage(() => ({}), drawn => { scene = drawn; });
+  const office = mount({ still: false });
+  office.frame(0.1);
+  const meshes = [];
+  scene.traverse(obj => { if (obj.material) meshes.push(obj); });
+  const made = new Set(meshes.flatMap(m => m.geometry.attributes.surf ? [...new Set(m.geometry.attributes.surf.array)] : []));
+  for (const surface of [1, 2, 3, 4]) assert.ok(made.has(surface), `boards, wood, plaster and cloth: ${surface}`);
+  assert.ok(meshes.some(m => m.position.y < -0.3 && m.material.transparent), 'a shadow under the floor slab');
+  // The far layer of the view slides further than the near one when the room is turned.
+  const view = meshes.filter(m => m.material.map && m.geometry.parameters?.width > 9 && m.geometry.parameters.height < 3);
+  assert.equal(view.length, 3);
+  const before = view.map(m => m.material.map.offset.x);
+  handlers.pointerdown({ type: 'pointerdown', pointerId: 1, clientX: 400, clientY: 120 });
+  handlers.pointermove({ type: 'pointermove', pointerId: 1, clientX: 300, clientY: 120 });
+  for (let i = 0; i < 40; i++) office.frame(0.05);
+  const moved = view.map((m, i) => Math.abs(m.material.map.offset.x - before[i]));
+  assert.ok(moved[0] > moved[1] && moved[1] > moved[2] && moved[2] > 0, moved.join(' '));
+  office.destroy();
+});
+
 test('the character on the turntable stops and starts with the reduced motion setting', () => {
   let figure;
   const calm = [];
