@@ -40,13 +40,14 @@ struct OfficeView: View {
     var body: some View {
         ZStack(alignment: .topTrailing) {
             if let place = store.visibleVisit {
-                MacVisitStage(visit: place, wardrobe: store.visit.wardrobe, still: reduceMotion, feedTick: store.visit.feedTick, treat: store.visit.lastTreat,
+                MacVisitStage(visit: place, wardrobe: store.visit.wardrobe, still: reduceMotion, guests: store.guests, onGuest: { store.pickedID = $0 },
+                              feedTick: store.visit.feedTick, treat: store.visit.lastTreat,
                               weather: model.lake.day?.weather,
                               speechLevel: { model.audio.mouth(for: NamedAgent.defaultID, at: CACurrentMediaTime() + 1 / 60)?.open ?? 0 }, // Seen a frame from now.
                               onProp: { model.runOfficeProp($0) })
             } else {
-                OfficeSceneView(now: store.shown.hearing(model.agents.voices), picked: store.pickedID, cardWidth: cardWidth, plan: room.plan, hands: hands,
-                                weather: model.lake.day?.weather, onPick: { store.pickedID = $0 }, onProp: { model.runOfficeProp($0) })
+                OfficeSceneView(now: store.shown.hearing(model.agents.voices), picked: store.pickedID, cardWidth: cardWidth, plan: store.plan, hands: hands,
+                                weather: model.lake.day?.weather, feedTick: store.visit.feedTick, onPick: { store.pickedID = $0 }, onProp: { model.runOfficeProp($0) })
             }
             if !room.isEditing {
                 MacVisitControls(store: store.visit)
@@ -58,7 +59,7 @@ struct OfficeView: View {
                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomLeading)
             }
             if room.isEditing {
-                OfficeDecorator(room: room)
+                OfficeDecorator(room: room, done: { store.finishEditing() })
                     .frame(width: Self.cardWidth)
                     .padding(Spacing.s4)
                     .transition(reduceMotion ? .opacity : .opacity.combined(with: .offset(x: 12)))
@@ -69,15 +70,15 @@ struct OfficeView: View {
                         .padding(.trailing, cardWidth)
                         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
                 }
-            } else if room.plan != nil, store.pickedID == nil || store.visibleVisit != nil {
-                Button { room.edit() } label: { Label("Edit team room", systemImage: "square.and.pencil") }
+            } else if room.plan != nil, store.pickedID == nil {
+                Button { store.edit() } label: { Label("Edit team room", systemImage: "square.and.pencil") }
                     .buttonStyle(ScenePillStyle())
                     .padding(4)
                     .background(.regularMaterial, in: Capsule())
                     .overlay(Capsule().stroke(theme.hairline, lineWidth: 1))
                     .padding(Spacing.s4)
             }
-            if !room.isEditing, store.visibleVisit == nil, let agent = store.shown.hearing(model.agents.voices).agents.first(where: { $0.id == store.pickedID }) {
+            if !room.isEditing, let agent = store.shown.hearing(model.agents.voices).agents.first(where: { $0.id == store.pickedID }) {
                 card(agent)
                     .frame(width: Self.cardWidth)
                     .padding(Spacing.s4)
@@ -126,7 +127,7 @@ struct OfficeView: View {
 
     /// Escape closes one thing at a time: the chosen piece, then the panel, or the agent's card.
     private func stepBack() {
-        if room.picked != nil { room.pick(nil) } else if room.isEditing { room.finish() } else { store.pickedID = nil }
+        if room.picked != nil { room.pick(nil) } else if room.isEditing { store.finishEditing() } else { store.pickedID = nil }
     }
 
     // MARK: The card

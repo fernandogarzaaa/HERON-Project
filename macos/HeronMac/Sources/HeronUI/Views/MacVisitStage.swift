@@ -12,6 +12,9 @@ struct MacVisitStage: NSViewRepresentable {
     let visit: VisitPlace
     let wardrobe: StageWardrobe
     let still: Bool
+    /// The other agents, who stand around the main one.
+    var guests: [VisitGuest] = []
+    var onGuest: (String) -> Void = { _ in }
     @Environment(\.scenePhase) private var phase
     var feedTick = 0
     var treat: VisitTreat?
@@ -28,6 +31,8 @@ struct MacVisitStage: NSViewRepresentable {
         let canvas = MacVisitCanvas(visit: visit, wardrobe: wardrobe, still: still, weather: weather, initialFeed: feedTick)
         canvas.onProp = onProp
         canvas.speechLevel = sampledSpeech
+        canvas.onGuest = onGuest
+        canvas.seat(guests)
         return canvas
     }
 
@@ -35,6 +40,8 @@ struct MacVisitStage: NSViewRepresentable {
         view.onProp = onProp
         view.speechLevel = sampledSpeech
         view.show(visit: visit, wardrobe: wardrobe, still: still, weather: weather)
+        view.onGuest = onGuest
+        view.seat(guests)
         view.serve(treat: treat, tick: feedTick)
     }
 }
@@ -51,6 +58,8 @@ final class MacVisitCanvas: NSView {
     private var camera = Entity()
     private var closeUp = false
     private let acting = VisitActing()
+    private let mates = VisitMates()
+    var onGuest: (String) -> Void = { _ in }
     private var update: Cancellable?
     private var fedTick = 0
     private var props = VisitProps()
@@ -98,6 +107,7 @@ final class MacVisitCanvas: NSView {
         let motionChanged = still != self.still
         (self.visit, self.wardrobe, self.still, air) = (visit, wardrobe, still, next)
         acting.reduceMotion(still)
+        mates.reduceMotion(still)
         if sceneChanged {
             rebuild()
         } else if dressed {
@@ -130,7 +140,9 @@ final class MacVisitCanvas: NSView {
             onProp(action)
             return
         }
-        let selected = acting.isFigure(view.entity(at: point))
+        let hit = view.entity(at: point)
+        if let guest = mates.who(hit) { return onGuest(guest) }
+        let selected = acting.isFigure(hit)
         if selected || closeUp {
             closeUp = selected && !closeUp
             aimCamera()
@@ -149,8 +161,16 @@ final class MacVisitCanvas: NSView {
         acting.lookCurious()
     }
 
+    /// The camera steps back once there is someone to make room for.
+    func seat(_ next: [VisitGuest]) {
+        let wasAlone = mates.guests.isEmpty
+        mates.seat(next)
+        if wasAlone != next.isEmpty { aimCamera() }
+    }
+
     func tick(_ deltaTime: Float) {
         let dt = props.advance(deltaTime, still: still)
+        mates.tick(dt)
         acting.tick(dt: dt, voice: speechLevel())
         if !still { driftMotes(dt) }
     }
@@ -185,6 +205,7 @@ final class MacVisitCanvas: NSView {
         }
         props = VisitProps(in: root)
         replaceFigure()
+        mates.move(to: root, kind: visit.kind, still: still)
         camera = PerspectiveCamera()
         root.addChild(camera)
         closeUp = false
@@ -193,7 +214,8 @@ final class MacVisitCanvas: NSView {
     }
 
     private func aimCamera() {
-        let shot = VisitLighting.camera(visit: visit.usesReality ? visit : VisitPlace(kind: .office, id: "lakeside"), typing: false, sheet: false, closeUp: closeUp)
+        let shot = VisitLighting.camera(visit: visit.usesReality ? visit : VisitPlace(kind: .office, id: "lakeside"), typing: false, sheet: false, closeUp: closeUp,
+                                         crowd: mates.guests.isEmpty ? .alone : .everyone)
         if let lens = camera as? PerspectiveCamera { lens.camera.fieldOfViewInDegrees = shot.fov }
         camera.look(at: shot.aim, from: shot.eye, relativeTo: nil)
         showPlace(eye: shot.eye, aim: shot.aim, fov: shot.fov)

@@ -31,10 +31,41 @@ public final class OfficeStore {
         visit = VisitCompanionStore(client: client)
     }
 
+    /// An outdoor floor, which the page shows in place of the office. The Mobile Office is the office itself: see `plan`.
     var visibleVisit: VisitPlace? {
         guard !room.isEditing else { return nil }
         let place = visit.record.visit
-        return place.usesReality ? place : nil
+        return place.kind == .outdoor ? place : nil
+    }
+
+    /// The room the page shows. A chosen Mobile Office room is the whole team's office in that style, with everyone at their desks.
+    var plan: OfficePlan? {
+        guard let plan = room.plan, !room.isEditing else { return room.plan }
+        let place = visit.record.visit
+        return place.kind == .office ? OfficePlanner.shared.office(plan, in: place.id) : plan
+    }
+
+    /// Who stands around the main agent on an outdoor floor. Whoever works or waits comes first when there are many.
+    var guests: [VisitGuest] {
+        let others = now.agents.filter { $0.id != "heron" }
+        let busy = others.filter { ![.idle, .done].contains($0.state) }, free = others.filter { [.idle, .done].contains($0.state) }
+        return (busy + free).prefix(VisitCrowd.most).map {
+            VisitGuest(id: $0.id, wardrobe: StageWardrobe(look: $0.look), isBusy: [.working, .thinking].contains($0.state))
+        }
+    }
+
+    /// Starts to change the room that is on the page. What was chosen for a trip becomes the office's own style then.
+    func edit() {
+        room.edit()
+        let place = visit.record.visit
+        if place.kind == .office, room.plan?.style != place.id { room.style(place.id) }
+    }
+
+    /// Stops changing it. A style chosen meanwhile is where the trip goes now, or the page would go back to the old one.
+    func finishEditing() {
+        let style = room.plan?.style, place = visit.record.visit
+        room.finish()
+        if place.kind == .office, let style, style != place.id { Task { await visit.travel(VisitPlace(kind: .office, id: style)) } }
     }
 
     public var picked: OfficeNow.Agent? { now.agents.first { $0.id == pickedID } }
