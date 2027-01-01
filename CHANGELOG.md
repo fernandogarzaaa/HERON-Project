@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- On Mac, the lake, calls and the office move evenly on every screen, also on one that shows 100 or 144 pictures a second. Today, calls, the office, visits and the recap open without waiting for their 3D place, and a page that lies under a call or the recap stops drawing.
+- On Mac, the lake, calls and the office move evenly on every screen, also on one that shows 100 or 144 pictures a second. Today, calls, the office, visits and the recap open without waiting for their 3D place, and a page that lies under a call or the recap stops drawing. A long answer no longer slows down everything that moves while its words arrive.
 
 ## 0.4.2 — 2027-01-01
 

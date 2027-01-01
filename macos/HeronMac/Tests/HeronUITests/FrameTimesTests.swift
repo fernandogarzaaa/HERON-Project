@@ -199,12 +199,23 @@ final class FrameTimesTests: XCTestCase {
         var times: [Double] { lock.withLock { at } }
     }
 
+    /// Lets time pass as in a running app, where the window server's messages are read: a window only learns that it can be
+    /// seen from one, and a scene draws nothing until then.
+    private static func live(_ seconds: Double, _ app: NSApplication) async throws {
+        let end = clock() + seconds * 1000
+        while clock() < end {
+            while let event = app.nextEvent(matching: .any, until: .distantPast, inMode: .default, dequeue: true) { app.sendEvent(event) }
+            try await Task.sleep(nanoseconds: 20_000_000)
+        }
+    }
+
     /// How evenly pictures are drawn in a real window, and what that costs, for five seconds each.
     func test_evennessOnTheScreen() async throws {
         try optIn()
         try optIn("HERON_FRAME_WINDOW")
         let app = NSApplication.shared
         app.setActivationPolicy(.accessory)
+        app.finishLaunching()
         let now = try await office()
         let canvas = OfficeCanvas(night: false, still: false)
         let stage = LakeStage3D(framing: .banner, shown: .init(look: AgentLook(), hour: 13, day: LakeDay(season: "summer", weather: "clear")))
@@ -220,16 +231,17 @@ final class FrameTimesTests: XCTestCase {
             panel.hidesOnDeactivate = false
             panel.ignoresMouseEvents = true
             panel.level = .floating
+            panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
             view.frame = CGRect(origin: .zero, size: size)
             panel.contentView = view
             panel.orderFrontRegardless()
             if name == "office" { canvas.show(now, picked: nil, cardWidth: 0, theme: HeronTheme.resolve(theme: .dusk, accent: .system, isDark: false), still: false) }
-            try await Task.sleep(nanoseconds: 4_000_000_000)
+            try await Self.live(4, app)
             let watch = Watch()
             let picture = try XCTUnwrap(Self.scene(in: view), name)
             picture.delegate = watch
             let before = Self.processor(), start = Self.clock()
-            try await Task.sleep(nanoseconds: 5_000_000_000)
+            try await Self.live(5, app)
             let used = (Self.processor() - before) / (Self.clock() - start) * 100
             picture.delegate = nil
             let times = watch.times, gaps = zip(times.dropFirst(), times).map { $0 - $1 }
@@ -273,5 +285,48 @@ final class FrameTimesTests: XCTestCase {
         print("FRAMES words length=\(model.chat.messages.last?.text.count ?? 0)")
         Self.say("words early", Array(costs.prefix(100)))
         Self.say("words late", Array(costs.suffix(100)))
+    }
+
+    /// A long answer that arrives a hundred pieces a second for four seconds, as in the app: how long the main thread is
+    /// away from everything that moves.
+    func test_wordsStreaming() async throws {
+        try optIn()
+        _ = NSApplication.shared
+        let client = PreviewCoreClient(endpoint: CoreEndpoint(port: 1, token: "t", backgroundOwner: true, version: "test"), now: Date(timeIntervalSince1970: 1_795_003_200))
+        try await client.acceptRiskNotice(version: 3)
+        let model = AppModel(client: client, preferences: DisplayPreferences(defaults: TestDefaults.make()), userFirstName: "Sam")
+        model.startEvents()
+        defer { model.stopEvents() }
+        model.selection = .chat
+        let host = NSHostingView(rootView: MainView(model: model))
+        host.frame = CGRect(origin: .zero, size: CGSize(width: 1400, height: 900))
+        host.layoutSubtreeIfNeeded()
+        model.chat.composer = "Tell me about herons"
+        await model.chat.send()
+        try await Task.sleep(nanoseconds: 2_500_000_000)
+        let session = model.chat.currentSessionID ?? "frames"
+        model.route(CoreEvent(sessionID: session, runID: "frames", kind: .session(id: session, runID: "frames")))
+        model.route(CoreEvent(sessionID: session, runID: "frames", kind: .text(String(repeating: "the grey heron waits ", count: 400))))
+        let words = Task { @MainActor in
+            let begun = Self.clock()
+            for i in 0..<400 {
+                model.route(CoreEvent(sessionID: session, runID: "frames", kind: .text("and waits \(i) ")))
+                let wait = begun + Double(i + 1) * 10 - Self.clock()
+                if wait > 0 { try? await Task.sleep(nanoseconds: UInt64(wait * 1_000_000)) } else { await Task.yield() }
+            }
+        }
+        var away: [Double] = []
+        let before = Self.processor(), start = Self.clock()
+        while Self.clock() - start < 4000 {
+            let asked = Self.clock()
+            host.layoutSubtreeIfNeeded()
+            CATransaction.flush()
+            away.append(Self.clock() - asked)
+            try await Task.sleep(nanoseconds: 2_000_000)
+        }
+        let used = (Self.processor() - before) / (Self.clock() - start) * 100
+        await words.value
+        let busy = away.reduce(0, +) / 40
+        print("FRAMES streaming processor=\(String(format: "%.0f", used))% laying out=\(String(format: "%.0f", busy))% times over 5 ms=\(away.filter { $0 > 5 }.count) length=\(model.chat.messages.last?.text.count ?? 0)")
     }
 }
