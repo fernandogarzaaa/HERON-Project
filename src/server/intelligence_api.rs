@@ -6,7 +6,7 @@
 
 use super::{bad, ApiError, ApiResult, ServerState, S};
 use crate::intelligence::runner;
-use crate::intelligence::{ContextKind, Criterion, ExecutionPhase, Provenance};
+use crate::intelligence::{ContextKind, Criterion, ExecutionPhase, Provenance, StepPhase};
 use axum::extract::{Path, Query, State};
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
@@ -171,7 +171,12 @@ async fn propose_draft(st: &Arc<ServerState>, task: i64, project: Option<i64>, i
     let app = st.app.clone();
     let instruction = instruction.to_string();
     let job = tokio::spawn(async move {
-        let (workflow, criteria) = runner::propose(&app, &instruction, project).await?;
+        let (workflow, criteria) = runner::propose(&app, &instruction, project).await.map_err(|e| {
+            let raw = format!("{e:#}");
+            let mut refused = ApiError::from(e);
+            refused.1 = crate::llm::explain::for_user(&raw);
+            refused
+        })?;
         runner::validate_criteria(&workflow, &criteria)?;
         app.store.create_execution(task, project, workflow, json!({}), criteria).map_err(classify)
     });
@@ -266,6 +271,11 @@ async fn resume_execution(State(st): S, Path(id): Path<String>) -> ApiResult {
         return Err(ApiError(StatusCode::CONFLICT, "Only a stopped execution can be resumed.".into()));
     }
     runner::settle_waiting(&st.app, &id).map_err(classify)?;
+    let steps = runner::detail(&st.app, &id)?.ok_or_else(|| not_found("execution"))?.steps;
+    if let Some(step) = steps.iter().find(|s| matches!(s.phase, StepPhase::Uncertain | StepPhase::Failed)) {
+        let what = if step.phase == StepPhase::Failed { "failed. Retry that step to go on." } else { "was cut off, so it may or may not have happened. Check it, then retry that step." };
+        return Err(ApiError(StatusCode::CONFLICT, format!("The step \"{}\" {what}", step.step_id)));
+    }
     runner::claim(&st.app, &id).map_err(classify)?;
     spawn(&st, id.clone());
     detail(&st, &id)

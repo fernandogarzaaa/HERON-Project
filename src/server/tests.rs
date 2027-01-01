@@ -5587,6 +5587,35 @@ use super::voice::MAX_SPEAK_CHARS;
     }
 
     #[tokio::test]
+    async fn a_plan_that_could_not_be_proposed_says_why_in_plain_words() {
+        let raw = "[gpt-5] 401 Unauthorized from https://api.openai.com/v1: {}";
+        let h = harness(Arc::new(FailingLlm(raw)), true, |_| {}).await;
+        let task = h.json("POST", "/tasks", json!({"title": "Tidy"})).await["id"].as_i64().unwrap();
+        let reply = h.send("POST", &format!("/tasks/{task}/plan"), json!({"instruction": "tidy up"})).await;
+        let said = reply.json().await["error"].as_str().unwrap().to_string();
+        let plain = crate::llm::explain::plain(raw).unwrap();
+        assert!(said.starts_with(&plain), "{said}");
+    }
+
+    #[tokio::test]
+    async fn resuming_a_plan_that_stopped_at_a_step_names_it_and_says_to_retry() {
+        let h = harness(scripted(vec![]), true, |_| {}).await;
+        let task = h.json("POST", "/tasks", json!({"title": "Read"})).await["id"].as_i64().unwrap();
+        let plan = json!({"steps": [{"id": "read_notes", "do": "tool", "tool": "read_file", "args": {"path": "missing.txt"}}]});
+        let id = h.json("POST", &format!("/tasks/{task}/plan"), json!({"workflow": plan})).await["id"].as_str().unwrap().to_string();
+        h.json("POST", &format!("/executions/{id}/start"), Value::Null).await;
+        for _ in 0..500 {
+            if h.json("GET", &format!("/executions/{id}"), Value::Null).await["execution"]["phase"] != "running" {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        let reply = h.send("POST", &format!("/executions/{id}/resume"), Value::Null).await;
+        assert_eq!(reply.status, 409);
+        assert_eq!(reply.json().await["error"], "The step \"read_notes\" failed. Retry that step to go on.");
+    }
+
+    #[tokio::test]
     async fn undoing_a_forget_brings_back_the_same_memory() {
         let h = harness(scripted(vec![]), true, |_| {}).await;
         let id = h.json("POST", "/memories", json!({"content": "I drink tea", "kind": "fact"})).await["id"].as_i64().unwrap();
