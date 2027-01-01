@@ -7,6 +7,8 @@
 //! or changes anything. Changing the code is [`crate::evolution::own_change`]'s part.
 
 pub mod release;
+// A release uses this only while it is built.
+#[cfg_attr(not(debug_assertions), allow(dead_code))]
 mod which;
 
 use crate::config::Config;
