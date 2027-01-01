@@ -13,3 +13,4 @@ source models unzipped in `/tmp/uz/tx`.
 5. `weld.py`: stores each point once, so a character takes a third of the points on the graphics card. Run it on every new file.
 6. `meas.py` and `table.py`: measure hats, collars, glasses, feet and hips for `CompanionCast.swift`.
 7. `mouth.py`: sews a cord along the lips of the bear, the dog and the rabbit, so the cloth ends cleanly while they talk. Run it once per file.
+8. `slim.py`: makes a finished file smaller, here and in `shared/HeronVisit/Sources/HeronVisit/Assets3D`. Run it last. `mouth.py` needs the files from before this step.

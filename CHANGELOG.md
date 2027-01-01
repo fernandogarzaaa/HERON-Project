@@ -21,6 +21,18 @@
 - A calendar event of several days is listed until its last day is over.
 - On iPhone, words you send again right after a lost answer are not done twice.
 - The bear, the dog and the rabbit have round chins, clean lips and a clear mouth while they talk.
+- The Mac download and the iPhone app are smaller: the characters' files pack better and look the same.
+- The text of a reply that is cut off stays in the chat. A model that reports an overload in the middle of its answer is tried again.
+- A team that stops says why in its chat, and names the bot whose account was removed.
+- Files with Windows line endings can be edited over several lines and keep their endings. Heron says what to do with a PDF, Word or Excel file it can't read directly.
+- A request stopped by read-only mode stays in the list until you allow it again.
+- A one-time job set in the hour skipped by a clock change runs when the clock goes on. A morning brief turned on late in the day waits for tomorrow.
+- The recap tells of automations, and of jobs that wait for your approval.
+- Heron keeps 100 calls, as its guide says, and deletes an older one with its transcript. The memory list shows every memory.
+- A local MCP server that stopped is started again on the next call, and the limits you set for it apply. Several servers no longer add up their waiting time at the start.
+- A borrowed bot asks before it looks anywhere outside the working folder.
+- **Your files** reads older Latin-1 text with its umlauts.
+- The browser has a button to use a Claude Code or Codex version that Heron was not tested with.
 - On a call, Heron treats a casual remark or a joke as small talk.
 - On iPhone, the names on the lake sit just above their characters and keep off each other and off faces.
 - Spending limits say whether a request without a confirmed cost was charged.
