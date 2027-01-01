@@ -2568,10 +2568,11 @@ impl App {
             }
             return self.resume_parked(&parked, handler).await;
         }
-        // Run again on an interrupted call: a block is not final, so the user can fix its cause.
+        // Run again on an interrupted call, or a read-only mode: a block is not final, so the user can
+        // fix its cause.
         let asked_in = crate::journal::workspace_for(&self.store, id);
         let block = |reason: String| -> Result<String> {
-            if asked_in.is_some() {
+            if asked_in.is_some() || reason.starts_with("read-only mode:") {
                 self.store.requeue_approval(id, &reason)?;
             } else {
                 self.store.resolve_approval(id, "blocked", Some(&reason))?;
@@ -7456,10 +7457,19 @@ mod tests {
         let back = app.store.get_approval(ask.id).unwrap();
         assert_eq!(back.status, "new", "an ask-again goes back to waiting");
         assert!(back.result.unwrap().starts_with("read-only mode"));
-        assert_eq!(app.store.get_approval(plain).unwrap().status, "blocked", "any other parked call stays blocked");
+        assert_eq!(app.store.get_approval(plain).unwrap().status, "new", "the mode can be switched, so it waits");
         app.policy.set_mode(Mode::Auto);
+        app.run_due_schedules().await;
+        assert!(!app.workspace.join("b.txt").exists(), "switching the mode runs nothing by itself");
         app.run_parked(ask.id).await.unwrap();
         assert!(app.workspace.join("a.txt").exists(), "fixed the cause, it runs");
+        app.run_parked(plain).await.unwrap();
+        assert!(app.workspace.join("b.txt").exists(), "allowed again, it runs");
+        // A "never" rule is no passing state: the request is closed.
+        let never = app.store.park_approval(&session.id, "write_file", &json!({"path": "c.txt", "content": "z"}).to_string(), "c.txt", "", "write", false, "a job").unwrap();
+        app.policy.add_deny("write_file:*").unwrap();
+        assert!(app.run_parked(never).await.is_err());
+        assert_eq!(app.store.get_approval(never).unwrap().status, "blocked");
     }
 
     #[tokio::test]
