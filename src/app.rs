@@ -58,6 +58,8 @@ pub struct App {
     /// Held while this is the one Heron on the computer that runs things in the background
     /// (see [`App::own_background_work`]). Released when the program ends, however it ends.
     background: Mutex<Option<BackgroundLock>>,
+    /// The background work under way, which the login item finishes before it leaves.
+    pub turns: Arc<crate::handover::Turns>,
     /// Every event from every session and run (M15).
     pub events: EventBus,
     /// True while a native app (the Mac app) is attached to this core. It shows the owner's
@@ -1001,7 +1003,7 @@ impl App {
         let home = cfg.home.clone();
         let live = Arc::new(RwLock::new(Arc::new(cfg)));
         llm.stand_by(live.clone());
-        let app = App { cfg: live, store, search_access: Default::default(), llm, memory, tools: Arc::new(registry), policy, workspace, mcp_status, mcp_pending, mcp_local, usage: Default::default(), telegram_task: Default::default(), phone_waits: Default::default(), background: Default::default(), events: EventBus::for_process(), native_app: AtomicBool::new(false), hosted_server: AtomicBool::new(false), played: Default::default(), link: Default::default(), rings: Default::default(), rules_seen: Mutex::new(saved), config_seen, runs: Default::default(), unattended: Default::default(), idle_wake: std::sync::Arc::new(tokio::sync::Notify::new()), #[cfg(test)] test_hooks: Default::default() };
+        let app = App { cfg: live, store, search_access: Default::default(), llm, memory, tools: Arc::new(registry), policy, workspace, mcp_status, mcp_pending, mcp_local, usage: Default::default(), telegram_task: Default::default(), phone_waits: Default::default(), background: Default::default(), turns: Default::default(), events: EventBus::for_process(), native_app: AtomicBool::new(false), hosted_server: AtomicBool::new(false), played: Default::default(), link: Default::default(), rings: Default::default(), rules_seen: Mutex::new(saved), config_seen, runs: Default::default(), unattended: Default::default(), idle_wake: std::sync::Arc::new(tokio::sync::Notify::new()), #[cfg(test)] test_hooks: Default::default() };
         app.sync_unrestricted_window()?;
         // "Look at this": the look broker asks the Mac app for a frame through this core's event bus.
         let bus = app.events.clone();
@@ -3005,6 +3007,7 @@ impl App {
         if self.paused() || !self.own_background_work() {
             return;
         }
+        let Some(_turn) = self.turns.begin() else { return };
         // Mail and calendars sync, and jobs that wait for something run, with Awareness off too: the
         // switch is about what Heron notices on this computer.
         let cards = self.cards_enabled();
@@ -3435,6 +3438,8 @@ impl App {
         if !self.own_background_work() {
             return false;
         }
+        // Leaving: it still owns the work, and begins none.
+        let Some(_turn) = self.turns.begin() else { return true };
         let gap = crate::alerts::begin_tick(&self.store, crate::util::now_ts());
         if let Err(e) = crate::journal::recover(&self.store, &self.cfg().home) {
             eprintln!("heron: the journal could not recover interrupted calls: {e:#}");

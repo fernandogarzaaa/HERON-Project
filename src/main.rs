@@ -8,6 +8,7 @@ use heron::agent::{Agent, Event, EventSink, Session};
 use heron::app::App;
 use heron::channel_pair::{self, Surface};
 use heron::config::Config;
+use heron::handover;
 use heron::permissions::{Approval, ApprovalRequest, Approver, DenyAll, Mode};
 use heron::util::fmt_ts;
 use std::io::{IsTerminal, Read, Write};
@@ -1938,6 +1939,19 @@ async fn real_main() -> Result<()> {
     if let Some(done) = run_standalone(&cfg, &command).await {
         return done;
     }
+    // Before anything opens the data: while a server is open, the login item does not use it.
+    let window = matches!(command, Cmd::Serve { .. }).then(|| cfg.ensure_home().map(|()| handover::open_window(&cfg.home, handover::HANDOVER_WAIT))).transpose()?;
+    #[cfg(unix)]
+    let mut helper = None;
+    #[cfg(unix)]
+    let cfg = if matches!(command, Cmd::Daemon) && handover::is_login_item() {
+        cfg.ensure_home()?;
+        helper = Some(handover::Helper::begin(&cfg.home).await.context("the login item could not see whether Heron is open")?);
+        // It may have waited for days.
+        load()?
+    } else {
+        cfg
+    };
     let mut cfg = finish_restore(cfg, load)?;
 
     let _starting = matches!(command, Cmd::Serve { .. }).then(|| heron::evolution::health::note_start_on_boot(&cfg));
@@ -2025,7 +2039,9 @@ async fn real_main() -> Result<()> {
                 // The Mac app's core: loopback whatever the config says, a free port, the app
                 // attached to show notifications, and one line on stdout for the app to read
                 // through the pipe. Nothing is written to disk.
-                let started = heron::server::start_native_endpoint(app.clone()).await?;
+                let mut started = heron::server::start_native_endpoint(app.clone()).await?;
+                // Heron's own login item is finishing a job. This core takes over right after it.
+                started.background_owner |= window.as_ref().is_some_and(|w| w.helper_finishing);
                 let mut out = std::io::stdout().lock();
                 writeln!(out, "{}", heron::server::endpoint_line(&started))?;
                 out.flush()?;
@@ -2056,8 +2072,23 @@ async fn real_main() -> Result<()> {
             if heron::telegram::spawn_if_configured(&app) {
                 println!("Phone connection (Telegram) is on.");
             }
+            let leave = async {
+                #[cfg(unix)]
+                if let Some(helper) = helper.as_mut() {
+                    helper.window_opened().await;
+                    return app.turns.leave().await;
+                }
+                std::future::pending::<()>().await
+            };
             tokio::select! {
                 _ = app.clone().scheduler_loop() => Ok(()),
+                _ = leave => {
+                    println!("Heron is open, so the login item steps back until it is closed.");
+                    heron::tools::dev_server::kill_all();
+                    heron::browser::shutdown().await;
+                    // Every lock goes at once, and a look through the owner's files cannot hold this up.
+                    std::process::exit(0)
+                }
                 _ = tokio::signal::ctrl_c() => Ok(()),
             }
         }

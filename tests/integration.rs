@@ -1265,6 +1265,124 @@ impl Drop for Core {
     }
 }
 
+/// The login item as launchd runs it, or a `heron daemon` started in a terminal.
+#[cfg(unix)]
+struct Daemon(std::process::Child);
+
+#[cfg(unix)]
+impl Daemon {
+    fn start(home: &Path, workspace: &Path, login_item: bool) -> Daemon {
+        Daemon::of(Path::new(env!("CARGO_BIN_EXE_heron")), home, workspace, login_item)
+    }
+
+    fn of(program: &Path, home: &Path, workspace: &Path, login_item: bool) -> Daemon {
+        std::fs::create_dir_all(workspace).unwrap();
+        let mut run = std::process::Command::new(program);
+        run.arg("daemon").current_dir(workspace).env("HERON_HOME", home).env("HERON_TEST_ISOLATION", "1").env("HERON_BASE_URL", "demo");
+        for name in ["HERON_MODEL", "HERON_PROVIDER", "HERON_CLI_COMMAND", "XPC_SERVICE_NAME"] {
+            run.env_remove(name);
+        }
+        if login_item {
+            run.env("XPC_SERVICE_NAME", heron::service::LABEL);
+        }
+        Daemon(run.stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).spawn().unwrap())
+    }
+
+    async fn owns_within(&mut self, home: &Path, within: Duration) -> bool {
+        let end = Instant::now() + within;
+        while Instant::now() < end {
+            assert!(self.0.try_wait().unwrap().is_none(), "the daemon ended by itself");
+            if background_is_taken(home) {
+                return true;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        false
+    }
+}
+
+#[cfg(unix)]
+impl Drop for Daemon {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+#[cfg(unix)]
+fn background_is_taken(home: &Path) -> bool {
+    let Ok(file) = std::fs::OpenOptions::new().write(true).open(home.join("background.lock")) else { return false };
+    let free = file.try_lock().is_ok();
+    if free {
+        let _ = file.unlock();
+    }
+    !free
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn the_login_item_steps_back_while_heron_is_open_and_returns_when_it_closes() {
+    let dir = tempfile::tempdir().unwrap();
+    let (home, ws) = (dir.path().join("home"), dir.path().join("ws"));
+    let mut helper = Daemon::start(&home, &ws, true);
+    assert!(helper.owns_within(&home, Duration::from_secs(30)).await, "the login item works while Heron is closed");
+
+    // Heron opens: its first line already says that it runs the background work.
+    let mut core = Core::start(&home, &ws);
+    assert_eq!(core.line["background_owner"], true, "{}", core.line);
+    assert!(helper.0.try_wait().unwrap().is_some_and(|s| s.success()), "the login item left");
+
+    // launchd starts it again. It waits without opening the data.
+    let mut helper = Daemon::start(&home, &ws, true);
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    assert!(helper.0.try_wait().unwrap().is_none(), "it waits");
+    assert_eq!(core.api().get_json("/usage").await["background_owner"], true);
+
+    core.close_stdin();
+    assert!(core.exit_within(Duration::from_secs(5)).await.is_some());
+    assert!(helper.owns_within(&home, Duration::from_secs(30)).await, "it takes over once Heron is closed");
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_daemon_started_in_a_terminal_keeps_running_beside_the_app() {
+    let dir = tempfile::tempdir().unwrap();
+    let (home, ws) = (dir.path().join("home"), dir.path().join("ws"));
+    let mut daemon = Daemon::start(&home, &ws, false);
+    assert!(daemon.owns_within(&home, Duration::from_secs(30)).await);
+    let core = Core::start(&home, &ws);
+    assert_eq!(core.line["background_owner"], false, "nothing would start it again, so it is left alone");
+    assert!(daemon.0.try_wait().unwrap().is_none());
+}
+
+/// The login item that 0.4.2 left running knows nothing of stepping back. A daemon in a terminal acts as
+/// that one does. `HERON_TEST_OLD_BIN` names a released `heron` to take instead.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_login_item_from_before_the_update_ends_between_two_jobs_and_never_in_one() {
+    use heron::handover::{retire, Retired};
+    let dir = tempfile::tempdir().unwrap();
+    let (home, ws) = (dir.path().join("home"), dir.path().join("ws"));
+    let program = std::env::var_os("HERON_TEST_OLD_BIN").map_or_else(|| PathBuf::from(env!("CARGO_BIN_EXE_heron")), PathBuf::from);
+    let mut old = Daemon::of(&program, &home, &ws, false);
+    assert!(old.owns_within(&home, Duration::from_secs(30)).await);
+
+    // A job under way: a live process holds the lease its row names.
+    heron::journal::Lease::acquire(&home).unwrap();
+    let db = rusqlite::Connection::open(home.join("heron.db")).unwrap();
+    db.busy_timeout(Duration::from_secs(5)).unwrap();
+    db.execute("INSERT INTO job_runs(schedule_id, name, due_at, started_at, status) VALUES (1, 'report', 1, 1, 'running')", []).unwrap();
+    db.execute("INSERT INTO kv(k, v) VALUES ('job_proc:' || ?, ?)", rusqlite::params![db.last_insert_rowid(), heron::journal::proc_id()]).unwrap();
+    assert_eq!(retire(&home, old.0.id() as i32), Retired::Busy);
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert!(old.0.try_wait().unwrap().is_none() && background_is_taken(&home), "it goes on with its job");
+
+    db.execute("UPDATE job_runs SET status='ok'", []).unwrap();
+    assert_eq!(retire(&home, old.0.id() as i32), Retired::Ended);
+    assert!(!background_is_taken(&home));
+    assert!(!old.0.wait().unwrap().success());
+}
+
 /// Every file under `dir`, as bytes.
 fn files_under(dir: &Path) -> Vec<(PathBuf, Vec<u8>)> {
     let mut out = vec![];
