@@ -91,6 +91,8 @@ def round_chin(P,T,own,line,hole):
     Q[:,2]+=k*(at(new,Q)+fine-np.where(hidden,.0004,0)-P[:,2])
     print('chin',int((k>0).sum()),'inner',int(inner.sum()),'moved',(Q-P)[:,2].min().round(4),(Q-P)[:,2].max().round(4)); ny,nx=np.gradient(new,2*half/n); face=np.c_[-at(nx,Q),-at(ny,Q),0*top+1]; return Q,k,np.where(hidden,k,0),face/np.linalg.norm(face,axis=1)[:,None]
 SIDE=.105
+EVEN=.004   # the lower lip's cloth is lifted evenly over this distance
+HEM=(.003,.007)   # how far under the lower thread the strip of cloth reaches
 ROUND=7.   # millimetres over which the chin is evened out
 def set_(attr,a): attr.Set(type(attr.Get()).FromNumpy(a))
 def main(bear,src,dst):
@@ -109,19 +111,28 @@ def main(bear,src,dst):
     # closed, the lower thread lies against the upper one, so nothing shows between them
     was=lines[1][:,1].copy(); old=lines[1].copy(); u=lines[0]; lines[1][:,1]=np.maximum(old[:,1],u[:,1]-.8*THICK); lines[1][:,2]=np.maximum(old[:,2],u[:,2]+.4*THICK)
     # and the cloth below it comes along, less and less towards the chin
-    pull=smooth(np.r_[[[0,0,0]],np.clip(lines[1]-old,-.02,.02),[[0,0,0]]],12)[1:-1]; at=lambda a:np.interp(P[:,0],x,a,left=0,right=0); under=at(old[:,1])-P[:,1]; near=ease(1-under/.02)*ease((under+.003)/.003)*ease((.026-np.abs(P[:,2]-at(old[:,2])))/.01)*(w>.05)
+    pull=smooth(np.r_[[[0,0,0]],np.clip(lines[1]-old,-.02,.02),[[0,0,0]]],12)[1:-1]; at=lambda a:np.interp(P[:,0],x,a,left=0,right=0); under=at(old[:,1])-P[:,1]; near=ease(1-under/.02)*ease((under+.003)/.003)*ease((.026-np.abs(P[:,2]-at(old[:,2])))/.01)*ease(w/.05)
+    # neighbours come along alike, or the lip pleats like a fan
+    some=np.flatnonzero((w>.01)&(np.abs(under)<.04)); tree=cKDTree(P[some]); pairs=tree.query_ball_point(P[some],EVEN)
+    for _ in range(2): near[some]=[near[some[j]].mean() for j in pairs]
     P=P+near[:,None]*np.c_[0*under,at(pull[:,1]),at(pull[:,2])]; moved=np.maximum(moved,near)
     _,key=np.unique(P0_.round(6),axis=0,return_inverse=True); key=key.ravel(); full=np.zeros((key.max()+1,3)); f=np.cross(P[T[:,1]]-P[T[:,0]],P[T[:,2]]-P[T[:,0]])
     for v in range(3): np.add.at(full,key[T[:,v]],f)
     unit=lambda a:a/np.maximum(np.linalg.norm(a,axis=1),1e-12)[:,None]; soft_=ease(moved/.3)[:,None]; N0=unit(N0*(1-soft_)+soft_*unit(full)[key]); soft_=ease(slid/.2)[:,None]; N0=unit(N0*(1-soft_)+soft_*face)
     print('lower lip moved',pull.min(0).round(4),pull.max(0).round(4))
     P0=len(P); points=[P]; more=[]; NN=[N0]; Wn=[W.copy()]; Jn=[J]; base=P0
+    uv0=np.array(UsdGeom.PrimvarsAPI(m.GetPrim()).GetPrimvar('st').Get(),float); own_uv={}
     for L,k in zip(lines,weights):
         lower=lines[1]; last=L is lower; L=smooth(L.copy(),40); k=smooth(k.copy(),40); L[:,2]+=THICK*.35; p,n,q=cord(L); points.append(p); NN.append(n); more.append(q+base); base+=len(p)
         a=np.zeros((len(p),e)); b=np.full((len(p),e),head); a[:,0]=k.repeat(SIDES); a[:,1]=1-a[:,0]; b[:,0]=jaw; Jn.append(b); Wn.append(a)
         if last:   # a shelf reaches back from the thread to under the upper lip, so the tongue never shows between closed lips from above
             back_=L.copy(); back_[:,2]=np.minimum(L[:,2],np.interp(L[:,0],x,lines[0][:,2]))-.006; back_[:,1]+=.0025; p=np.concatenate([L,back_]); q=np.array([(i,i+1,STEPS+i+1,STEPS+i) for i in range(STEPS-1)])
             points.append(p); NN.append(np.tile([0,-.35,-.94],(len(p),1))); more.append(q+base); base+=len(p); hem=np.zeros((len(p),e)); hem[:,0]=np.tile(k,2); hem[:,1]=1-hem[:,0]; b=np.full((len(p),e),head); b[:,0]=jaw; Jn.append(b); Wn.append(hem)
+            # the edge of the lower lip is cut like a saw, and the dark shelf showed between its teeth: a strip of the lip's own cloth hangs from the thread just behind it
+            rows_=[[front(P,T,a_,b_-d_) for a_,b_ in zip(L[:,0],L[:,1])] for d_ in HEM]; hp=[np.array([k_@P[t] for t,k_ in r])-[0,0,.0015] for r in rows_]; hp=[np.c_[L[:,:2],np.minimum(L[:,2],hp[0][:,2]+.001)]]+[np.c_[L[:,0],h[:,1],smooth(h[:,2].copy(),2)] for h in hp]
+            hu=[np.array([k_@uv0[t] for t,k_ in r]) for r in rows_]; hu=[hu[0]]+hu; hn=[unit(np.array([k_@N0[t] for t,k_ in r])) for r in rows_]; hn=[hn[0]]+hn; hk=[k]+[(k+smooth(np.array([k_@w[t] for t,k_ in r]),3))/2 for r in rows_]
+            cut=lambda a_:np.concatenate([a_[j+d_][i+c_][None] for j in range(len(HEM)) for i in range(STEPS-1) for d_,c_ in((0,0),(1,0),(1,1),(0,1))]); hu=[hu[0][:-1].repeat(4,0)]*len(HEM); hp,hn,hk=cut(hp),cut(hn),cut(hk); q=np.arange(len(hp)).reshape(-1,4); p=hp; points.append(p); NN.append(hn); more.append(q+base); base+=len(p); own_uv[len(np.concatenate(points))-P0-len(p)]=np.concatenate(hu)   # every piece one colour of the lip's cloth: neighbours lie on different parts of the cloth picture
+            a=np.zeros((len(p),e)); a[:,0]=hk; a[:,1]=1-a[:,0]; b=np.full((len(p),e),head); b[:,0]=jaw; Jn.append(b); Wn.append(a)
     # below the lip the jaw's pull fades towards the seam of the muzzle, so the chin keeps its shape
     ylip=np.interp(P[:,0],x,lines[1][:,1]); down=np.clip((ylip-P[:,1]-.008)/.045,0,1); down=down*down*(3-2*down); inside=(w>0)&(P[:,2]>.12)
     keep=np.where(inside,1-.62*down,1); A=Wn[0]; at=J==jaw; gone=(A*at).sum(1)*(1-keep); A=np.where(at,A*keep[:,None],A)
@@ -140,9 +151,14 @@ def main(bear,src,dst):
     # the walls of the mouth face away from the lamps, so they stay dark. The tongue keeps its shine
     cloth=np.asarray(Image.open(zipfile.ZipFile(bear).open('textures/CocoaCloth.png')).convert('RGB'),float); H,Wd=cloth.shape[:2]; at=cloth[((1-uv[:,1])*H).astype(int).clip(0,H-1),(uv[:,0]*Wd).astype(int).clip(0,Wd-1)]
     tongue=(at[:,0]>105)&(at[:,0]>1.4*at[:,1]); wall=np.zeros(P0,bool); wall[list({i for t in hole-fur for i in t})]=True; wall[list({i for t in fur for i in t})]=False; wall&=~tongue&(V[:,1]>np.interp(V[:,0],x,lo)); NN[0]=np.where(wall[:,None],[0,-.35,-.94],NN[0]); print('walls',int(wall.sum()))
+    # the dog and the rabbit open a mouth of their own shape: whatever lies behind their own threads, between them, is wall too
+    Po=opened(P,w); rim=[opened(l,k_) for l,k_ in zip(lines,weights)]; rim=[r[np.argsort(r[:,0])] for r in rim]; on=lambda r,c_:np.interp(Po[:,0],r[:,0],r[:,c_]); depth=on(rim[1],2)+(on(rim[0],2)-on(rim[1],2))*np.clip((Po[:,1]-on(rim[1],1))/np.maximum(on(rim[0],1)-on(rim[1],1),1e-6),0,1)-Po[:,2]
+    own=(Po[:,0]>rim[0][0,0]+.001)&(Po[:,0]<rim[0][-1,0]-.001)&(Po[:,1]>on(rim[1],1)+THICK)&(Po[:,1]<on(rim[0],1))&(depth>.001)&(depth<.08)&~tongue; NN[0]=np.where(own[:,None],[0,-.35,-.94],NN[0]); print('own walls',int((own&~wall).sum()))
     back=np.zeros(P0,bool); back[list({i for t in hole-fur for i in t})]=True; back&=tongue; back[list({i for t in fur for i in t})]=False; points[0]=P-np.where(back[:,None],[0,.001,.008],0)   # and lies a little deeper, out of sight behind closed lips
     allp=np.concatenate(points); set_(m.GetPointsAttr(),y_down(allp).astype('f4')); set_(m.GetNormalsAttr(),y_down(np.concatenate(NN)).astype('f4'))
-    set_(uvp,np.r_[uv,np.tile(nose,(len(allp)-P0,1))].astype('f4')); set_(ji,np.concatenate(Jn).reshape(-1).astype('i4')); set_(jw,np.concatenate(Wn).reshape(-1).astype('f4'))
+    added=np.tile(nose,(len(allp)-P0,1))
+    for at_,u_ in own_uv.items(): added[at_:at_+len(u_)]=u_
+    set_(uvp,np.r_[uv,added].astype('f4')); set_(ji,np.concatenate(Jn).reshape(-1).astype('i4')); set_(jw,np.concatenate(Wn).reshape(-1).astype('f4'))
     N=np.array(m.GetFaceVertexCountsAttr().Get()); I=np.array(m.GetFaceVertexIndicesAttr().Get()); q=np.concatenate(more)
     # cloth that hung under the old chin and now lies flat behind the new one shows its back, which would catch the light: turn it round
     turned=0; ends=np.cumsum(N)

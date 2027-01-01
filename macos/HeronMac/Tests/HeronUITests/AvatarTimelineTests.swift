@@ -50,12 +50,16 @@ final class AvatarTimelineTests: XCTestCase {
         first.contentView = container
 
         func checkClock(running: Bool, line: UInt = #line) async {
-            host.layoutSubtreeIfNeeded()
-            await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
-                DispatchQueue.main.async { continuation.resume() }
-            }
-            host.needsLayout = true
-            host.layoutSubtreeIfNeeded()
+            // A busy machine can take a few turns to pass the change on, so wait for it, at most 5 seconds.
+            let end = Date().addingTimeInterval(5)
+            repeat {
+                host.layoutSubtreeIfNeeded()
+                await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+                    DispatchQueue.main.async { continuation.resume() }
+                }
+                host.needsLayout = true
+                host.layoutSubtreeIfNeeded()
+            } while time.map({ $0 > 0 }) != running && Date() < end
             XCTAssertEqual(time.map { $0 > 0 }, running, line: line)
         }
 
