@@ -83,5 +83,5 @@ Heron does not send it to another provider on its own.
 - `POST /api/voice/activity {agent_id, state}` tells every client who is `speaking`, `listening` or
   `idle`, as an `agent_voice` event. A team bot without an agent is `account:<id>`, which
   `/api/voice/speak` also takes. A report holds for about 30 seconds unless it comes again (each sentence
-  reported as played keeps "speaking" going); then the core says `idle`.
+  reported as played keeps "speaking" going); then the core says `idle`. The Mac app says its reports again every 10 seconds.
 - `team_said {bot, speaker, text}` is one bot's finished post.

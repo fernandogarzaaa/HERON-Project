@@ -233,6 +233,9 @@ public final class AppModel {
     @ObservationIgnored private var replyStreams: [(runID: String, stream: ReplyStream)] = []
     /// The last report of who is talking or listening. The next one waits for it, so they arrive in order.
     @ObservationIgnored private var voiceReport: Task<Void, Never>?
+    /// What each agent is reported to be doing with sound, while it is not idle, and the task that says it again.
+    @ObservationIgnored private var voiceHeld: [String: AgentVoiceState] = [:]
+    @ObservationIgnored private var voiceRenewal: Task<Void, Never>?
     /// Who Talk is listening for. nil while it is closed.
     @ObservationIgnored private var listeningAgent: String?
     /// The runs among `spokenRuns` that a phrase heard at the desk started.
@@ -1007,6 +1010,24 @@ public final class AppModel {
 
     /// Tells the core, which tells every window and the office.
     private func report(_ agent: String, _ state: AgentVoiceState) {
+        voiceHeld[agent] = state == .idle ? nil : state
+        tell(agent, state)
+        if voiceHeld.isEmpty {
+            voiceRenewal?.cancel()
+            voiceRenewal = nil
+        } else if voiceRenewal == nil {
+            // The core drops a report after about half a minute, in case this app quit without a word.
+            voiceRenewal = Task { [weak self] in
+                while !Task.isCancelled {
+                    try? await Task.sleep(for: .seconds(10))
+                    guard !Task.isCancelled, let self else { return }
+                    for (agent, state) in self.voiceHeld { self.tell(agent, state) }
+                }
+            }
+        }
+    }
+
+    private func tell(_ agent: String, _ state: AgentVoiceState) {
         let previous = voiceReport
         voiceReport = Task { [client] in
             await previous?.value
