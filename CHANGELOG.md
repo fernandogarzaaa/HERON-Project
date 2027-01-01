@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- When you feed Heron, you see it eat: the treat comes to its mouth, loses a bite three times, and is gone. This now also works on the lake on iPhone and in the team's office on Mac, where no food was shown before. All eleven characters eat this way. The feeding panel says which treat was the last one, not the "favourite". See [Feed treat](docs/features/phone.md#feed-treat).
+
 ## 0.4.2 — 2027-01-01
 
 - Every permission request has an **Always allow** button on your computer, also for commands, risky actions, paying and saved logins. The card says what it covers, and a risky one asks you to confirm. You can take each one back in Settings. Your "never" and "always ask" rules still win. See [Always allow](docs/features/always-allow.md).

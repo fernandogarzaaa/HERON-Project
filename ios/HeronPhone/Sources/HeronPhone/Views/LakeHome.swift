@@ -246,9 +246,8 @@ struct LakeHome: View {
             .onChange(of: model.visitRecord.visit) { travel = TravelTrial() }
             .onChange(of: model.visitWardrobe) { triedWardrobe = nil }
             .onChange(of: model.visitFeedTick) {
-                if shownVisit.usesReality, let treat = VisitTreat(rawValue: model.visitRecord.favoriteTreat) {
-                    snack = (model.visitFeedTick, treat)
-                }
+                guard let treat = VisitTreat(rawValue: model.visitRecord.favoriteTreat) else { return }
+                if shownVisit.usesReality { snack = (model.visitFeedTick, treat) } else { world?.feed(treat.model) }
             }
             .onChange(of: typing) { typingChanged() }
             .onChange(of: page) { pageChanged() }

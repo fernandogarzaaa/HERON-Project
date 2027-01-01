@@ -485,6 +485,33 @@ final class OfficeStage {
         stale = true
     }
 
+    /// The camera before it came closer for a meal, and how close it came.
+    private var table: (who: String, before: Float, close: Float)?
+
+    /// Gives an agent something to eat, and comes closer unless the owner has chosen somebody.
+    func feed(_ id: String, _ treat: AvatarTreat) {
+        guard let p = people.first(where: { $0.id == id }), p.body.feed(treat) else { return }
+        stale = true
+        guard picked == nil else { return }
+        let before = table?.before ?? aim.zoom
+        aim.zoom = max(aim.zoom, min(3, base / 8.5))
+        table = (id, before, aim.zoom)
+    }
+
+    /// Follows whoever eats, and goes back when the plate is empty.
+    private func followMeal() {
+        guard let table else { return }
+        if picked == nil, let p = people.first(where: { $0.id == table.who }), p.body.isEating {
+            aim.at = v3(p.at.x, 0.85, p.at.y)
+            return
+        }
+        self.table = nil
+        guard picked == nil else { return }
+        aim.at = home
+        // Whoever zoomed meanwhile keeps what they chose.
+        if aim.zoom == table.close { aim.zoom = table.before }
+    }
+
     private var home: SIMD3<Float> { v3(0, 0.55, (room.bounds.z0 + room.bounds.z1) / 2) }
 
     func turn(yaw: Float, pitch: Float) {
@@ -665,7 +692,7 @@ final class OfficeStage {
     /// True while someone walks or the view moves, when it should be drawn as often as possible.
     var isBusy: Bool {
         let moving = abs(view.zoom - aim.zoom) + abs(view.yaw - aim.yaw) + simd_distance(view.at, aim.at) + abs(pace.zoom) + abs(pace.yaw) + simd_length(pace.at)
-        return moving > 0.01 || !confetti.isEmpty || people.contains { $0.walks }
+        return moving > 0.01 || !confetti.isEmpty || people.contains { $0.walks || $0.body.isEating }
     }
 
     /// Moves `x` toward `to` like a weight on a spring, keeping its speed in `v`. Small steps, so a slow frame can't throw it off.
@@ -689,6 +716,7 @@ final class OfficeStage {
         for p in people { live(p, dt, speaker) }
         converse()
         if let picked, let p = people.first(where: { $0.id == picked }) { aim.at = v3(p.at.x, 0.75, p.at.y) }
+        followMeal()
         if still {
             view = aim
             pace = View(yaw: 0, pitch: 0, zoom: 0, at: v3(0, 0, 0), shift: 0)
@@ -707,7 +735,7 @@ final class OfficeStage {
         room.step(time: time, waiting: people.contains { $0.agent.state == .waiting }, still: still, date: date)
         fly(dt)
         SCNTransaction.commit()
-        stale = false
+        stale = still && people.contains { $0.body.isEating }
     }
 
     private func pose(_ p: Person) -> OfficePose {
@@ -726,10 +754,13 @@ final class OfficeStage {
     private func live(_ p: Person, _ dt: Float, _ speaker: Person?) {
         let state = p.agent.state, free = state == .idle || state == .done
         let chats = side(of: p) != nil
-        if free && !still && !chats && p.path.isEmpty && time > p.movesAt && p.id != picked { rest(p) }
+        let eats = p.body.isEating
+        if eats { p.movesAt = max(p.movesAt, time + 2) }
+        if free && !still && !chats && !eats && p.path.isEmpty && time > p.movesAt && p.id != picked { rest(p) }
         guard let spot = p.spot else { return }
         var target = spot.yaw, walking = false
-        var left = dt * (state == .waiting ? 2.3 : 1.55)
+        // Nobody walks with a full mouth.
+        var left = eats ? 0 : dt * (state == .waiting ? 2.3 : 1.55)
         while let next = p.path.first, left > 0 {
             let way = next - p.at, far = simd_length(way)
             walking = true
@@ -754,6 +785,12 @@ final class OfficeStage {
         } else {
             pose = .walk
         }
+        // Who sits with their back to the owner gets up for a treat and turns round. What they do is still on their name.
+        let sits = spot.sits && !(eats && (!p.path.isEmpty || cos(spot.yaw - view.yaw) < 0.55))
+        if eats, !sits {
+            target = view.yaw
+            if state != .waiting { pose = .stand }
+        }
         p.walks = walking
         if still {
             p.yaw = target
@@ -763,7 +800,7 @@ final class OfficeStage {
         }
         p.body.root.simdPosition = v3(p.at.x, 0.02, p.at.y)
         p.body.root.simdOrientation = simd_quatf(angle: p.yaw, axis: v3(0, 1, 0))
-        p.body.step(pose, seated: !walking && spot.sits && pose != .cheer, time: time, dt: dt, still: still)
+        p.body.step(pose, seated: !walking && sits && pose != .cheer, time: time, dt: dt, still: still)
         p.lid.isHidden = walking || state == .error || !isAtDeskWork(state) || spot != room.desks[p.desk].spot
         let ring: OfficeColor? = state == .waiting ? .gold : state == .error ? .red
             : p.agent.outside && state != .idle ? .violet : p.id == picked ? .chosen : nil

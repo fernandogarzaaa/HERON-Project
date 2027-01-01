@@ -34,8 +34,9 @@ struct FeedPanel: View {
 
     private var careLine: String {
         if care.fedCount == 0 { return "Pick something warm. \(name) keeps count." }
-        let fav = VisitTreat(rawValue: care.favoriteTreat)?.title ?? "a treat"
-        return "Fed \(care.fedCount)× · favourite \(fav)"
+        // The record calls it the favourite, but it holds what was given last.
+        let last = VisitTreat(rawValue: care.favoriteTreat)?.title ?? "a treat"
+        return "Fed \(care.fedCount)× · last time \(last)"
     }
 
     private func treatChip(_ treat: VisitTreat) -> some View {
