@@ -151,6 +151,8 @@ pub(super) struct WebApprover {
     pub(super) bot: Option<String>,
     /// Where the last yes was given. Taken as it is used, so it stands for that one call.
     pub(super) allowed_at: Mutex<Option<&'static str>>,
+    /// Heron began this reply by itself (`Turn::own_work`), also in a conversation of the owner's.
+    pub(super) own_work: bool,
 }
 
 
@@ -206,7 +208,8 @@ impl Approver for WebApprover {
         }
         // Park it with today's deny-and-carry-on: the user can still approve it later, from the list
         // of waiting approvals. The UUID is never reused.
-        let origin = app.store.session_origin(&self.session_id).unwrap_or_else(|| "user".into());
+        let own = self.own_work.then(|| crate::agent::Origin::Proactive.as_str().to_string());
+        let origin = own.or_else(|| app.store.session_origin(&self.session_id)).unwrap_or_else(|| "user".into());
         match app.store.park_approval(&self.session_id, &req.tool, &req.args.to_string(), &req.summary, &req.detail, req.risk.label(), req.tainted, &origin) {
             Ok(parked_id) => {
                 app.events.publish(&self.session_id, &self.run_id, json!({"type": "approval_parked", "id": id, "parked_id": parked_id}));
@@ -529,6 +532,17 @@ pub(super) enum Turn {
     Report,
 }
 
+impl Turn {
+    /// Nobody asked for this reply: what the owner always allows on a card does not answer in it, and its
+    /// cards don't offer that. Every kind of turn is named, so that a new one has to say.
+    fn own_work(self) -> bool {
+        match self {
+            Turn::PullRequest | Turn::SelfStarted | Turn::Report => true,
+            Turn::Typed | Turn::Native | Turn::Borrowed | Turn::Phone | Turn::Spoken | Turn::PhoneCall | Turn::KnownCall | Turn::Piece => false,
+        }
+    }
+}
+
 pub(super) async fn run_chat(st: Arc<super::ServerState>, session: Session, message: String, run_id: String, turn: Turn) {
     use futures_util::FutureExt;
     let sid = session.id.clone();
@@ -567,6 +581,8 @@ pub(super) async fn run_chat(st: Arc<super::ServerState>, session: Session, mess
         for (id, p) in left {
             st.app.events.publish(&p.session_id, &p.run_id, json!({"type": "approval_resolved", "id": id, "decision": "cancelled"}));
         }
+        // Also after a reply that broke: an answer given for good is kept.
+        st.app.persist_rules_after(&sid, &run_id);
         let err = anyhow::anyhow!("Heron hit an internal error while replying. Try again, or start a new conversation.");
         st.app.publish_outcome(&sid, &run_id, Err(&err));
     }
@@ -582,7 +598,7 @@ pub(super) async fn run_chat_turn(st: Arc<super::ServerState>, mut session: Sess
     let sid = session.id.clone();
     // Rules another Heron on this home revoked or added since this one last looked apply from here.
     st.app.reload_rules();
-    let mut agent = st.app.agent(Arc::new(WebApprover { state: st.clone(), session_id: sid.clone(), run_id: run_id.clone(), bot: None, allowed_at: Default::default() }));
+    let mut agent = st.app.agent(Arc::new(WebApprover { state: st.clone(), session_id: sid.clone(), run_id: run_id.clone(), bot: None, allowed_at: Default::default(), own_work: turn.own_work() }));
     if spoken {
         agent.policy = st.app.channel_policy(crate::link::ROOM);
     }
@@ -601,8 +617,8 @@ pub(super) async fn run_chat_turn(st: Arc<super::ServerState>, mut session: Sess
             agent.policy.set_mode(crate::permissions::cap_mode(agent.policy.mode(), Mode::Ask));
         }
     }
-    if matches!(turn, Turn::SelfStarted | Turn::Report) {
-        agent.policy = st.app.self_started_policy();
+    if turn.own_work() {
+        agent.policy = if turn == Turn::PullRequest { st.app.pull_request_policy() } else { st.app.self_started_policy() };
     }
     if matches!(turn, Turn::SelfStarted | Turn::Report | Turn::Piece) {
         agent.token_limit = Some(crate::team::MAX_TOKENS);
@@ -763,9 +779,6 @@ pub(super) struct SessionBody {
 
 pub(super) async fn cancel(State(st): super::S, Json(b): Json<SessionBody>) -> super::ApiResult {
     let cancelled = stop_run(&st, &b.session_id, false).await;
-    if cancelled {
-        st.app.persist_rules_after(&b.session_id, "");
-    }
     Ok(Json(json!({"ok": true, "cancelled": cancelled})))
 }
 
@@ -823,6 +836,7 @@ pub(super) async fn stop_run(st: &Arc<super::ServerState>, sid: &str, for_a_call
         if for_a_call || !crate::team::is_team(&st.app.store, &sid) {
             keep_unfinished(&st, &sid, &run_id, "");
         }
+        st.app.persist_rules_after(&sid, &run_id);
         st.app.events.publish(&sid, &run_id, json!({"type": "cancelled"}));
         st.app.publish_run_end(&sid, &run_id);
     });

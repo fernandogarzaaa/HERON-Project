@@ -21,8 +21,8 @@ pub(super) fn end(st: &super::ServerState, id: &str, how: End, by: &str) -> supe
     match st.app.end_ring(id, how, by, &crate::brief::Clock::local_now()) {
         Some(opening) => {
             // The call this phone starts now goes on from what the agent says first.
-            if let Some(session) = opening.session.as_ref().filter(|_| !by.is_empty()) {
-                super::signed::picked_up(st, by, &opening.agent, session);
+            if !by.is_empty() {
+                super::signed::picked_up(st, by, &opening.agent, opening.session.as_deref());
             }
             Ok(Json(json!(opening)))
         }

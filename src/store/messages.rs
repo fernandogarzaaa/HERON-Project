@@ -55,7 +55,12 @@ impl Store {
 
     /// Where a conversation came from, or `None` for one that does not exist.
     pub fn session_origin(&self, id: &str) -> Option<String> {
-        self.read().query_row("SELECT origin FROM sessions WHERE id=?", [id], |r| r.get(0)).optional().ok().flatten()
+        self.read_session_origin(id).ok().flatten()
+    }
+
+    /// [`Store::session_origin`], for a caller that must tell "no such conversation" from a failed read.
+    pub fn read_session_origin(&self, id: &str) -> Result<Option<String>> {
+        Ok(self.read().query_row("SELECT origin FROM sessions WHERE id=?", [id], |r| r.get(0)).optional()?)
     }
 
 

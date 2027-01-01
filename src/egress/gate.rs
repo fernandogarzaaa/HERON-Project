@@ -81,9 +81,10 @@ pub fn carries_out(effect: Effect) -> bool {
 /// Auto mode, so the gate covers them there too.
 pub const OUTSIDE_CHANNELS: &[&str] = &["telegram", "phone", "talk", "desk", "channel"];
 
-/// Whether this conversation came in over an outside channel.
+/// Whether this conversation came in over an outside channel. One whose origin can't be read counts as
+/// one that did.
 pub fn from_outside_channel(ctx: &ToolCtx) -> bool {
-    ctx.store.session_origin(&ctx.session_id).is_some_and(|o| OUTSIDE_CHANNELS.contains(&o.as_str()))
+    ctx.store.read_session_origin(&ctx.session_id).map_or(true, |origin| origin.is_some_and(|o| OUTSIDE_CHANNELS.contains(&o.as_str())))
 }
 
 /// Whether the gate applies in this mode to this conversation: always in Ask and read-only mode;

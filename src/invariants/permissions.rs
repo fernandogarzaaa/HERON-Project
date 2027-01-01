@@ -482,13 +482,16 @@ fn inv26_every_tainted_from_creation_origin_is_gated_in_auto() {
 }
 
 /// Calls with the strong rules that could answer for them: the tool, its effect, the site it is on.
-const STANDING: [(&str, Effect, Option<&str>); 7] = [
+const STANDING: [(&str, Effect, Option<&str>); 10] = [
     ("shell", Effect::Privileged, None),
     ("web_fetch", Effect::NetworkEgress, None),
     ("browser_click", Effect::ExternalWrite, Some("shop.example")),
     ("browser_click", Effect::SensitiveWrite, Some("shop.example")),
     ("browser_sign_in", Effect::SensitiveWrite, Some("shop.example")),
     ("computer_act", Effect::SensitiveWrite, None),
+    ("computer_act", Effect::Privileged, None),
+    ("browser_type", Effect::SensitiveWrite, None),
+    ("vm_gui", Effect::Privileged, None),
     ("mcp__alpaca__submit_order", Effect::ExternalWrite, None),
 ];
 
@@ -507,7 +510,7 @@ fn standing_rules() -> Vec<String> {
 
 /// INV-92: a yes for good is neither given nor used outside a turn at this computer: not by a phone,
 /// a spoken turn, a chat channel, work Heron began by itself, or a conversation or job in someone else's words. With every rule in
-/// place, 4 modes x 10 origins x taint x secret mark x 7 calls.
+/// place, 4 modes x 10 origins x taint x secret mark x 10 calls.
 #[test]
 fn inv92_a_yes_for_good_belongs_to_the_owner_at_this_computer() {
     let rules = standing_rules();
@@ -603,8 +606,9 @@ fn inv94_a_yes_for_good_never_reaches_another_kind_of_action_or_another_site() {
                         let fetch = given == Effect::NetworkEgress.label() && effect == Effect::NetworkRead;
                         assert!(given == effect.label() || fetch, "INV-94 {rule} answered {tool} {effect:?}");
                         assert!(rule.ends_with(&format!(":{tool}:*")) || (rule.ends_with(&format!(":{tool}@shop.example")) && site == Some("shop.example")), "INV-94 {rule} answered {tool} on {site:?}");
-                        let sends = gate::carries_out(effect) || (effect.high() && (tool == "shell" || tool.starts_with("mcp__")));
-                        assert!(with_secret || !secret || !sends, "INV-94 {rule} answered {tool} {effect:?} with a secret");
+                        // The only effects that leave a password where it is: reading, and writing Heron's own notes or ordinary files here.
+                        let stays = matches!(effect, Effect::LocalRead | Effect::OutsideRead | Effect::SensitiveRead | Effect::LocalStateWrite | Effect::WorkspaceWrite);
+                        assert!(with_secret || !secret || stays, "INV-94 {rule} answered {tool} {effect:?} with a secret");
                     }
                 }
             }

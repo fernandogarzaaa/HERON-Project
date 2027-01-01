@@ -41,7 +41,9 @@ Each time Heron pays, orders or signs in on such an answer, it tells you in the 
 in your inbox, and says where to take the answer back.
 
 If a password or key is in the conversation, the card says that Heron could then send it out.
-An answer given without that sentence does not count there.
+An answer given without that sentence does not count there. A card for paying or signing in
+always says it. If this changes while a card is waiting for you, Heron does nothing and shows you
+the new card first.
 
 ## What still asks or stays blocked
 
@@ -51,7 +53,8 @@ An answer given without that sentence does not count there.
   yes once, with Face ID for risky actions. One exception: a call on your iPhone that
   [began with Face ID](phone.md#so-heron-knows-its-you) goes by what you allowed here.
 - A call that Heron made to you, also after Face ID: what it read out to you can hold words from others.
-- Work Heron begins by itself. It has permissions of its own, which you set.
+- Work Heron begins by itself. It has permissions of its own, which you set. This includes what it
+  does about failing checks and reviews on a pull request it looks after for you.
 - A connected service whose tools changed, until you accept the change in Settings.
 - Jobs and bots that someone else wrote.
 - Read-only mode changes nothing, whatever you allowed.

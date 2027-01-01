@@ -846,7 +846,7 @@ async fn picking_up_and_showing_a_face_goes_on_from_what_heron_said_first() {
     let mac = mac(vec![Message::assistant("Moved."), shell("echo hi > made.txt"), Message::assistant("It waits.")], |_| {}).await;
     let (phone, hand) = trusted(&mac).await;
     let sid = crate::agent::Session::create_talk(&mac.st.app.store, "Your morning call").unwrap().id;
-    picked_up(&mac.st, &phone.id, "heron", &sid);
+    picked_up(&mac.st, &phone.id, "heron", Some(&sid));
     let pass = hand.begin_call(&phone).await;
     let heard = say(&phone, "move the first one", json!({"known_call": pass})).await;
     assert_eq!((heard["verdict"].as_str(), heard["session_id"].as_str()), (Some("owner"), Some(sid.as_str())));
@@ -861,6 +861,39 @@ async fn picking_up_and_showing_a_face_goes_on_from_what_heron_said_first() {
     };
     tokio::join!(say(&phone, "make it", json!({"known_call": pass})), ask);
     assert!(!mac.st.app.workspace.join("made.txt").exists());
+}
+
+/// What Heron says when it rings quotes mail and calendars, so the whole call asks: also when the owner
+/// showed their face too late to go on from it, and when they speak to another agent.
+#[tokio::test]
+async fn a_call_heron_made_asks_for_what_is_always_allowed() {
+    for late in [true, false] {
+        let mac = mac(vec![shell("echo hi > made.txt"), Message::assistant("It waits.")], |_| {}).await;
+        let (phone, hand) = trusted(&mac).await;
+        mac.st.app.policy.add_allow("always=exec:shell:*").unwrap();
+        mac.st.app.attach_native_app();
+        mac.st.app.ring_now();
+        wait_for("it rings", || !mac.st.app.ringing().is_null()).await;
+        let path = format!("/ring/{}", mac.st.app.ringing()["id"].as_str().unwrap());
+        if !late {
+            // What it said first can't be kept either.
+            mac.st.app.store.with_conn(|c| Ok(c.execute_batch("CREATE TRIGGER full BEFORE INSERT ON messages BEGIN SELECT RAISE(ABORT, 'the disk is full'); END;")?)).unwrap();
+        }
+        phone.json("POST", &path, json!({"how": "answered"})).await;
+        if late {
+            cards(&mac.st).picked_up.get_mut(&phone.id).unwrap().2 -= 300;
+        } else {
+            mac.st.app.store.with_conn(|c| Ok(c.execute_batch("DROP TRIGGER full;")?)).unwrap();
+        }
+        let pass = hand.begin_call(&phone).await;
+        let ask = async {
+            wait_for("it asks", || !mac.st.approvals.lock().unwrap().is_empty() || mac.st.app.workspace.join("made.txt").exists()).await;
+            let id = mac.st.approvals.lock().unwrap().keys().next().expect("it did it without asking").clone();
+            assert_eq!(phone.send("POST", "/approve", json!({"id": id, "decision": "deny"})).await.status(), 200);
+        };
+        let (heard, ()) = tokio::join!(say(&phone, "make it", json!({"known_call": pass})), ask);
+        assert_eq!(mac.st.app.store.session_origin(heard["session_id"].as_str().unwrap()).as_deref(), Some("phone"), "a conversation of its own");
+    }
 }
 
 #[tokio::test]

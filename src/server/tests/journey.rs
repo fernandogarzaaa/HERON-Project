@@ -166,7 +166,7 @@ async fn approvals(h: &Harness, phone: &Paired<'_>, hand: &Hand) {
     use crate::permissions::{ApprovalRequest, Approver, Effect};
     let sid = h.app.store.create_session("review", "web").unwrap();
     let approver = crate::server::chat::WebApprover {
-        state: phone.mac.st.clone(), session_id: sid.clone(), run_id: "confirm".into(), bot: None, allowed_at: Mutex::default(),
+        state: phone.mac.st.clone(), session_id: sid.clone(), run_id: "confirm".into(), bot: None, allowed_at: Mutex::default(), own_work: false,
     };
     let mut calls = vec![("propose_team_bot".into(), json!({"name": "Finch", "starter": "trader"}))];
     for (server, action) in [("coinbase", "place_order"), ("binance", "withdraw"), ("stripe", "create_transfer")] {
