@@ -12,6 +12,31 @@ final class MyFilesWireTests: XCTestCase {
         XCTAssertEqual(page.reading, ReadingProgress(done: 3, total: 9))
     }
 
+    func testPartialFolderScanKeepsTheIndexedCount() throws {
+        let json = #"{"path":"/Papers","name":"Papers","files":23,"left_out":2,"found":true,"incomplete":true}"#
+        let folder = try CoreWire.decode(FileFolder.self, Data(json.utf8))
+        XCTAssertEqual(folder, FileFolder(path: "/Papers", name: "Papers", files: 23, leftOut: 2, incomplete: true))
+    }
+
+    func testFolderCardReportsCoverageAndPointsToLiveProgress() throws {
+        func summary(_ scan: String, _ count: String = "23", connected: Bool = true) throws -> String {
+            let data = #"{"documents":{"connected":\#(connected),"folders":["/Papers"],"indexed":\#(count),"left_out":2,"scan":"\#(scan)"}}"#
+            return try XCTUnwrap(CoreWire.connections(Data(data.utf8)).first).detail
+        }
+        let partial = try summary("incomplete")
+        XCTAssertTrue(partial.contains("23 files indexed, 2 left out"))
+        XCTAssertTrue(partial.contains("Incomplete scan"))
+        XCTAssertTrue(partial.contains("Folders and files"))
+        let active = try summary("reading")
+        XCTAssertTrue(active.contains("Scan in progress"))
+        XCTAssertTrue(active.contains("Folders and files"))
+        XCTAssertFalse(active.contains("Incomplete scan"))
+        let missing = try summary("unavailable", "null")
+        XCTAssertTrue(missing.contains("File count unavailable"))
+        XCTAssertFalse(missing.contains("0 files"))
+        XCTAssertEqual(try summary("complete", connected: false), "Not connected")
+    }
+
     func testAReplyBringsItsSources() throws {
         let sources = FileSource.list(try JSONSerialization.jsonObject(with: Data("[\(source)]".utf8)))
         XCTAssertEqual(sources.map(\.label), ["Lease.pdf, page 3"])

@@ -48,6 +48,19 @@ use them. A piece is not put where it would block the way. Gold and violet keep
 their meaning (waiting for you, and content from outside), so the room uses a
 yellow or a plum in their place.
 
+## Travel and treats
+
+The Mac and a paired iPhone share a room, a finish and a feeding count. Giving a treat
+on either device updates both. A new treat animates once in the same room. Opening
+the office again only shows the saved count. Changing an outfit gives a brief sparkle on either device.
+With Reduce Motion, a treat appears briefly
+and disappears without moving. The paper plane and steam also stay still.
+The Mac and iPhone share one window frame, without the planner’s overlapping panels.
+
+A trip keeps the finish. A finish change keeps the room. If the Mac refuses a change,
+the controls show the problem and keep the last confirmed value. Check the feeding
+count before trying again if you lost the connection during a feed.
+
 ## Looks
 
 A new agent gets a look of its own. Click it to change that; Heron too. See
@@ -118,3 +131,5 @@ stand still and the picture changes only when something happens.
   both together.
 - Set `HERON_PROOF_DIR` to a folder and run `swift test --filter OfficeTests` to
   get pictures of the Mac office.
+
+AI use runs on your own provider account. No credits are included.

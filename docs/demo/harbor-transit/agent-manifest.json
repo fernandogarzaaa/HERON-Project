@@ -1,0 +1,17 @@
+{
+  "brand": "Harbor Transit (demo partner site)",
+  "networks": [
+    {
+      "name": "harbor_transit",
+      "front_man": "transit_guide",
+      "hocon": "./harbor_transit.network.json",
+      "description": "Demo partner: ferry and bus guidance for Harbor City, published so Agent Sigil visitors can inspect a clean peer site.",
+      "sample_queries": ["When is the next ferry to North Pier?"],
+      "tags": ["demo", "transit"]
+    }
+  ],
+  "llm_router": { "base_url": "https://api.otari.ai/api/v1", "byok_router": "https://api.otari.ai/api/v1", "mock": false },
+  "allowed_peers": [],
+  "peer_policy": { "mode": "closed", "note": "Demo site. No peer calls." },
+  "actions": { "agentTools": ["get_next_departures"], "effects": { "read": ["get_next_departures"], "irreversible": [] } }
+}

@@ -2,6 +2,48 @@ use super::*;
 use serde_json::json;
 
 #[tokio::test]
+async fn unpriced_calls_qualify_only_applicable_dollar_caps() {
+    let h = harness(scripted(vec![]), true, |_| {}).await;
+    h.json("POST", "/spend/caps", json!({
+        "global": {"tokens": 50}, "bots": {"scout": {"usd": 1.0}, "other": {"usd": 1.0}}
+    })).await;
+    crate::spending::as_bot("scout".into(), async {
+        crate::spend_guardrails::note_call(&h.app.store, "http:provider.example", "missing-rate", 40, 10, "ok");
+    }).await;
+    let r = h.json("GET", "/spend", Value::Null).await;
+    assert_eq!(r["report"]["utc"]["usd"], 0.0);
+    assert_eq!(r["report"]["utc"]["unpriced_calls"], 1);
+    assert_eq!(r["report"]["usd_cap_incomplete"], true);
+    for (bot, incomplete) in [("scout", true), ("other", false)] {
+        let result = h.json("POST", "/spend/evaluate", json!({"bot_id": bot})).await;
+        assert_eq!(result["usd_cap_incomplete"], incomplete);
+        assert_eq!(result["state"], "SoftCapReached");
+        assert_eq!(result["allows_owner_call"], true);
+    }
+}
+
+#[tokio::test]
+async fn usage_distinguishes_unpriced_calls_from_zero_cost_by_bot() {
+    let h = harness(scripted(vec![]), true, |cfg| cfg.llm.base_url = "https://provider.example/v1".into()).await;
+    let day = crate::usage::day_key(chrono::Local::now().date_naive());
+    h.app.store.record_spending(&day, "unknown", None).unwrap();
+    h.app.store.record_spending(&day, "free", Some(0)).unwrap();
+    let unknown = h.json("GET", "/usage", Value::Null).await;
+    assert_eq!(unknown["spending"]["today"], 0.0);
+    assert_eq!(unknown["spending"]["today_unpriced_calls"], 1);
+    h.app.store.record_spending(&day, "paid", Some(2_000_000)).unwrap();
+    let mixed = h.json("GET", "/usage", Value::Null).await;
+    let totals = &mixed["spending"];
+    assert_eq!(totals["today"], 2.0);
+    assert_eq!(totals["month"], 2.0);
+    assert_eq!(totals["unpriced_calls"], 1);
+    let bots = totals["bots"].as_array().unwrap();
+    for (id, count) in [("unknown", 1), ("free", 0), ("paid", 0)] {
+        assert_eq!(bots.iter().find(|bot| bot["id"] == id).unwrap()["unpriced_calls"], count);
+    }
+}
+
+#[tokio::test]
 async fn spend_caps_and_failover_round_trip() {
     let h = harness(scripted(vec![]), true, |_| {}).await;
 
@@ -104,6 +146,11 @@ async fn save_run_as_skill_and_export_round_trip() {
     let got = h.json("GET", &format!("/skill-cards/{id}"), Value::Null).await;
     assert_eq!(got["slug"], card["slug"]);
 
+    // Deleting the skill takes its card along, and saving the run again brings both back.
+    assert_eq!(h.send("DELETE", &format!("/skills/{id}"), Value::Null).await.status, 200);
+    assert_eq!(h.json("GET", "/skill-cards", Value::Null).await["cards"], json!([]));
+    assert_eq!(h.json("POST", "/skill-cards/from-run", json!({"run_id": "turn:skill"})).await["id"], card["id"]);
+
     let mut edited = got.clone();
     edited["steps"] = json!("1. Open the calendar\n2. Keep the Monday review as written.\n3. sk-abcdefghijklmnopqrstuvwxyz1234 and owner@example.com at /Users/fernando/notes.md");
     edited["prompt_body"] = json!("Follow the Monday review.");
@@ -161,17 +208,45 @@ async fn save_run_as_skill_and_export_round_trip() {
 }
 
 #[tokio::test]
-async fn a_live_routine_run_records_spend_against_that_routine() {
+async fn demo_routines_never_record_a_paid_event() {
     let h = harness(scripted(vec![Message::assistant("Reminder: stretch.")]), true, |_| {}).await;
+    h.app.store.add_schedule("stretch", "", "remind me to stretch", 1, "").unwrap();
+    assert_eq!(h.app.run_due_schedules().await, 1);
+    assert_eq!(crate::spend_guardrails::report(&h.app.store).unwrap().utc.calls, 0);
+    assert_eq!(h.app.store.spending_total("").unwrap(), (0.0, 0));
+}
+
+#[tokio::test]
+async fn a_live_routine_run_records_spend_against_that_routine() {
+    struct MeteredReminder;
+    #[async_trait]
+    impl Llm for MeteredReminder {
+        async fn chat(&self, _: ChatRequest, _: DeltaFn<'_>) -> anyhow::Result<ChatResponse> {
+            Ok(ChatResponse {
+                message: Message::assistant("Reminder: stretch."),
+                model: "reminder".into(),
+                usage: crate::llm::Usage { prompt_tokens: 100, completion_tokens: 50, ..Default::default() },
+            })
+        }
+        fn audit_identity(&self) -> (String, String) {
+            ("anthropic:reminder.invalid".into(), String::new())
+        }
+        fn billed_model(&self) -> Option<&str> { Some("reminder") }
+    }
+    let h = harness(Arc::new(MeteredReminder), true, |cfg| cfg.llm.model = "reminder".into()).await;
+    let prices = json!({"prices":{"reminder":{"input":1,"output":2}}});
+    crate::spending::change(&h.app.store, serde_json::from_value(prices).unwrap()).unwrap();
     let id = h.app.store.add_schedule("stretch", "", "remind me to stretch", 1, "").unwrap();
     assert_eq!(h.app.run_due_schedules().await, 1);
     let report = crate::spend_guardrails::report(&h.app.store).unwrap();
     let routine = format!("schedule:{id}");
-    assert!(report.by_routine.iter().any(|row| row.id == routine && row.calls >= 1), "{report:?}");
+    let usage = report.by_routine.iter().find(|row| row.id == routine).expect("scheduled usage");
+    assert_eq!((usage.calls, usage.tokens, usage.unpriced_calls, usage.usd), (1, 150, 0, 0.0002));
+    assert_eq!(h.app.store.spending_total("").unwrap(), (0.0002, 0));
     let stored: i64 = h
         .app
         .store
         .with_conn(|conn| Ok(conn.query_row("SELECT COUNT(*) FROM spend_events WHERE routine_id=?", [&routine], |r| r.get(0))? ))
         .unwrap();
-    assert!(stored >= 1, "routine_id {routine} missing from spend_events");
+    assert_eq!(stored, 1, "routine_id {routine} must be charged exactly once");
 }

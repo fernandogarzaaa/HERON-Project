@@ -31,12 +31,28 @@ async fn list(State(st): super::S) -> ApiResult {
     Ok(Json(share::list(&st.app.store, &st.app.cfg())?))
 }
 
+async fn protected_run(
+    State(st): super::S,
+    peer: Option<axum::Extension<ConnectInfo<std::net::SocketAddr>>>,
+    headers: HeaderMap,
+    Json(body): Json<Value>,
+) -> ApiResult {
+    super::auth::owner_at_the_computer(&st, peer.map(|p| p.0), &headers)?;
+    if body.get("model_policy").is_none() {
+        return Err(bad("Choose an AI privacy setting for this run."));
+    }
+    run(State(st), Json(body)).await
+}
+
 async fn run(State(st): super::S, Json(b): Json<Value>) -> ApiResult {
     let store = &st.app.store;
     if crate::risk_notice::blocks(store) {
         return Err(ApiError(StatusCode::PRECONDITION_REQUIRED, "risk_notice_not_accepted".into()));
     }
     let values: BTreeMap<String, String> = if b["values"].is_null() { BTreeMap::new() } else { serde_json::from_value(b["values"].clone()).map_err(|_| bad("values must be words by name."))? };
+    let policy = b.get("model_policy")
+        .map(|value| serde_json::from_value::<crate::model_policy::ModelPolicy>(value.clone()))
+        .transpose().map_err(|_| bad("Choose a valid AI privacy setting."))?.unwrap_or_default();
     let key = text(&b, "key");
     let found = share::find(store, &st.app.cfg(), key).map_err(refused)?;
     // A task the owner showed runs from its skill, as it does on its own page.
@@ -47,6 +63,7 @@ async fn run(State(st): super::S, Json(b): Json<Value>) -> ApiResult {
     };
     let session = Session::create_with_origin(store, &found.job.name, Origin::User)?;
     let sid = session.id.clone();
+    policy.attach(store, &sid)?;
     show::ask_first(store, &sid)?;
     if found.borrowed {
         show::mark_borrowed(store, &sid)?;
@@ -70,8 +87,8 @@ async fn pack(Json(b): Json<Value>) -> ApiResult {
     share::pack(b["file"].clone()).map(Json).map_err(refused)
 }
 
-async fn read(Json(b): Json<Value>) -> ApiResult {
-    share::review(text(&b, "text")).map(Json).map_err(refused)
+async fn read(State(st): super::S, Json(b): Json<Value>) -> ApiResult {
+    share::review(&st.app.store, text(&b, "text")).map(Json).map_err(refused)
 }
 
 async fn add(State(st): super::S, Json(b): Json<Value>) -> ApiResult {
@@ -95,6 +112,7 @@ pub(super) fn routes() -> Router<Arc<ServerState>> {
     Router::new()
         .route("/shared", get(list))
         .route("/shared/run", post(run))
+        .route("/shared/run-with-policy", post(protected_run))
         .route("/shared/draft", post(draft))
         .route("/shared/pack", post(pack))
         .route("/shared/read", post(read))

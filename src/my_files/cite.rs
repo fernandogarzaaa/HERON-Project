@@ -79,6 +79,35 @@ fn cited_after(home: &Path, session: &str, text: &str, before: usize) -> Option<
     if !index.was_shown_any(session).ok()? {
         return None;
     }
+    parse(&index, session, text, before)
+}
+
+pub fn saved(cfg: &crate::config::Config, session: &str, text: &str) -> Option<(String, Vec<Source>)> {
+    if !marks().is_match(text) {
+        return None;
+    }
+    let index = Index::existing(&cfg.home).ok().flatten()?;
+    if !index.was_shown_any(session).ok()? {
+        return None;
+    }
+    let (text, mut sources) = parse(&index, session, text, 0)?;
+    for source in &mut sources {
+        if !index.marked(session, source.mark).ok().flatten().is_some_and(|hit| super::sync::available(cfg, &index, &hit)) {
+            source.quote.clear();
+            source.heading.clear();
+            source.path.clear();
+        }
+    }
+    Some((text, sources))
+}
+
+pub fn was_cited(index: &Index, session: &str, mark: i64, messages: &[Message]) -> bool {
+    messages.iter().rev().filter(|m| m.role == "assistant" && marks().is_match(m.text())).any(|m| {
+        parse(index, session, m.text(), 0).is_some_and(|(_, sources)| sources.iter().any(|s| s.mark == mark))
+    })
+}
+
+fn parse(index: &Index, session: &str, text: &str, before: usize) -> Option<(String, Vec<Source>)> {
     let mut sources: Vec<Source> = vec![];
     let mut out = String::with_capacity(text.len());
     let mut fenced = false;
@@ -102,7 +131,7 @@ fn cited_after(home: &Path, session: &str, text: &str, before: usize) -> Option<
                 let numbers: Vec<usize> = m[2]
                     .split([',', ';'])
                     .filter_map(|n| n.trim().trim_start_matches(['f', 'F']).parse().ok())
-                    .filter_map(|mark| number(&index, session, mark, before, &mut sources))
+                    .filter_map(|mark| number(index, session, mark, before, &mut sources))
                     .collect();
                 if numbers.is_empty() {
                     return String::new();

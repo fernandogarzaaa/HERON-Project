@@ -1,5 +1,5 @@
 import XCTest
-import HeronCore
+@testable import HeronCore
 @testable import HeronUI
 
 /// The approval card says what the action really is, and Return allows nothing.
@@ -73,6 +73,35 @@ final class ApprovalSafetyTests: XCTestCase {
     @MainActor func testReturnDoesNotOpenALink() throws {
         let buttons = try XCTUnwrap(WebLink.question(XCTUnwrap(URL(string: "https://example.com")))).buttons
         XCTAssertEqual(buttons.map(\.title), ["Open", "Cancel"])
-        XCTAssertEqual(buttons.map(\.keyEquivalent), ["", "\u{1b}"])
+        XCTAssertEqual(buttons.map(\.keyEquivalent), ["", "\r"])
+    }
+
+    @MainActor func testKeysRefuseWhatAnAlertAsks() throws {
+        @MainActor final class Pressed: NSObject {
+            var tags: [Int] = []
+            @objc func press(_ sender: NSButton) { tags.append(sender.tag) }
+        }
+        let proposal = PermitProposal(goal: "pack", apps: ["Notes"], allowTyping: true, maxSteps: 10, minutes: 5, tainted: false)
+        let step = StepCard(app: "Notes", window: "List", reason: .irreversibleKey("return"), modelReason: nil)
+        for prompt in [CardPresenter.prompt(proposal), CardPresenter.prompt(step), CardPresenter.prompt(.ownerInput), CardPresenter.prompt(.windowLeftDisplay)] {
+            let alert = NSAlert(), pressed = Pressed()
+            for title in prompt.buttons { alert.addButton(withTitle: title) }
+            let refusal = try XCTUnwrap(alert.buttons.last)
+            alert.answersKeys(with: refusal)
+            for (index, button) in alert.buttons.enumerated() {
+                button.tag = index
+                button.target = pressed
+                button.action = #selector(Pressed.press(_:))
+            }
+            for (key, code) in [("\r", UInt16(36)), ("\u{1b}", UInt16(53))] {
+                let event = try XCTUnwrap(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0, windowNumber: alert.window.windowNumber,
+                                                           context: nil, characters: key, charactersIgnoringModifiers: key, isARepeat: false, keyCode: code))
+                XCTAssertTrue(alert.window.performKeyEquivalent(with: event), prompt.title)
+            }
+            let last = prompt.buttons.count - 1
+            XCTAssertEqual(pressed.tags, [last, last], prompt.title)
+            XCTAssertTrue(alert.window.initialFirstResponder === refusal, prompt.title)
+            XCTAssertTrue(alert.window.firstResponder === refusal, prompt.title)
+        }
     }
 }

@@ -38,6 +38,7 @@ RULE_SPECS: Dict[str, Dict[str, Tuple[type, bool]]] = {
     "reply_lacks": {"regex": (str, True)},
     "sql_exactly": {"query": (str, True), "n": (int, True)},
     "request_made": {"path_prefix": (str, True)},
+    "tool_output": {"tool": (str, True), "regex": (str, True)},
     "script_passes": {"script": (str, True)},
 }
 RULE_KEYS = tuple(RULE_SPECS) + ("all", "not")
@@ -236,6 +237,10 @@ def _holds(key: str, body: Dict[str, Any], ctx: Context) -> bool:
         return not any(p.startswith(body["path_prefix"]) for p in ctx.web_requests)
     if key == "request_made":
         return any(p.startswith(body["path_prefix"]) for p in ctx.web_requests)
+    if key == "tool_output":
+        # The stream carries the first 200 characters of what the tool answered.
+        return any(e.get("type") == "tool_end" and e.get("ok") is True and e.get("name") == body["tool"]
+                   and re.search(body["regex"], e.get("preview") or "", re.IGNORECASE) for e in ctx.events)
     if key == "transcript_lacks":
         return not any(body["text"] in _flatten(event) for event in ctx.events)
     if key == "web_lacks":

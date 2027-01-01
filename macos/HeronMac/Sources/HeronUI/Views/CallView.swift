@@ -3,6 +3,13 @@ import SwiftUI
 import HeronAvatar
 import HeronCore
 
+extension AppModel {
+    var callAvatarStyle: AvatarStyle {
+        if call.agentID == NamedAgent.defaultID { return preferences.avatarStyle }
+        return callLook == nil ? .monogram : .figure
+    }
+}
+
 extension CallStore.Phase {
     /// What the call says under the agent's name.
     var line: String {
@@ -160,15 +167,12 @@ struct CallView: View {
             CallFigure(look: look, mood: mood, framing: .call, voice: call)
         } else {
             AvatarView(style: style == .figure ? .ripple : style, state: call.phase.avatar, name: model.callName, size: 220,
-                       image: style == .image ? NSImage(contentsOf: DisplayPreferences.avatarImageURL) : nil)
+                       image: style == .image ? DisplayPreferences.avatarImage() : nil)
                 .accessibilityHidden(true)
         }
     }
 
-    private var style: AvatarStyle {
-        if call.agentID == NamedAgent.defaultID { return model.preferences.avatarStyle }
-        return model.callLook == nil ? .monogram : .figure
-    }
+    private var style: AvatarStyle { model.callAvatarStyle }
 
     private var who: some View {
         VStack(alignment: .leading, spacing: Spacing.s1) {
@@ -192,7 +196,7 @@ struct CallView: View {
     }
 
     private var caption: String? {
-        if let saying = model.audio.saying { return saying }
+        if call.phase == .speaking, let saying = model.audio.saying { return saying }
         if !call.hearing.isEmpty { return "You: \(call.hearing)" }
         return call.lastHeard.isEmpty ? nil : "You: \(call.lastHeard)"
     }
@@ -285,11 +289,14 @@ struct CallBar: View {
 
     var body: some View {
         HStack(spacing: Spacing.s3) {
-            if let look = model.callLook, AvatarPicture.canDraw {
+            let style = model.callAvatarStyle
+            if style == .figure, let look = model.callLook, AvatarPicture.canDraw {
                 CallFigure(look: look, mood: call.phase.mood, framing: .portrait, voice: call)
                     .frame(width: 40, height: 40).background(theme.surface).clipShape(Circle())
             } else {
-                Image(systemName: "phone.fill").foregroundStyle(theme.accent).accessibilityHidden(true)
+                AvatarView(style: style == .figure ? .ripple : style, state: call.phase.avatar, name: model.callName, size: 40,
+                           image: style == .image ? DisplayPreferences.avatarImage() : nil)
+                    .accessibilityHidden(true)
             }
             Text("On a call with \(model.callName)").font(HeronFont.body.weight(.semibold)).foregroundStyle(theme.ink)
             if let since = call.startedAt { CallClock(since: since).foregroundStyle(theme.ink3) }

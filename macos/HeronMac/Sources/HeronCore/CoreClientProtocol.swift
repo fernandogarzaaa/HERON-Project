@@ -1,5 +1,6 @@
 import HeronInspector
 import Foundation
+import HeronPractice
 
 /// Everything the app asks of the core. The views and stores talk only to this protocol; U4a backs it
 /// with `PreviewCoreClient` stubs and U4b adds the `URLSession` client. Each method maps to one route
@@ -9,11 +10,14 @@ public protocol CoreClientProtocol: Sendable {
     /// Evolution v1 candidates and v2 timeline, proposals, revisions, scorecards, and desktop passes (`EvolutionRequest` names the routes).
     func evolution(_ request: EvolutionRequest) async throws -> Data
     /// Recorded runs, stored evals and judge calibration.
+    func modelTrial(_ request: ModelTrialRequest) async throws -> Data
     func debugger(_ request: DebuggerRequest) async throws -> Data
     /// Bot teams and the model accounts they run on (`TeamRequest` names the routes).
     func teams(_ request: TeamRequest) async throws -> Data
     /// Agents in video calls (`CallRequest` names the routes).
     func calls(_ request: CallRequest) async throws -> Data
+    func practice(_ request: PracticeRequest) async throws -> Data
+    func livePracticeChannel() async throws -> LivePracticeChannel
     /// The Passwords page (`PasswordRequest` names the routes).
     func passwords(_ request: PasswordRequest) async throws -> Data
     /// What the bots made and keep (`ArtifactRequest` names the routes).
@@ -67,6 +71,7 @@ public protocol CoreClientProtocol: Sendable {
     /// then arrive on `events(since:)`. Throws `CoreError.sessionBusy` (409) or `.riskNoticeNotAccepted` (428).
     /// `attachments` are shared with the message; each agent gets them in the form its model takes.
     /// `agent` is the composer chip. Nil leaves the field off, so the core keeps the thread's agent.
+    func paidText(_ request: PaidTextRequest) async throws -> Data
     func sendMessage(sessionID: String?, message: String, title: String?, agent: String?, attachments: [SharedItem]) async throws -> ChatStart
     /// `POST /api/chat` with `while_busy`: a message for a conversation that is still replying. Files can't wait, so there are none.
     func sendWhileBusy(sessionID: String, message: String, when: WaitingMessage.When) async throws -> BusySend
@@ -95,10 +100,13 @@ public protocol CoreClientProtocol: Sendable {
     /// `POST /api/unrestricted`: only after the owner read what it does and proved it's them.
     func setUnrestricted(_ on: Bool) async throws
     func setPaused(_ paused: Bool) async throws                              // POST /api/pause
+    func resumeBackgroundWork(expectedRevision: String, endpoint: CoreEndpoint) async throws
 
     // Today and inbox
     func today() async throws -> TodaySummary                                // GET /api/today
     func inbox() async throws -> [InboxItem]                                 // GET /api/inbox
+    func habits() async throws -> [HabitProposal]
+    func answerHabit(_ proposal: HabitProposal, _ answer: HabitAnswer) async throws -> Int?
     func markInboxRead() async throws                                        // POST /api/inbox/read
     func suggestions() async throws -> [Suggestion]                          // GET /api/suggestions
     /// Accepting returns the conversation the suggestion runs in: the core opens a new one, already tainted.
@@ -106,9 +114,10 @@ public protocol CoreClientProtocol: Sendable {
     func answerSuggestion(id: Int, answer: SuggestionAnswer) async throws -> String?    // POST /api/suggestions/{id}
 
     // Memory, tasks, schedules, audit
+    func memoryRequest(_ request: MemoryRequest) async throws -> Data
     func memories(query: String?) async throws -> [Memory]                   // GET /api/memories
     func addMemory(content: String, kind: String, source: String, confirmed: Bool) async throws -> Int  // POST /api/memories
-    func confirmMemory(id: Int) async throws                                 // POST /api/memories/{id}/confirm
+    func confirmMemory(id: Int, content: String) async throws                                 // POST /api/memories/{id}/confirm
     func deleteMemory(id: Int) async throws                                  // DELETE /api/memories/{id}
     /// `POST /api/memories/{id}/restore`: puts back the memory deleted last, as it was. `CoreError.notFound` when the core no longer has it.
     func restoreMemory(id: Int) async throws
@@ -117,6 +126,8 @@ public protocol CoreClientProtocol: Sendable {
     func reviseMemory(id: Int, content: String) async throws -> Int          // POST /api/memories/{id}/revise
     /// `GET /api/memories/{id}/history`: the earlier wordings, newest first.
     func memoryHistory(id: Int) async throws -> [String]                     // GET /api/memories/{id}/history
+    func addSlackTask(title: String, permalink: String) async throws -> Int
+    func slackTaskLink(id: Int) async throws -> URL
     func tasks() async throws -> [TaskItem]                                  // GET /api/tasks
     func addTask(title: String, due: String?) async throws -> Int            // POST /api/tasks
     func setTaskDone(id: Int, done: Bool) async throws                       // POST /api/tasks/{id}
@@ -153,7 +164,7 @@ public protocol CoreClientProtocol: Sendable {
     func agents() async throws -> [NamedAgent]                               // GET /api/agents
     func addAgent(name: String) async throws -> NamedAgent                   // POST /api/agents
     /// `POST /api/agents` with the fields the daemon already accepts on create. Nil leaves the daemon default.
-    func addAgent(name: String, instructions: String?, modeCeiling: PermissionMode?, identity: AgentIdentity?, look: AgentLook?) async throws -> NamedAgent
+    func addAgent(name: String, instructions: String?, modeCeiling: PermissionMode?, identity: AgentIdentity?, look: AgentLook?, starter: String?) async throws -> NamedAgent
     /// `POST /api/agents/{id}`. The ceiling is the one the screen already clamped to the desktop mode.
     /// `voice` is sent only when the screen chose one. Nil leaves the agent's voice as it is.
     /// `model`: nil leaves the agent's model as it is, an empty string clears it (Same as Heron). `account` works the same way.
@@ -182,7 +193,10 @@ public protocol CoreClientProtocol: Sendable {
     func setUnattendedSubscription(_ allowed: Bool) async throws             // POST /api/settings
     func setSwitchAccounts(_ on: Bool) async throws                          // POST /api/settings
     /// `conversations_expire_after_days`: 0, 7, 30 or 90. The core refuses any other value.
+    func setAutomaticMemory(_ on: Bool) async throws
     func setKeepWorking(_ on: Bool) async throws                             // POST /api/settings
+    /// `workspace`, a full path. The core works in it from its next start.
+    func setWorkspace(_ path: String) async throws                           // POST /api/settings
     func setConversationsExpireAfterDays(_ days: Int) async throws           // POST /api/settings
     func setCLIModel(_ model: String) async throws                           // POST /api/settings
     /// Saves an API-key endpoint: `base_url`, `model`, and `api_key` when one is given (write-only; the core keeps it in
@@ -191,7 +205,11 @@ public protocol CoreClientProtocol: Sendable {
     func saveAPIKeyModel(baseURL: String, model: String, apiKey: String?, use: Bool, resetEndpointModels: Bool) async throws // POST /api/settings
     /// Deletes the saved API key (`{"remove_api_key": true}`).
     func removeAPIKey() async throws                                         // POST /api/settings
-    func setAwareness(_ enabled: Bool) async throws                          // POST /api/awareness
+    // POST /api/awareness
+    func awarenessStatus() async throws -> AwarenessStatus
+    func clearAwareness() async throws
+    func setReflection(_ enabled: Bool, expectedRevision: String) async throws
+    func setAwareness(_ enabled: Bool, expectedRevision: String?) async throws
     /// What Heron watches on this Mac.
     func watching() async throws -> WatchSettings                            // GET /api/observe
     func setWatching(_ change: WatchChange) async throws -> WatchSettings    // POST /api/observe
@@ -199,7 +217,7 @@ public protocol CoreClientProtocol: Sendable {
     func sendVisits(_ visits: [WatchVisit]) async throws                     // POST /api/observe/visits
     /// The tasks Heron offers: on or off, and from what.
     func proactivity() async throws -> ProactivitySettings                   // GET /api/awareness
-    func setProactivity(level: String, sources: [OfferSource]) async throws -> ProactivitySettings  // POST /api/awareness
+    func setProactivity(level: String, sources: [OfferSource], expectedRevision: String?) async throws -> ProactivitySettings // POST /api/awareness
     func grants() async throws -> [Grant]                                    // GET /api/grants
     func revokeGrant(rule: String) async throws                              // DELETE /api/grants
     func nevers() async throws -> [NeverRule]                                // GET /api/nevers
@@ -219,6 +237,7 @@ public protocol CoreClientProtocol: Sendable {
     /// `GET /api/oauth`: Google and Microsoft, each with its accounts, whether this build can sign in to it, the cap,
     /// and whether the upgrade from the single-account layout is still pending.
     func oauthProviders() async throws -> [OAuthProviderStatus]
+    func refreshOAuth(provider: OAuthProviderID, accountID: String) async throws
     /// `POST /api/oauth/{provider}/start`: the consent URL to open in the system browser, and the `attempt` handle.
     /// `accountID` is the account to sign in again (Sign in again); nil adds an account. The core finishes the sign-in
     /// itself when the browser reaches its loopback callback; the app polls `signInStatus(attempt:)` for the result.
@@ -331,8 +350,15 @@ public struct ChatStart: Sendable, Equatable {
 }
 
 public extension CoreClientProtocol {
+    func habits() async throws -> [HabitProposal] { [] }
+    func answerHabit(_ proposal: HabitProposal, _ answer: HabitAnswer) async throws -> Int? { throw CoreError.notFound }
+
     func evolution(_ request: EvolutionRequest) async throws -> Data {
         throw CoreError.failed("This client does not support evolution.")
+    }
+
+    func modelTrial(_ request: ModelTrialRequest) async throws -> Data {
+        throw CoreError.failed("Model comparisons need a connected Mac core.")
     }
 
     func debugger(_ request: DebuggerRequest) async throws -> Data {
@@ -349,6 +375,10 @@ public extension CoreClientProtocol {
     func deleteLogin(id: String) async throws -> [SavedLogin] { throw CoreError.failed("This client does not support saved logins.") }
 
     /// The owner's conversations, without the ones a schedule made.
+    func paidText(_ request: PaidTextRequest) async throws -> Data {
+        throw CoreError.failed("This client cannot submit paid text requests.")
+    }
+
     func sessions() async throws -> [SessionSummary] { try await sessions(includeScheduled: false) }
 
     /// A memory the owner writes themselves.
@@ -375,7 +405,7 @@ public extension CoreClientProtocol {
     }
 
     func addAgent(name: String, instructions: String?, modeCeiling: PermissionMode?, identity: AgentIdentity?, look: AgentLook?) async throws -> NamedAgent {
-        try await addAgent(name: name)
+        try await addAgent(name: name, instructions: instructions, modeCeiling: modeCeiling, identity: identity, look: look, starter: nil)
     }
 
     func agentStarters() async throws -> [AgentStarter] { [] }
@@ -408,6 +438,14 @@ public extension CoreClientProtocol {
         throw CoreError.failed("This client does not support saved passwords.")
     }
 
+    func livePracticeChannel() async throws -> LivePracticeChannel {
+        throw CoreError.failed("Live rehearsal is unavailable in this client.")
+    }
+
+    func practice(_ request: PracticeRequest) async throws -> Data {
+        throw CoreError.failed("This computer doesn’t have Practice Room yet.")
+    }
+
     func calls(_ request: CallRequest) async throws -> Data {
         throw CoreError.failed("This client does not support video calls.")
     }
@@ -415,6 +453,10 @@ public extension CoreClientProtocol {
     func artifacts(_ request: ArtifactRequest) async throws -> Data {
         throw CoreError.failed("This client keeps no artifacts.")
     }
+
+    func refreshOAuth(provider: OAuthProviderID, accountID: String) async throws { throw CoreError.failed("Account refresh unavailable.") }
+    func addSlackTask(title: String, permalink: String) async throws -> Int { throw CoreError.failed("Slack message unavailable.") }
+    func slackTaskLink(id: Int) async throws -> URL { throw CoreError.failed("Slack message unavailable.") }
 
     func followUps(_ request: FollowUpRequest) async throws -> Data {
         throw CoreError.failed("This client does not keep follow-ups.")

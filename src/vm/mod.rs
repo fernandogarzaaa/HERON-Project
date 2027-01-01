@@ -63,12 +63,13 @@ pub(crate) async fn exec_in_vm(permit: &crate::capability_gate::Permit, command:
         };
         anyhow::bail!("{message}, so Heron will not run this on the host");
     }
+    Ok(finish_exec(ctx, response))
+}
+
+fn finish_exec(ctx: &ToolCtx, response: VmResponse) -> String {
     mark_guest_output(ctx);
-    Ok(format_exec(
-        &response.stdout,
-        &response.stderr,
-        response.exit_code,
-    ))
+    crate::tools::shell::note_exit(response.exit_code == 0);
+    format_exec(&response.stdout, &response.stderr, response.exit_code)
 }
 
 pub(crate) fn format_exec(stdout: &str, stderr: &str, code: i32) -> String {

@@ -69,12 +69,13 @@ public struct IncomingCallView: View {
 /// Settings › Voice: when Heron may call.
 struct IncomingCallSettings: View {
     let store: IncomingCallStore
+    let agentName: String
     @Environment(\.heronTheme) private var theme
 
     var body: some View {
         VStack(alignment: .leading, spacing: Spacing.s2) {
-            Text("Calls from Heron").font(HeronFont.subLabel).foregroundStyle(theme.ink3)
-            note("Heron can call you, on this Mac and on your paired iPhone. It never rings in quiet hours, while Heron is paused, during a meeting in your calendar, or while another app uses the microphone or the camera.")
+            Text("Calls from \(agentName)").font(HeronFont.subLabel).foregroundStyle(theme.ink3)
+            note("\(agentName) can call you on this Mac and on your paired iPhone. It never rings in quiet hours, while Heron is paused, during a meeting in your calendar, or while another app uses the microphone or the camera.")
             if let choices = store.choices {
                 HStack(spacing: Spacing.s3) {
                     Toggle("Call me in the morning with my day", isOn: on(choices.morning) { .morning($0) })
@@ -92,7 +93,7 @@ struct IncomingCallSettings: View {
                 Button(store.isCalling ? "Calling…" : "Call me now") { Task { await store.callNow() } }
                     .buttonStyle(HButtonStyle(.secondary)).disabled(store.isCalling)
             }
-            if let why = store.cannotCall { note("\(why) So Heron doesn't call on its own from this Mac.") }
+            if let why = store.cannotCall { note("\(why) So \(agentName) doesn't call on its own from this Mac.") }
             if let error = store.error { Text(error).font(HeronFont.callout).foregroundStyle(theme.danger).fixedSize(horizontal: false, vertical: true) }
         }
         .task { await store.load() }

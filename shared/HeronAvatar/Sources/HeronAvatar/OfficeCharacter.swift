@@ -11,10 +11,13 @@ public final class OfficeCharacter {
 
     /// `now` builds the shapes at once, for a still picture. Otherwise the body appears when they are ready.
     public init(_ look: AgentLook, now: Bool = false) {
-        body = AvatarCharacter(look: look, light: true, film: false, now: now)
+        body = AvatarCharacter(look: look, light: true, film: false, now: now, lamps: Self.lampCategory)
         root.addChildNode(body.node)
         body.whenReady = { [weak self] in self?.onReady?() }
     }
+
+    /// Lamps with this category light the characters and nothing else in the room.
+    public static let lampCategory = 1 << 4
 
     /// `mouth` is what a voice that can be heard does now. Without one, a talking mouth just moves.
     public func step(_ pose: OfficePose, seated: Bool, time: Float, dt: Float, still: Bool, mouth: AvatarMouth? = nil) {

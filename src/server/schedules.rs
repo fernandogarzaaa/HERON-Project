@@ -6,6 +6,32 @@ pub(super) async fn list_tasks(State(st): super::S) -> super::ApiResult {
     Ok(Json(json!(st.app.store.list_tasks(None)?)))
 }
 
+async fn add_slack_task(
+    State(st): super::S,
+    peer: Option<axum::Extension<ConnectInfo<std::net::SocketAddr>>>,
+    headers: HeaderMap,
+    Json(body): Json<Value>,
+) -> super::ApiResult {
+    super::auth::owner_at_the_computer(&st, peer.map(|p| p.0), &headers)?;
+    let title = body["title"].as_str().map(str::trim).filter(|s| !s.is_empty()).ok_or_else(|| super::bad("Give the task a title."))?;
+    let url = body["permalink"].as_str().map(str::trim).ok_or_else(|| super::bad("Choose a Slack message."))?;
+    let id = crate::slack_bot::task_link::create(&st.app, title, url).await
+        .map_err(|_| super::bad("Slack message unavailable. Check the message link and your paired Slack connection."))?;
+    Ok(Json(json!({"id": id})))
+}
+
+async fn open_slack_task(
+    State(st): super::S,
+    peer: Option<axum::Extension<ConnectInfo<std::net::SocketAddr>>>,
+    headers: HeaderMap,
+    Path(id): Path<i64>,
+) -> super::ApiResult {
+    super::auth::owner_at_the_computer(&st, peer.map(|p| p.0), &headers)?;
+    let link = crate::slack_bot::task_link::open(&st.app, id).await
+        .map_err(|_| super::ApiError(StatusCode::NOT_FOUND, "Slack message unavailable.".into()))?;
+    Ok(Json(json!({"permalink": link})))
+}
+
 pub(super) async fn add_task(State(st): super::S, Json(b): Json<Value>) -> super::ApiResult {
     let title = b.get("title").and_then(|c| c.as_str()).map(str::trim).filter(|c| !c.is_empty()).ok_or_else(|| super::bad("Give the task a title."))?;
     let id = st.app.store.add_task(title, "", 2, b.get("due").and_then(|d| d.as_str()).filter(|d| !d.is_empty()))?;
@@ -87,7 +113,7 @@ pub(super) async fn add_schedule(State(st): super::S, Json(b): Json<Value>) -> s
             st.app.store.add_schedule(&name, &when.cron, prompt, when.next_run, allow)?
         }
     };
-    st.app.store.set_schedule_quiet(id, quiet)?;
+    st.app.store.finish_or_remove_schedule(id, st.app.store.set_schedule_quiet(id, quiet))?;
     st.app.wake_idle();
     Ok(Json(json!({"id": id})))
 }
@@ -114,7 +140,17 @@ pub(super) async fn add_page_watch(State(st): super::S, Json(b): Json<Value>) ->
     let mut when = b.get("when").cloned().unwrap_or(Value::Null);
     // An amount as the owner typed it: "49,90" or "$1,299".
     if let Some(typed) = when.get("amount").and_then(|a| a.as_str()) {
-        when["amount"] = json!(crate::page_watch::price::typed(typed).ok_or_else(|| super::bad("Type an amount, like 50 or 49.90."))?.amount);
+        let typed = crate::page_watch::price::typed(typed).ok_or_else(|| super::bad("Type an amount, like 50 or 49.90."))?;
+        when["amount"] = json!(typed.amount);
+        if !typed.currency.is_empty() {
+            let chosen = when.get("currency").and_then(|c| c.as_str()).unwrap_or("").to_string();
+            if !typed.same_currency(&chosen) {
+                return Err(super::bad(&format!("The amount is in {}, and the price on the page is in {chosen}. Type the amount in {chosen}.", typed.currency)));
+            }
+            if chosen.is_empty() {
+                when["currency"] = json!(typed.currency);
+            }
+        }
     }
     let when: crate::page_watch::When = serde_json::from_value(when).map_err(|_| super::bad("Say what should happen on the page."))?;
     let price = match b.get("price") {
@@ -149,6 +185,9 @@ pub(super) async fn update_schedule(State(st): super::S, Path(id): Path<i64>, Js
             crate::page_watch::room(&st.app.store).map_err(|e| super::bad(&e.to_string()))?;
         }
         if !st.app.store.set_schedule_enabled(id, enabled)? {
+            if enabled && st.app.store.get_schedule(id).is_some_and(|job| job.cron.is_empty() && job.next_run.is_none()) {
+                return Err(super::ApiError(StatusCode::CONFLICT, "This one-time job has finished. Choose a new time.".into()));
+            }
             return Err(super::ApiError(StatusCode::NOT_FOUND, "That job no longer exists.".into()));
         }
         st.app.wake_idle();
@@ -299,15 +338,25 @@ pub(super) async fn get_inbox(State(st): super::S) -> super::ApiResult {
     Ok(Json(json!(st.app.store.inbox(false, 100)?)))
 }
 
-pub(super) async fn read_inbox(State(st): super::S) -> super::ApiResult {
-    st.app.store.mark_inbox_read()?;
+/// Mark the messages in `ids` as read, or all of them when none are named.
+pub(super) async fn read_inbox(State(st): super::S, body: Option<Json<Value>>) -> super::ApiResult {
+    match body.as_ref().and_then(|b| b.get("ids")) {
+        Some(ids) => {
+            let ids: Vec<i64> = serde_json::from_value(ids.clone()).map_err(|_| super::bad("`ids` is a list of message numbers."))?;
+            st.app.store.mark_inbox_shown(&ids)?;
+        }
+        None => st.app.store.mark_inbox_read()?,
+    }
     Ok(Json(json!({"ok": true})))
 }
 
 pub(super) fn routes() -> Router<Arc<super::ServerState>> {
     Router::new()
         .route("/tasks", get(list_tasks).post(add_task))
+        .route("/tasks/slack", post(add_slack_task))
+        .route("/tasks/{id}/slack", post(open_slack_task))
         .route("/tasks/{id}", post(update_task).delete(delete_task))
+        .merge(super::model_privacy::routes())
         .route("/schedules", get(list_schedules).post(add_schedule))
         .route("/schedules/{id}", post(update_schedule).delete(delete_schedule))
         .route("/schedules/{id}/run", post(run_schedule))

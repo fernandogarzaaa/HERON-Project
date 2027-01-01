@@ -1,6 +1,7 @@
 import Foundation
 import Observation
 import HeronCore
+import HeronPractice
 
 /// Why Talk did not start. The microphone and speech recognition are asked for on this Mac only.
 public enum TalkBlock: Equatable, Sendable {
@@ -8,6 +9,7 @@ public enum TalkBlock: Equatable, Sendable {
     case speechDenied
     case speechUnavailable
     case noMicrophone
+    case stopped
 
     public var message: String {
         switch self {
@@ -19,6 +21,8 @@ public enum TalkBlock: Equatable, Sendable {
             "Speech recognition on this Mac isn't available, so Talk stays off. Nothing was recorded."
         case .noMicrophone:
             "This Mac has no microphone connected. Connect one, then turn Talk on again."
+        case .stopped:
+            "Heron stopped hearing you, so Talk is off. Check your microphone, then turn Talk on again."
         }
     }
 
@@ -28,7 +32,7 @@ public enum TalkBlock: Equatable, Sendable {
             URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Microphone")
         case .speechDenied:
             URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_SpeechRecognition")
-        case .speechUnavailable, .noMicrophone:
+        case .speechUnavailable, .noMicrophone, .stopped:
             nil
         }
     }
@@ -36,7 +40,7 @@ public enum TalkBlock: Equatable, Sendable {
     public var actionTitle: String? {
         switch self {
         case .microphoneDenied, .speechDenied: "System Settings"
-        case .speechUnavailable, .noMicrophone: nil
+        case .speechUnavailable, .noMicrophone, .stopped: nil
         }
     }
 }
@@ -52,9 +56,11 @@ public protocol TalkCapture: Sendable {
     func prepare() async -> TalkReadiness
     /// Start listening. `onUtterance` gets each finished phrase. The capture keeps audio in memory and writes no file.
     func start(onUtterance: @escaping @Sendable (HeardPhrase) -> Void) throws
+    /// The same, and `onProblem` says why listening ended by itself.
+    func start(onUtterance: @escaping @Sendable (HeardPhrase) -> Void, onProblem: @escaping @Sendable (String) -> Void) throws
     /// Start listening for a whole call: one phrase after another until `stop()`. `onWords` gets the phrase under way as it
     /// grows, `onUtterance` each finished one, and `onProblem` says why listening ended by itself.
-    func startCall(onWords: @escaping @Sendable (String) -> Void, onUtterance: @escaping @Sendable (HeardPhrase) -> Void,
+    func startCall(practice: PracticeListening?, onWords: @escaping @Sendable (String) -> Void, onUtterance: @escaping @Sendable (HeardPhrase) -> Void,
                    onProblem: @escaping @Sendable (String) -> Void) throws
     /// While muted, what the microphone hears is dropped before anything listens to it.
     func setMuted(_ on: Bool)
@@ -68,7 +74,8 @@ public protocol TalkCapture: Sendable {
 public extension TalkCapture {
     var echoCancellationProblem: String? { nil }
     var level: Float { 0 }
-    func startCall(onWords: @escaping @Sendable (String) -> Void, onUtterance: @escaping @Sendable (HeardPhrase) -> Void,
+    func start(onUtterance: @escaping @Sendable (HeardPhrase) -> Void, onProblem: @escaping @Sendable (String) -> Void) throws { try start(onUtterance: onUtterance) }
+    func startCall(practice: PracticeListening?, onWords: @escaping @Sendable (String) -> Void, onUtterance: @escaping @Sendable (HeardPhrase) -> Void,
                    onProblem: @escaping @Sendable (String) -> Void) throws { throw VoiceSessionError.unavailable }
     func setMuted(_ on: Bool) {}
 }
@@ -98,7 +105,11 @@ public final class VoiceStore {
 
     private let capture: any TalkCapture
     private let watcher: any SessionWatching
-    private let utterances = UtteranceBox()
+    @ObservationIgnored private weak var rehearsal: MacPracticeVoice?
+    @ObservationIgnored var practiceActive: @MainActor () -> Bool = { false }
+    private var liveRehearsal: UUID?
+    var isPracticing: Bool { rehearsal != nil || liveRehearsal != nil }
+    var canRehearse: Bool { !microphoneIsOn && opening == nil && !isPracticing }
     private let clock: @Sendable () -> Int64
     /// Host time Talk last heard a phrase end, or when it opened: the earliest the next phrase can have started.
     private var heardUntilMs: Int64?
@@ -106,20 +117,11 @@ public final class VoiceStore {
     private var opening: (id: Int, isCall: Bool)?
     private var openings = 0
     /// On a call: the phrase the owner is in the middle of, as it grows.
-    public var onWords: (@MainActor (String) -> Void)? {
-        get { utterances.words }
-        set { utterances.words = newValue }
-    }
+    public var onWords: (@MainActor (String) -> Void)?
     /// On a call: why the microphone stopped hearing, in words.
-    public var onProblem: (@MainActor (String) -> Void)? {
-        get { utterances.problem }
-        set { utterances.problem = newValue }
-    }
+    public var onProblem: (@MainActor (String) -> Void)?
     /// Wired by the app to the open conversation. Speech is delivered here and nowhere else.
-    public var onUtterance: (@MainActor (HeardPhrase) async -> Void)? {
-        get { utterances.handler }
-        set { utterances.handler = newValue }
-    }
+    public var onUtterance: (@MainActor (HeardPhrase) async -> Void)?
     /// Heron's own voice: what a phrase reports about it (`heron_speaking`, `last_playback_end_ms`).
     public var playback: (any PlaybackTiming)?
     /// Talk was pressed (button or hotkey). Pressing it ends Heron's speech, whichever way Talk goes.
@@ -160,6 +162,7 @@ public final class VoiceStore {
     }
 
     public func toggle() async {
+        guard !practiceActive(), !isPracticing else { return }
         onTalkPress?()
         if microphoneIsOn {
             end()
@@ -172,7 +175,7 @@ public final class VoiceStore {
 
     /// Opens the microphone for a call. Talk gives way to it, also while it is still opening. False when it could not, with the reason in `block`.
     public func startCall() async -> Bool {
-        guard opening?.isCall != true else { return false }
+        guard !practiceActive(), !isPracticing, opening?.isCall != true else { return false }
         if microphoneIsOn { end() }
         await open(call: true)
         return microphoneIsOn && isOnCall
@@ -182,7 +185,20 @@ public final class VoiceStore {
     public var level: Float { microphoneIsOn ? capture.level : 0 }
 
     public func endCall() {
-        if isOnCall { end() }
+        if isOnCall && !isPracticing { end() }
+    }
+
+    func openPractice(_ owner: MacPracticeVoice, listening: PracticeListening) async -> Bool {
+        guard canRehearse else { return false }
+        rehearsal = owner
+        await open(call: true, practice: listening)
+        return rehearsal === owner && microphoneIsOn
+    }
+
+    func closePractice(_ owner: MacPracticeVoice) {
+        guard rehearsal === owner else { return }
+        if microphoneIsOn || opening != nil { end() }
+        rehearsal = nil
     }
 
     public func setMuted(_ on: Bool) {
@@ -191,14 +207,42 @@ public final class VoiceStore {
         capture.setMuted(on)
     }
 
-    private func open(call: Bool) async {
+    // Resuming can wait for the Mac to read the saved session before open(call:) takes over.
+    func claimLivePractice(_ id: UUID, onLock: @escaping @MainActor () -> Void) -> Bool {
+        guard canRehearse, !practiceActive() else { return false }
+        liveRehearsal = id
+        watcher.start { [weak self] locked in
+            if locked, self?.liveRehearsal == id { onLock() }
+        }
+        return liveRehearsal == id
+    }
+
+    func releaseLivePractice(_ id: UUID) {
+        guard liveRehearsal == id else { return }
+        liveRehearsal = nil
+        watcher.stop()
+    }
+
+    func watchPracticeStart(_ room: PracticeStore) {
+        guard canRehearse else { return }
+        guard room.isVoice else { watcher.stop(); return }
+        watcher.start { [weak room] locked in
+            if locked { room?.suspend() }
+        }
+    }
+
+    private func open(call: Bool, practice: PracticeListening? = nil) async {
         openings += 1
         let id = openings
         opening = (id, call)
         onOpenChanged?(true)
         watcher.start { [weak self] locked in
-            guard let self, locked, self.microphoneIsOn || self.opening != nil else { return }
-            self.onLocked?()
+            guard let self, locked, self.openings == id, self.microphoneIsOn || self.opening != nil else { return }
+            if let rehearsal = self.rehearsal {
+                rehearsal.lost("Practice ended when the screen locked.")
+            } else {
+                self.onLocked?()
+            }
             if self.microphoneIsOn || self.opening != nil { self.end() }
         }
         let readiness = await capture.prepare()
@@ -208,15 +252,36 @@ public final class VoiceStore {
         switch readiness {
         case .ready:
             do {
-                let utterances = utterances
-                let hear: @Sendable (HeardPhrase) -> Void = { phrase in
-                    Task { @MainActor in await utterances.handler?(phrase) }
+                // A recognizer can deliver one last phrase after another conversation took the microphone.
+                let hear: @Sendable (HeardPhrase) -> Void = { [weak self] phrase in
+                    Task { @MainActor in
+                        guard let self, self.openings == id else { return }
+                        if let rehearsal = self.rehearsal { rehearsal.takes(phrase) }
+                        else { await self.onUtterance?(phrase) }
+                    }
                 }
                 if call {
-                    try capture.startCall(onWords: { words in Task { @MainActor in utterances.words?(words) } }, onUtterance: hear,
-                                          onProblem: { reason in Task { @MainActor in utterances.problem?(reason) } })
+                    try capture.startCall(practice: practice, onWords: { [weak self] words in
+                        Task { @MainActor in
+                            guard let self, self.openings == id else { return }
+                            if let rehearsal = self.rehearsal { rehearsal.hears(words) }
+                            else { self.onWords?(words) }
+                        }
+                    }, onUtterance: hear, onProblem: { [weak self] reason in
+                        Task { @MainActor in
+                            guard let self, self.openings == id else { return }
+                            if let rehearsal = self.rehearsal { rehearsal.lost(reason) }
+                            else { self.onProblem?(reason) }
+                        }
+                    })
                 } else {
-                    try capture.start(onUtterance: hear)
+                    try capture.start(onUtterance: hear, onProblem: { [weak self] _ in
+                        Task { @MainActor in
+                            guard let self, self.openings == id else { return }
+                            self.end()
+                            self.block = .stopped
+                        }
+                    })
                 }
                 isOnCall = call
                 if !session.isOpen { _ = session.toggle() }
@@ -290,6 +355,7 @@ public final class VoiceStore {
     }
 
     private func end() {
+        openings += 1
         opening = nil
         watcher.stop()
         capture.stop()
@@ -302,11 +368,4 @@ public final class VoiceStore {
         echoProblem = nil
         onOpenChanged?(false)
     }
-}
-
-/// The capture callback is not on the main actor. The box is the only thing it holds.
-private final class UtteranceBox: @unchecked Sendable {
-    var handler: (@MainActor (HeardPhrase) async -> Void)?
-    var words: (@MainActor (String) -> Void)?
-    var problem: (@MainActor (String) -> Void)?
 }

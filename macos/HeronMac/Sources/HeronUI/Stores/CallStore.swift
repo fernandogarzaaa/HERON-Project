@@ -57,7 +57,7 @@ public final class CallStore: AvatarVoice {
 
     public var phase: Phase {
         if isConnecting { return .connecting }
-        if audio.isSpeaking { return .speaking }
+        if audio.isSpeaking, audio.speaker == agentID { return .speaking }
         if !hearing.isEmpty { return .hearing }
         if run != nil { return .thinking }
         return isMuted ? .muted : .listening
@@ -65,7 +65,7 @@ public final class CallStore: AvatarVoice {
 
     // MARK: What the avatar follows
 
-    public func mouth(at time: CFTimeInterval) -> AvatarMouth? { audio.mouth(at: time) }
+    public func mouth(at time: CFTimeInterval) -> AvatarMouth? { audio.mouth(for: agentID, at: time) }
     public var ownerLevel: Float? { isOn ? voice.level : nil }
 
     // MARK: The call

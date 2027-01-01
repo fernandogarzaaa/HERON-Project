@@ -42,13 +42,13 @@ const FOLDERS: [&str; 2] = ["skills", "plugins"];
 /// trusts, what it is connected to, and records of files and programs on it. None goes into a backup
 /// file, and one found in a file is dropped: the computer that restores keeps its own. An entry that moves
 /// is in `MOVES` in tests.rs instead, and a test that writes one of neither kind fails.
-const THIS_COMPUTER: &str = "k GLOB 'grants:*' OR k GLOB 'opened_here:*' OR k GLOB 'mcp_pin:*' OR k GLOB 'mcp_off:*' OR k GLOB 'telegram_*' OR k GLOB 'channel_*' OR k GLOB 'bot:*' OR k GLOB 'sources_problem:*' \
+const THIS_COMPUTER: &str = "k GLOB 'grants:*' OR k GLOB 'document_review:*' OR k GLOB 'opened_here:*' OR k GLOB 'mcp_pin:*' OR k GLOB 'mcp_off:*' OR k GLOB 'telegram_*' OR k GLOB 'channel_*' OR k GLOB 'bot:*' OR k GLOB 'sources_problem:*' \
      OR k GLOB 'hook:*' OR k GLOB 'computer:*' OR k GLOB 'link:*' OR k GLOB 'copy:*' OR k GLOB 'copy_of:*' OR k GLOB 'pull:*' OR k GLOB 'piece:*' OR k GLOB 'runfiles:*' \
      OR k GLOB 'toolchain:*' OR k GLOB 'cli_version_ok:*' OR k GLOB 'inherit:*' OR k GLOB 'backup:*' OR k GLOB 'phones:*' OR k GLOB 'phone-sent:*' OR k GLOB 'job_proc:*' OR k GLOB 'check:*' OR k GLOB 'check_agent:*' \
-     OR k GLOB 'trace:*' OR k GLOB 'traces:*' OR k GLOB 'evalrun:*' OR k GLOB 'evalruns:*' \
-     OR k IN ('phones', 'observe_settings', 'followups:settings', 'money:settings', 'allow_rules', 'calls:server', 'risk_notice_version', 'voice_owner_recorded', 'voice_clones', 'mail_local', 'calendar_local', 'wake_listening', 'browser_handoff_paused', 'ring:log')";
+     OR k GLOB 'answer_ticket:*' OR k GLOB 'trace:*' OR k GLOB 'traces:*' OR k GLOB 'evalrun:*' OR k GLOB 'evalruns:*' \
+     OR k IN ('phones', 'observe_settings', 'followups:settings', 'money:settings', 'allow_rules', 'calls:server', 'risk_notice_version', 'voice_owner_recorded', 'voice_clones', 'mail_local', 'calendar_local', 'wake_listening', 'browser_handoff_paused', 'ring:log', 'server_port')";
 /// Entries that go by a number only this database knows, so a restore keeps neither side's.
-const OF_ITS_OWN: &str = "k GLOB 'change:*' OR k GLOB 'phone_paused:*'";
+const OF_ITS_OWN: &str = "k GLOB 'task-slack:*' OR k GLOB 'source-sync:*' OR k GLOB 'change:*' OR k GLOB 'phone_paused:*'";
 const PENDING: &str = ".restore-pending";
 const WORK_PREFIX: &str = ".moving-";
 const REPORT: &str = "restore-report.json";
@@ -194,19 +194,23 @@ pub fn create(cfg: &Config, store: &Store, to: &Path, password: &str) -> Result<
             skills: kept.iter().filter(|(name, _)| name.starts_with("skills/") && name.ends_with(".md")).count() as i64,
         }
     };
-    let settings = settings::to_carry(&settings::read(&cfg.home.join("config.toml"))?);
+    let settings = toml::to_string(&settings::to_carry(&settings::read(&cfg.home.join("config.toml"))?))?;
+    let beside: Vec<(&str, PathBuf)> = FILES[1..].iter().map(|name| (*name, cfg.home.join(name))).filter(|(_, at)| std::fs::symlink_metadata(at).is_ok_and(|m| m.is_file())).collect();
+    // What a restore would refuse is said now, while the owner can still do something about it.
+    for (name, len) in beside.iter().map(|(name, at)| Ok((*name, std::fs::metadata(at)?.len()))).chain([Ok((FILES[0], settings.len() as u64))]).collect::<std::io::Result<Vec<_>>>()? {
+        if len > MOST_BYTES {
+            bail!("{name} in Heron's folder is larger than {} MB, so a backup can't hold it. Make it shorter, then try again.", MOST_BYTES >> 20);
+        }
+    }
     let part = to.with_extension(format!("{EXTENSION}.part-{}", uuid::Uuid::new_v4().simple()));
     let made = (|| -> Result<()> {
         let mut out = seal::Sealer::new(std::io::BufWriter::new(private_file(&part)?), password)?;
         put(&mut out, MANIFEST, &serde_json::to_vec(&manifest)?)?;
         put(&mut out, KEY, key.as_bytes())?;
         put_file(&mut out, DB, &db)?;
-        put(&mut out, FILES[0], toml::to_string(&settings)?.as_bytes())?;
-        for name in &FILES[1..] {
-            let at = cfg.home.join(name);
-            if std::fs::symlink_metadata(&at).is_ok_and(|m| m.is_file()) {
-                put_file(&mut out, name, &at)?;
-            }
+        put(&mut out, FILES[0], settings.as_bytes())?;
+        for (name, at) in &beside {
+            put_file(&mut out, name, at)?;
         }
         for (name, at) in &kept {
             put_file(&mut out, name, at)?;
@@ -215,7 +219,12 @@ pub fn create(cfg: &Config, store: &Store, to: &Path, password: &str) -> Result<
         out.finish()?.into_inner().map_err(|e| e.into_error())?.sync_all()?;
         // Read back whole: a backup that cannot be opened is worse than none.
         let mut entries = Entries::open(&part, password)?;
+        entries.manifest()?;
+        let mut count = 0;
         while let Some(mut entry) = entries.next()? {
+            if ![DB, KEY].contains(&entry.name.as_str()) {
+                entry.admit(&mut count)?;
+            }
             std::io::copy(&mut entry, &mut std::io::sink())?;
         }
         std::fs::rename(&part, to).with_context(|| format!("cannot save {}", to.display()))
@@ -263,11 +272,7 @@ pub fn prepare(cfg: &Config, from: &Path, password: &str) -> Result<Manifest> {
                 std::io::copy(&mut entry, &mut private_file(&raw.join(DB))?)?;
             }
             _ => {
-                let at = ready.join(place(&name)?);
-                count += 1;
-                if count > MOST_FILES || (FILES.contains(&name.as_str()) && entry.left.limit() > MOST_BYTES) {
-                    bail!("This backup holds more than Heron puts in one.");
-                }
+                let at = ready.join(entry.admit(&mut count)?);
                 private_dir(at.parent().unwrap_or(&ready))?;
                 std::io::copy(&mut entry, &mut private_file(&at)?)?;
                 let top = name.split('/').next().unwrap_or(&name).to_string();
@@ -601,6 +606,9 @@ fn clear_old_work(home: &Path) {
     }
 }
 
+/// The most parts that a name in a backup has.
+const DEEPEST: usize = 16;
+
 /// The plain files under `home/folder`, by the name they have in a backup. Links are left out.
 fn files_in(home: &Path, folder: &str) -> Result<Vec<(String, PathBuf)>> {
     let mut found = vec![];
@@ -611,12 +619,18 @@ fn files_in(home: &Path, folder: &str) -> Result<Vec<(String, PathBuf)>> {
         }
         for entry in std::fs::read_dir(&at)? {
             let entry = entry?;
-            let Some(part) = entry.file_name().to_str().map(String::from) else { continue };
-            let (name, kind) = (format!("{name}/{part}"), entry.file_type()?);
+            let (path, kind) = (entry.path(), entry.file_type()?);
+            let name = format!("{name}/{}", entry.file_name().to_string_lossy());
             if kind.is_dir() {
-                todo.push((name, entry.path()));
-            } else if kind.is_file() && place(&name).is_ok() {
-                found.push((name, entry.path()));
+                todo.push((name, path));
+            } else if kind.is_file() {
+                if Path::new(&name).components().count() > DEEPEST {
+                    bail!("A backup can't hold {} because it is more than {DEEPEST} folders deep. Move it out of Heron's folder, then try again.", crate::util::preview(&name, 200));
+                }
+                if path.to_str().is_none() || place(&name).is_err() {
+                    bail!("A backup can't hold {} in Heron's folder because of its name. Rename it or move it out of there, then try again.", crate::util::preview(&name, 200));
+                }
+                found.push((name, path));
             }
         }
     }
@@ -628,7 +642,7 @@ fn files_in(home: &Path, folder: &str) -> Result<Vec<(String, PathBuf)>> {
 /// outside.
 fn place(name: &str) -> Result<PathBuf> {
     let path = Path::new(name);
-    let plain = !name.contains(['\\', ':']) && !name.contains(char::is_control) && path.components().all(|c| matches!(c, Component::Normal(_))) && path.components().count() <= 16;
+    let plain = !name.contains(['\\', ':']) && !name.contains(char::is_control) && path.components().all(|c| matches!(c, Component::Normal(_))) && path.components().count() <= DEEPEST;
     let known = FILES.contains(&name) || FOLDERS.iter().any(|f| name.strip_prefix(f).is_some_and(|rest| rest.starts_with('/') && rest.len() > 1));
     if !plain || !known {
         bail!("This backup holds a file that Heron does not put in one ({}).", crate::util::preview(name, 80));
@@ -666,6 +680,19 @@ struct Entries {
 struct Entry<'a> {
     name: String,
     left: std::io::Take<&'a mut seal::Opener<std::io::BufReader<File>>>,
+}
+
+impl Entry<'_> {
+    /// Where this file goes, when it may be in a backup beside the others counted so far. Making a
+    /// backup and restoring one ask the same, so what is made can be restored.
+    fn admit(&self, count: &mut usize) -> Result<PathBuf> {
+        let at = place(&self.name)?;
+        *count += 1;
+        if *count > MOST_FILES || (FILES.contains(&self.name.as_str()) && self.left.limit() > MOST_BYTES) {
+            bail!("This backup holds more than Heron puts in one.");
+        }
+        Ok(at)
+    }
 }
 
 impl Read for Entry<'_> {

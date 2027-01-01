@@ -6,7 +6,7 @@
 //! existing key-value table. Nothing here confirms a memory.
 
 use super::read::Parsed;
-use super::{find, list};
+use super::{find_reviewed, list};
 use crate::config::Config;
 use crate::store::Store;
 use anyhow::Result;
@@ -22,6 +22,7 @@ struct Mark {
     changed: i64,
     size: u64,
     hash: String,
+    session_ref: Option<String>,
 }
 
 /// What one ingest pass did.
@@ -39,7 +40,8 @@ pub fn run(store: &Store, cfg: &Config) -> Result<Report> {
     if !cfg.inherit.enabled {
         return Ok(report);
     }
-    for found in list(cfg)?.into_iter().take(MAX_INGEST) {
+    let mut remaining = MAX_INGEST;
+    for found in list(cfg)? {
         report.seen += 1;
         let Some((source, _)) = found.key.split_once(':') else {
             continue;
@@ -48,48 +50,42 @@ pub fn run(store: &Store, cfg: &Config) -> Result<Report> {
             "{WM_PREFIX}{}",
             crate::util::sha256_hex(found.key.as_bytes())
         );
-        if let Some(raw) = store.kv_get(&wm_key) {
+        if let Some(raw) = store.kv_read(&wm_key)? {
             if let Ok(mark) = serde_json::from_str::<Mark>(&raw) {
-                if mark.changed == found.last_activity && mark.size == found.size {
+                if mark.changed == found.last_activity && mark.size == found.size
+                    && mark.session_ref.as_deref() == Some(found.session_ref.as_str())
+                {
                     report.skipped += 1;
                     continue;
                 }
             }
         }
-        let Some(detail) = find(cfg, &found.key)? else {
+        if remaining == 0 {
+            break;
+        }
+        let Some(detail) = find_reviewed(cfg, &found.key, Some(&found.session_ref))?
+            .filter(|detail| detail.found.session_ref == found.session_ref) else {
             continue;
         };
         let body = session_text(&detail.parsed);
         if body.trim().is_empty() {
             continue;
         }
+        remaining -= 1;
         let hash = crate::util::sha256_hex(body.as_bytes());
         let hash_key = format!("{HASH_PREFIX}{hash}");
-        if store.kv_get(&hash_key).is_some() {
-            report.duplicates += 1;
-            store.kv_set(
-                &wm_key,
-                &serde_json::to_string(&Mark {
-                    changed: found.last_activity,
-                    size: found.size,
-                    hash,
-                })?,
-            )?;
-            continue;
-        }
         let tags = format!("inherit,{source},{hash}");
-        let id =
-            store.insert_memory("fact", &body, &tags, 0.3, "outside", None, false, "hash-v1")?;
-        store.kv_set(&hash_key, &id.to_string())?;
-        store.kv_set(
-            &wm_key,
-            &serde_json::to_string(&Mark {
-                changed: found.last_activity,
-                size: found.size,
-                hash,
-            })?,
-        )?;
-        report.saved += 1;
+        let mark = serde_json::to_string(&Mark {
+            changed: detail.found.last_activity,
+            size: detail.found.size,
+            session_ref: Some(detail.found.session_ref),
+            hash,
+        })?;
+        if store.record_inherited_once(&body, &tags, &hash_key, &wm_key, &mark)? {
+            report.saved += 1;
+        } else {
+            report.duplicates += 1;
+        }
     }
     Ok(report)
 }

@@ -14,7 +14,7 @@ struct LakePage {
     static let startScale: Float = 0.3
 
     private enum Phase: Equatable {
-        case away
+        case away, diving
         /// Came up this many seconds ago.
         case waiting(Float)
         /// Popping out, this many seconds in.
@@ -26,7 +26,7 @@ struct LakePage {
 
     var isShown: Bool {
         switch phase {
-        case .away, .waiting: false
+        case .away, .diving, .waiting: false
         case .entering, .held: true
         }
     }
@@ -39,10 +39,10 @@ struct LakePage {
     }
 
     /// A dive begins: the page of the last one goes.
-    mutating func dive() { phase = .away }
+    mutating func dive() { phase = .diving }
 
     /// Heron comes up from the water. The page follows once Heron is upright.
-    mutating func rose() { if phase == .away { phase = .waiting(0) } }
+    mutating func rose() { if phase == .diving { phase = .waiting(0) } }
 
     /// Shown or taken away from outside, at once: Reduce Motion, or the page going into the book.
     mutating func hold(_ shown: Bool) { phase = shown ? .held : .away }
@@ -51,7 +51,7 @@ struct LakePage {
         switch phase {
         case .waiting(let t): phase = t + dt >= Self.wait ? .entering(0) : .waiting(t + dt)
         case .entering(let t): phase = t + dt >= Self.entrance ? .held : .entering(t + dt)
-        case .away, .held: break
+        case .away, .diving, .held: break
         }
     }
 

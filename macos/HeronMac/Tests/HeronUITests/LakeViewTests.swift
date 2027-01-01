@@ -111,10 +111,11 @@ final class LakeViewTests: XCTestCase {
     }
 
     func test_focusIsSaidInWords() {
-        XCTAssertEqual(FocusWords.left(until: now.timeIntervalSince1970 + 61, now: now), "Heron is fishing while you work. 2 minutes left.")
-        XCTAssertEqual(FocusWords.left(until: now.timeIntervalSince1970 + 5, now: now), "Heron is fishing while you work. Less than a minute left.")
-        XCTAssertEqual(FocusWords.resting(lake(streak: 1).focus), "Done for today: one day. “Water lilies” comes after 2 days in a row. Weekends off are fine.")
-        XCTAssertEqual(FocusWords.resting(.init(streak: 21)), "So far: 21 days in a row.")
+        XCTAssertEqual(FocusWords.left(until: now.timeIntervalSince1970 + 61, now: now, agentName: "Pip"), "Pip is fishing while you work. 2 minutes left.")
+        XCTAssertEqual(FocusWords.left(until: now.timeIntervalSince1970 + 5, now: now, agentName: "Heron"), "Heron is fishing while you work. Less than a minute left.")
+        XCTAssertEqual(FocusWords.resting(.init(), agentName: "Pip"), "Pip fishes quietly while you work.")
+        XCTAssertEqual(FocusWords.resting(lake(streak: 1).focus, agentName: "Pip"), "Done for today: one day. “Water lilies” comes after 2 days in a row. Weekends off are fine.")
+        XCTAssertEqual(FocusWords.resting(.init(streak: 21), agentName: "Pip"), "So far: 21 days in a row.")
     }
 
     /// The seasons, weather and visitors on the Mac's lake. Pictures when `HERON_PROOF_DIR` names a folder.
@@ -159,5 +160,21 @@ final class LakeViewTests: XCTestCase {
             if let dir { try png.write(to: dir.appendingPathComponent("lake-\(hour).png")) }
         }
         XCTAssertEqual(Set(pictures).count, 4, "each sky looks different")
+    }
+
+    func test_aTaskThatCouldNotBeFinishedSaysWhy() async throws {
+        let client = PreviewCoreClient(endpoint: CoreEndpoint(port: 1, token: "t", backgroundOwner: true, version: "test"), now: now)
+        let model = AppModel(client: client, preferences: DisplayPreferences(defaults: TestDefaults.make()), userFirstName: "Sam")
+        await model.today.load()
+        let due = try XCTUnwrap(model.today.summary?.dueTasks.first)
+        client.failWrites(with: .failed("disk full"))
+        let finished = await model.finishDueTask(due.id)
+        XCTAssertFalse(finished)
+        XCTAssertEqual(model.dueProblem?.task, due.id)
+        XCTAssertEqual(model.dueProblem?.text.contains("disk full"), true)
+        client.failWrites(with: nil)
+        let again = await model.finishDueTask(due.id)
+        XCTAssertTrue(again)
+        XCTAssertNil(model.dueProblem)
     }
 }

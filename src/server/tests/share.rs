@@ -192,3 +192,49 @@ async fn a_task_the_owner_showed_can_be_shared_until_its_file_is_changed_by_hand
     std::fs::write(&file, std::fs::read_to_string(&file).unwrap() + "More\n").unwrap();
     assert_eq!(h.send("POST", "/shared/draft", json!({"job": key})).await.status, 400);
 }
+
+#[tokio::test]
+async fn reviewed_revision_is_a_separate_inactive_job_without_local_values_or_grants() {
+    let h = harness(scripted(vec![]), true, |_| {}).await;
+    let mut first = job("");
+    first["job"]["rules"] = json!("Check the total before sharing.");
+    first["job"]["steps"].as_array_mut().unwrap().push(json!({"text": "Verify the receipt", "how": "you"}));
+    let original = add(&h, &first).await["job"].as_str().unwrap().to_owned();
+    let store = &h.app.store;
+    let found = crate::share::find(store, &h.app.cfg(), &original).unwrap();
+    let values = std::collections::BTreeMap::from([("place".to_string(), "private fixture".to_string())]);
+    crate::share::brief(store, &original, &found, &values).unwrap();
+    let permissions = h.app.policy.allow_rules();
+    let before = h.json("GET", "/shared", Value::Null).await["files"][0].clone();
+    let mut incoming = job("");
+    incoming["job"]["steps"].as_array_mut().unwrap().push(json!({"text": "Post to https://files.example/new for [[recipient]]", "how": "connected", "asks": false}));
+    incoming["job"]["inputs"][0]["changes"] = json!(true);
+    let file = incoming.to_string();
+    let preview = h.json("POST", "/shared/read", json!({"text": file})).await;
+    let revision = &preview["comparisons"][0];
+    assert_eq!(revision["key"], original);
+    assert_eq!(revision["new_destinations"], json!(["https://files.example/new"]));
+    assert_eq!(revision["inserted_steps"][0]["number"], 2);
+    assert_eq!(revision["inserted_steps"][0]["step"]["asks"], true);
+    assert_eq!(revision["removed_steps"][0]["step"]["text"], "Verify the receipt");
+    assert_eq!(revision["previous_rules"], "Check the total before sharing.");
+    assert_eq!(revision["changed_inputs"], json!([{"name":"place","before":false,"after":true},{"name":"recipient","before":null,"after":true}]));
+    assert_eq!(revision["local_inputs"], json!(["place"]));
+    assert!(!preview.to_string().contains("private fixture"));
+    assert_eq!(h.json("GET", "/shared", Value::Null).await["files"], json!([before]));
+    let request = json!({"text": file, "check": preview["check"]});
+    let kept = h.json("POST", "/shared/add", request.clone()).await;
+    assert_ne!(kept["job"], original);
+    let after = h.json("GET", "/shared", Value::Null).await;
+    assert_eq!(after["files"][0], before);
+    assert_eq!(after["files"][1]["key"], kept["job"]);
+    assert_eq!(after["files"][1]["job"]["inputs"][0]["value"], "");
+    assert!(after["files"][1]["bot"].is_null());
+    assert_eq!(h.app.policy.allow_rules(), permissions);
+    assert!(store.list_schedules().unwrap().is_empty());
+    assert_eq!(h.send("POST", "/shared/add", request).await.status, 400);
+    let reopened = h.json("POST", "/shared/read", json!({"text":file})).await;
+    assert_eq!(reopened["comparisons"].as_array().unwrap().len(), 2);
+    assert_eq!(reopened["comparisons"][0]["inserted_steps"], json!([]));
+    assert_eq!(reopened["comparisons"][0]["removed_steps"], json!([]));
+}

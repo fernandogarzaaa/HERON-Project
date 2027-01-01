@@ -128,112 +128,35 @@ struct LookEditor: View {
     let model: PhoneModel
     let agent: String
     let tryOn: (AgentLook) -> Void
-    let keep: (AgentLook) -> Void
-    @State private var look: AgentLook
-    @State private var tab = Part.body
-
-    init(model: PhoneModel, agent: String, tryOn: @escaping (AgentLook) -> Void, keep: @escaping (AgentLook) -> Void) {
-        (self.model, self.agent, self.tryOn, self.keep) = (model, agent, tryOn, keep)
-        _look = State(initialValue: model.look(of: agent))
-    }
-
-    enum Part: String, CaseIterable, Identifiable {
-        case body = "Who", color = "Colour", outfit = "Clothes", hat = "Hats", glasses = "Glasses", wear = "Wearing", face = "Face", mark = "Badge", build = "Shape"
-        var id: String { rawValue }
-
-        var path: WritableKeyPath<AgentLook, String> {
-            switch self {
-            case .body: \.body
-            case .color: \.color
-            case .outfit: \.outfit
-            case .hat: \.hat
-            case .glasses: \.glasses
-            case .wear: \.wear
-            case .face: \.face
-            case .mark: \.mark
-            case .build: \.build
-            }
-        }
-
-        var choices: [String] {
-            switch self {
-            case .body: AgentLook.bodies
-            // Four more than the named ones. None is close to gold or violet, which mean something in Heron.
-            case .color, .outfit: AgentLook.colors + ["#c8473b", "#f2e13c", "#8a5f43", "#f7f5f0"]
-            case .hat: AgentLook.hats
-            case .glasses: AgentLook.glassesKinds
-            case .wear: AgentLook.wears
-            case .face: AgentLook.faces
-            case .mark: AgentLook.marks
-            case .build: AgentLook.builds
-            }
-        }
-    }
-
-    private static let names = ["#c8473b": "Red", "#f2e13c": "Yellow", "#8a5f43": "Brown", "#f7f5f0": "White", "bowtie": "Bow tie", "blush": "Rosy cheeks", "s1": "Lightest skin", "s2": "Light skin", "s3": "Medium skin", "s4": "Dark skin", "s5": "Darkest skin"]
-    private static func name(_ choice: String) -> String { names[choice] ?? (choice.hasPrefix("#") ? "Your own colour" : choice.capitalized) }
-
-    private func pick(_ path: WritableKeyPath<AgentLook, String>, _ value: String) {
-        var next = look
-        next[keyPath: path] = value
-        wear(next)
-    }
-
-    private func wear(_ next: AgentLook) {
-        look = next
-        tryOn(next)
-    }
+    let didSave: () -> Void
+    @State private var visible = false
 
     var body: some View {
-        let done = model.finished.byAgent[agent] ?? 0, saved = model.look(of: agent)
-        VStack(alignment: .leading, spacing: 14) {
-            PanelHead(model.name(of: agent), done == 1 ? "1 job finished" : "\(done) jobs finished")
-            DescribeBox(hint: "Describe a new look", label: "Make this look") { words in
-                guard let made = await model.describe(words, agent: agent, from: look) else { return nil }
-                wear(made.look)
-                return made.note ?? ""
+        let selection = model.visitSelection
+        let name = model.name(of: agent)
+        let done = model.finished.byAgent[agent] ?? 0
+        let current = model.look(of: agent)
+        let options = Hats.choices(for: agent, jobs: done, saved: current.hat)
+        VStack(alignment: .leading, spacing: 12) {
+            PanelHead(name, done == 1 ? "1 job finished" : "\(done) jobs finished")
+            // Four more than the named ones. None is close to gold or violet, which mean something in Heron.
+            LookStudio(name: name, saved: current, hats: options, didSave: {
+                if visible, selection == model.visitSelection { didSave() }
+            }, preview: tryOn) { words, start in
+                guard selection == model.visitSelection,
+                      let reply = await model.describe(words, agent: agent, from: start),
+                      selection == model.visitSelection else { return nil }
+                return (reply.look, reply.note ?? "")
+            } save: { expected, next in
+                guard let next else { return .failed("Choose a look first.") }
+                return await model.saveCreator(next, agent: agent, expected: expected, selection: selection)
             }
-            PanelRow(spacing: 8) { ForEach(Part.allCases) { part in Chip(text: part.rawValue, isOn: tab == part) { tab = part } } }
-            choices(done)
-            SideBySide {
-                Button("Put back") { wear(saved) }.buttonStyle(WideButton(quiet: true)).disabled(look == saved)
-                Button("Keep it") { keep(look) }.buttonStyle(WideButton()).disabled(look == saved)
-            }
+            .id(selection)
         }
-    }
-
-    @ViewBuilder
-    private func choices(_ done: Int) -> some View {
-        switch tab {
-        case .color, .outfit:
-            let now = look[keyPath: tab.path], known = tab.choices
-            dots(tab.path, known.contains(now) ? known : known + [now]) { OfficeColor.named($0) }
-            if tab == .color, look.body == "person" { dots(\.skin, AgentLook.skins) { OfficeColor.skin($0) } }
-        case .hat:
-            PanelRow {
-                tile(\.hat, "none")
-                ForEach(Hats.of(agent)) { hat in
-                    let earned = done >= hat.jobs
-                    Tile(name: earned ? hat.name : "At \(hat.jobs) jobs", isOn: look.hat == hat.id, isOff: !earned) { pick(\.hat, hat.id) } picture: { AvatarStill(look: look.with(hat: hat.id), framing: .portrait, pixels: 240) }
-                }
-            }
-        default:
-            PanelRow { ForEach(tab.choices, id: \.self) { tile(tab.path, $0) } }.id(tab)
-            if tab == .body, look.body == "person" { PanelRow { ForEach(AgentLook.hairs, id: \.self) { tile(\.hair, $0) } } }
-        }
-    }
-
-    private func tile(_ path: WritableKeyPath<AgentLook, String>, _ value: String) -> some View {
-        var worn = look
-        worn[keyPath: path] = value
-        let whole = [.wear, .mark, .build].contains(tab)
-        return Tile(name: Self.name(value), isOn: look[keyPath: path] == value) { pick(path, value) } picture: { AvatarStill(look: worn, framing: whole ? .full : .portrait, pixels: 240) }
-    }
-
-    private func dots(_ path: WritableKeyPath<AgentLook, String>, _ all: [String], _ color: @escaping (String) -> OfficeColor) -> some View {
-        PanelRow(spacing: 6) {
-            ForEach(all, id: \.self) { one in ColorDot(color: Color(uiColor: color(one).platformColor), name: Self.name(one), isOn: look[keyPath: path] == one) { pick(path, one) } }
-        }
+        .id(agent)
+        .onAppear { visible = true }
+        .onDisappear { visible = false }
+        .task(id: selection) { await model.refreshCreator() }
     }
 }
 #endif

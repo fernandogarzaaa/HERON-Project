@@ -8,7 +8,7 @@ use super::{bad, ApiError, ApiResult, ServerState, S};
 use super::chat::Turn;
 use crate::agent::{Origin, Session};
 use crate::proactive::{evidence::Source, rules, Kind};
-use crate::store::Card;
+use crate::store::{Card, Store};
 use axum::extract::{Path, State};
 use axum::http::StatusCode;
 use axum::Json;
@@ -47,32 +47,30 @@ pub(super) fn outside_session(store: &crate::store::Store, title: &str) -> anyho
     Ok(session)
 }
 
-fn gone() -> ApiError {
-    ApiError(StatusCode::GONE, "That suggestion has expired.".into())
-}
-
-fn answered() -> ApiError {
-    ApiError(StatusCode::CONFLICT, "That suggestion was already answered.".into())
+fn prior_answer(store: &Store, id: i64, action: &str) -> ApiResult {
+    let current = || store.get_card(id).ok_or_else(|| ApiError::new(StatusCode::NOT_FOUND, "That suggestion no longer exists."));
+    let mut card = current()?;
+    if card.status == "new" && card.expires_at.is_some_and(|t| t <= crate::util::now_ts()) {
+        store.answer_card(id, "expired", None, None)?;
+        card = current()?;
+    }
+    match card.status.as_str() {
+        "approved" if action == "approve" => Ok(Json(json!({"status": "approved", "session_id": card.session_id, "run_id": Value::Null}))),
+        "expired" => Err(ApiError::new(StatusCode::GONE, "That suggestion has expired.")),
+        _ => Err(ApiError::new(StatusCode::CONFLICT, "That suggestion was already answered.")),
+    }
 }
 
 /// One card answered. Bodies are §11's: approve, accept, snooze, dismiss and never.
 pub(super) async fn answer(st: &Arc<ServerState>, card: Card, b: Value) -> ApiResult {
     let store = &st.app.store;
-    let now = crate::util::now_ts();
     let action = b.get("action").and_then(|a| a.as_str()).unwrap_or("");
-    if card.status == "new" && card.expires_at.is_some_and(|t| t <= now) {
-        store.answer_card(card.id, "expired", None, None)?;
-        return Err(gone());
+    let stale = || prior_answer(store, card.id, action);
+    if card.status != "new" || card.expires_at.is_some_and(|t| t <= crate::util::now_ts()) {
+        return stale();
     }
     match action {
         "approve" => {
-            // A second approve (a double click, another window) returns the conversation it started.
-            if card.status == "approved" {
-                return Ok(Json(json!({"status": "approved", "session_id": card.session_id, "run_id": Value::Null})));
-            }
-            if card.status != "new" {
-                return Err(if card.status == "expired" { gone() } else { answered() });
-            }
             if Kind::parse(&card.kind).is_none() || card.class != "run" {
                 return Err(bad("This kind of suggestion can't be approved here."));
             }
@@ -83,8 +81,9 @@ pub(super) async fn answer(st: &Arc<ServerState>, card: Card, b: Value) -> ApiRe
             // conversation when the session is already being continued.
             if card.kind == Kind::ContinueSession.as_str() {
                 let key = crate::proactive::session::key_of(&card).ok_or_else(|| bad("This suggestion names no session."))?;
-                let c = super::inherit::continue_unfinished(st, key).await?;
-                store.answer_card(card.id, "approved", None, Some(&c.session_id))?;
+                let super::inherit::Continuation::Ready(c) = super::inherit::continue_unfinished(st, key, card.id).await? else {
+                    return stale();
+                };
                 return Ok(Json(json!({"status": "approved", "session_id": c.session_id, "run_id": c.run_id})));
             }
             // The owner may edit the brief. Their typing does not launder the evidence it points at,
@@ -117,10 +116,7 @@ pub(super) async fn answer(st: &Arc<ServerState>, card: Card, b: Value) -> ApiRe
             // Two requests can both have read the card as open. The one that marks it starts the work.
             if !store.claim_card(card.id, &sid)? {
                 store.delete_session(&sid)?;
-                return match store.get_card(card.id) {
-                    Some(c) if c.status == "approved" => Ok(Json(json!({"status": "approved", "session_id": c.session_id, "run_id": Value::Null}))),
-                    _ => Err(answered()),
-                };
+                return stale();
             }
             if let Some(id) = crate::followups::card_for(&card) {
                 // Removed meanwhile: the owner's yes still counts for the card they read.
@@ -131,11 +127,15 @@ pub(super) async fn answer(st: &Arc<ServerState>, card: Card, b: Value) -> ApiRe
         }
         // Status only: never a prompt, and nothing starts.
         "accept" => {
-            store.answer_card(card.id, "accepted", None, None)?;
+            if !store.answer_card(card.id, "accepted", None, None)? {
+                return stale();
+            }
             Ok(Json(json!({"status": "accepted", "session_id": card.session_id})))
         }
         "snooze" => {
-            store.answer_card(card.id, "snoozed", None, None)?;
+            if !store.answer_card(card.id, "snoozed", None, None)? {
+                return stale();
+            }
             Ok(Json(json!({"status": "snoozed"})))
         }
         "dismiss" => {
@@ -145,11 +145,15 @@ pub(super) async fn answer(st: &Arc<ServerState>, card: Card, b: Value) -> ApiRe
                 Some("done") => "done",
                 Some(_) => return Err(bad("Unknown reason.")),
             };
-            store.answer_card(card.id, "dismissed", Some(reason), None)?;
+            if !store.answer_card(card.id, "dismissed", Some(reason), None)? {
+                return stale();
+            }
             // "Tell Heron why": the owner's own words, typed in the app.
             if let Some(note) = b.get("note").and_then(|n| n.as_str()).map(str::trim).filter(|n| !n.is_empty()) {
                 let note: String = note.chars().filter(|c| !c.is_control()).take(MAX_NOTE_CHARS).collect();
-                let _ = st.app.memory.save(&format!("About Heron's suggestions: {note}"), "preference", "", 0.6, "user").await;
+                st.app.memory.save(&format!("About suggestions: {note}"), "preference", "", 0.6, "user").await.map_err(|_| {
+                    ApiError::new(StatusCode::INTERNAL_SERVER_ERROR, "The suggestion was dismissed, but saving your preference failed. Check Memory before saving it separately.")
+                })?;
             }
             Ok(Json(json!({"status": "dismissed"})))
         }
@@ -171,8 +175,11 @@ pub(super) async fn answer(st: &Arc<ServerState>, card: Card, b: Value) -> ApiRe
                 }
                 _ => return Err(bad("Unknown scope.")),
             };
-            let rule_id = store.add_suggestion_rule(&rule_kind, &source, &key, &label, "card")?;
-            store.answer_card(card.id, "dismissed", Some("never"), None)?;
+            let Some(rule_id) = store.dismiss_card_with_rule(card.id, &rule_kind, &source, &key, &label).map_err(|_| {
+                ApiError::new(StatusCode::INTERNAL_SERVER_ERROR, "The rule could not be saved. Refresh your suggestions and try again.")
+            })? else {
+                return stale();
+            };
             rule_out_open_cards(st)?;
             Ok(Json(json!({"status": "dismissed", "rule_id": rule_id})))
         }

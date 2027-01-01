@@ -80,6 +80,14 @@ public enum PBRFinish: String, Codable, Equatable, Sendable, CaseIterable {
         }
     }
 
+    /// Feathers stay tactile. Satin and matte never drop below this, so plumage does not read as plastic.
+    public var plumageRoughness: Float {
+        switch self {
+        case .matte, .satin: max(roughness, 0.62)
+        case .wood, .ceramic, .anodized, .glass: roughness
+        }
+    }
+
     public var opacity: Float { self == .glass ? 0.28 : 1 }
 
     /// Figure glass stays readable; room glass keeps the thinner `opacity`.

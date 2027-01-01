@@ -240,7 +240,7 @@ fn run_script(code: &str, tools: &[String], limits: &Limits, tx: tokio::sync::mp
                     *denied.borrow_mut() = Some(text.clone());
                     Err(terminate(format!("denied: {text}")))
                 }
-                Settled::Failed => Err(format!("{name} failed: {}", unwrap_untrusted(text.strip_prefix("Error: ").unwrap_or(&text))).into()),
+                Settled::Failed | Settled::EndedInError => Err(format!("{name} failed: {}", unwrap_untrusted(text.strip_prefix("Error: ").unwrap_or(&text))).into()),
                 Settled::Ran => Ok(unwrap_untrusted(&text).to_string()),
             }
         })
@@ -873,6 +873,15 @@ mod tests {
         let log = r.agent.call_tool(&ctx, "read_log", &json!({})).await;
         assert_eq!(log, Ok("Error: this line is the file's own text".to_string()));
         assert!(matches!(r.agent.call_tool(&ctx, "read_broken", &json!({})).await, Err(crate::workflow::ToolError::Failed(m)) if m.contains("it broke")));
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_program_can_catch_a_command_that_failed() {
+        let r = rig(vec![], Mode::Yolo, Arc::new(AllowAll), true);
+        let (text, settled) = typed(&r, RUN_PROGRAM, json!({"code": "try { shell(#{command: \"echo half; exit 3\"}); print(\"went on\"); } catch(e) { print(\"caught \" + e); }"})).await;
+        assert!(text.contains("caught") && text.contains("half") && text.contains("[exit code 3]") && !text.contains("went on"), "{text}");
+        assert_eq!(settled, Settled::Ran);
     }
 
     #[tokio::test]

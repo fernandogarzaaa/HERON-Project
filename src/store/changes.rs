@@ -215,7 +215,7 @@ impl Store {
                 }
                 tx.execute(&format!("DELETE FROM {} WHERE id=?", table.name()), [id])?;
                 if table == RowTable::Tasks {
-                    Self::mark_task(&tx, id, false)?;
+                    Self::forget_task_metadata(&tx, id)?;
                 }
             }
         }
@@ -260,12 +260,11 @@ impl Store {
         for old in replaced {
             tx.execute("UPDATE memories SET invalid_at=NULL, superseded_by=NULL WHERE id=? AND superseded_by=?", params![old, id])?;
         }
+        Self::forget_proposal_members(&tx, &[id])?;
         tx.execute("DELETE FROM memories WHERE id=?", [id])?;
-        tx.execute("DELETE FROM kv WHERE k='corrects:' || ?", [id])?;
         tx.commit()?;
-        let mut touched = replaced.to_vec();
-        touched.push(id);
-        self.note_memory_ids(&db, &touched);
+        self.clear_embed_cache();
+        self.hash_cache.lock().unwrap_or_else(|e| e.into_inner()).clear();
         Ok(PutBack::Done)
     }
 }

@@ -97,14 +97,21 @@ pub(super) async fn get_oauth_status(State(st): super::S) -> super::ApiResult {
     let cfg = st.app.cfg();
     let mut providers = vec![];
     for p in crate::oauth::Provider::ALL {
-        let accounts = crate::oauth::accounts(&cfg, p).map_err(vault_aware)?;
+        let accounts = crate::oauth::source_accounts(&st.app, p).map_err(vault_aware)?;
         let client_configured = crate::oauth::bundled_client_id(&cfg, p).is_some() || crate::oauth::stored_client_id(&cfg, p).map_err(vault_aware)?.is_some();
+        let summaries: Vec<_> = accounts.iter().map(|entry| {
+            let mut summary = json!(entry);
+            if let Some((_, progress)) = crate::oauth::mail_sync::progress(&st.app.store, &entry.account) {
+                summary["mail_progress"] = json!(progress);
+            }
+            summary
+        }).collect();
         providers.push(json!({
             "provider": p.name(), "client_configured": client_configured, "read_only": true,
             "connected": accounts.iter().any(|a| a.connected),
             "max_accounts": crate::oauth::MAX_ACCOUNTS_PER_PROVIDER,
             "upgrade_pending": crate::oauth::upgrade_pending(&cfg, p).map_err(vault_aware)?,
-            "accounts": accounts,
+            "accounts": summaries,
         }));
     }
     Ok(Json(json!({"providers": providers})))
@@ -218,6 +225,17 @@ pub(super) async fn oauth_callback(State(st): super::S, Path(provider): Path<Str
     let Some((attempt, pending)) = taken else {
         return (StatusCode::BAD_REQUEST, Html("OAuth sign-in expired or was already used. Start again in HERON.")).into_response();
     };
+    /// The browser can drop this request while the code is being exchanged. The sign-in then ends too.
+    struct Redeeming<'a>(&'a super::ServerState, &'a str);
+    impl Drop for Redeeming<'_> {
+        fn drop(&mut self) {
+            update_sign_in(self.0, self.1, |s| if matches!(s.phase, SignInPhase::Waiting { .. }) {
+                s.fail(crate::oauth::GENERIC_FAILURE.into());
+            });
+        }
+    }
+    let done = attempt.clone();
+    let _redeeming = Redeeming(&st, &done);
     let failed = |message: String| {
         update_sign_in(&st, &attempt, |s| s.fail(message.clone()));
         callback_page(StatusCode::BAD_REQUEST, "Sign-in not completed", &message)
@@ -233,6 +251,7 @@ pub(super) async fn oauth_callback(State(st): super::S, Path(provider): Path<Str
     };
     match crate::oauth::finish_with(&st.app.cfg(), &st.oauth_http, pending, code).await {
         Ok(result) => {
+            st.app.search_access.revoke(&result.account);
             let renewed = result.outcome == crate::oauth::Admission::Renewed;
             update_sign_in(&st, &attempt, |s| s.finish(SignInDone {
                 status: if renewed { "renewed" } else { "added" }, account_id: Some(result.account.id.clone()), label: result.label.clone(),
@@ -246,7 +265,10 @@ pub(super) async fn oauth_callback(State(st): super::S, Path(provider): Path<Str
                 update_sign_in(&st2, &attempt, |s| {
                     if let SignInPhase::Done(done) = &mut s.phase {
                         match outcome {
-                            Ok(_) => done.first_sync = Some("done"),
+                            Ok(_) => {
+                                let pending = crate::oauth::mail_sync::progress(&st2.app.store, &account).is_some_and(|(current, _)| !current);
+                                done.first_sync = Some(if pending { "pending" } else { "done" });
+                            }
                             Err(e) => {
                                 done.first_sync = Some("failed");
                                 done.first_sync_message = Some(e.to_string());
@@ -263,9 +285,23 @@ pub(super) async fn oauth_callback(State(st): super::S, Path(provider): Path<Str
 
 /// Kept for the Slint app: sync every connected account of the provider in turn. If any fails, the
 /// first error is returned after every account was tried; the ones that succeeded keep their data.
+async fn sync_account(
+    State(st): super::S,
+    Path((provider, id)): Path<(String, String)>,
+    peer: Option<axum::Extension<ConnectInfo<std::net::SocketAddr>>>,
+    headers: HeaderMap,
+) -> super::ApiResult {
+    super::auth::owner_at_the_computer(&st, peer.map(|p| p.0), &headers)?;
+    let provider = crate::oauth::Provider::parse(&provider)?;
+    let account = listed_account(&st.app.cfg(), provider, &id)?;
+    let (emails, events) = crate::oauth::sync_with(&st.app, &st.oauth_http, &account).await.map_err(vault_aware)?;
+    let (current, progress) = crate::oauth::mail_sync::progress(&st.app.store, &account).ok_or_else(unknown_account)?;
+    Ok(Json(json!({"mail_current":current, "mail_progress":progress, "emails":current.then_some(emails), "events":events})))
+}
+
 pub(super) async fn sync_oauth(State(st): super::S, Path(provider): Path<String>) -> super::ApiResult {
     let provider = crate::oauth::Provider::parse(&provider)?;
-    let accounts = crate::oauth::connected_accounts(&st.app.cfg(), provider).map_err(vault_aware)?;
+    let accounts = crate::oauth::connected_sources(&st.app, provider).map_err(vault_aware)?;
     let (mut emails, mut events, mut first_error) = (0, 0, None);
     for account in &accounts {
         match crate::oauth::sync_with(&st.app, &st.oauth_http, account).await {
@@ -280,6 +316,11 @@ pub(super) async fn sync_oauth(State(st): super::S, Path(provider): Path<String>
     }
     if let Some(e) = first_error {
         return Err(vault_aware(e));
+    }
+    let waiting: Vec<_> = accounts.iter().filter_map(|a| crate::oauth::mail_sync::progress(&st.app.store, a))
+        .filter_map(|(current, text)| (!current).then_some(text)).collect();
+    if !waiting.is_empty() {
+        return Ok(Json(json!({"provider":provider.name(), "emails":null, "events":events, "mail_current":false, "mail_progress":waiting})));
     }
     Ok(Json(json!({"provider": provider.name(), "emails": emails, "events": events})))
 }
@@ -329,13 +370,29 @@ pub(super) async fn disconnect_oauth(State(st): super::S, Path(provider): Path<S
 // ---------- onboarding & context sources ----------
 
 pub(super) async fn get_sources(State(st): super::S) -> super::ApiResult {
+    let mut documents = super::files::source_summary(&st.app).await;
     let cfg = st.app.cfg();
     let store = &st.app.store;
     let learned = |source: &str| store.memories_by_source(source, 500).map(|m| m.len()).unwrap_or(0);
+    if documents["connected"] == true {
+        documents["learned"] = json!(learned("documents"));
+    }
     let hosts: Vec<String> = crate::sources::calendar_links(&cfg).iter().filter_map(|l| url::Url::parse(&crate::sources::normalize_calendar_url(l)).ok()).filter_map(|u| u.host_str().map(String::from)).collect();
     // Any account connected; counts add up every account's sources by family.
-    let google = !crate::oauth::connected_accounts(&cfg, crate::oauth::Provider::Google).map_err(vault_aware)?.is_empty();
-    let microsoft = !crate::oauth::connected_accounts(&cfg, crate::oauth::Provider::Microsoft).map_err(vault_aware)?.is_empty();
+    let google_accounts = crate::oauth::source_accounts(&st.app, crate::oauth::Provider::Google).map_err(vault_aware)?;
+    let microsoft_accounts = crate::oauth::source_accounts(&st.app, crate::oauth::Provider::Microsoft).map_err(vault_aware)?;
+    let listed = !google_accounts.is_empty() || !microsoft_accounts.is_empty();
+    let google = google_accounts.iter().any(|account| account.connected);
+    let microsoft = microsoft_accounts.iter().any(|account| account.connected);
+    let local_status = |name: &str| st.app.search_access.with_local_revision(name, |revision| {
+        let connected = store.kv_get(name).as_deref() == Some("1");
+        json!({
+            "connected": connected,
+            "indexed": store.knowledge_count(name),
+            "learned": learned(name),
+            "refresh_revision": connected.then(|| revision.to_string()),
+        })
+    });
     let family = |bases: &[&str]| bases.iter().map(|b| store.knowledge_count_family(b)).sum::<i64>();
     let oauth_email_count = family(&["google_email", "microsoft_email"]);
     let oauth_calendar_count = family(&["google_calendar", "microsoft_calendar"]);
@@ -346,19 +403,37 @@ pub(super) async fn get_sources(State(st): super::S) -> super::ApiResult {
         "model": cfg.llm.model,
         "about": {"saved": learned("onboarding"), "indexed": store.knowledge_count("about"), "learned": learned("about")},
         "computer": {"connected": store.knowledge_count("computer") > 0, "indexed": store.knowledge_count("computer"), "learned": learned("computer")},
-        "documents": {"connected": !cfg.sources.folders.is_empty(), "folders": cfg.sources.folders, "indexed": store.knowledge_count("documents"), "learned": learned("documents")},
+        "documents": documents,
         "calendar": {"connected": !hosts.is_empty() || google || microsoft, "hosts": hosts, "indexed": store.knowledge_count("calendar") + oauth_calendar_count, "learned": learned("calendar"),
             // The link-based calendar on its own: Google/Microsoft accounts are separate sources with their own state.
             "ics_connected": !hosts.is_empty(), "ics_indexed": store.knowledge_count("calendar")},
-        "calendar_local": {"connected": store.kv_get("calendar_local").is_some(), "indexed": store.knowledge_count("calendar_local"), "learned": learned("calendar_local")},
+        "calendar_local": local_status("calendar_local"),
         "email": {"connected": cfg.sources.email.is_some() || google || microsoft, "address": cfg.sources.email.as_ref().map(|e| e.username.clone()), "indexed": store.knowledge_count("email") + oauth_email_count, "learned": learned("email"),
             // The password-based mailbox (iCloud, or any IMAP server) on its own, independent of the Google/Microsoft accounts.
             "imap_connected": cfg.sources.email.is_some(), "imap_host": cfg.sources.email.as_ref().map(|e| e.host.clone()), "imap_indexed": store.knowledge_count("email")},
-        "mail_local": {"connected": store.kv_get("mail_local").is_some(), "indexed": store.knowledge_count("mail_local"), "learned": learned("mail_local")},
+        "mail_local": local_status("mail_local"),
         "oauth": {"google": google, "microsoft": microsoft},
+        "oauth_accounts_listed": listed,
         // Sources the last background refresh could not reach, with the time of the first failure.
         "problems": crate::sources_health::as_json(store),
     })))
+}
+
+fn write_local_snapshot(app: &crate::app::App, source: &str, body: &Value, save: impl FnOnce() -> anyhow::Result<usize>) -> super::ApiResult {
+    app.search_access.with_local_revision(source, |current| {
+        let expected = body.get("refresh_revision");
+        if let Some(revision) = expected {
+            let local = current.to_string();
+            if revision.as_str() != Some(local.as_str()) || app.store.kv_read(source)?.as_deref() != Some("1") {
+                return Err(super::ApiError(StatusCode::CONFLICT, "This connection changed. Check its status before refreshing.".into()));
+            }
+        }
+        let indexed = save()?;
+        if expected.is_none() {
+            *current = uuid::Uuid::new_v4();
+        }
+        Ok(Json(json!({"indexed": indexed})))
+    })
 }
 
 pub(super) async fn connect_source(State(st): super::S, Path(name): Path<String>, Json(b): Json<Value>) -> super::ApiResult {
@@ -382,25 +457,17 @@ pub(super) async fn connect_source(State(st): super::S, Path(name): Path<String>
         }
         "calendar" => {
             let link = text("url").ok_or_else(|| super::bad("Paste your calendar's private ICS link."))?;
-            let before = cfg.secret("calendar_links").unwrap_or_default();
-            let mut links: Vec<&str> = before.lines().filter(|l| !l.trim().is_empty()).collect();
-            if !links.contains(&link) {
-                links.push(link);
-            }
-            cfg.store_secret("calendar_links", &links.join("\n"))?;
-            match crate::sources::sync_calendar(app).await {
-                Ok(n) => json!({"indexed": n}),
-                Err(e) => {
-                    cfg.store_secret("calendar_links", &before)?; // do not keep a link that does not work
-                    return Err(e.into());
-                }
-            }
+                    // do not keep a link that does not work
+            json!({"indexed": crate::sources::add_calendar(app, link).await?})
         }
         "email" => {
             let host = text("host").ok_or_else(|| super::bad("Enter your mail server, for example imap.gmail.com."))?;
             let username = text("username").ok_or_else(|| super::bad("Enter your email address."))?;
             let password = text("password").ok_or_else(|| super::bad("Enter the app password for this account."))?;
-            let port = b.get("port").and_then(|p| p.as_u64()).unwrap_or(993) as u16;
+            let port = match b.get("port").filter(|p| !p.is_null()) {
+                None => 993,
+                Some(port) => port.as_u64().and_then(|p| u16::try_from(p).ok()).filter(|p| *p > 0).ok_or_else(|| super::bad("The mail port is a number from 1 to 65535, such as 993."))?,
+            };
             let tls = b.get("tls").and_then(|t| t.as_bool()).unwrap_or(true);
             // Prove the sign-in works before saving anything.
             crate::mail::fetch_recent(host, port, tls, username, password, 1).await?;
@@ -408,19 +475,20 @@ pub(super) async fn connect_source(State(st): super::S, Path(name): Path<String>
             let authserv_id = text("authserv_id").unwrap_or_default().to_string();
             let email = crate::config::EmailConfig { host: host.to_string(), port, username: username.to_string(), tls, authserv_id };
             app.update_config(ConfigChange::edit(|c| c.sources.email = Some(email)))?;
+            app.search_access.reset("email");
             json!({"indexed": crate::sources::sync_email(app).await?})
         }
         // Events the Mac app read with EventKit. Outside content, like every calendar source.
         "calendar_local" => {
             let events: Vec<crate::sources::LocalEvent> = serde_json::from_value(b.get("events").cloned().unwrap_or(Value::Null))
                 .map_err(|_| super::bad("The calendar events were not in the expected format."))?;
-            json!({"indexed": crate::sources::sync_calendar_local(app, events)?})
+            return write_local_snapshot(app, &name, &b, || crate::sources::sync_calendar_local(app, events));
         }
         // Messages the Mac app read from the Mail app over Apple Events. Outside content, like every email source.
         "mail_local" => {
             let mail: Vec<crate::sources::LocalMail> = serde_json::from_value(b.get("messages").cloned().unwrap_or(Value::Null))
                 .map_err(|_| super::bad("The messages were not in the expected format."))?;
-            json!({"indexed": crate::sources::sync_mail_local(app, mail)?})
+            return write_local_snapshot(app, &name, &b, || crate::sources::sync_mail_local(app, mail));
         }
         _ => return Err(super::ApiError(StatusCode::NOT_FOUND, "Unknown source.".into())),
     };
@@ -455,7 +523,7 @@ pub(super) async fn disconnect_source(State(st): super::S, Path(name): Path<Stri
     if name == "email" || name == "calendar" {
         for provider in crate::oauth::Provider::ALL {
             if crate::oauth::any_listed(&cfg, provider).map_err(vault_aware)? {
-                return Err(super::bad("An OAuth account is still connected. Disconnect Google or Microsoft under Settings > Google and Microsoft accounts first."));
+                return Err(super::bad("An account is still listed, even if signed out. Disconnect Google or Microsoft in Settings > Connections first."));
             }
         }
     }
@@ -463,8 +531,13 @@ pub(super) async fn disconnect_source(State(st): super::S, Path(name): Path<Stri
     // what they hold ("email" and "calendar" rows), never a Google or Microsoft account, which has
     // its own Disconnect and its own sources (google_email:<id>, microsoft_calendar:<id>, ...).
     match name.as_str() {
-        "email" => cfg.store_secret("email_password", "")?,
-        "calendar" => cfg.store_secret("calendar_links", "")?,
+        "email" => {
+            cfg.store_secret("email_password", "")?;
+            st.app.search_access.reset(&name);
+        }
+        "calendar" => {
+            st.app.search_access.calendar.replace(None, |_| cfg.store_secret("calendar_links", ""))?;
+        }
         _ => {}
     }
     st.app.update_config(ConfigChange::edit(|c| match name.as_str() {
@@ -473,18 +546,28 @@ pub(super) async fn disconnect_source(State(st): super::S, Path(name): Path<Stri
         "documents" => c.sources.folders.clear(),
         _ => {}
     }))?;
+    let clear = || {
+        crate::followups::forget_origin(&st.app.store, &name)?;
+        crate::money::forget_origin(&st.app.store, &name)?;
+        st.app.store.clear_knowledge(&name)
+    };
+    let finish = |items| -> super::ApiResult {
+        let memories = st.app.store.delete_memories_by_source(&name)?;
+        Ok(Json(json!({"removed_items": items, "removed_memories": memories})))
+    };
     if name == "calendar_local" || name == "mail_local" {
-        st.app.store.kv_delete(&name)?;
+        return st.app.search_access.with_local_revision(&name, |current| {
+            st.app.store.kv_delete(&name)?;
+            *current = uuid::Uuid::new_v4();
+            finish(clear()?)
+        });
     }
-    crate::followups::forget_origin(&st.app.store, &name)?;
-    crate::money::forget_origin(&st.app.store, &name)?;
-    let items = st.app.store.clear_knowledge(&name)?;
+    let items = clear()?;
     if name == crate::my_files::SOURCE {
         // With no folders left, this empties the index and what conversations quoted from it.
         super::files::read_folders(&st.app).await??;
     }
-    let memories = st.app.store.delete_memories_by_source(&name)?;
-    Ok(Json(json!({"removed_items": items, "removed_memories": memories})))
+    finish(items)
 }
 
 pub(super) async fn set_onboarded(State(st): super::S) -> super::ApiResult {
@@ -500,6 +583,7 @@ pub(super) fn routes() -> Router<Arc<super::ServerState>> {
         .route("/oauth/{provider}/start", post(start_oauth))
         .route("/oauth/{provider}/sync", post(sync_oauth))
         .route("/oauth/{provider}/accounts/{id}", delete(disconnect_account))
+        .route("/oauth/{provider}/accounts/{id}/sync", post(sync_account))
         .route("/oauth/{provider}", delete(disconnect_oauth))
         .route("/sources/{name}", post(connect_source).delete(disconnect_source))
         .route("/sources/{name}/learn", post(learn_source))

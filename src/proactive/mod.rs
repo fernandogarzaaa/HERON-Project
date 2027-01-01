@@ -27,3 +27,24 @@ pub mod session;
 
 pub use catalog::Kind;
 pub use evidence::Evidence;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Scope {
+    Off,
+    LegacyWork,
+    Cards,
+}
+
+impl Scope {
+    pub(crate) fn of(agent: &crate::config::AgentConfig) -> Self {
+        if !matches!(agent.proactive.as_str(), "suggest" | "prepare" | "takeover") {
+            Self::Off
+        } else if agent.proactive_sources.is_empty() {
+            Self::LegacyWork
+        } else if agent.proactive_sources.iter().any(|s| evidence::Source::SETTINGS.contains(&s.as_str())) {
+            Self::Cards
+        } else {
+            Self::Off
+        }
+    }
+}

@@ -3,14 +3,18 @@
 //! See docs/designs/heron-proactive-onboarding.md.
 
 use super::App;
+use crate::config::Config;
 use crate::llm::Llm;
-use crate::proactive::{code, evidence, offer, parse, session};
+use crate::proactive::{catalog::Kind, code, evidence, offer, parse, session, Scope};
 use anyhow::Result;
 
 /// kv keys this pass owns.
 const LAST: &str = "proactive_cards_last";
 const CURSOR: &str = "proactive_cards_cursor";
+/// The newest knowledge id at the first pass over mail.
+const BACKLOG: &str = "proactive_cards_backlog";
 const RECORD: &str = "proactive_cards_last_pass";
+const SESSION_RECORD: &str = "proactive_sessions_last_pass";
 /// The newest card the owner was told about.
 const ANNOUNCED: &str = "proactive_cards_announced";
 /// "<cursor>:<count>": consecutive model failures on the mail after that cursor value.
@@ -18,48 +22,118 @@ const FAILS: &str = "proactive_cards_failures";
 /// After this many failures in a row at one cursor value, the mail is skipped.
 const MAX_FAILS: u32 = 3;
 
+/// Retained activity cards stay local until the owner forgets them.
+fn from_observation(card: &crate::store::Card) -> bool {
+    matches!(Kind::parse(&card.kind), Some(Kind::HelpWith | Kind::AutomateRoutine))
+}
+
+#[derive(serde::Serialize, serde::Deserialize)]
+pub(crate) struct SuggestionPass {
+    settings_revision: String,
+    ts: i64,
+    status: String,
+    items: Option<usize>,
+    cards: usize,
+}
+
+fn wants_sessions(cfg: &Config) -> bool {
+    cfg.agent.proactive_sources.iter().any(|s| s == evidence::Source::Session.as_str())
+}
+
+fn wants_model(cfg: &Config) -> bool {
+    cfg.agent.proactive_sources.iter().any(|s| {
+        s != evidence::Source::Session.as_str() && evidence::Source::SETTINGS.contains(&s.as_str())
+    })
+}
+
 impl App {
+    pub(crate) fn awareness_revision(cfg: &Config) -> String {
+        let a = &cfg.agent;
+        let choices = serde_json::json!([a.ambient_context, a.reflect, a.proactive, a.proactive_sources, cfg.inherit]);
+        crate::util::sha256_hex(choices.to_string().as_bytes())
+    }
+
+    pub(crate) fn suggestion_passes(&self, cfg: &Config) -> (Option<SuggestionPass>, Option<SuggestionPass>) {
+        if Scope::of(&cfg.agent) != Scope::Cards {
+            return (None, None);
+        }
+        let revision = Self::awareness_revision(cfg);
+        let read = |key| {
+            let pass: SuggestionPass = serde_json::from_str(&self.store.kv_get(key)?).ok()?;
+            (pass.ts > 0 && pass.settings_revision == revision).then_some(pass)
+        };
+        let model = if wants_model(cfg) { read(RECORD) } else { None };
+        let local = if cfg.inherit.enabled && wants_sessions(cfg) { read(SESSION_RECORD) } else { None };
+        (model, local)
+    }
+
     /// Whether suggestion cards are on: a proactivity level other than off, and at least one card source.
     pub fn cards_enabled(&self) -> bool {
-        let cfg = self.cfg();
-        matches!(cfg.agent.proactive.as_str(), "suggest" | "prepare" | "takeover") && cfg.agent.proactive_sources.iter().any(|s| evidence::Source::SETTINGS.contains(&s.as_str()))
+        Scope::of(&self.cfg().agent) == Scope::Cards
+    }
+
+    fn same_card_sources(&self, cfg: &Config) -> bool {
+        let current = self.cfg();
+        Scope::of(&current.agent) == Scope::Cards
+            && cfg.agent.proactive == current.agent.proactive
+            && cfg.agent.proactive_sources == current.agent.proactive_sources
+            && (!wants_sessions(cfg) || cfg.inherit == current.inherit)
+            && !self.paused()
     }
 
     /// One pass of the card proposer. Returns the ids of new cards. Cards are only ever offered:
     /// at every level, `prepare` and `takeover` included, nothing here starts work.
     pub async fn card_tick(&self) -> Result<Vec<i64>> {
         // First, and whatever the model's state: this makes no model call.
-        let session = self.session_card().await.unwrap_or_else(|e| {
-            eprintln!("heron: unfinished sessions could not be looked at: {e:#}");
+        let cfg = self.cfg();
+        let session = self.session_card(cfg.clone()).await.unwrap_or_else(|_| {
+            if self.same_card_sources(&cfg) && cfg.inherit.enabled {
+                self.record_pass(SESSION_RECORD, &cfg, crate::util::now_ts(), "session_error", None, 0);
+            }
+            eprintln!("heron: could not check unfinished AI sessions");
             None
         });
         let mut ids = self.proposer_pass().await?;
-        if let Some(id) = session {
-            self.record_card_pass(crate::util::now_ts(), "suggestions_created", 1, 1 + ids.len());
-            ids.push(id);
-        }
+        ids.extend(session);
         Ok(ids)
     }
 
     /// Offer one session another AI tool left unfinished, and take down such cards that are out of date.
-    async fn session_card(&self) -> Result<Option<i64>> {
-        let cfg = self.cfg();
-        if self.paused() || !self.cards_enabled() || !cfg.agent.proactive_sources.iter().any(|s| s == evidence::Source::Session.as_str()) {
+    async fn session_card(&self, cfg: std::sync::Arc<Config>) -> Result<Option<i64>> {
+        if !wants_sessions(&cfg) || !self.same_card_sources(&cfg) {
+            return Ok(None);
+        }
+        if !cfg.inherit.enabled {
+            session::retire(&self.store, &[])?;
             return Ok(None);
         }
         let read = cfg.clone();
         let found = tokio::task::spawn_blocking(move || crate::inherit::unfinished(&read)).await??;
-        session::retire(&self.store, &found)?;
-        let now = crate::util::now_ts();
-        if crate::risk_notice::blocks(&self.store) || offer::room(&self.store, &cfg, now)? == 0 {
+        if !self.same_card_sources(&cfg) {
             return Ok(None);
         }
-        session::next(&self.store, &cfg, &found, now)?.map(|card| self.store.add_card(&card)).transpose()
+        session::retire(&self.store, &found)?;
+        let now = crate::util::now_ts();
+        let (status, id) = if crate::risk_notice::blocks(&self.store) {
+            ("risk_notice_not_accepted", None)
+        } else if offer::room(&self.store, &cfg, now)? == 0 {
+            ("capped", None)
+        } else if let Some(card) = session::next(&self.store, &cfg, &found, now)? {
+            ("suggestions_created", Some(self.store.add_card(&card)?))
+        } else {
+            ("scanned_no_proposals", None)
+        };
+        self.record_pass(SESSION_RECORD, &cfg, now, status, Some(found.len()), usize::from(id.is_some()));
+        Ok(id)
     }
 
     async fn proposer_pass(&self) -> Result<Vec<i64>> {
         let cfg = self.cfg();
+        if Scope::of(&cfg.agent) == Scope::Cards && !wants_model(&cfg) {
+            return Ok(vec![]);
+        }
         let now = crate::util::now_ts();
+        let record = |status: &str, items, cards| self.record_pass(RECORD, &cfg, now, status, Some(items), cards);
         let last: i64 = self.store.kv_get(LAST).and_then(|v| v.parse().ok()).unwrap_or(0);
         let reason = if self.paused() {
             Some("paused")
@@ -79,17 +153,21 @@ impl App {
             None
         };
         if let Some(reason) = reason {
-            self.record_card_pass(now, reason, 0, 0);
+            record(reason, 0, 0);
             return Ok(vec![]);
         }
         let room = offer::room(&self.store, &cfg, now)?;
         if room == 0 {
-            self.record_card_pass(now, "capped", 0, 0);
+            record("capped", 0, 0);
             return Ok(vec![]);
         }
         let ruleset = self.store.suggestion_rules()?;
         let cursor: i64 = self.store.kv_get(CURSOR).and_then(|v| v.parse().ok()).unwrap_or(0);
-        let (mut items, mail_cursor) = evidence::gather(&self.store, &cfg.agent.proactive_sources, cursor, now, &ruleset);
+        if cursor == 0 {
+            self.store.kv_set(BACKLOG, &self.store.max_knowledge_id_all().to_string())?;
+        }
+        let backlog: i64 = self.store.kv_get(BACKLOG).and_then(|v| v.parse().ok()).unwrap_or(0);
+        let (mut items, mail_cursor) = evidence::gather_with_backlog(&self.store, &cfg.agent.proactive_sources, cursor, backlog, now, &ruleset);
         // Only a finished pass has read this mail: after a model error it is offered again.
         let advance = || -> Result<()> {
             if let Some(id) = mail_cursor {
@@ -98,7 +176,8 @@ impl App {
             Ok(())
         };
         // A meeting in the window is evidence on every pass until it starts; the card key stops repeats.
-        let recent = self.store.cards_since(now - parse::REPEAT_WINDOW_SECS)?;
+        let mut recent = self.store.cards_since(now - parse::REPEAT_WINDOW_SECS)?;
+        recent.retain(|c| !from_observation(c));
         let unfinished = if cfg.agent.proactive_sources.iter().any(|s| s == evidence::Source::Code.as_str()) {
             let ws = self.workspace.clone();
             let copies = crate::project_copy::all(&self.store)?.into_iter().map(|c| c.branch).collect();
@@ -106,43 +185,60 @@ impl App {
         } else {
             vec![]
         };
-        let observed = {
-            let (store, home, sources) = (self.store.clone(), cfg.home.clone(), cfg.agent.proactive_sources.clone());
-            tokio::task::spawn_blocking(move || crate::observe::evidence(&store, &home, &sources, now)).await.unwrap_or_default()
-        };
-        let (local, shown) = evidence::gather_local(&self.store, &cfg.agent.proactive_sources, &unfinished, observed, &recent, now, &ruleset);
+        if !self.same_card_sources(&cfg) {
+            return Ok(vec![]);
+        }
+        let (local, shown) = evidence::gather_local(&self.store, &cfg.agent.proactive_sources, &unfinished, &recent, now, &ruleset);
         let fresh = !local.is_empty() || items.iter().any(|e| e.source == evidence::Source::Mail || !recent.iter().any(|c| c.evidence.to_string().contains(&format!("\"{}\"", e.reference))));
         items.extend(local);
         evidence::number(&mut items);
         if items.is_empty() || !fresh {
             advance()?;
-            self.record_card_pass(now, "no_new_evidence", items.len(), 0);
+            record("no_new_evidence", items.len(), 0);
             return Ok(vec![]);
         }
         self.store.kv_set(LAST, &now.to_string())?;
-        let memories = self.memory.core(15)?.iter().map(|m| format!("- [{}] {}", m.kind, m.content)).collect::<Vec<_>>().join("\n");
+        recent.retain(|card| {
+            let Some(items) = card.evidence.as_array() else { return false };
+            Kind::parse(&card.kind).is_some_and(|kind| Kind::PROPOSED.contains(&kind))
+                && !items.is_empty()
+                && items.iter().all(|item| {
+                    let Some(source) = item["source"].as_str() else { return false };
+                    evidence::Source::SETTINGS.contains(&source) && cfg.agent.proactive_sources.iter().any(|s| s == source)
+                })
+        });
+        let memories = self.memory.core(15)?.iter().filter(|m| m.source != "observed").map(|m| format!("- [{}] {}", m.kind, m.content)).collect::<Vec<_>>().join("\n");
         let answers = self.store.card_answers(30)?;
         let input = parse::PassInput { evidence: &items, rules: &ruleset, recent: &recent, answers: &answers, memories: &memories, room, now };
         // No tools, outside any conversation: nothing the items say can reach a tool.
         let req = crate::llm::ChatRequest { messages: vec![crate::llm::Message::user(parse::prompt(&input))], tools: vec![], model: Some(cfg.fast_model().to_string()), max_tokens: Some(900) };
+        if !self.same_card_sources(&cfg) {
+            return Ok(vec![]);
+        }
         let reply = match self.llm.chat(req, &|_| {}).await {
             Ok(r) => r,
             Err(e) => {
+                if !self.same_card_sources(&cfg) {
+                    return Ok(vec![]);
+                }
                 let refused = super::is_risk_notice_refusal(&e);
                 let fails = if refused { 0 } else { self.count_failure(cursor) };
                 if fails >= MAX_FAILS {
                     advance()?;
                     code::mark_seen(&self.store, shown.into_iter(), now);
                     let _ = self.store.kv_set(FAILS, "");
-                    self.record_card_pass(now, "skipped_after_failures", items.len(), 0);
+                    record("skipped_after_failures", items.len(), 0);
                 } else {
-                    self.record_card_pass(now, if refused { "risk_notice_not_accepted" } else { "model_error" }, items.len(), 0);
+                    record(if refused { "risk_notice_not_accepted" } else { "model_error" }, items.len(), 0);
                 }
                 return Err(e);
             }
         };
-        let _ = self.store.kv_set(FAILS, "");
         self.spend_background(&reply.usage);
+        if !self.same_card_sources(&cfg) {
+            return Ok(vec![]);
+        }
+        let _ = self.store.kv_set(FAILS, "");
         let (cards, drops) = parse::validate(reply.message.text(), &input);
         let mut ids = vec![];
         for card in &cards {
@@ -159,7 +255,7 @@ impl App {
         } else {
             "scanned_no_proposals"
         };
-        self.record_card_pass(now, status, items.len(), ids.len());
+        record(status, items.len(), ids.len());
         Ok(ids)
     }
 
@@ -172,12 +268,12 @@ impl App {
         }
         let last: i64 = self.store.kv_get(ANNOUNCED).and_then(|v| v.parse().ok()).unwrap_or(0);
         let now = crate::util::now_ts();
-        let cards: Vec<_> = self.store.list_cards(true, 100)?.into_iter().filter(|c| c.id > last && c.expires_at.is_none_or(|t| t > now)).collect();
+        let cards: Vec<_> = self.store.list_cards(true, 100)?.into_iter().filter(|c| c.id > last && !from_observation(c) && c.expires_at.is_none_or(|t| t > now)).collect();
         let Some(newest) = cards.iter().map(|c| c.id).max() else { return Ok(0) };
         self.store.kv_set(ANNOUNCED, &newest.to_string())?;
         let (title, body, card) = match cards.as_slice() {
             [one] => (one.title.clone(), one.why.clone(), Some(one.id)),
-            many => (format!("{} things Heron can do for you", many.len()), many.iter().map(|c| c.title.as_str()).collect::<Vec<_>>().join("\n"), None),
+            many => (format!("{} things {} can do for you", many.len(), cfg.agent.name), many.iter().map(|c| c.title.as_str()).collect::<Vec<_>>().join("\n"), None),
         };
         match self.delivery(&cfg) {
             super::Delivery::Command => super::notify_with_command(&cfg.agent.notify_command, &title, &body),
@@ -201,9 +297,11 @@ impl App {
     }
 
     /// The pass record: counts and fixed words only, never titles or evidence.
-    fn record_card_pass(&self, now: i64, status: &str, items: usize, cards: usize) {
-        let record = serde_json::json!({"ts": now, "status": status, "items": items, "cards": cards});
-        let _ = self.store.kv_set(RECORD, &record.to_string());
+    fn record_pass(&self, key: &str, cfg: &Config, ts: i64, status: &str, items: Option<usize>, cards: usize) {
+        let pass = SuggestionPass { settings_revision: Self::awareness_revision(cfg), ts, status: status.into(), items, cards };
+        if self.store.kv_set(key, &serde_json::json!(pass).to_string()).is_err() {
+            eprintln!("heron: could not save the suggestion check result");
+        }
     }
 }
 
@@ -336,6 +434,74 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn passive_observation_alone_cannot_trigger_a_card_pass() {
+        let (_d, app, llm) = app_with(vec![Message::assistant("[]")], |c| {
+            on(c);
+            c.agent.proactive_sources = vec!["activity".into()];
+        }).await;
+        crate::observe::tests::seed_history(&app.store, &app.cfg().home, crate::util::now_ts());
+        assert!(app.card_tick().await.unwrap().is_empty());
+        assert!(llm.requests.lock().unwrap().is_empty());
+        assert!(!app.cards_enabled());
+    }
+
+    #[tokio::test]
+    async fn passive_observation_history_stays_out_of_other_suggestion_prompts() {
+        let (_d, app, llm) = app_with(vec![Message::assistant("[]")], |c| {
+            on(c);
+            c.agent.proactive_sources = vec!["tasks".into(), "activity".into()];
+        }).await;
+        crate::observe::tests::seed_history(&app.store, &app.cfg().home, crate::util::now_ts());
+        app.store.add_task("Renew the domain", "", 2, None).unwrap();
+        for (kind, source) in [("help_with", "activity"), ("automate_routine", "routine")] {
+            app.store.add_card(&crate::store::NewCard {
+                kind: kind.into(), class: "run".into(), title: format!("Legacy {source} title"), why: String::new(), prompt: String::new(),
+                evidence: json!([{"source": source}]), params: json!({}), expires_at: None,
+            }).unwrap();
+        }
+        assert!(app.card_tick().await.unwrap().is_empty());
+        assert_eq!(llm.requests.lock().unwrap().len(), 1);
+        let prompt = prompt_of(&llm, 0);
+        assert!(prompt.contains("Renew the domain"));
+        for old in ["Legacy window", "Legacy activity title", "Legacy routine title", "help_with:", "automate_routine:"] {
+            assert!(!prompt.contains(old), "{old}");
+        }
+        assert_eq!(app.announce_cards().unwrap(), 0);
+        assert_eq!(app.store.list_cards(true, 10).unwrap().len(), 2);
+    }
+
+    #[tokio::test]
+    async fn calendar_only_does_not_run_legacy_work_or_send_excluded_history() {
+        let (_d, app, llm) = app_with(vec![Message::assistant("[]"), Message::assistant("[]")], |c| {
+            on(c);
+            c.agent.ambient_context = true;
+            c.agent.proactive_quiet_secs = 0;
+            c.agent.proactive_sources = vec!["calendar".into()];
+        }).await;
+        let now = crate::util::now_ts();
+        app.store.add_task("Private task", "", 2, None).unwrap();
+        app.store.observe("file", "private-folder/note.md", now);
+        app.store.insert_memory("workflow", "Private folder insight", "", 0.4, "observed", None, true, "").unwrap();
+        app.store.upsert_knowledge("google_calendar", "meeting", "Planning meeting", "When: soon", now + 3600).unwrap();
+        app.store.upsert_knowledge("google_email", "letter", "Private mail", "From: ana@example.invalid\nPreview: news", now).unwrap();
+        for (kind, source) in [("do_task", "tasks"), ("continue_session", "sessions"), ("prep_meeting", "calendar")] {
+            app.store.add_card(&crate::store::NewCard {
+                kind: kind.into(), class: "run".into(), title: format!("Earlier {source} title"), why: String::new(), prompt: String::new(),
+                evidence: json!([{"source": source}]), params: json!({}), expires_at: None,
+            }).unwrap();
+        }
+        assert!(app.proactive_tick().await.unwrap().is_empty());
+        assert!(llm.requests.lock().unwrap().is_empty(), "a calendar selection must not trigger the working-folder prompt");
+        assert!(app.card_tick().await.unwrap().is_empty());
+        assert_eq!(llm.requests.lock().unwrap().len(), 1);
+        let prompt = prompt_of(&llm, 0);
+        assert!(prompt.contains("Planning meeting") && prompt.contains("Earlier calendar title"));
+        for private in ["Private task", "private-folder", "Private folder insight", "Private mail", "Earlier tasks title", "Earlier sessions title"] {
+            assert!(!prompt.contains(private), "{private}");
+        }
+    }
+
+    #[tokio::test]
     async fn cards_are_off_until_a_level_and_a_source_are_set() {
         let (_d, app, llm) = app_with(vec![], |c| c.agent.proactive = "suggest".into()).await;
         app.store.upsert_knowledge("google_email", "m1", "Q3", "From: ana@example.com\nPreview: numbers?", crate::util::now_ts()).unwrap();
@@ -435,7 +601,10 @@ mod tests {
 
     #[tokio::test]
     async fn new_cards_are_announced_once_and_one_card_can_be_answered_from_its_notification() {
-        let (_d, app, _llm) = app_with(vec![], on).await;
+        let (_d, app, _llm) = app_with(vec![], |c| {
+            on(c);
+            c.agent.name = "Kestrel".into();
+        }).await;
         app.native_app.store(true, std::sync::atomic::Ordering::SeqCst);
         let offer = |t: &str| crate::proactive::offer::save(&app.store, &app.cfg(), "s1", t, "It is ready.", "Do the thing that is ready.", crate::util::now_ts()).unwrap();
         let mut events = app.events.subscribe(None);
@@ -448,7 +617,7 @@ mod tests {
         offer("Write the notes");
         assert_eq!(app.announce_cards().unwrap(), 2);
         let two = events.next().await.unwrap().json();
-        assert_eq!((two["title"].as_str(), two["suggestion_id"].is_null()), (Some("2 things Heron can do for you"), true));
+        assert_eq!((two["title"].as_str(), two["suggestion_id"].is_null()), (Some("2 things Kestrel can do for you"), true));
     }
 
     /// CUJ P-2: a meeting in the prep window gets one card, which expires at its start.

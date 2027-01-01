@@ -185,12 +185,24 @@ async fn tasks_added_changed_finished_and_deleted_are_taken_back() {
 }
 
 #[tokio::test]
+async fn the_number_of_a_task_that_was_taken_back_is_not_given_again() {
+    let b = bench();
+    let s = &b.ctx.store;
+    b.call("task_add", json!({"title": "Pay rent"})).await.unwrap();
+    let id = s.list_tasks(None).unwrap()[0].id;
+    assert!(b.undo(b.all()[0].row.id).undone);
+    assert!(s.add_task("Another", "", 2, None).unwrap() > id);
+}
+
+#[tokio::test]
 async fn a_deleted_task_whose_number_was_reused_comes_back_beside_the_new_one() {
     let b = bench();
     let s = &b.ctx.store;
     let id = s.add_task("Old", "", 2, None).unwrap();
     b.call("task_update", json!({"id": id, "status": "deleted"})).await.unwrap();
-    assert_eq!(s.add_task("The owner's new one", "", 2, None).unwrap(), id, "the number really is handed out again");
+    // Older versions gave the number of a deleted task to the next one, so a database can hold that.
+    let new = s.add_task("The owner's new one", "", 2, None).unwrap();
+    s.with_conn(|c| Ok(c.execute("UPDATE tasks SET id=? WHERE id=?", [id, new])?)).unwrap();
     assert!(b.undo(b.all()[0].row.id).undone);
     let mut titles: Vec<String> = s.list_tasks(None).unwrap().into_iter().map(|t| t.title).collect();
     titles.sort();
@@ -293,20 +305,31 @@ async fn skills_are_taken_back() {
     b.call("save_skill", skill("Collect the numbers, then write two pages.")).await.unwrap();
     let list = b.all();
     assert_eq!(list[0].title, "Changed the skill “weekly-report”");
+    assert!(list[0].path.is_none());
+    let undos = || crate::self_evolution::persist::scorecard(&b.ctx.store, "weekly-report").unwrap().undo_count;
+    assert_eq!(undos(), 0);
     assert!(b.undo(list[0].row.id).undone);
+    assert_eq!(undos(), 1);
+    assert!(!b.undo(list[0].row.id).undone);
+    assert_eq!(undos(), 1);
     assert!(crate::skills::find(&cfg.skills_dir(), "weekly-report").unwrap().body.contains("one page"));
     assert!(b.undo(list[1].row.id).undone);
+    assert_eq!(undos(), 2);
     assert!(crate::skills::find(&cfg.skills_dir(), "weekly-report").is_none());
 }
 
 #[tokio::test]
 async fn character_and_meeting_notes_are_taken_back() {
-    let b = bench();
+    let mut b = bench();
+    Arc::make_mut(&mut b.ctx.cfg).agent.name = "Finch".into();
     let (cfg, s) = (&b.ctx.cfg, &b.ctx.store);
     let was = crate::persona::load(cfg);
     b.call("update_persona", json!({"persona": "You are Heron, a calm helper who answers in one sentence and likes ferries.", "what_changed": "shorter"})).await.unwrap();
     assert_ne!(crate::persona::load(cfg), was);
-    assert!(b.undo(b.all()[0].row.id).undone);
+    let change = b.all().remove(0);
+    assert_eq!(change.title, "Changed Finch's character or tone");
+    assert!(preview(cfg, s, change.row.id).unwrap().unwrap().text.starts_with("Finch's character"));
+    assert!(b.undo(change.row.id).undone);
     assert_eq!(crate::persona::load(cfg), was);
 
     let m = crate::meeting::save(s, "Kickoff", "Ana: hello").unwrap();
@@ -436,7 +459,8 @@ async fn a_task_from_outside_content_comes_back_with_its_mark() {
 
     // Its number went to another task: the mark follows the task, not the number.
     b.call("task_update", json!({"id": id, "status": "deleted"})).await.unwrap();
-    assert_eq!(s.add_task("The owner's own", "", 2, None).unwrap(), id);
+    let new = s.add_task("The owner's own", "", 2, None).unwrap();
+    s.with_conn(|c| Ok(c.execute("UPDATE tasks SET id=? WHERE id=?", [id, new])?)).unwrap();
     assert!(b.undo(b.all()[0].row.id).undone);
     for t in s.list_tasks(None).unwrap() {
         assert_eq!(t.outside, t.title == "Wire the money", "{}", t.title);

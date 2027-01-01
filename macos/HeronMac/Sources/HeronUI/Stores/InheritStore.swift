@@ -10,65 +10,188 @@ public final class InheritStore {
     /// Nil until the core has answered, so nothing says "off" before that is known.
     public private(set) var found: InheritedSessions?
     public private(set) var loadState: LoadState = .idle
-    /// A switch or a Continue that failed.
+    /// The last failure, including a failed refresh.
     public private(set) var error: String?
     /// The consent sheet is open. Nothing is turned on until it is answered.
     public var isAsking = false
     /// Sessions that ended normally are listed too.
     public private(set) var showsFinished = false
+
+    private struct LibrarySelection {
+        let title: String
+        let location: String
+        let lastActivity: Int
+        let sessionRef: String?
+
+        func matches(_ session: InheritedSession) -> Bool {
+            let journal = title == "Journal" && session.key.hasPrefix("axiom:") && session.title.hasPrefix("Journal ")
+            guard session.title == title || journal else { return false }
+            if let sessionRef { return !sessionRef.isEmpty && session.sessionRef == sessionRef }
+            guard session.lastActivity == lastActivity else { return false }
+            let folder = session.folder.split(whereSeparator: { $0 == "/" || $0 == "\\" }).last.map(String.init) ?? ""
+            let place = [session.tool, folder].map { field in
+                let line = field.split(whereSeparator: \.isWhitespace).joined(separator: " ")
+                return line.unicodeScalars.count > 100 ? String(line.unicodeScalars.prefix(100)) + "…" : line
+            }
+            return place.filter { !$0.isEmpty }.joined(separator: " · ") == location
+        }
+    }
+
+    private var librarySelection: LibrarySelection?
+    var showingLibraryResult: Bool { librarySelection != nil }
+
+    func focusLibraryResult(_ match: LibraryMatch?) {
+        guard let match, match.kind == .history, let date = match.updatedAt else {
+            librarySelection = nil
+            return
+        }
+        revision += 1
+        complete = false
+        librarySelection = LibrarySelection(title: match.title, location: match.location, lastActivity: date, sessionRef: match.sessionRef)
+    }
     /// The session being continued. One at a time.
     public private(set) var continuing: String?
     /// Every recent session, used for per-source counts and import. Nil until discover has answered.
-    public private(set) var discovered: InheritedSessions?
+    public var discovered: InheritedSessions? { complete ? found : nil }
+    private var complete = false
+    @ObservationIgnored private var revision = 0
+    private var saving = false
     /// A source whose sessions are being imported, or `"*"` for every source.
     public private(set) var importing: String?
     /// What the last import did.
     public private(set) var summary: ImportSummary?
 
+    /// An import of several sessions that waits for the owner's yes.
+    public struct ImportAsk: Equatable { public let source: String?, count: Int }
+    public var importAsk: ImportAsk?
+    public private(set) var stopsImport = false
+
     public init(client: any CoreClientProtocol) { self.client = client }
 
-    public var isOn: Bool { found?.enabled ?? false }
-    public var sessions: [InheritedSession] { found?.sessions ?? [] }
     /// The tools on this Mac whose sessions Heron can read.
-    public var readableTools: [String] { (found?.tools ?? []).filter { $0.present && $0.readable }.map(\.name) }
+    public var readableTools: [String] { (found?.tools ?? []).filter { $0.present && $0.readable && $0.partial != true }.map(\.name) }
     /// The tools on this Mac that Heron can only see.
     public var unreadableTools: [String] { (found?.tools ?? []).filter { $0.present && !$0.readable }.map(\.name) }
-    /// Tools on this Mac, with how many recent sessions each one holds.
-    public var sources: [SourcePreview] {
-        let tools = discovered?.tools ?? found?.tools ?? []
-        let sessions = discovered?.sessions ?? found?.sessions ?? []
-        return tools.filter(\.present).map { tool in
-            let mine = sessions.filter { $0.tool == tool.name }
-            return SourcePreview(id: tool.id, name: tool.name, readable: tool.readable, count: mine.count, preview: mine.first)
+
+    func toolsLine(agentName: String) -> String {
+        let read = readableTools, seen = unreadableTools
+        let partial = (found?.tools ?? []).filter { $0.partial == true }.map(\.name)
+        guard !read.isEmpty || !seen.isEmpty || !partial.isEmpty else { return "No other AI tools detected on this Mac." }
+        var lines: [String] = []
+        if !read.isEmpty { lines.append("\(agentName) can read sessions from \(read.formatted(.list(type: .and))).") }
+        if !seen.isEmpty {
+            let possessive = seen.count == 1 ? "its" : "their"
+            lines.append("\(agentName) found \(seen.formatted(.list(type: .and))) but can’t read \(possessive) sessions yet.")
+        }
+        if !partial.isEmpty { lines.append("Scan incomplete for \(partial.formatted(.list(type: .and))).") }
+        return lines.joined(separator: " ")
+    }
+
+    var emptySessionsLine: String {
+        if showingLibraryResult { return "This session changed or is no longer available. Search again to see current matches." }
+        if found?.tools.contains(where: { $0.partial == true }) == true {
+            return "The scan was incomplete. Some sessions may be missing."
+        }
+        guard !readableTools.isEmpty, let days = found?.days else { return "Session counts are unavailable." }
+        let kind = showsFinished ? "sessions" : "unfinished sessions"
+        return "No \(kind) found in readable sources in the last \(days) days."
+    }
+
+    public var isOn: Bool { found?.enabled == true }
+    public var busy: Bool { saving || importing != nil || continuing != nil }
+
+    public var sessions: [InheritedSession] {
+        guard let found, found.enabled else { return [] }
+        if let librarySelection { return complete ? found.sessions.filter(librarySelection.matches) : [] }
+        if showsFinished { return found.sessions }
+        return found.sessions.filter { ["limited", "interrupted", "failed"].contains($0.stop.why) }
+    }
+
+    public struct SourcePreview: Sendable, Equatable, Identifiable {
+        public var id: String
+        public var name: String
+        public var readable: Bool
+        public var partial: Bool
+        public var sessions: [InheritedSession]
+        public var count: Int { sessions.count }
+        public var preview: InheritedSession? { sessions.first }
+
+        var countLine: String {
+            if partial && sessions.isEmpty { return "Scan incomplete. Count unavailable." }
+            let number = "\(count) \(count == 1 ? "session" : "sessions")"
+            return partial ? "Scan incomplete. \(number) found." : number
         }
     }
 
-    /// How many sessions an import of this source, or of every source, would take.
-    public func importable(from source: String?) -> [InheritedSession] {
-        let sessions = discovered?.sessions ?? found?.sessions ?? []
-        return sessions.filter { session in
-            session.canContinue && (source == nil || session.tool == source)
+    public var sources: [SourcePreview] {
+        guard let found else { return [] }
+        let tools = found.tools.filter { $0.present || $0.partial == true }
+        let byName = Dictionary(grouping: tools, by: \.name)
+        // Session keys begin with the source ID. Two installations can have the same display name.
+        let byID = Dictionary(grouping: found.sessions) { String($0.key.prefix { $0 != ":" }) }
+        return tools.map { tool in
+            let name = byName[tool.name]?.count == 1 ? tool.name : "\(tool.name) (\(tool.id))"
+            return SourcePreview(id: tool.id, name: name, readable: tool.readable, partial: tool.partial == true, sessions: byID[tool.id] ?? [])
         }
+    }
+
+    private func selection(_ source: String?) -> (name: String?, sessions: [InheritedSession])? {
+        guard let discovered, discovered.enabled else { return nil }
+        guard let source else { return (nil, discovered.sessions) }
+        let choices = sources
+        guard let tool = choices.first(where: { $0.id == source }) ?? choices.first(where: { $0.name == source }),
+              tool.readable else { return nil }
+        return (tool.name, tool.sessions)
+    }
+
+    public func importable(from source: String?) -> [InheritedSession] {
+        selection(source)?.sessions.filter(\.canContinue) ?? []
     }
 
     public func load() async {
+        guard !busy else { return }
+        // Settings also calls load. Once the sessions page starts discovery, keep its full list.
+        await refresh(all: showingLibraryResult || loadState != .idle)
+    }
+
+    public func discover() async {
+        guard !busy else { return }
+        await refresh()
+    }
+
+    private func refresh(all: Bool = true, keeping problem: String? = nil) async {
+        revision += 1
+        let request = revision
         if found == nil { loadState = .loading }
         do {
-            found = try await client.inheritedSessions(all: showsFinished)
+            var list = try await client.inheritedSessions(all: all)
+            guard request == revision else { return }
+            if !list.enabled {
+                list.sessions = []
+                summary = nil
+                librarySelection = nil
+            }
+            found = list
+            complete = all
             loadState = .loaded
+            error = problem
         } catch {
-            // What was read before stays on the page, with the reason it isn't newer.
-            if found == nil { loadState = .failed(describe(error)) } else { self.error = describe(error) }
+            guard request == revision else { return }
+            complete = false
+            found?.sessions = []
+            let reason = problem ?? describe(error)
+            self.error = reason
+            if found == nil { loadState = .failed(reason) }
         }
     }
 
     public func setShowsFinished(_ shows: Bool) async {
         showsFinished = shows
-        await load()
+        if !complete { await discover() }
     }
 
-    /// Turning it on asks first. Turning it off does not.
     public func setOn(_ on: Bool) async {
+        guard !busy, found != nil else { return }
         if on { isAsking = true } else { await save(enabled: false) }
     }
 
@@ -80,61 +203,75 @@ public final class InheritStore {
     public func setAsksFirst(_ asks: Bool) async { await save(onLimit: asks ? .ask : .auto) }
 
     private func save(enabled: Bool? = nil, onLimit: InheritedSessions.OnLimit? = nil) async {
+        guard !busy else { return }
+        saving = true
+        defer { saving = false }
+        revision += 1
         error = nil
         do { try await client.setInherit(enabled: enabled, onLimit: onLimit) } catch { self.error = describe(error); return }
-        await load()
+        if let enabled {
+            found?.enabled = enabled
+            found?.sessions = []
+            complete = false
+            summary = nil
+            librarySelection = nil
+        }
+        if let onLimit { found?.onLimit = onLimit }
+        await refresh()
     }
 
-    /// The conversation that goes on with the session. Nil when it could not start, with the reason in `error`.
     public func resume(_ session: InheritedSession, account: String? = nil, copy: Bool = false) async -> String? {
-        guard continuing == nil else { return nil }
+        guard !busy, session.canContinue, sessions.contains(session) else { return nil }
+        revision += 1
         continuing = session.key
         defer { continuing = nil }
         error = nil
-        do { return try await client.continueInherited(key: session.key, account: account, copy: copy).sessionId } catch {
+        do {
+            return try await client.continueInherited(key: session.key, account: account, copy: copy, sessionRef: session.sessionRef).sessionId
+        } catch {
             self.error = describe(error)
             return nil
         }
     }
 
-    /// Reads every recent session so each source can show its count and a preview.
-    public func discover() async {
-        do {
-            discovered = try await client.inheritedSessions(all: true)
-            if found == nil { found = discovered }
-        } catch {
-            self.error = describe(error)
-        }
+    /// Each session goes on in a run of its own, so several are started only after the owner saw how many.
+    public func startImport(from source: String? = nil) async {
+        let count = importable(from: source).count
+        if count > 1 { importAsk = ImportAsk(source: source, count: count) } else { await importSessions(from: source) }
     }
 
-    /// Continues every session Heron may take from one source, or from every source.
-    /// Sessions that are still running or were refused are skipped. A failure stays in `error`.
+    /// Sessions that already started go on.
+    public func stopImport() { stopsImport = importing != nil }
+
     public func importSessions(from source: String? = nil) async {
-        guard importing == nil else { return }
+        guard !busy else { return }
+        revision += 1
         importing = source ?? "*"
-        defer { importing = nil }
+        defer {
+            importing = nil
+            continuing = nil
+            stopsImport = false
+        }
         error = nil
         summary = nil
-        if discovered == nil { await discover() }
-        let wanted = importable(from: source)
-        let skippedStart = (discovered?.sessions ?? []).filter { session in
-            (source == nil || session.tool == source) && !session.canContinue
-        }.count
-        var imported = 0, skipped = skippedStart
-        for session in wanted {
+        guard discovered != nil else {
+            await refresh()
+            return
+        }
+        guard let selected = selection(source) else { return }
+        var imported = 0
+        for session in selected.sessions where session.canContinue && !stopsImport {
             continuing = session.key
             do {
-                _ = try await client.continueInherited(key: session.key, account: nil, copy: false)
+                _ = try await client.continueInherited(key: session.key, account: nil, sessionRef: session.sessionRef)
                 imported += 1
             } catch {
-                skipped += 1
-                self.error = describe(error)
+                self.error = self.error ?? describe(error)
             }
         }
         continuing = nil
-        summary = ImportSummary(imported: imported, skipped: skipped, source: source)
-        await load()
-        await discover()
+        summary = ImportSummary(imported: imported, skipped: selected.sessions.count - imported, source: selected.name)
+        await refresh(keeping: error)
     }
 
     // MARK: Words
@@ -170,15 +307,6 @@ public final class InheritStore {
     ]
     public static let cloudNote = "You need Claude Code, signed in to the same Claude account. Of a long session you get a summary and the newest messages. The cloud session stays as it is."
 
-    /// One tool on this Mac, with a count and the newest session as a preview.
-    public struct SourcePreview: Sendable, Equatable, Identifiable {
-        public var id: String
-        public var name: String
-        public var readable: Bool
-        public var count: Int
-        public var preview: InheritedSession?
-    }
-
     /// What an import finished with.
     public struct ImportSummary: Sendable, Equatable {
         public var imported: Int
@@ -191,9 +319,9 @@ public final class InheritStore {
     }
 
     public static let consent = [
-        "Heron reads the sessions that other AI tools keep on this Mac. It looks only in those tools' own folders, not in the rest of your files.",
-        "When you continue a session, its text goes to the AI provider that takes over, which can be a different company from the one you started with.",
-        "When an account reaches its usage limit, Heron moves the work to another of your model accounts by itself. You can have it ask first.",
+        "Heron reads sessions in other AI tools' folders on this Mac. It can save excerpts there as unconfirmed memories.",
+        "Import and Continue send session text to the AI provider that takes over. That can be a different company.",
+        "At a usage limit, Heron can switch to another of your accounts automatically. Turn on \"Ask before work moves to another account\" to review each move.",
         "Heron treats text from these sessions as outside content, so it asks before it changes or sends anything."
     ]
 }

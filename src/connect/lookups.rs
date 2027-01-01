@@ -17,6 +17,9 @@ pub fn of(app: &str) -> &'static [&'static str] {
             "list_records_for_table", "search_records", "search_candidate_linked_records", "list_pages_for_base", "get_page_layout",
             "list_records_for_page", "get_record_for_page", "get_form_schema", "list_permission_sets",
         ],
+        "amplitude" => &[
+            "search_amp_entities", "get_amplitude_context", "get_amplitude_charts",
+        ],
         "buildkite" => &[
             "current_user", "user_token_organization", "list_clusters", "get_cluster", "list_cluster_queues", "get_cluster_queue", "list_builds",
             "get_build", "get_build_test_engine_runs", "wait_for_build", "get_build_failure_summary", "compare_builds", "get_job_concurrency",
@@ -43,6 +46,9 @@ pub fn of(app: &str) -> &'static [&'static str] {
             "find_workflows", "get_ai_credit_usage", "get_billing_summary", "get_voice_agent_overview_report", "get_voice_agent_performance_report",
             "get_voice_agents", "list_membership_requests", "list_objects", "list_roles", "org_info", "org_users",
         ],
+        "dovetail" => &[
+            "search_workspace", "get_dovetail_projects", "get_project", "get_project_highlights",
+        ],
         "fireflies" => &[
             "fireflies_search", "fireflies_get_transcripts", "fireflies_get_transcript", "fireflies_fetch", "fireflies_get_summary",
             "fireflies_get_analytics", "fireflies_list_channels", "fireflies_get_channel", "fireflies_get_soundbites",
@@ -62,6 +68,9 @@ pub fn of(app: &str) -> &'static [&'static str] {
             "list_notifications", "get_notification_details", "projects_get", "projects_list", "repository_ruleset_read", "custom_properties_read",
             "list_repository_security_advisories", "list_org_repository_security_advisories", "list_starred_repositories",
         ],
+        "gitlab" => &[
+            "get_project", "list_projects", "get_merge_request", "list_merge_requests",
+        ],
         "granola" => &[
             "list_meeting_folders", "list_meetings", "get_meetings", "get_meeting_attachment", "get_meeting_transcript", "get_account_info",
         ],
@@ -73,10 +82,16 @@ pub fn of(app: &str) -> &'static [&'static str] {
             "getDetails", "getUserEvents", "getMetadata", "getScreenshots", "getVideoTranscript", "getVideoChapters", "getFrames", "searchJams",
             "listMembers", "listFolders", "listRecordingLinkJams",
         ],
+        "jotform" => &[
+            "search", "fetch", "list_submissions", "get_signing_status",
+        ],
         "miro" => &[
             "canvas_read_as_svg", "canvas_search", "content_search", "board_get_space", "content_item_list_roles", "space_list", "space_list_boards",
             "space_list_children", "blog_post_list", "table_get_latest_update_history", "comment_list_comments", "image_get_data", "user_who_am_i",
             "user_search_organization_users", "get_brand_context",
+        ],
+        "mixpanel" => &[
+            "List-Experiments", "Get-Experiment", "List-Feature-Flags", "Get-Feature-Flag",
         ],
         "monday" => &[
             "get_board_info", "get_board_items_page", "get_board_activity", "board_insights", "get_column_type_info", "list_workspaces",
@@ -122,6 +137,9 @@ pub fn of(app: &str) -> &'static [&'static str] {
         ],
         "sentry" => &[
             "find_organizations", "find_projects", "get_sentry_resource",
+        ],
+        "smartsheet" => &[
+            "get_sheet_summary",
         ],
         "stripe" => &[
             "get_stripe_account_info", "get_balance_summary",

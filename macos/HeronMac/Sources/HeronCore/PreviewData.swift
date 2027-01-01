@@ -163,6 +163,8 @@ struct PreviewData {
     var onboarded = false
     var sandbox = "seatbelt"
     var workspace = "~/Work"
+    /// A folder chosen in Settings. The core works in it from its next start.
+    var savedWorkspace: String?
     var activeModel = "Claude Code"
     /// What `/api/state` serves as `model_label`; the active model when unset.
     var modelLabel: String?
@@ -182,6 +184,7 @@ struct PreviewData {
     /// `GET /api/schedules/{id}/runs`, by schedule id.
     var scheduleRuns: [Int: [ScheduleRun]] = [:]
     var conversationsExpireAfterDays = 0
+    var autoMemory = true
     var keepWorking = false
     var audit: [AuditEntry] = []
     var egressLog: [EgressEntry] = []
@@ -235,8 +238,10 @@ struct PreviewData {
     /// Every `saveAPIKeyModel` call with the key left out, only whether one was sent (a test hook).
     var apiKeyModelSaves: [PreviewAPIKeySave] = []
     var awareness = true
+    var reflection = false
     var proactivity = ProactivitySettings()
     var watching = WatchSettings()
+    var watchChangeFailure: CoreError?
     var suggestionFailure: CoreError?
     var egress = "allowlist"
     var egressAllow = [
@@ -341,7 +346,7 @@ struct PreviewData {
         d.parked = [
             ParkedApproval(id: 1, timestamp: h(-5), sessionID: "s-friday", tool: "send_email", summary: "Send the Friday summary to the team",
                            detail: "To: team@northwind.example\nSubject: Friday summary", risk: "external", tainted: false,
-                           origin: "Friday summary", status: "pending"),
+                           origin: "Friday summary", status: "new"),
         ]
         d.memories = [
             Memory(id: 1, kind: "fact", content: "Works Tuesday to Saturday; Mondays are for rest.", source: "user", confirmed: true, uses: 41, createdAt: h(-500)),

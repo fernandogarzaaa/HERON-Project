@@ -71,7 +71,11 @@ final class PhoneCall: AvatarVoice {
     @ObservationIgnored private var lastSound = Date.now
     @ObservationIgnored private var watch: Task<Void, Never>?
 
-    init(_ model: PhoneModel) { self.model = model }
+    @ObservationIgnored private let recognizer: @MainActor () async throws -> SFSpeechRecognizer
+
+    init(_ model: PhoneModel, recognizer: @escaping @MainActor () async throws -> SFSpeechRecognizer = { try await PhoneCall.recognizer() }) {
+        (self.model, self.recognizer) = (model, recognizer)
+    }
 
     var name: String { model.name(of: agent) }
 
@@ -93,11 +97,12 @@ final class PhoneCall: AvatarVoice {
     /// `opening` is what the agent says first when it was the one who called.
     // In small steps on purpose: Swift 6.4's optimizer stops on them in one function.
     func start(_ agent: String, opening: String? = nil) async {
+        guard !model.isPracticing else { return note = "End practice first, then start a call." }
         guard !isOn, !isConnecting, model.mayTalk() else { return }
         clear(for: agent)
         let isOpen = await openSound()
         isConnecting = false
-        if isOpen, isGivenUp { closeSound() } else if isOpen { begin(opening) }
+        if isOpen, isGivenUp || model.isPracticing { closeSound() } else if isOpen { begin(opening) }
     }
 
     private func clear(for agent: String) {
@@ -114,6 +119,10 @@ final class PhoneCall: AvatarVoice {
             try await listen()
             return true
         } catch {
+            if isGivenUp || model.isPracticing {
+                sound.close()
+                return false
+            }
             // The demo has nothing to hear, so it also shows a call on a phone that can't.
             if model.isDemo, await openSilently() { return true }
             sound.close()
@@ -148,7 +157,8 @@ final class PhoneCall: AvatarVoice {
 
     /// Opens the microphone and the ears.
     private func listen() async throws {
-        let recognizer = try await Self.recognizer()
+        let recognizer = try await recognizer()
+        guard !isGivenUp, !model.isPracticing else { throw CancellationError() }
         let ears = CallEars(recognizer: recognizer,
                             onWords: { [weak self] words in Task { @MainActor in self?.hears(words) } },
                             onUtterance: { [weak self] phrase in Task { @MainActor in self?.takes(phrase) } },

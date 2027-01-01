@@ -54,7 +54,7 @@ const HeronCharacters = (() => {
   const ball = (across = 28, rows = 18, top = 1) => { const g = sheet(rows, across, (v, u) => { const b = v * Math.PI * top, a = u * TAU; return [sin(a) * sin(b), cos(b), cos(a) * sin(b)]; }, { closed: true, flip: true }); for (let i = 1; i < g.u.length; i += 2) g.u[i] = 1 - g.u[i]; return g; };
   /** Turned on a lathe: points [radius, height], from the bottom up. */
   const lathe = (points, around = 40, soft = 1) => { const n = (points.length - 1) * soft; return sheet(n, around, (v, u) => { const [r, y] = soft > 1 ? flow(points, v) : points[round(v * n)]; return [sin(u * TAU) * max(0, r), y, cos(u * TAU) * max(0, r)]; }, { closed: true }); };
-  const ringOf = (r, thick, around = 48, across = 14) => sheet(around, across, (v, u) => { const a = v * TAU, b = u * TAU; return [cos(a) * (r + cos(b) * thick), sin(a) * (r + cos(b) * thick), sin(b) * thick]; }, { closed: true });
+  const ringOf = (r, thick, around = 48, across = 14) => sheet(around, across, (v, u) => { const a = v * TAU, b = u * TAU; return [cos(a) * (r + cos(b) * thick), sin(a) * (r + cos(b) * thick), sin(b) * thick]; }, { closed: true, flip: true });
   /** A tube along any line of points [x, y, z, radius]. */
   function tube(points, { along = 32, around = 14, tiles = [1, 1], flat = 1 } = {}) { let side = null; const rings = []; for (let j = 0; j <= along; j++) { const t = j / along, c = flow(points, t), d = unit(add(flow(points, min(1, t + .01)).slice(0, 3), flow(points, max(0, t - .01)).slice(0, 3), -1)); if (!side) side = unit(cross(abs(d[1]) > .9 ? V(0, 0, 1) : V(0, 1, 0), d)); side = unit(add(side, d, -dot(side, d))); rings.push([c, side, cross(d, side)]); }
     return sheet(along, around, (v, u) => { const [c, x, y] = rings[round(v * along)], a = u * TAU, r = max(0, c[3]); return add(add(c, x, cos(a) * r), y, sin(a) * r * flat); }, { closed: true, tiles }); }
@@ -335,7 +335,7 @@ const HeronCharacters = (() => {
     for (const s of [-1, 1]) { const p = face(s * .038, 1.245); M.put('head', 'soft', ball(10, 8), { at: p, size: [.008, .012, .006], color: tint(c.dark, .5) }); const cheek = face(s * .255, 1.165); M.put('head', 'soft', ball(18, 10), { at: add(cheek, V(0, 0, -.006)), size: [.036, .026, .012], turn: qy(s * .75), color: blend(c.main, rgb('#E98C7A'), .6) }); }
     jumper(M, S, outfit); for (const s of [-1, 1]) { const b = s < 0 ? 'armL' : 'armR', h = add(armAt(M, s), HAND(s)); M.put(b, 'wet', ball(20, 14), { at: h, size: [.036, .046, .042], color: c.main }); for (let i = 0; i < 4; i++) { const q = (i - 1.5) * .030; M.put(b, 'wet', tube([[0, -.02, q * .5, .014], [0, -.055, q, .011], [0, -.078, q * 1.25, .012]], { along: 8, around: 10 }), { at: h, color: c.main }); M.put(b, 'wet', ball(12, 8), { at: add(h, V(0, -.084, q * 1.28)), size: .0185, color: blend(c.main, belly, .4) }); }
       const x = s * .118, bone = M.bone(s < 0 ? 'legL' : 'legR', 'root', V(x, .40, 0)); M.put(bone, 'wet', tube([[x, .46, 0, .070], [x + s * .008, .36, .008, .088], [x + s * .012, .24, .010, .072], [x + s * .006, .12, .002, .050], [x, .05, 0, .046]], { along: round(24 * k), around: round(20 * k) }), { color: c.main }); M.put(bone, 'wet', ball(20, 12), { at: V(x, .030, .035), size: [.062, .030, .085], color: c.main }); for (const q of [-1, 0, 1]) { const e = V(x + q * .080, .016, .205 - abs(q) * .030); M.put(bone, 'wet', tube([[x + q * .018, .026, .070, .021], [mix(x, e[0], .6), .022, .140, .015], [e[0], .016, e[2], .014]], { along: 8, around: 10 }), { color: c.main }); M.put(bone, 'wet', ball(14, 8), { at: e, size: [.027, .015, .027], color: blend(c.main, belly, .4) }); }
-      M.put(bone, 'wet', sheet(6, 12, (v, u) => { const q = u * 2 - 1, z = mix(.05, .180 - abs(q) * .03 - .035 * (1 - pow(abs(abs(q) * 2 - 1), 2)), v); return [x + q * mix(.02, .072, v), .017, z]; }, {}), { color: blend(c.main, belly, .25) }); }
+      M.put(bone, 'wet', sheet(6, 12, (v, u) => { const q = u * 2 - 1, z = mix(.05, .180 - abs(q) * .03 - .035 * (1 - pow(abs(abs(q) * 2 - 1), 2)), v); return [x + q * mix(.02, .072, v), .017, z]; }, { flip: true }), { color: blend(c.main, belly, .25) }); }
     return person_(S, eyeAt, et, es, flow(S, tAt(S, 1.3))[2], 1.245, { top: 1.52, hatY: 1.385, hatR: .20, rig: { lips: true }, tones: c, muzzle: onSkin(S, tAt(S, 1.2), 0)[2] });
   };
 
@@ -382,7 +382,11 @@ const HeronCharacters = (() => {
         put('cloth', sheet(round(16 * k), A, (v, u) => { const q = (u * 2 - 1) * 1.05, reach = 1 + v * .82 * pow(cos(q / 1.05 * Math.PI / 2), .55); return [sin(q) * X * 1.03 * (1 + (reach - 1) * .35), .004 - v * .030 - sin(q) ** 2 * .035 * v, cos(q) * Z * 1.03 * reach]; }, { tiles: [22, 8], flip: true }), { color: tint(ink, .82) }); put('cloth', sheet(round(16 * k), A, (v, u) => { const q = (u * 2 - 1) * 1.05, reach = 1 + v * .82 * pow(cos(q / 1.05 * Math.PI / 2), .55); return [sin(q) * X * 1.03 * (1 + (reach - 1) * .35), -.010 - v * .030 - sin(q) ** 2 * .035 * v, cos(q) * Z * 1.03 * reach]; }, { tiles: [22, 8] }), { color: tint(ink, .5) }); put('soft', ball(16, 10), { at: [0, up, 0], size: [.020, .011, .020], color: tint(ink, .82) }); break;
       case 'beanie': put('wool', pot(dome(up + .035, 1.06, -.02), { tiles: [44, 11], shape: (a, v) => 1 + .012 * cos(a * 22) * (1 - v) }), { color: tint(ink, 1.25) }); put('wool', hoop(-.012, .036, 1.05, 1.5, { ribs: 30, tiles: [44, 4] }), { color: tint(ink, 1.05) }); pompom([0, up + .085, 0], .068); break;
       case 'party': { const h = .40, col = (p, i) => { const q = floor((i % (A + 1)) / A * 12 + floor(i / (A + 1)) / round(18 * k) * 6 + 40) % 2; return q ? ink : Q; }; put('soft', pot([[.70, up * .45], [.35, up * .45 + h * .5], [.012, up * .45 + h]], { hard: false, rows: 18 }), { color: col }); put('soft', hoop(up * .46, .012, .70), { color: ink }); pompom([0, up * .45 + h + .02, 0], .050, blend(ink, WHITE, .3)); } break;
-      case 'flower': { const p = [X * .72, up * .55, Z * .58], face = qmul(qy(.62), qx(-.55)); for (let i = 0; i < 8; i++) { const a = i / 8 * TAU, g = sheet(8, 10, (v, u) => { const s = u * 2 - 1, w = .036 * pow(sin(Math.PI * mix(.12, .97, v)), .7); return [s * w, .018 + v * .078, .010 * v - s * s * .010 + .016 * sin(v * 2.4)]; }); put('cloth', g, { at: p, turn: qmul(face, qz(a)), color: (q, j) => blend(rgb('#FBD5DE'), Q, smooth(0, .7, floor(j / 11) / 8)) }); }
+      case 'flower': {
+        const frog = L.body === 'frog' && !P.fit;
+        const p = frog ? [.19, .132, .128] : [X * .72, up * .55, Z * .58];
+        const face = frog ? qmul(qy(.36), qx(-.99)) : qmul(qy(.62), qx(-.55));
+        for (let i = 0; i < 8; i++) { const a = i / 8 * TAU, g = sheet(8, 10, (v, u) => { const s = u * 2 - 1, w = .036 * pow(sin(Math.PI * mix(.12, .97, v)), .7); return [s * w, .018 + v * .078, .010 * v - s * s * .010 + .016 * sin(v * 2.4)]; }); put('cloth', g, { at: p, turn: qmul(face, qz(a)), color: (q, j) => blend(rgb('#FBD5DE'), Q, smooth(0, .7, floor(j / 11) / 8)) }); }
         put('felt', ball(18, 12), { at: add(p, qrot(face, V(0, 0, .010))), turn: face, size: [.031, .031, .020], color: rgb('#E8923C') }); for (const s of [-1, 1]) put('cloth', sheet(8, 8, (v, u) => { const w = (u * 2 - 1) * .030 * sin(Math.PI * mix(.05, .98, v)); return [w, v * .115, -.012 - abs(w) * -.3]; }), { at: p, turn: qmul(face, qz(2.2 + s * .7)), color: rgb('#6BA35A') }); } break;
       case 'tophat': { const b = rgb('#2A2F38'), h = up + .23; put('felt', pot([[1.02, -.01], [1.0, .03], [.95, h * .5], [1.0, h - .012], [.97, h], [.90, h + .002], [0, h]], { rows: 40 }), { color: b }); put('felt', pot([[1.0, .012], [1.35, .004], [1.50, .022], [1.52, .030], [1.49, .034], [1.33, .018], [1.0, .026]], { rows: 24, rise: (a) => .020 * cos(2 * a) * -1 }), { color: b }); put('cloth', pot([[1.030, .022], [1.022, .085]], { rows: 4, tiles: [30, 4] }), { color: ink }); } break;
       case 'crown': { const base = up * .30, h = .115, wall = (g) => pot([[.86 + g, base - .02], [.90 + g, base + h]], { rows: 10, rise: (a, v) => v * .075 * pow(abs(cos(a * 4)), 1.2) }); put('metal', wall(.02), { color: blend(ink, WHITE, .12) }); put('metal', wall(-.02), { color: tint(ink, .7) }); put('metal', hoop(base - .012, .014, .875), { color: blend(ink, WHITE, .3) }); put('metal', hoop(base + .032, .007, .895), { color: blend(ink, WHITE, .3) }); put('felt', pot([[.86, base], [.80, up + .02], [.5, up + .05], [0, up + .055]], {}), { color: tint(ink, .5) });
@@ -394,26 +398,96 @@ const HeronCharacters = (() => {
       case 'chef': put('cloth', pot([[1.02, -.01], [.98, .06], [.99, up + .035]], { rows: 12, tiles: [30, 6], shape: (a) => 1 + .012 * cos(a * 26) }), { color: Q }); put('cloth', pot([[.97, up + .02], [1.22, up + .075], [1.34, up + .15], [1.18, up + .225], [.70, up + .262], [0, up + .27]], { rows: 34, tiles: [24, 10], shape: (a, v) => 1 + .075 * cos(a * 7) * sin(clamp(v * 1.05) * Math.PI) }), { color: Q }); break;
       case 'graduate': { const b = rgb('#2A2F38'), h = up + .020; put('felt', pot([[1.02, -.015], [1.0, .03], [.93, h]], { rows: 12 }), { color: b }); put('felt', pot([[.93, h], [0, h + .004]], { rows: 4 }), { color: b }); put('felt', box(.60 * W, .018, .60 * W, .007, 3), { at: [0, h + .010, 0], turn: qy(Math.PI / 4), color: b }); put('soft', ball(14, 8), { at: [0, h + .022, 0], size: [.020, .010, .020], color: ink }); const x = .33 * W, z = .16 * W; put('cloth', tube([[0, h + .026, 0, .0055], [x * .6, h + .025, z * .6, .0055], [x, h + .018, z, .0055], [x + .012, h - .03, z + .006, .0055], [x + .012, h - .085, z + .006, .0055]], { along: 26, around: 8, tiles: [2, 30] }), { color: ink }); put('wool', ball(14, 10), { at: [x + .012, h - .090, z + .006], size: .017, color: ink }); for (let i = 0; i < 12; i++) { const a = i / 12 * TAU; put('wool', tube([[cos(a) * .010, 0, sin(a) * .010, .0058], [cos(a) * .014, -.04, sin(a) * .014, .0062], [cos(a) * .018, -.085, sin(a) * .018, .004]], { along: 6, around: 6 }), { at: [x + .012, h - .098, z + .006], color: ink }); } } break;
       case 'santa': { const red = rgb('#C23A42'), lean = (v) => [pow(v, 1.8) * .30, -pow(v, 2) * .04]; put('felt', pot([[1.03, -.01], [.95, .10], [.70, .23], [.44, .31], [.24, .32], [.13, .27], [.10, .235]], { rows: 46, lean, shape: (a, v) => 1 + .04 * sin(v * 20 + a * 2) * v }), { color: red }); for (let i = 0, n = M.light ? 14 : 26; i < n; i++) { const a = i / n * TAU; fuzz(M, r, 'head', at(sin(a) * X * 1.05, .004, cos(a) * Z * 1.05), [.045, .045, .045], { tuft: .034, wide: .6, color: Q, way: (q, o) => cross(o, V(.4, 1, .2)), lift: .6, thick: .5, skip: (q) => hypot(q[0], q[2] - c[1]) < (X + Z) / 2 }); } pompom([.30, .195, -.04], .056); } break;
-      case 'headphones': { const R = P.box ? .325 : P.face.width + .042, h = P.box ? 1.225 : mix(P.face.eye[0][1], 1.24, .5), z = P.box ? 0 : -.015, crown = (P.box ? 1.47 : max(P.hat.top, P.face.points[P.face.points.length - 1][0]) + .035) - h, b = rgb('#2B313A'), arc = (g, th) => Array.from({ length: 21 }, (_, i) => { const a = i / 20 * Math.PI; return [cos(a) * (R + g), h + pow(sin(a), .8) * (crown + g), z, th]; }); M.put('head', 'soft', tube(arc(0, .021), { along: 60, around: 14 }), { color: b }); M.put('head', 'felt', tube(arc(-.014, .024).slice(5, 16), { along: 40, around: 12 }), { color: ink });
+      case 'headphones': { const R = P.box ? .325 : P.face.width + (P.fit ? .010 : .042), h = P.box ? 1.225 : mix(P.face.eye[0][1], 1.24, .5), z = P.box ? 0 : P.fit ? P.fit.head[2] : -.015, crown = (P.box ? 1.47 : max(P.hat.top, P.face.points[P.face.points.length - 1][0]) + .035) - h, b = rgb('#2B313A'), arc = (g, th) => Array.from({ length: 21 }, (_, i) => { const a = i / 20 * Math.PI; return [cos(a) * (R + g), h + pow(sin(a), .8) * (crown + g), z, th]; }); M.put('head', 'soft', tube(arc(0, .021), { along: 60, around: 14 }), { color: b }); M.put('head', 'felt', tube(arc(-.014, .024).slice(5, 16), { along: 40, around: 12 }), { color: ink });
         for (const s of [-1, 1]) { const o = (x) => ({ at: V(s * (R + x), h, z), turn: qz(-s * Math.PI / 2) }); M.put('head', 'felt', lathe([[0, -.030], [.062, -.030], [.082, -.016], [.082, .004], [.066, .014]], A, 3), { ...o(0), color: b }); M.put('head', 'shell', lathe([[.074, .006], [.080, .016], [.074, .038], [.056, .046], [0, .047]], A, 4), { ...o(0), color: ink }); M.put('head', 'metal', lathe([[.034, .045], [.034, .052], [.026, .054], [0, .054]], 28), { ...o(0), color: rgb('#C9D1D8') }); } if (!P.box) return; } break;
     }
   }
   const PLAIN = { white: '#FFFDF8' };
 
   function specs(M, r, L, P, ink) {
-    const kind = L.glasses; if (kind === 'none') return; const F = P.face, k = M.light ? .5 : 1, dark = rgb('#262B33'), gold = rgb('#D9B45A'), out = P.box ? .022 : F.size * .95, R = F.size * (P.box ? 1.35 : 1.42), sit = (i) => { const s = i ? 1 : -1, a = s * F.turn; return { at: add(F.eye[i], V(sin(a), 0, cos(a)), out), turn: qy(a * .72), s }; }, wideAt = P.box ? .292 : F.width + .012, y = F.eye[0][1], put = (mat, g, o) => M.put('head', mat, g, o);
+    const kind = L.glasses; if (kind === 'none') return; const F = P.face, k = M.light ? .5 : 1, dark = rgb('#262B33'), gold = rgb('#D9B45A'), out = P.box ? .022 : F.size * .95, R = F.size * (P.box ? 1.35 : 1.42), sit = (i) => { const s = i ? 1 : -1, a = s * F.turn; if (P.fit) return { at: F.eye[i], turn: qmul(qy(a), qx(P.fit.pitch)), s }; return { at: add(F.eye[i], V(sin(a), 0, cos(a)), out), turn: qy(a * .72), s }; }, wideAt = P.box ? .292 : F.width + .012, y = F.eye[0][1], put = (mat, g, o) => M.put('head', mat, g, o);
     const strap = (h, w, col, over = .012) => { const S = F.points; put('cloth', sheet(round(64 * k), 8, (v, u) => { const a = v * TAU, b = u * TAU, yy = h(a), c = P.box ? [0, 0, .285, .235] : flow(S, tAt(S, yy)), e = over + cos(b) * .006 + (P.box ? 0 : .012), q = P.box ? 5 : 2, sx = sign(sin(a)) * pow(abs(sin(a)), 2 / q), cz = sign(cos(a)) * pow(abs(cos(a)), 2 / q); return [sx * (c[2] + e), yy + sin(b) * w, c[1] + cz * (c[3] + e)]; }, { closed: true, flip: true, tiles: [40, 2] }), { color: col }); };
     const lens = (r_, z = 0) => sheet(6, round(34 * k), (v, u) => { const a = u * TAU, q = 1 - v; return [sin(a) * v * r_, cos(a) * v * r_, z + .012 * (1 - v * v)]; }, { closed: true }), join = (from, to, th, up = 0, col = dark, mat = 'soft') => { const m = tint(add(from, to), .5); put(mat, tube([[...from, th], [m[0], m[1] + up, m[2] + abs(up) * .5, th], [...to, th]], { along: 16, around: 10 }), { color: col }); };
-    const edge = (i, dx, dy = 0) => { const e = sit(i); return add(e.at, qrot(e.turn, V(dx * R, dy * R, 0))); }, temples = (th, col, mat) => { for (const i of [0, 1]) { const s = i ? 1 : -1, a = edge(i, s, .25); put(mat, tube([[...a, th], [s * mix(abs(a[0]), wideAt, .75), y + .024, mix(a[2], 0, .35), th], [s * wideAt, y + .020, .02, th], [s * (wideAt - .004), y - .012, -.075, th]], { along: 22, around: 10 }), { color: col }); } };
-    if (kind === 'round') { for (const i of [0, 1]) { const e = sit(i); put('soft', ringOf(R, .0085, round(48 * k), 12), { ...e, color: dark }); put('glass', lens(R), { ...e, color: rgb('#DDEBF2') }); } join(edge(0, 1, .1), edge(1, -1, .1), .0075, .014); temples(.0065, dark, 'soft'); }
-    if (kind === 'shades') { for (const i of [0, 1]) { const e = sit(i), w = (a) => { const q = 3.2; return [sign(sin(a)) * pow(abs(sin(a)), 2 / q) * R * 1.08, sign(cos(a)) * pow(abs(cos(a)), 2 / q) * R * (cos(a) > 0 ? .78 : .92)]; }; put('dark', sheet(6, round(40 * k), (v, u) => { const [x, h] = w(u * TAU); return [x * v, h * v, .016 * (1 - v * v) + .002]; }, { closed: true }), { ...e, color: rgb('#12161C') }); put('soft', sheet(round(48 * k), 10, (v, u) => { const [x, h] = w(v * TAU), b = u * TAU, l = hypot(x, h) || 1; return [x + x / l * cos(b) * .010, h + h / l * cos(b) * .010, sin(b) * .010]; }, { closed: true, flip: true }), { ...e, color: ink }); } join(edge(0, 1.05, .45), edge(1, -1.05, .45), .009, .006, ink); temples(.0085, ink, 'soft'); }
-    if (kind === 'goggles') { strap(() => y, .026, tint(ink, .8)); for (const i of [0, 1]) { const e = sit(i), o = (z) => ({ at: add(e.at, qrot(e.turn, V(0, 0, z))), turn: qmul(e.turn, qx(Math.PI / 2)) }); put('soft', lathe([[R * 1.22, -.055], [R * 1.20, -.02], [R * 1.12, 0]], round(40 * k), 3), { ...o(0), color: dark }); put('metal', lathe([[R * 1.13, -.006], [R * 1.17, .004], [R * 1.13, .016], [R * .97, .018], [R * .95, .006]], round(40 * k), 3), { ...o(0), color: rgb('#D2A766') }); put('glass', lens(R), { at: add(e.at, qrot(e.turn, V(0, 0, .006))), turn: e.turn, color: rgb('#A9DDE6') }); } join(edge(0, 1.1), edge(1, -1.1), .013, .004); }
-    if (kind === 'monocle') { const e = sit(1); put('metal', ringOf(R * 1.05, .0085, round(48 * k), 12), { ...e, color: gold }); put('glass', lens(R * 1.04), { ...e, color: rgb('#DDEBF2') }); const a = edge(1, 1.05, -.2); for (let i = 0; i < 15; i++) { const t = i / 14, q = V(mix(a[0], F.width * .98, smooth(0, 1, t)), a[1] - .155 * sin(t * Math.PI * .72) , mix(a[2], .05, t)); put('metal', ringOf(.0085, .0024, 12, 6), { at: q, turn: qmul(qy(i % 2 ? .4 : 1.7), qz(t * 2)), color: gold }); } }
-    if (kind === 'eyepatch') { const e = sit(1); put('soft', sheet(8, round(34 * k), (v, u) => { const a = u * TAU, q = 1 + .10 * cos(a * 2); return [sin(a) * v * R * 1.02 * q, cos(a) * v * R * 1.02, .026 * (1 - v * v * v) - .010 * v]; }, { closed: true }), { at: add(e.at, V(0, 0, .010)), turn: e.turn, color: rgb('#2B2A2E') }); strap((a) => clamp(y + .075 * (-sin(a - .5)) + .03, 1.0, P.face.points[P.face.points.length - 1][0] - .06), .009, rgb('#2B2A2E'), .008); }
+    const sideAt = (angle, h, padding) => {
+      const c = flow(F.points, tAt(F.points, h));
+      return V(sin(angle) * (max(c[2], F.width) + padding), h, c[1] + cos(angle) * (c[3] + padding));
+    };
+    const edge = (i, dx, dy = 0) => { const e = sit(i); return add(e.at, qrot(e.turn, V(dx * R, dy * R, 0))); }, temples = (th, col, mat) => { for (const i of [0, 1]) { const s = i ? 1 : -1, a = edge(i, s, .25);
+      if (P.fit) {
+        const arm = [a, sideAt(s * .88, a[1], .020), sideAt(s * 1.30, a[1] + .008, .015),
+          sideAt(s * 1.60, a[1], .007), sideAt(s * 1.86, a[1] - .032, -.002)];
+        put(mat, tube(arm.map(p => [...p, th]), { along: 24, around: 10 }), { color: col });
+        continue;
+      }
+      put(mat, tube([[...a, th], [s * mix(abs(a[0]), wideAt, .75), y + .024, mix(a[2], 0, .35), th], [s * wideAt, y + .020, .02, th], [s * (wideAt - .004), y - .012, -.075, th]], { along: 22, around: 10 }), { color: col }); } };
+    const band = (patch, width, color) => {
+      const path = [edge(1, patch ? 1 : 1.13)];
+      // Wide-set eyes: start beside the frame, so the strap never turns back across the eye.
+      const wide = max(...[0, 1].map((i) => abs(edge(i, i ? 1.13 : -1.13)[0]))), start = max(.88, Math.asin(min(.97, wide / abs(sideAt(Math.PI / 2, y, .018)[0]))));
+      for (let i = 0; i <= 24; i++) {
+        const angle = mix(start, TAU - start, i / 24);
+        const height = y + (patch ? .103 * smooth(.45, .98, i / 24) : 0);
+        path.push(sideAt(angle, height, .018));
+      }
+      if (patch) path.push(sideAt(-.43, y + .117, .016), sideAt(-.12, y + .105, .018), edge(1, -.64, .72));
+      else path.push(edge(0, -1.13));
+      put('cloth', sheet(round(64 * k), 8, (v, u) => {
+        const p = flow(path, v), a = u * TAU;
+        const radial = unit(V(p[0], 0, p[2] - P.fit.head[2]));
+        return add(add(p, radial, .006 * cos(a)), V(0, sin(a) * width, 0));
+      }, { closed: true, flip: true, tiles: [40, 2] }), { color });
+    };
+    const bridge = (width, dy, thickness, rise, color) => {
+      if (P.fit) {
+        const x = sqrt(width * width - .44 * .44);
+        join(edge(0, x, .44), edge(1, -x, .44), thickness, .022, color);
+      } else join(edge(0, width, dy), edge(1, -width, dy), thickness, rise, color);
+    };
+    if (kind === 'round') { for (const i of [0, 1]) { const e = sit(i); put('soft', ringOf(R, .0085, round(48 * k), 12), { ...e, color: dark }); put('glass', lens(R), { ...e, color: rgb('#DDEBF2') }); } bridge(1, .1, .0075, .014, dark); temples(.0065, dark, 'soft'); }
+    if (kind === 'shades') { for (const i of [0, 1]) { const e = sit(i), w = (a) => { const q = 3.2; return [sign(sin(a)) * pow(abs(sin(a)), 2 / q) * R * 1.08, sign(cos(a)) * pow(abs(cos(a)), 2 / q) * R * (cos(a) > 0 ? .78 : .92)]; }; put('dark', sheet(6, round(40 * k), (v, u) => { const [x, h] = w(u * TAU); return [x * v, h * v, .016 * (1 - v * v) + .002]; }, { closed: true }), { ...e, color: rgb('#12161C') }); put('soft', sheet(round(48 * k), 10, (v, u) => { const [x, h] = w(v * TAU), b = u * TAU, l = hypot(x, h) || 1; return [x + x / l * cos(b) * .010, h + h / l * cos(b) * .010, sin(b) * .010]; }, { closed: true, flip: true }), { ...e, color: ink }); } bridge(1.05, .45, .009, .006, ink); temples(.0085, ink, 'soft'); }
+    if (kind === 'goggles') { if (P.fit) band(false, .024, tint(ink, .8)); else strap(() => y, .026, tint(ink, .8)); for (const i of [0, 1]) { const e = sit(i), o = (z) => ({ at: add(e.at, qrot(e.turn, V(0, 0, z))), turn: qmul(e.turn, qx(Math.PI / 2)) }); put('soft', lathe([[R * 1.22, -.055], [R * 1.20, -.02], [R * 1.12, 0]], round(40 * k), 3), { ...o(0), color: dark }); put('metal', lathe([[R * 1.13, -.006], [R * 1.17, .004], [R * 1.13, .016], [R * .97, .018], [R * .95, .006]], round(40 * k), 3), { ...o(0), color: rgb('#D2A766') }); put('glass', lens(R), { at: add(e.at, qrot(e.turn, V(0, 0, .006))), turn: e.turn, color: rgb('#A9DDE6') }); } bridge(1.1, 0, .013, .004, dark); }
+    if (kind === 'monocle') { const e = sit(P.fit ? 0 : 1); put('metal', ringOf(R * 1.05, .0085, round(48 * k), 12), { ...e, color: gold }); put('glass', lens(R * 1.04), { ...e, color: rgb('#DDEBF2') }); const a = edge(P.fit ? 0 : 1, e.s * 1.05, -.2); for (let i = 0; i < 15; i++) { const t = i / 14, q = V(mix(a[0], e.s * F.width * .98, smooth(0, 1, t)), a[1] - .155 * sin(t * Math.PI * .72) , mix(a[2], .05, t)); put('metal', ringOf(.0085, .0024, 12, 6), { at: q, turn: qmul(qy(i % 2 ? .4 : 1.7), qz(t * 2)), color: gold }); } }
+    if (kind === 'eyepatch') { const e = sit(1); put('soft', sheet(8, round(34 * k), (v, u) => { const a = u * TAU, q = 1 + .10 * cos(a * 2); return [sin(a) * v * R * 1.02 * q, cos(a) * v * R * 1.02, .026 * (1 - v * v * v) - .010 * v]; }, { closed: true }), { at: add(e.at, V(0, 0, .010)), turn: e.turn, color: rgb('#2B2A2E') }); if (P.fit) band(true, .009, rgb('#2B2A2E')); else strap((a) => clamp(y + .075 * (-sin(a - .5)) + .03, 1.0, P.face.points[P.face.points.length - 1][0] - .06), .009, rgb('#2B2A2E'), .008); }
+  }
+
+  function fittedFront(P, x, y) {
+    const S = P.face.points, c = flow(S, tAt(S, y)), u = x / c[2];
+    return V(x, y, c[1] + c[3] * sqrt(max(0, 1 - u * u)));
+  }
+
+  function whiskers(M, L, P, base) {
+    const fit = P.fit, ink = blend(base, rgb('#674637'), .64);
+    const yarn = (path, shade) => M.put('head', 'cloth', tube(path, {
+      along: M.light ? 10 : 16, around: M.light ? 6 : 8, tiles: [1, 5]
+    }), { color: tint(ink, shade) });
+    for (const s of [-1, 1]) {
+      if (L.face === 'moustache') {
+        const n = M.light ? 7 : 11;
+        for (let i = 0; i < n; i++) {
+          const v = 2 * i / (n - 1) - 1, width = M.light ? .0057 : .004;
+          const path = fit.moustache.map(([x, y, z], j) => {
+            const a = j / (fit.moustache.length - 1), taper = .06 + sin(Math.PI * a);
+            return [fit.nose[0] + s * (x - fit.nose[0]), y + .015 * taper * v,
+                    z + .009 * (1 - v * v) * taper, width * taper];
+          });
+          yarn(path, 1 + .21 * sin(i * 2.7));
+        }
+      } else {
+        const n = M.light ? 18 : 30;
+        for (let i = 0; i < n; i++) {
+          const v = (i + .5) / n, p = flow(fit.chin, v), x = fit.chin[0][0] + s * (p[0] - fit.chin[0][0]);
+          const len = .104 - .058 * v + .004 * sin(i * 2.3), w = M.light ? .010 : .006;
+          yarn([[x, p[1], p[2] - .008, w * .55], [x, p[1] - .012, p[2] + .012, w],
+                [x - s * .009 * v, p[1] - len * .55, p[2] + .024, w * 1.08],
+                [x - s * .019 * v, p[1] - len, p[2] + .007, .0004]], .98 + .19 * cos(i * 2.4));
+        }
+      }
+    }
   }
 
   function faces(M, r, L, P) {
-    if (L.face === 'none') return; const F = P.face, S = F.points, bird = P.rig === undefined || P.rig.arms !== 'arm', hairy = L.body === 'person' ? P.tones.main : L.body === 'robot' ? rgb(paint(L.outfit, COLORS.clay)) : blend(P.tones.dark, rgb('#3A2A22'), .5), on = (x, y) => P.box ? V(x, y, P.face.muzzle || .258) : onFront(S, x, y);
+    if (L.face === 'none') return; const F = P.face, S = F.points, bird = P.rig === undefined || P.rig.arms !== 'arm', hairy = L.body === 'person' ? P.tones.main : L.body === 'robot' ? rgb(paint(L.outfit, COLORS.clay)) : blend(P.tones.dark, rgb('#3A2A22'), .5), on = (x, y) => P.box ? V(x, y, P.face.muzzle || .258) : P.fit ? fittedFront(P, x, y) : onFront(S, x, y);
+    if (P.fit && (L.face === 'moustache' || L.face === 'beard')) return whiskers(M, L, P, hairy);
     if (L.face === 'moustache') { const y = P.box ? 1.185 : bird ? F.nose - .045 : F.nose - .040, z = P.box ? .262 : bird ? on(0, y)[2] + .045 : F.muzzle + .004; for (const s of [-1, 1]) for (let i = 0, n = M.light ? 16 : 34; i < n; i++) { const t = r(), h = r() - .5; M.tuft('head', 'fur', 'fur', V(s * (.010 + t * .070), y + .012 * sin(t * Math.PI) + h * .030, z - t * t * .030 + r() * .008), V(s * .2 * t, .1, 1), V(s, -.35 + t * .9, -.15 * t), mix(.052, .070, r()), .036, tint(hairy, mix(.75, 1.15, r())), .15); } }
     if (L.face === 'beard') { const n = M.light ? 120 : 280; for (let i = 0; i < n; i++) { const a = (r() * 2 - 1) * (P.box ? .8 : 1.15), t = r(), y = mix(P.box ? 1.03 : bird ? 1.13 : .99, (P.box ? 1.10 : bird ? 1.27 : 1.075) + abs(a) * .085, t), p = P.box ? V(a * .24, y, .25) : onSkin(S, tAt(S, y), a); if (abs(a) < .24 && y > (bird ? 1.235 : P.box ? 1.09 : 1.042)) continue; M.tuft('head', 'fur', 'fur', p, unit(V(p[0], -.2, max(.02, p[2]))), V(p[0] * .4 - a * .10, -1, .15), mix(.10, .15, r()) * (1.15 - abs(a) * .35), .055, tint(hairy, mix(.72, 1.15, r())), mix(.12, .35, r())); } }
     const spot = (x, y) => { const p = on(x, y), o = P.box ? V(0, 0, 1) : unit(V(p[0], .1, p[2])); return [p, o]; };
@@ -422,17 +496,34 @@ const HeronCharacters = (() => {
   }
 
   function worn(M, r, L, P, ink, own) {
-    const S = P.face.points, k = M.light ? .5 : 1, w = P.wear, bird = L.body === 'heron' || L.body === 'owl', front = (y, x = 0) => P.box ? .178 : onFront(S, x, y)[2] + (bird ? .034 : .026), collar = flow(S, tAt(S, w.neck)), cx = collar[2] + (P.box ? .0 : bird ? .03 : .055), cz = collar[3] + (P.box ? .0 : bird ? .03 : .055);
+    const S = P.face.points, k = M.light ? .5 : 1, w = P.wear, bird = L.body === 'heron' || L.body === 'owl', front = (y, x = 0) => P.box ? .178 : (P.fit ? fittedFront(P, x, y) : onFront(S, x, y))[2] + (bird ? .034 : .026), collar = flow(S, tAt(S, w.neck)), ease = P.box ? 0 : P.fit ? .029 : bird ? .03 : .055, cx = collar[2] + ease, cz = collar[3] + ease;
     const band = (y, fat, tall, mat, col) => M.put('body', mat, sheet(round(60 * k), 10, (v, u) => { const a = v * TAU, b = u * TAU; return [sin(a) * (cx + cos(b) * fat), y + sin(b) * tall - cos(a) * .012, collar[1] + cos(a) * (cz + cos(b) * fat)]; }, { closed: true, flip: true, tiles: [34, 2] }), { color: col });
     if (L.wear === 'scarf') scarf(M, r, S, w.neck, own, w);
     if (L.wear === 'tie') { band(w.neck - .012, .010, .022, 'cloth', own); const y0 = w.neck - .035, zc = collar[1] + cz + .018, blade = [[.030, 0], [.046, .10], [.060, .24], [.064, .30], [.002, .365]]; M.put('body', 'cloth', sheet(6, 12, (v, u) => { const a = u * TAU, W = mix(.040, .026, v); return [sin(a) * W, y0 - v * .058, zc + .012 + cos(a) * .018]; }, { closed: true, flip: false, tiles: [5, 3] }), { color: tint(own, .85) });
       const g = sheet(round(26 * k), 12, (v, u) => { const a = u * TAU, t = v * 4, i = min(3, floor(t)), W = mix(blade[i][0], blade[i + 1][0], t - i), d = mix(blade[i][1], blade[i + 1][1], t - i), y = y0 - .050 - d; return [sin(a) * W, y, max(front(y) + .006, mix(zc + .008, front(y) + .006, smooth(0, .12, d))) + cos(a) * .008]; }, { closed: true, tiles: [8, 22] }); M.put('body', 'cloth', g, { color: own }); }
     if (L.wear === 'bowtie') { band(w.neck - .012, .010, .018, 'cloth', own); const y = w.neck - .040, z = collar[1] + cz + .022; for (const s of [-1, 1]) M.put('body', 'cloth', sheet(round(16 * k), round(22 * k), (v, u) => { const a = u * TAU, h = mix(.018, .058, pow(v, .8)) * (1 - .22 * smooth(.85, 1, v)), pleat = .006 * cos(a * 5) * (1 - v); return [s * (.012 + v * .098), y + cos(a) * (h + pleat) , z + sin(a) * mix(.014, .024, sin(v * Math.PI * .9)) * (v > .97 ? .2 : 1) - v * v * .018]; }, { closed: true, flip: s < 0, tiles: [8, 6] }), { color: own }); M.put('body', 'cloth', box(.036, .046, .040, .013, 4), { at: V(0, y, z + .004), color: tint(own, .8) }); }
     if (L.wear === 'cape') { band(w.neck - .006, .020, .030, 'felt', own); M.put('body', 'metal', ball(20, 14), { at: V(0, w.neck - .022, collar[1] + cz + .022), size: [.026, .026, .014], color: rgb('#D9B45A') }); const b = M.bone('cape', 'root', V(0, w.neck - .02, collar[1] - cz + .01)), o = M.at[b], long = .60, G = (z0, flip) => sheet(round(30 * k), round(60 * k), (v, u) => { const q = u * 2 - 1, spread = mix(1, 1.72, pow(v, .8)), a = q * mix(1.45, 1.30, v), fold = .024 * smooth(.05, .6, v) * cos(q * 15), y = w.neck - .02 - v * long, back = P.box ? .185 : flow(S, tAt(S, y))[3] + .035, R = max((cx + .008) * spread, P.box ? .23 : flow(S, tAt(S, y))[2] + .040), D = max(cz * mix(1, 1.3, v), back) + v * .07 + (bird ? .105 * smooth(0, .25, v) : 0); return [sin(a) * (R + fold), y - .022 * cos(q * 1.4) * v, collar[1] - cos(a) * (D + fold) + z0]; }, { tiles: [40, 34], flip }); M.put(b, 'felt', G(0, true), { color: own }); M.put(b, 'felt', G(.010, false), { color: tint(own, .5) }); }
-    if (L.wear === 'backpack') { const zb = P.box ? -.175 : -flow(S, tAt(S, .64))[3] - .02, y = P.chest.y, z = zb - .085; M.put('body', 'cloth', box(.32, .37, .17, .060, 5), { at: V(0, y, z), color: own }); M.put('body', 'cloth', box(.235, .165, .055, .026, 4), { at: V(0, y - .070, z - .095), color: tint(own, .82) }); M.put('body', 'cloth', box(.300, .125, .175, .050, 4), { at: V(0, y + .128, z - .010), color: tint(own, .82) }); M.put('body', 'soft', tube([[-.045, y + .180, z + .02, .010], [0, y + .228, z + .02, .010], [.045, y + .180, z + .02, .010]], { along: 16, around: 10 }), { color: rgb('#5B4636') }); M.put('body', 'wool', tube([[-.17, y - .215, z, .048], [0, y - .215, z, .050], [.17, y - .215, z, .048]], { along: 20, around: 16, tiles: [8, 8] }), { color: rgb('#EADFC8') });
+    if (L.wear === 'backpack') { const zb = P.box ? -.175 : P.fit ? P.fit.back : -flow(S, tAt(S, .64))[3] - .02, y = P.chest.y, z = zb - .085; M.put('body', 'cloth', box(.32, .37, .17, .060, 5), { at: V(0, y, z), color: own }); M.put('body', 'cloth', box(.235, .165, .055, .026, 4), { at: V(0, y - .070, z - .095), color: tint(own, .82) }); M.put('body', 'cloth', box(.300, .125, .175, .050, 4), { at: V(0, y + .128, z - .010), color: tint(own, .82) }); M.put('body', 'soft', tube([[-.045, y + .180, z + .02, .010], [0, y + .228, z + .02, .010], [.045, y + .180, z + .02, .010]], { along: 16, around: 10 }), { color: rgb('#5B4636') }); M.put('body', 'wool', tube([[-.17, y - .215, z, .048], [0, y - .215, z, .050], [.17, y - .215, z, .048]], { along: 20, around: 16, tiles: [8, 8] }), { color: rgb('#EADFC8') });
       for (const s of [-1, 1]) { const x = s * .112, X = (yy) => front(yy, x); M.put('body', 'soft', box(.026, .090, .012, .005, 2), { at: V(s * .062, y + .055, z - .100), color: rgb('#5B4636') }); M.put('body', 'metal', box(.034, .026, .012, .005, 2), { at: V(s * .062, y + .030, z - .107), color: rgb('#D9C08A') });
+        if (P.fit) {
+          const shoulder = s * cx * .60, low = y - .185, waist = flow(S, tAt(S, low));
+          const path = [
+            [x, y + .153, zb - .030], [shoulder, w.neck + .010, collar[1] - cz],
+            [shoulder, w.neck + .043, collar[1]], [shoulder, w.neck - .003, front(w.neck, shoulder)],
+            [x * 1.22, y + .066, X(y + .066)], [x, y, X(y)],
+            [x * 1.12, low + .046, front(low + .046, x * 1.12)],
+            [s * waist[2] * .90, low, waist[1] + waist[3] * .66],
+            [s * (waist[2] + .018), low, waist[1]], [x * 1.38, low, zb]
+          ];
+          M.put('body', 'cloth', sheet(round(80 * k), 12, (v, u) => {
+            const p = flow(path, v), tangent = unit(add(flow(path, v + .001), flow(path, v - .001), -1));
+            const across = unit(add(V(1, 0, 0), tangent, -tangent[0])), normal = cross(tangent, across);
+            return add(add(p, across, cos(u * TAU) * .027), normal, sin(u * TAU) * .009);
+          }, { closed: true, tiles: [3, 42] }), { color: tint(own, .72) });
+          continue;
+        }
         const path = [[x, y + .16, zb - .03], [x, .885, -.075], [x, .900, .03], [x, .84, X(.84)], [x, .72, X(.72) + .004], [x * 1.12, .60, front(.60, x * 1.12)], [x * 1.75, .53, .06], [x * 1.62, .52, zb]]; M.put('body', 'cloth', sheet(round(48 * k), 10, (v, u) => { const p = flow(path, v), a = u * TAU; return [p[0] + cos(a) * .023, p[1] + (v < .32 ? sin(a) * .008 : 0), p[2] + (v < .32 ? 0 : sin(a) * .008)]; }, { closed: true, tiles: [3, 34] }), { color: tint(own, .72) }); } }
-    if (L.mark !== 'none') { const y = P.box ? .655 : bird ? .74 : .665, size = P.box ? .135 : .165, up = L.wear === 'tie' || L.wear === 'scarf' ? bird ? [-.130, y - .085, size * .66] : [-.110, y - .05, size * .72] : [0, y, size], z0 = (X, Y) => front(up[1] + Y, up[0] + X) + (P.box ? .008 : bird ? .030 : 0); M.put('body', 'felt', badge(L.mark, up[2], .016, z0), { at: V(up[0], up[1], 0), color: bird || P.box ? ink : rgb('#FFF9EC') }); }
+    if (L.mark !== 'none') { const y = P.fit ? P.chest.badge : P.box ? .655 : bird ? .74 : .665, size = P.box ? .135 : .165, up = P.markLeft || L.wear === 'tie' || L.wear === 'scarf' ? bird ? [-.130, y - .085, size * .66] : [-.110, y - .05, size * .72] : [0, y, size], z0 = (X, Y) => front(up[1] + Y, up[0] + X) + (P.box ? .008 : bird ? .030 : 0); M.put('body', 'felt', badge(L.mark, up[2], .016, z0), { at: V(up[0], up[1], 0), color: bird || P.box ? ink : rgb('#FFF9EC') }); }
   }
 
   function accessories(M, L, r, P) {
@@ -499,7 +590,7 @@ const HeronCharacters = (() => {
         let y = 0, squash = 0, spin = 0; const hop = (q, h) => { if (q <= 0 || q >= 1) return; if (q < .22) squash -= .075 * sin(q / .22 * Math.PI); else if (q < .78) { const z = (q - .22) / .56; y = h * 4 * z * (1 - z); squash += .05 * (1 - abs(z * 2 - 1)); } else squash -= .065 * sin((q - .78) / .22 * Math.PI); };
         if (m === 'tap') hop(u / .8, .16); if (m === 'party') { hop(u / .85, .20); hop((u - .85) / .95, .34); hop((u - 1.85) / .8, .20); const wind = smooth(0, .18, u) * (1 - smooth(.7, 1.06, u)), settle = clamp((u - 1.6) / .6); spin = -.38 * wind + (TAU + .34) * smooth(1.06, 1.60, u) - .34 * settle * settle * (3 - 2 * settle); squash -= .07 * wind; } if (w.cheer > .5 && !still) hop((T * 1.05) % 1, .2 * w.cheer); if (stop) squash -= .03 * sin(clamp(u / .3) * Math.PI); squash -= .09 * tuck; y += .035 * buoy; if (m === 'pop') { const q = sin(u / .45 * Math.PI); squash += .07 * q; }
         if (y > .004) L.air = true; else if (L.air) { L.air = false; push('squash', -.8); } squash += spring('squash', 0, 2.8, .32, dt, still) + .05 * stretch;
-        const pop = m === 'pop' ? 1 + .06 * sin(u / .45 * Math.PI) : 1, stride = S(9.5), bob = walk * abs(still ? 0 : cos(T * 9.5)) * .05 + (moving ? .012 * abs(sin(go * TAU)) : 0), down = -w.seat * rig.sit;
+        const pop = m === 'pop' ? 1 + .06 * sin(u / .45 * Math.PI) : 1, stride = S(9.5), bob = walk * abs(still ? 0 : cos(T * 9.5)) * (rig.companion ? .010 : .05) + (moving ? .012 * abs(sin(go * TAU)) : 0), down = -w.seat * rig.sit;
         // What hangs from the body follows it late: `drag` is how fast the body rises or falls, as a spring.
         const speed = still || dt <= 0 ? 0 : clamp((y + bob - L.y) / dt * .22, -.5, .5); L.y = y + bob; const drag = spring('drag', speed, 2.6, .34, dt, still);
         const pitch = spring('pitch', listen * .085 * (1 - w.seat * .5) - stop * .10 - think * .03 + walk * .07 + type * .06 + slump * .09 + fish * .22 - stretch * .06, 2.4, .5, dt, still), puff = 1 + .045 * ruffle, shake = ruffle * sin(bu * 38);
@@ -521,7 +612,7 @@ const HeronCharacters = (() => {
           place(s < 0 ? 'armL' : 'armR', V(0, 0, 0), xyz(ax - type * .10 * key - walk * s * (still ? 0 : sin(T * 9.5 - .45)) * .55, -s * (type * .30 + chin * (wing ? .42 : .55) + cup * .35), s * max(.02, az + .026 * S(1.9) * (1 - sleep * .6) + cheer * .38 * S(17) + tap * .5 * sin(u * 26) + mine * .24 * sin(wt * 10) + .08 * shake - .45 * drag))); }
 
         // Legs. A sleeping bird stands on one. Seated, both point forward.
-        const lift = (s) => moving ? .055 * max(0, sin(clamp(go * 2 - ((f.to > f.from ? 1 : -1) === s ? 0 : 1)) * Math.PI)) : 0; for (const s of [-1, 1]) { const one = s > 0 && rig.oneLeg ? sleep * (1 - w.seat) : 0; place(s < 0 ? 'legL' : 'legR', V(0, lift(s), one * .02), qx(-w.seat * 1.45 + walk * s * stride * .62), [1, 1 - one * .48, 1]); }
+        const lift = (s) => moving ? .055 * max(0, sin(clamp(go * 2 - ((f.to > f.from ? 1 : -1) === s ? 0 : 1)) * Math.PI)) : 0; for (const s of [-1, 1]) { const one = s > 0 && rig.oneLeg ? sleep * (1 - w.seat) : 0; place(s < 0 ? 'legL' : 'legR', V(0, max(lift(s), rig.companion && !still ? .026 * walk * max(0, -s * cos(T * 9.5)) : 0), one * .02), qx(-w.seat * 1.45 + walk * s * stride * .62), [1, 1 - one * .48, 1]); }
         const glad = max(cheer, wave, talk * .5, tap); place('tail', V(), rig.wag ? xyz(0, (still ? 0 : S(mix(1.7, 1.9, 0)) * .22 * (1 - glad) + sin(T * 13) * .5 * glad), S(1.1) * .12 + .6 * drag) : xyz(-.10 * f.beat * talk - cheer * .25 * (1 + S(9)) + .9 * drag, .05 * n(.6, 1.1) + .16 * shake - .10 * lean, 0));
         place('cape', V(), qx(.03 + max(0, S(.9)) * .05 + walk * (.42 + .08 * S(7)) + (y > 0 ? y * 1.2 : 0) + w.seat * .1 + max(-.03, .8 * drag))); const spread = .30 + .08 * S(1.3) * (1 - cheer - walk) + (cheer + walk * .6 + tap) * .45 * S(12); place('wingL', V(), qy(spread)); place('wingR', V(), qy(-spread));
         place('ears', V(), qx(spring('ears', .05 * n(1.3, 2.1) - .12 * yes + slump * .3 + sleep * .2 - stop * .2 + .9 * drag + (still ? 0 : clamp(springs.nod.v * .035, -.25, .25)) + .10 * shake - .10 * stretch, 3.2, .3, dt, still))); place('body'); for (const b of rig.fixed) place(b); const o = N * 11; out[o] = bend.turn; out[o + 1] = bend.nod; out[o + 2] = bend.tilt; out[o + 3] = bend.breath; return out;
@@ -533,13 +624,46 @@ const HeronCharacters = (() => {
 
   const SIZES = { regular: [1, 1, 1], small: [.86, .84, .86], tall: [.96, 1.13, .96], round: [1.15, .97, 1.13] };
   /** The look as one model. `light` has fewer, larger, simpler feathers, for when several characters move at once. */
-  function build(look, { light = false } = {}) {
+  function companion(M, L, fit) {
+    const bird = L.body === 'heron', size = fit.radius / 1.42;
+    M.bone('body');
+    M.bone('head', 'root', fit.head);
+    M.bone('jaw', 'head', fit.head);
+    M.bone('ears', 'head', fit.head);
+    for (const side of ['L', 'R']) {
+      M.bone('eye' + side, 'head', fit.head);
+      M.bone('lid' + side, 'head', fit.head);
+      M.bone('arm' + side);
+      M.bone('leg' + side);
+    }
+    M.lidTurn = [qx(0), qx(0)];
+    M.rig = { low: fit.collar[1], high: fit.head[1] + .12, chest: fit.chest[1] };
+    leavesFor(M);
+    return {
+      wear: { neck: fit.collar[1], fat: bird ? .061 : .055, long: .31 },
+      fit,
+      face: { eye: fit.lenses, size, turn: fit.yaw, width: fit.temple,
+              nose: fit.nose[1], muzzle: fit.nose[2], points: fit.sections },
+      hat: { y: fit.hat[1], r: fit.hatWidth, top: bird ? fit.height * .914 : fit.height },
+      chest: { y: fit.chest[1], badge: fit.chest[1] - (/bear|dog|rabbit/.test(L.body) ? .087 : bird ? .004 : .022) }, tones: tonesOf(paint(L.color, COLORS.slate)),
+      rig: { arms: bird ? 'wing' : 'arm', sit: .008, companion: true },
+      markLeft: L.wear === 'scarf' || L.wear === 'tie'
+    };
+  }
+
+  function build(look, { light = false, fit = null } = {}) {
     const L = { body: 'heron', color: 'slate', outfit: 'clay', skin: 's2', hair: 'short', hat: 'none', glasses: 'none', face: 'none', wear: look && look.body && look.body !== 'heron' ? 'none' : 'scarf', mark: 'none', build: 'regular', ...look }, M = new Model(light), r = dice(7); // A look from a newer app may name something this one can't draw.
     if (!Object.hasOwn(BUILD, L.body)) L.body = 'heron'; if (!Object.hasOwn(MARK, L.mark)) L.mark = 'none'; if (!Object.hasOwn(SKINS, L.skin)) L.skin = 's2'; if (!Object.hasOwn(SIZES, L.build)) L.build = 'regular';
     M.spine = (points, low, high) => { const c = V(0, low - .02 + (high - .06 - (low - .02)) * .35, 0); M.rig = { low: low - .02, high: high - .06, chest: mix(points[0][0], low, .62), points }; M.bone('body', 'root'); M.bone('head', 'root', c); };
-    const P = BUILD[L.body](M, L, r); accessories(M, L, r, P); 
+    const P = fit ? companion(M, L, fit) : BUILD[L.body](M, L, r);
+    accessories(M, fit ? { ...L, ...fit.taken } : L, r, P);
     const rig = { key: JSON.stringify(L), low: M.rig.low, high: M.rig.high, chest: M.rig.chest, lids: M.lidTurn || [], mouthTilt: M.mouthTilt || 0, arms: 'wing', gape: 1, drop: 0, lips: false, steps: true, oneLeg: true, wag: false, sit: .13, wide: 0, fixed: [], ...P.rig };
-    return M.done({ rig, look: L, stretch: SIZES[L.build], hand: P.hand, eye: P.face.eye[0][1] });
+    const result = M.done({ rig, look: L, stretch: SIZES[L.build], hand: P.hand, eye: P.face.eye[0][1] });
+    if (fit) {
+      result.top = max(result.top, fit.top);
+      result.wide = max(result.wide, fit.width);
+    }
+    return result;
   }
 
   /** Where a camera looks for a portrait (head and shoulders), a call (waist up) or the whole of a model: the middle, and the size to fit. */

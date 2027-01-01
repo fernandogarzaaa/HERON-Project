@@ -3,7 +3,7 @@
 
 use super::read::{s, End, Parsed};
 use super::sqlite::{self, open};
-use super::{SessionFile, Stop, TurnText, MAX_FILES};
+use super::{SessionFile, Stop, TurnText};
 use anyhow::Result;
 use rusqlite::OptionalExtension;
 use serde_json::Value;
@@ -22,15 +22,11 @@ pub fn sessions(path: &Path, since: i64) -> Result<Vec<SessionFile>> {
             }
         }
     }
-    out.sort_by_key(|f| std::cmp::Reverse(f.changed));
-    if since > 0 {
-        out.truncate(MAX_FILES);
-    }
     Ok(out)
 }
 
 fn list(db: &rusqlite::Connection, path: &Path, table: &str, since: i64) -> Result<Vec<SessionFile>> {
-    let sql = format!("SELECT thread_id, updated_at, deleted_at FROM {table}");
+    let sql = format!("SELECT thread_id, CAST(updated_at AS TEXT), deleted_at FROM {table}");
     let mut rows = db.prepare(&sql)?;
     let mut out = vec![];
     let found = rows.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, Option<String>>(1).ok().flatten().unwrap_or_default(), r.get::<_, Option<String>>(2).ok().flatten())))?;
@@ -38,7 +34,7 @@ fn list(db: &rusqlite::Connection, path: &Path, table: &str, since: i64) -> Resu
         if row.2.as_deref().is_some_and(|d| !d.is_empty()) || row.0.contains("subagent") {
             continue;
         }
-        let changed = chrono::DateTime::parse_from_rfc3339(&row.1).map(|t| t.timestamp()).unwrap_or(0);
+        let changed = super::read::timestamp(&row.1).unwrap_or(0);
         if changed >= since || changed == 0 {
             out.push(SessionFile { path: path.to_path_buf(), session: safe(&row.0), changed, size: changed.max(0) as u64 });
         }
@@ -79,7 +75,8 @@ fn read_v2(db: &rusqlite::Connection, id: &str) -> Result<Option<Parsed>> {
             if text.is_empty() {
                 continue;
             }
-            let user = row.0 == "user" || s(&body, "role") == "user";
+            let role = if row.0.is_empty() { s(&body, "role") } else { &row.0 };
+            let Some(user) = super::read::speaker(role) else { continue };
             out.end = if user { End::Open } else { End::Ended(Stop::Finished) };
             out.push(TurnText { user, text: text.into(), at: String::new() });
         }
@@ -103,7 +100,7 @@ fn read_v1(db: &rusqlite::Connection, id: &str) -> Result<Option<Parsed>> {
         let mut rows = db.prepare("SELECT role, text FROM projection_thread_messages WHERE thread_id = ?1 ORDER BY created_at")?;
         let found = rows.query_map([id], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?;
         for row in found.flatten() {
-            let user = row.0 == "user";
+            let Some(user) = super::read::speaker(&row.0) else { continue };
             if row.1.trim().is_empty() {
                 continue;
             }

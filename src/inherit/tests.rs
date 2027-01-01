@@ -310,6 +310,40 @@ fn oc_error(name: &str, data: Value) -> (Value, Vec<Value>) {
     oc_says("", json!({"error": {"name": name, "data": data}}))
 }
 
+fn recent_opencode_data() -> (tempfile::TempDir, Config) {
+    let (dir, mut cfg) = setup();
+    cfg.inherit.days = 2;
+    let db = opencode_db(&dir, "opencode/opencode.db");
+    for id in ["ses_fresh", "ses_old", "ses_archived", "ses_child"] {
+        opencode_session(&db, id, "Project", &[oc_asks("Fresh saffron")]);
+    }
+    db.execute_batch(
+        "UPDATE session SET time_updated=1;
+         UPDATE session SET time_archived=1 WHERE id='ses_archived';
+         UPDATE session SET parent_id='ses_fresh' WHERE id='ses_child';
+         UPDATE message SET time_updated=1 WHERE session_id='ses_old';",
+    )
+    .unwrap();
+    (dir, cfg)
+}
+
+#[test]
+fn history_search_opencode_list_uses_newest_message_without_reviving_archived_sessions() {
+    let (_dir, cfg) = recent_opencode_data();
+    let found = list(&cfg).unwrap();
+    let ids: Vec<_> = found.iter().map(|f| f.key.as_str()).collect();
+    assert_eq!(ids, ["opencode:ses_fresh"]);
+}
+
+#[test]
+fn history_search_opencode_finds_fresh_messages_in_an_older_conversation() {
+    let (_dir, cfg) = recent_opencode_data();
+    let found = search(&cfg, "saffron", 10).unwrap();
+    assert_eq!(found.total, 1);
+    assert_eq!(found.matches.len(), 1);
+    assert!(found.matches[0].excerpt.contains("Fresh saffron"));
+}
+
 #[test]
 fn opencode_and_kilo_sessions_are_read_from_their_database() {
     let (dir, cfg) = setup();
@@ -431,6 +465,90 @@ fn cl_asks() -> Value {
 }
 fn cl_error(text: &str) -> Value {
     cl("assistant", json!({"type": "text", "text": text}), json!({"displayOnly": true, "displayRole": "error"}))
+}
+
+fn share_index_root(cfg: &Config, source: &str, root: &std::path::Path) {
+    use std::io::Write;
+    let mut file = std::fs::OpenOptions::new().append(true).open(cfg.home.join(directive::OVERRIDE_FILE)).unwrap();
+    writeln!(file, "[[source]]\nid = {source:?}\nroots = [{root:?}]").unwrap();
+}
+
+#[test]
+fn cline_lists_a_shared_transcript_once_and_keeps_independent_copies() {
+    let (dir, cfg) = setup();
+    let root = dir.path().join("cline");
+    share_index_root(&cfg, "cline-db", &root);
+    let other = tempfile::tempdir().unwrap();
+    let write = |dir: &tempfile::TempDir, id: &str| write_cline(dir, id, "completed", false, json!([cl_asks()]));
+    write(&dir, "implicit");
+    write(&dir, "copy");
+    let explicit = write(&dir, "explicit");
+    let copy = write(&other, "copy");
+    std::fs::create_dir_all(root.join("db")).unwrap();
+    let db = rusqlite::Connection::open(root.join("db/sessions.db")).unwrap();
+    db.execute_batch("CREATE TABLE sessions (session_id TEXT PRIMARY KEY, updated_at TEXT, is_subagent INTEGER, parent_session_id TEXT,
+                      messages_path TEXT, cwd TEXT, model TEXT, provider TEXT, prompt TEXT, status TEXT, interactive INTEGER);").unwrap();
+    let updated = chrono::DateTime::from_timestamp(now_ts(), 0).unwrap().to_rfc3339();
+    for (id, file) in [("implicit", None), ("explicit", explicit.to_str()), ("copy", copy.to_str()), ("db_only", None)] {
+        db.execute("INSERT INTO sessions VALUES (?1, ?2, 0, NULL, ?3, '', '', '', 'Add a cart page', 'completed', 0)",
+                   rusqlite::params![id, updated, file]).unwrap();
+    }
+    drop(db);
+
+    for _ in 0..2 {
+        let mut keys = list(&cfg).unwrap().into_iter().map(|f| f.key).collect::<Vec<_>>();
+        keys.sort();
+        assert_eq!(keys, ["cline-db:copy", "cline-db:db_only", "cline:copy", "cline:explicit", "cline:implicit"]);
+    }
+    assert!(find(&cfg, "cline-db:implicit").unwrap().is_some());
+}
+
+#[test]
+fn muse_lists_a_shared_transcript_once_and_keeps_the_index_key_readable() {
+    let (dir, cfg) = setup();
+    let root = dir.path().join("muse");
+    share_index_root(&cfg, "muse-index", &root);
+    let folder = root.join("sessions/2026/12/25/muse-1");
+    std::fs::create_dir_all(&folder).unwrap();
+    std::fs::write(folder.join("session.jsonl"), lines(&[
+        json!({"stream":{"kind":"session","id":"muse-1"},"payload_type":"runtime.session","payload":{"kind":"run","event":{"kind":"started","prompt":"Inspect the cart"}}}),
+    ])).unwrap();
+    let db = rusqlite::Connection::open(root.join("session-index.db")).unwrap();
+    db.execute_batch("CREATE TABLE sessions (id TEXT PRIMARY KEY, updated_at INTEGER NOT NULL);").unwrap();
+    db.execute("INSERT INTO sessions VALUES ('muse-1', ?1)", [now_ts()]).unwrap();
+    drop(db);
+    let direct = only(&cfg);
+    assert_eq!(direct.key, "muse:muse-1");
+    let indexed = find(&cfg, "muse-index:muse-1").unwrap().unwrap().found;
+    assert_eq!(direct.session_ref, indexed.session_ref);
+}
+
+#[cfg(any(unix, windows))]
+#[test]
+fn indexed_muse_refreshes_replaced_log_even_if_the_catalog_date_stays_the_same() {
+    let (dir, cfg) = setup();
+    let root = dir.path().join("muse-index");
+    let folder = root.join("sessions/2026/12/25/muse-1");
+    std::fs::create_dir_all(&folder).unwrap();
+    let file = folder.join("session.jsonl");
+    let body = |title: &str| lines(&[
+        json!({"stream":{"kind":"session","id":"muse-1"},"payload_type":"session.name.changed","payload":{"new_name":title}}),
+        json!({"stream":{"kind":"session","id":"muse-1"},"payload_type":"runtime.session","payload":{"kind":"run","event":{"kind":"started","prompt":title}}}),
+    ]);
+    std::fs::write(&file, body("Open the notes")).unwrap();
+    let db = rusqlite::Connection::open(root.join("session-index.db")).unwrap();
+    db.execute_batch("CREATE TABLE sessions (id TEXT PRIMARY KEY, updated_at INTEGER NOT NULL);").unwrap();
+    db.execute("INSERT INTO sessions VALUES ('muse-1', ?1)", [now_ts() - 3600]).unwrap();
+    drop(db);
+    let original = only(&cfg);
+    assert_eq!(original.title, "Open the notes");
+    let replacement = dir.path().join("replacement");
+    std::fs::write(&replacement, body("Open the files")).unwrap();
+    replace_log(&file, &replacement);
+    let fresh = only(&cfg);
+    assert_eq!(fresh.title, "Open the files");
+    assert_ne!(original.session_ref, fresh.session_ref);
+    assert_eq!(fresh.session_ref, find(&cfg, &fresh.key).unwrap().unwrap().found.session_ref);
 }
 
 #[test]
@@ -563,13 +681,31 @@ fn a_muse_session_is_read_from_its_log() {
     std::fs::write(folder.join("subagent/child/session.jsonl"), "{}\n").unwrap();
     let f = only(&cfg);
     assert_eq!((f.key.as_str(), f.title.as_str(), f.folder.as_str(), &f.stop), ("muse:muse-1", "Cart page", "/work/shop", &Stop::Finished));
+    let detail = find(&cfg, &f.key).unwrap().expect("listed Muse session should reopen");
+    assert!(brief(&detail).contains("Add a cart page"));
+    let store = crate::store::Store::in_memory().unwrap();
+    assert_eq!(ingest(&store, &cfg).unwrap().saved, 1);
+    let saved = store.list_memories(None, 10).unwrap();
+    assert_eq!(saved.len(), 1);
+    assert!(saved[0].content.contains("Add a cart page"));
+    assert!(saved[0].outside && !saved[0].confirmed);
+}
+
+fn aider_chat(at: i64, title: &str) -> String {
+    let start = chrono::DateTime::from_timestamp(at, 0).unwrap().with_timezone(&chrono::Local);
+    let stamp = if start.naive_local().and_local_timezone(chrono::Local).single().is_some() {
+        start.format("%Y-%m-%d %H:%M:%S").to_string()
+    } else {
+        start.to_rfc3339()
+    };
+    format!("# aider chat started at {stamp}\n#### {title}\n\nDone.\n")
 }
 
 #[test]
 fn an_aider_history_file_lists_each_started_chat() {
     let (dir, cfg) = setup();
     std::fs::create_dir_all(dir.path().join("aider")).unwrap();
-    std::fs::write(dir.path().join("aider/.aider.chat.history.md"), "# aider chat started at 2026-12-25 14:01:54\n#### Add a cart page\n\nDone.\n").unwrap();
+    std::fs::write(dir.path().join("aider/.aider.chat.history.md"), aider_chat(now_ts(), "Add a cart page")).unwrap();
     let f = only(&cfg);
     assert!(f.key.starts_with("aider:a"), "{}", f.key);
     assert_eq!((f.title.as_str(), f.folder.as_str(), &f.stop), ("Add a cart page", dir.path().join("aider").to_string_lossy().as_ref(), &Stop::Finished));
@@ -595,16 +731,15 @@ fn a_zed_thread_is_read_from_its_database() {
     let db = rusqlite::Connection::open(folder.join("threads.db")).unwrap();
     db.execute_batch("CREATE TABLE threads (id TEXT PRIMARY KEY, summary TEXT NOT NULL, updated_at TEXT NOT NULL, data_type TEXT NOT NULL, data BLOB NOT NULL, parent_id TEXT, folder_paths TEXT);").unwrap();
     let body = json!({"title": "Cart page", "messages": [{"User": {"content": [{"Text": "Add a cart page"}]}}, {"Agent": {"content": [{"Text": "Done."}]}}]}).to_string();
-    db.execute("INSERT INTO threads VALUES ('zed-1', 'Cart page', '2026-12-25T14:01:54+00:00', 'json', ?1, NULL, '/work/shop')", [body.as_bytes()]).unwrap();
-    db.execute("INSERT INTO threads VALUES ('zed-sub', 'Sub', '2026-12-25T14:01:54+00:00', 'json', ?1, 'zed-1', '/work/shop')", [body.as_bytes()]).unwrap();
+    let updated = chrono::DateTime::from_timestamp(now_ts(), 0).unwrap().to_rfc3339();
+    db.execute("INSERT INTO threads VALUES ('zed-1', 'Cart page', ?2, 'json', ?1, NULL, '/work/shop')", (body.as_bytes(), &updated)).unwrap();
+    db.execute("INSERT INTO threads VALUES ('zed-sub', 'Sub', ?2, 'json', ?1, 'zed-1', '/work/shop')", (body.as_bytes(), &updated)).unwrap();
     drop(db);
     let f = only(&cfg);
     assert_eq!((f.key.as_str(), f.title.as_str(), f.folder.as_str(), &f.stop), ("zed:zed-1", "Cart page", "/work/shop", &Stop::Finished));
 }
 
-#[test]
-fn an_opencode_v2_store_is_read_from_session_v2() {
-    let (dir, cfg) = setup();
+fn opencode_v2_db(dir: &tempfile::TempDir) -> rusqlite::Connection {
     let path = dir.path().join("opencode/opencode.db");
     std::fs::create_dir_all(path.parent().unwrap()).unwrap();
     let db = rusqlite::Connection::open(&path).unwrap();
@@ -614,11 +749,56 @@ fn an_opencode_v2_store_is_read_from_session_v2() {
     ).unwrap();
     let now = now_ts() * 1000;
     db.execute("INSERT INTO session_v2 VALUES ('ses_v2', NULL, '/work/shop', 'Cart page', NULL, '{\"id\":\"gpt-6\",\"providerID\":\"openai\"}', ?1, NULL)", [now]).unwrap();
+    db
+}
+
+#[test]
+fn an_opencode_v2_store_is_read_from_session_v2() {
+    let (dir, cfg) = setup();
+    let db = opencode_v2_db(&dir);
+    let now = now_ts() * 1000;
     db.execute("INSERT INTO session_message VALUES ('m1', 'ses_v2', 'user', 1, ?1, ?1, ?2)", (now, json!({"text": "Add a cart page", "time": {"created": now}}).to_string())).unwrap();
     db.execute("INSERT INTO session_message VALUES ('m2', 'ses_v2', 'assistant', 2, ?1, ?1, ?2)", (now, json!({"time": {"created": now}, "content": [{"type": "text", "text": "Done."}], "finish": "stop"}).to_string())).unwrap();
     drop(db);
     let f = only(&cfg);
     assert_eq!((f.key.as_str(), f.title.as_str(), f.folder.as_str(), f.model.as_str(), &f.stop), ("opencode:ses_v2", "Cart page", "/work/shop", "gpt-6", &Stop::Finished));
+}
+
+#[test]
+fn a_new_message_in_an_older_opencode_v2_session_is_found() {
+    let (dir, mut cfg) = setup();
+    cfg.inherit.days = 2;
+    let db = opencode_v2_db(&dir);
+    let now = now_ts() * 1000;
+    db.execute_batch("UPDATE session_v2 SET time_updated=1; INSERT INTO session_v2 SELECT 'ses_kid', 'ses_v2', directory, title, revert, model, 1, NULL FROM session_v2; INSERT INTO session_v2 SELECT 'ses_gone', NULL, directory, title, revert, model, 1, 1 FROM session_v2 WHERE id='ses_v2'; INSERT INTO session_v2 SELECT 'ses_quiet', NULL, directory, title, revert, model, 1, NULL FROM session_v2 WHERE id='ses_v2';").unwrap();
+    let say = |id: &str, session: &str, at: i64| db.execute("INSERT INTO session_message VALUES (?1, ?2, 'user', 1, ?3, ?3, ?4)", (id, session, at, json!({"text": "Fresh saffron", "time": {"created": at}}).to_string())).unwrap();
+    for (id, session) in [("m1", "ses_v2"), ("m2", "ses_kid"), ("m3", "ses_gone")] {
+        say(id, session, now - 60_000);
+    }
+    say("m4", "ses_quiet", 1);
+    let path = dir.path().join("opencode/opencode.db");
+    let seen = |since: i64| super::opencode::sessions(&path, since, &mut false).unwrap();
+    let first = seen(now_ts() - 86_400);
+    assert_eq!(first.iter().map(|f| f.session.as_str()).collect::<Vec<_>>(), ["ses_v2"]);
+    // What is kept from an earlier look is dropped when the size and time change.
+    say("m5", "ses_v2", now);
+    let later = seen(now_ts() - 86_400);
+    assert!(later[0].changed > first[0].changed && later[0].size != first[0].size);
+}
+
+#[test]
+fn an_older_zed_store_without_parents_is_listed_and_read() {
+    let (dir, cfg) = setup();
+    let folder = dir.path().join("zed/threads");
+    std::fs::create_dir_all(&folder).unwrap();
+    let db = rusqlite::Connection::open(folder.join("threads.db")).unwrap();
+    db.execute_batch("CREATE TABLE threads (id TEXT PRIMARY KEY, summary TEXT NOT NULL, updated_at TEXT NOT NULL, data_type TEXT NOT NULL, data BLOB NOT NULL);").unwrap();
+    let body = json!({"title": "Cart page", "messages": [{"User": {"content": [{"Text": "Add a cart page"}]}}, {"Agent": {"content": [{"Text": "Done."}]}}]}).to_string();
+    let updated = chrono::DateTime::from_timestamp(now_ts(), 0).unwrap().to_rfc3339();
+    db.execute("INSERT INTO threads VALUES ('zed-1', 'Cart page', ?2, 'json', ?1)", (body.as_bytes(), &updated)).unwrap();
+    drop(db);
+    let f = only(&cfg);
+    assert_eq!((f.key.as_str(), f.title.as_str(), &f.stop), ("zed:zed-1", "Cart page", &Stop::Finished));
 }
 
 #[test]
@@ -628,8 +808,9 @@ fn a_copilot_chat_session_is_read_from_its_store() {
     std::fs::create_dir_all(path.parent().unwrap()).unwrap();
     let db = rusqlite::Connection::open(&path).unwrap();
     db.execute_batch("CREATE TABLE sessions (id text PRIMARY KEY, cwd text, branch text, summary text, updated_at text); CREATE TABLE turns (session_id text, turn_index integer, user_message text, assistant_response text, timestamp text);").unwrap();
-    db.execute("INSERT INTO sessions VALUES ('chat-1', '/work/shop', 'main', 'Cart page', '2026-12-25T14:01:54Z')", []).unwrap();
-    db.execute("INSERT INTO turns VALUES ('chat-1', 0, 'Add a cart page', 'Done.', '2026-12-25T14:01:54Z')", []).unwrap();
+    let updated = chrono::DateTime::from_timestamp(now_ts(), 0).unwrap().to_rfc3339();
+    db.execute("INSERT INTO sessions VALUES ('chat-1', '/work/shop', 'main', 'Cart page', ?1)", [&updated]).unwrap();
+    db.execute("INSERT INTO turns VALUES ('chat-1', 0, 'Add a cart page', 'Done.', ?1)", [&updated]).unwrap();
     drop(db);
     let f = only(&cfg);
     assert_eq!((f.key.as_str(), f.title.as_str(), f.folder.as_str(), f.branch.as_str(), &f.stop), ("copilot-chat:chat-1", "Cart page", "/work/shop", "main", &Stop::Finished));
@@ -653,9 +834,12 @@ fn a_t3_thread_is_read_from_statev2() {
     std::fs::create_dir_all(path.parent().unwrap()).unwrap();
     let db = rusqlite::Connection::open(&path).unwrap();
     db.execute_batch("CREATE TABLE projection_threads (thread_id text PRIMARY KEY, title text, model text, branch text, worktree_path text, updated_at text, deleted_at text); CREATE TABLE projection_thread_messages (thread_id text, role text, text text, created_at text);").unwrap();
-    db.execute("INSERT INTO projection_threads VALUES ('t3-1', 'Cart page', 'opus', 'main', '/work/shop', '2026-12-25T14:01:54Z', NULL)", []).unwrap();
-    db.execute("INSERT INTO projection_thread_messages VALUES ('t3-1', 'user', 'Add a cart page', '2026-12-25T14:01:54Z')", []).unwrap();
-    db.execute("INSERT INTO projection_thread_messages VALUES ('t3-1', 'assistant', 'Done.', '2026-12-25T14:01:55Z')", []).unwrap();
+    let now = now_ts();
+    let asked = chrono::DateTime::from_timestamp(now - 1, 0).unwrap().to_rfc3339();
+    let updated = chrono::DateTime::from_timestamp(now, 0).unwrap().to_rfc3339();
+    db.execute("INSERT INTO projection_threads VALUES ('t3-1', 'Cart page', 'opus', 'main', '/work/shop', ?1, NULL)", [&updated]).unwrap();
+    db.execute("INSERT INTO projection_thread_messages VALUES ('t3-1', 'user', 'Add a cart page', ?1)", [&asked]).unwrap();
+    db.execute("INSERT INTO projection_thread_messages VALUES ('t3-1', 'assistant', 'Done.', ?1)", [&updated]).unwrap();
     drop(db);
     let f = only(&cfg);
     assert_eq!((f.key.as_str(), f.title.as_str(), f.folder.as_str(), f.branch.as_str(), &f.stop), ("t3:t3-1", "Cart page", "/work/shop", "main", &Stop::Finished));
@@ -666,7 +850,7 @@ fn a_qodo_thread_is_read_from_its_history_file() {
     let (dir, cfg) = setup();
     let folder = dir.path().join("qodo/history");
     std::fs::create_dir_all(&folder).unwrap();
-    std::fs::write(folder.join("abc.json"), json!({"threads": [{"id": "q1", "focusedFile": "/work/shop/cart.rs", "git": {"branch": "main"}}], "messages": [{"threadID": "q1", "role": "user", "userInput": "Add a cart page"}, {"threadID": "q1", "role": "assistant", "content": "Done."}]}).to_string()).unwrap();
+    std::fs::write(folder.join("abc.json"), json!({"threads": [{"id": "q1", "updatedAt": now_ts(), "focusedFile": "/work/shop/cart.rs", "git": {"branch": "main"}}], "messages": [{"threadID": "q1", "role": "user", "userInput": "Add a cart page"}, {"threadID": "q1", "role": "assistant", "content": "Done."}]}).to_string()).unwrap();
     let f = only(&cfg);
     assert_eq!((f.key.as_str(), f.folder.as_str(), f.branch.as_str(), &f.stop), ("qodo:q1", "/work/shop", "main", &Stop::Finished));
 }
@@ -702,8 +886,8 @@ fn qodo_does_not_open_a_credential_file() {
     let (dir, cfg) = setup();
     let folder = dir.path().join("qodo/history");
     std::fs::create_dir_all(&folder).unwrap();
-    std::fs::write(folder.join("credentials.json"), json!({"threads": [{"id": "nope"}], "messages": [{"threadID": "nope", "role": "user", "userInput": "secret"}]}).to_string()).unwrap();
-    std::fs::write(folder.join("abc.json"), json!({"threads": [{"id": "q1", "focusedFile": "/work/shop/cart.rs", "git": {"branch": "main"}}], "messages": [{"threadID": "q1", "role": "user", "userInput": "Add a cart page"}, {"threadID": "q1", "role": "assistant", "content": "Done."}]}).to_string()).unwrap();
+    std::fs::write(folder.join("credentials.json"), json!({"threads": [{"id": "nope", "updatedAt": now_ts()}], "messages": [{"threadID": "nope", "role": "user", "userInput": "secret"}]}).to_string()).unwrap();
+    std::fs::write(folder.join("abc.json"), json!({"threads": [{"id": "q1", "updatedAt": now_ts(), "focusedFile": "/work/shop/cart.rs", "git": {"branch": "main"}}], "messages": [{"threadID": "q1", "role": "user", "userInput": "Add a cart page"}, {"threadID": "q1", "role": "assistant", "content": "Done."}]}).to_string()).unwrap();
     let f = only(&cfg);
     assert_eq!(f.key, "qodo:q1");
 }
@@ -714,7 +898,7 @@ fn a_malformed_qodo_file_is_skipped_and_the_rest_are_listed() {
     let folder = dir.path().join("qodo/history");
     std::fs::create_dir_all(&folder).unwrap();
     std::fs::write(folder.join("bad.json"), "{not json").unwrap();
-    std::fs::write(folder.join("abc.json"), json!({"threads": [{"id": "q1", "focusedFile": "/work/shop/cart.rs"}], "messages": [{"threadID": "q1", "role": "user", "userInput": "Add a cart page"}]}).to_string()).unwrap();
+    std::fs::write(folder.join("abc.json"), json!({"threads": [{"id": "q1", "updatedAt": now_ts(), "focusedFile": "/work/shop/cart.rs"}], "messages": [{"threadID": "q1", "role": "user", "userInput": "Add a cart page"}]}).to_string()).unwrap();
     assert_eq!(only(&cfg).key, "qodo:q1");
 }
 
@@ -746,6 +930,253 @@ fn ingest_is_idempotent_and_keeps_outside_trust() {
     assert_eq!(second.saved, 0, "{second:?}");
     assert!(second.skipped >= 1, "{second:?}");
     assert_eq!(store.list_memories(None, 20).unwrap().len(), 1);
+}
+
+#[cfg(any(unix, windows))]
+fn replace_log(path: &std::path::Path, replacement: &std::path::Path) {
+    let stamp = std::fs::metadata(path).unwrap().modified().unwrap();
+    let times = std::fs::FileTimes::new().set_modified(stamp);
+    #[cfg(windows)]
+    let times = {
+        use std::os::windows::fs::FileTimesExt;
+        times.set_created(stamp - std::time::Duration::from_secs(30))
+    };
+    std::fs::File::options().write(true).open(replacement).unwrap().set_times(times).unwrap();
+    std::fs::rename(replacement, path).unwrap();
+}
+
+#[cfg(any(unix, windows))]
+#[test]
+fn ingest_reloads_a_replaced_transcript_with_the_same_size_and_modification_time() {
+    let (dir, cfg) = setup();
+    let records = |task: &str| [meta(ID, json!("cli")), started(), said(true, task), limit_error()];
+    let path = write_codex(&dir, ID, &records("Remember the lime project"));
+    let old = only(&cfg);
+    let store = crate::store::Store::in_memory().unwrap();
+    assert_eq!(ingest(&store, &cfg).unwrap().saved, 1);
+
+    let replacement = dir.path().join("replacement");
+    std::fs::write(&replacement, lines(&records("Remember the pear project"))).unwrap();
+    replace_log(&path, &replacement);
+
+    let new = only(&cfg);
+    assert_eq!((old.size, old.last_activity), (new.size, new.last_activity));
+    assert_eq!(new.title, "Remember the pear project");
+    assert_ne!(new.session_ref, old.session_ref);
+    assert_eq!(new.session_ref, find(&cfg, &new.key).unwrap().unwrap().found.session_ref);
+    assert_eq!(ingest(&store, &cfg).unwrap().saved, 1);
+    assert_eq!(ingest(&store, &cfg).unwrap().skipped, 1);
+    assert!(store.list_memories(None, 10).unwrap().iter().any(|m| m.content.contains("pear project")));
+}
+
+#[cfg(any(unix, windows))]
+fn recheck_local_log(dir: &tempfile::TempDir, cfg: &Config, path: &Path, changed: &str) {
+    let first = only(cfg);
+    let store = crate::store::Store::in_memory().unwrap();
+    assert_eq!(ingest(&store, cfg).unwrap().saved, 1);
+    let replacement = dir.path().join("replacement");
+    std::fs::write(&replacement, changed).unwrap();
+    replace_log(path, &replacement);
+    let current = only(cfg);
+    assert_eq!((current.last_activity, current.size), (first.last_activity, first.size));
+    assert_ne!(current.session_ref, first.session_ref);
+    assert_eq!(find(cfg, &current.key).unwrap().unwrap().found.session_ref, current.session_ref);
+    assert_eq!(ingest(&store, cfg).unwrap().saved, 1);
+    assert_eq!(ingest(&store, cfg).unwrap().skipped, 1);
+    assert!(store.list_memories(None, 10).unwrap().iter().any(|m| m.content.contains("pear")));
+}
+
+#[cfg(any(unix, windows))]
+#[test]
+fn aider_rechecks_the_chat_at_the_same_line_in_a_replaced_history() {
+    let (dir, cfg) = setup();
+    let path = dir.path().join("aider/.aider.chat.history.md");
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    let now = now_ts();
+    std::fs::write(&path, aider_chat(now, "Remember the lime project")).unwrap();
+    recheck_local_log(&dir, &cfg, &path, &aider_chat(now, "Remember the pear project"));
+}
+
+#[cfg(any(unix, windows))]
+#[test]
+fn qodo_rechecks_the_same_thread_in_a_replaced_history() {
+    let (dir, cfg) = setup();
+    let path = dir.path().join("qodo/history/notes.json");
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    let now = now_ts();
+    let chat = |title: &str| json!({
+        "threads": [{"id": "q1", "updatedAt": now}],
+        "messages": [
+            {"threadID":"q1", "role":"user", "userInput":title},
+            {"threadID":"q1", "role":"assistant", "content":"Done."}
+        ]
+    }).to_string();
+    std::fs::write(&path, chat("Remember the lime project")).unwrap();
+    recheck_local_log(&dir, &cfg, &path, &chat("Remember the pear project"));
+}
+
+#[cfg(any(unix, windows))]
+#[test]
+fn opencode_rechecks_a_replaced_list_of_changed_files() {
+    let (dir, cfg) = setup();
+    drop(opencode_db(&dir, "opencode/opencode.db"));
+    let path = dir.path().join("opencode/storage/session_diff/ses_1.json");
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    let changes = |name: &str| json!([{"file":name}]).to_string();
+    std::fs::write(&path, changes("src/lime.rs")).unwrap();
+    recheck_local_log(&dir, &cfg, &path, &changes("src/pear.rs"));
+}
+
+#[cfg(any(unix, windows))]
+#[test]
+fn gemini_rechecks_the_project_file_without_requiring_a_new_message() {
+    let (dir, cfg) = setup();
+    let root = dir.path().join("gemini/tmp/shop");
+    std::fs::create_dir_all(root.join("chats")).unwrap();
+    let cwd = root.join(".project_root");
+    std::fs::write(&cwd, "/work/lime").unwrap();
+    std::fs::write(root.join("chats/session-2026-12-25T14-01-abcd1234.jsonl"), lines(&[
+        json!({"sessionId":"abcd1234-aaaa-bbbb-cccc-ddddeeeeffff","kind":"main"}),
+        json!({"id":"1","type":"user","content":[{"text":"Prepare the budget"}]}),
+        json!({"id":"2","type":"gemini","content":[{"text":"Ready."}]}),
+    ])).unwrap();
+    let first = only(&cfg);
+    assert_eq!(first.folder, "/work/lime");
+    let replacement = dir.path().join("replacement");
+    std::fs::write(&replacement, "/work/pear").unwrap();
+    replace_log(&cwd, &replacement);
+    let current = only(&cfg);
+    assert_eq!(current.folder, "/work/pear");
+    assert_ne!(current.session_ref, first.session_ref);
+    assert_eq!(current.session_ref, find(&cfg, &current.key).unwrap().unwrap().found.session_ref);
+}
+
+#[cfg(any(unix, windows))]
+#[test]
+fn cline_rechecks_the_project_metadata_beside_a_conversation() {
+    let (dir, cfg) = setup();
+    let log = write_cline(&dir, "notes", "completed", false, json!([cl_asks()]));
+    let metadata = log.with_file_name("notes.json");
+    let first = only(&cfg);
+    assert_eq!(first.folder, "/work/shop");
+    let replacement = dir.path().join("replacement");
+    std::fs::write(&replacement, std::fs::read_to_string(&metadata).unwrap().replace("/work/shop", "/work/ship")).unwrap();
+    replace_log(&metadata, &replacement);
+    let current = only(&cfg);
+    assert_eq!(current.folder, "/work/ship");
+    assert_ne!(current.session_ref, first.session_ref);
+    assert_eq!(current.session_ref, find(&cfg, &current.key).unwrap().unwrap().found.session_ref);
+}
+
+#[cfg(any(unix, windows))]
+#[test]
+fn cline_rechecks_an_external_log_even_if_the_catalog_date_stays_fixed() {
+    let (dir, cfg) = setup();
+    let other = tempfile::tempdir().unwrap();
+    let log = write_cline(&other, "notes", "completed", false, json!([cl_text("user", "Remember the lime project")]));
+    let root = dir.path().join("cline-db/db");
+    std::fs::create_dir_all(&root).unwrap();
+    let db = rusqlite::Connection::open(root.join("sessions.db")).unwrap();
+    db.execute_batch("CREATE TABLE sessions (session_id TEXT PRIMARY KEY, updated_at TEXT, is_subagent INTEGER, parent_session_id TEXT,
+                      messages_path TEXT, cwd TEXT, model TEXT, provider TEXT, prompt TEXT, status TEXT, interactive INTEGER);").unwrap();
+    let updated = chrono::DateTime::from_timestamp(now_ts(), 0).unwrap().to_rfc3339();
+    db.execute("INSERT INTO sessions VALUES ('notes', ?1, 0, NULL, ?2, '', '', '', '', 'completed', 0)",
+               rusqlite::params![updated, log.to_str().unwrap()]).unwrap();
+    drop(db);
+    let changed = std::fs::read_to_string(&log).unwrap().replace("lime", "pear");
+    recheck_local_log(&dir, &cfg, &log, &changed);
+}
+
+#[test]
+fn axiom_distinguishes_a_damaged_journal_from_an_empty_one() {
+    let (dir, cfg) = setup();
+    let path = dir.path().join("axiom/journal/notes.jsonl");
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    let partial = || {
+        let (tools, found) = discover(&cfg, true).unwrap();
+        assert!(found.is_empty());
+        tools.into_iter().find(|s| s.id == "axiom").unwrap().partial
+    };
+    std::fs::write(&path, b"{broken\n").unwrap();
+    assert!(partial());
+    std::fs::write(path, b"{}\n").unwrap();
+    assert!(!partial());
+}
+
+#[cfg(any(unix, windows))]
+#[test]
+fn grok_rechecks_a_replaced_conversation_before_ingestion() {
+    let (dir, cfg) = setup();
+    let folder = dir.path().join("grok/sessions/group/shop");
+    std::fs::create_dir_all(&folder).unwrap();
+    let log = folder.join("chat_history.jsonl");
+    let chat = |request: &str| lines(&[
+        json!({"role":"user","content":request}),
+        json!({"role":"assistant","content":"Done."}),
+    ]);
+    std::fs::write(&log, chat("Remember the lime project")).unwrap();
+    let first = only(&cfg);
+    std::fs::write(folder.join("unrelated.txt"), "notes").unwrap();
+    assert_eq!(first.session_ref, only(&cfg).session_ref);
+    recheck_local_log(&dir, &cfg, &log, &chat("Remember the pear project"));
+}
+
+#[cfg(any(unix, windows))]
+#[test]
+fn grok_reviews_the_project_folder_that_belongs_to_the_current_log() {
+    let (dir, cfg) = setup();
+    let group = dir.path().join("grok/sessions/group");
+    let folder = group.join("forecast");
+    std::fs::create_dir_all(&folder).unwrap();
+    let cwd = group.join(".cwd");
+    std::fs::write(&cwd, "/North/Forecast").unwrap();
+    std::fs::write(folder.join("updates.jsonl"), lines(&[
+        json!({"role":"user","content":"Prepare the budget"}),
+        json!({"role":"assistant","content":"Ready."}),
+    ])).unwrap();
+    let first = only(&cfg);
+    assert_eq!(first.folder, "/North/Forecast");
+    let replacement = dir.path().join("replacement");
+    std::fs::write(&replacement, "/South/Forecast").unwrap();
+    replace_log(&cwd, &replacement);
+
+    let current = only(&cfg);
+    assert_eq!(current.folder, "/South/Forecast");
+    assert_ne!(current.session_ref, first.session_ref);
+    assert_eq!(current.session_ref, find(&cfg, &current.key).unwrap().unwrap().found.session_ref);
+}
+
+#[test]
+fn continue_keeps_a_full_page_of_sessions_without_counting_the_index_file() {
+    let (dir, cfg) = setup();
+    let folder = dir.path().join("continue/sessions");
+    std::fs::create_dir_all(&folder).unwrap();
+    std::fs::write(folder.join("sessions.json"), "[]").unwrap();
+    for i in 0..MAX_FILES {
+        let id = format!("task-{i}");
+        let doc = json!({"sessionId":id, "history":[{"message":{"role":"user","content":"Continue this work"}}]});
+        std::fs::write(folder.join(format!("{id}.json")), doc.to_string()).unwrap();
+    }
+    let (tools, found) = discover(&cfg, true).unwrap();
+    assert_eq!(found.len(), MAX_FILES);
+    assert!(!tools.iter().find(|t| t.id == "continue").unwrap().partial);
+}
+
+#[test]
+fn ingest_finds_an_export_whose_filename_is_not_its_session_id() {
+    let (dir, cfg) = setup();
+    let folder = dir.path().join("continue/sessions");
+    std::fs::create_dir_all(&folder).unwrap();
+    let session = json!({
+        "sessionId":"original-7",
+        "history":[{"message":{"role":"user","content":"Remember the pear shipment"}}]
+    });
+    std::fs::write(folder.join("export.json"), session.to_string()).unwrap();
+    assert_eq!(only(&cfg).key, "continue:original-7");
+    let store = crate::store::Store::in_memory().unwrap();
+    assert_eq!(ingest(&store, &cfg).unwrap().saved, 1);
+    assert_eq!(ingest(&store, &cfg).unwrap().skipped, 1);
+    assert!(store.list_memories(None, 10).unwrap()[0].content.contains("pear shipment"));
 }
 
 #[test]
@@ -783,7 +1214,7 @@ fn aider_does_not_follow_a_history_symlink() {
     let (dir, cfg) = setup();
     std::fs::create_dir_all(dir.path().join("aider")).unwrap();
     let outside = dir.path().join("outside.md");
-    std::fs::write(&outside, "# aider chat started at 2026-12-25 14:01:54\n#### Secret work\n\nDone.\n").unwrap();
+    std::fs::write(&outside, aider_chat(now_ts(), "Secret work")).unwrap();
     std::os::unix::fs::symlink(&outside, dir.path().join("aider/.aider.chat.history.md")).unwrap();
     assert!(list(&cfg).unwrap().is_empty());
 }
@@ -834,4 +1265,647 @@ fn muse_index_walk_stops_at_the_depth_cap() {
     std::fs::create_dir_all(deep.join("deep-1")).unwrap();
     std::fs::write(deep.join("deep-1/session.jsonl"), "{}\n").unwrap();
     assert!(list(&cfg).unwrap().iter().all(|f| f.key != "muse-index:deep-1" && f.key != "muse:deep-1"));
+}
+
+#[test]
+fn inherited_session_lists_redact_stop_details_branches_and_models() {
+    for (kind, limited) in [("usage_limit_exceeded", true), ("unknown", false)] {
+        let (dir, cfg) = setup();
+        let mut header = meta(ID, json!("cli"));
+        header["payload"]["git"]["branch"] = json!("work OPENAI_API_KEY=branchmarker12345");
+        let model = json!({"type": "turn_context", "payload": {"model": "small OPENAI_API_KEY=modelmarker12345"}});
+        let error = event(json!({"type": "task_complete", "error": {
+            "message": "Service failed OPENAI_API_KEY=detailmarker12345", "codex_error_info": kind
+        }}));
+        write_codex(&dir, ID, &[header, model, started(), said(true, "Draft the plan"), error]);
+        let found = only(&cfg);
+        let wire = serde_json::to_string(&found).unwrap();
+        for marker in ["branchmarker12345", "modelmarker12345", "detailmarker12345"] {
+            assert!(!wire.contains(marker), "{kind} listed a private value");
+        }
+        assert!(found.branch.starts_with("work") && found.model.starts_with("small"));
+        let detail = match &found.stop {
+            Stop::Limited { detail, .. } if limited => detail,
+            Stop::Failed { detail } if !limited => detail,
+            other => panic!("unexpected stop {other:?}"),
+        };
+        assert!(detail.contains("Service failed"));
+        assert!(find(&cfg, &found.key).unwrap().is_some());
+    }
+}
+
+#[test]
+fn unresolved_sessions_do_not_starve_an_older_readable_session() {
+    let (dir, mut cfg) = setup();
+    cfg.inherit.days = 7;
+    let path = write_codex(&dir, ID, &[meta(ID, json!("cli")), started(), said(true, "Review the older shopping list"), limit_error()]);
+    age(&path, 3600);
+    for n in 0..80 {
+        let id = format!("legacy.{n}");
+        write_codex(&dir, &id, &[meta(&id, json!("cli")), started(), said(true, "Legacy note"), limit_error()]);
+    }
+    let store = crate::store::Store::in_memory().unwrap();
+    ingest(&store, &cfg).unwrap();
+    let saved = store.list_memories(None, 100).unwrap();
+    assert!(saved.iter().any(|m| m.content.contains("Review the older shopping list")));
+    assert_eq!(ingest(&store, &cfg).unwrap().saved, 0);
+}
+
+#[test]
+fn opencode_v2_stops_at_the_reverted_message_in_sequence_order() {
+    let (dir, cfg) = setup();
+    let db = opencode_v2_db(&dir);
+    let now = now_ts() * 1000;
+    let rows = [
+        ("z1", "user", json!({"text": "Plan the cart"})),
+        ("z2", "assistant", json!({"content": [{"type": "text", "text": "Planned."}], "finish": "stop"})),
+        ("a1", "user", json!({"text": "Drop the cart"})),
+        ("a2", "assistant", json!({"content": [{"type": "text", "text": "Dropped."}], "finish": "stop"})),
+    ];
+    for (index, (id, role, body)) in rows.into_iter().enumerate() {
+        db.execute("INSERT INTO session_message VALUES (?1, 'ses_v2', ?2, ?3, ?4, ?4, ?5)", (id, role, index as i64, now, body.to_string())).unwrap();
+    }
+    db.execute("UPDATE session_v2 SET revert = ?1 WHERE id = 'ses_v2'", [json!({"messageID":"a1"}).to_string()]).unwrap();
+    drop(db);
+    let detail = find(&cfg, "opencode:ses_v2").unwrap().unwrap();
+    let texts: Vec<_> = detail.parsed.turns.iter().map(|t| t.text.as_str()).collect();
+    assert_eq!(texts, ["Plan the cart", "Planned."]);
+    assert_eq!(detail.found.stop, Stop::Finished);
+    let store = crate::store::Store::in_memory().unwrap();
+    assert_eq!(ingest(&store, &cfg).unwrap().saved, 1);
+    let memories = store.list_memories(None, 10).unwrap();
+    assert!(memories[0].content.contains("Plan the cart"));
+    assert!(!memories[0].content.contains("Drop"));
+}
+
+#[test]
+fn opencode_v2_only_attributes_completed_edits() {
+    let (dir, cfg) = setup();
+    let db = opencode_v2_db(&dir);
+    let now = now_ts() * 1000;
+    let reply = json!({"content": [
+        {"type":"tool", "name":"edit", "state":{"status":"completed", "input":{"path":"kept.rs"}}},
+        {"type":"tool", "name":"write", "state":{"status":"error", "input":{"filePath":"failed.rs"}}},
+        {"type":"tool", "name":"patch", "state":{"status":"running", "input":{"path":"pending.rs"}}}
+    ], "finish":"stop"});
+    db.execute("INSERT INTO session_message VALUES ('m1', 'ses_v2', 'user', 1, ?1, ?1, ?2)", (now, json!({"text":"Edit the cart"}).to_string())).unwrap();
+    db.execute("INSERT INTO session_message VALUES ('m2', 'ses_v2', 'assistant', 2, ?1, ?1, ?2)", (now, reply.to_string())).unwrap();
+    drop(db);
+    let detail = find(&cfg, "opencode:ses_v2").unwrap().unwrap();
+    let paths: Vec<_> = detail.parsed.files.iter().map(|path| path.replace('\\', "/")).collect();
+    assert_eq!(paths, ["/work/shop/kept.rs"]);
+}
+
+#[test]
+fn cursor_bubbles_belong_to_the_exact_composer() {
+    let (dir, cfg) = setup();
+    let path = dir.path().join("cursor-ide/globalStorage/state.vscdb");
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    let db = rusqlite::Connection::open(&path).unwrap();
+    db.execute_batch("CREATE TABLE cursorDiskKV (key TEXT PRIMARY KEY, value TEXT NOT NULL);").unwrap();
+    for (id, text) in [("chat_1", "Review the cart"), ("chatA1", "Plan a trip"), ("CHAT_1", "Book the hotel")] {
+        let data = json!({"composerId": id, "lastUpdatedAt": now_ts() * 1000});
+        db.execute("INSERT INTO cursorDiskKV VALUES (?1, ?2)", (format!("composerData:{id}"), data.to_string())).unwrap();
+        let bubble = json!({"type": 1, "text": text, "timestamp": 1000});
+        db.execute("INSERT INTO cursorDiskKV VALUES (?1, ?2)", (format!("bubbleId:{id}:1"), bubble.to_string())).unwrap();
+    }
+    drop(db);
+    let detail = find(&cfg, "cursor-ide:chat_1").unwrap().unwrap();
+    let texts: Vec<_> = detail.parsed.turns.iter().map(|t| t.text.as_str()).collect();
+    assert_eq!(texts, ["Review the cart"]);
+}
+
+#[test]
+fn ingest_reaches_older_sessions_after_the_first_batch() {
+    let (dir, cfg) = setup();
+    for n in 0..81 {
+        let id = format!("019a0000-aaaa-7000-8000-{n:012}");
+        write_codex(&dir, &id, &[meta(&id, json!("cli")), started(), said(true, &format!("Review shopping cart layout {n}")), limit_error()]);
+    }
+    let store = crate::store::Store::in_memory().unwrap();
+    assert_eq!(ingest(&store, &cfg).unwrap().saved, 80);
+    assert_eq!(ingest(&store, &cfg).unwrap().saved, 1);
+    assert_eq!(ingest(&store, &cfg).unwrap().saved, 0);
+    assert_eq!(store.list_memories(None, 100).unwrap().len(), 81);
+}
+
+#[test]
+fn ingest_rolls_back_if_the_watermark_fails_and_retries_once() {
+    let (dir, cfg) = setup();
+    write_codex(&dir, ID, &[meta(ID, json!("cli")), started(), said(true, "Remember the cart page plan"), limit_error()]);
+    let store = crate::store::Store::in_memory().unwrap();
+    store.execute_batch_for_test("CREATE TRIGGER stop_watermark BEFORE INSERT ON kv WHEN NEW.k GLOB 'inherit:wm:*' BEGIN SELECT RAISE(FAIL, 'cannot save'); END");
+    assert!(crate::self_evolution::idle_pass(&store, &cfg).is_err());
+    assert!(store.list_memories(None, 10).unwrap().is_empty());
+    assert!(store.kv_with_prefix("inherit:hash:").unwrap().is_empty());
+    assert!(store.kv_get("self_evolution:last_idle").is_none());
+    store.execute_batch_for_test("DROP TRIGGER stop_watermark");
+    let together = std::sync::Barrier::new(2);
+    let work = || {
+        together.wait();
+        ingest(&store, &cfg).unwrap().saved
+    };
+    let saved = std::thread::scope(|group| {
+        let first = group.spawn(work);
+        let second = group.spawn(work);
+        first.join().unwrap() + second.join().unwrap()
+    });
+    assert_eq!(saved, 1);
+    assert_eq!(store.list_memories(None, 10).unwrap().len(), 1);
+}
+
+#[test]
+fn ingest_source_reassignment_cannot_keep_an_old_session_key_or_label() {
+    let (dir, cfg) = setup();
+    write_codex(&dir, ID, &[meta(ID, json!("cli")), started(), said(true, "Remember the cart page plan"), limit_error()]);
+    assert_eq!(list(&cfg).unwrap()[0].key, format!("codex:{ID}"));
+    let root = dir.path().join("codex");
+    let changes = format!(r#"
+[[source]]
+id = "codex"
+roots = []
+[[source]]
+id = "other"
+name = "Side project"
+roots = [{:?}]
+sessions = "sessions"
+depth = 4
+prefix = "rollout-"
+suffixes = [".jsonl"]
+format = "codex"
+"#, root.to_string_lossy());
+    std::fs::write(cfg.home.join(directive::OVERRIDE_FILE), changes).unwrap();
+    let sessions = list(&cfg).unwrap();
+    assert_eq!(sessions.len(), 1);
+    assert_eq!(sessions[0].key, format!("other:{ID}"));
+    assert_eq!(sessions[0].tool, "Side project");
+    assert!(find(&cfg, &sessions[0].key).unwrap().is_some());
+}
+
+#[test]
+fn a_cursor_search_database_lists_integer_conversation_ids() {
+    let (dir, cfg) = setup();
+    let db_path = dir.path().join("cursor-ide/globalStorage/conversation-search.db");
+    std::fs::create_dir_all(db_path.parent().unwrap()).unwrap();
+    let db = rusqlite::Connection::open(&db_path).unwrap();
+    db.execute_batch("CREATE TABLE conversations (id INTEGER PRIMARY KEY, title TEXT, updatedAt INTEGER);").unwrap();
+    db.execute("INSERT INTO conversations VALUES (42, 'cart page', ?1)", [now_ts() * 1000]).unwrap();
+    drop(db);
+    let found = list(&cfg).unwrap();
+    assert!(found.iter().any(|f| f.key == "cursor-ide:42"), "{found:?}");
+    let detail = find(&cfg, "cursor-ide:42").unwrap().unwrap();
+    assert_eq!(detail.parsed.title, "cart page");
+    let store = crate::store::Store::in_memory().unwrap();
+    assert_eq!(ingest(&store, &cfg).unwrap().saved, 1);
+    assert_eq!(ingest(&store, &cfg).unwrap().saved, 0);
+    let saved = store.list_memories(None, 10).unwrap();
+    assert_eq!(saved.len(), 1);
+    assert!(saved[0].content.contains("cart page"));
+    assert!(!saved[0].confirmed && saved[0].outside);
+}
+
+#[test]
+fn history_list_when_off_does_not_open_the_directive() {
+    let (_dir, mut cfg) = setup();
+    std::fs::write(cfg.home.join(directive::OVERRIDE_FILE), "[[broken").unwrap();
+    cfg.inherit.enabled = false;
+    assert!(list(&cfg).unwrap().is_empty());
+    assert!(unfinished(&cfg).unwrap().is_empty());
+    cfg.inherit.enabled = true;
+    assert!(list(&cfg).is_err());
+}
+
+#[test]
+fn history_search_disabled_or_blank_does_not_open_the_directive() {
+    let (_dir, mut cfg) = setup();
+    std::fs::write(cfg.home.join(directive::OVERRIDE_FILE), "[[broken").unwrap();
+    cfg.inherit.enabled = false;
+    let off = search(&cfg, "cart", 10).unwrap();
+    assert_eq!((off.total, off.limited, off.matches.len()), (0, false, 0));
+    cfg.inherit.enabled = true;
+    assert!(search(&cfg, "  \n ", 10).unwrap().matches.is_empty());
+    assert!(search(&cfg, "cart", 10).is_err());
+}
+
+#[test]
+fn history_search_reports_summary_only_sessions_without_matching_hidden_content() {
+    let (dir, cfg) = setup();
+    let summary = claude("user", json!({"role":"user","content":"Juniper renewal"}), json!({"isCompactSummary":true}));
+    write_claude(&dir, "-work-app/c1.jsonl", &[summary]);
+    let missed = search(&cfg, "Juniper", 10).unwrap();
+    assert!(missed.matches.is_empty());
+    assert_eq!(missed.total, 0);
+    assert!(missed.limited);
+    let metadata = search(&cfg, "Claude Code", 10).unwrap();
+    assert_eq!(metadata.total, 1);
+    assert!(metadata.limited);
+    assert!(metadata.matches[0].excerpt.is_empty());
+    assert!(!format!("{metadata:?}").contains("Juniper"));
+}
+
+#[test]
+fn history_search_matches_late_turns_and_returns_only_redacted_context() {
+    let (dir, cfg) = setup();
+    let late = format!("{} Déjà [100%] OPENAI_API_KEY=hiddenvalue999 {}", "海".repeat(400), "🛒".repeat(300));
+    write_codex(&dir, ID, &[
+        meta(ID, json!("cli")), started(), said(true, "Plan the checkout"),
+        said(false, "An unrelated sentence"), said(true, "Add a new receipt"),
+        said(false, &late), event(json!({"type":"task_complete"})),
+    ]);
+    let result = search(&cfg, "  DÉJÀ [100%]  ", 1).unwrap();
+    assert_eq!((result.total, result.limited, result.matches.len()), (1, false, 1));
+    let hit = &result.matches[0];
+    assert_eq!((&*hit.tool, &*hit.title, &*hit.folder), ("Codex", "Plan the checkout", "shop"));
+    assert!(hit.excerpt.contains("Déjà [100%]") && hit.excerpt.contains("[REDACTED]"));
+    assert!(hit.excerpt.chars().count() <= 240);
+    assert!(hit.last_activity > 0);
+    let rendered = format!("{hit:?}");
+    for hidden in [ID, "rollout-", "/work/", "hiddenvalue999", "unrelated sentence", "Add a new receipt"] {
+        assert!(!rendered.contains(hidden));
+    }
+    assert_eq!(search(&cfg, "new receipt", 1).unwrap().matches[0].excerpt, "Add a new receipt");
+    for hidden in ["hiddenvalue999", "rollout-", ".*", "/work/", ID] {
+        assert_eq!(search(&cfg, hidden, 10).unwrap().total, 0, "{hidden}");
+    }
+}
+
+#[test]
+fn history_search_understands_accents_without_changing_the_transcript() {
+    let (dir, cfg) = setup();
+    write_claude(&dir, "-work/c1.jsonl", &[
+        claude_user("Plan PeñaVerde delivery"),
+        claude_says("end_turn", json!([{"type":"text","text":"Order an A\u{301}rbol azul"}])),
+    ]);
+    for (query, context) in [
+        ("penaverde", "Plan PeñaVerde delivery"),
+        ("Pen\u{303}aVerde", "Plan PeñaVerde delivery"),
+        ("árbol azul", "Order an A\u{301}rbol azul"),
+        ("arbol azul", "Order an A\u{301}rbol azul"),
+    ] {
+        let result = search(&cfg, query, 5).unwrap();
+        assert_eq!(result.total, 1, "{query}");
+        assert_eq!(result.matches[0].excerpt, context);
+    }
+    assert_eq!(search(&cfg, "pe.a", 5).unwrap().total, 0);
+    assert_eq!(search(&cfg, "arbol rojo", 5).unwrap().total, 0);
+}
+
+#[test]
+fn history_search_title_source_and_project_do_not_expose_other_messages() {
+    let (dir, cfg) = setup();
+    write_claude(&dir, "-work-app/c1.jsonl", &[
+        claude_user("An unrelated private question"),
+        json!({"type":"ai-title", "aiTitle":"Ferry tickets sk-abcdefghijklmnopqrstuvwxyz1234"}),
+        claude_says("end_turn", json!([{"type":"text","text":"An unrelated answer"}])),
+    ]);
+    for query in ["tickets", "CLAUDE CODE", "app"] {
+        let result = search(&cfg, query, 5).unwrap();
+        assert_eq!(result.total, 1, "{query}");
+        let hit = &result.matches[0];
+        assert_eq!((&*hit.title, &*hit.tool, &*hit.folder), ("Ferry tickets [REDACTED]", "Claude Code", "app"));
+        assert!(hit.excerpt.is_empty());
+    }
+    assert_eq!(search(&cfg, "abcdefghijklmnopqrstuvwxyz", 10).unwrap().total, 0);
+}
+
+#[test]
+fn history_search_excludes_internal_rows_helpers_and_secret_files() {
+    let (dir, cfg) = setup();
+    write_claude(&dir, "-work/c1.jsonl", &[
+        claude_user("Real question"),
+        claude("user", json!({"content":"PrivateMarker synthetic"}), json!({"isMeta":true,"customTitle":"PrivateMarker meta title"})),
+        claude("user", json!({"content":"PrivateMarker summary"}), json!({"isCompactSummary":true})),
+        claude_says("end_turn", json!([
+            {"type":"thinking","text":"PrivateMarker thought"},
+            {"type":"tool_use","name":"Edit","input":{"file_path":"PrivateMarker.rs"}},
+            {"type":"text","text":"Visible answer"}
+        ])),
+    ]);
+    let mut secret = claude_user("PrivateMarker secret");
+    secret["sessionId"] = json!("credentials");
+    write_claude(&dir, "-work/credentials.jsonl", &[secret]);
+    write_codex(&dir, "agent", &[meta("agent", json!({"subagent":{}})), started(), said(true, "PrivateMarker helper")]);
+    let mut analysis = response("assistant", "PrivateMarker analysis");
+    analysis["payload"]["channel"] = json!("analysis");
+    write_codex(&dir, ID, &[meta(ID, json!("cli")), started(), response("user", "Real question"), analysis]);
+    let mut own = meta("own", json!("cli"));
+    own["payload"]["cwd"] = json!("/work/heron-cli-local");
+    write_codex(&dir, "own", &[own, started(), said(true, "PrivateMarker self")]);
+    let grok = dir.path().join("grok/sessions/group/g1");
+    std::fs::create_dir_all(&grok).unwrap();
+    std::fs::write(grok.join("chat_history.jsonl"), lines(&[
+        json!({"role":"user","content":"Real question"}),
+        json!({"role":"system","content":"PrivateMarker system"}),
+        json!({"role":"tool","content":"PrivateMarker raw output"}),
+        json!({"role":"assistant","content":"Visible answer"}),
+    ])).unwrap();
+    let cursor = dir.path().join("cursor-ide/globalStorage");
+    std::fs::create_dir_all(&cursor).unwrap();
+    let db = rusqlite::Connection::open(cursor.join("conversation-search.db")).unwrap();
+    db.execute_batch("CREATE TABLE conversations (id INTEGER PRIMARY KEY, title TEXT, body TEXT, updated_at INTEGER)").unwrap();
+    let body = json!({"messages":[
+        {"role":"user","content":"Real question"},
+        {"role":"tool","content":"PrivateMarker raw tool"},
+        {"role":"assistant","content":[{"type":"thinking","text":"PrivateMarker thought"},{"type":"text","text":"Visible answer"}]}
+    ]});
+    db.execute("INSERT INTO conversations VALUES (42, 'Chat', ?1, ?2)", (body.to_string(), now_ts())).unwrap();
+    drop(db);
+    let detail = find(&cfg, "cursor-ide:42").unwrap().unwrap();
+    assert_eq!(detail.parsed.turns.iter().map(|t| (t.user, t.text.as_str())).collect::<Vec<_>>(), [(true, "Real question"), (false, "Visible answer")]);
+    let store = crate::store::Store::in_memory().unwrap();
+    ingest(&store, &cfg).unwrap();
+    let kept = store.list_memories(None, 10).unwrap().into_iter().find(|m| m.content.starts_with("Chat")).unwrap().content;
+    for text in [brief(&detail), kept] {
+        assert!(text.contains("Real question") && text.contains("Visible answer") && !text.contains("PrivateMarker"), "{text}");
+    }
+    assert_eq!(search(&cfg, "PrivateMarker", 10).unwrap().total, 0);
+    let visible = search(&cfg, "Visible answer", 10).unwrap();
+    assert_eq!(visible.total, 3);
+    assert!(visible.matches.iter().all(|hit| hit.excerpt == "Visible answer"));
+}
+
+#[test]
+fn history_search_counts_conversations_before_limiting_in_activity_order() {
+    let (dir, mut cfg) = setup();
+    for (id, seconds) in [("recent", 60), ("previous", 3600), ("old", 3 * 86_400)] {
+        let path = write_codex(&dir, id, &[
+            meta(id, json!("cli")), started(), said(true, &format!("receipt {id}")),
+            said(false, "receipt reviewed"), said(true, "receipt ready"),
+        ]);
+        age(&path, seconds);
+    }
+    cfg.inherit.days = 1;
+    let result = search(&cfg, "receipt", 1).unwrap();
+    assert_eq!((result.total, result.limited, result.matches.len()), (2, false, 1));
+    assert_eq!(result.matches[0].title, "receipt recent");
+    assert_eq!(result.matches[0].excerpt, "receipt ready");
+    let count = search(&cfg, "receipt", 0).unwrap();
+    assert_eq!((count.total, count.matches.len()), (2, 0));
+    cfg.inherit.days = 7;
+    let all = search(&cfg, "receipt", 8).unwrap();
+    assert_eq!(all.matches.iter().map(|hit| hit.title.as_str()).collect::<Vec<_>>(), ["receipt recent", "receipt previous", "receipt old"]);
+}
+
+#[test]
+fn history_search_reports_incomplete_turns_and_still_finds_surviving_text() {
+    let (dir, cfg) = setup();
+    let mut records = vec![meta(ID, json!("cli")), started(), said(true, "Original request")];
+    for i in 0..210 {
+        records.push(said(false, &format!("Response {i}")));
+    }
+    records.push(said(true, "Final request"));
+    let path = write_codex(&dir, ID, &records);
+    for term in ["Original request", "Response 209", "Final request"] {
+        let result = search(&cfg, term, 2).unwrap();
+        assert_eq!((result.total, result.limited), (1, true));
+    }
+    let partial = format!("{}{{broken\n{}", lines(&records[..3]), lines(&[said(false, "Later answer")]));
+    std::fs::write(&path, partial).unwrap();
+    let result = search(&cfg, "Later answer", 10).unwrap();
+    assert_eq!((result.total, result.limited), (1, true));
+    assert!(brief(&find(&cfg, &format!("codex:{ID}")).unwrap().unwrap()).contains("Later answer"));
+}
+
+#[test]
+fn history_search_reports_an_actual_source_cap_even_without_a_hit() {
+    let (dir, cfg) = setup();
+    for i in 0..MAX_FILES {
+        let id = format!("c-{i}");
+        write_codex(&dir, &id, &[meta(&id, json!("cli")), started(), said(true, "Recent order")]);
+    }
+    let complete = search(&cfg, "order", 1).unwrap();
+    assert_eq!((complete.total, complete.limited), (MAX_FILES, false));
+    let path = write_codex(&dir, "older", &[meta("older", json!("cli")), started(), said(true, "Omitted row")]);
+    age(&path, 3600);
+    let partial = search(&cfg, "omitted", 1).unwrap();
+    assert_eq!((partial.total, partial.limited), (0, true));
+    assert!(find(&cfg, "codex:older").unwrap().is_some());
+}
+
+#[test]
+fn history_search_finds_flat_cursor_transcripts_but_skips_other_jsonl() {
+    let (dir, cfg) = setup();
+    let project = dir.path().join("cursor/projects/sample-shop");
+    let body = lines(&[json!({"role":"user","message":{"content":"Find the receipt"}})]);
+    for subdir in ["agent-transcripts", "other", "agent-transcripts/subagents"] {
+        std::fs::create_dir_all(project.join(subdir)).unwrap();
+        std::fs::write(project.join(subdir).join(format!("{}.jsonl", subdir.replace('/', "-"))), &body).unwrap();
+    }
+    let result = search(&cfg, "receipt", 3).unwrap();
+    assert_eq!(result.total, 1);
+    assert_eq!(result.matches[0].tool, "Cursor");
+    assert_eq!(only(&cfg).key, "cursor:agent-transcripts");
+    assert!(find(&cfg, "cursor:agent-transcripts").unwrap().is_some());
+}
+
+#[test]
+fn history_search_stops_at_the_byte_limit_without_shortening_continuation() {
+    use std::io::{Seek, SeekFrom, Write};
+    let (dir, cfg) = setup();
+    let path = write_codex(&dir, ID, &[meta(ID, json!("cli")), started(), said(true, "First visible line")]);
+    let mut file = std::fs::File::options().write(true).open(path).unwrap();
+    file.set_len(17 * 1024 * 1024).unwrap();
+    file.seek(SeekFrom::End(0)).unwrap();
+    writeln!(file, "\n{}", said(false, "Last visible line")).unwrap();
+    drop(file);
+    let result = search(&cfg, "visible line", 5).unwrap();
+    assert_eq!((result.total, result.limited, result.matches[0].excerpt.as_str()), (1, true, "First visible line"));
+    let detail = find(&cfg, &format!("codex:{ID}")).unwrap().unwrap();
+    assert!(brief(&detail).contains("Last visible line"));
+}
+
+#[test]
+fn history_search_excludes_tool_summaries_and_reverted_messages() {
+    let (dir, cfg) = setup();
+    let summary = cl("assistant", json!({"type":"tool_use","name":"submit_and_exit","input":{"summary":"Hidden tool summary"}}), json!({}));
+    write_cline(&dir, "c1", "completed", false, json!([cl_asks(), summary]));
+    let db = opencode_v2_db(&dir);
+    let now = now_ts() * 1000;
+    db.execute("UPDATE session_v2 SET revert = ?1", [json!({"messageID":"m3"}).to_string()]).unwrap();
+    for (seq, kind, body) in [
+        (1, "user", json!({"text":"Add a cart page"})),
+        (2, "assistant", json!({"content":[{"type":"text","text":"Saved answer"},{"type":"reasoning","text":"Hidden thought"}],"finish":"stop"})),
+        (3, "user", json!({"text":"Hidden undone"})),
+    ] {
+        db.execute("INSERT INTO session_message VALUES (?1, 'ses_v2', ?2, ?3, ?4, ?4, ?5)", (format!("m{seq}"), kind, seq, now, body.to_string())).unwrap();
+    }
+    drop(db);
+    assert_eq!(search(&cfg, "Hidden", 10).unwrap().total, 0);
+    assert_eq!(search(&cfg, "Add a cart", 10).unwrap().total, 2);
+    let result = search(&cfg, "Saved answer", 10).unwrap();
+    assert_eq!((result.total, result.limited, result.matches[0].tool.as_str()), (1, false, "OpenCode"));
+    assert!(brief(&find(&cfg, "cline:c1").unwrap().unwrap()).contains("Hidden tool summary"));
+}
+
+#[test]
+fn history_search_keeps_shared_logs_once_and_distinct_chats_separate() {
+    let (dir, cfg) = setup();
+    let root = dir.path().join("muse");
+    share_index_root(&cfg, "muse-index", &root);
+    let folder = root.join("sessions/2026/12/25/m1");
+    std::fs::create_dir_all(&folder).unwrap();
+    let user = json!({"payload_type":"runtime.session","payload":{"kind":"run","event":{"kind":"started","prompt":"Receipt in Muse"}}});
+    std::fs::write(folder.join("session.jsonl"), lines(&[user])).unwrap();
+    let db = rusqlite::Connection::open(root.join("session-index.db")).unwrap();
+    db.execute_batch("CREATE TABLE sessions (id TEXT PRIMARY KEY, updated_at INTEGER NOT NULL);").unwrap();
+    db.execute("INSERT INTO sessions VALUES ('m1', ?1)", [now_ts()]).unwrap();
+    drop(db);
+    let aider = dir.path().join("aider");
+    std::fs::create_dir_all(&aider).unwrap();
+    std::fs::write(aider.join(".aider.chat.history.md"), [aider_chat(now_ts() - 3600, "First receipt"), aider_chat(now_ts(), "Second receipt")].concat()).unwrap();
+    let result = search(&cfg, "receipt", 10).unwrap();
+    let mut titles = result.matches.iter().map(|hit| hit.title.as_str()).collect::<Vec<_>>();
+    titles.sort();
+    assert_eq!(titles, ["First receipt", "Receipt in Muse", "Second receipt"]);
+    assert_eq!((result.total, result.limited), (3, false));
+    assert!(find(&cfg, "muse-index:m1").unwrap().is_some());
+}
+
+#[test]
+fn history_search_aider_orders_starts_before_capping_and_preserves_line_keys() {
+    let (dir, cfg) = setup();
+    let folder = dir.path().join("aider");
+    std::fs::create_dir_all(&folder).unwrap();
+    let path = folder.join(".aider.chat.history.md");
+    let end = now_ts() - 120;
+    let mut history = aider_chat(end - 400, "Earliest order");
+    std::fs::write(&path, &history).unwrap();
+    let first_key = only(&cfg).key;
+    for offset in (1..400).rev() {
+        history.push_str(&aider_chat(end - offset, "Another order"));
+    }
+    history.push_str(&aider_chat(end, "Order with persimmon"));
+    std::fs::write(&path, history).unwrap();
+    let result = search(&cfg, "persimmon", 1).unwrap();
+    assert_eq!((result.total, result.limited), (1, true));
+    assert_eq!(result.matches[0].last_activity, end);
+    let listed = list(&cfg).unwrap();
+    assert_eq!(listed.len(), 400);
+    assert_eq!(listed[0].title, "Order with persimmon");
+    assert!(listed.iter().all(|item| item.key != first_key));
+    assert_eq!(find(&cfg, &first_key).unwrap().unwrap().found.title, "Earliest order");
+}
+
+#[test]
+fn history_search_shared_containers_use_each_chat_date_before_the_cutoff() {
+    let (dir, mut cfg) = setup();
+    cfg.inherit.days = 1;
+    let recent = now_ts() - 3600;
+    let old = recent - 3 * 86_400;
+    let aider = dir.path().join("aider");
+    std::fs::create_dir_all(&aider).unwrap();
+    std::fs::write(aider.join(".aider.chat.history.md"), [aider_chat(old, "Stale ticket"), aider_chat(recent, "Current ticket")].concat()).unwrap();
+    let cursor = dir.path().join("cursor-ide/globalStorage");
+    std::fs::create_dir_all(&cursor).unwrap();
+    let db = rusqlite::Connection::open(cursor.join("conversation-search.db")).unwrap();
+    db.execute_batch("CREATE TABLE conversations (composerId TEXT PRIMARY KEY, title TEXT, lastUpdatedAt TEXT)").unwrap();
+    db.execute("INSERT INTO conversations VALUES ('stale', 'Stale ticket', ?1)", [(old * 1000).to_string()]).unwrap();
+    db.execute("INSERT INTO conversations VALUES ('recent', 'Current ticket', ?1)", [chrono::DateTime::from_timestamp(recent, 0).unwrap().to_rfc3339()]).unwrap();
+    drop(db);
+    let qodo = dir.path().join("qodo/history");
+    std::fs::create_dir_all(&qodo).unwrap();
+    std::fs::write(qodo.join("tickets.json"), json!({
+        "threads":[{"id":"old","updatedAt":old},{"id":"recent","createdAt":old}],
+        "messages":[
+            {"threadID":"old","role":"user","userInput":"Stale ticket"},
+            {"threadID":"recent","role":"user","userInput":"Current ticket","timestamp":recent * 1000}
+        ]
+    }).to_string()).unwrap();
+    let result = search(&cfg, "ticket", 10).unwrap();
+    assert_eq!((result.total, result.limited), (3, false));
+    assert!(result.matches.iter().all(|hit| hit.title == "Current ticket" && hit.last_activity == recent));
+    assert_eq!(search(&cfg, "Stale", 10).unwrap().total, 0);
+    assert_eq!(list(&cfg).unwrap().len(), 3);
+    assert_eq!(find(&cfg, "cursor-ide:stale").unwrap().unwrap().found.last_activity, old);
+    cfg.inherit.days = 7;
+    assert_eq!(search(&cfg, "Stale", 10).unwrap().total, 3);
+}
+
+#[test]
+fn history_search_cursor_orders_dated_rows_before_limiting_the_database() {
+    let (dir, cfg) = setup();
+    let folder = dir.path().join("cursor-ide/globalStorage");
+    std::fs::create_dir_all(&folder).unwrap();
+    let mut db = rusqlite::Connection::open(folder.join("conversation-search.db")).unwrap();
+    db.execute_batch("CREATE TABLE conversations (id INTEGER PRIMARY KEY, title TEXT, updated_at INTEGER)").unwrap();
+    let end = now_ts() - 60;
+    let tx = db.transaction().unwrap();
+    for id in 0..402 {
+        let (title, stamp) = match id {
+            401 => ("Latest orange", end),
+            0 => ("Second orange", end - 1),
+            _ => ("Older orange", end - id - 1),
+        };
+        tx.execute("INSERT INTO conversations VALUES (?1, ?2, ?3)", (id, title, stamp * 1000)).unwrap();
+    }
+    tx.commit().unwrap();
+    drop(db);
+    let result = search(&cfg, "orange", 2).unwrap();
+    assert_eq!((result.total, result.limited), (400, true));
+    assert_eq!((result.matches[0].title.as_str(), result.matches[0].last_activity), ("Latest orange", end));
+    assert_eq!(result.matches[1].title, "Second orange");
+    assert_eq!(find(&cfg, "cursor-ide:400").unwrap().unwrap().found.last_activity, end - 401);
+}
+
+#[test]
+fn history_search_undated_chats_are_not_freshened_by_container_writes() {
+    let (dir, cfg) = setup();
+    let aider = dir.path().join("aider");
+    std::fs::create_dir_all(&aider).unwrap();
+    std::fs::write(aider.join(".aider.chat.history.md"), "# aider chat started at unknown\n#### Undated Aider\n\nDone.\n").unwrap();
+    let undated = search(&cfg, "Aider", 10).unwrap();
+    assert_eq!((undated.total, undated.limited), (0, true));
+    let folder = dir.path().join("cursor-ide/globalStorage");
+    std::fs::create_dir_all(&folder).unwrap();
+    let db = rusqlite::Connection::open(folder.join("conversation-search.db")).unwrap();
+    db.execute_batch("CREATE TABLE conversations (id INTEGER PRIMARY KEY, title TEXT); INSERT INTO conversations VALUES (42, 'Undated Cursor');").unwrap();
+    drop(db);
+    let result = search(&cfg, "Undated", 10).unwrap();
+    assert_eq!((result.total, result.limited), (0, true));
+    assert!(list(&cfg).unwrap().is_empty());
+    let detail = find(&cfg, "cursor-ide:42").unwrap().unwrap();
+    assert_eq!((detail.found.title.as_str(), detail.found.last_activity), ("Undated Cursor", 0));
+}
+
+#[test]
+fn history_search_copilot_normalizes_row_dates_without_inheriting_database_time() {
+    let (dir, mut cfg) = setup();
+    cfg.inherit.days = 1;
+    let folder = dir.path().join("copilot-chat");
+    std::fs::create_dir_all(&folder).unwrap();
+    let db = rusqlite::Connection::open(folder.join("session-store.db")).unwrap();
+    db.execute_batch("CREATE TABLE sessions (id TEXT PRIMARY KEY, cwd TEXT, branch TEXT, summary TEXT, updated_at INTEGER);
+                      CREATE TABLE turns (session_id TEXT, turn_index INTEGER, user_message TEXT, assistant_response TEXT, timestamp TEXT);").unwrap();
+    let recent = now_ts() - 60;
+    for (id, stamp) in [("recent", Some(recent * 1000)), ("old", Some((recent - 3 * 86_400) * 1000)), ("unknown", None)] {
+        db.execute("INSERT INTO sessions VALUES (?1, '', '', ?1, ?2)", (id, stamp)).unwrap();
+        db.execute("INSERT INTO turns VALUES (?1, 0, 'Find a receipt', 'Done.', NULL)", [id]).unwrap();
+    }
+    drop(db);
+    let result = search(&cfg, "receipt", 10).unwrap();
+    assert_eq!((result.total, result.limited), (1, true));
+    assert_eq!((result.matches[0].title.as_str(), result.matches[0].last_activity), ("recent", recent));
+    assert_eq!(only(&cfg).key, "copilot-chat:recent");
+    assert!(find(&cfg, "copilot-chat:unknown").unwrap().is_some());
+}
+
+#[test]
+fn history_search_reopens_journal_and_desktop_names_after_id_normalization() {
+    let (dir, cfg) = setup();
+    let journal = dir.path().join("axiom/journal");
+    std::fs::create_dir_all(&journal).unwrap();
+    let notes = lines(&[json!({"role":"user", "text":"Apricot project"}), json!({"role":"assistant", "text":"Reviewed."})]);
+    std::fs::write(journal.join("My Apricot notes.jsonl"), notes).unwrap();
+    let desktop = dir.path().join("claude-desktop/claude-code-sessions/org/user");
+    std::fs::create_dir_all(&desktop).unwrap();
+    let task = json!({"initialMessage":"Apricot project", "title":"Planning"});
+    std::fs::write(desktop.join("local_a.b.json"), task.to_string()).unwrap();
+    assert_eq!(search(&cfg, "Apricot", 5).unwrap().total, 2);
+    let listed = list(&cfg).unwrap();
+    assert_eq!(listed.len(), 2);
+    for session in listed {
+        let reopened = find(&cfg, &session.key).unwrap().expect("a listed session should reopen");
+        assert_eq!(reopened.found.key, session.key);
+        assert!(brief(&reopened).contains("Apricot project"));
+    }
 }

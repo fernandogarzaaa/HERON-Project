@@ -307,6 +307,8 @@
         place(p); p.name.textContent = a.name; const says = { working: a.doing || 'Working', thinking: 'Thinking…', talking: a.doing || 'Writing a reply', waiting: a.doing || 'Needs your OK', done: 'Done', listening: a.doing || '', error: a.doing || 'Stopped by a problem' }[a.state] || a.title || '';
         p.says.textContent = says; p.tag.dataset.state = a.state; p.tag.classList.toggle('outside', p.outside); p.tag.classList.toggle('on', p.id === picked); p.tag.setAttribute('aria-label', `${a.name}: ${says || (a.state === 'listening' ? 'With the team' : 'Free')}${p.outside ? '. Has read outside content' : ''}`);
       }
+      // Whoever was chosen may have lost their place to somebody new.
+      if (picked && !people.has(picked)) choose(null);
       people.forEach(p => { if (p.state === 'idle' && !p.chat && R.idle.includes(p.spot) && crowds(p, p.spot)) rest(p); });
       people.forEach(p => { p.watch = p.state === 'listening' ? speaker : p.chat ? people.get(p.chat.with) || null : null; p.bubble.hidden = !p.chat?.says; if (p.chat?.says && p.bubble.textContent !== p.chat.says) p.bubble.textContent = p.chat.says; }); drawBoard(R, next.board); dirty = true;
     }
@@ -401,7 +403,7 @@
     const on = (el, ev, fn, o) => { el.addEventListener(ev, fn, o); off.push(() => el.removeEventListener(ev, fn, o)); }, off = [];
     on(canvas, 'pointerdown', e => { canvas.setPointerCapture(e.pointerId); fingers.set(e.pointerId, { x: e.clientX, y: e.clientY }); drag = { x: e.clientX, y: e.clientY, yaw: aim.yaw, pitch: aim.pitch, far: fingers.size > 1, gap: fingers.size > 1 ? spread() : 0, zoom: aim.zoom }; if (hand?.held && fingers.size > 1) { hand.held.to = null; setPlan(layoutOf); hand.held = null; } else if (hand && fingers.size === 1) grab(e); });
     on(canvas, 'pointermove', e => { if (!drag || !fingers.has(e.pointerId)) return; fingers.set(e.pointerId, { x: e.clientX, y: e.clientY }); if (hand?.held) return carry(e); if (fingers.size > 1) aim.zoom = clamp(drag.zoom * spread() / Math.max(1, drag.gap), 1, 3.2); else { const dx = e.clientX - drag.x, dy = e.clientY - drag.y; if (Math.hypot(dx, dy) > 5) drag.far = true; if (drag.far) { aim.yaw = clamp(drag.yaw - dx * 0.006, -0.15, 1.35); aim.pitch = clamp(drag.pitch + dy * 0.004, 0.3, 1.15); } } dirty = true; });
-    const up = e => { fingers.delete(e.pointerId); if (hand) { if (hand.held) { if (e.type !== 'pointerup') hand.held.to = null; let_go(); } else if (drag && !drag.far && e.type === 'pointerup') { pick(null); hand.onPick(null); } } else if (drag && !drag.far && e.type === 'pointerup') { const b = canvas.getBoundingClientRect(); ray.setFromCamera(new T.Vector2((e.clientX - b.left) / b.width * 2 - 1, 1 - (e.clientY - b.top) / b.height * 2), camera); let o = ray.intersectObjects([...people.values()].map(p => p.body.root), true)[0]?.object; while (o && !o.userData.id) o = o.parent; onPick(o ? o.userData.id : null); } if (!fingers.size) drag = null; }; on(canvas, 'pointerup', up); on(canvas, 'pointercancel', up);
+    const up = e => { fingers.delete(e.pointerId); if (hand) { if (hand.held) { if (e.type !== 'pointerup' && hand.held.to) { hand.held = null; setPlan(layoutOf); } else let_go(); } else if (drag && !drag.far && e.type === 'pointerup') { pick(null); hand.onPick(null); } } else if (drag && !drag.far && e.type === 'pointerup') { const b = canvas.getBoundingClientRect(); ray.setFromCamera(new T.Vector2((e.clientX - b.left) / b.width * 2 - 1, 1 - (e.clientY - b.top) / b.height * 2), camera); let o = ray.intersectObjects([...people.values()].map(p => p.body.root), true)[0]?.object; while (o && !o.userData.id) o = o.parent; onPick(o ? o.userData.id : null); } if (!fingers.size) drag = null; }; on(canvas, 'pointerup', up); on(canvas, 'pointercancel', up);
     on(canvas, 'wheel', e => { e.preventDefault(); aim.zoom = clamp(aim.zoom * Math.exp(-e.deltaY * 0.0015), 1, 3.2); dirty = true; }, { passive: false });
     on(document, 'visibilitychange', wake); on(calm, 'change', () => { still = calm.matches; dirty = true; }); on(nightly, 'change', () => { night = isNight(); if (rows) { build(); people.forEach(place); fit(); } });
     const size = new ResizeObserver(() => { if (R && host.clientWidth) fit(); wake(); }); size.observe(host); off.push(() => size.disconnect());
@@ -412,7 +414,7 @@
 
   /** One character on a turntable, for choosing a look. Returns { set(look), destroy() }. */
   function preview(host, look, { manual = false } = {}) {
-    const still = calm.matches, { renderer, scene, camera, canvas } = studio(host), env = scene.environment;
+    let still = calm.matches; const { renderer, scene, camera, canvas } = studio(host), env = scene.environment, calmer = () => { still = calm.matches; dirty = true; };
     scene.add(new Shape().cyl(0.78, 0.84, 0.1, '#D9C3A2', 0, -0.05, 0, 0, 0, 0, 56).cyl(0.7, 0.7, 0.012, '#E7D5B9', 0, -0.002, 0, 0, 0, 0, 56).mesh(clay(), false));
     let body = null, item = null, spin = 0.35, want = 0.35, raf = 0, last = performance.now(), t = 0, hello = 0, drag = null, alive = true, dirty = true;
     function set(next) { const L = { ...DEFAULT, ...next }; for (const o of [body?.root, item]) if (o) { scene.remove(o); dispose(o); } body = character(L, { light: false }); item = trinket(L.desk); item.position.set(0.52, 0.01, 0.3); scene.add(body.root, item); if (!drag) want = 0.35 + Math.round((want - 0.35) / (Math.PI * 2)) * Math.PI * 2; hello = t + 1.6; if (host.clientWidth) aim(); dirty = true; }
@@ -421,8 +423,8 @@
     function frame(dt) { t += dt; if (!drag && !still) want += dt * 0.28; spin = still ? want : damp(spin, want, 9, dt); body.root.rotation.y = spin; body.tick(t < hello ? 'cheer' : 'stand', false, t, dt, still); renderer.render(scene, camera); dirty = false; }
     function loop(now) { raf = 0; if (!alive) return; const dt = Math.min(0.1, Math.max(0, now - last) / 1000); if (still ? dirty : dt >= 0.015) { last = now; if (!document.hidden && host.offsetParent) frame(dt); } raf = requestAnimationFrame(loop); }
     canvas.addEventListener('pointerdown', e => { canvas.setPointerCapture(e.pointerId); drag = { x: e.clientX, w: want }; }); canvas.addEventListener('pointermove', e => { if (drag) { want = drag.w + (e.clientX - drag.x) * 0.012; dirty = true; } }); canvas.addEventListener('pointerup', () => { drag = null; }); canvas.addEventListener('pointercancel', () => { drag = null; });
-    const size = new ResizeObserver(fit); size.observe(host); set(look); hello = 0; fit(); figures.ready.then(() => { dirty = true; }); if (!manual) raf = requestAnimationFrame(loop);
-    return { set, frame, destroy() { alive = false; cancelAnimationFrame(raf); size.disconnect(); dispose(scene); env.dispose(); renderer.dispose(); renderer.forceContextLoss(); canvas.remove(); } };
+    calm.addEventListener('change', calmer); const size = new ResizeObserver(fit); size.observe(host); set(look); hello = 0; fit(); figures.ready.then(() => { dirty = true; }); if (!manual) raf = requestAnimationFrame(loop);
+    return { set, frame, destroy() { alive = false; cancelAnimationFrame(raf); calm.removeEventListener('change', calmer); size.disconnect(); dispose(scene); env.dispose(); renderer.dispose(); renderer.forceContextLoss(); canvas.remove(); } };
   }
 
   // ---------- faces: an agent's avatar outside the office ----------

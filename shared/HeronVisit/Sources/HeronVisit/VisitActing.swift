@@ -5,6 +5,7 @@ import simd
 /// 60 fps character acting: breath, blinks, eye darts, brows, lean-in, look-at, hop, springs, lip-sync.
 @MainActor
 public final class VisitActing {
+    private var companion: VisitCompanion?
     private weak var figure: Entity?
     private var trail = VisitTrail()
     private var time: Float = 0
@@ -13,17 +14,69 @@ public final class VisitActing {
     private var hopVel: Float = 0
     private var look = SIMD2<Float>(0, 0)
     private var standY: Float = 0
+    private var build = SIMD3<Float>(repeating: 1)
+    private var headY: Float = 0
+    private var mouth: RealityBodies.PracticeMouth?
     private var eat: Float = 0
     private var curious: Float = 0
+    private static let eyes = ["eyeL", "eyeR", "eyeWhiteL", "eyeWhiteR", "irisL", "irisR", "pupilL", "pupilR", "catchlightL", "catchlightR"]
+    /// The shape of each part of the eyes when they are open.
+    private var openEyes: [String: SIMD3<Float>] = [:]
+    /// Set before binding a rehearsal figure. Return zero for silence. A nil source uses call audio.
+    public var practiceVoice: (() -> Float)?
+    public private(set) var practiceCamera: (eye: SIMD3<Float>, aim: SIMD3<Float>, fov: Float)?
     public var typing = false
-    public var still = false
+    public var still = false {
+        didSet {
+            guard still, !oldValue else { return }
+            mouth?.speak(0)
+            if let figure {
+                blink = 0
+                setEyeHeight(1, on: figure)
+            }
+            figure?.findEntity(named: "head")?.position.y = headY
+        }
+    }
 
     public init() {}
 
+    private weak var shadow: Entity?
+
+    public func place(_ figure: Entity, in visit: VisitPlace) {
+        figure.position = visit.kind == .office ? SIMD3(0.02, OfficeInterior.rugTop, 1.28) : SIMD3(0, 0, 0.35)
+        figure.orientation = simd_quatf(angle: visit.kind == .office ? 0.03 : -0.055, axis: SIMD3(0, 1, 0))
+        bind(figure)
+    }
+
     public func bind(_ figure: Entity) {
+        if self.figure === figure, practiceVoice != nil, mouth != nil { return }
+        if self.figure !== figure { build = figure.scale } else { setEyeHeight(1, on: figure) }
         self.figure = figure
+        figure.scale = build
+        let head = figure.findEntity(named: "head")
+        if practiceVoice != nil, let head {
+            figure.position = SIMD3(0, 0.90 - head.position(relativeTo: figure).y, 3.3)
+            figure.findEntity(named: "contact-shadow")?.isEnabled = false
+            figure.orientation = simd_quatf(angle: 0, axis: SIMD3(0, 1, 0))
+        }
         standY = figure.position.y
+        shadow = figure.findEntity(named: "contact-shadow")
+        shadow?.position.y = 0.004 / build.y
         time = 0
+        blink = 0
+        headY = head?.position.y ?? 0
+        mouth = nil
+        practiceCamera = nil
+        openEyes = Self.eyes.reduce(into: [:]) { $0[$1] = figure.findEntity(named: $1)?.scale }
+        guard practiceVoice != nil, let head else { return }
+        mouth = RealityBodies.prepareSpeaker(figure, head: head)
+        // A speaker's eyes are round when they are open.
+        if mouth != nil { openEyes = Self.eyes.reduce(into: [:]) { $0[$1] = figure.findEntity(named: $1).map { SIMD3($0.scale.x, 1, $0.scale.z) } } }
+        let focus = figure.position + head.position(relativeTo: figure)
+        let distance: Float = 1.75
+        let halfHeight = head.visualBounds(relativeTo: head).max.y + 0.155
+        let field = atan(halfHeight / distance) * 360 / Float.pi
+        practiceCamera = (focus + SIMD3(0.08, 0.03, distance), focus - SIMD3(0, 0.05, 0), field)
     }
 
     public func celebrate() {
@@ -42,11 +95,67 @@ public final class VisitActing {
         curious = 1
     }
 
+    public func makeFigure(_ wardrobe: StageWardrobe) -> Entity {
+        let clean = StageWardrobe.clean(wardrobe)
+        companion = VisitCompanion(clean)
+        let root = companion?.root ?? RealityFigure.make(clean)
+        if companion == nil {
+            RealityAccessories.details(clean.look, head: root.findEntity(named: "head"), torso: root)
+        }
+        switch clean.look.build {
+        case "small": root.scale = [0.86, 0.84, 0.86]
+        case "tall": root.scale = [0.96, 1.13, 0.96]
+        case "round": root.scale = [1.15, 0.97, 1.13]
+        default: break
+        }
+        if let contact = root.findEntity(named: "contact-shadow") {
+            contact.position.y /= root.scale.y
+            contact.scale.y /= root.scale.y
+        }
+        let targets = root.children.compactMap { child -> ShapeResource? in
+            guard child.name != "contact-shadow" else { return nil }
+            let box = child.visualBounds(relativeTo: root)
+            guard box.extents.min() > 0, box.extents.max().isFinite else { return nil }
+            return ShapeResource.generateBox(size: box.extents).offsetBy(translation: box.center)
+        }
+        if !targets.isEmpty {
+            let actors = CollisionGroup(rawValue: 1 << 2)
+            root.components.set(CollisionComponent(
+                shapes: targets, mode: .default, filter: CollisionFilter(group: actors, mask: actors)
+            ))
+        }
+        return root
+    }
+
+    public func isFigure(_ hit: Entity?) -> Bool {
+        guard let figure, figure.isEnabled else { return false }
+        var item = hit
+        while let current = item {
+            if current === figure { return true }
+            item = current.parent
+        }
+        return false
+    }
+
+    public func reduceMotion(_ enabled: Bool) {
+        still = enabled
+        guard enabled else { return }
+        companion?.reset()
+        hop = 0
+        hopVel = 0
+        eat = 0
+        curious = 0
+        look = .zero
+        shadow?.position.y = 0.004 / build.y
+        figure?.position.y = standY
+        figure?.scale = build
+    }
+
     public func lookToward(_ point: SIMD2<Float>) {
         look = SIMD2(min(1, max(-1, point.x)), min(1, max(-1, point.y)))
     }
 
-    public func tick(dt: Float) {
+    public func tick(dt: Float, voice: Float? = nil) {
         guard let figure, !still else { return }
         let dt = min(max(dt, 0), 0.05)
         time += dt
@@ -57,16 +166,32 @@ public final class VisitActing {
         hop += hopVel * dt
         let bounce: Float = eat > 0 ? sin((1 - eat) * 18) * 0.04 * eat : 0
         let breath: Float = 1 + sin(time * 2.1) * 0.018 + bounce
-        figure.scale = SIMD3(1 / breath, breath, 1 / breath)
+        figure.scale = build * SIMD3(1 / breath, breath, 1 / breath)
         figure.position.y = standY + max(0, hop) * 0.12 + max(0, bounce) * 0.4
+        shadow?.position.y = (standY + 0.004 - figure.position.y) / figure.scale.y
 
+        if let companion, companion.root === figure {
+            companion.animate(time: time, dt: dt, gazeTarget: look, typing: typing,
+                              speech: voice ?? VisitVoice.amplitude, eat: eat, curious: curious, hop: hop)
+            return
+        }
+        if let voice { VisitVoice.setVoiceAmplitude(voice) }
         let headYaw: Float = look.x * 0.35 + (typing ? 0.08 : 0)
         let lean: Float = typing ? 0.12 : 0
         let tilt: Float = curious * 0.22
         let peck: Float = eat > 0.35 ? 0.28 : eat * 0.4
         trail.step(headYaw: headYaw, hop: hop + eat, dt: dt)
 
+        let level: Float
+        if let practiceVoice {
+            level = min(1, max(0, practiceVoice()))
+            mouth?.speak(level)
+        } else {
+            level = VisitVoice.amplitude
+            figure.findEntity(named: "beakLower")?.orientation = simd_quatf(angle: VisitVoice.beakOpen, axis: SIMD3(1, 0, 0))
+        }
         if let head = figure.findEntity(named: "head") {
+            head.position.y = headY + (level > 0.05 ? sin(time * 10) * 0.01 * level : 0)
             head.orientation = simd_quatf(angle: look.y * 0.18 + lean + peck, axis: SIMD3(1, 0, 0))
                 * simd_quatf(angle: headYaw, axis: SIMD3(0, 1, 0))
                 * simd_quatf(angle: tilt, axis: SIMD3(0, 0, 1))
@@ -77,22 +202,20 @@ public final class VisitActing {
         let brow: Float = typing ? 0.12 : 0.04 * sin(time * 1.3)
         figure.findEntity(named: "browL")?.orientation = simd_quatf(angle: -brow, axis: SIMD3(0, 0, 1))
         figure.findEntity(named: "browR")?.orientation = simd_quatf(angle: brow, axis: SIMD3(0, 0, 1))
-        let eyeScale = SIMD3<Float>(1, max(0.08, 1 - blink), 1)
-        for name in ["eyeL", "eyeR", "eyeWhiteL", "eyeWhiteR", "irisL", "irisR", "pupilL", "pupilR", "catchlightL", "catchlightR"] {
-            figure.findEntity(named: name)?.scale = eyeScale
-        }
-        let open: Float = VisitVoice.beakOpen
-        figure.findEntity(named: "beakLower")?.orientation = simd_quatf(angle: open, axis: SIMD3(1, 0, 0))
+        setEyeHeight(max(0.08, 1 - blink), on: figure)
         // Crest is parented to the head, so this sway stays on the skull instead of orbiting the floor.
         figure.findEntity(named: "crest")?.orientation = simd_quatf(angle: trail.crest.value, axis: SIMD3(0, 0, 1))
         figure.findEntity(named: "scarfTail")?.orientation = simd_quatf(angle: trail.scarf.value, axis: SIMD3(1, 0, 0))
         figure.findEntity(named: "wingL")?.orientation = simd_quatf(angle: trail.wing.value, axis: SIMD3(0, 0, 1))
         figure.findEntity(named: "wingR")?.orientation = simd_quatf(angle: -trail.wing.value, axis: SIMD3(0, 0, 1))
-        if VisitVoice.amplitude > 0.05 {
-            figure.findEntity(named: "head")?.position.y = 1.02 + sin(time * 10) * 0.01 * VisitVoice.amplitude
-        }
         if eat > 0.2 {
             figure.findEntity(named: "beakLower")?.orientation = simd_quatf(angle: 0.12 + eat * 0.16, axis: SIMD3(1, 0, 0))
+        }
+    }
+
+    private func setEyeHeight(_ eyeHeight: Float, on figure: Entity) {
+        for (name, open) in openEyes {
+            figure.findEntity(named: name)?.scale = SIMD3(open.x, open.y * eyeHeight, open.z)
         }
     }
 }

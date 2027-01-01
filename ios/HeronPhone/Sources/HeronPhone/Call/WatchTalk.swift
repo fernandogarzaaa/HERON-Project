@@ -24,6 +24,20 @@ final class WatchTalk {
 
     private(set) var talk: UUID? { didSet { if (talk == nil) != (oldValue == nil) { onChange(talk != nil) } } }
     private var computer: String?
+    private var origin: (any HeronLink)?
+    private var sameComputer: Bool {
+        guard let origin else { return false }
+        return computer == model.chosen && model.isCurrent(origin)
+    }
+
+    private func continueHere() -> Bool {
+        guard sameComputer else {
+            end("Another computer was chosen on your iPhone.")
+            return false
+        }
+        return true
+    }
+
     private var agent = "heron"
     private var session: String?
     private var phrase = 0
@@ -74,7 +88,8 @@ final class WatchTalk {
         answerNow()
         tells.removeAll { $0.number <= after }
         // An agent may ask for something of the phone, which only the open app can show.
-        let asks = model.reach.question != nil
+        if origin != nil { _ = continueHere() }
+        let asks = sameComputer && model.reach.question != nil
         if asks, !wasAsking {
             say("I need to ask you something. Open \(AppName.text) on your iPhone to answer.")
             tell(.needsYou)
@@ -109,6 +124,7 @@ final class WatchTalk {
     private func begin(_ talk: UUID, _ agent: String) {
         close()
         (self.agent, session, phrase, number, tells, computer) = (agent, nil, 0, 0, [], model.chosen)
+        origin = model.line
         self.talk = talk
         watch = Task { [weak self] in
             while !Task.isCancelled {
@@ -121,7 +137,7 @@ final class WatchTalk {
             guard let self else { return }
             do {
                 try await self.reach()
-                guard self.talk == talk, !Task.isCancelled else { return }
+                guard self.talk == talk, !Task.isCancelled, self.continueHere() else { return }
                 self.say("Hi, it's \(self.model.name(of: agent)). I'm listening.")
                 self.sayDone()
             } catch {
@@ -165,6 +181,7 @@ final class WatchTalk {
         (asking, voice, watch, isAsking, tells) = (nil, nil, nil, false, [])
         waiting?.reply(Data())
         waiting = nil
+        origin = nil
         talk = nil
         rest()
     }
@@ -175,19 +192,19 @@ final class WatchTalk {
         hush()
         if isOnCall() { return end("You are on a call on your iPhone.") }
         // The words were meant for an agent at the other computer.
-        if model.chosen != computer { return end("Another computer was chosen on your iPhone.") }
+        guard continueHere() else { return }
         let end = HostClock.nowMs()
         asking?.cancel()
         asking = Task { [weak self] in
             guard let self else { return }
             do {
                 let words = try await self.words(in: sound)
-                guard !Task.isCancelled else { return }
+                guard !Task.isCancelled, self.continueHere() else { return }
                 self.tell(.heard(words))
                 if self.takes(words) { return }
                 try await self.ask(Said(text: words, agent: self.agent, session: self.session, start: end - Int64(max(0, min(60, seconds)) * 1000), end: end, interrupted: cutIn))
             } catch {
-                guard !Task.isCancelled else { return }
+                guard !Task.isCancelled, self.continueHere() else { return }
                 self.isAsking = false
                 self.say(PhoneModel.describe(error))
             }
@@ -221,13 +238,14 @@ final class WatchTalk {
     }
 
     private func ask(_ said: Said) async throws {
-        guard let line = model.line, model.mayTalk() else { throw Off(errorDescription: "Open \(AppName.text) on your iPhone first.") }
+        guard continueHere(), let line = origin else { return }
+        guard model.mayTalk() else { throw Off(errorDescription: "Open \(AppName.text) on your iPhone first.") }
         (reply, isAsking) = (ReplyStream(), true)
         for try await event in try await line.say(said) {
-            guard !Task.isCancelled else { return }
+            guard !Task.isCancelled, continueHere() else { return }
             follow(event)
         }
-        guard !Task.isCancelled else { return }
+        guard !Task.isCancelled, continueHere() else { return }
         isAsking = false
         if let ready = reply.next(flush: true) { say(ready) }
     }
@@ -258,7 +276,7 @@ final class WatchTalk {
         asking = nil
         guard isAsking else { return }
         isAsking = false
-        if let session, let line = model.line { Task { try? await line.stop(session) } }
+        if sameComputer, let session, let line = origin { Task { try? await line.stop(session) } }
     }
 
     // MARK: Speaking
@@ -271,15 +289,15 @@ final class WatchTalk {
 
     /// Says it after whatever is being said, in the agent's voice at the computer, or else in this phone's.
     private func say(_ text: String) {
-        guard let line = model.line else { return }
+        guard sameComputer, let line = origin else { return }
         let agent = agent, phrase = phrase, sentences = SentenceSplitter.split(SpokenText.plain(text))
         lineUp { [weak self] in
             for sentence in sentences {
-                guard !Task.isCancelled else { return }
+                guard !Task.isCancelled, self?.continueHere() == true else { return }
                 var samples = (try? await line.speak(sentence, agent: agent)).flatMap { $0 }.map(Spoken.samples)
                 if samples?.isEmpty ?? true, !Task.isCancelled { samples = try? await PhoneVoice.render(sentence) }
                 let parts = await WatchSound.pack(samples ?? [])
-                guard !Task.isCancelled, let self else { return }
+                guard !Task.isCancelled, let self, self.continueHere() else { return }
                 // Without any sound it can still be read.
                 if parts.isEmpty { self.tell(.says(sentence, sound: Data()), about: phrase) }
                 for (i, part) in parts.enumerated() { self.tell(.says(i == 0 ? sentence : "", sound: part), about: phrase) }

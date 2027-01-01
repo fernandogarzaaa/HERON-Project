@@ -1,6 +1,7 @@
 import SwiftUI
 import AppKit
 import HeronCore
+import HeronInspector
 
 /// The conversation: thread, activity track beside each reply, and the composer. Live approvals show as
 /// a sheet from the main window.
@@ -10,6 +11,8 @@ struct ChatView: View {
     var expandSteps = false
     @State private var showsProjects = false
     @State private var picksFiles = false
+    @State private var readingScan = false
+    @State private var showsDocumentReviews = false
     @State private var showsCopies = false
     @State private var reviewsCopy = false
     @State private var showsWork = false
@@ -29,11 +32,11 @@ struct ChatView: View {
                     Picker("Project", selection: Binding(get: { chat.projectID }, set: { id in Task { await chat.selectProject(id) } })) {
                         Text("No project").tag(nil as Int?)
                         ForEach(model.intelligence.projects) { Text($0.name + ($0.archived ? " · Archived" : "")).tag(Optional($0.id)) }
-                    }.disabled(chat.isRunning || !chat.messages.isEmpty)
+                    }.disabled(chat.isRunning || !chat.messages.isEmpty || chat.isChangingProject)
                     Button("Projects…") { showsProjects = true }
                     if !model.copies.copies.isEmpty { Button("Copies (\(model.copies.copies.count))") { showsCopies = true } }
                     // Each bot of a team has its own choice.
-                    if chat.team == nil && !chat.readOnlyTranscript {
+                    if !chat.hasTeamTranscript && !chat.readOnlyTranscript {
                         Button("Work…") { showsWork = true }.help("Who leads the work in this conversation, and when it counts as done")
                     }
                     if !chat.messages.isEmpty { Button("New conversation") { chat.startNewConversation() } }
@@ -42,7 +45,7 @@ struct ChatView: View {
                 if let error = chat.projectError { Text(error).font(.caption).foregroundStyle(.red) }
                 Text("Project context follows this conversation. Confirmed global memories remain shared.").font(.caption).foregroundStyle(.secondary)
             }.padding(12)
-            if model.organism.continuity.isVisible {
+            if model.organism.continuity.isVisible(in: chat.currentSessionID) {
                 OrganismContinuityBar(store: model.organism)
             }
             if chat.isBorrowed { BorrowedBar() }
@@ -65,6 +68,12 @@ struct ChatView: View {
             }
         }
         .task { await model.intelligence.load() }
+        .task(id: [chat.currentSessionID, model.state?.model]) { await chat.refreshTextOffer() }
+        .sheet(isPresented: Binding(get: { chat.textPreview != nil }, set: { if !$0 { chat.dismissTextReview() } })) {
+            if let offer = chat.textPreview {
+                TextRequestReview(chat: chat, offer: offer)
+            }
+        }
         .task(id: chat.currentSessionID) {
             await model.copies.load()
             await model.copies.look(at: chat.currentSessionID)
@@ -73,6 +82,8 @@ struct ChatView: View {
             guard !model.copies.copies.isEmpty else { return }
             Task { await model.copies.refresh() }
         }
+        .sheet(isPresented: $readingScan) { ScanReviewView() }
+        .sheet(isPresented: $showsDocumentReviews) { DocumentReviewSheet(client: chat.client) }
         .sheet(isPresented: $showsCopies) { CopiesView(model: model) }
         .sheet(isPresented: $showsWork) {
             WorkSheet(title: "How this conversation works", client: chat.client, target: chat.currentSessionID.map { .session($0) } ?? .new(agent: chat.selectedAgentID),
@@ -95,7 +106,7 @@ struct ChatView: View {
     private var firstConversation: some View {
         VStack(spacing: Spacing.s5) {
             EmptyStateView(title: "What should we get done?",
-                           text: "Heron works in \(model.state?.workspace ?? "~/Work"). It can read and write files there, run commands, search the web and remember what matters to you.")
+                           text: "\(chat.selectedAgentName) works in \(model.state?.workspace ?? "~/Work"). It can read and write files there, run commands, search the web and remember what matters to you.")
             if chat.currentSessionID == nil { NewCopyChoice(store: model.copies, workspace: model.state?.workspace ?? "~/Work") }
             HStack(spacing: Spacing.s2) {
                 starter("Prep my day") { Task { await model.prepMyDay() } }
@@ -155,12 +166,37 @@ struct ChatView: View {
 
     private var composer: some View {
         VStack(spacing: Spacing.s2) {
+            if chat.textPending {
+                HStack {
+                    ProgressView().controlSize(.small)
+                    Text("Waiting for Claude’s text-only answer…").font(.callout)
+                }
+            } else if chat.acceptsTextRequest && model.copies.copy(of: chat.currentSessionID) == nil {
+                if let offer = chat.continuation, chat.composer.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                    TimelineView(.periodic(from: .now, by: 1)) { clock in
+                        if clock.date.timeIntervalSince1970 < offer.expires {
+                            HStack {
+                                Text("Paused · \(offer.model). Earlier text counts as new input. Heron will reserve \(TextRequestReview.usd(offer.reservedUsd)) against your cap.")
+                                    .font(.callout).fixedSize(horizontal: false, vertical: true)
+                                Spacer()
+                                Button("Continue") { Task { await chat.confirmTextRequest(offer) } }
+                            }
+                        } else {
+                            Text("The time to continue this answer has expired.").font(.callout)
+                        }
+                    }.frame(maxWidth: Spacing.chatColumn, alignment: .leading)
+                } else if chat.textModel != nil && chat.canSend {
+                    Button("Review a text-only answer with Continue…") { Task { await chat.reviewTextRequest() } }
+                        .help("Check the price for a Claude API answer that can resume if it stops early.")
+                        .frame(maxWidth: Spacing.chatColumn, alignment: .leading)
+                }
+            }
             if let error = chat.composerError {
                 ErrorCardView(card: error, model: model).frame(maxWidth: Spacing.chatColumn)
             }
             if !chat.attachments.isEmpty || chat.readingAttachments > 0 { attachmentChips }
             if chat.filesWaitForTheReply {
-                Text("Files can't be added to a reply. Send this message when Heron is done.")
+                Text("Files can't be added to a reply. Send this message when \(chat.replyAgentName) is done.")
                     .font(HeronFont.sub).foregroundStyle(theme.ink2)
                     .frame(maxWidth: Spacing.chatColumn, alignment: .leading)
             }
@@ -172,30 +208,30 @@ struct ChatView: View {
             if !chat.waiting.isEmpty { WaitingList(chat: chat) }
             HStack(alignment: .bottom, spacing: Spacing.s2) {
                 attachMenu
-                if chat.team == nil { agentChip }
+                if !chat.hasTeamTranscript { agentChip }
                 TextField(chat.composerPlaceholder, text: Bindable(chat).composer, axis: .vertical)
                     .textFieldStyle(.plain).lineLimit(1...6)
                     .disabled(chat.liveApproval != nil)
                     .focused($isWriting)
                     .pasteToShare(isActive: isWriting && windowState == .key) { [chat] in Task { await chat.attachClipboard() } }
-                    .onSubmit { Task { await chat.send() } }
+                    .onSubmit { if chat.canSend { Task { await chat.send() } } }
                     .accessibilityLabel("Message")
                 if chat.isRunning {
                     Button { Task { await chat.stop() } } label: { Image(systemName: "stop.circle.fill").font(.title2) }
                         .buttonStyle(.plain).foregroundStyle(chat.isStopping ? theme.ink3 : theme.accent)
                         .disabled(chat.isStopping)
-                        .accessibilityLabel(chat.isStopping ? "Stopping Heron" : "Stop Heron").help(chat.isStopping ? "Stopping…" : "Stop (Esc)")
+                        .accessibilityLabel(chat.isStopping ? "Stopping \(chat.replyAgentName)" : "Stop \(chat.replyAgentName)").help(chat.isStopping ? "Stopping…" : "Stop (Esc)")
                 }
                 if chat.addsToReply && chat.canSend {
                     Button("After this reply") { Task { await chat.send(when: .next) } }
                         .buttonStyle(HButtonStyle(.secondary))
                         .keyboardShortcut(.return, modifiers: .command)
-                        .help("Heron answers this once the reply is done (⌘Return)")
+                        .help("\(chat.replyAgentName) answers this once the reply is done (⌘Return)")
                     Button { Task { await chat.send() } } label: { Image(systemName: "arrow.up.circle.fill").font(.title2) }
                         .buttonStyle(.plain).foregroundStyle(theme.accent)
-                        .accessibilityLabel("Send now").help("Heron reads this at its next step (Return)")
+                        .accessibilityLabel("Send now").help("\(chat.replyAgentName) reads this at its next step (Return)")
                 }
-                if !chat.isRunning || chat.team != nil {
+                if !chat.isRunning || chat.hasTeamTranscript {
                     Button { Task { await chat.send() } } label: { Image(systemName: "arrow.up.circle.fill").font(.title2) }
                         .buttonStyle(.plain).foregroundStyle(chat.canSend ? theme.accent : theme.ink3)
                         .disabled(!chat.canSend)
@@ -233,12 +269,12 @@ struct ChatView: View {
                     .font(HeronFont.sub)
                     .foregroundStyle(theme.danger)
                     .frame(maxWidth: Spacing.chatColumn, alignment: .leading)
-                    .accessibilityLabel("Talk did not reach Heron. \(error)")
+                    .accessibilityLabel("Talk did not reach \(model.agentName). \(error)")
             }
             HStack {
                 Label(model.state?.workspace ?? "~/Work", systemImage: "folder").labelStyle(.titleAndIcon)
                 Spacer()
-                if !model.call.isOn, chat.team == nil {
+                if !model.call.isOn, !chat.hasTeamTranscript {
                     Button { Task { await model.startCall() } } label: { Label("Call", systemImage: "phone") }
                         .buttonStyle(HButtonStyle(.secondary))
                         .disabled(model.call.isConnecting)
@@ -249,7 +285,7 @@ struct ChatView: View {
                     .buttonStyle(HButtonStyle(model.voice.microphoneIsOn ? .danger : .secondary))
                     .help(model.voice.microphoneIsOn ? "End Talk (\(TalkHotKey.label))" : "Talk (\(TalkHotKey.label))")
                     .accessibilityLabel(model.voice.microphoneIsOn ? "End Talk" : "Talk")
-                Text("Esc stops Heron")
+                Text("Esc stops \(chat.isRunning ? chat.replyAgentName : chat.selectedAgentName)")
             }
             .font(HeronFont.sub).foregroundStyle(theme.ink3).frame(maxWidth: Spacing.chatColumn)
         }
@@ -265,12 +301,14 @@ struct ChatView: View {
             if case .success(let files) = result { Task { await chat.attach(files) } }
         }
         .task { await model.agents.load() }
-        .onChange(of: model.agents.agents) { _, agents in chat.keepSelection(among: agents) }
     }
 
     /// Pictures, recordings and documents for the next message. Files can also be dropped on the box.
     private var attachMenu: some View {
         Menu {
+            Button("Read a scan on this Mac…") { readingScan = true }
+            Button("Review a document…") { showsDocumentReviews = true }
+            Divider()
             Button("Choose files…") { picksFiles = true }
             Button("Paste picture or files") { Task { await chat.attachClipboard() } }
                 .keyboardShortcut("v", modifiers: [.command, .shift])
@@ -335,7 +373,7 @@ struct ChatView: View {
                 } else {
                     Image(systemName: Self.symbol(for: model.agents.voices[chat.selectedAgentID]))
                 }
-                Text(chat.selectedAgentName).lineLimit(1)
+                Text(chat.selectedAgentName).lineLimit(1).frame(maxWidth: 150, alignment: .leading)
             }
             .font(HeronFont.callout)
             .foregroundStyle(theme.ink)
@@ -367,7 +405,7 @@ private struct WaitingList: View {
         }
         .frame(maxWidth: Spacing.chatColumn)
         .accessibilityElement(children: .contain)
-        .accessibilityLabel("Messages waiting for Heron")
+        .accessibilityLabel("Messages waiting for \(chat.replyAgentName)")
     }
 
     private func row(_ message: WaitingMessage) -> some View {
@@ -375,7 +413,7 @@ private struct WaitingList: View {
             Image(systemName: message.held ? "pause.circle" : "clock").foregroundStyle(theme.ink3)
             VStack(alignment: .leading, spacing: 1) {
                 Text(message.text).foregroundStyle(theme.ink).lineLimit(2).help(message.text)
-                Text(ChatStore.note(on: message)).font(HeronFont.sub).foregroundStyle(theme.ink2)
+                Text(ChatStore.note(on: message, agentName: chat.replyAgentName)).font(HeronFont.sub).foregroundStyle(theme.ink2)
             }
             Spacer(minLength: Spacing.s2)
             if message.held { Button("Send") { release(message, .now) }.buttonStyle(HButtonStyle(.secondary)) }
@@ -406,9 +444,36 @@ private struct MessageRow: View {
     @Environment(\.heronTheme) private var theme
 
     /// Other AIs can judge Heron's newest answer. A team has its own reviewers.
+    @State private var inspectingMemory = false
+
+    private var memorySession: String? {
+        let chat = model.chat
+        guard !chat.hasTeamTranscript, !chat.isBorrowed, !chat.readOnlyTranscript, !chat.isRunning,
+              message.finished, message.error == nil, !message.text.isEmpty,
+              !message.text.hasPrefix(Opinion.messageStart) else { return nil }
+        return chat.currentSessionID
+    }
+
+    private func memoryDetails(_ session: String) -> some View {
+        Button { inspectingMemory = true } label: {
+            Label("Memory context", systemImage: "book.closed")
+                .frame(minWidth: 24, minHeight: secondOpinionSession == nil ? 22 : nil)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .font(HeronFont.sub)
+        .foregroundStyle(theme.ink2)
+        .help("See the facts supplied with this answer")
+        .sheet(isPresented: $inspectingMemory) {
+            AnswerMemorySheet(client: model.chat.client, session: session,
+                              position: model.chat.messages.firstIndex { $0.id == message.id },
+                              answer: message.shownText)
+        }
+    }
+
     private var secondOpinionSession: String? {
         let chat = model.chat
-        guard chat.team == nil, !chat.readOnlyTranscript, !chat.isRunning, message.finished, message.error == nil, !message.text.isEmpty,
+        guard !chat.hasTeamTranscript, !chat.readOnlyTranscript, !chat.isRunning, message.finished, message.error == nil, !message.text.isEmpty,
               !message.text.hasPrefix(Opinion.messageStart), chat.messages.last?.id == message.id else { return nil }
         return chat.currentSessionID
     }
@@ -427,11 +492,22 @@ private struct MessageRow: View {
             .accessibilityLabel("You: \(message.text)")
         case .assistant:
             HStack(alignment: .top, spacing: Spacing.s3) {
-                AvatarView(style: model.preferences.avatarStyle, state: message.finished ? .idle : model.avatar.state, name: model.agentName, size: 28,
-                           image: model.preferences.avatarStyle == .image ? NSImage(contentsOf: DisplayPreferences.avatarImageURL) : nil)
+                VStack(spacing: 0) {
+                    AvatarView(style: model.preferences.avatarStyle, state: message.finished ? .idle : model.avatar.state, name: model.agentName, size: 28,
+                               image: model.preferences.avatarStyle == .image ? DisplayPreferences.avatarImage() : nil)
+                    if let session = memorySession, secondOpinionSession == nil {
+                        memoryDetails(session).labelStyle(.iconOnly)
+                    }
+                }
                 VStack(alignment: .leading, spacing: Spacing.s2) {
                     if !message.steps.isEmpty { ActivityTrack(steps: message.steps, finished: message.finished, startsExpanded: expandSteps) }
-                    if !message.shownText.isEmpty, model.chat.team != nil || message.text.hasPrefix(Opinion.messageStart) {
+                    if let notice = model.chat.teamNotice(for: message) {
+                        if !notice.memberPost.isEmpty {
+                            MarkdownText(markdown: notice.memberPost, font: HeronFont.reading(scale: scale))
+                        }
+                        Text(verbatim: notice.name).font(HeronFont.reading(scale: scale).bold()).textSelection(.enabled)
+                        MarkdownText(markdown: notice.body, font: HeronFont.reading(scale: scale))
+                    } else if !message.shownText.isEmpty, model.chat.hasTeamTranscript || message.text.hasPrefix(Opinion.messageStart) {
                         MarkdownText(markdown: message.shownText, font: HeronFont.reading(scale: scale))
                     } else if !message.shownText.isEmpty {
                         Text(message.shownText).font(HeronFont.reading(scale: scale)).foregroundStyle(theme.ink)
@@ -440,11 +516,14 @@ private struct MessageRow: View {
                     if message.finished, !message.sources.isEmpty {
                         SourceList(sources: message.sources, session: model.chat.currentSessionID, client: model.chat.client)
                     }
-                    if let error = message.error { ErrorCardView(card: error, model: model) }
+                    if let error = message.error { ErrorCardView(card: error, reply: message.id, model: model) }
                     if let session = secondOpinionSession {
-                        Button("Second opinion") { Task { await model.opinions.ask(about: session) } }
-                            .buttonStyle(.plain).font(HeronFont.sub).foregroundStyle(theme.ink2)
-                            .help("Ask other AIs the same question and see where they disagree")
+                        HStack(spacing: Spacing.s3) {
+                            Button("Second opinion") { Task { await model.opinions.ask(about: session) } }
+                                .help("Ask other AIs the same question and see where they disagree")
+                            if let memory = memorySession { memoryDetails(memory).labelStyle(.titleOnly) }
+                        }
+                        .buttonStyle(.plain).font(HeronFont.sub).foregroundStyle(theme.ink2)
                     }
                 }
             }
@@ -488,7 +567,7 @@ struct ActivityTrack: View {
                 }
                 .padding(.top, Spacing.s1)
                 .accessibilityElement(children: .contain)
-                .accessibilityLabel("Steps Heron took")
+                .accessibilityLabel("Steps in this reply")
             }
         }
     }
@@ -535,6 +614,8 @@ private struct StepRow: View {
 /// An error under a reply: a `dangerSoft` card with a title, text and actions.
 struct ErrorCardView: View {
     let card: ChatErrorCard
+    /// The reply it stands under. Nil on the composer.
+    var reply: ChatMessage.ID?
     @Bindable var model: AppModel
     @Environment(\.heronTheme) private var theme
     @Environment(\.openSettings) private var openSettings
@@ -559,14 +640,12 @@ struct ErrorCardView: View {
             Button("Copy command") { NSPasteboard.general.clearContents(); NSPasteboard.general.setString(c, forType: .string) }
                 .buttonStyle(HButtonStyle(.secondary))
         case .tryAgain:
-            Button("Try again") { Task { await model.chat.retry() } }
-                .buttonStyle(HButtonStyle(.secondary))
+            Button("Try again") { Task { if let reply { await model.chat.retry(under: reply) } else { await model.chat.retry() } } }
+                .buttonStyle(HButtonStyle(.secondary)).disabled(reply != nil && model.chat.isRunning)
         case .continueUntested(let provider, let version):
             Button("Continue with \(version)") {
-                Task {
-                    if let p = model.settings.providers.first(where: { $0.displayName == provider || $0.id == provider }) { await model.settings.acceptVersion(p) }
-                }
-            }.buttonStyle(HButtonStyle(.primary))
+                Task { await model.continueUntested(provider: provider, version: version, reply: reply) }
+            }.buttonStyle(HButtonStyle(.primary)).disabled(reply != nil && model.chat.isRunning)
         case .modelSettings:
             Button("Model settings") { model.openSettings(.model); openSettings() }.buttonStyle(HButtonStyle(.secondary))
         case .stopReply:
@@ -576,5 +655,34 @@ struct ErrorCardView: View {
         case .showCause:
             Button("Show the cause") { model.openSettings(.permissions); openSettings() }.buttonStyle(HButtonStyle(.secondary))
         }
+    }
+}
+
+private struct TextRequestReview: View {
+    let chat: ChatStore
+    let offer: TextOffer
+
+    static func usd(_ amount: Double) -> String { String(format: "US$%.6f", amount) }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            Text("Text-only answer").font(.title2.bold())
+            Text("Claude API beta · \(offer.model)").font(.headline)
+            Text("Send this draft and the text in this conversation to Claude. This request uses no tools, files, project context or saved memories.")
+            ScrollView {
+                Text(chat.composer).textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading)
+            }.frame(maxHeight: 120)
+            Text("Heron will reserve \(Self.usd(offer.reservedUsd)) against your cap for up to \(offer.outputLimit) output tokens and the input. The final estimate uses reported tokens.")
+            Text("Claude’s storage rules for your model and account apply. Continue makes a separate paid request if the answer pauses. The option expires within 24 hours or when the core restarts.").foregroundStyle(.secondary)
+            HStack {
+                Button("Cancel") { chat.dismissTextReview() }.keyboardShortcut(.cancelAction)
+                Spacer()
+                TimelineView(.periodic(from: .now, by: 1)) { clock in
+                    let expired = clock.date.timeIntervalSince1970 >= offer.expires
+                    Button(expired ? "Estimate expired" : "Send to Claude") { Task { await chat.confirmTextRequest(offer) } }
+                        .disabled(expired || !chat.acceptsTextRequest)
+                }
+            }
+        }.padding(22).frame(width: 480)
     }
 }

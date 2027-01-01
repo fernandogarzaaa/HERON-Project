@@ -24,12 +24,14 @@ mod read;
 mod redact;
 mod registry;
 pub mod route;
+mod search;
 mod sqlite;
 mod t3;
 mod windsurf;
 mod zed;
 
 pub use ingest::{run as ingest, Report as IngestReport};
+pub(crate) use search::search;
 
 use crate::config::Config;
 use crate::util::now_ts;
@@ -37,7 +39,7 @@ use anyhow::{bail, Result};
 use directive::{Format, Source};
 use read::End;
 use serde::Serialize;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
@@ -97,6 +99,7 @@ pub struct TurnText {
 pub struct Found {
     /// `<source id>:<session id>`.
     pub key: String,
+    pub session_ref: String,
     /// The tool's name, such as "Claude Code".
     pub tool: String,
     /// The CLI provider whose login the tool uses, such as `claude-cli`. For a tool with logins of its
@@ -120,6 +123,23 @@ pub struct Detail {
     parsed: read::Parsed,
 }
 
+#[derive(Debug, Default)]
+pub(crate) struct HistorySearch {
+    pub total: usize,
+    pub limited: bool,
+    pub matches: Vec<HistoryMatch>,
+}
+
+#[derive(Debug)]
+pub(crate) struct HistoryMatch {
+    pub session_ref: String,
+    pub tool: String,
+    pub title: String,
+    pub folder: String,
+    pub excerpt: String,
+    pub last_activity: i64,
+}
+
 /// A tool in the directive, and whether its session folder is on this computer.
 #[derive(Debug, Clone, Serialize)]
 pub struct ToolStatus {
@@ -128,49 +148,205 @@ pub struct ToolStatus {
     pub present: bool,
     /// Whether Heron can read this tool's sessions, not only see that they are there.
     pub readable: bool,
+    pub partial: bool,
 }
 
 /// The tools the directive names. Looks for their folders and opens no session.
 pub fn tools(heron_home: &Path) -> Result<Vec<ToolStatus>> {
-    Ok(directive::load(heron_home)?.into_iter().map(|s| ToolStatus { present: s.sessions.iter().any(|p| p.exists()), readable: s.format.is_some(), id: s.id, name: s.name }).collect())
+    Ok(directive::load(heron_home)?.iter().map(tool_status).collect())
 }
 
-/// What the last pass read, by file, change time and size. Session files run to hundreds of
-/// megabytes, and most have not changed by the next pass. A source renamed since keeps its old name
-/// here until its file changes or Heron restarts.
-type Seen = HashMap<(PathBuf, String, i64, u64), Option<Found>>;
+fn tool_status(source: &Source) -> ToolStatus {
+    ToolStatus {
+        id: source.id.clone(),
+        name: source.name.clone(),
+        present: source.sessions.iter().any(|p| p.exists()),
+        readable: source.format.is_some(),
+        partial: false,
+    }
+}
+
+#[derive(PartialEq, Eq, Hash)]
+struct Stamp {
+    source: String,
+    label: String,
+    format: Format,
+    path: PathBuf,
+    session: String,
+    changed: i64,
+    size: u64,
+    revision: Option<String>,
+}
+#[derive(Clone)]
+struct Listing {
+    found: Found,
+    transcript: Option<PathBuf>,
+}
+
+type Seen = HashMap<Stamp, Option<Listing>>;
 static SEEN: Mutex<Option<Seen>> = Mutex::new(None);
+
+#[derive(Default)]
+struct SessionIds {
+    keys: HashSet<String>,
+    transcripts: HashSet<(Format, PathBuf)>,
+}
+
+fn shared_source(source: &Source) -> Option<&'static str> {
+    match source.id.as_str() {
+        "cline" | "cline-db" => Some("cline"),
+        "muse" | "muse-index" => Some("muse"),
+        _ => None,
+    }
+}
+
+fn file_revision(path: &Path) -> Option<String> {
+    let meta = std::fs::symlink_metadata(path).ok().filter(|m| m.is_file())?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        Some(format!("{}:{}:{}:{}", meta.dev(), meta.ino(), meta.ctime(), meta.ctime_nsec()))
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        Some(format!("{}:{}", meta.creation_time(), meta.last_write_time()))
+    }
+    #[cfg(not(any(unix, windows)))]
+    {
+        let modified = meta.modified().ok()?.duration_since(std::time::UNIX_EPOCH).ok()?;
+        Some(modified.as_nanos().to_string())
+    }
+}
+
+impl SessionFile {
+    fn is_database(&self) -> bool {
+        !self.session.is_empty()
+            && self.path.extension().is_some_and(|e| matches!(e.to_str(), Some("db" | "sqlite" | "vscdb")))
+    }
+
+    fn revision(&self, format: Format, scan: &registry::Scan) -> Option<String> {
+        let input = if self.is_database() {
+            scan.cline_logs.get(&self.path)?.get(&self.session)?
+        } else {
+            &self.path
+        };
+        transcript_revision(format, input)
+    }
+}
+
+fn companion_file(format: Format, path: &Path) -> Option<PathBuf> {
+    match format {
+        Format::Cline => Some(cline::metadata_path(path)),
+        Format::Gemini => path.parent().and_then(Path::parent).map(|p| p.join(".project_root")),
+        _ => None,
+    }
+}
+
+fn transcript_revision(format: Format, path: &Path) -> Option<String> {
+    if format == Format::Grok {
+        let mut revision = String::new();
+        for input in grok::inputs(path) {
+            revision.push('|');
+            revision.push_str(&file_revision(&input).unwrap_or_default());
+        }
+        return Some(revision);
+    }
+    let mut revision = file_revision(path)?;
+    if let Some(extra) = companion_file(format, path) {
+        revision.push('|');
+        revision.push_str(&file_revision(&extra).unwrap_or_default());
+    }
+    Some(revision)
+}
+
+fn session_ref(source: &Source, format: Format, file: &SessionFile, id: &str, transcript: Option<&Path>) -> String {
+    let stamp = (file.changed, file.size);
+    let (scope, path, (changed, size)) = match (shared_source(source), transcript) {
+        (Some(scope), Some(path)) => (scope, path, guard::stamp(path).unwrap_or(stamp)),
+        _ => (source.id.as_str(), file.path.as_path(), stamp),
+    };
+    let mut bytes = format!("{scope}\0{id}\0{changed}\0{size}\0").into_bytes();
+    let local = !file.is_database() || transcript.is_some();
+    if let Some(revision) = local.then(|| transcript_revision(format, path)).flatten() {
+        bytes.extend_from_slice(revision.as_bytes());
+        bytes.push(0);
+    }
+    bytes.extend_from_slice(path.as_os_str().as_encoded_bytes());
+    crate::util::sha256_hex(&bytes)
+}
+
+impl SessionIds {
+    fn include(&mut self, source: &Source, format: Format, key: &str, transcript: Option<&PathBuf>) -> bool {
+        if self.keys.contains(key) {
+            return false;
+        }
+        if shared_source(source).is_some()
+            && transcript.is_some_and(|path| !self.transcripts.insert((format, path.clone())))
+        {
+            return false;
+        }
+        self.keys.insert(key.to_owned())
+    }
+}
+
+fn since(cfg: &Config, now: i64) -> i64 {
+    (now - i64::from(cfg.inherit.days) * 86_400).max(1)
+}
 
 /// Every session changed in the last `[inherit] days` days, newest first. Empty while inheritance is off.
 pub fn list(cfg: &Config) -> Result<Vec<Found>> {
     if !cfg.inherit.enabled {
         return Ok(vec![]);
     }
+    Ok(discover(cfg, true)?.1)
+}
+
+pub fn discover(cfg: &Config, all: bool) -> Result<(Vec<ToolStatus>, Vec<Found>)> {
+    let sources = directive::load(&cfg.home)?;
+    let mut tools: Vec<_> = sources.iter().map(tool_status).collect();
+    if !cfg.inherit.enabled {
+        return Ok((tools, vec![]));
+    }
     let now = now_ts();
     let mut held = SEEN.lock().unwrap_or_else(|e| e.into_inner());
     let mut seen = held.take().unwrap_or_default();
     let mut still = HashMap::new();
-    let since = now - i64::from(cfg.inherit.days) * 86_400;
+    let since = since(cfg, now);
     let mut out: Vec<Found> = vec![];
-    for source in directive::load(&cfg.home)? {
+    let mut ids = SessionIds::default();
+    for (source, tool) in sources.iter().zip(&mut tools) {
         let Some(format) = source.format else { continue };
-        for file in registry::sessions(&source, format, since) {
+        let mut scan = registry::Scan::default();
+        let files = registry::sessions(source, format, since, &mut scan);
+        tool.partial = std::mem::take(&mut scan.limited);
+        for file in files {
             // An open turn turns from running to interrupted with time alone, so it is read again.
-            let stamp = (file.path.clone(), file.session.clone(), file.changed, file.size);
-            let found = match seen.remove(&stamp) {
-                Some(kept) if kept.as_ref().is_none_or(|f| f.stop != Stop::Running) => kept,
-                _ => open(&source, format, &file, now).map(|d| d.found),
+            let stamp = Stamp {
+                source: source.id.clone(), label: source.name.clone(), format,
+                path: file.path.clone(), session: file.session.clone(), changed: file.changed, size: file.size,
+                revision: file.revision(format, &scan),
             };
-            still.insert(stamp, found.clone());
+            let listing = match seen.remove(&stamp) {
+                Some(kept) if kept.as_ref().is_none_or(|item| item.found.stop != Stop::Running) => kept,
+                _ => open(source, format, &file, now, &mut scan).map(|d| Listing { found: d.found, transcript: d.parsed.transcript }),
+            };
+            if std::mem::take(&mut scan.limited) {
+                tool.partial = true;
+            } else {
+                still.insert(stamp, listing.clone());
+            }
             // A rewound session has a second file with the same id. Files come newest first.
-            if let Some(found) = found.filter(|f| !out.iter().any(|o| o.key == f.key)) {
-                out.push(found);
+            if let Some(item) = listing {
+                if ids.include(source, format, &item.found.key, item.transcript.as_ref()) && (all || item.found.stop.unfinished()) {
+                    out.push(item.found);
+                }
             }
         }
     }
     *held = Some(still);
     out.sort_by_key(|f| std::cmp::Reverse(f.last_activity));
-    Ok(out)
+    Ok((tools, out))
 }
 
 /// The sessions with work left: limited, interrupted or failed. Newest first.
@@ -180,6 +356,10 @@ pub fn unfinished(cfg: &Config) -> Result<Vec<Found>> {
 
 /// One session by its key, read again from its file.
 pub fn find(cfg: &Config, key: &str) -> Result<Option<Detail>> {
+    find_reviewed(cfg, key, None)
+}
+
+pub(crate) fn find_reviewed(cfg: &Config, key: &str, reference: Option<&str>) -> Result<Option<Detail>> {
     if !cfg.inherit.enabled {
         bail!("Session inheritance is off.");
     }
@@ -188,22 +368,41 @@ pub fn find(cfg: &Config, key: &str) -> Result<Option<Detail>> {
         return Ok(None);
     }
     let now = now_ts();
+    let mut scan = registry::Scan::default();
     for source in directive::load(&cfg.home)?.into_iter().filter(|s| s.id == source_id) {
         let Some(format) = source.format else { continue };
         // A tool with a file for each session puts the id in its name. Gemini keeps only the first
         // eight characters of the id in the file name.
-        for file in registry::sessions(&source, format, 0).into_iter().filter(|f| {
+        let files = registry::sessions(&source, format, 0, &mut scan);
+        for file in files.iter().filter(|f| {
             if !f.session.is_empty() {
                 f.session == id
+            } else if format == Format::Axiom {
+                f.path.file_stem().is_some_and(|name| read::safe_id(&name.to_string_lossy()) == id)
+            } else if format == Format::Muse {
+                f.path.parent().and_then(Path::file_name).is_some_and(|name| name == id)
             } else {
                 f.path.file_name().is_some_and(|n| {
                     let name = n.to_string_lossy();
-                    name.contains(id) || (id.len() >= 8 && name.contains(&id[..8]))
+                    name.contains(id)
+                        || (id.len() >= 8 && name.contains(&id[..8]))
+                        || (format == Format::Desktop && name.replace('.', "_").contains(id))
                 })
             }
         }) {
-            if let Some(detail) = open(&source, format, &file, now).filter(|d| d.found.key == key) {
+            if let Some(detail) = open(&source, format, file, now, &mut scan).filter(|d| d.found.key == key) {
                 return Ok(Some(detail));
+            }
+        }
+        let Some(expected) = reference else { continue };
+        let cutoff = since(cfg, now);
+        for file in files.iter().take(MAX_FILES) {
+            if file.changed < cutoff || file.is_database() {
+                continue;
+            }
+            let transcript = shared_source(&source).and_then(|_| dunce::canonicalize(&file.path).ok());
+            if session_ref(&source, format, file, id, transcript.as_deref()) == expected {
+                return Ok(open(&source, format, file, now, &mut scan).filter(|d| d.found.key == key));
             }
         }
     }
@@ -219,30 +418,48 @@ pub(crate) struct SessionFile {
 }
 
 /// Session files under `dir` changed since `since`. Links are not followed.
-pub(crate) fn walk(dir: &Path, source: &Source, since: i64) -> Vec<SessionFile> {
-    fn step(dir: &Path, level: usize, source: &Source, since: i64, left: &mut usize, out: &mut Vec<SessionFile>) {
-        let Ok(entries) = std::fs::read_dir(dir) else { return };
-        let mut entries: Vec<_> = entries.flatten().collect();
+pub(crate) fn walk(dir: &Path, source: &Source, since: i64, limited: &mut bool) -> Vec<SessionFile> {
+    fn step(dir: &Path, level: usize, source: &Source, since: i64, left: &mut usize, out: &mut Vec<SessionFile>, limited: &mut bool) {
+        let entries = match std::fs::read_dir(dir) {
+            Ok(entries) => entries,
+            Err(e) => {
+                *limited |= e.kind() != std::io::ErrorKind::NotFound;
+                return;
+            }
+        };
+        let mut entries: Vec<_> = entries.take(*left + 1).filter_map(|e| {
+            *limited |= e.is_err();
+            e.ok()
+        }).collect();
         // Codex's dated folders come newest first, so running out of entries drops the oldest.
         entries.sort_by_key(|e| std::cmp::Reverse(e.file_name()));
         for entry in entries {
             if *left == 0 {
+                *limited = true;
                 return;
             }
             *left -= 1;
-            let Ok(kind) = entry.file_type() else { continue };
-            if kind.is_dir() && level < source.depth {
-                step(&entry.path(), level + 1, source, since, left, out);
-            } else if kind.is_file() && level == source.depth {
+            let Ok(kind) = entry.file_type() else {
+                *limited = true;
+                continue;
+            };
+            if kind.is_dir() && level < source.depth && !guard::secret(&entry.path()) {
+                step(&entry.path(), level + 1, source, since, left, out, limited);
+            } else if kind.is_file() && (level == source.depth || (source.id == "cursor" && source.depth == 4
+                && level == 3 && dir.file_name().is_some_and(|n| n == "agent-transcripts"))) {
                 let name = entry.file_name().to_string_lossy().into_owned();
-                if guard::secret(&entry.path()) {
+                if (source.format == Some(Format::Continue) && name == "sessions.json") || guard::secret(&entry.path()) {
                     continue;
                 }
                 if !name.starts_with(&source.prefix) || (!source.suffixes.is_empty() && !source.suffixes.iter().any(|s| name.ends_with(s.as_str()))) {
                     continue;
                 }
-                let Ok(meta) = entry.metadata() else { continue };
+                let Ok(meta) = entry.metadata() else {
+                    *limited = true;
+                    continue;
+                };
                 let changed = meta.modified().ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map_or(0, |d| d.as_secs() as i64);
+                *limited |= changed == 0;
                 if changed >= since {
                     out.push(SessionFile { path: entry.path(), session: String::new(), changed, size: meta.len() });
                 }
@@ -251,13 +468,19 @@ pub(crate) fn walk(dir: &Path, source: &Source, since: i64) -> Vec<SessionFile> 
     }
     let mut out = vec![];
     let mut left = MAX_ENTRIES;
-    step(dir, 1, source, since, &mut left, &mut out);
+    step(dir, 1, source, since, &mut left, &mut out, limited);
     out
 }
 
 /// A file that cannot be read, or is not one of the owner's sessions, is None.
-fn open(source: &Source, format: Format, file: &SessionFile, now: i64) -> Option<Detail> {
-    let parsed = registry::read(file, format).ok()??;
+fn open(source: &Source, format: Format, file: &SessionFile, now: i64, scan: &mut registry::Scan) -> Option<Detail> {
+    let parsed = match registry::read(file, format, scan) {
+        Ok(parsed) => parsed?,
+        Err(_) => {
+            scan.limited = true;
+            return None;
+        }
+    };
     // Heron's own model calls through a CLI are not sessions the owner had.
     if Path::new(&parsed.cwd).file_name().is_some_and(|n| n.to_string_lossy().starts_with("heron-cli-")) {
         return None;
@@ -268,7 +491,19 @@ fn open(source: &Source, format: Format, file: &SessionFile, now: i64) -> Option
         End::Open => Stop::Interrupted,
         End::Ended(stop) => stop.clone(),
     };
-    let found = Found { key: format!("{}:{}", source.id, parsed.id), tool: source.name.clone(), provider: format.provider(&parsed.vendor), title: parsed.title.clone(), folder: parsed.cwd.clone(), branch: parsed.branch.clone(), model: parsed.model.clone(), stop, last_activity: file.changed, size: file.size };
+    let found = Found {
+        key: format!("{}:{}", source.id, parsed.id),
+        session_ref: session_ref(source, format, file, &parsed.id, parsed.transcript.as_deref()),
+        tool: source.name.clone(),
+        provider: format.provider(&parsed.vendor),
+        title: parsed.title.clone(),
+        folder: parsed.cwd.clone(),
+        branch: parsed.branch.clone(),
+        model: parsed.model.clone(),
+        stop,
+        last_activity: file.changed,
+        size: file.size,
+    };
     Some(Detail { found, parsed })
 }
 

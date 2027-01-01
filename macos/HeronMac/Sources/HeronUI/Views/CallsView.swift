@@ -216,7 +216,7 @@ private struct MeetingServerSection: View {
         VStack(alignment: .leading, spacing: Spacing.s3) {
             SectionLabel("Your meeting server")
             VStack(alignment: .leading, spacing: Spacing.s2) {
-                Text(store.serverNote ?? (store.list.server.hasKey ? "Connected to \(store.list.server.address)." : "Not set up yet."))
+                Text(store.serverLine)
                     .font(HeronFont.callout).foregroundStyle(theme.ink2)
                 if !store.list.server.hasKey { setup }
                 HCheckbox(isOn: $store.usesAnotherComputer, label: "It runs on another computer")

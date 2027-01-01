@@ -50,15 +50,15 @@ public actor DemoLink: HeronLink {
     private var listeners: [UUID: AsyncThrowingStream<HeronEvent, Error>.Continuation] = [:]
     private var inheritEnabled = false
     private var inheritOnLimit = InheritedSessions.OnLimit.auto
-    private var continuedKeys: Set<String> = []
 
-    public init() {
+    public init(visit: VisitRecord = VisitRecord(), look mainLook: AgentLook = AgentLook()) {
+        stage = visit
         func look(_ body: String, _ color: String, _ outfit: String, _ hat: String = "none", _ glasses: String = "none") -> AgentLook {
             var look = AgentLook()
             (look.body, look.color, look.outfit, look.hat, look.glasses, look.wear) = (body, color, outfit, hat, glasses, "none")
             return look
         }
-        clothes = ["heron": AgentLook(), "willow": look("fox", "clay", "lagoon", "headphones"), "mango": look("robot", "sky", "clay"), "reed": look("frog", "reed", "rose", "none", "round")]
+        clothes = ["heron": mainLook, "willow": look("fox", "clay", "lagoon", "headphones"), "mango": look("robot", "sky", "clay"), "reed": look("frog", "reed", "rose", "none", "round")]
         asks[0].askRule = .init(id: "files", words: "Before changing a file")
     }
 
@@ -68,7 +68,9 @@ public actor DemoLink: HeronLink {
 
     public func today() -> Today {
         let ten = Calendar.current.date(bySettingHour: 10, minute: 0, second: 0, of: .now)
-        return Today(events: [.init(title: "Design review", start: ten?.timeIntervalSince1970)], dueTasks: [.init(id: 1, title: "Write the invoice", overdue: false, outside: false)], newMail: 3)
+        var today = Today(events: [.init(title: "Design review", start: ten?.timeIntervalSince1970)], dueTasks: [.init(id: 1, title: "Write the invoice", overdue: false, outside: false)], newMail: 3)
+        today.lakeWeather = "clear"
+        return today
     }
 
     public func workers() -> [Worker] {
@@ -137,7 +139,6 @@ public actor DemoLink: HeronLink {
     public func computerSettings() async throws -> ComputerSettings { demoSettings }
 
     public func evolutionTimeline() async throws -> [EvolutionTimelineItem] { [] }
-    public func memoryTimeline() async throws -> [EvolutionTimelineItem] { [] }
     public func evolutionProposals() async throws -> EvolutionProposalList { EvolutionProposalList() }
     public func evolutionRevisions() async throws -> [SkillEvolutionRevision] { [] }
     public func evolutionScorecards() async throws -> [SkillEvolutionScorecard] { [] }
@@ -151,8 +152,13 @@ public actor DemoLink: HeronLink {
     }
 
     public func saveComputerSettings(_ patch: ComputerSettingsPatch) async throws -> ComputerSettings {
-        if let name = patch.name?.trimmingCharacters(in: .whitespacesAndNewlines), !name.isEmpty {
-            demoSettings.persona.name = String(name.prefix(40))
+        if let name = patch.name?.trimmingCharacters(in: .whitespacesAndNewlines) {
+            guard ComputerSettings.Persona.validName(name) else { throw LinkError.refused("Choose a visible name of 1 to 40 characters.") }
+            guard !team.contains(where: { $0.0 != "heron" && $0.1.caseInsensitiveCompare(name) == .orderedSame }) else {
+                throw LinkError.refused("Someone on the team already has that name.")
+            }
+            demoSettings.persona.name = name
+            if let i = team.firstIndex(where: { $0.0 == "heron" }) { team[i].1 = name }
         }
         if patch.resetPersonality == true {
             demoSettings.persona.text = "Helpful, calm, and concise."
@@ -187,6 +193,12 @@ public actor DemoLink: HeronLink {
     }
 
     public func looks() -> [String: AgentLook] { clothes }
+    public func wearCreator(_ look: AgentLook, agent: String, expected: AgentLook) throws -> AgentLook {
+        guard clothes[agent] == expected else { throw LinkError.changed }
+        clothes[agent] = look
+        return look
+    }
+
     public func wear(_ look: AgentLook, agent: String) { clothes[agent] = look }
 
     public func describe(_ words: String, agent: String, from look: AgentLook) -> Fitting {
@@ -196,12 +208,23 @@ public actor DemoLink: HeronLink {
     }
 
     public func place() -> HeronPlace { home }
-    public func lakeWeather() async throws -> String? { "clear" }
     public func settle(in place: HeronPlace) { home = place }
 
     public func visit() async throws -> VisitRecord { stage }
     public func keepVisit(_ record: VisitRecord) async throws -> VisitRecord {
         stage = VisitRecord.clean(record)
+        return stage
+    }
+    public func replaceFinish(expected: PBRFinish, next: PBRFinish) throws -> VisitRecord {
+        guard stage.finish == expected else { throw LinkError.changed }
+        stage.finish = next
+        return stage
+    }
+    public func keepVisit(_ record: VisitRecord, change: VisitChange) async throws -> VisitRecord {
+        switch change {
+        case .travel: stage.visit = VisitCatalog.clean(record.visit)
+        case .finish: stage.finish = record.finish
+        }
         return stage
     }
     public func feed(_ treat: VisitTreat, at: Double) async throws -> VisitRecord {
@@ -228,7 +251,9 @@ public actor DemoLink: HeronLink {
     }
 
     public func add(_ bot: BotDraft) throws -> String {
-        guard !team.contains(where: { $0.1.caseInsensitiveCompare(bot.name) == .orderedSame }) else { throw LinkError.refused("Someone on the team already has that name.") }
+        guard bot.name.lowercased() != "heron", !team.contains(where: { $0.1.caseInsensitiveCompare(bot.name) == .orderedSame }) else {
+            throw LinkError.refused("Someone on the team already has that name.")
+        }
         let id = "bot-\(team.count)"
         team.append((id, bot.name))
         clothes[id] = bot.look
@@ -336,7 +361,7 @@ public actor DemoLink: HeronLink {
         asks.removeAll { $0.id == need.id }
         let id = need.sessionId
         guard allow else { return say(id, "All right, I left it alone.") }
-        Task { await work(id, ["Shrinking the pictures", "Checking the pages"], "The pictures are smaller now. The website loads 6 MB less.") }
+        Task { await work(id, runs[id], ["Shrinking the pictures", "Checking the pages"], "The pictures are smaller now. The website loads 6 MB less.") }
     }
 
     public func send(_ message: Outgoing) -> String {
@@ -349,17 +374,20 @@ public actor DemoLink: HeronLink {
         if !chats.contains(where: { $0.id == id }) { chats.insert(Transcript(id: id, title: message.text, messages: [], busy: true, team: false), at: 0) }
         change(id) { $0.messages.append(.init(role: "user", content: text)); $0.busy = true }
         working[id] = (agent ?? "heron", "Getting ready")
+        let run = UUID()
+        runs[id] = run
         if let ask = Self.ask(text) {
-            Task { await look(id, ask) }
+            Task { look(id, ask) }
             return id
         }
         let wish = text.hasPrefix(PageWish.start) ? text.dropFirst(PageWish.start.count).prefix { !$0.isNewline } : nil
         Task {
             if let wish {
                 try? await Task.sleep(for: .seconds(2))
+                guard runs[id] == run else { return }
                 draw(String(wish), in: id)
             }
-            await work(id, ["Reading your notes", "Writing it down"], "This is the demo, so I made this page up. With your own computer paired, I would really do it, and bring you what I made.")
+            await work(id, run, ["Reading your notes", "Writing it down"], "This is the demo, so I made this page up. With your own computer paired, I would really do it, and bring you what I made.")
         }
         return id
     }
@@ -383,6 +411,8 @@ public actor DemoLink: HeronLink {
     }
 
     private var looking: [String: String] = [:]
+    /// The message each conversation works on. One that was stopped, or has a newer message, does nothing more.
+    private var runs: [String: UUID] = [:]
 
     private func look(_ id: String, _ ask: PhoneAsk) {
         tell(HeronEvent("session", session: id))
@@ -398,16 +428,16 @@ public actor DemoLink: HeronLink {
     }
 
     /// Goes through the steps, then says the answer and counts the job.
-    private func work(_ id: String, _ steps: [String], _ answer: String) async {
+    private func work(_ id: String, _ run: UUID?, _ steps: [String], _ answer: String) async {
         tell(HeronEvent("session", session: id))
         for step in steps {
-            guard let who = working[id]?.0 else { return }
+            guard runs[id] == run, let who = working[id]?.0 else { return }
             working[id] = (who, step)
             tell(HeronEvent("tool_start", session: id, summary: step))
             try? await Task.sleep(for: .seconds(2.4))
             tell(HeronEvent("tool_end", session: id))
         }
-        guard let who = working[id]?.0 else { return }
+        guard runs[id] == run, let who = working[id]?.0 else { return }
         done.total += 1
         done.byAgent[who, default: 0] += 1
         done.latest.insert(.init(sessionId: id, title: chats.first { $0.id == id }?.title ?? "", agent: who, at: Date.now.timeIntervalSince1970), at: 0)
@@ -489,6 +519,7 @@ public actor DemoLink: HeronLink {
             return rest(session, .stopped)
         }
         working[session] = nil
+        runs[session] = UUID()
         change(session) { $0.busy = false }
         tell(HeronEvent("run_end", session: session))
     }
@@ -536,7 +567,6 @@ extension DemoLink {
             throw LinkError.refused("That session is no longer on this computer.")
         }
         guard session.canContinue else { throw LinkError.refused("That session can't be continued.") }
-        continuedKeys.insert(key)
         let id = "demo-inherit-\(key.replacingOccurrences(of: ":", with: "-"))"
         if !chats.contains(where: { $0.id == id }) {
             chats.insert(Transcript(id: id, title: "↪ \(session.title)", messages: [

@@ -133,9 +133,12 @@ export class Room {
     if (!phones.includes(key)) return new Response("This phone is not paired with this computer.", { status: 401 });
     if (this.isFull()) return new Response(FULL, { status: 503 });
     if (this.open(`key:${key}`).length >= MAX_PER_PHONE) return new Response("Too many connections from this phone.", { status: 429 });
+    if (this.spend(2 * CONNECTION)) {
+      this.endDay();
+      return new Response(FULL, { status: 503 });
+    }
     const id = hex(crypto.getRandomValues(new Uint8Array(16)));
     const joined = this.accept([`phone:${id}`, `key:${key}`], { side: "phone", id, key, bytes: 0 });
-    this.spend(2 * CONNECTION);
     host.send(JSON.stringify({ type: "open", id }));
     return joined;
   }
@@ -165,7 +168,11 @@ export class Room {
     if (state.bytes > MAX_BYTES) return this.end(ws, CLOSED.full);
     ws.serializeAttachment(state);
     other.send(message);
-    if (this.spend(1)) for (const each of this.open()) if (each.deserializeAttachment().side !== "host") each.close(...CLOSED.day);
+    if (this.spend(1)) this.endDay();
+  }
+
+  endDay() {
+    for (const each of this.open()) if (each.deserializeAttachment().side !== "host") each.close(...CLOSED.day);
   }
 
   /** `{"type": "phones", "keys": [...]}`: who may knock from now on. A phone that is not named is cut off. */

@@ -11,6 +11,7 @@ adding a login by hand.
 2. Drop the file on the Passwords page.
 3. Look at what Heron found and tick what to save. Passwords are not shown. A login
    that has another password than the one already saved is not ticked.
+   If a login changes in Heron after this preview, the import leaves it as it is.
 4. Let Heron delete the file. An export holds every password as plain text. Heron
    deletes it for good, but backups and synced folders may still have a copy.
 

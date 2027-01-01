@@ -271,15 +271,16 @@ public protocol ShowProbe: Sendable {
 
 // MARK: The core's side
 
-/// The routes under `/api/show`.
+/// The routes under `/api/show`. A decision about a recording names the `revision` the owner saw, so the core can
+/// refuse it for another one.
 public enum ShowRequest: Sendable, Equatable {
     case state
     case record(name: String, actions: [ShownAction])
-    case discard
+    case discard(revision: String? = nil)
     /// Deletes every other line, and has the model write the steps from these.
-    case steps(keep: [Int])
-    case practise(ShownPlan)
-    case save
+    case steps(keep: [Int], revision: String? = nil)
+    case practise(ShownPlan, revision: String? = nil)
+    case save(revision: String? = nil)
     case run(skill: String, values: [String: String])
     case forget(skill: String)
 
@@ -288,12 +289,23 @@ public enum ShowRequest: Sendable, Equatable {
         case .state: return ("GET", "/show", nil)
         case let .record(name, actions): return ("POST", "/show", .object(["name": .string(name), "actions": .array(actions.map(\.json))]))
         case .discard: return ("DELETE", "/show", nil)
-        case let .steps(keep): return ("POST", "/show/steps", .object(["keep": .array(keep.map { .number(Double($0)) })]))
-        case let .practise(plan): return ("POST", "/show/practice", plan.json)
-        case .save: return ("POST", "/show/save", .object([:]))
+        case let .steps(keep, revision): return ("POST", "/show/steps", Self.body(["keep": .array(keep.map { .number(Double($0)) })], revision))
+        case let .practise(plan, revision): return ("POST", "/show/practice", Self.body(plan.fields, revision))
+        case let .save(revision): return ("POST", "/show/save", Self.body([:], revision))
         case let .run(skill, values): return ("POST", "/show/learned/\(skill)/run", .object(["values": .object(values.mapValues { .string($0) })]))
         case let .forget(skill): return ("DELETE", "/show/learned/\(skill)", nil)
         }
+    }
+
+    var query: [URLQueryItem] {
+        guard case let .discard(revision?) = self else { return [] }
+        return [URLQueryItem(name: "revision", value: revision)]
+    }
+
+    private static func body(_ fields: [String: IntelligenceJSON], _ revision: String?) -> IntelligenceJSON {
+        var fields = fields
+        if let revision { fields["revision"] = .string(revision) }
+        return .object(fields)
     }
 }
 
@@ -308,6 +320,8 @@ public struct ShownRecording: Sendable, Equatable, Decodable {
     public enum Practice: String, Sendable, Decodable { case none, running, done }
 
     public var id: String
+    /// Names what the core sent of the recording. A core from before this has none.
+    public var revision: String?
     public var name: String
     /// When it is deleted if it isn't saved.
     public var until: Int
@@ -342,12 +356,12 @@ public struct ShownPlan: Sendable, Equatable, Decodable {
         self.rules = rules
     }
 
-    var json: IntelligenceJSON {
-        .object([
+    var fields: [String: IntelligenceJSON] {
+        [
             "steps": .array(steps.map { .object(["text": .string($0.text), "how": .string($0.how.rawValue), "asks": .bool($0.asks)]) }),
             "inputs": .array(inputs.map { .object(["name": .string($0.name), "value": .string($0.value), "changes": .bool($0.changes)]) }),
             "rules": .string(rules),
-        ])
+        ]
     }
 }
 

@@ -96,6 +96,9 @@ public enum VisitCatalog {
     public static func office(_ id: String) -> OfficeVisit? { offices.first { $0.id == id } }
     public static func outdoor(_ id: String) -> OutdoorFloor? { outdoors.first { $0.id == id } }
 
+    /// Outdoor deck timber stays matte-satin so HDRI light does not turn the boards into wet gloss.
+    public static let deckRoughness: Float = 0.82
+
     /// A saved visit, or the lake when the id is unknown.
     public static func clean(_ visit: VisitPlace) -> VisitPlace {
         switch visit.kind {

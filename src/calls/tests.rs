@@ -18,6 +18,10 @@ pub(crate) struct Room {
     pub asked: Vec<(String, Value)>,
     pub down: bool,
     pub refuse_audio: bool,
+    /// How many pieces of speech it plays before it refuses.
+    pub plays: Option<usize>,
+    /// Called for every piece of speech it is sent.
+    pub on_audio: Option<Box<dyn Fn() + Send>>,
 }
 
 impl Room {
@@ -65,7 +69,11 @@ pub(crate) async fn meeting_server() -> (String, Shared) {
     async fn act(State(r): State<Shared>, Path(what): Path<String>, h: HeaderMap, Json(body): Json<Value>) -> Said {
         answer(&r, &h, |room| {
             room.asked.push((what.clone(), body));
+            if let Some(f) = room.on_audio.as_ref().filter(|_| what == "output_audio") {
+                f();
+            }
             match what.as_str() {
+                "output_audio" if room.plays.is_some_and(|n| room.of("output_audio").len() > n) => return (StatusCode::BAD_REQUEST, Json(json!({"error": "cannot play media"}))),
                 "output_audio" if room.refuse_audio => return (StatusCode::BAD_REQUEST, Json(json!({"error": "cannot play media"}))),
                 "leave" => {
                     room.state = "ended".into();
@@ -198,6 +206,27 @@ fn notes_survive_a_reply_that_is_not_what_was_asked_for() {
 }
 
 #[tokio::test]
+async fn a_call_whose_notes_failed_says_so_and_forgets_it_once_they_are_written() {
+    let s = set(&["", r#"{"notes": "Sam said hello.", "tasks": []}"#], mute()).await;
+    let agent = crate::agents::create(&s.app.store, "Nova", "", "auto", vec![]).unwrap();
+    let call = s.join(&agent.id).await;
+    {
+        let mut room = s.room.lock().unwrap();
+        room.state = "joined_recording".into();
+        room.said.push(words_said("Sam", "Hello all.", 1000));
+    }
+    s.until("hears it", |s| !s.call(&call.id).lines.is_empty()).await;
+    s.room.lock().unwrap().state = "ended".into();
+    s.until("finishes", |s| s.call(&call.id).phase == Phase::Done).await;
+    assert!(s.call(&call.id).note.contains("could not be written"));
+    s.until("says so", |s| !s.app.store.inbox(false, 5).unwrap().is_empty()).await;
+    let told = s.app.store.inbox(false, 5).unwrap()[0].body.clone();
+    assert!(!told.contains("The notes are on") && told.contains("transcript") && told.contains("could not be written"), "{told}");
+    let done = s.calls.write_notes(&s.app, &call.id).await.unwrap();
+    assert_eq!((done.notes.as_str(), done.note.as_str()), ("Sam said hello.", ""));
+}
+
+#[tokio::test]
 async fn a_call_from_joining_to_the_notes() {
     let spoken: Arc<Mutex<Vec<String>>> = Default::default();
     let heard = spoken.clone();
@@ -311,6 +340,66 @@ async fn speech_the_call_will_not_play_is_written() {
     for bad in ["  ", &"x".repeat(MAX_SAY + 1)] {
         assert!(s.calls.say(&call.id, bad).await.is_err());
     }
+}
+
+#[tokio::test]
+async fn speech_that_stops_partway_is_written_in_full() {
+    let s = set(&[], Arc::new(|_, _, _| Some(vec![0.1; mpeg::SAMPLE_RATE * 25]))).await;
+    let call = s.join("").await;
+    s.room.lock().unwrap().state = "joined_recording".into();
+    s.until("in", |s| s.call(&call.id).phase == Phase::Listening).await;
+    s.room.lock().unwrap().plays = Some(1);
+    let after = s.calls.say(&call.id, "All of this answer.").await.unwrap();
+    let written = s.room.lock().unwrap().of("send_chat_message");
+    assert_eq!(written.len(), 1, "the room gets the rest in writing");
+    let text = written[0]["message"].as_str().unwrap();
+    assert!(text.contains("partway") && text.ends_with("All of this answer."), "{text}");
+    assert_eq!((after.lines.last().unwrap().how, after.lines.last().unwrap().text.as_str()), (How::Written, text));
+}
+
+#[tokio::test]
+async fn a_pause_stops_an_answer_that_is_on_its_way() {
+    let pause: Arc<Mutex<Option<Arc<App>>>> = Default::default();
+    let (while_speaking, spoken) = (pause.clone(), Arc::new(AtomicBool::new(false)));
+    let speak = {
+        let spoken = spoken.clone();
+        Arc::new(move |_: &App, _: &str, _: &str| {
+            spoken.store(true, Ordering::SeqCst);
+            if let Some(app) = while_speaking.lock().unwrap().take() {
+                app.set_paused(true);
+            }
+            Some(vec![0.1; mpeg::SAMPLE_RATE * 25])
+        })
+    };
+    let s = set(&[], speak).await;
+    let call = s.join("").await;
+    s.room.lock().unwrap().state = "joined_recording".into();
+    s.until("in", |s| s.call(&call.id).phase == Phase::Listening).await;
+    let sent = |s: &Set| {
+        let room = s.room.lock().unwrap();
+        (room.of("output_audio").len(), room.of("send_chat_message").len())
+    };
+
+    // Paused while the model was still thinking: not even the speech is made.
+    s.app.set_paused(true);
+    s.calls.tell(&s.app, &call.id, "Friday.", "agent").await.unwrap();
+    assert_eq!((sent(&s), spoken.load(Ordering::SeqCst), s.call(&call.id).lines.len()), ((0, 0), false, 0));
+    assert!(s.call(&call.id).note.contains("paused"));
+    // Paused while the speech was made.
+    s.app.set_paused(false);
+    *pause.lock().unwrap() = Some(s.app.clone());
+    s.calls.tell(&s.app, &call.id, "Friday.", "agent").await.unwrap();
+    assert_eq!((sent(&s), s.call(&call.id).lines.len()), ((0, 0), 0));
+    // Paused between two pieces: the second is not sent, in no form, and the record says so.
+    s.app.set_paused(false);
+    s.room.lock().unwrap().on_audio = Some(Box::new({ let app = s.app.clone(); move || app.set_paused(true) }));
+    s.calls.tell(&s.app, &call.id, "Friday.", "agent").await.unwrap();
+    assert_eq!(sent(&s), (1, 0));
+    assert!(s.call(&call.id).lines[0].text.contains("Only the start"), "{:?}", s.call(&call.id).lines);
+    // What the owner types is the owner's.
+    s.room.lock().unwrap().on_audio = None;
+    s.calls.say(&call.id, "One moment.").await.unwrap();
+    assert_eq!(sent(&s), (3, 0));
 }
 
 #[tokio::test]

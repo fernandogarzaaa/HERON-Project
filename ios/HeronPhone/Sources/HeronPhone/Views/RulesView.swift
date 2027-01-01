@@ -10,13 +10,18 @@ struct RulesView: View {
     var body: some View {
         List {
             Section { AwayNote(model: model).listRowInsets(EdgeInsets()) }.listRowBackground(Color.clear)
-            if let rules = model.askRules { lists(rules) } else if model.status == .awake {
+            if let rules = model.askRules { lists(rules) } else if let problem = model.rulesProblem {
+                Section {
+                    Text(problem).foregroundStyle(Look.danger)
+                    Button("Try again") { Task { await model.loadRules() } }.frame(minHeight: 44)
+                }
+            } else if model.status == .awake {
                 HStack(spacing: 10) { ProgressView(); Text("Asking your computer").foregroundStyle(Look.ink2) }
             }
         }
         .disabled(working)
         .navigationTitle("Ask me first").navigationBarTitleDisplayMode(.inline)
-        .task { await model.loadRules() }
+        .task(id: model.status == .awake) { await model.loadRules() }
     }
 
     @ViewBuilder

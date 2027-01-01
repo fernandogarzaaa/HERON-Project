@@ -13,9 +13,10 @@ pub const PATIENCE: std::time::Duration = std::time::Duration::from_secs(20);
 /// How long one snapshot counts for the runs after it.
 const COVERS: std::time::Duration = std::time::Duration::from_secs(300);
 
-/// Whether a run starting at `now` takes a snapshot. A yes counts as taking it.
+static LAST: std::sync::Mutex<Option<std::time::Instant>> = std::sync::Mutex::new(None);
+
+/// Whether a run starting at `now` takes a snapshot. A yes counts as taking it, until `failed` says otherwise.
 pub fn due(now: std::time::Instant) -> bool {
-    static LAST: std::sync::Mutex<Option<std::time::Instant>> = std::sync::Mutex::new(None);
     due_after(&mut LAST.lock().unwrap_or_else(|e| e.into_inner()), now)
 }
 
@@ -25,6 +26,21 @@ fn due_after(last: &mut Option<std::time::Instant>, now: std::time::Instant) -> 
         *last = Some(now);
     }
     due
+}
+
+/// The snapshot a run at `at` was to take was not taken, so the next run tries again. Off a Mac there
+/// is nothing to try.
+pub fn failed(at: std::time::Instant) {
+    if cfg!(target_os = "macos") {
+        forget(&mut LAST.lock().unwrap_or_else(|e| e.into_inner()), at);
+    }
+}
+
+fn forget(last: &mut Option<std::time::Instant>, at: std::time::Instant) {
+    // One taken since then still counts.
+    if *last == Some(at) {
+        *last = None;
+    }
 }
 
 pub fn arguments() -> Vec<String> {
@@ -83,6 +99,11 @@ mod tests {
         assert!(due_after(&mut last, start));
         assert!(!due_after(&mut last, start + COVERS / 2));
         assert!(due_after(&mut last, start + COVERS));
+        // One that failed covers nothing, and does not undo a later one.
+        forget(&mut last, start + COVERS);
+        assert!(due_after(&mut last, start + COVERS * 3 / 2));
+        forget(&mut last, start + COVERS);
+        assert!(!due_after(&mut last, start + COVERS * 2));
     }
 
     #[test]

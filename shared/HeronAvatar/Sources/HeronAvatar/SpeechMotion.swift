@@ -71,9 +71,10 @@ public struct SpeechMotion: Sendable, Equatable {
             turns[i] = turns[i] / sizes[i] * Float(rate) / 2
         }
         // The sentence's own loud moments are the measure, so a quiet voice moves its mouth as much as a loud one.
-        let sorted = loud.sorted()
-        let full = sorted[min(count - 1, count * 92 / 100)]
-        guard full > 0.0005 else {
+        var full = Self.nearlyLoudest(loud)
+        // A short word in a long pause is measured by itself.
+        if full <= Self.silence { full = Self.nearlyLoudest(Self.sustained(loud)) }
+        guard full > Self.silence else {
             frames = [AvatarMouth](repeating: .closed, count: count)
             return
         }
@@ -112,6 +113,19 @@ public struct SpeechMotion: Sendable, Equatable {
     }
 
     private static func step(_ hertz: Double, _ rate: Double) -> Float { Float(1 - exp(-2 * Double.pi * hertz / rate)) }
+
+    /// Quieter than this, nothing is said.
+    private static let silence: Float = 0.0005
+
+    /// Louder than nearly every other moment, and still not a single peak.
+    private static func nearlyLoudest(_ values: [Float]) -> Float {
+        values.isEmpty ? 0 : values.sorted()[min(values.count - 1, values.count * 92 / 100)]
+    }
+
+    /// The moments that are part of a sound of at least 70 milliseconds. A click is shorter than any word.
+    private static func sustained(_ values: [Float]) -> [Float] {
+        values.split { $0 <= silence }.filter { $0.count >= 5 }.flatMap { $0 }
+    }
 
     /// Above 0 for a bright sound, below for a dark one.
     private static func tone(_ low: Float, _ middle: Float) -> Float {

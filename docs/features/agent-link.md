@@ -94,7 +94,8 @@ The core takes these steps, in order:
     a `link stop` audit row, and "not now" sets `link:mute_until`.
 3.  **Echo drop** (desk only). A transcript with at least 80% of its words in the
     sentences Heron said meanwhile or in the half second before (of the last 3), taken together, is dropped. So is one that overlaps Heron's own voice
-    (`overlaps_playback`): while Heron speaks, only a stop command gets through.
+    (`overlaps_playback`): while Heron speaks, only a stop command gets through. An agent's name in it does not change who you are
+    talking with.
 4.  **Addressing** (desk only). A transcript is kept when it starts with the agent's name, one of
     its call names or the `wake_phrase` setting (default "heron"), after lowercasing and removing
     punctuation; only the rest goes on. It is also kept when it starts within 8 seconds after Heron
@@ -189,13 +190,14 @@ camera, and gives way. It takes each back by itself.
 Each alert passes one gate (`src/link/speak_first.rs`). It is silent when Agent Link or Heron is
 paused, nobody is at the desk, it is quiet hours, "not now" is in force, the same alert was spoken
 in the last 30 minutes, or 3 alerts were spoken in the last hour. Otherwise the core publishes the
-SSE event `{"type": "speak", "kind", "key", "text"}` and the app says it. A silent alert is not lost:
-its usual notification still arrives.
+SSE event `{"type": "speak", "kind", "key", "text", "line"}` and the app says `text`. `line` is the
+same without the details, for the screen. A silent alert is not lost: its usual notification still
+arrives.
 
 | Trigger | Switch | When | What is said today |
 |---|---|---|---|
 | Morning brief | `morning_brief` | Once a day, while someone is at the desk between `morning_brief_at` and noon: when they arrive, or when the window opens if they are already there | "Good morning, your brief is on screen." |
-| Meeting | `watch_next_meeting` | 5 minutes before it starts | "Your meeting starts in 5 minutes." |
+| Meeting | `watch_next_meeting` | Up to 5 minutes before it starts | "Your meeting starts in 5 minutes.", or however many are left |
 | Urgent mail | `watch_urgent_mail` | Within 2 hours of arrival, when smart triage says urgent | "You have an urgent email." |
 
 Details (counts for the brief, the meeting title, the sender and subject of a mail) are added only

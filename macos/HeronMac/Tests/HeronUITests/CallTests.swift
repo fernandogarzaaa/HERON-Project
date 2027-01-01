@@ -114,6 +114,24 @@ final class CallTests: XCTestCase {
         XCTAssertEqual(phone.preview.sentUtterances.count, 2, "goodbye is for the call, not the agent")
     }
 
+    func testCallStatusStaysWithTheVisibleAgentDuringAnotherVoicePreview() async throws {
+        let phone = try await phone()
+        let call = phone.model.call
+        let audio = phone.model.audio
+        await phone.model.startCall()
+        defer { call.hangUp() }
+        await waitUntil("greeting") { phone.preview.speakRequests.count == 2 && !audio.isSpeaking }
+        phone.speaker.holdPlayback()
+        audio.enqueue("I will read this aloud.", agent: "oak")
+        await waitUntil("the preview") { audio.saying != nil }
+        XCTAssertEqual(call.phase, .listening)
+        call.answering(run: "oak-turn", session: "talk", agent: "oak")
+        XCTAssertEqual(call.phase, .speaking)
+        call.answering(run: "main-turn", session: "talk", agent: NamedAgent.defaultID)
+        XCTAssertEqual(call.phase, .thinking)
+        audio.stop()
+    }
+
     func test_talkingOverTheAnswerStopsItAndSaysSo() async throws {
         let phone = try await phone()
         let call = phone.model.call
@@ -174,6 +192,25 @@ final class CallTests: XCTestCase {
         await phone.model.startCall()
         XCTAssertFalse(phone.model.call.isOn)
         XCTAssertEqual(phone.model.voice.block, .microphoneDenied)
+    }
+
+    func testCallMouthSwitchesOnlyToTheAgentWhoseAudioIsPlaying() async throws {
+        let phone = try await phone()
+        let call = phone.model.call
+        let audio = phone.model.audio
+        await phone.model.startCall()
+        defer { call.hangUp() }
+        await waitUntil("greeting") { phone.preview.speakRequests.count == 2 && !audio.isSpeaking }
+        phone.speaker.holdPlayback()
+        audio.enqueue("Here is the update.", agent: "oak")
+        await waitUntil("playback") { audio.mouth(at: CACurrentMediaTime()) != nil }
+        XCTAssertNil(call.mouth(at: CACurrentMediaTime()))
+        call.answering(run: "reply", session: "talk", agent: "oak")
+        XCTAssertNotNil(call.mouth(at: CACurrentMediaTime()))
+        call.answering(run: "return", session: "talk", agent: NamedAgent.defaultID)
+        XCTAssertNil(call.mouth(at: CACurrentMediaTime()))
+        audio.stop()
+        XCTAssertNil(call.mouth(at: CACurrentMediaTime()))
     }
 
     func test_theMouthFollowsWhatIsHeardAndRestsWhenSilent() async throws {
@@ -345,6 +382,41 @@ final class CallTests: XCTestCase {
         let one = try CoreWire.voicePacks(Data(#"{"available":false,"packs":[],"missing":0,"bytes":0,"job":{"id":1,"pack":null,"voice_id":"bf_lily","received":0,"bytes":1,"state":"failed","error":"Offline."}}"#.utf8))
         XCTAssertEqual(one.download, VoiceDownload(want: .voice("bf_lily"), state: .failed, bytes: 1, error: "Offline."))
         XCTAssertNil(try CoreWire.voicePacks(Data(#"{"available":true,"packs":[],"missing":0,"bytes":0,"job":null}"#.utf8)).download)
+    }
+
+    func testTourLinksWaitUntilAFullSizeCallIsMinimized() async throws {
+        let phone = try await phone()
+        let model = phone.model
+        await model.startCall()
+        defer { model.call.hangUp() }
+        XCTAssertTrue(model.call.isOn)
+        model.firstRun.step = .next
+        let link = TourLink.page(.sessions)
+        model.call.isMinimized = false
+        XCTAssertNotNil(link.unavailableReason(in: model))
+        XCTAssertNil(TourLink.settings(.connections).unavailableReason(in: model))
+        model.call.isMinimized = true
+        XCTAssertNil(link.unavailableReason(in: model))
+    }
+
+    func testMinimizingTheCallKeepsTheChosenAppearance() async throws {
+        let phone = try await phone()
+        let model = phone.model
+        await model.startCall()
+        defer { model.call.hangUp() }
+        for style in AvatarStyle.allCases {
+            model.preferences.avatarStyle = style
+            model.call.isMinimized = false
+            XCTAssertEqual(model.callAvatarStyle, style)
+            model.call.isMinimized = true
+            XCTAssertEqual(model.callAvatarStyle, style)
+        }
+        model.preferences.avatarStyle = .image
+        model.call.answering(run: "oak-turn", session: "talk", agent: "oak")
+        let teammate = model.callLook == nil ? AvatarStyle.monogram : .figure
+        XCTAssertEqual(model.callAvatarStyle, teammate)
+        model.call.isMinimized = false
+        XCTAssertEqual(model.callAvatarStyle, teammate)
     }
 
     func test_theCallGivesItsAgentAnotherVoice() async throws {

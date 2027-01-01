@@ -1,3 +1,4 @@
+import AppKit
 import SwiftUI
 import HeronPlaces
 
@@ -5,6 +6,7 @@ import HeronPlaces
 struct LivingWorldBar: View {
     @Bindable var model: AppModel
     @Environment(\.heronTheme) private var theme
+    @Environment(\.scenePhase) private var scenePhase
 
     var body: some View {
         VStack(alignment: .leading, spacing: Spacing.s2) {
@@ -30,6 +32,12 @@ struct LivingWorldBar: View {
         .padding(Spacing.s3)
         .background(RoundedRectangle(cornerRadius: Radius.card, style: .continuous).fill(theme.raised.opacity(0.92)))
         .frame(maxWidth: 420)
+        .onChange(of: scenePhase, initial: true) { _, phase in
+            if phase == .active { model.focus.refresh() }
+        }
+        .onReceive(NSWorkspace.shared.notificationCenter.publisher(for: NSWorkspace.didWakeNotification)) { _ in
+            model.focus.refresh()
+        }
     }
 
     @ViewBuilder private var focusButtons: some View {

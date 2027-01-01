@@ -71,7 +71,7 @@ enum CharacterSurface {
     """
 
     /// The browser's film-like colours (ACES), and grey for somebody who can't be reached.
-    private static func finish(film: Bool) -> String {
+    static func finish(film: Bool) -> String {
         """
         #pragma arguments
         float heronGrey;
@@ -88,6 +88,7 @@ enum CharacterSurface {
 
     static func material(_ name: String, bends: Bool, film: Bool, cuts: Bool) -> SCNMaterial {
         let kind = kinds[name] ?? Kind(), m = SCNMaterial()
+        m.name = name
         m.lightingModel = kind.lit ? .physicallyBased : .constant
         m.diffuse.contents = kind.map.flatMap(picture) ?? PlatformColor.white
         m.roughness.contents = NSNumber(value: kind.rough)
@@ -155,7 +156,7 @@ enum CharacterSurface {
                 up = simd_cross(out, across)
             }
         }
-        let lamps = [Lamp(v3(4, 5, 5), 4, 4, 0xFFF1DC, 7), Lamp(v3(-6, 3, 1), 2, 5, 0xCFE2FF, 4), Lamp(v3(0, 8, -2), 5, 2, 0xFFFFFF, 3)]
+        let lamps = [Lamp(v3(4, 5, 5), 4, 4, 0xFFF1DC, 7), Lamp(v3(-6, 3, 1), 2, 5, 0xD7E6F5, 3.4), Lamp(v3(0, 8, -2), 5, 2, 0xFFD7A0, 3.2)]
         func seen(_ d: SIMD3<Float>) -> SIMD3<Float> {
             for lamp in lamps {
                 let slope = simd_dot(d, lamp.out)
@@ -166,7 +167,7 @@ enum CharacterSurface {
                 if abs(simd_dot(spot, lamp.across)) < lamp.width / 2, abs(simd_dot(spot, lamp.up)) < lamp.height / 2 { return lamp.light }
             }
             let t = min(1, max(0, (d.y + 0.5) / 1.2)), k = t * t * (3 - 2 * t)
-            return v3(0.30, 0.25, 0.21) + (v3(0.62, 0.70, 0.80) - v3(0.30, 0.25, 0.21)) * k
+            return v3(0.34, 0.26, 0.18) + (v3(0.78, 0.70, 0.58) - v3(0.34, 0.26, 0.18)) * k
         }
         let side = 64
         func face(_ direction: (Float, Float) -> SIMD3<Float>) -> CGImage? {

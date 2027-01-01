@@ -163,6 +163,11 @@ pub(crate) fn accept(permit: &crate::capability_gate::Permit, store: &Store, pat
     let Ok(_applying) = APPLYING.try_lock() else {
         return Err(GateFailure { status: 409, message: "Another change is being applied. Try again when it is done.".into() });
     };
+    // The kept version and the note for the next start belong to a change that has not started yet. A
+    // second one would put that untried change in the place of the version known to work.
+    if paths.sentinel().exists() {
+        return Err(GateFailure { status: 409, message: "The change before this one has not started yet. Quit Heron and open it again, then accept this one.".into() });
+    }
     if !crate::capability_gate::claim_evolution_nonce(&request.nonce, candidate.approval_expires_at, now) {
         return Err(GateFailure { status: 403, message: "this approval was already used".into() });
     }
@@ -184,7 +189,7 @@ fn apply_accepted(store: &Store, paths: &EvolutionPaths, candidate: &EvolutionCa
     persist::set_status(store, &candidate.id, CandidateStatus::Accepted, "", None).map_err(internal)?;
     persist::add_event(store, &ProgressEvent { candidate_id: candidate.id.clone(), ts: now, kind: "accepted".into(), message: "the owner accepted on this Mac".into() }).ok();
 
-    let prepared = worktree::prepare(&paths.repo, &paths.worktree(&candidate.id), &candidate.id, &candidate.diff_patch, runner).map_err(|e| GateFailure { status: 409, message: format!("could not rebuild the worktree: {e:#}") })?;
+    let prepared = persist::last_applied(store).and_then(|last| worktree::base(&paths.repo, last)).and_then(|base| worktree::prepare(&paths.repo, &paths.worktree(&candidate.id), &candidate.id, &candidate.diff_patch, &base, runner)).map_err(|e| GateFailure { status: 409, message: format!("could not rebuild the worktree: {e:#}") })?;
     if prepared.diff_hash != candidate.approval_diff_hash || !prepared.receipt.allows_accept() {
         return Err(GateFailure { status: 409, message: "The change no longer matches the accepted diff, or verification failed.".into() });
     }
@@ -510,7 +515,7 @@ mod tests {
         let mut candidate = sample(false, true);
         candidate.diff_patch = worktree::new_file_diff("tests/evolution_regressions/gap.md", "note\n");
         let runner = worktree::ScriptedRunner { passed: true };
-        let made = worktree::prepare(&paths.repo, &paths.worktree("cand"), "cand", &candidate.diff_patch, &runner).unwrap();
+        let made = worktree::prepare(&paths.repo, &paths.worktree("cand"), "cand", &candidate.diff_patch, "HEAD", &runner).unwrap();
         worktree::discard(&paths.repo, &paths.worktree("cand"), "cand", true);
         (candidate.diff_patch, candidate.approval_diff_hash, candidate.approval_nonce) = (made.diff, made.diff_hash, "failed-accept".into());
         persist::save_candidate(&store, &candidate).unwrap();
@@ -581,6 +586,96 @@ mod tests {
         assert_eq!(outcome, Some(crate::evolution::health::BootOutcome::RolledBack { reason: "store damaged".into() }));
         assert_eq!(std::fs::read(paths.bundle.join("Contents/marker")).unwrap(), b"old");
         assert_eq!(crate::evolution::persist::get_candidate(&store, &candidate.id).unwrap().unwrap().status, CandidateStatus::RolledBack);
+    }
+
+    fn checkout(dir: &Path) -> EvolutionPaths {
+        let repo = dir.join("repo");
+        std::fs::create_dir(&repo).unwrap();
+        for args in [&["init"][..], &["commit", "--allow-empty", "-m", "init"]] {
+            worktree::run_git(&repo, &args.iter().map(|a| a.to_string()).collect::<Vec<_>>()).unwrap();
+        }
+        let home = dir.join("home");
+        let paths = EvolutionPaths { bundle: home.join("evolution/current/Heron.app"), home, repo };
+        write_marker(&paths.bundle, b"first").unwrap();
+        paths
+    }
+
+    /// A change that adds one file, ready for the owner.
+    fn ready(store: &Store, paths: &EvolutionPaths, file: &str) -> EvolutionCandidate {
+        let spec = crate::evolution::engine::GapSpec {
+            capability: file.into(),
+            why: "asked".into(),
+            location: "tools".into(),
+            origin_tainted: false,
+            owner_requested: true,
+            patch: Some(worktree::new_file_diff(&format!("tests/evolution_regressions/{file}.md"), "note\n")),
+            signal_ids: vec![],
+            version: "0.4.1".into(),
+            commit: "abc".into(),
+            ttl_secs: 1800,
+        };
+        crate::evolution::engine::draft(store, paths, spec, vec![], &worktree::ScriptedRunner { passed: true }).unwrap()
+    }
+
+    fn accepted(store: &Store, paths: &EvolutionPaths, candidate: &EvolutionCandidate) -> Result<EvolutionCandidate, GateFailure> {
+        let request = good(candidate, candidate.created_at);
+        let token = crate::capability_gate::issue_evolution(&request.diff_hash, &request.approval_id, &request.nonce, candidate.created_at + 900).unwrap();
+        let permit = crate::capability_gate::take_evolution(&token, &request.diff_hash).unwrap();
+        accept_in_turn(&permit, store, paths, &request, candidate.created_at, &worktree::ScriptedRunner { passed: true }, &RecordingDriver)
+    }
+
+    fn starts_well(store: &Store, paths: &EvolutionPaths) {
+        let report = crate::evolution::health::HealthReport { daemon_boot: true, store_ok: true, core_api: true, invariants_ok: true, reason: String::new() };
+        let outcome = crate::evolution::health::reconcile(paths, store, &crate::evolution::health::ScriptedProbe { report }, 1).unwrap();
+        assert_eq!(outcome, Some(crate::evolution::health::BootOutcome::Healthy));
+    }
+
+    #[test]
+    fn a_second_change_waits_until_the_first_has_started() {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = checkout(dir.path());
+        let store = Store::in_memory().unwrap();
+        let (a, b) = (ready(&store, &paths, "one"), ready(&store, &paths, "two"));
+        accepted(&store, &paths, &a).unwrap();
+        let kept = std::fs::read(paths.known_good().join("Contents/MacOS/Heron")).unwrap();
+        let refused = accepted(&store, &paths, &b).unwrap_err();
+        assert!(refused.status == 409 && refused.message.contains("open it again"), "{refused:?}");
+        assert_eq!(std::fs::read(paths.known_good().join("Contents/MacOS/Heron")).unwrap(), kept, "the version that is known to work is still the one kept");
+        assert!(std::fs::read_to_string(paths.sentinel()).unwrap().contains(&a.id));
+        assert_eq!(persist::get_candidate(&store, &b.id).unwrap().unwrap().status, CandidateStatus::ReadyForReview);
+        starts_well(&store, &paths);
+        assert_eq!(persist::get_candidate(&store, &a.id).unwrap().unwrap().status, CandidateStatus::Applied);
+        accepted(&store, &paths, &b).expect("the same change can be accepted then");
+    }
+
+    #[test]
+    fn a_later_change_is_built_on_the_ones_already_running() {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = checkout(dir.path());
+        let store = Store::in_memory().unwrap();
+        let head = || worktree::run_git(&paths.repo, &["rev-parse".into(), "HEAD".into()]).unwrap().stdout;
+        let before = head();
+        let a = ready(&store, &paths, "one");
+        accepted(&store, &paths, &a).unwrap();
+        starts_well(&store, &paths);
+        let b = ready(&store, &paths, "two");
+        accepted(&store, &paths, &b).unwrap();
+        for file in ["one", "two"] {
+            let held = worktree::run_git(&paths.repo, &["rev-parse".into(), "--verify".into(), format!("evolution/{}:tests/evolution_regressions/{file}.md", b.id)]);
+            assert!(held.is_ok(), "the new build has {file}: {held:?}");
+        }
+        assert_eq!(head(), before, "the owner's checkout stays as it was");
+        starts_well(&store, &paths);
+
+        // The owner goes on in the checkout without the changes: Heron does not choose between them.
+        std::fs::write(paths.repo.join("mine.md"), "mine\n").unwrap();
+        worktree::run_git(&paths.repo, &["add".into(), "mine.md".into()]).unwrap();
+        worktree::run_git(&paths.repo, &["commit".into(), "-m".into(), "mine".into()]).unwrap();
+        let stuck = ready(&store, &paths, "three");
+        assert!(stuck.status != CandidateStatus::ReadyForReview && stuck.rollback_reason.contains(&format!("Merge evolution/{}", b.id)), "{stuck:?}");
+        // Without the branch they are dropped on purpose.
+        worktree::run_git(&paths.repo, &["branch".into(), "-D".into(), format!("evolution/{}", b.id)]).unwrap();
+        assert_eq!(ready(&store, &paths, "four").status, CandidateStatus::ReadyForReview);
     }
 
     #[test]

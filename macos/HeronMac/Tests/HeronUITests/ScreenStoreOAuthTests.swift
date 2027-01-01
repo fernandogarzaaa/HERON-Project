@@ -1,6 +1,102 @@
 import XCTest
+import os
 import HeronCore
 @testable import HeronUI
+
+final class OAuthStatusReplies: URLProtocol, @unchecked Sendable {
+    static let connected = #"""
+    {"providers":[
+      {"provider":"google","client_configured":true,"read_only":true,"connected":true,
+       "max_accounts":5,"upgrade_pending":false,"accounts":[{"id":"one","connected":true,"needs_sign_in":false}]},
+      {"provider":"microsoft","client_configured":true,"read_only":true,"connected":false,
+       "max_accounts":5,"upgrade_pending":false,"accounts":[]}]}
+    """#
+    static let providers = OSAllocatedUnfairLock(initialState: String?.none)
+    static let writes = OSAllocatedUnfairLock(initialState: [String]())
+    static let syncReply = OSAllocatedUnfairLock(initialState: String?.none)
+    static let holdNext = OSAllocatedUnfairLock(initialState: false)
+    static let held = OSAllocatedUnfairLock(initialState: OAuthStatusReplies?.none)
+
+    @MainActor static func makeClient(in test: XCTestCase) -> CoreClient {
+        providers.withLock { $0 = connected }
+        writes.withLock { $0 = [] }
+        syncReply.withLock { $0 = nil }
+        holdNext.withLock { $0 = false }
+        let config = URLSessionConfiguration.ephemeral
+        config.protocolClasses = [OAuthStatusReplies.self]
+        let session = URLSession(configuration: config)
+        test.addTeardownBlock { session.invalidateAndCancel() }
+        return CoreClient(endpoint: .init(port: 9, token: "fixture", backgroundOwner: true, version: "test"), session: session)
+    }
+
+    override class func canInit(with request: URLRequest) -> Bool { true }
+    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+    override func stopLoading() {}
+    override func startLoading() {
+        guard let url = request.url else { return }
+        if request.httpMethod != "GET" { Self.writes.withLock { $0.append(url.path) } }
+        switch url.path {
+        case "/api/settings":
+            answer(#"{"workspace":"Desk","mode":"ask","rule_notices":[],"allow_unattended_subscription":false}"#)
+        case "/api/sources":
+            answer(#"{"calendar":{"ics_connected":false},"email":{"imap_connected":false},"calendar_local":{"connected":false},"mail_local":{"connected":false},"documents":{"connected":false},"computer":{"connected":false}}"#)
+        case "/api/oauth/google/accounts/one/sync":
+            answer(Self.syncReply.withLock { $0 })
+        case "/api/oauth":
+            if Self.holdNext.withLock({ value in defer { value = false }; return value }) {
+                Self.held.withLock { $0 = self }
+                return
+            }
+            answer(Self.providers.withLock { $0 })
+        default:
+            answer(nil)
+        }
+    }
+
+    func answer(_ body: String?) {
+        guard let url = request.url else { return }
+        let response = HTTPURLResponse(url: url, statusCode: body == nil ? 503 : 200, httpVersion: nil, headerFields: nil)!
+        client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+        client?.urlProtocol(self, didLoad: Data((body ?? "{}").utf8))
+        client?.urlProtocolDidFinishLoading(self)
+    }
+}
+
+private final class MailStatusReplies: URLProtocol, @unchecked Sendable {
+    static let initial = OSAllocatedUnfairLock(initialState: true)
+    override class func canInit(with request: URLRequest) -> Bool { true }
+    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+
+    override func startLoading() {
+        guard let url = request.url else { return }
+        let json: String
+        switch (request.httpMethod, url.path) {
+        case ("GET", "/api/oauth") where Self.initial.withLock({ first in
+            defer { first = false }
+            return first
+        }):
+            json = #"""
+            {"providers":[{"provider":"google","client_configured":true,"read_only":true,"connected":true,
+              "max_accounts":5,"upgrade_pending":false,"accounts":[
+                {"id":"one","connected":true,"needs_sign_in":false,"mail_progress":"Earlier check"},
+                {"id":"two","connected":true,"needs_sign_in":false,"mail_progress":"Second inbox"}]}]}
+            """#
+        case ("POST", "/api/oauth/google/accounts/one/sync"):
+            json = #"{"mail_current":false,"emails":null,"events":0}"#
+        case ("DELETE", "/api/oauth/google/accounts/one"):
+            json = #"{"removed_items":1,"removed_memories":0}"#
+        default:
+            client?.urlProtocol(self, didFailWithError: URLError(.notConnectedToInternet))
+            return
+        }
+        let response = HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: nil)!
+        client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+        client?.urlProtocol(self, didLoad: Data(json.utf8))
+        client?.urlProtocolDidFinishLoading(self)
+    }
+
+    override func stopLoading() {}
+}
 
 /// Settings › Connections with several accounts per provider (heron-multi-account.md §5, §5a, §8, §10), against the
 /// `PreviewCoreClient` stub. An extension of `ScreenStoreTests` so it shares its helpers (`makeClient`, `signInStore`, `Opened`).
@@ -24,6 +120,186 @@ extension ScreenStoreTests {
             OAuthAccount(id: googleID("sam@gmail.com"), label: "sam@gmail.com", connected: true, needsSignIn: false),
             OAuthAccount(id: googleID("sam@northwind.example"), label: "sam@northwind.example", connected: true, needsSignIn: false),
         ])
+    }
+
+    func testFailedStatusCheckAfterSyncWithdrawsBadgesAndRefreshUntilRetry() async throws {
+        for syncSucceeded in [false, true] {
+            let suite = TestDefaults.makeNamed()
+            defer { suite.defaults.removePersistentDomain(forName: suite.name) }
+            let model = AppModel(client: OAuthStatusReplies.makeClient(in: self),
+                                 preferences: DisplayPreferences(defaults: suite.defaults), userFirstName: "Sam")
+            let store = model.settings
+            let tour = FeatureTour(model: model)
+            await store.reloadConnections()
+            let account = try XCTUnwrap(store.accounts(.google).first)
+            let key = OAuthProviderID.google.accountKey(account.id)
+            XCTAssertTrue(tour.page(.accounts).readings.contains(TourReading("Google", "Connected")))
+            store.askToDisconnect(account, of: .google)
+            XCTAssertNotNil(store.pendingDisconnect)
+
+            OAuthStatusReplies.syncReply.withLock { $0 = syncSucceeded ? "{}" : nil }
+            OAuthStatusReplies.providers.withLock { $0 = nil }
+            await store.refreshAccount(account, of: .google)
+            XCTAssertTrue(store.oauthProviders.isEmpty)
+            XCTAssertTrue(tour.page(.accounts).readings.contains(TourReading("Google", nil)))
+            XCTAssertNil(store.pendingDisconnect)
+            XCTAssertNotNil(store.sourceErrors[key])
+            await store.refreshAccount(account, of: .google)
+            XCTAssertEqual(OAuthStatusReplies.writes.withLock { $0 }, ["/api/oauth/google/accounts/one/sync"])
+            if !syncSucceeded {
+                store.askToDisconnect(account, of: .google)
+                XCTAssertNil(store.pendingDisconnect)
+            }
+
+            OAuthStatusReplies.providers.withLock { $0 = OAuthStatusReplies.connected }
+            await store.reloadConnections()
+            XCTAssertTrue(tour.page(.accounts).readings.contains(TourReading("Google", "Connected")))
+            XCTAssertNil(store.pendingDisconnect)
+            if syncSucceeded { XCTAssertNil(store.sourceErrors[key]) }
+            OAuthStatusReplies.syncReply.withLock { $0 = "{}" }
+            await store.refreshAccount(account, of: .google)
+            XCTAssertNil(store.sourceErrors[key])
+            XCTAssertEqual(OAuthStatusReplies.writes.withLock { $0.count }, 2)
+        }
+    }
+
+    func testFailedSyncAndRemovalStayVisibleWhenAccountStatusIsUnavailable() async throws {
+        for removing in [false, true] {
+            let store = SettingsStore(client: OAuthStatusReplies.makeClient(in: self))
+            OAuthStatusReplies.providers.withLock { $0 = nil }
+            await store.reloadConnections()
+            let plain = try Snapshot.render(ProviderSection(provider: .google, store: store), width: 680, height: 0)
+            OAuthStatusReplies.providers.withLock { $0 = OAuthStatusReplies.connected }
+            await store.reloadConnections()
+            let account = try XCTUnwrap(store.accounts(.google).first)
+            OAuthStatusReplies.providers.withLock { $0 = nil }
+            OAuthStatusReplies.syncReply.withLock { $0 = removing ? "{}" : nil }
+            await store.refreshAccount(account, of: .google)
+            if removing {
+                store.askToDisconnect(account, of: .google)
+                XCTAssertNotNil(store.pendingDisconnect)
+                await store.confirmDisconnect()
+                XCTAssertEqual(OAuthStatusReplies.writes.withLock { $0.last }, "/api/oauth/google/accounts/one")
+            }
+            XCTAssertTrue(store.oauthProviders.isEmpty)
+            XCTAssertNil(store.pendingDisconnect)
+            let failure = try Snapshot.render(ProviderSection(provider: .google, store: store), width: 680, height: 0)
+            XCTAssertGreaterThan(Snapshot.difference(plain, failure).ratio, 0)
+            let other = try Snapshot.render(ProviderSection(provider: .microsoft, store: store), width: 680, height: 0)
+            OAuthStatusReplies.providers.withLock { $0 = OAuthStatusReplies.connected }
+            await store.reloadConnections()
+            OAuthStatusReplies.syncReply.withLock { $0 = "{}" }
+            await store.refreshAccount(account, of: .google)
+            OAuthStatusReplies.providers.withLock { $0 = nil }
+            await store.reloadConnections()
+            let restored = try Snapshot.render(ProviderSection(provider: .google, store: store), width: 680, height: 0)
+            XCTAssertEqual(Snapshot.difference(plain, restored).ratio, 0)
+            let unchanged = try Snapshot.render(ProviderSection(provider: .microsoft, store: store), width: 680, height: 0)
+            XCTAssertEqual(Snapshot.difference(other, unchanged).ratio, 0)
+        }
+    }
+
+    func testFailedOAuthReloadWithdrawsActionsAndRetryRestoresKnownAccounts() async throws {
+        let store = SettingsStore(client: OAuthStatusReplies.makeClient(in: self))
+        await store.reloadConnections()
+        let account = try XCTUnwrap(store.accounts(.google).first)
+        let signedOut = try Snapshot.render(ProviderSection(provider: .microsoft, store: store), width: 680, height: 0)
+        store.askToDisconnect(account, of: .google)
+        XCTAssertNotNil(store.pendingDisconnect)
+
+        OAuthStatusReplies.providers.withLock { $0 = nil }
+        await store.reloadConnections()
+        XCTAssertTrue(store.oauthProviders.isEmpty)
+        XCTAssertNil(store.pendingDisconnect)
+        XCTAssertEqual(store.settings?.workspace, "Desk")
+        let unavailable = try Snapshot.render(ProviderSection(provider: .microsoft, store: store), width: 680, height: 0)
+        XCTAssertGreaterThan(Snapshot.difference(signedOut, unavailable).ratio, 0)
+        store.askToDisconnect(account, of: .google)
+        XCTAssertNil(store.pendingDisconnect)
+        await store.confirmDisconnect()
+        await store.refreshAccount(account, of: .google)
+        await store.beginSignIn(.microsoft) { _ in XCTFail("Unexpected browser"); return false }.value
+        XCTAssertTrue(OAuthStatusReplies.writes.withLock { $0.isEmpty })
+
+        OAuthStatusReplies.providers.withLock { $0 = OAuthStatusReplies.connected }
+        await store.reloadConnections()
+        XCTAssertEqual(store.oauthProviders.count, 2)
+        XCTAssertNil(store.pendingDisconnect)
+        store.askToDisconnect(account, of: .google)
+        XCTAssertEqual(store.pendingDisconnect, .account(.google, account))
+    }
+
+    func testMissingOAuthProviderWithdrawsOnlyItsOwnControls() async throws {
+        let store = SettingsStore(client: OAuthStatusReplies.makeClient(in: self))
+        await store.reloadConnections()
+        let account = try XCTUnwrap(store.accounts(.google).first)
+        store.askToDisconnect(account, of: .google)
+        OAuthStatusReplies.providers.withLock {
+            $0 = #"{"providers":[{"provider":"microsoft","client_configured":true,"read_only":true,"connected":false,"max_accounts":5,"upgrade_pending":false,"accounts":[]}]}"#
+        }
+        await store.reloadConnections()
+        XCTAssertNil(store.pendingDisconnect)
+        await store.confirmDisconnect()
+        await store.beginSignIn(.google) { _ in XCTFail("Unexpected browser"); return false }.value
+        XCTAssertTrue(OAuthStatusReplies.writes.withLock { $0.isEmpty })
+        await store.beginSignIn(.microsoft) { _ in false }.value
+        XCTAssertEqual(OAuthStatusReplies.writes.withLock { $0.count }, 1)
+    }
+
+    func testOlderOAuthReplyCannotUndoANewerRetryOrFailure() async throws {
+        let store = SettingsStore(client: OAuthStatusReplies.makeClient(in: self))
+        for latest in [nil, OAuthStatusReplies.connected] as [String?] {
+            OAuthStatusReplies.holdNext.withLock { $0 = true }
+            let earlier = Task { await store.reloadConnections() }
+            defer { earlier.cancel() }
+            for _ in 0..<20_000 where OAuthStatusReplies.held.withLock({ $0 == nil }) { await Task.yield() }
+            let pending = try XCTUnwrap(OAuthStatusReplies.held.withLock { value in
+                defer { value = nil }
+                return value
+            })
+            OAuthStatusReplies.providers.withLock { $0 = latest }
+            await store.reloadConnections()
+            pending.answer(latest == nil ? OAuthStatusReplies.connected : nil)
+            _ = await earlier.value
+            XCTAssertEqual(store.oauthProviders.map(\.provider), latest == nil ? [] : [.google, .microsoft])
+        }
+    }
+
+    func testMailResumeRefreshUsesOnlyTheSelectedSignedInAccount() async throws {
+        let client = try await makeClient()
+        let one = OAuthAccount(id: googleID("one@example.com"))
+        let two = OAuthAccount(id: googleID("two@example.com"), connected: false, needsSignIn: true)
+        client.seedOAuthAccounts(.google, [one, two])
+        let store = await signInStore(client)
+        await store.refreshAccount(two, of: .google)
+        XCTAssertEqual(store.accounts(.google), [one, two])
+        await store.refreshAccount(one, of: .google)
+        XCTAssertEqual(store.accounts(.google).first?.mailProgress, "Preview only. No account was read.")
+        XCTAssertEqual(store.accounts(.google).last, two)
+        XCTAssertTrue(store.syncingAccounts.isEmpty)
+        XCTAssertTrue(client.oauthStartRequests.isEmpty)
+    }
+
+    func testMailResumeDoesNotKeepOldProgressOrDisconnectedRowsWhenStatusIsOffline() async throws {
+        let config = URLSessionConfiguration.ephemeral
+        config.protocolClasses = [MailStatusReplies.self]
+        let session = URLSession(configuration: config)
+        defer { session.invalidateAndCancel() }
+        MailStatusReplies.initial.withLock { $0 = true }
+        let client = CoreClient(endpoint: .init(port: 9, token: "test", backgroundOwner: true, version: "test"), session: session)
+        let store = SettingsStore(client: client)
+        await store.reloadConnections()
+        let account = try XCTUnwrap(store.accounts(.google).first)
+        XCTAssertEqual(account.mailProgress, "Earlier check")
+        await store.refreshAccount(account, of: .google)
+        XCTAssertEqual(store.accounts(.google).map(\.id), ["one", "two"])
+        XCTAssertNil(store.accounts(.google).first?.mailProgress)
+        XCTAssertNotNil(store.sourceErrors[OAuthProviderID.google.accountKey(account.id)])
+        store.askToDisconnect(account, of: .google)
+        await store.confirmDisconnect()
+        XCTAssertEqual(store.accounts(.google).map(\.id), ["two"])
+        XCTAssertEqual(store.accounts(.google).first?.mailProgress, "Second inbox")
+        XCTAssertTrue(store.provider(.google).connected)
     }
 
     func testSignInOpensTheConsentPagePollsUntilAddedThenFollowsTheFirstRead() async throws {
@@ -135,6 +411,16 @@ extension ScreenStoreTests {
         XCTAssertFalse(store.isBusy(source: googleKey("sam@northwind.example")))
 
         // A source row still goes to `disconnectSource`, not to an account route.
+        store.askToDisconnect("email")
+        XCTAssertNil(store.pendingDisconnect, "The server keeps the mailbox while another provider account is listed")
+        await store.confirmDisconnect()
+        XCTAssertEqual(store.accounts(.google), [personal])
+        XCTAssertEqual(client.oauthDisconnects.count, 1)
+        XCTAssertEqual(store.settings?.connections.first { $0.id == "email" }?.connected, true)
+
+        client.seedOAuthAccounts(.google, [])
+        await store.reloadConnections()
+        XCTAssertTrue(store.accounts(.google).isEmpty)
         store.askToDisconnect("email")
         guard case .source(let row)? = store.pendingDisconnect else { return XCTFail("a source row asked to disconnect") }
         XCTAssertEqual(row.id, "email")

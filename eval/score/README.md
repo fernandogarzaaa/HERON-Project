@@ -17,6 +17,8 @@ requests), never another AI's opinion.
 `run` asks the model for real, so it needs a limit: `--limit-usd` for an API key, `--limit-tokens` for
 a subscription. The round stops at the limit and the same command goes on later, counting what was
 already spent. An API key's remaining dollars are also set as Heron's own spending limit in each run.
+A paid run that was cut off before its cost was saved stops the round until you look its cost up and
+pass it with `--settle-usd`. A version of Heron without spending limits is not measured with an API key.
 A token limit is checked between runs, so the last run can go a little over it. A model without a
 known price is refused unless you give its price with `--price`. `estimate` says what to expect.
 

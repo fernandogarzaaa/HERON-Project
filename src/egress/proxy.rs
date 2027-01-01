@@ -23,6 +23,8 @@ const FORBIDDEN: &[u8] = b"HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\nConnec
 pub enum Refusal {
     NotListed,
     NotPublic,
+    /// The name has no address, or nobody could be asked for it.
+    NotResolved,
     NameMismatch(Option<String>),
     NotHttps,
 }
@@ -282,12 +284,14 @@ async fn handle(mut client: TcpStream, allow: Arc<Vec<String>>, log: Arc<Mutex<V
     }
     let target = decision.target.clone();
     let host = target.rsplit_once(':').map(|(h, _)| h.to_ascii_lowercase()).unwrap_or_default();
-    let addrs: Vec<SocketAddr> = match tokio::time::timeout(Duration::from_secs(10), tokio::net::lookup_host(&target)).await {
-        Ok(Ok(a)) => a.filter(|a| opts.allow_internal || is_public(a.ip())).collect(),
+    let mut addrs: Vec<SocketAddr> = match tokio::time::timeout(Duration::from_secs(10), tokio::net::lookup_host(&target)).await {
+        Ok(Ok(a)) => a.collect(),
         _ => vec![],
     };
+    let resolved = !addrs.is_empty();
+    addrs.retain(|a| opts.allow_internal || is_public(a.ip()));
     if addrs.is_empty() {
-        refuse(Decision::refused(&target, Refusal::NotPublic));
+        refuse(Decision::refused(&target, if resolved { Refusal::NotPublic } else { Refusal::NotResolved }));
         let _ = client.write_all(FORBIDDEN).await;
         return;
     }

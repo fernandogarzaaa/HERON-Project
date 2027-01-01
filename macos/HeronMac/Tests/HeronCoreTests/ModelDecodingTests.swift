@@ -126,6 +126,47 @@ final class ModelDecodingTests: XCTestCase {
         XCTAssertEqual(s.workspace, "/tmp/heron-fixture/ws")
     }
 
+    func testUnrestrictedModeFromBothEndpointsAndOlderCores() throws {
+        for name in ["state.json", "settings.json"] {
+            var fixture = try XCTUnwrap(JSONSerialization.jsonObject(with: Fixtures.data(name)) as? [String: Any])
+            func read() throws -> (Bool, UnrestrictedMode?) {
+                let data = try JSONSerialization.data(withJSONObject: fixture)
+                if name == "state.json" {
+                    let state = try CoreWire.state(data)
+                    return (state.unrestricted, state.unrestrictedMode)
+                }
+                let settings = try CoreWire.settings(data)
+                return (settings.unrestricted, settings.unrestrictedMode)
+            }
+
+            let (initiallyActive, idle) = try read()
+            XCTAssertFalse(initiallyActive)
+            XCTAssertEqual(idle?.active, false)
+            XCTAssertEqual(idle?.expired, false)
+            XCTAssertNil(idle?.expiresAt)
+
+            fixture["unrestricted_mode"] = nil
+            fixture["unrestricted"] = true
+            let (legacy, missing) = try read()
+            XCTAssertTrue(legacy)
+            XCTAssertNil(missing)
+
+            fixture["unrestricted"] = nil
+            fixture["unrestricted_mode"] = ["active": true, "expires_at": 1_900_000_000, "remaining_secs": 7, "expired": false] as [String: Any]
+            let (active, timed) = try read()
+            XCTAssertTrue(active)
+            XCTAssertEqual(timed?.activeUntil, Date(timeIntervalSince1970: 1_900_000_000))
+            XCTAssertEqual(timed?.remainingSecs, 7)
+
+            fixture["unrestricted_mode"] = ["active": false, "expires_at": 1_900_000_000, "remaining_secs": 0, "expired": true] as [String: Any]
+            let (stillOn, ended) = try read()
+            XCTAssertFalse(stillOn)
+            XCTAssertEqual(ended?.expired, true)
+            XCTAssertEqual(ended?.expiresAt, 1_900_000_000)
+            XCTAssertNil(ended?.activeUntil)
+        }
+    }
+
     func testStateModelLabelIsDecodedFromTheRecording() throws {
         let s = try CoreWire.state(try Fixtures.data("state.json"))
         XCTAssertEqual(s.modelLabel, "anthropic/claude-sonnet-5.5", "the recorded core serves model_label")
@@ -228,14 +269,14 @@ final class ModelDecodingTests: XCTestCase {
         XCTAssertEqual(countPhrase(2, "entry", "entries"), "2 entries")
         let one = #"{"computer":{"connected":true,"indexed":1},"calendar_local":{"connected":true,"indexed":1},"mail_local":{"connected":true,"indexed":1},"documents":{"connected":true,"folders":["/a"],"indexed":1},"calendar":{"connected":true,"indexed":1,"ics_connected":true,"ics_indexed":1}}"#
         let rows = Dictionary(uniqueKeysWithValues: CoreWire.connections(Data(one.utf8)).map { ($0.id, $0.detail) })
-        XCTAssertEqual(rows["computer"], "1 item indexed")
+        XCTAssertEqual(rows["computer"], "1 system profile saved")
         XCTAssertEqual(rows["calendar"], "1 item indexed")
         XCTAssertEqual(rows["calendar_local"], "1 event indexed")
         XCTAssertEqual(rows["mail_local"], "1 message indexed")
         XCTAssertEqual(rows["documents"], "1 folder, 1 file indexed")
         let many = one.replacingOccurrences(of: "\"indexed\":1", with: "\"indexed\":3").replacingOccurrences(of: "\"ics_indexed\":1", with: "\"ics_indexed\":3")
         let plural = Dictionary(uniqueKeysWithValues: CoreWire.connections(Data(many.utf8)).map { ($0.id, $0.detail) })
-        XCTAssertEqual(plural["computer"], "3 items indexed")
+        XCTAssertEqual(plural["computer"], "3 system profiles saved")
         XCTAssertEqual(plural["mail_local"], "3 messages indexed")
         XCTAssertEqual(plural["calendar_local"], "3 events indexed")
         XCTAssertEqual(plural["documents"], "1 folder, 3 files indexed")
@@ -667,6 +708,8 @@ final class ModelDecodingTests: XCTestCase {
         XCTAssertEqual(presence.kind, .presence(faces: 1, owner: false))
         let speak = try XCTUnwrap(CoreWire.envelope(Data(#"{"seq":7,"type":"speak","kind":"brief","key":"brief:2026-12-14","text":"Good morning."}"#.utf8)).event)
         XCTAssertEqual(speak.kind, .speak(kind: "brief", key: "brief:2026-12-14", text: "Good morning."))
+        let meeting = try XCTUnwrap(CoreWire.envelope(Data(#"{"seq":8,"type":"speak","kind":"meeting","key":"m","text":"Your meeting starts in 3 minutes. It is Review.","line":"Your meeting starts in 3 minutes."}"#.utf8)).event)
+        XCTAssertEqual(meeting.kind, .speak(kind: "meeting", key: "m", text: "Your meeting starts in 3 minutes. It is Review.", line: "Your meeting starts in 3 minutes."))
         XCTAssertEqual(speak.seq, 7)
     }
 

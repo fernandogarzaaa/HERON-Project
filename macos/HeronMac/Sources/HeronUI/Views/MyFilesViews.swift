@@ -1,12 +1,15 @@
 import SwiftUI
 import AppKit
 import HeronCore
+import HeronInspector
 
 /// Settings › Connections › Your files: the folders, what was left out of them and why.
 struct MyFilesSheet: View {
     let onDone: () -> Void
     @State private var store: MyFilesStore
+    @State private var showsCloud = false
     @State private var removing: FileFolder?
+    @State private var readingScan = false
     /// Raised after every change, so the sheet follows the reading it started.
     @State private var changes = 0
     @Environment(\.heronTheme) private var theme
@@ -17,8 +20,23 @@ struct MyFilesSheet: View {
     }
 
     var body: some View {
+        if showsCloud {
+            CloudFilesView(client: store.client) { showsCloud = false }
+        } else {
+            localFiles
+        }
+    }
+
+    private var localFiles: some View {
         VStack(alignment: .leading, spacing: Spacing.s4) {
-            Text("Your files").font(HeronFont.title2).foregroundStyle(theme.ink).accessibilityAddTraits(.isHeader)
+            HStack {
+                Text("Your files").font(HeronFont.title2).foregroundStyle(theme.ink).accessibilityAddTraits(.isHeader)
+                Spacer()
+                Button("Search cloud files…") { showsCloud = true }
+                    .buttonStyle(HButtonStyle(.secondary)).disabled(store.isWorking)
+                    .help("Search OneDrive or Google Drive without adding a folder.")
+                Button("Read a scan…") { readingScan = true }.buttonStyle(HButtonStyle(.secondary))
+            }
             Text("Heron answers from these folders and shows the passage behind each answer.")
                 .foregroundStyle(theme.ink2).fixedSize(horizontal: false, vertical: true)
             if let state = store.state {
@@ -37,7 +55,7 @@ struct MyFilesSheet: View {
                 Button("Look for changes") { change { await store.refresh() } }.buttonStyle(HButtonStyle(.secondary)).disabled(store.isWorking)
                 if store.isWorking { ProgressView().controlSize(.small) }
                 Spacer()
-                Button("Done", action: onDone).buttonStyle(HButtonStyle(.secondary)).keyboardShortcut(.cancelAction)
+                Button("Done", action: onDone).buttonStyle(HButtonStyle(.secondary)).keyboardShortcut(.cancelAction).disabled(store.isWorking)
             }
         }
         .padding(Spacing.s6)
@@ -45,12 +63,14 @@ struct MyFilesSheet: View {
         .background(theme.surface)
         .accessibilityElement(children: .contain)
         .accessibilityLabel("Your files")
+        .interactiveDismissDisabled(store.isWorking)
+        .sheet(isPresented: $readingScan) { ScanReviewView() }
         .task(id: changes) { await store.watch() }
-        .confirmationDialog("Stop using \(removing?.name ?? "this folder")?", isPresented: Binding(get: { removing != nil }, set: { if !$0 { removing = nil } }),
+        .confirmationDialog("Remove \(removing?.name ?? "this folder") from Your files?", isPresented: Binding(get: { removing != nil }, set: { if !$0 { removing = nil } }),
                             presenting: removing) { folder in
             Button("Remove", role: .destructive) { change { await store.remove(folder) } }
         } message: { _ in
-            Text("Heron forgets what it read there. Your files stay where they are.")
+            Text(verbatim: "Heron stops indexing this folder through Your files. The files stay where they are. " + SourceCopy.folderSearchNote)
         }
     }
 
@@ -171,44 +191,20 @@ private struct SourcePassage: View {
     let source: FileSource
     let session: String?
     let client: any CoreClientProtocol
-    @Environment(\.heronTheme) private var theme
-    @State private var error: String?
-
-    private var placeLine: String {
-        let isTable = source.place.hasPrefix("sheet") || source.place.hasPrefix("row")
-        let heading = source.heading.isEmpty ? "" : isTable ? "Columns: \(source.heading)" : "Under “\(source.heading)”"
-        return [source.place.prefix(1).uppercased() + source.place.dropFirst(), heading].filter { !$0.isEmpty }.joined(separator: ". ")
-    }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: Spacing.s3) {
-            VStack(alignment: .leading, spacing: 2) {
-                Text(source.fileName).font(HeronFont.subLabel).foregroundStyle(theme.ink)
-                if !placeLine.isEmpty { Text(placeLine).font(HeronFont.callout).foregroundStyle(theme.ink2).fixedSize(horizontal: false, vertical: true) }
+        if let session {
+
+            CitationReader(name: source.fileName) {
+                try await client.files(.citation(session: session, mark: source.mark))
+            } reveal: {
+                _ = try await client.files(.reveal(session: session, mark: source.mark))
             }
-            if source.quote.isEmpty {
-                Text("Heron no longer keeps this passage, because its folder was removed or the file is now left out.")
-                    .foregroundStyle(theme.ink2).fixedSize(horizontal: false, vertical: true)
-            } else {
-                ScrollView {
                     // Words from a file, not Heron's: they carry the colour of outside content and are never read as Markdown.
-                    Text(verbatim: source.quote).foregroundStyle(theme.ink).textSelection(.enabled)
-                        .frame(maxWidth: .infinity, alignment: .leading).padding(.leading, Spacing.s3)
-                        .overlay(alignment: .leading) { Rectangle().fill(theme.outside).frame(width: 3) }
-                }
-                .frame(maxHeight: 260)
-                if let session {
-                    Button("Show in Finder") {
-                        Task {
-                            do { _ = try await client.files(.reveal(session: session, mark: source.mark)); error = nil } catch { self.error = describe(error) }
-                        }
-                    }
-                    .buttonStyle(HButtonStyle(.secondary))
-                }
-            }
-            if let error { Text(error).font(HeronFont.callout).foregroundStyle(theme.danger).fixedSize(horizontal: false, vertical: true) }
+            .frame(width: 400)
+            .id(session)
+        } else {
+            Text("Open the saved conversation to check this passage.").padding()
         }
-        .padding(Spacing.s4)
-        .frame(width: 400, alignment: .leading)
     }
 }

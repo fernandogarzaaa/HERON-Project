@@ -34,6 +34,7 @@ crash can leave a server running. A conversation has at most three servers.
 ## Limits
 
 - It needs Chrome, Edge, Chromium or Brave on the computer.
+- A step that clicks or types must name its button or field. Otherwise the page is not opened.
 - Each check starts without cookies, so signing in to the project is part of its steps.
 - It does not work when commands run in the virtual machine.
 - The app does not show you the picture yet. Only the model sees it.

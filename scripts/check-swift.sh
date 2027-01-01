@@ -29,6 +29,7 @@ test_package shared/HeronAvatar HeronAvatarTests
 test_package shared/HeronLake HeronLakeTests
 test_package shared/HeronPlaces HeronPlacesTests
 test_package shared/HeronVisit HeronVisitTests
+test_package shared/HeronPractice HeronPracticeTests
 swift build --package-path macos/HeronMac --product Heron
 test_package macos/HeronMac HeronCoreTests HeronUITests
 test_package ios/HeronPhone HeronPhoneTests
@@ -70,6 +71,12 @@ while read -r test; do
 done <<'TESTS'
 PhoneModelTests/testTheCarStartsNoCallThatIsNotSetUp()
 PhoneModelTests/testTheAppStaysAwakeWhileAnyScreenShowsIt()
+ShareTests/testOnlyTheOwnersWordsAreTheMessage()
+ShareTests/testTheComputerGetsWhatItReads()
+ShareTests/testNothingLeavesBeforeTheOwnerAllowedTheAI()
+ShareTests/testShareConsentTracksTheSelectedComputerAndAppRevocation()
+ShareTests/testASecondTryIsTheSameMessageUntilTheWordsChange()
+ShareTests/testWhatWaitsGoesOutOnceWhenTheAppReachesTheComputer()
 WatchTalkTests/testAPhraseIsHeardAndAnsweredOutLoud()
 WatchTalkTests/testAYesOnTheWatchAllowsNothing()
 WatchTalkTests/testGoodbyeEndsItAndNothingWithoutLeave()
@@ -79,9 +86,27 @@ WatchTalkTests/testALongSentenceIsCutWhereItIsQuietAndCanBePlayed()
 TESTS
 echo "HeronPhone-Package passed $(grep -c . "$tmp/passed") tests on iOS Simulator."
 
+phone_build="$tmp/phone-build"
 xcodebuild -project ios/Heron/Heron.xcodeproj -scheme Heron \
+  -configuration Debug -derivedDataPath "$phone_build" \
   -destination 'generic/platform=iOS Simulator' -quiet CODE_SIGNING_ALLOWED=NO build
 
+app="$phone_build/Build/Products/Debug-iphonesimulator/Heron.app"
+share="$app/PlugIns/HeronShare.appex"
+visit=HeronVisit_HeronVisit.bundle
+if [[ ! -s "$share/HeronShare" ]]; then
+  echo "The iPhone build is missing its share extension." >&2
+  exit 1
+fi
+if [[ ! -d "$app/$visit/Assets3D" || -z $(find "$app/$visit/Assets3D" -type f -name '*.usdz' -size +0c -print) ]]; then
+  echo "The iPhone app is missing its 3D assets." >&2
+  exit 1
+fi
+copies=$(find "$app" -name "$visit" -print)
+if [[ $copies != "$app/$visit" ]]; then
+  echo "Only the iPhone app should contain the 3D bundle." >&2
+  exit 1
+fi
 if [[ -n $failed_packages ]]; then
   echo "Swift tests failed for$failed_packages" >&2
   exit 1

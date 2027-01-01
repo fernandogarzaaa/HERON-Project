@@ -166,16 +166,36 @@ fn short(id: &str) -> String {
     digest.iter().take(10).map(|b| format!("{b:02x}")).collect()
 }
 
-/// What a reply to a thread needs, kept per thread.
+/// What a reply needs, kept for each mail Heron may answer.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 struct ReplyTo {
     message_id: String,
     references: String,
     subject: String,
+    /// When the mail was read. 0 in a record from before this was kept.
+    #[serde(default)]
+    at: i64,
 }
 
-fn reply_key(thread: &str) -> String {
-    format!("bot:email:reply:{thread}")
+/// How long what a reply needs is kept. A reply that waits for the network is given up after a day.
+const KEEP_REPLY_SECS: i64 = 30 * 24 * 3600;
+
+fn keep_reply(store: &crate::store::Store, mail: &str, mut reply: ReplyTo, now: i64) -> Result<()> {
+    for (key, value) in store.kv_with_prefix("bot:email:reply:")? {
+        let mut old: ReplyTo = serde_json::from_str(&value).unwrap_or_default();
+        if old.at == 0 {
+            old.at = now;
+            store.kv_set(&key, &serde_json::to_string(&old)?)?;
+        } else if old.at < now - KEEP_REPLY_SECS {
+            store.kv_delete(&key)?;
+        }
+    }
+    reply.at = now;
+    store.kv_set(&reply_key(mail), &serde_json::to_string(&reply)?)
+}
+
+fn reply_key(mail: &str) -> String {
+    format!("bot:email:reply:{mail}")
 }
 
 /// One fetched message as a heard message, plus what a reply to it needs. None for mail Heron
@@ -210,7 +230,7 @@ fn heard_from(headers: &str, body: &[u8], me: &str) -> Option<(Heard, ReplyTo)> 
         from_bot,
     };
     let refs = if references.is_empty() { message_id.clone() } else { format!("{references} {message_id}") };
-    Some((heard, ReplyTo { message_id, references: refs, subject }))
+    Some((heard, ReplyTo { message_id, references: refs, subject, at: 0 }))
 }
 
 /// Where the reader left off in this mailbox: UIDVALIDITY and the last UID handled.
@@ -218,6 +238,21 @@ fn cursor(store: &crate::store::Store) -> Option<(u64, u64)> {
     let text = store.kv_get("bot:email:cursor")?;
     let (validity, uid) = text.split_once(':')?;
     Some((validity.parse().ok()?, uid.parse().ok()?))
+}
+
+/// The place kept is a number in one mailbox. When the address or the server changed since, forget it,
+/// so reading starts from now: numbers of two mailboxes say nothing about each other.
+fn at_mailbox(store: &crate::store::Store, mailbox: &Mailbox) -> Result<()> {
+    let now = short(&format!("{} {}:{}", mailbox.address, mailbox.imap_host.to_ascii_lowercase(), mailbox.imap_port));
+    let before = store.kv_get("bot:email:cursor_of");
+    if before.as_ref() == Some(&now) {
+        return Ok(());
+    }
+    if before.is_some() {
+        store.kv_set("bot:email:cursor", "")?;
+    }
+    store.kv_set("bot:email:cursor_of", &now)?;
+    Ok(())
 }
 
 fn bracket_number(items: &[crate::mail::Untagged], key: &str) -> Option<u64> {
@@ -332,8 +367,8 @@ async fn read_new<S: AsyncRead + AsyncWrite + Unpin>(c: &mut Conn<S>, gateway: &
             if let Some((heard, reply)) = heard_from(&headers, &body, me) {
                 // What a reply needs is kept only for mail Heron may answer: a stranger's mail, or a
                 // forged one from an allowed address, must not write to (or overwrite) the store.
-                if let Some(thread) = heard.thread_id.as_ref().filter(|_| bot_channel::is_answerable(store, &heard)) {
-                    let _ = store.kv_set(&reply_key(thread), &serde_json::to_string(&reply)?);
+                if bot_channel::is_answerable(store, &heard) {
+                    let _ = keep_reply(store, &heard.message_id, reply, crate::util::now_ts());
                 }
                 gateway.hear(heard).await;
             }
@@ -352,6 +387,7 @@ async fn imap_session(gateway: &Arc<Gateway>, mailbox: &Mailbox, password: &str)
         bail!("unexpected greeting from the mail server");
     }
     within(SERVER_WAIT, c.command(&format!("LOGIN {} {}", quote(&mailbox.address), quote(password)))).await.map_err(|_| anyhow!("the mail server refused Heron's sign-in or did not answer; check the address and the app password"))?;
+    at_mailbox(&gateway.app.store, mailbox)?;
     let caps = within(SERVER_WAIT, c.command("CAPABILITY")).await?;
     let can_idle = caps.iter().any(|u| u.text.to_ascii_uppercase().split_whitespace().any(|w| w == "IDLE"));
     loop {
@@ -656,8 +692,21 @@ mod tests {
     }
 
     #[test]
+    fn what_a_reply_needs_is_not_kept_for_ever() {
+        let store = crate::store::Store::in_memory().unwrap();
+        store.kv_set(&reply_key("before"), r#"{"message_id":"<b@x>","references":"","subject":"Hi"}"#).unwrap();
+        let keep = |mail: &str, now: i64| keep_reply(&store, mail, ReplyTo::default(), now).unwrap();
+        keep("first", 1_000);
+        keep("second", 1_000 + KEEP_REPLY_SECS);
+        assert_eq!(store.kv_with_prefix("bot:email:reply:").unwrap().len(), 3);
+        keep("third", 1_001 + KEEP_REPLY_SECS);
+        let left: Vec<String> = store.kv_with_prefix("bot:email:reply:").unwrap().into_iter().map(|(k, _)| k).collect();
+        assert_eq!(left, [reply_key("second"), reply_key("third")]);
+    }
+
+    #[test]
     fn a_reply_is_threaded_to_the_sender_only_and_cannot_be_header_injected() {
-        let reply = ReplyTo { message_id: "<m1@example.org>".into(), references: "<m0@example.org> <m1@example.org>".into(), subject: "Release?\r\nBcc: victim@example.com".into() };
+        let reply = ReplyTo { message_id: "<m1@example.org>".into(), references: "<m0@example.org> <m1@example.org>".into(), subject: "Release?\r\nBcc: victim@example.com".into(), ..Default::default() };
         let message = compose(ME, "sam@example.org", &reply, ".hidden line\nhello");
         assert!(message.contains("To: <sam@example.org>\r\n"));
         assert!(message.contains("In-Reply-To: <m1@example.org>\r\nReferences: <m0@example.org> <m1@example.org>\r\n"));
@@ -714,6 +763,74 @@ mod tests {
         assert_eq!(app.store.kv_get("bot:email:cursor").as_deref(), Some("42:1000"));
         let notes: Vec<_> = app.store.inbox(false, 10).unwrap().into_iter().filter(|n| n.title == "Older mail was not answered").collect();
         assert_eq!(notes.len(), 1, "the owner is told once that older mail was passed over");
+    }
+
+    #[tokio::test]
+    async fn a_waiting_reply_keeps_the_mail_it_answers_when_another_comes_in_the_thread() {
+        let (_dir, app, _llm) = app_with(vec![Message::assistant("Friday."), Message::assistant("Monday.")]).await;
+        turn_on(&app.store, Some(Surface::Email)).unwrap();
+        allow(&app.store, Surface::Email, Who::Person, "sam@example.org").unwrap();
+        app.store.kv_set("bot:email:cursor", "42:5").unwrap();
+        let (client, server) = tokio::io::duplex(1 << 16);
+        tokio::spawn(async move {
+            let mut s = BufReader::new(server);
+            let mut examined = 0;
+            loop {
+                let mut line = String::new();
+                if s.read_line(&mut line).await.unwrap_or(0) == 0 {
+                    break;
+                }
+                let line = line.trim_end().to_string();
+                let (tag, cmd) = line.split_once(' ').unwrap();
+                let reply = if cmd.starts_with("EXAMINE") {
+                    examined += 1;
+                    format!("* OK [UIDVALIDITY 42] ok\r\n* OK [UIDNEXT {}] ok\r\n{tag} OK [READ-ONLY] done\r\n", 6 + examined)
+                } else {
+                    let uid = 5 + examined;
+                    let extra = if uid == 6 { "" } else { "References: <m6@example.org>\r\nIn-Reply-To: <m6@example.org>\r\n" };
+                    let h = format!("Authentication-Results: mx.example.com; dmarc=pass header.from=example.org\r\nFrom: <sam@example.org>\r\nTo: {ME}\r\nSubject: Release {uid}\r\nMessage-ID: <m{uid}@example.org>\r\n{extra}Content-Type: text/plain\r\n\r\n");
+                    format!("* {uid} FETCH (UID {uid} BODY[HEADER] {{{}}}\r\n{h} BODY[TEXT]<0> {{3}}\r\nhi\n)\r\n{tag} OK fetch done\r\n", h.len())
+                };
+                s.get_mut().write_all(reply.as_bytes()).await.unwrap();
+            }
+        });
+        let messages = Arc::new(Mutex::new(vec![]));
+        let mailbox = Mailbox { address: ME.into(), imap_host: "127.0.0.1".into(), imap_port: 1, smtp_host: "127.0.0.1".into(), smtp_port: fake_smtp(messages.clone()).await };
+        let smtp = Smtp { mailbox, password: "P".into(), store: app.store.clone() };
+        let gateway = Gateway::new(app.clone(), Surface::Email, ME, Arc::new(smtp)).unwrap();
+        let mut conn = Conn::new(client);
+        read_new(&mut conn, &gateway, ME).await.unwrap();
+        read_new(&mut conn, &gateway, ME).await.unwrap();
+        // Only now does anything go out.
+        let _outbox = gateway.start_outbox();
+        until("both are answered", || messages.lock().unwrap().len() == 2).await;
+        let mut parents: Vec<(String, String)> = messages.lock().unwrap().iter().map(|m| (header_value(m, "In-Reply-To"), header_value(m, "Subject"))).collect();
+        parents.sort();
+        assert_eq!(parents, [("<m6@example.org>".to_string(), "Re: Release 6".to_string()), ("<m7@example.org>".into(), "Re: Release 7".into())]);
+    }
+
+    #[tokio::test]
+    async fn another_mailbox_is_read_from_now_whatever_the_last_one_was_at() {
+        for left_at in ["42:800", "42:2"] {
+            let (_dir, app, _llm) = app_with(vec![Message::assistant("Friday.")]).await;
+            turn_on(&app.store, Some(Surface::Email)).unwrap();
+            allow(&app.store, Surface::Email, Who::Person, "sam@example.org").unwrap();
+            allow(&app.store, Surface::Email, Who::Person, "old@example.org").unwrap();
+            let messages = Arc::new(Mutex::new(vec![]));
+            let smtp_port = fake_smtp(messages.clone()).await;
+            let at = |address: &str, imap_port| Mailbox { address: address.into(), imap_host: "127.0.0.1".into(), imap_port, smtp_host: "127.0.0.1".into(), smtp_port };
+            let first = tokio::spawn(run(app.clone(), at("before@example.com", fake_imap(Arc::default()).await), "P".into()));
+            until("the first mailbox was read", || cursor(&app.store) == Some((42, 7))).await;
+            first.abort();
+            let _ = first.await;
+            app.store.kv_set("bot:email:cursor", left_at).unwrap();
+            let second = tokio::spawn(run(app.clone(), at(ME, fake_imap(Arc::default()).await), "P".into()));
+            until("new mail in the second is answered", || !messages.lock().unwrap().is_empty()).await;
+            tokio::time::sleep(Duration::from_millis(200)).await;
+            let to: Vec<String> = messages.lock().unwrap().iter().map(|m| header_value(m, "To")).collect();
+            assert_eq!(to, ["<sam@example.org>"], "{left_at}: only the mail that came since");
+            second.abort();
+        }
     }
 
     #[tokio::test]

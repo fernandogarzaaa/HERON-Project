@@ -54,11 +54,12 @@ After you had a look, publish again or run `look-after` again, and Heron goes on
 
 ## When it merges
 
-Only with `--merge`, and only when all of this is true: every check passed, GitHub says it can be
-merged, it is not a draft, no reviewer is still asking for changes, comments by people were followed by
+Only with `--merge`, and only when all of this is true: at least one check passed, every check is
+known and none failed or is still running, GitHub says it can be merged, it is not a draft, no reviewer is still asking for changes, comments by people were followed by
 an approval of this very commit or by you turning this on again, and three minutes have gone by
 since the last push. The merge names the commit, so a commit added in between is never merged. Heron
-does not go around the repository's rules.
+does not go around the repository's rules. A check that was skipped or gave no opinion does not count as
+passed, so a pull request without checks is left for you to merge.
 
 ## Safety
 

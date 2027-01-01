@@ -10,6 +10,9 @@ Settings › Usage in the Mac app, you see about what they cost and can limit it
 Amounts are US dollars. An empty box is no limit; 0 means nothing may be spent.
 Days and months are those of your computer's clock.
 
+Saving changes only the limits and prices you edited. Two changes made at the same
+time, for example a price in the browser and a limit on the Mac, are both kept.
+
 ## What happens at a limit
 
 - At 80% Heron says so once, in the conversation and in the Inbox.
@@ -44,7 +47,10 @@ a normal answer. Heron says how much before it starts, and does not start one th
 would probably go over a limit.
 
 Token limits, further down the same page, are separate. They make Heron work more
-sparingly and never stop it from answering.
+sparingly and never stop it from answering. In the browser, enter a whole token
+count such as 1500 or 1,500. Enter 0 to remove a token limit. Leaving a token field
+blank or entering a fraction prevents the save. The dollar limits above use different
+rules.
 
 ## API
 

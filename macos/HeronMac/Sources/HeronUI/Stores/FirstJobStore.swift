@@ -107,7 +107,7 @@ public final class FirstJobStore {
         if idea?.picksFolder == true { return folder?.path ?? "" }
         return words.trimmingCharacters(in: .whitespacesAndNewlines)
     }
-    public var canStart: Bool { !answer.isEmpty && (progress == .before || !chat.isRunning) }
+    public var canStart: Bool { !answer.isEmpty && progress == .before }
 
     public func pick(_ new: FirstJobIdea) {
         if new.id != idea?.id { words = "" }
@@ -141,7 +141,7 @@ public final class FirstJobStore {
         progress = .starting
         // A conversation of its own, with Heron, also when setup is run again from another one.
         chat.startNewConversation()
-        chat.keepSelection(among: [])
+        chat.selectMainAgent()
         await chat.send(prompt, title: idea.title)
         if let problem = chat.composerError {
             progress = .over(.failed(problem))

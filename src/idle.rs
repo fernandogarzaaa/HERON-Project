@@ -67,6 +67,22 @@ pub fn page_wait(owns: bool, paused: bool, _watches: usize, idle_ticks: u32) -> 
     }
 }
 
+pub(crate) async fn wait_while_idle(wake: &Notify, base: Duration, mut idle: impl FnMut() -> bool) {
+    let mut ticks = 0u32;
+    loop {
+        // Subscribe before reading the switch so a change during the read cannot be lost.
+        let changed = wake.notified();
+        tokio::pin!(changed);
+        changed.as_mut().enable();
+        if !idle() {
+            return;
+        }
+        let wait = backoff(ticks, base, SCHEDULER_STANDBY);
+        let _ = tokio::time::timeout(wait, changed).await;
+        ticks = ticks.saturating_add(1);
+    }
+}
+
 /// Sleep for `wait`, or return at once when `wake` is notified.
 pub async fn sleep_or_wake(wake: &Notify, wait: Duration) {
     tokio::select! {
@@ -136,6 +152,35 @@ mod tests {
         assert_eq!(pages_idle, 12);
         assert!(pages_idle * 5 < pages_active);
         assert_eq!(wakeups(hour, SCHEDULER_STANDBY), 720);
+    }
+
+    #[tokio::test]
+    async fn an_external_change_is_found_with_fewer_idle_checks() {
+        let wake = Notify::new();
+        let base = Duration::from_millis(20);
+        let mut checks = 0;
+        let start = Instant::now();
+        let wait = wait_while_idle(&wake, base, || {
+            checks += 1;
+            checks < 4
+        });
+        tokio::time::timeout(Duration::from_secs(2), wait).await.expect("a writer in another process cannot notify us");
+        assert!(start.elapsed() >= base * 6, "three fixed waits would poll too often");
+    }
+
+    #[tokio::test]
+    async fn a_wake_during_the_idle_check_is_not_lost() {
+        let wake = Notify::new();
+        let mut paused = true;
+        let wait = wait_while_idle(&wake, Duration::from_secs(2), || {
+            let was_paused = paused;
+            if paused {
+                paused = false;
+                wake.notify_waiters();
+            }
+            was_paused
+        });
+        tokio::time::timeout(Duration::from_secs(1), wait).await.expect("resume should interrupt the first wait");
     }
 
     #[tokio::test]

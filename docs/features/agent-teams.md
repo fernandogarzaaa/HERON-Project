@@ -21,6 +21,13 @@ A model account is a provider, a model, and a way to pay for it:
   another provider is not sent. If Heron had no model yet, it uses this one from
   then on (`POST /api/accounts/key`).
 
+Wherever you choose a model, the menu lists what your key or account offers, the
+newest first when the provider gives dates. The button beside it asks for the list
+again. Models that only make pictures or sound are left out. You can type any other
+name, also when the list can't be read (`POST /api/accounts/models`). The key goes
+only to the provider it belongs to. A subscription can't list its models, so Heron
+offers the names it knows.
+
 API keys are paid for by use. You can [limit what they may cost](spending-limits.md),
 for each bot and in total.
 
@@ -58,9 +65,29 @@ use where your own choice was a subscription.
 
 ## Agents
 
+Choose a name for your main bot during setup or change it in Settings.
+You can address it with that name. Names and calling names must be distinct
+even when only capitalization differs. The built-in address `@Heron` still works.
+Your spending report, year in review and second opinions use the name you chose.
+Team notices on the Mac and iPhone show the current name. Renaming the bot
+leaves your chat history and team members’ names intact. In the browser,
+Jobs, Awareness, page watches, Today, Focus and Activity use the name you chose.
+So do Mac memory review, iPhone Pages and the greeting in a paired Telegram chat.
+The app and its permissions still use the product name Heron.
+
+You can answer a suggestion just once. If you approve it twice, you return to the
+same conversation. Refresh Today if another window already answered it. If the
+computer cannot save a rule, the card stays open. If you dismiss a card through
+the API with a note and the note fails to save, the response tells you that the
+dismissal took effect. Check Memory before adding the preference again.
+
+Mac and iPhone get the same starter list. Pick a template to fill in a name,
+look and identity. Your computer applies its instructions and limits. If a name
+is already taken, the apps can suggest a numbered name. You can still type your own.
+
 Each named agent has an identity of its own: who it is ("Careful code reviewer"),
 a personality, what it is good at, and how it works. Write your own or start from
-one of five ready-made ones and change what you like. The identity goes with the
+one of 13 templates and change what you like. The identity goes with the
 agent into every conversation. On a team, the other bots are told who it is and
 what it is good at, so the lead can hand out tasks to fit. An identity shapes how
 an agent works and speaks. It never changes what the agent may do: the permission
@@ -74,9 +101,16 @@ A new agent gets a voice no other agent has, and you can
 [talk to it by its name](talk-and-share.md). The list says whether its model can
 see pictures and hear recordings.
 
+An agent you make again under an old name starts fresh. It doesn't get the
+conversations or jobs of the one you removed.
+
 Each agent also has a look, and you can watch them all work in [the office](office.md).
 
 ## Teams
+
+When a teammate starts a turn from another client, the Mac shows who is working.
+**Stop** applies to that run. Switching conversations while you wait for a response
+doesn’t stop the conversation you open.
 
 Pick two to four bots (agents, accounts, or the model in Settings), say what they
 should do, and start. Heron opens a chat that all of them write in.
@@ -90,7 +124,7 @@ builder. A model with no score is treated as average.
 
 **How they work.** The lead splits the goal into tasks, each bot does its own, and
 the reviewer passes or returns the builder's work. Heron, not a model, decides
-whose turn it is from the task list. A bot can use sub-agents for its part. The
+whose turn it is from the task list. When work is sent back, the next bot is told why. A bot can use sub-agents for its part. The
 team works until it is done, needs you, or reaches a limit (30 turns or 1.5
 million tokens).
 
@@ -99,7 +133,8 @@ Start with `@Name` or `Name,` to ask one bot. Pictures, recordings and documents
 reach every bot, each in the form its model takes
 ([Talk and share](talk-and-share.md)). Stop halts all of them. Leaving the chat does
 not stop the team. If Heron restarts, the team waits for your next message, or goes on by itself with
-[Keep working while I'm away](keep-working.md) on.
+[Keep working while I'm away](keep-working.md) on. A turn that was cut off is taken again,
+so your request is not lost.
 
 **The same rules apply.** Every bot is held to the permission mode, the sandbox
 and its agent's ceiling. An action that needs your OK shows in the team chat with
@@ -118,3 +153,5 @@ changes there and bring them in, or use `heron copy` with the chat's id. It
 starts from the last commit, and Heron says in the chat when files you have not
 committed are missing.
 If a copy can't be made, the team does not start and you are told why.
+
+AI use runs on your own provider account. No credits are included.

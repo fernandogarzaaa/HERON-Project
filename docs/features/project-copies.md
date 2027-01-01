@@ -53,6 +53,14 @@ counts as stopped, and what it changed is still in its copy.
 If Heron may not use a subscription on its own (the switch in Settings), you get the notification and
 the summary waits until you ask for it.
 
+## Reopening an imported conversation
+
+When an imported session has no new messages, **Continue** returns to its existing
+conversation. It does not send the prompt again. If you pick a different account, or
+ask for a copy the conversation cannot use, the Mac explains the conflict. Choose
+**Continue** to read the existing history, or start a new conversation with the
+account or project copy you want.
+
 ## Good to know
 
 - A copy of another branch opens its pull request into that branch. It can be brought into the project only while the project is on that branch, or already has its work.

@@ -98,6 +98,10 @@ pub struct Task {
     pub review: bool,
     #[serde(default)]
     pub reopened: u32,
+    /// Why it was last sent back: what has to change. Its report is not shown in the chat, so the one
+    /// who does the task reads it here.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub why: String,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -130,6 +134,19 @@ pub struct Team {
     /// holds the team until its work ends, also when it goes on after an interruption.
     #[serde(default)]
     pub began: usize,
+    /// The turn that is not finished. One that is cut off is taken again from here.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub open_turn: Option<OpenTurn>,
+}
+
+/// Where a team was before a turn moved its marks on.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct OpenTurn {
+    pub who: usize,
+    pub answered: usize,
+    pub seen: usize,
+    /// The last message in the bot's own conversation then. A later one means that it has the brief.
+    pub last: Option<i64>,
 }
 
 /// Who the owner picks: a named agent, or a model account on its own.
@@ -175,6 +192,15 @@ pub fn save(store: &Store, team: &Team) -> Result<()> {
     store.kv_set(&key(&team.session), &serde_json::to_string(team)?)
 }
 
+/// The conversations that are a team's, the most recently changed first.
+pub fn sessions(store: &Store) -> Result<Vec<String>> {
+    store.with_conn(|db| {
+        let mut st = db.prepare("SELECT s.id FROM sessions s JOIN kv k ON k.k=?1||s.id ORDER BY s.updated_at DESC, s.rowid DESC")?;
+        let ids = st.query_map([key("")], |r| r.get(0))?.collect::<rusqlite::Result<_>>()?;
+        Ok(ids)
+    })
+}
+
 pub fn is_team(store: &Store, session: &str) -> bool {
     store.kv_get(&key(session)).is_some()
 }
@@ -193,12 +219,12 @@ pub fn model_of(cfg: &Config, store: &Store, member: &Member) -> String {
 pub(crate) fn model_on(cfg: &Config, store: &Store, agent: Option<&crate::agents::NamedAgent>, account: &str) -> String {
     let home = agent.map_or(SETTINGS, |a| a.account.as_deref().unwrap_or(SETTINGS));
     let own = agent.filter(|_| home == account).and_then(|a| a.model.clone()).filter(|m| !m.is_empty());
-    own.unwrap_or_else(|| if account == SETTINGS { cfg.llm.model.clone() } else { crate::accounts::get(store, account).map(|a| a.model).unwrap_or_default() })
+    own.unwrap_or_else(|| if account == SETTINGS { crate::accounts::settings_model(cfg).to_string() } else { crate::accounts::get(store, account).map(|a| a.model).unwrap_or_default() })
 }
 
 pub fn account_name(store: &Store, account: &str) -> String {
     if account == SETTINGS {
-        return "Heron's model".into();
+        return format!("{}'s model", crate::agents::main_agent_name(store));
     }
     crate::accounts::get(store, account).map(|a| a.name).unwrap_or_else(|_| "a removed account".into())
 }
@@ -301,7 +327,7 @@ pub fn create(cfg: &Config, store: &Store, goal: &str, picks: &[Pick], roles: Op
         let roles = ROLES.iter().zip(pick).filter(|(_, m)| *m == i).map(|(r, _)| *r).collect();
         members.push(Member { name, agent: bot.agent, account: bot.account, roles, session, covering: None, seen: 0 });
     }
-    let team = Team { session: chat.id, members, tasks: vec![], status: Status::Working, answered: 0, turn: 0, turn_after: 0, began: 0 };
+    let team = Team { session: chat.id, members, tasks: vec![], status: Status::Working, answered: 0, turn: 0, turn_after: 0, began: 0, open_turn: None };
     save(store, &team)?;
     Ok(team)
 }
@@ -493,6 +519,25 @@ impl Team {
         (lead, Step::Wrap)
     }
 
+    /// Note the turn `who` starts now, before the marks move on.
+    pub fn open_turn(&mut self, store: &Store, who: usize) -> Result<()> {
+        let m = &self.members[who];
+        self.open_turn = Some(OpenTurn { who, answered: self.answered, seen: m.seen, last: store.last_message_id(&m.session)? });
+        Ok(())
+    }
+
+    /// After a cut: the turn that was not finished is due again. The bot gets the chat's news again
+    /// only when it never got the brief.
+    pub fn take_back_turn(&mut self, store: &Store) -> Result<()> {
+        let Some(cut) = self.open_turn.take() else { return Ok(()) };
+        let Some(m) = self.members.get_mut(cut.who) else { return Ok(()) };
+        if store.last_message_id(&m.session)? == cut.last {
+            m.seen = m.seen.min(cut.seen);
+        }
+        self.answered = self.answered.min(cut.answered);
+        Ok(())
+    }
+
     /// Carry out what `who` reported.
     pub fn apply(&mut self, who: usize, report: Report) -> Applied {
         let before = self.tasks.clone();
@@ -523,6 +568,7 @@ impl Team {
                 Some(t) if t.state != TaskState::Dropped => {
                     t.state = TaskState::Open;
                     t.reopened += 1;
+                    t.why = clip(r.why.trim(), POST_CHARS);
                 }
                 Some(_) => {}
             }
@@ -548,21 +594,35 @@ impl Team {
                 }
             }
         }
-        for n in report.tasks {
+        // A task names the ones it waits for by the numbers the new tasks get when all are added.
+        let first = self.next_id();
+        let mut new: Vec<(u32, String, usize, NewTask)> = vec![];
+        // Finished and dropped tasks do not count, or a chat that is used for long could never plan again.
+        let open = self.tasks.iter().filter(|t| !self.closed(t.id)).count();
+        for (asked, n) in (first..).zip(report.tasks) {
             let title: String = n.title.trim().chars().take(MAX_TITLE_CHARS).collect();
             let Some(owner) = self.member_named(&n.owner) else {
                 out.refused.push(format!("\"{title}\" was not added: nobody here is called \"{}\".", n.owner));
                 continue;
             };
-            // Finished and dropped tasks do not count, or a chat that is used for long could never plan again.
-            let open = self.tasks.iter().filter(|t| !self.closed(t.id)).count();
-            if title.is_empty() || open >= MAX_TASKS {
+            if title.is_empty() || open + new.len() >= MAX_TASKS {
                 out.refused.push(if title.is_empty() { "A task without a title was not added.".into() } else { format!("\"{title}\" was not added: {MAX_TASKS} tasks are open already. Finish or drop some first.") });
                 continue;
             }
-            let id = self.next_id();
+            new.push((asked, title, owner, n));
+        }
+        // One that waits for a task that is not there would start too early. Leaving one out can leave
+        // out the ones that wait for it.
+        while let Some((i, missing)) = new.iter().enumerate().find_map(|(i, (_, _, _, n))| n.after.iter().find(|a| **a == 0 || (**a >= first && !new.iter().any(|(id, ..)| id == *a))).map(|a| (i, *a))) {
+            let (_, title, ..) = new.remove(i);
+            out.refused.push(format!("\"{title}\" was not added: there is no task {missing} for it to wait for."));
+        }
+        let numbers: Vec<u32> = new.iter().map(|(asked, ..)| *asked).collect();
+        for (asked, title, owner, n) in new {
+            let number = |a: u32| numbers.iter().position(|x| *x == a).map_or(a, |i| first + i as u32);
+            let id = number(asked);
             let review = n.review.unwrap_or(self.members[owner].has(Role::Builder));
-            self.tasks.push(Task { id, title, owner: self.members[owner].name.clone(), state: TaskState::Open, after: n.after.into_iter().filter(|a| *a != id).collect(), review, reopened: 0 });
+            self.tasks.push(Task { id, title, owner: self.members[owner].name.clone(), state: TaskState::Open, after: n.after.into_iter().map(number).filter(|a| *a != id).collect(), review, reopened: 0, why: String::new() });
             // The oldest closed tasks leave the list, so it and every brief stay short. A task
             // that waited for one of them reads a missing task as done.
             let mut closed = self.tasks.iter().filter(|t| self.closed(t.id)).count();
@@ -620,11 +680,12 @@ impl Team {
             }
             let text = clip(text, POST_CHARS);
             let text = if m.role == "user" { format!("**The user** wrote:\n{text}") } else { text };
-            if text.len() > room {
+            let length = text.chars().count();
+            if length > room {
                 news.push("(Earlier posts are left out.)".into());
                 break;
             }
-            room -= text.len();
+            room -= length;
             news.push(text);
         }
         news.reverse();
@@ -640,6 +701,7 @@ impl Team {
         }
         out.push_str("# Your turn\n");
         let title = |id: &u32| self.task(*id).map_or("", |t| t.title.as_str());
+        let why = |id: &u32| self.task(*id).filter(|t| !t.why.is_empty()).map_or(String::new(), |t| format!("\nIt was sent back. What has to change: {}", t.why));
         out.push_str(&match step {
             Step::Plan => format!(
                 "Plan the work for the user's request. Look at what is there first if that helps. If it is a single step, or needs no teamwork, do it yourself now and report `\"finish\": true`. \
@@ -647,9 +709,9 @@ impl Team {
                 self.next_id()
             ),
             Step::Answer => "The user wrote to the team. Answer them, and change the task list if their message changes the work. New tasks can be added even if the work was finished.".into(),
-            Step::Work(id) => format!("Do task {id}: {}\nWhen it is done and you have checked it, report `\"done\": [{id}]`. If you cannot do it, say what is in the way.", title(id)),
+            Step::Work(id) => format!("Do task {id}: {}{}\nWhen it is done and you have checked it, report `\"done\": [{id}]`. If you cannot do it, say what is in the way.", title(id), why(id)),
             Step::Review(id) => format!("Review task {id}: {}\nCheck the real result (read the files, run the tests), not what was said about it. Report `\"approve\": [{id}]`, or `\"reopen\"` with exactly what has to change.", title(id)),
-            Step::Settle(id) => format!("Task {id} ({}) has been sent back several times. Settle it: finish it yourself and report it done, reassign it, or drop it and say why.", title(id)),
+            Step::Settle(id) => format!("Task {id} ({}) has been sent back several times. Settle it: finish it yourself and report it done, reassign it, or drop it and say why.{}", title(id), why(id)),
             Step::Wrap => "Nothing is left to start. Check that the whole result does what the user asked. If something is missing, add tasks for it. If all is well, write the final answer for the user: what was done, where it is, and what they should know. Then report `\"finish\": true`.".into(),
         });
         out
@@ -763,7 +825,7 @@ mod tests {
             answered: 0,
             turn: 0,
             turn_after: 0,
-            began: 0,
+            began: 0, open_turn: None,
         }
     }
 
@@ -808,6 +870,8 @@ mod tests {
         assert!(!t.apply(0, report(r#"{"reopen": [{"task": 2}]}"#)).changed, "sending back needs a reason");
         t.apply(0, report(r#"{"reopen": [{"task": 2, "why": "no tests"}]}"#));
         assert_eq!(t.next(None), (1, Step::Work(2)));
+        let kept: Team = serde_json::from_str(&serde_json::to_string(&t).unwrap()).unwrap();
+        assert!(kept.brief(1, &Step::Work(2), &[], &[]).contains("What has to change: no tests"), "{}", kept.brief(1, &Step::Work(2), &[], &[]));
         assert!(!t.apply(0, report(r#"{"finish": true}"#)).finished);
         t.apply(1, report(r#"{"done": [2]}"#));
         t.apply(0, report(r#"{"approve": [2]}"#));
@@ -825,8 +889,37 @@ mod tests {
             t.apply(0, report(r#"{"reopen": [{"task": 1, "why": "still wrong"}]}"#));
         }
         assert_eq!(t.next(None), (0, Step::Settle(1)));
+        assert!(t.brief(0, &Step::Settle(1), &[], &[]).contains("What has to change: still wrong"));
         t.apply(0, report(r#"{"done": [1]}"#));
         assert_eq!(t.tasks[0].state, TaskState::Done, "the lead's word ends it");
+    }
+
+    #[test]
+    fn a_team_names_the_model_that_really_answers() {
+        let store = Store::in_memory().unwrap();
+        let mut cfg = Config::default();
+        cfg.llm.model = "the-key-account-model".into();
+        cfg.llm.provider = "claude-cli".into();
+        cfg.llm.cli_model = "opus".into();
+        assert_eq!(model_on(&cfg, &store, None, SETTINGS), "opus");
+        cfg.llm.provider = "http".into();
+        assert_eq!(model_on(&cfg, &store, None, SETTINGS), "the-key-account-model");
+    }
+
+    #[test]
+    fn a_task_waits_only_for_tasks_that_are_there() {
+        let mut t = team();
+        let made = t.apply(0, report(r#"{"tasks": [{"title": "Write", "owner": "GPT", "after": [2]}, {"title": "Find", "owner": "researcher"}, {"title": "Check", "owner": "GPT", "after": [9]}]}"#));
+        assert_eq!(made.refused, ["\"Check\" was not added: there is no task 9 for it to wait for."]);
+        assert_eq!(t.next(None), (2, Step::Work(2)), "the first task waits for the one named after it");
+        t.apply(2, report(r#"{"done": [2]}"#));
+        assert_eq!(t.next(None).1, Step::Work(1));
+
+        // One that was not added takes the ones that wait for it along, and the others keep their places.
+        let mut t = team();
+        let made = t.apply(0, report(r#"{"tasks": [{"title": "Ask", "owner": "nobody"}, {"title": "Find", "owner": "researcher"}, {"title": "Write", "owner": "GPT", "after": [2]}, {"title": "Send", "owner": "GPT", "after": [1]}]}"#));
+        assert_eq!(made.refused.len(), 2, "{:?}", made.refused);
+        assert_eq!(t.tasks.iter().map(|x| (x.id, x.title.as_str(), x.after.clone())).collect::<Vec<_>>(), [(1, "Find", vec![]), (2, "Write", vec![1])]);
     }
 
     #[test]
@@ -871,6 +964,12 @@ mod tests {
         let brief = t.brief(1, &Step::Wrap, &chat, &["There is no task 9.".into()]);
         assert!(brief.contains("theirs") && brief.contains("**The user** wrote:\nhurry") && brief.contains("no task 9"));
         assert!(!brief.contains("old") && !brief.contains("mine"));
+    }
+
+    #[test]
+    fn a_long_request_reaches_the_lead_in_any_script() {
+        let brief = team().brief(0, &Step::Plan, &[Message::user("𠮷".repeat(POST_CHARS))], &[]);
+        assert!(brief.contains(&"𠮷".repeat(POST_CHARS)), "{}", crate::util::preview(&brief, 200));
     }
 
     #[test]

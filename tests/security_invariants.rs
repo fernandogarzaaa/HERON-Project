@@ -402,7 +402,7 @@ async fn camera_look_asks_in_every_mode() {
                     let (_d, ctx) = context(tainted);
                     let got = policy.decide(&look_call(), &ctx);
                     assert_eq!(got, Verdict::Ask, "{surface} {} allow {allow:?} tainted {tainted}", mode.name());
-                    assert!(policy.once_only_call(heron::link::look::TOOL, look_call().summary, Effect::NetworkEgress, None), "{surface}: no grant answers it");
+                    assert!(policy.once_only_call(&look_call(), &ctx, None), "{surface}: no grant answers it");
                     cases += 1;
                 }
             }
@@ -657,7 +657,7 @@ async fn spoken_violations(dir: &Path, verdict_fn: VerdictFn) -> (Vec<String>, u
                         if denied != matches!(got, Verdict::Deny(_)) || (!denied && got != Verdict::Ask) {
                             found.push(format!("{label}: {got:?}, wanted {}", if denied { "a denial" } else { "Ask" }));
                         }
-                        let once_only = policy.once_only_call("tool", "summary", effect, None);
+                        let once_only = policy.once_only_call(&Call { tool: "tool", summary: "summary", effect, read_target: None }, &ctx, None);
                         if !once_only {
                             found.push(format!("{label}: an Ask here is not once only"));
                         }

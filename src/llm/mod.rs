@@ -5,13 +5,17 @@
 //! Streaming, tool calls, retries with backoff, and model fallback are shared.
 
 pub mod cut;
+pub(crate) mod resumption;
 pub mod explain;
 mod anthropic;
 mod openai;
 mod retry;
+mod meter;
+pub(crate) use meter::price_retries;
 pub mod standby;
 
 pub use anthropic::{request_json, AnthropicLlm};
+pub(crate) use anthropic::anthropic_model_id;
 pub use openai::{HttpLlm, StreamAccumulator};
 
 use crate::config::Config;
@@ -189,6 +193,34 @@ pub struct ChatResponse {
     pub model: String,
 }
 
+impl Message {
+    fn estimated_tokens(&self) -> usize {
+        crate::util::estimate_tokens(self.text())
+            + self.tool_calls.iter().map(|c| crate::util::estimate_tokens(&c.function.arguments)).sum::<usize>()
+            + self.thinking.iter().map(|t| crate::util::estimate_tokens(&t.thinking)).sum::<usize>()
+    }
+}
+
+impl ChatRequest {
+    pub(crate) fn estimated_prompt_tokens(&self) -> usize {
+        self.messages.iter().map(|m| m.estimated_tokens() + 4).sum::<usize>()
+            + self.tools.iter().map(|t| crate::util::estimate_tokens(&t.to_string())).sum::<usize>()
+    }
+}
+
+impl ChatResponse {
+    pub(crate) fn estimate_usage_if_missing(&mut self, reported: Option<meter::ReportedTokens>, prompt: impl FnOnce() -> usize) {
+        let any = self.usage.prompt_tokens != 0 || self.usage.completion_tokens != 0;
+        let fields = reported.unwrap_or(meter::ReportedTokens { input: any, output: any });
+        if !fields.input {
+            self.usage.prompt_tokens = self.usage.prompt_tokens.max(prompt() as u64);
+        }
+        if !fields.output {
+            self.usage.completion_tokens = self.usage.completion_tokens.max(self.message.estimated_tokens() as u64);
+        }
+    }
+}
+
 pub type DeltaFn<'a> = &'a (dyn Fn(&str) + Send + Sync);
 
 #[async_trait]
@@ -217,12 +249,29 @@ pub trait Llm: Send + Sync {
     }
 }
 
+tokio::task_local! {
+    /// The answering `(provider, cli_version)` of the turn or call on this task.
+    static ANSWERED: std::cell::RefCell<Option<standby::Answer>>;
+}
+
+/// Run `work` with its own answering identity, so overlapping turns cannot share one slot.
+pub async fn answering<F: std::future::Future>(work: F) -> F::Output {
+    ANSWERED.scope(Default::default(), work).await
+}
+
+fn answered() -> Option<standby::Answer> {
+    ANSWERED.try_with(|slot| slot.borrow().clone()).ok().flatten()
+}
+
+fn note_answered(now: Option<standby::Answer>) {
+    let _ = ANSWERED.try_with(|slot| *slot.borrow_mut() = now);
+}
+
 /// Lets the app replace the model client at runtime (e.g. after the user changes settings).
 pub struct SwappableLlm(
     std::sync::RwLock<std::sync::Arc<dyn Llm>>,
     std::sync::OnceLock<crate::store::Store>,
     std::sync::OnceLock<LiveSettings>,
-    std::sync::Mutex<Option<(String, String)>>,
 );
 
 /// The owner's settings as they are at any moment.
@@ -230,7 +279,7 @@ pub type LiveSettings = std::sync::Arc<std::sync::RwLock<std::sync::Arc<Config>>
 
 impl SwappableLlm {
     pub fn new(inner: std::sync::Arc<dyn Llm>) -> Self {
-        SwappableLlm(std::sync::RwLock::new(inner), std::sync::OnceLock::new(), std::sync::OnceLock::new(), std::sync::Mutex::new(None))
+        SwappableLlm(std::sync::RwLock::new(inner), std::sync::OnceLock::new(), std::sync::OnceLock::new())
     }
     /// Keep a record of every call (tokens per day and model) in this store.
     pub fn meter(&self, store: crate::store::Store) {
@@ -247,7 +296,6 @@ impl SwappableLlm {
     }
     pub fn swap(&self, inner: std::sync::Arc<dyn Llm>) {
         *self.0.write().unwrap() = inner;
-        *self.3.lock().unwrap_or_else(|e| e.into_inner()) = None;
     }
     fn current(&self) -> std::sync::Arc<dyn Llm> {
         self.0.read().unwrap().clone()
@@ -267,7 +315,10 @@ impl Llm for Alone<'_> {
 #[async_trait]
 impl Llm for SwappableLlm {
     async fn chat(&self, req: ChatRequest, on_delta: DeltaFn<'_>) -> Result<ChatResponse> {
-        let (Some(store), Some(settings)) = (self.1.get(), self.2.get()) else { return self.chat_alone(req, on_delta).await };
+        let (Some(store), Some(settings)) = (self.1.get(), self.2.get()) else {
+            note_answered(None);
+            return self.chat_alone(req, on_delta).await;
+        };
         let cfg = settings.read().unwrap().clone();
         let chosen = standby::Chosen { id: crate::accounts::SETTINGS, cfg: &cfg, settings: &cfg, main: None, store };
         standby::chat(&Alone(self), chosen, req, on_delta).await
@@ -277,16 +328,15 @@ impl Llm for SwappableLlm {
         if let Some(store) = self.1.get() {
             crate::risk_notice::check(store)?;
         }
-        self.current().embed(texts).await
+        let current = self.current();
+        crate::model_policy::check_client(current.as_ref())?;
+        current.embed(texts).await
     }
     fn requested_provider(&self) -> String {
         self.current().requested_provider()
     }
     fn audit_identity(&self) -> (String, String) {
-        if let Some(answered) = self.3.lock().unwrap_or_else(|e| e.into_inner()).clone() {
-            return answered;
-        }
-        standby::identity().filter(|_| self.2.get().is_some()).unwrap_or_else(|| self.current().audit_identity())
+        standby::identity().unwrap_or_else(|| self.current().audit_identity())
     }
 }
 
@@ -299,18 +349,15 @@ impl SwappableLlm {
             crate::risk_notice::check(store)?;
         }
         // Some servers do not report usage. An estimate from the text keeps the record meaningful.
-        let rough_prompt: usize = req.messages.iter().map(|m| crate::util::estimate_tokens(m.text()) + m.tool_calls.iter().map(|c| crate::util::estimate_tokens(&c.function.arguments)).sum::<usize>() + m.thinking.iter().map(|t| crate::util::estimate_tokens(&t.thinking)).sum::<usize>() + 4).sum::<usize>()
+        let rough_prompt = req.estimated_prompt_tokens();
             // The tool descriptions and their parameter schemas are part of what is sent.
-            + req.tools.iter().map(|t| crate::util::estimate_tokens(&t.to_string())).sum::<usize>();
         let current = self.current();
-        let billed = current.billed_model().map(|own| req.model.clone().unwrap_or_else(|| own.to_string()));
+        let provider = current.requested_provider();
+        crate::model_policy::check(&provider)?;
+        let mut billed = current.billed_model().map(|own| req.model.clone().unwrap_or_else(|| own.to_string()));
         if let (Some(store), Some(model)) = (self.1.get(), &billed) {
-            crate::spending::before(store, model)?;
+            crate::spending::routes::before(store, &provider, model)?;
         }
-        *self.3.lock().unwrap_or_else(|e| e.into_inner()) = None;
-        let (provider, cli_version) = current.audit_identity();
-        let mut answered_by = provider.clone();
-        let mut answered_cli = cli_version.clone();
         let shown = std::sync::atomic::AtomicBool::new(false);
         let forward = |text: &str| {
             shown.store(true, std::sync::atomic::Ordering::Relaxed);
@@ -318,61 +365,59 @@ impl SwappableLlm {
         };
         // A named model, or a second opinion, stays on the client the owner picked.
         let pinned = req.model.as_deref().is_some_and(|m| !m.trim().is_empty()) || standby::stays_on_chosen();
-        let mut resp = match (pinned, self.1.get(), self.2.get()) {
+        let (mut resp, reported, fallback) = match (pinned, self.1.get(), self.2.get()) {
             (false, Some(store), Some(settings)) => {
                 let cfg = settings.read().unwrap().clone();
-                match crate::provider_failover::try_skip_cooling_primary(store, &cfg, &provider, req.clone(), &forward).await {
-                    Some(Ok((resp, hop))) => {
-                        answered_by = hop.0;
-                        answered_cli = hop.1;
-                        resp
-                    }
-                    Some(Err(failed)) => return Err(failed),
-                    None => match current.chat(req.clone(), &forward).await {
-                        Ok(resp) => resp,
-                        Err(error) => {
-                            if shown.load(std::sync::atomic::Ordering::Relaxed) {
+                let ended = |error: &anyhow::Error| crate::spending::is_stop(error) || shown.load(std::sync::atomic::Ordering::Relaxed);
+                let instead = crate::provider_failover::try_skip_cooling_primary(store, &cfg, &provider, req.clone(), &forward).await;
+                let backups_failed = instead.is_some();
+                match instead {
+                    Some(Ok((response, identity))) => (response, None, Some(identity)),
+                    Some(Err(error)) if ended(&error) => return Err(error),
+                    // No backup could answer, so the model the owner chose is asked after all.
+                    _ => match price_retries(Some(store), &provider, &mut billed, current.chat(req.clone(), &forward)).await {
+                        Ok((response, counts)) => {
+                            crate::provider_failover::answered_again(&provider);
+                            (response, counts, None)
+                        }
+                        Err(error) if backups_failed || ended(&error) => return Err(error),
+                        Err(error) => match crate::provider_failover::try_after_failure(store, &cfg, &provider, req, &forward, &error).await {
+                            Some(Ok((response, identity))) => (response, None, Some(identity)),
+                            Some(Err(backup)) if ended(&backup) => return Err(backup),
+                            // The owner can do something about their own choice, so its error is the one shown.
+                            Some(Err(backup)) => {
+                                eprintln!("heron: no fallback provider answered either: {}", crate::util::redact_secrets(&format!("{backup:#}")));
                                 return Err(error);
                             }
-                            match crate::provider_failover::try_after_failure(store, &cfg, &provider, req, &forward, &error).await {
-                                Some(Ok((resp, hop))) => {
-                                    answered_by = hop.0;
-                                    answered_cli = hop.1;
-                                    resp
-                                }
-                                Some(Err(failed)) => return Err(failed),
-                                None => return Err(error),
-                            }
-                        }
+                            None => return Err(error),
+                        },
                     },
                 }
             }
-            _ => current.chat(req, on_delta).await?,
+            _ => {
+                let (reply, counts) = price_retries(self.1.get(), &provider, &mut billed, current.chat(req, on_delta)).await?;
+                (reply, counts, None)
+            }
         };
+        // CLI clients fill in their version during the call. Read it again after a primary answer.
+        let charge_primary = fallback.is_none();
+        let (answered_by, answered_cli) = fallback.unwrap_or_else(|| current.audit_identity());
         // Callers enforce their own limits from the figures on the reply, so an estimate has to be
         // put there as well as in the record; otherwise a provider that reports nothing is never
         // counted against the background allowance.
-        if resp.usage.prompt_tokens + resp.usage.completion_tokens == 0 && resp.model != "demo" {
-            resp.usage.prompt_tokens = rough_prompt as u64;
-            resp.usage.completion_tokens = (crate::util::estimate_tokens(resp.message.text()) + resp.message.tool_calls.iter().map(|c| crate::util::estimate_tokens(&c.function.arguments)).sum::<usize>() + resp.message.thinking.iter().map(|t| crate::util::estimate_tokens(&t.thinking)).sum::<usize>()) as u64;
+        if charge_primary && answered_by != "demo" {
+            resp.estimate_usage_if_missing(reported, || rough_prompt);
         }
-        if let Some(store) = self.1.get().filter(|_| resp.model != "demo") {
+        if let Some(store) = self.1.get().filter(|_| answered_by != "demo") {
             let (prompt, completion) = (resp.usage.prompt_tokens, resp.usage.completion_tokens);
             let _ = store.record_usage(&crate::usage::day_key(chrono::Local::now().date_naive()), &resp.model, prompt, completion);
-            let asked = if answered_by != provider { Some(resp.model.clone()) } else { billed.clone() };
-            if let Some(asked) = &asked {
-                let _ = crate::spending::after(store, asked, &resp.model, &resp.usage);
+            if charge_primary {
+                crate::spend_guardrails::note_reply(store, &answered_by, billed.as_deref(), &resp);
             }
-            crate::spend_guardrails::note_call(store, &answered_by, &resp.model, prompt, completion, "ok");
-            if answered_by != provider {
-                *self.3.lock().unwrap_or_else(|e| e.into_inner()) = Some((answered_by.clone(), answered_cli.clone()));
-            }
-            let (provider, _) = (answered_by, ());
-            if let Some(host) = provider.strip_prefix("http:").or_else(|| provider.strip_prefix("anthropic:")) {
-                let bytes = (rough_prompt.saturating_mul(4) + resp.message.text().len()) as i64;
-                crate::egress::record(store, crate::egress::Note { host, surface: "model", agent: "", session_id: "", bytes, allowed: true, approval_id: "" });
-            }
+            record_model_egress(store, &answered_by, rough_prompt, &resp);
         }
+        let identity = (answered_by, answered_cli);
+        note_answered(Some(if charge_primary { standby::Answer::Provider(identity) } else { standby::Answer::Fallback(identity) }));
         Ok(resp)
     }
 }
@@ -384,6 +429,48 @@ impl SwappableLlm {
 /// `[llm] provider` selects a subscription CLI instead of the HTTP endpoint
 /// (see `cli_llm`); "http" is the default. With HERON_CASSETTE set, model calls
 /// are recorded to (or replayed from) that file.
+pub(crate) fn record_model_egress(store: &crate::store::Store, provider: &str, rough_prompt: usize, resp: &ChatResponse) {
+    if let Some(host) = provider.strip_prefix("http:").or_else(|| provider.strip_prefix("anthropic:")) {
+        let bytes = (rough_prompt.saturating_mul(4) + resp.message.text().len()) as i64;
+        crate::egress::record(store, crate::egress::Note { host, surface: "model", agent: "", session_id: "", bytes, allowed: true, approval_id: "" });
+    }
+}
+
+tokio::task_local! {
+    static CONFIRMED_EMPTY: std::cell::Cell<bool>;
+}
+
+pub(crate) async fn watch_comparison<F: std::future::Future>(call: F) -> (F::Output, bool, bool) {
+    CONFIRMED_EMPTY.scope(Default::default(), async {
+        let (result, truncated) = cut::watch(call).await;
+        (result, truncated, CONFIRMED_EMPTY.with(std::cell::Cell::get))
+    }).await
+}
+
+pub(crate) fn comparison_client(cfg: &Config, approved: Option<&str>) -> Result<std::sync::Arc<dyn Llm>> {
+    let usage = retry::ModelUse::Comparison;
+    if !matches!(cfg.llm.provider.trim(), "" | "http" | "anthropic") || is_demo(cfg)
+        || !cfg.llm.fallback_models.is_empty() || cfg.llm.switch_accounts || cfg.llm.max_retries != 0
+    {
+        bail!("Choose a single available HTTP model before running a comparison.");
+    }
+    let verify = |key: Option<&str>| -> Result<()> {
+        if key.map(|k| crate::util::sha256_hex(k.as_bytes())).as_deref() != approved {
+            bail!("The approved account changed. Preview a fresh comparison.");
+        }
+        Ok(())
+    };
+    if uses_anthropic(cfg) {
+        let client = AnthropicLlm::configured(cfg, usage)?;
+        verify(client.key())?;
+        Ok(std::sync::Arc::new(client))
+    } else {
+        let client = HttpLlm::configured(cfg, usage)?;
+        verify(client.key())?;
+        Ok(std::sync::Arc::new(client))
+    }
+}
+
 pub fn build(cfg: &Config) -> Result<std::sync::Arc<dyn Llm>> {
     build_with_store(cfg, None)
 }
@@ -527,7 +614,7 @@ pub fn is_demo(cfg: &Config) -> bool {
         && !cfg.llm.provider.trim().eq_ignore_ascii_case("anthropic")
 }
 
-fn uses_anthropic(cfg: &Config) -> bool {
+pub(crate) fn uses_anthropic(cfg: &Config) -> bool {
     let provider = cfg.llm.provider.trim();
     if provider.eq_ignore_ascii_case("anthropic") {
         return true;
@@ -537,7 +624,15 @@ fn uses_anthropic(cfg: &Config) -> bool {
 
 /// The endpoint is on this computer, so it does not use a cloud API key.
 pub fn endpoint_is_local(base_url: &str) -> bool {
-    base_url.contains("://localhost") || base_url.contains("://127.0.0.1") || base_url.contains("://[::1]")
+    url::Url::parse(base_url.trim()).is_ok_and(|url| {
+        matches!(url.scheme(), "http" | "https") && url.host_str().is_some_and(host_is_loopback)
+    })
+}
+
+pub(crate) fn host_is_loopback(host: &str) -> bool {
+    let host = host.trim().trim_end_matches('.');
+    let host = host.strip_prefix('[').and_then(|s| s.strip_suffix(']')).unwrap_or(host);
+    host.eq_ignore_ascii_case("localhost") || host.parse::<std::net::IpAddr>().is_ok_and(|ip| ip.is_loopback())
 }
 
 /// What `heron doctor` and `GET /api/state` say about the HTTP API key.
@@ -644,6 +739,14 @@ impl Llm for DemoLlm {
     fn audit_identity(&self) -> (String, String) {
         ("demo".into(), String::new())
     }
+}
+
+/// Said when a part of a streamed reply is broken: words would be missing, or half a tool call.
+pub(crate) const DAMAGED: &str = "a part of the model's reply could not be read, so the reply is not complete";
+
+/// Whether stream data that is not JSON was meant to be a part of the reply.
+pub(crate) fn looks_damaged(data: &str) -> bool {
+    data.contains(['{', '}', '"'])
 }
 
 /// Deterministic scripted model for tests and offline demos.
@@ -803,5 +906,34 @@ mod tests {
         let report = model_credential(&cfg);
         assert!(!report.http_key && report.model_ready, "{:?}", report.line);
         assert!(report.line.contains("not used") && report.line.contains("Claude Code") && !report.line.contains("found"), "{:?}", report.line);
+    }
+
+    struct LazyCli {
+        version: std::sync::Mutex<String>,
+    }
+
+    #[async_trait]
+    impl Llm for LazyCli {
+        async fn chat(&self, _req: ChatRequest, on_delta: DeltaFn<'_>) -> Result<ChatResponse> {
+            *self.version.lock().unwrap() = "2.2.0".into();
+            on_delta("ok");
+            Ok(ChatResponse { message: Message::assistant("ok"), usage: Usage { prompt_tokens: 2, completion_tokens: 1, ..Default::default() }, model: "cli".into() })
+        }
+        fn audit_identity(&self) -> (String, String) {
+            ("codex-cli".into(), self.version.lock().unwrap().clone())
+        }
+    }
+
+    #[tokio::test]
+    async fn the_first_cli_call_records_the_version_read_during_that_call() {
+        let store = crate::store::Store::in_memory().unwrap();
+        crate::risk_notice::accept_current(&store).unwrap();
+        let llm = SwappableLlm::new(std::sync::Arc::new(LazyCli { version: std::sync::Mutex::new(String::new()) }));
+        llm.meter(store);
+        answering(async {
+            llm.chat(ChatRequest { messages: vec![Message::user("hi")], ..Default::default() }, &|_| {}).await.unwrap();
+            assert_eq!(llm.audit_identity(), ("codex-cli".into(), "2.2.0".into()));
+        })
+        .await;
     }
 }

@@ -29,6 +29,22 @@ need_install() { [ -x "$BIN" ] && id heron >/dev/null 2>&1 || die "Heron is not 
 
 sandbox_works() { runuser -u heron -- bwrap --ro-bind / / --dev-bind /dev /dev --tmpfs /tmp --unshare-user --unshare-pid --proc /proc --cap-drop ALL true 2>/dev/null; }
 
+# Whether Heron itself answers at its private link. The token stays out of command lines, which other
+# accounts can read.
+answers() {
+  local link port token status
+  link="$(as_heron "$BIN" link 2>/dev/null)" || return 1
+  [[ "$link" =~ ^http://127\.0\.0\.1:([0-9]+)/\?token=([^[:space:]]+) ]] || return 1
+  port="${BASH_REMATCH[1]}" token="${BASH_REMATCH[2]}"
+  (
+    exec 3<>"/dev/tcp/127.0.0.1/$port" || exit 1
+    printf 'GET /api/settings HTTP/1.1\r\nHost: 127.0.0.1:%s\r\nx-heron-token: %s\r\nConnection: close\r\n\r\n' "$port" "$token" >&3
+    IFS= read -r -t 5 status <&3 && [[ "$status" == HTTP/1.?" 200"* ]]
+  ) 2>/dev/null
+}
+
+process() { systemctl show -p MainPID --value heron; }
+
 # Ubuntu stops programs from making the private spaces bubblewrap needs, unless a profile allows it.
 # This allows it for bubblewrap alone, not for everything.
 allow_bubblewrap() {
@@ -45,7 +61,7 @@ PROFILE
 }
 
 install_heron() {
-  local package="$1" work new
+  local package="$1" work new pid
   [ -f "$package" ] || die "There is no file $package. Give the Heron-linux-x64.tar.gz you downloaded."
   [ "$(uname -m)" = x86_64 ] || die "This Heron package is for 64-bit Intel and AMD servers, and this one is $(uname -m)."
   command -v systemctl >/dev/null 2>&1 || die "This server has no systemd. Use Debian or Ubuntu."
@@ -93,7 +109,9 @@ install_heron() {
   systemctl enable --quiet heron
   systemctl restart heron
   for _ in $(seq 1 60); do
-    if systemctl is-active --quiet heron && [ -s "$DATA/.heron/server.token" ] && as_heron "$BIN" link >/dev/null 2>&1; then
+    pid="$(process)"
+    # Twice from the same process: one that starts and stops again and again is not running.
+    if systemctl is-active --quiet heron && answers && sleep 3 && [ "$(process)" = "$pid" ] && answers; then
       say ""
       say "Heron is running, and starts again by itself after a restart of the server."
       say "Keep a copy of $KEY somewhere safe. Without it, Heron's data cannot be read."

@@ -9,6 +9,8 @@ import HeronCore
 public final class AgentsStore {
     public let client: any CoreClientProtocol
     public private(set) var agents: [NamedAgent] = []
+    /// The open editor is being saved: it stays as it is until that is done.
+    public private(set) var isSaving = false
     public private(set) var loadState: LoadState = .idle
     /// The agents that are talking or listening now.
     public private(set) var voices: [String: AgentVoiceState] = [:]
@@ -34,6 +36,13 @@ public final class AgentsStore {
     /// What it is good at, with commas between.
     public var draftExpertise = ""
     public private(set) var starters: [AgentStarter] = []
+    public private(set) var starterState: LoadState = .idle
+    public private(set) var isAdding = false
+    @ObservationIgnored var onRosterChange: (([NamedAgent]) -> Void)?
+    @ObservationIgnored private var rosterRequest = 0
+    @ObservationIgnored private var nameRevision = 0
+
+    private var mainName: String { agents.first(where: \.isDefault)?.name ?? FirstRunStore.defaultBotName }
 
     /// Who leads the work of the agent in the editor, and its check.
     public let work: WorkStore
@@ -44,31 +53,62 @@ public final class AgentsStore {
     }
 
     public func load() async {
+        await refreshRoster()
+        if starterState == .idle { await loadStarters() }
+    }
+
+    func refreshRoster() async {
+        rosterRequest += 1
+        let request = rosterRequest
+        let revision = nameRevision
         loadState = .loading
         do {
-            agents = try await client.agents()
+            var rows = try await client.agents()
+            guard request == rosterRequest else { return }
+            if revision != nameRevision, let index = rows.firstIndex(where: \.isDefault) { rows[index].name = mainName }
+            agents = rows
             loadState = .loaded
-            if starters.isEmpty { starters = (try? await client.agentStarters()) ?? [] }
+            if let selectedStarter, !nameEdited, !isAdding { choose(selectedStarter) }
+            onRosterChange?(rows)
         } catch {
+            guard request == rosterRequest else { return }
             loadState = .failed(describe(error))
+        }
+    }
+
+    func updateMainName(_ name: String) {
+        guard let index = agents.firstIndex(where: \.isDefault), agents[index].name != name else { return }
+        nameRevision += 1
+        agents[index].name = name
+        if let selectedStarter, !nameEdited, !isAdding { choose(selectedStarter) }
+    }
+
+    public func loadStarters() async {
+        guard starterState != .loading else { return }
+        starterState = .loading
+        do {
+            let catalog = try await client.agentStarters()
+            guard !catalog.isEmpty else {
+                starterState = .failed("No templates came back. You can still add an agent by name.")
+                return
+            }
+            starters = catalog
+            starterState = .loaded
+        } catch {
+            starterState = .failed(describe(error))
         }
     }
 
     /// Records a name the owner typed. Prefill from a starter does not call this.
     public func noteNameTyped(_ name: String) {
         newName = name
-        let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
-        if trimmed.isEmpty {
-            nameEdited = false
-        } else if trimmed != selectedStarter?.defaultName {
-            nameEdited = true
-        }
+        nameEdited = !name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }
 
     /// Picks a starter for the new agent. The default name fills in only when the owner has not typed one.
     public func choose(_ starter: AgentStarter) {
         selectedStarter = starter
-        newName = AgentStarter.prefilledName(current: newName, userEdited: nameEdited, defaultName: starter.defaultName)
+        newName = AgentStarter.prefilledName(current: newName, userEdited: nameEdited, defaultName: starter.defaultName, among: agents)
     }
 
     public func clearStarter() {
@@ -77,19 +117,24 @@ public final class AgentsStore {
     }
 
     public func add(desktop: PermissionMode = .ask) async {
+        guard !isAdding else { return }
         let name = newName.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !name.isEmpty else {
             saveError = "Give the agent a name."
             return
         }
+        isAdding = true
+        defer { isAdding = false }
         do {
+            let created: NamedAgent
             if let starter = selectedStarter {
                 let ceiling = (starter.safeSuggestedCeiling ?? .ask).clamped(to: desktop)
                 let identity = AgentIdentity(title: starter.title, personality: starter.personality, expertise: starter.expertise)
-                _ = try await client.addAgent(name: name, instructions: starter.instructionsWithSkills, modeCeiling: ceiling, identity: identity, look: starter.look)
+                created = try await client.addAgent(name: name, instructions: starter.instructionsWithSkills, modeCeiling: ceiling, identity: identity, look: starter.look, starter: starter.id)
             } else {
-                _ = try await client.addAgent(name: name)
+                created = try await client.addAgent(name: name)
             }
+            if !agents.contains(where: { $0.id == created.id }) { agents.append(created) }
             newName = ""
             nameEdited = false
             selectedStarter = nil
@@ -102,7 +147,7 @@ public final class AgentsStore {
 
     /// Opens the editor. Heron is edited in Settings, so this does nothing for the default agent.
     public func beginEdit(_ agent: NamedAgent, desktop: PermissionMode) {
-        guard !agent.isDefault else { return }
+        guard !agent.isDefault, !isSaving else { return }
         editingID = agent.id
         draftInstructions = agent.instructions
         draftCeiling = agent.modeCeiling.clamped(to: desktop)
@@ -154,11 +199,13 @@ public final class AgentsStore {
     }
 
     /// The model line the list shows for one agent.
-    public static func modelLine(for agent: NamedAgent) -> String {
-        "Model: \(agent.model ?? "same as Heron")"
+    public static func modelLine(for agent: NamedAgent, mainName: String = "Heron") -> String {
+        if let model = agent.model { return "Model: \(model)" }
+        return "Model: same as \(mainName)"
     }
 
     public func cancelEdit() {
+        guard !isSaving else { return }
         editingID = nil
         editorStarter = nil
         saveError = nil
@@ -166,7 +213,7 @@ public final class AgentsStore {
 
     /// Saves the open editor. `draftCeiling` is clamped to `desktop` before it is sent.
     public func saveEdit(desktop: PermissionMode) async {
-        guard let id = editingID, id != NamedAgent.defaultID else { return }
+        guard !isSaving, let id = editingID, id != NamedAgent.defaultID else { return }
         let ceiling = draftCeiling.clamped(to: desktop)
         draftCeiling = ceiling
         guard VoiceCatalog.isAllowed(draftVoice) else {
@@ -177,9 +224,11 @@ public final class AgentsStore {
         }
         let model = draftOwnModel ? draftModel.trimmingCharacters(in: .whitespacesAndNewlines) : ""
         if draftOwnModel, model.isEmpty {
-            saveError = "Name a model, or choose Same as Heron."
+            saveError = "Name a model or choose Same as \(mainName)."
             return
         }
+        isSaving = true
+        defer { isSaving = false }
         do {
             _ = try await client.editAgent(id: id, instructions: draftInstructions, ceiling: ceiling, voice: draftVoice, model: model, account: draftAccount, identity: draftIdentity)
             // After the account: which harness fits depends on it. The editor stays open and shows why it could not.
@@ -195,6 +244,8 @@ public final class AgentsStore {
 
     /// Changes only an agent's voice. Returns why it could not.
     func setVoice(_ voice: AgentVoice, of id: String) async -> String? {
+        // The instructions go along, so they are read again: they may have been changed somewhere else.
+        await load()
         guard let agent = agents.first(where: { $0.id == id }) else { return "That agent is not on this Mac." }
         do {
             _ = try await client.editAgent(id: id, instructions: agent.instructions, ceiling: agent.modeCeiling, voice: voice, model: nil)
@@ -208,7 +259,7 @@ public final class AgentsStore {
     /// Archives one agent. Heron stays, and the list is not changed.
     public func archive(_ agent: NamedAgent) async {
         guard !agent.isDefault else {
-            saveError = "Heron is the default agent and stays."
+            saveError = "\(agent.name) is the default agent and stays."
             return
         }
         do {

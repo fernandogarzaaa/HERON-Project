@@ -10,33 +10,38 @@ struct InheritView: View {
 
     private static let shortList = 20
     private var store: InheritStore { model.inherit }
+    var mainModelTitle: String { "\(model.agentName)'s model" }
 
     var body: some View {
-        ScreenScaffold(loading: store.loadState.isLoading, failure: store.loadState.failureText, isEmpty: store.found == nil,
+        ScreenScaffold(loading: store.loadState.isLoading, failure: nil, isEmpty: store.found == nil && store.error == nil,
                        empty: EmptyStateView(title: "AI sessions", text: "Looking for the AI tools on this Mac.")) {
             VStack(alignment: .leading, spacing: Spacing.s4) {
-                Text("Pick up work you started in another AI tool. Heron sees where each session stopped and goes on with it, on any of your model accounts.")
+                Text("Pick up work you started in another AI tool. \(model.agentName) can continue where you left off using any of your model accounts.")
                     .foregroundStyle(theme.ink2).fixedSize(horizontal: false, vertical: true)
-                switches
+                if store.found != nil { switches }
                 if let error = store.error ?? model.settings.error {
                     HStack(alignment: .firstTextBaseline, spacing: Spacing.s3) {
                         Text(error).font(HeronFont.callout).foregroundStyle(theme.danger).fixedSize(horizontal: false, vertical: true)
-                        Button("Try again") { Task { await store.load(); await store.discover() } }.buttonStyle(HButtonStyle(.link))
+                        if store.error != nil {
+                            Button("Try again") { Task { await store.discover() } }
+                                .buttonStyle(HButtonStyle(.link)).disabled(store.busy)
+                        }
                     }
                 }
                 if let summary = store.summary {
                     Text(summary.line).font(HeronFont.callout).foregroundStyle(theme.ink).fixedSize(horizontal: false, vertical: true)
                 }
-                if store.isOn {
-                    sources
+                if store.isOn, store.discovered != nil {
+                    if !store.showingLibraryResult { sources }
                     sessions
-                    cloud
+                    if !store.showingLibraryResult { cloud }
+                } else if store.isOn, store.error == nil {
+                    ProgressView("Looking for sessions")
                 }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
         }
         .task {
-            await store.load()
             await store.discover()
             await model.teams.load()
             if model.settings.settings == nil { await model.settings.load() }
@@ -50,12 +55,14 @@ struct InheritView: View {
 
     private var switches: some View {
         VStack(alignment: .leading, spacing: Spacing.s3) {
-            toggle("Find my sessions from other AI tools", detail: toolsLine,
+            toggle("Find my sessions from other AI tools", detail: store.toolsLine(agentName: model.agentName),
                    isOn: Binding(get: { store.isOn }, set: { on in Task { await store.setOn(on) } }))
+                .disabled(store.busy)
+            toggle("Ask before work moves to another account",
+                   detail: store.found?.onLimit == .ask ? "At a usage limit, \(model.agentName) asks before switching accounts." : "At a usage limit, \(model.agentName) switches accounts automatically and tells you.",
+                   isOn: Binding(get: { store.found?.onLimit == .ask }, set: { asks in Task { await store.setAsksFirst(asks) } }))
+                .disabled(store.busy)
             if store.isOn {
-                toggle("Ask before work moves to another account",
-                       detail: "Off: at a usage limit, Heron goes on with another of your model accounts and tells you.",
-                       isOn: Binding(get: { store.found?.onLimit == .ask }, set: { asks in Task { await store.setAsksFirst(asks) } }))
                 if let settings = model.settings.settings {
                     toggle("Let Heron use a subscription login by itself",
                            detail: "Off: Heron moves work it starts itself only to accounts with an API key. This also covers schedules. Check your provider's terms before turning this on.",
@@ -78,20 +85,22 @@ struct InheritView: View {
         }
     }
 
-    private var toolsLine: String {
-        let read = store.readableTools, seen = store.unreadableTools
-        var line = read.isEmpty ? "No sessions of other AI tools are on this Mac." : "On this Mac: \(read.formatted(.list(type: .and)))."
-        if !seen.isEmpty { line += " Heron can't read \(seen.formatted(.list(type: .and))) yet." }
-        return line
-    }
 
     // MARK: Sources
 
     private var sources: some View {
         VStack(alignment: .leading, spacing: Spacing.s2) {
             SectionLabel("Sources on this Mac")
+            if let days = store.discovered?.days {
+                Text("Showing sessions from the last \(days) days. Import continues eligible sessions with your AI provider, including finished sessions.")
+                    .font(HeronFont.callout).foregroundStyle(theme.ink2).fixedSize(horizontal: false, vertical: true)
+            }
+            if store.sources.contains(where: \.partial) {
+                Button("Check sources again") { Task { await store.discover() } }
+                    .buttonStyle(HButtonStyle(.link)).disabled(store.busy)
+            }
             if store.sources.isEmpty {
-                Text("No sessions of other AI tools are on this Mac.").foregroundStyle(theme.ink2)
+                Text("No other AI tools detected on this Mac.").foregroundStyle(theme.ink2)
             } else {
                 RowGroup {
                     ForEach(Array(store.sources.enumerated()), id: \.element.id) { index, source in
@@ -99,11 +108,25 @@ struct InheritView: View {
                         sourceRow(source)
                     }
                 }
-                Button(store.importing == "*" ? "Importing…" : "Import every source") {
-                    Task { await store.importSessions() }
+                HStack(spacing: Spacing.s3) {
+                    Button(store.importing == "*" ? "Importing…" : "Import every source") {
+                        Task { await store.startImport() }
+                    }
+                    .buttonStyle(HButtonStyle(.primary))
+                    .disabled(store.busy || store.importable(from: nil).isEmpty)
+                    if store.importing != nil {
+                        Button(store.stopsImport ? "Stopping…" : "Stop importing") { store.stopImport() }
+                            .buttonStyle(HButtonStyle(.secondary)).disabled(store.stopsImport)
+                    }
                 }
-                .buttonStyle(HButtonStyle(.primary))
-                .disabled(store.importing != nil || store.importable(from: nil).isEmpty)
+                .confirmationDialog("Continue \(store.importAsk?.count ?? 0) sessions?", isPresented: Binding(get: { store.importAsk != nil }, set: { if !$0 { store.importAsk = nil } }),
+                                    titleVisibility: .visible, presenting: store.importAsk) { ask in
+                    Button("Continue \(ask.count) sessions") { Task { await store.importSessions(from: ask.source) } }
+                    // Return cancels.
+                    Button("Cancel", role: .cancel) {}.keyboardShortcut(.defaultAction)
+                } message: { _ in
+                    Text("Each one starts now with your AI provider, finished ones too, and counts toward your usage.")
+                }
             }
         }
     }
@@ -112,19 +135,19 @@ struct InheritView: View {
         HStack(alignment: .top, spacing: Spacing.s3) {
             VStack(alignment: .leading, spacing: 2) {
                 Text(source.name).foregroundStyle(theme.ink)
-                Text(source.readable ? "\(source.count) session\(source.count == 1 ? "" : "s")" : "Heron can see this tool, and can't read its sessions yet.")
+                Text(source.readable ? source.countLine : "\(model.agentName) can see this tool but can't read its sessions yet.")
                     .font(HeronFont.callout).foregroundStyle(theme.ink2)
                 if let preview = source.preview {
                     Text(preview.title).font(HeronFont.callout).foregroundStyle(theme.ink2).lineLimit(1)
                 }
             }
             Spacer(minLength: Spacing.s2)
-            if store.importing == source.name {
+            if store.importing == source.id {
                 ProgressView().controlSize(.small).accessibilityLabel("Importing \(source.name)")
             } else if source.readable {
-                Button("Import") { Task { await store.importSessions(from: source.name) } }
+                Button("Import") { Task { await store.startImport(from: source.id) } }
                     .buttonStyle(HButtonStyle(.secondary))
-                    .disabled(store.importing != nil || store.importable(from: source.name).isEmpty)
+                    .disabled(store.busy || !source.sessions.contains(where: \.canContinue))
                     .accessibilityLabel("Import sessions from \(source.name)")
             }
         }
@@ -137,10 +160,18 @@ struct InheritView: View {
     private var sessions: some View {
         let all = store.sessions
         return VStack(alignment: .leading, spacing: Spacing.s2) {
-            SectionLabel(store.showsFinished ? "Recent sessions" : "Unfinished sessions")
-            HCheckbox(isOn: Binding(get: { store.showsFinished }, set: { shows in Task { await store.setShowsFinished(shows) } }), label: "Show finished sessions too")
+            if store.showingLibraryResult {
+                HStack {
+                    SectionLabel(all.count > 1 ? "Possible matches from search" : "Session from search")
+                    Spacer()
+                    Button("Back to session list") { store.focusLibraryResult(nil) }.buttonStyle(HButtonStyle(.link))
+                }
+            } else {
+                SectionLabel(store.showsFinished ? "Recent sessions" : "Unfinished sessions")
+                HCheckbox(isOn: Binding(get: { store.showsFinished }, set: { shows in Task { await store.setShowsFinished(shows) } }), label: "Show finished sessions too")
+            }
             if all.isEmpty {
-                Text(store.showsFinished ? "There are no sessions from the last \(store.found?.days ?? 0) days." : "Nothing was left unfinished in the last \(store.found?.days ?? 0) days.").foregroundStyle(theme.ink2)
+                Text(store.emptySessionsLine).foregroundStyle(theme.ink2)
             } else {
                 RowGroup {
                     ForEach(Array(all.prefix(showsAll ? all.count : Self.shortList).enumerated()), id: \.element.id) { index, session in
@@ -170,7 +201,7 @@ struct InheritView: View {
                     NSPasteboard.general.setString(InheritStore.cloudCommand, forType: .string)
                 }
                 .buttonStyle(HButtonStyle(.secondary))
-                Button("Look again") { Task { await store.load() } }.buttonStyle(HButtonStyle(.link))
+                Button("Look again") { Task { await store.discover() } }.buttonStyle(HButtonStyle(.link)).disabled(store.busy)
             }
             Text(InheritStore.cloudNote).font(HeronFont.callout).foregroundStyle(theme.ink2).fixedSize(horizontal: false, vertical: true)
         }
@@ -182,6 +213,12 @@ struct InheritView: View {
                 Text(session.title).foregroundStyle(theme.ink).lineLimit(2)
                 Text([session.tool, InheritStore.place(session), Fmt.relative(session.changed)].filter { !$0.isEmpty }.joined(separator: " · "))
                     .font(HeronFont.callout).foregroundStyle(theme.ink2).lineLimit(1).help(session.folder)
+                if store.showingLibraryResult, !session.folder.isEmpty {
+                    Text(verbatim: session.folder)
+                        .font(HeronFont.callout.monospaced()).textSelection(.enabled)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .accessibilityHint("Project folder")
+                }
                 Text(InheritStore.reason(session)).font(HeronFont.callout).foregroundStyle(theme.ink2).lineLimit(2)
             }
             Spacer(minLength: Spacing.s2)
@@ -199,13 +236,13 @@ struct InheritView: View {
         HStack(spacing: Spacing.s2) {
             Button("Continue") { Task { await model.continueInherited(session) } }
                 .buttonStyle(HButtonStyle(.secondary))
-                .help(session.stop.why == "limited" ? "Heron picks an account that still has room." : "Goes on with Heron's own model.")
+                .help(session.stop.why == "limited" ? "\(model.agentName) picks an account that still has room." : "Continue with \(mainModelTitle).")
                 .accessibilityLabel("Continue \(session.title)")
             Menu {
                 Button("In its own copy of the project") { Task { await model.continueInherited(session, copy: true) } }
                     .disabled(session.folder.isEmpty)
                 Divider()
-                Button("Heron's model") { Task { await model.continueInherited(session, account: "settings") } }
+                Button(mainModelTitle) { Task { await model.continueInherited(session, account: "settings") } }
                 ForEach(model.teams.accounts.accounts) { account in
                     Button(account.name) { Task { await model.continueInherited(session, account: account.id) } }
                         .disabled(account.blocked != nil)
@@ -214,7 +251,7 @@ struct InheritView: View {
                 .menuStyle(.borderlessButton).fixedSize()
                 .accessibilityLabel("More ways to continue \(session.title)")
         }
-        .disabled(store.continuing != nil)
+        .disabled(store.busy)
     }
 }
 

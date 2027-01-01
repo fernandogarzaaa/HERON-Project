@@ -195,14 +195,28 @@ fn cents(written: &str) -> Option<i64> {
     (1..=10_000_000_000).contains(&cents).then_some(cents)
 }
 
+/// Currencies whose code is known for one where it stands beside another number's sign.
+const CODES: [&str; 36] = [
+    "USD", "CAD", "AUD", "NZD", "SGD", "HKD", "MXN", "TWD", "ARS", "CLP", "COP", "BRL", "EUR", "GBP", "PHP", "JPY", "CNY", "INR", "KRW", "VND", "THB", "TRY", "UAH", "NGN", "SEK", "NOK", "DKK", "PLN", "MYR", "ZAR", "CHF",
+    "IDR", "AED", "CZK", "HUF", "ILS",
+];
+
 /// Signs and words a currency goes by in a mail.
 fn signs(currency: &str) -> &'static [&'static str] {
     match currency {
-        "USD" | "CAD" | "AUD" | "NZD" | "SGD" | "HKD" | "MXN" | "TWD" | "ARS" | "CLP" | "COP" => &["$"],
+        "USD" => &["$", "us$"],
+        "CAD" => &["$", "ca$", "c$"],
+        "AUD" => &["$", "au$", "a$"],
+        "NZD" => &["$", "nz$"],
+        "SGD" => &["$", "sg$", "s$"],
+        "HKD" => &["$", "hk$"],
+        "MXN" => &["$", "mx$"],
+        "TWD" => &["$", "nt$"],
+        "ARS" | "CLP" | "COP" => &["$"],
         "BRL" => &["r$"],
-        "EUR" => &["€", "euro"],
+        "EUR" => &["€", "euro", "euros"],
         "GBP" => &["£"],
-        "PHP" => &["₱", "peso"],
+        "PHP" => &["₱", "peso", "pesos"],
         "JPY" | "CNY" => &["¥", "円", "元"],
         "INR" => &["₹", "rs"],
         "KRW" => &["₩", "원"],
@@ -221,7 +235,41 @@ fn signs(currency: &str) -> &'static [&'static str] {
     }
 }
 
-/// An amount that stands in the mail, in a currency the mail shows.
+/// The currency's code or sign this text ends with, or begins with, and what is left without it.
+/// The longest one counts, and one in letters only as a whole word.
+fn beside<'a>(text: &'a str, own: &'a str, ends: bool) -> Option<(&'a str, &'a str)> {
+    let space = |c: char| c.is_whitespace() || matches!(c, '(' | ')' | ':');
+    let text = if ends { text.trim_end_matches(space) } else { text.trim_start_matches(space) };
+    let bare = if ends { text.strip_suffix('.').unwrap_or(text) } else { text };
+    let cut = |sign: &str| {
+        let letters = sign.starts_with(|c: char| c.is_ascii_alphabetic());
+        let left = if ends { if letters { bare } else { text }.strip_suffix(sign)? } else { text.strip_prefix(sign)? };
+        let joined = if ends { left.ends_with(char::is_alphanumeric) } else { left.starts_with(char::is_alphanumeric) };
+        (!(letters && joined)).then_some((if ends { &text[left.len()..left.len() + sign.len()] } else { &text[..sign.len()] }, left))
+    };
+    let codes = CODES.iter().flat_map(|c| signs(c).iter().copied().map(cut).chain([cut(&c.to_lowercase())]));
+    codes.chain([cut(own)]).flatten().max_by_key(|(sign, _)| sign.len())
+}
+
+/// Whether the number between these two is an amount in this currency.
+fn in_currency(before: &str, after: &str, currency: &str) -> bool {
+    let own = currency.to_lowercase();
+    let is_code = |s: &str| s == own || CODES.iter().any(|c| c.eq_ignore_ascii_case(s));
+    let fits = |s: &str| s == own || signs(currency).contains(&s);
+    // A sign with a number right behind it belongs to that one.
+    let behind = beside(after, &own, false).filter(|(_, left)| !left.starts_with(|c: char| c.is_ascii_digit()));
+    match beside(before, &own, true) {
+        Some((code, _)) if is_code(code) => fits(code),
+        // "$" is many currencies: a code on the other side of it, or of the number, says which.
+        Some((sign, left)) => match beside(left, &own, true).or(behind).filter(|(s, _)| is_code(s)) {
+            Some((code, _)) => fits(code),
+            None => fits(sign),
+        },
+        None => behind.is_some_and(|(s, _)| fits(s)),
+    }
+}
+
+/// An amount that stands in the mail, with its currency beside it.
 fn money(v: &Value, currency: &Value, text: &str) -> Option<Money> {
     let cents = cents(v.as_str()?)?;
     let currency = currency.as_str()?.trim().to_uppercase();
@@ -230,22 +278,89 @@ fn money(v: &Value, currency: &Value, text: &str) -> Option<Money> {
     }
     static R: OnceLock<Regex> = OnceLock::new();
     let numbers = R.get_or_init(|| Regex::new(r"\d+(?:[.,'\u{a0} ]\d{3})*(?:[.,]\d{1,2})?").expect("valid pattern"));
-    let whole = |m: &regex::Match| !text[..m.start()].ends_with(|c: char| c.is_ascii_digit()) && !text[m.end()..].starts_with(|c: char| c.is_ascii_digit());
-    let stands = numbers.find_iter(text).any(|m| whole(&m) && self::cents(m.as_str()) == Some(cents));
     let lower = text.to_lowercase();
-    let shown = lower.contains(&currency.to_lowercase()) || signs(&currency).iter().any(|s| lower.contains(s));
-    (stands && shown).then_some(Money { cents, currency })
+    let stands = lower.lines().any(|line| {
+        numbers.find_iter(line).any(|m| {
+            let (before, after) = (&line[..m.start()], &line[m.end()..]);
+            let whole = !before.ends_with(|c: char| c.is_ascii_digit()) && !after.starts_with(|c: char| c.is_ascii_digit());
+            whole && self::cents(m.as_str()) == Some(cents) && in_currency(before, after, &currency)
+        })
+    });
+    stands.then_some(Money { cents, currency })
 }
 
-/// A day the mail could have meant, whose number stands in it.
+/// Names of the months, as they stand in a date, in the languages mail comes in most.
+const MONTHS: [&str; 12] = [
+    "january jan enero ene janeiro janvier janv januar jänner gennaio gen januari января январь янв stycznia ocak",
+    "february feb febrero fevereiro fev février févr fevrier februar febbraio februari февраля февраль фев lutego şubat pebrero",
+    "march mar marzo março marco mars märz maerz mär maart mrt марта март marca mart maret marso",
+    "april apr abril abr avril avr aprile апреля апрель апр kwietnia nisan",
+    "may mayo maio mai maggio mag mei maj мая май maja mayıs",
+    "june jun junio junho juin juni giugno giu июня июнь июн czerwca haziran hunyo",
+    "july jul julio julho juillet juil juli luglio lug июля июль июл lipca temmuz hulyo",
+    "august aug agosto ago août aout augustus augusti августа август авг sierpnia ağustos agustus",
+    "september sep sept septiembre setiembre setembro set septembre settembre сентября сентябрь сен сент września eylül setyembre",
+    "october oct octubre outubro out octobre oktober okt ottobre ott октября октябрь окт października ekim oktubre",
+    "november nov noviembre novembro novembre ноября ноябрь ноя listopada kasım nobyembre",
+    "december dec diciembre dic dezembro dez décembre déc decembre dezember dicembre декабря декабрь дек grudnia aralık desember des disyembre",
+];
+
+/// The days a text names: with the year, when it has one.
+fn days(text: &str) -> Vec<(Option<i32>, u32, u32)> {
+    static NUMBERS: OnceLock<Regex> = OnceLock::new();
+    static ASIAN: OnceLock<Regex> = OnceLock::new();
+    static WORDS: OnceLock<Regex> = OnceLock::new();
+    let numbers = NUMBERS.get_or_init(|| Regex::new(r"\d+(?:\s?[./-]\s?\d+)+").expect("valid pattern"));
+    let asian = ASIAN.get_or_init(|| Regex::new(r"(?:(\d{4})\s?[年년]\s?)?(\d{1,2})\s?[月월]\s?(\d{1,2})\s?[日일]").expect("valid pattern"));
+    let words = WORDS.get_or_init(|| Regex::new(r"\d+|\p{L}+").expect("valid pattern"));
+    let mut out = vec![];
+    for m in numbers.find_iter(text) {
+        let parts: Vec<&str> = m.as_str().split(['.', '/', '-']).map(str::trim).collect();
+        let n: Vec<u32> = parts.iter().filter_map(|p| p.parse().ok()).collect();
+        match (n.as_slice(), parts.as_slice()) {
+            ([y, m, d], [year, ..]) if year.len() == 4 => out.push((Some(*y as i32), *m, *d)),
+            // Which of the two is the month differs by country.
+            ([a, b, y], [_, _, year]) if matches!(year.len(), 2 | 4) => {
+                let y = Some(if year.len() == 2 { 2000 + *y as i32 } else { *y as i32 });
+                out.extend([(y, *a, *b), (y, *b, *a)]);
+            }
+            ([a, b], _) if m.as_str().contains('/') => out.extend([(None, *a, *b), (None, *b, *a)]),
+            _ => {}
+        }
+    }
+    for c in asian.captures_iter(text) {
+        let n = |i: usize| c.get(i).and_then(|m| m.as_str().parse::<u32>().ok());
+        out.push((n(1).map(|y| y as i32), n(2).unwrap_or(0), n(3).unwrap_or(0)));
+    }
+    // "5th of January, 2027" and "January 5, 2027", without the words that only join them.
+    let joins = ["st", "nd", "rd", "th", "er", "of", "de", "del", "di", "d", "the"];
+    let words: Vec<&str> = words.find_iter(text).map(|m| m.as_str()).filter(|w| !joins.contains(w)).collect();
+    for (i, word) in words.iter().enumerate() {
+        let Some(month) = MONTHS.iter().position(|names| names.split(' ').any(|n| n == *word)) else { continue };
+        let number = |at: Option<usize>| at.and_then(|at| words.get(at)).and_then(|w| w.parse::<u32>().ok());
+        let year = |at: usize| number(Some(at)).filter(|y| (2000..2100).contains(y)).map(|y| y as i32);
+        let named = [(number(i.checked_sub(1)), year(i + 1)), (number(Some(i + 1)), year(i + 2))];
+        out.extend(named.into_iter().filter_map(|(day, year)| Some((year, month as u32 + 1, day.filter(|d| (1..=31).contains(d))?))));
+    }
+    out
+}
+
+/// A day the mail names, by its date or by how far off it is.
 fn day(v: &Value, m: &Mail, text: &str) -> Option<String> {
     let day = NaiveDate::parse_from_str(v.as_str()?.trim(), "%Y-%m-%d").ok()?;
     let from = day_of(m.at);
     let ahead = (day - from).num_days();
-    let has = |n: i64| text.split(|c: char| !c.is_ascii_digit()).any(|w| w.trim_start_matches('0') == n.to_string());
+    if !(-60..=LOOK_BACK_DAYS).contains(&ahead) {
+        return None;
+    }
+    static R: OnceLock<Regex> = OnceLock::new();
+    let off = R.get_or_init(|| Regex::new(r"\b(\d{1,3})[\s-]{0,2}(?:days?|días?|dias?|jours?|tage?n?|giorn[io]|dag(?:en|ar|e)?|дн(?:я|ей)|день|araw|hari|gün|dni|日|일)").expect("valid pattern"));
     let words = text.to_lowercase();
-    let named = has(day.day().into()) || (ahead > 0 && has(ahead)) || (ahead == 1 && words.contains("tomorrow")) || (ahead == 0 && words.contains("today"));
-    ((-60..=LOOK_BACK_DAYS).contains(&ahead) && named).then(|| day.to_string())
+    // Without a year it is the nearest one: no more than ten months ahead, so that no two fit.
+    let dated = days(&words).into_iter().any(|(year, month, date)| (month, date) == (day.month(), day.day()) && year.map_or(ahead <= 304, |y| y == day.year()));
+    let counted = ahead > 0 && off.captures_iter(&words).any(|c| c[1].parse() == Ok(ahead));
+    let named = dated || counted || (ahead == 1 && words.contains("tomorrow")) || (ahead == 0 && words.contains("today"));
+    named.then(|| day.to_string())
 }
 
 /// The name, when it is one and the mail says it. Otherwise the sender's, or its domain.
@@ -288,7 +403,7 @@ pub fn facts(reply: &str, mails: &[Mail]) -> Option<Vec<Found>> {
         out.push(Found {
             name: name(&v["name"], m, &format!("{}\n{text}", m.sender)),
             address: m.address.clone(),
-            fact: Fact { checked: m.checked, what, amount, before, every, day, at: m.at, quote, subject: crate::util::preview(&crate::hidden_text::strip(&m.subject).0, 150), origin: m.origin.clone(), reference: m.reference.clone() },
+            fact: Fact { checked: m.checked, what, amount, before, every, day, at: m.at, quote, subject: crate::util::preview(&crate::hidden_text::strip(&m.subject).0, 150), origin: m.origin.clone(), reference: m.reference.clone(), address: String::new() },
         });
     }
     Some(out)

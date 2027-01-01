@@ -1,5 +1,8 @@
 import Foundation
+#if !HERON_SHARE_EXTENSION
 import HeronAvatar
+import HeronInspector
+#endif
 
 // What the computer sends. Every type reads only what the phone shows and forgives anything new.
 
@@ -26,13 +29,16 @@ public struct Hello: Decodable, Equatable, Sendable {
     public var unrestricted: Bool? = nil
     /// When unrestricted mode ends, if the computer ever times it. Nil while it stays on until someone turns it off.
     public var unrestrictedUntil: Double? = nil
-    /// PR #411's status object. Nil from a core that still sends only the boolean.
+    /// The event cursor just before the computer read its status.
+    public var eventsSince: Int? = nil
+    /// Older computers send only the boolean.
     public var unrestrictedMode: UnrestrictedModeStatus? = nil
 
     public init(computer: String, hosts: [String], ready: Bool, pushRelay: URL? = nil, approving: Approving? = nil,
                 approveSalt: Data? = nil, approveKey: Data? = nil, ai: [String]? = nil, relay: Relay? = nil,
                 marksOutside: Bool? = nil, unrestricted: Bool? = nil, unrestrictedUntil: Double? = nil,
-                unrestrictedMode: UnrestrictedModeStatus? = nil) {
+                unrestrictedMode: UnrestrictedModeStatus? = nil, eventsSince: Int? = nil) {
+        self.eventsSince = eventsSince
         (self.computer, self.hosts, self.ready, self.pushRelay, self.approving) = (computer, hosts, ready, pushRelay, approving)
         (self.approveSalt, self.approveKey, self.ai, self.relay, self.marksOutside) = (approveSalt, approveKey, ai, relay, marksOutside)
         (self.unrestricted, self.unrestrictedUntil, self.unrestrictedMode) = (unrestricted, unrestrictedUntil, unrestrictedMode)
@@ -40,6 +46,7 @@ public struct Hello: Decodable, Equatable, Sendable {
 
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
+        eventsSince = try c.decodeIfPresent(Int.self, forKey: .eventsSince)
         computer = try c.decode(String.self, forKey: .computer)
         hosts = try c.decode([String].self, forKey: .hosts)
         ready = try c.decode(Bool.self, forKey: .ready)
@@ -53,7 +60,9 @@ public struct Hello: Decodable, Equatable, Sendable {
         unrestrictedMode = try c.decodeIfPresent(UnrestrictedModeStatus.self, forKey: .unrestrictedMode)
         let legacy = try c.decodeIfPresent(Bool.self, forKey: .unrestricted)
         unrestricted = unrestrictedMode.map { $0.active && $0.expired != true } ?? legacy
-        if let expires = unrestrictedMode?.expiresAt, expires > 0 {
+        if unrestricted != true {
+            unrestrictedUntil = nil
+        } else if let expires = unrestrictedMode?.expiresAt, expires > 0 {
             unrestrictedUntil = expires
         } else if let remaining = unrestrictedMode?.remainingSecs, remaining > 0 {
             unrestrictedUntil = Date().timeIntervalSince1970 + Double(remaining)
@@ -64,11 +73,10 @@ public struct Hello: Decodable, Equatable, Sendable {
 
     private enum CodingKeys: String, CodingKey {
         case computer, hosts, ready, pushRelay, approving, approveSalt, approveKey, ai, relay, marksOutside
-        case unrestricted, unrestrictedUntil, unrestrictedMode
+        case unrestricted, unrestrictedUntil, unrestrictedMode, eventsSince
     }
 }
 
-/// What PR #411 reports about unrestricted mode.
 public struct UnrestrictedModeStatus: Decodable, Equatable, Sendable {
     public var active: Bool
     public var expiresAt: Double?
@@ -101,6 +109,7 @@ public struct Relay: Codable, Equatable, Sendable {
 }
 
 /// How many jobs were really finished, and the last of them. The computer counts.
+#if !HERON_SHARE_EXTENSION
 public struct Finished: Decodable, Equatable, Sendable {
     public struct Job: Decodable, Equatable, Sendable, Hashable {
         /// Nil when its conversation was deleted.
@@ -188,6 +197,9 @@ public struct Today: Decodable, Equatable, Sendable {
         public var ask: String { "Help me get this done: \(title)" }
     }
     public var events: [Event]
+    public var lakeWeather: String?
+    public var calendarChanges: [String]?
+    public var mailProgress: [String]?
     public var dueTasks: [Due]
     public var newMail: Int
     public var paused: Bool
@@ -208,6 +220,7 @@ public struct Worker: Decodable, Equatable, Identifiable, Sendable {
     public var state: State
     /// False for a bot that is only a guest in a team chat, so it can't be written to by itself.
     public var saved: Bool
+    public var look: AgentLook?
     public var sessionId: String?
     public var tool: String?
     public var detail: String?
@@ -235,6 +248,7 @@ public struct Transcript: Decodable, Equatable, Sendable {
         public var role: String
         public var content: String?
         public var toolCalls: [Call]?
+        public var sources: [FileCitation]?
         /// The call that this message is the result of.
         public var toolCallId: String?
 
@@ -261,7 +275,7 @@ public struct Transcript: Decodable, Equatable, Sendable {
             }
             guard m.role == "user" || m.role == "assistant", let text = m.content?.trimmingCharacters(in: .whitespacesAndNewlines), !text.isEmpty else { continue }
             let mine = m.role == "user"
-            out.append(ChatLine(id: "\(i)", mine: mine, text: text, steps: mine ? 0 : steps))
+            out.append(ChatLine(id: "\(i)", mine: mine, text: text, steps: mine ? 0 : steps, sources: mine ? [] : (m.sources ?? [])))
             steps = 0
         }
         return out
@@ -276,6 +290,7 @@ public struct ChatLine: Equatable, Identifiable, Sendable {
     public var steps = 0
     /// Something the agent showed on a call. `text` is then its title.
     public var card: CallCard?
+    public var sources: [FileCitation] = []
 }
 
 /// Something Heron may not do without the owner.
@@ -366,9 +381,19 @@ public struct Opening: Decodable, Equatable, Sendable {
 }
 
 /// One event from the computer. Only the fields its `type` has are set.
+#endif
 public struct HeronEvent: Decodable, Equatable, Sendable {
     public struct Agent: Decodable, Equatable, Sendable { public var id: String; public var name: String }
     public var type: String
+    /// The name of a tool call.
+    public var call: String? { id?.text }
+    /// Some events have a number here, which nothing on the phone reads.
+    struct Name: Decodable, Equatable, Sendable {
+        var text: String?
+        init(_ text: String?) { self.text = text }
+        init(from decoder: Decoder) throws { text = try? decoder.singleValueContainer().decode(String.self) }
+    }
+    var id: Name?
     public var seq: Int?
     public var sessionId: String?
     public var text: String?
@@ -401,11 +426,22 @@ public struct ComputerSettings: Decodable, Equatable, Sendable {
         public var text: String
         public var isDefault: Bool
         public var max: Int
+
+        static func validName(_ trimmed: String) -> Bool {
+            (1...40).contains(trimmed.unicodeScalars.count) && !trimmed.unicodeScalars.contains {
+                $0.properties.generalCategory == .control || $0.properties.isBidiControl || $0 == "\u{200B}"
+            }
+        }
     }
     public struct General: Decodable, Equatable, Sendable {
         public var conversationsExpireAfterDays: Int
         public var readRepliesAloud: Bool
         public var autoMemory: Bool
+
+        /// Whether `days` deletes conversations that are kept now.
+        func deletesMore(after days: Int) -> Bool {
+            days > 0 && (conversationsExpireAfterDays == 0 || days < conversationsExpireAfterDays)
+        }
     }
     public struct Usage: Decodable, Equatable, Sendable {
         public struct Day: Decodable, Equatable, Sendable, Identifiable {
@@ -423,6 +459,25 @@ public struct ComputerSettings: Decodable, Equatable, Sendable {
             public var month: Double
             public var dayLimit: Double?
             public var monthLimit: Double?
+            public var todayUnpricedCalls: Int?
+            public var unpricedCalls: Int?
+            #if !HERON_SHARE_EXTENSION
+            public var modelChanges: [ModelChange]?
+            #endif
+
+            var todayEstimate: String { estimate(today, todayUnpricedCalls) }
+            var monthEstimate: String { estimate(month, unpricedCalls) }
+
+            static func currency(_ amount: Double) -> String {
+                amount > 0 && amount < 0.01 ? "Less than one US cent" : amount.formatted(.currency(code: "USD"))
+            }
+
+            private func estimate(_ amount: Double, _ missing: Int?) -> String {
+                let text = Self.currency(amount)
+                guard let missing else { return text + " (priced only)" }
+                guard missing > 0 else { return text }
+                return amount == 0 ? "Cost unknown" : "\(text) (partial)"
+            }
         }
         public var todayTokens: Int
         public var monthTokens: Int

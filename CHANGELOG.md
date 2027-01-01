@@ -1,205 +1,418 @@
 # Changelog
 
-## Unreleased
+## 0.4.2 — 2027-01-01
 
+- Choose a model from a menu of the ones your API key offers, in Settings, for a new account and for each bot. A button gets the latest list, also on iPhone. You can still type a name.
+- All eleven [characters](docs/features/avatars.md) are new sculptures in felt, knitwear and painted metal, in the office, on the lake, on calls, on visits and in the look editor. The colours, clothes, hats and glasses you chose stay. Maple in the Practice Room has finer fur and knitwear.
+- On iPhone, the top bar shows more of your computer's name. With very large text, a card on a call stays short enough to see the character.
+- On iPhone, a call goes straight to whoever you call and shows their face higher up. On Apple Watch the character is no longer behind the button. Names on the lake wait until the characters are there.
+- In video calls and visits, the character's face stays in view, also while you type or pick a trip or a treat. What was said in a call wraps instead of being cut.
+- On Mac, a new conversation keeps the files you added to its draft. Speech goes on after the sound device changes.
+- Heron asks before it imports several AI sessions at once, and before it deletes more than one old conversation. You can stop an import.
+- A long conversation keeps all its messages. Only the model works from a summary of the first ones. What a stopped answer had written stays too.
+- Schedules keep to their times when the clocks change, and "every night at 12" means midnight. A repeating job you turn on again waits for its next time.
+- Your "never" and "always ask" rules about a file hold however its path is written.
+- What you ask through Siri and Shortcuts follows your normal permission mode, also while unrestricted mode is on.
+- Heron leaves out passwords and keys under more names, such as `DB_PASSWORD`, from what it saves and shows in its activity log.
+- Two similar facts that name different people, dates or amounts are both remembered. Heron's notes on its own errors no longer ask to be confirmed as memories.
+- A calendar event of several days is listed until its last day is over.
+- On iPhone, words you send again right after a lost answer are not done twice.
+- The bear, the dog and the rabbit have clean lips and a clear mouth while they talk.
+- On a call, Heron treats a casual remark or a joke as small talk.
+- On iPhone, the names on the lake sit just above their characters and keep off each other and off faces.
+- Spending limits say whether a request without a confirmed cost was charged.
+- An app being installed is still watched after one failed check, and an open sign-in step stays through a failed refresh.
+- On iPhone, Heron asks before it removes something that was not sent, and closing Travel no longer keeps a place you only tried.
+- In a second opinion, two voices with the same name each show their own words.
+- Small scanned pages are read at full size.
+- Heron merges a pull request on its own only when at least one check passed and every check is known. Skipped, missing or unread checks leave the merge to you.
+- An automation stops at a command that ended with an error, and the activity log shows it as failed.
+- A job or suggestion with a step that waits for your approval shows as waiting, not as done. A notice that could not be saved makes the run fail.
+- Triggers no longer miss or repeat file changes when many arrive at once, or when a source can't be read for a while.
+- A plan's messages reach the inbox once each, and a plan that stops early says why. A check with nothing to look for is refused and never counts as verified.
+- A team takes a turn that was cut off again, so your request is not lost. When work is sent back, the next bot is told why.
+- The Agents screen lists older teams too, and names the model that really answers for a bot on your Settings model.
+- Heron reads the time zone in a usage-limit message, so an account is tried again at the right time.
+- Restoring an older backup no longer turns on a schedule you turned off or deleted because another one looks the same.
+- Heron no longer suggests the same work twice at once.
+- A change you accept is built on the ones already running, and waits while another one has yet to start.
+- A drafted change whose tests were not allowed to run can be drafted again once they are. The older draft makes way.
+- Saving a skill replaces it whole or leaves it as it was. Heron says so when a skill is too long or one too many to be read.
+- Deleting a skill takes its card and shown task with it. A new skill of the same name is left alone.
+- Skill scores count a skill only when it was found and read, and a check only for the skills of its own run.
+- Replies through a CLI keep repeated words, and part of a reply that ended in an error is no longer shown as the answer.
+- A reply that arrives damaged is reported instead of shown with words missing, and a cut-off action is never run.
+- In long chats Heron keeps what you asked for earlier, and no longer counts a failed write as a changed file. It can also read very long lines to the end.
+- A conversation repaired after an interruption is saved every time.
+- Pausing or cancelling a persistent run holds when a step was still under way.
+- When split work can't be recorded, nothing of it is left behind.
+- A new task never takes the number, or the plan, of one you deleted.
+- A run's changes never show another file's earlier text. When the saved copy is gone, Heron says so.
+- Saving an automation finds two steps with the same name and values that no step provides, also inside branches and loops.
+- When two jobs are due together, one that reads the other's result runs after it.
+- "Every 90 seconds" is refused instead of rounded, and "in 2h" keeps its time.
+- A plan that asks for automatic retries is refused and says why. A plan saved as a recipe asks for the values it was started with.
+- A new agent with the name of one you removed starts fresh, without its conversations and jobs.
+- A shared bot is added together with its jobs or not at all, and blanks in its jobs keep their own names.
+- Exact-match evaluations tell the number 5 from the text "5".
+- In the browser, a message waits until every file you chose for it has loaded. A file that could not be read stays beside the message with **Try again**. Escape closes a dialog and leaves the reply running.
+- In the browser, approvals answered on another device, page watches, team starts, call lines and **Mark all messages as read** recover after a slow or failed answer and are sent once. The activity log shows a decision as a decision.
+- The browser saves only the spending limits you edited, also when the page loads slowly or the limit is 0. Two limits or prices saved at the same time are both kept.
+- Heron no longer writes over a file you saved while it was editing it. The other version stays in Undo.
+- An account keeps its key when a change to it cannot be saved. A password import does not replace a login that changed after the preview.
+- **Your files** says when only part of a document was read, and numbers files with the same name in different folders apart. Your documents are read once more after this update.
+- Heron does not make a backup that it could not restore, and says what is in the way.
+- Search in imported conversations leaves out a tool's instructions, helper runs and internal entries. New messages in older OpenCode sessions and threads in older Zed versions are found.
+- In [calls](docs/features/calls.md), an answer that the voice could not finish is written in the chat in full. A pause stops an answer that is on its way. When the notes could not be written, Heron says so and you can write them again.
+- [Show Heron](docs/features/show-once.md) can check that a choice was made for the recording it is used on.
+- `/catchup` on Telegram runs the waiting messages one after the other. `/stop` and `/pause` end it and keep the rest. `/new` and `/mute` say when they could not be saved.
+- Slack, Discord and Teams messages keep their lines and indentation. Teams messages keep the names of other people and signs such as "<". A busy bot is no longer shown as last seen minutes ago.
+- A voice recording that could not be kept whole leaves nothing behind, and you can read the page again.
+- `heron inbox` marks only the messages it showed as read. `--before` shows older ones.
+- Heron searches inside files of up to 256 MB and names the larger ones it left out.
+- Word, PDF and slides keep struck text, and code keeps its indentation and blank lines.
+- A web search result no longer shows the snippet of another one.
+- The most a [second opinion](docs/features/second-opinion.md) should cost includes a comparison that another AI has to write again.
+- A [page watch](docs/features/page-watches.md) keeps the currency you type with the amount.
+- Two changes to Heron's character at the same time no longer leave the text and its history apart.
+- An exported activity log head still checks out after more was logged.
+- A login item that does not start is taken back. A snapshot that failed is tried again at the next run.
+- Token economy notices no longer promise a cheaper model.
+- [Connected apps](docs/features/plugins.md) and MCP servers offer all their tools, also when a list has several pages or two names are nearly the same. An app opens again after a wrong tool name. An app that is switched off is no longer suggested as ready.
+- Two reads in the same Mac folder at the same time wait for one answer from macOS.
+- A meeting that could not be saved no longer pushes out an older one.
+- `heron link` names the port that is open. `heron doctor` ends with an error when the model does not answer.
+- [Page checks](docs/features/check-own-work.md) refuse a step that does not say what to click or type.
+
+- Mac and iPhone check the selected AI session again before continuing. A failed refresh removes stale import choices. Changed session files can be picked up even when their size and modification time stay the same on Mac.
+
+- On Mac, you can opt into wider local search across accessible files, synced mail and calendars, saved chat summaries and allowed AI sessions. Review coverage and connected app lookups in Connections. You can stop the scan or remove its index at any time.
+
+- The **Your files** panel shows counts from the file index and flags incomplete scans. Heron now scans beyond 20,000 documents and repairs missing summaries on refresh.
+
+- Check the last working-folder scan, new changes and memory suggestions in Awareness. Review what goes to the model before sharing activity. Turn suggestions off without clearing your history.
+
+- The optional Feature tour explains which controls to use on Mac, iPhone and the web. Pick a goal, see what it uses, then open its settings or leave it off. The iPhone welcome page scrolls at larger text sizes.
+- On Mac, **Settings → General** now lets you turn automatic learning from chats on or off. Settings also refreshes the choice to read replies aloud after a change on iPhone.
+- iPhone waits for a confirmed schedule before editing Quiet hours and explains when the phone has view-only access.
+- In the browser, opening Reminders keeps unread messages unread until you choose **Mark all messages as read**.
+
+- Browse connected apps from Mac Settings. The Mac and browser catalogs add 18 services across work, customer accounts, files and developer documentation. Each connection stays off until you choose it.
+- Search Mac Mail by sender or subject, including older messages and other mailboxes. Review each search before running it. The regular inbox sync stays at up to 300 messages from the past 14 days.
+- Connections now labels the information saved by **This Mac** as a system profile. **Your files** shows the folders and files indexed separately.
+
+- The browser starts a conversation once. Draft text and messages you take back for editing stay with their chat in the current tab. A model change keeps the reply's citations and actions available.
+- A schedule receipt in the browser points to the current status in Reminders. On Mac, Inbox picks up new schedule suggestions when a run ends. Searching again leaves an unchanged memory editable. If the memory changes, you can still copy your draft.
+- Team runs record the starting commit of a shared project copy when available. Mac handoffs show the checked-out commit and count approvals for the team chat when its owner can be verified.
+
+- Review schedule suggestions in the Mac Inbox. Confirm saves a disabled job. Dismiss creates no job.
+- Reopening an imported conversation checks the account and project copy you selected. The Mac tracks the current team speaker and Stop action during remote turns. Browser chats show when a backup model answers.
+- Memory views refresh after proposal decisions. The Mac and iPhone character editors check for paired changes during a save or reset.
+- The phone checks consent before each queued send and renews notification delivery after a token change.
+- Debugger comparisons distinguish evaluations with similar names. Mac handoffs distinguish a recorded project copy commit from the current pull request head.
+
+- The browser submits each task or reminder once while a save is pending and keeps newer edits. Paused one-time jobs can resume. Completed ones need a new time. Connected reports show when a lookup resumes.
+- Practice Room closes deleted transcripts on refresh and keeps long spoken answers available to edit on Mac and iPhone.
+- AI sessions list a Cline or Muse transcript once when two sources point to the same file. File search keeps documents under a folder you still share.
+- Expired iPhone shares free space offline and no longer appear as waiting to send.
+
+- In the browser, switching chats keeps the displayed conversation and reply destination together. On Mac and in the browser, a file that finishes loading after you switch stays out of the new chat.
+- The browser checks token limits before saving. Enter 0 to remove a token limit. Editing a limit preserves your model routing settings.
+- The browser confirms the exact memory text you reviewed. A failed save keeps your draft, and a slow save leaves newer edits alone.
+
+- The Mac office visit stage, the iPhone visit stage, the lake, calls, Dress-Up, and look pickers share one warm cinematic light: a sunlit key, a cooler fill, a golden rim, contact shadows, and HDRI on PBR materials. Camera presets keep the figure clear of sheets and the toolbar. Feathers stay tactile under Dress-Up finishes. Mobile Office walls close the sky gap without a ceiling slab, the outdoor deck reads as warm timber, and the contact shadow fades out before the quad edge ([docs/features/living-world.md](docs/features/living-world.md), [docs/features/phone.md](docs/features/phone.md), [docs/features/avatars.md](docs/features/avatars.md)).
 - The iPhone lake and the names to call use the main bot's chosen name, including "Pip is on it" instead of a leftover "Heron".
-- While unrestricted mode is on, the Mac window and a paired iPhone both keep a red notice. The phone cannot turn the mode off; Settings says it stays on the Mac. The computer's hello to a paired phone now says whether the mode is on, and when it ends.
-- A page edit on the iPhone stays after a save that failed for a reason other than a lost connection, such as a full relay or a refusal, and Try again sends it again.
-- When Heron's core stops because the database is from a newer version, or a pre-upgrade snapshot is missing, the Mac card shows a concrete `heron restore` command with Copy when a real snapshot path is known, and Open Backups Folder either way.
 
 AI use runs on your own provider account. No credits are included.
+- A [one-time page watch](docs/features/page-watches.md) saves its result and switches off in one step. An unsuccessful manual save appears in the Inbox.
+- In [Bills](docs/features/bills.md) and [Follow-ups](docs/features/follow-ups.md), late replies keep newer draft edits. A failed save or reload leaves the last confirmed mail setting visible.
+- When two conversations use different providers at the same time, [the reply and activity log](docs/features/smart-routing.md) identify the provider that answered each one.
+- Background recording of apps, screen text and typing stays off. [Apps to leave out](docs/features/quick-heron.md#apps-to-leave-out) lets you manage exclusions and delete earlier visits.
+- When a [character](docs/features/avatars.md) needs a different part, the preview tells you what to change. You can retry a failed description.
+- [Office](docs/features/living-world.md) opens the matching chat, question, job or briefing. A new chat on iPhone keeps unsent drafts with their recipients.
+- The name you choose follows your bot through setup, Today, Focus, team notices, spending, second opinions, signed approval cards and iPhone Pages. Renaming it leaves past messages intact. A failed memory edit on Mac keeps your draft for another try. Once you answer a suggestion, an older view cannot change that answer or save a rule for it. All 13 team templates use the same rules on Mac and iPhone. If choosing a model fails after adding a bot, you can retry without adding the bot twice.
+- AI sessions keep their source when tools have the same name. A second pass reaches older sessions, and a failed import leaves no half-saved memory. Memory Studio checks the reviewed words again before applying a choice.
+- Travel, Dress-Up and feeding keep changes from the other device. A new treat plays once in the same room. The apps tell you when a change could not be saved.
+- The Mac and paired iPhone check for changes to unrestricted mode. The phone shows when the mode is due to end and can retry a failed status check.
+- The Mac can start a text check in Evolution. Both apps show what ran. A missing verification stays with the reply in chat history. Retrying a habit decision keeps a single disabled job.
 
-- The Mac Office and the iPhone visit stage follow local time of day and weather: dawn, morning, golden hour, dusk and night change the loft lights and sky, rain falls instead of dust, and a missing weather reading keeps the golden-hour fallback. Office props open New Chat, Focus, Inbox, Schedules or the morning briefing. A shared focus timer runs on both apps, the beak follows voice amplitude, and Voice Morning Briefing speaks the day. Mac Quick Ask has a Settings switch, Siri and Shortcuts can ask, focus, brief or check the inbox, and a Home Screen widget plus Lock Screen card can show the focus clock ([docs/features/living-world.md](docs/features/living-world.md)).
-- The Mac office and the iPhone visit stage share the same DreamWorks companion. Travel, Dress-Up finish, and feeding write through the daemon and show up live on the other app. The Mac office page has Take it somewhere, Dress it up, and Feed treat.
-- The iPhone visit stage can feed Heron a Golden Fish, Espresso Bean, Berry Tart, or Warm Croissant. Feeding keeps `lastFedAt`, `favoriteTreat`, and `fedCount`, plays a peck and hop with sparkles unless Reduce Motion is on, and Travel, Dress-Up finish, and feeding sync with a paired computer while the phone still works offline. Non-Heron bodies and every hat, glasses, and wear have their own DreamWorks meshes. The 33 ms call-amplitude poll runs only during a live call. Visit feathers pick up a warm golden rim and soft subsurface warmth ([docs/features/phone.md](docs/features/phone.md)).
+### Getting started
 
-- Smart auto-routing. When a cheaper or stronger model is set, Heron picks one from the request, whether the conversation holds outside content, the token allowance and whether tools are likely. Outside content cannot choose the stronger model. Auto harness choice stays on Heron's own agent unless the turn is a hard typed request on a matching signed-in account. See [docs/features/smart-routing.md](docs/features/smart-routing.md).
-- After a turn, Heron checks that work with a done check was actually checked, and that a check that used to pass has not started failing. An unverified reply is marked **Not verified**, and the failure is remembered for a later self-change. See [docs/features/self-verification.md](docs/features/self-verification.md).
-- Ask the same thing three times and Heron offers to make a job of it. Nothing is scheduled until you confirm, and confirming still leaves the job off until you turn it on. Outside content never becomes a proposal. See [docs/features/habits.md](docs/features/habits.md).
-- Idle background loops sleep longer when Heron is paused, and a standby copy still looks again within a few seconds. Adding a watch, saving a job, or unpausing wakes the loops at once. See [docs/features/idle.md](docs/features/idle.md).
-- Confirming a habit proposal saves the job off in one step, and confirming again does not make a second job. Dismissing a proposal means that request is not offered again. The browser inbox can confirm or dismiss a proposal, and Schedules shows recurring jobs that are off.
-- Self-evolution v2: persistent runs can be started and advanced over the local API, idle time clusters waiting memories into review proposals, repeated limits become skill proposals with scorecards and rollback, and the Mac and iPhone can read the Evolution and Memory timeline. Outside content is never confirmed by those passes, caller-supplied step output is never stored as a verified memory, including after a handoff, and starting, advancing, approving, rejecting, or rolling back stays at the computer ([docs/features/self-evolution.md](docs/features/self-evolution.md)).
+- On a new computer, `heron init` writes the AI provider it found. Heron asks for a key only when the model you chose needs one.
+- The Windows installer starts the new version once before it replaces the old one. A download that is not complete leaves your Heron as it was.
+- Server setup says that Heron runs only when it answers at its link. The link also works with an IPv6 address.
+- Setup for your own meeting server keeps the port you chose and never replaces a folder it did not make.
+- Installing an AI app from Heron works on Windows again.
+- A working folder is checked before it is saved. The Mac shows why a folder was refused and keeps the one you picked.
+- A version that Heron built itself is no longer taken back because you opened Heron twice, or because its port was in use. When one is taken back, Heron uses the newest copy of your data from before it.
+- Name your main bot during Mac setup or keep Heron. Upgrading keeps the name you already chose.
+- The [Mac setup guide](docs/getting-started-mac.md#3-follow-heron-to-your-first-job) covers risks, connecting an AI, and a first job. Plan your week, review a folder, draft text, or ask your own question. Heron asks before saving. Optional steps stay on **Today**.
+- The Mac guide opens when the core is ready. The sidebar groups **Activity**, **Agents**, **Runs** and **Evolution** under your bot’s name. Reopen **Find Your Way Around** from **Help**. Keyboard shortcuts stay the same.
+- Browser home shows your day, pending questions and **Prep my day**. Approval cards separate one-time answers from standing permissions. Settings recognizes demo and command-line setups. Usage charts appear once you have data.
+- When started from your home folder or above it, the Mac app and service default to a Heron folder in your home directory. Settings and `-C` override it. Starting the service in a project keeps that folder.
+- After two failed starts or two exits within a minute, the Mac app stops retrying. Review the details and choose **Restart Heron's core** to try again.
 
-- [Agent debugger](docs/features/agent-debugger.md) on Mac and paired iPhone. Compare routing, tools, latency and verification side by side. Replay saved steps and eval scores without repeating actions. Check a judge against human labels and export the report or save a trace as OpenTelemetry JSON. Automatic trace export is off by default.
-- The iPhone can take Heron off the lake: seven Mobile Office rooms from the Mac office, and dry outdoor floors, drawn with RealityKit. Dress-Up keeps a look and a PBR finish. Places without water no longer stand on a circular pool. Stay here and Keep close the panel, and an outdoor floor stays after Travel is closed. The visit stage now loads a warm DreamWorks heron and sunlit USDZ furniture, a CC0 daylight HDRI, and a warm Metal bloom/ACES grade. Visit USDZ files declare meter units, so the heron, desk, mug, and paper airplane draw at full size, and a native heron stands in if a file cannot load. The heron keeps its own cream, slate, teal, and gold materials, the face parts sit in front of a smooth head, the camera pulls back so the desk and props stay in frame, and name pills sit in a row under the top bar. Bookshelves stay on the back wall, the desk lamp sits on the desk, and outdoor floors no longer show the office desk. The visit heron keeps its USDZ feather, knit, and leather textures, status pills wrap below the toolbar, the Travel sheet shows the Mobile Office labels, City Loft and Stone terrace use the warm walnut and flagstone set, and the beak follows call amplitude. Dress-Up finishes change the figure’s roughness, metal, and clearcoat, the office desk sits lower and farther forward so Heron stands behind it with the beak clear of the MacBook, and mug steam is a few faint wisps on the rim ([docs/features/phone.md](docs/features/phone.md)).
+### Bots and teams
 
-- The lake on the iPhone: the page Heron brings up from a dive no longer shows inside its sweater. It stays hidden until Heron stands upright again, then pops out in front of its chest. Characters are livelier: the celebration spin winds up and settles with a small bounce, the dive crouches first and bobs as it comes up, and blinks, glances, head tilts and breathing are easier to see. Tapping someone makes them hop, a long press tickles them into a cheer, and dragging a finger across the lake makes them look and lean toward it. Reduce Motion keeps everything still, as before.
-- The first-run setup guide asks what to call your main bot, on the "Say hello" step beside your own name. It starts as "Heron", a few names can be picked with one click, and Continue keeps it as it is. The name is the same one as in Settings › Heron, so it shows across the Mac app and on a paired iPhone. The app itself stays Heron. Someone who already finished setup is not asked and keeps the name they have ([docs/getting-started-mac.md](docs/getting-started-mac.md)).
-- Fixed: "Run now" on a paired iPhone for a page watch now checks the page first, as it does at the computer. The watch's job runs only when the page calls for it ([docs/features/phone.md](docs/features/phone.md), [docs/features/page-watches.md](docs/features/page-watches.md)).
-- Ready-made jobs, and jobs and bots you can share. The new **Jobs** page (Mac app and browser) has nine jobs to start as they are, next to the tasks you showed Heron. **Share** saves a job or a bot as a file, without its account, permissions or memories; you see and change everything in it first, and Heron takes out what looks personal. A file from someone else shows every step before you add it, allows nothing, and is marked wherever it is used: Heron asks there before every change, command and message, and before it first looks in your memories, mail or other folders. See [docs/features/share.md](docs/features/share.md).
-- A command with a bare pattern such as `*.txt` asks first when the folder holds a file whose name begins with `-`. Patterns with a folder in front, such as `src/*.txt`, are unchanged.
-- A search whose option value is a bare pattern, such as `rg -e *` or `grep --regexp *`, asks first in the same case. Quoted values such as `rg -e '*.rs'` are unchanged.
-- Ask your files. Pick folders, and Heron answers from the PDF, Word, slide, spreadsheet and text files in them. Each thing it takes from a file has a number that opens the passage, with the file and page. The index stays on your computer, files that look like they hold passwords or keys are left out and listed, and the passages used in an answer go to your AI model (docs/features/ask-my-files.md).
-- Your jobs, quiet hours and rules on the iPhone. One list shows what is being worked on, what waits for you and what comes next; pause a repeating job or run it now with Face ID. Drag the ends of a bar to set your quiet hours. Add an "ask me first" rule, such as before any connected app sends something, and Heron can offer one after you refuse something. A phone only makes rules stricter: taking one away stays at the computer ([docs/features/phone.md](docs/features/phone.md)).
-- Fixed: a Markdown file with a very long heading no longer grows without bound while Heron reads it. Headings are shortened, and they count toward the text kept from one file ([docs/features/ask-my-files.md](docs/features/ask-my-files.md)).
-- "Always ask" rules no longer depend on capital letters, so a rule for "invoice" also asks about "Invoice".
-- The lake on the Mac app's Today page and the browser's home page follows your day. It has seasons, weather from how full the day is (always gentle, with a switch for "always cheerful"), and visitors with a reason you can read, such as a duckling for each meeting left. **Focus with Heron**: it fishes quietly while you work, and days in a row make the lake grow ([docs/features/lake.md](docs/features/lake.md)).
-- Agents get a title and a level from the work they do most, and free agents chat now and then in the office. Levels are for fun and never change what an agent may do; the chat is written in the app and calls no model ([docs/features/office.md](docs/features/office.md)).
-- Show Heron a task once, and it learns to repeat it. On the Mac app's new **Show Heron** page, press Start, do the task yourself, and press Stop. You check what Heron saw before anything goes to your AI model, change the steps it writes, and watch one practice run before you save. It records clicks, typing and the names of what you use, with no video, pictures or sound, and never what you type in password fields or a terminal. The recording is encrypted and deleted when you save, discard, or after 24 hours. A saved task gives no permission: a repeat asks before each command, send or other step that is hard to undo, in every mode but unrestricted mode. A step that needs another Mac app is left to you for now. See [docs/features/show-once.md](docs/features/show-once.md).
-- Bills: a new page in the Mac app and the browser app lists your subscriptions and regular bills. If you turn it on, Heron looks in your mail for what renews, what got dearer and what is due, tells you in time and drafts the cancellation for you to send. It never pays, cancels or sends anything itself ([docs/features/bills.md](docs/features/bills.md)).
-- Follow-ups: a new page in the Mac app and the browser app shows who owes you an answer and what you promised. After a call, Heron lists who promised what, with the words they said. If you turn it on, it also looks through mail you sent (Google, Microsoft or a mailbox) and mail from people you wrote to, and closes a row when they answer. It drafts a nudge for you to send and can start on your own promises when you press the button. It never sends anything itself ([docs/features/follow-ups.md](docs/features/follow-ups.md)).
-- Heron can watch a web page and act when it changes, says something, or its price drops. Say it in a message, or use "Watch a page…" under Schedules. A check never uses the AI model. Heron tells you, or does the job you wrote in advance, and any step of that job that changes or sends something waits for your approval ([docs/features/page-watches.md](docs/features/page-watches.md)).
-- Quick Heron in the Mac app: press ⌃⌥H in any app and a small panel opens with the text you selected. Explain, improve, shorten, translate or answer it, make a task of it, or ask your own question, and put a new version in place of the old. Heron sees only the selection, and nothing is sent until you ask. See [docs/features/quick-heron.md](docs/features/quick-heron.md).
-- Heron can call you. Turn on a morning call and Heron rings at the time you chose with your meetings, tasks and mail of the day; turn on the urgent calls and it rings when something has waited ten minutes for your answer, or when an urgent email comes from someone you know. It rings in the Mac app and on your paired iPhone, says why, and starts talking when you pick up. You can put it off for ten minutes. It never rings in quiet hours, during a meeting in your calendar, or while another app uses the microphone or the camera, and all of it is off until you turn it on in Settings › Voice ([docs/features/heron-calls-you.md](docs/features/heron-calls-you.md)).
-- **Unrestricted mode**, in Settings › Permissions of the Mac app: in conversations you type on your computer Heron acts without asking, except before paying or signing in with a saved login, and its commands run without the sandbox. You read what changes and confirm with Touch ID or your password, a red line shows while it is on, and one press turns it off. Your phone, chat apps, jobs and bots with their own limits keep the usual rules. New choices beside it: other folders Heron may work in, and letting Heron ask to run a single command outside the sandbox. The most permissive mode is now called "Don't ask" everywhere, and says when it still asks. See [docs/features/unrestricted.md](docs/features/unrestricted.md).
-- Claude Code or Codex can lead the work of a bot or a conversation in place of Heron's own agent, on an account you are signed in to with it. They get Heron's tools and nothing else, so permissions, approvals, the sandbox, Undo and spending limits stay the same. You can also name a command, such as `npm test`, that has to pass before work counts as done: Heron runs it, sends a failure back, and says at the end whether it passed, failed or was not run. Both are on the Agents page and under Work in a conversation ([docs/features/harnesses.md](docs/features/harnesses.md)).
-- Fixed: asked to count the files in Downloads, Heron blamed macOS for its own rule and sent you to System Settings. It now asks you for the folder, with Face ID on the iPhone, and goes on after your yes. When the Mac itself asks about a folder, Heron tells you on the iPhone that the Mac is waiting for an answer ([docs/features/self-knowledge.md](docs/features/self-knowledge.md)).
-- When Heron can't do something, it says what is missing and what would add it: a setting that is off, a plugin, an app it can connect to, or a skill it can write. It remembers what it couldn't do, and says so when that may work now. With a copy of Heron's code set on this computer, it can offer a change to itself: a card you approve, done in a separate copy that you review ([docs/features/self-knowledge.md](docs/features/self-knowledge.md)).
-- Heron keeps out of the way of your other apps. Hands-free listening no longer lowers the sound of a video or music, and no longer switches a Bluetooth headset to call quality. The camera closes while another app uses it or you are on a call, and comes back by itself. While something plays, what Heron would say unasked is shown as a notification. Talk can still lower other sound slightly while it is open.
-- See and undo what Heron changed. The Activity page's Changes list shows everything Heron changed in the last 30 days, by day and by job. Files, tasks, reminders, memories it added or reworded, skills, its character and meeting notes have an Undo button, which first shows what would happen. A change you have edited since is left alone. What can't be undone, such as a sent email or a command, says why. Also `heron changes` in Terminal (docs/features/undo.md).
-- Fixed: ⌘V in the Mac app's message box did nothing for a screenshot, a copied photo or files copied in Finder. They are now added to the message.
-- AI sessions also reads OpenCode, Kilo Code, Cline, Cursor, Grok Build, Muse Code, Copilot Chat, Claude Desktop, T3 Code, Qodo, Axiom, Gemini CLI, Aider, Windsurf, Continue and Zed: Heron sees how each session ended and can go on with it, like those of Codex and Claude Code ([docs/designs/session-inheritance.md](docs/designs/session-inheritance.md)).
-- Develop a project, Heron included, inside Heron. A copy of a project can start from any branch ("Start from", or `heron run --copy --from <branch>`), its conversation follows the project's `AGENTS.md` or `CLAUDE.md`, and the Mac app has the switches for looking after its pull request.
-- Split a job up from one conversation. Heron proposes the pieces, you approve them, and each works in its own conversation and copy of the project. The first conversation hears how they ended and tells you where the whole job stands ([docs/features/project-copies.md](docs/features/project-copies.md)).
-- AI sessions can also continue a session that finished, and can do so in its own copy of the project, from the session's branch. A long session keeps the summary its tool wrote. The page shows how to bring a Claude Code session over from the cloud.
-- Fixed: a team chat that is used for a long time can go on planning. Only open tasks count toward the limit of 40, and the oldest finished ones leave the list. Accepting a skill imported from Hermes no longer replaces a skill of yours with the same name; Heron says so and keeps yours. On a Mac, the helper that keeps the computer awake during a scheduled job now ends when Heron does.
-- Heron knows itself and can change its own settings. Ask which model answers, what is connected, what is switched off or what its settings are, in the Mac app, on your iPhone or in a call. Ask for something to be different ("be quiet from ten to seven", "use the bigger model") and it is saved. Heron asks you first, in every mode, when a change gives it more room, costs more or listens more; on the iPhone that takes Face ID. Keys, sign-ins and who may reach Heron stay in Settings, and nothing Heron reads from outside can change a setting ([docs/features/self-knowledge.md](docs/features/self-knowledge.md)).
-- **Keep working while I'm away**, a switch in Settings › General of the Mac app. While it is on, the Mac stays awake when plugged in, Heron stays in the menu bar and opens again after a restart, and a bot team that a restart or sleep cut off goes on by itself (never one you stopped). Teams on a subscription login wait for you after a restart unless you allow that in Settings. See [docs/features/keep-working.md](docs/features/keep-working.md).
-- Heron can run on a Linux server of your own and keep working while your computer is off. `packaging/server/setup.sh` installs it as a service that starts again by itself. It opens no port to the internet (you reach it through ssh), keeps saved keys in an encrypted vault, and does not start without a sandbox for its commands. New: `heron serve --server` and `heron link`. See [docs/features/cloud-bots.md](docs/features/cloud-bots.md).
-- Your iPhone reaches your computer from anywhere, with nothing to set up. When it can't find the computer directly, it comes in through Heron's relay (`packaging/relay`, a small Cloudflare Worker), which also hands notifications to Apple. The connection it carries is encrypted from the phone to your computer, and the relay keeps nothing. `phone_relay = ""` under `[server]` turns it off. The relay is free and carries only so much a day, for each computer and in total; when that is used up, the phone and the Mac say so and when it works again.
-- Messages you sent on Telegram while Heron was away stay held for `/catchup` when Heron restarts, and Heron says so when it could not keep them all.
-- `heron channel` no longer offers iMessage and WhatsApp, which it could pair but never read or answer, and it lists Teams.
-- Fixed: opening a bot connection now gives up after 20 seconds if the other side never finishes, including the first connect and the secure handshake. A silent peer used to be able to hold the connection with no end.
-- On Linux with bubblewrap, a command sees and can stop only the programs it started itself.
-- When an AI account can't answer, the next one you connected does, and you get the answer in place of an error. It covers a key that expired or was refused, credit that ran out, a usage limit, a provider that is down or slow, and a model that no longer exists, for Heron and for every bot, in chats, calls, scheduled jobs and Telegram. It goes back to your own choice once that works again. Heron uses only accounts you connected, never a key it found by itself, keeps to your spending limits, and does not send what a model on your computer or home network was answering to a company. Which account answered, and why, is in the activity log, and Settings shows what is wrong. If none works, one sentence says what to fix. Another account may cost money by use; `switch_accounts = false` under `[llm]`, or the switch in Settings under Model, turns this off ([docs/features/agent-teams.md](docs/features/agent-teams.md)).
-- Fixed: a reply queued for Telegram or another chat app is kept for a day while its server cannot be reached at all. Before, it was given up after about 13 minutes. Other failures are still tried ten times. A mail server that refuses the app password is asked once, and Heron tells you in the inbox.
-- Fixed: after a long time away the email bot reads its mailbox in parts and goes on where it stopped; with a very long backlog it reads the newest 300 messages and says so in the inbox. The Discord bot waits longer each time its connection closes early. A connected tool that used up the built-in number of calls can be called again an hour later, without restarting Heron; a limit you set yourself with `max_calls` stays a stop until Heron restarts.
-- Corrected two sentences in the browser page about connected email, calendar and documents: Heron looks things up there when a request needs it, and what it finds goes to your AI model. “Learn from it” is the extra step that sends excerpts to remember lasting facts.
-- Choose the voice of Heron and of each agent on your iPhone. More voices are one tap away on the phone and in the Mac's Settings: each shows its size and languages first, nothing large downloads by itself, and all of it can be removed again.
-- Clone a voice, yours or somebody else's. The person reads three short texts aloud, and the first is their yes. The recording stays on your computer, the copy is always marked as cloned and used only inside Heron, and you can delete it. A copy sounds related to the person, not the same. A larger download, Qwen3-TTS, brings every copy much closer and speaks ten languages; it needs a Mac with plenty of memory and says so first. Your iPhone's own Personal Voices can speak on calls too ([how it works](docs/features/voice-calls.md#clone-a-voice)).
-- Voice cloning now transcribes each reading directly from the recording on your computer using Parakeet 110M; on iPhone, the voice-clone recorder stops automatically and ringing or voice screens no longer interrupt an active call's audio.
-- Heron on your iPhone's Lock Screen and in the Dynamic Island while agents work: how many, for how long, and in gold when something needs you. It names nobody unless you allow it. A call goes on when the phone locks, with a card that hangs up ([docs/features/phone.md](docs/features/phone.md)).
-- Fixed: when undoing a run stops at a file you changed since, the message now says how many other files were already put back, instead of "Nothing was restored". Undoing a change made by an older Heron, which kept no note of what it wrote, now asks first and keeps a copy of the file as it is. A git fetch or push that never finishes is stopped after ten minutes instead of holding up every pull request Heron looks after.
-- Heron on Apple Watch: the lake, your team and what needs you, on the watch face too. Tap the microphone to talk to Heron or any agent and hear the answer in its voice. The iPhone turns the sound into words, and only the words go to your computer ([docs/features/phone.md](docs/features/phone.md)).
-- While you were away. Come back after half an hour and the Mac app shows what your agents did: Heron flies in, each agent shows its work, and the list beside them says how it ended, what the records count and what the agent said, failures too. What waits for you follows, one whole approval at a time. Settings › General turns off opening by itself.
-- Your year with Heron: a picture to share with the jobs finished, the hours your agents worked and your agents. Job titles, files and people are never on it. Hours saved appear only if you say how long those jobs used to take you. See [docs/features/while-away.md](docs/features/while-away.md).
-- The Mac app's first run is a guide to a first finished job, with Heron on its lake beside each step. Say your name, read the risks, connect an AI (the app you are signed in to, or an API key typed right there), and pick a job: plan your week, make sense of a folder, write a first draft, or your own words. Heron asks before it saves the result, and the file it saved is your first catch. Email and calendar, the iPhone, Heron's look and a second bot come after that; what you leave waits on Today. Today now has a box to ask Heron anything, with Talk beside it, and "Find Your Way Around" shows once, and from the Help menu, where to type, how to talk and what each page is for. Fixed: "How to install" in the old setup did nothing ([docs/getting-started-mac.md](docs/getting-started-mac.md)).
-- Heron can sign in to websites with your passwords. On the new Passwords page in the Mac app, drop an export from your browser or password manager, or add a login by hand. Heron shows what it found before saving, and offers to delete the export, which holds your passwords as plain text. Logins are encrypted with a key in the macOS Keychain. Heron asks before each sign-in, uses a login only on its own site and only to sign in, and never gives a password to the AI model. See [docs/features/passwords.md](docs/features/passwords.md).
-- With no working folder chosen, the Mac app and the background service now work in `~/Heron`. Before, they used the folder they were started in, which for an app opened from Finder is the whole disk. A folder chosen in Settings or with `-C` is used as before, and `heron serve` started inside a project folder still works there.
-- Fixed: a conversation whose saved text could not be opened (for example when the Keychain did not answer) appeared empty and could then be overwritten. Heron now says it could not read the conversation and leaves it as it is, and it stores nothing unencrypted in the meantime.
-- Fixed: saving the "about you" card in Settings could drop confirmed facts the card had no room to show.
-- Fixed: reading a file refuses devices and pipes, and keeps to its size limit.
-- Fixed: when Heron cannot open its message queue (for example when the Keychain does not answer), Telegram now waits and starts again by itself, and says so once in the inbox. Before, it stayed off until Heron was restarted. Unpairing still clears the queued messages.
-- An API key stays with the service it was for. When you point Heron at another endpoint, it asks for a key for that one, also when the key comes from the environment. No key is sent over plain `http://` on the internet; your own network and this computer are fine. If you changed only the address of the same service, enter the key once more in Settings.
-- A change Heron proposes to its own code is shown whole on the card, asks in every mode, and is applied without closing the app: the new version waits in your inbox until you quit and reopen. A change that fails cleans up after itself and says why.
-- When Heron rebuilds itself from a change you accepted, it first checks that the new version starts, and puts the version before back at the next start if the new one did not finish starting. Heron keeps answering while the tests and the build run, each has a time limit, and noticing a gap never starts the tests by itself. A change is accepted only from the Heron window on your Mac.
-- Triggers and mail jobs work with Awareness off, see every connected account and don't miss items when many arrive at once. When a trigger can't work, Heron says what to connect.
-- An urgent mail is not passed over when the model fails to answer: Heron asks again later.
-- Hands-free, a short answer that repeats Heron's words ("now", "send it") is heard. Only what is said while Heron speaks counts as its echo.
-- Heron now sees the screenshots it takes in a virtual machine, and a second command waits its turn while the first one runs.
-- Signing in to a website with a saved login is steadier: it waits for the page to settle, stops when the page moves on, and leaves a page that is still asking you for ten minutes before it takes the tab back.
-- PDFs Heron writes show the full Western European character set. For letters a PDF can't show, Heron says which ones instead of leaving them out.
-- Deleting a conversation also deletes what long runs kept of it, and runs that ended a month ago are cleaned up.
-- `heron backup` and `heron restore` say that conversations in such a copy can only be read on this computer, and point to `heron backup --move`.
-- The package check also reads installs inside `bash -c` and `eval`, behind `sudo -u` and the like, and more ways of writing `npm`, `yarn` and `pip` installs.
-- Using apps on the Mac: buttons in dialogs, buttons with labels Heron can't read, and more words such as "OK" and "Continue" now ask first, in seven languages. Stop also holds in the moment before a click or a key. Heron doesn't listen to typing in terminals, code editors and remote desktops.
-- Virtual machines on the Mac: a failed start or install can be tried again, a machine that was running when Heron closed shows as stopped, and text is typed exactly or not at all.
-- You can pause and resume a single schedule in the Mac app.
-- When you confirm something Heron learned that corrects an older memory, the older one is replaced. The Mac app and the browser page show what will be replaced before you confirm.
-- Numbered lists in Word files Heron writes count for themselves instead of going on from the list before.
-- The package check no longer takes the text of a file written with `<<EOF` for commands, and no longer warns about long-known Python packages with short names.
-- A task's due date can be taken away, and a job that could not be saved whole is not left behind half made.
-- A conversation can't be deleted, or get a second reply, while a scheduled job is still working in it. A Heron that starts leaves alone the jobs another one is still running.
-- `heron bot connect` doesn't show tokens and passwords as you type them. The Settings page says so when a key is kept in Heron's own file because the Keychain refused it.
-- The Mac app no longer restarts Heron's core for ever when it can't start: after the second try it shows why, with a button to start again.
-- Finished tasks leave "Done this week" after a week.
-- The Mac app does less in the background: it waits for work for a virtual machine instead of asking five times a second.
-- Screen control checks once more after you allow a key press, in case the clipboard or the active field changed meanwhile, and stays out of more mail, chat, browser and code apps.
-- Saving a virtual machine as the image for new ones keeps the old image until the new one is complete.
-- After signing in with a saved login, pages show your username again; only the password stays hidden.
-- Heron Pro on your iPhone (first version). Pair it by scanning a code in Settings › Phone on the Mac, then talk to Heron and your agents, see who is working on what, give the computer a new job, and answer what is waiting. Each phone has a key of its own that you can remove at any time, and it reaches Heron only over HTTPS with the certificate from the code. Home is a lake: Heron and your agents stand in it as their 3D characters and do what they are really doing, finished jobs are fished out into a catch book, and hats are earned with jobs that really finished. Call Heron or an agent and talk, with captions and the voice it has on the Mac. You can allow what is waiting with Face ID, one call at a time, after seeing the whole of it; you switch this on with six numbers typed at the Mac. Before the first message the app says which AI company your words go to and asks. The app is not in the App Store yet; building it needs Xcode. It can notify you when Heron needs an answer or finishes a job, sealed so only your phone can read it. `heron phone pair` pairs a phone with a Heron on a server ([docs/features/phone.md](docs/features/phone.md)).
-- Call Heron from outside the iPhone app: with the Action button, or by saying "Hey Siri, talk to Heron" or "talk to Willow in Heron". A locked iPhone asks for you first. During a call an agent can show a card with a place, a page or a file; it stays in the conversation after you hang up, and approves nothing ([docs/features/phone.md](docs/features/phone.md)).
-- Several bots in one chat on your iPhone. Bring two to four of Heron and your agents together, say what they should do, and watch them talk on lily pads on the lake. Tap one to call it by name and it answers first. A team you start or write to from the phone always asks before it changes anything ([docs/features/phone.md](docs/features/phone.md)).
-- In a team chat you can also call a bot with its name and a comma ("Gemini, look at this"), not only with "@".
-- A Heron that answers beyond this computer is encrypted. When `[server] bind` names another address, Heron serves HTTPS with a certificate it makes itself and prints its fingerprint. **Before upgrading a Heron that something of yours reaches this way:** it no longer answers plain HTTP there, so accept that certificate, or set `allow_plain_http = true` on a network that encrypts by itself, such as Tailscale. The iPhone app does not need `bind` any more; pair it instead. The Mac app and `127.0.0.1` are unchanged.
-- Move Heron to another Mac with one encrypted file: Settings › General › Move to another Mac, or `heron backup --move` and `heron restore`. It holds your conversations, memory, agents, tasks, schedules, skills, plugins and settings, and you choose its password. Sign-ins and permissions are not in it, so Heron asks again on the other Mac ([how it works](docs/features/backup.md)).
-- The file for moving Heron to another Mac holds no keys of MCP servers. A server comes along with the names of its variables and `ENTER-AGAIN` where a key was, and Heron lists the servers whose keys you enter again ([how it works](docs/features/backup.md)).
-- Text piped into `heron run "…"` counts as outside content, like a web page: changes after it need your own yes, and Heron does not follow instructions in it. Piped without a request beside it, the text is the request, as before.
-- Fixed: calendar feeds from Outlook and Exchange name time zones in their own way, and their times could be read in your computer's zone. Heron now knows those names and the zones a feed describes itself; when it can't tell, the event says so and nothing is timed by it. A job that waits for a file such as `calendar.ics` or `email-drafts.md` watches that file, not your calendar or mail. In the browser app, a card for paying, signing in or changing something protected has its warning, and "Do it" on a suggestion says when Heron is still replying in place of using the suggestion up. A spending limit written as "1,000" is a thousand dollars, not one.
-- Fixed in the Mac app: when Heron's core did not start with the app, a new computer skipped setup. Setup now opens as soon as the core answers. Return no longer agrees to anything that needs a decision: opening a link, accepting the risk notice, installing, publishing, repeating a task, confirming all memories, or turning on a feature that reads more. And a spending limit written as "1,000" is a thousand dollars, not one.
-- Heron can keep a report when it crashes, for you to look at, copy, save, send or delete (Settings › General › Crash reports in the Mac app, or `heron crash-reports`). It is off until you turn it on. A report says which version crashed and where in Heron's code, and holds no chats, files or keys. Nothing is sent by itself; when you press Send, exactly the report you were shown goes to a small inbox of Heron's own. See [docs/features/crash-reports.md](docs/features/crash-reports.md).
-- Every conversation now has a browser tab of its own, so several can browse at the same time without getting in each other's way.
-- Backups made by Heron 0.3.1 and older restore with their conversations readable.
-- On Linux with bubblewrap, commands are held in more tightly. They no longer see saved logins of the AI tools and of `gh`, npm and PyPI, shell history, secret files in the working folder (such as `.env`, unless git already has them), or the sockets of your login session and of Docker. They cannot change a repository's git hooks or configuration. A server's folder declared for both reading and writing is now writable there.
-- The Mac app's approval card names the file and says where it is, promises undo only where there is one, and says so when an action was too long to show whole.
-- Links in the Mac app ask first and name the site they really lead to. Only web pages open.
-- Copies of a project are made and merged git's own way, with the files as they are.
-- Reading a web page or an HTML mail stays quick and safe however deeply its tags are nested. Very deep parts keep their words and lose their layout. Heron says so when it could not read a page to the end.
-- New license: Heron stays free to use, and its source code stays public to read. From this version on, selling it or publishing your own version of it needs permission. Versions up to 0.4.1 stay under Apache 2.0. Parts made by others are listed in THIRD_PARTY_NOTICES.md, which now ships with the app.
-- Little pages on the iPhone. Describe a checklist, tracker or plan and Heron makes it. Tick it off, fill it in, and keep it on the lake as a paper boat. Heron can keep it up to date, and your ticks stay ([docs/features/phone.md](docs/features/phone.md)).
-- Artifacts. Ask a bot for a document, a tracker or a page and Heron keeps it. In the Mac app it shows as a small card under the reply and on the task it was made for, opens inside Heron, can be pinned in the sidebar, edited, restored to an earlier version, and exported for Word, PDF, Excel or the web. Pages run no code and load nothing, and links ask before they open. See `docs/features/artifacts.md`.
-- Plugins and connected apps. A new Plugins page in the Mac app and the browser app connects services such as Notion, Linear and GitHub with a sign-in in the browser or a pasted key, and adds plugins: written ways of working with the apps they suit. Every agent and team can use them. Sending or changing anything still asks. An app's look-ups can run without asking once the owner switches that on for the app. Heron reads plugins made for Claude, shows all of their text before adding them, and never runs their programs (docs/features/plugins.md).
-- Call your agents. Press Call (Shift-Command-C) in the Mac app and talk: the agent answers out loud when you pause, stops when you talk over it, and your agent is on the call as its 3D character with its mouth moving to its words, and the call shrinks to a bar while you do other things. A spoken "yes" still approves nothing ([docs/features/voice-calls.md](docs/features/voice-calls.md)).
-- All 54 Kokoro voices now work in the Apple silicon app, for Heron and for each agent, and you can hear one before you save it. Before, every voice but Heart fell back to the Mac's own. A voice you chose earlier starts speaking by itself after the update, and Settings lists only voices that are on your Mac. The app comes with 13 voices; get the others in Settings › Voice with **Download** for one language or **Download all**. A voice you chose that is not on your Mac has its own Download button. Words are pronounced from a built-in dictionary instead of letter by letter.
+- A long request reaches the lead of a team whole, in any script.
+- Projects list all their entries, also after the first 100.
+- Pinned and archived chats stay in the list, however many newer ones there are. The list says there are more only when there are.
+- On the Mac, another bot name is asked for only when the name is taken.
+- The Mac shows work that waits for an approval.
+- Choose one of 13 [bot templates](docs/features/agent-teams.md) on Mac or iPhone. Pick a name, try another look on iPhone, or edit the role on Mac. Descriptions grant no permissions.
+- Give each bot a model and adjust roles before starting a [team chat](docs/features/agent-teams.md) with two to four bots. The Orchestrator can propose a teammate for your approval on the Mac.
+- On a [paired iPhone](docs/features/phone.md#several-bots-in-one-chat), tap a bot to answer first or start with `@Willow` or `Willow,`. Retrying a team message after a dropped connection delivers it once. Phone teams ask before changes.
+- In a new team chat on Mac or in the browser, select **Work in its own copy of a project**. All bots share that copy until you bring changes into your Git project.
+- Name bots in any writing system. Editing a bot keeps a missing voice selection. Only open tasks count toward the limit of 40. Hermes imports keep existing skills with matching names.
+
+### Approvals and verification
+
+- A request from a messaging channel that you approve at the Mac now runs.
+- An approval request that was withdrawn is no longer shown as answered. One that still waits comes back when you open Chat again.
+- When the risk notice changed, the Mac shows it before you can accept it.
+- On the Mac, Return and Escape refuse what a dialog asks. An app's changed tools can be accepted with the keyboard.
+- `tree` and `grep` options that Heron can't be sure about ask first.
+- Commands on Linux see fewer browser profiles.
+- A phone that may only look can't change anything on the computer.
+- Asking Heron from Shortcuts needs an unlocked Mac.
+- Heron leaves a sign-in form that would put your password in the page address.
+- In a plan, the last step is no longer dropped when a private step is added.
+- A paused job is called paused, not finished.
+- Use [Face ID](docs/features/phone.md#allowing-with-face-id) on a paired iPhone for one eligible request at a time. Bot proposals to add teammates and financial orders, transfers, or withdrawals through connected tools require Mac approval.
+- Return no longer approves a new request on Mac or in the browser. Mac cards indicate when to scroll. After a one-second delay, Escape means **Don't allow**.
+- Approval cards show arguments, edits and files used by commands. They flag shortened actions. The Mac shows which files are in your working folder. Changed files or higher risk need fresh approval.
+- A red notice stays on the Mac and paired iPhone while unrestricted mode is on. The mode expires after four hours by default. Turn it off sooner on the Mac.
+- Heron flags missing checks and checks that passed before but now fail. A [verification warning](docs/features/self-verification.md) such as **Not verified** stays with the reply when you reopen the chat.
+- Heron can [request a folder](docs/features/self-knowledge.md) such as Downloads for a single command. Approve on Mac or with Face ID on iPhone. If macOS asks separately, the phone tells you to answer on the Mac.
+- Ask about [settings and connections](docs/features/self-knowledge.md) on Mac, iPhone, or a call. Broader access, listening, or spending requires approval, with Face ID on iPhone. Outside content can’t change settings. Manage keys and sign-ins in Settings.
+- Heron asks before pressing most Mac dialog buttons, unreadable buttons, and labels such as **OK** or **Continue** in seven languages. **Stop** still works just before a click or keypress.
+- After you approve a keypress, Heron checks the active field and clipboard again. It also excludes more mail, messaging, browser, and coding apps from Mac control.
+- Browser approvals flag protected actions. **Do it** preserves suggestions while a reply is in progress. Spending limits accept thousands separators.
+- Before opening a link in a message, the Mac app shows the destination site and asks for confirmation. Only HTTP and HTTPS links can open.
+- Leave a Mac chat and pending requests move to **Inbox**. Return to reply. The Mac reports failed answers, changes to tasks, memories, schedules or settings, and unsuccessful attempts to pause work.
+- Request a [second opinion](docs/features/second-opinion.md) in **Agents** or under the latest reply. Preview calls and costs. Two to four models answer independently, then compare answers for up to two rounds. Heron summarizes disagreements.
+
+### Model accounts and spending
+
+- A paid request that never left, or that the provider turned down, no longer counts against your limits. An answer you paid for is saved, also when a setting changed meanwhile.
+- **Usage** in the browser lists the paid requests whose cost was never confirmed.
+- When your privacy setting leaves out one account, the next one answers. With no other account, the model you chose is asked.
+- Each switch to another provider is recorded with the reason the one before it failed.
+- A sign-in ends when you close the browser page. A token limit has to be a usable number.
+- [Smart routing](docs/features/smart-routing.md) considers the request, likely tool use and remaining token allowance. A pinned model or a bot’s own model takes priority. Outside content cannot select a stronger model.
+- In **Usage**, set [daily and monthly spending limits](docs/features/spending-limits.md) plus monthly limits per bot. Heron warns at 80% and stops affected calls when estimated charges reach the limit. Subscriptions and local models are exempt.
+- The local spending API tracks token use and estimated cost by bot and routine. Set daily alerts, prices and backup providers on the computer. An alert leaves hard spending limits and approval rules in force.
+- At a provider usage limit, Heron can ask first or use another connected account until the original recovers. Unattended work needs separate permission to use a subscription. Spending limits still apply.
+- Paste an API key in **Agents** on Mac or in the browser. Heron checks available models, suggests one when possible, and requests a test reply before keeping the account.
+- Heron uses Anthropic’s native Messages API and requests prompt caching for repeated instructions, tool definitions, and parts of the conversation.
+- With a compatible account, [Claude Code or Codex](docs/features/harnesses.md) can lead a bot or chat under Heron’s tool, approval, sandbox, and spending rules. Set a command that must pass before work counts as done.
+- Before a reply starts, [another connected account](docs/features/agent-teams.md#when-an-account-cant-answer) can answer if yours fails. It receives your chat and attachments and may charge within spending limits. Disable switching in **Settings › Model** or set `switch_accounts = false`.
+- [AXIOM](docs/axiom.md) is on by default. It shortens descriptions of rarely used tools, removes duplicate results, and stores long results from earlier requests. **Usage** shows estimated token savings and lets you disable it.
+
+### Continuing AI sessions
+
+- Taking over a session that can't be saved, or a `/new` that fails, leaves no empty conversation behind.
+- On the Mac, a new conversation in a project is there at once, and a draft in Chat stays when another page starts a conversation. In the browser, a draft in a new conversation stays until you send it.
+- Enable [AI sessions](docs/designs/session-inheritance.md) to continue local work in Heron. The receiving provider gets text marked as outside content. You can continue finished work in a separate project copy.
+- Heron can read sessions from Codex, Claude Code, Claude Desktop, OpenCode, Kilo Code, Cline, Muse Code, Cursor, Grok Build, GitHub Copilot Chat, T3 Code, Qodo, Axiom, Gemini CLI, Aider, Windsurf, Continue and Zed.
+- With **AI sessions** enabled, select **Unfinished AI sessions** under task suggestions to get offers to resume work. Continuing in the original tool dismisses the suggestion.
+
+### Memory and Evolution
+
+- Each of several memories you forgot can be brought back, for a full minute.
+- A line you remove from your profile card is gone, however many facts Heron knows.
+- A skill in a folder of its own can be deleted. An exported skill keeps ordinary words that only looked private.
+- Plugins of a local collection are found by their own folder.
+- An app that was opened whole keeps all its tools.
+- Review [memory and skill proposals](docs/features/self-evolution.md), timelines, revisions and scorecards on Mac or paired iPhone. Approve, reject or undo a skill revision on Mac. If memories changed during review, refresh before deciding.
+- When Heron is idle, it can flag duplicate or conflicting memories and suggest skills for repeated problems. You decide which changes to keep on Mac. Outside content stays unconfirmed.
+- Start or advance a long job on the Mac or through the local API. Each step still needs the usual permissions.
+- Use the skill card API to save a successful, trusted run as an editable skill. Review the redacted JSON and Markdown export before you share it.
+- Editing your profile in **Settings** preserves confirmed facts that didn't fit on the card, including facts confirmed after you opened it.
+- When a suggested correction replaces an older memory, the Mac and browser apps show the previous wording before you confirm the change.
+- After **Forget** on Mac, **Undo** can restore the original entry, use count, dates and history for five seconds. If the service restarted, it can save the fact again without that history.
+
+### Agent debugger
+
+- Use the [Agent debugger](docs/features/agent-debugger.md) on Mac or paired iPhone to compare routing, tools, timing and verification. Replay saved steps and scores without repeating actions. Compare human and judge labels. Export the report or OpenTelemetry JSON. Automatic trace export stays off until you set a destination.
+
+### Office, visits and Focus
+
+- Choose a room or outdoor setting in [Mobile Office](docs/features/office.md). Use **Travel**, change outfits and finishes in **Dress-Up**, or give your companion a treat. A paired iPhone and Mac share visits, outfit finishes and feeding history.
+- Local time and weather change the [office lighting](docs/features/living-world.md). Your companion’s beak moves with speech. Start a Focus timer on either device, check the iPhone widget or Lock Screen, and run actions from Shortcuts.
+- The [lake](docs/features/lake.md) in Today and the browser changes with the hour, season and workload. Ducklings show meetings left today. Focus streaks grow the lake. **Always cheerful** clears the sky. **Reduce Motion** keeps the water still.
+- Agents earn [office](docs/features/office.md) titles and levels for the work they finish most often. Levels never change permissions. Idle agents can chat using prewritten lines without calling a model.
+- In [Office](docs/features/office.md) on Mac and in the browser, visit a desk or the team table, or answer requests at the gold mat. **Change the room** offers seven styles and automatic saving. Undo works while the panel stays open.
+- The 3D [avatar](docs/features/avatars.md) reacts as Heron works. Describe a look and preview it before saving. Dress up a dog, fox, bear, rabbit, owl, dragon, or frog.
+
+### iPhone and Apple Watch
+
+- The phone asks before it continues several sessions at once.
+- Changes to a page on the phone are kept until they are saved. One that the computer refused can be let go.
+- The phone says so when something else answers at your computer's address. A page opens at the right computer.
+- Paired phones connect again as soon as their port on the computer is free. The phone no longer rings for a call that is over.
+- The focus widget says when a break ends. You can write before the slower parts of a page have loaded.
+- [Pair your iPhone](docs/features/phone.md#pair-a-phone) by scanning the code in Mac **Settings › Phone** or using `heron phone pair`. Revoke each phone separately. Heron names each new AI provider and asks before sending messages.
+- An [encrypted relay](docs/features/phone.md#away-from-home) connects your paired iPhone away from home while your Mac is awake and Heron is running. Both apps show the daily reset time. Set `phone_relay = ""` under `[server]` to disable it.
+- Setting up [Face ID](docs/features/phone.md#allowing-with-face-id) again uses a fresh six-digit code. The existing key works until your Mac accepts its replacement. Both apps need compatible versions.
+- In iPhone Settings, edit the main bot’s name and personality, adjust automatic memory and spoken Mac replies, and review estimated spending. Named bots can switch to models already connected on the Mac.
+- Share text, links, PDFs, or pictures from another iPhone app. If your Mac is offline, choose **Send it later**. You can also ask about a photo you take in Heron.
+- Review tasks from outside content before starting them on the iPhone lake. Heron distinguishes call speech from speech at the Mac. Saying yes aloud never approves an action.
+- Tap, hold, or drag a character on the iPhone lake for different reactions. After a dive, the page it brings back stays clear of its sweater.
+- [Your jobs](docs/features/phone.md) on iPhone shows active, waiting, and upcoming work. Pause jobs or run them with Face ID when required. Adjust quiet hours and add **Ask me first** rules. Remove rules on Mac.
+- The Lock Screen and Dynamic Island show how many bots are working and whether they need you. Calls continue while locked if the call's Live Activity stays visible.
+- Check team activity and pending requests on [Apple Watch](docs/features/phone.md#widgets-and-apple-watch). After one iPhone call, talk to a bot on the watch. Your nearby iPhone sends only the transcript to your computer.
+- Use Siri or the Action button on supported iPhones to [call a bot](docs/features/phone.md#calls). Locked phones require authentication. Cards for places, pages, and files stay in chat after calls and grant no approvals.
+- Create and pin a [checklist, tracker or plan](docs/features/phone.md#little-pages) as a paper boat. Recurring updates preserve checkmarks. After a save failure, including a full relay, choose **Try again** without retyping your edits.
+- In [iPhone app settings](docs/features/phone.md), **What Heron can reach** has separate switches for calendar, reminders, chosen contacts, approximate location, and jobs triggered by arrival or departure. Adding events or reminders requires approval.
+
+### Day-to-day changes
+
+- Saving settings in the browser changes the permission mode and the working folder only when you changed them there. **Don't ask** asks you first, as it does at the top of the page.
+- When a click in the browser fails, the page says so. This covers finishing setup, disconnecting the phone, tasks, and turning down a waiting request. Forgetting follow-ups found in mail asks first.
+- Long replies no longer slow the browser page down while they are written.
+- **Mark all messages as read** leaves alone the ones that came after the page was loaded.
+- The morning brief leaves out events you declined, and later updates count every calendar change. Today counts all unread notices and new mail.
+- Outlook shows your newest mail while the first reading still goes on.
+- One calendar link that does not answer no longer keeps you from adding another.
+- A follow-up says that your promise is due, not that it was for today. A bill you marked as yours stays in the list however many newer ones come.
+- A task you reopen is no longer kept as finished.
+- **Your files** finishes also when a document is locked or damaged. Search finds a folder by its name after something in it changed, and Heron says so when a folder did not open.
+- Word, PDF and slide files keep the addresses of links.
+- A Google file session goes on when one file is closed or Google is busy.
+- Messages from Slack are read as they were typed. A forwarded `/catchup` on Telegram is not taken as your command.
+- Runs that were cut off when Heron stopped are closed in the history. Replies you stopped are no longer reported as cut off.
+- When a task's Linux computer can't do something, Heron says so.
+- An artifact shows the text, number and history of the same version.
+- When a web address could not be looked up, Heron says that, not that it is private.
+- The lake says how many meetings are left when it shows fewer ducklings.
+- After three matching requests that you typed, Heron can [suggest a job](docs/features/habits.md). Schedules, forwarded messages and conversations with outside content do not count.
+- [Background checks](docs/features/idle.md) run less often while Heron is paused. Adding a watch, saving a job or resuming Heron wakes them up.
+- Choose **Confirm** in the browser Inbox to save the job once. Turn it on in **Schedules** when you want it to run. **Dismiss** stops future offers for the same request.
+
+### Calls and voice
+
+- Heron checks again right before it calls you. Quiet hours, a meeting or another call that began meanwhile hold the call back.
+- Heron's own voice saying a bot's name no longer moves the conversation to that bot.
+- A voice that could not be prepared is tried again after ten minutes. A wake word that can never match is refused.
+- Changing an agent's voice in a call keeps the new instructions you gave it. Deleting a cloned voice keeps one that is saved at the same moment.
+- In practice, a stray star or bracket no longer cuts off the rest of a reply. Feedback no longer lands in a new practice after you deleted the old one.
+- On the Mac, the meeting notice says how many minutes are left.
+- Select **Call** or press Shift-Command-C on Mac to [talk to a bot](docs/features/voice-calls.md). Its 3D character answers aloud. Talk over it to interrupt or press Escape to minimize. Spoken replies never approve actions.
+- Address a bot by name in [Talk](docs/features/talk-and-share.md) or hands-free. Talk remembers your choice until you switch or pause for ten minutes. Review team dictation before sending. Kokoro gives bots distinct voices.
+- Choose each bot’s voice, including Apple’s Personal Voice for calls on iPhone. Apple silicon Macs support 54 [Kokoro voices](docs/features/voice-calls.md), including 13 bundled voices. Check sizes and languages before downloading packs to Mac.
+- For [voice cloning](docs/features/voice-calls.md#clone-a-voice), an adult reads three prompts in person, starting with consent. Heron labels copies for in-app calls only and keeps recordings locally until deleted. Optional Qwen3-TTS supports ten languages.
+- Parakeet transcribes each reading locally. The iPhone recorder stops at its limit. Voice settings leave active calls alone.
 - Talk and calls keep working when you connect or remove headphones.
+- [Practice room](docs/features/practice.md) on Mac and paired iPhone. Rehearse an interview, pitch or hard talk with one of six 3D characters. Choose text or voice, track four goals, and return to your answers and feedback on either device. All six partners blink, look around and nod as they talk. Reduce Motion keeps the portrait still. If the Mac can’t reconnect a lost microphone, it ends the voice session and tells you why.
 - Talk and calls open the microphone once, however often you press while they start.
-- A long call keeps what was said up to the limit and says that the end is missing, instead of losing the notes. Finished calls can be deleted, in the Mac app and the browser, with everything said in them.
-- An approval stays in sight. Leaving a conversation that waits for your answer moves the question to the Inbox, coming back shows it again, and an answer that does not arrive says so and can be given again.
-- A reply you open while Heron is still writing it is complete when it ends.
-- The Mac app says when something you pressed did not happen (a task, a memory, a schedule, a setting, Pause), keeps what you typed, and shows nothing as done before it is.
-- Undo after forgetting a memory brings back the same memory, with its dates, uses and earlier wordings.
-- Agents can have names in any script, and an agent whose voice is not on this Mac can still be edited.
-- All-day events are no longer announced as the next meeting.
 - Talk says so when the Mac has no microphone connected.
-- Make the office your own. Choose "Change the room" on the Office page, in the browser or the Mac app: pick one of seven styles, paint the walls and furniture, add, drag, turn and remove pieces, or say what you want ("blue walls and a red sofa") and let your AI model change it. Every change can be undone and is saved by itself. See [docs/features/office.md](docs/features/office.md).
-- Fixed: pages with many characters no longer stutter while the pictures are made, and a call opens without waiting for one. A character with a badge from a newer version of Heron is shown without the badge instead of not at all.
-- Heron has a detailed 3D avatar, with feathers, shining eyes and a knitted scarf, that moves with what it is doing, and your agents' faces show on the Agents page and in team chats. Change how Heron or an agent looks by describing it ("a red fox with round glasses and a green cape"): you see it on the character first, and keep it or undo it. There are seven new characters (dog, fox, bear, rabbit, owl, dragon and frog), any colour, and hair, clothes, more hats and body shapes. The other avatar styles stay in the Mac app's Settings › Appearance. See [docs/features/avatars.md](docs/features/avatars.md).
-- Set how much Heron may spend. On the Usage page, and in Settings › Usage in the Mac app, limit the cost of the models you pay for by use: per day and per month in total, and per month for each bot. Heron tells you when 80% is spent, and stops with a clear message when all of it is. The amounts are estimates from the providers' published prices. Subscriptions and models on your own computer are not counted ([docs/features/spending-limits.md](docs/features/spending-limits.md)).
-- Connect a model with just an API key. Paste it on the Agents screen (web and Mac): Heron checks it, picks a good model and says when it works.
-- Get a second opinion. Two to four AIs answer the same question on their own, read each other's answers without knowing whose they are, and argue. Heron then shows what they agree on, where they still disagree and what would settle it. Ask on the Agents screen, or press "Second opinion" under Heron's newest answer (web and Mac). You see the number of calls and the likely cost before it starts, it argues for two rounds at most, and it counts towards your spending limits ([docs/features/second-opinion.md](docs/features/second-opinion.md)).
-- Approvals show the whole action: every argument of a connected tool, all of an edit, and the files a command uses. If a file changes or the action becomes riskier while a request waits, Heron does nothing and asks again with what it would do now. Each conversation has its own requests, and the runs of one job share theirs.
-- Return no longer allows an approval, on the Mac or in the browser: you choose the button yourself. On the Mac, Escape means "Don't allow", and the card ignores keys for its first second, so a message you are typing never answers it. It also says when a long action continues below.
-- Reminders, jobs and automations asked for from a phone or a chat account are allowed at your computer, or in the iPhone app with Face ID. A phone can still allow notes, tasks and files in the working folder.
-- Tasks worded by outside content are marked "from outside content". Heron counts them but does not follow them as its own notes. Editing the title or notes yourself removes the mark.
-- What a command brings from the internet, or another computer prints, counts as outside content, as a web page does. So changes and sends after it ask first.
-- Commands that only read are recognised option by option, and one that reads outside the working folder or reaches a file that looks like a secret asks, as reading that file does. Some harmless commands with unusual options now ask too.
-- Fixed: a command that starts something in the background inside a virtual machine, or runs out of time there, no longer holds up the commands after it. Very long output keeps its beginning and end.
-- The one-line installer for the Mac checks that the new Heron is signed by its developer and notarized by Apple, and replaces the old app only after that. If Heron is open it asks you to quit it first.
-- Fixed: saving Settings in the browser could change how scheduled reminders run. It now shows the saved choice, "Ask for approval" included, and changes it only when you do.
-- A second copy of the Mac app with its own data folder (`HERON_HOME`) no longer stops the Heron you use every day, and it keeps its own preferences. It can't change the login item, which always runs on `~/.heron`.
-- The Mac app is signed with an Apple Developer ID and notarized, so it opens with a normal double-click. The owner's Mac signs it, so Apple's certificate and keys are never on GitHub, and a release stops instead of publishing an unsigned Mac app. If you used an older version, macOS asks once for each key Heron saved in your Keychain: enter your Mac password and choose Always Allow ([docs/apple-signing.md](docs/apple-signing.md)).
-- Signing certificates and their keys (`.p8`, `.p12`, `.pfx` and Heron's signing folders) count as secrets, like SSH keys: Heron asks before it reads one, and commands in the sandbox can't.
-- The iPhone app can let Heron look at your calendar and reminders, add to them, look up a person you pick, know roughly where you are, and start a job when you arrive at a place or leave it. Each is off until you switch it on, and all are in the app's Settings under What Heron can reach ([docs/features/phone.md](docs/features/phone.md)).
-- Heron looks up every package before it installs one. If `npm install`, `pip install`, `cargo add` or a similar command names a package that does not exist, the command does not run, because models invent names and attackers register them. An install now asks every time, in every mode, and names the packages; a new, little-used or lookalike package is pointed out. Private registries, lockfiles and local paths are left alone. `heron slopguard <name>` checks one by hand (docs/slopguard.md).
-- Heron can work on your other computers over your own `ssh`. Add one with `heron computer add`, and Heron can run commands and change files there; nothing is installed on it. Each command asks and shows where it runs, and it ends when you stop the reply or Heron ends.
-- Heron can look after a pull request it opened (`heron copy look-after`). It works on failing checks, review comments and conflicts in the copy's own conversation, and with your leave sends the fixes (`--push`) and merges when everything passed (`--merge`). It is off until you turn it on. Changes made after reading GitHub still ask, fixes to CI files are always shown to you first, and comments from people who may not change the repository are not read. Publishing a copy again now updates its pull request.
-- Heron can check its own work on a web page. It starts the project's server, opens the page in a fresh browser, clicks and types, and sees script errors, failed requests and a picture of the page before it says it is done. The page can reach only the servers that conversation started. See [docs/features/check-own-work.md](docs/features/check-own-work.md).
-- Add something while Heron is still replying, in the Mac app, the browser and through the API: Heron reads it at its next step, or answers it right after the reply. Waiting messages show above the message box, where you can change them or take them back. Stopping a reply holds them, so nothing starts on its own afterwards. See [docs/features/waiting-messages.md](docs/features/waiting-messages.md).
-- Heron offers to finish your Codex and Claude Code sessions. With **AI sessions** turned on and "Unfinished AI sessions" ticked under "Bring me tasks", a session that hit a usage limit, failed or was interrupted becomes a card. Do it continues it with another of your model accounts, or your model in Settings when no limit was hit. The card itself uses no model, and it goes away if you pick the session up yourself.
-- Give an agent an identity: who it is, its personality and what it is good at, on the Agents screen (web and Mac). Start from a planner, builder, reviewer, researcher or writer, or use your own words. It goes with the agent into every conversation, and the other bots of a team know who is good at what. It never changes what an agent may do ([docs/features/agent-teams.md](docs/features/agent-teams.md)).
-- A bot team can work in its own copy of a project, so your files stay as they are until you bring its changes in. Tick it and pick the folder when you start a team, on the web or in the Mac app.
-- The Agents, Calls and Usage pages match the rest of the app: one heading style, the same cards, and gold only where a team waits for you. Usage hides its chart until there is something to show, and a reminder's last result no longer shows code marks.
-- The Mac app moves. Today opens on a lake whose sky follows the hour: moving the pointer over the water makes ripples, and the heron catches a fish when you finish a due task. Pages settle in as they open, buttons give when pressed, and the waiting count rolls. Reduce Motion keeps the lake still.
-- Fixed: "Done" on a due task in Today did nothing the first time if Tasks had not been opened.
-- The browser app moves in the same way. Its home page opens on the same lake: touching the water makes ripples, and the heron catches a fish when you finish a task. The sidebar's marker glides to the page you open, main buttons ring where you press them, and an approval rings twice in gold when it arrives. With the system's reduced-motion setting on, nothing moves.
-- Agents can join video calls. On the new Calls screen (web and Mac), or by asking in chat, send an agent to a Google Meet, Microsoft Teams or Zoom call. Everyone there sees that it is an AI and that it is listening. It answers when someone says its name, and leaves notes and suggested tasks. Calls go through Attendee, a meeting server on your own computer, set up with one command ([docs/features/calls.md](docs/features/calls.md)).
-- Talk to any agent by name. "Mango, are the beds watered?" goes to Mango, in Talk and hands-free, and the conversation stays with Mango until you call someone else. Each new agent gets its own voice, and replies are said sentence by sentence while they are written. In a team chat, what you say goes in the message box to check and send, and "Read replies aloud" reads each bot in its own voice.
-- Share pictures, recordings and documents with an agent or a team: the paperclip, drop or paste in the Mac app, and Attach, drop or paste in the browser. Agents on a Claude or ChatGPT subscription can now see pictures too, including "look at this". The Agents screen says what each agent can see and hear, and one that can't take something says so. What you share counts as outside content (docs/features/talk-and-share.md).
-- The office: a 3D room, on its own page in the browser and in the Mac app (drawn natively there), where your agents are characters that show what they are really doing. They work at desks, meet at the team table, and wave from a gold mat when they need your answer, which you can give there. While you talk with an agent, its character shows whether it is speaking or listening. Every agent has a look you can change (docs/features/office.md). Adds three.js 0.188.0 (MIT) to the program.
-- Several conversations can work on one git project at once, each in its own copy (a worktree on its own branch, in `~/HeronCopies`). Nothing reaches the project until you look at the changes and bring them in; if the project changed the same lines, nothing is written until you update the copy and settle them. You can also save the changes as a commit, publish the branch and open a pull request with `gh`, or throw the copy away (git keeps its work under `refs/heron/thrown-away/`). In the Mac app and the browser, tick "Work in its own copy of a project" on a new conversation; in Terminal, use `heron run --copy` and `heron copy`.
-- Heron can pick up work you started in Codex or Claude Code. Once you turn it on (`heron inherit on`), Heron reads the sessions those tools keep on this computer, shows which ones hit a usage limit, failed or were interrupted (`heron inherit`), and can continue one in a new conversation (`POST /api/inherit/continue`). It looks only in the folders named in its directive, which you can change in `~/.heron/session_sources.toml`. Text from an old session is treated as outside content, so changes and sends ask first. See docs/designs/session-inheritance.md.
-- With session inheritance on, work no longer stops at a usage limit. When a conversation's model account runs out, Heron goes on in the same conversation with another of your model accounts, says so, and goes back once the first has room. It also picks up a Codex or Claude Code session that reaches its limit. To be asked first, run `heron inherit on-limit ask`. Work Heron picks up by itself uses a subscription login only if `llm.allow_unattended_subscription` is on.
-- The Mac app has a page for this, **AI sessions**, in the sidebar. Turn it on there, see each unfinished session from Codex and Claude Code with why it stopped, and press Continue to go on with it in Heron, on an account Heron picks or one you choose.
-- AXIOM, a token saver, is built in and on by default for every model provider. Rarely used tools get one line and are described in full only when needed, repeated tool results are sent once, and long results of older requests move to the store. In scripted runs of the real agent loop it sent 14% to 34% fewer tokens. The Usage page, and Settings › Usage in the Mac app, show the estimate and have the switch (docs/axiom.md).
-- Heron can watch what you do on this Mac and offer help with it. Three switches in Settings › Connections, all off: which app and window is in front, the words in that window (read on the Mac every 30 seconds, with the picture dropped at once), and what you type, never in password fields. Heron matches the work in front of you with your recent email and open tasks, and spots the same apps used in the same order on three or more days as a routine it could automate. Notes are encrypted, kept for 14 days, left out of backups, and gone with "Forget everything watched". The words on the screen and what you type are never sent to the model provider; app names, window titles and times are. The menu bar shows a dot while Heron watches, and can pause it.
-- Heron brings you tasks to approve. Turn on "Bring me tasks" on Today (or in Settings › Connections) and Heron looks for work it can do in your email, calendar, open tasks and unfinished branches in the working folder, then offers it on Today, in the Inbox and in a notification with Do it and Not now. A bot can offer work of its own with the new `offer_work` tool. It is off until you turn it on, what it reads goes to your model provider, nothing starts until you approve it, and each change or send in an approved task still asks. "Don't suggest this again" stops one source or one kind of work. An answer that fails now keeps the offer and says why.
-- The browser app now shares the Mac app's design: the Dusk colours in light and dark, the ripple avatar whose colour and words say what Heron is doing, icons in the sidebar, and gold used only for "waiting for you". Home opens on your day (a greeting, what is waiting, your calendar, due tasks you can tick off, and Prep my day). An approval offers "Allow once" and "Don't allow" first, and the standing permissions apart from them. Reminders show what is scheduled before the form; Settings is split into sections, shows only the fields your provider uses, and keeps Save in reach; the activity log shows one line per action with the full record behind it.
-- Chat history now holds only your own chats. Scheduled runs, automations and work Heron started itself are in the activity log, in the browser and Mac apps, and each opens its whole conversation. The browser app could not open scheduled runs before. The Mac sidebar's "Show scheduled runs" is gone, and a scheduled run opened on the Mac shows its own name instead of "New conversation".
-- Fixed: the browser app said "Heron needs an AI model" in demo mode and when a signed-in CLI was the model.
-- The Mac sidebar separates everyday pages from "Heron's work" (Activity, Agents, Runs, Evolution). Shortcuts are unchanged. Buttons respond to the pointer, and "Prep my day" has the tinted card of the approved design.
-- Hidden characters can no longer slip past you. Text from web pages, email, chats and connected apps can carry characters nobody can see (zero-width spaces, invisible tag letters, reversed-text marks) that a model still reads. Heron now removes them before the model reads the text and notes how many it removed. On an approval card they are spelled out, as `⟨U+202E⟩`, so a command cannot look different from what will run, and Heron offers no "always allow" for such a command. Emoji and scripts that need joining characters, such as Persian and Hindi, are unchanged. Files in your working folder are not changed or cleaned. Adapted from the SYNK project.
-- A slow scheduled job no longer holds up everything else. Up to three due jobs run at once, so a reminder arrives on time while a long report is still being written, and the morning brief, the watchers and the health notes keep going. A job never overlaps its own last run, and a job that reads another's result waits for it. The "Stuck job" note now arrives while the job is stuck; before, the stuck job held up the check that sends it. A job that hits an error inside Heron is closed as failed and reported instead of stopping the scheduler.
-- After Heron's core restarts, the app reloads what it shows. Before, if the new core had already sent more events than the app had seen, the app carried on from its old place and silently missed the first ones.
-- Schedules has a **Dry run** button for saved automations, and there is a `heron dry-run <id>` command. It shows what each step would do, which steps would wait for your approval or be refused under that job's permissions, and where the run would end, without doing any of it. Before, the only way to find out that a nightly job would stop at step two was to let it.
-- Test runs no longer leave entries in the Mac's Keychain (or Windows Credential Manager). Every HERON home gets its own database key, and each temporary home a test or script made left one behind for good. A test run now adds nothing there, and a home in the system's temporary folder keeps its key in a file that goes when the folder does. A normal home is unchanged.
-- The Mac app shows a "Heron needs you in the browser" card with the site and what it needs (a CAPTCHA, a two-factor code, a passkey or a sign-in), next to the notification, and a "Hand back to Heron" button. Settings › Permissions gains Saved logins (add one bound to an https site and a Keychain or 1Password item, or remove one) and "Forget a site in Heron's browser".
-- A run that meets a CAPTCHA, a two-factor code, a passkey or a sign-in now waits for the owner on its own, instead of pausing all of Heron. Heron recognises these pages from their address and markup only (it never solves them and never reads images), says so in the page it returns, and `browser_handoff` takes a `reason`. While a run waits, the app gets a `browser_waiting` event and the owner a "Heron needs you in the browser" notification (`GET /api/browser/waiting`). The wait ends when the owner hands the window back or the page moves on past the challenge. Resuming approves nothing and clears no taint.
-- Handing the browser to the owner no longer drops a sign-in. A browser that already has a window is shown as it is (same process, same tab). A headless one is started visible with its cookies, session-only ones included, carried over. A new `browser_minimized` setting keeps a minimized window instead of headless, so every handoff reuses the same browser. The browser is not closed for being idle while the owner has it. The owner can clear one site's cookies and data in Heron's browser with `POST /api/browser/forget`.
-- Browser logins are site-bound. The owner keeps a list of saved logins (`<HERON_HOME>/logins.json`, managed at this computer through `/api/logins`), each tied to one `https://` site and one Keychain or 1Password item. `browser_fill_login` now takes a saved login id and the site instead of a vault label, takes its capability first, checks that the live page, its frame and its form are still on that site, and only then reads the vault. The approval shows the site and the login's label, never the secret, and a secret that a page shows again is redacted from later reads, page and link addresses included.
-- The Mac app can learn your face and voice, and Heron can take one look when you ask. Settings gains enrollment, which averages your samples into templates that stay on this Mac and can be deleted there. When you say "look at this", Heron asks before it sends one camera frame to the model, every time and in every permission mode. "Trust my verified voice" stays off and can't be turned on until the error rates on your Mac have been measured, so a recognised voice approves nothing by itself.
-- The legacy Slint desktop window (`heron-desktop`) is removed. The command-line tool, the daemon, the Mac app, and the phone package are unchanged. Windows and Linux packages ship that command-line tool.
-- The six numbers that let an iPhone allow things with Face ID are made fresh each time you set it up. Set-up needs this version of Heron on both the phone and the Mac; a phone that is already set up stays so.
-- A message to a bot team that the iPhone sends again after a lost connection is done once, and work for a virtual machine is handed out once.
+- Enable [calls from Heron](docs/features/heron-calls-you.md) in **Settings › Voice** for morning briefings, requests unanswered after ten minutes, or urgent mail from known senders. Mac and paired iPhone calls wait through quiet hours, meetings, and other apps’ microphone or camera use.
+- Hands-free listening preserves playback volume and Bluetooth audio quality. On Mac, Heron yields the camera to other apps and uses notifications for unprompted alerts during playback. Talk can still lower other audio.
+- In hands-free conversations, you can repeat a short phrase after Heron finishes speaking. The echo filter now compares your words only with recent playback.
+- [Heron Calls](docs/features/calls.md) uses your Attendee server with Docker for Google Meet and Microsoft Teams. Zoom needs a configured Zoom app. The bot joins visibly. Notes flag truncated transcripts. Deleting a call keeps tasks you added.
+
+### Chats and files
+
+- Reopening a browser conversation reconnects to a reply in progress. On Mac, the answer and sources appear when complete. After a service restart, open chats and pending approvals reload.
+- Ask about PDFs, Word files, slides, spreadsheets and text in [selected folders](docs/features/ask-my-files.md). Numbered citations open passages. Heron indexes locally, limits long headings, lists skipped credential files and sends relevant passages to your model.
+- [Attach, drop or paste](docs/features/talk-and-share.md) pictures, recordings and documents in chat. On Mac, ⌘V accepts screenshots and Finder files. Claude Code and Codex accept pictures. **Agents** shows model support. Attachments count as outside content.
+- PDFs support Western European characters. If a character won’t display, Heron suggests Word before writing the file. Each numbered list in Word starts with its own first number.
+- On Mac, in the browser, or through the API, [add a message during a reply](docs/features/waiting-messages.md) for the next step or afterward. Edit or withdraw queued messages. **Stop** holds them until you act.
+- Find automated runs in **Activity**, separate from your chats. Delete several chats on Mac or clean up inactive ones after 7, 30 or 90 days. Pinned chats, active runs and pending approvals stay.
+
+### Jobs, schedules and reminders
+
+- **Jobs** on Mac and the web includes nine ready-made jobs. Review [shared jobs and bots](docs/features/share.md) before saving. Files omit accounts, permissions, and memories. Imports ask before changes, commands, messages, and first access to private data.
+- Preview an automation recipe and choose **Dry run** before importing it. Heron saves the job switched off, with no permissions.
+- In Mac **Schedules**, choose **Dry run** for a saved automation or use `heron dry-run <id>`. Preview each step, approval, refusal, and stopping point without running tools or calling a model.
+- [Watch a public page](docs/features/page-watches.md) for changes, matching text, or price drops. Checks use no AI. Heron can notify you or start a job you chose. Changes and sends still need your approval.
+- On a [paired iPhone](docs/features/phone.md), **Run now** checks a [watched page](docs/features/page-watches.md) first. The job runs only if the page meets your condition, just as on the Mac.
+- Enable [Bills](docs/features/bills.md) on Mac or the web to find renewals, price increases, and due dates in mail. Your model reads billing excerpts. Heron drafts cancellations but never pays, cancels, or sends messages.
+- [Follow-ups](docs/features/follow-ups.md) on Mac and the web quotes commitments from calls. Optional mail checks track unanswered messages and close them on reply. Start work on a promise or draft a reminder to send yourself.
+- [Keep working while I’m away](docs/features/keep-working.md) keeps a plugged-in Mac awake until Heron quits. At login, Heron can resume interrupted teams. Stopped teams stay stopped. Unattended subscription use requires permission.
+- After 30 minutes away, the Mac recap shows finished and failed jobs, recorded actions, and each bot's report. Review pending approvals individually. Turn off automatic recaps in **Settings › General**.
+- Share [your year with Heron](docs/features/while-away.md#your-year-with-heron) as a picture of finished jobs, hours worked, and bots. It omits job titles and files. Hours saved appear only with your own estimates.
+- Email and calendar triggers check all connected accounts even with **Awareness** off. Heron explains missing connections. Triggers for changes to local files still require **Awareness**.
+- If the model fails while checking whether an email is urgent, Heron retries up to four times, waiting longer after each failure.
+- Pause schedules individually. A failed save removes the incomplete job. You can clear a task’s due date. After seven days, a completed task leaves **Done this week** and stays in your records.
+- While a scheduled job uses a conversation, you can't delete it or start a second reply. Restarting Heron leaves jobs running in another instance alone.
+- Finish a due task in **Today** without opening **Tasks** first. Browser settings preserve the permission you chose for reminders when you change another setting.
+- Turn on **Bring me tasks**. Selected email, calendar, task, and branch details go to your model for suggestions. Review offers from Heron and your bots in **Today** or **Inbox**. Edits and sends still require approval.
+- Up to three due jobs can run together. Each waits for its own previous run and any job whose results it needs. Heron reports stuck or failed jobs while other work continues.
+
+### Browser, Mac and project tools
+
+- Start [Show Heron](docs/features/show-once.md) to demonstrate a task on Mac. Review clicks and typed text before sending them to your model. Edit and try the steps before saving. The encrypted recording expires within 24 hours.
+- Press ⌃⌥H on Mac to [review selected text](docs/features/quick-heron.md), rewrite or replace it, translate it, or draft a reply. Nothing leaves until you ask. Adjust or disable Quick Ask in **Settings › General**.
+- Heron [remembers missing capabilities](docs/features/self-knowledge.md) and suggests settings, apps, or skills that could help. With local source code configured, it can propose a change for approval and review in a separate copy.
+- Review 30 days of activity in **Changes** or `heron changes`. Preview [Undo](docs/features/undo.md) for supported files, skills, tasks, reminders, new memories and meeting notes. Later edits stay intact.
+- Start a [project copy](docs/features/project-copies.md) from a branch on Mac, in the browser or with `heron run --copy --from <branch>`. Each chat gets a Git worktree. Review changes before bringing them back. Heron follows local project instructions.
+- Ask Heron to [split a project](docs/features/project-copies.md) into up to six tasks. Approve the plan before work begins. Each task gets its own chat and copy. The original chat reports results.
+- If undo stops at an edited file, Heron counts the files restored. It asks before undoing older changes it cannot verify and keeps a copy. Git fetches and pushes time out after ten minutes.
+- Heron reads whole files up to 10 MiB. It refuses devices, pipes, and sockets and checks the size again as it reads.
+- Retry a failed virtual machine setup on Mac. Commands run one at a time and check the whole string before typing. The previous machine image stays available until its replacement is complete.
+- Each conversation gets its own browser tab. Several conversations can browse at once without moving another chat to a different page or clicking its buttons.
+- Heron keeps the words in deeply nested web pages and HTML email while dropping extra formatting. It tells you when a page takes too long to read in full.
+- Open [artifacts](docs/features/artifacts.md) from Mac replies or tasks. Pin items, edit documents and trackers, or restore earlier versions. Export documents to Word or PDF, trackers as CSV for Excel, and pages as HTML.
+- Add [another computer](docs/features/other-computers.md) with `heron computer add`. Heron uses your existing SSH setup without installing software there. By default, each command asks and shows its destination. Stopping the reply ends the command.
+- Use `heron copy look-after` for [pull requests](docs/features/pull-requests.md) Heron opened. It addresses failing checks, trusted review comments, and conflicts. Opt into `--push` and `--merge` separately. Workflow edits still need review.
+- Heron can [check a project page](docs/features/check-own-work.md) in a fresh browser, click, type, and report script errors and failed requests. Access beyond servers started by the conversation requires approval for specific HTTPS hosts.
+- For sign-in, a CAPTCHA or a second factor, only that run waits. The Mac names the site, explains what it needs and keeps your session. Choose **Hand back to Heron** to resume without granting approval.
+
+### Connected apps and messaging
+
+- The catalog lists X, Buffer, Meta Ads, Gmail, Google Calendar, Slack, Calendly, Figma, CoinGecko, and Coinbase. Connect each service you want to use.
+- Connect a remote MCP server over HTTPS and limit how often each tool runs and how much it returns. On Mac, Heron starts local MCP servers only inside the required sandbox.
+- After reconnecting, Telegram holds messages older than 15 minutes for `/catchup`. The Inbox reports queue outages and recovery. Unpairing clears queued replies.
+- `heron channel` lists Slack, Discord and Microsoft Teams. It no longer offers iMessage or WhatsApp. New bot connections time out after 20 seconds.
+- Queued chat replies wait up to a day if the server is unreachable. Other temporary failures get ten attempts. A rejected email password stops delivery and triggers an Inbox notice.
+- Email resumes in batches and reports skipped mail beyond the newest 300 messages. Discord waits longer between reconnects. Default MCP limits reset hourly. A custom `max_calls` lasts until restart.
+- Calendar feeds recognize Outlook, Exchange and custom time zones. Unknown zones skip timed alerts. File triggers recognize `calendar.ics`.
+- Connect apps for bots and teams in [Plugins](docs/features/plugins.md) on Mac or in the browser. Review Claude plugin instructions before importing. Heron skips plugin programs, asks before changes, and supports opt-in read-only lookups.
+- Calendar feeds handle changes to a single occurrence in a series. Refresh warnings remain until the feed recovers. All-day events appear in briefings but don’t count as your next meeting.
+
+### Privacy and permissions
+
+- Heron checks command options, paths and expanded filenames before treating a command as read-only. Unfamiliar options, filenames starting with a dash, suspected secrets and paths outside approved folders can prompt for permission.
+- **Always ask** rules ignore capitalization. A rule that prompts you to review an action mentioning "invoice" now catches "Invoice" too.
+- [Unrestricted mode](docs/features/unrestricted.md) lets commands run outside the sandbox in chats you type on the Mac. Enabling it requires confirmation in Mac Settings. Review the risks and remaining approval checks first.
+- On Linux, bubblewrap limits access to saved credentials, shell history, sockets and Git settings. Where namespaces are available, a command sees and can stop only processes in its own sandbox.
+- The browser app explains when your model receives search results from connected email, calendars, and documents. **Learn from it** sends excerpts separately to identify facts worth remembering.
+- Add or import a login on the Mac [Passwords page](docs/features/passwords.md). Review imported entries and delete the plaintext export. Under **Settings › Permissions**, bind each login to an HTTPS site and a Keychain or 1Password item.
+- If Heron can't decrypt a conversation, it reports the problem and leaves the messages intact. It won't save unencrypted replies while the key is unavailable.
+- Saved and environment API keys stay with their original service. Enter the key again if the server address changes. Heron won't send keys over plain HTTP outside your network.
+- Heron checks the site, page, frame and form destination before retrieving a saved password. Approval shows the login and site. The username can remain visible after filling a single field. Passwords stay hidden.
+- Deleting a conversation removes associated long-running jobs and handoffs. After 30 days, Heron clears runs that finished, were cancelled, or exhausted their budget.
+- [Slopguard](docs/slopguard.md) checks public package names, including more npm, Yarn and pip commands inside shells. Private registries, lockfiles and local paths stay out of public lookups. Installs ask by default.
+- `heron bot connect` hides tokens and passwords as you type. Browser **Settings** explains when Heron keeps keys in an owner-only file because the system keychain refused them.
+- With `heron run "summarize this"`, piped text counts as outside content and changes require approval. Without a separate prompt, the piped text remains your request.
+- Enable [crash reports](docs/features/crash-reports.md) under **Settings › General** or with `heron crash-reports on`. Reports exclude chats, files, and keys. Review, copy, save, or delete them locally. Heron sends only the report you choose.
+- Heron labels tasks **from outside content** and counts them without treating their wording as your instructions. Edit the title or notes yourself to remove the label.
+- Heron treats text that commands fetch online or receive from another computer as outside content. With default permissions, later file changes and sends require approval.
+- The Mac command sandbox blocks access to signing keys. With default permissions, Heron also asks before reading protected certificate files.
+- Heron strips hidden characters from outside text while preserving emoji and script joiners. Approval cards spell out hidden characters in commands, such as `⟨U+202E⟩`, and omit **Always allow**. Local files stay unchanged.
+- Under test isolation, temporary databases keep their keys with the test data instead of leaving entries in the system password store.
+- [Agent Link](docs/features/agent-link.md) keeps face and voice templates on your Mac until you delete them or disable it. Voice recognition approves nothing. Sending a camera frame to your model requires approval every time.
+
+### Speed and battery use
+
+- The Mac waits for virtual machine requests instead of polling several times per second. Retries don’t deliver duplicates. In Linux guests, a timeout or background command no longer blocks the next request.
+- Mac pages and calls open while Heron draws character portraits in the background. If Heron encounters an unfamiliar badge, it draws the character without it.
+
+### Backups and upgrading
+
+- Heron saves a copy before upgrading a 0.4.1 database. The upgrade starts at format 11. Format 19 adds skill revisions and scorecards. Format 20 adds spending and provider switch records.
+- If the upgrade fails, Heron rolls back the database changes. Restoring a saved copy with this version opens it in the current format. A restore keeps the stricter spending limits and [Never rules from both copies](docs/features/backup.md).
+- If a newer database or missing backup stops Heron’s core on Mac, choose **Open Backups Folder**. When Heron knows the backup path, **Copy restore command** gives you the `heron restore` command.
+- To [move to another Mac](docs/features/backup.md), use **Settings › General** or `heron backup --move`. Ordinary backups need the original computer for encrypted chats. Reconnect accounts, grant permissions and [reenter secrets](docs/features/backup.md#what-is-not-in-it) after moving.
+- You can read conversations again after restoring a database backup made with Heron 0.3.1 or earlier, before Heron encrypted saved messages.
+- With a source checkout and verification configured, review proposed code changes in **Evolution** on Mac. Optional rebuilds check startup, keep the previous app and tell you when to reopen. Rebuilds start turned off.
+- If other computers connect directly to your server, switch those clients to HTTPS before upgrading and check the certificate fingerprint. Connections on the same computer stay unchanged.
+- The Mac installer asks you to quit an open copy. It checks the new app's developer signature and Apple notarization before replacing the old app.
+- A second Mac copy using its own `HERON_HOME` keeps separate preferences and leaves the regular copy running. Only the regular copy can change the login item.
+- The legacy Slint window, `heron-desktop`, is gone. You can still use the command-line tool, background service, native Mac app, and iPhone companion.
+- See the [Heron Companion License](LICENSE) for the terms that apply starting with 0.4.2, the [previous license](LICENSE-APACHE) for earlier versions and the [third-party notices](THIRD_PARTY_NOTICES.md).
 
 ## 0.4.1 — 2026-12-18
 

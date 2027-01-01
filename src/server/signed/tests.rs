@@ -5,7 +5,7 @@ use ring::rand::SystemRandom;
 use ring::signature::{EcdsaKeyPair, KeyPair, ECDSA_P256_SHA256_ASN1_SIGNING};
 
 /// The key in the phone's Secure Enclave, and what the phone does with it.
-struct Hand(EcdsaKeyPair);
+pub(in crate::server) struct Hand(EcdsaKeyPair);
 
 impl Hand {
     fn new() -> Hand {
@@ -28,6 +28,13 @@ impl Hand {
         digits(&message, &BASE64.decode(said["salt"].as_str().unwrap()).unwrap())
     }
 
+    pub(in crate::server) async fn approve_once(&self, phone: &Paired<'_>, shown: &Value, who: &str) {
+        assert_eq!(read(shown).who, who);
+        let answer = self.yes(shown);
+        assert_eq!(status(phone, answer.clone()).await, 200);
+        assert_eq!(status(phone, answer).await, 409);
+    }
+
     fn yes(&self, card: &Value) -> Value {
         json!({"nonce": read(card).nonce, "signature": self.sign(APPROVE, &bytes(card))})
     }
@@ -46,7 +53,7 @@ async fn at_the_mac(mac: &Mac, phone: &str, said: Value) -> std::result::Result<
 }
 
 /// A phone whose key the owner confirmed.
-async fn trusted(mac: &Mac) -> (Paired<'_>, Hand) {
+pub(in crate::server) async fn trusted(mac: &Mac) -> (Paired<'_>, Hand) {
     let (phone, hand) = (mac.pair().await, Hand::new());
     let digits = hand.enrol(&phone).await;
     assert_eq!(at_the_mac(mac, &phone.id, json!({"digits": digits})).await.unwrap(), json!({"approving": "on"}));

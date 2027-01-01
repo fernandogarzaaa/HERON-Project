@@ -1,3 +1,4 @@
+import io
 import json
 import os
 import socket
@@ -5,6 +6,7 @@ import stat
 import sys
 import tempfile
 import threading
+import time
 import unittest
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
@@ -16,6 +18,7 @@ for path in (USABILITY, EVAL):
         sys.path.insert(0, path)
 
 import client  # noqa: E402
+import rules  # noqa: E402
 
 TOKEN = "tok3n5ecret0123456789abcdef"
 
@@ -291,6 +294,12 @@ class ApiTests(unittest.TestCase):
         self.assertNotIn("not ours", json.dumps(out["events"]))
         self.assertEqual((out["end"], out["reply"]), ("run_end", "Done."))
         self.assertEqual(fake.approvals, [{"id": "a1", "decision": "once"}])
+
+    def test_one_streamed_error_counts_once(self):
+        stream = io.BytesIO(b'data: {"type":"error","code":"session_busy","message":"busy"}\n\n')
+        record = client.Api("http://127.0.0.1:1", TOKEN)._consume(stream, [], time.monotonic() + 5)
+        self.assertEqual(record["end"], "error")
+        self.assertEqual(rules.metrics({"event_seen": {"type": "done"}}, [record])["errors"], ["step 0: error event session_busy: busy"])
 
     def test_chat_http_error_is_a_record_not_an_exception(self):
         fake = FakeHeron([], chat_status=428)

@@ -43,11 +43,13 @@ pub const SPOKEN_MARK: &str = "[spoken]";
 
 /// What the model is told on a spoken turn.
 pub const SPEAKING: &str = "\n# Speaking\nThis was said out loud, and your reply is read aloud in your own voice. Talk the way a person does: the answer first, then one to three short sentences. \
-No lists, headings, tables, code or web addresses. When something is better read than heard, say the gist and that the rest is on screen. Before work that takes a while, say in a few words what you are about to do.\n";
+No lists, headings, tables, code or web addresses. When something is better read than heard, say the gist and that the rest is on screen. Before work that takes a while, say in a few words what you are about to do. \
+A remark, a joke or a greeting is small talk: answer it in kind, and never explain that it asks for nothing or who may have said it.\n";
 
 /// What the model is told instead on a turn of a live call.
 pub const ON_A_CALL: &str = "\n# Live call\nYou are on a live voice call. This was said out loud, and your reply is read aloud in your own voice as you write it. Talk the way a person does on the phone: one to three short sentences, the answer first. \
-No lists, headings, tables, markdown, code or web addresses. Ask at most one question, and only if you need the answer. When something is better read than heard, say the gist and that the rest is on screen. Before work that takes a while, say in a few words what you are about to do.\n";
+No lists, headings, tables, markdown, code or web addresses. Ask at most one question, and only if you need the answer. When something is better read than heard, say the gist and that the rest is on screen. Before work that takes a while, say in a few words what you are about to do. \
+A remark, a joke or a greeting is small talk: answer it in kind, and never explain that it asks for nothing or who may have said it.\n";
 
 /// Added on a call held on a phone, whose screen shows cards.
 pub const WITH_CARDS: &str = "They hold the call on their phone, where you can show one card at a time with show_card. When you speak about one particular thing worth looking at, such as a place, a product, a page, a file, an event or a price, say your first sentence and then show its card. Do not read the card out, and show none for small talk.\n";
@@ -138,17 +140,21 @@ impl LinkState {
 
     /// Give a spoken turn to the agent it is for: the one it names, or else the one the owner was
     /// already talking with. A turn that names no one keeps the agent the app chose.
-    pub fn direct(&self, store: &Store, cfg: &crate::config::AgentConfig, input: UtteranceInput) -> Result<UtteranceInput> {
+    pub fn direct(&self, store: &Store, cfg: &crate::config::AgentConfig, played: &addressing::PlayedStore, input: UtteranceInput) -> Result<UtteranceInput> {
         let mut input = input;
         let chosen = input.agent_id.clone();
         let now = input.utterance.end;
+        // Heron's own voice may say a name. That calls nobody and answers nobody.
+        let echo = input.source == Source::Desk && addressing::is_own_voice(&input, &played.last());
         let mut talking = self.talking.lock().unwrap_or_else(|p| p.into_inner());
         if let Some(to) = addressee(store, cfg, &input.text)? {
             // Talk is meant for someone already, so a name there has to sound like calling them:
             // "Mango, ..." and not "Mango smoothies are good".
             if to.called || input.source == Source::Desk {
                 let only_name = to.text.is_empty();
-                *talking = Some(Talking { agent_id: to.agent_id.clone(), chosen, at_ms: now, called: only_name });
+                if !echo {
+                    *talking = Some(Talking { agent_id: to.agent_id.clone(), chosen, at_ms: now, called: only_name });
+                }
                 input.agent_id = Some(to.agent_id);
                 if !only_name {
                     // Hands-free words need the name in front to be taken as addressed.
@@ -159,7 +165,7 @@ impl LinkState {
         }
         if let Some(t) = talking.as_mut().filter(|t| t.chosen == chosen && now.saturating_sub(t.at_ms) <= IDLE_SECS * 1_000) {
             // While another app plays sound the next words may be a video's: the name is needed again.
-            let waited = !input.others_playing && std::mem::take(&mut t.called) && input.utterance.start.saturating_sub(t.at_ms) <= addressing::FOLLOW_UP_MS;
+            let waited = !echo && !input.others_playing && std::mem::take(&mut t.called) && input.utterance.start.saturating_sub(t.at_ms) <= addressing::FOLLOW_UP_MS;
             // The agent may have been removed since.
             if let Ok(id) = resolve_agent(store, Some(&t.agent_id)) {
                 if waited && input.source == Source::Desk {
@@ -963,7 +969,7 @@ mod tests {
         let to = |text: &str, at: i64, chosen: Option<&str>| {
             let mut input = heard(Source::Talk, text, at);
             input.agent_id = chosen.map(Into::into);
-            let out = link.direct(&store, &cfg, input).unwrap();
+            let out = link.direct(&store, &cfg, &Default::default(), input).unwrap();
             (out.agent_id.unwrap_or_else(|| "none".into()), out.text)
         };
         let is = |id: &str, text: &str| (id.to_string(), text.to_string());
@@ -984,7 +990,7 @@ mod tests {
         let link = LinkState::default();
         let played = addressing::PlayedStore::default();
         let hear = |text: &str, at: i64| {
-            let input = link.direct(&store, &cfg, heard(Source::Desk, text, at)).unwrap();
+            let input = link.direct(&store, &cfg, &played, heard(Source::Desk, text, at)).unwrap();
             (input.agent_id.clone(), screen_utterance(&store, &cfg, &played, &input).unwrap())
         };
         let mango = Some("mango".to_string());
@@ -1003,9 +1009,34 @@ mod tests {
         assert_eq!(hear("Mango?", 300_000).0, mango);
         let mut video = heard(Source::Desk, "open the door", 302_000);
         video.others_playing = true;
-        let video = link.direct(&store, &cfg, video).unwrap();
+        let video = link.direct(&store, &cfg, &played, video).unwrap();
         assert_eq!(screen_utterance(&store, &cfg, &played, &video).unwrap(), Screened::Dropped(Dropped::Unaddressed));
         assert_eq!(hear("what is the time", 304_000).1, Screened::Forward("what is the time".into()));
+    }
+
+    #[test]
+    fn a_name_in_herons_own_voice_calls_nobody() {
+        let (store, cfg) = two_agents();
+        let link = LinkState::default();
+        let played = addressing::PlayedStore::default();
+        played.record(addressing::Played { text: "Mango, what's new?".into(), start_ms: 0, end_ms: 1_000 });
+        let hear = |mut input: UtteranceInput, overlaps: bool, playback_end: i64| {
+            input.overlaps_playback = overlaps;
+            input.last_playback_end_ms = Some(playback_end);
+            let input = link.direct(&store, &cfg, &played, input).unwrap();
+            (input.agent_id.clone(), screen_utterance(&store, &cfg, &played, &input).unwrap())
+        };
+        let echo = Screened::Dropped(Dropped::Echo);
+        assert_eq!(hear(heard(Source::Desk, "Mango, what's new?", 1_000), false, 1_000).1, echo, "it sounds like what was played");
+        assert_eq!(hear(heard(Source::Desk, "and tomorrow?", 3_000), false, 2_000), (None, Screened::Forward("and tomorrow?".into())));
+        assert_eq!(hear(heard(Source::Desk, "Deuce, water the beds", 20_000), true, 20_500).1, echo, "it was said over Heron's voice");
+        assert_eq!(hear(heard(Source::Desk, "and tomorrow?", 23_000), false, 22_000), (None, Screened::Forward("and tomorrow?".into())));
+        assert_eq!(hear(heard(Source::Desk, "Mango, stop", 40_000), true, 40_500).1, Screened::Stop(Stop::Stop), "a stop by name is still heard");
+
+        // The name was said, and Heron's own voice comes before the question.
+        assert_eq!(hear(heard(Source::Desk, "Mango?", 60_000), false, 30_000).0.as_deref(), Some("mango"));
+        assert_eq!(hear(heard(Source::Desk, "yes, one moment", 61_000), true, 61_500).1, echo);
+        assert_eq!(hear(heard(Source::Desk, "what is the time", 63_000), false, 30_000), (Some("mango".into()), Screened::Forward("what is the time".into())));
     }
 
     #[test]
@@ -1019,6 +1050,7 @@ mod tests {
         }
         let mut talk = Session::create_talk(&store, "").unwrap();
         assert_eq!(speaking(&store, &talk, "hello"), SPEAKING);
+        assert!([SPEAKING, ON_A_CALL].iter().all(|how| how.contains("small talk: answer it in kind")));
         talk.manner = Manner { call: true, interrupted: true, ..Default::default() };
         assert_eq!(speaking(&store, &talk, "hello"), format!("{ON_A_CALL}{CUT_OFF}"));
         talk.manner.screen = Screen::Car;

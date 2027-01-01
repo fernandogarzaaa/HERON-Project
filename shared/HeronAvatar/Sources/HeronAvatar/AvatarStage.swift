@@ -72,7 +72,8 @@ final class AvatarStage {
         key.zNear = 1
         key.zFar = 10
         lamp(key, 0xFFEBD0, 2.7, from: v3(2.4, 4.2, 3.4))
-        lamp(SCNLight(), 0xA9CCFF, 2.2, from: v3(-2.6, 3, -3.4))
+        lamp(SCNLight(), 0xD7E6F5, 1.35, from: v3(-2.8, 2.6, 2.4))
+        lamp(SCNLight(), 0xFFD089, 1.85, from: v3(-2.6, 3, -3.4))
 
         lens.fieldOfView = CGFloat(Self.angle)
         lens.projectionDirection = .vertical
@@ -102,6 +103,45 @@ final class AvatarStage {
         scene.rootNode.addChildNode(node)
     }
 
+    var isReady: Bool { body.isReady }
+    private var studio = false
+
+    func prepareStudio() -> Bool {
+        guard body.isReady else { return false }
+        studio = true
+        aim()
+        key.intensity = 720
+        key.color = OfficeColor(0xFFE6C8).platformColor
+        key.shadowRadius = 6
+        key.shadowColor = PlatformColor.black.withAlphaComponent(0.68)
+        for node in scene.rootNode.childNodes {
+            guard let lamp = node.light, lamp !== key else { continue }
+            let rim = node.simdPosition.z < 0
+            lamp.intensity = rim ? 480 : 385
+            lamp.color = OfficeColor(rim ? 0xFFDCAD : 0xDCEAFF).platformColor
+        }
+        scene.lightingEnvironment.intensity *= 0.86
+        body.node.enumerateChildNodes { node, _ in
+            guard let geometry = node.geometry else { return }
+            for surface in geometry.materials {
+                if surface.name == "glass" { surface.transparency = 0.02 }
+                guard surface.lightingModel == .physicallyBased else { continue }
+                guard let rough = surface.roughness.contents as? NSNumber else { continue }
+                let value = rough.floatValue
+                if value >= 0.24 && value < 0.4 {
+                    surface.roughness.contents = NSNumber(value: Float(0.4))
+                    surface.clearCoat.intensity = 0.35
+                }
+            }
+        }
+        return true
+    }
+
+    func studioAngle(_ radians: Float) {
+        body.node.simdEulerAngles.y = Self.turn - radians
+        body.eye = max(-0.35, min(0.35, radians))
+    }
+
     func frame(_ framing: AvatarFraming) {
         self.framing = framing
         aim()
@@ -116,7 +156,14 @@ final class AvatarStage {
     /// Puts the camera where the character, with its hat, just fits.
     private func aim() {
         guard let model = body.model else { return }
-        let f = model.framing(framing), shape = Float(size.width / size.height), lift: Float = 0.09
+        var f = model.framing(framing)
+        if studio && framing == .full {
+            f.height = max(f.height, (model.top * 1.13 + 0.06) * AvatarCharacter.tall)
+            f.height *= 1.09
+            f.middle = f.height * 0.435
+            f.width = max(f.width, (model.wide * 2 + 0.1) * 1.15 * AvatarCharacter.tall)
+        }
+        let shape = Float(size.width / size.height), lift: Float = 0.09
         let far: Float = max(f.height, f.width / shape) / 2 / tan(Self.angle * Float.pi / 360) + 0.35 * AvatarCharacter.tall
         camera.simdPosition = v3(sin(Self.turn) * cos(lift) * far, f.middle + sin(lift) * far, cos(Self.turn) * cos(lift) * far)
         camera.simdLook(at: v3(0, f.middle, 0))

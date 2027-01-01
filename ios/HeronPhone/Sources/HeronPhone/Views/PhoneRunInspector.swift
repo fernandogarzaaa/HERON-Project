@@ -6,12 +6,15 @@ import UniformTypeIdentifiers
 struct PhoneRunInspector: View {
     @Bindable var store: DebuggerStore
     let id: String
+    @State private var caseRun: DebuggerRunTrace?
+    @State private var openedRun: String?
 
     var body: some View {
         List {
-            if let run = store.selectedRun, run.id == id {
+            if openedRun == id, let run = store.selectedRun, run.id == id {
                 Section {
                     InspectorRunLabel(run: run.summary)
+                    ModelBillView(run: run)
                     LabeledContent("Verification", value: run.verification ?? "Not recorded")
                     DisclosureGroup("Identifiers") {
                         identifiers(run).font(.footnote.monospaced()).textSelection(.enabled)
@@ -22,6 +25,12 @@ struct PhoneRunInspector: View {
                         InspectorPage(title: "Compare runs") { DebuggerComparisonView(store: store) }
                     } label: {
                         Label("Compare runs", systemImage: "rectangle.split.2x1")
+                    }
+                    Button { caseRun = run } label: {
+                        Label("Regression cases", systemImage: "checklist")
+                    }
+                    .sheet(item: $caseRun) { selected in
+                        RegressionCaseSheet(store: store, runID: selected.id)
                     }
                     RunExports(store: store)
                 }
@@ -43,7 +52,9 @@ struct PhoneRunInspector: View {
         .navigationTitle("Run details")
         .navigationBarTitleDisplayMode(.inline)
         .task(id: id) {
-            if store.selectedRun?.id != id { await store.selectRun(id) }
+            guard openedRun != id || store.selectedRun?.id != id else { return }
+            await store.selectRun(id)
+            if !Task.isCancelled { openedRun = id }
         }
         .refreshable { await store.selectRun(id) }
     }

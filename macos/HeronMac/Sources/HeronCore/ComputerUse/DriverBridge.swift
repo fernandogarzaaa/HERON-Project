@@ -82,15 +82,15 @@ public protocol DriverOverlay: AnyObject, Sendable {
     func willAct(on frame: CGRect, bundleID: String) async
     /// Whether a window may be acted on; `nil` means yes. A refusal answers that code.
     func refusal(forWindow frame: CGRect, bundleID: String) -> DriverError?
-    /// The driver observed a permitted app for the first time in this permit. True when the
-    /// overlay moved its window (onto the dedicated display), so the driver reads it again.
-    func didFirstObserve(bundleID: String, windowFrame: CGRect) -> Bool
+    /// The driver opened a permitted app, or the owner asked for its window to be moved back. True
+    /// when the overlay moved the window (onto the dedicated display).
+    func place(bundleID: String, windowFrame: CGRect) -> Bool
 }
 
 public extension DriverOverlay {
     func willAct(on frame: CGRect, bundleID: String) async {}
     func refusal(forWindow frame: CGRect, bundleID: String) -> DriverError? { nil }
-    func didFirstObserve(bundleID: String, windowFrame: CGRect) -> Bool { false }
+    func place(bundleID: String, windowFrame: CGRect) -> Bool { false }
 }
 
 /// Runs each `computer_request` through the checks, in order, and stops at the first failure
@@ -208,14 +208,16 @@ public actor DriverBridge {
         return DriverAnswer(id: r.id, ok: true, observation: tree)
     }
 
+    /// Puts an app's window where Heron may act. Only opening the app and the owner's Move back do this; reading a window never does.
+    private func place(_ bundle: String) {
+        guard let frame = desktop.observe(bundleID: bundle)?.windowFrame else { return }
+        _ = overlay?.place(bundleID: bundle, windowFrame: frame)
+    }
+
     /// Reads, caps and remembers an app's window. Secure-field values are dropped here, so they
     /// never leave the driver.
     private func read(_ bundle: String) -> ElementTree? {
         guard var tree = desktop.observe(bundleID: bundle) else { return nil }
-        if observed[bundle] == nil, overlay?.didFirstObserve(bundleID: bundle, windowFrame: tree.windowFrame) == true,
-           let moved = desktop.observe(bundleID: bundle) {
-            tree = moved
-        }
         tree.elements = tree.elements.map { e in
             var e = e
             if Classifier.isSecure(e) { e.value = "" }
@@ -484,12 +486,13 @@ public actor DriverBridge {
         return nil
     }
 
-    /// D3: a driven window left Heron's display. The run pauses; on Resume the window is moved
-    /// back, and the model is told to observe again. Nothing is acted on.
+    /// D3: a driven window is not on Heron's display. The run pauses; on Move back the window is moved
+    /// there, and the model is told to observe again. Nothing is acted on.
     private func outside(_ r: DriverRequest, _ refusal: DriverError, bundle: String) async -> DriverAnswer {
         guard refusal == .windowOutsideDisplay else { return .refused(r.id, refusal) }
         guard await pause(.windowLeftDisplay) else { return stopped(r) }
         observed[bundle] = nil
+        place(bundle)
         _ = read(bundle)
         return .refused(r.id, .windowOutsideDisplay)
     }
@@ -541,6 +544,7 @@ public actor DriverBridge {
         } else {
             lastActionAt = now()
             await settle(app)
+            if !gone(r) { place(app) }
             answer = read(app).map { DriverAnswer(id: r.id, ok: true, observation: $0) } ?? .refused(r.id, .actionFailed)
         }
         return counted(r, answer)

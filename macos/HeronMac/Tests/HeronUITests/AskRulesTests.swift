@@ -124,4 +124,24 @@ final class AskRulesTests: XCTestCase {
         XCTAssertGreaterThan(image.height, 0)
         throw XCTSkip("No reference for \(name) yet: record it on the owner's Mac with HERON_RECORD_SNAPSHOTS=1.")
     }
+
+    func test_aRuleTypedDuringASaveStaysAndIsAddedOnce() async throws {
+        let client = PreviewCoreClient()
+        let store = AskRulesStore(client: client)
+        await store.load()
+        let gate = Gate()
+        client.beforeCalls { if $0 == "addAskRule shell:*a*" { await gate.wait() } }
+        store.draft = "shell:*a*"
+        let first = Task { await store.add() }
+        await gate.reached()
+        store.draft = "shell:*b*"
+        await store.add()
+        XCTAssertFalse(store.rules.contains { $0.rule == "shell:*b*" }, "one change at a time")
+        await gate.open()
+        await first.value
+        XCTAssertEqual(store.draft, "shell:*b*")
+        await store.add()
+        XCTAssertEqual(store.rules.filter { ["shell:*a*", "shell:*b*"].contains($0.rule) }.count, 2)
+        XCTAssertEqual(store.draft, "")
+    }
 }

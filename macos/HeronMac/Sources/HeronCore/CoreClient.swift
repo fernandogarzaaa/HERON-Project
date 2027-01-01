@@ -1,5 +1,6 @@
 import HeronInspector
 import Foundation
+import HeronPractice
 
 /// The app's runtime client: `URLSession` over the core's loopback API, with the `x-heron-token` header on
 /// every request (heron-v1.md §3 and §4). One instance talks to one core process (one endpoint); see
@@ -65,6 +66,18 @@ public final class CoreClient: CoreClientProtocol, Sendable {
         return data
     }
 
+    public func practice(_ request: PracticeRequest) async throws -> Data {
+        let wire = try request.wire
+        var http = try urlRequest(wire.method, wire.path, timeout: request.timeout)
+        if let body = wire.body {
+            http.httpBody = body
+            http.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        }
+        let (data, response) = try await transport(http)
+        guard (200..<300).contains(response.statusCode) else { throw Self.error(status: response.statusCode, body: data) }
+        return data
+    }
+
     public func calls(_ request: CallRequest) async throws -> Data {
         let wire = request.wire
         let body = try wire.body.map { try JSONSerialization.jsonObject(with: JSONEncoder().encode($0)) as? [String: Any] } ?? nil
@@ -98,8 +111,12 @@ public final class CoreClient: CoreClientProtocol, Sendable {
     public func shared(_ request: SharedRequest) async throws -> Data {
         let wire = request.wire
         let body = try wire.body.map { try JSONSerialization.jsonObject(with: JSONEncoder().encode($0)) as? [String: Any] } ?? nil
-        let (data, response) = try await transport(try urlRequest(wire.method, wire.path, body: body))
-        guard (200..<300).contains(response.statusCode) else { throw Self.error(status: response.statusCode, body: data) }
+        let (data, response) = try await transport(try urlRequest(wire.method, wire.path, query: request.query, body: body))
+        guard (200..<300).contains(response.statusCode) else {
+            let refusal = Self.error(status: response.statusCode, body: data)
+            if response.statusCode == 409, case .add = request { throw CoreError.nameTaken(refusal.localizedDescription) }
+            throw refusal
+        }
         return data
     }
 
@@ -107,7 +124,7 @@ public final class CoreClient: CoreClientProtocol, Sendable {
     public func show(_ request: ShowRequest) async throws -> Data {
         let wire = request.wire
         let body = try wire.body.map { try JSONSerialization.jsonObject(with: JSONEncoder().encode($0)) as? [String: Any] } ?? nil
-        let (data, response) = try await transport(try urlRequest(wire.method, wire.path, body: body, timeout: 300))
+        let (data, response) = try await transport(try urlRequest(wire.method, wire.path, query: request.query, body: body, timeout: 300))
         guard (200..<300).contains(response.statusCode) else { throw Self.error(status: response.statusCode, body: data) }
         return data
     }
@@ -162,7 +179,12 @@ public final class CoreClient: CoreClientProtocol, Sendable {
     public func office(_ request: OfficeRequest) async throws -> Data {
         let wire = request.wire
         let body = try wire.body.map { try JSONSerialization.jsonObject(with: JSONEncoder().encode($0)) as? [String: Any] } ?? nil
-        return try await send(wire.method, wire.path, body: body, timeout: request.timeout)
+        let conflict: CoreError? = switch request {
+        case .replaceLook: .lookChanged
+        case .replaceFinish: .finishChanged
+        default: nil
+        }
+        return try await send(wire.method, wire.path, body: body, conflict: conflict, timeout: request.timeout)
     }
 
     public func lake(_ request: LakeRequest) async throws -> LakeDay {
@@ -180,6 +202,11 @@ public final class CoreClient: CoreClientProtocol, Sendable {
             body = nil
         }
         return try await send(wire.method, wire.path, body: body)
+    }
+
+    public func modelTrial(_ request: ModelTrialRequest) async throws -> Data {
+        let wire = request.wire
+        return try await send(wire.method, wire.path, body: wire.body, timeout: 1800)
     }
 
     public func debugger(_ request: DebuggerRequest) async throws -> Data {
@@ -314,6 +341,11 @@ public final class CoreClient: CoreClientProtocol, Sendable {
     /// `POST /api/chat` answers with the run's events as SSE. This reads only up to its `session` event and then
     /// drops the response: the run goes on without it (heron-v1.md §3), and its events reach the app once, on `events(since:)`.
     /// The core has no title field on `/api/chat`: `title` is accepted for the protocol and not sent (DESIGN-CHOICES.md).
+    public func paidText(_ request: PaidTextRequest) async throws -> Data {
+        let wire = request.wire
+        return try await send(wire.method, wire.path, query: wire.query, body: wire.body, timeout: 640)
+    }
+
     public func sendMessage(sessionID: String?, message: String, title: String?, agent: String?, attachments: [SharedItem]) async throws -> ChatStart {
         var body: [String: Any] = ["message": message]
         if let sessionID { body["session_id"] = sessionID }
@@ -462,6 +494,14 @@ public final class CoreClient: CoreClientProtocol, Sendable {
     public func setUnrestricted(_ on: Bool) async throws { try await send("POST", "/unrestricted", body: ["on": on, "understood": on]) }
     public func setPaused(_ paused: Bool) async throws { try await send("POST", "/pause", body: ["paused": paused]) }
 
+    public func resumeBackgroundWork(expectedRevision: String, endpoint: CoreEndpoint) async throws {
+        guard self.endpoint == endpoint else { throw CoreError.failed("The core changed. Review your settings and try again.") }
+        struct Reply: Decodable { let paused: Bool }
+        let data = try await send("POST", "/pause", body: ["paused": false, "expected_revision": expectedRevision])
+        let reply = try CoreWire.decode(Reply.self, data)
+        guard !reply.paused else { throw CoreError.failed("Background work is still paused.") }
+    }
+
     public func setOrganismPaused(_ id: String, _ paused: Bool) async throws {
         let path = paused ? "/organism/runs/\(id)/pause" : "/organism/runs/\(id)/resume"
         _ = try await send("POST", path, body: [:])
@@ -472,6 +512,17 @@ public final class CoreClient: CoreClientProtocol, Sendable {
     public func today() async throws -> TodaySummary { try CoreWire.today(try await send("GET", "/today")) }
     public func inbox() async throws -> [InboxItem] { try CoreWire.inbox(try await send("GET", "/inbox")) }
     public func markInboxRead() async throws { try await send("POST", "/inbox/read", body: [:]) }
+
+    public func habits() async throws -> [HabitProposal] {
+        do { return try HabitProposal.open(try await send("GET", "/habits")) }
+        catch CoreError.notFound { return [] }
+    }
+
+    public func answerHabit(_ proposal: HabitProposal, _ answer: HabitAnswer) async throws -> Int? {
+        let data = try await send("POST", "/habits/\(segment(proposal.id))/\(answer.rawValue)", body: [:])
+        return try proposal.receipt(data, for: answer)
+    }
+
     /// The older list and the suggestion cards, which the core lists only for `catalog=1`. A core that predates
     /// cards answers both with the older list, so ids are not repeated.
     /// Each list loads on its own: one that fails does not hide the other, and only both failing throws.
@@ -495,6 +546,34 @@ public final class CoreClient: CoreClientProtocol, Sendable {
 
     // MARK: Memory, tasks, schedules, audit
 
+    public func memoryRequest(_ request: MemoryRequest) async throws -> Data {
+        switch request {
+        case .expired:
+            return try await send("GET", "/memories/expired")
+        case let .impact(id):
+            return try await send("GET", "/memories/\(id)/impact")
+        case let .change(id, revision, action):
+            var body = ["revision": revision]
+            switch action {
+            case let .validThrough(day):
+                body["action"] = "valid_through"
+                body["date"] = MemoryChange.localDay(day)
+            case .noEndDate:
+                body["action"] = "no_end_date"
+            case .forget:
+                body["action"] = "forget"
+            }
+            return try await send("POST", "/memories/\(id)/impact", body: body)
+        case let .inspect(session, position, answer):
+            var body: [String: Any] = ["action": "inspect", "answer": answer]
+            if let position { body["position"] = position }
+            return try await send("POST", "/sessions/\(segment(session))/answer-context", body: body)
+        case let .omit(session, ticket, id):
+            return try await send("POST", "/sessions/\(segment(session))/answer-context",
+                                  body: ["action": "omit", "ticket": ticket, "memory_id": id], timeout: 310)
+        }
+    }
+
     public func memories(query: String?) async throws -> [Memory] {
         let q = query?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         return try CoreWire.memories(try await send("GET", "/memories", query: q.isEmpty ? [] : [URLQueryItem(name: "q", value: q)]))
@@ -504,9 +583,21 @@ public final class CoreClient: CoreClientProtocol, Sendable {
         try identifier(try await send("POST", "/memories", body: ["content": content, "kind": kind, "source": source, "confirmed": confirmed]))
     }
 
-    public func confirmMemory(id: Int) async throws { try await send("POST", "/memories/\(id)/confirm", body: [:]) }
-    public func deleteMemory(id: Int) async throws { try await send("DELETE", "/memories/\(id)") }
-    public func restoreMemory(id: Int) async throws { try await send("POST", "/memories/\(id)/restore", body: [:]) }
+    public func confirmMemory(id: Int, content: String) async throws {
+        let result = try CoreWire.decode(SavedMemoryChange.self, try await send("POST", "/memories/\(id)/confirm", body: ["content": content]))
+        guard result.confirmed == true else { throw CoreError.failed("This memory changed. Refresh before confirming it.") }
+    }
+
+    public func deleteMemory(id: Int) async throws {
+        let result = try CoreWire.decode(SavedMemoryChange.self, try await send("DELETE", "/memories/\(id)"))
+        guard result.deleted == true else { throw CoreError.failed("This memory changed. Refresh before forgetting it.") }
+    }
+
+    public func restoreMemory(id: Int) async throws {
+        let result = try CoreWire.decode(SavedMemoryChange.self, try await send("POST", "/memories/\(id)/restore", body: [:]))
+        guard result.id == id else { throw CoreError.failed("Couldn’t verify which memory was restored. Refresh the list.") }
+    }
+
     public func reviseMemory(id: Int, content: String) async throws -> Int {
         try identifier(try await send("POST", "/memories/\(id)/revise", body: ["content": content]))
     }
@@ -535,6 +626,14 @@ public final class CoreClient: CoreClientProtocol, Sendable {
 
     public func runDiff(id: String) async throws -> [RunFileDiff] {
         try CoreWire.runDiff(try await send("GET", "/runs/\(segment(id))/diff"))
+    }
+
+    public func addSlackTask(title: String, permalink: String) async throws -> Int {
+        try identifier(try await send("POST", "/tasks/slack", body: ["title": title, "permalink": permalink]))
+    }
+
+    public func slackTaskLink(id: Int) async throws -> URL {
+        try CoreWire.slackTaskLink(try await send("POST", "/tasks/\(id)/slack", body: [:]))
     }
 
     public func addTask(title: String, due: String?) async throws -> Int {
@@ -577,8 +676,9 @@ public final class CoreClient: CoreClientProtocol, Sendable {
         try await addAgent(name: name, instructions: nil, modeCeiling: nil, identity: nil, look: nil)
     }
 
-    public func addAgent(name: String, instructions: String?, modeCeiling: PermissionMode?, identity: AgentIdentity?, look: AgentLook?) async throws -> NamedAgent {
+    public func addAgent(name: String, instructions: String?, modeCeiling: PermissionMode?, identity: AgentIdentity?, look: AgentLook?, starter: String?) async throws -> NamedAgent {
         var body: [String: Any] = ["name": name]
+        if let starter { body["starter"] = starter }
         if let instructions { body["instructions"] = instructions }
         if let modeCeiling { body["mode_ceiling"] = modeCeiling.rawValue }
         if let identity {
@@ -663,7 +763,7 @@ public final class CoreClient: CoreClientProtocol, Sendable {
     public func settings() async throws -> CoreSettings {
         async let main = send("GET", "/settings")
         async let sources = try? send("GET", "/sources")
-        async let awareness = try? send("GET", "/awareness")
+        async let awareness = try? send("GET", "/awareness", query: Self.awarenessQuery)
         async let telegram = try? send("GET", "/telegram")
         return try CoreWire.settings(try await main, sources: await sources, awareness: await awareness, telegram: await telegram)
     }
@@ -709,11 +809,33 @@ public final class CoreClient: CoreClientProtocol, Sendable {
 
     public func proactivity() async throws -> ProactivitySettings { try CoreWire.proactivity(try await send("GET", "/awareness")) }
 
-    public func setProactivity(level: String, sources: [OfferSource]) async throws -> ProactivitySettings {
-        try CoreWire.proactivity(try await send("POST", "/awareness", body: ["proactive": level, "sources": sources.map(\.rawValue)]))
+    public func setProactivity(level: String, sources: [OfferSource], expectedRevision: String? = nil) async throws -> ProactivitySettings {
+        var body: [String: Any] = ["proactive": level, "sources": sources.map(\.rawValue)]
+        body["expected_revision"] = expectedRevision
+        return try CoreWire.proactivity(try await send("POST", "/awareness", body: body))
     }
 
-    public func setAwareness(_ enabled: Bool) async throws { try await send("POST", "/awareness", body: ["enabled": enabled]) }
+    private static let awarenessQuery = [URLQueryItem(name: "evidence", value: "true")]
+
+    public func awarenessStatus() async throws -> AwarenessStatus {
+        try CoreWire.awarenessStatus(try await send("GET", "/awareness", query: Self.awarenessQuery, timeout: 10))
+    }
+
+    public func setAwareness(_ enabled: Bool, expectedRevision: String? = nil) async throws {
+        var body: [String: Any] = ["enabled": enabled]
+        body["expected_revision"] = expectedRevision
+        try await send("POST", "/awareness", query: Self.awarenessQuery, body: body)
+    }
+
+    public func setReflection(_ enabled: Bool, expectedRevision: String) async throws {
+        try await send("POST", "/awareness", query: Self.awarenessQuery,
+                       body: ["reflect": enabled, "expected_revision": expectedRevision])
+    }
+
+    public func clearAwareness() async throws {
+        try CoreWire.verifyAwarenessClear(try await send("DELETE", "/awareness"))
+    }
+
     public func browserWaiting() async throws -> BrowserWaiting? { try CoreWire.browserWaiting(try await send("GET", "/browser/waiting")) }
     public func handBrowserBack() async throws { try await send("POST", "/browser/release", body: [:]) }
     @discardableResult
@@ -767,14 +889,16 @@ public final class CoreClient: CoreClientProtocol, Sendable {
             if let port { body["port"] = port }
             if let tls { body["tls"] = tls }
         case .computer: break
-        case .localCalendar(let events):
+        case .localCalendar(let events, let revision):
+            if let revision { body["refresh_revision"] = revision }
             body["events"] = events.map { e -> [String: Any] in
                 var o: [String: Any] = ["uid": e.uid, "title": e.title, "start": e.start, "all_day": e.allDay, "location": e.location]
                 if let end = e.end { o["end"] = end }
                 if !e.reply.isEmpty { o["reply"] = e.reply }
                 return o
             }
-        case .localMail(let messages):
+        case .localMail(let messages, let revision):
+            if let revision { body["refresh_revision"] = revision }
             body["messages"] = messages.map { m -> [String: Any] in
                 ["id": m.id, "from": m.from, "subject": m.subject, "date": m.date, "account": m.account, "body": m.body]
             }
@@ -793,6 +917,10 @@ public final class CoreClient: CoreClientProtocol, Sendable {
 
     public func signInStatus(attempt: String) async throws -> SignInStatus {
         try CoreWire.signInStatus(try await send("GET", "/oauth/sign-ins/\(segment(attempt))"))
+    }
+
+    public func refreshOAuth(provider: OAuthProviderID, accountID: String) async throws {
+        try await send("POST", "/oauth/\(provider.rawValue)/accounts/\(segment(accountID))/sync", body: [:], timeout: 120)
     }
 
     public func disconnectOAuth(provider: OAuthProviderID, accountID: String) async throws -> DisconnectResult {
@@ -814,6 +942,7 @@ public final class CoreClient: CoreClientProtocol, Sendable {
         return try CoreWire.toolchain(try await send("POST", "/toolchain/trust", body: body))
     }
 
+    public func setWorkspace(_ path: String) async throws { try await send("POST", "/settings", body: ["workspace": path]) }
     public func setWorkFolders(_ folders: [String]) async throws { try await send("POST", "/settings", body: ["work_folders": folders]) }
     public func setAskOutsideSandbox(_ on: Bool) async throws { try await send("POST", "/settings", body: ["ask_outside_sandbox": on]) }
     public func setSandbox(egress: String, hosts: [String], denyPorts: [Int], maxRepeats: Int) async throws {
@@ -881,6 +1010,7 @@ public final class CoreClient: CoreClientProtocol, Sendable {
         try await send("POST", "/settings", body: ["voice_engine": voice.engine, "voice_id": voice.voiceID])
     }
 
+    public func setAutomaticMemory(_ on: Bool) async throws { try await send("POST", "/settings", body: ["auto_memory": on]) }
     public func setKeepWorking(_ on: Bool) async throws { try await send("POST", "/settings", body: ["keep_working": on]) }
 
     public func setConversationsExpireAfterDays(_ days: Int) async throws {

@@ -131,6 +131,12 @@ pub fn resting(store: &Store, fingerprint: &str, now: i64) -> bool {
     store.kv_get(&cache_key(fingerprint)).and_then(|value| waiting(&value)).is_some_and(|(_, at)| now < at)
 }
 
+pub(crate) fn pending_alert(store: &Store, fingerprint: &str, now: i64) -> bool {
+    store.kv_get(&cache_key(fingerprint)).is_none_or(|value| {
+        value == "1" || waiting(&value).is_some_and(|(_, at)| now >= at)
+    })
+}
+
 /// Whether `mail` is urgent enough to speak. Each mail is decided once: the bool is kept under
 /// `link:triage:<fp>`. While the model is held or the background budget is spent, known senders fall
 /// back to a subject that says urgent, and any other mail waits for the model. A call that fails is
@@ -304,6 +310,28 @@ mod tests {
         let row = rows.iter().find(|r| r.tool == "mail triage").expect("an audit row");
         assert_eq!((row.decision.as_str(), row.result.as_str()), ("not", "sender=known dmarc=none"));
         assert!(!format!("{row:?}").contains("Contract") && !format!("{row:?}").contains("dana@"));
+    }
+
+    #[tokio::test]
+    async fn mail_delivery_skips_retries_until_they_are_due() {
+        let store = Store::in_memory().unwrap();
+        let mut clock = crate::brief::Clock::local_now();
+        let agent = crate::config::AgentConfig { watch_urgent_mail: true, ..Default::default() };
+        let model = Fake { answer: Err("busy".into()), available: true, seen: Mutex::new(vec![]) };
+        for n in 1..=10 {
+            let id = format!("waiting{n}");
+            store.upsert_knowledge("email", &id, "Status", "Hello", clock.now - n).unwrap();
+            let fp = crate::alerts::fingerprint("email", &id);
+            assert!(!triage(&store, &model, &mail(&fp, true, false, Some(true)), None, clock.now).await);
+        }
+        store.upsert_knowledge("email", "older", "Signature", "Hi", clock.now - 60).unwrap();
+        let candidates = |at: &crate::brief::Clock| crate::brief::mail_to_triage(&store, &agent, at).into_iter().map(|m| m.reference).collect::<Vec<_>>();
+        clock.now += 59;
+        assert_eq!(candidates(&clock), ["older"]);
+        clock.now += 1;
+        let due = candidates(&clock);
+        assert_eq!(due.len(), 11, "the ones that are due hide no other");
+        assert_eq!((due[0].as_str(), due[9].as_str(), due[10].as_str()), ("waiting1", "waiting10", "older"));
     }
 
     #[tokio::test]

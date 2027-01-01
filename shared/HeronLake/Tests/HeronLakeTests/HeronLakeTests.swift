@@ -81,9 +81,10 @@ final class HeronLakeTests: XCTestCase {
         for (i, (season, weather)) in zip(seasons, ["clear", "rainbow", "rain", "snow", "fog", "clouds"]).enumerated() {
             let sky = LakeSky.allCases[i % 4], day = LakeDay(season: season, weather: weather, visitors: guests, wind: 0.4, focus: .init(until: 1, streak: 20, grown: grown))
             let painter = LakePainter(sky: sky, day: day, t: 40, horizon: 0.42)
-            let picture = ZStack {
-                Canvas { ctx, size in painter.draw(ctx, size) }
-                LakeAir(sky: sky, day: day, still: true, horizon: 0.42)
+            let life = LakeLife(sky: sky, day: day)
+            let picture = Canvas { ctx, size in
+                painter.draw(ctx, size)
+                life.drawAir(ctx, in: size, line: size.height * 0.42, scale: size.width / 390)
             }
             let renderer = ImageRenderer(content: picture.frame(width: 390, height: 700))
             renderer.scale = 2

@@ -25,6 +25,7 @@ const MAX_FILE: u64 = 2 * 1024 * 1024 * 1024;
 #[derive(Debug, Default)]
 pub struct Parsed {
     pub id: String,
+    pub transcript: Option<std::path::PathBuf>,
     pub title: String,
     pub cwd: String,
     pub branch: String,
@@ -36,6 +37,7 @@ pub struct Parsed {
     /// brought over from the cloud holds its older part only here.
     pub summary: String,
     pub turns: VecDeque<TurnText>,
+    pub partial: bool,
     pub files: Vec<String>,
     pub end: End,
 }
@@ -58,6 +60,7 @@ impl Parsed {
         }
         self.turns.push_back(turn);
         if self.turns.len() > KEEP_TURNS {
+            self.partial = true;
             self.turns.pop_front();
         }
     }
@@ -104,6 +107,11 @@ fn redact_parsed(out: &mut Parsed) {
     out.title = super::redact::text(&out.title);
     out.summary = super::redact::text(&out.summary);
     out.cwd = super::redact::text(&out.cwd);
+    out.branch = super::redact::text(&out.branch);
+    out.model = super::redact::text(&out.model);
+    if let End::Ended(Stop::Failed { detail } | Stop::Limited { detail, .. }) = &mut out.end {
+        *detail = super::redact::text(detail);
+    }
     if let Some(first) = out.first_request.as_mut() {
         first.text = super::redact::text(&first.text);
     }
@@ -113,10 +121,10 @@ fn redact_parsed(out: &mut Parsed) {
 }
 
 /// Read a Codex or Claude Code JSON Lines file.
-pub fn jsonl(path: &Path, format: Format) -> Result<Option<Parsed>> {
+pub fn jsonl(input: &mut Lines<impl BufRead>, format: Format) -> Result<Option<Parsed>> {
     match format {
-        Format::Codex => finish(codex(&mut lines(path)?)?),
-        Format::Claude => finish(Some(claude(&mut lines(path)?)?)),
+        Format::Codex => finish(codex(input)?),
+        Format::Claude => finish(Some(claude(input)?)),
         Format::Desktop | Format::OpenCode | Format::Cline | Format::Cursor | Format::Grok | Format::Muse | Format::Copilot | Format::T3 | Format::Qodo | Format::Axiom | Format::Gemini | Format::Aider | Format::Windsurf | Format::Continue | Format::Zed => {
             anyhow::bail!("not a JSON Lines reader")
         }
@@ -124,10 +132,15 @@ pub fn jsonl(path: &Path, format: Format) -> Result<Option<Parsed>> {
 }
 
 pub fn lines(path: &Path) -> Result<Lines<impl BufRead>> {
+    lines_with_limit(path, None)
+}
+
+pub fn lines_with_limit(path: &Path, limit: Option<u64>) -> Result<Lines<impl BufRead>> {
     super::guard::openable(path)?;
     let file = std::fs::File::open(path)?;
     let raw: Box<dyn Read> = if path.extension().is_some_and(|e| e == "zst") { Box::new(ruzstd::decoding::StreamingDecoder::new(BufReader::new(file))?) } else { Box::new(file) };
-    Ok(Lines { from: BufReader::with_capacity(256 * 1024, raw.take(MAX_FILE)), buf: vec![] })
+    let capacity = limit.unwrap_or(MAX_FILE).min(MAX_FILE) + 1;
+    Ok(Lines { from: BufReader::with_capacity(256 * 1024, raw.take(capacity)).take(capacity), buf: vec![], capacity, partial: false })
 }
 
 /// One JSON value, read whole. A larger file is left out. Links are not followed.
@@ -149,7 +162,7 @@ pub fn text_file(path: &Path) -> Result<String> {
 pub fn parts(content: &Value) -> String {
     match content {
         Value::String(t) => t.trim().to_string(),
-        Value::Object(_) => s(content, "text").trim().to_string(),
+        Value::Object(_) if content["thought"] != true && matches!(s(content, "type"), "" | "text" | "input_text" | "output_text") => s(content, "text").trim().to_string(),
         Value::Array(blocks) => blocks.iter().map(parts).filter(|t| !t.is_empty()).collect::<Vec<_>>().join("\n"),
         _ => String::new(),
     }
@@ -162,20 +175,31 @@ pub fn safe_id(raw: &str) -> String {
 }
 
 pub struct Lines<R> {
-    from: R,
+    from: std::io::Take<R>,
     buf: Vec<u8>,
+    capacity: u64,
+    pub partial: bool,
 }
 
 impl<R: BufRead> Lines<R> {
+    pub fn consumed(&self) -> u64 {
+        self.capacity - self.from.limit()
+    }
+
     /// The next record that parses. None at the end of the file.
     pub fn next(&mut self) -> Result<Option<Value>> {
         loop {
             self.buf.clear();
             let n = (&mut self.from).take(MAX_LINE as u64 + 1).read_until(b'\n', &mut self.buf)?;
+            if self.from.limit() == 0 {
+                self.partial = true;
+                return Ok(None);
+            }
             if n == 0 {
                 return Ok(None);
             }
             if n > MAX_LINE && !self.buf.ends_with(b"\n") {
+                self.partial = true;
                 self.skip_line()?;
                 continue;
             }
@@ -183,6 +207,7 @@ impl<R: BufRead> Lines<R> {
             if let Ok(v) = serde_json::from_slice(&self.buf) {
                 return Ok(Some(v));
             }
+            self.partial |= !self.buf.iter().all(u8::is_ascii_whitespace);
         }
     }
 
@@ -208,13 +233,51 @@ pub fn s<'a>(v: &'a Value, key: &str) -> &'a str {
     v.get(key).and_then(Value::as_str).unwrap_or("")
 }
 
+pub fn speaker(role: &str) -> Option<bool> {
+    match role {
+        "user" | "human" | "owner" => Some(true),
+        "assistant" | "agent" | "model" | "ai" => Some(false),
+        _ => None,
+    }
+}
+
+pub(super) const ACTIVITY_FIELDS: &[&str] = &[
+    "lastUpdatedAt", "last_updated_at", "lastUpdatedAtMs", "last_updated_at_ms",
+    "updatedAt", "updated_at", "updatedAtMs", "updated_at_ms",
+    "lastMessageAt", "last_message_at", "lastMessageTimestamp", "last_message_timestamp",
+    "lastActivityAt", "last_activity_at", "lastActivity", "last_activity", "timestamp",
+    "createdAt", "created_at", "createdAtMs", "created_at_ms",
+];
+
+pub(super) fn timestamp(raw: &str) -> Option<i64> {
+    let raw = raw.trim();
+    if let Ok(n) = raw.parse::<i64>() {
+        return match n {
+            ..=0 => None,
+            100_000_000_000_000_000.. => Some(n / 1_000_000_000),
+            100_000_000_000_000.. => Some(n / 1_000_000),
+            100_000_000_000.. => Some(n / 1000),
+            _ => Some(n),
+        };
+    }
+    chrono::DateTime::parse_from_rfc3339(raw).ok().map(|t| t.timestamp())
+}
+
+pub(super) fn activity(v: &Value) -> Option<i64> {
+    ACTIVITY_FIELDS.iter().find_map(|name| match v.get(*name)? {
+        Value::String(raw) => timestamp(raw),
+        Value::Number(n) => timestamp(&n.to_string()),
+        _ => None,
+    })
+}
+
 /// The text of a message: a string, or the text blocks of a list.
 pub fn text_of(content: &Value) -> String {
     match content {
         Value::String(t) => t.trim().to_string(),
         Value::Array(blocks) => blocks
             .iter()
-            .filter(|b| matches!(s(b, "type").to_ascii_lowercase().as_str(), "text" | "input_text" | "output_text"))
+            .filter(|b| b["thought"] != true && matches!(s(b, "type").to_ascii_lowercase().as_str(), "text" | "input_text" | "output_text"))
             .map(|b| s(b, "text").trim())
             .filter(|t| !t.is_empty())
             .collect::<Vec<_>>()
@@ -289,6 +352,9 @@ fn codex(lines: &mut Lines<impl BufRead>) -> Result<Option<Parsed>> {
             ("event_msg", "turn_aborted") => out.end = End::Ended(Stop::Interrupted),
             ("event_msg", "item_completed") => {
                 let item = &p["item"];
+                if matches!(s(item, "channel"), "analysis" | "tool") || s(item, "phase") == "analysis" {
+                    continue;
+                }
                 let user = match s(item, "type") {
                     "UserMessage" => true,
                     "AgentMessage" => false,
@@ -313,6 +379,9 @@ fn codex(lines: &mut Lines<impl BufRead>) -> Result<Option<Parsed>> {
                 }
             }
             ("response_item", "message") if !items => {
+                if matches!(s(p, "channel"), "analysis" | "tool") || s(p, "phase") == "analysis" {
+                    continue;
+                }
                 let user = match s(p, "role") {
                     "user" => true,
                     "assistant" => false,
@@ -355,15 +424,15 @@ fn claude(lines: &mut Lines<impl BufRead>) -> Result<Parsed> {
     let mut out = Parsed::default();
     let mut named = false;
     while let Some(r) = lines.next()? {
+        if r["isSidechain"] == true || r["isMeta"] == true {
+            continue;
+        }
         // The owner's own name for the session wins over the generated one.
         if let Some(t) = r["customTitle"].as_str().map(str::trim).filter(|t| !t.is_empty()) {
             out.title = t.to_string();
             named = true;
         } else if let Some(t) = r["aiTitle"].as_str().map(str::trim).filter(|t| !t.is_empty() && !named) {
             out.title = t.to_string();
-        }
-        if r["isSidechain"] == true || r["isMeta"] == true {
-            continue;
         }
         let user = match s(&r, "type") {
             "user" => true,

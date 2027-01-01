@@ -63,6 +63,10 @@ fn needs_face(st: &super::ServerState, job: &crate::store::Schedule) -> bool {
 }
 
 /// Everything at work now, and every job that is still to come.
+pub(super) fn phone_read_only(st: &super::ServerState) -> bool {
+    st.app.channel_policy(crate::permissions::PHONE_CALL).mode() == Mode::ReadOnly
+}
+
 pub(super) async fn list_jobs(State(st): super::S) -> super::ApiResult {
     let store = &st.app.store;
     let running = store.running_jobs()?;
@@ -82,6 +86,7 @@ pub(super) async fn list_jobs(State(st): super::S) -> super::ApiResult {
         })
         .collect();
 
+    let read_only = phone_read_only(&st);
     let paused_here = store.paused_from_phone()?;
     let jobs: Vec<Value> = schedules
         .iter()
@@ -93,11 +98,11 @@ pub(super) async fn list_jobs(State(st): super::S) -> super::ApiResult {
                 c if c.starts_with('@') => ("event", crate::schedule::describe_trigger(c)),
                 c => ("repeats", crate::schedule::describe_repeat(c)),
             };
-            json!({"id": s.id, "name": s.name, "kind": kind, "when": when, "on": s.enabled, "next": s.next_run.filter(|_| s.enabled), "last": s.last_run, "result": s.last_result,
-                "may_resume": !s.enabled && paused_here.contains(&s.id), "running": running.iter().any(|(id, _)| *id == s.id), "needs_face": needs_face(&st, s)})
+            json!({"id": s.id, "name": s.name, "model_policy": s.model_policy, "kind": kind, "when": when, "on": s.enabled, "next": s.next_run.filter(|_| s.enabled), "last": s.last_run, "result": s.last_result,
+                "may_resume": !read_only && !s.enabled && paused_here.contains(&s.id), "running": running.iter().any(|(id, _)| *id == s.id), "needs_face": needs_face(&st, s)})
         })
         .collect();
-    Ok(Json(json!({"paused": st.app.paused(), "now": now, "jobs": jobs})))
+    Ok(Json(json!({"paused": st.app.paused(), "read_only": read_only, "now": now, "jobs": jobs})))
 }
 
 #[derive(Deserialize)]
@@ -137,7 +142,7 @@ pub(super) fn may_run(st: &super::ServerState, job: &crate::store::Schedule) -> 
     if crate::risk_notice::blocks(&st.app.store) {
         return Err(super::ApiError(StatusCode::PRECONDITION_REQUIRED, "risk_notice_not_accepted".into()));
     }
-    if st.app.channel_policy(crate::permissions::PHONE_CALL).mode() == Mode::ReadOnly {
+    if phone_read_only(st) {
         return Err(super::ApiError(StatusCode::FORBIDDEN, "Your settings let a phone only look. Start this job at the computer.".into()));
     }
     if st.app.paused() {
@@ -183,7 +188,7 @@ fn quiet_json(st: &super::ServerState) -> Value {
     let hm = |m: u16| format!("{:02}:{:02}", m / 60, m % 60);
     let window = crate::alerts::parse_quiet(&st.app.cfg().agent.quiet_hours);
     // The hours are the computer's, and the phone may be somewhere else.
-    json!({"from": window.map(|w| hm(w.0)), "to": window.map(|w| hm(w.1)), "utc_offset": chrono::Local::now().offset().local_minus_utc()})
+    json!({"read_only": phone_read_only(st), "from": window.map(|w| hm(w.0)), "to": window.map(|w| hm(w.1)), "utc_offset": chrono::Local::now().offset().local_minus_utc()})
 }
 
 pub(super) async fn quiet_hours(State(st): super::S) -> Json<Value> {
@@ -354,6 +359,59 @@ mod tests {
 
     fn job(list: &Value, id: i64) -> Value {
         list["jobs"].as_array().unwrap().iter().find(|j| j["id"] == id).cloned().unwrap_or(Value::Null)
+    }
+
+    #[tokio::test]
+    async fn a_read_only_phone_can_view_jobs_without_pausing_or_resuming_them() {
+        let mac = mac(vec![], |_| {}).await;
+        let phone = mac.pair().await;
+        let store = &mac.st.app.store;
+        let later = crate::util::now_ts() + 5000;
+        let scheduled = |name| store.add_schedule(name, "0 8 * * *", "news", later, "").unwrap();
+        let active = scheduled("Morning news");
+        let paused = scheduled("Evening news");
+        let path = |id| format!("/jobs/{id}");
+        phone.json("POST", &path(paused), json!({"on": false})).await;
+        store.set_channel_ceiling(crate::permissions::PHONE_CALL, "readonly").unwrap();
+        let before = phone.json("GET", "/jobs", Value::Null).await;
+        let stop = phone.send("POST", &path(active), json!({"on": false})).await.status();
+        let start = phone.send("POST", &path(paused), json!({"on": true})).await.status();
+        assert_eq!((stop, start), (StatusCode::FORBIDDEN, StatusCode::FORBIDDEN));
+        assert_eq!(before["read_only"], true);
+        assert_eq!(job(&before, active)["on"], true);
+        assert_eq!(job(&before, paused)["may_resume"], false);
+        assert!(store.get_schedule(active).unwrap().enabled);
+        assert!(!store.get_schedule(paused).unwrap().enabled);
+        assert!(store.paused_from_phone().unwrap().contains(&paused));
+        assert!(!store.paused_from_phone().unwrap().contains(&active));
+        store.set_channel_ceiling(crate::permissions::PHONE_CALL, "ask").unwrap();
+        let now = phone.json("GET", "/jobs", Value::Null).await;
+        assert_eq!(now["read_only"], false);
+        assert_eq!(job(&now, paused)["may_resume"], true);
+        phone.json("POST", &path(paused), json!({"on": true})).await;
+        assert!(store.get_schedule(paused).unwrap().enabled);
+    }
+
+    #[tokio::test]
+    async fn a_read_only_phone_can_see_quiet_hours_without_changing_or_removing_them() {
+        let mac = mac(vec![], |_| {}).await;
+        let phone = mac.pair().await;
+        let initial = json!({"from": "22:30", "to": "07:00"});
+        phone.json("POST", "/quiet-hours", initial).await;
+        let store = &mac.st.app.store;
+        store.set_channel_ceiling(crate::permissions::PHONE_CALL, "readonly").unwrap();
+        let before = phone.json("GET", "/quiet-hours", Value::Null).await;
+        let set = phone.send("POST", "/quiet-hours", json!({"from": "20:00", "to": "09:00"})).await.status();
+        let clear = phone.send("POST", "/quiet-hours", json!({})).await.status();
+        assert_eq!((set, clear), (StatusCode::FORBIDDEN, StatusCode::FORBIDDEN));
+        assert_eq!(before["read_only"], true);
+        assert_eq!(before["from"], "22:30");
+        assert_eq!(before["to"], "07:00");
+        assert_eq!(mac.st.app.cfg().agent.quiet_hours, "22:30-07:00");
+        store.set_channel_ceiling(crate::permissions::PHONE_CALL, "ask").unwrap();
+        let now = phone.json("POST", "/quiet-hours", json!({})).await;
+        assert_eq!(now["read_only"], false);
+        assert_eq!(mac.st.app.cfg().agent.quiet_hours, "");
     }
 
     #[tokio::test]

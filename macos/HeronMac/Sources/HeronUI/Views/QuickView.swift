@@ -121,7 +121,7 @@ struct QuickCard: View {
     private var box: some View {
         HStack(spacing: Spacing.s3) {
             AvatarView(style: model.preferences.avatarStyle, state: quick.mood, name: model.agentName, size: 32,
-                       image: model.preferences.avatarStyle == .image ? NSImage(contentsOf: DisplayPreferences.avatarImageURL) : nil)
+                       image: model.preferences.avatarStyle == .image ? DisplayPreferences.avatarImage() : nil)
             TextField(placeholder, text: Bindable(chat).composer, axis: .vertical)
                 .textFieldStyle(.plain).font(.title3).lineLimit(1...4)
                 .focused($isTyping)
@@ -131,7 +131,7 @@ struct QuickCard: View {
             if chat.isRunning {
                 Button { Task { await chat.stop() } } label: { Image(systemName: "stop.circle.fill").font(.title2) }
                     .buttonStyle(.plain).foregroundStyle(chat.isStopping ? theme.ink3 : theme.accent).disabled(chat.isStopping)
-                    .help("Stop").accessibilityLabel("Stop Heron")
+                    .help("Stop").accessibilityLabel("Stop \(model.agentName)")
             } else {
                 Button { Task { await quick.askTyped() } } label: { Image(systemName: "arrow.up.circle.fill").font(.title2) }
                     .buttonStyle(.plain).foregroundStyle(quick.canAsk ? theme.accent : theme.ink3).disabled(!quick.canAsk)
@@ -166,7 +166,7 @@ struct QuickCard: View {
     @ViewBuilder private var answer: some View {
         if let asked = quick.asked { Text(asked).font(HeronFont.sub).foregroundStyle(theme.ink2).lineLimit(2) }
         if let line = chat.runStatusLine, chat.liveApproval == nil {
-            Text(line == "Thinking. Esc stops Heron." ? "Thinking…" : line).foregroundStyle(theme.ink3)
+            Text(line == chat.thinkingLine ? "Thinking…" : line).foregroundStyle(theme.ink3)
         }
         if !quick.answer.isEmpty {
             ViewThatFits(in: .vertical) {

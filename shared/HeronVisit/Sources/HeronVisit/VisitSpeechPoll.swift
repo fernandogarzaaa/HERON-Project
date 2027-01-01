@@ -6,8 +6,8 @@ public enum VisitSpeechPoll {
 
     public static func shouldPoll(callIsOn: Bool) -> Bool { callIsOn }
 
-    public static func amplitude(callIsOn: Bool, visitUsesReality: Bool, level: Float) -> Float {
+    public static func amplitude(callIsOn: Bool, visitUsesReality: Bool, level: @autoclosure () -> Float) -> Float {
         guard shouldPoll(callIsOn: callIsOn), visitUsesReality else { return 0 }
-        return min(1, max(0, level))
+        return min(1, max(0, level()))
     }
 }

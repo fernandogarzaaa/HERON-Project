@@ -55,7 +55,7 @@ pub(crate) async fn answered(app: &App, http: &ProviderHttp, account: &AccountRe
 pub(super) async fn token(app: &App, http: &ProviderHttp, account: &AccountRef) -> Result<String> {
     let lock = sync_lock(account);
     let _guard = lock.lock().await;
-    Ok(access_token_with_generation(&app.cfg(), http, account).await?.0)
+    Ok(access_token_with_generation(app, http, account).await?.0)
 }
 
 pub(super) fn header(message: &Value, name: &str) -> String {
@@ -63,8 +63,11 @@ pub(super) fn header(message: &Value, name: &str) -> String {
     headers.filter(|h| h["name"].as_str().is_some_and(|n| n.eq_ignore_ascii_case(name))).find_map(|h| h["value"].as_str()).unwrap_or_default().to_string()
 }
 
-/// The first readable text part of a Gmail message.
+/// The first readable text part of a Gmail message that is no attached file.
 fn gmail_text(part: &Value, kind: &str, depth: usize) -> Option<String> {
+    if part["filename"].as_str().is_some_and(|f| !f.is_empty()) {
+        return None;
+    }
     if part["mimeType"].as_str() == Some(kind) {
         let raw = part["body"]["data"].as_str()?.trim_end_matches('=');
         let bytes = URL_SAFE_NO_PAD.decode(raw).ok()?;

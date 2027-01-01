@@ -1,5 +1,19 @@
-#if os(iOS)
 import HeronInspector
+
+struct SharedTrialWindow {
+    let report: ModelTrialReport
+    let hideAt: ContinuousClock.Instant
+
+    init?(_ report: ModelTrialReport, started: ContinuousClock.Instant, now: ContinuousClock.Instant) {
+        guard let seconds = report.remainingSeconds, (1...300).contains(seconds) else { return nil }
+        let deadline = started.advanced(by: .seconds(min(seconds, 20)))
+        guard deadline > now else { return nil }
+        self.report = report
+        hideAt = deadline
+    }
+}
+
+#if os(iOS)
 import SwiftUI
 
 struct PhoneDebuggerView: View {
@@ -8,7 +22,7 @@ struct PhoneDebuggerView: View {
     var body: some View {
         Group {
             if let store = model.debugger {
-                DebuggerLists(store: store, computer: model.computerName, demo: model.isDemo)
+                DebuggerLists(store: store, model: model)
                     .id(ObjectIdentifier(store))
             } else if case .notPaired(let reason) = model.status {
                 ContentUnavailableView("Pair this computer again", systemImage: "macbook.and.iphone", description: Text(reason))
@@ -22,10 +36,59 @@ struct PhoneDebuggerView: View {
     }
 }
 
+struct SharedTrialView: View {
+    let store: DebuggerStore
+    @Environment(\.scenePhase) private var phase
+    @State private var window: SharedTrialWindow?
+    @State private var loading = true
+    @State private var attempt = 0
+
+    var body: some View {
+        ScrollView {
+            if let window, phase == .active, store.mayDisplayTrial, window.hideAt > .now {
+                ModelTrialResults(report: window.report).padding()
+            } else if loading && phase == .active && store.mayDisplayTrial {
+                ProgressView("Checking for a shared comparison…")
+            } else {
+                Text("No shared comparison available. Check the connection and the sharing choice on your Mac.").padding()
+                if phase == .active, store.mayDisplayTrial {
+                    Button("Check again") { attempt += 1 }
+                        .buttonStyle(.bordered)
+                }
+            }
+        }
+        .navigationTitle("Model comparison")
+        .task(id: phase == .active && store.mayDisplayTrial ? attempt : nil) {
+            window = nil
+            guard phase == .active, store.mayDisplayTrial else { return }
+            loading = true
+            while !Task.isCancelled {
+                let started = ContinuousClock.now
+                let fresh = try? await store.sharedTrial()
+                guard !Task.isCancelled else { return }
+                loading = false
+                guard let fresh, store.mayDisplayTrial,
+                      let next = SharedTrialWindow(fresh, started: started, now: .now) else {
+                    window = nil
+                    return
+                }
+                window = next
+                do { try await ContinuousClock().sleep(until: min(started.advanced(by: .seconds(15)), next.hideAt)) } catch { return }
+            }
+        }
+        .task(id: window?.hideAt) {
+            guard let end = window?.hideAt else { return }
+            do { try await ContinuousClock().sleep(until: end) } catch { return }
+            guard !Task.isCancelled, window?.hideAt == end else { return }
+            window = nil
+        }
+        .onDisappear { window = nil }
+    }
+}
+
 private struct DebuggerLists: View {
     @Bindable var store: DebuggerStore
-    let computer: String
-    let demo: Bool
+    let model: PhoneModel
     @State private var opened = false
 
     var body: some View {
@@ -40,7 +103,17 @@ private struct DebuggerLists: View {
                         Text("All statuses").tag("")
                         ForEach(store.runStatuses, id: \.self) { Text($0).tag($0) }
                     }
-                } else if !demo {
+                } else if !model.isDemo {
+                    NavigationLink {
+                        if model.status == .awake, model.debugger === store {
+                            SharedTrialView(store: store)
+                        } else {
+                            ContentUnavailableView("Comparison unavailable", systemImage: "macbook.and.iphone",
+                                                   description: Text("Reconnect to the paired Mac to check its shared comparison."))
+                        }
+                    } label: {
+                        Label("Model comparison", systemImage: "rectangle.split.2x1")
+                    }
                     NavigationLink {
                         InspectorPage(title: "Judge calibration") { DebuggerCalibrationView(store: store) }
                     } label: {
@@ -48,7 +121,7 @@ private struct DebuggerLists: View {
                     }
                 }
             } footer: {
-                Text(demo ? "Pair a computer to inspect its runs or calibrate a judge." : "Recorded on \(computer). Replay reads saved records without running tools or calling a model.")
+                Text(model.isDemo ? "Pair a computer to inspect its runs or calibrate a judge." : "Recorded on \(model.computerName). Replay reads saved records without running tools or calling a model.")
             }
             if store.loadState == .loaded {
                 switch store.tab {
@@ -101,7 +174,8 @@ private struct DebuggerLists: View {
                     PhoneEvalInspector(store: store, id: eval.id)
                 } label: {
                     VStack(alignment: .leading, spacing: 4) {
-                        Text(eval.name.isEmpty ? eval.id : eval.name).font(.headline)
+                        Text(verbatim: eval.comparisonLabel(in: store.evals)).font(.headline)
+                            .accessibilityLabel(Text(verbatim: eval.comparisonAccessibilityLabel))
                         Text("\(eval.passed) passed · \(eval.failed) failed · \(eval.errors) errors").foregroundStyle(Look.ink2)
                         Text(JobWords.moment(Double(eval.started))).foregroundStyle(Look.ink2)
                     }

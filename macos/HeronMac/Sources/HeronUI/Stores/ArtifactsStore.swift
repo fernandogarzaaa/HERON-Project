@@ -205,12 +205,36 @@ public final class ArtifactsStore {
         draft = open.content
     }
 
-    public func cancelEditing() { draft = nil; problem = nil }
+    public func cancelEditing() {
+        guard !isSaving else { return }
+        draft = nil
+        problem = nil
+    }
 
+    /// Saves the text as it is now. What is typed while it saves stays in the editor, not saved yet.
     public func saveDocument() async {
-        guard let text = draft, let open = opened else { return }
+        guard !isSaving, let text = draft, let open = opened else { return }
         guard text != open.content else { draft = nil; return }
-        await change { try await $0.changeArtifact(id: open.artifact.id, base: $1, content: text) }
+        isSaving = true
+        problem = nil
+        do {
+            let version = try await client.changeArtifact(id: open.artifact.id, base: open.shownVersion, content: text)
+            isSaving = false
+            guard opened?.artifact.id == open.artifact.id else { return }
+            opened?.content = text
+            saved(as: version)
+            if draft == text { draft = nil }
+            await loadVersions(of: open.artifact.id)
+        } catch {
+            isSaving = false
+            failed(error)
+        }
+    }
+
+    private func saved(as version: Int) {
+        opened?.shownVersion = version
+        opened?.artifact.version = version
+        opened?.artifact.ownerEdited = true
     }
 
     public func restoreShown() async {
@@ -282,9 +306,7 @@ public final class ArtifactsStore {
                 guard opened?.artifact.id == open.artifact.id else { return }
                 savedTable = now
                 opened?.content = now.json
-                opened?.shownVersion = version
-                opened?.artifact.version = version
-                opened?.artifact.ownerEdited = true
+                saved(as: version)
                 if table == savedTable { await loadVersions(of: open.artifact.id) }
             } catch {
                 isSaving = false
@@ -294,10 +316,11 @@ public final class ArtifactsStore {
         }
     }
 
-    /// The versions and the list after a save, without touching the table being typed in.
+    /// The versions and the list after a save, without touching what is being typed.
     private func loadVersions(of id: Int) async {
         await load()
         guard let now = try? await client.artifact(id: id), let open = opened, open.artifact.id == id, now.artifact.version == open.artifact.version else { return }
+        if now.artifact.kind == .document { opened = now }
         opened?.versions = now.versions
         opened?.artifact = now.artifact
     }

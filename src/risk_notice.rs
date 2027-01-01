@@ -88,6 +88,18 @@ pub fn check(store: &Store) -> std::result::Result<(), RiskNoticeNotAccepted> {
     }
 }
 
+pub(crate) fn check_in(tx: &rusqlite::Transaction<'_>) -> Result<()> {
+    if required() {
+        let accepted: String = tx.query_row(
+            "SELECT COALESCE((SELECT v FROM kv WHERE k=?1),'')", [KEY], |row| row.get(0),
+        )?;
+        if accepted.trim().parse::<u32>().ok() != Some(version()) {
+            return Err(RiskNoticeNotAccepted.into());
+        }
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

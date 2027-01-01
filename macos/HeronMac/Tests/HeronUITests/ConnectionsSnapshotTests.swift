@@ -38,10 +38,10 @@ final class ConnectionsSnapshotTests: XCTestCase {
 
     func testConnectionsTabWithAGoogleAccountConnectedLight() async throws {
         let (model, client) = await model()
-        client.completeSignIn(afterPolls: 1, address: "sam@gmail.com")
+        client.completeSignIn(afterPolls: 1, address: "sam@studio.example")
         model.settings.pollInterval = .milliseconds(10)
         await model.settings.beginSignIn(.google) { _ in true }.value
-        XCTAssertEqual(model.settings.accounts(.google).map(\.label), ["sam@gmail.com"])
+        XCTAssertEqual(model.settings.accounts(.google).map(\.label), ["sam@studio.example"])
         try assertScrollingSnapshot(SettingsTabContent(model: model, tab: .connections), name: "connections-tab-google-connected-light", size: WindowMinimum.settingsPage, dark: false)
     }
 
@@ -49,7 +49,7 @@ final class ConnectionsSnapshotTests: XCTestCase {
     func testConnectionsTabWithTwoGoogleAccountsLight() async throws {
         let (model, _) = await model {
             $0.seedOAuthAccounts(.google, [
-                OAuthAccount(id: PreviewCoreClient.accountID(.google, address: "sam@gmail.com"), label: "sam@gmail.com", connected: true, needsSignIn: false),
+                OAuthAccount(id: PreviewCoreClient.accountID(.google, address: "sam@studio.example"), label: "sam@studio.example", connected: true, needsSignIn: false),
                 OAuthAccount(id: PreviewCoreClient.accountID(.google, address: "sam@northwind.example"), label: "sam@northwind.example", connected: false, needsSignIn: true),
             ])
         }
@@ -62,7 +62,7 @@ final class ConnectionsSnapshotTests: XCTestCase {
     func testConnectionsTabWithAnUpgradePendingLight() async throws {
         let (model, _) = await model {
             $0.setUpgradePending(.google, true)
-            $0.seedOAuthAccounts(.google, [OAuthAccount(id: PreviewCoreClient.accountID(.google, address: "sam@gmail.com"), label: nil, connected: false, needsSignIn: true)])
+            $0.seedOAuthAccounts(.google, [OAuthAccount(id: PreviewCoreClient.accountID(.google, address: "sam@studio.example"), label: nil, connected: false, needsSignIn: true)])
         }
         XCTAssertTrue(model.settings.provider(.google).upgradePending)
         try assertScrollingSnapshot(SettingsTabContent(model: model, tab: .connections), name: "connections-tab-upgrade-pending-light", size: WindowMinimum.settingsPage, dark: false)
@@ -92,12 +92,24 @@ final class ConnectionsSnapshotTests: XCTestCase {
         try assertSnapshot(ConnectionsPanel(store: store).padding(Spacing.s6), name: "connections-mail-denied-light", size: CGSize(width: 720, height: 0), dark: false)
     }
 
+    private struct SearchableMail: MailHistoryReading {
+        func isMailRunning() -> Bool { true }
+        func messages() async throws -> [LocalMailMessage] {
+            [LocalMailMessage(id: "<a@x>", subject: "Hi", date: Int(Date().timeIntervalSince1970), account: "iCloud")]
+        }
+        func searchHistory(_ query: MailHistoryQuery) async throws -> MailHistoryResults {
+            XCTFail("Displaying a connection must not trigger a search")
+            throw CancellationError()
+        }
+    }
+
     func testConnectionsTabWithMacMailConnectedLight() async throws {
         let client = PreviewCoreClient()
-        let mail = FakeMail(result: .success([LocalMailMessage(id: "<a@x>", subject: "Hi", date: Int(Date().timeIntervalSince1970), account: "iCloud")]))
+        let mail = SearchableMail()
         let store = SettingsStore(client: client, localCalendar: FakeCalendar(), localMail: mail, sleep: { _ in await Task.yield() })
         await store.load()
         _ = await store.connectLocalMail()
+        XCTAssertTrue(store.canSearchMailHistory)
         try assertSnapshot(ConnectionsPanel(store: store).padding(Spacing.s6), name: "connections-mail-connected-light", size: CGSize(width: 720, height: 0), dark: false)
     }
 

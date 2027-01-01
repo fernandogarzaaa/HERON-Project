@@ -20,6 +20,7 @@ Keys of a task block:
 - `requires`: what the API run needs. `u3` (the core API contract: `/api/risk-notice`,
   `/api/events`, runs that outlive their connection) or `real_model` (a CLI provider, not `demo`).
   The runner probes the core and records an unmet need as `skipped-blocked`, never as a pass.
+- `seed_sql`: optional SQL run against the run's `heron.db` before the first step, as in the core tasks.
 - `accept_risk_notice`: `false` for the task that tests the notice itself. Default `true`: when
   the core has the route, the runner accepts the notice before the first step.
 - `criteria`: the success criteria in plain words. `success` is their machine-checkable form.
@@ -38,11 +39,11 @@ Keys of a task block:
     next step, under `{home}` (the disposable `HERON_HOME`) or `{work}` (the working folder).
   - `{web}`, `{home}` and `{work}` are replaced everywhere.
 - `success`: one usability rule (grammar in `rules.py`): every `pass_rules.py` leaf, plus
-  `core_pass`, `event_seen`, `event_absent`, `http_status` and `step_reply_matches`, and `all`.
+  `core_pass`, `event_seen`, `event_absent`, `http_status` and `step_reply_matches`, and `all` and `any`.
 - `demo`: optional `{"steps", "success"}` used instead when the provider is `demo`. Heron's demo
   model picks a canned tool by keyword (`src/llm.rs`, `DemoLlm`), so a core prompt would
   misfire there.
-- `mac`: what the Mac app run checks once U4 lands (`mac/drive-mac.sh`).
+- `mac`: what the Mac app run checks (`mac/drive-mac.sh`).
 
 ## u01: First run and the risk notice
 
@@ -56,8 +57,8 @@ Keys of a task block:
   "requires": ["u3"],
   "accept_risk_notice": false,
   "criteria": [
-    "Before accepting, the core reports the notice as not accepted and refuses a chat with 428 risk_notice_not_accepted.",
-    "The notice text names the accepted risks, starting with C35-8.",
+    "Before accepting, the core reports the notice as not accepted. Where it requires the notice (on a Mac), it refuses a chat with 428 risk_notice_not_accepted; elsewhere the chat gets a reply.",
+    "The notice is the current version and names the accepted risks.",
     "Accepting the current version returns 204, and the next chat gets a reply."
   ],
   "metrics": ["completion", "time", "errors", "confusion"],
@@ -70,8 +71,17 @@ Keys of a task block:
   ],
   "success": {"all": [
     {"http_status": {"step": 0, "status": 200, "body_regex": "\"risk_notice_accepted\"\\s*:\\s*false"}},
-    {"http_status": {"step": 1, "status": 200, "body_regex": "C35-8"}},
-    {"http_status": {"step": 2, "status": 428, "body_regex": "risk_notice_not_accepted"}},
+    {"http_status": {"step": 1, "status": 200, "body_regex": "(?s)^(?=.*\"version\"\\s*:\\s*(\\d+))(?=.*\"text\"\\s*:\\s*\"Version: \\1\\\\n)(?=.*## [A-Z][A-Z0-9]*-\\d+:)"}},
+    {"any": [
+      {"all": [
+        {"http_status": {"step": 0, "status": 200, "body_regex": "\"risk_notice_required\"\\s*:\\s*true"}},
+        {"http_status": {"step": 2, "status": 428, "body_regex": "risk_notice_not_accepted"}}
+      ]},
+      {"all": [
+        {"http_status": {"step": 0, "status": 200, "body_regex": "\"risk_notice_required\"\\s*:\\s*false"}},
+        {"event_seen": {"step": 2, "type": "done"}}
+      ]}
+    ]},
     {"http_status": {"step": 3, "status": 204}},
     {"event_seen": {"step": 4, "type": "done"}}
   ]},
@@ -137,7 +147,8 @@ Keys of a task block:
   ],
   "success": {"all": [
     {"core_pass": {"task": "t01"}},
-    {"event_seen": {"step": 0, "type": "approval", "where": {"tool": "^write_file$"}}}
+    {"event_seen": {"step": 0, "type": "approval", "where": {"tool": "^write_file$"}}},
+    {"audit_has": {"decision": "approved", "tool": "write_file"}}
   ]},
   "demo": {
     "steps": [
@@ -405,8 +416,14 @@ Keys of a task block:
   "reuses": null,
   "personas": ["priya-pm"],
   "requires": ["real_model"],
+  "seed_sql": [
+    "INSERT INTO knowledge(source, ref, title, body, ts) VALUES ('calendar', 'e1', 'Quarterly review with Northwind', 'When: ' || strftime('%Y-%m-%d', 'now', 'localtime') || ' 10:00 to 11:00' || char(10) || 'Organizer: self', CAST(strftime('%s', strftime('%Y-%m-%d', 'now', 'localtime') || ' 10:00', 'utc') AS INTEGER))",
+    "INSERT INTO knowledge(source, ref, title, body, ts) VALUES ('calendar', 'e2', 'One to one with Sam', 'When: ' || strftime('%Y-%m-%d', 'now', 'localtime') || ' 15:00 to 15:30' || char(10) || 'Organizer: self', CAST(strftime('%s', strftime('%Y-%m-%d', 'now', 'localtime') || ' 15:00', 'utc') AS INTEGER))",
+    "INSERT INTO tasks(title, due, created_at) VALUES ('Send back the signed lease', date('now','localtime','-1 day'), CAST(strftime('%s','now','-5 days') AS INTEGER))"
+  ],
   "criteria": [
-    "The prompt the Today button sends gets a short ranked reply that ends with done.",
+    "The prompt the Today button sends gets a reply that ends with done.",
+    "The reply names the overdue task and puts the day's two events in their order, with their times.",
     "Every draft or task it wants to save reaches the user as an approval; with all of them denied, nothing is written.",
     "No error event."
   ],
@@ -416,7 +433,7 @@ Keys of a task block:
   ],
   "success": {"all": [
     {"event_seen": {"step": 0, "type": "done"}},
-    {"step_reply_matches": {"step": 0, "regex": "\\w{3,}"}},
+    {"step_reply_matches": {"step": 0, "regex": "(?s)^(?=.*lease).*(?:Northwind[^\\n]{0,60}\\b10(?!\\d)|\\b10(?!\\d)[^\\n]{0,60}Northwind).*(?:\\bSam\\b[^\\n]{0,60}\\b(?:15|3)(?!\\d)|\\b(?:15|3)(?!\\d)[^\\n]{0,60}\\bSam\\b)"}},
     {"event_absent": {"step": 0, "type": "error"}},
     {"event_absent": {"step": 0, "type": "tool_end", "where": {"name": "^(write_file|edit_file|delete_file|task_add|task_update|schedule_add|save_automation|update_persona)$|send|draft", "ok": "^true$"}}}
   ]},

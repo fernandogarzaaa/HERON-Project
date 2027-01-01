@@ -3,6 +3,7 @@ import SwiftUI
 import simd
 import HeronAvatar
 import HeronCore
+import HeronVisit
 @testable import HeronUI
 
 /// The Office page: what it reads from the core, where it puts each agent, and saving a look.
@@ -53,16 +54,18 @@ final class OfficeTests: XCTestCase {
         let (client, model) = try await makeModel()
         let sent = Sent()
         client.interceptOffice { request in
-            if case .wear = request { await sent.add(request); throw CoreError.failed("disk full") }
+            if case .replaceLook = request { await sent.add(request); throw CoreError.failed("disk full") }
+            if request == .looks { return Data(#"{"looks":[{"id":"juno","name":"Juno","look":{"body":"cat","color":"rose","outfit":"lagoon","skin":"s2","hat":"party","glasses":"shades","desk":"duck"}}]}"#.utf8) }
             return Self.answer
         }
         await model.office.load()
         model.office.pickedID = "juno"
         var look = try XCTUnwrap(model.office.picked?.look)
+        let shown = look
         look.hat = "cap"
         await model.office.wear(look)
         let asked = await sent.all
-        XCTAssertEqual(asked, [.wear(agent: "juno", look)])
+        XCTAssertEqual(asked, [.replaceLook(agent: "juno", expected: shown, next: look)])
         XCTAssertNotNil(model.looks.failure(for: "juno"), "a look that was not saved says so")
         XCTAssertEqual(model.office.picked?.look.hat, "party", "and the saved one is back")
         model.office.pickedID = "account:x"
@@ -93,6 +96,21 @@ final class OfficeTests: XCTestCase {
         XCTAssertEqual(simd_distance(ada.at, try XCTUnwrap(ada.spot?.at)), 0, accuracy: 0.01)
         XCTAssertTrue(stage.room.waits.contains(try XCTUnwrap(ada.spot)))
         XCTAssertTrue(stage.room.seats.contains(try XCTUnwrap(stage.whereabouts(of: "mango")?.spot)))
+    }
+
+    func test_aClickOnSomeoneFindsThemWhereTheyStandNow() async throws {
+        let (_, model) = try await makeModel()
+        await model.office.load()
+        let stage = OfficeStage(night: false, still: false)
+        stage.resize(CGSize(width: 1200, height: 760))
+        stage.update(model.office.now)
+        settle(stage, seconds: 14)
+        for id in ["mango", "ada"] {
+            let at = try XCTUnwrap(stage.tags().first { $0.id == id }?.point)
+            // Just under the name is the head.
+            XCTAssertEqual(stage.person(at: CGPoint(x: at.x, y: at.y + 4)), id)
+        }
+        XCTAssertNil(stage.person(at: CGPoint(x: 1, y: 1)), "nobody stands outside the room")
     }
 
     func test_whoSpeaksShowsItWhereTheyAreAndWaitingComesFirst() async throws {
@@ -260,10 +278,13 @@ final class OfficeTests: XCTestCase {
         client.interceptOffice { request in
             switch request {
             case .now: return Self.answer
-            case .looks: return Data(#"{"looks":[{"id":"heron","name":"Heron","look":{}},{"id":"juno","name":"Juno","look":{"body":"cat","hat":"party"}}]}"#.utf8)
+            case .looks: return Data(#"{"looks":[{"id":"heron","name":"Heron","look":{}},{"id":"juno","name":"Juno","look":{"body":"cat","color":"rose","outfit":"lagoon","skin":"s2","hat":"party","glasses":"shades","desk":"duck"}}]}"#.utf8)
             case .describe:
                 await sent.add(request)
                 return Data(##"{"look":{"body":"fox","color":"#b5452c","wear":"cape"},"note":"Gold is kept for what waits for you."}"##.utf8)
+            case .replaceLook:
+                await sent.add(request)
+                return Data(##"{"id":"juno","name":"Juno","look":{"body":"fox","build":"regular","color":"#b5452c","outfit":"clay","skin":"s2","hair":"short","face":"none","wear":"cape","hat":"none","glasses":"none","mark":"none","desk":"plant"}}"##.utf8)
             default:
                 await sent.add(request)
                 return Data("{}".utf8)
@@ -290,11 +311,12 @@ final class OfficeTests: XCTestCase {
         XCTAssertEqual(model.office.shown, model.office.now)
 
         await model.looks.describe("a red fox with a cape", for: "juno")
+        let cat = model.office.now.agents[3].look
         await model.office.wear(fox.look)
         XCTAssertNil(model.looks.preview)
         XCTAssertEqual(model.looks.look(of: "juno"), fox.look)
         let last = await sent.all.last
-        XCTAssertEqual(last, .wear(agent: "juno", fox.look))
+        XCTAssertEqual(last, .replaceLook(agent: "juno", expected: cat, next: fox.look))
     }
 
     func test_aDescriptionThatFailsSaysSoAndChangesNothing() async throws {
@@ -310,6 +332,32 @@ final class OfficeTests: XCTestCase {
         XCTAssertNil(model.looks.failure(for: "juno"), "it belongs to Heron")
         await model.looks.describe("   ", for: "heron")
         XCTAssertNotNil(model.looks.failure(for: "heron"), "empty words ask nothing")
+    }
+
+    func test_resyncWhileOpenReloadsVisitFinish() async throws {
+        let (client, _) = try await makeModel()
+        let sent = Sent()
+        client.interceptOffice { request in
+            if request == .now { return Self.answer }
+            if request == .visit { await sent.add(request) }
+            return nil
+        }
+        let office = OfficeStore(client: client)
+        let watch = Task { await office.watch() }
+        defer { watch.cancel() }
+        for _ in 0..<300 {
+            let seen = await sent.all
+            if !seen.isEmpty { break }
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        try await Task.sleep(for: .milliseconds(200))
+        XCTAssertEqual(office.visit.record.finish, .satin)
+        _ = try await client.office(.replaceFinish(expected: .satin, next: .wood))
+        office.handle(CoreEvent(kind: .resync(oldest: 1)))
+        for _ in 0..<300 where office.visit.record.finish != .wood {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        XCTAssertEqual(office.visit.record.finish, .wood)
     }
 
     func test_heronsLookReachesEveryAvatarAndAnAgentIsFoundByName() async throws {
@@ -658,6 +706,38 @@ final class OfficeTests: XCTestCase {
         if let hit = view as? V { return hit }
         for child in view.subviews { if let hit = find(kind, in: child) { return hit } }
         return nil
+    }
+
+    func test_aRoomThatWasNotSavedSaysSoAfterDone() async throws {
+        let (client, model) = try await makeModel()
+        let room = model.office.room
+        client.interceptOffice { request in
+            if request == .room { return Data(#"{"plan":{"style":"lakeside"}}"#.utf8) }
+            throw CoreError.failed("disk full")
+        }
+        await room.load()
+        room.edit()
+        room.style("garden")
+        room.finish()
+        await room.settle()
+        XCTAssertFalse(room.isEditing)
+        XCTAssertEqual(room.saveFailure?.contains("disk full"), true)
+        room.edit()
+        XCTAssertNotNil(room.saveFailure, "opening the editor again does not save it")
+        room.finish()
+        client.interceptOffice { _ in Data("{}".utf8) }
+        await room.settle()
+        XCTAssertNil(room.saveFailure)
+    }
+
+    func test_theFirstFrameAfterTheWindowComesBackIsDrawn() {
+        // The first tick has no frame before it to measure from.
+        XCTAssertTrue(OfficeCanvas.draws(first: true, still: false, stale: false, moving: false, passed: 1.0 / 60))
+        XCTAssertFalse(OfficeCanvas.draws(first: false, still: false, stale: false, moving: false, passed: 1.0 / 60))
+        XCTAssertTrue(OfficeCanvas.draws(first: false, still: false, stale: false, moving: false, passed: 0.04))
+        XCTAssertTrue(OfficeCanvas.draws(first: false, still: false, stale: false, moving: true, passed: 1.0 / 60))
+        XCTAssertFalse(OfficeCanvas.draws(first: true, still: true, stale: false, moving: true, passed: 1), "a still office draws only what changed")
+        XCTAssertTrue(OfficeCanvas.draws(first: false, still: true, stale: true, moving: false, passed: 0))
     }
 }
 

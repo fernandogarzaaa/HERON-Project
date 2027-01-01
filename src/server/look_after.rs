@@ -165,7 +165,7 @@ fn send_or_ask(st: &Arc<ServerState>, sid: &str) -> Result<()> {
     let store = &st.app.store;
     let Some(w) = pr::of(store, sid)? else { return Ok(()) };
     // An approval nobody gave in time is parked and the reply goes on without it: half a fix.
-    if store.pending_approvals()?.iter().any(|p| p.session_id == sid) {
+    if store.waits_for_approval(sid)? {
         return settle(st, sid, Stage::Ready, "Part of Heron's fix for the pull request still waits for your approval. Answer it, look at the changes, then save and publish them.");
     }
     let new = pc::unpublished(store, sid, &w.published)?;

@@ -15,6 +15,9 @@ CREATE TABLE IF NOT EXISTS trigger_receipts(trigger_id INTEGER NOT NULL REFERENC
     Ok(())
 }
 
+/// A message for the owner: its title, when it has one, and its text.
+type Notice = (Option<String>, String);
+
 impl Store {
     pub(crate) fn seal_intelligence<T: Serialize>(&self, value: &T) -> Result<String> {
         let plain = serde_json::to_string(value)?;
@@ -41,7 +44,14 @@ impl Store {
         let execution = Execution { id, task_id, project_id, schedule_id: None, session_id, phase: ExecutionPhase::Draft, workflow, inputs, criteria, definition_hash, created_at: now, updated_at: now };
         let mut db = self.db();
         let tx = db.transaction()?;
+        if !tx.query_row("SELECT EXISTS(SELECT 1 FROM tasks WHERE id=?)", [task_id], |r| r.get::<_, bool>(0))? {
+            bail!("the task was deleted, so its plan was not kept");
+        }
         tx.execute("INSERT INTO sessions(id,title,created_at,updated_at,origin) VALUES (?,'Work plan',?,?,'automation')", params![execution.session_id,now,now])?;
+        let privacy = crate::model_policy::current();
+        if privacy != crate::model_policy::ModelPolicy::Configured {
+            Store::kv_set_in(&tx, &format!("session_model_policy:{}", execution.session_id), &serde_json::to_string(&privacy)?)?;
+        }
         if let Some(id) = project_id {
             let raw: String = tx.query_row("SELECT payload FROM projects WHERE id=?", [id], |r| r.get(0))?;
             let project: Project = self.open_intelligence(&raw)?;
@@ -150,10 +160,24 @@ impl Store {
 
     #[cfg_attr(not(test), allow(dead_code))]
     pub(crate) fn save_execution_checkpoint(&self, id: &str, owner: &str, definition_hash: &str, state: &serde_json::Value, step: &Checkpoint) -> Result<()> {
-        self.save_execution_cursor(id, owner, definition_hash, state, Some(step))
+        self.save_execution_cursor(id, owner, definition_hash, state, Some(step), "Work plan")
     }
 
-    pub(crate) fn save_execution_cursor(&self, id: &str, owner: &str, definition_hash: &str, state: &serde_json::Value, step: Option<&Checkpoint>) -> Result<()> {
+    /// The notices this cursor has that the saved one had not.
+    fn new_notices(&self, tx: &rusqlite::Transaction, id: &str, state: &serde_json::Value) -> Result<Vec<Notice>> {
+        let mut notices: Vec<Notice> = serde_json::from_value(state["record"]["notices"].clone()).unwrap_or_default();
+        if notices.is_empty() {
+            return Ok(notices);
+        }
+        let saved: Option<String> = tx.query_row("SELECT checkpoint FROM executions WHERE id=?", [id], |r| r.get(0))?;
+        let saved = saved.map(|raw| self.open_intelligence::<serde_json::Value>(&raw)).transpose()?;
+        let told = saved.and_then(|s| s["record"]["notices"].as_array().map(Vec::len)).unwrap_or(0);
+        Ok(notices.split_off(told.min(notices.len())))
+    }
+
+    /// Save how far a run has come. What it told the owner since the last time goes into the inbox in
+    /// the same transaction, so a finished notify step always has its message there, and only once.
+    pub(crate) fn save_execution_cursor(&self, id: &str, owner: &str, definition_hash: &str, state: &serde_json::Value, step: Option<&Checkpoint>, untitled: &str) -> Result<()> {
         if serde_json::to_vec(state)?.len() > 1024 * 1024 { bail!("execution checkpoint exceeds 1 MiB"); }
         let mut db = self.db();
         let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
@@ -168,6 +192,9 @@ impl Store {
             if execution.phase != ExecutionPhase::Cancelled || !finishing_started { bail!("execution no longer running"); }
         }
         if execution.definition_hash != definition_hash { bail!("execution definition changed"); }
+        for (title, body) in self.new_notices(&tx, id, state)? {
+            super::inbox::insert(&tx, title.as_deref().unwrap_or(untitled), &body)?;
+        }
         tx.execute("UPDATE executions SET checkpoint=? WHERE id=?", params![self.seal_intelligence(state)?,id])?;
         if let Some(step) = step {
         tx.execute("INSERT INTO execution_steps(execution_id,address,payload) VALUES (?,?,?) ON CONFLICT(execution_id,address) DO UPDATE SET payload=excluded.payload", params![id,step.address,self.seal_intelligence(step)?])?;
@@ -210,6 +237,22 @@ impl Store {
     pub fn bind_session_project(&self, session_id: &str, project_id: Option<i64>) -> Result<()> {
         let mut db = self.db();
         let tx = db.transaction()?;
+        self.bind_session_project_in(&tx, session_id, project_id)?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// A new conversation of the owner's in a project. Both are saved, or neither is.
+    pub fn create_session_in_project(&self, project_id: i64) -> Result<String> {
+        let mut db = self.db();
+        let tx = db.transaction()?;
+        let id = Self::create_session_in(&tx, "", "user")?;
+        self.bind_session_project_in(&tx, &id, Some(project_id))?;
+        tx.commit()?;
+        Ok(id)
+    }
+
+    fn bind_session_project_in(&self, tx: &Connection, session_id: &str, project_id: Option<i64>) -> Result<()> {
         if let Some(id) = project_id {
             let raw: String = tx.query_row("SELECT payload FROM projects WHERE id=?", [id], |r| r.get(0))?;
             let project: Project = self.open_intelligence(&raw)?;
@@ -223,7 +266,6 @@ impl Store {
         if let Some(id) = project_id {
             tx.execute("INSERT INTO session_projects(session_id,project_id) VALUES (?,?)", params![session_id,id])?;
         }
-        tx.commit()?;
         Ok(())
     }
 
@@ -296,7 +338,7 @@ impl Store {
 
     pub fn project_context(&self, project_id: i64) -> Result<Vec<ContextEntry>> {
         let db = self.read();
-        let mut stmt = db.prepare("SELECT payload FROM project_context WHERE project_id=? ORDER BY id LIMIT 100")?;
+        let mut stmt = db.prepare("SELECT payload FROM project_context WHERE project_id=? ORDER BY id")?;
         let raw = stmt.query_map([project_id], |r| r.get::<_, String>(0))?.collect::<rusqlite::Result<Vec<_>>>()?;
         raw.iter().map(|r| self.open_intelligence(r)).collect()
     }
@@ -423,6 +465,7 @@ impl Store {
         let definition_hash = hash_fields(&[&serde_json::to_string(workflow)?, &serde_json::to_string(&inputs)?, &serde_json::to_string(criteria)?]);
         let execution = Execution { id, task_id, project_id: None, schedule_id: Some(trigger_id), session_id, phase: ExecutionPhase::Ready, workflow: workflow.clone(), inputs, criteria: criteria.to_vec(), definition_hash, created_at: now, updated_at: now };
         tx.execute("INSERT INTO sessions(id,title,created_at,updated_at,origin) VALUES (?,'Triggered work',?,?,'automation')", params![execution.session_id, now, now])?;
+        tx.execute("INSERT INTO kv(k,v) SELECT ?, v FROM kv WHERE k=?", params![format!("session_model_policy:{}", execution.session_id), format!("job_model_policy:{trigger_id}")])?;
         // What set the trigger off is outside content: the run's conversation starts tainted.
         tx.execute("INSERT INTO kv(k,v) VALUES (?,'1') ON CONFLICT(k) DO UPDATE SET v=excluded.v", [format!("tainted:{}", execution.session_id)])?;
         tx.execute("INSERT INTO executions(id,task_id,project_id,phase,payload) VALUES (?,?,NULL,'ready',?)", params![execution.id, task_id, self.seal_intelligence(&execution)?])?;
@@ -479,7 +522,7 @@ pub(crate) fn phase_name(phase: ExecutionPhase) -> String {
 pub fn all_satisfied(criteria: &[Criterion], checks: &[CheckResult]) -> bool {
     use crate::intelligence::{Check, CheckOutcome};
     criteria.iter().all(|c| {
-        checks.iter().any(|r| {
+        !c.check.is_blank() && checks.iter().any(|r| {
             r.criterion_id == c.id
                 && match c.check {
                     Check::OwnerConfirmation => r.outcome == CheckOutcome::OwnerConfirmed,

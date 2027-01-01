@@ -16,7 +16,7 @@ private final class Desk: @unchecked Sendable {
         asked.append(request)
         let all = #"[{"id":"heron","name":"Heron","blocked":null},{"id":"claude-code","name":"Claude Code","blocked":null},{"id":"codex","name":"Codex","blocked":"Codex works only with a ChatGPT sign-in."}]"#
         switch request {
-        case .agent: return Data(#"{"harness":"claude-code","harnesses":\#(all),"check":{"command":"npm test","tries":2}}"#.utf8)
+        case .agent: return Data(#"{"harness":"claude-code","session_auto":{"id":"auto","name":"Auto"},"harnesses":\#(all),"check":{"command":"npm test","tries":2}}"#.utf8)
         case .session: return Data(#"{"harness":null,"agent_harness":"claude-code","harnesses":\#(all),"check":null,"agent_check":{"command":"npm test","tries":2},"last_check":{"outcome":"not_run","command":"npm test","tries":1,"at":1795003200}}"#.utf8)
         case .setAgent, .setSession:
             if refuses { throw CoreError.failed("Claude Code works only with a Claude sign-in.") }
@@ -54,6 +54,17 @@ final class WorkStoreTests: XCTestCase {
         XCTAssertEqual(desk.requests.last, .setAgent("ada", WorkChoice(harness: "heron", check: nil)))
     }
 
+    func testAutoIsAvailableForOneConversationEvenWhenTheBotUsesAFixedHarness() async {
+        let (client, _) = make()
+        let store = WorkStore(client: client)
+        await store.load(.agent("ada"))
+        XCTAssertFalse(store.harnesses.contains { $0.id == "auto" })
+        await store.load(.new(agent: "ada"), chosen: WorkChoice(harness: "auto", check: nil))
+        XCTAssertEqual(store.choice.harness, "auto")
+        XCTAssertEqual(store.harnesses.filter { $0.id == "auto" }.map(\.name), ["Auto"])
+        XCTAssertEqual(store.botsHarness, "Claude Code")
+    }
+
     func test_aConversationSaysWhatItsBotDoes() async {
         let (client, _) = make()
         let store = WorkStore(client: client)
@@ -73,6 +84,34 @@ final class WorkStoreTests: XCTestCase {
         XCTAssertFalse(saved)
         XCTAssertEqual(store.error, "Claude Code works only with a Claude sign-in.")
         XCTAssertEqual(store.harness, "claude-code")
+    }
+
+    /// Save on one agent is slow, and the owner opens another meanwhile.
+    func test_savingOneAgentNeverSavesAnothersWork() async throws {
+        let (client, desk) = make()
+        let first = try await client.addAgent(name: "Ada"), second = try await client.addAgent(name: "Bo")
+        let store = AgentsStore(client: client)
+        await store.load()
+        store.beginEdit(first, desktop: .ask)
+        await store.work.load(.agent(first.id))
+        store.work.command = "make a"
+        let gate = Gate()
+        client.runBeforeAgentReturns { await gate.wait() }
+        let save = Task { await store.saveEdit(desktop: .ask) }
+        await gate.reached()
+        XCTAssertTrue(store.isSaving)
+        store.cancelEdit()
+        store.beginEdit(second, desktop: .ask)
+        // What the editor does when it opens.
+        if store.editingID == second.id {
+            await store.work.load(.agent(second.id))
+            store.work.command = "make b"
+        }
+        await gate.open()
+        await save.value
+        let sent = desk.requests.filter { if case .setAgent = $0 { true } else { false } }
+        XCTAssertEqual(sent, [.setAgent(first.id, WorkChoice(harness: "claude-code", check: WorkCheck(command: "make a", tries: 2)))])
+        XCTAssertFalse(store.isSaving)
     }
 
     func test_aChoiceMadeBeforeTheFirstMessageIsSavedBeforeItIsSent() async throws {

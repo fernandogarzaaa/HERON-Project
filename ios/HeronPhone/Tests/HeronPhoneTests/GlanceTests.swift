@@ -51,6 +51,7 @@ final class GlanceTests: XCTestCase {
         XCTAssertTrue(it.hear(working: 5, waiting: 0, from: "one", at: now.addingTimeInterval(50), now: now))
         XCTAssertEqual([it.working, it.waiting, it.agents.count, it.asks.count], [5, 0, 0, 0], "it doesn't say who")
         XCTAssertEqual(it.at, now, "a fast clock at the computer keeps nothing on screen for longer")
+        XCTAssertNil(it.finishedWords, "it doesn't say how many finished, and the old count is not news")
     }
 
     func testANoteFromAnOlderComputerHasNoNumbers() throws {
@@ -98,6 +99,25 @@ final class GlanceTests: XCTestCase {
             XCTAssertFalse(GlanceLink.isNeeds(try XCTUnwrap(URL(string: other))), other)
         }
         XCTAssertNil(PairLink(GlanceLink.needs.absoluteString))
+    }
+
+    func testDelayedQuestionOpensOnlyItsOriginalPendingItem() {
+        let sent = Date(timeIntervalSince1970: 120)
+        let question = GlanceWire.Question(need: "q", computer: "one", sentAt: sent)
+        let packed = GlanceWire.pack(.question(question))
+        XCTAssertEqual(GlanceWire.open(packed), .question(question))
+        XCTAssertEqual(question.target(on: "one", waiting: ["other", "q"], at: sent), "q")
+        XCTAssertNil(question.target(on: "two", waiting: ["q"], at: sent))
+        XCTAssertNil(question.target(on: "one", waiting: ["other"], at: sent))
+        XCTAssertNil(question.target(on: "one", waiting: ["q"], at: sent.addingTimeInterval(600)))
+    }
+
+    func testTalkLabelFollowsTheMainAssistantAndDropsOutdatedNames() {
+        var snapshot = glance()
+        snapshot.agents.append(.init(id: "heron", name: "Indigo", state: .resting))
+        XCTAssertEqual(snapshot.mainTalkLabel, "Talk to Indigo")
+        XCTAssertTrue(snapshot.hear(working: 1, waiting: 0, from: snapshot.computer, at: snapshot.at.addingTimeInterval(10)))
+        XCTAssertEqual(snapshot.mainTalkLabel, "Talk to your main assistant")
     }
 
     func testTheWatchReadsWhatTheIPhoneSends() {

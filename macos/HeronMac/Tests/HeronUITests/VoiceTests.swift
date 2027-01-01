@@ -1,5 +1,6 @@
 import XCTest
 import HeronCore
+import HeronPractice
 @testable import HeronUI
 
 /// Talk, the voice choice, and the rule that speech never approves and never writes audio.
@@ -35,6 +36,20 @@ final class VoiceTests: XCTestCase {
         XCTAssertEqual(preferences.legacyVoice(), AgentVoice(engine: "pocket", voiceID: "bria"))
         defaults.set("owner", forKey: DisplayPreferences.LegacyKey.voiceID)
         XCTAssertNil(preferences.legacyVoice(), "an unrecorded clone is not carried over")
+    }
+
+    func testAVoiceChosenInACallKeepsInstructionsThatWereChangedMeanwhile() async throws {
+        let preview = try await client()
+        _ = try await preview.addAgent(name: "Mango")
+        let store = AgentsStore(client: preview)
+        await store.load()
+        _ = try await preview.editAgent(id: "mango", instructions: "Answer in Spanish.", ceiling: .ask, voice: nil, model: nil)
+        let problem = await store.setVoice(AgentVoice(engine: "pocket", voiceID: "alba"), of: "mango")
+        XCTAssertNil(problem)
+        let mango = try XCTUnwrap(store.agents.first { $0.id == "mango" })
+        XCTAssertEqual(mango.voice.voiceID, "alba")
+        XCTAssertEqual(mango.instructions, "Answer in Spanish.")
+        XCTAssertEqual(mango.modeCeiling, .ask)
     }
 
     func testANamedAgentKeepsTheVoiceItWasGiven() async throws {
@@ -216,6 +231,25 @@ final class VoiceTests: XCTestCase {
         let entitlements = try PropertyListSerialization.propertyList(from: Data(contentsOf: root.appendingPathComponent("packaging/macos/Heron.entitlements")), options: [], format: nil) as? [String: Any]
         XCTAssertEqual(entitlements?["com.apple.security.device.audio-input"] as? Bool, true)
     }
+
+    func testTalkClosesWhenRecognitionGivesUp() async throws {
+        let capture = FakeTalkCapture()
+        let voice = VoiceStore(capture: capture, watcher: FakeSessionWatcher())
+        await voice.toggle()
+        XCTAssertTrue(voice.microphoneIsOn)
+        let old = try XCTUnwrap(capture.problemOfThisOpening)
+        old("Speech recognition stopped working.")
+        for _ in 0..<200 where voice.microphoneIsOn { await Task.yield() }
+        XCTAssertFalse(voice.microphoneIsOn)
+        XCTAssertFalse(capture.started)
+        XCTAssertEqual(voice.block, .stopped)
+        await voice.toggle()
+        XCTAssertNil(voice.block)
+        old("Speech recognition stopped working.")
+        for _ in 0..<50 { await Task.yield() }
+        XCTAssertTrue(voice.microphoneIsOn, "an earlier opening's failure does not close this one")
+        await voice.toggle()
+    }
 }
 
 final class FakeTalkCapture: TalkCapture, @unchecked Sendable {
@@ -225,6 +259,8 @@ final class FakeTalkCapture: TalkCapture, @unchecked Sendable {
     private var running = false
     private var heard: (@Sendable (HeardPhrase) -> Void)?
     private var words: (@Sendable (String) -> Void)?
+    private var preference: PracticeListening?
+    var practiceInput: PracticeListening? { lock.withLock { preference } }
     private var mutes: [Bool] = []
     var muteChanges: [Bool] { lock.withLock { mutes } }
     var started: Bool { lock.withLock { running } }
@@ -256,12 +292,13 @@ final class FakeTalkCapture: TalkCapture, @unchecked Sendable {
         lock.withLock { words }?(text)
     }
 
-    func startCall(onWords: @escaping @Sendable (String) -> Void, onUtterance: @escaping @Sendable (HeardPhrase) -> Void,
+    func startCall(practice: PracticeListening?, onWords: @escaping @Sendable (String) -> Void, onUtterance: @escaping @Sendable (HeardPhrase) -> Void,
                    onProblem: @escaping @Sendable (String) -> Void) throws {
         if let startFailure { throw startFailure }
         lock.withLock {
             running = true
             startCount += 1
+            preference = practice
             heard = onUtterance
             words = onWords
         }
@@ -272,6 +309,16 @@ final class FakeTalkCapture: TalkCapture, @unchecked Sendable {
     func prepare() async -> TalkReadiness {
         if holdsPrepare { await withCheckedContinuation { waiter in lock.withLock { held.append(waiter) } } }
         return readiness
+    }
+
+    private var problem: (@Sendable (String) -> Void)?
+    /// Listening ended by itself, as after five recognitions that failed.
+    func fail(_ why: String) { lock.withLock { problem }?(why) }
+    var problemOfThisOpening: (@Sendable (String) -> Void)? { lock.withLock { problem } }
+
+    func start(onUtterance: @escaping @Sendable (HeardPhrase) -> Void, onProblem: @escaping @Sendable (String) -> Void) throws {
+        try start(onUtterance: onUtterance)
+        lock.withLock { problem = onProblem }
     }
 
     func start(onUtterance: @escaping @Sendable (HeardPhrase) -> Void) throws {

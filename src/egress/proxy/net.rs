@@ -64,6 +64,15 @@ async fn allowlisted_names_resolving_to_internal_addresses_are_refused() {
 }
 
 #[tokio::test]
+async fn a_name_that_cannot_be_looked_up_is_not_called_private() {
+    let proxy = start(vec!["nowhere.invalid".into()]).await.unwrap();
+    let mut s = connect_through(&proxy, "nowhere.invalid").await;
+    assert!(tokio::time::timeout(Duration::from_secs(15), read_some(&mut s)).await.unwrap().starts_with("HTTP/1.1 403"));
+    let note = crate::egress::blocked_note(&proxy.decisions()).unwrap();
+    assert_eq!(note, "[network] blocked nowhere.invalid:443: its address could not be looked up. This computer may be offline.");
+}
+
+#[tokio::test]
 async fn the_tls_server_name_must_match_the_connect_host() {
     let upstream = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let port = upstream.local_addr().unwrap().port();

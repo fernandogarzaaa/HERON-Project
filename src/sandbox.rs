@@ -323,6 +323,9 @@ const LINUX_SECRETS: &[&str] = &[
     ".cargo/credentials", ".cargo/credentials.toml", ".bash_history", ".zsh_history", ".sh_history", ".python_history", ".node_repl_history", ".psql_history", ".mysql_history",
     ".sqlite_history", ".lesshst", ".local/share/fish/fish_history", ".heron-signing", "Documents/heron-signing",
     ".mozilla", ".config/google-chrome", ".config/chromium", ".config/BraveSoftware", ".config/microsoft-edge", ".local/share/keyrings",
+    ".config/vivaldi", ".config/opera", ".thunderbird", ".password-store", ".local/share/kwalletd",
+    // Programs installed as a snap or a Flatpak keep their profiles here.
+    "snap/firefox", "snap/chromium", "snap/brave", "snap/opera", "snap/thunderbird", ".var/app",
 ];
 
 /// Where other programs of this account listen. A read-only folder does not stop a connection to a
@@ -2030,7 +2033,10 @@ mod tests {
 
     #[test]
     fn linux_secrets_cover_browser_profiles_and_keyrings() {
-        for path in [".mozilla", ".config/google-chrome", ".config/chromium", ".config/BraveSoftware", ".config/microsoft-edge", ".local/share/keyrings"] {
+        for path in [
+            ".mozilla", ".config/google-chrome", ".config/chromium", ".config/BraveSoftware", ".config/microsoft-edge", ".local/share/keyrings", ".config/vivaldi", ".config/opera", ".thunderbird",
+            ".password-store", ".local/share/kwalletd", "snap/firefox", "snap/chromium", "snap/brave", "snap/opera", "snap/thunderbird", ".var/app",
+        ] {
             assert!(LINUX_SECRETS.contains(&path), "{path} is missing from LINUX_SECRETS");
         }
     }

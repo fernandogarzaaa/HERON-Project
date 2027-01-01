@@ -5,22 +5,25 @@ import SwiftUI
 /// Dress-Up: the same look lists as Change look, plus a PBR finish for the RealityKit figure.
 struct DressUpPanel: View {
     let wardrobe: StageWardrobe
+    let worn: StageWardrobe
+    let retry: StageWardrobe?
+    let jobs: Int
+    let localOnly: Bool
     var onVisitStage = false
     var most: CGFloat = 420
+    let saving: Bool
     let tryOn: (StageWardrobe) -> Void
     let keep: (StageWardrobe) -> Void
-    @State private var worn: StageWardrobe
-
-    init(wardrobe: StageWardrobe, onVisitStage: Bool = false, most: CGFloat = 420, tryOn: @escaping (StageWardrobe) -> Void, keep: @escaping (StageWardrobe) -> Void) {
-        (self.wardrobe, self.onVisitStage, self.most, self.tryOn, self.keep) = (wardrobe, onVisitStage, most, tryOn, keep)
-        _worn = State(initialValue: wardrobe)
-    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             ScrollView {
                 VStack(alignment: .leading, spacing: 14) {
-                    PanelHead("Dress it up", "Looks stay the same as at the Mac. The finish is how the light hits.")
+                    PanelHead("Dress it up", localOnly ? "The finish stays on this phone." : "The finish changes how the light hits.")
+                    if let retry {
+                        Text("Your computer hasn't confirmed all your changes.").font(.footnote)
+                        if retry != worn { Button("Show my changes") { tryOn(retry) } }
+                    }
                     title("Body")
                     chips(AgentLook.bodies, worn.look.body) { next in change { $0.look.body = next } }
                     title("Colour")
@@ -28,7 +31,15 @@ struct DressUpPanel: View {
                     title("Outfit")
                     chips(AgentLook.colors, worn.look.outfit) { next in change { $0.look.outfit = next } }
                     title("Hat")
-                    chips(AgentLook.hats, worn.look.hat) { next in change { $0.look.hat = next } }
+                    PanelRow(spacing: 8) {
+                        ForEach(Hats.choices(for: "heron", jobs: jobs, saved: wardrobe.look.hat), id: \.id) { hat in
+                            Chip(text: [hat.id.capitalized, hat.requirement].compactMap { $0 }.joined(separator: " · "),
+                                 isOn: worn.look.hat == hat.id) {
+                                change { $0.look.hat = hat.id }
+                            }
+                            .disabled(hat.requirement != nil)
+                        }
+                    }
                     title("Glasses")
                     chips(AgentLook.glassesKinds, worn.look.glasses) { next in change { $0.look.glasses = next } }
                     title("Wear")
@@ -47,8 +58,8 @@ struct DressUpPanel: View {
             }
             .scrollBounceBehavior(.basedOnSize)
             SideBySide {
-                Button("Put back") { wear(wardrobe) }.buttonStyle(WideButton(quiet: true)).disabled(worn == wardrobe)
-                Button("Keep") { keep(worn) }.buttonStyle(WideButton())
+                Button("Put back") { tryOn(wardrobe) }.buttonStyle(WideButton(quiet: true)).disabled(worn == wardrobe)
+                Button(saving ? "Saving…" : worn == retry ? "Try again" : "Keep") { keep(worn) }.buttonStyle(WideButton())
             }
             .padding(.horizontal, 16)
             .padding(.top, 8)
@@ -62,18 +73,18 @@ struct DressUpPanel: View {
     private func change(_ edit: (inout StageWardrobe) -> Void) {
         var next = worn
         edit(&next)
-        wear(StageWardrobe.clean(next))
+        tryOn(StageWardrobe.clean(next))
     }
 
-    private func wear(_ next: StageWardrobe) {
-        worn = next
-        tryOn(next)
+    static func values(_ choices: [String], selected: String) -> [String] {
+        if choices == AgentLook.colors, AgentLook.hex(selected) != nil { return choices + [selected] }
+        return choices
     }
 
     private func chips(_ all: [String], _ on: String, pick: @escaping (String) -> Void) -> some View {
         PanelRow(spacing: 8) {
-            ForEach(all, id: \.self) { value in
-                Chip(text: value == "none" ? "None" : value.capitalized, isOn: on == value) { pick(value) }
+            ForEach(Self.values(all, selected: on), id: \.self) { value in
+                Chip(text: value.hasPrefix("#") ? value : value.capitalized, isOn: on == value) { pick(value) }
             }
         }
     }

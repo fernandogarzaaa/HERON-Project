@@ -37,7 +37,7 @@ struct BillsView: View {
             }
         }
         .task { await store.load() }
-        .confirmationDialog("Remove all bills and subscriptions Heron found?", isPresented: $askingToForget) {
+        .confirmationDialog("Remove all bills and subscriptions found in your mail?", isPresented: $askingToForget) {
             Button("Remove all", role: .destructive) { Task { await store.forget() } }
         }
     }
@@ -51,7 +51,7 @@ struct BillsView: View {
 
     private var none: String {
         if store.near.contains(where: { $0.subscription && $0.ended == nil }) { return "The others are listed above." }
-        return store.list.on ? "None found yet." : "Turn on the switch below, and Heron looks for them."
+        return store.list.on ? "None found yet." : "Turn on mail checks below to look for subscriptions."
     }
 
     private var mail: some View {
@@ -71,6 +71,7 @@ struct BillsView: View {
             }
             if let error = store.settingsError { Text(error).font(HeronFont.callout).foregroundStyle(theme.danger) }
         }
+        .disabled(store.saving)
         .frame(maxWidth: .infinity, alignment: .leading).heronCard()
     }
 
@@ -79,7 +80,7 @@ struct BillsView: View {
         if !list.canReadMail { return "Connect your mail in Settings › Connections first." }
         if !list.on { return nil }
         if !list.note.isEmpty { return list.note }
-        guard list.lookedAt > 0 else { return "Heron looks for the first time within a few minutes." }
+        guard list.lookedAt > 0 else { return "The first mail check starts within a few minutes." }
         return "Last looked \(moment(list.lookedAt))."
     }
 }

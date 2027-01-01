@@ -1,0 +1,1 @@
+{"name": "Heron", "description": "Local-first agent runtime that asks first. Published capability: Agent Sigil trust inspector for open agentic websites.", "url": "./", "capabilities": {"streaming": false}, "skills": [{"id": "inspect-agent-site", "name": "Inspect an agent site", "description": "Deterministic trust findings for a published agent manifest and network"}]}

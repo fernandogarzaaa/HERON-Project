@@ -88,7 +88,7 @@ class PeakRss:
     """Highest VmRSS observed while a timed call is running, in KiB."""
 
     def __init__(self) -> None:
-        self.peak_kib = read_vm_kib("VmRSS") or 0
+        self.peak_kib = read_vm_kib("VmRSS")
         self._stop = threading.Event()
         self._thread = threading.Thread(target=self._sample, daemon=True)
 
@@ -103,7 +103,7 @@ class PeakRss:
     def _sample(self) -> None:
         while not self._stop.is_set():
             rss = read_vm_kib("VmRSS")
-            if rss is not None and rss > self.peak_kib:
+            if rss is not None and (self.peak_kib is None or rss > self.peak_kib):
                 self.peak_kib = rss
             self._stop.wait(0.02)
 
@@ -124,8 +124,10 @@ def ort_session(path: Path, threads: int):
 
 
 def load_texts(path: Path) -> list[dict[str, str]]:
-    payload = json.loads(path.read_text(encoding="utf-8"))
-    return list(payload["texts"])
+    texts = json.loads(path.read_text(encoding="utf-8")).get("texts") or []
+    if not texts or not all(item["text"].strip() for item in texts):
+        raise ValueError(f"{path} needs at least one text, and none may be empty")
+    return list(texts)
 
 
 def summarise_runs(runs: list[dict[str, float]]) -> dict[str, float]:
@@ -501,11 +503,24 @@ def main(argv: list[str]) -> int:
     if args.worker:
         return run_worker(args)
     engines = [item for item in args.engines.split(",") if item]
-    threads = [int(item) for item in args.thread_list.split(",") if item]
+    try:
+        threads = [int(item) for item in args.thread_list.split(",") if item]
+    except ValueError:
+        print("thread counts must be integers", file=sys.stderr)
+        return 2
+    if not engines or not threads or min(threads) < 1 or args.runs < 1:
+        print("choose an engine, positive thread counts and at least one run", file=sys.stderr)
+        return 2
     unknown = [item for item in engines if item not in WORKERS]
     if unknown:
         print(f"unknown engine: {', '.join(unknown)}", file=sys.stderr)
         return 2
+    if set(engines) - {"zonos-lm"}:  # the only one that speaks no text
+        try:
+            load_texts(Path(args.texts))
+        except (OSError, ValueError, KeyError, TypeError, AttributeError) as exc:
+            print(f"no texts to speak: {exc}", file=sys.stderr)
+            return 2
     results = []
     for engine in engines:
         for count in threads:

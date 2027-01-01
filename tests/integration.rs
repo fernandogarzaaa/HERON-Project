@@ -798,6 +798,19 @@ async fn browser_reads_pages_follows_links_and_fills_in_forms() {
 /// grows moves to the main model, and a nearly spent allowance changes how Heron behaves.
 #[tokio::test]
 async fn usage_is_recorded_and_shapes_model_choice_and_effort() {
+    struct Metered(Arc<ScriptedLlm>);
+
+    #[async_trait::async_trait]
+    impl Llm for Metered {
+        async fn chat(&self, req: ChatRequest, on_delta: heron::llm::DeltaFn<'_>) -> anyhow::Result<heron::llm::ChatResponse> {
+            self.0.chat(req, on_delta).await
+        }
+
+        fn audit_identity(&self) -> (String, String) {
+            ("metered-fixture".into(), String::new())
+        }
+    }
+
     let dir = tempfile::tempdir().unwrap();
     let mut cfg = Config { home: dir.path().join("home"), ..Default::default() };
     cfg.llm.model = "big".into();
@@ -818,7 +831,8 @@ async fn usage_is_recorded_and_shapes_model_choice_and_effort() {
         // 4: after the allowance is spent
         Message::assistant("Short answer."),
     ]));
-    let app = Arc::new(App::assemble(cfg, dir.path().join("ws"), Store::in_memory().unwrap(), llm.clone()).await.unwrap());
+    let provider = Arc::new(Metered(llm.clone()));
+    let app = Arc::new(App::assemble(cfg, dir.path().join("ws"), Store::in_memory().unwrap(), provider.clone()).await.unwrap());
     heron::risk_notice::accept_current(&app.store).unwrap();
     let agent = app.agent(Arc::new(heron::permissions::DenyAll));
     let events = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
@@ -846,7 +860,8 @@ async fn usage_is_recorded_and_shapes_model_choice_and_effort() {
 
     // Every call was recorded (estimated here, since the stand-in model reports no usage).
     let report = heron::usage::report(&app.store, &app.cfg(), 0);
-    assert!(report.budget.today.used > 0 && report.budget.month.used == report.budget.today.used);
+    assert_eq!(report.budget.today.used, 6 * (10 + 5));
+    assert_eq!(report.budget.month.used, report.budget.today.used);
     assert_eq!(report.models.iter().map(|m| m.3).sum::<u64>(), 6, "six model calls so far");
     assert_eq!(report.budget.level, heron::usage::Level::Normal);
     assert!(report.routing);
@@ -856,7 +871,7 @@ async fn usage_is_recorded_and_shapes_model_choice_and_effort() {
     tight.agent.daily_token_limit = 10;
     app.update_config(tight).unwrap();
     // update_config swaps in a client built from the settings; put the stand-in back for the test.
-    app.llm.swap(llm.clone());
+    app.llm.swap(provider.clone());
     let agent = app.agent(Arc::new(heron::permissions::DenyAll));
     agent.run_turn(&mut session, "Research the best way to learn Go and write a plan", &sink).await.unwrap();
     let calls_so_far = {
@@ -872,7 +887,7 @@ async fn usage_is_recorded_and_shapes_model_choice_and_effort() {
     let mut learning = (*app.cfg()).clone();
     learning.agent.auto_memory = true;
     app.update_config(learning).unwrap();
-    app.llm.swap(llm.clone());
+    app.llm.swap(provider);
     let agent = app.agent(Arc::new(heron::permissions::DenyAll));
     assert!(agent.learn(&session, "I always take the train to work", "Noted").await.is_empty());
     assert_eq!(llm.requests.lock().unwrap().len(), calls_so_far, "no extra model call for learning when the allowance is spent");

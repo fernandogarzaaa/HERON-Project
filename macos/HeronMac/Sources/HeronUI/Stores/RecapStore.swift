@@ -38,12 +38,14 @@ public final class RecapStore {
     public var showsYear = false
 
     @ObservationIgnored private let now: () -> Date
+    @ObservationIgnored private let calendar: Calendar
     @ObservationIgnored private var lastHere: Date?
     @ObservationIgnored private var isAsking = false
 
-    public init(client: any CoreClientProtocol, now: @escaping () -> Date = Date.init) {
+    public init(client: any CoreClientProtocol, now: @escaping () -> Date = Date.init, calendar: Calendar = .current) {
         self.client = client
         self.now = now
+        self.calendar = RecapWords.gregorian(calendar)
     }
 
     // MARK: While you were away
@@ -139,9 +141,9 @@ public final class RecapStore {
 
     // MARK: The year
 
-    public var thisYear: Int { Calendar.current.component(.year, from: now()) }
+    public var thisYear: Int { calendar.component(.year, from: now()) }
     /// In January the year worth looking back on is the last one.
-    var latestYear: Int { Calendar.current.component(.month, from: now()) == 1 ? thisYear - 1 : thisYear }
+    var latestYear: Int { calendar.component(.month, from: now()) == 1 ? thisYear - 1 : thisYear }
 
     public func loadYear(_ wanted: Int? = nil) async {
         let wanted = wanted ?? year?.year ?? latestYear
@@ -209,9 +211,16 @@ enum RecapWords {
     }
 
     /// Set when the counting began after January, so that empty months are not read as idle ones.
+    /// The core counts Gregorian years and months, whatever calendar this Mac shows.
+    static func gregorian(_ local: Calendar) -> Calendar {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = local.timeZone
+        return calendar
+    }
+
     static func countingSince(_ year: RecapYear, calendar: Calendar = .current) -> String? {
         guard let since = year.since else { return nil }
-        let month = calendar.component(.month, from: Date(timeIntervalSince1970: TimeInterval(since)))
+        let month = gregorian(calendar).component(.month, from: Date(timeIntervalSince1970: TimeInterval(since)))
         return month > 1 ? "Counted since \(months[month - 1])" : nil
     }
 }

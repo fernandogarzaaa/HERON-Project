@@ -171,6 +171,7 @@ pub fn blocked_note(decisions: &[Decision]) -> Option<String> {
         let line = match why {
             Refusal::NotListed => format!("[network] blocked {target}: not on the sandbox's egress allowlist. Don't work around this; tell the user, who can add the host in Settings › Sandbox."),
             Refusal::NotPublic => format!("[network] blocked {target}: it resolves to a private or local address, which the sandbox never reaches."),
+            Refusal::NotResolved => format!("[network] blocked {target}: its address could not be looked up. This computer may be offline."),
             Refusal::NameMismatch(name) => {
                 let name = name.as_deref().map(plain).unwrap_or_else(|| "none".to_string());
                 format!("[network] blocked {target}: the TLS connection named a different server ({name}).")

@@ -83,6 +83,9 @@ public final class PasswordsStore {
     /// Logins linked to a Keychain or 1Password item, which Settings › Permissions manages.
     public var linkedCount: Int { list.logins.count - ours.count }
 
+    /// A search in use stays on screen, also when removing a login makes the list short.
+    public var showsSearch: Bool { ours.count > 8 || !search.isEmpty }
+
     public var shown: [StoredLogin] {
         let wanted = search.trimmingCharacters(in: .whitespaces)
         let sorted = ours.sorted { ($0.host, $0.vault.username ?? "") < ($1.host, $1.vault.username ?? "") }

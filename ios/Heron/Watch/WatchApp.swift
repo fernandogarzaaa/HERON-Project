@@ -33,23 +33,31 @@ struct HomeView: View {
         // What it shows gets old by itself, and the sky changes.
         TimelineView(.everyMinute) { context in
             let glance = model.glance, news = glance?.news(at: context.date) ?? .old
-            ZStack(alignment: .bottom) {
+            VStack(spacing: 4) {
                 if dim { HeronGlyph().foregroundStyle(GlanceLook.ink2).frame(width: 64, height: 68).frame(maxHeight: .infinity) } else {
                     GlancePicture(glance?.figure(at: context.date), in: model.store).id(model.pictures)
                         .opacity(news == .old ? 0.5 : 1)
-                        .frame(maxHeight: .infinity).padding(.bottom, 34)
+                        .frame(maxHeight: .infinity)
                 }
-                VStack(spacing: 6) { words(glance, news) }
-                    .frame(maxWidth: .infinity).padding(.bottom, 4)
+                VStack(spacing: 2) { words(glance, news) }
+                    .frame(maxWidth: .infinity).padding(.bottom, 12)
             }
-            .containerBackground(for: .navigation) { if dim { Color.black } else { GlanceLake(date: context.date) } }
+            // The corners below are empty, and the character needs the room.
+            .ignoresSafeArea(edges: .bottom)
+            .containerBackground(for: .navigation) {
+                if dim { Color.black } else {
+                    GlanceLake(date: context.date)
+                        // Behind the clock and the name, which are white by day too.
+                        .overlay(alignment: .top) { LinearGradient(colors: [GlanceLook.deep.opacity(0.6), GlanceLook.deep.opacity(0)], startPoint: .top, endPoint: .bottom).frame(height: 90) }
+                }
+            }
         }
-        .navigationTitle(GlanceLook.app)
+        .navigationTitle { Text(GlanceLook.app).foregroundStyle(GlanceLook.ink).frame(maxWidth: .infinity, alignment: .leading) }
         .toolbar {
             // Without a computer there is nobody to talk to.
-            if model.glance != nil {
+            if let glance = model.glance {
                 ToolbarItem(placement: .topBarTrailing) {
-                    NavigationLink { TalkView(model: model, agent: "heron") } label: { Image(systemName: "mic.fill") }.accessibilityLabel("Talk to Heron")
+                    NavigationLink { TalkView(model: model, agent: "heron") } label: { Image(systemName: "mic.fill") }.accessibilityLabel(dim ? "Talk to your main assistant" : glance.mainTalkLabel)
                 }
             }
         }
@@ -59,8 +67,12 @@ struct HomeView: View {
     private func words(_ glance: Glance?, _ news: Glance.News) -> some View {
         if let glance, news != .old {
             if news == .needs {
-                NavigationLink { AsksView(model: model) } label: { Text(glance.needsWords).font(.headline) }
-                    .buttonStyle(.borderedProminent).tint(GlanceLook.gold).foregroundStyle(GlanceLook.onGold)
+                NavigationLink { AsksView(model: model) } label: {
+                    // Lower than the system's button, which would leave no room for the character.
+                    Text(glance.needsWords).font(.headline).foregroundStyle(GlanceLook.onGold)
+                        .frame(maxWidth: .infinity, minHeight: 40).background(GlanceLook.gold, in: .capsule).contentShape(.capsule)
+                }
+                .buttonStyle(.plain).padding(.horizontal, 12)
             }
             NavigationLink { TeamView(model: model) } label: {
                 VStack(spacing: 0) {
@@ -108,7 +120,8 @@ struct AsksView: View {
 
     var body: some View {
         let asks = model.glance?.asks ?? []
-        if asks.count == 1 { AskView(model: model, ask: asks[0]) } else {
+        // Another question starts anew, also when it takes the place of one that was sent to the phone.
+        if asks.count == 1 { AskView(model: model, ask: asks[0]).id("\(model.glance?.computer ?? "")|\(asks[0].id)") } else {
             List(asks) { ask in
                 NavigationLink { AskView(model: model, ask: ask) } label: { Text(ask.words).privacySensitive() }
             }
@@ -123,6 +136,7 @@ struct AskView: View {
     let model: WatchModel
     let ask: Glance.Ask
     @State private var sent = false
+    @State private var changed = false
 
     private var agent: Glance.Agent? { model.glance?.agents.first { $0.id == ask.agent } }
 
@@ -132,16 +146,20 @@ struct AskView: View {
                 VStack(spacing: 10) {
                     Image(systemName: "iphone").font(.system(size: 44)).foregroundStyle(GlanceLook.gold)
                     Text("Open \(GlanceLook.app) on your iPhone").font(.headline)
-                    Text("The question is waiting there").font(.footnote).foregroundStyle(GlanceLook.ink2)
+                    Text("Check that computer’s pending questions.").font(.footnote).foregroundStyle(GlanceLook.ink2)
                 }
             } else {
                 VStack(spacing: 8) {
                     if let agent { GlanceFace(agent, in: model.store, size: 52).id(model.pictures) }
                     Text(ask.words).font(.headline)
                     Text("See it all on your iPhone").font(.footnote).foregroundStyle(GlanceLook.ink2)
+                    let computer = model.glance?.computer
+                    if changed {
+                        Text("This question has changed. Check your iPhone.").font(.footnote)
+                    }
                     Button {
-                        model.show(ask.id)
-                        sent = true
+                        sent = model.show(ask, from: computer)
+                        changed = !sent
                     } label: { Text("Answer on iPhone").font(.headline) }
                         .buttonStyle(.borderedProminent).tint(GlanceLook.accent).foregroundStyle(GlanceLook.onAccent)
                 }
@@ -149,7 +167,7 @@ struct AskView: View {
             }
         }
         .multilineTextAlignment(.center)
-        .navigationTitle(agent?.name ?? "Heron")
+        .navigationTitle(agent?.name ?? "Question")
     }
 }
 

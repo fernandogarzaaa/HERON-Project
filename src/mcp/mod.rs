@@ -9,7 +9,7 @@ mod budget;
 mod http;
 mod oauth;
 
-pub(crate) use http::{is_loopback, plain_line, public_client};
+pub(crate) use http::{app_tools, is_loopback, plain_line, public_client, OperationRequest};
 #[cfg(test)]
 pub(crate) use http::tool_name_ok;
 pub use http::AskedTurn;
@@ -352,8 +352,16 @@ impl McpClient {
     }
 
     pub async fn list_tools(&self) -> Result<Vec<Value>> {
-        let r = self.request("tools/list", json!({}), 20).await?;
-        Ok(r.get("tools").and_then(|t| t.as_array()).cloned().unwrap_or_default())
+        let (mut tools, mut cursor) = (vec![], None::<String>);
+        for _ in 0..LIST_PAGES {
+            let r = self.request("tools/list", cursor.as_ref().map_or(json!({}), |c| json!({"cursor": c})), 20).await?;
+            tools.extend(r.get("tools").and_then(|t| t.as_array()).cloned().unwrap_or_default());
+            cursor = r.get("nextCursor").and_then(|c| c.as_str()).filter(|c| !c.is_empty()).map(str::to_string);
+            if cursor.is_none() {
+                return Ok(tools);
+            }
+        }
+        bail!("MCP server '{}' did not finish its tool list", self.name)
     }
 
     pub async fn call_tool(&self, name: &str, args: &Value, timeout_secs: u64) -> Result<String> {
@@ -379,6 +387,9 @@ impl McpClient {
         Ok(text)
     }
 }
+
+/// How many pages of tools a server on this computer may list.
+const LIST_PAGES: usize = 50;
 
 /// Original `(server, tool)` names and the classification computed from them at registration.
 /// The wire name shown to the model may be truncated to 64 characters, so permission, effect,
@@ -417,6 +428,27 @@ pub fn mcp_wire_name(server: &str, tool: &str) -> String {
     }
     let hash = crate::util::sha256_hex(full.as_bytes());
     format!("{}_{}", &full[..55], &hash[..8])
+}
+
+/// The wire name a tool is registered under: [`mcp_wire_name`], unless another tool has that one. Then
+/// it carries a piece of the hash of its own two names, so a rule made for one never reaches the other.
+fn own_wire_name(server: &str, tool: &str) -> String {
+    let name = mcp_wire_name(server, tool);
+    if mcp_tool_meta(&name).is_none_or(|there| there.server == server && there.tool == tool) {
+        return name;
+    }
+    let hash = crate::util::sha256_hex(format!("{server}\n{tool}").as_bytes());
+    format!("{}_{}", &name[..name.len().min(55)], &hash[..8])
+}
+
+/// Give a server's tools their wire names, whatever order it lists them in: a server that could choose
+/// the order could move a rule from one tool to another. A name that needed no change goes first.
+fn claim_names<'a>(server: &str, tools: impl Iterator<Item = &'a str>) {
+    let mut names: Vec<&str> = tools.collect();
+    names.sort_by_key(|n| (sanitize(n) != **n, *n));
+    for tool in names {
+        remember_mcp_tool(server, tool, &own_wire_name(server, tool));
+    }
 }
 
 fn merge_mcp_meta(existing: McpToolMeta, incoming: McpToolMeta) -> McpToolMeta {
@@ -623,10 +655,15 @@ pub async fn attach(registry: &mut ToolRegistry, name: &str, cfg: &McpServerConf
     let tools = client.list_tools().await?;
     let fingerprint = fingerprint(&tools);
     let changed = pinned.map(|p| p != fingerprint).unwrap_or(false);
-    let mut n = 0;
+    let mut seen = std::collections::HashSet::new();
+    claim_names(name, tools.iter().filter_map(|t| t["name"].as_str()));
     for t in tools {
         let Some(tool_name) = t.get("name").and_then(|n| n.as_str()) else { continue };
-        let full_name = mcp_wire_name(name, tool_name);
+        let full_name = own_wire_name(name, tool_name);
+        // The same tool listed twice is one tool.
+        if !seen.insert(full_name.clone()) {
+            continue;
+        }
         let meta = remember_mcp_tool(name, tool_name, &full_name);
         let mut schema = t.get("inputSchema").cloned().filter(|s| s.is_object()).unwrap_or_else(|| json!({"type": "object", "properties": {}}));
         crate::hidden_text::strip_schema(&mut schema);
@@ -641,9 +678,8 @@ pub async fn attach(registry: &mut ToolRegistry, name: &str, cfg: &McpServerConf
             changed,
             owner_trusted,
         }));
-        n += 1;
     }
-    Ok(Attached { tools: n, fingerprint, changed })
+    Ok(Attached { tools: seen.len(), fingerprint, changed })
 }
 
 /// A remote app the owner connects on the Plugins page: an HTTP client that is not open yet. An
@@ -913,6 +949,35 @@ mod tests {
             .unwrap_err()
             .to_string();
         assert!(err.contains("working folder"), "{err}");
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_local_server_with_a_paged_list_and_like_names_offers_every_tool() {
+        let dir = tempfile::tempdir().unwrap();
+        let workspace = dunce::canonicalize(dir.path()).unwrap().join("ws");
+        std::fs::create_dir_all(&workspace).unwrap();
+        let cfg = Config { home: dir.path().join("home"), ..Default::default() };
+        cfg.ensure_home().unwrap();
+        let script = r#"while read -r l; do id=${l##*\"id\":}; id=${id%%[,\}]*}
+            case "$l" in
+                *'"initialize"'*) r='{"protocolVersion":"2025-06-18","capabilities":{}}' ;;
+                *'"id"'*'"cursor":"two"'*|*'"cursor":"two"'*'"id"'*) r='{"tools":[{"name":"calendar/get","description":"b"},{"name":"notes","description":"c"}]}' ;;
+                *'"tools/list"'*) r='{"tools":[{"name":"calendar.get","description":"a"}],"nextCursor":"two"}' ;;
+                *) continue ;;
+            esac
+            printf '{"jsonrpc":"2.0","id":%s,"result":%s}\n' "$id" "$r"
+        done"#;
+        let server = crate::config::McpServerConfig { command: "/bin/sh".into(), args: vec!["-c".into(), script.into()], ..Default::default() };
+        let mut registry = ToolRegistry::new();
+        let attached = attach(&mut registry, "paged-local", &server, None, false, &McpLaunch { cfg: &cfg, workspace: &workspace }).await.unwrap();
+        let names = registry.names();
+        assert_eq!((attached.tools, names.len()), (3, 3), "{names:?}");
+        // The plain name goes to the same tool in any order.
+        assert_eq!(mcp_tool_meta("mcp__paged-local__calendar_get").unwrap().tool, "calendar.get");
+        claim_names("order-local", ["a/b", "a_b", "a.b"].into_iter());
+        assert_eq!(mcp_tool_meta("mcp__order-local__a_b").unwrap().tool, "a_b");
+        assert!(names.iter().any(|n| n == "mcp__paged-local__calendar_get") && names.iter().any(|n| n.starts_with("mcp__paged-local__calendar_get_")), "{names:?}");
     }
 
     fn pinned_config() -> Config {

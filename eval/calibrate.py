@@ -35,7 +35,9 @@ def load_items(raw):
     if not isinstance(items, list):
         raise SystemExit("calibration needs an array of labelled items")
     out = []
-    for i, item in enumerate(items):
+    for i, item in enumerate(items, 1):
+        if not isinstance(item, dict):
+            raise SystemExit(f"item {i} must be an object")
         human = item.get("human")
         if human is None:
             human = verdict(item.get("expected"))
@@ -46,12 +48,14 @@ def load_items(raw):
             judge = item.get("judge_pass")
         judge = verdict(judge) if not isinstance(judge, bool) else judge
         if human is None or judge is None:
-            raise SystemExit(f"item {item.get('item_id', item.get('id', i))}: need human and judge labels")
+            raise SystemExit(f"item {i} needs human and judge labels")
         out.append((bool(human), bool(judge)))
     return out
 
 
 def calibrate(pairs):
+    if not pairs:
+        raise SystemExit("calibration needs at least one labelled item")
     tp = tn = fp = fn = 0
     for human, judge in pairs:
         if human and judge:
@@ -63,14 +67,14 @@ def calibrate(pairs):
         else:
             fn += 1
     n = len(pairs)
-    agreement = (tp + tn) / n if n else 0.0
+    agreement = (tp + tn) / n
     precision = tp / (tp + fp) if tp + fp else None
     recall = tp / (tp + fn) if tp + fn else None
     tnr = tn / (tn + fp) if tn + fp else None
-    p_human = (tp + fn) / n if n else 0.0
-    p_judge = (tp + fp) / n if n else 0.0
+    p_human = (tp + fn) / n
+    p_judge = (tp + fp) / n
     pe = p_human * p_judge + (1 - p_human) * (1 - p_judge)
-    kappa = 1.0 if pe == 1 else (agreement - pe) / (1 - pe)
+    kappa = None if pe == 1 else (agreement - pe) / (1 - pe)
     return {
         "n": n,
         "agreement": agreement,
@@ -87,8 +91,11 @@ def main(argv):
     if len(argv) != 2:
         print("usage: python3 -I eval/calibrate.py labels.json", file=sys.stderr)
         return 2
-    with open(argv[1], encoding="utf-8") as f:
-        raw = json.load(f)
+    try:
+        with open(argv[1], encoding="utf-8") as f:
+            raw = json.load(f)
+    except (OSError, ValueError):
+        raise SystemExit("could not read the calibration JSON file") from None
     print(json.dumps(calibrate(load_items(raw)), indent=2))
     return 0
 

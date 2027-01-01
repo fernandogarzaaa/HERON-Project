@@ -18,27 +18,20 @@ pub(super) struct SessionsQuery {
 /// `?include_scheduled=true`, before the limit, so they never push out the owner's chats. The activity
 /// log shows them. The archived list holds whatever was archived, runs included.
 pub(super) async fn list_sessions(State(st): super::S, Query(q): Query<SessionsQuery>) -> super::ApiResult {
-    use crate::store::SessionFlag;
     let want_archived = q.archived.unwrap_or(false);
     let include_runs = want_archived || matches!(q.include_scheduled.as_deref(), Some("true" | "1"));
-    let pinned = st.app.store.sessions_with_flag(SessionFlag::Pinned)?;
-    let archived = st.app.store.sessions_with_flag(SessionFlag::Archived)?;
-    let mut out: Vec<Value> = st
+    let out: Vec<Value> = st
         .app
         .store
-        .list_sessions(500, include_runs)?
+        .chats(100, include_runs, want_archived)?
         .into_iter()
-        .filter(|s| s.messages > 0 && archived.contains(&s.id) == want_archived)
-        .take(100)
-        .map(|s| {
+        .map(|(s, pinned)| {
             let mut v = json!(s);
-            v["pinned"] = json!(pinned.contains(&s.id));
+            v["pinned"] = json!(pinned);
             v["archived"] = json!(want_archived);
             v
         })
         .collect();
-    // Stable, so the most recent stay first within each group.
-    out.sort_by_key(|v| v["pinned"] != true);
     Ok(Json(json!(out)))
 }
 
@@ -85,25 +78,36 @@ pub(super) async fn update_session(State(st): super::S, Path(id): Path<String>, 
     })))
 }
 
-pub(super) async fn new_session(State(st): super::S) -> super::ApiResult {
-    Ok(Json(json!({"id": st.app.store.create_session("", "user")?})))
+/// A new conversation, in the project `project_id` names. When it cannot join that one, none is made.
+pub(super) async fn new_session(State(st): super::S, body: axum::body::Bytes) -> super::ApiResult {
+    let body: Value = if body.is_empty() { Value::Null } else { serde_json::from_slice(&body).map_err(|_| super::bad("That is not JSON."))? };
+    let id = match &body["project_id"] {
+        Value::Null => st.app.store.create_session("", "user")?,
+        project => {
+            let project = project.as_i64().ok_or_else(|| super::bad("Say which project by its number."))?;
+            super::intelligence_api::project_exists(&st, project)?;
+            st.app.store.create_session_in_project(project).map_err(super::intelligence_api::not_bound)?
+        }
+    };
+    Ok(Json(json!({"id": id})))
 }
 
 pub(super) async fn get_session(State(st): super::S, Path(id): Path<String>) -> super::ApiResult {
     let id = st.app.store.resolve_session(&id).map_err(|e| super::ApiError(StatusCode::NOT_FOUND, e.to_string()))?;
     let busy = st.running.lock().unwrap().contains_key(&id);
-    let messages = st.app.store.load_messages(&id)?;
+    let mut messages = st.app.store.earlier_messages(&id)?;
+    messages.extend(st.app.store.load_messages(&id)?);
     // Every step is saved as it happens, so a reply cut short (a crash, a closed window) can be picked up again.
     let interrupted = !busy && messages.last().map(|m| m.role == "tool" || m.role == "user" || !m.tool_calls.is_empty()).unwrap_or(false);
     let origin = st.app.store.session_origin(&id).unwrap_or_else(|| "user".into());
     // Reasoning stays in the sealed transcript for the next model call. Clients see the answer only.
-    let home = st.app.cfg().home.clone();
+    let cfg = st.app.cfg();
     let messages: Vec<Value> = messages
         .iter()
         .map(|m| {
             let mut shown = m.client_json();
             // The model's marks become the sources the owner can open.
-            if let Some((text, sources)) = Some(m).filter(|m| m.role == "assistant").and_then(|m| crate::my_files::cited(&home, &id, m.text())) {
+            if let Some((text, sources)) = Some(m).filter(|m| m.role == "assistant").and_then(|m| crate::my_files::cite::saved(&cfg, &id, m.text())) {
                 shown["content"] = json!(text);
                 shown["sources"] = json!(sources);
             }
@@ -127,6 +131,7 @@ pub(super) async fn delete_session(State(st): super::S, Path(id): Path<String>) 
         return Err(super::ApiError(StatusCode::CONFLICT, "This conversation has its own copy of a project. Throw the copy away first, then delete the conversation.".into()));
     }
     st.app.store.delete_session(&id)?;
+    super::continuation::forget(&st, &id);
     crate::senses::forget(&st.app.cfg(), &id);
     crate::tools::dev_server::stop_session(&id).await;
     Ok(Json(json!({"ok": true})))
@@ -242,11 +247,17 @@ pub(super) struct ChatBody {
 pub(super) struct InSession(pub(super) String);
 
 pub(super) fn session_busy() -> Response {
-    (StatusCode::CONFLICT, Json(json!({"error": "session_busy", "message": "Heron is still replying in this conversation. Stop it first, or wait."}))).into_response()
+    (StatusCode::CONFLICT, Json(json!({"error": "session_busy", "message": "A reply is in progress. Stop it or wait for it to finish."}))).into_response()
 }
 
-pub(super) async fn chat(State(st): super::S, Json(body): Json<ChatBody>) -> std::result::Result<Response, super::ApiError> {
-    send_message(&st, body, Turn::Typed)
+pub(super) async fn chat(
+    State(st): super::S,
+    peer: Option<axum::Extension<ConnectInfo<std::net::SocketAddr>>>,
+    headers: HeaderMap,
+    Json(body): Json<ChatBody>,
+) -> std::result::Result<Response, super::ApiError> {
+    let native = !body.outside && super::auth::owner_at_the_computer(&st, peer.map(|p| p.0), &headers).is_ok();
+    send_message(&st, body, if native { Turn::Native } else { Turn::Typed })
 }
 
 /// A message the owner typed, here (`Turn::Typed`) or on a paired phone (`Turn::Phone`).
@@ -436,9 +447,10 @@ pub(super) fn launch_run(st: &Arc<super::ServerState>, session: Session, message
     let events = st.app.events.subscribe(None);
     let run_id = {
         let mut running = st.running.lock().unwrap();
-        if running.contains_key(&session.id) {
+        if running.contains_key(&session.id) || (matches!(turn, Turn::Typed | Turn::Native) && st.app.unattended.contains(&session.id)) {
             return session_busy();
         }
+        super::continuation::forget(st, &session.id);
         begin(st, &mut running, session, message, turn, first)
     };
     // Dropping this response, or its falling behind, ends only the response: the run goes on, and a
@@ -488,6 +500,7 @@ pub(super) enum RunStage {
 pub(super) enum Turn {
     /// The owner typed it, or approved the work.
     Typed,
+    Native,
     /// The owner started a job that someone else wrote (`share.rs`): its words are not the owner's.
     Borrowed,
     /// The owner typed it on a paired phone: the phone's ceiling applies, and the computer is not
@@ -516,11 +529,16 @@ pub(super) async fn run_chat(st: Arc<super::ServerState>, session: Session, mess
     let _running = st.app.runs.hold(&sid);
     // Computer use: a typed turn from a client may drive while the Mac app is connected. Dropping the
     // guard (the turn ended or was aborted) ends the session's permit.
+    let desktop = (turn == Turn::Native).then(|| (sid.clone(),st.app.clone()));
+    let turn = if turn == Turn::Native { Turn::Typed } else { turn };
     let offer = if turn != Turn::Typed { None } else { crate::computer::bridge::for_home(&st.app.cfg().home).and_then(|b| b.offer(&sid, &run_id)) };
     let stage = Arc::new(Mutex::new(RunStage::Running));
     // A panic in the turn must still free the conversation and end its stream, or every new
     // message to it is refused as busy until Heron restarts.
-    let finished = std::panic::AssertUnwindSafe(run_chat_turn(st.clone(), session, message, run_id.clone(), stage.clone(), turn)).catch_unwind().await;
+    let privacy = crate::model_policy::ModelPolicy::session(&st.app.store, &sid);
+    let chat = run_chat_turn(st.clone(), session, message, run_id.clone(), stage.clone(), turn);
+    let chat = crate::library::chat_turn(desktop, chat);
+    let finished = std::panic::AssertUnwindSafe(privacy.scope(chat)).catch_unwind().await;
     if finished.is_ok() {
         if let Some(offer) = offer {
             offer.finish();
@@ -627,7 +645,11 @@ pub(super) async fn run_chat_turn(st: Arc<super::ServerState>, mut session: Sess
     }
     // Nothing is learned from a spoken turn, a pull request's findings or a shared job: none is the owner's typing.
     if let (Ok(text), Turn::Typed | Turn::Phone | Turn::SelfStarted) = (&outcome, turn) {
-        let learned = agent.learn(&session, &message, text).await;
+        let learned = if crate::model_policy::current() == crate::model_policy::ModelPolicy::Configured {
+            agent.learn(&session, &message, text).await
+        } else {
+            Default::default()
+        };
         if !learned.is_empty() {
             st.app.events.publish(&sid, &run_id, json!({"type": "learned", "items": learned}));
         }
@@ -665,6 +687,9 @@ pub(super) async fn ask(State(st): super::S, peer: Option<axum::Extension<Connec
     // Telegram turn does, not at the desktop mode.
     if remote {
         agent.policy = st.app.channel_policy(crate::permissions::PHONE_CALL);
+    } else if st.app.policy.unrestricted() {
+        // Siri and Shortcuts pass on what was said: unrestricted mode is for what the owner types.
+        agent.policy = st.app.restricted_policy();
     }
     let sink = st.app.sink_for(&sid, &run_id);
     let frame = crate::agent::RunFrame::new(crate::agent::turn_run_id(&run_id), st.app.workspace.clone(), st.app.store.clone(), sink.clone());
@@ -727,8 +752,8 @@ pub(super) async fn cancel(State(st): super::S, Json(b): Json<SessionBody>) -> s
 }
 
 /// Stop a conversation's run and wait until it has. False when none was going. `for_a_call`, only
-/// the answer to something said out loud is stopped, never typed work, and what it had written is
-/// saved, so the next turn knows what was already said.
+/// the answer to something said out loud is stopped, never typed work. What it had written is
+/// saved, so it stays in the chat and the next turn knows what was already said.
 pub(super) async fn stop_run(st: &Arc<super::ServerState>, sid: &str, for_a_call: bool) -> bool {
     let (entry, cleared) = {
         let mut running = st.running.lock().unwrap();
@@ -776,7 +801,8 @@ pub(super) async fn stop_run(st: &Arc<super::ServerState>, sid: &str, for_a_call
         for (id, p) in late {
             st.app.events.publish(&p.session_id, &p.run_id, json!({"type": "approval_resolved", "id": id, "decision": "cancelled"}));
         }
-        if for_a_call {
+        // A team's chat holds whole posts only.
+        if for_a_call || !crate::team::is_team(&st.app.store, &sid) {
             let said = st.app.events.unfinished_text(&run_id);
             let saved = said.trim().is_empty() || st.app.store.load_messages(&sid).is_ok_and(|m| m.last().is_some_and(|m| m.role == "assistant" && m.text() == said));
             if !saved {

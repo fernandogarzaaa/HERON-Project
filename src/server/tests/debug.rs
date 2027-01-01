@@ -38,6 +38,29 @@ async fn debugger_routes_list_a_recorded_run_and_hide_secrets() {
 }
 
 #[tokio::test]
+async fn debugger_approval_owner_requires_a_matching_run_and_session() {
+    let h = harness(scripted(vec![]), true, |_| {}).await;
+    let store = &h.app.store;
+    let session = store.create_session("Review", "user").unwrap();
+    let picks = team_accounts(&h, scripted(vec![]), scripted(vec![])).await.map(|account| crate::team::Pick { agent: None, account: Some(account) });
+    let other = crate::team::create(&h.app.cfg(), store, "Unrelated", &picks, None, crate::agent::Origin::User).unwrap();
+    for (id, owner) in [("own", Some(&session)), ("other", Some(&other.session)), ("missing", None)] {
+        crate::trace::begin_run(store, id);
+        crate::trace::identify(store, id, &session);
+        crate::trace::end_run(store, id, "done");
+        if let Some(owner) = owner {
+            crate::runs::identify(store, id, owner).unwrap();
+        }
+        let run = h.json("GET", &format!("/debug/runs/{id}"), Value::Null).await;
+        assert_eq!(run["session_id"], session);
+        assert_eq!(run["approval_session_id"].as_str(), (id == "own").then_some(session.as_str()));
+    }
+    store.kv_set(&format!("{}{session}", crate::team::MEMBER_KEY), &other.session).unwrap();
+    let stale = h.json("GET", "/debug/runs/other", Value::Null).await;
+    assert!(stale["approval_session_id"].is_null());
+}
+
+#[tokio::test]
 async fn eval_routes_score_diff_and_calibrate() {
     let h = harness(scripted(vec![]), true, |_| {}).await;
     let baseline = h.json("POST", "/evals/run", json!({
@@ -281,12 +304,54 @@ async fn ambiguous_eval_ids_do_not_report_false_improvements() {
 }
 
 #[tokio::test]
+async fn rejected_model_calls_reach_paired_regression_checks_without_private_details() {
+    let mut write = ScriptedLlm::tool_call("write_file", json!({}));
+    write.tool_calls[0].function.arguments = r#"{"path":"private-target","content":"unfinished"#.into();
+    let mut second = write.clone();
+    second.tool_calls[0].id = "second".into();
+    second.tool_calls[0].function.arguments = "invalid".into();
+    let unknown = ScriptedLlm::tool_call("private-customer-tool", json!({"value":"private-argument"}));
+    let mac = crate::server::phones::tests::mac(vec![write, second, unknown, Message::assistant("Ready.")], |_| {}).await;
+    let phone = mac.pair().await;
+    let app = &mac.st.app;
+    let agent = app.agent(std::sync::Arc::new(crate::permissions::DenyAll));
+    let mut session = crate::agent::Session::create(&app.store, "Review").unwrap();
+    let sink = crate::agent::null_sink();
+    let frame = crate::agent::RunFrame::new("turn:attempts".into(), mac._dir.path().into(), app.store.clone(), sink.clone());
+    let answer = crate::agent::in_run(frame, agent.run_turn(&mut session, "Check this.", &sink)).await.unwrap();
+    assert_eq!(answer, "Ready.");
+
+    let local = crate::trace::get(&app.store, "turn:attempts").unwrap().unwrap();
+    assert!(!local.steps.iter().any(|step| matches!(step.kind.as_str(), "policy" | "tool_result")));
+    let paired = phone.json("GET", "/debug/runs/turn:attempts", Value::Null).await;
+    assert!(paired.get("approval_session_id").is_none());
+    for view in [local.snapshot(), paired] {
+        let end = view["steps"].as_array().unwrap().last().unwrap();
+        assert_eq!(end["actions"], json!({"attempted":["write_file","other"],"replies":4,"answered":true}));
+        let encoded = view.to_string();
+        for hidden in ["private-customer-tool", "private-target", "private-argument"] {
+            assert!(!encoded.contains(hidden));
+        }
+    }
+}
+
+#[tokio::test]
 async fn the_phone_sees_short_model_names_across_all_trace_views() {
     let mac = crate::server::phones::tests::mac(vec![], |_| {}).await;
     let phone = mac.pair().await;
     let store = &mac.st.app.store;
     let frame = crate::agent::RunFrame::new("turn:private".into(), mac._dir.path().into(), store.clone(), crate::agent::null_sink());
     crate::agent::in_run(frame, async {
+        crate::trace::note_attempt(store, "turn:private", crate::trace::ModelAttempt {
+            provider: "http:service.invalid".into(),
+            requested: Some("org/compact".into()),
+            reported: Some("https://service.invalid/private".into()),
+            billable: Some("org/compact".into()),
+            usage: None,
+            elapsed_ms: 7,
+            status: "missing_usage".into(),
+            estimate_micros: None,
+        });
         let span = crate::trace::begin_model(store, "test", "/home/fixture/models/local.gguf", "http:service.invalid").unwrap();
         crate::trace::end_model(store, &span, false, &crate::llm::Usage::default(), 7, Some("request to https://service.invalid failed"));
         crate::trace::begin_tool(store, "test", "abc", "read_file", "file-arguments", false);

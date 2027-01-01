@@ -120,4 +120,17 @@ final class SidebarConversationTests: XCTestCase {
         XCTAssertTrue(chat.sessions.contains { $0.id == id })
         await chat.stop()
     }
+
+    func testArchivingTheLastConversationKeepsTheWayBack() async throws {
+        let (client, chat) = try await makeChat()
+        let id = try await converse(chat, client, "Prep my day")
+        for s in chat.conversations where s.id != id { await chat.delete(s.id) }
+        await chat.setArchived(id, true)
+        XCTAssertTrue(chat.conversations.isEmpty)
+        XCTAssertFalse(chat.showsArchived)
+        XCTAssertTrue(chat.showsConversations)
+        let relaunched = ChatStore(client: client)
+        await relaunched.loadSessions()
+        XCTAssertTrue(relaunched.showsConversations, "also after a new start")
+    }
 }

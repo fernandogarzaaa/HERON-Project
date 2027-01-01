@@ -113,7 +113,11 @@ fn write_memory(store: &Store, signal: &LimitationSignal) -> Result<()> {
     let bytes: Vec<u8> = vector.iter().flat_map(|n| n.to_le_bytes()).collect();
     let key = memory_key(&signal.id);
     let tags = if signal.origin_tainted { "evolution,tainted" } else { "evolution" };
-    if let Some(id) = store.kv_get(&key).and_then(|s| s.parse::<i64>().ok()) {
+    let saved = store.kv_get(&key);
+    if saved.as_deref() == Some("forgotten") {
+        return Ok(());
+    }
+    if let Some(id) = saved.and_then(|s| s.parse::<i64>().ok()) {
         store.update_memory(id, &content, tags, 0.4, Some(&bytes), false, crate::embed::HASH_TAG)?;
         return Ok(());
     }
@@ -264,6 +268,14 @@ fn attach_references(store: &Store, mut candidate: EvolutionCandidate) -> Result
         bail!("stored research lost its taint mark");
     }
     Ok(candidate)
+}
+
+/// The last change that started well and is still in the app: its id and commit.
+pub fn last_applied(store: &Store) -> Result<Option<(String, String)>> {
+    store.with_conn(|conn| {
+        let mut st = conn.prepare("SELECT c.id, c.commit_sha FROM evolution_candidates c JOIN evolution_events e ON e.candidate_id=c.id AND e.kind='applied' WHERE c.status=? AND c.commit_sha<>'' ORDER BY e.id DESC LIMIT 1")?;
+        Ok(st.query_row([CandidateStatus::Applied.as_str()], |r| Ok((r.get(0)?, r.get(1)?))).optional()?)
+    })
 }
 
 pub fn add_event(store: &Store, event: &ProgressEvent) -> Result<()> {

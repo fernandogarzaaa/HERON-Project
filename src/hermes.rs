@@ -9,7 +9,6 @@ use crate::store::Store;
 use anyhow::{bail, Context, Result};
 use serde::{Deserialize, Serialize};
 use std::fs;
-use std::io::Write;
 use std::path::{Path, PathBuf};
 
 const KEY: &str = "hermes_proposals";
@@ -268,9 +267,7 @@ fn write_skill(cfg: &Config, name: &str, body: &str) -> Result<()> {
     if existed && std::fs::read_to_string(dir.join(&filename)).ok().as_deref() != Some(body) {
         bail!("you already have a skill named {name}. Rename or remove yours first, then accept this one again");
     }
-    let mut file = crate::skills::open_skill_for_write(&dir, &filename, &root)?;
-    file.write_all(body.as_bytes())?;
-    file.sync_all()?;
+    crate::skills::put_skill_file(&dir, &filename, &root, body.as_bytes())?;
     Ok(())
 }
 

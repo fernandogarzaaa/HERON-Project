@@ -14,6 +14,7 @@ final class CarScreen: NSObject, CPInterfaceControllerDelegate {
     private let stage: Stage
     private let list = CPListTemplate(title: AppName.text, sections: [])
     private var voice: CPVoiceControlTemplate?
+    private var voiceLooks: [String: AgentLook] = [:]
     private var wanted: Over?
     private var shown: Over?
     /// The car is changing screens. It takes one change at a time.
@@ -117,7 +118,7 @@ final class CarScreen: NSObject, CPInterfaceControllerDelegate {
     /// Calls `update` after each change of what it reads.
     private func follow(_ visit: Int) {
         withObservationTracking {
-            _ = (model.callable, model.looks, call.isOn, call.isConnecting, call.phase, call.isMuted, call.note)
+            _ = (model.callable, model.looks, call.isOn, call.isConnecting, call.phase, call.agent, call.isMuted, call.note)
         } onChange: { [weak self] in
             Task { @MainActor in
                 guard let self, self.isHere, self.visit == visit else { return }
@@ -188,14 +189,32 @@ final class CarScreen: NSObject, CPInterfaceControllerDelegate {
         }
     }
 
+    static func voiceIdentifier(_ phase: String, speaker: String, look: AgentLook, prepared: [String: AgentLook]) -> String {
+        prepared[speaker] == look ? "\(phase).\(speaker)" : phase
+    }
+
     private func tellState() {
-        guard shown == .voice, !isMoving, let voice, voice.activeStateIdentifier != state else { return }
-        voice.activateVoiceControlState(withIdentifier: state)
+        guard shown == .voice, !isMoving, let voice else { return }
+        let selection = Self.voiceIdentifier(state, speaker: whom, look: model.look(of: whom), prepared: voiceLooks)
+        if voice.activeStateIdentifier != selection { voice.activateVoiceControlState(withIdentifier: selection) }
     }
 
     private func voiceScreen() -> CPVoiceControlTemplate {
-        CPVoiceControlTemplate(voiceControlStates: Self.titles.sorted { $0.key < $1.key }.map { id, title in
-            let state = CPVoiceControlState(identifier: id, titleVariants: [title], image: faces[whom]?.picture ?? UIImage(systemName: "waveform"), repeats: false)
+        voiceLooks.removeAll()
+        var states = voiceStates(image: UIImage(systemName: "waveform"), speaker: nil)
+        for one in model.callable.prefix(CPListTemplate.maximumItemCount) {
+            guard voiceLooks[one.id] == nil, let face = faces[one.id],
+                  face.look == model.look(of: one.id), let image = face.picture else { continue }
+            voiceLooks[one.id] = face.look
+            states += voiceStates(image: image, speaker: one.id)
+        }
+        return CPVoiceControlTemplate(voiceControlStates: states)
+    }
+
+    private func voiceStates(image: UIImage?, speaker: String?) -> [CPVoiceControlState] {
+        Self.titles.sorted { $0.key < $1.key }.map { id, title in
+            let key = speaker.map { Self.voiceIdentifier(id, speaker: $0, look: model.look(of: $0), prepared: voiceLooks) } ?? id
+            let state = CPVoiceControlState(identifier: key, titleVariants: [title], image: image, repeats: false)
             // Buttons on this screen came with iOS 26.4, as did the kind of app that Heron is in a car.
             #if compiler(>=6.3)
             if #available(iOS 26.4, *) {
@@ -207,7 +226,7 @@ final class CarScreen: NSObject, CPInterfaceControllerDelegate {
             }
             #endif
             return state
-        })
+        }
     }
 
     // MARK: Changing screens

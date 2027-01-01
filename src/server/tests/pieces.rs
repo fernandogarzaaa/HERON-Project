@@ -176,3 +176,17 @@ async fn a_piece_of_a_learned_tasks_repeat_asks_first_too() {
     let piece = crate::pieces::split_by(&h.app.store, &sid).unwrap().remove(0);
     assert!(crate::show::asks_first(&h.app.store, &piece.session_id));
 }
+
+/// Work that was only half recorded would start one piece and lose the other.
+#[tokio::test]
+async fn work_that_cannot_be_recorded_whole_leaves_nothing_behind() {
+    let (h, st, _llm, sid) = bench(vec![split(&["One", "Two"]), Message::assistant("It did not work.")], "yolo").await;
+    h.app.store.with_conn(|db| Ok(db.execute_batch("CREATE TRIGGER full_disk BEFORE INSERT ON kv WHEN NEW.k LIKE 'piece:%' AND EXISTS(SELECT 1 FROM kv WHERE k LIKE 'piece:%') BEGIN SELECT RAISE(ABORT, 'disk is full'); END")?)).unwrap();
+    ask(&h, &sid).await;
+    idle(&h, &sid).await;
+    assert!(crate::pieces::all(&h.app.store).unwrap().is_empty());
+    let left: Vec<String> = h.app.store.list_sessions(10, true).unwrap().into_iter().map(|s| s.id).collect();
+    assert_eq!(left, [sid], "no conversation is left of a piece that never started");
+    crate::server::pieces::look(&st).await;
+    assert!(crate::pieces::all(&h.app.store).unwrap().is_empty());
+}

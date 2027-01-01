@@ -258,6 +258,21 @@ final class QuickStoreTests: XCTestCase {
         XCTAssertEqual(model.preferences.quickShortcut, .off)
     }
 
+    func testTheTourSaysWhetherTheKeysWork() async throws {
+        let (model, quick, _, _) = try await make()
+        let shown = { FeatureTour(model: model).page(.ask).readings.map(\.value) }
+        quick.register = { $0 != .optionSpace }
+        quick.choose(.controlOptionH)
+        XCTAssertEqual(shown(), ["On"])
+        quick.choose(.optionSpace)
+        XCTAssertEqual(shown(), ["Not working"])
+        quick.choose(.off)
+        XCTAssertEqual(shown(), ["Off"])
+        quick.choose(.controlOptionH)
+        quick.setHotKeyEnabled(false)
+        XCTAssertEqual(shown(), ["Off"])
+    }
+
     func testLanguagesStartWithTheOwnersAndHaveNoDoubles() {
         let names = QuickAction.languages(preferred: ["sv-SE", "en-US"])
         XCTAssertEqual(Array(names.prefix(3)), ["Swedish", "English", "Spanish"])

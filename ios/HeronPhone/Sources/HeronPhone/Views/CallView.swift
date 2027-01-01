@@ -25,7 +25,8 @@ struct CallView: View {
                     .transition(still ? .opacity : .asymmetric(insertion: .move(edge: .trailing).combined(with: .opacity), removal: .opacity))
                     .padding(.bottom, 14)
             }
-            words.padding(.bottom, 16)
+            // What is said gets its lines before the empty space above takes any, so large text wraps and is not cut.
+            words.padding(.bottom, 16).layoutPriority(1)
             if needs > 0 {
                 Button { answer() } label: { Label("\(call.name) needs your answer", systemImage: "exclamationmark") }
                     .fontWeight(.bold).padding(.horizontal, 18).frame(minHeight: 46)
@@ -46,8 +47,8 @@ struct CallView: View {
             if let card { UIAccessibility.post(notification: .announcement, argument: "\(call.name) shows \(card.title)") }
         }
         .background {
-            let dark = Color(hex: 0x0B1830)
-            LinearGradient(stops: [.init(color: dark.opacity(0.65), location: 0), .init(color: .clear, location: 0.22), .init(color: .clear, location: 0.55), .init(color: dark.opacity(0.88), location: 1)], startPoint: .top, endPoint: .bottom)
+            let dark = Color(hex: 0x2A1C12)
+            LinearGradient(stops: [.init(color: dark.opacity(0.58), location: 0), .init(color: .clear, location: 0.22), .init(color: .clear, location: 0.55), .init(color: dark.opacity(0.84), location: 1)], startPoint: .top, endPoint: .bottom)
                 .ignoresSafeArea().allowsHitTesting(false)
         }
     }

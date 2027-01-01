@@ -56,7 +56,7 @@ pub fn draft(store: &Store, paths: &EvolutionPaths, spec: GapSpec, references: V
     if !verdict.allows_desktop_accept() {
         return save_denied(store, id, spec, references, title, diagnosis, plan, research_tainted, verdict, "the security fence refused this change before it was applied or run");
     }
-    let prepared = worktree::prepare(&paths.repo, &paths.worktree(&id), &id, &patch, runner);
+    let prepared = persist::last_applied(store).and_then(|last| worktree::base(&paths.repo, last)).and_then(|base| worktree::prepare(&paths.repo, &paths.worktree(&id), &id, &patch, &base, runner));
     // The candidate keeps the diff, and Accept makes the checkout again from it.
     worktree::discard(&paths.repo, &paths.worktree(&id), &id, true);
     let prepared = match prepared {
@@ -155,7 +155,13 @@ fn save_denied(store: &Store, id: String, spec: GapSpec, references: Vec<Researc
 /// be made for want of a checkout counts until there is one.
 pub fn drafted(store: &Store, cfg: &crate::config::Config, signal: &LimitationSignal) -> Result<bool> {
     let checkout = !cfg.evolution.repo_path.trim().is_empty();
-    Ok(list(store)?.iter().any(|c| c.signal_ids.contains(&signal.id) && c.status != CandidateStatus::Failed && !(checkout && c.diff_patch.is_empty())))
+    Ok(list(store)?.iter().any(|c| c.signal_ids.contains(&signal.id) && c.status != CandidateStatus::Failed && !(checkout && (c.diff_patch.is_empty() || waits_for_tests(cfg, c)))))
+}
+
+/// A draft from when tests were only written down, now that they may run. Nothing makes a draft by
+/// itself while they may, so this is only for the owner's own request.
+fn waits_for_tests(cfg: &crate::config::Config, c: &EvolutionCandidate) -> bool {
+    cfg.evolution.verify == "execute" && c.status == CandidateStatus::Drafting && !c.verification_receipt.executed
 }
 
 /// Draft this signal unless it has a candidate already. One at a time, so that two askers make one.
@@ -165,7 +171,11 @@ pub fn draft_once(store: &Store, cfg: &crate::config::Config, signal: &Limitatio
     if drafted(store, cfg, signal)? {
         return Ok(None);
     }
-    draft_gap(store, cfg, signal).map(Some)
+    let made = draft_gap(store, cfg, signal)?;
+    for old in list(store)?.iter().filter(|c| c.id != made.id && c.signal_ids.contains(&signal.id) && waits_for_tests(cfg, c)) {
+        persist::set_status(store, &old.id, CandidateStatus::Failed, "A newer draft, made with a test run, took its place.", None)?;
+    }
+    Ok(Some(made))
 }
 
 fn draft_gap(store: &Store, cfg: &crate::config::Config, signal: &LimitationSignal) -> Result<EvolutionCandidate> {
@@ -327,6 +337,24 @@ mod tests {
         assert!(!drafted(&store, &cfg, &LimitationSignal { id: "other".into(), ..signal.clone() }).unwrap());
         persist::set_status(&store, &candidate.id, CandidateStatus::Failed, "", None).unwrap();
         assert!(!drafted(&store, &cfg, &signal).unwrap());
+    }
+
+    /// A draft whose tests were only written down is made again once the owner lets them run.
+    #[test]
+    fn a_draft_without_a_test_run_is_drafted_again_when_tests_may_run() {
+        let (_dir, paths) = checkout();
+        let store = Store::in_memory().unwrap();
+        let mut cfg = crate::config::Config { home: paths.home.clone(), ..Default::default() };
+        cfg.evolution.repo_path = paths.repo.display().to_string();
+        let signal = LimitationSignal { id: "sig".into(), kind: super::super::SignalKind::MissingCapability, location: "tools".into(), summary: "cannot export ics".into(), context_hash: String::new(), count: 1, first_seen: 1, last_seen: 1, version: String::new(), commit: String::new(), origin_tainted: false };
+        cfg.evolution.verify = "record".into();
+        let first = draft_once(&store, &cfg, &signal).unwrap().unwrap();
+        assert!(!first.verification_receipt.executed);
+        assert!(draft_once(&store, &cfg, &signal).unwrap().is_none());
+        cfg.evolution.verify = "execute".into();
+        let second = draft_once(&store, &cfg, &signal).unwrap().expect("the tests run now");
+        assert!(second.verification_receipt.executed);
+        assert_eq!(get(&store, &first.id).unwrap().unwrap().status, CandidateStatus::Failed, "one draft per gap");
     }
 
     #[test]

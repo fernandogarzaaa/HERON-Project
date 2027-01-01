@@ -11,7 +11,7 @@
 //! This is read only. It never writes, restores or audits anything; the owner reads it from
 //! `GET /api/runs/{id}/diff` and the Mac Runs screen.
 
-use crate::store::Store;
+use crate::store::{SavedFile, Store};
 use anyhow::Result;
 use serde_json::{json, Value};
 
@@ -57,41 +57,36 @@ impl FileDiff {
 /// The files `run_id` wrote, in the order it first wrote them. `None` when no file write was recorded
 /// for this run.
 pub fn run_diff(store: &Store, run_id: &str) -> Result<Option<Vec<FileDiff>>> {
-    let Some(ids) = crate::run_undo::recorded_checkpoints(store, run_id)? else {
+    let Some(copies) = crate::run_undo::recorded_copies(store, run_id)? else {
         return Ok(None);
     };
-    // Group the run's checkpoints by path, keeping the order of the first write.
-    let mut paths: Vec<(String, Vec<i64>)> = Vec::new();
-    for (id, path) in ids {
+    // Group the run's saved copies by path, keeping the order of the first write.
+    let mut paths: Vec<(String, Vec<Option<SavedFile>>)> = Vec::new();
+    for (path, copy) in copies {
         match paths.iter_mut().find(|(p, _)| *p == path) {
-            Some((_, list)) => list.push(id),
-            None => paths.push((path, vec![id])),
+            Some((_, list)) => list.push(copy),
+            None => paths.push((path, vec![copy])),
         }
     }
-    let mut out = Vec::with_capacity(paths.len());
-    for (path, mut ids) in paths {
-        ids.sort_unstable();
-        out.push(file_diff(store, &path, &ids)?);
-    }
-    Ok(Some(out))
+    Ok(Some(paths.iter().map(|(path, copies)| file_diff(store, path, copies)).collect::<Result<_>>()?))
 }
 
 fn gone(path: &str, why: &str) -> FileDiff {
     FileDiff { path: path.to_string(), status: "changed", lines: vec![], added: 0, removed: 0, truncated: false, note: Some(why.to_string()) }
 }
 
-fn file_diff(store: &Store, path: &str, ids: &[i64]) -> Result<FileDiff> {
-    let (Some(first), Some(last)) = (ids.first(), ids.last()) else {
+fn file_diff(store: &Store, path: &str, copies: &[Option<SavedFile>]) -> Result<FileDiff> {
+    let (Some(first), Some(last)) = (copies.first(), copies.last()) else {
         return Ok(gone(path, "No write was recorded for this file."));
     };
-    let Some(first) = store.saved_file(*first)? else {
+    let Some(first) = first else {
         return Ok(gone(path, "The saved copy from before this run is gone (it was undone or cleaned up)."));
     };
-    let Some(last) = store.saved_file(*last)? else {
+    let Some(last) = last else {
         return Ok(gone(path, "The saved copy of this run's last write is gone (it was undone or cleaned up)."));
     };
     let before = first.prev.clone();
-    let after = after_content(store, path, &last)?;
+    let after = after_content(store, path, last)?;
     let after = match after {
         After::Known(bytes) => bytes,
         After::Unknown => {
@@ -110,7 +105,7 @@ enum After {
 }
 
 /// What the run's last write left behind.
-fn after_content(store: &Store, path: &str, last: &crate::store::SavedFile) -> Result<After> {
+fn after_content(store: &Store, path: &str, last: &SavedFile) -> Result<After> {
     let Some(want) = last.after_hash.as_deref() else {
         return Ok(After::Unknown);
     };

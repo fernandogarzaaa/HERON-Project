@@ -10,6 +10,19 @@ private actor ShelfLink: HeronLink {
     var answers = true
     /// The next save arrives, and its answer is lost.
     var losesAnswer = false
+    /// What another device makes of the page right after that save.
+    private var afterwards: (@Sendable (String) -> String)?
+    /// The next reads of the list fail.
+    private var badLists = 0
+    func failLists(_ count: Int) { badLists = count }
+    /// What each version said, once somebody asked to keep them.
+    private var versions: [Int: String]?
+    func keepVersions() { versions = [:] }
+    func page(_ id: Int, version: Int) throws -> PageReading {
+        guard let content = versions?[version] else { throw LinkError.refused("This version isn't kept.") }
+        return PageReading(artifact: LittlePage(id: id, kind: reading.artifact.shape, title: reading.artifact.title, version: version), content: content)
+    }
+    func loseAnswer(then edit: @escaping @Sendable (String) -> String) { (losesAnswer, afterwards) = (true, edit) }
     private var said: AsyncThrowingStream<HeronEvent, Error>.Continuation?
 
     init(_ reading: PageReading) { self.reading = reading }
@@ -19,10 +32,15 @@ private actor ShelfLink: HeronLink {
     func write(_ content: String) {
         reading.content = content
         reading.artifact.version += 1
+        versions?[reading.artifact.version] = content
     }
 
     func pages() throws -> [LittlePage] {
         guard answers else { throw LinkError.unreachable }
+        if badLists > 0 {
+            badLists -= 1
+            throw LinkError.unreachable
+        }
         lists += 1
         return [reading.artifact]
     }
@@ -50,6 +68,7 @@ private actor ShelfLink: HeronLink {
         write(content)
         if losesAnswer {
             losesAnswer = false
+            if let afterwards { write(afterwards(reading.content)) }
             throw LinkError.unreachable
         }
         return reading.artifact.version
@@ -107,8 +126,20 @@ final class PagesTests: XCTestCase {
 
     func testARowWhoseWordsChangeKeepsItsOtherChanges() {
         let key = packing.key(2)
-        let edits: [PageEdit] = [.set(key, column: "Thing", "Map of Lisbon"), .set(key.saying("Thing", "Map of Lisbon"), column: "Packed", "true")]
+        let edits: [PageEdit] = [.change(key, ["Thing": "Map of Lisbon", "Packed": "true"])]
         XCTAssertEqual(PageTable(PageEdit.apply(edits, to: packing.json, .tracker))?.rows[2], ["Map of Lisbon", "true", ""])
+    }
+
+    func testARowRenamedLikeAnotherKeepsItsOtherChangesToItself() {
+        let key = packing.key(2)
+        let edits: [PageEdit] = [.change(key, ["Thing": "Socks", "Packed": "true"])]
+        XCTAssertEqual(PageTable(PageEdit.apply(edits, to: packing.json, .tracker))?.rows, [["Socks", "false", "Me"], ["Socks", "false", "Sam"], ["Socks", "true", ""]])
+    }
+
+    func testAnEditStaysWithItsRowWhenEqualRowsTradePlaces() {
+        let swapped = PageTable(columns: packing.columns, rows: [packing.rows[1], packing.rows[0], packing.rows[2]])
+        let made = PageTable(PageEdit.apply([.set(packing.key(1), column: "Packed", "true")], to: swapped.json, .tracker))
+        XCTAssertEqual(made?.rows, [["Socks", "true", "Sam"], ["Socks", "false", "Me"], ["Map", "false", ""]])
     }
 
     func testTickingADocumentChangesOneBoxAndNothingElse() {
@@ -178,6 +209,89 @@ final class PagesTests: XCTestCase {
         XCTAssertEqual(afterRefusal, "- [ ] Tram")
     }
 
+    func testAChangeTheComputerRefusesIsNotSentAgainByItselfAndCanBeLeftOut() async throws {
+        let (link, pages, page) = try await shelf(.document, "- [ ] Tram\n- [ ] Map")
+        await link.failSaves(.refused("This page is locked."))
+        page.change(.tick("Tram", nth: 0, true))
+        await until("refused") { page.problem != nil }
+        XCTAssertEqual(page.refused, 1)
+        await link.failSaves(nil)
+        await link.write("- [ ] Tram\n- [ ] Map\n- [ ] Socks")
+        await pages.load()
+        await page.load()
+        let saves = await link.saves
+        XCTAssertEqual(saves, 0, "a refusal is not asked again")
+        XCTAssertEqual(page.content, "- [x] Tram\n- [ ] Map\n- [ ] Socks", "the page goes on being read")
+        XCTAssertEqual(page.problem, "This page is locked.")
+        page.leaveOut()
+        XCTAssertTrue(page.edits.isEmpty)
+        XCTAssertNil(page.problem)
+        XCTAssertEqual(page.content, "- [ ] Tram\n- [ ] Map\n- [ ] Socks")
+        page.change(.tick("Map", nth: 0, true))
+        await until("the next change is saved") { page.edits.isEmpty }
+        let kept = await link.reading.content
+        XCTAssertEqual(kept, "- [ ] Tram\n- [x] Map\n- [ ] Socks")
+    }
+
+    private func editsFile() throws -> URL {
+        let folder = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        addTeardownBlock { try? FileManager.default.removeItem(at: folder) }
+        return try XCTUnwrap(Outbox(folder: folder).pageEdits(for: "one"))
+    }
+
+    func testUnsavedChangesComeBackWithTheirComputer() async throws {
+        let file = try editsFile(), link = ShelfLink(PageReading(artifact: LittlePage(id: 7, kind: .document, title: "Trip"), content: "- [ ] Tram"))
+        let pages = PagesModel(settle: .milliseconds(20))
+        pages.follow(link, edits: file)
+        let page = try XCTUnwrap(pages.open(7))
+        await page.load()
+        await link.set(answers: false)
+        page.change(.tick("Tram", nth: 0, true))
+        await until("it waits") { page.waits }
+        pages.follow(ShelfLink(PageReading(artifact: LittlePage(id: 7, kind: .document, title: "Other"), content: "- [ ] Tram")), edits: file.deletingLastPathComponent().appending(path: "other"))
+        let other = try XCTUnwrap(pages.open(7))
+        await other.load()
+        XCTAssertEqual(other.content, "- [ ] Tram", "the change belongs to the first computer")
+        await link.set(answers: true)
+        pages.follow(link, edits: file)
+        await pages.load()
+        await until("saved") { pages.open(7)?.edits.isEmpty == true }
+        let kept = await link.reading.content
+        XCTAssertEqual(kept, "- [x] Tram")
+    }
+
+    func testUnsavedChangesOutliveTheAppUntilTheyAreSavedOrTheComputerIsForgotten() async throws {
+        for forgets in [false, true] {
+            let file = try editsFile(), link = ShelfLink(PageReading(artifact: LittlePage(id: 7, kind: .document, title: "Trip"), content: "- [ ] Tram"))
+            let before = PagesModel(settle: .milliseconds(20))
+            before.follow(link, edits: file)
+            let page = try XCTUnwrap(before.open(7))
+            await page.load()
+            await link.set(answers: false)
+            page.change(.tick("Tram", nth: 0, true))
+            await until("it waits") { page.waits }
+            XCTAssertTrue(FileManager.default.fileExists(atPath: file.path))
+            if forgets {
+                before.letGo(of: file)
+                try FileManager.default.removeItem(at: file)
+                page.retry()
+                await until("tried again") { page.waits }
+                XCTAssertFalse(FileManager.default.fileExists(atPath: file.path))
+            }
+            await link.set(answers: true)
+            let after = PagesModel(settle: .milliseconds(20))
+            after.follow(link, edits: file)
+            await after.load()
+            let again = try XCTUnwrap(after.open(7))
+            await again.load()
+            await until("nothing waits") { again.edits.isEmpty }
+            let kept = await link.reading.content
+            XCTAssertEqual(kept, forgets ? "- [ ] Tram" : "- [x] Tram")
+            // The file goes just after the last edit is let go.
+            await until("saved, so nothing is kept") { !FileManager.default.fileExists(atPath: file.path) }
+        }
+    }
+
     func testAConflictThatKeepsComingDoesNotWipeTheEdits() async throws {
         let (link, _, page) = try await shelf(.document, "- [ ] Tram")
         await link.failSaves(.changed)
@@ -199,6 +313,67 @@ final class PagesTests: XCTestCase {
         await until("saved") { page.edits.isEmpty }
         let kept = await link.reading.content
         XCTAssertEqual(PageTable(kept)?.rows.count, 4)
+    }
+
+    func testAnAddedLineWhoseAnswerWasLostStaysOneLineAfterAnotherChange() async throws {
+        let (link, _, page) = try await shelf(.tracker, packing.json)
+        await link.loseAnswer { content in
+            var table = PageTable(content)!
+            table.rows[2][1] = "true"
+            return table.json
+        }
+        page.change(.add(["Thing": "Tent"]))
+        await until("saved") { page.edits.isEmpty }
+        let kept = await link.reading.content
+        XCTAssertEqual(PageTable(kept)?.rows, packing.rows.dropLast() + [["Map", "true", ""], ["Tent", "false", ""]])
+    }
+
+    func testAChangeToALineThatCannotBeToldApartIsNotLost() async throws {
+        let (link, _, page) = try await shelf(.tracker, packing.json)
+        // Meanwhile both lines were given to somebody else.
+        var other = packing
+        (other.rows[0][2], other.rows[1][2]) = ("Both", "Ann")
+        await link.write(other.json)
+        page.change(.set(packing.key(1), column: "Packed", "true"))
+        try await Task.sleep(for: .milliseconds(400))
+        let kept = await link.reading.content
+        XCTAssertEqual(PageTable(kept)?.rows, other.rows, "nothing is guessed")
+        XCTAssertEqual(page.edits.count, 1, "the change waits for the owner")
+        XCTAssertEqual(page.unsure, page.edits.first)
+        page.means(1)
+        await until("saved") { page.edits.isEmpty && page.unsure == nil }
+        let after = await link.reading.content
+        XCTAssertEqual(PageTable(after)?.rows, [["Socks", "false", "Both"], ["Socks", "true", "Ann"], ["Map", "false", ""]])
+    }
+
+    func testALineNobodyCanConfirmIsOnlyAddedAgainByTheOwner() async throws {
+        let (link, _, page) = try await shelf(.tracker, packing.json)
+        // The line arrived, and another device gave it another name before this phone could look.
+        await link.loseAnswer { $0.replacingOccurrences(of: "Tent", with: "Big tent") }
+        page.change(.add(["Thing": "Tent"]))
+        await until("asked") { page.unsure == .addAgain(["Thing": "Tent"]) }
+        let kept = await link.reading.content
+        XCTAssertEqual(PageTable(kept)?.rows.map { $0[0] }, ["Socks", "Socks", "Map", "Big tent"])
+        page.leaveOut()
+        await until("done") { page.edits.isEmpty && page.unsure == nil }
+        let after = await link.reading.content
+        XCTAssertEqual(after, kept)
+    }
+
+    func testAnEarlierVersionTellsWhetherASaveArrived() async throws {
+        let (link, _, page) = try await shelf(.tracker, packing.json)
+        await link.keepVersions()
+        await link.loseAnswer { $0.replacingOccurrences(of: "Tent", with: "Big tent") }
+        page.change(.add(["Thing": "Tent"]))
+        await until("saved") { page.edits.isEmpty }
+        let kept = await link.reading.content
+        XCTAssertEqual(PageTable(kept)?.rows.map { $0[0] }, ["Socks", "Socks", "Map", "Big tent"])
+    }
+
+    func testAColumnHeronAddedDoesNotLoseTheRow() {
+        let wider = PageTable(columns: packing.columns + [.init("Weight", "number")], rows: packing.rows.map { $0 + ["1"] })
+        let made = PageTable(PageEdit.apply([.set(packing.key(2), column: "Packed", "true")], to: wider.json, .tracker))
+        XCTAssertEqual(made?.rows[2], ["Map", "true", "", "1"])
     }
 
     func testChangesCloseTogetherAreReadOnce() async throws {
@@ -229,6 +404,18 @@ final class PagesTests: XCTestCase {
         XCTAssertTrue(pinned)
     }
 
+    func testAFailedReadDoesNotSayThatNoPageWasMade() async throws {
+        let (link, pages, _) = try await shelf(.document, "x", session: "made-here")
+        pages.expect("a trip", in: "made-here")
+        await link.failLists(1)
+        await pages.take(HeronEvent("run_end", session: "made-here"))
+        XCTAssertTrue(pages.empty.isEmpty, "nobody knows yet")
+        XCTAssertEqual(pages.making, ["made-here": "a trip"])
+        await until("kept") { pages.floating.count == 1 }
+        XCTAssertEqual(pages.arrived?.id, 7)
+        XCTAssertTrue(pages.making.isEmpty && pages.empty.isEmpty)
+    }
+
     func testAnAnswerWithoutAPageSaysSo() async throws {
         let (_, pages, _) = try await shelf(.document, "x", session: "elsewhere")
         pages.expect("a trip", in: "s")
@@ -250,6 +437,18 @@ final class PagesTests: XCTestCase {
         XCTAssertTrue(went)
         await until("made") { model.pages.floating.count == 2 }
         XCTAssertEqual(model.pages.floating.first?.title, "Garden jobs")
+    }
+
+    func testAPageThatWasStoppedInTheDemoIsNotMade() async throws {
+        let demo: any HeronLink = DemoLink()
+        let before = try await demo.pages().count
+        let session = try await demo.send(Outgoing(PageWish.make("Garden jobs")))
+        try await demo.stop(session)
+        // A new message is no leave for the old one to go on.
+        _ = try await demo.send(Outgoing("Something else", session: session))
+        try await Task.sleep(for: .seconds(2.5))
+        let after = try await demo.pages().count
+        XCTAssertEqual(after, before)
     }
 
     // MARK: What goes over the line

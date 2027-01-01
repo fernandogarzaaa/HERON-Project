@@ -2,10 +2,11 @@
 //! rules that can only be "never" or "ask". An agent's rule cannot allow something.
 //! The default agent, `heron`, is not stored here and cannot be removed.
 
+use std::collections::HashSet;
 use crate::harness::Harness;
 use crate::permissions::{Mode, Narrowing};
 use crate::store::Store;
-use anyhow::{bail, Result};
+use anyhow::{bail, Context, Result};
 use globset::Glob;
 use serde::{Deserialize, Serialize};
 
@@ -113,8 +114,7 @@ impl StarterLook {
     }
 }
 
-/// A suggested narrowing rule for a starter template. A starter rule can only be "never" or "ask",
-/// and is applied only when the owner confirms it at the Mac.
+/// A starter rule can only narrow permissions to "never" or "ask".
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 pub struct StarterRule {
     pub pattern: &'static str,
@@ -398,6 +398,39 @@ pub const STARTERS: [Starter; 13] = [
     },
 ];
 
+impl Starter {
+    pub(crate) fn capped_mode(&self, requested: &str) -> Result<String> {
+        let ceiling = crate::permissions::cap_mode(Mode::Ask, Mode::parse(self.suggested_ceiling)?);
+        Ok(crate::permissions::cap_mode(Mode::parse(requested)?, ceiling).name().into())
+    }
+
+    pub(crate) fn instructions_with_skills(&self) -> String {
+        if self.skills.is_empty() {
+            self.instructions.to_string()
+        } else {
+            format!("{}\n\nRecommended skills: {}", self.instructions, self.skills.join(", "))
+        }
+    }
+
+    /// Both clients can edit the description. Only the built-in starter supplies rules and a harness.
+    pub(crate) fn apply(&self, agent: &mut NamedAgent) -> Result<()> {
+        let identity = &mut agent.identity;
+        if identity.title.is_empty() {
+            identity.title = self.title.into();
+        }
+        if identity.personality.is_empty() {
+            identity.personality = self.personality.into();
+        }
+        if identity.expertise.is_empty() {
+            identity.expertise = self.expertise.iter().map(|s| (*s).to_string()).collect();
+        }
+        agent.mode_ceiling = self.capped_mode(&agent.mode_ceiling)?;
+        agent.rules = self.suggested_rules.iter().map(|r| AgentRule { pattern: r.pattern.into(), verdict: r.verdict.into() }).collect();
+        agent.harness = self.suggested_harness.and_then(Harness::parse).map(|h| h.id().into());
+        Ok(())
+    }
+}
+
 pub fn find_starter(id: &str) -> Option<&'static Starter> {
     STARTERS.iter().find(|s| s.id == id)
 }
@@ -433,6 +466,15 @@ pub struct NamedAgent {
 }
 
 impl NamedAgent {
+    fn choose_account(&mut self, account: String) {
+        let chosen = (!account.is_empty()).then_some(account);
+        if self.account != chosen {
+            // The model was a name on the old account's provider.
+            self.model = None;
+        }
+        self.account = chosen;
+    }
+
     pub fn look(&self) -> crate::looks::Look {
         self.look.clone().unwrap_or_else(|| crate::looks::Look::from_seed(&self.id))
     }
@@ -443,7 +485,7 @@ impl NamedAgent {
 }
 
 /// Whether an agent can be saved and what it may do can be read. Its voice is left out: one this Mac can't play is spoken
-/// with the Mac's own, and `set_voice` checks a new choice.
+/// with the Mac's own, and `check_voice` checks a new choice.
 pub fn validate(agent: &NamedAgent) -> Result<()> {
     if agent.id == "heron" {
         bail!("heron is the default agent");
@@ -452,7 +494,7 @@ pub fn validate(agent: &NamedAgent) -> Result<()> {
         bail!("bad_agent id");
     }
     let name = agent.name.trim();
-    if name.is_empty() || name.len() > 80 || name.chars().any(|c| c.is_control()) {
+    if name.is_empty() || name.len() > 80 || hidden_name(name) {
         bail!("bad_agent name");
     }
     if agent.call_names.len() > 8 {
@@ -460,7 +502,7 @@ pub fn validate(agent: &NamedAgent) -> Result<()> {
     }
     for call in &agent.call_names {
         let call = call.trim();
-        if call.is_empty() || call.len() > 40 || call.chars().any(|c| c.is_control()) {
+        if call.is_empty() || call.len() > 40 || hidden_name(call) {
             bail!("bad_agent call_names");
         }
     }
@@ -494,14 +536,61 @@ pub fn validate(agent: &NamedAgent) -> Result<()> {
 }
 
 fn load(store: &Store) -> Result<Vec<NamedAgent>> {
-    match store.kv_read(KEY)? {
+    read_roster(store.kv_read(KEY)?)
+}
+
+fn read_roster(raw: Option<String>) -> Result<Vec<NamedAgent>> {
+    match raw {
         None => Ok(vec![]),
         Some(raw) => serde_json::from_str(&raw).map_err(|e| anyhow::anyhow!("named agents could not be read: {e}")),
     }
 }
 
+#[cfg(test)]
 fn store_all(store: &Store, agents: &[NamedAgent]) -> Result<()> {
     store.kv_set(KEY, &serde_json::to_string(agents)?)
+}
+
+fn with_roster_settings<T>(store: &Store, write: impl FnOnce(&str, bool) -> Result<T>) -> Result<T> {
+    match store.live_app() {
+        Some(app) => app.with_settings_locked(|cfg| write(&cfg.agent.name, cfg.agent.agent_link)),
+        None => {
+            let assume_agent_link_enabled = true;
+            write("Heron", assume_agent_link_enabled)
+        }
+    }
+}
+
+fn write_roster<T>(store: &Store, edit: impl FnOnce(&mut Vec<NamedAgent>) -> Result<T>) -> Result<T> {
+    write_roster_and(store, None, edit)
+}
+
+/// `also` is one more entry that is kept together with the roster, or not at all.
+fn write_roster_and<T>(store: &Store, also: Option<(&str, String)>, edit: impl FnOnce(&mut Vec<NamedAgent>) -> Result<T>) -> Result<T> {
+    use rusqlite::OptionalExtension;
+    store.with_conn(|db| {
+        let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        let mut agents = read_roster(tx.query_row("SELECT v FROM kv WHERE k=?", [KEY], |row| row.get(0)).optional()?)?;
+        let saved = edit(&mut agents)?;
+        tx.execute("INSERT INTO kv(k,v) VALUES (?,?) ON CONFLICT(k) DO UPDATE SET v=excluded.v", [KEY, &serde_json::to_string(&agents)?])?;
+        if let Some((key, value)) = also {
+            Store::kv_set_in(&tx, key, &value)?;
+        }
+        tx.commit()?;
+        Ok(saved)
+    })
+}
+
+fn edit_roster<T>(store: &Store, edit: impl FnOnce(&mut Vec<NamedAgent>, &str) -> Result<T>) -> Result<T> {
+    with_roster_settings(store, |main, _| write_roster(store, |agents| edit(agents, main)))
+}
+
+fn edit_one(store: &Store, id: &str, edit: impl FnOnce(&mut NamedAgent) -> Result<()>) -> Result<NamedAgent> {
+    edit_roster(store, |agents, _| {
+        let Some(agent) = agents.iter_mut().find(|a| a.id == id) else { bail!("unknown_agent") };
+        edit(agent)?;
+        Ok(agent.clone())
+    })
 }
 
 pub fn list(store: &Store) -> Result<Vec<NamedAgent>> {
@@ -521,38 +610,132 @@ pub fn id_from_name(name: &str) -> String {
     id.trim_matches('-').chars().take(40).collect()
 }
 
-/// Save a new agent. The id comes from the name. A name already used is refused.
-pub fn create(store: &Store, name: &str, instructions: &str, mode_ceiling: &str, call_names: Vec<String>) -> Result<NamedAgent> {
-    let mut id = id_from_name(name);
-    if name.trim().is_empty() || id == "heron" {
-        bail!("bad_agent name");
-    }
-    let others = load(store)?;
-    // A name in another script has no id of its own, and "Zoë" would share "zo" with "Zo".
-    if id.is_empty() || others.iter().any(|a| a.id == id) {
-        id = format!("agent-{}", &crate::util::sha256_hex(name.trim().to_lowercase().as_bytes())[..12]);
-    }
-    if others.iter().any(|a| a.id == id || a.name.trim().to_lowercase() == name.trim().to_lowercase()) {
-        bail!("name_taken");
-    }
-    // A voice of its own from the start, so the owner can tell who is talking.
-    let voice = crate::voices::cast(0, &others.into_iter().map(|a| a.voice).collect::<Vec<_>>());
-    let agent = NamedAgent { id, name: name.trim().to_string(), call_names, instructions: instructions.to_string(), mode_ceiling: mode_ceiling.to_string(), rules: vec![], voice, model: None, account: None, identity: Identity::default(), look: None, borrowed: false, harness: None };
-    save(store, &agent)?;
-    Ok(agent)
+/// Ids of agents that were removed. Their conversations and jobs still name them.
+const RETIRED: &str = "retired_agents";
+
+/// Every id that something here refers to, also when its agent is gone.
+pub(crate) fn used_ids(store: &Store) -> Result<HashSet<String>> {
+    let mut used: HashSet<String> = store.kv_read(RETIRED)?.and_then(|v| serde_json::from_str(&v).ok()).unwrap_or_default();
+    used.extend(store.kv_with_prefix("session_agent:")?.into_iter().map(|(_, id)| id));
+    used.extend(crate::share::added(store)?.into_iter().filter_map(|j| j.bot));
+    Ok(used)
 }
 
-/// Replace the editable fields of one saved agent. A field left out (`None`, empty name or call names) keeps its stored value. The id stays. Heron cannot be edited here.
+/// `id`, or another one for this name when that is in use or was. The same name twice is refused.
+pub(crate) fn free_id(id: &str, name: &str, others: &[NamedAgent], used: &HashSet<String>) -> Result<String> {
+    let here = |id: &str| others.iter().any(|a| a.id == id);
+    if !id.is_empty() && !here(id) && !used.contains(id) {
+        return Ok(id.to_string());
+    }
+    // A name in another script has no id of its own, and "Zoë" would share "zo" with "Zo".
+    let name = name.to_lowercase();
+    for n in 1.. {
+        let seed = if n == 1 { name.clone() } else { format!("{name}#{n}") };
+        let id = format!("agent-{}", &crate::util::sha256_hex(seed.as_bytes())[..12]);
+        if here(&id) {
+            break;
+        }
+        if !used.contains(&id) {
+            return Ok(id);
+        }
+    }
+    bail!("name_taken")
+}
+
+/// Save a new agent. The id comes from the name. A name already used is refused.
+pub fn create(store: &Store, name: &str, instructions: &str, mode_ceiling: &str, call_names: Vec<String>) -> Result<NamedAgent> {
+    create_with(store, name, instructions, mode_ceiling, call_names, |_, _| Ok(()))
+}
+
+/// Finish the bot, including its narrowing rules, before it becomes visible to a chat.
+pub(crate) fn create_with(
+    store: &Store, name: &str, instructions: &str, mode_ceiling: &str, call_names: Vec<String>,
+    configure: impl FnOnce(&mut NamedAgent, usize) -> Result<()>,
+) -> Result<NamedAgent> {
+    let name = name.trim();
+    let id = id_from_name(name);
+    if name.is_empty() || id == "heron" {
+        bail!("bad_agent name");
+    }
+    let used = used_ids(store)?;
+    edit_roster(store, |others, main| {
+        let id = free_id(&id, name, others, &used)?;
+        let voice = crate::voices::cast(0, &others.iter().map(|a| a.voice.clone()).collect::<Vec<_>>());
+        let mut agent = NamedAgent {
+            id, name: name.into(), call_names, instructions: instructions.into(), mode_ceiling: mode_ceiling.into(),
+            rules: vec![], voice, model: None, account: None, identity: Identity::default(), look: None, borrowed: false, harness: None,
+        };
+        configure(&mut agent, others.len())?;
+        check_names(&agent, others, main)?;
+        others.push(agent.clone());
+        Ok(agent)
+    })
+}
+
+/// The original API uses an empty list to leave call names alone.
 pub fn update(store: &Store, id: &str, name: &str, instructions: Option<&str>, mode_ceiling: Option<&str>, call_names: Vec<String>) -> Result<NamedAgent> {
+    update_fields(store, id, AgentEdit {
+        name, instructions, mode_ceiling, call_names: (!call_names.is_empty()).then_some(call_names), ..Default::default()
+    })
+}
+
+/// Omitted fields stay as they are. An explicit empty list clears call names.
+#[derive(Default)]
+pub(crate) struct AgentEdit<'a> {
+    pub name: &'a str,
+    pub instructions: Option<&'a str>,
+    pub mode_ceiling: Option<&'a str>,
+    pub call_names: Option<Vec<String>>,
+    pub voice: Option<crate::voices::AgentVoice>,
+    pub identity: Option<Identity>,
+    pub account: Option<String>,
+    pub model: Option<String>,
+    pub look: Option<Option<crate::looks::Look>>,
+}
+
+pub(crate) fn update_fields(store: &Store, id: &str, fields: AgentEdit<'_>) -> Result<NamedAgent> {
     if id == "heron" {
         bail!("default_agent");
     }
-    let existing = load(store)?.into_iter().find(|agent| agent.id == id).ok_or_else(|| anyhow::anyhow!("unknown_agent"))?;
-    let name = if name.trim().is_empty() { existing.name } else { name.trim().to_string() };
-    let call_names = if call_names.is_empty() { existing.call_names } else { call_names };
-    let agent = NamedAgent { id: id.to_string(), name, call_names, instructions: instructions.map_or(existing.instructions, str::to_string), mode_ceiling: mode_ceiling.map_or(existing.mode_ceiling, str::to_string), rules: existing.rules, voice: existing.voice, model: existing.model, account: existing.account, identity: existing.identity, look: existing.look, borrowed: existing.borrowed, harness: existing.harness };
-    save(store, &agent)?;
-    Ok(agent)
+    with_roster_settings(store, |main, agent_link| {
+        // The recording checks read the store. Do them before taking its writer lock.
+        if let Some(voice) = &fields.voice {
+            check_voice(store, voice, agent_link).context("bad_agent voice")?;
+        }
+        write_roster(store, |agents| {
+            let Some(i) = agents.iter().position(|a| a.id == id) else { bail!("unknown_agent") };
+            let agent = &mut agents[i];
+            if !fields.name.trim().is_empty() {
+                agent.name = fields.name.trim().into();
+            }
+            if let Some(names) = fields.call_names {
+                agent.call_names = names;
+            }
+            if let Some(text) = fields.instructions {
+                agent.instructions = text.into();
+            }
+            if let Some(mode) = fields.mode_ceiling {
+                agent.mode_ceiling = mode.into();
+            }
+            if let Some(voice) = fields.voice {
+                agent.voice = voice;
+            }
+            if let Some(identity) = fields.identity {
+                agent.identity = identity;
+            }
+            if let Some(account) = fields.account {
+                agent.choose_account(account);
+            }
+            if let Some(model) = fields.model {
+                agent.model = (!model.is_empty()).then_some(model);
+            }
+            if let Some(look) = fields.look {
+                agent.look = look;
+            }
+            check_names(&agents[i], agents, main)?;
+            Ok(agents[i].clone())
+        })
+    })
 }
 
 /// Set or clear one saved agent's model. An empty name clears it. Nothing is saved when the name
@@ -561,14 +744,11 @@ pub fn set_model(store: &Store, id: &str, model: &str) -> Result<NamedAgent> {
     if id == "heron" {
         bail!("default_agent");
     }
-    let mut agents = load(store)?;
-    let Some(agent) = agents.iter_mut().find(|agent| agent.id == id) else { bail!("unknown_agent") };
-    let model = model.trim();
-    agent.model = if model.is_empty() { None } else { Some(model.to_string()) };
-    validate(agent)?;
-    let saved = agent.clone();
-    store_all(store, &agents)?;
-    Ok(saved)
+    edit_one(store, id, |agent| {
+        let model = model.trim();
+        agent.model = if model.is_empty() { None } else { Some(model.to_string()) };
+        validate(agent)
+    })
 }
 
 /// A whole identity as a request sends it, tidied and checked.
@@ -584,12 +764,10 @@ pub fn set_identity(store: &Store, id: &str, identity: Identity) -> Result<Named
         bail!("default_agent");
     }
     let identity = checked_identity(identity)?;
-    let mut agents = load(store)?;
-    let Some(agent) = agents.iter_mut().find(|agent| agent.id == id) else { bail!("unknown_agent") };
-    agent.identity = identity;
-    let saved = agent.clone();
-    store_all(store, &agents)?;
-    Ok(saved)
+    edit_one(store, id, |agent| {
+        agent.identity = identity;
+        Ok(())
+    })
 }
 
 /// Said of an agent that came from someone else, before that person's words.
@@ -628,41 +806,37 @@ pub fn set_account(store: &Store, id: &str, account: &str) -> Result<NamedAgent>
     if !account.is_empty() {
         crate::accounts::get(store, account)?;
     }
-    let mut agents = load(store)?;
-    let Some(agent) = agents.iter_mut().find(|agent| agent.id == id) else { bail!("unknown_agent") };
-    let chosen = (!account.is_empty()).then(|| account.to_string());
-    if agent.account != chosen {
-        // The model was a name on the old account's provider.
-        agent.model = None;
-    }
-    agent.account = chosen;
-    let saved = agent.clone();
-    store_all(store, &agents)?;
-    Ok(saved)
+    edit_one(store, id, |agent| {
+        agent.choose_account(account.to_string());
+        Ok(())
+    })
 }
 
 /// Choose who leads one saved agent's work.
 pub fn set_harness(store: &Store, id: &str, harness: Harness) -> Result<NamedAgent> {
-    let mut agents = load(store)?;
-    let Some(agent) = agents.iter_mut().find(|agent| agent.id == id) else { bail!("unknown_agent") };
-    agent.harness = (harness != Harness::Heron).then(|| harness.id().to_string());
-    let saved = agent.clone();
-    store_all(store, &agents)?;
-    Ok(saved)
+    edit_one(store, id, |agent| {
+        agent.harness = (harness != Harness::Heron).then(|| harness.id().to_string());
+        Ok(())
+    })
 }
 
 /// Dress one saved agent. None puts back the look worked out from its id.
 pub fn set_look(store: &Store, id: &str, look: Option<crate::looks::Look>) -> Result<NamedAgent> {
+    save_look(store, id, look, None)
+}
+
+pub(crate) fn save_look(store: &Store, id: &str, look: Option<crate::looks::Look>, expected: Option<&crate::looks::Look>) -> Result<NamedAgent> {
     if id == "heron" {
         bail!("default_agent");
     }
     let look = look.map(crate::looks::Look::checked).transpose()?;
-    let mut agents = load(store)?;
-    let Some(agent) = agents.iter_mut().find(|agent| agent.id == id) else { bail!("unknown_agent") };
-    agent.look = look;
-    let saved = agent.clone();
-    store_all(store, &agents)?;
-    Ok(saved)
+    edit_one(store, id, |agent| {
+        if expected.is_some_and(|before| before != &agent.look()) {
+            return Err(crate::looks::LookChanged.into());
+        }
+        agent.look = look;
+        Ok(())
+    })
 }
 
 /// Replace one saved agent's narrowing rules. Each rule can only be "never" or "ask".
@@ -670,13 +844,10 @@ pub fn set_rules(store: &Store, id: &str, rules: Vec<AgentRule>) -> Result<Named
     if id == "heron" {
         bail!("default_agent");
     }
-    let mut agents = load(store)?;
-    let Some(agent) = agents.iter_mut().find(|agent| agent.id == id) else { bail!("unknown_agent") };
-    agent.rules = rules;
-    validate(agent)?;
-    let saved = agent.clone();
-    store_all(store, &agents)?;
-    Ok(saved)
+    edit_one(store, id, |agent| {
+        agent.rules = rules;
+        validate(agent)
+    })
 }
 
 pub fn owner_voice_recorded(store: &Store) -> bool {
@@ -691,6 +862,11 @@ pub fn record_owner_voice(store: &Store, samples: usize) -> Result<()> {
     store.kv_set("voice_owner_recorded", "1")
 }
 
+fn check_voice(store: &Store, voice: &crate::voices::AgentVoice, agent_link: bool) -> Result<()> {
+    crate::voices::validate_voice_for(voice, owner_voice_recorded(store), agent_link)?;
+    crate::voice_clones::check(store, voice)
+}
+
 /// Choose the voice for one saved agent. Kokoro ids are preset. `owner` works only after a
 /// recording, and never while Agent Link is on (`agent_link`): a cloned voice would sound like the
 /// owner to the microphone Heron listens with.
@@ -698,12 +874,13 @@ pub fn set_voice(store: &Store, id: &str, voice: crate::voices::AgentVoice, agen
     if id == "heron" {
         bail!("default_agent");
     }
-    crate::voices::validate_voice_for(&voice, owner_voice_recorded(store), agent_link)?;
-    crate::voice_clones::check(store, &voice)?;
-    let mut agents = load(store)?;
-    let Some(agent) = agents.iter_mut().find(|agent| agent.id == id) else { bail!("unknown_agent") };
-    agent.voice = voice;
-    store_all(store, &agents)
+    check_voice(store, &voice, agent_link)?;
+    // The phone's voice picker already holds the settings lock.
+    write_roster(store, |agents| {
+        let Some(agent) = agents.iter_mut().find(|agent| agent.id == id) else { bail!("unknown_agent") };
+        agent.voice = voice;
+        Ok(())
+    })
 }
 
 /// The names of the saved agents that speak with a cloned voice. Agent Link cannot turn
@@ -714,17 +891,20 @@ pub fn clone_users(store: &Store) -> Vec<String> {
 
 /// Insert or replace one agent. A second agent with the same name is refused.
 pub fn save(store: &Store, agent: &NamedAgent) -> Result<()> {
-    validate(agent)?;
-    let mut agents = load(store)?;
-    if agents.iter().any(|a| a.id != agent.id && names_clash(a, agent)) {
-        bail!("name_taken");
-    }
-    if let Some(existing) = agents.iter_mut().find(|a| a.id == agent.id) {
-        *existing = agent.clone();
-    } else {
-        agents.push(agent.clone());
-    }
-    store_all(store, &agents)
+    save_with(store, agent, None)
+}
+
+/// [`save`], with one more entry that is kept only when the agent is.
+pub(crate) fn save_with(store: &Store, agent: &NamedAgent, also: Option<(&str, String)>) -> Result<()> {
+    with_roster_settings(store, |main, _| write_roster_and(store, also, |agents| {
+        check_names(agent, agents, main)?;
+        if let Some(existing) = agents.iter_mut().find(|a| a.id == agent.id) {
+            *existing = agent.clone();
+        } else {
+            agents.push(agent.clone());
+        }
+        Ok(())
+    }))
 }
 
 /// Remove one agent. False when it was not saved. The default agent cannot be removed.
@@ -732,29 +912,65 @@ pub fn remove(store: &Store, id: &str) -> Result<bool> {
     if id == "heron" {
         bail!("heron is the default agent");
     }
-    let mut agents = load(store)?;
-    let before = agents.len();
-    agents.retain(|a| a.id != id);
-    if agents.len() == before {
+    if list(store)?.iter().any(|a| a.id == id) {
+        // Kept first: an id that is still there and also on this list does no harm.
+        store.kv_update(RETIRED, |old| {
+            let mut all: HashSet<String> = old.and_then(|v| serde_json::from_str(&v).ok()).unwrap_or_default();
+            all.insert(id.to_string());
+            serde_json::to_string(&all).unwrap_or_default()
+        })?;
+    }
+    let removed = edit_roster(store, |agents, _| {
+        let before = agents.len();
+        agents.retain(|a| a.id != id);
+        Ok(agents.len() != before)
+    })?;
+    if !removed {
         return Ok(false);
     }
-    store_all(store, &agents)?;
     crate::levels::forget(store, id)?;
     crate::small_talk::forget(store, id)?;
     crate::done_check::set_agent(store, id, None)?;
     Ok(true)
 }
 
-fn reserved(word: &str) -> bool {
+pub(crate) fn reserved(word: &str) -> bool {
     matches!(word.trim().to_ascii_lowercase().as_str(), "hey" | "all" | "everyone" | "heron")
 }
 
-fn names_clash(a: &NamedAgent, b: &NamedAgent) -> bool {
-    let mut left = vec![a.name.trim().to_string()];
-    left.extend(a.call_names.iter().map(|c| c.trim().to_string()));
-    let mut right = vec![b.name.trim().to_string()];
-    right.extend(b.call_names.iter().map(|c| c.trim().to_string()));
-    left.iter().any(|l| right.iter().any(|r| l.eq_ignore_ascii_case(r)))
+fn hidden_name(name: &str) -> bool {
+    name.chars().any(|c| c.is_control() || matches!(c, '\u{061C}' | '\u{200E}' | '\u{200F}' | '\u{2028}' | '\u{2029}'))
+        || crate::hidden_text::strip(name).1 != 0
+}
+
+fn names(agent: &NamedAgent) -> impl Iterator<Item = &str> {
+    std::iter::once(&agent.name).chain(&agent.call_names).map(|n| n.trim())
+}
+
+pub(crate) fn same_name(a: &str, b: &str) -> bool {
+    a.trim().to_lowercase() == b.trim().to_lowercase()
+}
+
+fn check_names(agent: &NamedAgent, others: &[NamedAgent], main: &str) -> Result<()> {
+    validate(agent)?;
+    for name in names(agent) {
+        if same_name(name, main) || others.iter().any(|a| a.id != agent.id && names(a).any(|n| same_name(n, name))) {
+            bail!("name_taken");
+        }
+    }
+    Ok(())
+}
+
+/// Run under the settings lock before applying any part of a rename request.
+pub(crate) fn check_main_name(store: &Store, name: &str) -> Result<()> {
+    let name = name.trim();
+    if name.is_empty() || name.chars().count() > 40 || hidden_name(name) {
+        bail!("Choose a visible name of 1 to 40 characters on one line.");
+    }
+    if load(store)?.iter().flat_map(names).any(|n| same_name(n, name)) {
+        bail!("name_taken");
+    }
+    Ok(())
 }
 
 /// Who a message is for, and the text with the address removed.
@@ -778,19 +994,22 @@ pub struct ChatRoute {
 /// A mention later in the text does not route. `None` means the thread's current agent.
 pub fn address(text: &str, surface: &str, agents: &[NamedAgent]) -> Option<Addressed> {
     let text = text.trim_start();
-    let names = call_names(agents);
+    let names = call_names(agents, "Heron");
     match surface {
         "voice" => address_voice(text, &names),
         _ => address_chat(text, &names),
     }
 }
 
-fn call_names(agents: &[NamedAgent]) -> Vec<(String, String)> {
+fn call_names(agents: &[NamedAgent], main: &str) -> Vec<(String, String)> {
     let mut names = vec![("heron".into(), "heron".into())];
+    if !main.eq_ignore_ascii_case("heron") {
+        names.push(("heron".into(), main.into()));
+    }
     for agent in agents {
         names.push((agent.id.clone(), agent.name.clone()));
         for call in &agent.call_names {
-            names.push((agent.id.clone(), call.clone()));
+            names.push((agent.id.clone(), call.trim().to_string()));
         }
     }
     names.sort_by(|a, b| b.1.chars().count().cmp(&a.1.chars().count()).then(a.1.cmp(&b.1)));
@@ -836,7 +1055,7 @@ fn strip_word<'a>(text: &'a str, word: &str) -> Option<&'a str> {
     let mut chars = text.chars();
     for expected in word.chars() {
         let got = chars.next()?;
-        if !got.eq_ignore_ascii_case(&expected) {
+        if !got.to_lowercase().eq(expected.to_lowercase()) {
             return None;
         }
     }
@@ -893,7 +1112,7 @@ pub fn route_chat(store: &Store, session_id: Option<&str>, message: &str, explic
     let agents = load(store)?;
     let (agent_id, text) = if let Some(explicit) = explicit.map(str::trim).filter(|s| !s.is_empty()) {
         (resolve_explicit(&agents, explicit)?, message.trim().to_string())
-    } else if let Some(hit) = address(message, "chat", &agents) {
+    } else if let Some(hit) = address_chat(message.trim_start(), &call_names(&agents, &main_agent_name(store))) {
         (hit.agent_id, hit.text)
     } else {
         let current = session_id.filter(|s| !s.is_empty()).map(|id| session_agent(store, id)).unwrap_or_else(|| "heron".into());
@@ -1097,6 +1316,26 @@ mod tests {
         for bad in ["-rf", "has space", "bad\nname", "", &"x".repeat(81)] {
             agent.model = Some(bad.into());
             assert!(validate(&agent).is_err(), "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn a_new_agent_does_not_take_over_a_removed_ones_conversations() {
+        let store = Store::in_memory().unwrap();
+        let chat = store.create_session("Notes", "user").unwrap();
+        let mut ids = vec![];
+        for _ in 0..4 {
+            let made = create(&store, "Mango", "", "ask", vec!["Mango".into()]).unwrap();
+            assert!(!ids.contains(&made.id), "{} was used before: {ids:?}", made.id);
+            assert_eq!(bound_agent(&store, &chat).unwrap(), None);
+            if ids.is_empty() {
+                store.kv_set(&format!("session_agent:{chat}"), &made.id).unwrap();
+                remove(&store, &made.id).unwrap();
+                assert_eq!(bound_agent(&store, &chat).unwrap(), None);
+            } else {
+                remove(&store, &made.id).unwrap();
+            }
+            ids.push(made.id);
         }
     }
 

@@ -3,36 +3,54 @@
 
 use super::read::{limited, s, text_of, End, Parsed};
 use super::sqlite::{self, open};
-use super::{SessionFile, Stop, TurnText, MAX_FILES};
+use super::{registry::Scan, SessionFile, Stop, TurnText};
 use anyhow::Result;
 use std::path::Path;
 
 /// Sessions listed in `~/.cline/data/db/sessions.db`. Subagents are left out.
-pub fn sessions_db(path: &Path, since: i64) -> Result<Vec<SessionFile>> {
+pub(super) fn sessions_db(path: &Path, since: i64, scan: &mut Scan) -> Result<Vec<SessionFile>> {
     let db = open(path)?;
     if !sqlite::has_table(&db, "sessions") {
         return Ok(vec![]);
     }
-    let mut rows = db.prepare("SELECT session_id, updated_at, is_subagent, parent_session_id FROM sessions")?;
+    let mut rows = db.prepare("SELECT session_id, CAST(updated_at AS TEXT), is_subagent, parent_session_id, messages_path FROM sessions")?;
     let mut out = vec![];
-    let found = rows.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1).unwrap_or_default(), r.get::<_, i64>(2).unwrap_or(0), r.get::<_, Option<String>>(3).ok().flatten())))?;
-    for row in found.flatten() {
-        if row.2 != 0 || row.3.as_deref().is_some_and(|p| !p.is_empty()) {
+    let found = rows.query_map([], |r| {
+        Ok((
+            r.get::<_, String>(0)?,
+            r.get::<_, String>(1).unwrap_or_default(),
+            r.get::<_, i64>(2).unwrap_or(0),
+            r.get::<_, Option<String>>(3)?,
+            r.get::<_, Option<String>>(4)?,
+        ))
+    })?;
+    let logs = scan.cline_logs.entry(path.to_owned()).or_default();
+    for row in found {
+        let Ok((id, updated, subagent, parent, messages)) = row else {
+            scan.limited = true;
+            continue;
+        };
+        if subagent != 0 || parent.is_some_and(|p| !p.is_empty()) {
             continue;
         }
-        let changed = chrono::DateTime::parse_from_rfc3339(&row.1).map(|t| t.timestamp()).unwrap_or(0);
-        if changed >= since {
-            out.push(SessionFile { path: path.to_path_buf(), session: row.0, changed, size: changed.max(0) as u64 });
+        let changed = super::read::timestamp(&updated).unwrap_or(0);
+        if changed == 0 || changed >= since {
+            if let Some(log) = messages_file(path, &id, messages) {
+                logs.insert(id.clone(), log);
+            }
+            out.push(SessionFile { path: path.to_path_buf(), session: id, changed, size: changed.max(0) as u64 });
         }
-    }
-    out.sort_by_key(|f| std::cmp::Reverse(f.changed));
-    if since > 0 {
-        out.truncate(MAX_FILES);
     }
     Ok(out)
 }
 
-pub fn read_db(path: &Path, id: &str) -> Result<Option<Parsed>> {
+fn messages_file(path: &Path, id: &str, messages: Option<String>) -> Option<std::path::PathBuf> {
+    messages.filter(|p| !p.is_empty()).map(std::path::PathBuf::from).or_else(|| {
+        path.parent().and_then(Path::parent).map(|root| root.join("sessions").join(id).join(format!("{id}.messages.json")))
+    }).filter(|p| !super::guard::secret(p))
+}
+
+pub(super) fn read_db(path: &Path, id: &str, scan: &mut Scan) -> Result<Option<Parsed>> {
     let db = open(path)?;
     let row = db.query_row(
         "SELECT messages_path, cwd, model, provider, prompt, status, interactive, is_subagent FROM sessions WHERE session_id = ?1",
@@ -43,11 +61,8 @@ pub fn read_db(path: &Path, id: &str) -> Result<Option<Parsed>> {
     if sub != 0 {
         return Ok(None);
     }
-    let file = messages.filter(|p| !p.is_empty()).map(std::path::PathBuf::from).or_else(|| {
-        path.parent().and_then(Path::parent).map(|root| root.join("sessions").join(id).join(format!("{id}.messages.json")))
-    });
-    if let Some(file) = file.filter(|p| super::guard::regular_file(p) && !super::guard::secret(p)) {
-        if let Some(mut parsed) = read(&file)? {
+    if let Some(file) = messages_file(path, id, messages).filter(|p| super::guard::regular_file(p)) {
+        if let Some(mut parsed) = read(&file, scan)? {
             if parsed.cwd.is_empty() {
                 parsed.cwd = cwd;
             }
@@ -56,6 +71,9 @@ pub fn read_db(path: &Path, id: &str) -> Result<Option<Parsed>> {
     }
     let mut out = Parsed { id: id.into(), cwd, model, vendor: provider, ..Default::default() };
     if let Some(prompt) = prompt.filter(|p| !p.trim().is_empty()) {
+        if !scan.reserve(prompt.len() as u64) {
+            return Ok(None);
+        }
         out.push(TurnText { user: true, text: typed(prompt.trim()), at: String::new() });
         out.end = match status.as_str() {
             "completed" => End::Ended(Stop::Finished),
@@ -67,18 +85,35 @@ pub fn read_db(path: &Path, id: &str) -> Result<Option<Parsed>> {
 }
 
 /// `path` is the file with the messages. None for a subagent's.
-pub fn read(path: &Path) -> Result<Option<Parsed>> {
+pub(super) fn metadata_path(path: &Path) -> std::path::PathBuf {
+    let name = path.to_string_lossy();
+    std::path::PathBuf::from(format!("{}.json", name.strip_suffix(".messages.json").unwrap_or(&name)))
+}
+
+pub(super) fn read(path: &Path, scan: &mut Scan) -> Result<Option<Parsed>> {
     if path.extension().is_some_and(|e| e == "db") {
         anyhow::bail!("use read_db");
+    }
+    let metadata = metadata_path(path);
+    if scan.searching() {
+        for input in [path, metadata.as_path()] {
+            let Some((_, size)) = super::guard::stamp(input) else {
+                scan.limited = true;
+                return Ok(None);
+            };
+            if !scan.reserve(size) {
+                return Ok(None);
+            }
+        }
     }
     let said = super::read::json_file(path)?;
     if !matches!(s(&said, "agent"), "" | "lead") {
         return Ok(None);
     }
-    let name = path.to_string_lossy();
-    let run = super::read::json_file(Path::new(&format!("{}.json", name.strip_suffix(".messages.json").unwrap_or(&name))))?;
+    let run = super::read::json_file(&metadata)?;
     let mut out = Parsed {
         id: s(&run, "session_id").into(),
+        transcript: dunce::canonicalize(path).ok(),
         title: s(&run["metadata"], "title").trim().into(),
         cwd: s(&run, "cwd").into(),
         branch: s(&run["metadata"]["git"], "branch").into(),
@@ -124,7 +159,7 @@ pub fn read(path: &Path) -> Result<Option<Parsed>> {
                             out.file(&file.to_string_lossy());
                         }
                         // A run without anyone watching gives its answer through a tool.
-                        "submit_and_exit" if text.is_empty() => text = s(&call["input"], "summary").trim().into(),
+                        "submit_and_exit" if !scan.searching() && text.is_empty() => text = s(&call["input"], "summary").trim().into(),
                         _ => {}
                     }
                 }

@@ -57,7 +57,7 @@ struct PasswordsView: View {
         if store.ours.isEmpty {
             Text("None yet. Without one, Heron hands you the browser to sign in yourself.").foregroundStyle(theme.ink3)
         } else {
-            if store.ours.count > 8 {
+            if store.showsSearch {
                 TextField("Search", text: Bindable(store).search).textFieldStyle(.roundedBorder).frame(maxWidth: 280)
                     .accessibilityLabel("Search saved logins")
             }

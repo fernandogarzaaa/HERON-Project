@@ -121,7 +121,7 @@ async fn to_chat(State(st): super::S, Path(id): Path<String>) -> super::ApiResul
     // Under the lock, so no reply starts in the conversation between looking and writing.
     let running = st.running.lock().unwrap();
     let chat = match &o.session {
-        Some(chat) if running.contains_key(chat) => return Err(super::ApiError(StatusCode::CONFLICT, "Heron is still replying in that conversation. Try again when it is done.".into())),
+        Some(chat) if running.contains_key(chat) => return Err(super::ApiError(StatusCode::CONFLICT, "Wait for the reply in that conversation to finish, then try again.".into())),
         Some(chat) => chat.clone(),
         None => {
             let chat = crate::agent::Session::create(store, &crate::util::preview(&o.question, 60))?.id;

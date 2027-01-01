@@ -23,9 +23,10 @@ elif path == 'pulls/7/merge':
     ok = 'sha=' + head in args
     print(json.dumps({'merged': ok, 'message': 'x'})); sys.exit(0 if ok else 1)
 elif path == f'commits/{head}/check-runs':
-    print(json.dumps({'check_runs': state['checks'].get(str(state.get('round', 0)), []) if 'page=1' in query else []}))
+    runs = state['checks'].get(str(state.get('round', 0)), [])
+    print(json.dumps({'total_count': state.get('total', len(runs)), 'check_runs': runs}))
 elif path == f'commits/{head}/status':
-    print(json.dumps({'statuses': []}))
+    print(json.dumps({'total_count': 0, 'statuses': []}))
 elif path.startswith('actions/jobs/'):
     print('2026-12-22T12:03:20.0000000Z ' + state['log'])
 elif path in ('pulls/7/reviews', 'pulls/7/comments', 'issues/7/comments'):
@@ -164,6 +165,27 @@ async fn a_failing_check_is_fixed_sent_and_merged() {
     b.look().await;
     assert_eq!(b.calls(""), before, "a merged one is left alone");
     assert_eq!(b.told().len(), 3, "{:?}", b.told());
+}
+
+#[tokio::test]
+async fn a_pull_request_without_a_passed_check_is_never_merged() {
+    let still_going = json!({"id": 2, "name": "Test", "status": "in_progress", "conclusion": null, "output": {}});
+    for (why, state) in [
+        ("none", json!({"checks": {}, "log": ""})),
+        ("skipped and neutral", json!({"checks": {"0": [check(1, "skipped"), check(2, "neutral")]}, "log": ""})),
+        ("still running", json!({"checks": {"0": [check(1, "success"), still_going]}, "log": ""})),
+        ("one is missing from the list", json!({"checks": {"0": [check(1, "success")]}, "total": 2, "log": ""})),
+    ] {
+        let b = Bench::new(vec![], state).await;
+        b.on(json!({"on": true, "merge": "squash"})).await;
+        b.later();
+        let now = b.look().await;
+        assert_eq!((b.calls("pulls/7/merge"), now["stage"].as_str()), (0, Some("watching")), "{why}: {now}");
+        assert!(!now["note"].as_str().unwrap().contains("Everything passed"), "{why}: {now}");
+        // It goes on by itself once a check has passed.
+        b.state(json!({"checks": {"0": [check(3, "success")]}, "log": ""}));
+        assert_eq!(b.look().await["stage"], "merged", "{why}");
+    }
 }
 
 #[tokio::test]

@@ -25,7 +25,7 @@ final class CallSound: @unchecked Sendable {
     private static let format = AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: 24_000, channels: 1, interleaved: false)!
 
     /// Everything below is touched only on this queue.
-    private let queue = DispatchQueue(label: "app.heron.call.sound")
+    private let queue: DispatchQueue
     private var engine: AVAudioEngine?
     private var player: AVAudioPlayerNode?
     private var hear: (@Sendable (AVAudioPCMBuffer) -> Void)?
@@ -35,18 +35,23 @@ final class CallSound: @unchecked Sendable {
     private var cancels = false
 
     /// Whether the agent's own voice is taken out of what the microphone hears.
+    init(queue: DispatchQueue = DispatchQueue(label: "app.heron.call.sound")) {
+        self.queue = queue
+    }
+
     var cancelsEcho: Bool { queue.sync { cancels } }
     /// From playing a sound to hearing it. Wireless headphones take a noticeable moment.
     var delay: TimeInterval { queue.sync { engine?.outputNode.presentationLatency ?? 0 } }
 
     /// Opens speaker and microphone. `hear` gets each buffer on an audio thread. `lost` is called when the call can't go on,
     /// such as when the phone rings or something else in the app takes the sound.
-    func open(hear: (@Sendable (AVAudioPCMBuffer) -> Void)?, lost: @escaping @Sendable () -> Void) async throws {
+    @MainActor
+    func open(onlyIfFree: Bool = false, hear: (@Sendable (AVAudioPCMBuffer) -> Void)?, lost: @escaping @Sendable () -> Void) async throws {
         try await withCheckedThrowingContinuation { (done: CheckedContinuation<Void, Error>) in
             queue.async { [self] in
                 do {
                     let session = AVAudioSession.sharedInstance()
-                    try AppSound.take(self, lost: lost) {
+                    try AppSound.take(self, lost: lost, onlyIfFree: onlyIfFree) {
                         if hear == nil {
                             try session.setCategory(.playback, mode: .spokenAudio)
                         } else {

@@ -15,7 +15,10 @@ public final class OfficeRoomStore {
     public private(set) var picked: String?
     /// What came of the last change, or why it could not be done.
     public private(set) var note = ""
-    public private(set) var failure: String?
+    public var failure: String? { askFailure ?? saveFailure }
+    private var askFailure: String?
+    /// Why the room as it is on screen is not saved yet. It stays until a save works, also with the editor closed.
+    public private(set) var saveFailure: String?
     public private(set) var isAsking = false
     /// Rows of desks. More agents need more of them, and the room grows.
     var rows = 2
@@ -48,7 +51,7 @@ public final class OfficeRoomStore {
         guard plan != nil else { return }
         isEditing = true
         note = ""
-        failure = nil
+        askFailure = nil
     }
 
     /// Stops changing the room, and saves what is not saved yet.
@@ -213,7 +216,7 @@ public final class OfficeRoomStore {
         question += 1
         let mine = question
         isAsking = true
-        failure = nil
+        askFailure = nil
         note = ""
         defer { if mine == question { isAsking = false } }
         do {
@@ -231,7 +234,7 @@ public final class OfficeRoomStore {
             self.change(made.plan, said)
             return made.plan != now
         } catch {
-            if mine == question { failure = "That did not work. " + error.localizedDescription }
+            if mine == question { askFailure = "That did not work. " + error.localizedDescription }
             return false
         }
     }
@@ -249,11 +252,11 @@ public final class OfficeRoomStore {
             await previous?.value
             do {
                 _ = try await client.office(.arrange(plan: body))
-                self?.failure = nil
+                self?.saveFailure = nil
             } catch {
-                // The next change, or closing the panel, tries again.
+                // The next change, closing the panel, or Try again on the page saves it.
                 self?.unsaved = true
-                self?.failure = "Your office was not saved. " + error.localizedDescription
+                self?.saveFailure = "Your office was not saved. " + error.localizedDescription
             }
             self?.saving -= 1
         }

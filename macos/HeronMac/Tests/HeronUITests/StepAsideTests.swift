@@ -160,12 +160,12 @@ final class StepAsideTests: XCTestCase {
         let model = AppModel(client: preview, notifier: poster, audio: rig.audio, capture: FakeTalkCapture(), link: rig.store, now: { self.now })
         await rig.turnLinkOn()
         rig.mac.playing = true
-        model.route(CoreEvent(seq: 1, kind: .speak(kind: "meeting", key: "meeting:a", text: "Your meeting starts in 5 minutes. It is Layoffs.")))
+        model.route(CoreEvent(seq: 1, kind: .speak(kind: "meeting", key: "meeting:a", text: "Your meeting starts in 5 minutes. It is Layoffs.", line: "Your meeting starts in 5 minutes.")))
         XCTAssertEqual(poster.bodies, ["Your meeting starts in 5 minutes."], "without the name: a notification can be on a shared screen")
         rig.mac.playing = false
         rig.calls.inCall = true
         rig.store.tick()
-        model.route(CoreEvent(seq: 2, kind: .speak(kind: "urgent", key: "mail:1", text: "You have an urgent email.")))
+        model.route(CoreEvent(seq: 2, kind: .speak(kind: "urgent", key: "mail:1", text: "You have an urgent email.", line: "You have an urgent email.")))
         XCTAssertEqual(poster.bodies.count, 2, "nor on a call")
         rig.calls.inCall = false
         rig.store.tick()
@@ -173,6 +173,19 @@ final class StepAsideTests: XCTestCase {
         await waitUntil("the alert in a quiet moment") { !preview.speakRequests.isEmpty }
         XCTAssertEqual(preview.speakRequests.map(\.text), ["Good morning."])
         XCTAssertEqual(poster.bodies.count, 2)
+    }
+
+    func test_aNoticeShowsTheLineOfTheCoreAndNeverTheSpokenWords() async {
+        let preview = client()
+        let rig = LinkRig(preview: preview, now: now)
+        let poster = Poster()
+        let model = AppModel(client: preview, notifier: poster, audio: rig.audio, capture: FakeTalkCapture(), link: rig.store, now: { self.now })
+        await rig.turnLinkOn()
+        rig.mac.playing = true
+        model.route(CoreEvent(seq: 1, kind: .speak(kind: "brief", key: "brief:a", text: "Good morning. You have 3 open tasks.", line: "Good morning, your brief is on screen.")))
+        XCTAssertEqual(poster.bodies, ["Good morning, your brief is on screen."])
+        model.route(CoreEvent(seq: 2, kind: .speak(kind: "meeting", key: "meeting:a", text: "Your meeting starts in 3 minutes. It is Layoffs.")))
+        XCTAssertEqual(poster.bodies.count, 1, "without a line there is nothing that may be shown")
     }
 
     func test_aVideoIsNotTakenForAFollowUp() async {

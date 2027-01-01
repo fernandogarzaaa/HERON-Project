@@ -677,6 +677,16 @@ impl ChannelStore {
         }
     }
 
+    /// Put a message from [`ChannelStore::take_held`] back to wait, since nothing was done with it.
+    pub fn hold_again(&self, identity: &ChannelIdentity, provider_message_id: &str, forwarded: bool) -> Result<()> {
+        let db = self.db.lock().unwrap_or_else(|e| e.into_inner());
+        db.execute(
+            "UPDATE channel_inbox SET status=?1 WHERE kind=?2 AND account_id=?3 AND chat_id=?4 AND provider_message_id=?5 AND status='accepted'",
+            params![if forwarded { "held_forwarded" } else { "held" }, identity.kind.name(), identity.account_id, identity.chat_id, provider_message_id],
+        )?;
+        Ok(())
+    }
+
     pub fn complete_inbound(
         &self,
         identity: &ChannelIdentity,

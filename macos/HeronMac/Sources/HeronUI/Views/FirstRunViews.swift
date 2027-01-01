@@ -63,6 +63,8 @@ public struct RiskNoticeScreen: View {
     let notice: RiskNotice
     let sandboxOn: Bool
     let noticeUpdated: Bool
+    /// Why the last Accept did not go through.
+    let problem: String?
     @Binding var accepted: Bool
     let style: Style
     let avatarStyle: AvatarStyle
@@ -75,12 +77,13 @@ public struct RiskNoticeScreen: View {
     /// The tallest the risk box gets before its text scrolls.
     static let riskBoxMaxHeight: CGFloat = 230
 
-    public init(notice: RiskNotice, sandboxOn: Bool, noticeUpdated: Bool = false, accepted: Binding<Bool>,
+    public init(notice: RiskNotice, sandboxOn: Bool, noticeUpdated: Bool = false, problem: String? = nil, accepted: Binding<Bool>,
                 style: Style = .firstRun, avatarStyle: AvatarStyle = .ripple,
                 onAccept: @escaping () -> Void = {}, onQuit: @escaping () -> Void = {}, onClose: (() -> Void)? = nil) {
         self.notice = notice
         self.sandboxOn = sandboxOn
         self.noticeUpdated = noticeUpdated
+        self.problem = problem
         self._accepted = accepted
         self.style = style
         self.avatarStyle = avatarStyle
@@ -115,6 +118,7 @@ public struct RiskNoticeScreen: View {
                         .clipShape(RoundedRectangle(cornerRadius: Radius.card, style: .continuous))
                         .accessibilityLabel("Known risks, version \(notice.version)")
                 }
+                if let problem { Text(problem).font(HeronFont.callout).foregroundStyle(theme.danger).fixedSize(horizontal: false, vertical: true) }
                 HCheckbox(isOn: $accepted, label: "I've read these risks and accept them on this Mac")
                 footer
             }
@@ -240,7 +244,7 @@ struct AppearancePickers: View {
                         Button { preferences.avatarStyle = style } label: {
                             VStack(spacing: Spacing.s2) {
                                 AvatarView(style: style, state: .idle, name: agentName.isEmpty ? "Heron" : agentName, size: 44,
-                                           image: style == .image ? NSImage(contentsOf: DisplayPreferences.avatarImageURL) : nil)
+                                           image: style == .image ? DisplayPreferences.avatarImage() : nil)
                                 Text(style.title).font(HeronFont.sub).foregroundStyle(theme.ink)
                             }
                             .padding(Spacing.s3).frame(width: 88)

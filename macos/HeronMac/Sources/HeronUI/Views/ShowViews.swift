@@ -14,7 +14,7 @@ struct ShowView: View {
 
     var body: some View {
         ScreenScaffold(loading: store.loadState.isLoading, failure: store.loadState.failureText, isEmpty: store.state == nil,
-                       empty: EmptyStateView(title: "Show Heron", text: "Do a task once, and Heron learns to repeat it.")) {
+                       empty: EmptyStateView(title: "Show Heron", text: "Do a task once, and \(model.agentName) learns to repeat it.")) {
             VStack(alignment: .leading, spacing: Spacing.s4) {
                 if let error = store.error {
                     Text(error).font(HeronFont.callout).foregroundStyle(theme.danger).fixedSize(horizontal: false, vertical: true)
@@ -27,7 +27,7 @@ struct ShowView: View {
         }
         .task { await store.load(); store.refreshPermissions() }
         .sheet(item: $asking) { task in
-            RepeatSheet(task: task, onCancel: { asking = nil }, onRun: { values in asking = nil; Task { await model.repeatShown(task, values: values) } })
+            RepeatSheet(task: task, agentName: model.agentName, onCancel: { asking = nil }, onRun: { values in asking = nil; Task { await model.repeatShown(task, values: values) } })
         }
         .confirmationDialog("Forget this task?", isPresented: Binding(get: { forgetting != nil }, set: { if !$0 { forgetting = nil } }), presenting: forgetting) { task in
             Button("Forget “\(task.name)”", role: .destructive) { Task { await store.forget(task) } }
@@ -57,7 +57,7 @@ struct ShowView: View {
 
     private var start: some View {
         VStack(alignment: .leading, spacing: Spacing.s3) {
-            Text("Do a task once while Heron follows along. It writes down the steps, you check them, and after that you can just ask for it.")
+            Text("Do a task once while \(model.agentName) follows along. It writes down the steps, you check them, and after that you can just ask for it.")
                 .foregroundStyle(theme.ink2).fixedSize(horizontal: false, vertical: true)
             VStack(alignment: .leading, spacing: Spacing.s1) {
                 Text("What is this task called?").foregroundStyle(theme.ink)
@@ -93,7 +93,7 @@ struct ShowView: View {
 
     private var showing: some View {
         VStack(alignment: .leading, spacing: Spacing.s3) {
-            Text("Heron is following along: \(store.name)").font(HeronFont.title3).foregroundStyle(theme.ink)
+            Text("\(model.agentName) is following along: \(store.name)").font(HeronFont.title3).foregroundStyle(theme.ink)
             line("Switch to your other apps and do the task as you always do. The black bar at the top of the screen shows that Heron is recording.")
             HStack(spacing: Spacing.s2) {
                 Button("Stop and check") { Task { await store.stop() } }.buttonStyle(HButtonStyle(.primary))
@@ -156,7 +156,7 @@ struct ShowView: View {
 
     private var learned: some View {
         VStack(alignment: .leading, spacing: Spacing.s2) {
-            SectionLabel("Tasks Heron has learned")
+            SectionLabel("Tasks \(model.agentName) has learned")
             RowGroup {
                 ForEach(Array(store.learned.enumerated()), id: \.element.id) { index, task in
                     if index > 0 { RowDivider() }
@@ -227,11 +227,11 @@ private struct ShowStepsView: View {
                 HStack(alignment: .top, spacing: Spacing.s3) {
                     Text("\(index + 1)").foregroundStyle(theme.ink3).monospacedDigit().frame(minWidth: 18, alignment: .trailing)
                     VStack(alignment: .leading, spacing: Spacing.s1) {
-                        TextField("What Heron should do", text: text(step), axis: .vertical).textFieldStyle(.plain).foregroundStyle(theme.ink)
+                        TextField("What this step should do", text: text(step), axis: .vertical).textFieldStyle(.plain).foregroundStyle(theme.ink)
                             .accessibilityLabel("Step \(index + 1)")
                         HStack(spacing: Spacing.s2) {
                             Picker("Done by", selection: how(step)) {
-                                ForEach(ShownStep.How.allCases, id: \.self) { Text(ShowStore.title($0)).tag($0) }
+                                ForEach(ShownStep.How.allCases, id: \.self) { Text(ShowStore.title($0, agentName: model.agentName)).tag($0) }
                             }.pickerStyle(.menu).controlSize(.small).fixedSize()
                             if step.asks { HTag("Asks you first") }
                         }
@@ -305,6 +305,7 @@ private struct ShowStepsView: View {
 /// Asks for the values that are different this time. Each may stay empty: Heron then finds it or asks.
 private struct RepeatSheet: View {
     let task: LearnedTask
+    let agentName: String
     let onCancel: () -> Void
     let onRun: ([String: String]) -> Void
     @Environment(\.heronTheme) private var theme
@@ -313,7 +314,7 @@ private struct RepeatSheet: View {
     var body: some View {
         VStack(alignment: .leading, spacing: Spacing.s3) {
             Text(task.name).font(HeronFont.title2).foregroundStyle(theme.ink)
-            Text("Fill in what you know. Heron looks up the rest, or asks you.").foregroundStyle(theme.ink2)
+            Text("Fill in what you know. \(agentName) looks up the rest or asks you.").foregroundStyle(theme.ink2)
             ForEach(task.changes, id: \.self) { name in
                 VStack(alignment: .leading, spacing: Spacing.s1) {
                     Text(name).foregroundStyle(theme.ink)
@@ -354,6 +355,6 @@ public struct ShowPillView: View {
         .overlay(Capsule().stroke(.white.opacity(0.18), lineWidth: 1))
         .fixedSize()
         .accessibilityElement(children: .contain)
-        .accessibilityLabel("Showing Heron a task")
+        .accessibilityLabel("Task recording controls")
     }
 }

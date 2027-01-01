@@ -7,15 +7,21 @@ mod calls;
 mod team;
 mod looks;
 mod office;
+mod practice;
+mod live_practice;
 mod opinions;
 mod auth;
 mod chat;
+mod continuation;
+mod paid_text;
+mod document_reviews;
 mod clones;
 mod computers;
 mod copies;
 mod crash_reports;
 mod look_after;
 mod memory;
+mod answer_context;
 mod move_backup;
 mod approvals;
 mod phone_away;
@@ -36,8 +42,10 @@ mod settings;
 mod share;
 mod show;
 mod schedules;
+mod model_privacy;
 mod agents;
 mod oauth;
+mod cloud;
 mod observe;
 mod connectors;
 mod channels;
@@ -45,6 +53,7 @@ mod organism;
 mod evolution;
 mod self_evolution;
 mod files;
+mod library;
 mod followups;
 mod habits;
 mod inherit;
@@ -110,6 +119,7 @@ pub struct ServerState {
     oauth_transition: tokio::sync::Mutex<()>,
     /// How the provider is reached: the network, or a test's fake.
     oauth_http: crate::oauth::ProviderHttp,
+    cloud: Mutex<Option<cloud::Session>>,
     /// Runs in progress, by conversation, with their run id: a run that is finishing can never
     /// clear the entry of the one that followed it. Only `POST /api/cancel` aborts a run.
     running: Mutex<HashMap<String, (String, tokio::task::JoinHandle<()>)>>,
@@ -120,7 +130,7 @@ pub struct ServerState {
     /// The one CLI install job (owner routes only).
     installs: crate::install::Installs,
     /// The memory deleted last, for a moment, so Undo can put it back.
-    forgotten: Mutex<Option<(i64, crate::store::ForgottenMemory)>>,
+    forgotten: Mutex<Vec<(i64, crate::store::ForgottenMemory, tokio::time::Instant)>>,
     /// The one voice download.
     voice_packs: crate::voice_packs::VoicePacks,
     /// Copying a person's voice, one at a time.
@@ -129,6 +139,9 @@ pub struct ServerState {
     logins: crate::cli_login::Logins,
     skill_checks: team::SkillChecks,
     opinions: opinions::Running,
+    shared_trial: Mutex<debug::TrialShare>,
+    continuations: Arc<Mutex<HashMap<String, continuation::Offer>>>,
+    review_quotes: Mutex<HashMap<String, document_reviews::Approval>>,
     /// Shared things a team's bots have not had a turn to take yet, by the bot's own conversation.
     shared: Mutex<HashMap<String, Vec<crate::senses::Share>>>,
     /// The door paired phones come in by.
@@ -141,7 +154,7 @@ impl ServerState {
         if let Err(e) = app.store.hold_all_waiting() {
             eprintln!("could not hold the waiting messages: {e:#}");
         }
-        Arc::new(ServerState { app, token, loopback_only, listens_on: Default::default(), hooks_running: Default::default(), approvals: Default::default(), oauth_pending: Default::default(), oauth_transition: Default::default(), oauth_http, running: Default::default(), spoken: Default::default(), pieces: Default::default(), forgotten: Default::default(), installs: crate::install::Installs::real(), voice_packs: Default::default(), studio: Default::default(), logins: Default::default(), skill_checks: Default::default(), opinions: Default::default(), shared: Default::default(), phones: Default::default() })
+        Arc::new(ServerState { app, token, loopback_only, listens_on: Default::default(), hooks_running: Default::default(), approvals: Default::default(), oauth_pending: Default::default(), oauth_transition: Default::default(), oauth_http, running: Default::default(), spoken: Default::default(), pieces: Default::default(), forgotten: Default::default(), installs: crate::install::Installs::real(), voice_packs: Default::default(), studio: Default::default(), logins: Default::default(), skill_checks: Default::default(), opinions: Default::default(), shared_trial: Default::default(), continuations: Default::default(), review_quotes: Default::default(), cloud: Default::default(), shared: Default::default(), phones: Default::default() })
     }
 
     /// The run is over: clear its entry. False when a cancel got there first, in which case the
@@ -231,8 +244,12 @@ fn build(app: Arc<App>, token: String, loopback_only: bool, http: crate::oauth::
         .merge(settings::routes())
         .merge(crash_reports::routes())
         .merge(chat::routes())
+        .merge(continuation::routes())
+        .merge(document_reviews::routes())
         .merge(copies::routes())
         .merge(files::routes())
+        .merge(library::routes())
+        .route("/files/cloud", post(cloud::handle))
         .merge(artifacts::routes())
         .merge(move_backup::routes())
         .merge(computers::routes())
@@ -249,6 +266,8 @@ fn build(app: Arc<App>, token: String, loopback_only: bool, http: crate::oauth::
         .merge(looks::routes())
         .merge(visit::routes())
         .merge(office::routes())
+        .merge(practice::routes())
+        .merge(live_practice::routes())
         .merge(schedules::routes())
         .merge(recap::routes())
         .merge(if crate::webhook::offered() { schedules::hook_routes() } else { Router::new() })
@@ -283,6 +302,7 @@ fn build(app: Arc<App>, token: String, loopback_only: bool, http: crate::oauth::
         // OAuth provider redirects cannot carry Heron\'s API bearer token; the callback is
         // authenticated by an unguessable, single-use state and a loopback Host check.
         .route("/oauth/callback/connector", get(apps_api::callback))
+        .route("/oauth/callback/files/{provider}", get(cloud::callback))
         .route("/oauth/callback/{provider}", get(oauth::oauth_callback))
         .merge(if crate::webhook::offered() { Router::new().route("/hooks/{name}", post(schedules::trigger_hook)) } else { Router::new() })
         .nest("/api", api)
@@ -372,7 +392,7 @@ pub async fn start_server(app: Arc<App>, port: u16) -> Result<Started> {
     }
     app.mark_hosted_server();
     let token = kept_token(&app.cfg().home)?;
-    let listener = tokio::net::TcpListener::bind(("127.0.0.1", port)).await.with_context(|| format!("port {port} is in use on this computer"))?;
+    let listener = tokio::net::TcpListener::bind(("127.0.0.1", port)).await.inspect_err(|_| crate::evolution::health::start_called_off(&app.cfg())).with_context(|| format!("port {port} is in use on this computer"))?;
     start_on(app, listener, token).await
 }
 /// The token of a Heron on a server. Made on first use; delete the file and restart for a new one.
@@ -397,13 +417,22 @@ pub fn kept_token(home: &std::path::Path) -> Result<String> {
         Err(e) => Err(e).with_context(|| format!("reading {}", path.display())),
     }
 }
+/// Where a browser on this computer finds a server that listens on `addr`.
+fn reachable(addr: std::net::SocketAddr) -> String {
+    use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
+    let ip = match addr.ip() {
+        IpAddr::V4(ip) if ip.is_unspecified() => Ipv4Addr::LOCALHOST.into(),
+        IpAddr::V6(ip) if ip.is_unspecified() => Ipv6Addr::LOCALHOST.into(),
+        ip => ip,
+    };
+    SocketAddr::new(ip, addr.port()).to_string()
+}
 async fn start_on(app: Arc<App>, listener: tokio::net::TcpListener, token: String) -> Result<Started> {
     let addr = listener.local_addr()?;
     let tls = crate::server_tls::prepare(&app.cfg().server, &app.cfg().home, addr.ip())?;
     let bound = BoundPort::note(addr.port());
-    let host = if addr.ip().is_unspecified() || addr.ip().is_loopback() { "127.0.0.1".to_string() } else { addr.ip().to_string() };
     let scheme = if tls.is_some() { "https" } else { "http" };
-    let url = format!("{scheme}://{host}:{}/?token={token}", addr.port());
+    let url = format!("{scheme}://{}/?token={token}", reachable(addr));
     // Before anything can be started from the app: if this Heron is to own background work, it takes
     // ownership (and reports what the previous one left unfinished) now, never in the middle of its own work.
     let background_owner = app.own_background_work();

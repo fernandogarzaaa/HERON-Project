@@ -6,6 +6,7 @@ import HeronCore
 struct LakePanel: View {
     let store: LakeStore
     let day: LakeDay
+    let agentName: String
     @State private var isOpen = false
     @State private var minutes = 25
     @Environment(\.heronTheme) private var theme
@@ -36,21 +37,21 @@ struct LakePanel: View {
         if let until = day.focus.until {
             HStack(spacing: Spacing.s3) {
                 TimelineView(.periodic(from: .now, by: 15)) { context in
-                    Text(FocusWords.left(until: until, now: context.date)).foregroundStyle(theme.ink)
+                    Text(FocusWords.left(until: until, now: context.date, agentName: agentName)).foregroundStyle(theme.ink)
                 }
                 Button("Stop") { Task { await store.send(.stopFocus) } }.buttonStyle(HButtonStyle(.secondary))
             }
         } else {
             VStack(alignment: .leading, spacing: Spacing.s2) {
                 HStack(spacing: Spacing.s3) {
-                    Button("Focus with Heron") { Task { await store.send(.focus(minutes: minutes)) } }.buttonStyle(HButtonStyle(.secondary))
+                    Button("Focus with \(agentName)") { Task { await store.send(.focus(minutes: minutes)) } }.buttonStyle(HButtonStyle(.secondary))
                     Picker("How long", selection: $minutes) {
                         ForEach(FocusWords.lengths, id: \.self) { Text("\($0) minutes").tag($0) }
                     }
                     .labelsHidden()
                     .fixedSize()
                 }
-                Text(FocusWords.resting(day.focus)).font(HeronFont.callout).foregroundStyle(theme.ink2).fixedSize(horizontal: false, vertical: true)
+                Text(FocusWords.resting(day.focus, agentName: agentName)).font(HeronFont.callout).foregroundStyle(theme.ink2).fixedSize(horizontal: false, vertical: true)
             }
         }
     }

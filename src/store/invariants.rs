@@ -410,6 +410,28 @@ fn a_card_is_claimed_once() {
     assert_eq!(store.get_card(id).unwrap().session_id.as_deref(), Some("first"));
 }
 
+#[test]
+fn a_request_that_still_waits_is_asked_once_however_many_others_wait() {
+    let s = Store::in_memory().unwrap();
+    let ask = |n: usize| s.park_approval("s", "task_add", &format!("{{\"n\":{n}}}"), "a task", "", "state", false, "a job").unwrap();
+    let first = ask(0);
+    (1..=60).for_each(|n| { ask(n); });
+    assert_eq!(ask(0), first);
+}
+
+#[test]
+fn a_deleted_tasks_number_is_not_given_to_another_task() {
+    let s = Store::in_memory().unwrap();
+    let old = s.add_task("Plan the trip", "", 2, None).unwrap();
+    s.delete_task(old).unwrap().unwrap();
+    let new = s.add_task("Call the bank", "", 2, None).unwrap();
+    assert_ne!(old, new);
+    let plan = |task| s.create_execution(task, None, crate::workflow::Workflow { steps: vec![] }, serde_json::json!({}), vec![]);
+    assert!(plan(old).unwrap_err().to_string().contains("deleted"), "a plan that was on its way finds its task gone");
+    assert!(s.executions(None, None).unwrap().is_empty());
+    assert_eq!(plan(new).unwrap().task_id, new);
+}
+
 /// Changing a task keeps its priority in range, and an empty due date takes the date away.
 #[test]
 fn a_due_date_can_be_taken_away() {
@@ -423,4 +445,8 @@ fn a_due_date_can_be_taken_away() {
     assert_eq!(store.list_tasks(None).unwrap()[0].done_at, None);
     store.update_task(id, None, None, Some("done"), None, None).unwrap();
     assert!(store.list_tasks(None).unwrap()[0].done_at.is_some());
+    store.update_task(id, Some("Renamed"), None, None, None, None).unwrap();
+    assert!(store.list_tasks(None).unwrap()[0].done_at.is_some());
+    store.update_task(id, None, None, Some("open"), None, None).unwrap();
+    assert_eq!(store.list_tasks(None).unwrap()[0].done_at, None, "an open task is not done");
 }

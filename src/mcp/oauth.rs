@@ -110,7 +110,7 @@ pub(crate) fn ct_eq(a: &str, b: &str) -> bool {
 
 /// Two spellings of one issuer: servers disagree with themselves about a trailing slash.
 pub(crate) fn same_issuer(a: &str, b: &str) -> bool {
-    !a.trim().is_empty() && ct_eq(a.trim().trim_end_matches('/'), b.trim().trim_end_matches('/'))
+    !a.is_empty() && a.trim() == a && a == b
 }
 
 fn random_token() -> String {
@@ -244,10 +244,7 @@ pub(crate) fn validate(
     if !ct_eq(state, &pending.state) {
         bail!("OAuth state did not match");
     }
-    match (
-        pending.iss_required,
-        iss.map(str::trim).filter(|s| !s.is_empty()),
-    ) {
+    match (pending.iss_required, iss) {
         (true, None) => bail!("the authorization response did not name its issuer"),
         (_, Some(got)) if !same_issuer(got, &pending.issuer) => {
             bail!("the authorization response named an unexpected issuer")
@@ -479,6 +476,24 @@ mod tests {
         assert!(url.contains("resource="), "{url}");
         assert!(!url.contains(&pending.verifier), "{url}");
         assert_eq!(format!("{pending:?}"), "Pending([redacted])");
+    }
+
+    #[test]
+    fn issuer_identity_preserves_trailing_slashes_and_presence() {
+        let mut pending = sample();
+        for required in [true, false] {
+            pending.iss_required = required;
+            let check = |issuer: Option<&str>| validate(&pending, "code-1", pending.state(), issuer);
+            assert_eq!(check(None).is_ok(), !required);
+            assert!(check(Some(&pending.issuer)).is_ok());
+            for different in ["", " ", " http://127.0.0.1:9", "http://127.0.0.1:9 ", "http://127.0.0.1:9/"] {
+                let err = check(Some(different)).unwrap_err();
+                assert!(err.to_string().contains("issuer"));
+            }
+        }
+        assert!(same_issuer("https://auth.example/", "https://auth.example/"));
+        assert!(!same_issuer("https://auth.example/", "https://auth.example"));
+        assert!(!same_issuer("", ""));
     }
 
     #[test]

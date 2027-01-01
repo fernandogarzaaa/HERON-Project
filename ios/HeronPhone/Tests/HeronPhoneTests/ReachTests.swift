@@ -215,6 +215,72 @@ final class ReachTests: XCTestCase {
         XCTAssertTrue(places.missed(for: "one").isEmpty, "a removed job stays removed")
     }
 
+    /// A folder that takes nothing new, as on a full phone.
+    private func full(_ folder: URL, _ on: Bool) throws {
+        try FileManager.default.setAttributes([.posixPermissions: on ? 0o500 : 0o700], ofItemAtPath: folder.path)
+    }
+
+    func testPlacesSwitchedOffStayOffWhenTheFileCannotBeWritten() async throws {
+        let folder = FileManager.default.temporaryDirectory.appending(path: "places-\(UUID().uuidString)")
+        let file = folder.appending(path: "places.json")
+        defer {
+            try? full(folder, false)
+            try? FileManager.default.removeItem(at: folder)
+        }
+        let places = PlaceJobs(file: file, settings: settings)
+        places.watcher = watcher
+        let reach = PhoneReach(data: phone, places: places, settings: settings)
+        await flip(reach, .places)
+        let job = PlaceJob(computer: "one", spot: phone.spots[0], leaving: true, words: "Tell me what is open")
+        _ = await places.save(job)
+        try full(folder, true)
+        reach.turnOff(.places, for: "one")
+        try full(folder, false)
+
+        let next = PlaceJobs(file: file, settings: settings)
+        next.watcher = watcher
+        next.sync()
+        XCTAssertTrue(watcher.watched.isEmpty)
+        XCTAssertNil(next.crossed(job.id, leaving: true))
+    }
+
+    func testARemovedPlaceJobStaysRemovedWhenTheFileCannotBeWritten() async throws {
+        let folder = FileManager.default.temporaryDirectory.appending(path: "places-\(UUID().uuidString)")
+        let file = folder.appending(path: "places.json")
+        defer {
+            try? full(folder, false)
+            try? FileManager.default.removeItem(at: folder)
+        }
+        let places = PlaceJobs(file: file, settings: settings)
+        places.watcher = watcher
+        let reach = PhoneReach(data: phone, places: places, settings: settings)
+        await flip(reach, .places)
+        let job = PlaceJob(computer: "one", spot: phone.spots[0], leaving: true, words: "Tell me what is open")
+        _ = await places.save(job)
+        try full(folder, true)
+        places.remove(job.id)
+        try full(folder, false)
+        XCTAssertTrue(PlaceJobs(file: file, settings: settings).all.isEmpty)
+        XCTAssertTrue(PlaceJobs(file: file).all.isEmpty, "and the file says so by now")
+    }
+
+    func testAPlaceJobThatCannotBeWrittenIsNotCalledSaved() async throws {
+        let folder = FileManager.default.temporaryDirectory.appending(path: "places-\(UUID().uuidString)")
+        defer {
+            try? full(folder, false)
+            try? FileManager.default.removeItem(at: folder)
+        }
+        let places = PlaceJobs(file: folder.appending(path: "places.json"))
+        places.watcher = watcher
+        var job = PlaceJob(computer: "one", spot: phone.spots[0], leaving: true, words: "Tell me what is open")
+        _ = await places.save(job)
+        try full(folder, true)
+        job.words = "Tell me what is closed"
+        let saved = await places.save(job)
+        XCTAssertEqual(saved, .notKept)
+        XCTAssertEqual(places.all.map(\.words), ["Tell me what is open"], "it is still the job that starts")
+    }
+
     func testADamagedFileOfPlacesIsNotWrittenOver() async throws {
         let file = FileManager.default.temporaryDirectory.appending(path: "places-\(UUID().uuidString).json"), old = PlaceJobs.aside(file)
         defer { for one in [file, old] { try? FileManager.default.removeItem(at: one) } }
@@ -238,14 +304,42 @@ final class ReachTests: XCTestCase {
         let link = PlaceLink(), vault = MemoryVault([one])
         let job = PlaceJob(computer: "one", agent: "willow", spot: phone.spots[0], leaving: true, words: "Tell me what is open", outside: true)
         let early = await PlaceStart.start(job, vault: vault, settings: settings) { _ in link }
-        XCTAssertFalse(early)
+        XCTAssertEqual(early, .no)
         settings.set(["Acme"], forKey: "ai-allowed-one")
         let taken = await PlaceStart.start(job, vault: vault, settings: settings) { _ in link }
-        XCTAssertTrue(taken)
+        XCTAssertEqual(taken, .yes)
         let sent = await link.sent
         XCTAssertEqual(sent, ["willow: Tell me what is open (outside)"])
         let gone = await PlaceStart.start(job, vault: MemoryVault(), settings: settings) { _ in link }
-        XCTAssertFalse(gone)
+        XCTAssertEqual(gone, .no)
+    }
+
+    func testAJobWithoutAnAnswerIsUnconfirmedAndIsTriedUnderTheSameName() async throws {
+        let one = Computer(id: "one", name: "one", hosts: ["one.local"], port: 7879, fingerprint: "A", key: "k")
+        let link = PlaceLink(), vault = MemoryVault([one]), places = PlaceJobs()
+        places.watcher = watcher
+        settings.set(["Acme"], forKey: "ai-allowed-one")
+        let job = PlaceJob(computer: "one", spot: phone.spots[0], leaving: true, words: "Tell me what is open")
+        _ = await places.save(job)
+        let first = try XCTUnwrap(places.crossed(job.id, leaving: true))
+        XCTAssertNotNil(first.run)
+        await link.fail(.unreachable)
+        let lost = await PlaceStart.start(first, vault: vault, settings: settings) { _ in link }
+        XCTAssertEqual(lost, .unconfirmed)
+        await link.fail(.refused("No"))
+        let refused = await PlaceStart.start(first, vault: vault, settings: settings) { _ in link }
+        XCTAssertEqual(refused, .no)
+        await link.fail(nil, slow: true)
+        let slow = await PlaceStart.start(first, vault: vault, settings: settings, patience: .milliseconds(50)) { _ in link }
+        XCTAssertEqual(slow, .unconfirmed)
+
+        places.miss(first, unconfirmed: true)
+        let missed = try XCTUnwrap(places.missed(for: "one").first)
+        XCTAssertEqual(missed.unconfirmed, true)
+        XCTAssertEqual(missed.run, first.run, "the computer knows it by this name")
+        let later = try XCTUnwrap(places.crossed(job.id, leaving: true, now: .now + 700))
+        XCTAssertNotEqual(later.run, first.run, "another crossing is another start")
+        XCTAssertNil(later.unconfirmed)
     }
 
     func testTheWordsForACalendar() throws {
@@ -312,7 +406,13 @@ private actor PlaceLink: HeronLink {
     func needs() throws -> [Need] { throw LinkError.unreachable }
     func answer(_ need: Need, allow: Bool) throws { throw LinkError.unreachable }
     func send(_ message: Outgoing) -> String { sent.append("\(message.agent ?? "heron"): \(message.text)"); return "s" }
-    func start(_ job: PlaceJob) { sent.append("\(job.agent): \(job.words)\(job.outside ? " (outside)" : "")") }
+    private var failure: LinkError?, slow = false
+    func fail(_ error: LinkError?, slow: Bool = false) { (failure, self.slow) = (error, slow) }
+    func start(_ job: PlaceJob) async throws {
+        if slow { try await Task.sleep(for: .seconds(30)) }
+        if let failure { throw failure }
+        sent.append("\(job.agent): \(job.words)\(job.outside ? " (outside)" : "")")
+    }
     func stop(_ session: String) {}
     func notify(at address: PushAddress?) {}
     nonisolated func events(since: Int?) -> AsyncThrowingStream<HeronEvent, Error> { AsyncThrowingStream { $0.finish() } }

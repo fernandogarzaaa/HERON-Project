@@ -21,6 +21,8 @@ use std::path::Path;
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
+pub(crate) mod evidence;
+
 const KEY: &str = "pull:";
 /// Fixes Heron sends before the owner has to look. A reviewing app can always find one more thing.
 pub const MAX_TRIES: u32 = 5;
@@ -266,16 +268,23 @@ impl Place {
     /// Every entry of a list, in pages of 100, up to 1000. `field` is where the list is, when the
     /// answer is not the list itself.
     fn list(&self, at: &Path, path: &str, field: Option<&str>) -> Result<Vec<Value>> {
-        let mut all = vec![];
+        Ok(self.counted(at, path, field)?.0)
+    }
+
+    /// The same, and whether it is as long as GitHub says it is. A list without a length is not.
+    fn counted(&self, at: &Path, path: &str, field: Option<&str>) -> Result<(Vec<Value>, bool)> {
+        let (mut all, mut total) = (vec![], None);
         for page in 1..=10 {
             let answer = self.json(at, &format!("{path}?per_page=100&page={page}"))?;
             let rows = field.map_or(&answer, |f| &answer[f]).as_array().ok_or_else(|| anyhow!("GitHub's answer has no list"))?;
             all.extend(rows.iter().cloned());
+            total = answer["total_count"].as_u64();
             if rows.len() < 100 {
                 break;
             }
         }
-        Ok(all)
+        let whole = total == Some(all.len() as u64);
+        Ok((all, whole))
     }
 }
 
@@ -283,6 +292,8 @@ impl Place {
 pub enum Outcome {
     Running,
     Passed,
+    /// Skipped, or it has no opinion. It holds nothing up and proves nothing either.
+    Silent,
     Failed,
     /// Ended without saying whether the work is good: cancelled, or it never started.
     Stopped,
@@ -317,6 +328,8 @@ pub struct Look {
     /// GitHub's own word on whether it can be merged.
     pub mergeable: String,
     pub checks: Vec<Check>,
+    /// `checks` is all of them, by GitHub's own count.
+    pub all_checks: bool,
     pub remarks: Vec<Remark>,
     /// Comments from people who may not change the repository.
     pub outsiders: usize,
@@ -339,7 +352,8 @@ fn app(v: &Value) -> bool {
 
 fn check_run(v: &Value) -> Check {
     let result = match (v["status"].as_str(), v["conclusion"].as_str()) {
-        (Some("completed"), Some("success" | "neutral" | "skipped")) => Outcome::Passed,
+        (Some("completed"), Some("success")) => Outcome::Passed,
+        (Some("completed"), Some("neutral" | "skipped")) => Outcome::Silent,
         (Some("completed"), Some("failure" | "timed_out")) => Outcome::Failed,
         (Some("completed"), _) => Outcome::Stopped,
         _ => Outcome::Running,
@@ -380,6 +394,7 @@ pub fn look(at: &Path, url: &str) -> Result<Look> {
         mergeable: word(&pr, "mergeable_state"),
         head,
         checks: vec![],
+        all_checks: false,
         remarks: vec![],
         outsiders: 0,
         changes_requested: false,
@@ -388,8 +403,10 @@ pub fn look(at: &Path, url: &str) -> Result<Look> {
     if seen.stage != Stage::Watching {
         return Ok(seen);
     }
-    seen.checks = place.list(at, &format!("commits/{}/check-runs", seen.head), Some("check_runs"))?.iter().map(check_run).collect();
-    seen.checks.extend(place.list(at, &format!("commits/{}/status", seen.head), Some("statuses"))?.iter().map(status));
+    let (runs, all_runs) = place.counted(at, &format!("commits/{}/check-runs", seen.head), Some("check_runs"))?;
+    let (statuses, all_statuses) = place.counted(at, &format!("commits/{}/status", seen.head), Some("statuses"))?;
+    seen.checks = runs.iter().map(check_run).chain(statuses.iter().map(status)).collect();
+    seen.all_checks = all_runs && all_statuses;
     let reviews = place.list(at, &format!("pulls/{n}/reviews"), None)?;
     read_remarks(&mut seen, &reviews, &place.list(at, &format!("pulls/{n}/comments"), None)?, &place.list(at, &format!("issues/{n}/comments"), None)?);
     Ok(seen)
@@ -507,6 +524,12 @@ pub fn next(w: &mut Watch, seen: &Look, now: i64) -> Step {
     if now - w.published_at < SETTLE {
         return Step::Wait("Waiting for the checks to start.".into());
     }
+    if !seen.all_checks {
+        return Step::Tell("GitHub did not give Heron the whole list of checks, so Heron cannot say that they passed. Look at the pull request on GitHub.".into());
+    }
+    if !seen.checks.iter().any(|c| c.result == Outcome::Passed) {
+        return Step::Tell("No check has passed on this pull request, so Heron does not merge it. Look at it yourself, and merge it on GitHub if it is right.".into());
+    }
     if seen.draft {
         return Step::Tell("Everything passed. It is still a draft: mark it as ready on GitHub.".into());
     }
@@ -607,7 +630,7 @@ mod tests {
     }
 
     fn seen(checks: Vec<Check>) -> Look {
-        Look { stage: Stage::Watching, head: "aa".into(), base: "main".into(), draft: false, mergeable: "clean".into(), checks, remarks: vec![], outsiders: 0, changes_requested: false, approved: false }
+        Look { stage: Stage::Watching, head: "aa".into(), base: "main".into(), draft: false, mergeable: "clean".into(), checks, all_checks: true, remarks: vec![], outsiders: 0, changes_requested: false, approved: false }
     }
 
     const LATE: i64 = 100_000;
@@ -635,6 +658,14 @@ mod tests {
             w.handled = vec!["b".into()];
             not(w, seen(vec![check("a", Outcome::Passed), check("b", result)]), LATE, "one check that did not pass");
         }
+        // No answer is not a yes.
+        not(watch(), seen(vec![]), LATE, "no checks at all");
+        not(watch(), seen(vec![check("a", Outcome::Silent)]), LATE, "only a check that was skipped");
+        not(watch(), Look { all_checks: false, ..good.clone() }, LATE, "a list with checks missing");
+        let quiet = next(&mut Watch { merge: None, ..watch() }, &seen(vec![]), LATE);
+        assert!(matches!(&quiet, Step::Tell(t) if !t.contains("Everything passed")), "{quiet:?}");
+        let and_skipped = seen(vec![check("a", Outcome::Passed), check("b", Outcome::Silent)]);
+        assert_eq!(next(&mut watch(), &and_skipped, LATE), Step::Merge(Method::Squash));
         let approved = Look { approved: true, ..good };
         assert_eq!(next(&mut Watch { unanswered: true, ..watch() }, &approved, LATE), Step::Merge(Method::Squash));
     }

@@ -1,6 +1,7 @@
 import XCTest
 import CoreGraphics
 import ImageIO
+import JavaScriptCore
 import Metal
 import SceneKit
 import UniformTypeIdentifiers
@@ -58,6 +59,22 @@ final class HeronAvatarTests: XCTestCase {
         }
     }
 
+    func testAStillNeverFallsBackToAnotherPortraitWhileItsImageIsUnavailable() throws {
+        let context = try XCTUnwrap(CGContext(data: nil, width: 1, height: 1, bitsPerComponent: 8, bytesPerRow: 4,
+                                             space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
+        let image = try XCTUnwrap(context.makeImage())
+        let initial = AvatarStill.Wish(look: AgentLook(), mood: .idle, framing: .portrait, pixels: 96)
+        let drawn = (wish: initial, picture: image)
+        XCTAssertTrue(initial.fallback(drawn) === image)
+        XCTAssertNil(initial.fallback(nil))
+        var fox = AgentLook()
+        fox.body = "fox"
+        XCTAssertNil(AvatarStill.Wish(look: fox, mood: .idle, framing: .portrait, pixels: 96).fallback(drawn))
+        XCTAssertNil(AvatarStill.Wish(look: AgentLook(), mood: .speaking, framing: .portrait, pixels: 96).fallback(drawn))
+        XCTAssertNil(AvatarStill.Wish(look: AgentLook(), mood: .idle, framing: .full, pixels: 96).fallback(drawn))
+        XCTAssertNil(AvatarStill.Wish(look: AgentLook(), mood: .idle, framing: .portrait, pixels: 192).fallback(drawn))
+    }
+
     func test_aStillFigureIsInItsPoseAtOnceAndACheerPasses() async throws {
         let stage = AvatarStage(look: AgentLook(), mood: .idle, framing: .full, light: true)
         XCTAssertFalse(stage.show(look: AgentLook(), mood: .idle), "nothing new is nothing to draw")
@@ -101,6 +118,44 @@ final class HeronAvatarTests: XCTestCase {
     func test_nothingInTheSoundIsNoMovement() {
         XCTAssertEqual(SpeechMotion(samples: [], rate: 24_000).frames, [])
         XCTAssertEqual(SpeechMotion(samples: [Float](repeating: 0, count: 2_400), rate: 24_000).frames.map(\.open).max(), 0)
+    }
+
+    func test_aShortSoundInALongPauseMovesTheMouthAndAClickDoesNot() {
+        func pause(with sound: [Float], at start: Int) -> [Float] {
+            var all = [Float](repeating: 0, count: 48_000)
+            all.replaceSubrange(start..<start + sound.count, with: sound)
+            return all
+        }
+        for level: Float in [0.3, 0.01] {
+            let word = (0..<2_400).map { level * sin(2 * .pi * 180 * Float($0) / 24_000) }
+            let short = SpeechMotion(samples: pause(with: word, at: 24_000), rate: 24_000)
+            XCTAssertGreaterThan(short.mouth(at: 1.06).open, 0.7, "a word of a tenth of a second, \(level) loud")
+            XCTAssertLessThan(short.mouth(at: 0.5).open, 0.05)
+            XCTAssertLessThan(short.mouth(at: 1.6).open, 0.05)
+        }
+        let click = SpeechMotion(samples: pause(with: [Float](repeating: 0.9, count: 120), at: 24_000), rate: 24_000)
+        XCTAssertEqual(click.frames.map(\.open).max(), 0)
+    }
+
+    /// A surface that shows one side has to turn it out, or it is lit from behind.
+    func test_ringsAndWebbedFeetTurnTheirSurfaceOut() throws {
+        let frog = try XCTUnwrap(CharacterWorkshop.shared.model(try look(#"{"body":"frog"}"#), light: false))
+        for name in ["legL", "legR"] {
+            let rest = try XCTUnwrap(frog.bones.first { $0.name == name }).rest.y
+            var count = 0
+            for part in frog.parts where part.bone == name {
+                for (place, way) in zip(part.places, part.facing) where abs(place.y + rest - 0.017) < 0.0001 && abs(abs(way.y) - 1) < 0.001 {
+                    XCTAssertGreaterThan(way.y, 0, name)
+                    count += 1
+                }
+            }
+            XCTAssertGreaterThanOrEqual(count, 91, name)
+        }
+        let script = try XCTUnwrap(JSContext())
+        script.evaluateScript(CharacterFiles.script.replacingOccurrences(of: "return { build, actor,", with: "return { ringOf, build, actor,"))
+        let ring = try XCTUnwrap(script.evaluateScript("(() => { const g = HeronCharacters.ringOf(1, .2); let inward = 0; for (let k = 0; k < g.p.length; k += 3) { const l = Math.hypot(g.p[k], g.p[k + 1]); if ((g.p[k] - g.p[k] / l) * g.n[k] + (g.p[k + 1] - g.p[k + 1] / l) * g.n[k + 1] + g.p[k + 2] * g.n[k + 2] <= 0) inward++; } return [g.p.length / 3, inward]; })()")?.toArray() as? [Int])
+        XCTAssertGreaterThan(ring[0], 100)
+        XCTAssertEqual(ring[1], 0, "every point of a ring faces away from its middle line")
     }
 
     // MARK: Shapes and movement
@@ -190,6 +245,19 @@ final class HeronAvatarTests: XCTestCase {
         XCTAssertTrue(first === again, "drawn once and kept")
         let loaded = await AvatarPicture.load(look: AgentLook(), pixels: 64)
         XCTAssertTrue(first === loaded)
+    }
+
+    func testACharacterThatCouldNotBeBuiltLeavesNoPictureBehind() throws {
+        guard MTLCreateSystemDefaultDevice() != nil else { throw XCTSkip("no 3D here") }
+        var look = AgentLook()
+        look.color = "#123457"
+        let good = try XCTUnwrap(CharacterWorkshop.shared.model(look, light: true))
+        let broken = CharacterModel(bones: good.bones, parts: good.parts, stretch: good.stretch, eye: good.eye, top: good.top, wide: good.wide,
+                                    low: good.low, high: good.high, chest: good.chest, plan: "")
+        XCTAssertNil(AvatarPicture.draw(look: look, mood: .idle, framing: .portrait, pixels: 64, model: broken))
+        XCTAssertNil(AvatarPicture.ready(look: look, pixels: 64))
+        let picture = try XCTUnwrap(AvatarPicture.image(look: look, pixels: 64))
+        XCTAssertGreaterThan(try alpha(picture, 0.5, 0.5), 200)
     }
 
     private func alpha(_ picture: CGImage, _ x: Double, _ y: Double) throws -> Int {

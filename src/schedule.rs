@@ -87,7 +87,16 @@ impl Cron {
 
     /// First matching time strictly after `after`.
     pub fn next_after(&self, after: DateTime<Local>) -> Option<DateTime<Local>> {
-        let start = (after + Duration::minutes(1)).with_second(0)?.with_nanosecond(0)?.naive_local();
+        self.next_in(after)
+    }
+
+    fn next_in<Z: TimeZone>(&self, after: DateTime<Z>) -> Option<DateTime<Z>> {
+        let zone = after.timezone();
+        // The clock's own digits first: a moment in the hour that repeats when clocks go back can't have
+        // its seconds set, because that time of day exists twice.
+        let start = (after.clone() + Duration::minutes(1)).naive_local().with_second(0)?.with_nanosecond(0)?;
+        // A job for every hour goes on through the repeated hour. One for a time of day runs once.
+        let every_hour = self.hours.iter().all(|h| *h);
         let mut date = start.date();
         for day in 0..(366 * 5) {
             if self.day_matches(date) {
@@ -95,26 +104,30 @@ impl Cron {
                     if !self.hours[h as usize] {
                         continue;
                     }
+                    let mut soonest: Option<DateTime<Z>> = None;
                     for m in 0..60u32 {
                         if !self.minutes[m as usize] {
                             continue;
                         }
                         let cand = NaiveDateTime::new(date, NaiveTime::from_hms_opt(h, m, 0)?);
-                        if day == 0 && cand < start {
+                        if day == 0 && cand < start && !every_hour {
                             continue;
                         }
                         // A local time can exist twice (the hour repeated when clocks go back) or not at
                         // all (the hour skipped when they go forward). Take the first real moment that is
                         // truly later than `after`; otherwise a job in the repeated hour would be given a
                         // time already past and run again on every check.
-                        let moment = match Local.from_local_datetime(&cand) {
+                        let moment = match zone.from_local_datetime(&cand) {
                             chrono::LocalResult::Single(t) => Some(t).filter(|t| *t > after),
                             chrono::LocalResult::Ambiguous(first, second) => [first, second].into_iter().find(|t| *t > after),
-                            chrono::LocalResult::None => None,
+                            // A daily 2:30 on the day that has none runs as soon as the clock goes on.
+                            chrono::LocalResult::None if every_hour => None,
+                            chrono::LocalResult::None => (1..=180).find_map(|later| zone.from_local_datetime(&(cand + Duration::minutes(later))).earliest()).filter(|t| *t > after),
                         };
-                        if let Some(t) = moment {
-                            return Some(t);
-                        }
+                        soonest = soonest.into_iter().chain(moment).min();
+                    }
+                    if soonest.is_some() {
+                        return soonest;
                     }
                 }
             }
@@ -219,11 +232,11 @@ pub fn parse_trigger(expr: &str) -> Option<String> {
 /// The file or folder in "notes/*.md changes", "a file changes in notes" or "anything in drafts changes".
 fn changed_file(original_rest: &str) -> Option<String> {
     let lower_rest = original_rest.to_ascii_lowercase();
-    let target = if let Some(i) = lower_rest.find(" in ") {
-        original_rest[i + 4..].trim().trim_end_matches(" changes").trim_end_matches(" change").to_string()
-    } else {
-        let t = lower_rest.strip_suffix(" changes").or_else(|| lower_rest.strip_suffix(" change")).or_else(|| lower_rest.strip_suffix(" is changed"))?;
-        original_rest[..t.len()].trim().to_string()
+    let subject = lower_rest.strip_suffix(" changes").or_else(|| lower_rest.strip_suffix(" change")).or_else(|| lower_rest.strip_suffix(" is changed"));
+    let stem = subject.unwrap_or(&lower_rest);
+    let target = match stem.split_once(" in ") {
+        Some((prefix, _)) if subject.is_none() || generic_file_subject(prefix.trim()) => &original_rest[prefix.len() + 4..stem.len()],
+        _ => &original_rest[..subject?.len()],
     };
     Some(target.trim().trim_matches(['"', '\'']).trim_start_matches("./").trim_end_matches('/').to_string())
 }
@@ -232,8 +245,12 @@ fn has_extension(target: &str) -> bool {
     target.rsplit('/').next().is_some_and(|f| f.contains('.'))
 }
 
+fn generic_file_subject(subject: &str) -> bool {
+    matches!(subject, "a file" | "any file" | "anything" | "something" | "files" | "my files" | "a folder" | "any folder" | "folders" | "my folder")
+}
+
 fn file_trigger(target: &str) -> String {
-    if target.is_empty() || ["a file", "any file", "anything", "something", "files", "my files", "a folder", "any folder", "folders", "my folder"].contains(&target.to_lowercase().as_str()) {
+    if target.is_empty() || generic_file_subject(&target.to_ascii_lowercase()) {
         return "@file:**".into();
     }
     if target.contains(['*', '?']) || has_extension(target) { format!("@file:{target}") } else { format!("@file:{target}/**") }
@@ -374,6 +391,8 @@ pub fn parse_when(expr: &str, now: DateTime<Local>) -> Result<When> {
             let d = parse_duration(rest).or_else(|| parse_duration(&format!("1 {rest}"))).ok_or_else(|| anyhow!(words::every_help(rest)))?;
             let mins = d.num_minutes();
             match mins {
+                // A clock schedule has whole minutes.
+                _ if d.num_seconds() % 60 != 0 => bail!("interval '{rest}' does not divide evenly into a clock schedule; use whole minutes instead"),
                 1..=59 if 60 % mins == 0 => format!("*/{mins} * * * *"),
                 60..=1439 if mins % 60 == 0 && 24 % (mins / 60) == 0 => format!("0 */{} * * *", mins / 60),
                 1440 => format!("{} {} * * *", now.minute(), now.hour()),
@@ -483,6 +502,20 @@ mod tests {
     }
 
     #[test]
+    fn a_file_watch_keeps_the_word_in_inside_a_path() {
+        for (phrase, trigger) in [
+            ("when projects/check in notes.md changes", "@file:projects/check in notes.md"),
+            ("when \"Reports in Progress/Calendar.ics\" is changed", "@file:Reports in Progress/Calendar.ics"),
+            ("whenever 'Days in May.md' changes", "@file:Days in May.md"),
+            ("when plans in progress/*.txt change", "@file:plans in progress/*.txt"),
+            ("when a file changes in Drafts/Days in May", "@file:Drafts/Days in May/**"),
+            ("WHENEVER anything in İzmir CHANGES", "@file:İzmir/**"),
+        ] {
+            assert_eq!(parse_trigger(phrase).as_deref(), Some(trigger), "{phrase}");
+        }
+    }
+
+    #[test]
     fn trigger_expressions() {
         assert_eq!(parse_trigger("when notes/*.md changes").as_deref(), Some("@file:notes/*.md"));
         assert_eq!(parse_trigger("When a file changes in Drafts/Chapter 3").as_deref(), Some("@file:Drafts/Chapter 3/**"));
@@ -567,6 +600,11 @@ mod tests {
         assert!(parse_when("today 9:00", now).is_err());
         assert!(parse_when("2020-01-01 00:00", now).is_err());
         assert!(parse_when("every 7m", now).is_err());
+        for not_whole in ["every 90 seconds", "every 119s", "every 61 secs", "every 3601s"] {
+            assert!(parse_when(not_whole, now).is_err(), "{not_whole} is not rounded to something else");
+        }
+        assert_eq!(parse_when("every 120 seconds", now).unwrap().cron, "*/2 * * * *");
+        assert_eq!(parse_when("in 90 seconds", now).unwrap().next_run, now.timestamp() + 90);
         assert!(parse_when("whenever", now).is_err());
     }
 
@@ -599,5 +637,30 @@ mod tests {
         // other "every ..." phrases still mean what they did
         assert_eq!(parse_when("every 2h", now).unwrap().cron, "0 */2 * * *");
         assert_eq!(parse_when("every day at 7am", now).unwrap().cron, "0 7 * * *");
+    }
+
+    #[test]
+    fn jobs_go_on_when_the_clocks_change() {
+        let zone = chrono_tz::America::New_York;
+        // Every run between two UTC moments, as local times.
+        let runs = |cron: &str, from: &str, to: &str| -> Vec<String> {
+            let utc = |s: &str| NaiveDateTime::parse_from_str(s, "%Y-%m-%d %H:%M").unwrap().and_utc();
+            let (cron, mut now, to) = (Cron::parse(cron).unwrap(), utc(from).with_timezone(&zone), utc(to));
+            let mut out = vec![];
+            loop {
+                now = cron.next_in(now).expect("a repeating job always has a next time");
+                if now > to {
+                    return out;
+                }
+                out.push(now.format("%d %H:%M %Z").to_string());
+            }
+        };
+        // 1 November 2026: 01:00 to 02:00 comes twice.
+        let (from, to) = ("2026-11-01 04:30", "2026-11-01 08:00");
+        assert_eq!(runs("0 * * * *", from, to), ["01 01:00 EDT", "01 01:00 EST", "01 02:00 EST", "01 03:00 EST"]);
+        assert_eq!(runs("*/30 * * * *", from, "2026-11-01 07:00"), ["01 01:00 EDT", "01 01:30 EDT", "01 01:00 EST", "01 01:30 EST", "01 02:00 EST"]);
+        assert_eq!(runs("30 1 * * *", from, "2026-11-02 08:00"), ["01 01:30 EDT", "02 01:30 EST"], "a nightly job runs once");
+        // 14 March 2027: there is no 02:30.
+        assert_eq!(runs("30 2 * * *", "2027-03-14 05:00", "2027-03-15 08:00"), ["14 03:00 EDT", "15 02:30 EDT"]);
     }
 }

@@ -32,6 +32,9 @@ pub struct SessionInfo {
 }
 
 
+/// The rows of a conversation after the part its summary stands for.
+const IN_CONTEXT: &str = "SELECT id, json FROM messages WHERE session_id=?1 AND id > COALESCE((SELECT CAST(v AS INTEGER) FROM kv WHERE k='summarized:' || ?1), 0) ORDER BY id";
+
 impl Store {
 
     // ---------- sessions ----------
@@ -39,9 +42,13 @@ impl Store {
     /// A new conversation. `origin` says where it came from: `user`, `telegram`, `schedule`,
     /// `automation`, `proactive`, or `talk` and `desk` for words heard at the desk.
     pub fn create_session(&self, title: &str, origin: &str) -> Result<String> {
+        Self::create_session_in(&self.db(), title, origin)
+    }
+
+    pub(super) fn create_session_in(db: &Connection, title: &str, origin: &str) -> Result<String> {
         let id = uuid::Uuid::new_v4().simple().to_string()[..12].to_string();
         let now = now_ts();
-        self.db().execute("INSERT INTO sessions(id, title, created_at, updated_at, origin) VALUES (?,?,?,?,?)", params![id, title, now, now, origin])?;
+        db.execute("INSERT INTO sessions(id, title, created_at, updated_at, origin) VALUES (?,?,?,?,?)", params![id, title, now, now, origin])?;
         Ok(id)
     }
 
@@ -88,10 +95,54 @@ impl Store {
 
     /// The transcript of one conversation. A message that is encrypted and cannot be opened is an
     /// error, never a gap: a caller that took the gap for the truth would later write it back.
+    pub(crate) fn save_text_answer(&self, id: &str, expected: &[Message], new_question: Option<&str>, answer: &Message) -> Result<()> {
+        let mut db = self.db();
+        let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        let mut last = None;
+        {
+            let mut query = tx.prepare(IN_CONTEXT)?;
+            let mut rows = query.query([id])?;
+            for message in expected {
+                let row = rows.next()?.ok_or_else(|| anyhow!("The conversation changed."))?;
+                let text = self.try_open_text(&row.get::<_, String>(1)?)?;
+                anyhow::ensure!(&serde_json::from_str::<Message>(&text)? == message, "The conversation changed.");
+                last = Some(row.get::<_, i64>(0)?);
+            }
+            anyhow::ensure!(rows.next()?.is_none(), "The conversation changed.");
+        }
+        let now = now_ts();
+        let saved = self.seal_text(&serde_json::to_string(answer)?)?;
+        if let Some(text) = new_question {
+            let question = self.seal_text(&serde_json::to_string(&Message::user(text))?)?;
+            tx.execute("INSERT INTO messages(session_id,json,created_at) VALUES (?1,?2,?3),(?1,?4,?3)",
+                params![id, question, now, saved])?;
+        } else {
+            let earlier = expected.last().filter(|m| m.role == "assistant").ok_or_else(|| anyhow!("The original answer is missing."))?;
+            anyhow::ensure!(answer.text().starts_with(earlier.text()) && answer.text().len() > earlier.text().len(),
+                "The continued answer does not match.");
+            anyhow::ensure!(tx.execute("UPDATE messages SET json=? WHERE session_id=? AND id=?", params![saved,id,last])? == 1,
+                "The original answer is missing.");
+        }
+        anyhow::ensure!(tx.execute("UPDATE sessions SET updated_at=? WHERE id=?", params![now,id])? == 1, "The conversation is gone.");
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// The messages the model works from: the whole conversation, or in a long one what came after
+    /// the part its summary stands for ([`Store::earlier_messages`] has that part).
     pub fn load_messages(&self, session_id: &str) -> Result<Vec<Message>> {
+        self.messages_of(IN_CONTEXT, session_id)
+    }
+
+    /// The oldest messages of a long conversation. The owner still reads them; the model works from the summary.
+    pub fn earlier_messages(&self, session_id: &str) -> Result<Vec<Message>> {
+        self.messages_of("SELECT id, json FROM messages WHERE session_id=?1 AND id <= (SELECT CAST(v AS INTEGER) FROM kv WHERE k='summarized:' || ?1) ORDER BY id", session_id)
+    }
+
+    fn messages_of(&self, query: &str, session_id: &str) -> Result<Vec<Message>> {
         let db = self.read();
-        let mut st = db.prepare("SELECT json FROM messages WHERE session_id=? ORDER BY id")?;
-        let rows: Vec<String> = st.query_map([session_id], |r| r.get(0))?.collect::<rusqlite::Result<_>>()?;
+        let mut st = db.prepare(query)?;
+        let rows: Vec<String> = st.query_map([session_id], |r| r.get(1))?.collect::<rusqlite::Result<_>>()?;
         let mut messages = Vec::with_capacity(rows.len());
         for stored in &rows {
             let text = self.try_open_text(stored).context("this conversation could not be read, and nothing in it was changed")?;
@@ -112,22 +163,39 @@ impl Store {
         Ok(rows.iter().filter_map(|j| serde_json::from_str(&self.open_text(j)).ok()).collect())
     }
 
-    /// Replace the whole transcript (used after compaction). Only rows that `load_messages` hands
+    /// Replace what `load_messages` hands out. Only rows that it hands
     /// out are replaced: a row that cannot be opened stops the rewrite before anything is removed,
     /// and a row this build cannot parse stays where it is.
     pub fn replace_messages(&self, session_id: &str, msgs: &[Message]) -> Result<()> {
+        self.replace_after_compaction(session_id, msgs, 0)
+    }
+
+    /// The number of a conversation's newest message.
+    pub fn last_message_id(&self, session_id: &str) -> Result<Option<i64>> {
+        Ok(self.read().query_row("SELECT MAX(id) FROM messages WHERE session_id=?", [session_id], |r| r.get(0))?)
+    }
+
+    /// After a long conversation was shortened for the model: its first `removed` messages stay, marked as
+    /// the part the summary stands for, and `msgs` replace the rest.
+    pub(crate) fn replace_after_compaction(&self, session_id: &str, msgs: &[Message], removed: usize) -> Result<()> {
         let sealed = msgs.iter().map(|m| self.seal_text(&serde_json::to_string(m)?)).collect::<Result<Vec<_>>>()?;
         let mut db = self.db();
         let tx = db.transaction()?;
         let stored: Vec<(i64, String)> = {
-            let mut st = tx.prepare("SELECT id, json FROM messages WHERE session_id=? ORDER BY id")?;
+            let mut st = tx.prepare(IN_CONTEXT)?;
             let rows = st.query_map([session_id], |r| Ok((r.get(0)?, r.get(1)?)))?.collect::<rusqlite::Result<_>>()?;
             rows
         };
         let mut kept = 0usize;
+        let mut summarized = 0usize;
         for (id, json) in &stored {
             let text = self.try_open_text(json).context("this conversation was not rewritten, because a stored message could not be read")?;
             if serde_json::from_str::<Message>(&text).is_ok() {
+                if summarized < removed {
+                    summarized += 1;
+                    Self::kv_set_in(&tx, &format!("summarized:{session_id}"), &id.to_string())?;
+                    continue;
+                }
                 tx.execute("DELETE FROM messages WHERE id=?", [id])?;
             } else {
                 kept += 1;
@@ -136,6 +204,7 @@ impl Store {
         if kept > 0 {
             eprintln!("heron: kept {kept} stored message(s) of conversation {session_id} that this version cannot read");
         }
+        answer_context::rebase(&tx, session_id, msgs, removed)?;
         for json in &sealed {
             tx.execute("INSERT INTO messages(session_id, json, created_at) VALUES (?,?,?)", params![session_id, json, now_ts()])?;
         }
@@ -157,6 +226,30 @@ impl Store {
         )?;
         let v = st
             .query_map(params![limit as i64, include_runs as i64], |r| Ok(SessionInfo { id: r.get(0)?, title: r.get(1)?, created_at: r.get(2)?, updated_at: r.get(3)?, messages: r.get(4)?, origin: r.get(5)? }))?
+            .collect::<rusqlite::Result<_>>()?;
+        Ok(v)
+    }
+
+
+    /// The chat list: conversations with messages, archived or not, each with whether it is pinned.
+    /// Pinned ones come first, then the most recently changed. All of that is settled before the
+    /// limit, so an old pin or an old archived chat is not pushed out by newer ones.
+    pub fn chats(&self, limit: usize, include_runs: bool, archived: bool) -> Result<Vec<(SessionInfo, bool)>> {
+        let db = self.read();
+        let mut st = db.prepare(
+            "SELECT id, title, created_at, updated_at, (SELECT COUNT(*) FROM messages m WHERE m.session_id=c.id), origin, pinned FROM (
+                 SELECT s.id, s.title, s.created_at, s.updated_at, s.origin, EXISTS (SELECT 1 FROM kv WHERE k = ?4 || s.id) AS pinned
+                 FROM sessions s
+                 WHERE s.origin <> 'team' AND (?2 = 1 OR s.origin NOT IN ('schedule', 'automation', 'proactive', 'organism'))
+                     AND EXISTS (SELECT 1 FROM kv WHERE k = ?5 || s.id) = ?3
+                     AND EXISTS (SELECT 1 FROM messages m WHERE m.session_id=s.id)
+                 ORDER BY pinned DESC, s.updated_at DESC LIMIT ?1
+             ) c ORDER BY pinned DESC, updated_at DESC",
+        )?;
+        let v = st
+            .query_map(params![limit as i64, include_runs, archived, SessionFlag::Pinned.key(""), SessionFlag::Archived.key("")], |r| {
+                Ok((SessionInfo { id: r.get(0)?, title: r.get(1)?, created_at: r.get(2)?, updated_at: r.get(3)?, messages: r.get(4)?, origin: r.get(5)? }, r.get(6)?))
+            })?
             .collect::<rusqlite::Result<_>>()?;
         Ok(v)
     }
@@ -184,13 +277,14 @@ impl Store {
 
 
     pub fn set_session_summary(&self, id: &str, summary: &str) -> Result<()> {
-        self.db().execute("UPDATE sessions SET summary=? WHERE id=?", params![summary, id])?;
-        Ok(())
+        self.set_compacted_summary(id, summary, &answer_context::Mask::default())
     }
 
 
     pub fn session_summary(&self, id: &str) -> Option<String> {
-        self.read().query_row("SELECT summary FROM sessions WHERE id=?", [id], |r| r.get(0)).ok().flatten()
+        let db = self.read();
+        let summary: String = db.query_row("SELECT summary FROM sessions WHERE id=?", [id], |r| r.get(0)).ok()?;
+        answer_context::mask(&db, id).ok()?.summary_visible(&summary).then_some(summary)
     }
 
 
@@ -203,10 +297,20 @@ impl Store {
             "SELECT s.id, s.title, COALESCE(s.summary,''), CASE WHEN k.v='1' THEN 1 ELSE 0 END
              FROM sessions s LEFT JOIN kv k ON k.k = 'tainted:' || s.id
              WHERE COALESCE(s.summary,'') LIKE ?1 ESCAPE '\\'
-             ORDER BY s.updated_at DESC LIMIT ?2",
+             ORDER BY s.updated_at DESC",
         )?;
-        let v = st.query_map(params![pattern, limit as i64], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get::<_, i64>(3)? != 0)))?.collect::<rusqlite::Result<_>>()?;
-        Ok(v)
+        let rows = st.query_map([pattern], |r| Ok((r.get::<_, String>(0)?, r.get(1)?, r.get::<_, String>(2)?, r.get::<_, i64>(3)? != 0)))?;
+        let mut out = Vec::new();
+        for row in rows {
+            if out.len() >= limit {
+                break;
+            }
+            let row = row?;
+            if answer_context::mask(&db, &row.0)?.summary_visible(&row.2) {
+                out.push(row);
+            }
+        }
+        Ok(out)
     }
 
 

@@ -151,6 +151,11 @@ impl Store {
     /// The head of the activity log: how many entries checked and the last hash.
     /// `broken_at` is set when the chain does not match, and then `hash` is the last intact entry.
     pub fn audit_chain(&self) -> Result<AuditChain> {
+        Ok(self.audit_chain_at(0)?.0)
+    }
+
+    /// The same, and the hash the log had when it was `then` entries long. None when it was never that long.
+    pub fn audit_chain_at(&self, then: usize) -> Result<(AuditChain, Option<String>)> {
         let db = self.read();
         let mut st = db.prepare("SELECT id, ts, session_id, tool, args, decision, result, provider, cli_version, hash_version, hash, tainted FROM audit ORDER BY id")?;
         type Row = (i64, i64, String, String, String, String, String, String, String, Option<i64>, Option<String>, i64);
@@ -158,6 +163,7 @@ impl Store {
             Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?, r.get(6)?, r.get(7)?, r.get(8)?, r.get(9)?, r.get(10)?, r.get(11)?))
         })?;
         let (mut prev, mut checked) = (String::new(), 0usize);
+        let mut at = (then == 0).then(String::new);
         for row in rows {
             let (id, ts, session, tool, args, decision, result, provider, cli_version, version, hash, tainted) = row?;
             let args = self.open_text(&args);
@@ -167,11 +173,11 @@ impl Store {
                 if checked == 0 {
                     continue;
                 }
-                return Ok(AuditChain { entries: checked, hash: prev, broken_at: Some(id) });
+                return Ok((AuditChain { entries: checked, hash: prev, broken_at: Some(id) }, at));
             };
             if tainted != 0 && version.unwrap_or(1) < AUDIT_HASH_VERSION {
                 // Entries from before version 3 were never marked, so a mark on one was added later.
-                return Ok(AuditChain { entries: checked, hash: prev, broken_at: Some(id) });
+                return Ok((AuditChain { entries: checked, hash: prev, broken_at: Some(id) }, at));
             }
             let expected = match version {
                 None => audit_hash(&prev, ts, &session, &tool, &args, &decision, &result),
@@ -184,15 +190,18 @@ impl Store {
                         audit_hash_v3(&prev, ts, &row)
                     }
                 }
-                Some(_) => return Ok(AuditChain { entries: checked, hash: prev, broken_at: Some(id) }),
+                Some(_) => return Ok((AuditChain { entries: checked, hash: prev, broken_at: Some(id) }, at)),
             };
             if hash != expected {
-                return Ok(AuditChain { entries: checked, hash: prev, broken_at: Some(id) });
+                return Ok((AuditChain { entries: checked, hash: prev, broken_at: Some(id) }, at));
             }
             prev = hash;
             checked += 1;
+            if checked == then {
+                at = Some(prev.clone());
+            }
         }
-        Ok(AuditChain { entries: checked, hash: prev, broken_at: None })
+        Ok((AuditChain { entries: checked, hash: prev, broken_at: None }, at))
     }
 
 

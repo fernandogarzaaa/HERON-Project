@@ -8,10 +8,11 @@ extension SettingsStore {
     public func loadVoice() async {
         if let listing = try? await client.voices() { voiceListing = listing }
         await voicePacks.load()
+        let speechRead = beginSpeechRead()
         guard let core = try? await client.settings() else { return }
         voice = AgentVoice(engine: core.voiceEngine, // "af" was the default of an older Kokoro; the core speaks with Heart for it.
                            voiceID: core.voiceEngine == AgentVoice.kokoro && core.voiceID == "af" ? AgentVoice.defaultVoiceID : core.voiceID)
-        readRepliesAloud = core.readRepliesAloud
+        applySpeechRead(core, at: speechRead)
         espeakPath = core.espeakPath
     }
 
@@ -30,14 +31,20 @@ extension SettingsStore {
 
     public func setReadRepliesAloud(_ on: Bool) async {
         let before = readRepliesAloud
-        readRepliesAloud = on
+        speechRevision += 1
+        let revision = speechRevision
+        savingSpeechPreference = true
+        updateSpeechPreference(on)
         do {
             try await client.setReadRepliesAloud(on)
+            guard revision == speechRevision else { return }
             voiceError = nil
         } catch {
-            readRepliesAloud = before
+            guard revision == speechRevision else { return }
+            updateSpeechPreference(before)
             voiceError = describe(error)
         }
+        savingSpeechPreference = false
     }
 
     // MARK: espeak-ng

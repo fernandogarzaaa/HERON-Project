@@ -177,7 +177,7 @@ struct KeyConnectForm: View {
         VStack(alignment: .leading, spacing: Spacing.s2) {
             if titled {
                 Text("Connect with an API key").font(HeronFont.subLabel).foregroundStyle(theme.ink3)
-                Text("Paste a key. Heron checks it, picks a good model and tells you when it works. You pay that company for what Heron uses.")
+                Text("Paste a key. Heron checks it, uses the model you choose or picks a good one, and tells you when it works. You pay that company for what Heron uses.")
                     .font(HeronFont.callout).foregroundStyle(theme.ink2).fixedSize(horizontal: false, vertical: true)
             }
             HStack(spacing: Spacing.s3) {
@@ -188,9 +188,8 @@ struct KeyConnectForm: View {
                 if let page = store.keyPresets.first(where: { $0.id == store.keyProvider }).flatMap({ URL(string: $0.keyPage) }) { Link("Get a key", destination: page) }
             }
             SecureField("API key", text: $store.key).textFieldStyle(.roundedBorder).accessibilityLabel("API key to connect")
-            if !store.keyModels.isEmpty {
-                Picker("Model", selection: $store.keyModel) { ForEach(store.keyModels, id: \.self) { Text($0).tag($0) } }.fixedSize()
-            }
+            ModelMenu(selection: $store.keyModel, store: store.keyMenu, question: store.keyQuestion, emptyTitle: "Let Heron pick a good model", loads: store.keyLoadsModels,
+                      hint: "Paste a key to see the models it can use.")
             if let error = store.keyError {
                 Text(error).font(HeronFont.callout).foregroundStyle(theme.danger).fixedSize(horizontal: false, vertical: true)
             }
@@ -314,13 +313,6 @@ struct ModelAccountsSection: View {
             }
             .fixedSize()
             TextField("Name, such as Work Claude", text: $store.draftName).textFieldStyle(.roundedBorder).accessibilityLabel("Account name")
-            HStack(spacing: Spacing.s2) {
-                TextField(store.draftCLI == nil ? "Model" : "Model (empty for its default)", text: $store.draftModel)
-                    .textFieldStyle(.roundedBorder).accessibilityLabel("Model")
-                if let models = store.draftCLI?.models, !models.isEmpty {
-                    Menu("Choose") { ForEach(models, id: \.self) { name in Button(name) { store.draftModel = name } } }.fixedSize()
-                }
-            }
             if store.draftNeedsURL {
                 TextField("Address", text: $store.draftURL).textFieldStyle(.roundedBorder).accessibilityLabel("Address")
             }
@@ -332,6 +324,10 @@ struct ModelAccountsSection: View {
                 SecureField("API key", text: $store.draftKey).textFieldStyle(.roundedBorder).accessibilityLabel("API key")
                 if let page = store.draftPreset.flatMap({ $0.keyPage.isEmpty ? nil : URL(string: $0.keyPage) }) { Link("Get a key", destination: page) }
             }
+            // After the key, which it needs for its list. An address being typed is asked only on request.
+            ModelMenu(selection: $store.draftModel, store: store.draftMenu, question: store.draftQuestion,
+                      emptyTitle: store.draftCLI == nil ? nil : "Its default model", loads: store.draftLoadsModels,
+                      hint: store.draftNeedsURL ? "Enter the address to see its models." : "Enter a key to see the models it can use.")
             if let error = store.accountError { Text(error).font(HeronFont.callout).foregroundStyle(theme.danger) }
             Button("Add account") { Task { await store.addAccount() } }.buttonStyle(HButtonStyle(.primary))
         }

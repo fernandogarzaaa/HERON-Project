@@ -49,6 +49,9 @@ final class OfficeStage {
     private var size = CGSize(width: 1, height: 1)
     private var base: Float = 24
     private let sun = SCNNode()
+    private let fill = SCNNode()
+    private let rim = SCNNode()
+    private let portrait = SCNNode()
     private var confetti: [Bit] = []
     private var chat: Chat?
     /// The owner is moving the furniture, so nobody starts to chat.
@@ -138,7 +141,18 @@ final class OfficeStage {
         light.zFar = 40
         sun.light = light
         scene.rootNode.addChildNode(sun)
+        fill.light = Self.softLamp()
+        scene.rootNode.addChildNode(fill)
+        rim.light = Self.softLamp()
+        scene.rootNode.addChildNode(rim)
         AvatarCharacter.light(scene)
+        // A soft lamp beside the camera, for the characters alone: at night the room may be dim, but faces and clothes stay readable.
+        let lamp = Self.softLamp()
+        lamp.categoryBitMask = OfficeCharacter.lampCategory
+        lamp.color = NSColor(calibratedRed: 1, green: 0.95, blue: 0.88, alpha: 1)
+        portrait.light = lamp
+        portrait.simdEulerAngles = SIMD3(-0.35, -0.4, 0)
+        camera.addChildNode(portrait)
         addMarker()
         settle()
         view = aim
@@ -157,12 +171,14 @@ final class OfficeStage {
 
     private func settle() {
         scene.rootNode.addChildNode(room.node)
-        sun.light?.color = OfficeColor(night ? 0xB9CCF2 : 0xFFF3DF).platformColor
-        sun.light?.intensity = CGFloat((night ? 0.9 : 1.75) / Float.pi * 1000)
         applyAtmosphere(PlaceAtmosphere.live())
         let middle = v3(0, 0, (room.bounds.z0 + room.bounds.z1) / 2)
         sun.simdPosition = v3(5.5, 12, room.bounds.z1 + 3)
         sun.simdLook(at: middle)
+        fill.simdPosition = v3(-6.2, 5.4, room.bounds.z0 + 1.5)
+        fill.simdLook(at: middle)
+        rim.simdPosition = v3(-4.4, 6.2, room.bounds.z1 + 4.5)
+        rim.simdLook(at: middle)
         room.show(now.board)
         fit()
     }
@@ -212,8 +228,22 @@ final class OfficeStage {
         let warmth = air.key
         sun.light?.color = NSColor(calibratedRed: warmth.r, green: warmth.g, blue: warmth.b, alpha: 1)
         let scale = air.isNight || night ? 0.9 : 1.75
-        sun.light?.intensity = CGFloat(scale * (air.keyIntensity / 3800) / Double.pi * 1000)
+        let sunlight = scale * (air.keyIntensity / 3800) / Double.pi * 1000
+        sun.light?.intensity = CGFloat(sunlight)
+        portrait.light?.intensity = CGFloat(max(0, 1000 - sunlight) * (night ? 0.7 : 1))
+        fill.light?.color = NSColor(calibratedRed: air.fill.r, green: air.fill.g, blue: air.fill.b, alpha: 1)
+        fill.light?.intensity = CGFloat((air.fillIntensity / 3800) / Double.pi * 1000)
+        rim.light?.color = NSColor(calibratedRed: air.rim.r, green: air.rim.g, blue: air.rim.b, alpha: 1)
+        rim.light?.intensity = CGFloat((air.rimIntensity / 3800) / Double.pi * 1000)
+        scene.lightingEnvironment.intensity = CGFloat(4.34 * air.iblIntensity)
         stale = true
+    }
+
+    private static func softLamp() -> SCNLight {
+        let light = SCNLight()
+        light.type = .directional
+        light.castsShadow = false
+        return light
     }
 
     func setNight(_ night: Bool) {
@@ -533,6 +563,24 @@ final class OfficeStage {
     private func ray(through point: CGPoint) -> (eye: SIMD3<Float>, way: SIMD3<Float>) {
         let lens = Lens(view, distance: base / view.zoom, aspect: aspect)
         return (lens.eye, lens.ray(Float(point.x / size.width) * 2 - 1, 1 - Float(point.y / size.height) * 2))
+    }
+
+    /// Who is under a point of the view. A sculpted body bends with its bones, and SceneKit's own hit test only knows how it
+    /// stood before that, so this measures how close the line passes to where everyone is.
+    func person(at point: CGPoint) -> String? {
+        let (eye, way) = ray(through: point)
+        var best: (id: String, miss: Float)?
+        for p in people {
+            let feet = p.body.root.simdWorldPosition, foot = feet + v3(0, 0.3 * Self.size, 0), tall = Self.size
+            // The nearest points of the line and of an upright line through the body.
+            let to = foot - eye, lean = way.y, flat = 1 - lean * lean
+            let up = flat < 0.0001 ? 0 : min(tall, max(0, (simd_dot(to, way) * lean - to.y) / flat))
+            let middle = foot + v3(0, up, 0), far = simd_dot(middle - eye, way)
+            let miss = simd_distance(eye + way * far, middle)
+            guard far > 0, miss < 0.25 * Self.size else { continue }
+            if best == nil || miss < best!.miss { best = (p.id, miss) }
+        }
+        return best?.id
     }
 
     /// The piece of furniture under a point of the view.

@@ -24,7 +24,7 @@ pub enum Level {
     Normal,
     /// A quarter or less left: fewer steps, shorter answers, nothing in the background.
     Careful,
-    /// Nearly gone: the cheapest model and the least work that answers the question.
+    /// Nearly gone: the cheaper model, when there is one, and the least work that answers the question.
     Minimal,
     /// The allowance is used up. A person asking directly is still answered, as cheaply as possible;
     /// nothing runs on its own.
@@ -167,8 +167,8 @@ impl Budget {
         match self.level {
             Level::Normal => None,
             Level::Careful => Some(format!("Economy mode: about {pct}% of your token allowance is left, so Heron is taking fewer steps and keeping answers short.")),
-            Level::Minimal => Some(format!("Strict economy: about {pct}% of your token allowance is left. Heron is using its cheapest model and the least work that answers you.")),
-            Level::Spent => Some("Your token allowance is used up. Heron will still answer you, as cheaply as it can, and has stopped everything it does on its own. You can raise the limit in Usage.".into()),
+            Level::Minimal => Some(format!("Strict economy: about {pct}% of your token allowance is left. Heron is taking as few steps as it can and keeping answers very short.")),
+            Level::Spent => Some("Your token allowance is used up. Heron still answers you, in few steps and with short answers, and has stopped everything it does on its own. You can raise the limit in Usage.".into()),
         }
     }
 }
@@ -266,6 +266,15 @@ mod tests {
 
     fn day(s: &str) -> NaiveDate {
         NaiveDate::parse_from_str(s, "%Y-%m-%d").unwrap()
+    }
+
+    #[test]
+    fn the_economy_notices_promise_no_model_heron_may_not_have() {
+        let all = Window { used: 95, limit: 100, left: Some(5) };
+        for level in [Level::Careful, Level::Minimal, Level::Spent] {
+            let said = Budget { level, today: all.clone(), month: all.clone(), daily_average: 0, projected_month: 0, limit_reached_on: None }.notice().unwrap();
+            assert!(!said.contains("cheap") && said.contains("short"), "{said}");
+        }
     }
 
     #[test]

@@ -90,6 +90,14 @@ pub struct NamedAgentWire {
 }
 
 #[derive(Serialize, JsonSchema)]
+pub struct UnrestrictedModeWire {
+    pub active: bool,
+    pub expires_at: Option<i64>,
+    pub remaining_secs: i64,
+    pub expired: bool,
+}
+
+#[derive(Serialize, JsonSchema)]
 pub struct CoreStateWire {
     pub name: String,
     pub version: String,
@@ -97,6 +105,7 @@ pub struct CoreStateWire {
     pub model_label: Option<String>,
     pub mode: String,
     pub unrestricted: bool,
+    pub unrestricted_mode: Option<UnrestrictedModeWire>,
     pub workspace: String,
     pub paused: bool,
     pub waiting: i64,
@@ -197,6 +206,8 @@ pub struct DueTaskWire {
 #[derive(Serialize, JsonSchema)]
 pub struct TodaySummaryWire {
     pub events: Vec<String>,
+    pub calendar_changes: Vec<String>,
+    pub mail_progress: Vec<String>,
     pub due_tasks: Vec<DueTaskWire>,
     pub open_tasks: i64,
     pub heron_tasks: i64,
@@ -228,6 +239,8 @@ pub struct SuggestionWire {
     pub class_name: Option<String>,
     /// What a card was made from. An older suggestion has none.
     pub evidence: Option<Value>,
+    /// The conversation the work was done in.
+    pub session_id: Option<String>,
 }
 
 #[derive(Serialize, JsonSchema)]
@@ -242,6 +255,7 @@ pub struct MemoryWire {
     pub outside: bool,
     /// What a waiting memory replaces once it is confirmed.
     pub corrects: Option<String>,
+    pub valid_until: Option<i64>,
 }
 
 #[derive(Serialize, JsonSchema)]
@@ -279,6 +293,7 @@ pub struct RunSummaryWire {
 #[derive(Serialize, JsonSchema)]
 pub struct TaskItemWire {
     pub id: i64,
+    pub slack_source: bool,
     pub title: String,
     pub notes: String,
     pub status: String,
@@ -299,6 +314,7 @@ pub struct ScheduleItemWire {
     pub last_run: Option<i64>,
     pub last_result: Option<String>,
     pub last_tokens: i64,
+    pub model_policy: Option<String>,
     /// The watched page and its state, for a page watch only (`App::page_summary`).
     pub page: Option<serde_json::Value>,
     /// The steps in words, for a saved automation.
@@ -490,6 +506,7 @@ pub struct LocalMailMessageWire {
 #[derive(Serialize, JsonSchema)]
 pub struct OAuthAccountWire {
     pub id: String,
+    pub mail_progress: Option<String>,
     pub label: Option<String>,
     pub connected: bool,
     pub needs_sign_in: bool,
@@ -542,6 +559,7 @@ pub struct CoreSettingsWire {
     pub work_folders: Vec<String>,
     pub ask_outside_sandbox: bool,
     pub unrestricted: bool,
+    pub unrestricted_mode: Option<UnrestrictedModeWire>,
     pub max_repeats: i64,
     pub voice_engine: String,
     pub voice_id: String,
@@ -560,6 +578,7 @@ pub struct CoreSettingsWire {
     pub organism_max_iterations: i64,
     pub model_trouble: Option<String>,
     pub switch_accounts: bool,
+    pub auto_memory: bool,
 }
 
 #[derive(Serialize, JsonSchema)]
@@ -599,6 +618,7 @@ pub fn wire_fields() -> BTreeMap<&'static str, BTreeMap<String, ()>> {
     add!("SpeechUnavailable", SpeechUnavailableWire);
     add!("AgentSenses", AgentSensesWire);
     add!("NamedAgent", NamedAgentWire);
+    add!("UnrestrictedMode", UnrestrictedModeWire);
     add!("CoreState", CoreStateWire);
     add!("SessionSummary", SessionSummaryWire);
     add!("ScheduleRun", ScheduleRunWire);
@@ -662,6 +682,7 @@ pub fn openapi_json() -> String {
     put!("SpeechUnavailable", SpeechUnavailableWire);
     put!("AgentSenses", AgentSensesWire);
     put!("NamedAgent", NamedAgentWire);
+    put!("UnrestrictedMode", UnrestrictedModeWire);
     put!("CoreState", CoreStateWire);
     put!("SessionSummary", SessionSummaryWire);
     put!("ScheduleRun", ScheduleRunWire);

@@ -35,6 +35,7 @@ struct CharacterModel: Sendable {
     let low: Float, high: Float, chest: Float
     /// What the script needs to move this character, as JSON.
     let plan: String
+    var style: CompanionStyle?
 }
 
 /// Builds characters away from the main thread, and keeps the latest ones.
@@ -50,31 +51,31 @@ final class CharacterWorkshop: @unchecked Sendable {
     private var script: CharacterScript?
 
     /// Builds it if need be, and waits for that: up to half a second. For a still picture that has to be there at once.
-    func model(_ look: AgentLook, light: Bool) -> CharacterModel? {
-        ready(look, light: light) ?? bench.sync { build(look, light: light) }
+    func model(_ look: AgentLook, light: Bool, style: CompanionStyle? = nil) -> CharacterModel? {
+        ready(look, light: light, style: style) ?? bench.sync { build(look, light: light, style: style) }
     }
 
     /// The same without holding up the caller's thread.
-    func made(_ look: AgentLook, light: Bool) async -> CharacterModel? {
-        if let known = ready(look, light: light) { return known }
+    func made(_ look: AgentLook, light: Bool, style: CompanionStyle? = nil) async -> CharacterModel? {
+        if let known = ready(look, light: light, style: style) { return known }
         return await withCheckedContinuation { done in
-            bench.async { done.resume(returning: self.build(look, light: light)) }
+            bench.async { done.resume(returning: self.build(look, light: light, style: style)) }
         }
     }
 
     /// The model if it has been built, without a wait.
-    func ready(_ look: AgentLook, light: Bool) -> CharacterModel? {
-        let key = Self.key(look, light: light)
+    func ready(_ look: AgentLook, light: Bool, style: CompanionStyle? = nil) -> CharacterModel? {
+        let key = Self.key(look, light: light, style: style)
         return lock.withLock { kept[key] }
     }
 
     /// On `bench` only.
-    private func build(_ look: AgentLook, light: Bool) -> CharacterModel? {
+    private func build(_ look: AgentLook, light: Bool, style: CompanionStyle? = nil) -> CharacterModel? {
         // Somebody may have asked for the same one just before.
-        if let known = ready(look, light: light) { return known }
+        if let known = ready(look, light: light, style: style) { return known }
         if script == nil { script = CharacterScript() }
-        guard let made = script?.build(look, light: light) else { return nil }
-        let key = Self.key(look, light: light)
+        guard let made = script?.build(look, light: light, style: style) else { return nil }
+        let key = Self.key(look, light: light, style: style)
         lock.withLock {
             kept[key] = made
             order.append(key)
@@ -84,10 +85,10 @@ final class CharacterWorkshop: @unchecked Sendable {
     }
 
     /// What is on the desk is not part of the body.
-    private static func key(_ look: AgentLook, light: Bool) -> String {
+    private static func key(_ look: AgentLook, light: Bool, style: CompanionStyle? = nil) -> String {
         var look = look
         look.desk = ""
-        return "\(look)|\(light)"
+        return "\(look)|\(light)|\(style?.key ?? "")"
     }
 }
 
@@ -110,10 +111,12 @@ final class CharacterScript {
         return actor
     }
 
-    func build(_ look: AgentLook, light: Bool) -> CharacterModel? {
+    func build(_ look: AgentLook, light: Bool, style: CompanionStyle? = nil) -> CharacterModel? {
         let choices = ["body": look.body, "color": look.color, "outfit": look.outfit, "skin": look.skin, "hair": look.hair, "hat": look.hat,
                        "glasses": look.glasses, "face": look.face, "wear": look.wear, "mark": look.mark, "build": look.build]
-        guard let made = library.invokeMethod("build", withArguments: [choices, ["light": light]]), made.isObject else {
+        var options: [String: Any] = ["light": light]
+        if let style { options["fit"] = style.fit }
+        guard let made = library.invokeMethod("build", withArguments: [choices, options]), made.isObject else {
             context.exception = nil
             return nil
         }
@@ -154,7 +157,7 @@ final class CharacterScript {
         let plan = library.context.evaluateScript("(m) => JSON.stringify({ bones: m.bones, rig: m.rig })").call(withArguments: [made]).toString() ?? "{}"
         return CharacterModel(bones: bones, parts: order.compactMap { parts[$0] }, stretch: v3(stretch[0], stretch[1], stretch[2]),
                               eye: number(made["eye"]), top: number(made["top"]), wide: number(made["wide"]),
-                              low: number(rig["low"]), high: number(rig["high"]), chest: number(rig["chest"]), plan: plan)
+                              low: number(rig["low"]), high: number(rig["high"]), chest: number(rig["chest"]), plan: plan, style: style)
     }
 
     // MARK: Reading what the script made

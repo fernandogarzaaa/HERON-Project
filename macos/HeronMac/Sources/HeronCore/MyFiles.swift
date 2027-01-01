@@ -9,6 +9,9 @@ public enum FilesRequest: Sendable, Equatable {
     case refresh
     /// Show a source in the Finder. It names the source by its mark, so nothing but a passage Heron used can be shown.
     case reveal(session: String, mark: Int)
+    case citation(session: String, mark: Int)
+    case cloud(CloudFilesRequest)
+    case library(LibraryRequest)
 
     var wire: (method: String, path: String, body: [String: Any]?) {
         switch self {
@@ -17,6 +20,9 @@ public enum FilesRequest: Sendable, Equatable {
         case .remove(let path): return ("POST", "/files/folders/remove", ["path": path])
         case .refresh: return ("POST", "/files/refresh", [:])
         case let .reveal(session, mark): return ("POST", "/files/reveal", ["session_id": session, "mark": mark])
+        case let .citation(session, mark): return ("POST", "/files/citation", ["session_id": session, "mark": mark])
+        case let .cloud(request): return ("POST", "/files/cloud", request.body)
+        case let .library(request): return request.wire
         }
     }
 }
@@ -35,14 +41,16 @@ public struct FileFolder: Codable, Sendable, Equatable, Identifiable {
     public var leftOut: Int
     /// False while the folder can't be opened, such as one on a disk that isn't connected.
     public var found: Bool
+    public var incomplete: Bool?
     public var id: String { path }
 
-    public init(path: String, name: String, files: Int, leftOut: Int = 0, found: Bool = true) {
+    public init(path: String, name: String, files: Int, leftOut: Int = 0, found: Bool = true, incomplete: Bool? = nil) {
         self.path = path
         self.name = name
         self.files = files
         self.leftOut = leftOut
         self.found = found
+        self.incomplete = incomplete
     }
 }
 

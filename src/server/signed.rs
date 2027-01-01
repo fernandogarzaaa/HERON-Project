@@ -648,4 +648,4 @@ fn note(st: &super::ServerState, phone: &Phone, card: &Open, call: &AskedCall, s
 }
 
 #[cfg(test)]
-mod tests;
+pub(super) mod tests;

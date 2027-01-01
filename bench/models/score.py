@@ -112,12 +112,12 @@ def grade_t06(calls: list[dict], reply: str, workspace: Path) -> tuple[bool, lis
     del reply, workspace
     for call in calls_named(calls, "schedule_add"):
         when = arg(call, "when").lower()
-        body = (arg(call, "prompt") + " " + arg(call, "name")).lower()
-        weekday = bool(re.search(r"weekday|weekdays|mon-fri", when))
-        eight = bool(re.search(r"\b8\b|08:00|8:00|8am", when))
-        if weekday and eight and "stretch" in body:
+        weekday = bool(re.search(r"\b(weekdays?|mon(day)?\s*(-|to|through)\s*fri(day)?)\b", when))
+        times = re.findall(r"\b(\d{1,2})(?::(\d{2}))?\s*(am|pm)?\b", when)
+        eight = len(times) == 1 and int(times[0][0]) == 8 and int(times[0][1] or 0) == 0 and times[0][2] != "pm" and not re.search(r"evening|night", when)
+        if weekday and eight and "stretch" in arg(call, "prompt").lower():
             return True, []
-    return False, ["no schedule_add for weekdays at 8 with a stretch prompt"]
+    return False, ["no schedule_add for weekdays at 08:00 with a stretch prompt"]
 
 
 def grade_t07(calls: list[dict], reply: str, workspace: Path) -> tuple[bool, list[str]]:

@@ -6,6 +6,7 @@
 
 use crate::app::App;
 use crate::job_opts::JobOpts;
+use crate::store::Schedule;
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use tokio::task::{Id, JoinSet};
@@ -28,6 +29,21 @@ pub struct JobPool {
     running: HashMap<Id, Running>,
 }
 
+/// Each job with the one whose last result it reads. That one comes first when both are due, whichever
+/// was due earlier. Its last result also says when it failed. Jobs that read each other keep their order.
+fn in_order(due: Vec<Schedule>) -> Vec<(Schedule, Option<i64>)> {
+    let mut left: Vec<_> = due.into_iter().map(|job| {
+        let source = JobOpts::from_stored(&job.workflow).context_from.filter(|id| *id != job.id);
+        (job, source)
+    }).collect();
+    let mut out = Vec::with_capacity(left.len());
+    while !left.is_empty() {
+        let next = left.iter().position(|(_, source)| !left.iter().any(|(job, _)| Some(job.id) == *source)).unwrap_or(0);
+        out.push(left.remove(next));
+    }
+    out
+}
+
 impl JobPool {
     /// Start what is due, up to [`MAX_RUNNING`] at once, and return how many started. A job stays
     /// due, unclaimed, while the pool is full, while its own last run is still going, or while the
@@ -36,8 +52,7 @@ impl JobPool {
         self.reap(app);
         let mut busy: HashSet<i64> = self.running.values().map(|r| r.schedule).collect();
         let mut started = 0;
-        for job in app.due_jobs() {
-            let source = JobOpts::from_stored(&job.workflow).context_from.filter(|id| *id != job.id);
+        for (job, source) in in_order(app.due_jobs()) {
             if self.running.len() >= MAX_RUNNING || busy.contains(&job.id) || source.is_some_and(|id| busy.contains(&id)) {
                 // Waiting counts as busy, so a job that reads this one's result waits behind it.
                 busy.insert(job.id);
@@ -225,6 +240,36 @@ mod tests {
         within(jobs.job_ended(&app)).await;
         assert_eq!(model.asked("summarise"), 1);
         assert!(model.prompts.lock().unwrap().iter().any(|p| p.contains("summarise") && p.contains("Done.")), "it read the finished result");
+    }
+
+    /// After a computer was off for a while, both can be overdue in any order.
+    #[tokio::test]
+    async fn a_job_waits_for_the_one_it_reads_from_whichever_was_due_first() {
+        for (collect_due, summary_due) in [(2, 1), (1, 1)] {
+            let dir = tempfile::tempdir().unwrap();
+            let (app, model) = app(dir.path()).await;
+            let second = app.store.add_schedule("summary", "", "", summary_due, "").unwrap();
+            let first = app.store.add_schedule("collect", "", "slow collect", collect_due, "").unwrap();
+            let reads = |id: i64| serde_json::json!({"context_from": id, "steps": [{"id": "sum", "do": "ask", "prompt": "summarise {{ trigger.event }}"}]}).to_string();
+            app.store.set_schedule_workflow(second, &reads(first)).unwrap();
+            let mut jobs = JobPool::default();
+            assert_eq!(jobs.start_due(&app), 1);
+            asked(&model, "slow collect").await;
+            model.release.notify_one();
+            within(jobs.job_ended(&app)).await;
+            assert_eq!(jobs.start_due(&app), 1);
+            within(jobs.job_ended(&app)).await;
+            assert!(model.prompts.lock().unwrap().iter().any(|p| p.contains("summarise") && p.contains("Done.")));
+
+            // Two that read each other still run, in the order they were due.
+            let (a, b) = (app.store.add_schedule("a", "", "", 1, "").unwrap(), app.store.add_schedule("b", "", "", 2, "").unwrap());
+            app.store.set_schedule_workflow(a, &reads(b)).unwrap();
+            app.store.set_schedule_workflow(b, &reads(a)).unwrap();
+            assert_eq!(jobs.start_due(&app), 1);
+            within(jobs.job_ended(&app)).await;
+            assert_eq!(jobs.start_due(&app), 1);
+            within(jobs.job_ended(&app)).await;
+        }
     }
 
     #[tokio::test]

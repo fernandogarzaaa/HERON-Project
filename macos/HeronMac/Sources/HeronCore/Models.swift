@@ -1,4 +1,5 @@
 import Foundation
+import HeronInspector
 
 // Plain value types the views read. They are shaped after the core's API (heron-v1.md §3 and §4,
 // src/store.rs, src/server.rs) so U4b can add decoding without touching a view. U4a decodes nothing.
@@ -249,6 +250,11 @@ public struct NamedAgent: Sendable, Equatable, Identifiable, Hashable {
         self.borrowed = borrowed
     }
 
+    func matchesName(_ candidate: String) -> Bool {
+        let folded = candidate.lowercased()
+        return name.lowercased() == folded || callNames.contains { $0.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == folded }
+    }
+
     /// The same id the core makes from a display name: lowercase letters, digits and single hyphens.
     public static func id(from name: String) -> String {
         var id = ""
@@ -285,6 +291,19 @@ public struct NamedAgent: Sendable, Equatable, Identifiable, Hashable {
     }
 }
 
+/// The core alone decides whether the window has ended. The Mac uses the deadline to check again.
+public struct UnrestrictedMode: Decodable, Sendable, Equatable {
+    public let active: Bool
+    public let expiresAt: Int64?
+    public let remainingSecs: Int?
+    public let expired: Bool?
+
+    public var activeUntil: Date? {
+        guard active && expired != true, let expiresAt, expiresAt > 0 else { return nil }
+        return Date(timeIntervalSince1970: TimeInterval(expiresAt))
+    }
+}
+
 /// `GET /api/state`.
 public struct CoreState: Sendable, Equatable {
     public var name: String
@@ -306,8 +325,8 @@ public struct CoreState: Sendable, Equatable {
     public var hasKey: Bool
     /// Unrestricted mode: in conversations typed on this Mac nothing asks, and commands run without the sandbox.
     public var unrestricted: Bool = false
-    /// When unrestricted mode ends, if the core said so. Filled from `unrestricted_mode`, not a CoreState wire field of its own.
-    public var unrestrictedUntil: Date?
+    public var unrestrictedMode: UnrestrictedMode?
+    public var unrestrictedUntil: Date? { unrestrictedMode?.activeUntil }
 
     /// On macOS the sandbox is on when the core reports anything but `none`.
     public var sandboxOn: Bool { sandbox != "none" }
@@ -379,6 +398,7 @@ public struct ScheduleRun: Sendable, Equatable, Identifiable {
     public var sessionID: String?
 
     public var id: String { "\(source.rawValue)-\(Int(startedAt.timeIntervalSince1970))" }
+    public var statusLabel: String { status == "waiting" ? "Waiting for you" : status.capitalized }
     public var canOpenTranscript: Bool { sessionID != nil }
     /// The text of the transcript button, or of the line that stands in for it.
     public var transcriptLabel: String { canOpenTranscript ? "Open transcript" : "Transcript deleted" }
@@ -657,6 +677,8 @@ public struct DueTask: Sendable, Equatable, Identifiable {
 /// `GET /api/today`.
 public struct TodaySummary: Sendable, Equatable {
     public var events: [CalendarEvent]
+    public var calendarChanges: [String]
+    public var mailProgress: [String]
     public var dueTasks: [DueTask]
     public var openTasks: Int
     public var heronTasks: Int
@@ -666,8 +688,10 @@ public struct TodaySummary: Sendable, Equatable {
     public var unread: Int
     public var paused: Bool
 
-    public init(events: [CalendarEvent], dueTasks: [DueTask], openTasks: Int, heronTasks: Int, waiting: Int, unconfirmed: Int, newMail: Int, unread: Int, paused: Bool) {
+    public init(events: [CalendarEvent], dueTasks: [DueTask], openTasks: Int, heronTasks: Int, waiting: Int, unconfirmed: Int, newMail: Int, unread: Int, paused: Bool, calendarChanges: [String] = [], mailProgress: [String] = []) {
         self.events = events
+        self.calendarChanges = calendarChanges
+        self.mailProgress = mailProgress
         self.dueTasks = dueTasks
         self.openTasks = openTasks
         self.heronTasks = heronTasks
@@ -701,7 +725,7 @@ public struct Suggestion: Sendable, Equatable, Identifiable {
     public var title: String
     public var why: String
     public var prompt: String
-    /// new | prepared | done | failed | accepted | dismissed
+    /// new | prepared | waiting | done | failed | accepted | dismissed
     public var status: String
     /// A suggestion card's class: `run` (approving starts its fixed brief in a conversation the core opens)
     /// or `direct` (status only). nil for an older suggestion, which carries its own `prompt`.
@@ -710,9 +734,14 @@ public struct Suggestion: Sendable, Equatable, Identifiable {
     public var evidence: [String]
     /// The whole brief of work a bot offered. nil for every other card, whose brief is Heron's own.
     public var brief: String?
+    /// The conversation Heron did the work in.
+    public var sessionID: String?
+
+    /// Heron has started it, and a step needs the owner's approval.
+    public var isWaiting: Bool { status == "waiting" }
 
     public init(id: Int, timestamp: Date, title: String, why: String, prompt: String, status: String, cardClass: String? = nil,
-                evidence: [String] = [], brief: String? = nil) {
+                evidence: [String] = [], brief: String? = nil, sessionID: String? = nil) {
         self.id = id
         self.timestamp = timestamp
         self.title = title
@@ -722,6 +751,7 @@ public struct Suggestion: Sendable, Equatable, Identifiable {
         self.cardClass = cardClass
         self.evidence = evidence
         self.brief = brief
+        self.sessionID = sessionID
     }
 }
 
@@ -755,9 +785,11 @@ public struct Memory: Sendable, Equatable, Identifiable {
     public var outside: Bool
     /// For a waiting memory: the confirmed one that confirming it replaces.
     public var corrects: String?
+    public var validUntil: Date?
+    public var hasExpired: Bool { validUntil.map { $0 <= Date() } ?? false }
 
     public init(id: Int, kind: String, content: String, source: String, confirmed: Bool, uses: Int, createdAt: Date, outside: Bool = false,
-                corrects: String? = nil) {
+                corrects: String? = nil, validUntil: Date? = nil) {
         self.id = id
         self.kind = kind
         self.content = content
@@ -767,6 +799,7 @@ public struct Memory: Sendable, Equatable, Identifiable {
         self.createdAt = createdAt
         self.outside = outside
         self.corrects = corrects
+        self.validUntil = validUntil
     }
 }
 
@@ -864,8 +897,10 @@ public struct TaskItem: Sendable, Equatable, Identifiable {
     /// "14 of 22 receipts" for work Heron is doing.
     public var progress: String?
     public var completedAt: Date?
+    public var slackSource: Bool
 
-    public init(id: Int, title: String, notes: String, status: String, due: String?, owner: String, progress: String?, completedAt: Date?) {
+    public init(id: Int, title: String, notes: String, status: String, due: String?, owner: String, progress: String?, completedAt: Date?, slackSource: Bool = false) {
+        self.slackSource = slackSource
         self.id = id
         self.title = title
         self.notes = notes
@@ -896,8 +931,9 @@ public struct ScheduleItem: Sendable, Equatable, Identifiable {
     public var page: PageWatch?
     /// A saved automation, whose steps a dry run can list. False for a plain request.
     public var hasSteps: Bool
+    public var modelPolicy: JobModelPolicy?
 
-    public init(id: Int, name: String, prompt: String, trigger: String, enabled: Bool, nextRun: Date?, lastRun: Date?, lastResult: String?, tokens: Int, heldReason: String?, permissionsNote: String, page: PageWatch? = nil, hasSteps: Bool = false) {
+    public init(id: Int, name: String, prompt: String, trigger: String, enabled: Bool, nextRun: Date?, lastRun: Date?, lastResult: String?, tokens: Int, heldReason: String?, permissionsNote: String, page: PageWatch? = nil, hasSteps: Bool = false, modelPolicy: JobModelPolicy? = nil) {
         self.id = id
         self.name = name
         self.prompt = prompt
@@ -911,6 +947,7 @@ public struct ScheduleItem: Sendable, Equatable, Identifiable {
         self.permissionsNote = permissionsNote
         self.page = page
         self.hasSteps = hasSteps
+        self.modelPolicy = modelPolicy
     }
 }
 
@@ -1041,6 +1078,26 @@ public struct EgressEntry: Sendable, Equatable, Identifiable {
 // MARK: Persona, risk notice, providers, settings
 
 public struct Persona: Sendable, Equatable {
+    public static let nameLimit = 40
+
+    public static func nameProblem(_ input: String) -> String? {
+        let trimmed = input.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return "Give the main bot a name." }
+        guard trimmed.unicodeScalars.count <= nameLimit else { return "Use at most \(nameLimit) characters." }
+        // The core also checks contextual joiners and selectors, which ordinary emoji can contain.
+        let hidden = input.unicodeScalars.contains { scalar in
+            switch scalar.value {
+            case 0xAD, 0x34F, 0x61C, 0x115F, 0x1160, 0x17B4, 0x17B5, 0x180E, 0x200B, 0x200E, 0x200F,
+                 0x2028...0x202E, 0x2060...0x2064, 0x2066...0x206F, 0x3164, 0xFEFF, 0xFFA0: true
+            default: false
+            }
+        }
+        if hidden || trimmed.unicodeScalars.contains(where: { $0.properties.generalCategory == .control }) {
+            return "Remove hidden characters and line breaks from the name."
+        }
+        return nil
+    }
+
     public var name: String
     public var text: String
     public var isDefault: Bool
@@ -1205,9 +1262,9 @@ public enum SourceConnection: Sendable, Equatable, CustomStringConvertible {
     /// Scans this Mac (the apps and files Heron may read).
     case computer
     /// Events the app read from the Mac's Calendar app (EventKit); each sync replaces the last.
-    case localCalendar(events: [LocalCalendarEvent])
+    case localCalendar(events: [LocalCalendarEvent], refreshRevision: String? = nil)
     /// Inbox messages the app read from the Mac's Mail app (Apple Events); each sync replaces the last.
-    case localMail(messages: [LocalMailMessage])
+    case localMail(messages: [LocalMailMessage], refreshRevision: String? = nil)
 
     /// iCloud Mail is the `email` IMAP source with iCloud's server filled in: imap.mail.me.com, port 993, TLS,
     /// and the full address as the username. The app-specific password goes to the core once, as any IMAP password does.
@@ -1233,8 +1290,8 @@ public enum SourceConnection: Sendable, Equatable, CustomStringConvertible {
     public var description: String {
         switch self {
         case .email(let host, let username, _, _, _): "email(\(username)@\(host), password hidden)"
-        case .localCalendar(let events): "calendar_local(\(events.count) events)"
-        case .localMail(let messages): "mail_local(\(messages.count) messages)"
+        case .localCalendar(let events, _): "calendar_local(\(events.count) events)"
+        case .localMail(let messages, _): "mail_local(\(messages.count) messages)"
         default: sourceID
         }
     }
@@ -1299,8 +1356,10 @@ public struct OAuthAccount: Sendable, Equatable, Identifiable {
     public var connected: Bool
     /// True when the provider stopped accepting the sign-in: the row is "Signed out" and offers Sign in again.
     public var needsSignIn: Bool
+    public var mailProgress: String?
 
-    public init(id: String, label: String? = nil, connected: Bool = true, needsSignIn: Bool = false) {
+    public init(id: String, label: String? = nil, connected: Bool = true, needsSignIn: Bool = false, mailProgress: String? = nil) {
+        self.mailProgress = mailProgress
         self.id = id; self.label = label; self.connected = connected; self.needsSignIn = needsSignIn
     }
 }
@@ -1350,7 +1409,7 @@ public struct SignInStatus: Sendable, Equatable {
 
     /// The first read of a new or renewed account's mail and calendar.
     public enum FirstSync: String, Sendable, Equatable {
-        case running, done, failed
+        case running, done, failed, pending
     }
 
     public var status: State
@@ -1390,6 +1449,9 @@ public struct ConnectionInfo: Sendable, Equatable, Identifiable {
     public var id: String
     public var name: String
     public var connected: Bool
+    public internal(set) var connectionReported = true
+    public internal(set) var oauthAccountsListed: Bool?
+    public internal(set) var localRefreshRevision: String?
     public var detail: String
 
     public init(id: String, name: String, connected: Bool, detail: String) {
@@ -1402,6 +1464,10 @@ public struct ConnectionInfo: Sendable, Equatable, Identifiable {
 
 /// `GET /api/settings` (the parts the app shows).
 public struct CoreSettings: Sendable, Equatable {
+    public enum Unreported: Sendable, Hashable {
+        case awareness, keepWorking, readRepliesAloud, agentLink, unrestricted
+    }
+    public internal(set) var unreported: Set<Unreported> = []
     public var workspace: String
     public var mode: PermissionMode
     public var ruleNotices: [RuleNotice]
@@ -1409,9 +1475,12 @@ public struct CoreSettings: Sendable, Equatable {
     /// What keeps the main model from answering now, to follow its provider's name. nil when nothing does.
     public var modelTrouble: String?
     /// Another connected account answers when the chosen one can't. nil from a core that can't do that.
+    public var autoMemory: Bool?
     public var switchAccounts: Bool?
     public var connections: [ConnectionInfo]
-    public var awareness: Bool
+    public var awareness: Bool {
+        didSet { unreported.remove(.awareness) }
+    }
     public var phoneConnected: Bool
     /// `[llm] cli_model`: the model a CLI provider is asked for. Empty lets the CLI pick its own.
     public var cliModel: String
@@ -1454,7 +1523,10 @@ public struct CoreSettings: Sendable, Equatable {
     public var workFolders: [String] = []
     /// Heron may ask to run one command outside the sandbox. It asks every time.
     public var askOutsideSandbox: Bool = false
-    public var unrestricted: Bool = false
+    public var unrestricted: Bool = false {
+        didSet { unreported.remove(.unrestricted) }
+    }
+    public var unrestrictedMode: UnrestrictedMode?
 
     public init(workspace: String, mode: PermissionMode, ruleNotices: [RuleNotice], allowSubscriptionUnattended: Bool, connections: [ConnectionInfo], awareness: Bool, phoneConnected: Bool,
                 cliModel: String = "", egress: String = "allowlist", egressAllow: [String] = [], denyLocalPorts: [Int] = [], maxRepeats: Int = 4,

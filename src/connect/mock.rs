@@ -16,6 +16,7 @@ use std::sync::{Arc, Mutex};
 pub struct Options {
     /// Ask for a sign-in, or for the key `mock-key`.
     pub auth: bool,
+    pub modern: bool,
     /// Let clients register themselves.
     pub register: bool,
     /// Name this as the resource a token is for, in place of the server's own address.
@@ -48,6 +49,13 @@ pub struct Seen {
     pub refuses: String,
     /// What the `search` tool says about itself; a test changes it to play a service that changed.
     pub search_about: String,
+    pub listings: usize,
+    pub catalog: Value,
+    pub tasks: bool,
+    pub task_error: Option<i64>,
+    pub pause_call: Option<Arc<tokio::sync::Barrier>>,
+    pub replies: std::collections::VecDeque<Value>,
+    pub requests: Vec<(String, String, Value)>,
 }
 
 #[derive(Clone)]
@@ -74,6 +82,21 @@ impl Mock {
         assert!(to.path().starts_with("/oauth/callback/"), "{to}");
         to.query_pairs().into_owned().collect()
     }
+}
+
+pub(crate) async fn listed_search(hub: &super::Hub, mock: &Mock) -> String {
+    let app = hub.plan(&super::Request { id: "intercom".into(), ..Default::default() }).unwrap();
+    let target = mock.url();
+    assert!(crate::mcp::is_loopback(&url::Url::parse(&target).unwrap()));
+    let client = crate::mcp::app_client(&super::token_name(&app.id), &target, "", &hub.home).unwrap();
+    crate::mcp::store_app_key(&client, "mock-key").unwrap();
+    let live = hub.fetch(&app, client, true).await.unwrap();
+    let saved = hub.keep(app, live).unwrap();
+    assert!(saved.may_offer_lookups());
+    assert!(saved.free().is_empty());
+    let enabled = hub.set_lookups(&saved.id, true).unwrap();
+    assert_eq!(enabled.free(), std::collections::HashSet::from(["search".to_owned()]));
+    saved.id
 }
 
 fn rpc_error(status: StatusCode, id: Value, code: i64, message: &str) -> Response {
@@ -104,6 +127,43 @@ async fn mcp(State(mock): State<Mock>, headers: HeaderMap, body: Bytes) -> Respo
         };
         let result = json!({"jsonrpc": "2.0", "id": id, "result": {"protocolVersion": "2025-06-18", "capabilities": {"tools": {}}, "serverInfo": {"name": "mock", "version": "1"}}});
         return ([("mcp-session-id", session)], Json(result)).into_response();
+    }
+    if mock.options.modern {
+        if method == "tools/call" {
+            let pause = mock.seen.lock().unwrap().pause_call.take();
+            if let Some(pause) = pause {
+                pause.wait().await;
+                pause.wait().await;
+            }
+        }
+        let mut seen = mock.seen.lock().unwrap();
+        seen.requests.push((method.clone(), head("mcp-name"), value.clone()));
+        let result = match method.as_str() {
+            "server/discover" => {
+                let mut result = json!({"resultType":"complete","protocolVersions":["2026-07-28"],"capabilities":{"tools":{}},"ttlMs":0,"cacheScope":"private"});
+                if seen.tasks {
+                    result["capabilities"]["extensions"] = json!({"io.modelcontextprotocol/tasks":{}});
+                }
+                result
+            }
+            "tools/list" => {
+                seen.listings += 1;
+                seen.catalog.clone()
+            }
+            "tools/call" => {
+                seen.calls.push((value["params"]["name"].as_str().unwrap().to_string(), value["params"]["arguments"].clone()));
+                seen.replies.pop_front().unwrap_or_else(|| json!({"resultType":"complete","content":[{"type":"text","text":"found"}]}))
+            }
+            "tasks/cancel" if !seen.refuses.is_empty() => return rpc_error(StatusCode::OK, id, -32602, &seen.refuses),
+            "tasks/get" | "tasks/cancel" | "tasks/update" => {
+                if let Some(code) = seen.task_error.take() {
+                    return rpc_error(StatusCode::OK, id, code, "Task unavailable");
+                }
+                seen.replies.pop_front().unwrap_or(Value::Null)
+            }
+            _ => return rpc_error(StatusCode::OK, id, -32601, "Method not found"),
+        };
+        return Json(json!({"jsonrpc":"2.0","id":id,"result":result})).into_response();
     }
     let given = head("mcp-session-id");
     if given.is_empty() {
@@ -144,7 +204,7 @@ async fn mcp(State(mock): State<Mock>, headers: HeaderMap, body: Bytes) -> Respo
 }
 
 async fn resource(State(mock): State<Mock>) -> Json<Value> {
-    Json(json!({"resource": mock.options.resource.clone().unwrap_or_else(|| mock.url()), "authorization_servers": [mock.options.auth_server.clone().unwrap_or_else(|| format!("{}/", mock.origin))], "scopes_supported": ["read", "write"]}))
+    Json(json!({"resource": mock.options.resource.clone().unwrap_or_else(|| mock.url()), "authorization_servers": [mock.options.auth_server.clone().unwrap_or_else(|| mock.origin.clone())], "scopes_supported": ["read", "write"]}))
 }
 
 async fn server(State(mock): State<Mock>) -> Json<Value> {
