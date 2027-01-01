@@ -24,6 +24,8 @@ public protocol CoreClientProtocol: Sendable {
     func artifacts(_ request: ArtifactRequest) async throws -> Data
     /// Who owes what (`FollowUpRequest` names the routes).
     func followUps(_ request: FollowUpRequest) async throws -> Data
+    /// How well Heron guesses the owner's answers (`StandInRequest` names the routes).
+    func standIn(_ request: StandInRequest) async throws -> Data
     /// Bills and subscriptions (`BillRequest` names the routes).
     func bills(_ request: BillRequest) async throws -> Data
     /// The agents' office and their looks.
@@ -459,6 +461,10 @@ public extension CoreClientProtocol {
     func refreshOAuth(provider: OAuthProviderID, accountID: String) async throws { throw CoreError.failed("Account refresh unavailable.") }
     func addSlackTask(title: String, permalink: String) async throws -> Int { throw CoreError.failed("Slack message unavailable.") }
     func slackTaskLink(id: Int) async throws -> URL { throw CoreError.failed("Slack message unavailable.") }
+
+    func standIn(_ request: StandInRequest) async throws -> Data {
+        throw CoreError.failed("This client does not guess answers.")
+    }
 
     func followUps(_ request: FollowUpRequest) async throws -> Data {
         throw CoreError.failed("This client does not keep follow-ups.")

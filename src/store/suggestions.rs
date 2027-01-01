@@ -248,7 +248,9 @@ impl Store {
         let mut rows = st.query([value])?;
         let (mut removed, mut highest) = (0, 0i64);
         while let Some(row) = rows.next()? {
-            highest = highest.max(row.get(0)?);
+            let id = row.get(0)?;
+            tx.execute("DELETE FROM kv WHERE k=?", [stand_in::of_card(id)])?;
+            highest = highest.max(id);
             removed += 1;
         }
         if removed > 0 {

@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- **How well I know you**, in Memory on the Mac: Heron guesses how you answer its questions, without seeing your answer, and shows how often it is right compared with always guessing yes. It is off until you start it, keeps to a daily limit you choose, and a guess never sends, approves or pays anything. See [How well I know you](docs/features/how-well-i-know-you.md).
+
 ## 0.4.2 — 2027-01-01
 
 - Every permission request has an **Always allow** button on your computer, also for commands, risky actions, paying and saved logins. The card says what it covers, and a risky one asks you to confirm. You can take each one back in Settings. Your "never" and "always ask" rules still win. See [Always allow](docs/features/always-allow.md).

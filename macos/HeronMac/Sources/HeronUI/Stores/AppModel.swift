@@ -151,6 +151,7 @@ public final class AppModel {
     public let artifacts: ArtifactsStore
     /// Who owes what, from calls and mail.
     public let followUps: FollowUpsStore
+    public let standIn: StandInStore
     /// Bills and subscriptions, from mail.
     public let bills: BillsStore
     public let office: OfficeStore
@@ -319,6 +320,7 @@ public final class AppModel {
         opinions = OpinionStore(client: client)
         calls = CallsStore(client: client)
         followUps = FollowUpsStore(client: client)
+        standIn = StandInStore(client: client)
         bills = BillsStore(client: client)
         let looks = LooksStore(client: client)
         self.looks = looks
