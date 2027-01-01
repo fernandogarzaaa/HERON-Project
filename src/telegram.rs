@@ -698,6 +698,30 @@ fn new_code() -> String {
     random.as_bytes().iter().take(8).map(|b| ALPHABET[*b as usize % ALPHABET.len()] as char).collect()
 }
 
+/// Telegram's own rule for a bot's name. Anything else is not put into a link.
+fn bot_name(name: &str) -> Option<&str> {
+    ((5..=32).contains(&name.len()) && name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')).then_some(name)
+}
+
+/// Keep which bot the saved token is for, so the app can open it.
+pub fn remember_bot(app: &App, name: &str) -> Result<()> {
+    app.store.kv_set("telegram_bot", bot_name(name).unwrap_or_default())
+}
+
+pub fn bot_link(app: &App, code: Option<&str>) -> Option<String> {
+    let name = app.store.kv_get("telegram_bot")?;
+    let name = bot_name(&name)?;
+    Some(match code {
+        Some(code) => format!("https://t.me/{name}?start={code}"),
+        None => format!("https://t.me/{name}"),
+    })
+}
+
+/// What a new chat sent as the pairing code. Opening the app's link and pressing Start sends it as `/start CODE`.
+fn offered_code(sent: &str) -> &str {
+    sent.strip_prefix("/start ").map_or(sent, str::trim)
+}
+
 fn same_code(sent: &str, code: &str) -> bool {
     let tidy = |s: &str| s.chars().filter(|c| c.is_ascii_alphanumeric()).map(|c| c.to_ascii_uppercase()).collect::<String>();
     !code.is_empty() && tidy(sent) == tidy(code)
@@ -1511,7 +1535,7 @@ async fn take_gateway_lock(app: &App, fence: &Fence) -> Option<std::fs::File> {
 
 /// Asks Telegram whether a token belongs to a live bot, before it replaces the working one.
 /// Messages never include the token: reqwest errors carry the URL, which contains it.
-pub async fn verify_token(api_base: &str, token: &str) -> std::result::Result<(), String> {
+pub async fn verify_token(api_base: &str, token: &str) -> std::result::Result<String, String> {
     let url = format!("{}/bot{token}/getMe", api_base.trim_end_matches('/'));
     let unreachable = || "Heron could not reach Telegram to check the token. Check your connection and try again.".to_string();
     let client = reqwest::Client::builder().timeout(Duration::from_secs(15)).build().map_err(|_| unreachable())?;
@@ -1519,7 +1543,7 @@ pub async fn verify_token(api_base: &str, token: &str) -> std::result::Result<()
     let status = resp.status();
     let body: Value = resp.json().await.unwrap_or(Value::Null);
     if status.is_success() && body["ok"] == true && body["result"]["is_bot"] == true {
-        return Ok(());
+        return Ok(body["result"]["username"].as_str().unwrap_or_default().to_string());
     }
     if status == reqwest::StatusCode::UNAUTHORIZED || status == reqwest::StatusCode::NOT_FOUND {
         return Err("Telegram does not recognise that bot token. Copy it again from @BotFather.".into());
@@ -1736,7 +1760,7 @@ async fn run_with_generation(app: Arc<App>, api_base: String, token: String, sta
                             bot.notice_unpaired(chat, "This Heron is not paired yet. If it is yours, send the pairing code shown in the Heron app under Settings.").await;
                         } else if pairing_locked(&app) {
                             // Ignore guesses until local Settings unlocks pairing.
-                        } else if same_code(sent, &pairing_code(&app)) {
+                        } else if same_code(offered_code(sent), &pairing_code(&app)) {
                             if ever_paired(&app) {
                                 request_rebind(&app, chat);
                                 bot.notice_unpaired(chat, "Confirm this chat in the Heron app on your computer. It is not paired until you do.").await;
@@ -2599,12 +2623,12 @@ mod tests {
     #[tokio::test]
     async fn token_check_accepts_a_live_bot_and_never_echoes_the_token() {
         let (base, paths) = mock_telegram(|path| match path {
-            "/botLIVE/getMe" => (200, json!({"ok": true, "result": {"id": 1, "is_bot": true}})),
+            "/botLIVE/getMe" => (200, json!({"ok": true, "result": {"id": 1, "is_bot": true, "username": "my_heron_bot"}})),
             "/botBUSY/getMe" => (500, json!({"ok": false})),
             "/botUSER/getMe" => (200, json!({"ok": true, "result": {"id": 2, "is_bot": false}})),
             _ => (401, json!({"ok": false, "error_code": 401, "description": "Unauthorized"})),
         }).await;
-        assert_eq!(verify_token(&format!("{base}/"), "LIVE").await, Ok(()));
+        assert_eq!(verify_token(&format!("{base}/"), "LIVE").await, Ok("my_heron_bot".to_string()));
         assert_eq!(paths.lock().unwrap().as_slice(), ["/botLIVE/getMe"]);
         let revoked = verify_token(&base, "REVOKED").await.unwrap_err();
         assert!(revoked.contains("does not recognise"), "{revoked}");
@@ -3063,6 +3087,21 @@ mod tests {
         assert_eq!(app.store.kv_get("telegram_session").as_deref(), Some(""));
         assert!(paired_chat(&app).is_none());
         assert_ne!(pairing_epoch(&app), "old-epoch", "unpair atomically revokes the prior pairing epoch");
+    }
+
+    #[tokio::test]
+    async fn the_link_in_the_app_opens_the_bot_and_its_start_button_sends_the_code() {
+        let dir = tempfile::tempdir().unwrap();
+        let app = heron_process(dir.path()).await;
+        assert_eq!(bot_link(&app, None), None, "a token saved before the bot's name was kept");
+        remember_bot(&app, "my_heron_bot").unwrap();
+        let code = pairing_code(&app);
+        assert_eq!(bot_link(&app, Some(&code)).unwrap(), format!("https://t.me/my_heron_bot?start={code}"));
+        assert_eq!(bot_link(&app, None).as_deref(), Some("https://t.me/my_heron_bot"));
+        assert!(same_code(offered_code(&format!("/start {code}")), &code));
+        assert!(same_code(offered_code(&code), &code) && !same_code(offered_code("/start ABC"), &code) && !same_code(offered_code("/start"), &code));
+        remember_bot(&app, "x/../evil?start=1").unwrap();
+        assert_eq!(bot_link(&app, None), None);
     }
 
     #[tokio::test]

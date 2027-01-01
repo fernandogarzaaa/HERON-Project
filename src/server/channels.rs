@@ -43,11 +43,13 @@ pub(super) async fn acquire_telegram_credential_transition_lock(
 pub(super) async fn get_telegram(State(st): super::S) -> super::ApiResult {
     let configured = st.app.cfg().vault_only_secret_present("telegram_token");
     let paired = crate::telegram::paired_chat(&st.app).is_some();
+    let code = (configured && !paired).then(|| crate::telegram::show_pairing_code(&st.app));
     Ok(Json(json!({
         "configured": configured,
+        "link": configured.then(|| crate::telegram::bot_link(&st.app, code.as_deref())).flatten(),
         "paired": paired,
         "rebind_pending": crate::telegram::rebind_pending(&st.app),
-        "code": if configured && !paired { Some(crate::telegram::show_pairing_code(&st.app)) } else { None },
+        "code": code,
     })))
 }
 
@@ -76,9 +78,10 @@ pub(super) async fn set_telegram(State(st): super::S, Json(b): Json<Value>) -> s
     let old_token = cfg.secret_checked("telegram_token")?;
     let replacing = old_token.as_deref() != Some(token);
     // A wrong or revoked token would otherwise unpair the phone and leave a gateway that never connects.
-    if replacing {
-        crate::telegram::verify_token(&cfg.telegram.api_base, token).await.map_err(|msg| super::bad(&msg))?;
-    }
+    let bot = match replacing {
+        true => Some(crate::telegram::verify_token(&cfg.telegram.api_base, token).await.map_err(|msg| super::bad(&msg))?),
+        false => None,
+    };
     if !cfg!(any(target_os = "macos", windows)) {
         return Err(super::ApiError(StatusCode::NOT_IMPLEMENTED,
             "Telegram bot credentials require a verified native vault; Linux is not yet supported.".into()));
@@ -118,6 +121,9 @@ pub(super) async fn set_telegram(State(st): super::S, Json(b): Json<Value>) -> s
     } else {
         // Re-saving the same verified token does not revoke the existing pairing.
         cfg.store_vault_only_secret("telegram_token", token)?;
+    }
+    if let Some(bot) = bot {
+        crate::telegram::remember_bot(&st.app, &bot)?;
     }
     // Restarts the connection, so a replaced token is the one in use and there is only ever one reader.
     crate::telegram::spawn_if_configured(&st.app);

@@ -52,7 +52,7 @@ struct SettingsTabContent: View {
                 case .model: ModelTab(model: model)
                 case .permissions: PermissionsTab(model: model)
                 case .connections: ConnectionsTab(model: model)
-                case .phone: PhoneTab(store: model.phones)
+                case .phone: PhoneTab(store: model.phones, telegram: model.telegram)
                 case .usage: UsageTab(model: model)
                 case .voice: VoiceTab(model: model)
                 case .agentLink: AgentLinkTab(model: model)
@@ -161,6 +161,7 @@ private struct GeneralTab: View {
                     .help(model.keepWorking.isOn ? "Shown while “Keep working while I'm away” is on." : "")
                 Text("The menu bar item keeps Heron, and its schedules, running when you close the window.").font(HeronFont.callout).foregroundStyle(theme.ink2)
             }
+            HeadsUpsSettings(store: model.headsUps)
             QuickSettings(quick: model.quick)
             group("While you were away") {
                 Toggle("Open the recap when I come back", isOn: Bindable(model.preferences).opensRecap)
@@ -221,14 +222,6 @@ private struct GeneralTab: View {
                 Text(model.sessionNavigationIssue ?? "Find sessions from other AI tools on this Mac and continue them here.")
                     .font(HeronFont.callout).foregroundStyle(theme.ink2)
             }
-            group("Phone connection") {
-                Label(model.settings.settings?.phoneConnected == true ? "Connected" : "Not connected",
-                      systemImage: model.settings.settings?.phoneConnected == true ? "iphone" : "iphone.slash")
-                    .foregroundStyle(theme.ink)
-                if !model.client.endpoint.backgroundOwner {
-                    Text("Another Heron holds the phone connection.").font(HeronFont.callout).foregroundStyle(theme.ink2)
-                }
-            }
             MoveBackupView(store: model.moveBackup, restart: { model.restartCore?() })
             CrashReportsView(store: model.crashReports)
         }
@@ -260,7 +253,7 @@ private struct GeneralTab: View {
             HStack(alignment: .firstTextBaseline) {
                 Text("Schedules, and teams after a restart, wait for you when they use a subscription login.")
                     .font(HeronFont.callout).foregroundStyle(theme.ink2)
-                Button("Permissions…") { model.openSettings(.permissions) }.buttonStyle(HButtonStyle(.link))
+                Button("Allow in Model…") { model.openSettings(.model) }.buttonStyle(HButtonStyle(.link))
             }
         }
     }
@@ -365,6 +358,7 @@ private struct ModelTab: View {
     var body: some View {
         let store = model.settings
         VStack(alignment: .leading, spacing: Spacing.s4) {
+            LocalModelsSection(store: model.localModels) { await store.load(); await model.refreshState() }
             APIKeyModelSection(model: model)
             if let trouble = store.settings?.modelTrouble {
                 Text("Your main model's provider \(trouble). \(store.settings?.switchAccounts == true ? "Another account you connected answers when it can." : "")")

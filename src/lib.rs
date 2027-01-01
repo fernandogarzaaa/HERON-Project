@@ -69,6 +69,7 @@ pub mod levels;
 pub mod link;
 mod library;
 pub mod llm;
+pub mod local_models;
 pub mod login_broker;
 pub mod login_fill;
 pub mod login_import;

@@ -25,6 +25,9 @@ the provider.
 - **An API key** from a provider such as OpenAI, Anthropic or OpenRouter. You pay
   for what you use. You need no CLI: go to [Install Heron](#2-install-heron) and
   paste the key during setup.
+- **A model on your Mac,** with [Ollama](https://ollama.com) or
+  [LM Studio](https://lmstudio.ai). Free and private, but slower and less able. See
+  [Use a model that runs on your Mac](features/easy-setup.md#use-a-model-that-runs-on-your-mac).
 
 For a subscription, you need Node.js and npm. If `npm --version` prints nothing in
 Terminal, install Node first (for example `brew install node`).
@@ -86,6 +89,7 @@ The first time Heron opens, it takes you through five short steps.
 3. **Connect an AI.** Heron finds the logged-in Claude Code or Codex on its own
    and checks its version. An app that is missing can be installed from here.
    You can also paste an API key instead: Heron checks it and picks a model.
+   With Ollama or LM Studio running, its models show up here too.
    Limit what it may spend in Settings › Usage.
 4. **Your first job.** Pick one, or type your own: plan your week, make sense of
    a folder, or write a first draft. Heron shows what it does and asks before it

@@ -20,7 +20,7 @@ While it is on:
 - Heron open. Quitting it stops everything until you open it again.
 - Someone signed in. After a restart, a Mac waits at the sign-in screen, and Heron cannot start before that.
 - For schedules, and for teams after a restart, on a Claude, ChatGPT or other subscription: "Let schedules use a
-  subscription login" in Settings › Permissions. Without it they wait for you. An API key needs nothing more.
+  subscription login" in Settings › Model. Without it they wait for you. An API key needs nothing more.
 
 ## What does not change
 
