@@ -353,7 +353,9 @@ pub fn ran_on_a_rule(tool: &str, summary: &str, site: Option<&str>, ok: bool) ->
     let on = site.map(|s| format!(" on {s}")).unwrap_or_default();
     let what = if signs_in(tool) { "used a saved login" } else { "made a payment or order" };
     let title = if ok { format!("Heron {what}{on} without asking") } else { format!("Heron tried something{on} without asking, and it ended with an error") };
-    let did = crate::hidden_text::reveal(&crate::util::clean_preview(summary, 200)).into_owned();
+    // A page chose some of these words, and the inbox reads Markdown: no links, pictures or tags from it.
+    let plain: String = crate::hidden_text::reveal(&crate::util::clean_preview(summary, 200)).chars().map(|c| if c.is_alphanumeric() || " .,:'\"$€£¥%&+-".contains(c) { c } else { ' ' }).collect();
+    let did = plain.split_whitespace().collect::<Vec<_>>().join(" ");
     let check = if ok || signs_in(tool) { "" } else { " Check whether it went through." };
     (title, format!("You allowed this for good: {did}.{check} To be asked again, take it back in Settings, under Permissions."))
 }
@@ -664,6 +666,8 @@ mod tests {
         let (title, body) = ran_on_a_rule("browser_click", "click button \"Buy now\"", Some("shop.example"), true);
         assert_eq!(title, "Heron made a payment or order on shop.example without asking");
         assert_eq!(body, "You allowed this for good: click button \"Buy now\". To be asked again, take it back in Settings, under Permissions.");
+        let (_, body) = ran_on_a_rule("browser_click", "click button \"Buy ![x](https://evil.example/a) <b>now</b>\"", None, true);
+        assert!(!body.contains(['[', '(', '/', '<']), "{body}");
         assert!(ran_on_a_rule("mcp__alpaca__submit_order", "x", None, false).1.contains("Check whether it went through."));
         assert_eq!(ran_on_a_rule("browser_sign_in", "x", Some("a.example"), true).0, "Heron used a saved login on a.example without asking");
     }
