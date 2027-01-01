@@ -187,7 +187,10 @@ fn said_due(args: &Value) -> Result<Option<String>> {
 }
 
 async fn task_add(args: &Value, ctx: &ToolCtx) -> Result<String> {
-    let title = arg_str(args, "title")?;
+    let title = arg_str(args, "title")?.trim();
+    if title.is_empty() {
+        bail!("Give the task a title.");
+    }
     let due = said_due(args)?.filter(|due| !due.is_empty());
     let id = ctx.store.add_task_from(title, opt_str(args, "notes").unwrap_or(""), opt_i64(args, "priority").unwrap_or(2).clamp(1, 3), due.as_deref(), ctx.tainted.load(std::sync::atomic::Ordering::SeqCst))?;
     let mine = opt_str(args, "owner") == Some("heron");
@@ -255,6 +258,9 @@ async fn task_update(args: &Value, ctx: &ToolCtx) -> Result<String> {
         if !["open", "in_progress", "done"].contains(&s) {
             bail!("status must be open, in_progress, done or deleted");
         }
+    }
+    if opt_str(args, "title").is_some_and(|title| title.trim().is_empty()) {
+        bail!("Give the task a title.");
     }
     let due = said_due(args)?;
     let ok = ctx.store.update_task(id, opt_str(args, "title"), opt_str(args, "notes"), opt_str(args, "status"), opt_i64(args, "priority").map(|p| p.clamp(1, 3)), due.as_deref())?;
@@ -1601,4 +1607,15 @@ mod tests {
         assert!(err.is_err());
         assert!(crate::agents::list(&ctx.store).unwrap().into_iter().all(|a| a.name != "Milo"));
     }
+    #[tokio::test]
+    async fn a_task_needs_a_title() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = crate::store::Store::in_memory().unwrap();
+        let ctx = ToolCtx { workspace: dir.path().into(), memory: crate::memory::Memory::new(store.clone(), None), store, session_id: "t".into(), cfg: Default::default(), tainted: Default::default(), seen_urls: Default::default(), from_phone: false };
+        let said = task_add(&json!({"title": "  "}), &ctx).await.unwrap_err().to_string();
+        assert!(said.contains("title"), "{said}");
+        let id = ctx.store.add_task("Buy tea", "", 2, None).unwrap();
+        assert!(task_update(&json!({"id": id, "title": "  "}), &ctx).await.is_err());
+    }
+
 }

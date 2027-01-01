@@ -32,9 +32,19 @@ async fn open_slack_task(
     Ok(Json(json!({"permalink": link})))
 }
 
+/// A due date as the list sorts it. Empty text takes the date away.
+fn said_due(said: Option<&str>) -> Result<Option<String>, super::ApiError> {
+    match said.map(str::trim) {
+        None => Ok(None),
+        Some("") => Ok(Some(String::new())),
+        Some(said) => crate::schedule::due_date(said, chrono::Local::now()).map(Some).map_err(|_| super::bad("Give the due date as YYYY-MM-DD, or say it like \"tomorrow\" or \"friday\".")),
+    }
+}
+
 pub(super) async fn add_task(State(st): super::S, Json(b): Json<Value>) -> super::ApiResult {
     let title = b.get("title").and_then(|c| c.as_str()).map(str::trim).filter(|c| !c.is_empty()).ok_or_else(|| super::bad("Give the task a title."))?;
-    let id = st.app.store.add_task(title, "", 2, b.get("due").and_then(|d| d.as_str()).filter(|d| !d.is_empty()))?;
+    let due = said_due(b.get("due").and_then(|d| d.as_str()))?.filter(|d| !d.is_empty());
+    let id = st.app.store.add_task(title, "", 2, due.as_deref())?;
     if b.get("owner").and_then(|o| o.as_str()) == Some("heron") {
         st.app.store.set_task_owner(id, "heron")?;
     }
@@ -47,10 +57,14 @@ pub(super) async fn update_task(State(st): super::S, Path(id): Path<i64>, Json(b
     if b.get("title").is_some() && title.unwrap_or("").is_empty() {
         return Err(super::bad("Give the task a title."));
     }
+    if s("status").is_some_and(|status| !["open", "in_progress", "done"].contains(&status)) {
+        return Err(super::bad("A task is open, in_progress or done."));
+    }
+    let due = said_due(s("due"))?;
     if let Some(owner) = s("owner") {
         st.app.store.set_task_owner(id, owner)?;
     }
-    let updated = st.app.store.update_task(id, title, s("notes"), s("status"), b.get("priority").and_then(|p| p.as_i64()), s("due"))?;
+    let updated = st.app.store.update_task(id, title, s("notes"), s("status"), b.get("priority").and_then(|p| p.as_i64()).map(|p| p.clamp(1, 3)), due.as_deref())?;
     if !updated {
         return Err(super::ApiError(StatusCode::NOT_FOUND, "That task is no longer on the list.".into()));
     }

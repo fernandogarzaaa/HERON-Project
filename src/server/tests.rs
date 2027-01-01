@@ -5570,6 +5570,23 @@ use super::voice::MAX_SPEAK_CHARS;
     }
 
     #[tokio::test]
+    async fn a_task_keeps_only_a_date_status_and_priority_the_list_understands() {
+        let h = harness(scripted(vec![]), true, |_| {}).await;
+        assert_eq!(h.send("POST", "/tasks", json!({"title": "Buy tea", "due": "soonish"})).await.status, 400);
+        let id = h.json("POST", "/tasks", json!({"title": "Buy tea", "due": "tomorrow"})).await["id"].as_i64().unwrap();
+        let path = format!("/tasks/{id}");
+        let due = h.json("GET", "/tasks", Value::Null).await[0]["due"].as_str().unwrap().to_string();
+        assert!(chrono::NaiveDate::parse_from_str(&due, "%Y-%m-%d").is_ok(), "{due}");
+        for bad in [json!({"due": "soonish"}), json!({"status": "banana"})] {
+            assert_eq!(h.send("POST", &path, bad.clone()).await.status, 400, "{bad}");
+        }
+        h.json("POST", &path, json!({"priority": 99, "due": ""})).await;
+        let task = h.json("GET", "/tasks", Value::Null).await[0].clone();
+        assert_eq!((task["priority"].as_i64(), task["status"].as_str(), task["due"].as_str()), (Some(3), Some("open"), None));
+        h.json("POST", &path, json!({"status": "done"})).await;
+    }
+
+    #[tokio::test]
     async fn undoing_a_forget_brings_back_the_same_memory() {
         let h = harness(scripted(vec![]), true, |_| {}).await;
         let id = h.json("POST", "/memories", json!({"content": "I drink tea", "kind": "fact"})).await["id"].as_i64().unwrap();
