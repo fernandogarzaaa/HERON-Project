@@ -151,8 +151,9 @@ final class HeronVisitTests: XCTestCase {
             let right = simd_normalize(simd_cross(forward, SIMD3<Float>(0, 1, 0)))
             return 0.5 + simd_dot(to, right) / simd_dot(to, forward) / (2 * tan(shot.fov * .pi / 360) * aspect)
         }
-        for (visit, stand) in [(VisitPlace(kind: .office, id: "loft"), SIMD3<Float>(0.02, 0, 1.28)),
-                               (VisitPlace(kind: .outdoor, id: "deck"), SIMD3<Float>(0, 0, 0.35))] {
+        // In the office everyone has a desk instead.
+        XCTAssertTrue(VisitCrowd.spots(.office).isEmpty)
+        for (visit, stand) in [(VisitPlace(kind: .outdoor, id: "deck"), SIMD3<Float>(0, 0, 0.35))] {
             let all = [stand] + VisitCrowd.spots(visit.kind).map(\.at)
             XCTAssertEqual(all.count, VisitCrowd.most + 1)
             let shot = SceneLighting.camera(visit: visit, typing: false, sheet: false, closeUp: false, crowd: .everyone)
@@ -182,7 +183,7 @@ final class HeronVisitTests: XCTestCase {
         }
     }
 
-    func testWhoeverStandsInARoomKeepsTheSpot() {
+    func testWhoeverStandsOnAFloorKeepsTheSpot() {
         let first = VisitCrowd.seats(["a", "b", "c"], kept: [:])
         XCTAssertEqual(first, ["a": 0, "b": 1, "c": 2])
         let next = VisitCrowd.seats(["d", "c", "b"], kept: first)

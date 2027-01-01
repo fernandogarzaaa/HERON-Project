@@ -1,7 +1,7 @@
 import Foundation
 import simd
 
-/// Another agent who came along to a Mobile Office room or an outdoor floor.
+/// Another agent who came along to an outdoor floor.
 public struct VisitGuest: Equatable, Sendable, Identifiable {
     public var id: String
     public var wardrobe: StageWardrobe
@@ -21,16 +21,13 @@ public enum VisitCrowd {
         public let turn: Float
     }
 
-    /// Sculpted figures are heavy, so a room holds the main agent and four others. The rest are in the list of everyone.
+    /// Sculpted figures are heavy, so a floor holds the main agent and four others. The rest are in the list of everyone.
     public static let most = 4
 
     public static func spots(_ kind: VisitPlace.Kind) -> [Spot] {
         switch kind {
-        case .lake: []
-        case .office: [
-            Spot(at: SIMD3(-0.95, 0.020, 0.62), turn: 0.16), Spot(at: SIMD3(0.99, 0.020, 0.62), turn: -0.16),
-            Spot(at: SIMD3(-0.50, 0.020, -1.25), turn: 0.06), Spot(at: SIMD3(0.54, 0.020, -1.25), turn: -0.06),
-        ]
+        // At the lake everyone has a place of their own, and in the office a desk (`OfficeStage`).
+        case .lake, .office: []
         case .outdoor: [
             Spot(at: SIMD3(-0.95, 0, -0.35), turn: 0.16), Spot(at: SIMD3(0.95, 0, -0.35), turn: -0.16),
             Spot(at: SIMD3(-0.50, 0, -1.72), turn: 0.06), Spot(at: SIMD3(0.50, 0, -1.72), turn: -0.06),

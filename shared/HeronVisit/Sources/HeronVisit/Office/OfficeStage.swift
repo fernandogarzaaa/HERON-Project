@@ -1,44 +1,43 @@
 import SceneKit
 import simd
 import HeronAvatar
-import HeronCore
 import HeronPlaces
 
 /// The whole scene: the room, the agents in it and the camera. It is told what each agent is doing and never decides that
 /// itself. `frame` moves everything on by a moment; nothing happens between calls.
 @MainActor
-final class OfficeStage {
-    static let most = 12
+public final class OfficeStage {
+    public static let most = 12
     private static let size: Float = 1.22
 
     /// A name over a head, measured from the top left of the view.
-    struct Tag: Equatable {
-        var id: String
-        var name: String
-        var says: String
+    public struct Tag: Equatable {
+        public var id: String
+        public var name: String
+        public var says: String
         /// What it says to another agent right now. Empty most of the time.
-        var bubble = ""
-        var state: OfficeNow.State
-        var outside: Bool
-        var chosen: Bool
+        public var bubble = ""
+        public var state: OfficeNow.State
+        public var outside: Bool
+        public var chosen: Bool
         /// Above the head. nil while it is out of view.
-        var point: CGPoint?
+        public var point: CGPoint?
         /// Greater is nearer.
-        var near: Float
+        public var near: Float
     }
 
-    let scene = SCNScene()
-    let camera = SCNNode()
-    private(set) var room: OfficeRoom
+    public let scene = SCNScene()
+    public let camera = SCNNode()
+    public private(set) var room: OfficeRoom
     private(set) var picked: String?
     private(set) var night: Bool
     /// The room as its owner arranged it.
-    private(set) var plan: OfficePlan
-    var still: Bool { didSet { stale = true } }
+    public private(set) var plan: OfficePlan
+    public var still: Bool { didSet { stale = true } }
     /// Something changed that has not been drawn.
-    private(set) var stale = true
+    public private(set) var stale = true
 
-    private(set) var rows = 2
+    public private(set) var rows = 2
     private let marker = SCNNode()
     private var now = OfficeNow()
     private var people: [Person] = []
@@ -55,7 +54,7 @@ final class OfficeStage {
     private var confetti: [Bit] = []
     private var chat: Chat?
     /// The owner is moving the furniture, so nobody starts to chat.
-    var isChanging = false { didSet { if isChanging { endTalk() } } }
+    public var isChanging = false { didSet { if isChanging { endTalk() } } }
     private var lastTalk: Int?
 
     /// Two free agents on their way to each other, then talking in turns.
@@ -72,6 +71,8 @@ final class OfficeStage {
         var at = v3(0, 0.55, 0)
         /// How far the middle moves left to make room for the card, as a share of the width.
         var shift: Float = 0
+        /// How far it moves up to make room for what covers the bottom, as a share of the height.
+        var lift: Float = 0
     }
 
     private struct Bit {
@@ -109,10 +110,45 @@ final class OfficeStage {
         }
     }
 
+    /// What a screen asks of the office. The Mac shows all of it at once. A phone is too narrow for that, so it stands closer
+    /// and its owner looks around with a finger.
+    public struct Screen: Sendable {
+        /// How tall a character is drawn at first, in points, and at most. nil shows the whole room.
+        var person: (first: Float, most: Float)?
+        var yaw: Float
+        var pitch: Float
+        /// The sides of the shadow picture, and how often it is read for one soft edge.
+        var shadow: CGFloat
+        var samples: Int
+
+        public static let mac = Screen(person: nil, yaw: 0.5, pitch: 0.62, shadow: 4096, samples: 24)
+        public static let phone = Screen(person: (64, 150), yaw: 0.42, pitch: 0.7, shadow: 2048, samples: 8)
+    }
+
+    private let screen: Screen
+    /// The part of the view that bars and panels leave free, as what they take at the top and the bottom.
+    private var covered: (top: CGFloat, bottom: CGFloat) = (0, 0)
+    /// Where the owner went with a finger, and how near. Closing a card comes back here.
+    private var looked: (at: SIMD3<Float>, zoom: Float)?
+    /// The owner looked away from whoever is chosen, so the camera no longer goes after them.
+    private var roams = false
+    /// The view has had its real size once.
+    private var opened = false
+    /// The computer can't be reached. Everyone is at home at their desk then: nobody knows what they really do.
+    public var isAway = false {
+        didSet {
+            guard isAway != oldValue else { return }
+            if isAway { endTalk() }
+            for p in people { place(p) }
+            stale = true
+        }
+    }
+
     /// Bodies are there at once, for a still picture. Otherwise they are built away from the main thread and appear when ready.
     private let drawsAtOnce: Bool
 
-    init(night: Bool, still: Bool, plan: OfficePlan? = nil, drawsAtOnce: Bool = false) {
+    public init(night: Bool, still: Bool, plan: OfficePlan? = nil, drawsAtOnce: Bool = false, screen: Screen = .mac) {
+        self.screen = screen
         self.night = night
         self.drawsAtOnce = drawsAtOnce
         self.still = still
@@ -130,12 +166,12 @@ final class OfficeStage {
         light.type = .directional
         light.castsShadow = true
         light.shadowMode = .forward
-        light.shadowMapSize = CGSize(width: 4096, height: 4096)
+        light.shadowMapSize = CGSize(width: screen.shadow, height: screen.shadow)
         // Soft at the edge, and cool and light in the shade rather than black.
         light.shadowRadius = 8
-        light.shadowSampleCount = 24
+        light.shadowSampleCount = screen.samples
         light.shadowBias = 2
-        light.shadowColor = NSColor(calibratedRed: 0.07, green: 0.1, blue: 0.2, alpha: 0.7)
+        light.shadowColor = OfficePlatform.lamp(0.07, 0.1, 0.2, 0.7)
         light.automaticallyAdjustsShadowProjection = false
         light.orthographicScale = 12
         light.zNear = 1
@@ -150,14 +186,16 @@ final class OfficeStage {
         // A soft lamp beside the camera, for the characters alone: at night the room may be dim, but faces and clothes stay readable.
         let lamp = Self.softLamp()
         lamp.categoryBitMask = OfficeCharacter.lampCategory
-        lamp.color = NSColor(calibratedRed: 1, green: 0.95, blue: 0.88, alpha: 1)
+        lamp.color = OfficePlatform.lamp(1, 0.95, 0.88)
         portrait.light = lamp
         portrait.simdEulerAngles = SIMD3(-0.35, -0.4, 0)
         camera.addChildNode(portrait)
         addMarker()
+        aim.yaw = screen.yaw
+        aim.pitch = screen.pitch
         settle()
         view = aim
-        if !still { view.zoom = 0.72; view.yaw = 0.95 }
+        if !still { view.zoom *= 0.72; view.yaw = screen.yaw + 0.45 }
     }
 
     // MARK: The room
@@ -222,24 +260,24 @@ final class OfficeStage {
     }
 
     /// Shows the room as it is arranged now.
-    func arrange(_ plan: OfficePlan) {
+    public func arrange(_ plan: OfficePlan) {
         guard plan != self.plan else { return }
         self.plan = plan
         rebuild()
     }
 
     /// Live time of day and weather on the SceneKit office sun. Dark mode still decides night furniture.
-    func applyAtmosphere(_ air: PlaceAtmosphere) {
+    public func applyAtmosphere(_ air: PlaceAtmosphere) {
         let warmth = air.key
-        sun.light?.color = night ? NSColor(calibratedRed: 0.62, green: 0.73, blue: 1, alpha: 1)
-            : NSColor(calibratedRed: warmth.r, green: warmth.g, blue: warmth.b, alpha: 1)
+        sun.light?.color = night ? OfficePlatform.lamp(0.62, 0.73, 1)
+            : OfficePlatform.lamp(warmth.r, warmth.g, warmth.b)
         // Gentle by day, so the patches from the windows stand out. At night the room's own lamps do the lighting.
         let sunlight: Double = night ? 140 : (air.isNight ? 0.9 : 1.1) * (air.keyIntensity / 3800) / Double.pi * 1000
         sun.light?.intensity = CGFloat(sunlight)
         portrait.light?.intensity = CGFloat(max(0, night ? (1000 - sunlight) * 0.7 : 900 - sunlight))
-        fill.light?.color = NSColor(calibratedRed: air.fill.r, green: air.fill.g, blue: air.fill.b, alpha: 1)
+        fill.light?.color = OfficePlatform.lamp(air.fill.r, air.fill.g, air.fill.b)
         fill.light?.intensity = CGFloat((night ? 1 : 1.2) * (air.fillIntensity / 3800) / Double.pi * 1000)
-        rim.light?.color = NSColor(calibratedRed: air.rim.r, green: air.rim.g, blue: air.rim.b, alpha: 1)
+        rim.light?.color = OfficePlatform.lamp(air.rim.r, air.rim.g, air.rim.b)
         rim.light?.intensity = CGFloat((air.rimIntensity / 3800) / Double.pi * 1000)
         scene.lightingEnvironment.intensity = CGFloat(4.34 * air.iblIntensity)
         stale = true
@@ -252,20 +290,40 @@ final class OfficeStage {
         return light
     }
 
-    func setNight(_ night: Bool) {
+    public func setNight(_ night: Bool) {
         guard night != self.night else { return }
         self.night = night
         rebuild()
     }
 
     /// How many rows of desks this many agents need.
-    static func rows(for now: OfficeNow) -> Int { max(2, (min(most, now.agents.count) + OfficeRoom.desksInARow - 1) / OfficeRoom.desksInARow) }
+    public static func rows(for now: OfficeNow) -> Int { max(2, (min(most, now.agents.count) + OfficeRoom.desksInARow - 1) / OfficeRoom.desksInARow) }
 
     // MARK: Who is here
 
-    func update(_ next: OfficeNow) {
+    /// Who gets a desk when there are more agents than the room holds: first whoever waits or works, then the first ones of the list.
+    public static func shown(_ agents: [OfficeNow.Agent]) -> [OfficeNow.Agent] {
+        guard agents.count > most else { return agents }
+        let pressing = agents.filter { $0.state == .waiting } + agents.filter { ![.waiting, .idle, .done].contains($0.state) }
+        let others = agents.filter { [.idle, .done].contains($0.state) }
+        // The main agent is always there, as in the list the core sends.
+        let first = agents.filter { $0.id == "heron" }, rest = (pressing + others).filter { $0.id != "heron" }
+        let ids = Set((first + rest).prefix(most).map(\.id))
+        // In the order of the list, so nobody changes desks because another one has something to do.
+        return agents.filter { ids.contains($0.id) }
+    }
+
+    /// A small party for someone, as for a treat or a finished job. One that is going on is not started again.
+    public func cheer(_ id: String) {
+        guard let p = people.first(where: { $0.id == id }), !(p.agent.state == .done && time - p.since < 4), time >= p.showsOffUntil else { return }
+        p.showsOffUntil = time + 2.6
+        celebrate(p)
+        stale = true
+    }
+
+    public func update(_ next: OfficeNow) {
         now = next
-        let shown = Array(next.agents.prefix(Self.most))
+        let shown = Self.shown(next.agents)
         let needed = Self.rows(for: next)
         // Whoever left goes first, so a smaller room has a desk for everyone who stays.
         for p in people where !shown.contains(where: { $0.id == p.id }) {
@@ -311,6 +369,7 @@ final class OfficeStage {
             place(p)
         }
         if let picked, !people.contains(where: { $0.id == picked }) { select(nil) }
+        if screen.person != nil, picked == nil, looked == nil { aim.at = home }
         followTalk(next.talk)
         room.show(next.board)
         stale = true
@@ -352,7 +411,9 @@ final class OfficeStage {
 
     private func place(_ p: Person) {
         let state = p.agent.state, desk = room.desks[p.desk].spot
-        if state == .waiting {
+        if isAway {
+            send(p, to: desk)
+        } else if state == .waiting {
             if !stands(p, in: room.waits) { send(p, to: free(room.waits, for: p).first ?? desk) }
         } else if p.agent.voice != nil, p.spot != nil {
             // Speaks or listens where it already is.
@@ -470,14 +531,16 @@ final class OfficeStage {
     // MARK: Choosing, and the camera
 
     /// `card` is the share of the view's width the open card covers.
-    func select(_ id: String?, card: CGFloat = 0) {
-        picked = people.contains { $0.id == id } ? id : nil
+    public func select(_ id: String?, card: CGFloat = 0) {
+        let next = people.contains { $0.id == id } ? id : nil
+        if next != picked { roams = false }
+        picked = next
         if picked == nil {
-            aim.at = home
-            aim.zoom = 1
+            aim.at = looked?.at ?? home
+            aim.zoom = looked?.zoom ?? homeZoom
             aim.shift = 0
         } else {
-            aim.zoom = max(aim.zoom, min(2.1, base / 12))
+            aim.zoom = max(aim.zoom, screen.person == nil ? min(2.1, base / 12) : zoom(for: 112))
             aim.shift = Float(card) / 2
         }
         // Whoever is chosen has the owner's attention now.
@@ -485,29 +548,84 @@ final class OfficeStage {
         stale = true
     }
 
-    private var home: SIMD3<Float> { v3(0, 0.55, (room.bounds.z0 + room.bounds.z1) / 2) }
+    private var home: SIMD3<Float> {
+        let middle = (room.bounds.z0 + room.bounds.z1) / 2
+        guard screen.person != nil else { return v3(0, 0.55, middle) }
+        // The desks that are taken, and what lies in front of them.
+        let desks = people.isEmpty ? Array(room.desks.prefix(Self.desksAtFirst)) : people.compactMap { room.desks.indices.contains($0.desk) ? room.desks[$0.desk] : nil }
+        let across = desks.map { $0.spot.at.x }
+        guard let left = across.min(), let right = across.max() else { return v3(0, 0.55, middle) }
+        return v3((left + right) / 2, 0.55, middle)
+    }
+    private static let desksAtFirst = OfficeRoom.desksInARow
 
-    func turn(yaw: Float, pitch: Float) {
+    private var homeZoom: Float { screen.person.map { zoom(for: $0.first) } ?? 1 }
+
+    /// The zoom that draws a character this many points tall. 1 shows the whole room.
+    private func zoom(for points: Float) -> Float {
+        let tall = Self.size * 1.3, lens = tan(26 * Float.pi / 360)
+        let distance = tall * Float(size.height) / (2 * lens * points)
+        return max(1, base / distance)
+    }
+
+    private var closest: Float { screen.person.map { max(3.2, zoom(for: $0.most)) } ?? 3.2 }
+
+    /// Moves the room with a finger that went this far over the view.
+    public func drag(by way: CGSize) {
+        let lens = Lens(aim, distance: base / aim.zoom, aspect: aspect)
+        let metres: Float = 2 * lens.tall * (base / aim.zoom) / Float(max(1, size.height))
+        let away = simd_normalize(v3(-lens.back.x, 0, -lens.back.z))
+        // The floor is seen at a slant, so a step up the screen is a longer one over the floor.
+        let side = lens.right * (-Float(way.width) * metres)
+        let deep = away * (Float(way.height) * metres / max(0.3, sin(aim.pitch)))
+        let b = room.bounds
+        var next = aim.at + side + deep
+        next = v3(min(b.x1, max(b.x0, next.x)), 0.55, min(b.z1, max(b.z0, next.z)))
+        // The room stays under the finger.
+        view.at += next - aim.at
+        aim.at = next
+        if picked == nil { looked = (next, aim.zoom) } else { roams = true }
+        stale = true
+    }
+
+    /// Bars and panels over the view changed. The room is shown in what they leave free.
+    public func cover(top: CGFloat, bottom: CGFloat) {
+        guard abs(covered.top - top) > 0.5 || abs(covered.bottom - bottom) > 0.5 else { return }
+        covered = (top, bottom)
+        fit()
+    }
+
+    private var lift: Float { Float((covered.bottom - covered.top) / 2 / max(1, size.height)) }
+
+    public func turn(yaw: Float, pitch: Float) {
         aim.yaw = min(1.35, max(-0.15, aim.yaw - yaw))
         aim.pitch = min(1.15, max(0.3, aim.pitch + pitch))
         stale = true
     }
 
-    func zoom(by factor: Float) {
-        aim.zoom = min(3.2, max(1, aim.zoom * factor))
+    public func zoom(by factor: Float) {
+        aim.zoom = min(closest, max(1, aim.zoom * factor))
+        if screen.person != nil, picked == nil { looked = (aim.at, aim.zoom) }
         stale = true
     }
 
-    func resize(_ size: CGSize) {
+    public func resize(_ size: CGSize) {
         guard size.width > 1, size.height > 1, size != self.size else { return }
         self.size = size
         fit()
+        guard screen.person != nil, !opened else { return }
+        opened = true
+        view = aim
+        if !still { view.zoom *= 0.8 }
     }
 
     /// Steps back until the whole room is in view.
     private func fit() {
         var v = View()
-        v.at = home
+        v.at = v3(0, 0.55, (room.bounds.z0 + room.bounds.z1) / 2)
+        v.yaw = screen.yaw
+        v.pitch = screen.pitch
+        v.lift = lift
         var corners: [SIMD3<Float>] = []
         let b = room.bounds
         for x in [b.x0, b.x1] {
@@ -516,17 +634,33 @@ final class OfficeStage {
                 corners.append(v3(x, x == b.x0 || z == b.z0 ? b.h : 0, z))
             }
         }
+        let high = Float(1 - 2 * covered.top / max(1, size.height)) - 0.07
+        let low = Float(2 * covered.bottom / max(1, size.height)) - 0.95
+        let was = base
         base = 12
-        while base < 80 {
+        while base < 110 {
             let lens = Lens(v, distance: base, aspect: aspect)
             let all = corners.allSatisfy { corner in
                 let p = lens.project(corner)
-                return abs(p.x) <= 0.96 && p.y <= 0.93 && p.y >= -0.95
+                return abs(p.x) <= 0.96 && p.y <= high && p.y >= low
             }
             if all { break }
             base += 0.5
         }
-        if picked == nil { aim.at = home }
+        // A narrow view stands far back. The room must not end before its last corner.
+        camera.camera?.zFar = Double(max(90, base + 25))
+        aim.lift = lift
+        if screen.person != nil {
+            // `zoom` counts from `base`. The owner sees no jump when that changes.
+            let change = base / was
+            view.zoom *= change
+            looked?.zoom *= change
+            if picked != nil { aim.zoom *= change }
+        }
+        if picked == nil {
+            aim.at = looked?.at ?? home
+            aim.zoom = looked?.zoom ?? homeZoom
+        }
         stale = true
     }
 
@@ -544,7 +678,8 @@ final class OfficeStage {
             tall = tan(26 * Float.pi / 360)
             self.aspect = aspect
             let sideways = right * (v.shift * 2 * tall * aspect * distance)
-            eye = v.at + sideways + back * distance
+            let down = up * (v.lift * 2 * tall * distance)
+            eye = v.at + sideways - down + back * distance
         }
 
         /// Which way something lies that is seen at x and y, from -1 to 1 inside the view.
@@ -573,9 +708,12 @@ final class OfficeStage {
 
     /// Who is under a point of the view. A sculpted body bends with its bones, and SceneKit's own hit test only knows how it
     /// stood before that, so this measures how close the line passes to where everyone is.
-    func person(at point: CGPoint) -> String? {
+    public func person(at point: CGPoint) -> String? {
         let (eye, way) = ray(through: point)
         var best: (id: String, miss: Float)?
+        // A finger is wider than a pointer: 22 points to each side.
+        let metres: Float = 2 * tan(26 * Float.pi / 360) * (base / view.zoom) / Float(max(1, size.height))
+        let reach: Float = screen.person == nil ? 0.25 * Self.size : max(0.25 * Self.size, min(0.6, 22 * metres))
         for p in people {
             let feet = p.body.root.simdWorldPosition, foot = feet + v3(0, 0.3 * Self.size, 0), tall = Self.size
             // The nearest points of the line and of an upright line through the body.
@@ -583,14 +721,14 @@ final class OfficeStage {
             let up = flat < 0.0001 ? 0 : min(tall, max(0, (simd_dot(to, way) * lean - to.y) / flat))
             let middle = foot + v3(0, up, 0), far = simd_dot(middle - eye, way)
             let miss = simd_distance(eye + way * far, middle)
-            guard far > 0, miss < 0.25 * Self.size else { continue }
+            guard far > 0, miss < reach else { continue }
             if best == nil || miss < best!.miss { best = (p.id, miss) }
         }
         return best?.id
     }
 
     /// The piece of furniture under a point of the view.
-    func piece(at point: CGPoint) -> String? {
+    public func piece(at point: CGPoint) -> String? {
         let (eye, way) = ray(through: point), end = eye + way * 80
         let hits = room.node.hitTestWithSegment(from: SCNVector3(eye.x, eye.y, eye.z), to: SCNVector3(end.x, end.y, end.z),
                                                 options: [SCNHitTestOption.searchMode.rawValue: SCNHitTestSearchMode.closest.rawValue,
@@ -605,7 +743,7 @@ final class OfficeStage {
     }
 
     /// Where a point of the view is in the room: on the floor, or on the wall it points at for what hangs there.
-    func ground(at point: CGPoint, hanging: Bool) -> (place: SIMD3<Float>, wall: String?)? {
+    public func ground(at point: CGPoint, hanging: Bool) -> (place: SIMD3<Float>, wall: String?)? {
         let (eye, way) = ray(through: point), b = room.bounds
         func meets(_ axis: Int, _ value: Float) -> SIMD3<Float>? {
             let far = (value - eye[axis]) / way[axis]
@@ -635,7 +773,7 @@ final class OfficeStage {
     }
 
     /// Marks the floor or the wall a piece takes up, in red where it may not stand. nil marks nothing.
-    func mark(_ ground: [Float]?, wall: String?, refused: Bool) {
+    public func mark(_ ground: [Float]?, wall: String?, refused: Bool) {
         stale = true
         marker.isHidden = ground?.count != 4
         guard let g = ground, g.count == 4 else { return }
@@ -655,7 +793,7 @@ final class OfficeStage {
         }
     }
 
-    func hold(_ id: String, at place: SIMD3<Float>?, wall: String?) {
+    public func hold(_ id: String, at place: SIMD3<Float>?, wall: String?) {
         room.hold(id, at: place, wall: wall)
         stale = true
     }
@@ -663,7 +801,7 @@ final class OfficeStage {
     // MARK: Time
 
     /// True while someone walks or the view moves, when it should be drawn as often as possible.
-    var isBusy: Bool {
+    public var isBusy: Bool {
         let moving = abs(view.zoom - aim.zoom) + abs(view.yaw - aim.yaw) + simd_distance(view.at, aim.at) + abs(pace.zoom) + abs(pace.yaw) + simd_length(pace.at)
         return moving > 0.01 || !confetti.isEmpty || people.contains { $0.walks }
     }
@@ -681,14 +819,14 @@ final class OfficeStage {
         }
     }
 
-    func frame(_ dt: Float, date: Date = Date()) {
+    public func frame(_ dt: Float, date: Date = Date()) {
         time += dt
         SCNTransaction.begin()
         SCNTransaction.animationDuration = 0
         let speaker = people.first { $0.agent.team && [.working, .thinking, .talking].contains($0.agent.state) }
         for p in people { live(p, dt, speaker) }
         converse()
-        if let picked, let p = people.first(where: { $0.id == picked }) { aim.at = v3(p.at.x, 0.75, p.at.y) }
+        if let picked, !roams, let p = people.first(where: { $0.id == picked }) { aim.at = v3(p.at.x, 0.75, p.at.y) }
         if still {
             view = aim
             pace = View(yaw: 0, pitch: 0, zoom: 0, at: v3(0, 0, 0), shift: 0)
@@ -699,6 +837,7 @@ final class OfficeStage {
             Self.glide(&view.pitch, &pace.pitch, to: aim.pitch, hz: 1.6, damp: 1, dt: dt)
             Self.glide(&view.zoom, &pace.zoom, to: aim.zoom, hz: 1.6, damp: 1, dt: dt)
             Self.glide(&view.shift, &pace.shift, to: aim.shift, hz: 1.6, damp: 1, dt: dt)
+            Self.glide(&view.lift, &pace.lift, to: aim.lift, hz: 1.6, damp: 1, dt: dt)
             Self.glide(&view.at.x, &pace.at.x, to: aim.at.x, hz: 1.05, damp: 0.82, dt: dt)
             Self.glide(&view.at.y, &pace.at.y, to: aim.at.y, hz: 1.05, damp: 0.82, dt: dt)
             Self.glide(&view.at.z, &pace.at.z, to: aim.at.z, hz: 1.05, damp: 0.82, dt: dt)
@@ -711,7 +850,8 @@ final class OfficeStage {
     }
 
     private func pose(_ p: Person) -> OfficePose {
-        switch p.agent.state {
+        if isAway { return p.id == "heron" ? .sleep : .away }
+        return switch p.agent.state {
         case .working: .type
         case .thinking: .think
         case .talking: .talk
@@ -724,7 +864,7 @@ final class OfficeStage {
     }
 
     private func live(_ p: Person, _ dt: Float, _ speaker: Person?) {
-        let state = p.agent.state, free = state == .idle || state == .done
+        let state = p.agent.state, free = !isAway && (state == .idle || state == .done)
         let chats = side(of: p) != nil
         if free && !still && !chats && p.path.isEmpty && time > p.movesAt && p.id != picked { rest(p) }
         guard let spot = p.spot else { return }
@@ -765,7 +905,7 @@ final class OfficeStage {
         p.body.root.simdOrientation = simd_quatf(angle: p.yaw, axis: v3(0, 1, 0))
         p.body.step(pose, seated: !walking && spot.sits && pose != .cheer, time: time, dt: dt, still: still)
         p.lid.isHidden = walking || state == .error || !isAtDeskWork(state) || spot != room.desks[p.desk].spot
-        let ring: OfficeColor? = state == .waiting ? .gold : state == .error ? .red
+        let ring: OfficeColor? = isAway ? nil : state == .waiting ? .gold : state == .error ? .red
             : p.agent.outside && state != .idle ? .violet : p.id == picked ? .chosen : nil
         p.halo.isHidden = ring == nil
         p.halo.simdPosition = v3(p.at.x, 0.055, p.at.y)
@@ -810,7 +950,7 @@ final class OfficeStage {
 
     // MARK: Names
 
-    func tags() -> [Tag] {
+    public func tags() -> [Tag] {
         let lens = Lens(view, distance: base / view.zoom, aspect: aspect)
         return people.map { p in
             let at = lens.project(v3(p.at.x, 1.85, p.at.y))
@@ -818,6 +958,43 @@ final class OfficeStage {
             let seen = point.x >= 0 && point.x <= size.width && point.y >= 0 && point.y <= size.height + 40
             return Tag(id: p.id, name: p.agent.name, says: OfficeWords.tag(p.agent), bubble: bubble(of: p), state: p.agent.state,
                        outside: p.agent.outside, chosen: p.id == picked, point: seen ? point : nil, near: -at.z)
+        }
+    }
+
+    /// Where a head is on the view, and for whoever is out of sight, where at the edge the way to them begins.
+    public struct Head: Equatable {
+        public enum Side: Sendable { case left, right, above, below }
+        public var id: String
+        public var crown: CGPoint
+        public var chin: CGPoint
+        public var away: Side?
+    }
+
+    /// Who speaks to another agent right now, and the words.
+    public var speech: (id: String, says: String)? {
+        for p in people {
+            let says = bubble(of: p)
+            if !says.isEmpty { return (p.id, says) }
+        }
+        return nil
+    }
+
+    /// Everyone in the room. `edge` is how far from the free part's edge the ones out of sight are named.
+    public func heads(edge: CGSize = CGSize(width: 60, height: 24)) -> [Head] {
+        let lens = Lens(view, distance: base / view.zoom, aspect: aspect)
+        func point(_ p: Person, _ up: Float) -> CGPoint {
+            let at = lens.project(v3(p.at.x, up, p.at.y))
+            return CGPoint(x: CGFloat((at.x + 1) / 2) * size.width, y: CGFloat((1 - at.y) / 2) * size.height)
+        }
+        let free = CGRect(x: 0, y: covered.top, width: size.width, height: max(1, size.height - covered.top - covered.bottom))
+        return people.map { p in
+            let crown = point(p, 1.72), chin = point(p, 1.0)
+            let side: Head.Side? = crown.x < free.minX + 6 ? .left : crown.x > free.maxX - 6 ? .right
+                : chin.y < free.minY ? .above : crown.y > free.maxY ? .below : nil
+            guard let side else { return Head(id: p.id, crown: crown, chin: chin) }
+            let at = CGPoint(x: min(max(crown.x, free.minX + edge.width), max(free.minX + edge.width, free.maxX - edge.width)),
+                             y: min(max(crown.y, free.minY + edge.height), max(free.minY + edge.height, free.maxY - edge.height)))
+            return Head(id: p.id, crown: at, chin: at, away: side)
         }
     }
 

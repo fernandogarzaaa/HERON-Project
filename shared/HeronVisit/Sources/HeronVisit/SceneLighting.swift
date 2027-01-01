@@ -56,10 +56,9 @@ public enum SceneLighting {
             )
         case .everyone where !typing && (sheet || !closeUp):
             // Farther back and higher, so that five heads stand clear of each other and of the top bar.
-            let back: Float = visit.kind == .office ? 0 : -0.70
             return CameraPreset(
-                eye: SIMD3(0.22, 3.10, 7.60 + back),
-                aim: SIMD3(0.02, sheet ? -0.52 : 0.74, 0.50 + back),
+                eye: SIMD3(0.22, 3.10, 6.90),
+                aim: SIMD3(0.02, sheet ? -0.52 : 0.74, -0.20),
                 fov: 46
             )
         default: break

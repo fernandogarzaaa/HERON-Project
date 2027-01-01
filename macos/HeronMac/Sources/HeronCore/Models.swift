@@ -166,11 +166,6 @@ public struct AgentSenses: Sendable, Equatable, Hashable {
     }
 }
 
-/// Whether an agent is talking or being talked to, as every window shows it.
-public enum AgentVoiceState: String, Sendable, Equatable {
-    case speaking, listening, idle
-}
-
 /// Something the owner shares with a message: a picture, a recording or a document. It is held in memory until it is sent.
 public struct SharedItem: Sendable, Equatable, Identifiable {
     public enum Kind: Sendable, Equatable { case picture, recording, document }
