@@ -178,17 +178,18 @@ pub(super) async fn start_oauth(State(st): super::S, Path(provider): Path<String
 
 type Peer = Option<axum::Extension<ConnectInfo<std::net::SocketAddr>>>;
 
-/// Save the owner's own Google app. The secret goes to the vault and is never sent back.
-async fn save_google_client(State(st): super::S, peer: Peer, headers: HeaderMap, Json(body): Json<Value>) -> super::ApiResult {
+/// Save the owner's own Google or Microsoft app. It goes to the vault, and a secret is never sent back.
+async fn save_client(State(st): super::S, Path(provider): Path<String>, peer: Peer, headers: HeaderMap, Json(body): Json<Value>) -> super::ApiResult {
     super::auth::owner_at_the_computer(&st, peer.map(|p| p.0), &headers)?;
+    let provider = crate::oauth::Provider::parse(&provider)?;
     let text = |key: &str| body.get(key).and_then(Value::as_str).unwrap_or_default();
-    crate::oauth::own_client::save(&st.app.cfg(), text("client_id"), text("client_secret"))?;
+    crate::oauth::own_client::save(&st.app.cfg(), provider, text("client_id"), text("client_secret"))?;
     Ok(Json(json!({"saved": true})))
 }
 
-async fn remove_google_client(State(st): super::S, peer: Peer, headers: HeaderMap) -> super::ApiResult {
+async fn remove_client(State(st): super::S, Path(provider): Path<String>, peer: Peer, headers: HeaderMap) -> super::ApiResult {
     super::auth::owner_at_the_computer(&st, peer.map(|p| p.0), &headers)?;
-    crate::oauth::own_client::remove(&st.app.cfg())?;
+    crate::oauth::own_client::remove(&st.app.cfg(), crate::oauth::Provider::parse(&provider)?)?;
     Ok(Json(json!({"removed": true})))
 }
 
@@ -594,7 +595,7 @@ pub(super) fn routes() -> Router<Arc<super::ServerState>> {
         .route("/sources", get(get_sources))
         .route("/oauth", get(get_oauth_status))
         .route("/oauth/sign-ins/{attempt}", get(get_sign_in))
-        .route("/oauth/google/client", axum::routing::put(save_google_client).delete(remove_google_client))
+        .route("/oauth/{provider}/client", axum::routing::put(save_client).delete(remove_client))
         .route("/oauth/{provider}/start", post(start_oauth))
         .route("/oauth/{provider}/sync", post(sync_oauth))
         .route("/oauth/{provider}/accounts/{id}", delete(disconnect_account))

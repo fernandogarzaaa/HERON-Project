@@ -73,9 +73,10 @@ The owner supplies their own **public** Google and Microsoft desktop client IDs 
 using `HERON_GOOGLE_OAUTH_CLIENT_ID` and `HERON_MICROSOFT_OAUTH_CLIENT_ID`.
 Heron does not ship a client ID. These values are not secrets, and they are not committed.
 The public release has neither ID.
-For Google, the owner enters their own client ID and client secret in the Mac app under Settings ›
-Connections › Set up Google sign-in (`PUT /api/oauth/google/client`). Both are kept only in the
-credential vault; the API shows the ID and never the secret, and only Heron's own window on this
+The owner enters their own in the Mac app under Settings › Connections › Set up Google sign-in or
+Set up Microsoft sign-in (`PUT /api/oauth/{provider}/client`): a client ID and client secret for
+Google, only an application (client) ID for Microsoft. They are kept only in the credential vault;
+the API shows the ID and never the secret, and only Heron's own window on this
 computer may change them. Until one is set up, the sign-in button stays off (`client_ready` is false).
 Microsoft public clients use no secret. Google answers a Desktop-app client that leaves out
 its `client_secret` with `invalid_request`, "client_secret is missing.", for a sign-in and for a

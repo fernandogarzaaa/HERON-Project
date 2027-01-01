@@ -918,11 +918,13 @@ public final class CoreClient: CoreClientProtocol, Sendable {
         return try CoreWire.oauthStart(try await send("POST", "/oauth/\(provider.rawValue)/start", body: body))
     }
 
-    public func saveGoogleApp(clientID: String, clientSecret: String) async throws {
-        try await send("PUT", "/oauth/google/client", body: ["client_id": clientID, "client_secret": clientSecret])
+    public func saveSignInApp(_ provider: OAuthProviderID, clientID: String, clientSecret: String) async throws {
+        try await send("PUT", "/oauth/\(provider.rawValue)/client", body: ["client_id": clientID, "client_secret": clientSecret])
     }
 
-    public func removeGoogleApp() async throws { try await send("DELETE", "/oauth/google/client") }
+    public func removeSignInApp(_ provider: OAuthProviderID) async throws {
+        try await send("DELETE", "/oauth/\(provider.rawValue)/client")
+    }
 
     public func signInStatus(attempt: String) async throws -> SignInStatus {
         try CoreWire.signInStatus(try await send("GET", "/oauth/sign-ins/\(segment(attempt))"))

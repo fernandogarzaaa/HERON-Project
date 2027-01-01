@@ -382,7 +382,7 @@ final class CoreClientTests: XCTestCase {
 
     func testTheGoogleAppIsSavedAndASignInThatCannotFinishIsOff() async throws {
         var client = makeClient { _ in .init(200, json: #"{"saved":true}"#) }
-        try await client.saveGoogleApp(clientID: "1-h.apps.googleusercontent.com", clientSecret: "made-up")
+        try await client.saveSignInApp(.google, clientID: "1-h.apps.googleusercontent.com", clientSecret: "made-up")
         let seen = try XCTUnwrap(StubProtocol.seen.first)
         XCTAssertEqual([seen.method, seen.path], ["PUT", "/api/oauth/google/client"])
         let body = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(try XCTUnwrap(seen.body).utf8)) as? [String: String])

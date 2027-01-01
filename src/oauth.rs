@@ -1,6 +1,6 @@
 //! Optional Google and Microsoft 365 OAuth 2.0 connections, up to five accounts per provider.
 //! Public desktop clients use authorization-code + PKCE. Google also wants its desktop app's client
-//! secret, which comes from the build or from the owner's own Google app (`own_client.rs`).
+//! secret. The client comes from the build or is the owner's own app (`own_client.rs`).
 //! All API permissions are read-only. Each account is one vault-only record (`oauth_<p>_<id>`),
 //! listed in the provider's registry (`oauth_<p>_accounts`). Tokens are never in config.toml,
 //! API responses, audit logs, or the model prompt.
@@ -531,7 +531,7 @@ impl std::fmt::Display for TokenError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self.error.as_deref() {
             Some(SECRET_MISSING) => write!(f, "Google needs the client secret of the Google app Heron signs in with, and Heron doesn't have it. Add the client ID and secret in Settings › Connections › Set up Google sign-in. (HTTP {})", self.status),
-            Some(CLIENT_REFUSED) => write!(f, "The provider didn't accept the client ID or client secret of the app Heron signs in with. For Google, check both in Settings › Connections. (HTTP {})", self.status),
+            Some(CLIENT_REFUSED) => write!(f, "The provider didn't accept the client ID or client secret of the app Heron signs in with. Check it in Settings › Connections. (HTTP {})", self.status),
             Some(code) => write!(f, "The provider rejected the sign-in (HTTP {}). Reason given: {code}.", self.status),
             None => write!(f, "The provider rejected the sign-in (HTTP {}). Check the app registration, redirect URI and account permissions.", self.status),
         }

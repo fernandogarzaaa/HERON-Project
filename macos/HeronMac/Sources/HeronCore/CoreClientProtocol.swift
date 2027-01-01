@@ -244,9 +244,10 @@ public protocol CoreClientProtocol: Sendable {
     /// `accountID` is the account to sign in again (Sign in again); nil adds an account. The core finishes the sign-in
     /// itself when the browser reaches its loopback callback; the app polls `signInStatus(attempt:)` for the result.
     func startOAuth(provider: OAuthProviderID, accountID: String?) async throws -> SignInStart
-    /// `PUT /api/oauth/google/client`: the owner's own Google app. The core keeps the secret in the Keychain and never sends it back.
-    func saveGoogleApp(clientID: String, clientSecret: String) async throws
-    func removeGoogleApp() async throws                                     // DELETE /api/oauth/google/client
+    /// `PUT /api/oauth/{provider}/client`: the owner's own Google or Microsoft app. The core keeps it in the Keychain and never
+    /// sends the secret back. Microsoft's has no secret.
+    func saveSignInApp(_ provider: OAuthProviderID, clientID: String, clientSecret: String) async throws
+    func removeSignInApp(_ provider: OAuthProviderID) async throws          // DELETE /api/oauth/{provider}/client
     /// `GET /api/oauth/sign-ins/{attempt}`: waiting, added, renewed, failed or expired, and the first read's state.
     func signInStatus(attempt: String) async throws -> SignInStatus
     /// `DELETE /api/oauth/{provider}/accounts/{id}`: signs one account out and forgets what came from it.
