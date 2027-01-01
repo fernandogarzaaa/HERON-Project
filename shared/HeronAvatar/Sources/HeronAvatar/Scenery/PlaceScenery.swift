@@ -207,6 +207,18 @@ public enum PlaceScenery {
         return image([0, 0, 0, 255], 1)!
     }
 
+    /// Makes a see-through sheet fade as a whole. SceneKit keeps the sky's mirror image at full strength on a
+    /// see-through surface, as on glass, so seen from low over the water a sheet showed as a pale patch with the hard
+    /// edges of its triangles. No part of the sheet may be brighter than it is solid.
+    static func fadeWhole(_ material: SCNMaterial) {
+        var all = material.shaderModifiers ?? [:]
+        all[.fragment] = """
+        #pragma body
+        _output.color.rgb = min(_output.color.rgb, float3(_output.color.a));
+        """
+        material.shaderModifiers = all
+    }
+
     static func finish(_ color: SIMD3<Float>, rough: Float, metal: Float = 0) -> SCNMaterial {
         let material = SCNMaterial()
         material.lightingModel = .physicallyBased
