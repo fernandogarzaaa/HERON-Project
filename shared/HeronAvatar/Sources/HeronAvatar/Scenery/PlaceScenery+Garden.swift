@@ -1,10 +1,9 @@
-#if os(iOS)
-import HeronAvatar
-import HeronPlaces
+import CoreGraphics
+import Foundation
 import SceneKit
-import UIKit
+import simd
 
-extension LakeScenery {
+extension PlaceScenery {
     // MARK: Blossom garden
 
     /// A still pond with mossy banks, cherry trees in bloom, a red bridge over an inlet, a stone lantern, and hills far off.
@@ -53,7 +52,7 @@ extension LakeScenery {
         var pane = wood
         if lit {
             pane = finish(SIMD3<Float>(0.3, 0.2, 0.1), rough: 0.6)
-            pane.emission.contents = UIColor(red: 1, green: 0.72, blue: 0.38, alpha: 1)
+            pane.emission.contents = platformSRGB(1, 0.72, 0.38)
         }
         root.addChildNode(box(0.34, 0.3, 0.34, pane, at: foot + SIMD3<Float>(0, 1.08, 0)))
 
@@ -79,8 +78,8 @@ extension LakeScenery {
         var indices: [UInt32] = []
 
         mutating func corner(_ at: SIMD3<Float>, _ out: SIMD3<Float>, _ spot: SIMD2<Float>) {
-            points.append(SCNVector3(at.x, at.y, at.z))
-            normals.append(SCNVector3(out.x, out.y, out.z))
+            points.append(SCNVector3(at))
+            normals.append(SCNVector3(out))
             spots.append(CGPoint(x: CGFloat(spot.x), y: CGFloat(spot.y)))
         }
 
@@ -276,7 +275,7 @@ extension LakeScenery {
 
     /// Height of the land at a spot, or of the pond's surface where there is none.
     private static func gardenGround(_ x: Float, _ z: Float) -> Float {
-        var high = LakeWorld.water
+        var high = PlaceScenery.waterLevel
         let back = gardenShore(x) - z
         if back > 0 { high = max(high, gardenRise(back) + gardenBumps(x, z, back)) }
         let out = abs(x) - gardenSide(z)
@@ -518,13 +517,13 @@ extension LakeScenery {
         for _ in 0..<300 {
             let x = dice.next(-11, 11), out = dice.next(0, 1)
             let z = gardenShore(x) + 0.25 + out * out * 4
-            petal(SIMD3<Float>(x, LakeWorld.water + 0.008, z), &dice)
+            petal(SIMD3<Float>(x, PlaceScenery.waterLevel + 0.008, z), &dice)
         }
         for i in 0..<120 {
             let side: Float = i % 2 == 0 ? -1 : 1
             let z = dice.next(-20, 2), out = dice.next(0, 1)
             let x = side * (gardenSide(z) - 0.3 - out * out * 2.5)
-            petal(SIMD3<Float>(x, LakeWorld.water + 0.008, z), &dice)
+            petal(SIMD3<Float>(x, PlaceScenery.waterLevel + 0.008, z), &dice)
         }
     }
 
@@ -623,4 +622,3 @@ extension LakeScenery {
         }, rough: { _, _, _ in 0.8 })
     }
 }
-#endif

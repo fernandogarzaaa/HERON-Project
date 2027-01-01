@@ -1,10 +1,9 @@
-#if os(iOS)
-import HeronAvatar
-import HeronPlaces
+import CoreGraphics
+import Foundation
 import SceneKit
-import UIKit
+import simd
 
-extension LakeScenery {
+extension PlaceScenery {
     // MARK: Beach
 
     /// A sheltered lagoon seen from the shallows: two arms of sand with coconut palms, rocky islets, and green islands far out to sea.
@@ -31,9 +30,9 @@ extension LakeScenery {
         // Islets: x, z, size. All stand far behind the swimmers.
         let islets: [SIMD3<Float>] = [SIMD3<Float>(-6.2, -43, 2.3), SIMD3<Float>(7.4, -61, 3.1), SIMD3<Float>(-11, -68, 1.7)]
         for (i, one) in islets.enumerated() {
-            beachIslet(SIMD3<Float>(one.x, LakeWorld.water, one.y), size: one.z, palm: i < 2, &dice, rock: &rock, leaf: &leaf, wood: &wood)
+            beachIslet(SIMD3<Float>(one.x, PlaceScenery.waterLevel, one.y), size: one.z, palm: i < 2, &dice, rock: &rock, leaf: &leaf, wood: &wood)
         }
-        beachBar(SIMD3<Float>(2.6, LakeWorld.water, -52), long: 6.5, deep: 2.2, sand: &sand, surf: &surf)
+        beachBar(SIMD3<Float>(2.6, PlaceScenery.waterLevel, -52), long: 6.5, deep: 2.2, sand: &sand, surf: &surf)
 
         // The far islands. Both stay inside what the camera draws.
         beachIsle(x: -30, z: -255, wide: 120, deep: 46, high: 20, peak: 0.56, seed: 61, jungle: &jungle)
@@ -122,11 +121,11 @@ extension LakeScenery {
                 normals[a] = both
                 normals[b] = both
             }
-            let vertices: [SCNVector3] = points.map { SCNVector3($0.x, $0.y, $0.z) }
+            let vertices: [SCNVector3] = points.map { SCNVector3($0) }
             let outward: [SCNVector3] = normals.map { n -> SCNVector3 in
                 let length = simd_length(n)
                 let unit = length > 0 ? n / length : SIMD3<Float>(0, 1, 0)
-                return SCNVector3(unit.x, unit.y, unit.z)
+                return SCNVector3(unit)
             }
             let shape = SCNGeometry(sources: [SCNGeometrySource(vertices: vertices), SCNGeometrySource(normals: outward), SCNGeometrySource(textureCoordinates: uvs)],
                                     elements: [SCNGeometryElement(indices: indices, primitiveType: .triangles)])
@@ -156,7 +155,7 @@ extension LakeScenery {
         }
         let roll: Float = inland > 3 ? 0.09 * sin(z * 0.53 + inland * 0.8) : 0
         let sink: Float = max(0, -z - 62) * 0.2
-        return LakeWorld.water + high + roll - sink
+        return PlaceScenery.waterLevel + high + roll - sink
     }
 
     /// A point of one arm.
@@ -182,7 +181,7 @@ extension LakeScenery {
             let inland: Float = -0.14 + (reach + 0.14) * u
             var at = beachSpot(side, inland, z, lift: 0.012)
             // Foam floats: it never goes under the water, except where the arm itself does.
-            if z > -62 { at.y = max(at.y, LakeWorld.water + 0.008) }
+            if z > -62 { at.y = max(at.y, PlaceScenery.waterLevel + 0.008) }
             return at
         }
     }
@@ -312,7 +311,7 @@ extension LakeScenery {
             let size: Float = dice.next(0.22, 0.7)
             // Never so far in that it comes near a character.
             let x: Float = max(7.4 + size, beachShore(side, z) - dice.next(-0.4, 1.4))
-            let at = SIMD3<Float>(side * x, LakeWorld.water + size * 0.1, z)
+            let at = SIMD3<Float>(side * x, PlaceScenery.waterLevel + size * 0.1, z)
             beachLump(at, SIMD3<Float>(size * 1.2, size * 0.7, size), seed: Float(i) * 2.3, cols: 10, rows: 6, into: &rock)
         }
         for i in 0..<4 {
@@ -432,4 +431,3 @@ extension LakeScenery {
         }, rough: { _, _, h in 0.94 - 0.14 * h })
     }
 }
-#endif

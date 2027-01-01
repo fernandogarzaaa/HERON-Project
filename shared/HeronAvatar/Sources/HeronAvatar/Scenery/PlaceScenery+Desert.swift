@@ -1,10 +1,9 @@
-#if os(iOS)
-import HeronAvatar
-import HeronPlaces
+import CoreGraphics
+import Foundation
 import SceneKit
-import UIKit
+import simd
 
-extension LakeScenery {
+extension PlaceScenery {
     /// An oasis in the dunes: rippled sand underfoot, a pool with reeds and date palms behind, sandstone, and long dunes far off.
     static func desert(_ p: Palette) -> Built {
         var dice = Dice(23)
@@ -211,11 +210,11 @@ extension LakeScenery {
                 normals[a] = both
                 normals[b] = both
             }
-            let vertices: [SCNVector3] = points.map { SCNVector3($0.x, $0.y, $0.z) }
+            let vertices: [SCNVector3] = points.map { SCNVector3($0) }
             let upright: [SCNVector3] = normals.map { n -> SCNVector3 in
                 let length = simd_length(n)
                 let unit = length > 0 ? n / length : SIMD3<Float>(0, 1, 0)
-                return SCNVector3(unit.x, unit.y, unit.z)
+                return SCNVector3(unit)
             }
             let shape = SCNGeometry(sources: [SCNGeometrySource(vertices: vertices), SCNGeometrySource(normals: upright), SCNGeometrySource(textureCoordinates: uvs)],
                                     elements: [SCNGeometryElement(indices: indices, primitiveType: .triangles)])
@@ -359,7 +358,7 @@ extension LakeScenery {
             }
         }
         material.multiply.contents = image(bytes, wide)
-        material.multiply.contentsTransform = SCNMatrix4MakeScale(17, 11, 1)
+        material.multiply.contentsTransform = PlaceScenery.scale(17, 11)
         (material.multiply.wrapS, material.multiply.wrapT) = (.repeat, .repeat)
         material.multiply.mipFilter = .linear
         return material
@@ -400,4 +399,3 @@ extension LakeScenery {
         }, color: { _, _, h in SIMD3<Float>(0.28, 0.2, 0.13) + SIMD3<Float>(0.24, 0.19, 0.12) * h }, rough: { _, _, _ in 0.92 })
     }
 }
-#endif

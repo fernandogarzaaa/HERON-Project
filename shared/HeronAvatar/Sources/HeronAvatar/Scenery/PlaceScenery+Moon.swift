@@ -1,10 +1,9 @@
-#if os(iOS)
-import HeronAvatar
-import HeronPlaces
+import CoreGraphics
+import Foundation
 import SceneKit
-import UIKit
+import simd
 
-extension LakeScenery {
+extension PlaceScenery {
     /// Grey dust with craters and boulders, old rounded hills, a black sky and the Earth. The same at every hour.
     static func moon(_ p: Palette) -> Built {
         let root = SCNNode()
@@ -122,8 +121,8 @@ extension LakeScenery {
                 let left = points[r * columns + max(0, c - 1)], right = points[r * columns + min(columns - 1, c + 1)]
                 let front = points[max(0, r - 1) * columns + c], back = points[min(rows - 1, r + 1) * columns + c]
                 let n = simd_normalize(simd_cross(right - left, back - front))
-                places.append(SCNVector3(here.x, here.y, here.z))
-                normals.append(SCNVector3(n.x, n.y, n.z))
+                places.append(SCNVector3(here))
+                normals.append(SCNVector3(n))
                 marks.append(CGPoint(x: CGFloat(here.x / tile), y: CGFloat(here.z / tile)))
             }
         }
@@ -200,7 +199,7 @@ extension LakeScenery {
         }
         material.multiply.contents = image(patches, wide)
         // One patch picture covers 44 m; the ground's own marks count in tiles of 4 m.
-        material.multiply.contentsTransform = SCNMatrix4MakeScale(1.0 / 11.0, 1.0 / 11.0, 1)
+        material.multiply.contentsTransform = PlaceScenery.scale(1.0 / 11.0, 1.0 / 11.0)
         (material.multiply.wrapS, material.multiply.wrapT) = (.repeat, .repeat)
         material.multiply.mipFilter = .linear
         return material
@@ -224,8 +223,8 @@ extension LakeScenery {
             let n = simd_normalize(simd_cross(b - a, c - a))
             for point in [a, b, c] {
                 corners.append(UInt32(places.count))
-                places.append(SCNVector3(point.x, point.y, point.z))
-                normals.append(SCNVector3(n.x, n.y, n.z))
+                places.append(SCNVector3(point))
+                normals.append(SCNVector3(n))
             }
         }
         let shape = SCNGeometry(sources: [SCNGeometrySource(vertices: places), SCNGeometrySource(normals: normals)],
@@ -290,7 +289,7 @@ extension LakeScenery {
         // Only the inside of a slightly larger ball is drawn, so it shows just around the edge.
         let glow = SCNMaterial()
         glow.lightingModel = .constant
-        glow.diffuse.contents = UIColor(red: 0.42, green: 0.64, blue: 1, alpha: 1)
+        glow.diffuse.contents = platformSRGB(0.42, 0.64, 1)
         glow.transparency = 0.28
         glow.cullMode = .front
         glow.writesToDepthBuffer = false
@@ -308,13 +307,11 @@ extension LakeScenery {
     }
 
     /// Black sky all around with stars and the faint band of the Milky Way. The horizon is the middle row.
-    private static func moonSky(zenith: SIMD3<Float>, horizon: SIMD3<Float>) -> UIImage {
+    private static func moonSky(zenith: SIMD3<Float>, horizon: SIMD3<Float>) -> CGImage {
         let size = CGSize(width: 1024, height: 512)
-        let format = UIGraphicsImageRendererFormat()
-        (format.scale, format.opaque) = (1, true)
-        return UIGraphicsImageRenderer(size: size, format: format).image { context in
-            let c = context.cgContext, space = CGColorSpaceCreateDeviceRGB()
-            func ui(_ v: SIMD3<Float>, _ alpha: CGFloat = 1) -> CGColor { UIColor(red: CGFloat(v.x), green: CGFloat(v.y), blue: CGFloat(v.z), alpha: alpha).cgColor }
+        return picture(size) { c in
+            let space = CGColorSpaceCreateDeviceRGB()
+            func ui(_ v: SIMD3<Float>, _ alpha: CGFloat = 1) -> CGColor { CGColor(srgbRed: CGFloat(v.x), green: CGFloat(v.y), blue: CGFloat(v.z), alpha: alpha) }
             let lift = horizon + SIMD3<Float>(0.012, 0.018, 0.032)
             let below = SIMD3<Float>(0.07, 0.07, 0.072)
             if let fall = CGGradient(colorsSpace: space, colors: [ui(zenith), ui(zenith), ui(lift), ui(below), ui(below)] as CFArray, locations: [0, 0.34, 0.5, 0.53, 1]) {
@@ -346,4 +343,3 @@ extension LakeScenery {
         }
     }
 }
-#endif

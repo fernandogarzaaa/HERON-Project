@@ -89,7 +89,7 @@ final class LakeWorld {
     /// The pool of a place without a lake, and its edge. Kept, and always hidden: scenes no longer stand on it.
     private let pool = SCNNode(), edge = SCNNode()
     private let waterPlane = SCNNode(), shadePlane = SCNNode(), dryPlane = SCNNode()
-    /// The place in real 3D, where `LakeScenery` has one, and which place and hour it was built for.
+    /// The place in real 3D, where `PlaceScenery` has one, and which place and hour it was built for.
     private var scenery: SCNNode?
     private var sceneryOf = ""
     /// A soft dark patch under everyone's feet, which ties them to the floor. Only shown on a 3D place.
@@ -303,7 +303,7 @@ final class LakeWorld {
         scenery?.removeFromParentNode()
         scenery = nil
         let lens = camera.camera
-        if !wanted.isEmpty, let built = LakeScenery.build(place.scene, hour: sky.rawValue) {
+        if !wanted.isEmpty, let built = LakeScenery.build(place, hour: sky.rawValue) {
             scenery = built.node
             scene.rootNode.addChildNode(built.node)
             scene.background.contents = built.sky

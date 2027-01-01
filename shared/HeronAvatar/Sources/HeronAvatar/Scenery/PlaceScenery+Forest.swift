@@ -1,10 +1,9 @@
-#if os(iOS)
-import HeronAvatar
-import HeronPlaces
+import CoreGraphics
+import Foundation
 import SceneKit
-import UIKit
+import simd
 
-extension LakeScenery {
+extension PlaceScenery {
     // MARK: Forest pond
 
     /// A still pond in a clearing of an old forest: mossy banks with ferns and mushrooms, tall trunks that close into a wall, and a roof of leaves.
@@ -42,7 +41,7 @@ extension LakeScenery {
         if !glow.points.isEmpty {
             let spark = SCNMaterial()
             spark.lightingModel = .constant
-            spark.diffuse.contents = UIColor(red: 0.6, green: 0.88, blue: 0.64, alpha: 1)
+            spark.diffuse.contents = platformSRGB(0.6, 0.88, 0.64)
             root.addChildNode(glow.node(spark))
         }
 
@@ -170,11 +169,11 @@ extension LakeScenery {
                 normals[a] = both
                 normals[b] = both
             }
-            let vertices: [SCNVector3] = points.map { SCNVector3($0.x, $0.y, $0.z) }
+            let vertices: [SCNVector3] = points.map { SCNVector3($0) }
             let upright: [SCNVector3] = normals.map { n -> SCNVector3 in
                 let length = simd_length(n)
                 let unit: SIMD3<Float> = length > 0 ? n / length : SIMD3<Float>(0, 1, 0)
-                return SCNVector3(unit.x, unit.y, unit.z)
+                return SCNVector3(unit)
             }
             let sources = [SCNGeometrySource(vertices: vertices), SCNGeometrySource(normals: upright), SCNGeometrySource(textureCoordinates: uvs)]
             let shape = SCNGeometry(sources: sources, elements: [SCNGeometryElement(indices: indices, primitiveType: .triangles)])
@@ -207,7 +206,7 @@ extension LakeScenery {
     /// The height of the ground. Below the water inside the pond, then a short steep lip and a gentle rise.
     private static func forestHeight(_ x: Float, _ z: Float) -> Float {
         let inland = max(forestFarShore(x) - z, abs(x) - forestSideShore(z))
-        let level = LakeWorld.water - 0.06
+        let level = PlaceScenery.waterLevel - 0.06
         if inland < 0 { return level + max(inland, -3) * 0.15 }
         let lip: Float = min(inland, 1.5) * 0.24
         let rise: Float = max(0, inland - 1.5) * 0.035
@@ -435,7 +434,7 @@ extension LakeScenery {
 
     /// Fallen trunks with moss on them. Two reach into the water at the sides.
     private static func forestLogs(bark: inout ForestMesh, land: inout ForestMesh) {
-        let level = LakeWorld.water
+        let level = PlaceScenery.waterLevel
         let logs: [(SIMD3<Float>, SIMD3<Float>, Float)] = [
             (forestFoot(14, -17) + SIMD3<Float>(0, 0.3, 0), SIMD3<Float>(7.8, level + 0.06, -13.4), 0.34),
             (forestFoot(-15, -11) + SIMD3<Float>(0, 0.25, 0), SIMD3<Float>(-9.2, level - 0.02, -15.5), 0.26),
@@ -535,7 +534,7 @@ extension LakeScenery {
 
     /// Lily pads and reeds, at the sides and along the far bank. All are low, and none is where a character stands.
     private static func forestShallows(_ dice: inout Dice, greens: inout ForestMesh) {
-        let level = LakeWorld.water + 0.008
+        let level = PlaceScenery.waterLevel + 0.008
         for i in 0..<48 {
             var x = dice.next(-9, 9)
             var z = forestFarShore(x) + dice.next(0.4, 3)
@@ -562,7 +561,7 @@ extension LakeScenery {
                 x = (i % 2 == 0 ? -1 : 1) * (forestSideShore(z) - dice.next(0, 0.9))
             }
             for _ in 0..<6 {
-                let base = SIMD3<Float>(x + dice.next(-0.2, 0.2), LakeWorld.water - 0.03, z + dice.next(-0.2, 0.2))
+                let base = SIMD3<Float>(x + dice.next(-0.2, 0.2), PlaceScenery.waterLevel - 0.03, z + dice.next(-0.2, 0.2))
                 let tip = base + SIMD3<Float>(dice.next(-0.12, 0.12), dice.next(0.22, 0.45), dice.next(-0.1, 0.1))
                 greens.triangle(base - SIMD3<Float>(0.016, 0, 0), base + SIMD3<Float>(0.016, 0, 0), tip)
             }
@@ -627,4 +626,3 @@ extension LakeScenery {
         }, rough: { _, _, _ in 0.85 })
     }
 }
-#endif

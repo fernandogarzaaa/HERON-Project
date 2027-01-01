@@ -1,3 +1,4 @@
+import HeronAvatar
 import HeronPlaces
 #if os(iOS)
 import SceneKit
@@ -17,14 +18,20 @@ final class LakeSceneryTests: XCTestCase {
         return count
     }
 
+    private func place(_ scene: String) -> HeronPlace {
+        var place = HeronPlace()
+        place.scene = scene
+        return place
+    }
+
     @MainActor
     func testEveryPlaceStandsInThreeDimensionsAtEveryHour() throws {
         for scene in PlaceBook.sceneOrder {
-            XCTAssertTrue(LakeScenery.has(scene), "\(scene) has no 3D surroundings")
+            XCTAssertTrue(PlaceScenery.has(scene), "\(scene) has no 3D surroundings")
             for hour in Self.hours {
-                let built = try XCTUnwrap(LakeScenery.build(scene, hour: hour), "\(scene) at \(hour)")
+                let built = try XCTUnwrap(LakeScenery.build(place(scene), hour: hour), "\(scene) at \(hour)")
                 XCTAssertFalse(built.node.childNodes.isEmpty, "\(scene) at \(hour) is empty")
-                XCTAssertGreaterThan(built.sky.size.width, 0, "\(scene) at \(hour) has no sky")
+                XCTAssertGreaterThan(built.sky.width, 0, "\(scene) at \(hour) has no sky")
                 XCTAssertGreaterThan(built.airTo, built.airFrom, "\(scene) at \(hour): the air must thicken with distance")
             }
         }
@@ -34,7 +41,7 @@ final class LakeSceneryTests: XCTestCase {
     @MainActor
     func testAPlaceStaysLightEnoughForAnOlderPhone() throws {
         for scene in PlaceBook.sceneOrder {
-            let built = try XCTUnwrap(LakeScenery.build(scene, hour: "day"))
+            let built = try XCTUnwrap(LakeScenery.build(place(scene), hour: "day"))
             let count = triangles(in: built.node)
             XCTAssertGreaterThan(count, 500, "\(scene) is hardly there")
             XCTAssertLessThan(count, 75_000, "\(scene) has \(count) triangles")
@@ -45,7 +52,7 @@ final class LakeSceneryTests: XCTestCase {
     @MainActor
     func testSceneryCastsNoShadowAndIsNotACharacter() throws {
         for scene in PlaceBook.sceneOrder {
-            let built = try XCTUnwrap(LakeScenery.build(scene, hour: "night"))
+            let built = try XCTUnwrap(LakeScenery.build(place(scene), hour: "night"))
             built.node.enumerateHierarchy { node, _ in
                 XCTAssertFalse(node.castsShadow, "\(scene): \(node.name ?? "a node") casts a shadow")
                 XCTAssertEqual(node.categoryBitMask, 1, "\(scene): \(node.name ?? "a node")")
@@ -69,8 +76,14 @@ final class LakeSceneryTests: XCTestCase {
 
     @MainActor
     func testAnUnknownPlaceKeepsItsPaintedBackdrop() {
-        XCTAssertFalse(LakeScenery.has("nowhere"))
-        XCTAssertNil(LakeScenery.build("nowhere", hour: "day"))
+        XCTAssertFalse(PlaceScenery.has("nowhere"))
+        XCTAssertNil(LakeScenery.build(place("nowhere"), hour: "day"))
+    }
+
+    /// The characters stand in the shared scenery's water at the height the phone puts them.
+    @MainActor
+    func testTheSceneryWaterIsWhereTheCharactersStand() {
+        XCTAssertEqual(LakeWorld.water, PlaceScenery.waterLevel)
     }
     #endif
 }

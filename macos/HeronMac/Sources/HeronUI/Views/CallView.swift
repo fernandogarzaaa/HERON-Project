@@ -2,6 +2,8 @@ import AppKit
 import SwiftUI
 import HeronAvatar
 import HeronCore
+import HeronLake
+import HeronPlaces
 
 extension AppModel {
     var callAvatarStyle: AvatarStyle {
@@ -73,12 +75,19 @@ private struct CallFigure: View {
     let voice: any AvatarVoice
     @Environment(\.heronSnapshotMode) private var snapshotMode
 
+    /// The lake in 3D at this hour, behind the character and around it.
+    private static func lake() -> AvatarScenery? {
+        let hour = LakeSky.at(hour: Calendar.current.component(.hour, from: .now)).rawValue
+        guard let scene = PlaceBook.shared.scenes[HeronPlace.lake], let colors = scene.colors[hour] ?? scene.colors["day"] else { return nil }
+        return AvatarScenery(scene: HeronPlace.lake, hour: hour, colors: colors)
+    }
+
     var body: some View {
         // A picture of the page can't hold the live 3D view.
         if snapshotMode, let still = AvatarPicture.image(look: look, mood: mood, framing: framing, pixels: 1024) {
             Image(decorative: still, scale: 2).resizable().scaledToFit()
         } else {
-            AvatarFigure(look: look, mood: mood, framing: framing, voice: voice)
+            AvatarFigure(look: look, mood: mood, framing: framing, voice: voice, scenery: Self.lake())
         }
     }
 }

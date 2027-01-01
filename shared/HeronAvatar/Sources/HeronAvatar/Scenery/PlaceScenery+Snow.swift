@@ -1,10 +1,9 @@
-#if os(iOS)
-import HeronAvatar
-import HeronPlaces
+import CoreGraphics
+import Foundation
 import SceneKit
-import UIKit
+import simd
 
-extension LakeScenery {
+extension PlaceScenery {
     // MARK: Snowy mountains
 
     /// A frozen lake under packed snow with a fishing hole, a shore of snowy firs, and three mountain ranges fading into the air.
@@ -67,8 +66,8 @@ extension LakeScenery {
         var spots: [CGPoint] = []
 
         mutating func corner(_ at: SIMD3<Float>, _ out: SIMD3<Float>) {
-            points.append(SCNVector3(at.x, at.y, at.z))
-            normals.append(SCNVector3(out.x, out.y, out.z))
+            points.append(SCNVector3(at))
+            normals.append(SCNVector3(out))
         }
 
         /// A flat face, for stone and wood.
@@ -313,7 +312,7 @@ extension LakeScenery {
 
         let pane = finish(SIMD3<Float>(0.05, 0.07, 0.1), rough: 0.15)
         if lit {
-            pane.emission.contents = UIColor(red: 1, green: 0.72, blue: 0.38, alpha: 1)
+            pane.emission.contents = platformSRGB(1, 0.72, 0.38)
         }
         root.addChildNode(box(0.5, 0.46, 0.04, pane, at: at + SIMD3<Float>(0.5, 0.85, 1.01)))
     }
@@ -417,4 +416,3 @@ extension LakeScenery {
         return mesh.node(material)
     }
 }
-#endif

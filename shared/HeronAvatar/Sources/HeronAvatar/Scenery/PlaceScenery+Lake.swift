@@ -1,10 +1,9 @@
-#if os(iOS)
-import HeronAvatar
-import HeronPlaces
+import CoreGraphics
+import Foundation
 import SceneKit
-import UIKit
+import simd
 
-extension LakeScenery {
+extension PlaceScenery {
     // MARK: Lake
 
     /// Calm water with reeds and lilies at the sides, a wooded shore across it, and three ranges of green hills fading into the air.
@@ -56,8 +55,8 @@ extension LakeScenery {
         var order: [UInt32] = []
 
         mutating func point(_ at: SIMD3<Float>, _ out: SIMD3<Float>, _ spot: CGPoint = .zero) -> UInt32 {
-            points.append(SCNVector3(at.x, at.y, at.z))
-            normals.append(SCNVector3(out.x, out.y, out.z))
+            points.append(SCNVector3(at))
+            normals.append(SCNVector3(out))
             spots.append(spot)
             return UInt32(points.count - 1)
         }
@@ -281,7 +280,7 @@ extension LakeScenery {
     private static func lakeRise(_ x: Float, _ back: Float) -> Float {
         let climb = min(1, max(0, back / 5))
         let swell: Float = 0.35 * sin(x * 0.17 + back * 0.11) * min(1, back / 10)
-        return LakeWorld.water - 0.12 + climb * 0.75 + back * 0.028 + swell
+        return PlaceScenery.waterLevel - 0.12 + climb * 0.75 + back * 0.028 + swell
     }
 
     /// The grassy bank across the water, with trees in loose groups, bushes, meadow flowers and a belt of reeds at its foot.
@@ -363,7 +362,7 @@ extension LakeScenery {
         for i in 0..<70 {
             if dice.next(0, 1) < 0.25 { continue }
             let x = -35 + Float(i) + dice.next(-0.4, 0.4)
-            let root = SIMD3<Float>(x, LakeWorld.water - 0.05, lakeEdge(x) + dice.next(0, 0.5))
+            let root = SIMD3<Float>(x, PlaceScenery.waterLevel - 0.05, lakeEdge(x) + dice.next(0, 0.5))
             lakeTuft(at: root, blades: 11, tall: dice.next(0.65, 1.2), wide: 0.085, spread: 0.5, &dice, into: &reed)
             if i % 5 == 0 {
                 for _ in 0..<2 {
@@ -503,7 +502,7 @@ extension LakeScenery {
 
     /// Reeds, cattails, mossy rocks and old posts to both sides. What could hide a character stays under half a metre.
     private static func lakeNear(_ dice: inout Dice, ball: LakeBall, leaves: inout [LakeMesh], wood: inout LakeMesh, rock: inout LakeMesh, reed: inout LakeMesh) {
-        let level = LakeWorld.water - 0.04
+        let level = PlaceScenery.waterLevel - 0.04
         // Low tufts close by: x, z.
         let low: [SIMD2<Float>] = [SIMD2(-2.9, -4.5), SIMD2(-3.5, -8), SIMD2(3.2, -6), SIMD2(4, -10.5), SIMD2(-4.6, -12.5), SIMD2(3.1, -0.8), SIMD2(-3.3, 0.6), SIMD2(5.2, -3.5)]
         for spot in low {
@@ -530,7 +529,7 @@ extension LakeScenery {
             SIMD3<Float>(-2.8, -2.2, 0.2), SIMD3<Float>(7.2, -20, 0.9), SIMD3<Float>(-8.8, -23, 1.1)]
         for stone in stones {
             let size = stone.z
-            let at = SIMD3<Float>(stone.x, LakeWorld.water + size * 0.08, stone.y)
+            let at = SIMD3<Float>(stone.x, PlaceScenery.waterLevel + size * 0.08, stone.y)
             let round = SIMD3<Float>(size, size * 0.55, size * 0.8)
             lakeBlob(ball, at: at, size: round, crown: at, reach: round, uneven: 0.09, lift: 0, &dice, into: &rock)
             let moss = at + SIMD3<Float>(-size * 0.1, size * 0.36, 0)
@@ -555,7 +554,7 @@ extension LakeScenery {
             for n in 0..<6 {
                 let x = group.x + dice.next(-0.8, 0.8), z = group.y + dice.next(-0.9, 0.9)
                 // Each lies a hair higher than the last, so two that overlap don't flicker.
-                let y = LakeWorld.water + 0.008 + Float(n) * 0.001
+                let y = PlaceScenery.waterLevel + 0.008 + Float(n) * 0.001
                 let middle = SIMD3<Float>(x, y, z)
                 let radius = dice.next(0.13, 0.27), turn = dice.next(0, 6.28)
                 let centre = pad.point(middle, up)
@@ -744,4 +743,3 @@ extension LakeScenery {
         return material
     }
 }
-#endif

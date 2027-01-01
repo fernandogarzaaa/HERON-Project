@@ -1,10 +1,9 @@
-#if os(iOS)
-import HeronAvatar
-import HeronPlaces
+import CoreGraphics
+import Foundation
 import SceneKit
-import UIKit
+import simd
 
-extension LakeScenery {
+extension PlaceScenery {
     // MARK: City rooftop
 
     /// A high roof terrace behind a glass balustrade. The town lies below and far off, so there is sky and air above it.
@@ -69,8 +68,8 @@ extension LakeScenery {
         var order: [UInt32] = []
 
         mutating func point(_ at: SIMD3<Float>, _ out: SIMD3<Float>, _ uv: CGPoint) -> UInt32 {
-            points.append(SCNVector3(at.x, at.y, at.z))
-            normals.append(SCNVector3(out.x, out.y, out.z))
+            points.append(SCNVector3(at))
+            normals.append(SCNVector3(out))
             uvs.append(uv)
             return UInt32(points.count - 1)
         }
@@ -684,4 +683,3 @@ extension LakeScenery {
         return material
     }
 }
-#endif

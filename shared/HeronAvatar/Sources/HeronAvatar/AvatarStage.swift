@@ -30,7 +30,20 @@ public enum AvatarFraming: String, Sendable, CaseIterable {
     case full
 }
 
-/// One character, two lamps and a camera, on nothing: the background stays clear.
+/// A place to stand a single character in: which one, at which hour, in the place's eight colours for that hour.
+public struct AvatarScenery: Equatable, Sendable {
+    public var scene: String
+    public var hour: String
+    public var colors: [String]
+
+    public init(scene: String, hour: String, colors: [String]) {
+        self.scene = scene
+        self.hour = hour
+        self.colors = colors
+    }
+}
+
+/// One character, two lamps and a camera, on nothing: the background stays clear unless the character is given a place.
 @MainActor
 final class AvatarStage {
     let scene = SCNScene()
@@ -103,6 +116,48 @@ final class AvatarStage {
         scene.rootNode.addChildNode(node)
     }
 
+    private var place: AvatarScenery?
+    private var surroundings: SCNNode?
+    /// The places are built for the lake's larger characters.
+    private static let placeSize: Float = 0.6
+
+    /// Stands the character in a 3D place, or back on nothing. The place is turned to lie behind the character as the camera
+    /// sees it, fades into its air with distance, and is out of focus, as behind someone on a video call. True when it changed.
+    @discardableResult
+    func surround(_ next: AvatarScenery?) -> Bool {
+        guard next != place else { return false }
+        place = next
+        surroundings?.removeFromParentNode()
+        surroundings = nil
+        if let next, let built = PlaceScenery.build(next.scene, hour: next.hour, colors: next.colors) {
+            let size = Self.placeSize
+            built.node.simdScale = SIMD3<Float>(repeating: size)
+            built.node.simdEulerAngles.y = Self.turn
+            // The water of a place stays just under the character's feet.
+            built.node.simdPosition.y = -PlaceScenery.waterLevel * size - 0.01
+            scene.rootNode.addChildNode(built.node)
+            surroundings = built.node
+            scene.background.contents = built.sky
+            scene.fogColor = built.air
+            scene.fogStartDistance = built.airFrom * CGFloat(size)
+            scene.fogEndDistance = built.airTo * CGFloat(size)
+            scene.fogDensityExponent = 1.4
+            lens.zFar = 460 * Double(size)
+            lens.wantsDepthOfField = true
+            lens.fStop = 1.4
+            lens.focalBlurSampleCount = 16
+            lens.apertureBladeCount = 7
+        } else {
+            scene.background.contents = PlatformColor.clear
+            scene.fogStartDistance = 0
+            scene.fogEndDistance = 0
+            lens.zFar = 30
+            lens.wantsDepthOfField = false
+        }
+        aim()
+        return true
+    }
+
     var isReady: Bool { body.isReady }
     private var studio = false
 
@@ -167,6 +222,7 @@ final class AvatarStage {
         let far: Float = max(f.height, f.width / shape) / 2 / tan(Self.angle * Float.pi / 360) + 0.35 * AvatarCharacter.tall
         camera.simdPosition = v3(sin(Self.turn) * cos(lift) * far, f.middle + sin(lift) * far, cos(Self.turn) * cos(lift) * far)
         camera.simdLook(at: v3(0, f.middle, 0))
+        lens.focusDistance = CGFloat(far)
     }
 
     /// True when something changed.
