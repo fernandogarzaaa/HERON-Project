@@ -2204,12 +2204,13 @@ impl App {
         cfg.api_key().is_none() && !crate::llm::standby::covers_unattended(&cfg, &self.store)
     }
 
-    /// What an unattended job leaves when it is held: the run says so, and the inbox has a note.
+    /// What an unattended job leaves when it is held: the run says so, the inbox has a note, and the
+    /// owner is notified the first time until the job has run.
     fn note_held(&self, job: &crate::store::Schedule) -> String {
         let cfg = self.cfg();
         let provider = cfg.llm.provider.trim();
         let msg = if self.model_held(false) {
-            format!("Waiting for you: {} needs the model", job.name)
+            format!("Waiting for you: {} needs the model. Use \"Run now\", or turn on {}.", job.name, crate::accounts::UNATTENDED_SWITCH)
         } else if crate::cli_llm::is_cli_provider(provider) {
             format!("Waiting for you: {} is set to {provider}, so it was not sent to the HTTP endpoint. Use \"Run now\" to run it.", job.name)
         } else {
@@ -2217,6 +2218,9 @@ impl App {
             format!("Waiting for you: {} needs an API key for {}{why}. Nothing was sent.", job.name, cfg.llm.base_url)
         };
         let _ = self.store.add_inbox(&job.name, &msg);
+        if self.store.hold_job(job.id).unwrap_or(true) {
+            self.notify_other(&cfg, &job.name, &msg);
+        }
         msg
     }
 
@@ -2251,7 +2255,11 @@ impl App {
             }
         }
         let work = crate::spend_guardrails::as_routine(format!("schedule:{}", job.id), self.run_job_scoped(job, run, event, attended));
-        privacy.scope(work).await
+        let status = privacy.scope(work).await;
+        if !matches!(status, RunStatus::HeldSubscription | RunStatus::RiskNoticeNotAccepted) {
+            let _ = self.store.held_job_ran(job.id);
+        }
+        status
     }
 
     async fn run_job_scoped(&self, job: &crate::store::Schedule, run: Option<i64>, event: Option<String>, attended: bool) -> RunStatus {
@@ -6024,7 +6032,7 @@ mod tests {
         }
         let inbox = app.store.inbox(true, 10).unwrap();
         for name in ["stretch", "digest"] {
-            assert!(inbox.iter().any(|m| m.title == name && m.body == format!("Waiting for you: {name} needs the model")), "{inbox:?}");
+            assert!(inbox.iter().any(|m| m.title == name && m.body == format!("Waiting for you: {name} needs the model. Use \"Run now\", or turn on Settings › Model, \"Let schedules use a subscription login\".")), "{inbox:?}");
         }
         // The step before the held one ran, and stays done; the one after it did not.
         assert_eq!(app.store.list_tasks(Some("open")).unwrap().len(), 1);
@@ -6093,6 +6101,33 @@ mod tests {
             let parked: Vec<String> = app.store.pending_approvals().unwrap().into_iter().map(|p| p.tool).collect();
             assert!(parked.iter().any(|t| t == tool), "{tool} was not parked: {parked:?}");
         }
+    }
+
+    #[tokio::test]
+    async fn a_held_job_is_told_once_and_a_one_time_one_stays_for_run_now() {
+        let dir = tempfile::tempdir().unwrap();
+        let (app, _) = subscription_app(dir.path(), vec![Message::assistant("Call mom.")]).await;
+        app.attach_native_app();
+        let mut bus = app.events.subscribe(None);
+        let once = app.store.add_schedule("call mom", "", "remind me to call mom", 1, "").unwrap();
+        let daily = app.store.add_schedule("stretch", "0 9 * * *", "remind me to stretch", 1, "").unwrap();
+        assert_eq!(app.run_due_schedules().await, 2);
+        let told = notifications(&mut bus).await;
+        assert_eq!(told.iter().map(|n| n.0.as_str()).collect::<Vec<_>>(), ["call mom", "stretch"]);
+        assert!(told[0].1.contains("Let schedules use a subscription login"), "{told:?}");
+        // The one-time reminder stays on, with no next time, so it never fires by itself.
+        let job = app.store.get_schedule(once).unwrap();
+        assert!(job.enabled && job.next_run.is_none(), "{job:?}");
+        app.store.advance_schedule(daily, Some(1)).unwrap();
+        assert_eq!(app.run_due_schedules().await, 1);
+        assert!(notifications(&mut bus).await.is_empty(), "held again: not told again");
+        app.run_now(once).await.unwrap();
+        assert!(!app.store.get_schedule(once).unwrap().enabled, "done, so off");
+        app.run_now(daily).await.unwrap();
+        notifications(&mut bus).await;
+        app.store.advance_schedule(daily, Some(1)).unwrap();
+        app.run_due_schedules().await;
+        assert_eq!(notifications(&mut bus).await.len(), 1, "told again after it had run");
     }
 
     #[tokio::test]

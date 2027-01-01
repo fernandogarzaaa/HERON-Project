@@ -4,6 +4,7 @@
 
 - Opened from Finder or started at login, Heron now finds `node`, `npx`, Homebrew and similar tools, so Codex, Gemini CLI, MCP servers and shell commands that need them run. On Mac, switch "Launch Heron at login" off and on once so the login helper gets this too.
 - Gmail and Google Calendar under Apps and services no longer say "Connected" when you never signed in. Heron points you to Settings › Connections › Google, which works. Other apps that sign in through the browser now always ask you to sign in.
+- A schedule or reminder that has to wait (for example on a subscription login) now sends you a notification, once, and says where to allow it. A one-time reminder stays in the list so you can press "Run now". When you ask for a reminder in chat, Heron says right away if it will have to wait.
 
 ## 0.4.2 — 2027-01-01
 
