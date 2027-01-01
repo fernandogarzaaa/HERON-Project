@@ -2675,9 +2675,9 @@ impl CliLlm {
                 // A CLI with no login probe cannot say; the hint goes with the failure.
                 let hint = if !matches!(self.spec.id, "claude-cli" | "codex-cli") { format!(" If {logged_out}.") } else { String::new() };
                 if text_len == 0 {
-                    bail!("{} failed (exit {}): {}. Check `{}` and run `heron providers` to re-check the install.{hint}", self.spec.display_name, status.code().unwrap_or(-1), preview, self.spec.login_command);
+                    bail!("{} failed (exit {}): {}. Check `{}` and check it again in Settings › Model.{hint}", self.spec.display_name, status.code().unwrap_or(-1), preview, self.spec.login_command);
                 }
-                bail!("{} failed (exit {}): {}. The reply was incomplete, so it was not saved as a successful answer. Check `{}` and run `heron providers` to re-check the install.{hint}", self.spec.display_name, status.code().unwrap_or(-1), preview, self.spec.login_command);
+                bail!("{} failed (exit {}): {}. The reply was incomplete, so it was not saved as a successful answer. Check `{}` and check it again in Settings › Model.{hint}", self.spec.display_name, status.code().unwrap_or(-1), preview, self.spec.login_command);
             }
             // Recoverable: fall through and return the answer we have.
         }
