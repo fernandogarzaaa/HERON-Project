@@ -1,6 +1,7 @@
 import XCTest
 import CoreGraphics
 import ImageIO
+import JavaScriptCore
 import Metal
 import SceneKit
 import UniformTypeIdentifiers
@@ -58,6 +59,22 @@ final class HeronAvatarTests: XCTestCase {
         }
     }
 
+    func testAStillNeverFallsBackToAnotherPortraitWhileItsImageIsUnavailable() throws {
+        let context = try XCTUnwrap(CGContext(data: nil, width: 1, height: 1, bitsPerComponent: 8, bytesPerRow: 4,
+                                             space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
+        let image = try XCTUnwrap(context.makeImage())
+        let initial = AvatarStill.Wish(look: AgentLook(), mood: .idle, framing: .portrait, pixels: 96)
+        let drawn = (wish: initial, picture: image)
+        XCTAssertTrue(initial.fallback(drawn) === image)
+        XCTAssertNil(initial.fallback(nil))
+        var fox = AgentLook()
+        fox.body = "fox"
+        XCTAssertNil(AvatarStill.Wish(look: fox, mood: .idle, framing: .portrait, pixels: 96).fallback(drawn))
+        XCTAssertNil(AvatarStill.Wish(look: AgentLook(), mood: .speaking, framing: .portrait, pixels: 96).fallback(drawn))
+        XCTAssertNil(AvatarStill.Wish(look: AgentLook(), mood: .idle, framing: .full, pixels: 96).fallback(drawn))
+        XCTAssertNil(AvatarStill.Wish(look: AgentLook(), mood: .idle, framing: .portrait, pixels: 192).fallback(drawn))
+    }
+
     func test_aStillFigureIsInItsPoseAtOnceAndACheerPasses() async throws {
         let stage = AvatarStage(look: AgentLook(), mood: .idle, framing: .full, light: true)
         XCTAssertFalse(stage.show(look: AgentLook(), mood: .idle), "nothing new is nothing to draw")
@@ -101,6 +118,44 @@ final class HeronAvatarTests: XCTestCase {
     func test_nothingInTheSoundIsNoMovement() {
         XCTAssertEqual(SpeechMotion(samples: [], rate: 24_000).frames, [])
         XCTAssertEqual(SpeechMotion(samples: [Float](repeating: 0, count: 2_400), rate: 24_000).frames.map(\.open).max(), 0)
+    }
+
+    func test_aShortSoundInALongPauseMovesTheMouthAndAClickDoesNot() {
+        func pause(with sound: [Float], at start: Int) -> [Float] {
+            var all = [Float](repeating: 0, count: 48_000)
+            all.replaceSubrange(start..<start + sound.count, with: sound)
+            return all
+        }
+        for level: Float in [0.3, 0.01] {
+            let word = (0..<2_400).map { level * sin(2 * .pi * 180 * Float($0) / 24_000) }
+            let short = SpeechMotion(samples: pause(with: word, at: 24_000), rate: 24_000)
+            XCTAssertGreaterThan(short.mouth(at: 1.06).open, 0.7, "a word of a tenth of a second, \(level) loud")
+            XCTAssertLessThan(short.mouth(at: 0.5).open, 0.05)
+            XCTAssertLessThan(short.mouth(at: 1.6).open, 0.05)
+        }
+        let click = SpeechMotion(samples: pause(with: [Float](repeating: 0.9, count: 120), at: 24_000), rate: 24_000)
+        XCTAssertEqual(click.frames.map(\.open).max(), 0)
+    }
+
+    /// A surface that shows one side has to turn it out, or it is lit from behind.
+    func test_ringsAndWebbedFeetTurnTheirSurfaceOut() throws {
+        let frog = try XCTUnwrap(CharacterWorkshop.shared.model(try look(#"{"body":"frog"}"#), light: false))
+        for name in ["legL", "legR"] {
+            let rest = try XCTUnwrap(frog.bones.first { $0.name == name }).rest.y
+            var count = 0
+            for part in frog.parts where part.bone == name {
+                for (place, way) in zip(part.places, part.facing) where abs(place.y + rest - 0.017) < 0.0001 && abs(abs(way.y) - 1) < 0.001 {
+                    XCTAssertGreaterThan(way.y, 0, name)
+                    count += 1
+                }
+            }
+            XCTAssertGreaterThanOrEqual(count, 91, name)
+        }
+        let script = try XCTUnwrap(JSContext())
+        script.evaluateScript(CharacterFiles.script.replacingOccurrences(of: "return { build, actor,", with: "return { ringOf, build, actor,"))
+        let ring = try XCTUnwrap(script.evaluateScript("(() => { const g = HeronCharacters.ringOf(1, .2); let inward = 0; for (let k = 0; k < g.p.length; k += 3) { const l = Math.hypot(g.p[k], g.p[k + 1]); if ((g.p[k] - g.p[k] / l) * g.n[k] + (g.p[k + 1] - g.p[k + 1] / l) * g.n[k + 1] + g.p[k + 2] * g.n[k + 2] <= 0) inward++; } return [g.p.length / 3, inward]; })()")?.toArray() as? [Int])
+        XCTAssertGreaterThan(ring[0], 100)
+        XCTAssertEqual(ring[1], 0, "every point of a ring faces away from its middle line")
     }
 
     // MARK: Shapes and movement
@@ -192,6 +247,19 @@ final class HeronAvatarTests: XCTestCase {
         XCTAssertTrue(first === loaded)
     }
 
+    func testACharacterThatCouldNotBeBuiltLeavesNoPictureBehind() throws {
+        guard MTLCreateSystemDefaultDevice() != nil else { throw XCTSkip("no 3D here") }
+        var look = AgentLook()
+        look.color = "#123457"
+        let good = try XCTUnwrap(CharacterWorkshop.shared.model(look, light: true))
+        let broken = CharacterModel(bones: good.bones, parts: good.parts, stretch: good.stretch, eye: good.eye, top: good.top, wide: good.wide,
+                                    low: good.low, high: good.high, chest: good.chest, plan: "")
+        XCTAssertNil(AvatarPicture.draw(look: look, mood: .idle, framing: .portrait, pixels: 64, model: broken))
+        XCTAssertNil(AvatarPicture.ready(look: look, pixels: 64))
+        let picture = try XCTUnwrap(AvatarPicture.image(look: look, pixels: 64))
+        XCTAssertGreaterThan(try alpha(picture, 0.5, 0.5), 200)
+    }
+
     private func alpha(_ picture: CGImage, _ x: Double, _ y: Double) throws -> Int {
         let w = picture.width, h = picture.height
         var bytes = [UInt8](repeating: 0, count: w * h * 4)
@@ -225,6 +293,75 @@ final class HeronAvatarTests: XCTestCase {
         for kind in choices.kinds {
             let picture = await OfficeThing.image(kind.key, in: first, pixels: 96)
             XCTAssertNotNil(picture, kind.name)
+        }
+    }
+
+    func test_onlyTheRoomsClayHasGrainAndShade() async throws {
+        let planner = await OfficePlanner.shared, first = await planner.first
+        let made = await planner.build(first, rows: 2, night: true)
+        let built = try XCTUnwrap(made)
+        let width = try XCTUnwrap(OfficeFurniture.boards(built), "the first room has a floor of boards")
+        XCTAssertGreaterThan(width, 0.4)
+        XCTAssertLessThan(width, 0.6)
+        var carpeted = first
+        carpeted.floor = "carpet"
+        let soft = await planner.build(carpeted, rows: 2, night: false)
+        let carpet = try XCTUnwrap(soft)
+        XCTAssertNil(OfficeFurniture.boards(carpet))
+
+        let corner = SIMD2<Float>(built.bounds.x0, built.bounds.z0)
+        for night in [false, true] {
+            let lamps = night ? OfficeFurniture.lamps(built) : []
+            let plain = try XCTUnwrap(OfficeLight.clay(night: night, lamps: lamps).shaderModifiers)
+            XCTAssertEqual(Array(plain.keys), [.fragment])
+            let room = OfficeLight.clay(night: night, lamps: lamps, room: true, corner: corner, boards: width)
+            let detailed = try XCTUnwrap(room.shaderModifiers)
+            let surface = try XCTUnwrap(detailed[.surface]), fragment = try XCTUnwrap(detailed[.fragment])
+            let unchanged = try XCTUnwrap(plain[.fragment])
+            XCTAssertTrue(fragment.hasPrefix(unchanged), "the light stays as it was")
+            for source in [unchanged, surface, fragment] {
+                for wrong in ["nan", "inf", "e-0", "Optional"] { XCTAssertFalse(source.contains(wrong), wrong) }
+            }
+            for helper in ["officeHash", "officeNoise", "officeHeight"] {
+                let declared = try XCTUnwrap(surface.range(of: "float \(helper)(float2"), helper)
+                let body = try XCTUnwrap(surface.range(of: "#pragma body"))
+                XCTAssertLessThan(declared.lowerBound, body.lowerBound, helper)
+                XCTAssertTrue(surface[body.upperBound...].contains("\(helper)("), helper)
+            }
+            XCTAssertTrue(surface.contains("_surface.normal = "), "the relief is lit")
+            XCTAssertFalse(fragment.contains("officeNoise"), "the glint needs no helper")
+        }
+    }
+
+    func test_theClayOfOutdoorPropsChangesNoOther() throws {
+        let corner = SIMD2<Float>(-3, -2)
+        for night in [false, true] {
+            let plain = try XCTUnwrap(OfficeLight.clay(night: night).shaderModifiers)
+            let off = try XCTUnwrap(OfficeLight.clay(night: night, props: false, ground: 0.17).shaderModifiers)
+            XCTAssertEqual(Array(off.keys), [.fragment])
+            XCTAssertEqual(off[.fragment], plain[.fragment])
+            let room = try XCTUnwrap(OfficeLight.clay(night: night, room: true, corner: corner, boards: 0.5).shaderModifiers)
+            let both = try XCTUnwrap(OfficeLight.clay(night: night, room: true, corner: corner, boards: 0.5, props: true, ground: 0.17).shaderModifiers)
+            XCTAssertEqual(Set(both.keys), Set(room.keys))
+            XCTAssertEqual(both[.surface], room[.surface])
+            XCTAssertEqual(both[.fragment], room[.fragment])
+
+            let props = try XCTUnwrap(OfficeLight.clay(night: night, props: true, ground: 0.17).shaderModifiers)
+            let surface = try XCTUnwrap(props[.surface])
+            let fragment = try XCTUnwrap(props[.fragment])
+            XCTAssertTrue(fragment.hasPrefix(try XCTUnwrap(plain[.fragment])), "the light stays as it was")
+            for source in [surface, fragment] {
+                for wrong in ["nan", "inf", "e-0", "Optional"] { XCTAssertFalse(source.contains(wrong), wrong) }
+            }
+            let body = try XCTUnwrap(surface.range(of: "#pragma body"))
+            for helper in ["officeHash", "officeNoise", "officeHeight"] {
+                let declared = try XCTUnwrap(surface.range(of: "float \(helper)(float2"), helper)
+                XCTAssertLessThan(declared.lowerBound, body.lowerBound, helper)
+                // The hash is called by the noise alone.
+                if helper != "officeHash" { XCTAssertTrue(surface[body.upperBound...].contains("\(helper)("), helper) }
+            }
+            XCTAssertTrue(surface.contains("_surface.normal = "), "the relief is lit")
+            XCTAssertTrue(surface[..<body.lowerBound].contains("officeHash(officeCell)"))
         }
     }
 

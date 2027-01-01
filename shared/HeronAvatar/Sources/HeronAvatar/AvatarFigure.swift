@@ -13,18 +13,20 @@ public struct AvatarFigure: View {
     let mood: AvatarMood
     let framing: AvatarFraming
     let voice: (any AvatarVoice)?
+    let scenery: AvatarScenery?
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
-    /// With a `voice`, the mouth follows the sound it plays.
-    public init(look: AgentLook, mood: AvatarMood = .idle, framing: AvatarFraming = .portrait, voice: (any AvatarVoice)? = nil) {
+    /// With a `voice`, the mouth follows the sound it plays. With `scenery`, the character stands in that place, which fills the view.
+    public init(look: AgentLook, mood: AvatarMood = .idle, framing: AvatarFraming = .portrait, voice: (any AvatarVoice)? = nil, scenery: AvatarScenery? = nil) {
         self.look = look
         self.mood = mood
         self.framing = framing
         self.voice = voice
+        self.scenery = scenery
     }
 
     public var body: some View {
-        FigureHost(look: look, mood: mood, framing: framing, voice: voice, still: reduceMotion)
+        FigureHost(look: look, mood: mood, framing: framing, voice: voice, scenery: scenery, still: reduceMotion)
             .accessibilityHidden(true)
     }
 }
@@ -34,10 +36,18 @@ private struct FigureHost {
     let mood: AvatarMood
     let framing: AvatarFraming
     let voice: (any AvatarVoice)?
+    let scenery: AvatarScenery?
     let still: Bool
 
-    @MainActor func make() -> FigureCanvas { FigureCanvas(look: look, mood: mood, framing: framing, voice: voice, still: still) }
-    @MainActor func apply(to view: FigureCanvas) { view.show(look: look, mood: mood, framing: framing, voice: voice, still: still) }
+    @MainActor func make() -> FigureCanvas {
+        let canvas = FigureCanvas(look: look, mood: mood, framing: framing, voice: voice, still: still)
+        canvas.surround(scenery)
+        return canvas
+    }
+    @MainActor func apply(to view: FigureCanvas) {
+        view.show(look: look, mood: mood, framing: framing, voice: voice, still: still)
+        view.surround(scenery)
+    }
 }
 
 #if canImport(AppKit)
@@ -57,7 +67,7 @@ extension FigureHost: UIViewRepresentable {
 /// Holds the SceneKit view and moves its stage on. Clicks and touches go through to what is behind it.
 @MainActor
 final class FigureCanvas: PlatformView {
-    private let stage: AvatarStage
+    private var stage: AvatarStage
     private let picture = SCNView(frame: .zero, options: nil)
     private var framing: AvatarFraming
     private var still: Bool
@@ -65,8 +75,8 @@ final class FigureCanvas: PlatformView {
     private var link: CADisplayLink?
     private var last: CFTimeInterval = 0
 
-    init(look: AgentLook, mood: AvatarMood, framing: AvatarFraming, voice: (any AvatarVoice)?, still: Bool) {
-        stage = AvatarStage(look: look, mood: mood, framing: framing, light: framing == .portrait)
+    init(look: AgentLook, mood: AvatarMood, framing: AvatarFraming, voice: (any AvatarVoice)?, still: Bool, prepared: AvatarStage? = nil) {
+        stage = prepared ?? AvatarStage(look: look, mood: mood, framing: framing, light: framing == .portrait)
         self.framing = framing
         stage.voice = voice
         self.still = still
@@ -102,8 +112,25 @@ final class FigureCanvas: PlatformView {
         }
     }
 
-    // MARK: Time
+    func surround(_ scenery: AvatarScenery?) {
+        if stage.surround(scenery) { stale = true }
+    }
 
+    func displayStudio(_ next: AvatarStage, angle: Float, detail: Bool, still: Bool) {
+        if stage !== next {
+            stage = next
+            framing = .full
+            picture.scene = stage.scene
+            picture.pointOfView = stage.camera
+            stage.fit(bounds.size)
+        }
+        stage.studioAngle(angle)
+        show(look: next.look, mood: .idle, framing: detail ? .portrait : .full, voice: nil, still: still)
+        stage.step(0, still: still)
+        stale = true
+    }
+
+    // MARK: Time
     private func start() {
         guard link == nil else { return }
         last = 0

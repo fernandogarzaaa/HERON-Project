@@ -50,17 +50,22 @@ public final class AvatarCharacter {
     /// Called when a look has been built and is on `node`.
     public var whenReady: (() -> Void)?
     public private(set) var isReady = false
+    /// Extra categories of lamps that light it.
+    private let lamps: Int
     /// Whose sound the mouth follows, and who hears the owner.
     public weak var voice: (any AvatarVoice)?
     /// Where whoever looks on is, as a turn from straight ahead. nil when nobody in particular does.
     public var eye: Float?
 
     private(set) var model: CharacterModel?
+    /// How high its highest point is above its feet, before whoever places it scales it. nil until a look is built.
+    public var height: Float? { model.map { $0.top * $0.stretch.y * Self.tall } }
     private let light: Bool, film: Bool
     private let inner = SCNNode()
     private var bones: [SCNNode] = []
     private var materials: [SCNMaterial] = [], bending: [SCNMaterial] = []
     private var motion: CharacterMotion?
+    private var companion: SceneCompanion?
     private var time: Float = 0
     private var grey = false
 
@@ -68,8 +73,9 @@ public final class AvatarCharacter {
     public convenience init(look: AgentLook, light: Bool = true, now: Bool = false) { self.init(look: look, light: light, film: true, now: now) }
 
     /// `model` is the one for this look, from somebody who has it already.
-    init(look: AgentLook, light: Bool, film: Bool, now: Bool, model: CharacterModel? = nil) {
+    init(look: AgentLook, light: Bool, film: Bool, now: Bool, model: CharacterModel? = nil, lamps: Int = 0) {
         self.look = look
+        self.lamps = lamps
         self.light = light
         self.film = film
         inner.simdScale = SIMD3(repeating: Self.tall)
@@ -77,20 +83,21 @@ public final class AvatarCharacter {
         if let model {
             put(model)
         } else if now {
-            if let model = CharacterWorkshop.shared.model(look, light: light) { put(model) }
+            if let model = CompanionLibrary.now(look, light: light) { put(model) }
         } else {
             dress()
         }
     }
 
-    /// The light that shines in eyes, beaks and shells. Characters are dull without it.
-    public static func light(_ scene: SCNScene) { CharacterSurface.light(scene) }
+    /// The light that shines in eyes, beaks and shells. Characters are dull without it. With `place`, it is that of the
+    /// 3D place they stand in.
+    public static func light(_ scene: SCNScene, place: PlaceScenery.Light? = nil) { CharacterSurface.light(scene, place: place) }
 
     private func dress() {
-        if let model = CharacterWorkshop.shared.ready(look, light: light) { return put(model) }
+        if let model = CompanionLibrary.ready(look, light: light) { return put(model) }
         let look = look, light = light
         Task { [weak self] in
-            let made = await CharacterWorkshop.shared.made(look, light: light)
+            let made = await CompanionLibrary.made(look, light: light)
             // Another look may have been chosen meanwhile.
             guard let self, let made, self.look == look else { return }
             self.put(made)
@@ -98,12 +105,21 @@ public final class AvatarCharacter {
     }
 
     private func put(_ model: CharacterModel) {
+        let companion = model.style.flatMap { SceneCompanion(style: $0, look: look, film: film) }
+        if model.style != nil, companion == nil {
+            if let fallback = CharacterWorkshop.shared.model(look, light: light) { put(fallback) }
+            return
+        }
         let again = self.model != nil
         guard let motion = CharacterMotion(model) else { return }
+        // SceneKit settles which lamps reach a shape when the shape enters the scene, so it goes in finished.
+        let holder = inner.parent
+        inner.removeFromParentNode()
         inner.childNodes.forEach { $0.removeFromParentNode() }
         self.model = model
         self.motion = motion
-        materials = []
+        self.companion = companion
+        materials = companion?.materials ?? []
         bending = []
         var named: [String: SCNNode] = [:]
         bones = model.bones.map { bone in
@@ -114,15 +130,17 @@ public final class AvatarCharacter {
             return node
         }
         // The stretch of a build is on the root, under the size the owner of `node` may give it.
+        companion?.attach(to: named)
         inner.simdScale = model.stretch * Self.tall
         for (part, shape) in zip(model.parts, CharacterShapes.of(model, look: look, light: light)) {
             guard let bone = named[part.bone], let own = shape.copy() as? SCNGeometry else { continue }
-            let bends = part.bone == "body", material = CharacterSurface.material(part.material, bends: bends, film: film, cuts: !light)
+            let bends = companion == nil && part.bone == "body", material = CharacterSurface.material(part.material, bends: bends, film: film, cuts: !light)
             if bends {
                 material.setValue(NSValue(scnVector4: SCNVector4(model.low, model.high, model.chest, 0)), forKey: "heronNeck")
                 bending.append(material)
             }
             materials.append(material)
+            if companion != nil && part.material == "glass" { material.transparency = 0.045 }
             own.materials = [material]
             let node = SCNNode(geometry: own)
             node.castsShadow = CharacterSurface.castsShadow(part.material)
@@ -133,6 +151,8 @@ public final class AvatarCharacter {
             }
             bone.addChildNode(node)
         }
+        inner.enumerateHierarchy { node, _ in node.categoryBitMask |= lamps }
+        holder?.addChildNode(inner)
         grey = false
         isReady = true
         move(state.pose, seated: false, time: time, dt: 1, still: true)
@@ -162,6 +182,7 @@ public final class AvatarCharacter {
             node.simdScale = joint.size
             if node.isHidden == joint.seen { node.isHidden = !joint.seen }
         }
+        companion?.step()
         let b = motion.bend, bend = NSValue(scnVector4: SCNVector4(b.x, b.y, b.z, b.w))
         for material in bending { material.setValue(bend, forKey: "heronBend") }
         if grey != (pose == .away) {
@@ -185,7 +206,7 @@ private enum CharacterShapes {
     static func of(_ model: CharacterModel, look: AgentLook, light: Bool) -> [SCNGeometry] {
         var worn = look
         worn.desk = ""
-        let key = "\(worn)|\(light)" as NSString
+        let key = "\(worn)|\(light)|\(model.style?.key ?? "")" as NSString
         if let known = kept.object(forKey: key) as? [SCNGeometry] { return known }
         let made = model.parts.map { part in
             let sources = [source(part.places, .vertex, 3), source(part.facing, .normal, 3), source(part.spots, .texcoord, 2), source(part.paint, .color, 4)]

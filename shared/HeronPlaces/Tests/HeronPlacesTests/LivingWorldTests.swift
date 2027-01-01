@@ -39,6 +39,11 @@ final class LivingWorldTests: XCTestCase {
         let live = PlaceAtmosphere.live(weather: nil)
         XCTAssertEqual(PlaceHour.allCases.contains(live.hour), true)
         XCTAssertEqual(PlaceAtmosphere.goldenFallback.hour, .golden)
+        XCTAssertGreaterThan(golden.sunElevation, PlaceAtmosphere.make(hour: .dusk, weather: .clear).sunElevation)
+        XCTAssertGreaterThan(golden.iblIntensity, rain.iblIntensity)
+        XCTAssertGreaterThan(golden.fill.b, golden.key.b)
+        XCTAssertGreaterThan(golden.rim.r, golden.rim.b)
+        XCTAssertLessThan(golden.rim.b, golden.fill.b)
     }
 
     func testFocusSessionStartsPausesResumesAndResets() {
@@ -100,17 +105,28 @@ final class LivingWorldTests: XCTestCase {
         }
     }
 
+    func testMailResumeKeepsUnconfirmedMessagesOutOfTheSpokenBrief() {
+        for count in [0, 17] {
+            let pending = MorningBriefing.compose(mail: count, mailPending: true, hour: 8)
+            XCTAssertTrue(pending.spoken.contains("Mail is still catching up"))
+            XCTAssertFalse(pending.spoken.contains("inbox is quiet"))
+            XCTAssertFalse(pending.spoken.contains("new mail"))
+            XCTAssertFalse(pending.spoken.contains("mail preview"))
+        }
+    }
+
     func testMorningBriefingUsesTheDayAndNeverInventsMail() {
         let quiet = MorningBriefing.compose(owner: "Sam", hour: 8)
         XCTAssertTrue(quiet.greeting.contains("Sam"))
         XCTAssertTrue(quiet.spoken.contains("Nothing is on the calendar."))
-        XCTAssertTrue(quiet.spoken.contains("inbox is quiet"))
+        XCTAssertTrue(quiet.spoken.contains("No recent mail previews"))
+        XCTAssertTrue(MorningBriefing.compose(mail: 1).spoken.contains("1 recent mail preview."))
 
         let busy = MorningBriefing.compose(owner: "", events: ["Design review"], tasks: ["Write the note", "Call Ada"], mail: 2, waiting: 1, hour: 9)
         XCTAssertEqual(busy.greeting, "Good morning.")
         XCTAssertTrue(busy.spoken.contains("Design review"))
         XCTAssertTrue(busy.spoken.contains("2 tasks"))
-        XCTAssertTrue(busy.spoken.contains("2 new mails"))
+        XCTAssertTrue(busy.spoken.contains("2 recent mail previews"))
         XCTAssertTrue(busy.spoken.contains("needs your answer"))
     }
 }

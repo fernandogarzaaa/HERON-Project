@@ -167,8 +167,8 @@ public struct LakeLife {
 
     // MARK: In the air
 
-    /// Whether anything falls or hangs in the air, so a view for it is needed.
-    public var hasAir: Bool { (air?.fog ?? 0) > 0.3 || falling != nil }
+    /// Whether anything falls or hangs in the air.
+    var hasAir: Bool { (air?.fog ?? 0) > 0.3 || falling != nil }
 
     private var falling: (kind: String, LakePictures.Falls)? {
         let kind = ["rain", "snow"].contains(day.weather) ? day.weather : day.season
@@ -210,29 +210,5 @@ public struct LakeLife {
     static func dice(_ i: Int, _ k: Int) -> Double {
         let v = sin(Double(i) * 127.1 + Double(k) * 311.7) * 43758.5453
         return v - v.rounded(.down)
-    }
-}
-
-/// What falls or hangs in front of the lake, as a view of its own: the phone's characters stand between it and the water.
-/// It is empty, and costs nothing, on a clear day.
-public struct LakeAir: View {
-    let sky: LakeSky
-    let day: LakeDay?
-    let still: Bool
-    /// Where the water begins, in parts of the height.
-    let horizon: Double
-
-    public init(sky: LakeSky, day: LakeDay?, still: Bool, horizon: Double) { (self.sky, self.day, self.still, self.horizon) = (sky, day, still, horizon) }
-
-    public var body: some View {
-        if let day, LakeLife(sky: sky, day: day).hasAir {
-            TimelineView(.animation(minimumInterval: 1.0 / 30.0, paused: still)) { context in
-                let t = still ? 0 : context.date.timeIntervalSinceReferenceDate.truncatingRemainder(dividingBy: 100_000)
-                let life = LakeLife(sky: sky, day: day, t: t)
-                Canvas { ctx, size in life.drawAir(ctx, in: size, line: size.height * horizon, scale: size.width / 390) }
-            }
-            .allowsHitTesting(false)
-            .accessibilityHidden(true)
-        }
     }
 }

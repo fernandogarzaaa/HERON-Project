@@ -68,6 +68,28 @@ public struct PlaceAtmosphere: Equatable, Sendable {
     public var particles: PlaceParticles
     public var isNight: Bool
 
+    /// Sun height for the visit key, in degrees above the horizon.
+    public var sunElevation: Float {
+        switch hour {
+        case .dawn: 16
+        case .morning: 48
+        case .golden: 18
+        case .dusk: 10
+        case .night: 8
+        }
+    }
+
+    /// How strongly the HDRI lights PBR materials. Night stays readable without a plastic wash.
+    public var iblIntensity: Double {
+        let weatherScale: Double = switch weather {
+        case .clear: 1
+        case .partlyCloudy: 0.94
+        case .overcast: 0.78
+        case .rain: 0.70
+        }
+        return min(1.15, max(0.42, ambientWarmth * weatherScale * (isNight ? 0.62 : 1)))
+    }
+
     public init(hour: PlaceHour, weather: PlaceWeather, key: PlaceSwatch, fill: PlaceSwatch, rim: PlaceSwatch, sky: PlaceSwatch,
                 keyIntensity: Double, fillIntensity: Double, rimIntensity: Double, ambientWarmth: Double, particles: PlaceParticles, isNight: Bool) {
         (self.hour, self.weather, self.key, self.fill, self.rim, self.sky) = (hour, weather, key, fill, rim, sky)
