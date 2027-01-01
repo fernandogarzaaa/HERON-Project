@@ -230,11 +230,11 @@ public enum CoreWire {
     public static func parkedApprovals(_ data: Data) throws -> [ParkedApproval] {
         struct DTO: Decodable {
             var id: Int; var ts: Int; var sessionId: String; var tool: String; var summary: String; var detail: String
-            var risk: String; var tainted: Bool; var origin: String; var status: String; var card: String
+            var risk: String; var tainted: Bool; var origin: String; var status: String; var card: String; var alwaysText: String?
         }
         return try decode([DTO].self, data).map {
             ParkedApproval(id: $0.id, timestamp: date($0.ts), sessionID: $0.sessionId, tool: $0.tool, summary: $0.summary, detail: $0.detail,
-                           risk: $0.risk, tainted: $0.tainted, origin: $0.origin, status: $0.status, card: $0.card)
+                           risk: $0.risk, tainted: $0.tainted, origin: $0.origin, status: $0.status, card: $0.card, alwaysText: $0.alwaysText)
         }
     }
 
@@ -575,8 +575,8 @@ public enum CoreWire {
     }
 
     public static func grants(_ data: Data) throws -> [Grant] {
-        struct DTO: Decodable { var kind: String; var rule: String }
-        return try decode([DTO].self, data).map { Grant(rule: $0.rule, kind: $0.kind) }
+        struct DTO: Decodable { var kind: String; var rule: String; var text: String? }
+        return try decode([DTO].self, data).map { Grant(rule: $0.rule, kind: $0.kind, text: $0.text ?? "") }
     }
 
     /// `GET /api/browser/waiting`: `{"owner", "waiting": {session_id, reason, site, since} | null}`.
@@ -936,7 +936,8 @@ public enum CoreWire {
                                           detail: o["detail"] as? String ?? "", alwaysRule: o["always_rule"] as? String,
                                           canAlways: o["can_always"] as? Bool ?? false, canSession: o["can_session"] as? Bool ?? false,
                                           tainted: o["tainted"] as? Bool ?? false, outsideSource: o["outside_source"] as? String,
-                                          reason: o["reason"] as? String ?? (o["bot"] as? String).map { "\($0) is asking." }, sessionID: sessionID)
+                                          reason: o["reason"] as? String ?? (o["bot"] as? String).map { "\($0) is asking." }, sessionID: sessionID,
+                                          alwaysText: o["always_text"] as? String, alwaysSerious: o["always_serious"] as? Bool ?? false)
             return make(.approval(request))
         case "approval_resolved": return make(.approvalResolved(id: try str("id"), decision: try str("decision")))
         case "approval_parked": return make(.approvalParked(id: try str("id"), parkedID: try int("parked_id")))

@@ -11,7 +11,8 @@ careful does not fix it, so the check is made where installs happen.
 1. Before a shell command runs, Heron finds the install commands in it: `npm install`, `npm exec`,
    `npx`, `pnpm add`, `yarn add`, `bun add`, `pip install`, `pipx`, `uv add`, `uvx`, `cargo add`,
    `cargo install`, and their variants.
-2. An install asks you every time, naming the packages. "Always allow" does not cover it.
+2. An install asks you every time, naming the packages. Only "Always allow" given on an install's own card ends that for
+   the same program. The checks below still run.
 3. Each name is looked up in its public registry (npm, PyPI, crates.io).
    - **HALLUCINATED**: it does not exist. The command does not run, even if you approved it.
    - **SUSPICIOUS**: it exists but is very new, little used, or named like a popular package. The

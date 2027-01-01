@@ -174,6 +174,29 @@ Activities are off for the app, or you swipe the card away, it ends. It also end
 the phone rings. A question that needs your yes is shown on the call
 and answered with a tap and Face ID, never by voice.
 
+### So Heron knows it's you
+
+Once [Face ID](#allowing-with-face-id) is set up for this computer, a call begins with one look at the phone. The call
+then says "Knows it's you", and your words count as if you had typed them on the phone:
+
+- Heron talks with you as usual, and what you said is not marked as coming from outside.
+- It still asks before anything risky, on the screen and with Face ID each time.
+- What you chose **Always allow** for on the Mac goes ahead, but not paying: that asks each time. Adding a teammate, and
+  orders and transfers through a connected financial tool, wait for a yes on the Mac.
+- Remembering or forgetting something asks first. Nothing new can be allowed for good on a call, and Heron learns no
+  habits from it.
+
+Heron knows that you held the phone when the call began, not whose voice it hears. Someone who speaks beside you is
+heard as you, so the risky things keep asking.
+
+This ends when you hang up, when the phone locks or you leave the app, in the car, when Face ID is switched off for this phone, when Heron
+restarts, and after an hour. The call goes on, and what is said from then on counts as heard from outside. Hang up and
+call again to be known again.
+
+A call without that look works as before: when you cancel Face ID, or haven't set it up. So do CarPlay and talking on
+the Apple Watch, and so does a computer with an older Heron. Siri, the Action button and answering a call from Heron open the app, so
+they begin with the same look.
+
 ### Start one without opening the app
 
 - **Action button** (iPhone 15 Pro and later): in the iPhone's Settings, open Action Button, choose Shortcut, then
@@ -430,13 +453,16 @@ until the port is free: after a few seconds first, then once a minute. `[server]
 | `POST /api/approvals/ask-yes` | `{"kind": "live", "parked" or "job", "id"}` gives the card to sign, as base64 of its JSON bytes. |
 | `POST /api/phone/answer` | `{"id", "state"}` answers a `phone_ask` event: `asking` while the owner decides, `done` with `text`, or `no` with `why` (`off`, `blocked`, `unknown`, `failed`). |
 | `POST /api/approvals/yes` | `{"nonce", "signature"}`, over `heron-approve-v1`, a zero byte and the card's bytes. |
+| `POST /api/voice/call/ask` | `{}` gives a card for one call, as base64 of its JSON bytes. |
+| `POST /api/voice/call` | `{"nonce", "signature"}`, over `heron-call-v1`, a zero byte and the card's bytes. The answer has the `pass` that goes with each phrase as `known_call`. |
+| `POST /api/voice/call/end` | `{"pass"}` ends it. |
 | `GET /api/jobs` | What is worked on now, and every job with its next time. |
 | `POST /api/jobs/{id}` | `{"on": false}` pauses a job. `{"on": true}` goes on with one a phone paused. |
 | `POST /api/jobs/{id}/run` | `{}` runs it once now, unless it needs a signed yes. |
 | `GET`, `POST /api/quiet-hours` | `{"from": "22:30", "to": "07:00"}`, or `{}` for none. |
 | `GET`, `POST /api/ask-rules` | The rules and those to offer. `{"id"}` adds an offered one, `{"mentions"}` one for a word. |
 
-`tests/fixtures/phone_approval.json` holds one key, its six numbers and one signed card, for checking both sides.
+`tests/fixtures/phone_approval.json` holds one key, its six numbers and one signed card of each kind, for checking both sides.
 
 ## Build the app
 

@@ -506,7 +506,9 @@ final class ModelDecodingTests: XCTestCase {
 
     func testGrantsPersonaAndToday() throws {
         let grants = try CoreWire.grants(try Fixtures.data("grants.json"))
-        XCTAssertEqual(grants, [Grant(rule: "shell:git *", kind: "tool")])
+        XCTAssertEqual(grants.map(\.rule), ["shell:git *"])
+        XCTAssertEqual(grants.map(\.kind), ["tool"])
+        XCTAssertTrue(grants[0].text.contains("commands that start with git"))
 
         let persona = try CoreWire.persona(try Fixtures.data("persona.json"))
         XCTAssertEqual(persona.name, "Heron")
@@ -608,6 +610,8 @@ final class ModelDecodingTests: XCTestCase {
         XCTAssertEqual(request.risk, "write")
         XCTAssertEqual(request.summary, "plan.md")
         XCTAssertEqual(request.alwaysRule, "write_file:*")
+        XCTAssertTrue(request.alwaysText?.hasPrefix("Heron stops asking before") == true)
+        XCTAssertFalse(request.alwaysSerious)
         XCTAssertTrue(request.canAlways)
         XCTAssertTrue(request.canSession)
         XCTAssertFalse(request.tainted)

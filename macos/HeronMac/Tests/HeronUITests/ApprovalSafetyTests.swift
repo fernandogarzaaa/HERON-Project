@@ -51,6 +51,31 @@ final class ApprovalSafetyTests: XCTestCase {
         }
     }
 
+    /// Escape on the second question goes back. It never answers for good, and neither does Return.
+    @MainActor
+    func testTheSecondQuestionOfAlwaysAllowIsNotAnsweredByAKey() throws {
+        var serious = request("browser_click", "sensitive-write")
+        serious.alwaysRule = "always=sensitive-write:browser_click:*"
+        serious.canAlways = true
+        serious.alwaysSerious = true
+        serious.alwaysText = "Heron stops asking before buying or paying on any website."
+        var answers: [ApprovalDecision] = []
+        let hosted = Snapshot.makeHosted(ApprovalSheetView(request: serious, confirming: true) { answers.append($0) }, size: CGSize(width: 520, height: 700))
+        let press = { (key: String, code: UInt16) in
+            let event = try XCTUnwrap(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0, windowNumber: hosted.window.windowNumber,
+                                                       context: nil, characters: key, charactersIgnoringModifiers: key, isARepeat: false, keyCode: code))
+            _ = hosted.window.performKeyEquivalent(with: event)
+            RunLoop.current.run(until: Date().addingTimeInterval(0.05))
+        }
+        RunLoop.current.run(until: Date().addingTimeInterval(1.4))
+        try press("\r", 36)
+        try press("\u{1b}", 53)
+        XCTAssertEqual(answers, [], "Return and Escape")
+        RunLoop.current.run(until: Date().addingTimeInterval(1.4))
+        try press("\u{1b}", 53)
+        XCTAssertEqual(answers, [.deny], "back at the first question, Escape is Don't allow")
+    }
+
     func testALongActionSaysThereIsMoreAndRepeatsWhatTheCoreAdded() {
         XCTAssertEqual(ApprovalCopy.moreBelow(request("shell", "exec", detail: "a\n\nb")), "There is more below. Scroll to read all 3 lines.")
         XCTAssertEqual(ApprovalCopy.moreBelow(request("shell", "exec", detail: "a")), "There is more below. Scroll to read all of it.")

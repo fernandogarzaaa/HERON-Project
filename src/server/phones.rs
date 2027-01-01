@@ -334,6 +334,9 @@ fn router(st: Arc<super::ServerState>) -> Router {
         .merge(super::voice::pack_routes())
         .merge(super::practice::routes())
         .route("/voice/utterance", post(utterance))
+        .route("/voice/call/ask", post(super::signed::ask_call))
+        .route("/voice/call", post(super::signed::begin_call))
+        .route("/voice/call/end", post(super::signed::end_call))
         .route("/ring", get(super::owner_call::ringing))
         .route("/ring/{id}", post(super::owner_call::end_at_phone))
         .route("/sessions", get(super::chat::list_sessions))
@@ -380,8 +383,8 @@ async fn no_web_pages(req: Request, next: Next) -> Response {
 /// What a phone may still send when it may only look: how it is reached, questions and answers to the
 /// assistant, which has the same limit, a no or a yes with their own checks, a rule that only makes
 /// Heron ask more, and two that change nothing.
-const LOOKING: [&str; 15] = [
-    "/phone/push", "/phone/card", "/phone/approve-key", "/phone/answer", "/chat", "/cancel", "/voice/utterance", "/ring/{id}",
+const LOOKING: [&str; 18] = [
+    "/phone/push", "/phone/card", "/phone/approve-key", "/phone/answer", "/chat", "/cancel", "/voice/utterance", "/voice/call/ask", "/voice/call", "/voice/call/end", "/ring/{id}",
     "/approve", "/approvals/{id}", "/approvals/ask-yes", "/approvals/yes", "/ask-rules", "/files/citation", "/evals/calibrate",
 ];
 

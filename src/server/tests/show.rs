@@ -101,10 +101,10 @@ async fn a_shown_task_is_checked_practised_saved_repeated_and_forgotten() {
     let ask = live(&h).await;
     assert_eq!((ask["session_id"].as_str(), ask["tool"].as_str()), (Some(sid), Some("shell")));
     h.json("POST", "/approve", json!({"id": ask["id"], "decision": "deny"})).await;
-    // Work set up for later asks too, once only.
+    // Work set up for later asks too. Only a yes for good, given on such a card, ends that.
     let ask = live(&h).await;
     assert_eq!((ask["session_id"].as_str(), ask["tool"].as_str()), (Some(sid), Some("schedule_add")), "{ask}");
-    assert!(ask["always_rule"].is_null(), "{ask}");
+    assert_eq!((&ask["always_serious"], &ask["can_session"]), (&json!(true), &json!(false)), "{ask}");
     h.json("POST", "/approve", json!({"id": ask["id"], "decision": "deny"})).await;
     idle(&h, sid).await;
     assert!(said(&h, sid)[0].contains("- amount: 91.10"));

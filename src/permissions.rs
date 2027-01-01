@@ -268,6 +268,8 @@ pub struct Policy {
     review: RwLock<bool>,
     /// A spoken turn's policy (see [`Policy::spoken`]): every change and every send asks, once only.
     spoken: bool,
+    /// A call that the owner is known to hold (see [`Policy::for_known_call`]).
+    known_call: bool,
     /// A phone's turn (see [`Policy::for_phone`]): each question is answered for its one call.
     phone: bool,
     /// Unrestricted mode (see [`Policy::unbound`]). Only the app's live policy is ever given it. Every
@@ -352,10 +354,10 @@ fn compile(rules: &[String]) -> Vec<(String, GlobMatcher)> {
     rules.iter().filter_map(|r| compile_rule(r)).collect()
 }
 
-/// A `read:` rule is matched by path, never as a glob, so a folder whose name holds glob characters
-/// still loads; its matcher is a literal that no "{tool}:{summary}" key can equal.
+/// A `read:` rule is matched by path and an `always` rule as text, never as a glob, so a folder whose
+/// name holds glob characters still loads; its matcher is a literal that no "{tool}:{summary}" key can equal.
 fn compile_rule(rule: &str) -> Option<(String, GlobMatcher)> {
-    let pattern = if rule.starts_with("read:") { globset::escape(rule) } else { rule.to_string() };
+    let pattern = if rule.starts_with("read:") || crate::always::is_literal(rule) { globset::escape(rule) } else { rule.to_string() };
     Glob::new(&pattern).ok().map(|g| (rule.to_string(), g.compile_matcher()))
 }
 
@@ -400,7 +402,7 @@ impl Narrowing {
 impl Policy {
     pub fn new(mode: Mode, allow: &[String], deny: &[String]) -> Self {
         let (rejected, kept): (Vec<String>, Vec<String>) = allow.iter().cloned().partition(|r| unloadable(r).is_some());
-        Policy { mode: RwLock::new(mode), allow: RwLock::new(compile(&kept)), deny: RwLock::new(compile(deny)), ask: RwLock::new(vec![]), rejected: RwLock::new(rejected), standing: vec![], review: RwLock::new(false), spoken: false, phone: false, unrestricted: RwLock::new(false), unrestricted_until: RwLock::new(0) }
+        Policy { mode: RwLock::new(mode), allow: RwLock::new(compile(&kept)), deny: RwLock::new(compile(deny)), ask: RwLock::new(vec![]), rejected: RwLock::new(rejected), standing: vec![], review: RwLock::new(false), spoken: false, known_call: false, phone: false, unrestricted: RwLock::new(false), unrestricted_until: RwLock::new(0) }
     }
 
     /// The same policy, with ask rules loaded. An ask rule forces [`Verdict::Ask`] in every mode.
@@ -441,6 +443,18 @@ impl Policy {
 
     pub fn is_for_phone(&self) -> bool {
         self.phone
+    }
+
+    /// The same policy, for a call whose phone proved that its owner is there (`server/signed.rs`): what
+    /// they always allow, which they said at the computer, holds here too ([`Policy::always_allowed`]).
+    pub fn for_known_call(mut self) -> Self {
+        self.phone = true;
+        self.known_call = true;
+        self
+    }
+
+    pub fn is_known_call(&self) -> bool {
+        self.known_call
     }
 
     /// Step 4c: this policy is a spoken turn's and the effect changes or sends.
@@ -616,14 +630,21 @@ impl Policy {
         self.asked_by_rule(tool, &[format!("{tool}:{summary}")], narrowing)
     }
 
-    fn asked_by_rule(&self, tool: &str, keys: &[String], narrowing: Option<&Narrowing>) -> bool {
+    /// Whether the owner, or the bot whose run this is, has a rule to always ask about this call.
+    pub(crate) fn owner_asks(&self, call: &Call, ctx: &ToolCtx, narrowing: Option<&Narrowing>) -> bool {
+        self.ask_rule_covers(&rule_keys(call, ctx), narrowing)
+    }
+
+    fn ask_rule_covers(&self, keys: &[String], narrowing: Option<&Narrowing>) -> bool {
         let hit = |g: &GlobMatcher| keys.iter().any(|key| g.is_match(key));
+        self.ask.read().unwrap().iter().any(|(_, g)| hit(g)) || narrowing.is_some_and(|n| n.ask.iter().any(|(_, g)| hit(g)))
+    }
+
+    fn asked_by_rule(&self, tool: &str, keys: &[String], narrowing: Option<&Narrowing>) -> bool {
         // An email draft is one click from being sent: it is asked about each time, like an ask rule.
-        // So is a camera frame: `camera_look` asks every time, in every mode and policy.
-        tool == crate::tools::mail_draft::NAME
-            || tool == crate::link::look::TOOL
-            || self.ask.read().unwrap().iter().any(|(_, g)| hit(g))
-            || narrowing.is_some_and(|n| n.ask.iter().any(|(_, g)| hit(g)))
+        // So is a camera frame: `camera_look` asks in every mode and policy. Only a yes for good
+        // answers for either (`always`).
+        tool == crate::tools::mail_draft::NAME || tool == crate::link::look::TOOL || self.ask_rule_covers(keys, narrowing)
     }
 
     /// The mode a run is held to: the owner's mode, capped by a named agent's ceiling.
@@ -777,6 +798,10 @@ impl Policy {
         if self.spoken_turn_asks(effect) {
             return Verdict::Ask;
         }
+        //     On a call from a phone others may speak near it, so what Heron keeps changes only after a yes. A new task doesn't.
+        if self.known_call && effect == Effect::LocalStateWrite && !own_state_write(tool, effect) {
+            return Verdict::Ask;
+        }
         // 4d. A conversation that repeats a task the owner showed Heron: commands, sends, work set up for later and
         //     anything hard to undo ask in every mode but unrestricted, once only, as 4b is. Its steps were written from words on the screen.
         if crate::show::holds(tool, effect, &ctx.store, &ctx.session_id) {
@@ -839,7 +864,7 @@ impl Policy {
         let allowed = if effect == Effect::OutsideRead {
             read_target.is_some_and(|target| allow.iter().any(|(rule, _)| !revoked(rule) && read_rule_covers(rule, target)))
         } else {
-            !effect.high() && allow.iter().any(|(rule, g)| !rule.starts_with("read:") && allow_rule_covers(rule, g, tool, summary, &key))
+            !effect.high() && allow_rules_cover(&allow, tool, summary, &key)
         };
         drop(allow);
         if allowed {
@@ -886,17 +911,16 @@ fn unattended_run(ctx: &ToolCtx) -> bool {
     ctx.store.session_origin(&ctx.session_id).is_some_and(|o| o == Origin::Schedule.as_str() || o == Origin::Automation.as_str())
 }
 
-/// Does a standing "always allow" rule cover this request? A rule for one command (`shell:cargo *`) was
-/// given for that command alone: it must not also wave through whatever is chained, piped or substituted
-/// after it. Only the user's blanket choice for the whole tool (`shell:*`) covers compound commands.
-fn allow_rule_covers(rule: &str, glob: &GlobMatcher, tool: &str, summary: &str, key: &str) -> bool {
-    if !glob.is_match(key) {
-        return false;
+/// Do the plain "always allow" rules cover this request? A rule for one command (`shell:cargo *`) was
+/// given for that command alone: whatever is chained or piped after it needs a rule of its own, and
+/// what is substituted into it is never covered. The user's blanket choice for the whole tool
+/// (`shell:*`) covers every command.
+fn allow_rules_cover(rules: &[(String, GlobMatcher)], tool: &str, summary: &str, key: &str) -> bool {
+    if runs_commands(tool) {
+        let rules: Vec<&str> = rules.iter().map(|(rule, _)| rule.as_str()).filter(|rule| !crate::always::is_strong(rule)).collect();
+        return !rules.is_empty() && crate::always::command_covered(&rules, tool, summary);
     }
-    if runs_commands(tool) && rule.strip_prefix(tool) != Some(":*") {
-        return !is_compound(summary);
-    }
-    true
+    rules.iter().any(|(rule, g)| !rule.starts_with("read:") && g.is_match(key))
 }
 
 /// Tools whose summary is a command line: a rule names one program, and never covers what is chained.
@@ -921,8 +945,8 @@ pub struct ApprovalRequest {
     /// The exact arguments, so the action can be carried out later if the user approves it then.
     pub args: serde_json::Value,
     pub session_id: String,
-    /// The standing rule an "always" answer would add, computed once by the caller. `None` when no
-    /// standing rule may cover this request (a read folder that is too broad to grant).
+    /// The rule an "always" answer would add, computed once by the caller (`Policy::always_offer`).
+    /// `None` when no yes for good may cover this request.
     pub always_rule: Option<String>,
     /// An ask rule or a spoken turn's change asked for this (steps 4b and 4c): it is answered for
     /// this one call, never for the conversation.
@@ -935,10 +959,20 @@ impl ApprovalRequest {
         !self.once_only && crate::agent::may_grant_for_conversation(&self.tool, self.risk, self.tainted)
     }
 
-    /// Whether "always" may be offered: there is a rule to add, the action is not serious, and no
-    /// outside content may have shaped the request.
+    /// Whether "always" may be offered: there is a rule to add. After outside content, or for
+    /// something serious, only a strong rule will do, whose card says what it opens.
     pub fn can_always(&self) -> bool {
-        self.always_rule.is_some() && !self.risk.high() && !self.tainted
+        self.always_rule.as_deref().is_some_and(|rule| crate::always::is_strong(rule) || (!self.risk.high() && (!self.tainted || rule.starts_with("read:"))))
+    }
+
+    /// What an "always" answer covers, in a sentence.
+    pub fn always_text(&self) -> Option<String> {
+        self.always_rule.as_deref().filter(|_| self.can_always()).map(crate::always::describe)
+    }
+
+    /// Whether that needs a second look before it is given.
+    pub fn always_serious(&self) -> bool {
+        self.always_rule.as_deref().is_some_and(crate::always::is_strong)
     }
 }
 
@@ -1020,13 +1054,8 @@ impl Approver for AllowAll {
 /// `/System/Volumes/Data` prefix. A folder that is too broad (the home folder, `/Users`, ...) cannot
 /// be granted.
 pub fn always_rule(tool: &str, summary: &str, target: Option<&Path>) -> Option<String> {
-    if tool == "shell" {
-        let first = summary.split_whitespace().next().unwrap_or("");
-        Some(format!("shell:{} *", globset::escape(first)))
-    } else if tool == crate::computers::TOOL {
-        // The computer's name, then the program.
-        let (computer, command) = summary.split_once(": ")?;
-        Some(format!("{tool}:{}: {} *", globset::escape(computer), globset::escape(command.split_whitespace().next()?)))
+    if runs_commands(tool) {
+        Some(crate::always::command_rule(tool, summary))
     } else if READ_TOOLS.contains(&tool) {
         let target = data_volume_normalized(target?);
         let folder = if tool == "read_file" { target.parent()? } else { target.as_path() };

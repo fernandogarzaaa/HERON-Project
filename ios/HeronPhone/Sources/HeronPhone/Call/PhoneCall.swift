@@ -31,10 +31,12 @@ final class PhoneCall: AvatarVoice {
     private(set) var hearing = ""
     private(set) var lines: [Line] = []
     private(set) var isMuted = false
+    /// The computer takes what is said here as the owner's words.
+    private(set) var knowsOwner = false
     /// What the agent shows now. The conversation keeps it.
     var card: CallCard?
     /// The app is on a car's screen, so the owner is taken to be driving: nothing asks them to look at the phone.
-    var isInCar = false
+    var isInCar = false { didSet { if isInCar { forgetOwner() } } }
     /// Why the call doesn't go as it should, or why it ended by itself.
     var note: String?
     /// The agent waits for a yes, which only the screen can give.
@@ -52,6 +54,8 @@ final class PhoneCall: AvatarVoice {
     @ObservationIgnored private let personal = PersonalVoice()
     @ObservationIgnored private var ears: CallEars?
     @ObservationIgnored private var session: String?
+    /// Goes with each phrase while the call can show that its owner holds it.
+    @ObservationIgnored private var pass: (word: String, line: any HeronLink)?
     @ObservationIgnored private var nextLine = 0
     /// Bumped when what is being said is cut off.
     @ObservationIgnored private var turn = 0
@@ -100,6 +104,11 @@ final class PhoneCall: AvatarVoice {
         guard !model.isPracticing else { return note = "End practice first, then start a call." }
         guard !isOn, !isConnecting, model.mayTalk() else { return }
         clear(for: agent)
+        await know()
+        // No call came of it, such as when the microphone is off.
+        defer { if !isOn { forgetOwner() } }
+        // Hung up, or practice began, while Face ID was on the screen.
+        guard !isGivenUp, !model.isPracticing else { return isConnecting = false }
         let isOpen = await openSound()
         isConnecting = false
         if isOpen, isGivenUp || model.isPracticing { closeSound() } else if isOpen { begin(opening) }
@@ -111,6 +120,25 @@ final class PhoneCall: AvatarVoice {
         isGivenUp = false
         (note, session, hearing, card) = (nil, nil, "", nil)
         lines = []
+        forgetOwner()
+    }
+
+    // MARK: Who speaks
+
+    /// One look at the phone before the call begins. Without it the computer hears a voice it can't place.
+    private func know() async {
+        guard !isInCar, let line = model.line, let given = await model.proveCall() else { return }
+        pass = (given, line)
+        // A call given up meanwhile, or taken into the car, has no use for it.
+        if isGivenUp || isInCar { forgetOwner() } else { knowsOwner = true }
+    }
+
+    /// From here on the call can't show who speaks: it ended, it went on out of sight or with the phone locked, or in the car.
+    func forgetOwner() {
+        knowsOwner = false
+        guard let old = pass else { return }
+        pass = nil
+        Task { try? await old.line.endCall(old.word) }
     }
 
     /// False when there will be no call. `note` then says why.
@@ -173,6 +201,7 @@ final class PhoneCall: AvatarVoice {
 
     func end(_ why: String?) {
         if isConnecting { (isGivenUp, note) = (true, why) }
+        forgetOwner()
         guard isOn else { return }
         (isOn, isSmall, note, hearing) = (false, false, why, "")
         watch?.cancel()
@@ -271,7 +300,7 @@ final class PhoneCall: AvatarVoice {
         guard let line = model.line, model.mayTalk() else { return }
         _ = add(phrase.words, mine: true)
         let now = HostClock.nowMs()
-        let said = Said(text: phrase.words, agent: agent, session: session, start: phrase.startMs ?? now, end: now, interrupted: cutIn, inCar: isInCar)
+        let said = Said(text: phrase.words, agent: agent, session: session, start: phrase.startMs ?? now, end: now, interrupted: cutIn, inCar: isInCar, pass: pass?.word)
         (cutIn, note, isAsking) = (false, nil, true)
         // The computer ends the answer before this one by itself.
         asking?.cancel()
@@ -293,6 +322,8 @@ final class PhoneCall: AvatarVoice {
         case "verdict":
             session = event.sessionId ?? session
             if let id = event.agentId { agent = id }
+            // The computer has the last word, such as after an hour.
+            if event.verdict != "owner" { forgetOwner() }
         case "text": write(event.text ?? "")
         case "done":
             if !reply.hasText { write(event.text ?? "") }

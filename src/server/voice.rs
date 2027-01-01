@@ -348,7 +348,7 @@ pub(super) async fn voice_utterance(State(st): super::S, Json(body): Json<Value>
 }
 
 /// [`voice_utterance`], for the kind of turn it is.
-pub(super) async fn take_utterance(st: Arc<super::ServerState>, body: Value, turn: super::chat::Turn) -> std::result::Result<Response, super::ApiError> {
+pub(super) async fn take_utterance(st: Arc<super::ServerState>, body: Value, mut turn: super::chat::Turn) -> std::result::Result<Response, super::ApiError> {
     let input = crate::link::parse_utterance(&body).map_err(|e| super::bad(&e))?;
     let link = crate::link::LinkConfig::from_agent(&st.app.cfg().agent);
     if !link.admits(input.source) {
@@ -395,7 +395,26 @@ pub(super) async fn take_utterance(st: Arc<super::ServerState>, body: Value, tur
     }
     let now = crate::link::clock::now_ms();
     let enrollment = crate::link::current_enrollment(&st.app.store, &st.app.cfg().home);
-    let mut routed = crate::link::route_utterance(&st.app.store, &input, enrollment.as_ref(), now, link, crate::link::verdict::verdict).map_err(utterance_error)?;
+    let phone = body["phone"].as_str().filter(|_| turn == super::chat::Turn::PhoneCall);
+    // The owner showed their face to the phone this call is held on, and the phone's key signed for it
+    // (`signed::begin_call`). A car's call never counts: others ride along, and nobody looks at the phone.
+    let pass = body["known_call"].as_str().filter(|_| input.manner.call && input.manner.screen == crate::link::Screen::Phone);
+    let known = phone.and_then(|phone| Some((phone, super::signed::known_call(&st, phone, pass)?)));
+    let after = match (phone, input.session_id.as_deref()) {
+        (Some(phone), Some(id)) if known.is_none() && super::signed::was_held(&st, phone, id) => crate::link::route_after_known_call(&st.app.store, &input, id).map_err(utterance_error)?,
+        _ => None,
+    };
+    let goes_on = after.is_some();
+    let mut routed = match (&known, after) {
+        (Some((phone, held)), _) => {
+            turn = super::chat::Turn::KnownCall;
+            let routed = crate::link::route_known_call(&st.app.store, &input, held).map_err(utterance_error)?;
+            super::signed::hold(&st, phone, &routed.agent_id, &routed.session.id);
+            routed
+        }
+        (None, Some(routed)) => routed,
+        (None, None) => crate::link::route_utterance(&st.app.store, &input, enrollment.as_ref(), now, link, crate::link::verdict::verdict).map_err(utterance_error)?,
+    };
     st.app.link.talked(now);
     if input.manner.call {
         st.app.rings.on_call(crate::util::now_ts());
@@ -405,16 +424,17 @@ pub(super) async fn take_utterance(st: Arc<super::ServerState>, body: Value, tur
     if input.manner.call && super::chat::stop_run(&st, &routed.session.id, true).await {
         routed.session = crate::agent::Session::load(&st.app.store, &routed.session.id)?;
     }
-    // A call held on a paired phone comes over that phone's authenticated channel, and its
+    // Without a look at its owner's face, a call held on a paired phone comes over that phone's authenticated channel, and its
     // microphone is the phone's, not the Mac's. Words there that are not verified as the owner's
     // stay outside content: the conversation is the tainted Talk one, the verdict stays `outside`,
     // and the phone-call policy holds every change at ask. Only the label changes, so the model
     // does not take the person on the call for someone speaking at the desk. The Mac's own Talk
     // and desk turns keep the "heard at the desk" wrapper.
     if turn == super::chat::Turn::PhoneCall && matches!(routed.verdict, crate::link::Verdict::Outside(_)) {
-        routed.message = crate::hidden_text::strip(&input.text).0.into_owned();
+        let said = crate::hidden_text::strip(&input.text).0;
+        // In a conversation the call had before, the mark tells it from what was typed there.
+        routed.message = if goes_on { format!("{} {said}", crate::link::SPOKEN_MARK) } else { said.into_owned() };
     }
-    let phone = body["phone"].as_str().filter(|_| turn == super::chat::Turn::PhoneCall);
     crate::reach::for_home(&st.app.cfg().home).message_from(&routed.session.id, phone);
     routed.session.shared = shared;
     routed.session.manner = input.manner;

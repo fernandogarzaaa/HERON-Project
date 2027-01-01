@@ -992,7 +992,7 @@ public final class PreviewCoreClient: CoreClientProtocol, @unchecked Sendable {
     public func answerParked(id: Int, card: String, action: ParkedAction) async throws {
         try with { d in
             guard let i = d.parked.firstIndex(where: { $0.id == id }) else { throw CoreError.notFound }
-            d.parked[i].status = action == .approve ? "approved" : "dismissed"
+            d.parked[i].status = action == .dismiss ? "dismissed" : "approved"
         }
     }
 
@@ -2198,9 +2198,9 @@ public final class PreviewCoreClient: CoreClientProtocol, @unchecked Sendable {
             let request = ApprovalRequest(
                 id: "a-\(UUID().uuidString.prefix(8).lowercased())", tool: "write_file",
                 summary: "~/Work/drafts/northwind-reply.md", risk: "write",
-                detail: "~/Work/drafts/northwind-reply.md", alwaysRule: "write_file:~/Work/drafts/**",
+                detail: "~/Work/drafts/northwind-reply.md", alwaysRule: "write_file:*",
                 canAlways: true, canSession: true, tainted: false, outsideSource: nil,
-                reason: "Heron wants to save the reply draft for Northwind.", sessionID: sid)
+                reason: "Heron wants to save the reply draft for Northwind.", sessionID: sid, alwaysText: PreviewDemo.alwaysWrites)
             lock.withLock { liveRequests[request.id] = request }
             publish(sid, runID, .approval(request))
             let decision = await withCheckedContinuation { (c: CheckedContinuation<ApprovalDecision, Never>) in

@@ -21,6 +21,8 @@ struct PreviewSession {
 /// Long demo content, so overflow can be seen and snapshot-tested (heron-v1.md item 41b): a long risk list,
 /// long tool output, long approval details and a long transcript. Nothing here is shown in the running app.
 public enum PreviewDemo {
+    public static let alwaysWrites = "Heron stops asking before changing files in the working folder this way. It still asks when one is risky, and once it has read a web page, mail or other outside content."
+
     /// A risk list far taller than the 230 pt risk box, so the box scrolls.
     public static let longRiskNotice = RiskNotice(version: 3, text: longRiskText, acceptedVersion: nil)
 
@@ -401,8 +403,8 @@ struct PreviewData {
                            install: .command("npm install -g --ignore-scripts @qwen-code/qwen-code@0.30.6", viaHomebrew: false, runsInstallScripts: false)),
         ]
         d.grants = [
-            Grant(rule: "read:/Users/sam/Notes/**", kind: "read"),
-            Grant(rule: "shell:git *", kind: "tool"),
+            Grant(rule: "read:/Users/sam/Notes/**", kind: "read", text: "Heron stops asking before reading files in /Users/sam/Notes."),
+            Grant(rule: "shell:git *", kind: "tool", text: "Heron stops asking before running commands that start with git. It still asks when one is risky, and once it has read a web page, mail or other outside content."),
         ]
         d.nevers = [
             NeverRule(rule: "web_fetch:*", tool: "web_fetch", inFile: true),

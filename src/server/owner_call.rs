@@ -19,7 +19,13 @@ pub(super) fn end(st: &super::ServerState, id: &str, how: End, by: &str) -> supe
         return Err(super::bad("A call is missed by itself."));
     }
     match st.app.end_ring(id, how, by, &crate::brief::Clock::local_now()) {
-        Some(opening) => Ok(Json(json!(opening))),
+        Some(opening) => {
+            // The call this phone starts now goes on from what the agent says first.
+            if let Some(session) = opening.session.as_ref().filter(|_| !by.is_empty()) {
+                super::signed::picked_up(st, by, &opening.agent, session);
+            }
+            Ok(Json(json!(opening)))
+        }
         None => Err(super::ApiError(StatusCode::CONFLICT, "This call is already over.".into())),
     }
 }

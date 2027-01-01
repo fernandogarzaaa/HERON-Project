@@ -36,6 +36,9 @@ screen approves it: a spoken "yes" does not. The agent says when something waits
 in memory, words are recognized on this Mac, and no recording is kept. The words themselves are saved
 in the conversation and go to the agent's model, as a typed message does.
 
+A call from your iPhone can begin with Face ID, and then your words count as yours: see
+[So Heron knows it's you](phone.md#so-heron-knows-its-you).
+
 ## Voices
 
 Kokoro has 54 voices: American, British, Spanish, French, Hindi, Italian, Japanese, Portuguese and
@@ -85,6 +88,9 @@ with it on that iPhone only, and the character's mouth stays still, because iOS 
   event on the reply's stream, and its result `{"card": …}` is the tool's message in the conversation. A file's facts
   come from the disk, a link must have been in the conversation before, and no picture is ever loaded.
 - None of these changes the verdict, the taint or the `room` policy. They are ignored for `desk`.
+- `known_call` does, at the phones' door only: the pass of a call that began with Face ID (`src/server/signed.rs`). The verdict
+  is then `owner`, and the turn runs as `Turn::KnownCall`, under the phone's ceiling and never above ask. When the
+  pass counts no longer, the same conversation goes on as outside content.
 - Speak the reply a sentence at a time with `GET /api/voice/speak`, as its `text` events arrive.
 - "Stop" answers `{"stop": true}` and leaves the run going: the app ends it with `POST /api/cancel`.
 - In the Mac app: `CallStore` is the call, `CallEars` hears it, and `CallWords` decides when a phrase

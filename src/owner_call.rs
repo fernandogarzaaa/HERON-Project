@@ -127,6 +127,9 @@ impl End {
 pub struct Opening {
     pub agent: String,
     pub text: String,
+    /// The conversation that holds it.
+    #[serde(skip)]
+    pub session: Option<String>,
 }
 
 /// Which calls rang, kept across restarts.
@@ -479,13 +482,15 @@ impl App {
             self.events.publish("", "", json!({"type": "ring_end", "id": ring.id, "how": end.as_str(), "name": ring.name, "by": by}));
         }
         let opening = if end == End::Answered { self.opening(&ring, clock) } else { String::new().into() };
+        let mut session = None;
         if end == End::Answered {
             self.rings.on_call(clock.now);
-            if let Err(e) = self.remember_opening(&ring, &opening, clock.now) {
-                eprintln!("heron: what a call began with could not be kept: {e:#}");
+            match self.remember_opening(&ring, &opening, clock.now) {
+                Ok(id) => session = Some(id),
+                Err(e) => eprintln!("heron: what a call began with could not be kept: {e:#}"),
             }
         }
-        Some(Opening { agent: ring.agent, text: opening.text })
+        Some(Opening { agent: ring.agent, text: opening.text, session })
     }
 
     /// The call that rings now, for an app that was not listening when it began.
@@ -519,7 +524,7 @@ impl App {
 
     /// Put the opening into the conversation a call goes on in, so the agent knows what it just said.
     /// Titles that others wrote stay out of the agent's own words: they come before them, marked as outside content.
-    fn remember_opening(&self, ring: &Ring, opening: &crate::brief::Opening, now: i64) -> Result<()> {
+    fn remember_opening(&self, ring: &Ring, opening: &crate::brief::Opening, now: i64) -> Result<String> {
         use crate::agent::{Origin, Session};
         use crate::llm::Message;
         let open = crate::link::open_heard_session(&self.store, Origin::Talk, &ring.agent, now)?.filter(|id| !self.runs.contains(id));
@@ -541,7 +546,7 @@ impl App {
         self.store.append_message(&id, &Message::user(note))?;
         self.store.append_message(&id, &Message::assistant(&opening.fixed))?;
         self.store.touch_session(&id)?;
-        Ok(())
+        Ok(id)
     }
 }
 

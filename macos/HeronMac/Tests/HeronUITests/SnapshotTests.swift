@@ -17,7 +17,16 @@ final class SnapshotTests: XCTestCase {
                                detail: "~/Work/drafts/northwind-reply.md", alwaysRule: scopes ? "write_file:~/Work/drafts/**" : nil,
                                canAlways: scopes, canSession: scopes, tainted: tainted,
                                outsideSource: tainted ? "an email from billing@northwind.example" : nil,
-                               reason: "Heron wants to save the reply draft for Northwind.", sessionID: "s1")
+                               reason: "Heron wants to save the reply draft for Northwind.", sessionID: "s1",
+                               alwaysText: scopes ? PreviewDemo.alwaysWrites : nil)
+    }
+
+    private var paying: ApprovalRequest {
+        ApprovalRequest(id: "p1", tool: "browser_click", summary: "Click “Place order” on shop.example", risk: "sensitive-write",
+                        detail: "Click “Place order” on shop.example", alwaysRule: "always=sensitive-write:browser_click:*", canAlways: true, canSession: false,
+                        tainted: true, outsideSource: nil, reason: nil, sessionID: "s1",
+                        alwaysText: "Heron stops asking before buying or paying on any website, also after it has read web pages, mail or other outside content. It can spend your money without asking you. A harmful web page or message could misuse this.",
+                        alwaysSerious: true)
     }
 
     private let sheetSize = CGSize(width: 520, height: 0)
@@ -25,11 +34,11 @@ final class SnapshotTests: XCTestCase {
 
     // MARK: Approval sheet
 
-    func testApprovalSheetCleanConversationOffersAllThreeScopesLight() throws {
+    func testApprovalSheetCleanConversationOffersEveryAnswerLight() throws {
         try assertSnapshot(ApprovalSheetView(request: request()) { _ in }, name: "approval-clean-light", size: sheetSize, dark: false)
     }
 
-    func testApprovalSheetCleanConversationOffersAllThreeScopesDark() throws {
+    func testApprovalSheetCleanConversationOffersEveryAnswerDark() throws {
         try assertSnapshot(ApprovalSheetView(request: request()) { _ in }, name: "approval-clean-dark", size: sheetSize, dark: true)
     }
 
@@ -45,6 +54,18 @@ final class SnapshotTests: XCTestCase {
 
     func testApprovalSheetHighRiskNamesTheActionLight() throws {
         try assertSnapshot(ApprovalSheetView(request: request(high: true)) { _ in }, name: "approval-high-risk-light", size: sheetSize, dark: false)
+    }
+
+    func testApprovalSheetPayingOffersAlwaysLight() throws {
+        try assertSnapshot(ApprovalSheetView(request: paying) { _ in }, name: "approval-paying-light", size: sheetSize, dark: false)
+    }
+
+    func testApprovalSheetAlwaysAsksOnceMoreLight() throws {
+        try assertSnapshot(ApprovalSheetView(request: paying, confirming: true) { _ in }, name: "approval-always-confirm-light", size: sheetSize, dark: false)
+    }
+
+    func testApprovalSheetAlwaysAsksOnceMoreDark() throws {
+        try assertSnapshot(ApprovalSheetView(request: paying, confirming: true) { _ in }, name: "approval-always-confirm-dark", size: sheetSize, dark: true)
     }
 
     // MARK: Risk notice

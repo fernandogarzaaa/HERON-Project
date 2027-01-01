@@ -619,6 +619,10 @@ fn the_bytes_both_sides_sign_are_the_ones_in_the_fixture() {
             "enrol": {"prefix": BASE64.encode(ENROL), "message": BASE64.encode([ENROL, &message].concat()), "salt": BASE64.encode([9u8; 32]), "digits": digits(&message, &[9u8; 32]), "proof": hand.sign(ENROL, &message)},
             "approve": {"prefix": BASE64.encode(APPROVE), "card": BASE64.encode(&card), "message": BASE64.encode([APPROVE, &card].concat()), "signature": hand.sign(APPROVE, &card)},
         });
+        let call = CallCard { v: 1, kind: "call".into(), computer: computer.clone(), phone: phone.into(), nonce: BASE64.encode([5u8; 32]), until: 1_798_200_000 };
+        let call = serde_json::to_vec(&call).unwrap();
+        let mut fixture = fixture;
+        fixture["call"] = json!({"card": BASE64.encode(&call), "message": BASE64.encode([CALL, &call].concat()), "signature": hand.sign(CALL, &call)});
         std::fs::write(&path, serde_json::to_string_pretty(&fixture).unwrap() + "\n").unwrap();
     }
     let f: Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
@@ -633,6 +637,11 @@ fn the_bytes_both_sides_sign_are_the_ones_in_the_fixture() {
     assert!(signature_holds(&text(&f["public"]), APPROVE, &card, &text(&f["approve"]["signature"])));
     let read: Card = serde_json::from_slice(&card).unwrap();
     assert_eq!(serde_json::to_vec(&read).unwrap(), card, "Heron still writes a card this way");
+    let call = data(&f["call"]["card"]);
+    assert_eq!(data(&f["call"]["message"]), [CALL, &call].concat());
+    assert!(signature_holds(&text(&f["public"]), CALL, &call, &text(&f["call"]["signature"])));
+    assert!(!signature_holds(&text(&f["public"]), APPROVE, &call, &text(&f["call"]["signature"])), "a call's signature is no yes");
+    assert_eq!(serde_json::to_vec(&serde_json::from_slice::<CallCard>(&call).unwrap()).unwrap(), call);
 }
 
 #[tokio::test]
@@ -663,4 +672,233 @@ async fn a_job_with_permissions_of_its_own_runs_after_a_signed_yes_to_all_of_it(
 
     store.set_schedule_enabled(id, false).unwrap();
     assert_eq!(phone.send("POST", "/approvals/ask-yes", json!({"kind": "job", "id": id})).await.status(), 409, "it is off");
+}
+
+// ---------- calls the owner is known to hold ----------
+
+impl Hand {
+    /// What the phone does when a call starts: ask, look at the owner's face, sign.
+    async fn begin_call(&self, phone: &Paired<'_>) -> String {
+        let asked = phone.json("POST", "/voice/call/ask", json!({})).await;
+        phone.json("POST", "/voice/call", self.call_yes(&asked)).await["pass"].as_str().unwrap().into()
+    }
+
+    fn call_yes(&self, asked: &Value) -> Value {
+        let card: CallCard = serde_json::from_slice(&bytes(asked)).unwrap();
+        json!({"nonce": card.nonce, "signature": self.sign(CALL, &bytes(asked))})
+    }
+}
+
+/// Say one phrase on a call. Returns the verdict event.
+async fn say(phone: &Paired<'_>, text: &str, extra: Value) -> Value {
+    let mut said = json!({"text": text, "call": true, "utterance": {"start_ms": 1, "end_ms": 2}, "heron_speaking": false});
+    said.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
+    let stream = phone.send("POST", "/voice/utterance", said).await;
+    assert_eq!(stream.status(), 200);
+    let stream = stream.text().await.unwrap();
+    stream.lines().filter_map(|l| serde_json::from_str::<Value>(l.strip_prefix("data:")?.trim()).ok()).find(|e| e["type"] == "verdict").unwrap()
+}
+
+fn is_tainted(mac: &Mac, session: &str) -> bool {
+    mac.st.app.session_tainted(session)
+}
+
+#[tokio::test]
+async fn a_call_signed_after_face_id_is_the_owners_until_it_can_no_longer_show_it() {
+    let mac = mac((0..6).map(|n| Message::assistant(format!("Answer {n}."))).collect(), |_| {}).await;
+    let (phone, hand) = trusted(&mac).await;
+    let pass = hand.begin_call(&phone).await;
+    let first = say(&phone, "what's on today", json!({"known_call": pass})).await;
+    assert_eq!(first["verdict"], "owner");
+    let sid = first["session_id"].as_str().unwrap();
+    assert_eq!(mac.st.app.store.session_origin(sid).as_deref(), Some("phone"));
+    assert!(!is_tainted(&mac, sid));
+    // The session the phone names doesn't matter: a known call has its own.
+    let typed = mac.st.app.store.create_session("At the Mac", "user").unwrap();
+    assert_eq!(say(&phone, "and tomorrow", json!({"known_call": pass, "session_id": typed})).await["session_id"], sid);
+    let shown = phone.json("GET", &format!("/sessions/{sid}"), Value::Null).await;
+    assert_eq!((shown["messages"][0]["content"].as_str(), shown["messages"][2]["content"].as_str()), (Some("what's on today"), Some("and tomorrow")));
+
+    // Locked: it goes on in the same conversation, which holds outside words from then on.
+    phone.json("POST", "/voice/call/end", json!({"pass": "an older call's"})).await;
+    assert!(known_call(&mac.st, &phone.id, Some(&pass)).is_some());
+    phone.json("POST", "/voice/call/end", json!({"pass": pass})).await;
+    let after = say(&phone, "hello", json!({"known_call": pass, "session_id": sid})).await;
+    assert_eq!((after["verdict"].as_str(), after["session_id"].as_str()), (Some("outside"), Some(sid)));
+    assert!(is_tainted(&mac, sid));
+
+    // Another call is another conversation, and a look at the face doesn't clear the one before.
+    let pass = hand.begin_call(&phone).await;
+    let next = say(&phone, "me again", json!({"known_call": pass, "session_id": sid})).await;
+    assert_eq!(next["verdict"], "owner");
+    assert_ne!(next["session_id"], sid);
+    assert!(is_tainted(&mac, sid));
+}
+
+#[tokio::test]
+async fn a_call_that_was_not_signed_for_is_heard_as_before() {
+    let mac = mac((0..12).map(|n| Message::assistant(format!("Answer {n}."))).collect(), |_| {}).await;
+    let (phone, hand) = trusted(&mac).await;
+    let begin = |yes: Value| async { phone.send("POST", "/voice/call", yes).await.status().as_u16() };
+    let outside = |extra: Value| async {
+        let heard = say(&phone, "hello", extra).await;
+        assert!(is_tainted(&mac, heard["session_id"].as_str().unwrap()));
+        assert_eq!(heard["verdict"], "outside");
+    };
+
+    // Someone else's key, a yes meant for an action, an older question, one used twice, one that ran out.
+    let asked = phone.json("POST", "/voice/call/ask", json!({})).await;
+    let (yes, forged) = (hand.call_yes(&asked), Hand::new().call_yes(&asked));
+    assert_eq!(begin(forged).await, 403);
+    assert_eq!(begin(yes).await, 409, "a wrong answer uses the question up");
+    let asked = phone.json("POST", "/voice/call/ask", json!({})).await;
+    let mut other = hand.call_yes(&asked);
+    other["signature"] = json!(hand.sign(APPROVE, &bytes(&asked)));
+    assert_eq!(begin(other).await, 403);
+    let old = phone.json("POST", "/voice/call/ask", json!({})).await;
+    let asked = phone.json("POST", "/voice/call/ask", json!({})).await;
+    let yes = hand.call_yes(&asked);
+    assert_eq!(begin(yes.clone()).await, 200);
+    assert_eq!(begin(yes).await, 409);
+    assert_eq!(begin(hand.call_yes(&old)).await, 409);
+    let asked = phone.json("POST", "/voice/call/ask", json!({})).await;
+    cards(&mac.st).call_asked.get_mut(&phone.id).unwrap().0.until = crate::util::now_ts();
+    assert_eq!(begin(hand.call_yes(&asked)).await, 409);
+
+    // No pass, a wrong one, another phone's, and one from a car.
+    let pass = hand.begin_call(&phone).await;
+    outside(json!({})).await;
+    outside(json!({"known_call": "x"})).await;
+    outside(json!({"known_call": pass, "screen": "car"})).await;
+    outside(json!({"known_call": pass, "call": false})).await;
+    let second = mac.pair().await;
+    assert_eq!(second.send("POST", "/voice/call/ask", json!({})).await.status(), 403, "its key is not set up");
+    assert_eq!(say(&second, "hello", json!({"known_call": pass})).await["verdict"], "outside");
+    // The Mac's own route knows no such thing.
+    assert!(known_call(&mac.st, &phone.id, Some(&pass)).is_some());
+    let at_the_mac = json!({"text": "hi", "source": "talk", "call": true, "screen": "phone", "phone": phone.id, "known_call": pass, "utterance": {"start_ms": 1, "end_ms": 2}, "heron_speaking": false});
+    let heard = super::super::voice::voice_utterance(State(mac.st.clone()), Json(at_the_mac)).await.map_err(|e| e.1).unwrap();
+    let heard = axum::body::to_bytes(heard.into_body(), usize::MAX).await.unwrap();
+    assert!(String::from_utf8_lossy(&heard).contains(r#""verdict":"outside""#));
+
+    // An hour, and the key switched off.
+    cards(&mac.st).calls.get_mut(&phone.id).unwrap().until = crate::util::now_ts();
+    outside(json!({"known_call": pass})).await;
+    let pass = hand.begin_call(&phone).await;
+    at_the_mac_off(&mac, &phone.id).await;
+    outside(json!({"known_call": pass})).await;
+    assert_eq!(phone.send("POST", "/voice/call/ask", json!({})).await.status(), 403);
+}
+
+async fn at_the_mac_off(mac: &Mac, phone: &str) {
+    at_the_mac(mac, phone, json!({"on": false})).await.unwrap();
+}
+
+#[tokio::test]
+async fn a_known_call_asks_before_anything_risky_unless_it_is_always_allowed() {
+    let made = |n: u8| shell(&format!("echo hi > made{n}.txt"));
+    let mac = mac(vec![made(1), Message::assistant("It waits."), made(1), Message::assistant("Done."), made(1), Message::assistant("It waits."), made(1), Message::assistant("It waits.")], |c| c.permissions.mode = "yolo".into()).await;
+    mac.st.app.store.set_channel_ceiling(crate::permissions::PHONE_CALL, "yolo").unwrap();
+    let (phone, hand) = trusted(&mac).await;
+    let file = mac.st.app.workspace.join("made1.txt");
+    let asks = |extra: Value, from: &'static str| {
+        let (mac, phone, file) = (&mac, &phone, &file);
+        async move {
+            let ask = async {
+                wait_for("it asks", || !mac.st.approvals.lock().unwrap().is_empty()).await;
+                assert!(!file.exists(), "{from}");
+                let id = mac.st.approvals.lock().unwrap().keys().next().unwrap().clone();
+                let live = phone.json("GET", "/approvals/live", Value::Null).await;
+                assert_eq!(live[0]["phone_may_allow"], false, "a yes needs Face ID: {live}");
+                assert_eq!(phone.send("POST", "/approve", json!({"id": id, "decision": "once"})).await.status(), 403, "{from}");
+                assert_eq!(phone.send("POST", "/approve", json!({"id": id, "decision": "deny"})).await.status(), 200);
+            };
+            if from == "typed" {
+                tokio::join!(async { phone.send("POST", "/chat", json!({"message": "make it"})).await.text().await.unwrap() }, ask);
+            } else {
+                tokio::join!(say(phone, "make it", extra), ask);
+            }
+        }
+    };
+    let pass = hand.begin_call(&phone).await;
+    asks(json!({"known_call": pass}), "a known call").await;
+
+    let rule = {
+        let store = &mac.st.app.store;
+        let ctx = mac.st.app.agent(Arc::new(crate::permissions::DenyAll)).tool_ctx(&store.create_session("At the Mac", "user").unwrap());
+        ctx.tainted.store(true, std::sync::atomic::Ordering::SeqCst);
+        let call = crate::permissions::Call { tool: "shell", summary: "echo hi > made1.txt", effect: Effect::ProcessExec, read_target: None };
+        mac.st.app.policy.always_offer(&call, &ctx, None, false).unwrap()
+    };
+    assert!(crate::always::is_strong(&rule), "{rule}");
+    mac.st.app.policy.add_allow(&rule).unwrap();
+    assert_eq!(say(&phone, "make it", json!({"known_call": pass})).await["verdict"], "owner");
+    assert!(file.exists(), "what is always allowed is done");
+    std::fs::remove_file(&file).unwrap();
+
+    phone.json("POST", "/voice/call/end", json!({"pass": pass})).await;
+    asks(json!({}), "a call nobody signed for").await;
+    asks(json!({}), "typed").await;
+}
+
+#[tokio::test]
+async fn picking_up_and_showing_a_face_goes_on_from_what_heron_said_first() {
+    let mac = mac(vec![Message::assistant("Moved.")], |_| {}).await;
+    let (phone, hand) = trusted(&mac).await;
+    let sid = mac.st.app.store.create_session("Your morning call", "talk").unwrap();
+    crate::agent::Session::mark_words_outside(&mac.st.app.store, &sid).unwrap();
+    picked_up(&mac.st, &phone.id, "heron", &sid);
+    let pass = hand.begin_call(&phone).await;
+    let heard = say(&phone, "move the first one", json!({"known_call": pass})).await;
+    assert_eq!((heard["verdict"].as_str(), heard["session_id"].as_str()), (Some("owner"), Some(sid.as_str())));
+    assert!(is_tainted(&mac, &sid), "what it read out came from outside");
+}
+
+#[tokio::test]
+async fn nothing_is_learned_from_a_known_call() {
+    let mac = mac((0..4).map(|n| Message::assistant(format!("Answer {n}."))).collect(), |_| {}).await;
+    let (phone, hand) = trusted(&mac).await;
+    let pass = hand.begin_call(&phone).await;
+    for _ in 0..4 {
+        assert_eq!(say(&phone, "plan my whole week for me", json!({"known_call": pass})).await["verdict"], "owner");
+    }
+    assert!(mac.st.app.store.kv_get(crate::habits::KEY).is_none());
+}
+
+/// Talking over an answer, or over a question that waits, takes its place. So does the first phrase after the phone was locked.
+#[tokio::test]
+async fn a_new_phrase_on_a_call_takes_the_place_of_what_waits() {
+    let make = || shell("echo hi > made.txt");
+    let mac = mac(vec![make(), make(), Message::assistant("Fine.")], |_| {}).await;
+    let (phone, hand) = trusted(&mac).await;
+    let pass = hand.begin_call(&phone).await;
+    let waiting = || mac.st.approvals.lock().unwrap().keys().next().cloned();
+    let first = say(&phone, "make it", json!({"known_call": pass}));
+    let rest = async {
+        wait_for("the first asks", || waiting().is_some()).await;
+        let one = waiting();
+        let second = say(&phone, "no, the other one", json!({"known_call": pass}));
+        let last = async {
+            wait_for("the second asks", || waiting().is_some() && waiting() != one).await;
+            phone.json("POST", "/voice/call/end", json!({"pass": pass})).await;
+            let sid = mac.st.approvals.lock().unwrap().values().next().unwrap().session_id.clone();
+            let heard = say(&phone, "never mind", json!({"session_id": sid})).await;
+            assert_eq!((heard["verdict"].as_str(), heard["session_id"].as_str()), (Some("outside"), Some(sid.as_str())));
+            assert!(is_tainted(&mac, &sid));
+        };
+        tokio::join!(second, last)
+    };
+    tokio::join!(first, rest);
+    assert!(waiting().is_none());
+    assert!(!mac.st.app.workspace.join("made.txt").exists());
+}
+
+#[tokio::test]
+async fn removing_the_phone_ends_its_known_call() {
+    let mac = mac(vec![], |_| {}).await;
+    let (phone, hand) = trusted(&mac).await;
+    let pass = hand.begin_call(&phone).await;
+    assert!(known_call(&mac.st, &phone.id, Some(&pass)).is_some());
+    cards(&mac.st).forget(&phone.id);
+    assert!(known_call(&mac.st, &phone.id, Some(&pass)).is_none());
 }

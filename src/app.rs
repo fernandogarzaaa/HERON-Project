@@ -1603,6 +1603,14 @@ impl App {
         Arc::new(policy)
     }
 
+    /// The policy for a call whose phone proved that its owner is there: what they write on that phone
+    /// runs under, held at ask whatever the phone's ceiling is, since others may speak near it.
+    pub(crate) fn known_call_policy(&self) -> Arc<Policy> {
+        let policy = self.policy_for_channel(crate::permissions::PHONE_CALL).for_known_call();
+        policy.set_mode(crate::permissions::cap_mode(policy.mode(), Mode::Ask));
+        Arc::new(policy)
+    }
+
     fn policy_for_channel(&self, channel: &str) -> Policy {
         debug_assert!(crate::permissions::CHANNELS.contains(&channel), "channel_policy for a channel Settings has no ceiling for: {channel}");
         let stored = self.store.channel_ceiling(channel).ok().flatten();
@@ -1645,7 +1653,8 @@ impl App {
     pub(crate) fn away_policy(&self) -> Arc<Policy> {
         let cfg = self.cfg();
         let mode = crate::permissions::cap_mode(self.policy.mode(), Mode::parse(&cfg.permissions.daemon_mode).unwrap_or(Mode::Ask));
-        let policy = Policy::new(mode, &cfg.permissions.allow, &self.policy.deny_rules()).with_standing(&cfg.permissions.allow);
+        let allow = self.policy.allow_rules();
+        let policy = Policy::new(mode, &allow, &self.policy.deny_rules()).with_standing(&allow);
         Arc::new(policy.with_ask(&self.policy.ask_rules()).with_review(cfg.agent.local_reviewer))
     }
 
@@ -2218,7 +2227,9 @@ impl App {
         let policy = if grants.is_empty() {
             // The settings' rules are standing rules: one revoked while the job runs no longer opens
             // a read for it, though this policy was built before (see `Policy::with_standing`).
-            Policy::new(Mode::parse(&cfg.permissions.daemon_mode).unwrap_or(Mode::Ask), &cfg.permissions.allow, &self.policy.deny_rules()).with_standing(&cfg.permissions.allow)
+            // Among them are the owner's "always" answers: always is also for a job.
+            let allow = self.policy.allow_rules();
+            Policy::new(Mode::parse(&cfg.permissions.daemon_mode).unwrap_or(Mode::Ask), &allow, &self.policy.deny_rules()).with_standing(&allow)
         } else {
             Policy::new(Mode::Ask, &grants, &self.policy.deny_rules())
         };
@@ -2582,14 +2593,45 @@ impl App {
     /// [`App::run_parked`], when the request still has the card (`ParkedApproval::card`) that was allowed,
     /// for a yes that may have come from another device.
     pub async fn run_parked_as_shown(&self, id: i64, card: Option<&str>, by: By) -> Result<String> {
+        self.run_parked_with(id, card, by, false).await
+    }
+
+    /// Carry out a parked call that the owner allowed at this computer for good: the next one like it
+    /// runs without asking, in the job that asked too.
+    pub async fn run_parked_always(&self, id: i64, card: &str) -> Result<String> {
+        self.run_parked_with(id, Some(card), By::Mac, true).await
+    }
+
+    /// The rule "Always allow" on a parked call's card adds. `None` where it is not offered.
+    pub fn always_for_parked(&self, parked: &crate::store::ParkedApproval) -> Option<String> {
+        if crate::journal::resume_handler(&parked.tool).is_some() || crate::journal::workspace_for(&self.store, parked.id).is_some() {
+            return None;
+        }
+        let tool = self.tools.get(&parked.tool)?;
+        let args: serde_json::Value = serde_json::from_str(&parked.args).ok()?;
+        let agent = Agent { workspace: self.folder_for(&parked.session_id).ok()?, ..self.agent(Arc::new(DenyAll)) };
+        let mut ctx = agent.tool_ctx(&parked.session_id);
+        ctx.tainted = Arc::new(std::sync::atomic::AtomicBool::new(self.taint_of_parked(parked)));
+        let (summary, target) = (tool.summary(&args), tool.read_target(&args, &ctx));
+        // What can't be read in full on the card is not allowed for good.
+        if crate::hidden_text::reveal(&summary) != summary {
+            return None;
+        }
+        let call = crate::permissions::Call { tool: &parked.tool, summary: &summary, effect: tool.risk(&args, &ctx), read_target: target.as_deref() };
+        let narrowing = crate::agents::narrowing_for_session(&self.store, &parked.session_id);
+        // The card shows one risk. A call that became another is asked again, not allowed for good.
+        (call.effect.label() == parked.risk).then(|| self.policy.always_offer(&call, &ctx, narrowing.as_ref(), true)).flatten()
+    }
+
+    async fn run_parked_with(&self, id: i64, card: Option<&str>, by: By, always: bool) -> Result<String> {
         let approval = self.store.get_approval(id);
         let privacy = approval.as_ref().map(|a| crate::model_policy::ModelPolicy::session(&self.store, &a.session_id)).unwrap_or_default();
         let folder = approval.and_then(|a| self.folder_for(&a.session_id).ok()).unwrap_or_else(|| self.workspace.clone());
         let frame = crate::agent::RunFrame::new(crate::journal::parked_run_id(id), folder, self.store.clone(), crate::agent::null_sink());
-        privacy.scope(crate::agent::in_run(frame, self.carry_out_parked(id, card, by))).await
+        privacy.scope(crate::agent::in_run(frame, self.carry_out_parked(id, card, by, always))).await
     }
 
-    async fn carry_out_parked(&self, id: i64, card: Option<&str>, by: By) -> Result<String> {
+    async fn carry_out_parked(&self, id: i64, card: Option<&str>, by: By, always: bool) -> Result<String> {
         // As for a turn (Q15): nothing is carried out before the risk notice is accepted, and the
         // request stays waiting.
         crate::risk_notice::check(&self.store)?;
@@ -2704,6 +2746,10 @@ impl App {
             Ok(token) => token,
             Err(err) => return block(err.to_string()),
         };
+        if let Some(rule) = always.then(|| self.always_for_parked(&parked)).flatten() {
+            self.policy.add_allow(&rule)?;
+            self.persist_rules();
+        }
         let limit = std::time::Duration::from_secs(self.cfg().agent.tool_timeout_secs.max(120));
         let mut exit_ok = true;
         let work = crate::tools::shell::track_exit(&parked.tool, crate::egress::with_approval(id, crate::capability_gate::invoke(capability, tool.call(&args, &ctx))), &mut exit_ok);
