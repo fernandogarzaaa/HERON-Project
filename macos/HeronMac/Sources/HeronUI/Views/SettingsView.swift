@@ -120,6 +120,7 @@ private struct GeneralTab: View {
                 Text("Find out what to turn on or leave off for the way you work.")
                     .font(HeronFont.callout).foregroundStyle(theme.ink2)
             }
+            group("Updates") { updates }
             group("Working folder") {
                 HStack {
                     Text(model.settings.workspace ?? model.state?.workspace ?? "~/Work").font(HeronFont.mono).foregroundStyle(theme.ink)
@@ -232,7 +233,7 @@ private struct GeneralTab: View {
             MoveBackupView(store: model.moveBackup, restart: { model.restartCore?() })
             CrashReportsView(store: model.crashReports)
         }
-        .task { await model.settings.refreshLaunchAtLogin(); await model.keepWorking.load() }
+        .task { model.updates.refresh(); await model.settings.refreshLaunchAtLogin(); await model.keepWorking.load() }
         .confirmationDialog("Change the working folder?", isPresented: Binding(get: { model.settings.folderChoice != nil }, set: { if !$0 { model.settings.cancelFolder() } }),
                             presenting: model.settings.folderChoice) { folder in
             Button("Change and restart the core") { Task { if await model.settings.confirmFolder(folder), model.settings.folderWaiting != nil { model.restartCore?() } } }
@@ -240,6 +241,27 @@ private struct GeneralTab: View {
             Button("Cancel", role: .cancel) { model.settings.cancelFolder() }.keyboardShortcut(.defaultAction)
         } message: { folder in
             Text("Heron will read and write in \(folder) instead of \(model.settings.workspace ?? "the folder it uses now"). Files stay where they are. Heron's core restarts, which stops a reply under way.")
+        }
+    }
+
+    @ViewBuilder private var updates: some View {
+        let store = model.updates
+        HStack {
+            Text(store.version.map { "Heron \($0)" } ?? "Heron, development build").foregroundStyle(theme.ink).textSelection(.enabled)
+            Spacer()
+            if store.isSetUp {
+                Button("Check for Updates…") { store.check() }.buttonStyle(HButtonStyle(.secondary)).disabled(!store.canCheck)
+            }
+        }
+        if store.isSetUp {
+            Toggle("Check for updates automatically", isOn: Binding(get: { store.checksAutomatically }, set: { store.setChecksAutomatically($0) }))
+            Text(store.automaticNote).font(HeronFont.callout).foregroundStyle(theme.ink2).fixedSize(horizontal: false, vertical: true)
+            if let last = store.lastCheck {
+                Text("Last checked \(last.formatted(date: .abbreviated, time: .shortened)).").font(HeronFont.callout).foregroundStyle(theme.ink2)
+            }
+        } else {
+            Text("Updates aren't set up in this build, so Heron can't look for new versions.")
+                .font(HeronFont.callout).foregroundStyle(theme.ink2).fixedSize(horizontal: false, vertical: true)
         }
     }
 

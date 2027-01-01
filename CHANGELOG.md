@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- On Mac, Settings › General shows your version, a **Check for Updates…** button, when Heron last looked, and a switch for the daily check.
+
 ## 0.4.2 — 2027-01-01
 
 - Every permission request has an **Always allow** button on your computer, also for commands, risky actions, paying and saved logins. The card says what it covers, and a risky one asks you to confirm. You can take each one back in Settings. Your "never" and "always ask" rules still win. See [Always allow](docs/features/always-allow.md).
