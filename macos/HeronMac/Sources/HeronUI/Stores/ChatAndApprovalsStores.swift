@@ -189,9 +189,23 @@ public final class ChatStore {
     public private(set) var waiting: [WaitingMessage] = []
     /// Reads one file. Tests pass their own.
     @ObservationIgnored public var readAttachment: @Sendable (URL) async throws -> SharedItem = { try await AttachmentReader.read($0) }
-    /// The composer chip. An empty send still names Heron, so a later message can leave a named agent.
     var mainAgentName = "Heron"
-    private var selectedAgent: NamedAgent?
+    /// What the owner, or a button that says who it is for, chose since this conversation was opened. Nil is Heron.
+    private var chosenAgent: NamedAgent?
+    private var agentIsChosen = false
+    /// Who the open conversation belongs to, as the core says, and the agents there are.
+    private var conversationAgentID: String?
+    private var knownAgents: [NamedAgent] = []
+    /// Counts the choices, so a conversation that finishes loading does not undo one.
+    @ObservationIgnored private var agentChoices = 0
+    /// The composer chip: the choice, or else the open conversation's agent.
+    private var selectedAgent: NamedAgent? {
+        agentIsChosen ? chosenAgent : knownAgents.first { $0.id == conversationAgentID && !$0.isDefault }
+    }
+    /// The conversation's agent was removed: naming nobody keeps a message where it is.
+    private var conversationAgentIsGone: Bool {
+        !agentIsChosen && selectedAgent == nil && (conversationAgentID ?? NamedAgent.defaultID) != NamedAgent.defaultID
+    }
     public var selectedAgentID: String { selectedAgent?.id ?? NamedAgent.defaultID }
     public var selectedAgentName: String { selectedAgent?.name ?? mainAgentName }
     public private(set) var isRunning = false
@@ -246,6 +260,8 @@ public final class ChatStore {
         var shared: [SharedItem] = []
         var agent: String
         var agentName: String?
+        /// The core is told the agent. Otherwise it keeps the conversation's own, or reads an "@Name".
+        var named = true
     }
     /// By the owner's message in the transcript, until its reply is done.
     @ObservationIgnored private var submissions: [ChatMessage.ID: Submission] = [:]
@@ -311,18 +327,28 @@ public final class ChatStore {
     /// What is in the box can go to the reply under way.
     public var addsToReply: Bool { isRunning && !hasTeamTranscript && currentSessionID != nil && attachments.isEmpty }
 
-    /// The composer chip. Sending names this agent, which beats an `@Name` at the start of the message.
+    /// The composer chip. Sending names a chosen agent, which beats an `@Name` at the start of the message.
     public func select(_ agent: NamedAgent) {
         if agent.isDefault { mainAgentName = agent.name }
-        selectedAgent = agent.isDefault ? nil : agent
+        chosenAgent = agent.isDefault ? nil : agent
+        agentIsChosen = true
+        agentChoices += 1
     }
 
-    public func selectMainAgent() { selectedAgent = nil }
+    public func selectMainAgent() {
+        chosenAgent = nil
+        agentIsChosen = true
+        agentChoices += 1
+    }
 
-    /// Keep the chip on a listed agent. An archived agent falls back to the main bot.
+    /// Keep the chip on a listed agent. An archived choice is dropped.
     public func keepSelection(among agents: [NamedAgent]) {
         if let main = agents.first(where: \.isDefault) { mainAgentName = main.name }
-        if let current = selectedAgent { selectedAgent = agents.first { $0.id == current.id } }
+        knownAgents = agents
+        if let current = chosenAgent {
+            chosenAgent = agents.first { $0.id == current.id }
+            if chosenAgent == nil { agentIsChosen = false }
+        }
     }
 
     /// The owner may pick a different agent for the next turn while this one is still replying.
@@ -612,6 +638,7 @@ public final class ChatStore {
         openings += 1
         let opening = openings
         openingID = id
+        let choices = agentChoices
         // What Heron says while the conversation is read is added to it once it is here.
         let hold = holdEvents()
         defer {
@@ -637,6 +664,12 @@ public final class ChatStore {
                 share([])
                 filesAside = []
             }
+            // Another conversation brings its own agent. Reading the same one again keeps a choice made in it.
+            if currentSessionID != id, choices == agentChoices {
+                chosenAgent = nil
+                agentIsChosen = false
+            }
+            conversationAgentID = detail.agent
             currentSessionID = id
             chosenWork = nil
             currentRunID = nil
@@ -718,6 +751,9 @@ public final class ChatStore {
         projectError = nil
         projectBindingKnown = true
         currentSessionID = nil
+        conversationAgentID = nil
+        // A chosen agent stays for the new conversation. Heron chosen by a button was for that one message.
+        if chosenAgent == nil { agentIsChosen = false }
         chosenWork = nil
         currentRunID = nil
         pendingStop = nil
@@ -879,7 +915,7 @@ public final class ChatStore {
     /// Sends the composer text (or `text` when given, as "Prep my day" does). While Heron replies, what is typed
     /// is added to that reply, at its next step or after it.
     public func send(_ text: String? = nil, title: String? = nil, when: WaitingMessage.When = .now) async {
-        await submit(text.map { Submission(text: $0, title: title, agent: selectedAgentID, agentName: selectedAgent?.name) }, title: title, when: when)
+        await submit(text.map { Submission(text: $0, title: title, agent: selectedAgentID, agentName: selectedAgent?.name, named: agentIsChosen) }, title: title, when: when)
     }
 
     /// Sends `prompt`, or what is in the box when there is none. A prompt leaves the box as it is.
@@ -900,7 +936,8 @@ public final class ChatStore {
         composerError = nil
         unsent = nil
         let agent = prompt?.agent ?? selectedAgentID
-        let sent = Submission(text: body, title: prompt?.title ?? title, shared: shared, agent: agent, agentName: prompt == nil ? selectedAgent?.name : prompt?.agentName)
+        let names = prompt?.named ?? agentIsChosen
+        var sent = Submission(text: body, title: prompt?.title ?? title, shared: shared, agent: agent, agentName: prompt == nil ? selectedAgent?.name : prompt?.agentName)
         let hold = holdEvents()
         defer { release(hold) }
         do {
@@ -922,13 +959,26 @@ public final class ChatStore {
             if let chosenWork { try await begin(with: chosenWork, agent: agent) }
             guard opening == openings else { return }
             leaveTextRequest()
-            let start = try await client.sendMessage(sessionID: currentSessionID, message: body, title: sent.title, agent: agent, attachments: shared)
+            // A conversation made just now, for a project or a copy, has no agent yet, so it is named.
+            let named = names || (currentSessionID != nil && messages.isEmpty)
+            let start = try await client.sendMessage(sessionID: currentSessionID, message: body, title: sent.title, agent: named ? agent : nil, attachments: shared)
             if prompt == nil {
                 clear(shared)
                 takeOut(draft)
             }
+            var speaker = agent
+            var speakerName = sent.agentName
+            // "@Name" can pick someone the chip did not show.
+            if !named, body.hasPrefix("@"), let told = (try? await client.session(id: start.sessionID))?.agent {
+                speaker = told
+                speakerName = knownAgents.first { $0.id == told }?.name
+            }
             guard opening == openings else { return }
-            remember(agent: agent, name: sent.agentName, ofRun: start.runID)
+            if named || speaker != agent { conversationAgentID = speaker }
+            sent.named = named || speaker != agent
+            sent.agent = speaker
+            sent.agentName = speakerName
+            remember(agent: speaker, name: speakerName, ofRun: start.runID)
             currentSessionID = start.sessionID
             currentRunID = start.runID
             if hasTeamTranscript && isRunning { sentToTeam.append(Self.toTeam(body, shared)) }
@@ -1047,7 +1097,7 @@ public final class ChatStore {
         let agent = selectedAgentID
         let outcome: UtteranceOutcome
         do {
-            outcome = try await client.sendUtterance(utterance, sessionID: owners, agent: agent)
+            outcome = try await client.sendUtterance(utterance, sessionID: owners, agent: conversationAgentIsGone ? nil : agent)
         } catch {
             release(hold)
             throw error
@@ -1192,7 +1242,7 @@ public final class ChatStore {
         if let sent = submissions[asked.id] { return await submit(sent) }
         // The transcript has the words and the names of the files, but not the files.
         guard let words = Self.wordsWithoutFiles(asked.text) else {
-            return await submit(Submission(text: asked.text, agent: selectedAgentID, agentName: selectedAgent?.name))
+            return await submit(Submission(text: asked.text, agent: selectedAgentID, agentName: selectedAgent?.name, named: agentIsChosen))
         }
         let isFree = composer.isEmpty && attachments.isEmpty
         if isFree { composer = words }

@@ -849,6 +849,12 @@ public final class PreviewCoreClient: CoreClientProtocol, @unchecked Sendable {
         if busy { throw CoreError.sessionBusy }
         with { d in
             var s = d.sessions[sid] ?? PreviewSession(id: sid, title: title ?? Self.title(from: message), now: now)
+            // As the core does: a named agent, or one the message calls with "@Name", takes the conversation.
+            if let chosen, !chosen.isEmpty {
+                s.detail.agent = chosen
+            } else if let called = d.namedAgents.first(where: { message.hasPrefix("@\($0.name)") }) {
+                s.detail.agent = called.id
+            }
             s.append(role: "user", content: message, now: now)
             d.sessions[sid] = s
         }
