@@ -1,4 +1,5 @@
 import Foundation
+import HeronInspector
 
 // Ready-made jobs, and jobs and bots as files to share (docs/features/share.md, `src/share.rs`).
 
@@ -6,6 +7,9 @@ import Foundation
 public enum SharedRequest: Sendable, Equatable {
     case list
     case run(key: String, values: [String: String])
+    case policyRun(key: String, values: [String: String], policy: JobModelPolicy)
+    case modelReview(schedule: Int?)
+    case setModelPolicy(schedule: Int, expected: JobModelPolicy, policy: JobModelPolicy)
     /// What would go in a file for a job. Nothing is written.
     case draftJob(key: String)
     /// The same for a bot, with these jobs of the owner's.
@@ -18,10 +22,20 @@ public enum SharedRequest: Sendable, Equatable {
     case add(text: String, check: String, name: String?)
     case remove(id: String)
 
+    var query: [URLQueryItem] {
+        guard case let .modelReview(.some(id)) = self else { return [] }
+        return [URLQueryItem(name: "schedule", value: String(id))]
+    }
+
     var wire: (method: String, path: String, body: IntelligenceJSON?) {
         switch self {
         case .list: return ("GET", "/shared", nil)
         case let .run(key, values): return ("POST", "/shared/run", .object(["key": .string(key), "values": .object(values.mapValues { .string($0) })]))
+        case let .policyRun(key, values, policy):
+            return ("POST", "/shared/run-with-policy", .object(["key": .string(key), "values": .object(values.mapValues { .string($0) }), "model_policy": .string(policy.rawValue)]))
+        case .modelReview: return ("GET", "/model-policy", nil)
+        case let .setModelPolicy(id, expected, policy):
+            return ("POST", "/schedules/\(id)/model-policy", .object(["expected": .string(expected.rawValue), "policy": .string(policy.rawValue)]))
         case let .draftJob(key): return ("POST", "/shared/draft", .object(["job": .string(key)]))
         case let .draftBot(id, jobs): return ("POST", "/shared/draft", .object(["bot": .string(id), "jobs": .array(jobs.map { .string($0) })]))
         case let .pack(thing): return ("POST", "/shared/pack", .object(["file": thing.json]))
@@ -53,7 +67,7 @@ public struct SharedJob: Sendable, Equatable, Decodable {
     }
 
     var json: IntelligenceJSON {
-        guard case .object(var all) = ShownPlan(steps: steps, inputs: inputs, rules: rules).json else { return .null }
+        var all = ShownPlan(steps: steps, inputs: inputs, rules: rules).fields
         all["name"] = .string(name)
         all["about"] = .string(about)
         return .object(all)
@@ -143,6 +157,7 @@ public struct SharedRow: Sendable, Equatable, Decodable, Identifiable {
     public var job: SharedJob
     /// The bot it came with, which does it.
     public var bot: Bot?
+    public var at: Double?
     public var id: String { key }
     public var isBorrowed: Bool { key.hasPrefix(Self.filePrefix) }
     /// Its id for removing it. Nil for a job that did not come from a file.
@@ -180,6 +195,47 @@ public struct SharedFile: Sendable, Equatable, Decodable {
 }
 
 /// What is in a file from someone else.
+public struct SharedJobComparison: Sendable, Equatable, Decodable, Identifiable {
+    public struct StepAt: Sendable, Equatable, Decodable {
+        public let number: Int
+        public let step: ShownStep
+        public var external: Bool { step.how == .browser || step.how == .connected || step.asks }
+    }
+
+    public struct InputChange: Sendable, Equatable, Decodable {
+        public let name: String
+        public let before: Bool?
+        public let after: Bool?
+
+        public var summary: String {
+            let mode = { (changes: Bool) in changes ? "ask each time" : "remember on this Mac" }
+            switch (before, after) {
+            case let (.some(old), .some(new)): return "\(name) changed from “\(mode(old))” to “\(mode(new))”"
+            case let (.none, .some(new)): return "New input “\(name)” will \(mode(new))"
+            case (.some, .none): return "Removed input “\(name)”"
+            case (.none, .none): return "Check input “\(name)”"
+            }
+        }
+    }
+
+    public var id: String { key }
+    public let key: String
+    public let name: String
+    public let at: Double
+    public let linkedBot: Bool
+    public let localInputs: [String]
+    public let newDestinations: [String]
+    public let insertedSteps: [StepAt]
+    public let removedSteps: [StepAt]
+    public let changedInputs: [InputChange]
+    public let previousRules: String?
+    public let previousAbout: String?
+
+    public var samePlan: Bool {
+        insertedSteps.isEmpty && removedSteps.isEmpty && changedInputs.isEmpty && previousRules == nil && previousAbout == nil
+    }
+}
+
 public struct SharedArrival: Sendable, Equatable, Decodable {
     public var file: SharedThing
     public var check: String
@@ -187,6 +243,30 @@ public struct SharedArrival: Sendable, Equatable, Decodable {
     public var addresses: [String]
     /// How many hidden characters were taken out.
     public var hidden: Int
+    public var comparisons: [SharedJobComparison]?
+    public var isRevision: Bool { comparisons?.isEmpty == false }
+
+    public var comparisonNotice: String? {
+        guard file.job != nil else { return nil }
+        guard let comparisons else { return "No comparison is available. Review every step." }
+        switch comparisons.count {
+        case 0: return "No saved job matched by name. A renamed job can appear as new."
+        case 1: return "One possible match by name. Check that it’s the copy you meant to compare."
+        default: return "\(comparisons.count) possible matches by name. Check each copy’s date and code."
+        }
+    }
+
+    public var stepsToReview: [Int] {
+        guard let job = file.job else { return [] }
+        return job.steps.enumerated().compactMap { index, step in
+            let item = SharedJobComparison.StepAt(number: index + 1, step: step)
+            return item.external ? item.number : nil
+        }
+    }
+
+    public var rememberedInputNames: [String] {
+        file.job?.inputs.filter { !$0.changes }.map(\.name) ?? []
+    }
 }
 
 public enum SharedReading: Sendable, Equatable {
@@ -201,8 +281,9 @@ private struct SharedAutomation: Decodable { var automation: String? }
 public extension CoreClientProtocol {
     func sharedJobs(_ request: SharedRequest = .list) async throws -> SharedJobs { try CoreWire.decode(SharedJobs.self, try await shared(request)) }
     /// The conversation the job runs in.
-    func startJob(key: String, values: [String: String]) async throws -> String {
-        try CoreWire.decode(SharedRun.self, try await shared(.run(key: key, values: values))).sessionId
+    func startJob(key: String, values: [String: String], policy: JobModelPolicy? = nil) async throws -> String {
+        let request = policy.map { SharedRequest.policyRun(key: key, values: values, policy: $0) } ?? .run(key: key, values: values)
+        return try CoreWire.decode(SharedRun.self, try await shared(request)).sessionId
     }
     func sharedDraft(_ request: SharedRequest) async throws -> SharedDraft { try CoreWire.decode(SharedDraft.self, try await shared(request)) }
     func packShared(_ thing: SharedThing) async throws -> SharedFile { try CoreWire.decode(SharedFile.self, try await shared(.pack(thing))) }

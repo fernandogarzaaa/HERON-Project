@@ -15,16 +15,23 @@ enum ArtifactFile {
     static func needsMark(_ artifact: Artifact, format: String) -> Bool { artifact.outside || format == "html" }
 
     /// With the mark, macOS treats the file like a download.
-    static func write(_ data: Data, to url: URL, marked: Bool) throws {
-        try data.write(to: url, options: .atomic)
-        guard marked else { return }
+    static func write(_ data: Data, to url: URL, marked: Bool, mark: (URL) throws -> Void = mark) throws {
+        guard marked else { return try data.write(to: url, options: .atomic) }
+        // Marked before it takes its place: an unmarked file would look like any other of the owner's, and a failure leaves
+        // the file that was there.
+        let files = FileManager.default
+        let staging = try files.url(for: .itemReplacementDirectory, in: .userDomainMask, appropriateFor: url, create: true)
+        defer { try? files.removeItem(at: staging) }
+        let staged = staging.appendingPathComponent(url.lastPathComponent)
+        try data.write(to: staged)
+        try mark(staged)
+        guard rename(staged.path, url.path) == 0 else { throw CocoaError(.fileWriteUnknown, userInfo: [NSURLErrorKey: url]) }
+    }
+
+    private static func mark(_ url: URL) throws {
         var values = URLResourceValues()
         values.quarantineProperties = ["LSQuarantineType": "LSQuarantineTypeOtherDownload", "LSQuarantineAgentName": "Heron"]
         var file = url
-        do { try file.setResourceValues(values) } catch {
-            // An unmarked file would look like any other of the owner's.
-            try? FileManager.default.removeItem(at: url)
-            throw error
-        }
+        try file.setResourceValues(values)
     }
 }

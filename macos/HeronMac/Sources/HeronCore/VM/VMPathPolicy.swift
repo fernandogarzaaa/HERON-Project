@@ -27,6 +27,17 @@ public enum VMPathPolicy {
         return dir
     }
 
+    /// Both platforms keep their one-task clones in the same place, so one is removed only by the platform that made it.
+    /// A folder without a config is left from a clone that was never finished, and belongs to neither.
+    static func requireOwnClone(_ directory: URL, kind: VMBackendKind, taskId: String) throws {
+        guard let data = try? Data(contentsOf: directory.appendingPathComponent("config.json")) else { return }
+        let decoder = JSONDecoder()
+        decoder.keyDecodingStrategy = .convertFromSnakeCase
+        guard let instance = try? decoder.decode(VMInstance.self, from: data), instance.kind == kind, instance.ephemeral, instance.taskId == taskId else {
+            throw VMError.rejected("that task belongs to another kind of VM")
+        }
+    }
+
     public static func machineDirectory(home: URL, id: String) throws -> URL {
         try requireVMIdentifier(id)
         return home.appendingPathComponent("vms/linux/\(id)", isDirectory: true)

@@ -1,3 +1,5 @@
+import AppKit
+import HeronAvatar
 import SwiftUI
 import HeronCore
 
@@ -140,7 +142,7 @@ enum LakeGeometry {
     static func isWater(_ p: CGPoint) -> Bool { p.y > waterline }
 }
 
-/// The lake at the top of Today: a heron in the water under a sky that follows the hour, with the season, the weather and
+/// The lake at the top of Today: Heron in the water of the 3D lake under a sky that follows the hour, with the season, the weather and
 /// the visitors of the owner's day once the core has told them. It is decoration, so it is
 /// hidden from VoiceOver; everything it hints at is said in words below it. Reduce Motion draws it still.
 struct LakeView: View {
@@ -150,10 +152,13 @@ struct LakeView: View {
     let waiting: Bool
     /// nil: the plain lake of the hour.
     var day: LakeDay?
+    /// The owner's Heron, which wades in the 3D lake.
+    var look = AgentLook()
     @Environment(\.heronTheme) private var theme
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.heronSnapshotMode) private var snapshotMode
     @Environment(\.controlActiveState) private var controlActive
+    @State private var touch = LakeTouch()
 
     private var still: Bool { reduceMotion || snapshotMode }
 
@@ -162,9 +167,40 @@ struct LakeView: View {
         Color.clear
             .aspectRatio(4.4, contentMode: .fit)
             .frame(maxWidth: .infinity, minHeight: 180, maxHeight: 300)
-            .overlay { picture }
+            // A picture of the page can't hold the live 3D view, and some computers can't draw it: both keep the painting.
+            .overlay {
+                if !snapshotMode, LakeStage3D.canShow { place } else { picture }
+            }
             .clipShape(RoundedRectangle(cornerRadius: Radius.sheet, style: .continuous))
             .accessibilityHidden(true)
+    }
+
+    private var place: some View {
+        GeometryReader { geo in
+            ZStack {
+                LakeStageView(framing: .banner,
+                              shown: LakeStage3D.Shown(look: look, hour: hour, day: day, waiting: waiting, gold: NSColor(theme.waitingMark)),
+                              still: reduceMotion, paused: controlActive == .inactive, caughtAt: scene.caughtAt, touch: touch)
+                // Rain, snow, leaves and fog fall in front of everything.
+                if let day {
+                    TimelineView(.animation(minimumInterval: 1.0 / 30.0, paused: still || controlActive == .inactive)) { context in
+                        Canvas { ctx, size in
+                            let t = still ? 0 : context.date.timeIntervalSinceReferenceDate.truncatingRemainder(dividingBy: 100_000)
+                            LakeLife(sky: LakeSky.at(hour: hour), day: day, t: t).drawAir(ctx, in: size, line: size.height * 0.45, scale: size.height / 220)
+                        }
+                    }
+                    .allowsHitTesting(false)
+                }
+            }
+            .contentShape(Rectangle())
+            .onContinuousHover(coordinateSpace: .local) { phase in
+                guard !reduceMotion else { return }
+                if case .active(let p) = phase { touch.stage?.hover(at: p) } else { touch.stage?.hover(at: nil) }
+            }
+            .onTapGesture(coordinateSpace: .local) { p in
+                if !reduceMotion { touch.stage?.tap(at: p) }
+            }
+        }
     }
 
     private var picture: some View {

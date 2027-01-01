@@ -8,7 +8,7 @@ import HeronCore
 /// While Heron watches the apps or the screen of this Mac there is a dot at the bottom left. While you show Heron a task it is a
 /// filled disc with a square cut out. It never animates.
 public enum MenuBarIcon {
-    public static func image(waiting: Bool, link: AgentLinkStore.Status = .off, watching: Bool = false, showing: Bool = false) -> NSImage {
+    public static func image(waiting: Bool, link: AgentLinkStore.Status = .off, watching: Bool = false, showing: Bool = false, agentName: String = "Heron") -> NSImage {
         let size = NSSize(width: 18, height: 18)
         let image = NSImage(size: size, flipped: false) { rect in
             NSColor.black.setStroke()
@@ -64,7 +64,7 @@ public enum MenuBarIcon {
         case .speaking: linkWords = ", Agent Link speaking"
         case .off, .paused, .locked, .steppingAside: linkWords = ""
         }
-        image.accessibilityDescription = (waiting ? "Heron, waiting for you" : "Heron") + linkWords + (watching ? ", watching this Mac" : "") + (showing ? ", recording the task you show" : "")
+        image.accessibilityDescription = agentName + (waiting ? ", waiting for you" : "") + linkWords + (watching ? ", watching this Mac" : "") + (showing ? ", recording the task you show" : "")
         return image
     }
 }
@@ -90,6 +90,26 @@ public struct MenuBarContent: View {
     }
 }
 
+enum MenuBarWords {
+    /// The header as one sentence for VoiceOver: the lines the panel shows, not only the avatar's state.
+    @MainActor static func header(_ model: AppModel) -> String {
+        var lines = [AvatarLook.accessibilityLabel(name: model.agentName, state: model.avatar.state), status(model)]
+        if let line = model.voice.outsideLine { lines.append(line) }
+        if model.keepWorking.isHoldingAwake { lines.append(awake) }
+        if model.link.isOn {
+            lines.append(link(model))
+            if let muted = model.link.mutedLine { lines.append(muted) }
+        }
+        return lines.joined(separator: ". ")
+    }
+
+    @MainActor static func status(_ model: AppModel) -> String {
+        model.voice.microphoneIsOn ? "\(model.statusLine) · Microphone on" : model.statusLine
+    }
+    @MainActor static func link(_ model: AppModel) -> String { "Agent Link · \(model.link.statusText)" }
+    static let awake = "Keeping this Mac awake"
+}
+
 private struct Panel: View {
     @Bindable var model: AppModel
     let openMain: () -> Void
@@ -109,19 +129,19 @@ private struct Panel: View {
         VStack(alignment: .leading, spacing: 0) {
             HStack(spacing: Spacing.s3) {
                 AvatarView(style: model.preferences.avatarStyle, state: model.avatar.state, name: model.agentName, size: 36,
-                           image: model.preferences.avatarStyle == .image ? NSImage(contentsOf: DisplayPreferences.avatarImageURL) : nil)
+                           image: model.preferences.avatarStyle == .image ? DisplayPreferences.avatarImage() : nil)
                 VStack(alignment: .leading, spacing: 1) {
                     Text(model.agentName).font(HeronFont.title3).foregroundStyle(theme.ink)
-                    Text(model.voice.microphoneIsOn ? "\(model.statusLine) · Microphone on" : model.statusLine)
+                    Text(MenuBarWords.status(model))
                         .font(HeronFont.sub).foregroundStyle(model.voice.microphoneIsOn ? theme.danger : theme.ink2)
                     if let line = model.voice.outsideLine {
                         Text(line).font(HeronFont.sub).foregroundStyle(theme.outside)
                     }
                     if model.keepWorking.isHoldingAwake {
-                        Text("Keeping this Mac awake").font(HeronFont.sub).foregroundStyle(theme.ink2)
+                        Text(MenuBarWords.awake).font(HeronFont.sub).foregroundStyle(theme.ink2)
                     }
                     if model.link.isOn {
-                        Text("Agent Link · \(model.link.statusText)").font(HeronFont.sub).foregroundStyle(theme.ink2)
+                        Text(MenuBarWords.link(model)).font(HeronFont.sub).foregroundStyle(theme.ink2)
                         if let muted = model.link.mutedLine {
                             Text(muted).font(HeronFont.sub).foregroundStyle(theme.ink3)
                         }
@@ -131,7 +151,7 @@ private struct Panel: View {
             }
             .padding(Spacing.s4)
             .accessibilityElement(children: .combine)
-            .accessibilityLabel(AvatarLook.accessibilityLabel(name: model.agentName, state: model.avatar.state))
+            .accessibilityLabel(MenuBarWords.header(model))
 
             if !waiting.isEmpty {
                 RowDivider()
@@ -143,6 +163,7 @@ private struct Panel: View {
                             Text(item.title).lineLimit(1).foregroundStyle(theme.ink)
                             Spacer()
                             Button("Review", action: item.open).buttonStyle(HButtonStyle(.link))
+                                .disabled(model.practice.isActive)
                         }
                     }
                 }.padding(Spacing.s4)
@@ -159,17 +180,15 @@ private struct Panel: View {
                 if model.show.isShowing {
                     action("Stop showing (\(model.show.clockText))", symbol: "stop.circle") { Task { await model.show.stop() }; model.go(.shown); openMain() }
                 }
-                if model.watch.isOn {
-                    if model.watch.isPaused {
-                        action("Resume watching this Mac", symbol: "eye") { Task { await model.watch.pause(.resume) } }
-                    } else {
-                        action("Pause watching for an hour", symbol: "eye.slash") { Task { await model.watch.pause(.minutes(60)) } }
-                    }
-                }
                 if model.link.isOn { agentLinkActions }
-                action("Prep my day", symbol: "sun.max") { Task { await model.prepMyDay() }; openMain() }
-                action("New conversation", symbol: "square.and.pencil", shortcut: "⌘N") { model.newConversation(); openMain() }
-                if !model.show.isShowing { action("Show Heron a task", symbol: "hand.point.up.left") { model.go(.shown); openMain() } }
+                if model.practice.isActive {
+                    Text("Finish practice to start another conversation.")
+                        .font(HeronFont.foot).foregroundStyle(theme.ink2)
+                } else {
+                    action("Prep my day", symbol: "sun.max") { Task { await model.prepMyDay() }; openMain() }
+                    action("New conversation", symbol: "square.and.pencil", shortcut: "⌘N") { model.newConversation(); openMain() }
+                    if !model.show.isShowing { action("Show \(model.agentName) a task", symbol: "hand.point.up.left") { model.go(.shown); openMain() } }
+                }
                 action("Open Heron", symbol: "macwindow") { openMain() }
                 action(model.paused ? "Resume Heron" : "Pause Heron", symbol: "pause.circle") { Task { await model.setPaused(!model.paused) } }
             }.padding(Spacing.s2)
@@ -191,10 +210,19 @@ private struct Panel: View {
         action(link.isPaused ? "Resume Agent Link" : "Pause Agent Link", symbol: link.isPaused ? "play.circle" : "eye.slash") {
             Task { await link.setPaused(!link.isPaused) }
         }
+        if let error = link.pauseError {
+            Text(error).font(HeronFont.foot).foregroundStyle(theme.danger)
+            action("Retry pause sync", symbol: "arrow.clockwise") { Task { await link.tellCoreAboutPause() } }
+        }
+        if let error = link.muteError {
+            Text(error).font(HeronFont.foot).foregroundStyle(theme.danger)
+        }
         if link.mutedLine == nil {
             action("Not now", symbol: "bell.slash") { Task { await link.notNow() } }
+                .disabled(link.isUpdatingMute)
         } else {
             action("Unmute alerts", symbol: "bell") { Task { await link.clearNotNow() } }
+                .disabled(link.isUpdatingMute)
         }
     }
 

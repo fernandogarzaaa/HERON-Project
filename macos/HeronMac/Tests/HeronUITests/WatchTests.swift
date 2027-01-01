@@ -39,6 +39,63 @@ final class WatchTests: XCTestCase {
     private let sheet = FrontWindow(app: "Numbers", bundle: "com.apple.Numbers", title: "Invoices")
     private let mail = FrontWindow(app: "Mail", bundle: "com.apple.mail", title: "Inbox")
 
+    func testMacIgnoresSavedSwitchesAndKeepsHistoryUntilForget() async throws {
+        defer { TestDefaults.removeAll() }
+        let client = PreviewCoreClient()
+        let excluded = ["com.example.diary"]
+        _ = try await client.setWatching(WatchChange(apps: true, screen: true, keys: true, exclude: excluded))
+        try await client.sendVisits([WatchVisit(start: 10, end: 15, app: "Example", bundle: "com.example.app", title: "Notes")])
+        let model = AppModel(client: client, preferences: DisplayPreferences(defaults: TestDefaults.make()), userFirstName: "Sam")
+        await model.watch.load()
+
+        XCTAssertEqual(model.watch.settings?.isOn, false)
+        XCTAssertEqual(model.watch.settings, WatchSettings(exclude: excluded, held: 1))
+
+        let edited = excluded + ["com.example.other"]
+        await model.watch.setExcluded(edited)
+        XCTAssertEqual(model.watch.settings, WatchSettings(exclude: edited, held: 1))
+        let saved = try await client.watching()
+        XCTAssertEqual(saved.exclude, edited)
+        XCTAssertEqual(saved.held, 1)
+
+        await model.watch.forget()
+        XCTAssertEqual(model.watch.settings, WatchSettings(exclude: edited))
+        let afterForget = try await client.watching()
+        XCTAssertEqual(afterForget, WatchSettings(exclude: edited))
+    }
+
+    func testQuickHeronSkipsTheSelectionAfterAnUnconfirmedExclusionChange() async throws {
+        defer { TestDefaults.removeAll() }
+        let client = PreviewCoreClient()
+        let model = AppModel(client: client, preferences: DisplayPreferences(defaults: TestDefaults.make()), userFirstName: "Sam")
+        let first = ["test.diary"]
+        let updated = first + ["test.mail"]
+        await model.watch.setExcluded(first)
+        XCTAssertEqual(model.quick.excluded(), first)
+        client.failNextWatchChange(with: .failed("Could not save that change."))
+        await model.watch.setExcluded(updated)
+        XCTAssertNotNil(model.watch.error)
+        XCTAssertEqual(model.watch.settings?.exclude, first)
+        XCTAssertNil(model.quick.excluded())
+        await model.watch.setExcluded(updated)
+        XCTAssertNil(model.watch.error)
+        XCTAssertEqual(model.quick.excluded(), updated)
+    }
+
+    func testMacCannotOfferOrResumeWatching() async throws {
+        defer { TestDefaults.removeAll() }
+        let client = PreviewCoreClient()
+        let model = AppModel(client: client, preferences: DisplayPreferences(defaults: TestDefaults.make()), userFirstName: "Sam")
+        await model.watch.load()
+        let fresh = try await client.watching()
+        XCTAssertEqual(fresh, WatchSettings())
+        let paused = try await client.setWatching(WatchChange(apps: true, pause: .untilResumed))
+        await model.watch.load()
+        XCTAssertEqual(model.watch.settings, WatchSettings())
+        let saved = try await client.watching()
+        XCTAssertEqual(saved, paused)
+    }
+
     func testLooksBecomeVisits() async {
         let probe = FakeProbe(), watcher = Watcher(probe: probe)
         let on = WatchSettings(apps: true)
@@ -132,35 +189,38 @@ final class WatchTests: XCTestCase {
         XCTAssertFalse(probe.isListening, "typing has its own switch")
     }
 
-    func testASwitchExplainsItselfBeforeItTurnsOnAndForgetTurnsAllOff() async {
-        let client = PreviewCoreClient(), probe = FakeProbe()
-        let store = WatchStore(client: client, probe: probe)
-        await store.load()
-        await store.set(.screen, true)
-        XCTAssertEqual(store.asking, .screen)
-        XCTAssertFalse(store.isOn)
-        store.cancel()
-        XCTAssertFalse(store.isOn)
-        XCTAssertEqual(probe.asked, [])
-        await store.set(.screen, true)
-        await store.confirm()
-        XCTAssertTrue(store.isWatching)
-        XCTAssertEqual(probe.asked, [true])
-        XCTAssertTrue(store.missingScreen)
-        await store.pause(.untilResumed)
-        XCTAssertFalse(store.isWatching)
-        await store.pause(.resume)
-        XCTAssertTrue(store.isWatching)
-        store.isHeronPaused = { true }
-        XCTAssertFalse(store.isWatching)
-        await store.forget()
-        XCTAssertFalse(store.isOn)
+    func testChangingExclusionsLeavesAnOldCoresPermissionAndPauseAlone() async throws {
+        defer { TestDefaults.removeAll() }
+        let client = PreviewCoreClient()
+        let model = AppModel(client: client, preferences: DisplayPreferences(defaults: TestDefaults.make()), userFirstName: "Sam")
+        _ = try await client.setWatching(WatchChange(screen: true, keys: true, pause: .untilResumed))
+        await model.watch.load()
+        await model.watch.setExcluded(["test.private"])
+        XCTAssertEqual(model.watch.settings, WatchSettings(exclude: ["test.private"]))
+        let old = try await client.watching()
+        XCTAssertTrue(old.paused && old.screen && old.keys)
+        XCTAssertEqual(old.exclude, ["test.private"])
+        await model.watch.forget()
+        XCTAssertEqual(model.watch.settings, WatchSettings(exclude: ["test.private"]))
     }
 
-    func testConsentSaysWhatLeavesTheMac() {
-        XCTAssertTrue(WatchStore.consent(.apps).contains { $0.contains("go to your model provider") })
-        XCTAssertTrue(WatchStore.consent(.screen).contains { $0.contains("not sent to your model provider") })
-        XCTAssertTrue(WatchStore.consent(.keys).contains { $0.contains("not sent to your model provider") })
+    func testEarlierSettingsNeverStartAPermissionRequestOrReadAWindow() async throws {
+        defer { TestDefaults.removeAll() }
+        let client = PreviewCoreClient()
+        _ = try await client.setWatching(WatchChange(apps: true, screen: true, keys: true))
+        let model = AppModel(client: client, preferences: DisplayPreferences(defaults: TestDefaults.make()), userFirstName: "Sam")
+        await model.watch.load()
+        let probe = FakeProbe()
+        probe.show(sheet)
+        let watcher = Watcher(probe: probe)
+        let settings = try XCTUnwrap(model.watch.settings)
+        await watcher.look(settings, now: 100)
+        await watcher.look(settings, now: 105)
+        let visits = await watcher.take()
+        XCTAssertTrue(visits.isEmpty)
+        XCTAssertTrue(probe.asked.isEmpty)
+        XCTAssertFalse(probe.isListening)
+        XCTAssertEqual(probe.wordReads, 0)
     }
 
     func testTheMenuBarSaysHeronIsWatching() {

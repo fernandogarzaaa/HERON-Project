@@ -9,27 +9,19 @@ public enum UnrestrictedCopy {
     /// Whether the window's red line is shown.
     public static func showsBanner(unrestricted: Bool?) -> Bool { unrestricted == true }
 
-    /// The banner's words. Remaining time is shown only when the computer said when the mode ends.
-    public static func bannerText(until: Date? = nil, now: Date = .now) -> String {
-        guard let until else { return banner }
-        let left = until.timeIntervalSince(now)
-        if left <= 0 { return banner }
-        return "\(banner) \(remaining(left)) left."
-    }
-
-    static func remaining(_ seconds: TimeInterval) -> String {
-        let total = Int(seconds.rounded(.down))
-        let hours = total / 3600, minutes = (total % 3600) / 60
-        if hours > 0 { return minutes > 0 ? "\(hours) h \(minutes) min" : "\(hours) h" }
-        if minutes > 0 { return "\(minutes) min" }
-        return "less than a minute"
-    }
     public static let off = "Heron does what a task needs without asking you, except paying and signing in with a saved login. Its commands run without the sandbox. Only for conversations you type on this Mac."
     /// Under the permission modes, which still show the one chosen before.
     public static func underneath(_ mode: String) -> String {
         "Unrestricted mode is on, so “\(mode)” counts only for your phone, chat apps, scheduled jobs and spoken requests. Choose a mode to end unrestricted mode."
     }
     public static let on = "On since you turned it on here. In conversations you type on this Mac, Heron asks only before paying, signing in with a saved login and a few other things, and commands run without the sandbox. Choosing a permission mode above ends it."
+
+    static let unconfirmed = "Couldn't confirm that unrestricted mode ended."
+
+    static func status(_ text: String, window: UnrestrictedMode?) -> String {
+        guard let end = window?.activeUntil else { return text }
+        return "\(text) Scheduled to end \(end.formatted(date: .abbreviated, time: .standard))."
+    }
 
     /// What the owner reads before turning it on.
     public static let changes = [
@@ -65,7 +57,7 @@ struct UnrestrictedSection: View {
             HStack(alignment: .top, spacing: Spacing.s3) {
                 Image(systemName: store.unrestricted ? "exclamationmark.shield.fill" : "shield.slash")
                     .foregroundStyle(store.unrestricted ? theme.danger : theme.ink2)
-                Text(store.unrestricted ? UnrestrictedCopy.on : UnrestrictedCopy.off)
+                Text(store.unrestricted ? UnrestrictedCopy.status(UnrestrictedCopy.on, window: store.unrestrictedMode) : UnrestrictedCopy.off)
                     .foregroundStyle(theme.ink).fixedSize(horizontal: false, vertical: true)
                 Spacer(minLength: Spacing.s3)
                 if store.unrestricted {
@@ -78,6 +70,12 @@ struct UnrestrictedSection: View {
             }
             .padding(Spacing.s3).frame(maxWidth: .infinity, alignment: .leading)
             .background(RoundedRectangle(cornerRadius: Radius.card, style: .continuous).fill(store.unrestricted ? theme.dangerSoft : theme.raised))
+            if model.unrestrictedCheckFailed {
+                HStack {
+                    Text(UnrestrictedCopy.unconfirmed).font(HeronFont.callout).foregroundStyle(theme.danger)
+                    Button("Retry") { Task { await model.refreshState() } }.buttonStyle(HButtonStyle(.link))
+                }
+            }
             if let message = store.unrestrictedError {
                 Text(message).font(HeronFont.callout).foregroundStyle(theme.danger).fixedSize(horizontal: false, vertical: true)
             }

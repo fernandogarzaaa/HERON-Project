@@ -24,6 +24,17 @@ final class LooksTests: XCTestCase {
         XCTAssertEqual(OfficeRequest.wear(agent: "ada", nil).wire.body, .object(["look": .null]))
     }
 
+    func testConditionalSaveCannotBecomeAnOrdinaryWriteOnOlderHosts() {
+        var next = AgentLook()
+        next.hat = "wizard"
+        let request = OfficeRequest.replaceLook(agent: "a b/c", expected: AgentLook(), next: next)
+        XCTAssertEqual(request.wire.method, "POST")
+        XCTAssertEqual(request.wire.path, "/looks/a%20b%2Fc")
+        XCTAssertEqual(request.wire.body, .object(["expected": AgentLook().json, "next": next.json]))
+        let reset = OfficeRequest.replaceLook(agent: "a", expected: next, next: nil)
+        XCTAssertEqual(reset.wire.body, .object(["expected": next.json, "next": .null]))
+    }
+
     func test_everyFieldOfALookIsSentAndReadBack() throws {
         var look = AgentLook()
         look.body = "person"

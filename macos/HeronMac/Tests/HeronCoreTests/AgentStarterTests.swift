@@ -107,5 +107,9 @@ final class AgentStarterTests: XCTestCase {
         XCTAssertEqual(AgentStarter.prefilledName(current: "Mango", userEdited: true, defaultName: "Vex"), "Mango")
         XCTAssertEqual(AgentStarter.prefilledName(current: "Bolt", userEdited: false, defaultName: "Atlas"), "Atlas")
         XCTAssertEqual(AgentStarter.prefilledName(current: "Keep", userEdited: false, defaultName: nil), "Keep")
+        let renamed = NamedAgent(id: "vex", name: "Rex", callNames: ["Rex"], instructions: "", modeCeiling: .ask)
+        XCTAssertEqual(AgentStarter.prefilledName(current: "", userEdited: false, defaultName: "Vex", among: [renamed]), "Vex", "only names count, the core picks the id")
+        let again = NamedAgent(id: "agent-0123456789ab", name: "Vex", callNames: [], instructions: "", modeCeiling: .ask)
+        XCTAssertEqual(AgentStarter.prefilledName(current: "", userEdited: false, defaultName: "Vex", among: [again]), "Vex 2")
     }
 }

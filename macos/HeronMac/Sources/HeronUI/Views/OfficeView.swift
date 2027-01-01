@@ -39,20 +39,20 @@ struct OfficeView: View {
 
     var body: some View {
         ZStack(alignment: .topTrailing) {
-            if store.visit.record.visit.usesReality {
-                MacVisitStage(visit: store.visit.record.visit, wardrobe: store.visit.wardrobe, still: reduceMotion, feedTick: store.visit.feedTick, treat: store.visit.lastTreat,
+            if let place = store.visibleVisit {
+                MacVisitStage(visit: place, wardrobe: store.visit.wardrobe, still: reduceMotion, feedTick: store.visit.feedTick, treat: store.visit.lastTreat,
                               weather: model.lake.day?.weather,
-                              speechLevel: { model.audio.mouth(at: CACurrentMediaTime())?.open ?? 0 },
+                              speechLevel: { model.audio.mouth(for: NamedAgent.defaultID, at: CACurrentMediaTime() + 1 / 60)?.open ?? 0 }, // Seen a frame from now.
                               onProp: { model.runOfficeProp($0) })
             } else {
                 OfficeSceneView(now: store.shown.hearing(model.agents.voices), picked: store.pickedID, cardWidth: cardWidth, plan: room.plan, hands: hands,
                                 weather: model.lake.day?.weather, onPick: { store.pickedID = $0 }, onProp: { model.runOfficeProp($0) })
             }
-            MacVisitControls(store: store.visit)
-                .frame(maxWidth: 720)
-                .padding(Spacing.s4)
-                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
             if !room.isEditing {
+                MacVisitControls(store: store.visit)
+                    .frame(maxWidth: 720)
+                    .padding(Spacing.s4)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
                 LivingWorldBar(model: model)
                     .padding(Spacing.s4)
                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomLeading)
@@ -69,19 +69,32 @@ struct OfficeView: View {
                         .padding(.trailing, cardWidth)
                         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
                 }
-            } else if room.plan != nil, store.pickedID == nil {
-                Button("Change the room") { room.edit() }
-                    .buttonStyle(HButtonStyle(.secondary))
+            } else if room.plan != nil, store.pickedID == nil || store.visibleVisit != nil {
+                Button { room.edit() } label: { Label("Edit team room", systemImage: "square.and.pencil") }
+                    .buttonStyle(ScenePillStyle())
+                    .padding(4)
+                    .background(.regularMaterial, in: Capsule())
+                    .overlay(Capsule().stroke(theme.hairline, lineWidth: 1))
                     .padding(Spacing.s4)
             }
-            if !room.isEditing, let agent = store.shown.hearing(model.agents.voices).agents.first(where: { $0.id == store.pickedID }) {
+            if !room.isEditing, store.visibleVisit == nil, let agent = store.shown.hearing(model.agents.voices).agents.first(where: { $0.id == store.pickedID }) {
                 card(agent)
                     .frame(width: Self.cardWidth)
                     .padding(Spacing.s4)
                     .transition(reduceMotion ? .opacity : .opacity.combined(with: .offset(x: 12)))
             }
+            if !room.isEditing, let problem = room.saveFailure {
+                HStack(spacing: Spacing.s3) {
+                    Text(problem).font(HeronFont.callout).foregroundStyle(theme.danger).fixedSize(horizontal: false, vertical: true)
+                    Button("Try again") { room.saveNow() }.buttonStyle(HButtonStyle(.secondary))
+                }
+                .padding(Spacing.s3)
+                .background(RoundedRectangle(cornerRadius: Radius.card, style: .continuous).fill(theme.raised))
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+                .padding(Spacing.s4)
+            }
             if case .failed(let why) = store.loadState {
-                Text("Heron is not answering, so the office may be behind. \(why)")
+                Text("\(model.agentName) is not answering, so the office may be behind. \(why)")
                     .font(HeronFont.callout).foregroundStyle(theme.ink2)
                     .padding(Spacing.s3)
                     .background(RoundedRectangle(cornerRadius: Radius.card, style: .continuous).fill(theme.raised))
@@ -144,7 +157,9 @@ struct OfficeView: View {
                 }
                 if agent.saved { character(agent) }
                 if agent.saved {
-                    LookEditor(store: store.looks, agent: agent.id, look: agent.look) { look in Task { await store.wear(look) } }
+                    LookEditor(store: store.looks, agent: agent.id, name: agent.name, fallback: agent.look) {
+                        await store.load()
+                    }
                         .id(agent.id)
                 } else {
                     Text("This is a model on its own, not a saved agent, so its look can't be changed.")

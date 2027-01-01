@@ -9,6 +9,7 @@ public struct EvolutionTimelineItem: Decodable, Identifiable, Sendable, Equatabl
     public var title: String
     public var status: String
     public var tainted: Bool
+    public var validUntil: Int64?
 
     public init(id: String = "", kind: String = "", at: Int64 = 0, title: String = "", status: String = "", tainted: Bool = false) {
         self.id = id
@@ -27,10 +28,11 @@ public struct EvolutionTimelineItem: Decodable, Identifiable, Sendable, Equatabl
         title = try c.decodeIfPresent(String.self, forKey: .title) ?? ""
         status = try c.decodeIfPresent(String.self, forKey: .status) ?? ""
         tainted = try c.decodeIfPresent(Bool.self, forKey: .tainted) ?? false
+        validUntil = try c.decodeIfPresent(Int64.self, forKey: .validUntil)
     }
 
     private enum CodingKeys: String, CodingKey {
-        case id, kind, at, title, status, tainted
+        case id, kind, at, title, status, tainted, validUntil
     }
 
     public var isMemory: Bool { kind == "memory" || kind == "memory_proposal" }
@@ -42,10 +44,10 @@ public struct MemoryProposalMember: Decodable, Identifiable, Sendable, Equatable
     public var id: Int64
     public var content: String
     public var source: String
-    public var confirmed: Bool
+    public var confirmed: Bool?
     public var outside: Bool
 
-    public init(id: Int64 = 0, content: String = "", source: String = "", confirmed: Bool = false, outside: Bool = false) {
+    public init(id: Int64 = 0, content: String = "", source: String = "", confirmed: Bool? = nil, outside: Bool = false) {
         self.id = id
         self.content = content
         self.source = source
@@ -58,8 +60,15 @@ public struct MemoryProposalMember: Decodable, Identifiable, Sendable, Equatable
         id = try c.decodeIfPresent(Int64.self, forKey: .id) ?? 0
         content = try c.decodeIfPresent(String.self, forKey: .content) ?? ""
         source = try c.decodeIfPresent(String.self, forKey: .source) ?? ""
-        confirmed = try c.decodeIfPresent(Bool.self, forKey: .confirmed) ?? false
+        confirmed = try c.decodeIfPresent(Bool.self, forKey: .confirmed)
         outside = try c.decodeIfPresent(Bool.self, forKey: .outside) ?? false
+    }
+
+    public var visibleContent: String? {
+        let visible = content.unicodeScalars.contains {
+            !$0.properties.isDefaultIgnorableCodePoint && !$0.properties.isWhitespace && !CharacterSet.controlCharacters.contains($0)
+        }
+        return visible ? content : nil
     }
 
     private enum CodingKeys: String, CodingKey { case id, content, source, confirmed, outside }
@@ -70,6 +79,7 @@ public struct MemoryEvolutionProposal: Decodable, Identifiable, Sendable, Equata
     public var id: String
     public var kind: String
     public var status: String
+    public var validUntil: Int64?
     public var memoryIds: [Int64]
     public var summary: String
     public var keepId: Int64?
@@ -82,24 +92,32 @@ public struct MemoryEvolutionProposal: Decodable, Identifiable, Sendable, Equata
     public var isPending: Bool { status == "pending" }
     public var needsKeepChoice: Bool { members.count > 1 || kind == "contradiction" }
 
+    public func canKeep(_ id: Int64?) -> Bool {
+        guard isPending, let id, memoryIds.count > 1, memoryIds.count == members.count else { return false }
+        let ids = Set(memoryIds)
+        return ids.count == memoryIds.count && ids.contains(id) && ids == Set(members.map(\.id))
+            && members.allSatisfy { $0.id > 0 && $0.confirmed == false && $0.visibleContent != nil }
+    }
+
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         id = try c.decodeIfPresent(String.self, forKey: .id) ?? ""
         kind = try c.decodeIfPresent(String.self, forKey: .kind) ?? ""
         status = try c.decodeIfPresent(String.self, forKey: .status) ?? ""
+        validUntil = try c.decodeIfPresent(Int64.self, forKey: .validUntil)
         memoryIds = try c.decodeIfPresent([Int64].self, forKey: .memoryIds) ?? []
         summary = try c.decodeIfPresent(String.self, forKey: .summary) ?? ""
         originTainted = try c.decodeIfPresent(Bool.self, forKey: .originTainted) ?? false
         outside = try c.decodeIfPresent(Bool.self, forKey: .outside) ?? false
         createdAt = try c.decodeIfPresent(Int64.self, forKey: .createdAt) ?? 0
         decidedAt = try c.decodeIfPresent(Int64.self, forKey: .decidedAt) ?? 0
-        let detail = try? c.decode(Detail.self, forKey: .detail)
+        let detail = try c.decodeIfPresent(Detail.self, forKey: .detail)
         keepId = detail?.keepId
         members = detail?.members ?? []
     }
 
     private enum CodingKeys: String, CodingKey {
-        case id, kind, status, memoryIds, summary, detail, originTainted, outside, createdAt, decidedAt
+        case id, kind, status, memoryIds, summary, detail, originTainted, outside, createdAt, decidedAt, validUntil
     }
 
     private struct Detail: Decodable {
@@ -220,6 +238,11 @@ public struct SkillEvolutionScorecard: Decodable, Identifiable, Sendable, Equata
 
     public var id: String { name }
 
+    public var checkSummary: String {
+        guard doneCheckPass > 0 || doneCheckFail > 0 else { return "No checks yet." }
+        return String(format: "Done-check pass rate %.0f%%", doneCheckPassRate * 100)
+    }
+
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         name = try c.decodeIfPresent(String.self, forKey: .name) ?? ""
@@ -230,7 +253,9 @@ public struct SkillEvolutionScorecard: Decodable, Identifiable, Sendable, Equata
         doneCheckFail = try c.decodeIfPresent(Int64.self, forKey: .doneCheckFail) ?? 0
         undoCount = try c.decodeIfPresent(Int64.self, forKey: .undoCount) ?? 0
         updatedAt = try c.decodeIfPresent(Int64.self, forKey: .updatedAt) ?? 0
-        doneCheckPassRate = try c.decodeIfPresent(Double.self, forKey: .doneCheckPassRate) ?? 0
+        let checks = Double(doneCheckPass) + Double(doneCheckFail)
+        let rate = checks > 0 ? Double(doneCheckPass) / checks : 0
+        doneCheckPassRate = try c.decodeIfPresent(Double.self, forKey: .doneCheckPassRate) ?? rate
     }
 
     private enum CodingKeys: String, CodingKey {
@@ -238,18 +263,20 @@ public struct SkillEvolutionScorecard: Decodable, Identifiable, Sendable, Equata
     }
 }
 
-/// `POST /api/evolution/idle-pass` → `{ memory_proposals, skill_proposals }`.
-public struct IdlePassReport: Decodable, Sendable, Equatable {
-    public var memoryProposals: [MemoryEvolutionProposal]
-    public var skillProposals: [SkillEvolutionProposal]
+/// A named check on a supplied sample. It never runs a tool or proves that a job finished.
+public struct EvolutionTextCheck: Sendable, Equatable {
+    public let goal: String
+    public let sample: String
+    public let phrase: String
 
-    public init(from decoder: Decoder) throws {
-        let c = try decoder.container(keyedBy: CodingKeys.self)
-        memoryProposals = try c.decodeIfPresent([MemoryEvolutionProposal].self, forKey: .memoryProposals) ?? []
-        skillProposals = try c.decodeIfPresent([SkillEvolutionProposal].self, forKey: .skillProposals) ?? []
+    public init?(goal: String, sample: String, phrase: String) {
+        let name = goal.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !name.isEmpty, !sample.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+              !phrase.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
+        self.goal = name
+        self.sample = sample
+        self.phrase = phrase
     }
-
-    private enum CodingKeys: String, CodingKey { case memoryProposals, skillProposals }
 }
 
 /// A persistent run from `POST /api/organism/runs` or one entry of `GET /api/organism/runs`.
@@ -258,9 +285,27 @@ public struct StudioOrganismRun: Decodable, Identifiable, Sendable, Equatable {
     public var goal: String
     public var status: String
     public var stopReason: String
+    public var hold: String
     public var iteration: Int
     public var createdAt: Int64
     public var updatedAt: Int64
+    public var textCheck: EvolutionTextCheck?
+    private var observedStepStatus: String?
+
+    public var statusText: String {
+        switch status {
+        case "active" where hold.hasPrefix("approval:"): return "Step blocked"
+        case "active" where hold == "owner_confirmation": return "Waiting for confirmation"
+        case "active" where !hold.isEmpty: return "On hold"
+        case "completed" where iteration == 0: return "No steps ran"
+        case "completed" where textCheck != nil: return observedStepStatus == "done" ? "Phrase found" : "Result unavailable"
+        case "budget_exhausted" where textCheck != nil && observedStepStatus == "failed": return "Phrase not found"
+        case "budget_exhausted": return "Stopped"
+        case "active" where textCheck != nil: return "Check queued"
+        case "": return "Status unavailable"
+        default: return status.replacingOccurrences(of: "_", with: " ").capitalized
+        }
+    }
 
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
@@ -268,13 +313,36 @@ public struct StudioOrganismRun: Decodable, Identifiable, Sendable, Equatable {
         goal = try c.decodeIfPresent(String.self, forKey: .goal) ?? ""
         status = try c.decodeIfPresent(String.self, forKey: .status) ?? ""
         stopReason = try c.decodeIfPresent(String.self, forKey: .stopReason) ?? ""
+        hold = try c.decodeIfPresent(String.self, forKey: .hold) ?? ""
         iteration = try c.decodeIfPresent(Int.self, forKey: .iteration) ?? 0
         createdAt = try c.decodeIfPresent(Int64.self, forKey: .createdAt) ?? 0
         updatedAt = try c.decodeIfPresent(Int64.self, forKey: .updatedAt) ?? 0
+        let steps = try c.decodeIfPresent([Step].self, forKey: .steps)
+        let criteria = try c.decodeIfPresent([Criterion].self, forKey: .acceptance)
+        if steps?.count == 1, let step = steps?.first, step.tool == "check_text", step.effect == "local_read",
+           step.id == "sample", let sample = step.output, criteria?.count == 1, let check = criteria?.first?.check,
+           check.kind == "output_contains", check.step == step.id, let phrase = check.text {
+            textCheck = EvolutionTextCheck(goal: goal, sample: sample, phrase: phrase)
+            // An interrupted attempt can fail before the runtime observes any text.
+            if try c.decodeIfPresent(Outputs.self, forKey: .outputs)?.sample == sample {
+                observedStepStatus = step.status
+            }
+        }
+    }
+
+    private struct Outputs: Decodable { var sample: String? }
+
+    private struct Step: Decodable {
+        var id, tool, effect, output, status: String?
+    }
+
+    private struct Criterion: Decodable {
+        struct Check: Decodable { var kind, step, text: String? }
+        var check: Check?
     }
 
     private enum CodingKeys: String, CodingKey {
-        case id, goal, status, stopReason, iteration, createdAt, updatedAt
+        case id, goal, status, stopReason, hold, iteration, createdAt, updatedAt, steps, acceptance, outputs
     }
 }
 
@@ -310,18 +378,6 @@ public enum SelfEvolutionWire {
         try decoder().decode(ScorecardsEnvelope.self, from: data).scorecards ?? []
     }
 
-    public static func idlePass(_ data: Data) throws -> IdlePassReport {
-        try decoder().decode(IdlePassReport.self, from: data)
-    }
-
-    public static func memoryProposals(_ data: Data) throws -> [MemoryEvolutionProposal] {
-        try decoder().decode(MemoryProposalsEnvelope.self, from: data).proposals ?? []
-    }
-
-    public static func skillProposals(_ data: Data) throws -> [SkillEvolutionProposal] {
-        try decoder().decode(SkillProposalsEnvelope.self, from: data).proposals ?? []
-    }
-
     public static func decidedProposal(_ data: Data) throws -> (kind: String, memory: MemoryEvolutionProposal?, skill: SkillEvolutionProposal?) {
         let envelope = try decoder().decode(DecidedEnvelope.self, from: data)
         return (envelope.kind ?? "", envelope.memory, envelope.skill)
@@ -342,8 +398,6 @@ public enum SelfEvolutionWire {
     private struct TimelineEnvelope: Decodable { var items: [EvolutionTimelineItem]? }
     private struct RevisionsEnvelope: Decodable { var revisions: [SkillEvolutionRevision]? }
     private struct ScorecardsEnvelope: Decodable { var scorecards: [SkillEvolutionScorecard]? }
-    private struct MemoryProposalsEnvelope: Decodable { var proposals: [MemoryEvolutionProposal]? }
-    private struct SkillProposalsEnvelope: Decodable { var proposals: [SkillEvolutionProposal]? }
     private struct RunsEnvelope: Decodable { var runs: [StudioOrganismRun]? }
     private struct RevisionEnvelope: Decodable { var revision: SkillEvolutionRevision? }
 

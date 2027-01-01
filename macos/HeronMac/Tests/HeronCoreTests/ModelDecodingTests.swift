@@ -126,6 +126,47 @@ final class ModelDecodingTests: XCTestCase {
         XCTAssertEqual(s.workspace, "/tmp/heron-fixture/ws")
     }
 
+    func testUnrestrictedModeFromBothEndpointsAndOlderCores() throws {
+        for name in ["state.json", "settings.json"] {
+            var fixture = try XCTUnwrap(JSONSerialization.jsonObject(with: Fixtures.data(name)) as? [String: Any])
+            func read() throws -> (Bool, UnrestrictedMode?) {
+                let data = try JSONSerialization.data(withJSONObject: fixture)
+                if name == "state.json" {
+                    let state = try CoreWire.state(data)
+                    return (state.unrestricted, state.unrestrictedMode)
+                }
+                let settings = try CoreWire.settings(data)
+                return (settings.unrestricted, settings.unrestrictedMode)
+            }
+
+            let (initiallyActive, idle) = try read()
+            XCTAssertFalse(initiallyActive)
+            XCTAssertEqual(idle?.active, false)
+            XCTAssertEqual(idle?.expired, false)
+            XCTAssertNil(idle?.expiresAt)
+
+            fixture["unrestricted_mode"] = nil
+            fixture["unrestricted"] = true
+            let (legacy, missing) = try read()
+            XCTAssertTrue(legacy)
+            XCTAssertNil(missing)
+
+            fixture["unrestricted"] = nil
+            fixture["unrestricted_mode"] = ["active": true, "expires_at": 1_900_000_000, "remaining_secs": 7, "expired": false] as [String: Any]
+            let (active, timed) = try read()
+            XCTAssertTrue(active)
+            XCTAssertEqual(timed?.activeUntil, Date(timeIntervalSince1970: 1_900_000_000))
+            XCTAssertEqual(timed?.remainingSecs, 7)
+
+            fixture["unrestricted_mode"] = ["active": false, "expires_at": 1_900_000_000, "remaining_secs": 0, "expired": true] as [String: Any]
+            let (stillOn, ended) = try read()
+            XCTAssertFalse(stillOn)
+            XCTAssertEqual(ended?.expired, true)
+            XCTAssertEqual(ended?.expiresAt, 1_900_000_000)
+            XCTAssertNil(ended?.activeUntil)
+        }
+    }
+
     func testStateModelLabelIsDecodedFromTheRecording() throws {
         let s = try CoreWire.state(try Fixtures.data("state.json"))
         XCTAssertEqual(s.modelLabel, "anthropic/claude-sonnet-5.5", "the recorded core serves model_label")
@@ -228,14 +269,14 @@ final class ModelDecodingTests: XCTestCase {
         XCTAssertEqual(countPhrase(2, "entry", "entries"), "2 entries")
         let one = #"{"computer":{"connected":true,"indexed":1},"calendar_local":{"connected":true,"indexed":1},"mail_local":{"connected":true,"indexed":1},"documents":{"connected":true,"folders":["/a"],"indexed":1},"calendar":{"connected":true,"indexed":1,"ics_connected":true,"ics_indexed":1}}"#
         let rows = Dictionary(uniqueKeysWithValues: CoreWire.connections(Data(one.utf8)).map { ($0.id, $0.detail) })
-        XCTAssertEqual(rows["computer"], "1 item indexed")
+        XCTAssertEqual(rows["computer"], "1 system profile saved")
         XCTAssertEqual(rows["calendar"], "1 item indexed")
         XCTAssertEqual(rows["calendar_local"], "1 event indexed")
         XCTAssertEqual(rows["mail_local"], "1 message indexed")
         XCTAssertEqual(rows["documents"], "1 folder, 1 file indexed")
         let many = one.replacingOccurrences(of: "\"indexed\":1", with: "\"indexed\":3").replacingOccurrences(of: "\"ics_indexed\":1", with: "\"ics_indexed\":3")
         let plural = Dictionary(uniqueKeysWithValues: CoreWire.connections(Data(many.utf8)).map { ($0.id, $0.detail) })
-        XCTAssertEqual(plural["computer"], "3 items indexed")
+        XCTAssertEqual(plural["computer"], "3 system profiles saved")
         XCTAssertEqual(plural["mail_local"], "3 messages indexed")
         XCTAssertEqual(plural["calendar_local"], "3 events indexed")
         XCTAssertEqual(plural["documents"], "1 folder, 3 files indexed")
@@ -465,7 +506,9 @@ final class ModelDecodingTests: XCTestCase {
 
     func testGrantsPersonaAndToday() throws {
         let grants = try CoreWire.grants(try Fixtures.data("grants.json"))
-        XCTAssertEqual(grants, [Grant(rule: "shell:git *", kind: "tool")])
+        XCTAssertEqual(grants.map(\.rule), ["shell:git *"])
+        XCTAssertEqual(grants.map(\.kind), ["tool"])
+        XCTAssertTrue(grants[0].text.contains("commands that start with git"))
 
         let persona = try CoreWire.persona(try Fixtures.data("persona.json"))
         XCTAssertEqual(persona.name, "Heron")
@@ -567,6 +610,8 @@ final class ModelDecodingTests: XCTestCase {
         XCTAssertEqual(request.risk, "write")
         XCTAssertEqual(request.summary, "plan.md")
         XCTAssertEqual(request.alwaysRule, "write_file:*")
+        XCTAssertTrue(request.alwaysText?.hasPrefix("Heron stops asking before") == true)
+        XCTAssertFalse(request.alwaysSerious)
         XCTAssertTrue(request.canAlways)
         XCTAssertTrue(request.canSession)
         XCTAssertFalse(request.tainted)
@@ -638,6 +683,8 @@ final class ModelDecodingTests: XCTestCase {
         XCTAssertEqual(try kind(#"{"seq":2,"type":"learned","items":["x","y"]}"#), .learned(["x", "y"]))
         XCTAssertEqual(try kind(#"{"seq":3,"type":"model","name":"fast","why":"short"}"#), .model(name: "fast", why: "short"))
         XCTAssertEqual(try kind(#"{"seq":4,"type":"notice","text":"careful"}"#), .notice("careful"))
+        XCTAssertEqual(try kind(#"{"seq":4,"type":"notice","text":"Heron paid","about":"allowed"}"#), .allowed(text: "Heron paid", kept: true))
+        XCTAssertEqual(try kind(#"{"seq":4,"type":"notice","text":"not saved","about":"not_kept"}"#), .allowed(text: "not saved", kept: false))
         XCTAssertEqual(try kind(#"{"seq":5,"type":"cancelled"}"#), .cancelled)
     }
 
@@ -667,6 +714,8 @@ final class ModelDecodingTests: XCTestCase {
         XCTAssertEqual(presence.kind, .presence(faces: 1, owner: false))
         let speak = try XCTUnwrap(CoreWire.envelope(Data(#"{"seq":7,"type":"speak","kind":"brief","key":"brief:2026-12-14","text":"Good morning."}"#.utf8)).event)
         XCTAssertEqual(speak.kind, .speak(kind: "brief", key: "brief:2026-12-14", text: "Good morning."))
+        let meeting = try XCTUnwrap(CoreWire.envelope(Data(#"{"seq":8,"type":"speak","kind":"meeting","key":"m","text":"Your meeting starts in 3 minutes. It is Review.","line":"Your meeting starts in 3 minutes."}"#.utf8)).event)
+        XCTAssertEqual(meeting.kind, .speak(kind: "meeting", key: "m", text: "Your meeting starts in 3 minutes. It is Review.", line: "Your meeting starts in 3 minutes."))
         XCTAssertEqual(speak.seq, 7)
     }
 
@@ -716,6 +765,38 @@ final class ModelDecodingTests: XCTestCase {
         XCTAssertTrue(r.isHighRisk)
         XCTAssertNil(r.alwaysRule)
         XCTAssertFalse(r.canAlways)
+    }
+
+    func testApprovalsCarryTheChoiceOfOneSite() throws {
+        let json = #"{"seq":3,"session_id":"s","run_id":"r","type":"approval","id":"a1","tool":"browser_click","summary":"Pay","risk":"sensitive-write","detail":"d","can_always":true,"always_site":"shop.example","always_site_text":"On shop.example only."}"#
+        guard case .approval(let r) = try XCTUnwrap(CoreWire.envelope(Data(json.utf8)).event).kind else { return XCTFail() }
+        XCTAssertEqual(r.alwaysSite, "shop.example")
+        XCTAssertEqual(r.alwaysSiteText, "On shop.example only.")
+        XCTAssertEqual(r.siteChoice, AlwaysSiteChoice(site: "shop.example", text: "On shop.example only."))
+
+        let older = #"{"seq":4,"session_id":"s","run_id":"r","type":"approval","id":"a2","tool":"browser_click","summary":"Pay","risk":"sensitive-write","detail":"d","can_always":true,"always_site":null}"#
+        guard case .approval(let o) = try XCTUnwrap(CoreWire.envelope(Data(older.utf8)).event).kind else { return XCTFail() }
+        XCTAssertNil(o.alwaysSite)
+        XCTAssertNil(o.alwaysSiteText)
+        XCTAssertNil(o.siteChoice)
+
+        let parked = #"[{"id":1,"ts":1795000000,"session_id":"s","tool":"browser_click","summary":"Pay","detail":"d","risk":"sensitive-write","tainted":false,"origin":"Job","status":"new","card":"c1","always_text":"Anywhere.","always_site":"shop.example","always_site_text":"On shop.example only."},{"id":2,"ts":1795000000,"session_id":"s","tool":"browser_click","summary":"Pay","detail":"d","risk":"sensitive-write","tainted":false,"origin":"Job","status":"new","card":"c2","always_text":"Anywhere."}]"#
+        let list = try CoreWire.parkedApprovals(Data(parked.utf8))
+        XCTAssertEqual(list[0].siteChoice, AlwaysSiteChoice(site: "shop.example", text: "On shop.example only."))
+        XCTAssertNil(list[1].alwaysSite)
+        XCTAssertNil(list[1].alwaysSiteText)
+        XCTAssertNil(list[1].siteChoice)
+    }
+
+    func testGrantsSayWhenTheyWereGivenAndUsed() throws {
+        let json = #"[{"kind":"tool","rule":"a","text":"A","given":"2027-01-03T12:00:00Z","last_used":"2027-01-05T12:00:00Z"},{"kind":"tool","rule":"b","text":"B","given":null,"last_used":null},{"kind":"tool","rule":"c"}]"#
+        let grants = try CoreWire.grants(Data(json.utf8))
+        XCTAssertEqual(grants[0].given, Date(timeIntervalSince1970: 1_798_977_600))
+        XCTAssertEqual(grants[0].lastUsed, Date(timeIntervalSince1970: 1_799_150_400))
+        XCTAssertNil(grants[1].given)
+        XCTAssertNil(grants[1].lastUsed)
+        XCTAssertNil(grants[2].given)
+        XCTAssertNil(grants[2].lastUsed)
     }
 
     func testMemoriesTasksInboxAndSuggestions() throws {

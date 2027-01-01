@@ -49,6 +49,9 @@ final class OfficeStage {
     private var size = CGSize(width: 1, height: 1)
     private var base: Float = 24
     private let sun = SCNNode()
+    private let fill = SCNNode()
+    private let rim = SCNNode()
+    private let portrait = SCNNode()
     private var confetti: [Bit] = []
     private var chat: Chat?
     /// The owner is moving the furniture, so nobody starts to chat.
@@ -127,18 +130,30 @@ final class OfficeStage {
         light.type = .directional
         light.castsShadow = true
         light.shadowMode = .forward
-        light.shadowMapSize = CGSize(width: 2048, height: 2048)
-        light.shadowRadius = 3
-        light.shadowSampleCount = 16
+        light.shadowMapSize = CGSize(width: 4096, height: 4096)
+        // Soft at the edge, and cool and light in the shade rather than black.
+        light.shadowRadius = 8
+        light.shadowSampleCount = 24
         light.shadowBias = 2
-        light.shadowColor = NSColor.black
+        light.shadowColor = NSColor(calibratedRed: 0.07, green: 0.1, blue: 0.2, alpha: 0.7)
         light.automaticallyAdjustsShadowProjection = false
         light.orthographicScale = 12
         light.zNear = 1
         light.zFar = 40
         sun.light = light
         scene.rootNode.addChildNode(sun)
+        fill.light = Self.softLamp()
+        scene.rootNode.addChildNode(fill)
+        rim.light = Self.softLamp()
+        scene.rootNode.addChildNode(rim)
         AvatarCharacter.light(scene)
+        // A soft lamp beside the camera, for the characters alone: at night the room may be dim, but faces and clothes stay readable.
+        let lamp = Self.softLamp()
+        lamp.categoryBitMask = OfficeCharacter.lampCategory
+        lamp.color = NSColor(calibratedRed: 1, green: 0.95, blue: 0.88, alpha: 1)
+        portrait.light = lamp
+        portrait.simdEulerAngles = SIMD3(-0.35, -0.4, 0)
+        camera.addChildNode(portrait)
         addMarker()
         settle()
         view = aim
@@ -148,21 +163,27 @@ final class OfficeStage {
     // MARK: The room
 
     private static func made(_ plan: OfficePlan, rows: Int, night: Bool) -> OfficeRoom {
-        if let built = OfficePlanner.shared.build(plan, rows: rows, night: night) { return OfficeRoom(built, night: night) }
+        if let built = OfficePlanner.shared.build(plan, rows: rows, night: night) {
+            return OfficeRoom(built, night: night, outside: OfficeOutside.place(style: plan.style, view: plan.view))
+        }
         // The first room can always be built: the script is part of the app.
         let first = OfficePlanner.shared.first
         guard let built = OfficePlanner.shared.build(first, rows: rows, night: night) else { fatalError("the office's own script does not run") }
-        return OfficeRoom(built, night: night)
+        return OfficeRoom(built, night: night, outside: OfficeOutside.place(style: first.style, view: first.view))
     }
 
     private func settle() {
         scene.rootNode.addChildNode(room.node)
-        sun.light?.color = OfficeColor(night ? 0xB9CCF2 : 0xFFF3DF).platformColor
-        sun.light?.intensity = CGFloat((night ? 0.9 : 1.75) / Float.pi * 1000)
         applyAtmosphere(PlaceAtmosphere.live())
         let middle = v3(0, 0, (room.bounds.z0 + room.bounds.z1) / 2)
+        // The sun stands on the viewer's side, so the shadows of the furniture fall away from the viewer. The light through
+        // the windows behind is drawn on the room itself (`OfficeRoom.windowLight`): the shadow picture shows none.
         sun.simdPosition = v3(5.5, 12, room.bounds.z1 + 3)
         sun.simdLook(at: middle)
+        fill.simdPosition = v3(-6.2, 5.4, room.bounds.z0 + 1.5)
+        fill.simdLook(at: middle)
+        rim.simdPosition = v3(-4.4, 6.2, room.bounds.z1 + 4.5)
+        rim.simdLook(at: middle)
         room.show(now.board)
         fit()
     }
@@ -210,10 +231,25 @@ final class OfficeStage {
     /// Live time of day and weather on the SceneKit office sun. Dark mode still decides night furniture.
     func applyAtmosphere(_ air: PlaceAtmosphere) {
         let warmth = air.key
-        sun.light?.color = NSColor(calibratedRed: warmth.r, green: warmth.g, blue: warmth.b, alpha: 1)
-        let scale = air.isNight || night ? 0.9 : 1.75
-        sun.light?.intensity = CGFloat(scale * (air.keyIntensity / 3800) / Double.pi * 1000)
+        sun.light?.color = night ? NSColor(calibratedRed: 0.62, green: 0.73, blue: 1, alpha: 1)
+            : NSColor(calibratedRed: warmth.r, green: warmth.g, blue: warmth.b, alpha: 1)
+        // Gentle by day, so the patches from the windows stand out. At night the room's own lamps do the lighting.
+        let sunlight: Double = night ? 140 : (air.isNight ? 0.9 : 1.1) * (air.keyIntensity / 3800) / Double.pi * 1000
+        sun.light?.intensity = CGFloat(sunlight)
+        portrait.light?.intensity = CGFloat(max(0, night ? (1000 - sunlight) * 0.7 : 900 - sunlight))
+        fill.light?.color = NSColor(calibratedRed: air.fill.r, green: air.fill.g, blue: air.fill.b, alpha: 1)
+        fill.light?.intensity = CGFloat((night ? 1 : 1.2) * (air.fillIntensity / 3800) / Double.pi * 1000)
+        rim.light?.color = NSColor(calibratedRed: air.rim.r, green: air.rim.g, blue: air.rim.b, alpha: 1)
+        rim.light?.intensity = CGFloat((air.rimIntensity / 3800) / Double.pi * 1000)
+        scene.lightingEnvironment.intensity = CGFloat(4.34 * air.iblIntensity)
         stale = true
+    }
+
+    private static func softLamp() -> SCNLight {
+        let light = SCNLight()
+        light.type = .directional
+        light.castsShadow = false
+        return light
     }
 
     func setNight(_ night: Bool) {
@@ -535,11 +571,31 @@ final class OfficeStage {
         return (lens.eye, lens.ray(Float(point.x / size.width) * 2 - 1, 1 - Float(point.y / size.height) * 2))
     }
 
+    /// Who is under a point of the view. A sculpted body bends with its bones, and SceneKit's own hit test only knows how it
+    /// stood before that, so this measures how close the line passes to where everyone is.
+    func person(at point: CGPoint) -> String? {
+        let (eye, way) = ray(through: point)
+        var best: (id: String, miss: Float)?
+        for p in people {
+            let feet = p.body.root.simdWorldPosition, foot = feet + v3(0, 0.3 * Self.size, 0), tall = Self.size
+            // The nearest points of the line and of an upright line through the body.
+            let to = foot - eye, lean = way.y, flat = 1 - lean * lean
+            let up = flat < 0.0001 ? 0 : min(tall, max(0, (simd_dot(to, way) * lean - to.y) / flat))
+            let middle = foot + v3(0, up, 0), far = simd_dot(middle - eye, way)
+            let miss = simd_distance(eye + way * far, middle)
+            guard far > 0, miss < 0.25 * Self.size else { continue }
+            if best == nil || miss < best!.miss { best = (p.id, miss) }
+        }
+        return best?.id
+    }
+
     /// The piece of furniture under a point of the view.
     func piece(at point: CGPoint) -> String? {
         let (eye, way) = ray(through: point), end = eye + way * 80
         let hits = room.node.hitTestWithSegment(from: SCNVector3(eye.x, eye.y, eye.z), to: SCNVector3(end.x, end.y, end.z),
-                                                options: [SCNHitTestOption.searchMode.rawValue: SCNHitTestSearchMode.closest.rawValue])
+                                                options: [SCNHitTestOption.searchMode.rawValue: SCNHitTestSearchMode.closest.rawValue,
+                                                          // Soft shadows and the ground are no furniture.
+                                                          SCNHitTestOption.categoryBitMask.rawValue: ~OfficeRoom.shadeCategory])
         var node = hits.first?.node
         while let here = node {
             if let name = here.name, name.hasPrefix("piece:") { return String(name.dropFirst(6)) }

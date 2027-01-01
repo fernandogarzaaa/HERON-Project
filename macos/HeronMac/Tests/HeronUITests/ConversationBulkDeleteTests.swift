@@ -98,4 +98,17 @@ final class ConversationBulkDeleteTests: XCTestCase {
         _ = await chat.bulkDelete(ids: ["a"])
         XCTAssertNotEqual(chat.currentSessionID, "a")
     }
+
+    func test_conversationsHeardAtTheDeskCanBeSelectedAndTheSectionStays() async throws {
+        let (client, chat) = try await makeChat([])
+        for s in chat.conversations { await chat.delete(s.id) }
+        client.seedSession(id: "desk-1", title: "Weather", origin: "desk")
+        await chat.loadSessions()
+        XCTAssertTrue(chat.conversations.isEmpty)
+        chat.select("desk-1", extend: .toggle)
+        XCTAssertEqual(chat.bulkDeletePlan?.ids, ["desk-1"])
+        XCTAssertTrue(chat.showsConversations, "its header holds Done")
+        chat.endSelecting()
+        XCTAssertFalse(chat.showsConversations)
+    }
 }

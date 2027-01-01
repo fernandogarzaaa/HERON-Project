@@ -32,7 +32,7 @@ struct AgentLinkTab: View {
                 Text(error).font(HeronFont.callout).foregroundStyle(theme.danger).fixedSize(horizontal: false, vertical: true)
             }
             if let problem = link.listener.sendError {
-                Text("What you said last did not reach Heron. \(problem)").font(HeronFont.callout).foregroundStyle(theme.danger).fixedSize(horizontal: false, vertical: true)
+                Text("Couldn't send your last voice message. \(problem)").font(HeronFont.callout).foregroundStyle(theme.danger).fixedSize(horizontal: false, vertical: true)
             }
             urgentSenders
             Button("Voice settings…") { model.openSettings(.voice) }.buttonStyle(HButtonStyle(.link))
@@ -63,18 +63,27 @@ struct AgentLinkTab: View {
                 Text(seen.faces == 0 ? "Nobody is at the desk." : seen.faces == 1 ? "Someone is at the desk." : "\(seen.faces) people are at the desk.")
                     .font(HeronFont.callout).foregroundStyle(theme.ink2)
             }
+            if let error = link.pauseError {
+                Text(error).font(HeronFont.callout).foregroundStyle(theme.danger)
+                Button("Retry pause sync") { Task { await link.tellCoreAboutPause() } }.buttonStyle(HButtonStyle(.link))
+            }
+            if let error = link.muteError {
+                Text(error).font(HeronFont.callout).foregroundStyle(theme.danger)
+            }
             if let line = link.mutedLine {
                 HStack {
                     Text(line).font(HeronFont.callout).foregroundStyle(theme.ink2)
                     Button("Unmute") { Task { await link.clearNotNow() } }.buttonStyle(HButtonStyle(.link))
+                        .disabled(link.isUpdatingMute)
                 }
             }
             HStack(spacing: Spacing.s2) {
                 Button(link.isPaused ? "Resume Agent Link" : "Pause Agent Link") { Task { await link.setPaused(!link.isPaused) } }
                     .buttonStyle(HButtonStyle(.secondary))
                 Button("Not now") { Task { await link.notNow() } }
+                    .disabled(link.isUpdatingMute)
                     .buttonStyle(HButtonStyle(.secondary))
-                    .help("Mutes what Heron says on its own for an hour")
+                    .help("Mutes what \(model.agentName) says on its own for an hour")
             }
         }
     }
@@ -98,7 +107,7 @@ struct AgentLinkTab: View {
                 VStack(alignment: .leading, spacing: Spacing.s1) {
                     Text("Read aloud (\(index + 1) of \(EnrollmentSession.sentences.count)):").font(HeronFont.callout).foregroundStyle(theme.ink2)
                     Text("“\(text)”").foregroundStyle(theme.ink).fixedSize(horizontal: false, vertical: true)
-                    Button("Done reading") { Task { await identity.finishSentence() } }.buttonStyle(HButtonStyle(.secondary))
+                    Button("Done reading") { Task { await identity.finishSentence() } }.buttonStyle(HButtonStyle(.secondary)).disabled(identity.isScoring)
                 }
             case .saving:
                 Text("Saving…").font(HeronFont.callout).foregroundStyle(theme.ink2)
@@ -110,7 +119,7 @@ struct AgentLinkTab: View {
                     if identity.step == .idle || isFailed {
                         Button(identity.isEnrolled ? "Re-enroll" : "Enroll my face and voice") { identity.beginEnrollment() }
                             .buttonStyle(HButtonStyle(identity.needsReenroll || !identity.isEnrolled ? .primary : .secondary))
-                    } else {
+                    } else if identity.step != .saving {
                         Button("Cancel") { identity.cancelEnrollment() }.buttonStyle(HButtonStyle(.secondary))
                     }
                     if identity.isEnrolled {
@@ -164,7 +173,7 @@ struct AgentLinkTab: View {
     private var urgentSenders: some View {
         VStack(alignment: .leading, spacing: Spacing.s2) {
             SectionLabel("Urgent senders")
-            Text("Optional. Heron already decides which email is urgent on its own. Mail from these addresses is always treated as urgent when the sender checks out, and Heron says one line about it. The message is never read aloud.")
+            Text("Optional. \(model.agentName) already decides which email is urgent on its own. Mail from these addresses is always treated as urgent when the sender checks out, and \(model.agentName) says one line about it. The message is never read aloud.")
                 .font(HeronFont.callout).foregroundStyle(theme.ink2).fixedSize(horizontal: false, vertical: true)
             ForEach(link.urgentSenders, id: \.self) { address in
                 HStack {
@@ -191,7 +200,7 @@ struct AgentLinkTab: View {
 
     private func addSender() {
         let text = newSender
-        Task { if await link.addUrgentSender(text) { newSender = "" } }
+        Task { if await link.addUrgentSender(text), newSender == text { newSender = "" } }
     }
 }
 

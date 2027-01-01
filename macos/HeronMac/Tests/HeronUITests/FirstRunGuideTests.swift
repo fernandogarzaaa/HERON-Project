@@ -35,6 +35,29 @@ final class FirstRunGuideTests: XCTestCase {
 
     // MARK: Steps
 
+    func testSettingsRestoresTheMainSceneAtTheRequestedDestination() async throws {
+        let (model, client, _) = try await makeModel()
+        await model.finishFirstRun(opening: .chat)
+        XCTAssertFalse(model.showsSetup)
+        let other = try await client.addAgent(name: "Mango")
+        model.chat.select(other)
+        model.selection = .inbox
+        var opened: [String] = []
+        var destinations: [Destination] = []
+        func open(_ id: String) {
+            opened.append(id)
+            destinations.append(model.selection)
+        }
+        SettingsMainAction.sessions.perform(on: model, existing: { nil }, open: open)
+        XCTAssertEqual(opened, ["main"])
+        XCTAssertEqual(destinations, [.sessions])
+        SettingsMainAction.questions.perform(on: model, existing: { nil }, open: open)
+        XCTAssertEqual(opened, ["main", "main"])
+        XCTAssertEqual(destinations, [.sessions, .chat])
+        XCTAssertEqual(model.chat.selectedAgentID, NamedAgent.defaultID)
+        XCTAssertTrue(model.chat.composer.contains("Ask me a few questions"))
+    }
+
     func testTheGuideEndsWithAJobAndLeavesTheRestForLater() {
         XCTAssertEqual(FirstRunStore.Step.allCases.map(\.title),
                        ["Say hello", "Read the risks", "Connect an AI", "Your first job", "What's next"])
@@ -85,6 +108,84 @@ final class FirstRunGuideTests: XCTestCase {
         XCTAssertEqual(model.agentName, "Pip", "the name shows wherever the app says the bot's name")
     }
 
+    func testMenuBarAndSessionPickerUseTheMainNameAfterSelectingAnotherBot() async throws {
+        let (model, client, _) = try await makeModel()
+        let other = try await client.addAgent(name: "Mango")
+        model.firstRun.botName = "Pip"
+        let kept = await model.keepBotName()
+        XCTAssertTrue(kept)
+        model.chat.select(other)
+        let icon = MenuBarIcon.image(waiting: true, link: .listening, agentName: model.agentName)
+        XCTAssertEqual(icon.accessibilityDescription, "Pip, waiting for you, Agent Link listening")
+        XCTAssertEqual(InheritView(model: model).mainModelTitle, "Pip's model")
+    }
+
+    func testTeamNoticesKeepTheMainNameWhenTheRosterIsUnavailable() async throws {
+        let (model, client, _) = try await makeModel()
+        model.firstRun.botName = "Pip *[QA]*"
+        let kept = await model.keepBotName()
+        XCTAssertTrue(kept)
+        client.seedTeamChat(id: "t")
+        let chat = model.chat
+        await chat.open(id: "t")
+        XCTAssertNil(chat.team)
+        XCTAssertEqual(chat.composerPlaceholder, "Message the team, or @name")
+        XCTAssertEqual(chat.replyAgentName, "the team")
+        XCTAssertFalse(chat.acceptsTextRequest)
+        let body = "Heron restarted. **Heron** stays here."
+        let text = "**Heron**\n\n" + body
+        let saved = ChatMessage(id: "history", role: .assistant, text: text, steps: [], finished: true, error: nil)
+        XCTAssertEqual(chat.teamNotice(for: saved)?.name, "Pip *[QA]*")
+        XCTAssertEqual(chat.teamNotice(for: saved)?.body, body)
+        let member = "**Heron** · builder\n\nUpdate\n\n"
+        chat.handle(CoreEvent(seq: 1, sessionID: "t", runID: "r", kind: .text(member)))
+        chat.handle(CoreEvent(seq: 2, sessionID: "t", runID: "r", kind: .teamTasks))
+        chat.handle(CoreEvent(seq: 3, sessionID: "t", runID: "r", kind: .text(text)))
+        let last = try XCTUnwrap(chat.messages.last)
+        XCTAssertEqual(chat.teamNotice(for: last)?.memberPost, member)
+        XCTAssertEqual(chat.teamNotice(for: last)?.name, "Pip *[QA]*")
+        XCTAssertEqual(last.text, member + text)
+        client.seedSession(id: "personal", title: "Notes", origin: "user")
+        await chat.open(id: "personal")
+        XCTAssertNil(chat.teamNotice(for: saved))
+        XCTAssertEqual(chat.replyAgentName, "Pip *[QA]*")
+    }
+
+    func testOnlyTeamNoticeHeadingsUseTheLiteralMainName() async throws {
+        let (model, client, _) = try await makeModel()
+        model.firstRun.botName = "Pip *[QA]*"
+        let kept = await model.keepBotName()
+        XCTAssertTrue(kept)
+        client.interceptTeams { _ in
+            Data(#"{"session_id":"t","title":"Team","status":"working","busy":true,"turn":0,"turn_text":"**Heron** · builder\n\nQuoted:\n\n","seq":7,"members":[],"tasks":[]}"#.utf8)
+        }
+        client.seedTeamChat(id: "t")
+        let chat = model.chat
+        await chat.open(id: "t")
+        let body = "Heron is the app. **Heron** stays in this line.\n\n"
+        let notice = "**Heron**\n\n" + body
+        let saved = ChatMessage(id: "history", role: .assistant, text: notice, steps: [], finished: true, error: nil)
+        XCTAssertEqual(chat.teamNotice(for: saved)?.name, "Pip *[QA]*")
+        XCTAssertEqual(chat.teamNotice(for: saved)?.body, body)
+        chat.handle(CoreEvent(seq: 8, sessionID: "t", runID: "r", kind: .text(notice)))
+        let quoted = try XCTUnwrap(chat.messages.last)
+        XCTAssertNil(chat.teamNotice(for: quoted))
+        chat.handle(CoreEvent(seq: 9, sessionID: "t", runID: "r", kind: .teamTasks))
+        chat.handle(CoreEvent(seq: 10, sessionID: "t", runID: "r", kind: .text(notice)))
+        let message = try XCTUnwrap(chat.messages.last)
+        let post = try XCTUnwrap(chat.teamNotice(for: message))
+        XCTAssertEqual(post.name, "Pip *[QA]*")
+        XCTAssertEqual(post.body, body)
+        XCTAssertEqual(post.memberPost, "**Heron** · builder\n\nQuoted:\n\n" + notice)
+        XCTAssertEqual(message.text, quoted.text + notice)
+        chat.handle(CoreEvent(seq: 11, sessionID: "t", runID: "r", kind: .teamMessage(notice)))
+        let user = try XCTUnwrap(chat.messages.last(where: { $0.role == .user }))
+        XCTAssertEqual(user.text, notice)
+        XCTAssertNil(chat.teamNotice(for: user))
+        chat.startNewConversation()
+        XCTAssertNil(chat.teamNotice(for: message))
+    }
+
     func testAnEmptyBotNameKeepsTheSavedOneAndALongOneIsRefused() async throws {
         let (model, client, _) = try await makeModel(accepted: false)
         await model.bootstrap()
@@ -109,6 +210,107 @@ final class FirstRunGuideTests: XCTestCase {
         XCTAssertEqual(persona.name, "Mochi")
     }
 
+    func testSetupAndSettingsCountUnicodeScalarsAndRecoverFromARejectedName() async throws {
+        let (model, client, _) = try await makeModel()
+        await model.persona.load()
+        let accent = "e\u{301}"
+        for invalid in [String(repeating: accent, count: 21), "Pi\u{200B}p", "A\u{202E}B", "A\nB"] {
+            model.firstRun.botName = invalid
+            let kept = await model.keepBotName()
+            XCTAssertFalse(kept)
+            XCTAssertNotNil(model.firstRun.botNameProblem)
+            model.persona.draftName = invalid
+            XCTAssertFalse(model.persona.canSave)
+        }
+        let limit = String(repeating: accent, count: 20)
+        model.firstRun.botName = " \(limit) "
+        let kept = await model.keepBotName()
+        XCTAssertTrue(kept)
+        XCTAssertNil(model.firstRun.botNameProblem)
+        XCTAssertEqual(model.agentName, limit)
+        _ = try await client.addAgent(name: "Mango")
+        model.persona.draftName = "mAnGo"
+        model.persona.draftText = "Use short sentences."
+        let rejected = await model.persona.save()
+        XCTAssertFalse(rejected)
+        XCTAssertNotNil(model.persona.loadState.failureText)
+        XCTAssertFalse(model.persona.saved)
+        let previous = try await client.persona()
+        XCTAssertEqual(previous.name, limit)
+        XCTAssertEqual(previous.text, "Warm, brief and practical.")
+        model.persona.draftName = "  Pip  "
+        let saved = await model.persona.save()
+        XCTAssertTrue(saved)
+        XCTAssertTrue(model.persona.saved)
+        XCTAssertEqual(model.persona.loadState, .loaded)
+        XCTAssertEqual(model.persona.persona?.text, "Use short sentences.")
+        XCTAssertEqual(model.chat.composerPlaceholder, "Ask Pip anything")
+        XCTAssertEqual(model.agents.agents.first?.name, "Pip")
+    }
+
+    func testTheFirstJobAndTodayUseTheMainBotAfterSelectingAnotherAgent() async throws {
+        let (model, client, _) = try await makeModel()
+        let other = try await client.addAgent(name: "Mango")
+        model.firstRun.botName = "Pip"
+        let kept = await model.keepBotName()
+        XCTAssertTrue(kept)
+        XCTAssertEqual(model.chat.selectedAgentName, "Pip")
+        XCTAssertEqual(model.agents.agents.first?.name, "Pip")
+        model.chat.select(other)
+        model.firstJob.words = "Hello"
+        await play(model.firstJob, client, .deny) {
+            await model.firstJob.startOwn()
+            XCTAssertEqual(client.lastSentAgent(), "heron")
+            XCTAssertEqual(model.chat.selectedAgentName, "Pip")
+            XCTAssertEqual(model.chat.composerPlaceholder, "Add something while Pip works")
+            XCTAssertEqual(model.chat.runStatusLine, "Thinking. Esc stops Pip.")
+            XCTAssertFalse(model.firstJob.canStart)
+            model.chat.select(other)
+            XCTAssertEqual(model.chat.composerPlaceholder, "Add something while Pip works", "the first reply is still from the main bot")
+        }
+        await model.ask("Plan today")
+        XCTAssertEqual(client.lastSentAgent(), "heron")
+        XCTAssertEqual(model.chat.selectedAgentName, "Pip")
+    }
+
+    func testOfficeChangesRefreshNamesAndKeepUnsavedSettingsAndAgentDrafts() async throws {
+        let (model, client, _) = try await makeModel()
+        let other = try await client.addAgent(name: "Mango")
+        await model.persona.load()
+        await model.agents.load()
+        model.chat.select(other)
+        model.persona.draftName = "My draft"
+        model.persona.draftText = "Keep this."
+        model.firstRun.botName = "Unsaved"
+        model.agents.noteNameTyped("Custom")
+        model.agents.beginEdit(other, desktop: .ask)
+        model.agents.draftInstructions = "Finish this later."
+        _ = try await client.setPersona(name: "Sunny", text: nil)
+        _ = try await client.addAgent(name: "Fern")
+        model.route(CoreEvent(kind: .officeChanged))
+        for _ in 0..<500 {
+            if model.agentName == "Sunny", model.agents.agents.count == 3 { break }
+            try await Task.sleep(for: .milliseconds(2))
+        }
+        XCTAssertEqual(model.agentName, "Sunny")
+        XCTAssertEqual(model.agents.agents.map(\.name), ["Sunny", "Mango", "Fern"])
+        XCTAssertEqual(model.chat.selectedAgentName, "Mango")
+        XCTAssertEqual(model.persona.draftName, "My draft")
+        XCTAssertEqual(model.persona.draftText, "Keep this.")
+        XCTAssertEqual(model.firstRun.botName, "Unsaved")
+        XCTAssertEqual(model.firstRun.savedBotName, "Sunny")
+        XCTAssertEqual(model.agents.newName, "Custom")
+        XCTAssertEqual(model.agents.draftInstructions, "Finish this later.")
+        try await client.archiveAgent(id: other.id)
+        model.route(CoreEvent(kind: .officeChanged))
+        for _ in 0..<500 {
+            if model.chat.selectedAgentID == "heron" { break }
+            try await Task.sleep(for: .milliseconds(2))
+        }
+        XCTAssertEqual(model.chat.selectedAgentName, "Sunny")
+        XCTAssertEqual(model.chat.composerPlaceholder, "Ask Sunny anything")
+    }
+
     func testSomeoneAlreadySetUpKeepsTheirBotName() async throws {
         let (model, client, _) = try await makeModel()
         _ = try await client.setPersona(name: "Sunny", text: nil)
@@ -119,6 +321,7 @@ final class FirstRunGuideTests: XCTestCase {
         let persona = try await client.persona()
         XCTAssertEqual(persona.name, "Sunny", "the guide does not come back, and the name stays")
         XCTAssertEqual(model.agentName, "Sunny")
+        XCTAssertEqual(model.chat.composerPlaceholder, "Ask Sunny anything")
     }
 
     func testOnceTheJobIsDoneOrSkippedTheGuideDoesNotStartAgain() async throws {
@@ -286,7 +489,135 @@ final class FirstRunGuideTests: XCTestCase {
         XCTAssertEqual(model.chat.composer, "")
     }
 
+    func testADraftInChatOutlivesWhatOtherPagesStart() async throws {
+        let (model, client, _) = try await makeModel()
+        model.chat.composer = "Dear Maria,"
+        await model.ask("What is on today?")
+        XCTAssertEqual(client.sentMessages, ["What is on today?"])
+        XCTAssertEqual(model.chat.composer, "Dear Maria,")
+        await model.prepMyDay()
+        XCTAssertEqual(client.sentMessages, ["What is on today?", TodayStore.prepPrompt])
+        XCTAssertEqual(model.chat.composer, "Dear Maria,")
+        model.newConversation()
+        XCTAssertEqual(model.chat.composer, "Dear Maria,")
+        model.newSchedule()
+        XCTAssertEqual(model.chat.composer, "Dear Maria,")
+    }
+
+    func testFilesInChatOutliveWhatOtherPagesStart() async throws {
+        let (model, client, _) = try await makeModel()
+        let file = SharedItem(kind: .document, name: "lease.txt", text: "Lease")
+        model.chat.composer = "Dear Maria,"
+        model.chat.share([file])
+        model.newConversation()
+        XCTAssertEqual(model.chat.attachments, [file])
+        await model.ask("What is on today?")
+        XCTAssertEqual(client.sentMessages, ["What is on today?"])
+        XCTAssertEqual(client.lastAttachments, [], "the files belong to the draft")
+        XCTAssertEqual(model.chat.attachments, [file])
+        XCTAssertEqual(model.chat.composer, "Dear Maria,")
+        await model.prepMyDay()
+        XCTAssertEqual(client.lastAttachments, [])
+        XCTAssertEqual(model.chat.attachments, [file])
+        client.failSends(with: .failed("The core is busy."))
+        await model.ask("And tomorrow?")
+        XCTAssertEqual(model.chat.attachments, [], "they wait with the draft")
+        client.failSends(with: nil)
+        await model.chat.retry()
+        XCTAssertEqual(client.lastAttachments, [])
+        XCTAssertEqual(model.chat.attachments, [file])
+    }
+
+    func testFilesThatWereSentDoNotFollowIntoANewConversation() async throws {
+        let (model, client, _) = try await makeModel()
+        client.runBeforeSendReturns { _ in await model.newConversation() }
+        model.chat.composer = "Read this lease"
+        model.chat.share([SharedItem(kind: .document, name: "lease.txt", text: "Lease")])
+        await model.chat.send()
+        XCTAssertEqual(client.lastAttachments.map(\.name), ["lease.txt"])
+        XCTAssertEqual(model.chat.attachments, [])
+    }
+
+    func testWordsFromTodayThatCannotBeSentWaitInTheBoxAndTheDraftReturnsAfterThem() async throws {
+        let (model, client, _) = try await makeModel()
+        model.chat.composer = "Dear Maria,"
+        client.failSends(with: .failed("The core is busy."))
+        await model.ask("What is on today?")
+        XCTAssertEqual(model.chat.composer, "What is on today?")
+        client.failSends(with: nil)
+        await model.chat.retry()
+        XCTAssertEqual(client.sentMessages.last, "What is on today?")
+        XCTAssertEqual(model.chat.composer, "Dear Maria,")
+    }
+
+    func testWordsThatWereSentDoNotFollowIntoANewConversation() async throws {
+        let (model, client, _) = try await makeModel()
+        client.runBeforeSendReturns { _ in await model.newConversation() }
+        model.chat.composer = "Plan Monday"
+        await model.chat.send()
+        XCTAssertEqual(client.sentMessages, ["Plan Monday"])
+        XCTAssertEqual(model.chat.composer, "")
+    }
+
+    func testWordsThatWereSentDoNotFollowIntoAConversationThatIsOpened() async throws {
+        let (model, client, _) = try await makeModel()
+        client.seedSession(id: "s-old", title: "Old", origin: "user", messages: 0)
+        client.runBeforeSendReturns { _ in await model.openConversation("s-old") }
+        model.chat.composer = "Plan Monday"
+        await model.chat.send()
+        XCTAssertEqual(model.chat.currentSessionID, "s-old")
+        XCTAssertEqual(client.sentMessages, ["Plan Monday"])
+        XCTAssertEqual(model.chat.composer, "")
+    }
+
     // MARK: Later
+
+    func testConnectedGoogleOrMicrosoftCompletesSourcesAndLeavesNoReminderOnToday() async throws {
+        for provider in [OAuthProviderID.google, .microsoft] {
+            let (model, client, defaults) = try await makeModel()
+            try await client.disconnectSource(id: "email")
+            try await client.disconnectSource(id: "calendar")
+            client.seedOAuthAccounts(provider, [OAuthAccount(id: "active")])
+            await model.settings.reloadConnections()
+
+            XCTAssertTrue(model.isDone(.sources), provider.displayName)
+            await model.finishFirstRun()
+            XCTAssertFalse(model.preferences.setupLeftovers.contains(.sources), provider.displayName)
+            let saved = DisplayPreferences(defaults: defaults).setupLeftovers
+            XCTAssertFalse(saved.contains(.sources), provider.displayName)
+            XCTAssertTrue(saved.contains(.phone), provider.displayName)
+        }
+    }
+
+    func testSetupAndTourWithdrawAnAccountWhenTheAccountCheckFailsAndRecoverOnRetry() async {
+        let client = OAuthStatusReplies.makeClient(in: self)
+        let model = AppModel(client: client, preferences: DisplayPreferences(defaults: TestDefaults.make()), userFirstName: "Sam")
+        let tour = FeatureTour(model: model)
+        for available in [true, false, true] {
+            OAuthStatusReplies.providers.withLock { $0 = available ? OAuthStatusReplies.connected : nil }
+            await model.settings.reloadConnections()
+            XCTAssertEqual(model.openNextSteps.contains(.sources), !available)
+            let accounts = tour.page(.accounts).readings
+            XCTAssertTrue(accounts.contains(TourReading("Google", available ? "Connected" : nil)))
+            XCTAssertTrue(accounts.contains(TourReading("Microsoft", available ? "Not connected" : nil)))
+            XCTAssertTrue(accounts.contains(TourReading("Mac Mail", "Not connected")))
+        }
+        XCTAssertTrue(OAuthStatusReplies.writes.withLock { $0.isEmpty })
+    }
+
+    func testSignedOutAndUnavailableProvidersLeaveSourcesOnToday() async throws {
+        let (model, client, defaults) = try await makeModel()
+        try await client.disconnectSource(id: "email")
+        try await client.disconnectSource(id: "calendar")
+        client.seedOAuthAccounts(.google, [OAuthAccount(id: "expired", connected: false, needsSignIn: true)])
+        client.setOAuthConfigured(.microsoft, false)
+        await model.settings.reloadConnections()
+
+        XCTAssertFalse(model.isDone(.sources))
+        await model.finishFirstRun()
+        XCTAssertTrue(model.preferences.setupLeftovers.contains(.sources))
+        XCTAssertTrue(DisplayPreferences(defaults: defaults).setupLeftovers.contains(.sources))
+    }
 
     func testStepsLeftOpenStayOnToday() async throws {
         let (model, _, defaults) = try await makeModel()

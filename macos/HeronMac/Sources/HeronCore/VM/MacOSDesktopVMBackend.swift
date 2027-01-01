@@ -114,6 +114,7 @@ public final class MacOSDesktopVMBackend: HeronVMBackend {
         let resources = try resources.validated()
         return try update(id) { instance in
             guard instance.power == .stopped else { throw VMError.rejected("stop the VM before changing its size") }
+            try instance.requireSameDisk(resources)
             instance.resources = resources
         }
     }
@@ -170,7 +171,8 @@ public final class MacOSDesktopVMBackend: HeronVMBackend {
             throw VMError.rejected("there is no golden macOS disk yet")
         }
         try copyBundle(from: golden, to: directory, freshIdentifier: true)
-        let instance = VMInstance(id: "eph-\(taskId)", kind: .macOSDesktop, power: .stopped, resources: resources, shares: [], image: golden.path, message: "ephemeral clone", ephemeral: true, taskId: taskId)
+        var instance = VMInstance(id: "eph-\(taskId)", kind: .macOSDesktop, power: .stopped, resources: resources, shares: [], image: golden.path, message: "ephemeral clone", ephemeral: true, taskId: taskId)
+        instance.readDiskSize(directory.appendingPathComponent(MacOSVMBundle.diskName))
         try save(instance, in: directory)
         slots[instance.id] = MacSlot(instance: instance)
         return instance
@@ -191,8 +193,10 @@ public final class MacOSDesktopVMBackend: HeronVMBackend {
         let resolved = directory.resolvingSymlinksInPath().standardizedFileURL.path
         let plain = directory.standardizedFileURL.path
         guard resolved == plain else { throw VMError.rejected("refusing to delete a symlinked ephemeral path") }
+        try VMPathPolicy.requireOwnClone(directory, kind: kind, taskId: taskId)
         let id = "eph-\(taskId)"
-        if slots[id]?.machine != nil { _ = try? await power(id, to: .stopped) }
+        // A machine that did not stop still uses its files.
+        if let machine = slots[id]?.machine, machine.state != .stopped, machine.state != .error { _ = try await power(id, to: .stopped) }
         slots[id] = nil
         if FileManager.default.fileExists(atPath: plain) {
             try FileManager.default.removeItem(at: directory)
@@ -337,6 +341,7 @@ public final class MacOSDesktopVMBackend: HeronVMBackend {
                     found.power = .stopped
                     found.message = "stopped"
                 }
+                found.readDiskSize(directory.appendingPathComponent(MacOSVMBundle.diskName))
                 slots[found.id] = MacSlot(instance: found)
             }
         }

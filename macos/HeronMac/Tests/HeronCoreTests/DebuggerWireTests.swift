@@ -2,6 +2,49 @@ import XCTest
 @testable import HeronInspector
 
 final class DebuggerWireTests: XCTestCase {
+    func testRunBillCountsCacheWritesAndReadsOnceAndKeepsRetryUncertainty() throws {
+        let json = """
+        {"id":"turn:bill","otel_trace_id":"abc","session_id":"s","title":"","status":"done",
+         "started_ms":10,"ended_ms":40,"input_tokens":103000,"output_tokens":500,"span_count":0,"step_count":0,
+         "steps":[],"spans":[],
+         "model_attempts":[
+          {"provider":"first","requested":"model","elapsed_ms":6,"status":"failed"},
+          {"provider":"next","requested":"fallback","reported":"provider-snapshot","billable":"provider-snapshot",
+           "usage":{"prompt_tokens":103000,"completion_tokens":500,"cache_creation_tokens":2000,"cache_read_tokens":100000},
+           "elapsed_ms":23,"status":"priced","estimate_micros":44000}
+         ]}
+        """
+        var run = try DebuggerWire.run(Data(json.utf8))
+        let bill = ModelBill(run)
+        XCTAssertEqual(bill.attempts.count, 2)
+        let answer = try XCTUnwrap(bill.attempts.last)
+        XCTAssertEqual(answer.freshTokens, 1000)
+        XCTAssertEqual(answer.elapsedMs, 23)
+        XCTAssertEqual(answer.billable, "provider-snapshot")
+        XCTAssertEqual(bill.estimate, "US$0.044 (partial)")
+        XCTAssertTrue(bill.partial)
+        run.modelAttempts = [answer]
+        XCTAssertEqual(ModelBill(run).estimate, "US$0.044")
+        run.modelAttempts = nil
+        XCTAssertEqual(ModelBill(run).estimate, "No attempt details")
+    }
+
+    func testUnpricedAndIncompleteUsageDoNotLookFree() throws {
+        let json = """
+        {"provider":"test","requested":"owner","reported":"unknown","billable":null,"elapsed_ms":2,
+         "usage":{"prompt_tokens":100,"completion_tokens":22,"cache_creation_tokens":20,"cache_read_tokens":70},
+         "status":"unpriced"}
+        """
+        var receipt = try JSONDecoder().decode(DebuggerModelAttempt.self, from: Data(json.utf8))
+        XCTAssertEqual(receipt.freshTokens, 10)
+        XCTAssertEqual(receipt.unpricedTokens, 122)
+        XCTAssertEqual(receipt.costLabel, "Price unknown")
+        receipt.status = "missing_usage"
+        XCTAssertEqual(receipt.costLabel, "Incomplete token count")
+        receipt.usage?.cacheReadTokens = .max
+        XCTAssertNil(receipt.freshTokens)
+    }
+
     func testRunSummaryDecodesLiveRustShape() throws {
         let json = """
         {"runs":[{
@@ -156,16 +199,15 @@ final class DebuggerWireTests: XCTestCase {
         XCTAssertEqual(run.spans[0].usage?.promptTokens, 9)
     }
 
-    func testSpanTreeStepsSnapshotAndReplayPayloads() throws {
-        let spans = try DebuggerWire.spans(Data("""
-        {"id":"turn:dbg","otel_trace_id":"t","status":"done","spans":[]}
-        """.utf8))
-        XCTAssertEqual(spans.id, "turn:dbg")
-        XCTAssertEqual(spans.otelTraceId, "t")
+    func testATimeNoClockCanHoldLeavesTheLengthOut() {
+        var run = DebuggerRunSummary(id: "r", sessionId: "s", title: "", status: "done", startedMs: 10, endedMs: 25,
+                                     inputTokens: 0, outputTokens: 0, spanCount: 0, stepCount: 0, otelTraceId: "t")
+        XCTAssertEqual(run.latencyMs, 15)
+        run.startedMs = .min
+        XCTAssertNil(run.latencyMs)
+    }
 
-        let steps = try DebuggerWire.steps(Data(#"{"id":"turn:dbg","steps":[]}"#.utf8))
-        XCTAssertEqual(steps.steps, [])
-
+    func testSnapshotAndReplayPayloads() throws {
         let snapshot = try DebuggerWire.snapshot(Data("""
         {"schema":1,"id":"turn:dbg","session_id":"sess","status":"done","verification":"ok",
          "started_ms":1,"ended_ms":2,"input_tokens":1,"output_tokens":1,"steps":[],"spans":[]}
@@ -185,6 +227,32 @@ final class DebuggerWireTests: XCTestCase {
         XCTAssertNil(replay.steps[1].latencyMs)
     }
 
+    func testEvalCoverageAndTimingSurviveTheWire() throws {
+        let replay = try DebuggerWire.evalReplay(Data(#"""
+        {"id":"e","replayed":true,"results":[
+          {"item_id":"unknown","passed":false,"scores":[],"latency_ms":0,"latency_recorded":false,"error":"No measurement"},
+          {"item_id":"instant","passed":true,"scores":[],"latency_ms":0,"latency_recorded":true,"error":null}
+        ]}
+        """#.utf8))
+        XCTAssertEqual(replay.results.map(\.latencyText), ["Time unavailable", "0 ms"])
+        let rows = try JSONSerialization.jsonObject(with: JSONEncoder().encode(replay.results)) as? [[String: Any]]
+        XCTAssertEqual(rows?.first?["latency_recorded"] as? Bool, false)
+        XCTAssertEqual(rows?.last?["latency_recorded"] as? Bool, true)
+        let diff = try DebuggerWire.evalDiff(Data(#"""
+        {"baseline_id":"prev","candidate_id":"next","regressions":[],"improvements":[],"unchanged":1,
+         "baseline_only":["a"],"candidate_only":["b"],"unscored":["c"]}
+        """#.utf8))
+        XCTAssertEqual(diff.coverageNotes, [
+            "1 only in baseline · a",
+            "1 only in candidate · b",
+            "1 without both verdicts · c"
+        ])
+        let result = try JSONSerialization.jsonObject(with: JSONEncoder().encode(diff)) as? [String: Any]
+        XCTAssertEqual(result?["baseline_only"] as? [String], ["a"])
+        XCTAssertEqual(result?["candidate_only"] as? [String], ["b"])
+        XCTAssertEqual(result?["unscored"] as? [String], ["c"])
+    }
+
     func testEvalSummaryRunAndDiffDecodeLiveRustShape() throws {
         let listed = try DebuggerWire.evals(Data("""
         {"evals":[{"id":"eval-1","name":"base","started":10,"ended":11,"passed":1,"failed":0,"errors":0,"items":1}]}
@@ -198,6 +266,7 @@ final class DebuggerWireTests: XCTestCase {
                      "latency_ms":4,"error":null}]}
         """.utf8))
         XCTAssertEqual(run.results[0].itemId, "a")
+        XCTAssertEqual(run.results[0].latencyText, "4 ms")
         XCTAssertEqual(run.results[0].scores[0].name, "exact_match")
         XCTAssertNil(run.results[0].error)
 
@@ -208,6 +277,7 @@ final class DebuggerWireTests: XCTestCase {
         """.utf8))
         XCTAssertEqual(diff.baselineId, "eval-1")
         XCTAssertEqual(diff.candidateId, "eval-2")
+        XCTAssertEqual(diff.coverageNotes, ["This comparison has no coverage details."])
         XCTAssertEqual(diff.regressions[0].itemId, "a")
         XCTAssertTrue(diff.regressions[0].baselinePassed)
         XCTAssertFalse(diff.regressions[0].candidatePassed)

@@ -4,6 +4,7 @@ import HeronCore
 struct MemoryExplanationView: View {
     let client: any CoreClientProtocol
     let memoryID: Int
+    let agentName: String
     @Environment(\.dismiss) private var dismiss
     @State private var explanation: IntelligenceJSON?
     @State private var error: String?
@@ -11,7 +12,7 @@ struct MemoryExplanationView: View {
     static func historyText(_ item: IntelligenceJSON) -> String { item.text ?? item["content"].text ?? item.formatted }
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
-            HStack { Text("Why Heron remembers this").font(.title2); Spacer(); Button("Done") { dismiss() } }
+            HStack { Text("Why \(agentName) remembers this").font(.title2); Spacer(); Button("Done") { dismiss() } }
             if let explanation {
                 Text(explanation["memory"]["content"].text ?? "Memory unavailable").textSelection(.enabled)
                 LabeledContent("Basis", value: explanation["basis"].text?.replacingOccurrences(of: "_", with: " ").capitalized ?? "Unavailable")
@@ -43,6 +44,7 @@ struct MemoryExplanationView: View {
 
 struct IntelligenceTriggerView: View {
     let client: any CoreClientProtocol
+    let agentName: String
     @Environment(\.dismiss) private var dismiss
     @State private var name = ""
     @State private var kind = "file"
@@ -59,7 +61,10 @@ struct IntelligenceTriggerView: View {
                 TextField("Name", text: $name)
                 Picker("Event source", selection: $kind) { ForEach(["file", "email", "calendar", "message"], id: \.self) { Text($0.capitalized).tag($0) } }
                 TextField("Matching pattern (optional)", text: $pattern)
-                TextField("What should Heron do?", text: $prompt, axis: .vertical).lineLimit(3...6)
+                if kind == "file" {
+                    Text("Leave the pattern blank to match any file in your working folder.").font(.caption).foregroundStyle(.secondary)
+                }
+                TextField("What should \(agentName) do?", text: $prompt, axis: .vertical).lineLimit(3...6)
             }
             if let error { Text(error).foregroundStyle(.red) }
             if created { Label("Created paused. Enable it in Schedules when ready.", systemImage: "pause.circle") }

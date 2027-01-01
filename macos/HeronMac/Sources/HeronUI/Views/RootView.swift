@@ -41,7 +41,7 @@ struct RootContent: View {
     var body: some View {
         Group {
             if !model.hasBootstrapped {
-                StartingView(avatarStyle: model.preferences.avatarStyle)
+                StartingView(avatarStyle: model.preferences.avatarStyle, status: model.coreStatus, restart: { model.restartCore?() })
             } else if model.showsSetup {
                 FirstRunView(model: model).frame(minWidth: WindowMinimum.firstRun.width, minHeight: WindowMinimum.firstRun.height)
             } else {
@@ -56,14 +56,26 @@ struct RootContent: View {
 /// "Starting Heron…": nothing for the first 2 seconds, then the thinking avatar.
 struct StartingView: View {
     let avatarStyle: AvatarStyle
+    var status: CoreStatus = .starting
+    var restart: (() -> Void)?
     @Environment(\.heronTheme) private var theme
     @State private var visible = false
+
+    /// The core has taken long enough that it is probably updating what it keeps.
+    var offersRestart: Bool { status == .upgrading && restart != nil }
+    var line: String { status == .upgrading ? "This can take a while after an update." : "This usually takes a second or two." }
 
     var body: some View {
         VStack(spacing: Spacing.s3) {
             AvatarView(style: avatarStyle, state: .thinking, size: 56)
             Text("Starting Heron…").font(HeronFont.title3).foregroundStyle(theme.ink)
-            Text("This usually takes a second or two.").foregroundStyle(theme.ink2)
+            Text(line).foregroundStyle(theme.ink2)
+            if offersRestart {
+                HStack(spacing: Spacing.s2) {
+                    Button("Restart") { restart?() }.buttonStyle(HButtonStyle(.secondary))
+                    Button("Quit") { NSApp.terminate(nil) }.buttonStyle(HButtonStyle(.secondary))
+                }
+            }
         }
         .opacity(visible ? 1 : 0)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -81,6 +93,7 @@ struct MainView: View {
     @Environment(\.openSettings) private var openSettings
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var showsLearnMore = false
+    @State private var tourAfterGuide = false
 
     var body: some View {
         NavigationSplitView {
@@ -100,11 +113,19 @@ struct MainView: View {
             .toolbar { toolbar }
         }
         .frame(minWidth: WindowMinimum.main.width, minHeight: WindowMinimum.main.height)
+        .onDisappear { model.inherit.focusLibraryResult(nil) }
+        .disabled(model.practice.isActive)
+        .accessibilityHidden(model.practice.isActive)
         .overlay {
-            if showsCall { CallView(model: model).transition(.opacity) }
+            if model.practice.isActive {
+                PracticeView(model: model)
+                    .onDisappear { model.practice.suspend() }
+            } else if showsCall {
+                CallView(model: model).transition(.opacity)
+            }
         }
         .overlay {
-            if model.recap.isOpen { RecapView(model: model).transition(.opacity) }
+            if model.recap.isOpen && !model.practice.isActive { RecapView(model: model).transition(.opacity) }
         }
         .animation(reduceMotion ? Motion.crossfade : Motion.std, value: showsCall)
         .animation(reduceMotion ? Motion.crossfade : Motion.std, value: model.recap.isOpen)
@@ -117,10 +138,17 @@ struct MainView: View {
         }
         .sheet(isPresented: $model.showsRiskNoticeSheet) { riskNoticeSheet }
         .opinionSheet(model)
-        .sheet(isPresented: $model.showsWayAround) {
+        .sheet(isPresented: $model.showsWayAround, onDismiss: {
+            defer { tourAfterGuide = false }
+            if tourAfterGuide && model.canShowHelp { model.showsFeatureTour = true }
+        }) {
             WayAroundView(agentName: model.agentName, onStart: { model.showsWayAround = false; model.newConversation() },
-                          onClose: { model.showsWayAround = false })
+                          onClose: { model.showsWayAround = false }, onTour: {
+                              tourAfterGuide = true
+                              model.showsWayAround = false
+                          })
         }
+        .modifier(FeatureTourSheet(model: model, showing: $model.showsFeatureTour))
         // A question that waits for an answer is never kept behind the tour.
         .onChange(of: model.chat.liveApproval != nil) { _, asks in if asks { model.showsWayAround = false } }
         .onChange(of: model.chat.needsRiskNotice) { _, needs in
@@ -150,9 +178,21 @@ struct MainView: View {
             }
             // No dismiss button: it stays for as long as the mode does.
             if UnrestrictedCopy.showsBanner(unrestricted: model.state?.unrestricted) {
-                BannerView(kind: .error, text: UnrestrictedCopy.bannerText(until: model.state?.unrestrictedUntil),
+                let status = UnrestrictedCopy.status(UnrestrictedCopy.banner, window: model.state?.unrestrictedMode)
+                BannerView(kind: .error, text: model.unrestrictedCheckFailed ? "\(status) \(UnrestrictedCopy.unconfirmed)" : status,
                            actionTitle: "Turn off", action: { Task { await model.endUnrestricted() } },
-                           secondaryTitle: "Settings", secondaryAction: { model.openSettings(.permissions); openSettings() })
+                           secondaryTitle: model.unrestrictedCheckFailed ? "Retry" : "Settings",
+                           secondaryAction: {
+                               if model.unrestrictedCheckFailed {
+                                   Task { await model.refreshState() }
+                               } else {
+                                   model.openSettings(.permissions)
+                                   openSettings()
+                               }
+                           })
+            } else if model.unrestrictedCheckFailed {
+                BannerView(kind: .warning, text: "Couldn’t check whether unrestricted mode is on.",
+                           actionTitle: "Retry", action: { Task { await model.refreshState() } })
             }
             if let block = model.voice.block {
                 BannerView(kind: .warning, text: block.message, actionTitle: block.actionTitle, action: {
@@ -255,13 +295,24 @@ struct MainView: View {
 
     private var riskNoticeSheet: some View {
         Group {
-            if let notice = model.firstRun.notice {
-                RiskNoticeScreen(notice: notice, sandboxOn: model.state?.sandboxOn ?? true, noticeUpdated: model.firstRun.noticeUpdated,
+            switch model.firstRun.noticeState {
+            case .ready(let notice):
+                RiskNoticeScreen(notice: notice, sandboxOn: model.state?.sandboxOn ?? true, noticeUpdated: model.firstRun.noticeUpdated, problem: model.firstRun.error,
                                  accepted: Bindable(model.firstRun).accepted, style: .sheet, avatarStyle: model.preferences.avatarStyle,
                                  onAccept: { Task { await model.acceptUpdatedRiskNotice() } },
                                  onQuit: { NSApp.terminate(nil) })
-            } else {
+            case .loading:
                 StartingView(avatarStyle: model.preferences.avatarStyle)
+            case .failed(let reason):
+                VStack(spacing: Spacing.s3) {
+                    Text("Heron couldn't load the risk notice").font(HeronFont.title3).foregroundStyle(theme.ink)
+                    Text(reason).foregroundStyle(theme.ink2).fixedSize(horizontal: false, vertical: true)
+                    HStack {
+                        Button("Quit Heron") { NSApp.terminate(nil) }.buttonStyle(HButtonStyle(.secondary))
+                        Button("Try again") { Task { await model.firstRun.load() } }.buttonStyle(HButtonStyle(.primary)).keyboardShortcut(.defaultAction)
+                    }
+                }
+                .padding(Spacing.s8).frame(maxWidth: .infinity, maxHeight: .infinity)
             }
         }
         .frame(width: 760, height: 700)
@@ -351,6 +402,8 @@ struct DestinationView: View {
         case .evolution: EvolutionView(model: model)
         case .debugger: DebuggerView(model: model)
         case .calls: CallsView(model: model)
+        case .practice:
+            if !model.practice.isActive { PracticeView(model: model) }
         case .passwords: PasswordsView(model: model)
         case .plugins: PluginsView(model: model)
         }
@@ -384,13 +437,31 @@ struct SidebarView: View {
     @State private var renameDraft = ""
     @State private var deleting: SessionSummary?
     @State private var confirmingBulkDelete = false
+    /// The folded headings, by name with commas between.
+    @AppStorage("sidebar.folded") private var folded = Destination.Group.foldedAtFirst
 
+    /// The name on top, the list, the status lines below. They are stacked, so a row never shows through a bar.
     var body: some View {
+        VStack(spacing: 0) {
+            header
+            list
+            if model.chat.isSelecting { BulkDeleteBar(chat: model.chat, confirming: $confirmingBulkDelete) }
+            footer
+        }
+        .background(reduceTransparency ? AnyShapeStyle(theme.sidebar) : AnyShapeStyle(theme.sidebar.opacity(0.88)))
+    }
+
+    private var list: some View {
         List(selection: Binding(get: { Optional(model.selection) }, set: { if let d = $0 { model.go(d) } })) {
-            Section { ForEach(Destination.everyday) { destinationRow($0) } }
-            Section { ForEach(Destination.behindTheScenes) { destinationRow($0) } } header: { SectionLabel(Self.behindTheScenesTitle) }
+            ForEach(Destination.Group.allCases) { group in
+                if let title = group.title(agent: model.agentName) {
+                    Section { ForEach(group.rows(folded: folded, selection: model.selection)) { destinationRow($0) } } header: { groupHeader(group, title) }
+                } else {
+                    Section { ForEach(group.pages) { destinationRow($0) } }
+                }
+            }
             PinnedArtifacts(model: model)
-            if !model.chat.conversations.isEmpty || model.chat.showsArchived {
+            if model.chat.showsConversations {
                 Section {
                     ForEach(model.chat.sidebarConversations) { s in conversationRow(s) }
                     Button { Task { await model.chat.toggleArchived() } } label: {
@@ -427,7 +498,7 @@ struct SidebarView: View {
             // Talk and hands-free sessions are outside content. They sit apart so they never read as the owner's own work.
             if !model.chat.heardAtDesk.isEmpty {
                 Section {
-                    ForEach(model.chat.heardAtDesk.prefix(8)) { s in conversationRow(s) }
+                    ForEach(model.chat.sidebarDeskConversations) { s in conversationRow(s) }
                 } header: { SectionLabel(Self.heardAtDeskTitle) }
             }
         }
@@ -452,20 +523,42 @@ struct SidebarView: View {
         }
         .listStyle(.sidebar)
         .scrollContentBackground(.hidden)
-        .background(reduceTransparency ? AnyShapeStyle(theme.sidebar) : AnyShapeStyle(theme.sidebar.opacity(0.88)))
-        .safeAreaInset(edge: .top, spacing: 0) { header }
-        .safeAreaInset(edge: .bottom, spacing: 0) {
-            VStack(spacing: 0) {
-                if model.chat.isSelecting { BulkDeleteBar(chat: model.chat, confirming: $confirmingBulkDelete) }
-                footer
-            }
-        }
     }
 
     static func title(_ s: SessionSummary) -> String { s.title.isEmpty ? "New conversation" : s.title }
 
-    /// The sidebar group for how Heron works, apart from the pages for the owner's own day.
-    static let behindTheScenesTitle = "Heron's work"
+    /// A heading that folds its pages away. Folded, it shows how many things in it wait.
+    private func groupHeader(_ group: Destination.Group, _ title: String) -> some View {
+        let isFolded = Destination.Group.isFolded(group, in: folded)
+        let waiting = isFolded ? group.pages.filter { $0 != model.selection }.reduce(0) { $0 + attention($1) } : 0
+        return Button {
+            withAnimation(Motion.animation(Motion.spring, reduceMotion: reduceMotion)) { folded = Destination.Group.toggled(group, in: folded) }
+        } label: {
+            HStack(spacing: Spacing.s1) {
+                SectionLabel(title)
+                Image(systemName: "chevron.right").font(.system(size: 8, weight: .semibold)).foregroundStyle(theme.ink3)
+                    .rotationEffect(.degrees(isFolded ? 0 : 90)).accessibilityHidden(true)
+                Spacer()
+                if waiting > 0 { plain(waiting) }
+            }
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(title)
+        .accessibilityValue(isFolded ? (waiting > 0 ? "Folded, \(waiting) waiting" : "Folded") : "Open")
+        .accessibilityHint(isFolded ? "Shows its pages" : "Hides its pages")
+        .help(isFolded ? "Show \(group.pages.map(\.title).joined(separator: ", "))" : "Hide these pages")
+    }
+
+    /// How many things on a page wait for the owner.
+    private func attention(_ d: Destination) -> Int {
+        switch d {
+        case .inbox: model.waitingCount
+        case .tasks: model.tasks.openCount
+        case .evolution: model.evolution.readyCount + model.evolution.pendingProposalCount
+        default: 0
+        }
+    }
 
     /// One page: its icon, name and count.
     private func destinationRow(_ d: Destination) -> some View {
@@ -525,7 +618,7 @@ struct SidebarView: View {
         } label: {
             HStack(spacing: Spacing.s3) {
                 AvatarView(style: model.preferences.avatarStyle, state: model.avatar.state, name: model.agentName, size: 36,
-                           image: model.preferences.avatarStyle == .image ? NSImage(contentsOf: DisplayPreferences.avatarImageURL) : nil)
+                           image: model.preferences.avatarStyle == .image ? DisplayPreferences.avatarImage() : nil)
                 VStack(alignment: .leading, spacing: 1) {
                     Text(model.agentName).font(HeronFont.title3).foregroundStyle(theme.ink)
                     Text(model.statusLine).font(HeronFont.sub).foregroundStyle(model.avatar.state == .awaitingApproval ? theme.waiting : theme.ink2).lineLimit(1)
@@ -543,10 +636,12 @@ struct SidebarView: View {
     private var footer: some View {
         VStack(alignment: .leading, spacing: 2) {
             HStack(spacing: Spacing.s2) {
-                Circle().fill(theme.ok).frame(width: 7, height: 7).accessibilityHidden(true)
+                Circle().fill(model.isModelConnected ? theme.ok : theme.ink3).frame(width: 7, height: 7).accessibilityHidden(true)
                 Text(model.footerModelName).font(HeronFont.sub).foregroundStyle(theme.ink)
             }
-            Text(model.footerLine).font(HeronFont.sub).foregroundStyle(theme.ink3)
+            if !model.footerLine.isEmpty {
+                Text(model.footerLine).font(HeronFont.sub).foregroundStyle(theme.ink3)
+            }
         }
         .padding(Spacing.s4).frame(maxWidth: .infinity, alignment: .leading)
         .overlay(alignment: .top) { Rectangle().fill(theme.hairline).frame(height: 1) }
@@ -595,27 +690,28 @@ public struct HeronCommands: Commands {
 
     public var body: some Commands {
         CommandGroup(replacing: .newItem) {
-            Button("New Conversation") { model.newConversation() }.keyboardShortcut("n", modifiers: .command)
+            Button("New Conversation") { model.newConversation() }.keyboardShortcut("n", modifiers: .command).disabled(model.practice.isActive)
         }
         CommandGroup(before: .help) {
-            Button("Find Your Way Around") { model.showsWayAround = true }.disabled(model.showsSetup)
+            Button("Find Your Way Around") { model.showsWayAround = true }.disabled(!model.canShowHelp)
+            Button("Feature Tour…") { model.showsFeatureTour = true }.disabled(!model.canShowHelp)
         }
         CommandMenu("Go") {
             ForEach(Destination.allCases) { d in
-                destinationButton(d)
+                destinationButton(d).disabled(model.practice.isActive)
             }
             Divider()
-            Button("While You Were Away") { Task { await model.recap.openNow() } }
-            Button("Your Year with Heron") { model.recap.showsYear = true }
+            Button("While You Were Away") { Task { await model.recap.openNow() } }.disabled(model.practice.isActive)
+            Button("Your Year with Heron") { model.recap.showsYear = true }.disabled(model.practice.isActive)
         }
         CommandGroup(after: .toolbar) {
             Button(model.voice.microphoneIsOn ? "End Talk" : "Talk") { Task { await model.voice.toggle() } }
-                .keyboardShortcut(KeyEquivalent(Character(TalkHotKey.key)), modifiers: [.control, .option])
+                .keyboardShortcut(KeyEquivalent(Character(TalkHotKey.key)), modifiers: [.control, .option]).disabled(model.practice.isActive)
             Button(model.call.isOn ? "Hang Up" : "Call \(model.chat.selectedAgentName)") {
                 if model.call.isOn { model.call.hangUp() } else { Task { await model.startCall() } }
             }
             .keyboardShortcut("c", modifiers: [.command, .shift])
-            .disabled(model.call.isConnecting)
+            .disabled(model.call.isConnecting || model.practice.isActive)
             Button("Larger Text") { model.preferences.textSize = model.preferences.textSize.larger() }
                 .keyboardShortcut("+", modifiers: .command)
             Button("Smaller Text") { model.preferences.textSize = model.preferences.textSize.smaller() }

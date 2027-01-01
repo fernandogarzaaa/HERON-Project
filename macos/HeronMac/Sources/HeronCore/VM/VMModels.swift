@@ -82,6 +82,20 @@ public struct VMInstance: Codable, Sendable, Equatable, Identifiable {
         self.ephemeral = ephemeral
         self.taskId = taskId
     }
+
+    /// Takes the size the disk really has. Older settings may name another, and a clone has the size of what it was cloned from.
+    mutating func readDiskSize(_ disk: URL) {
+        let gib = 1 << 30
+        guard let bytes = try? disk.resourceValues(forKeys: [.fileSizeKey]).fileSize, bytes.isMultiple(of: gib), (8...128).contains(bytes / gib) else { return }
+        resources.diskGib = bytes / gib
+    }
+
+    /// A disk is made once, so its size can't change with the other settings.
+    func requireSameDisk(_ wanted: VMResources) throws {
+        guard wanted.diskGib == resources.diskGib else {
+            throw VMError.rejected("the disk keeps the size it was made with, \(resources.diskGib) GB")
+        }
+    }
 }
 
 public struct VMExecResult: Sendable, Equatable {
@@ -251,6 +265,21 @@ public enum VMFrames {
         }
         guard let code else { throw VMError.unavailable("guest exec did not finish") }
         return (stdout, stderr, code)
+    }
+
+    /// What the guest agent answered to a screen action. An action the guest could not do is an error here, never a success.
+    static func collectGui(transcript: String, action: String) throws -> VMGuiResult {
+        let code = try collect(transcript: transcript).code
+        let answer = transcript.split(separator: "\n").lazy
+            .compactMap { try? JSONSerialization.jsonObject(with: Data($0.utf8)) as? [String: Any] }
+            .first { $0["stream"] as? String == "gui" }
+        guard code == 0, answer?["ok"] as? Bool == true else {
+            let why = answer?["error"] as? String ?? ""
+            throw VMError.unavailable("\(action) failed in the VM" + (why.isEmpty ? "" : ": \(why)"))
+        }
+        let png = answer?["png_base64"] as? String ?? ""
+        if action == "screenshot", png.isEmpty { throw VMError.unavailable("the VM sent no picture") }
+        return VMGuiResult(message: "\(action) ok", pngBase64: png)
     }
 
     private static func line(_ object: [String: Any]) throws -> Data {

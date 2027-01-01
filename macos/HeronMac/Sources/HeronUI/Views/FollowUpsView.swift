@@ -15,7 +15,7 @@ struct FollowUpsView: View {
                 Text("Who owes you an answer, and what you said you would do. Heron finds these in the calls your agents join and, if you turn it on, in your mail. It never sends anything itself.")
                     .foregroundStyle(theme.ink2).fixedSize(horizontal: false, vertical: true)
                 SectionLabel("Waiting on others")
-                if store.theirs.isEmpty { nothing("Nobody owes you anything Heron knows of.") }
+                if store.theirs.isEmpty { nothing("No outstanding replies.") }
                 ForEach(store.theirs) { FollowUpCard(model: model, store: store, item: $0) }
                 SectionLabel("You promised")
                 if store.mine.isEmpty {
@@ -63,6 +63,7 @@ struct FollowUpsView: View {
             }
             if let error = store.settingsError { Text(error).font(HeronFont.callout).foregroundStyle(theme.danger) }
         }
+        .disabled(store.saving)
         .frame(maxWidth: .infinity, alignment: .leading).heronCard()
     }
 
@@ -71,7 +72,7 @@ struct FollowUpsView: View {
         if !list.canReadMail { return "Connect Google, Microsoft or a mailbox in Settings › Connections first. The Mac's Mail app shares its inbox only, so it can't help here yet." }
         if !list.mail { return nil }
         if !list.note.isEmpty { return list.note }
-        guard list.lookedAt > 0 else { return "Heron looks for the first time within a few minutes." }
+        guard list.lookedAt > 0 else { return "The first mail check starts within a few minutes." }
         return "Last looked \(moment(list.lookedAt))."
     }
 }
@@ -80,11 +81,16 @@ private func moment(_ at: Int) -> String {
     Date(timeIntervalSince1970: TimeInterval(at)).formatted(date: .abbreviated, time: .shortened)
 }
 
-private struct FollowUpCard: View {
+struct FollowUpCard: View {
     let model: AppModel
     @Bindable var store: FollowUpsStore
     let item: FollowUp
     @Environment(\.heronTheme) private var theme
+
+    var compact = false
+    private var actions: AnyLayout {
+        compact ? AnyLayout(VStackLayout(alignment: .leading, spacing: Spacing.s2)) : AnyLayout(HStackLayout(spacing: Spacing.s2))
+    }
 
     private var isBusy: Bool { store.busy.contains(item.id) }
 
@@ -111,7 +117,7 @@ private struct FollowUpCard: View {
             if item.maybeMe {
                 Text("Was this you? Someone in the call had your name.").foregroundStyle(theme.ink)
             }
-            HStack(spacing: Spacing.s2) {
+            actions {
                 if item.maybeMe {
                     Button("Yes, that was me") { Task { await store.setMe(item, true) } }.buttonStyle(HButtonStyle(.primary))
                     Button("No") { Task { await store.setMe(item, false) } }.buttonStyle(HButtonStyle(.secondary))
@@ -145,7 +151,7 @@ private struct FollowUpCard: View {
         return VStack(alignment: .leading, spacing: Spacing.s2) {
             Text("A nudge for \(item.who). Change it as you like; you send it.").font(HeronFont.callout).foregroundStyle(theme.ink2)
             TextField("Nudge", text: text, axis: .vertical).lineLimit(3...10).textFieldStyle(.roundedBorder).accessibilityLabel("The nudge")
-            HStack(spacing: Spacing.s2) {
+            actions {
                 if let link = item.mailLink(text: text.wrappedValue) {
                     Button("Open in Mail") { model.urlOpener.open(link) }.buttonStyle(HButtonStyle(.primary))
                 }

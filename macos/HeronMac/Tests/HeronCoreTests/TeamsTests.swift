@@ -22,6 +22,9 @@ final class TeamsTests: XCTestCase {
         let connect = TeamRequest.connectKey("k", provider: "openai", model: "").wire
         XCTAssertEqual(connect.path, "/accounts/key")
         XCTAssertEqual(connect.body, .object(["key": .string("k"), "provider": .string("openai"), "model": .string("")]))
+        let menu = TeamRequest.offeredModels(provider: "http", baseURL: "https://api.openai.com/v1", key: "").wire
+        XCTAssertEqual(menu.path, "/accounts/models")
+        XCTAssertEqual(menu.body, .object(["provider": .string("http"), "base_url": .string("https://api.openai.com/v1"), "key": .string("")]))
     }
 
     func test_aPlanSaysWhyABotSuitsARole() async throws {

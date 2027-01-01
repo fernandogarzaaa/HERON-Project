@@ -25,11 +25,11 @@ public struct FirstRunView: View {
 
     public var body: some View {
         ZStack(alignment: .trailing) {
-            GuideLakeView(scene: scene, look: model.looks.shown.heron, covered: panelWidth + Spacing.s5 * 2)
+            GuideLakeView(scene: scene, look: model.looks.shown.heron, covered: panelWidth + Spacing.s5 * 2, agentName: store.botNameShown)
             VStack(spacing: 0) {
                 if store.step == .risks, let notice = store.notice {
                     // It has its own step bar and buttons, and its own box to scroll in.
-                    RiskNoticeScreen(notice: notice, sandboxOn: store.sandboxOn, noticeUpdated: store.noticeUpdated,
+                    RiskNoticeScreen(notice: notice, sandboxOn: store.sandboxOn, noticeUpdated: store.noticeUpdated, problem: store.error,
                                      accepted: Bindable(store).accepted, avatarStyle: model.preferences.avatarStyle,
                                      onAccept: { Task { await store.accept() } },
                                      onQuit: { NSApp.terminate(nil) }, onClose: closeAction)
@@ -137,7 +137,7 @@ public struct FirstRunView: View {
 
     private var hello: some View {
         VStack(alignment: .leading, spacing: Spacing.s5) {
-            heading("Nice to meet you", "Heron does jobs for you on this Mac. In a few minutes you will have your first one finished.")
+            heading("Nice to meet you", "I can help with jobs on this Mac. After setup, you can try your first one.")
             VStack(alignment: .leading, spacing: Spacing.s2) {
                 SectionLabel("What should I call you?")
                 TextField("Your first name", text: Bindable(store).ownerName).textFieldStyle(.roundedBorder).controlSize(.large)
@@ -145,7 +145,7 @@ public struct FirstRunView: View {
             }
             VStack(alignment: .leading, spacing: Spacing.s2) {
                 SectionLabel("And what would you like to call me?")
-                TextField(FirstRunStore.defaultBotName, text: Bindable(store).botName).textFieldStyle(.roundedBorder).controlSize(.large)
+                TextField(store.savedBotName, text: Bindable(store).botName).textFieldStyle(.roundedBorder).controlSize(.large)
                     .accessibilityLabel("Your main bot's name")
                     .accessibilityHint("Leave it as it is to keep \(store.savedBotName)")
                 HStack(spacing: Spacing.s2) {
@@ -159,23 +159,26 @@ public struct FirstRunView: View {
                 }
                 Text("The app is still called Heron. You can change my name later in Settings › Heron.")
                     .font(HeronFont.callout).foregroundStyle(theme.ink2).fixedSize(horizontal: false, vertical: true)
-                if let problem = store.botNameProblem { self.problem(problem) }
+                if let problem = store.botNameValidation ?? store.botNameProblem { self.problem(problem) }
             }
             HStack {
                 Spacer()
                 Button(savingHello ? "Saving…" : "Continue") {
-                    model.keepOwnerName()
                     savingHello = true
                     Task {
                         let kept = await model.keepBotName()
                         savingHello = false
-                        if kept { store.continueFromHello() }
+                        if kept {
+                            model.keepOwnerName()
+                            store.continueFromHello()
+                        }
                     }
                 }
                 .buttonStyle(HButtonStyle(.primary)).keyboardShortcut(.defaultAction)
-                .disabled(savingHello)
             }
         }
+        .disabled(savingHello)
+        .onChange(of: store.botName) { _, _ in store.noteBotNameProblem(nil) }
     }
 
     private var loadingRisks: some View {
@@ -284,7 +287,7 @@ public struct FirstRunView: View {
             }
             VStack(alignment: .leading, spacing: Spacing.s2) {
                 SectionLabel("Something else")
-                TextField("Give Heron a job", text: Bindable(job).words).textFieldStyle(.roundedBorder).controlSize(.large)
+                TextField("Give \(model.agentName) a job", text: Bindable(job).words).textFieldStyle(.roundedBorder).controlSize(.large)
                     .onSubmit { Task { await job.startOwn() } }
                     .accessibilityLabel("A job in your own words")
             }
@@ -390,20 +393,25 @@ public struct FirstRunView: View {
     @ViewBuilder private var next: some View {
         if let opened { nextPage(opened) } else {
             VStack(alignment: .leading, spacing: Spacing.s4) {
-                heading(store.ownerName.isEmpty ? "You're all set" : "You're all set, \(store.ownerName)",
-                        "Talk to Heron whenever you like. These can wait, and they stay on Today until you want them.")
+                if store.error != nil {
+                    heading("Finish setup", "Choose Go to Heron to try saving again.")
+                } else {
+                    heading(store.ownerName.isEmpty ? "You're all set" : "You're all set, \(store.ownerName)",
+                            "Talk to \(model.agentName) whenever you like. These steps stay on Today until you want them.")
+                }
                 VStack(spacing: Spacing.s2) {
                     GuideRow(symbol: "rectangle.stack", title: "Import past AI sessions", about: "Continue work from Claude Code, Codex, Cursor and other tools") {
                         Task { await model.finishFirstRun(opening: .sessions) }
                     }
                     ForEach(NextStep.allCases) { step in
-                        GuideRow(symbol: step.symbol, title: step.title, about: step.about, done: model.isDone(step)) {
+                        GuideRow(symbol: step.symbol, title: step.title(for: model.agentName), about: step.about(model.agentName), done: model.isDone(step)) {
                             if step == .team { Task { await model.finishFirstRun(opening: .agents) } } else { opened = step }
                         }
                     }
                 }
                 if let error = store.error { problem(error) }
                 HStack {
+                    FeatureTourButton(model: model)
                     Spacer()
                     Button("Go to Heron") { Task { await model.finishFirstRun() } }.buttonStyle(HButtonStyle(.primary)).keyboardShortcut(.defaultAction)
                 }
@@ -419,7 +427,7 @@ public struct FirstRunView: View {
 
     private func nextPage(_ step: NextStep) -> some View {
         VStack(alignment: .leading, spacing: Spacing.s4) {
-            heading(step.title)
+            heading(step.title(for: model.agentName))
             HScroll {
                 switch step {
                 case .sources: ConnectionsPanel(store: model.settings)
@@ -534,9 +542,9 @@ struct SetupLeftoversPanel: View {
                 HStack(alignment: .top, spacing: Spacing.s3) {
                     ForEach(left) { step in
                         Button { start(step) } label: {
-                            Label(step.title, systemImage: step.symbol).lineLimit(2).frame(maxWidth: .infinity, minHeight: 36, alignment: .leading)
+                            Label(step.title(for: model.agentName), systemImage: step.symbol).lineLimit(2).frame(maxWidth: .infinity, minHeight: 36, alignment: .leading)
                         }
-                        .buttonStyle(HButtonStyle(.secondary)).help(step.about)
+                        .buttonStyle(HButtonStyle(.secondary)).help(step.about(model.agentName))
                     }
                 }
             }

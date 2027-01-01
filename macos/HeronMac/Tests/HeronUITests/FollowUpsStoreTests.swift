@@ -51,6 +51,61 @@ final class FollowUpsStoreTests: XCTestCase {
         XCTAssertNil(item.mailLink(text: "Hi"))
     }
 
+    func testSavingMailSettingsWinsOverAnOlderRefresh() async {
+        let client = makeClient()
+        let store = FollowUpsStore(client: client)
+        client.interceptFollowUps { request in
+            if request == .list {
+                await store.setMail(false)
+                return Self.list
+            }
+            return Data(#"{"open":[],"closed":[],"me":[],"mail":false,"wait_days":3,"can_read_mail":true,"has_mail":false,"looked_at":0,"note":""}"#.utf8)
+        }
+        defer { client.interceptFollowUps(nil) }
+        await store.load()
+        XCTAssertTrue(store.hasLoaded)
+        XCTAssertFalse(store.list.mail)
+        XCTAssertNil(store.settingsError)
+    }
+
+    func testANewerDraftEditSurvivesALateReply() async throws {
+        let client = makeClient()
+        let store = FollowUpsStore(client: client)
+        client.interceptFollowUps { _ in Self.list }
+        await store.load()
+        let item = try XCTUnwrap(store.theirs.first)
+        store.typed[item.id] = "Keep this version"
+        client.interceptFollowUps { request in
+            if case .draft = request {
+                await MainActor.run { store.typed[item.id] = "Changed while writing" }
+            }
+            return Self.list
+        }
+        defer { client.interceptFollowUps(nil) }
+        await store.writeNudge(item)
+        XCTAssertEqual(store.draft(for: item), "Changed while writing")
+    }
+
+    func testTypedDraftSurvivesAFailedRefreshAfterWriting() async throws {
+        let client = makeClient()
+        let store = FollowUpsStore(client: client)
+        client.interceptFollowUps { _ in Self.list }
+        await store.load()
+        let item = try XCTUnwrap(store.theirs.first)
+        store.typed[item.id] = "Keep this version"
+        client.interceptFollowUps { request in
+            if request == .list { throw CoreError.failed("Offline") }
+            return Self.list
+        }
+        await store.writeNudge(item)
+        XCTAssertNotNil(store.loadError)
+        XCTAssertEqual(store.draft(for: item), "Keep this version")
+        client.interceptFollowUps { _ in Self.list }
+        await store.load()
+        XCTAssertNil(store.loadError)
+        XCTAssertEqual(store.draft(for: item), "Keep this version")
+    }
+
     func test_whatTheOwnerTypedStaysUntilAnotherIsWritten() async {
         let client = makeClient()
         let sent = FollowUpsSent()

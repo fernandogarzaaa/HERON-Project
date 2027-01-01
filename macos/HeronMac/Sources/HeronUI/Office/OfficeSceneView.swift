@@ -174,9 +174,15 @@ final class OfficeCanvas: NSView {
         link = nil
     }
 
+    /// The first tick after a start has nothing to measure from, so it always draws. Without that, an office where nobody moves
+    /// would never get past it.
+    static func draws(first: Bool, still: Bool, stale: Bool, moving: Bool, passed: CFTimeInterval) -> Bool {
+        still ? stale : first || moving || passed >= 0.03
+    }
+
     @objc private func tick(_ link: CADisplayLink) {
         let passed = last == 0 ? 1.0 / 60 : link.timestamp - last
-        if stage.still ? !stage.stale : (!stage.isBusy && !dragged && passed < 0.03) { return }
+        guard Self.draws(first: last == 0, still: stage.still, stale: stage.stale, moving: stage.isBusy || dragged, passed: passed) else { return }
         last = link.timestamp
         draw(after: Float(min(0.1, passed)))
     }
@@ -273,13 +279,7 @@ final class OfficeCanvas: NSView {
         if held != nil { return letGo() }
         guard pressed != nil, !dragged else { return }
         if let hands { return hands.onPick(nil) }
-        let point = picture.convert(event.locationInWindow, from: nil)
-        let hits = picture.hitTest(point, options: [.searchMode: SCNHitTestSearchMode.closest.rawValue])
-        var node = hits.first?.node
-        while let here = node {
-            if let name = here.name, name.hasPrefix("agent:") { return onPick(String(name.dropFirst(6))) }
-            node = here.parent
-        }
+        if let id = stage.person(at: convert(event.locationInWindow, from: nil)) { return onPick(id) }
         if let id = stage.piece(at: convert(event.locationInWindow, from: nil)),
            let piece = stage.room.standing.first(where: { $0.id == id }),
            let action = OfficePropShortcut.action(for: piece.kind) ?? OfficePropShortcut.action(for: id) {

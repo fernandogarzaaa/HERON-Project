@@ -1,5 +1,7 @@
 import HeronInspector
+import HeronPractice
 import Foundation
+import HeronVisit
 
 /// One `setSandbox` call the preview client saw (a test hook).
 public struct PreviewSandboxRequest: Sendable, Equatable {
@@ -75,20 +77,33 @@ public final class PreviewCoreClient: CoreClientProtocol, @unchecked Sendable {
     private var subscribers: [UUID: AsyncStream<CoreEvent>.Continuation] = [:]
     /// What each scripted run left in the working folder, as `runDiff` tells it.
     private var runFiles: [String: [RunFileDiff]] = [:]
+    private var moreRuns: [RunSummary] = []
+    private var undoResults: [String: RunUndoResult] = [:]
     private var waiters: [String: (sid: String, continuation: CheckedContinuation<ApprovalDecision, Never>)] = [:]
     private var activeRuns: Set<String> = []
     /// Approvals a run is waiting on, as `GET /api/approvals/live` returns them.
     private var liveRequests: [String: ApprovalRequest] = [:]
     private var beforeSendReturns: (@Sendable (String) async -> Void)?
+    private var beforeCancelReturns: (@Sendable () async -> Void)?
+    private var beforeWaitingReturns: (@Sendable () async -> Void)?
+    private var beforeAgentReturns: (@Sendable () async -> Void)?
+    private var beforeEnrollReturns: (@Sendable () async -> Void)?
     private var beforeStateReturns: (@Sendable () async -> Void)?
     private var sendFailure: CoreError?
     private var writeFailure: CoreError?
+    private var notKept: String?
+    private var callHook: (@Sendable (String) async throws -> Void)?
+    private var starterResult: Result<[AgentStarter], CoreError> = .success([])
+    private var createdStarter: String?
+    private var previewVisit = VisitRecord()
+    private var agentLooks: [String: AgentLook] = [:]
     private var beforeSessionReturns: (@Sendable (String) async -> Void)?
     private var forgotten: Memory?
     /// The install the preview is "running" (test hook state): its lines, and whether it waits for Cancel.
     private var installJob: (providerID: String, holds: Bool, cancelled: Bool)?
     private var installOutput: [String] = ["added 1 package in 2s"]
     private var installHolds = false
+    private var installStatusFailures: (left: Int, error: CoreError)?
     /// Every install request in order, as `start:id`, `status:id:from` and `cancel:id` (test hook).
     private var installCalls: [String] = []
     private var cancelFailure: CoreError?
@@ -100,6 +115,7 @@ public final class PreviewCoreClient: CoreClientProtocol, @unchecked Sendable {
     private var teamsHook: (@Sendable (TeamRequest) async throws -> Data?)?
     private var passwordsHook: (@Sendable (PasswordRequest) async throws -> Data?)?
     private var artifactsHook: (@Sendable (ArtifactRequest) async throws -> Data?)?
+    private var practiceHook: (@Sendable (PracticeRequest) async throws -> Data?)?
     private var callsHook: (@Sendable (CallRequest) async throws -> Data?)?
     private var followUpsHook: (@Sendable (FollowUpRequest) async throws -> Data?)?
     private var billsHook: (@Sendable (BillRequest) async throws -> Data?)?
@@ -149,6 +165,8 @@ public final class PreviewCoreClient: CoreClientProtocol, @unchecked Sendable {
 
     /// What the next install prints, and whether it keeps running until `cancelInstall` (test hooks).
     public func scriptInstall(lines: [String], holds: Bool = false) { lock.withLock { installOutput = lines; installHolds = holds } }
+    /// The next `times` calls of `installStatus` throw `error` (test hook).
+    public func failInstallStatus(times: Int, with error: CoreError) { lock.withLock { installStatusFailures = (times, error) } }
     /// Adds a provider row (test hook), for example one whose install is a vendor page.
     public func addProvider(_ provider: ProviderStatus) { lock.withLock { data.providers.append(provider) } }
 
@@ -176,6 +194,7 @@ public final class PreviewCoreClient: CoreClientProtocol, @unchecked Sendable {
     public func simulateCoreRestart() {
         let stranded = lock.withLock { () -> [CheckedContinuation<ApprovalDecision, Never>] in
             for sid in activeRuns { data.sessions[sid]?.detail.interrupted = true }
+            if let folder = data.savedWorkspace { data.workspace = folder }
             activeRuns.removeAll()
             liveRequests.removeAll()
             defer { waiters.removeAll() }
@@ -191,6 +210,10 @@ public final class PreviewCoreClient: CoreClientProtocol, @unchecked Sendable {
 
     /// Every answer to an approval, and every change to the Inbox, memories, tasks, schedules, the mode, the pause, the name and
     /// the setup state throws `error` until it is set back to nil.
+    /// Runs `body` with the name of each call that announces itself, before the call does its work. It can wait, or throw to fail the call.
+    public func beforeCalls(_ body: (@Sendable (String) async throws -> Void)?) { lock.withLock { callHook = body } }
+    func announce(_ call: String) async throws { try await lock.withLock { callHook }?(call) }
+
     public func failWrites(with error: CoreError?) { lock.withLock { writeFailure = error } }
 
     /// Runs `body` after `session(id:)` has read a conversation and before it answers.
@@ -198,6 +221,17 @@ public final class PreviewCoreClient: CoreClientProtocol, @unchecked Sendable {
 
     /// Every `cancel` throws `error` until it is set back to nil.
     public func failCancels(with error: CoreError?) { lock.withLock { cancelFailure = error } }
+
+    public func runBeforeCancelReturns(_ body: @escaping @Sendable () async -> Void) { lock.withLock { beforeCancelReturns = body } }
+
+    /// Runs `body` after `removeWaiting` took a message back and before it answers.
+    public func runBeforeWaitingReturns(_ body: (@Sendable () async -> Void)?) { lock.withLock { beforeWaitingReturns = body } }
+
+    /// Runs `body` before `editAgent` answers.
+    public func runBeforeAgentReturns(_ body: (@Sendable () async -> Void)?) { lock.withLock { beforeAgentReturns = body } }
+
+    /// Runs `body` after `enroll` kept the templates and before it answers.
+    public func runBeforeEnrollReturns(_ body: (@Sendable () async -> Void)?) { lock.withLock { beforeEnrollReturns = body } }
 
     /// The next conversation-project lookup throws `error`, then lookups work again.
     public func failNextProjectLookup(with error: CoreError) { lock.withLock { projectLookupFailure = error } }
@@ -342,6 +376,20 @@ public final class PreviewCoreClient: CoreClientProtocol, @unchecked Sendable {
     // MARK: State and conversations
 
     /// Tests: answers intelligence requests before the preview does. Returning nil falls through to it.
+    private var paidTextHook: (@Sendable (PaidTextRequest) async throws -> Data)?
+
+    public func interceptPaidText(_ hook: @escaping @Sendable (PaidTextRequest) async throws -> Data) {
+        lock.withLock { paidTextHook = hook }
+    }
+
+    public func paidText(_ request: PaidTextRequest) async throws -> Data {
+        guard let hook = lock.withLock({ paidTextHook }) else {
+            if request == .unconfirmedCosts { return Data(#"{"requests":[]}"#.utf8) }
+            throw CoreError.failed("Paid text is off in previews.")
+        }
+        return try await hook(request)
+    }
+
     public func interceptIntelligence(_ hook: (@Sendable (IntelligenceRequest) async throws -> Data?)?) {
         lock.withLock { intelligenceHook = hook }
     }
@@ -462,7 +510,7 @@ public final class PreviewCoreClient: CoreClientProtocol, @unchecked Sendable {
         switch request {
         case .proposePlan(let task, _, _):
             lock.withLock { _ = slowPending.insert(task) }
-            return Data(#"{"status":"proposing","task_id":\#(task),"message":"Heron is still drafting the plan\u2026"}"#.utf8)
+            return Data(#"{"status":"proposing","task_id":\#(task),"message":"The plan is still being written. It will appear in this task's plans when it is ready."}"#.utf8)
         case .taskExecutions(let task):
             return try encoder.encode(["executions": drafts[task].map { [$0] } ?? []])
         case .execution(let id):
@@ -475,8 +523,9 @@ public final class PreviewCoreClient: CoreClientProtocol, @unchecked Sendable {
     public func intelligence(_ request: IntelligenceRequest) async throws -> Data {
         if let hook = lock.withLock({ intelligenceHook }), let data = try await hook(request) { return data }
         if let data = try slowAnswer(request) { return data }
-        if case .newSession = request {
+        if case .newSession(let project) = request {
             let id = UUID().uuidString
+            _ = try await intelligenceState.request(.bindProject(id, project))
             seedSession(id: id, title: "New conversation", origin: "user", messages: 0)
             return try JSONEncoder().encode(["id": id])
         }
@@ -494,29 +543,53 @@ public final class PreviewCoreClient: CoreClientProtocol, @unchecked Sendable {
     public func office(_ request: OfficeRequest) async throws -> Data {
         if let hook = lock.withLock({ officeHook }), let data = try await hook(request) { return data }
         switch request {
-        case .now: return Data(#"{"agents":[{"id":"heron","name":"Heron","look":{},"saved":true,"state":"idle","team":false,"outside":false}],"board":null}"#.utf8)
-        case .looks: return Data(#"{"looks":[{"id":"heron","name":"Heron","look":{}}]}"#.utf8)
+        case .now, .looks:
+            let rows = try await agents()
+            let looks = lock.withLock { agentLooks }
+            let records = rows.map { agent in
+                IntelligenceJSON.object(["id": .string(agent.id), "name": .string(agent.name), "look": (looks[agent.id] ?? AgentLook()).json,
+                                         "saved": .bool(true), "state": .string("idle"), "team": .bool(false), "outside": .bool(false)])
+            }
+            let key = request == .now ? "agents" : "looks"
+            return try JSONEncoder().encode([key: records])
         case .describe, .redecorate: throw CoreError.failed("The preview has no model to ask.")
         case .room: return Data(#"{"plan":{"style":"lakeside"}}"#.utf8)
         case .arrange(let plan): return try JSONEncoder().encode(["plan": JSONDecoder().decode(IntelligenceJSON.self, from: plan)])
         case let .manner(agent, manner): return try JSONEncoder().encode(IntelligenceJSON.object(["id": .string(agent), "manner": .string(manner)]))
-        case let .wear(agent, look):
-            let row: IntelligenceJSON = .object(["id": .string(agent), "name": .string(agent), "look": (look ?? AgentLook()).json])
+        case let .wear(agent, look), let .replaceLook(agent, _, look):
+            try lock.withLock {
+                if case let .replaceLook(_, expected, _) = request, (agentLooks[agent] ?? AgentLook()) != expected {
+                    throw CoreError.lookChanged
+                }
+                agentLooks[agent] = look
+            }
+            let name = try await agents().first { $0.id == agent }?.name ?? agent
+            let row: IntelligenceJSON = .object(["id": .string(agent), "name": .string(name), "look": (look ?? AgentLook()).json])
             return try JSONEncoder().encode(row)
         case .visit:
-            return Data(#"{"visit":{"visit":{"kind":"lake","id":"lake"},"finish":"satin","lastFedAt":0,"favoriteTreat":"","fedCount":0}}"#.utf8)
-        case .keepVisit(let data):
-            return try JSONEncoder().encode(["visit": JSONDecoder().decode(IntelligenceJSON.self, from: data)])
+            return try JSONEncoder().encode(["visit": lock.withLock { previewVisit }])
+        case let .replaceFinish(expected, next):
+            let saved = try lock.withLock {
+                guard previewVisit.finish == expected else { throw CoreError.finishChanged }
+                previewVisit.finish = next
+                return previewVisit
+            }
+            return try JSONEncoder().encode(["visit": saved])
+        case let .keepVisit(data, change):
+            let request = try JSONDecoder().decode(VisitRecord.self, from: data)
+            let saved = lock.withLock {
+                if change != .finish { previewVisit.visit = request.visit }
+                if change != .travel { previewVisit.finish = request.finish }
+                return previewVisit
+            }
+            return try JSONEncoder().encode(["visit": saved])
         case let .feed(treat, at):
-            return try JSONEncoder().encode(IntelligenceJSON.object([
-                "visit": .object([
-                    "visit": .object(["kind": .string("lake"), "id": .string("lake")]),
-                    "finish": .string("satin"),
-                    "lastFedAt": .number(at),
-                    "favoriteTreat": .string(treat),
-                    "fedCount": .number(1),
-                ]),
-            ]))
+            guard let treat = VisitTreat(rawValue: treat) else { throw CoreError.failed("Choose a treat from the list.") }
+            let saved = lock.withLock {
+                previewVisit.care = previewVisit.care.fed(treat, at: at)
+                return previewVisit
+            }
+            return try JSONEncoder().encode(["visit": saved])
         }
     }
 
@@ -539,6 +612,8 @@ public final class PreviewCoreClient: CoreClientProtocol, @unchecked Sendable {
         switch request {
         case .teams: return Data(#"{"teams":[]}"#.utf8)
         case .accounts: return Data(#"{"accounts":[],"presets":[],"clis":[]}"#.utf8)
+        case let .offeredModels(_, baseURL, _):
+            return Data((baseURL.contains("anthropic") ? #"{"models":["claude-opus-5-6","claude-sonnet-5-6"]}"# : #"{"models":["gpt-6.2-sol","gpt-5.5"]}"#).utf8)
         case .opinion(.all): return Data(#"{"opinions":[]}"#.utf8)
         default: throw CoreError.failed("The preview has no teams.")
         }
@@ -554,6 +629,15 @@ public final class PreviewCoreClient: CoreClientProtocol, @unchecked Sendable {
         if let hook = lock.withLock({ artifactsHook }), let data = try await hook(request) { return data }
         guard request == .all else { throw CoreError.notFound }
         return Data(#"{"artifacts":[]}"#.utf8)
+    }
+
+    public func interceptPractice(_ hook: (@Sendable (PracticeRequest) async throws -> Data?)?) {
+        lock.withLock { practiceHook = hook }
+    }
+
+    public func practice(_ request: PracticeRequest) async throws -> Data {
+        if let hook = lock.withLock({ practiceHook }), let data = try await hook(request) { return data }
+        throw CoreError.failed("Connect to a running core to practice.")
     }
 
     public func calls(_ request: CallRequest) async throws -> Data {
@@ -644,12 +728,10 @@ public final class PreviewCoreClient: CoreClientProtocol, @unchecked Sendable {
         case .history: return Data(#"{"history":[]}"#.utf8)
         case .timeline, .memoryTimeline: return Data(#"{"items":[]}"#.utf8)
         case .proposals: return Data(#"{"memory":[],"skills":[]}"#.utf8)
-        case .proposal: return Data(#"{"kind":"memory","proposal":{"id":"","kind":"","status":"pending","memory_ids":[],"summary":"","detail":{},"origin_tainted":false,"outside":false,"created_at":0,"decided_at":0}}"#.utf8)
         case .approveProposal, .rejectProposal: return Data(#"{"kind":"memory","proposal":{"id":"","kind":"","status":"approved","memory_ids":[],"summary":"","detail":{},"origin_tainted":false,"outside":false,"created_at":0,"decided_at":0}}"#.utf8)
         case .revisions: return Data(#"{"revisions":[]}"#.utf8)
-        case .revision, .rollbackRevision: return Data(#"{"revision":{"id":"","proposal_id":"","name":"","previous_body":"","new_body":"","diff":"","applied_at":0,"rolled_back_at":0}}"#.utf8)
+        case .rollbackRevision: return Data(#"{"revision":{"id":"","proposal_id":"","name":"","previous_body":"","new_body":"","diff":"","applied_at":0,"rolled_back_at":0}}"#.utf8)
         case .scorecards: return Data(#"{"scorecards":[]}"#.utf8)
-        case .scorecard: return Data(#"{"name":"","uses":0,"successes":0,"failures":0,"done_check_pass":0,"done_check_fail":0,"undo_count":0,"updated_at":0,"done_check_pass_rate":0}"#.utf8)
         case .idlePass: return Data(#"{"memory_proposals":[],"skill_proposals":[]}"#.utf8)
         case .consolidate, .distill: return Data(#"{"proposals":[]}"#.utf8)
         case .organismRuns: return Data(#"{"runs":[]}"#.utf8)
@@ -662,7 +744,7 @@ public final class PreviewCoreClient: CoreClientProtocol, @unchecked Sendable {
         switch request {
         case .listRuns: return Data(#"{"runs":[]}"#.utf8)
         case .listEvals: return Data(#"{"evals":[]}"#.utf8)
-        case .run, .spans, .steps, .step, .snapshot, .replay, .otlp, .eval, .evalDiff, .runDiff, .evalReplay, .calibrate:
+        case .sharedTrial, .run, .step, .snapshot, .replay, .otlp, .eval, .evalDiff, .runDiff, .evalReplay, .calibrate:
             throw CoreError.failed("The preview keeps no debugger traces.")
         }
     }
@@ -673,17 +755,18 @@ public final class PreviewCoreClient: CoreClientProtocol, @unchecked Sendable {
             beforeStateReturns = nil
             return hook
         }
-        if let hook { await hook() }
-        return try with { d in
+        let snapshot = try with { d in
             if let failure = d.stateFailure { throw failure }
             var state = CoreState(name: d.persona.name, version: "1.0.0-preview", model: d.activeModel, modelLabel: d.servesModelLabel ? (d.modelLabel ?? d.activeModel) : nil, mode: d.mode,
-                      workspace: d.workspace, paused: d.paused, waiting: d.parked.filter { $0.status == "pending" }.count,
+                      workspace: d.workspace, paused: d.paused, waiting: d.parked.filter { $0.status == "new" }.count,
                       unread: d.inbox.filter { !$0.read }.count, memories: d.memories.count, onboarded: d.onboarded,
                       riskNoticeAccepted: d.riskNotice.acceptedVersion == d.riskNotice.version,
                       sandbox: d.sandbox, hasKey: true)
             state.unrestricted = d.unrestricted
             return state
         }
+        if let hook { await hook() }
+        return snapshot
     }
 
     /// As the core lists them: no empty sessions, pinned first, then the most recent.
@@ -800,6 +883,7 @@ public final class PreviewCoreClient: CoreClientProtocol, @unchecked Sendable {
     public func removeWaiting(sessionID: String, id: String) async throws -> String {
         guard let item = with({ $0.sessions[sessionID]?.detail.waiting.first { $0.id == id } }) else { throw CoreError.notFound }
         changeWaiting(sessionID) { $0.removeAll { $0.id == id } }
+        if let hook = lock.withLock({ beforeWaitingReturns }) { await hook() }
         return item.text
     }
 
@@ -856,6 +940,11 @@ public final class PreviewCoreClient: CoreClientProtocol, @unchecked Sendable {
     }
 
     public func cancel(sessionID: String) async throws -> Bool {
+        let hook = lock.withLock { () -> (@Sendable () async -> Void)? in
+            defer { beforeCancelReturns = nil }
+            return beforeCancelReturns
+        }
+        if let hook { await hook() }
         if let failure = lock.withLock({ cancelFailure }) { throw failure }
         let wasActive = lock.withLock { activeRuns.contains(sessionID) }
         guard wasActive else { return false }
@@ -894,18 +983,26 @@ public final class PreviewCoreClient: CoreClientProtocol, @unchecked Sendable {
     }
 
     public func approvals() async throws -> [ParkedApproval] {
-        with { $0.parked.filter { $0.status == "pending" } }
+        with { $0.parked.filter { $0.status == "new" } }
     }
 
     public func liveApprovals() async throws -> [ApprovalRequest] {
         lock.withLock { liveRequests.values.sorted { $0.id < $1.id } }
     }
 
-    public func answerParked(id: Int, card: String, action: ParkedAction) async throws {
+    /// What the next "Always allow" answers say when they aren't kept.
+    public var alwaysNotKept: String? {
+        get { lock.withLock { notKept } }
+        set { lock.withLock { notKept = newValue } }
+    }
+
+    @discardableResult
+    public func answerParked(id: Int, card: String, action: ParkedAction) async throws -> String? {
         try with { d in
             guard let i = d.parked.firstIndex(where: { $0.id == id }) else { throw CoreError.notFound }
-            d.parked[i].status = action == .approve ? "approved" : "dismissed"
+            d.parked[i].status = action == .dismiss ? "dismissed" : "approved"
         }
+        return [.always, .alwaysSite].contains(action) ? alwaysNotKept : nil
     }
 
     // MARK: Mode, pause, today, inbox
@@ -922,6 +1019,16 @@ public final class PreviewCoreClient: CoreClientProtocol, @unchecked Sendable {
         if let failure = lock.withLock({ writeFailure }) { throw failure }
         with { $0.paused = paused }
     }
+
+    public func resumeBackgroundWork(expectedRevision: String, endpoint: CoreEndpoint) async throws {
+        if let failure = lock.withLock({ writeFailure }) { throw failure }
+        try with { d in
+            guard self.endpoint == endpoint, (d.proactivity.settingsRevision ?? "preview") == expectedRevision else {
+                throw CoreError.failed("Awareness changed. Refresh and try again.")
+            }
+            d.paused = false
+        }
+    }
     public func setOrganismPaused(_ id: String, _ paused: Bool) async throws { _ = (id, paused) }
 
     public func today() async throws -> TodaySummary {
@@ -931,17 +1038,23 @@ public final class PreviewCoreClient: CoreClientProtocol, @unchecked Sendable {
                 .map { DueTask(id: $0.id, title: $0.title, due: $0.due, overdue: ($0.due ?? "") < today) },
                          openTasks: d.tasks.filter { $0.status == "open" && $0.owner == "user" }.count,
                          heronTasks: d.tasks.filter { $0.status == "open" && $0.owner == "heron" }.count,
-                         waiting: d.parked.filter { $0.status == "pending" }.count, unconfirmed: d.memories.filter { !$0.confirmed }.count,
+                         waiting: d.parked.filter { $0.status == "new" }.count, unconfirmed: d.memories.filter { !$0.confirmed }.count,
                          newMail: 4, unread: d.inbox.filter { !$0.read }.count, paused: d.paused)
         }
     }
 
-    public func inbox() async throws -> [InboxItem] { with { $0.inbox } }
+    public func inbox() async throws -> [InboxItem] {
+        try await announce("inbox")
+        return with { $0.inbox }
+    }
     public func markInboxRead() async throws {
         if let failure = lock.withLock({ writeFailure }) { throw failure }
         with { d in for i in d.inbox.indices { d.inbox[i].read = true } }
     }
-    public func suggestions() async throws -> [Suggestion] { with { $0.suggestions } }
+    public func suggestions() async throws -> [Suggestion] {
+        try await announce("suggestions")
+        return with { $0.suggestions }
+    }
 
     @discardableResult
     public func answerSuggestion(id: Int, answer: SuggestionAnswer) async throws -> String? {
@@ -984,10 +1097,11 @@ public final class PreviewCoreClient: CoreClientProtocol, @unchecked Sendable {
          "microsoft_email", "microsoft_calendar", "calendar_local", "mail_local"].contains(source.split(separator: ":").first.map(String.init) ?? source)
     }
 
-    public func confirmMemory(id: Int) async throws {
+    public func confirmMemory(id: Int, content: String) async throws {
         if let failure = lock.withLock({ writeFailure }) { throw failure }
         try with { d in
             guard let i = d.memories.firstIndex(where: { $0.id == id }) else { throw CoreError.notFound }
+            guard d.memories[i].content == content else { throw CoreError.failed("This memory changed. Refresh before confirming it.") }
             d.memories[i].confirmed = true
         }
     }
@@ -1010,9 +1124,10 @@ public final class PreviewCoreClient: CoreClientProtocol, @unchecked Sendable {
 
     /// As the core does: the new wording gets a new row, the old one becomes history, and the standing is kept.
     public func reviseMemory(id: Int, content: String) async throws -> Int {
-        try with { d in
+        if let failure = lock.withLock({ writeFailure }) { throw failure }
+        return try with { d in
             let text = content.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard text.count >= 3 else { throw CoreError.failed("Write what Heron should remember.") }
+            guard text.count >= 3 else { throw CoreError.failed("Enter at least three characters.") }
             guard let i = d.memories.firstIndex(where: { $0.id == id }) else { throw CoreError.notFound }
             let old = d.memories[i]
             if old.content == text { return id }
@@ -1043,8 +1158,11 @@ public final class PreviewCoreClient: CoreClientProtocol, @unchecked Sendable {
         lock.withLock { launchAtLogin = on }
     }
 
+    /// More runs for `runs()`, before the sample one (a test hook).
+    public func addRun(_ run: RunSummary) { lock.withLock { moreRuns.append(run) } }
+
     public func runs() async throws -> [RunSummary] {
-        [RunSummary(id: "turn:preview", sessionID: "s", title: "Planning the trip", origin: "user", status: "done",
+        lock.withLock { moreRuns } + [RunSummary(id: "turn:preview", sessionID: "s", title: "Planning the trip", origin: "user", status: "done",
                     started: now, ended: now,
                     files: [RunChange(tool: "write_file", summary: "notes.md")],
                     memories: [RunChange(tool: "remember", summary: "Prefers the morning ferry")],
@@ -1052,8 +1170,12 @@ public final class PreviewCoreClient: CoreClientProtocol, @unchecked Sendable {
                     shell: [RunChange(tool: "shell", summary: "ls")])]
     }
 
-    public func undoRunFiles(id _: String, restoreAnyway _: String?) async throws -> RunUndoResult {
-        RunUndoResult(undone: ["notes.md"], conflict: nil, confirm: nil)
+    /// What `undoRunFiles` answers for one run (a test hook). Every other run is put back.
+    public func setUndoResult(_ result: RunUndoResult, for run: String) { lock.withLock { undoResults[run] = result } }
+
+    public func undoRunFiles(id: String, restoreAnyway: String?) async throws -> RunUndoResult {
+        try await announce("undoRunFiles \(id) \(restoreAnyway ?? "")")
+        return lock.withLock { undoResults[id] } ?? RunUndoResult(undone: ["notes.md"], conflict: nil, confirm: nil)
     }
 
     public func runDiff(id: String) async throws -> [RunFileDiff] {
@@ -1064,6 +1186,7 @@ public final class PreviewCoreClient: CoreClientProtocol, @unchecked Sendable {
     }
 
     public func addTask(title: String, due: String?) async throws -> Int {
+        try await announce("addTask \(title)")
         if let failure = lock.withLock({ writeFailure }) { throw failure }
         return with { d in
             let id = (d.tasks.map(\.id).max() ?? 0) + 1
@@ -1127,6 +1250,7 @@ public final class PreviewCoreClient: CoreClientProtocol, @unchecked Sendable {
     public func dryRunRecipe(_ source: RecipeSource, values: [String: String]) async throws -> RecipeDryRun {
         let preview = try await previewRecipe(source, values: values)
         if let name = preview.missing.first { throw CoreError.failed("no value for [[\(name)]]") }
+        try await announce("dryRunRecipe")
         return RecipeDryRun(status: "ok", steps: [RecipeDryRunStep(id: "page", what: "web_fetch", status: "ok", output: "(dry run: would call web_fetch with {\"url\":\"\(values["url"] ?? "")\"})"),
                                                   RecipeDryRunStep(id: "check", what: "if", status: "ok", output: "no")],
                             check: Self.checkFor(values))
@@ -1163,7 +1287,8 @@ public final class PreviewCoreClient: CoreClientProtocol, @unchecked Sendable {
     }
 
     public func scheduleRuns(id: Int, limit: Int) async throws -> [ScheduleRun] {
-        try with { d in
+        try await announce("scheduleRuns \(id)")
+        return try with { d in
             guard d.schedules.contains(where: { $0.id == id }) else { throw CoreError.notFound }
             let runs = (d.scheduleRuns[id] ?? []).map { run -> ScheduleRun in
                 var run = run
@@ -1218,15 +1343,28 @@ public final class PreviewCoreClient: CoreClientProtocol, @unchecked Sendable {
         }
     }
 
-    public func audit() async throws -> AuditLog { with { AuditLog(entries: $0.audit, intact: true) } }
+    public func audit() async throws -> AuditLog {
+        try await announce("audit")
+        return with { AuditLog(entries: $0.audit, intact: true) }
+    }
     public func egress() async throws -> [EgressEntry] { with { $0.egressLog } }
 
     /// The agent id the last `sendMessage` named, if it named one.
     public func lastSentAgent() -> String? { with { $0.lastSentAgent } }
 
+    public func setAgentStarters(_ result: Result<[AgentStarter], CoreError>) {
+        lock.withLock { starterResult = result }
+    }
+
+    public func agentStarters() async throws -> [AgentStarter] {
+        try lock.withLock { try starterResult.get() }
+    }
+
+    public var lastCreatedStarter: String? { lock.withLock { createdStarter } }
+
     public func agents() async throws -> [NamedAgent] {
         with { d in
-            [NamedAgent(id: NamedAgent.defaultID, name: "Heron", callNames: ["heron"], instructions: "", modeCeiling: d.mode)] + d.namedAgents
+            [NamedAgent(id: NamedAgent.defaultID, name: d.persona.name, callNames: ["heron"], instructions: "", modeCeiling: d.mode)] + d.namedAgents
         }
     }
 
@@ -1234,17 +1372,18 @@ public final class PreviewCoreClient: CoreClientProtocol, @unchecked Sendable {
         try await addAgent(name: name, instructions: nil, modeCeiling: nil, identity: nil, look: nil)
     }
 
-    public func addAgent(name: String, instructions: String?, modeCeiling: PermissionMode?, identity: AgentIdentity?, look: AgentLook?) async throws -> NamedAgent {
+    public func addAgent(name: String, instructions: String?, modeCeiling: PermissionMode?, identity: AgentIdentity?, look: AgentLook?, starter: String?) async throws -> NamedAgent {
         try with { d in
             let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
             let id = NamedAgent.id(from: trimmed)
             if trimmed.isEmpty || id.isEmpty || id == NamedAgent.defaultID || NamedAgent.isReservedName(trimmed) {
                 throw CoreError.failed("Give the agent a name that is not reserved.")
             }
-            if d.namedAgents.contains(where: { $0.id == id }) {
+            if d.persona.name.lowercased() == trimmed.lowercased() || d.namedAgents.contains(where: { $0.id == id || $0.matchesName(trimmed) }) {
                 throw CoreError.failed("An agent already uses that name.")
             }
-            _ = look
+            createdStarter = starter
+            agentLooks[id] = look
             let ceiling = (modeCeiling ?? .ask).clamped(to: d.mode)
             let agent = NamedAgent(id: id, name: trimmed, callNames: [trimmed], instructions: instructions ?? "", modeCeiling: ceiling, voice: .kokoroDefault, identity: identity ?? AgentIdentity())
             d.namedAgents.append(agent)
@@ -1253,8 +1392,9 @@ public final class PreviewCoreClient: CoreClientProtocol, @unchecked Sendable {
     }
 
     public func editAgent(id: String, instructions: String, ceiling: PermissionMode, voice: AgentVoice?, model: String?, account: String?, identity: AgentIdentity?) async throws -> NamedAgent {
-        try with { d in
-            if id == NamedAgent.defaultID { throw CoreError.failed("Heron is edited in Settings.") }
+        if let hook = lock.withLock({ beforeAgentReturns }) { await hook() }
+        return try with { d in
+            if id == NamedAgent.defaultID { throw CoreError.failed("\(d.persona.name) is edited in Settings.") }
             guard let index = d.namedAgents.firstIndex(where: { $0.id == id }) else { throw CoreError.notFound }
             if let voice {
                 guard VoiceCatalog.isAllowed(voice) else {
@@ -1280,9 +1420,10 @@ public final class PreviewCoreClient: CoreClientProtocol, @unchecked Sendable {
 
     public func archiveAgent(id: String) async throws {
         try with { d in
-            if id == NamedAgent.defaultID { throw CoreError.failed("Heron is the default agent and stays.") }
+            if id == NamedAgent.defaultID { throw CoreError.failed("\(d.persona.name) is the default agent and stays.") }
             guard d.namedAgents.contains(where: { $0.id == id }) else { throw CoreError.notFound }
             d.namedAgents.removeAll { $0.id == id }
+            agentLooks[id] = nil
         }
     }
 
@@ -1292,8 +1433,15 @@ public final class PreviewCoreClient: CoreClientProtocol, @unchecked Sendable {
 
     public func setPersona(name: String?, text: String?) async throws -> Persona {
         if let failure = lock.withLock({ writeFailure }) { throw failure }
-        return with { d in
-            if let name = name?.trimmingCharacters(in: .whitespaces), !name.isEmpty, name.count <= 40 { d.persona.name = name }
+        return try with { d in
+            if let name {
+                if let problem = Persona.nameProblem(name) { throw CoreError.failed(problem) }
+                let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+                guard !d.namedAgents.contains(where: { $0.matchesName(trimmed) }) else {
+                    throw CoreError.failed("An agent already uses that name.")
+                }
+                d.persona.name = trimmed
+            }
             if let text { d.persona.text = text; d.persona.isDefault = false }
             return d.persona
         }
@@ -1308,7 +1456,10 @@ public final class PreviewCoreClient: CoreClientProtocol, @unchecked Sendable {
         }
     }
 
-    public func providers() async throws -> [ProviderStatus] { with { $0.providers } }
+    public func providers() async throws -> [ProviderStatus] {
+        try await announce("providers")
+        return with { $0.providers }
+    }
 
     public func acceptProviderVersion(id: String, version: String) async throws {
         try with { d in
@@ -1334,6 +1485,10 @@ public final class PreviewCoreClient: CoreClientProtocol, @unchecked Sendable {
     public func installStatus(providerID: String, from: Int) async throws -> InstallJobStatus {
         try with { d in
             installCalls.append("status:\(providerID):\(from)")
+            if let failure = installStatusFailures, failure.left > 0 {
+                installStatusFailures = (failure.left - 1, failure.error)
+                throw failure.error
+            }
             guard let job = installJob, job.providerID == providerID else { throw CoreError.notFound }
             let lines = installOutput
             let done = !job.holds || job.cancelled
@@ -1381,6 +1536,7 @@ public final class PreviewCoreClient: CoreClientProtocol, @unchecked Sendable {
                          provider: d.providers.first(where: \.isActive)?.id ?? "http", baseURL: d.baseURL, model: d.httpModel,
                          keySource: d.apiKeySaved ? "saved" : "none",
                          conversationsExpireAfterDays: d.conversationsExpireAfterDays, keepWorking: d.keepWorking)
+            settings.autoMemory = d.autoMemory
             settings.switchAccounts = d.switchAccounts
             settings.workFolders = d.workFolders
             settings.askOutsideSandbox = d.askOutsideSandbox
@@ -1413,10 +1569,43 @@ public final class PreviewCoreClient: CoreClientProtocol, @unchecked Sendable {
     public func setUnattendedSubscription(_ allowed: Bool) async throws { with { $0.allowSubscriptionUnattended = allowed } }
     public func setSwitchAccounts(_ on: Bool) async throws { with { $0.switchAccounts = on } }
     public func setCLIModel(_ model: String) async throws { with { $0.cliModel = model } }
-    public func setAwareness(_ enabled: Bool) async throws { with { $0.awareness = enabled } }
+    public func awarenessStatus() async throws -> AwarenessStatus {
+        try with { d in
+            let json = #"""
+            {"as_of":\#(Int(Date().timeIntervalSince1970)),"paused":\#(d.paused),"background_owner":true,"background_eligible":\#(d.awareness && !d.paused),
+             "files":{"count":0,"last_at":null},"chats":{"count":0,"last_at":null},
+             "scan":{"result":"never","attempted_at":null,"recorded":null},
+             "reflection_enabled":\#(d.reflection),"reflection_attempted_at":null,
+             "pending_memories":{"count":0,"last_at":null},"confirmed_memories":0}
+            """#
+            let evidence = try CoreWire.decode(AwarenessStatus.Evidence.self, Data(json.utf8))
+            return AwarenessStatus(enabled: d.awareness, settingsRevision: d.proactivity.settingsRevision ?? "preview", evidence: evidence)
+        }
+    }
+    public func clearAwareness() async throws { throw CoreError.notFound }
+    public func setReflection(_ enabled: Bool, expectedRevision: String) async throws {
+        try with { d in
+            guard (d.proactivity.settingsRevision ?? "preview") == expectedRevision else {
+                throw CoreError.failed("Awareness changed. Refresh and try again.")
+            }
+            d.reflection = enabled
+            d.proactivity.settingsRevision = UUID().uuidString
+        }
+    }
+    public func setAwareness(_ enabled: Bool, expectedRevision: String? = nil) async throws {
+        try with { d in
+            if let expectedRevision, (d.proactivity.settingsRevision ?? "preview") != expectedRevision {
+                throw CoreError.failed("Awareness changed. Refresh and try again.")
+            }
+            d.awareness = enabled
+            d.proactivity.settingsRevision = UUID().uuidString
+        }
+    }
     public func watching() async throws -> WatchSettings { with { $0.watching } }
+    public func failNextWatchChange(with error: CoreError) { with { $0.watchChangeFailure = error } }
     public func setWatching(_ change: WatchChange) async throws -> WatchSettings {
-        with { d in
+        try with { d in
+            if let failure = d.watchChangeFailure { d.watchChangeFailure = nil; throw failure }
             if let apps = change.apps { d.watching.apps = apps }
             if let screen = change.screen { d.watching.screen = screen }
             if let keys = change.keys { d.watching.keys = keys }
@@ -1433,8 +1622,12 @@ public final class PreviewCoreClient: CoreClientProtocol, @unchecked Sendable {
     }
     public func sendVisits(_ visits: [WatchVisit]) async throws { with { $0.watching.held += visits.count } }
     public func proactivity() async throws -> ProactivitySettings { with { $0.proactivity } }
-    public func setProactivity(level: String, sources: [OfferSource]) async throws -> ProactivitySettings {
-        with { d in
+    public func setProactivity(level: String, sources: [OfferSource], expectedRevision: String? = nil) async throws -> ProactivitySettings {
+        try with { d in
+            if let expectedRevision, d.proactivity.settingsRevision != expectedRevision {
+                throw CoreError.failed("Suggestion settings changed. Reload and try again.")
+            }
+            d.proactivity.settingsRevision = UUID().uuidString
             d.proactivity.level = level
             d.proactivity.sources = sources
             return d.proactivity
@@ -1494,7 +1687,8 @@ public final class PreviewCoreClient: CoreClientProtocol, @unchecked Sendable {
 
     /// Refuses what the core refuses (an empty rule, one with no `tool:`, an unbalanced `[`), with a sentence like its own.
     public func addAskRule(rule: String) async throws -> [AskRule] {
-        try with { d in
+        try await announce("addAskRule \(rule)")
+        return try with { d in
             guard !rule.isEmpty, rule == rule.trimmingCharacters(in: .whitespacesAndNewlines) else {
                 throw CoreError.failed("an ask rule cannot be empty or start or end with a space")
             }
@@ -1538,10 +1732,10 @@ public final class PreviewCoreClient: CoreClientProtocol, @unchecked Sendable {
                 guard filled(password) else { throw CoreError.failed("Enter the app password for this account.") }
                 detail = username
             case .computer:
-                detail = "\(countPhrase(20, "item")) indexed"
-            case .localCalendar(let events):
+                detail = "1 system profile saved"
+            case .localCalendar(let events, _):
                 detail = "\(countPhrase(events.count, "event")) indexed"
-            case .localMail(let messages):
+            case .localMail(let messages, _):
                 detail = "\(countPhrase(messages.count, "message")) indexed"
             }
             guard let i = d.connections.firstIndex(where: { $0.id == source.sourceID }) else { throw CoreError.notFound }
@@ -1637,6 +1831,16 @@ public final class PreviewCoreClient: CoreClientProtocol, @unchecked Sendable {
         record.firstSyncPending = true
     }
 
+    public func refreshOAuth(provider: OAuthProviderID, accountID: String) async throws {
+        try with { d in
+            guard let p = d.oauth.firstIndex(where: { $0.provider == provider }),
+                  let a = d.oauth[p].accounts.firstIndex(where: { $0.id == accountID && $0.connected && !$0.needsSignIn }) else {
+                throw CoreError.notFound
+            }
+            d.oauth[p].accounts[a].mailProgress = "Preview only. No account was read."
+        }
+    }
+
     public func disconnectOAuth(provider: OAuthProviderID, accountID: String) async throws -> DisconnectResult {
         try with { d in
             guard let index = d.oauth.firstIndex(where: { $0.provider == provider }),
@@ -1719,6 +1923,12 @@ public final class PreviewCoreClient: CoreClientProtocol, @unchecked Sendable {
     public func setAskOutsideSandbox(_ on: Bool) async throws {
         if let failure = lock.withLock({ writeFailure }) { throw failure }
         with { $0.askOutsideSandbox = on }
+    }
+
+    public func setWorkspace(_ path: String) async throws {
+        try await announce("setWorkspace \(path)")
+        if let failure = lock.withLock({ writeFailure }) { throw failure }
+        with { $0.savedWorkspace = path }
     }
 
     /// Checks the fields as the core does (same sentences), then keeps them.
@@ -1849,6 +2059,7 @@ public final class PreviewCoreClient: CoreClientProtocol, @unchecked Sendable {
     public func publishSpeak(kind: String, key: String, text: String) { publish("", "", .speak(kind: kind, key: key, text: text)) }
     public func publishPresence(faces: Int, owner: Bool) { publish("", "", .presence(faces: faces, owner: owner)) }
 
+    public func setAutomaticMemory(_ on: Bool) async throws { with { $0.autoMemory = on } }
     public func setKeepWorking(_ on: Bool) async throws { with { $0.keepWorking = on } }
 
     /// As the core does: 0, 7, 30 or 90, and anything else is refused with nothing changed.
@@ -1886,7 +2097,10 @@ public final class PreviewCoreClient: CoreClientProtocol, @unchecked Sendable {
         }
     }
 
-    public func setLinkPaused(_ paused: Bool) async throws { with { $0.pauseRequests.append(paused) } }
+    public func setLinkPaused(_ paused: Bool) async throws {
+        if let failure = lock.withLock({ writeFailure }) { throw failure }
+        with { $0.pauseRequests.append(paused) }
+    }
 
     public func linkEnrollment() async throws -> (enrollment: LinkEnrollment?, trustVerifiedVoice: Bool) {
         with { ($0.enrollment, $0.trustVerifiedVoice) }
@@ -1894,6 +2108,12 @@ public final class PreviewCoreClient: CoreClientProtocol, @unchecked Sendable {
 
     /// As the core does: refused while Agent Link is off, and for templates of the wrong length.
     public func enroll(face: [Float], voice: [Float], pins: IdentityModelPins) async throws -> String {
+        let version = try keepEnrollment(face: face, voice: voice, pins: pins)
+        if let hook = lock.withLock({ beforeEnrollReturns }) { await hook() }
+        return version
+    }
+
+    private func keepEnrollment(face: [Float], voice: [Float], pins: IdentityModelPins) throws -> String {
         try with { d in
             guard d.agentLink else { throw CoreError.failed("Agent Link is off, so there is nothing to enroll for.") }
             guard face.count == IdentityModelID.faceDimension, voice.count == IdentityModelID.voiceDimension else {
@@ -1927,7 +2147,8 @@ public final class PreviewCoreClient: CoreClientProtocol, @unchecked Sendable {
 
     @discardableResult
     public func muteSpokenAlerts(minutes: Int) async throws -> Int64? {
-        try with { d in
+        if let failure = lock.withLock({ writeFailure }) { throw failure }
+        return try with { d in
             guard (0...1_440).contains(minutes) else { throw CoreError.failed("minutes must be from 0 to 1440.") }
             d.muteRequests.append(minutes)
             d.mutedUntilMs = minutes == 0 ? nil : Int64(now.timeIntervalSince1970 * 1_000) + Int64(minutes) * 60_000
@@ -1986,9 +2207,9 @@ public final class PreviewCoreClient: CoreClientProtocol, @unchecked Sendable {
             let request = ApprovalRequest(
                 id: "a-\(UUID().uuidString.prefix(8).lowercased())", tool: "write_file",
                 summary: "~/Work/drafts/northwind-reply.md", risk: "write",
-                detail: "~/Work/drafts/northwind-reply.md", alwaysRule: "write_file:~/Work/drafts/**",
+                detail: "~/Work/drafts/northwind-reply.md", alwaysRule: "write_file:*",
                 canAlways: true, canSession: true, tainted: false, outsideSource: nil,
-                reason: "Heron wants to save the reply draft for Northwind.", sessionID: sid)
+                reason: "Heron wants to save the reply draft for Northwind.", sessionID: sid, alwaysText: PreviewDemo.alwaysWrites)
             lock.withLock { liveRequests[request.id] = request }
             publish(sid, runID, .approval(request))
             let decision = await withCheckedContinuation { (c: CheckedContinuation<ApprovalDecision, Never>) in

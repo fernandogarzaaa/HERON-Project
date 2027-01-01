@@ -17,10 +17,7 @@ struct IntelligenceExecutionView: View {
     var taskID: Int?
     @Environment(\.dismiss) private var dismiss
     @State private var instruction = ""
-    @State private var stepID = "result"
-    @State private var output = ""
-    @State private var criterion = ""
-    @State private var ownerCheck = false
+    @State private var plan = ManualPlan()
     @State private var advanced = ""
     @State private var editing = false
     @State private var recipeName = ""
@@ -44,7 +41,7 @@ struct IntelligenceExecutionView: View {
                         Button("Propose plan") { Task { await store.propose(task: taskID, instruction: instruction) } }.disabled(instruction.isEmpty)
                         DisclosureGroup("Create a manual draft") {
                             draftFields
-                            Button("Create draft") { Task { await store.createDraft(task: taskID, body: manualPlan) } }
+                            Button("Create draft") { Task { await store.createDraft(task: taskID, body: plan.body(project: store.selectedProject)) } }.disabled(plan.problem != nil)
                         }
                     }
                     ForEach(store.executions.filter { taskID == nil || $0.task_id == taskID }) { execution in
@@ -87,21 +84,12 @@ struct IntelligenceExecutionView: View {
     private var draftFields: some View {
         VStack(alignment: .leading) {
             Text("Record a value as a step, then define how its output is checked. Use Advanced for tool calls, branches and loops.").font(.caption)
-            TextField("Step ID", text: $stepID)
-            TextField("Value to record", text: $output, axis: .vertical).lineLimit(2...4)
-            Toggle("Require my confirmation", isOn: $ownerCheck)
-            TextField(ownerCheck ? "What will you confirm?" : "Output must contain (optional)", text: $criterion)
+            TextField("Step ID", text: $plan.stepID)
+            TextField("Value to record", text: $plan.output, axis: .vertical).lineLimit(2...4)
+            Toggle("Require my confirmation", isOn: $plan.ownerCheck)
+            TextField(plan.ownerCheck ? "What will you confirm?" : "Output must contain (optional)", text: $plan.criterion)
+            if let problem = plan.problem { Text(problem).font(.caption).foregroundStyle(.red) }
         }
-    }
-
-    private var manualPlan: IntelligenceJSON {
-        let check: IntelligenceJSON = ownerCheck ? .object(["kind": .string("owner_confirmation")]) : .object(["kind": .string("output_contains"), "step": .string(stepID), "text": .string(criterion)])
-        return .object([
-            "project_id": store.selectedProject.map { .number(Double($0)) } ?? .null,
-            "workflow": .object(["steps": .array([.object(["id": .string(stepID), "do": .string("set"), "value": .string(output)])])]),
-            "inputs": .object([:]),
-            "criteria": .array(criterion.isEmpty ? [] : [.object(["id": .string("check-1"), "description": .string(criterion), "check": check])])
-        ])
     }
 
     @ViewBuilder private func executionDetail(_ detail: IntelligenceExecutionDetail) -> some View {
@@ -135,7 +123,7 @@ struct IntelligenceExecutionView: View {
         if execution.phase.canEdit {
             DisclosureGroup("Edit draft and checks", isExpanded: $editing) {
                 draftFields
-                Button("Replace draft with these fields") { Task { await store.editDraft(id: execution.id, body: manualPlan) } }
+                Button("Replace draft with these fields") { Task { await store.editDraft(id: execution.id, body: plan.body(project: store.selectedProject)) } }.disabled(plan.problem != nil)
                 DisclosureGroup("Advanced workflow, inputs and checks") {
                     TextEditor(text: $advanced).font(.system(.caption, design: .monospaced)).frame(minHeight: 130)
                     Button("Load draft JSON") { advanced = IntelligenceJSON.object(["workflow": execution.workflow, "inputs": execution.inputs, "criteria": (try? JSONDecoder().decode(IntelligenceJSON.self, from: JSONEncoder().encode(execution.criteria))) ?? .array([])]).formatted }

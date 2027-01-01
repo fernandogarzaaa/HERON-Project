@@ -1,3 +1,4 @@
+import AppKit
 import SwiftUI
 import HeronPlaces
 
@@ -5,6 +6,7 @@ import HeronPlaces
 struct LivingWorldBar: View {
     @Bindable var model: AppModel
     @Environment(\.heronTheme) private var theme
+    @Environment(\.scenePhase) private var scenePhase
 
     var body: some View {
         VStack(alignment: .leading, spacing: Spacing.s2) {
@@ -16,32 +18,37 @@ struct LivingWorldBar: View {
                 focusButtons
             }
             HStack(spacing: Spacing.s2) {
-                Button("Voice Morning Briefing") { Task { await model.speakMorningBriefing() } }
-                    .buttonStyle(HButtonStyle(.secondary))
-                Button("Inbox") { model.runOfficeProp(.inbox) }
-                    .buttonStyle(HButtonStyle(.secondary))
-                Button("Schedules") { model.runOfficeProp(.schedules) }
-                    .buttonStyle(HButtonStyle(.secondary))
+                Button { Task { await model.speakMorningBriefing() } } label: { Label("Voice Morning Briefing", systemImage: "sun.max") }
+                    .buttonStyle(ScenePillStyle())
+                Button { model.runOfficeProp(.inbox) } label: { Label("Inbox", systemImage: "tray") }
+                    .buttonStyle(ScenePillStyle())
+                Button { model.runOfficeProp(.schedules) } label: { Label("Schedules", systemImage: "calendar") }
+                    .buttonStyle(ScenePillStyle())
             }
             if let note = model.briefingNote {
                 Text(note).font(HeronFont.callout).foregroundStyle(theme.ink2).fixedSize(horizontal: false, vertical: true)
             }
         }
-        .padding(Spacing.s3)
-        .background(RoundedRectangle(cornerRadius: Radius.card, style: .continuous).fill(theme.raised.opacity(0.92)))
+        .sceneBar()
         .frame(maxWidth: 420)
+        .onChange(of: scenePhase, initial: true) { _, phase in
+            if phase == .active { model.focus.refresh() }
+        }
+        .onReceive(NSWorkspace.shared.notificationCenter.publisher(for: NSWorkspace.didWakeNotification)) { _ in
+            model.focus.refresh()
+        }
     }
 
     @ViewBuilder private var focusButtons: some View {
         switch model.focus.phase {
         case .idle, .finished:
-            Button("Start Focus") { model.focus.start() }.buttonStyle(HButtonStyle(.primary))
+            Button("Start Focus") { model.focus.start() }.buttonStyle(ScenePillStyle(strong: true))
         case .focusing, .breakTime:
-            Button("Pause") { model.focus.pause() }.buttonStyle(HButtonStyle(.secondary))
-            Button("Reset") { model.focus.reset() }.buttonStyle(HButtonStyle(.secondary))
+            Button("Pause") { model.focus.pause() }.buttonStyle(ScenePillStyle())
+            Button("Reset") { model.focus.reset() }.buttonStyle(ScenePillStyle())
         case .paused:
-            Button("Resume") { model.focus.resume() }.buttonStyle(HButtonStyle(.primary))
-            Button("Reset") { model.focus.reset() }.buttonStyle(HButtonStyle(.secondary))
+            Button("Resume") { model.focus.resume() }.buttonStyle(ScenePillStyle(strong: true))
+            Button("Reset") { model.focus.reset() }.buttonStyle(ScenePillStyle())
         }
     }
 }

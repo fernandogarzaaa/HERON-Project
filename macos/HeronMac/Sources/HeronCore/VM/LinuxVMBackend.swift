@@ -32,13 +32,17 @@ public final class LinuxVMBackend: HeronVMBackend {
 
     public func create(_ spec: VMCreateSpec) async throws -> VMInstance {
         try VMPathPolicy.requireVMIdentifier(spec.id)
+        // Before anything is written: a second Create must not replace the settings or a machine that runs.
+        let dir = try VMPathPolicy.machineDirectory(home: home, id: spec.id)
+        guard slots[spec.id]?.machine == nil, !FileManager.default.fileExists(atPath: dir.appendingPathComponent("config.json").path) else {
+            throw VMError.rejected("that Linux VM already exists")
+        }
         let resources = try spec.resources.validated()
         try validateShares(spec.shares)
         let image = spec.image ?? VMPathPolicy.defaultImage(home: home)
         guard FileManager.default.fileExists(atPath: image.path) else {
             throw VMError.unavailable("Put an Ubuntu or Debian arm64 raw cloud image at \(image.path). Download it with: curl -L -o \(image.path) https://cloud-images.ubuntu.com/releases/24.04/release/ubuntu-24.04-server-cloudimg-arm64.img")
         }
-        let dir = try VMPathPolicy.machineDirectory(home: home, id: spec.id)
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         let disk = dir.appendingPathComponent("disk.img")
         if !FileManager.default.fileExists(atPath: disk.path) {
@@ -72,6 +76,7 @@ public final class LinuxVMBackend: HeronVMBackend {
         let resources = try resources.validated()
         return try update(id) { instance in
             guard instance.power == .stopped else { throw VMError.rejected("stop the VM before changing its size") }
+            try instance.requireSameDisk(resources)
             instance.resources = resources
         }
     }
@@ -104,12 +109,7 @@ public final class LinuxVMBackend: HeronVMBackend {
         }
         let request = UUID().uuidString
         let transcript = try await session.roundTrip(VMFrames.guiLine(id: request, action: action), id: request, timeout: 30)
-        let png = transcript.split(separator: "\n").compactMap { line -> String? in
-            guard let data = line.data(using: .utf8),
-                  let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return nil }
-            return object["png_base64"] as? String
-        }.first ?? ""
-        return VMGuiResult(message: "\(action.action) ok", pngBase64: png)
+        return try VMFrames.collectGui(transcript: transcript, action: action.action)
     }
 
     public func promoteGolden(id: String) async throws -> VMInstance {
@@ -132,10 +132,15 @@ public final class LinuxVMBackend: HeronVMBackend {
         let disk = dir.appendingPathComponent("disk.img")
         _ = try EphemeralClone.copyOnWrite(from: golden, to: disk)
         var instance = VMInstance(id: "eph-\(taskId)", kind: .linux, power: .stopped, resources: resources, image: golden.path, message: "ephemeral clone", ephemeral: true, taskId: taskId)
+        instance.readDiskSize(disk)
         try save(instance, in: dir)
         slots[instance.id] = Slot(instance: instance)
-        instance = try await bootExisting(instance.id)
-        return instance
+        do {
+            return try await bootExisting(instance.id)
+        } catch {
+            try? await teardownEphemeral(taskId: taskId)
+            throw error
+        }
     }
 
     public func teardownEphemeral(taskId: String) async throws {
@@ -143,8 +148,10 @@ public final class LinuxVMBackend: HeronVMBackend {
         let resolved = dir.resolvingSymlinksInPath().standardizedFileURL.path
         let plain = dir.standardizedFileURL.path
         guard resolved == plain else { throw VMError.rejected("refusing to delete a symlinked ephemeral path") }
+        try VMPathPolicy.requireOwnClone(dir, kind: kind, taskId: taskId)
         let id = "eph-\(taskId)"
-        if slots[id]?.machine != nil { _ = try? await power(id, to: .stopped) }
+        // A machine that did not stop still uses its files.
+        if let machine = slots[id]?.machine, machine.state != .stopped, machine.state != .error { _ = try await power(id, to: .stopped) }
         slots[id] = nil
         if FileManager.default.fileExists(atPath: plain) {
             try FileManager.default.removeItem(at: dir)
@@ -321,6 +328,7 @@ public final class LinuxVMBackend: HeronVMBackend {
                     found.power = .stopped
                     found.message = "stopped"
                 }
+                found.readDiskSize(dir.appendingPathComponent("disk.img"))
                 slots[found.id] = Slot(instance: found)
             }
         }

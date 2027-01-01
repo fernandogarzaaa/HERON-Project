@@ -1,7 +1,6 @@
 import SwiftUI
 import AppKit
 import HeronCore
-import HeronPlaces
 import HeronUI
 
 /// The app's runtime: the bundled core, and the client that follows it across restarts.
@@ -79,26 +78,26 @@ struct HeronApp: App {
     init() {
         let runtime = Runtime()
         let poster = UserNotificationPoster()
-        let model = AppModel(client: runtime.client, preferences: DisplayPreferences(defaults: HeronHome.defaults()), notifier: poster, watchProbe: SystemWatchProbe(),
+        let model = AppModel(client: runtime.client, preferences: DisplayPreferences(defaults: HeronHome.defaults()), notifier: poster,
                              showProbe: SystemShowProbe(), quickSource: SystemQuickSource(), callDesk: SystemCallDesk(), urlOpener: URLOpener { NSWorkspace.shared.open($0) }, keepWorkingSystem: MacKeepWorking())
         poster?.onOffer = { id, answer in Task { await model.answerNotification(suggestion: id, answer) } }
+        model.confirmResumeSharing = {
+            let alert = NSAlert()
+            alert.messageText = "Resume background work and share activity with your AI model?"
+            alert.informativeText = "Memory suggestions are on. Your model can receive file and folder names, your Git branch and earlier Awareness memories, including suggestions awaiting review. This can use paid tokens. Turn off memory suggestions in Connections to resume without sharing this activity."
+            alert.addButton(withTitle: "Resume and share")
+            alert.answersKeys(with: alert.addButton(withTitle: "Cancel"))
+            return alert.runModal() == .alertFirstButtonReturn
+        }
         runtime.start(model: model)
         TalkHotKeyInstaller.install { Task { await model.voice.toggle() } }
-        LivingWorldBridge.startFocusHandler = { model.runOfficeProp(.focusTimer) }
-        LivingWorldBridge.briefingHandler = {
-            await model.speakMorningBriefing()
-            return model.briefingNote ?? MorningBriefing.compose().spoken
-        }
-        LivingWorldBridge.inboxHandler = {
-            model.selection = .inbox
-            let waiting = model.waitingCount
-            return waiting == 0 ? "Nothing needs your answer." : waiting == 1 ? "One thing needs your answer." : "\(waiting) things need your answer."
-        }
+        LivingWorldBridge.model = model
         callPanel = IncomingCallPanel(model: model)
         _model = State(initialValue: model)
         updates = AppUpdates.startIfConfigured()
         showPill = ShowPillPanel(store: model.show)
         quickPanel = QuickPanel(model: model)
+        ShortcutBridge.panel = quickPanel
     }
 
     /// Without the menu bar item, closing the window quits the app. So it stays while Heron keeps working, whatever the
@@ -125,7 +124,8 @@ struct HeronApp: App {
         MenuBarExtra(isInserted: menuBarShown) {
             MenuBarContent(model: model)
         } label: {
-            Image(nsImage: MenuBarIcon.image(waiting: model.waitingCount > 0, link: model.link.status, watching: model.watch.isWatching, showing: model.show.isShowing))
+            Image(nsImage: MenuBarIcon.image(waiting: model.waitingCount > 0, link: model.link.status,
+                                             showing: model.show.isShowing, agentName: model.agentName))
         }
         .menuBarExtraStyle(.window)
     }

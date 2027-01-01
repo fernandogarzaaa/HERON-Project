@@ -18,6 +18,10 @@ public final class URLOpener: @unchecked Sendable {
         lock.withLock { urls.append(url) }
         return handler?(url) ?? true
     }
+
+    func openWithoutRecording(_ url: URL) -> Bool {
+        handler?(url) ?? false
+    }
 }
 
 private struct URLOpenerKey: EnvironmentKey { static let defaultValue = URLOpener() }

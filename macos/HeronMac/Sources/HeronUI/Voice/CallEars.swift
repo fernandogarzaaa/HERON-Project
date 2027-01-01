@@ -1,6 +1,7 @@
 import AVFoundation
 import Foundation
 import Speech
+import HeronPractice
 #if canImport(HeronCore)
 import HeronCore
 #endif
@@ -17,6 +18,8 @@ final class CallEars: @unchecked Sendable {
     private static let retrySeconds = 0.3
 
     private let recognizer: SFSpeechRecognizer
+    private let practice: PracticeListening?
+    private var marks: [SpeechMark] = []
     private let onWords: @Sendable (String) -> Void
     private let onUtterance: @Sendable (HeardPhrase) -> Void
     private let onProblem: @Sendable (String) -> Void
@@ -43,9 +46,10 @@ final class CallEars: @unchecked Sendable {
     private var quickFailures = 0
     private var isOpen = false
 
-    init(recognizer: SFSpeechRecognizer, onWords: @escaping @Sendable (String) -> Void,
+    init(recognizer: SFSpeechRecognizer, practice: PracticeListening? = nil, onWords: @escaping @Sendable (String) -> Void,
          onUtterance: @escaping @Sendable (HeardPhrase) -> Void, onProblem: @escaping @Sendable (String) -> Void) {
         self.recognizer = recognizer
+        self.practice = practice
         self.onWords = onWords
         self.onUtterance = onUtterance
         self.onProblem = onProblem
@@ -108,6 +112,7 @@ final class CallEars: @unchecked Sendable {
         turn += 1
         let current = turn
         phrase.reset()
+        marks = []
         firstWordAt = nil
         begunAtMs = HostClock.nowMs()
         let next = SFSpeechAudioBufferRecognitionRequest()
@@ -115,16 +120,29 @@ final class CallEars: @unchecked Sendable {
         next.shouldReportPartialResults = true
         next.addsPunctuation = true
         next.taskHint = .dictation
+        if let practice { next.contextualStrings = practice.terms }
+        let clock = AudioStart()
+        let report = practice?.reportPace == true
         lock.withLock {
             request = next
-            audioStart = AudioStart()
+            audioStart = clock
         }
         task = recognizer.recognitionTask(with: next) { [weak self] result, error in
             let words = result?.bestTranscription.formattedString
             let first = result?.bestTranscription.segments.first.flatMap { $0.duration > 0 ? $0.timestamp : nil }
+            let marks: [SpeechMark]
+            if report, let segments = result?.bestTranscription.segments, segments.count <= 6_000 {
+                marks = segments.compactMap { segment in
+                    guard segment.duration.isFinite, segment.duration > 0, segment.duration < 600,
+                          let start = clock.hostMs(after: segment.timestamp) else { return nil }
+                    return SpeechMark(words: segment.substring, start: start, duration: Int64((segment.duration * 1_000).rounded()))
+                }
+            } else {
+                marks = []
+            }
             let isFinal = result?.isFinal ?? false
             let failed = error != nil
-            self?.queue.async { self?.heard(words, firstWordAt: first, isFinal: isFinal, failed: failed, turn: current) }
+            self?.queue.async { self?.heard(words, firstWordAt: first, marks: marks, isFinal: isFinal, failed: failed, turn: current) }
         }
     }
 
@@ -139,11 +157,12 @@ final class CallEars: @unchecked Sendable {
         task = nil
     }
 
-    private func heard(_ words: String?, firstWordAt first: TimeInterval?, isFinal: Bool, failed: Bool, turn heardIn: Int) {
+    private func heard(_ words: String?, firstWordAt first: TimeInterval?, marks: [SpeechMark], isFinal: Bool, failed: Bool, turn heardIn: Int) {
         guard isOpen, heardIn == turn else { return }
         if let words, !words.isEmpty {
             quickFailures = 0
             if let first { firstWordAt = first }
+            self.marks = marks
             if words != phrase.words {
                 phrase.heard(words, atMs: HostClock.nowMs())
                 onWords(words)
@@ -172,7 +191,7 @@ final class CallEars: @unchecked Sendable {
 
     private func finishPhrase() {
         let start = lock.withLock { audioStart }
-        let done = HeardPhrase(words: phrase.words, startMs: start.hostMs(after: firstWordAt))
+        let done = HeardPhrase(words: phrase.words, startMs: start.hostMs(after: firstWordAt), marks: marks)
         letGo()
         listen()
         onUtterance(done)
@@ -184,7 +203,10 @@ public struct HeardPhrase: Sendable, Equatable {
     public var words: String
     public var startMs: Int64?
 
-    public init(words: String, startMs: Int64? = nil) {
+    public let marks: [SpeechMark]
+
+    public init(words: String, startMs: Int64? = nil, marks: [SpeechMark] = []) {
+        self.marks = marks
         self.words = words
         self.startMs = startMs
     }
@@ -205,7 +227,7 @@ final class AudioStart: @unchecked Sendable {
     }
 
     func hostMs(after offset: TimeInterval?) -> Int64? {
-        guard let offset else { return nil }
+        guard let offset, offset.isFinite, offset >= 0, offset <= 86_400 else { return nil }
         return lock.withLock { startMs.map { $0 + Int64(offset * 1_000) } }
     }
 }
