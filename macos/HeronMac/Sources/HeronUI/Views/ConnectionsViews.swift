@@ -974,7 +974,7 @@ struct SignInAppSheet: View {
 
     var body: some View {
         SheetFrame(title: SourceCopy.setUpSignIn(provider)) {
-            Text(SourceCopy.signInAppSteps(provider)).foregroundStyle(theme.ink2).fixedSize(horizontal: false, vertical: true)
+            Text(SourceCopy.signInAppSteps(provider)).foregroundStyle(theme.ink2).fixedSize(horizontal: false, vertical: true).textSelection(.enabled)
             Button(provider == .google ? "Open Google Cloud" : "Open Microsoft Entra") {
                 if let url = URL(string: SourceCopy.signInAppURL(provider)) { _ = opener.open(url) }
             }.buttonStyle(HButtonStyle(.link))
