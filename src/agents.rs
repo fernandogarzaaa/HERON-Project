@@ -1215,6 +1215,33 @@ pub fn handed_out_key(session_id: &str) -> String {
     format!("handed_out:{session_id}")
 }
 
+/// Who works in a conversation on what it was handed, the one at work now last. In memory only.
+static AT_WORK: std::sync::Mutex<Vec<(String, String)>> = std::sync::Mutex::new(vec![]);
+
+/// Shows `agent` at work in `session_id` until it is dropped.
+pub struct AtWork(String, String);
+
+impl AtWork {
+    pub fn start(session_id: &str, agent: &str) -> Self {
+        AT_WORK.lock().unwrap_or_else(|e| e.into_inner()).push((session_id.into(), agent.into()));
+        AtWork(session_id.into(), agent.into())
+    }
+}
+
+impl Drop for AtWork {
+    fn drop(&mut self) {
+        let mut all = AT_WORK.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(i) = all.iter().rposition(|(s, a)| *s == self.0 && *a == self.1) {
+            all.remove(i);
+        }
+    }
+}
+
+/// The agent doing handed work in this conversation now.
+pub fn at_work(session_id: &str) -> Option<String> {
+    AT_WORK.lock().unwrap_or_else(|e| e.into_inner()).iter().rev().find(|(s, _)| s == session_id).map(|(_, a)| a.clone())
+}
+
 /// Tools whose work runs later, outside the conversation that asked for it.
 pub const LATER_WORK: [&str; 2] = ["schedule_add", "save_automation"];
 

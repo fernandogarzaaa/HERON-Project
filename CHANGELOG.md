@@ -15,7 +15,7 @@
 - With **Launch Heron at login** on, the Mac app no longer says that another Heron runs your schedules after you quit and open it again. The login item finishes the job it is in, steps back while Heron is open, and takes over when you quit. So split-up jobs, looking after pull requests and refreshing your file search go on while it is open.
 - Fewer questions while Heron works in a project. Commands that only look at files, also several joined in one line, run without a question in the folders Heron may work in. In another folder Heron asks once, says that it only reads, and "Always allow" opens that project for reading.
 - On a Mac, "Always allow" for a command in a project now covers ordinary commands in that whole project folder, not only the same programs. Heron still asks before a command that deletes, installs, publishes, pushes with git or names a password file. See [Always allow](docs/features/always-allow.md).
-- Command all your agents from one chat. Every agent now knows who else is on the team. In a chat with your main agent, say "ask everyone to…", or start with `@Name`, and it hands out the work and gives you each answer there. Each agent works on its own model and within its own limits, and a permission card names the one who asks.
+- Command all your agents from one chat. Every agent now knows who else is on the team. In a chat with your main agent, say "ask everyone to…", or start with `@Name`, and it hands out the work and gives you each answer there. Each agent works on its own model and within its own limits, and a permission card names the one who asks. Pictures, recordings and documents you send along reach the agent too, and the office shows who is working.
 
 ## 0.4.2 — 2027-01-01
 

@@ -730,7 +730,7 @@ fn delegate_schema(named: bool) -> Value {
         "parameters": {"type": "object", "properties": {"task": {"type": "string"}}, "required": ["task"], "additionalProperties": false}
     }});
     if named {
-        schema["function"]["parameters"]["properties"]["agent"] = json!({"type": "string", "description": "The name of one of the user's agents, to have that agent do the task as itself, on its own model and within its own limits. Leave out for a nameless sub-agent."});
+        schema["function"]["parameters"]["properties"]["agent"] = json!({"type": "string", "description": "The name of one of the user's agents, to have that agent do the task as itself, on its own model and within its own limits. It also gets the pictures, recordings and documents shared with the current message. Leave out for a nameless sub-agent."});
     }
     schema
 }
@@ -1193,11 +1193,9 @@ impl Agent {
     /// pictures the conversation was shown a moment ago. Sharing anything taints the conversation.
     fn with_shared(&self, session: &mut Session, input: &str, sink: &EventSink) -> Message {
         let shared = std::mem::take(&mut session.shared);
-        if self.depth > 0 {
-            return Message::user(input);
-        }
         let now = crate::util::now_ts();
-        let mut earlier = crate::senses::recent(&self.cfg, &session.id, now);
+        // Work handed on comes with all it may see.
+        let mut earlier = if self.depth > 0 { vec![] } else { crate::senses::recent(&self.cfg, &session.id, now) };
         earlier.retain(|s| !shared.contains(s));
         if shared.is_empty() && earlier.is_empty() {
             return Message::user(input);
@@ -1205,7 +1203,9 @@ impl Agent {
         if !session.tainted.swap(true, std::sync::atomic::Ordering::SeqCst) && session.persist {
             let _ = self.store.kv_set(&format!("tainted:{}", session.id), "1");
         }
-        crate::senses::keep(&self.cfg, &session.id, &shared, now);
+        if self.depth == 0 {
+            crate::senses::keep(&self.cfg, &session.id, &shared, now);
+        }
         crate::llm::standby::shared(&shared, &earlier);
         let given = crate::senses::give(&self.cfg, &shared);
         if let Some(notice) = given.notice {
@@ -2521,6 +2521,11 @@ impl Agent {
         limits.agent.max_steps = (limits.agent.max_steps / 2).max(6);
         child.cfg = Arc::new(limits);
         let mut session = Session::ephemeral(&ctx.session_id, ctx.tainted.clone(), ctx.seen_urls.clone());
+        // The owner's pictures, recordings and documents go along to an agent they know by name.
+        let at_work = named.as_ref().map(|agent| {
+            session.shared = crate::llm::standby::handed_on();
+            crate::agents::AtWork::start(&ctx.session_id, &agent.id)
+        });
         // Surface the sub-agent's tool activity, but not its text stream.
         let (parent_sink, label) = (sink.clone(), who.clone());
         let child_sink: EventSink = Arc::new(move |e| match e {
@@ -2536,6 +2541,7 @@ impl Agent {
             Some(agent) => Box::pin(crate::spending::as_bot(agent.id.clone(), work)).await,
             None => work.await,
         };
+        drop(at_work);
         let (ok, text) = match result {
             Ok(t) => {
                 let tainted = session.tainted.load(std::sync::atomic::Ordering::SeqCst);

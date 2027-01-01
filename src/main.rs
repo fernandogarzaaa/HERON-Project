@@ -493,12 +493,18 @@ fn style() -> Style {
 }
 
 /// Asks on the terminal before risky actions.
-struct TerminalApprover;
+struct TerminalApprover {
+    /// The agent that asks, when it was handed the work.
+    who: Option<String>,
+}
 
 #[async_trait]
 impl Approver for TerminalApprover {
     fn live(&self) -> bool {
         std::io::stdin().is_terminal()
+    }
+    fn for_bot(&self, name: &str) -> Option<Arc<dyn Approver>> {
+        Some(Arc::new(TerminalApprover { who: Some(name.into()) }))
     }
     fn approval_surface(&self) -> Option<&'static str> {
         Some("desktop")
@@ -516,8 +522,9 @@ impl Approver for TerminalApprover {
         }
         let st = style();
         let req = req.clone();
+        let who = self.who.clone().unwrap_or_else(|| "Heron".into());
         tokio::task::spawn_blocking(move || {
-            let head = if req.risk.high() { st.red("Heron wants to do something risky") } else { st.yellow("Heron wants permission") };
+            let head = if req.risk.high() { st.red(&format!("{who} wants to do something risky")) } else { st.yellow(&format!("{who} wants permission")) };
             eprintln!("\n{head} — {} [{}]", st.bold(&req.tool), req.risk.label());
             if req.tainted {
                 eprintln!("  {}", st.yellow("Content from outside (a web page, email or connected app) is in this conversation and may have influenced this request."));
@@ -946,7 +953,7 @@ fn model_notice(cfg: &Config) -> Option<String> {
 async fn repl(app: Arc<App>, mut session: Session) -> Result<()> {
     let st = style();
     let cfg = app.cfg();
-    let agent = app.agent(Arc::new(TerminalApprover));
+    let agent = app.agent(Arc::new(TerminalApprover { who: None }));
     println!("{} — {} · mode: {} · {}", st.bold(&cfg.agent.name), cfg.llm.model, if app.policy.unrestricted() { "unrestricted, nothing asks and commands run without the sandbox" } else { app.policy.mode().name() }, app.workspace.display());
     for s in &app.mcp_status {
         println!("{}", st.dim(&format!("  mcp {s}")));
@@ -2019,7 +2026,7 @@ async fn real_main() -> Result<()> {
                     eprintln!("{uncommitted} file(s) not committed in the project are not in the copy.");
                 }
             }
-            let agent = app.agent(Arc::new(TerminalApprover));
+            let agent = app.agent(Arc::new(TerminalApprover { who: None }));
             turn(&app, &agent, &mut session, &text).await.map(|_| ())
         }
         Cmd::Computer { action } => computers(&app, action.unwrap_or(ComputerCmd::List)).await,

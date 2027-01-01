@@ -431,12 +431,17 @@ struct TelegramApprover {
     bot: Bot,
     chat: i64,
     shared: Arc<Shared>,
+    /// The agent that asks, when it was handed the work.
+    who: Option<String>,
 }
 
 #[async_trait]
 impl Approver for TelegramApprover {
     fn live(&self) -> bool {
         true
+    }
+    fn for_bot(&self, name: &str) -> Option<Arc<dyn Approver>> {
+        Some(Arc::new(TelegramApprover { bot: self.bot.clone(), chat: self.chat, shared: self.shared.clone(), who: Some(name.into()) }))
     }
     async fn approve(&self, req: &ApprovalRequest) -> Approval {
         // Approval questions are deliberately NOT placed in the durable
@@ -465,8 +470,8 @@ impl Approver for TelegramApprover {
             tx,
         });
         let prompt = format!(
-            "Heron wants permission ({}):\n\n{}\n\nAllow once or Deny. Or Reply yes {challenge} or no {challenge}.",
-            req.tool, req.detail
+            "{} wants permission ({}):\n\n{}\n\nAllow once or Deny. Or Reply yes {challenge} or no {challenge}.",
+            self.who.as_deref().unwrap_or("Heron"), req.tool, req.detail
         );
         let markup = json!({"inline_keyboard": [[
             {"text": "Allow once", "callback_data": allow_data},
@@ -510,7 +515,8 @@ impl TelegramApprover {
         };
         let (tx, rx) = oneshot::channel();
         self.bot.app.phone_waits.lock().unwrap_or_else(|e| e.into_inner()).insert(id, tx);
-        let delivered = self.bot.call("sendMessage", json!({"chat_id": self.chat, "text": "Waiting for approval at the Mac."})).await.is_ok();
+        let text = self.who.as_ref().map_or_else(|| "Waiting for approval at the Mac.".to_string(), |who| format!("{who} is waiting for approval at the Mac."));
+        let delivered = self.bot.call("sendMessage", json!({"chat_id": self.chat, "text": text})).await.is_ok();
         self.bot.app.events.publish(&req.session_id, "telegram", json!({"type": "approval_parked", "id": uuid::Uuid::new_v4().to_string(), "parked_id": id, "tool": req.tool, "summary": req.summary, "risk": req.risk.label(), "detail": req.detail, "tainted": req.tainted}));
         if !delivered {
             take_phone_turn(&self.bot.app, id);
@@ -1161,7 +1167,7 @@ fn start_reply(app: &Arc<App>, bot: &Bot, shared: &Arc<Shared>, chat: i64, mut s
         let _stopped = stopped;
         app.reload_rules();
         let input = turn_input(&app.store, &session, &text, forwarded);
-        let mut agent = app.agent(Arc::new(TelegramApprover { bot: bot.clone(), chat, shared: shared.clone() }));
+        let mut agent = app.agent(Arc::new(TelegramApprover { bot: bot.clone(), chat, shared: shared.clone(), who: None }));
         // A phone turn cannot be more permissive than the channel ceiling. The desktop may be yolo.
         agent.policy = app.channel_policy("telegram");
         let sink = app.sink_for(&sid, &run_id);
@@ -1849,7 +1855,7 @@ mod tests {
             dispatch_lock: Arc::new(tokio::sync::Mutex::new(())),
         };
         let shared = Arc::<Shared>::default();
-        let approver = TelegramApprover { bot, chat: 42, shared: shared.clone() };
+        let approver = TelegramApprover { bot, chat: 42, shared: shared.clone(), who: None }.for_bot("Mango").unwrap();
         let req = ApprovalRequest {
             tool: "read_file".into(),
             summary: "id_ed25519".into(),
@@ -1866,7 +1872,7 @@ mod tests {
         let mut buf = vec![0u8; 16384];
         let n = sock.read(&mut buf).await.unwrap();
         let body = String::from_utf8_lossy(&buf[..n]).to_string();
-        assert!(body.to_lowercase().contains("waiting for approval at the mac"), "{body}");
+        assert!(body.contains("Mango is waiting for approval at the Mac."), "{body}");
         assert!(!body.contains("Allow once"), "{body}");
         let reply = b"{\"ok\":true,\"result\":{}}";
         let header = format!("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", reply.len());
@@ -1905,7 +1911,7 @@ mod tests {
             spool: ChannelStore::open(&app.cfg().home.join("channels.db")).unwrap(),
             dispatch_lock: Arc::new(tokio::sync::Mutex::new(())),
         };
-        let approver = TelegramApprover { bot, chat: 42, shared: Arc::<Shared>::default() };
+        let approver = TelegramApprover { bot, chat: 42, shared: Arc::<Shared>::default(), who: None };
         let req = ApprovalRequest {
             tool: "shell".into(),
             summary: "echo".into(),
@@ -1968,7 +1974,7 @@ mod tests {
             dispatch_lock: Arc::new(tokio::sync::Mutex::new(())),
         };
         let shared = Arc::<Shared>::default();
-        let approver = TelegramApprover { bot, chat: 42, shared };
+        let approver = TelegramApprover { bot, chat: 42, shared, who: None };
         let req = ApprovalRequest {
             tool: "shell".into(),
             summary: "echo".into(),
@@ -2650,7 +2656,7 @@ mod tests {
         unpair(&app).unwrap();
         assert!(!bot.is_current_owner(42));
         let shared = Arc::<Shared>::default();
-        let approver = TelegramApprover { bot, chat: 42, shared: shared.clone() };
+        let approver = TelegramApprover { bot, chat: 42, shared: shared.clone(), who: None };
         let approval = approver.approve(&ApprovalRequest {
             tool: "write_file".into(),
             summary: "change a file".into(),

@@ -1689,8 +1689,15 @@ use super::voice::MAX_SPEAK_CHARS;
             live = h.json("GET", "/approvals/live", Value::Null).await;
         }
         assert_eq!((live[0]["session_id"].as_str(), live[0]["bot"].as_str()), (Some(chat.as_str()), Some("Mango")));
+        let office = || async {
+            let agents = h.json("GET", "/office", Value::Null).await["agents"].clone();
+            let state = |id: &str| agents.as_array().unwrap().iter().find(|a| a["id"] == id).unwrap()["state"].as_str().unwrap().to_string();
+            (state("heron"), state("mango"))
+        };
+        assert_eq!(office().await, ("listening".into(), "waiting".into()), "the one who does it is seen doing it");
         h.json("POST", "/approve", json!({"id": live[0]["id"], "decision": "once"})).await;
         answer.all().await;
+        assert!(crate::agents::at_work(&chat).is_none() && office().await.1 == "idle");
         let texts = chat_texts(&h, &chat);
         assert!(texts.iter().any(|t| t == "@Mango write a.txt") && texts.last().unwrap() == "Mango wrote a.txt.", "{texts:?}");
         assert!(texts.iter().any(|t| t == "I wrote it."), "the main agent got Mango's answer: {texts:?}");
@@ -2460,6 +2467,28 @@ use super::voice::MAX_SPEAK_CHARS;
         let shown = h.json("GET", &format!("/sessions/{sid}"), Value::Null).await.to_string();
         assert!(shown.contains("[Shared: desk.png]") && shown.contains("[Shared: plan.md]") && !shown.contains("untrusted_content"), "{shown}");
         assert!(!format!("{:?}", h.app.store.load_messages(&sid).unwrap()).contains("137, 80, 78"), "no bytes on disk");
+    }
+
+    #[tokio::test]
+    async fn an_agent_gets_the_picture_shared_with_the_order_it_was_handed() {
+        let to = |name: &str| ScriptedLlm::tool_call("delegate", json!({"agent": name, "task": "say what you see"}));
+        let llm = Arc::new(ScriptedLlm::new(vec![
+            to("Mango"), to("Lux"), Message::assistant("A lamp."), Message::assistant("Lux sees a lamp."), Message::assistant("Mango says: a lamp."),
+            to("Mango"), Message::assistant("Still a lamp."), Message::assistant("Still."),
+        ]));
+        let h = harness(llm.clone(), true, seeing).await;
+        for name in ["Mango", "Lux"] {
+            h.json("POST", "/agents", json!({"name": name, "mode_ceiling": "ask"})).await;
+        }
+        let events = h.chat(json!({"message": "@Mango and @Lux what is this?", "attachments": [shared_png("desk.png"), {"name": "plan.md", "text": "Buy a lamp."}]})).await.all().await;
+        let sid = find(&events, "session")["id"].as_str().unwrap().to_string();
+        h.chat(json!({"session_id": sid, "message": "@Mango look again"})).await.all().await;
+        let asked = llm.requests.lock().unwrap();
+        let task = |n: usize| asked[n].messages.iter().rfind(|m| m.role == "user").unwrap();
+        for n in [1, 2, 6] {
+            assert!(task(n).text().starts_with("say what you see") && task(n).images.len() == 1 && task(n).images[0].data == PNG, "{n}: {}", task(n).text());
+        }
+        assert!(task(1).text().contains("Buy a lamp.") && task(2).text().contains("Buy a lamp."), "documents go along, also one step further");
     }
 
     /// Somebody else wrote the address, so it marks the conversation like any other outside content.
