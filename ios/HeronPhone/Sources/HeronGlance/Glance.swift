@@ -94,8 +94,18 @@ public struct Glance: Codable, Equatable, Sendable {
     }
 
     public var pictures: Set<String> {
-        Set(agents.flatMap { [$0.face, $0.figure] }.compactMap { $0 } + (heron.map { [$0.waving, $0.fishing, $0.sleeping] } ?? []))
+        var all = Set(agents.flatMap { [$0.face, $0.figure] }.compactMap { $0 } + (heron.map { [$0.waving, $0.fishing, $0.sleeping] } ?? []))
+        for figure in scenicFigures { for sky in LakeSky.allCases { all.insert(Self.scenic(figure, sky)) } }
+        return all
     }
+
+    /// Who is also drawn standing by the lake: Heron, and whoever `figure(at:)` shows while someone waits.
+    public var scenicFigures: [String] {
+        [agents.first { $0.state == .waiting }?.figure, heron?.waving, heron?.fishing, heron?.sleeping].compactMap { $0 }
+    }
+
+    /// The name of that picture at one hour. It follows from the figure's own, so nothing more is written down or sent.
+    public static func scenic(_ figure: String, _ sky: LakeSky) -> String { GlanceStore.name(for: "lake1|\(figure)|\(sky.rawValue)") }
 
     public var needsWords: String { waiting == 1 ? "1 needs you" : "\(waiting) need you" }
     public var workingWords: String { "\(working) working" }

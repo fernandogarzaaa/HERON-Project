@@ -141,9 +141,17 @@ struct YearView: View {
 
     private func loadFaces() async {
         guard let year = store.year else { return }
+        // Lit by the night lake they stand in on the picture, where that can be drawn.
+        let onLake = RecapLake.behindYear != nil
         for id in YearPoster.cast(year) {
-            let look = id == NamedAgent.defaultID ? model.looks.shown.heron : model.looks.shown.look(id: id)
-            if let look, let face = await AvatarPicture.load(look: look, mood: .done, framing: .full, pixels: 512) { faces[id] = face }
+            guard let look = id == NamedAgent.defaultID ? model.looks.shown.heron : model.looks.shown.look(id: id) else { continue }
+            let face: CGImage?
+            if onLake {
+                face = await PlacePicture.figure(look: look, mood: .done, in: RecapLake.night, pixels: 512)
+            } else {
+                face = await AvatarPicture.load(look: look, mood: .done, framing: .full, pixels: 512)
+            }
+            if let face { faces[id] = face }
         }
     }
 
@@ -208,14 +216,7 @@ struct YearPoster: View {
 
     var body: some View {
         ZStack(alignment: .top) {
-            Canvas { ctx, size in
-                TodayLakePainter(palette: LakeSky.night.palette, hour: 23, now: Date(timeIntervalSinceReferenceDate: 0), still: true, rings: [],
-                            lookedAt: nil, caughtAt: nil, legRing: .white, showsHeron: false, showsReeds: false).draw(ctx, size)
-                for star in Self.stars {
-                    ctx.fill(Path(ellipseIn: CGRect(x: star.x - star.r, y: star.y - star.r, width: star.r * 2, height: star.r * 2)),
-                             with: .color(.white.opacity(star.r > 1 ? 0.9 : 0.6)))
-                }
-            }
+            backdrop
             VStack(alignment: .leading, spacing: 0) {
                 Text(verbatim: "My \(year.year) with Heron Companion").font(.system(size: 22, weight: .semibold, design: .serif))
                 Text(year.jobs.formatted()).font(.system(size: 112, weight: .semibold, design: .serif)).minimumScaleFactor(0.5).lineLimit(1)
@@ -236,6 +237,26 @@ struct YearPoster: View {
         .environment(\.colorScheme, .dark)
         .accessibilityElement(children: .ignore)
         .accessibilityLabel("Picture: \(year.jobs) jobs finished in \(String(year.year))")
+    }
+
+    /// A still of the 3D lake by night, or the flat one where that can't be drawn. It is part of the view, so the
+    /// shared picture has it too.
+    @ViewBuilder private var backdrop: some View {
+        if let lake = RecapLake.behindYear {
+            Image(decorative: lake, scale: 2).resizable().interpolation(.high)
+                .frame(width: Self.size.width, height: Self.size.height)
+                // The words are white: the sky behind them stays dark, moon or not.
+                .overlay { LinearGradient(colors: [.black.opacity(0.38), .black.opacity(0)], startPoint: .top, endPoint: UnitPoint(x: 0.5, y: 0.75)) }
+        } else {
+            Canvas { ctx, size in
+                TodayLakePainter(palette: LakeSky.night.palette, hour: 23, now: Date(timeIntervalSinceReferenceDate: 0), still: true, rings: [],
+                            lookedAt: nil, caughtAt: nil, legRing: .white, showsHeron: false, showsReeds: false).draw(ctx, size)
+                for star in Self.stars {
+                    ctx.fill(Path(ellipseIn: CGRect(x: star.x - star.r, y: star.y - star.r, width: star.r * 2, height: star.r * 2)),
+                             with: .color(.white.opacity(star.r > 1 ? 0.9 : 0.6)))
+                }
+            }
+        }
     }
 
     @ViewBuilder private var facts: some View {

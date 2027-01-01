@@ -2,6 +2,8 @@ import SwiftUI
 import AppKit
 import HeronAvatar
 import HeronCore
+import HeronLake
+import HeronPlaces
 
 /// Tells the core when the owner is really using Heron, and shows the year's sheet.
 struct RecapPresence: ViewModifier {
@@ -289,13 +291,18 @@ private struct RecapStage: View {
     var body: some View {
         GeometryReader { geo in
             let height = min(geo.size.height * 0.5, 340)
+            let lake = RecapLake.behindRecap(place)
             ZStack(alignment: .bottom) {
-                backdrop
+                if let lake {
+                    Color.clear.overlay { Image(decorative: lake, scale: 2).resizable().scaledToFill() }.clipped()
+                } else {
+                    painted
+                }
                 HStack(alignment: .bottom, spacing: 0) {
-                    figure(model.looks.shown.heron, heronsMood)
+                    figure(model.looks.shown.heron, heronsMood, lit: lake != nil)
                         .offset(x: landed || still ? 0 : geo.size.width * 0.7, y: landed || still ? 0 : -geo.size.height * 0.7)
                     if let item, !answering, !isHerons {
-                        figure(model.looks.shown.look(id: item.agent.id) ?? AgentLook(), item.ok ? .done : .error)
+                        figure(model.looks.shown.look(id: item.agent.id) ?? AgentLook(), item.ok ? .done : .error, lit: lake != nil)
                             .id(item.id)
                             .transition(reduceMotion ? .opacity : .move(edge: .trailing).combined(with: .opacity))
                     }
@@ -326,22 +333,51 @@ private struct RecapStage: View {
         return .idle
     }
 
-    private var backdrop: some View {
-        let hour = snapshotMode ? 13 : Calendar.current.component(.hour, from: .now)
-        return TimelineView(.animation(minimumInterval: 1.0 / 30, paused: still)) { context in
+    private var hour: Int { snapshotMode ? 13 : Calendar.current.component(.hour, from: .now) }
+    private var place: AvatarScenery { RecapLake.place(hour: hour) }
+
+    /// The flat lake, where the 3D one can't be drawn.
+    private var painted: some View {
+        TimelineView(.animation(minimumInterval: 1.0 / 30, paused: still)) { context in
             let painter = TodayLakePainter(palette: LakeSky.at(hour: hour).palette, hour: hour, now: context.date, still: still, rings: [],
                                       lookedAt: nil, caughtAt: nil, legRing: .white, showsHeron: false)
             Canvas { ctx, size in painter.draw(ctx, size) }
         }
     }
 
-    @ViewBuilder private func figure(_ look: AgentLook, _ mood: AvatarMood) -> some View {
+    /// `lit`: by the lake behind, so the two are one picture.
+    @ViewBuilder private func figure(_ look: AgentLook, _ mood: AvatarMood, lit: Bool) -> some View {
         if snapshotMode {
-            if let picture = AvatarPicture.image(look: look, mood: mood, framing: .full, pixels: 512) {
+            if let picture = lit ? PlacePicture.figureNow(look: look, mood: mood, in: place, pixels: 512)
+                : AvatarPicture.image(look: look, mood: mood, framing: .full, pixels: 512) {
                 Image(decorative: picture, scale: 2).resizable().scaledToFit()
             }
+        } else if lit {
+            PlaceLitFigure(look: look, mood: mood, in: place)
         } else {
             AvatarFigure(look: look, mood: mood, framing: .full)
         }
+    }
+}
+
+/// The 3D lake as a still picture behind the recap and on the year's picture. Each is drawn once and kept.
+@MainActor
+enum RecapLake {
+    static func place(hour: Int) -> AvatarScenery {
+        let sky = LakeSky.at(hour: hour)
+        return AvatarScenery(scene: HeronPlace.lake, hour: sky.rawValue, colors: LakeStage3D.colors(sky: sky, day: nil))
+    }
+
+    /// The year's picture is always by night.
+    static var night: AvatarScenery { place(hour: 23) }
+
+    /// Horizon and water lie where the characters' own cameras put them. A view narrower than the picture loses the sides.
+    static func behindRecap(_ place: AvatarScenery) -> CGImage? {
+        PlacePicture.backdrop(of: place, width: 1400, height: 1200, horizon: 0.53, feet: 0.88, tall: 0.42)
+    }
+
+    /// The size the year's picture is shared at.
+    static var behindYear: CGImage? {
+        PlacePicture.backdrop(of: night, width: 1080, height: 1350, horizon: 0.74, feet: 0.95, tall: 0.22)
     }
 }

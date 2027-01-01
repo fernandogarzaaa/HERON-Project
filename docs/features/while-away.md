@@ -2,6 +2,8 @@
 
 ## While you were away
 
+Behind the recap and on the year's picture is the 3D lake, the recap's at the hour it is and the picture's by night, with the characters lit by it; a Mac that can't draw in 3D keeps the flat lake.
+
 When you come back to the Mac app after at least half an hour and something ended meanwhile, Heron opens a recap. Heron flies in over the lake, each agent shows its work in turn, and the list on the right fills in. **Skip** shows everything at once. With Reduce Motion or VoiceOver on, everything is there from the start.
 
 Each entry says:
