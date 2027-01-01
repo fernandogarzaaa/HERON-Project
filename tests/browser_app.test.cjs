@@ -4190,3 +4190,12 @@ test('a reaction that cuts in on a hop does not drop the character or spin it ro
     assert.ok(cut.facing <= normal.facing * 1.1, `facing ${cut.facing}`);
   }
 });
+
+test('a cheer starts on the ground and lands, however long it lasts', () => {
+  const figure = character();
+  for (let length = 6; length <= 240; length += 9) {
+    const cheer = largestStep(figure, length + 120, frame => frame >= 37 && frame < 37 + length ? 'cheer' : 'stand');
+    assert.ok(cheer.height <= .03, `${length} frames: ${cheer.height}`);
+    assert.ok(Math.abs(cheer.end) < .001, `${length} frames: left at ${cheer.end}`);
+  }
+});
