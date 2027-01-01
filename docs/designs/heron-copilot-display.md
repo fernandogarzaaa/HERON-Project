@@ -136,7 +136,7 @@ The driver follows the base doc §1, §2, §4 and §7-§8 with the changes in th
 
 *   **Choosing.** The owner picks a display by its `CGDirectDisplayID` (stored as `heron.copilot.displayID`). The list is `NSScreen.screens` (real screens) plus, when `CGVirtualDisplay` resolves at run time (D2), "A virtual display". No choice means the whole desktop, as in the base doc.
 *   **Containment (P3).** `DisplayPolicy` (HeronCore, pure) answers for a window frame: `inside` when at least 90% of the window's area is on the display, else `outside`. Every `act` on a window that is `outside` answers `window_outside_display`. Observing it is allowed (it's read-only) but is marked so the model knows.
-*   **Moving windows.** Only `computer_open_app` moves a window: it places the opened app's driven window on the display with `AXPosition` (and `AXSize` clamped to the display's visible frame). An observation never moves anything, because it is read-only. A permitted app's window that is already open off the display is reported as outside; the next action on it answers `window_outside_display`, and the run pauses with **Move back** on the pill (D3's button, here labelled for a window that was never on the display), so the owner's click moves it. Only windows of permitted, not hard-denied apps are moved; nothing else on the desktop moves. The code at this commit does the opposite: the only window move is in the driver's shared read path, on the first observation of each app (`DriverBridge.read`, `macos/HeronMac/Sources/HeronCore/ComputerUse/DriverBridge.swift:192`, calling `DedicatedDisplayOverlay.didFirstObserve`, `DedicatedDisplay.swift:68-72`), and `computer_open_app` reaches it only through that read. A follow-up moves the placement into `openApp` and takes it out of `read`.
+*   **Moving windows.** Only `computer_open_app` moves a window: it places the opened app's driven window on the display with `AXPosition` (and `AXSize` clamped to the display's visible frame). An observation never moves anything, because it is read-only. A permitted app's window that is already open off the display is reported as outside; the next action on it answers `window_outside_display`, and the run pauses with **Move back** on the pill (D3's button, here labelled for a window that was never on the display), so the owner's click moves it. Only windows of permitted, not hard-denied apps are moved; nothing else on the desktop moves. The placement is in `DriverBridge.place`, called from `openApp` and from Move back.
 *   **Front.** Moving a window doesn't raise it. Raising (`AXRaise`) is a step card (P4).
 *   **The frame.** A second click-through panel draws a 3-point border around the display, and a small **Stop** button panel (the only part that takes clicks; `ignoresMouseEvents = false` only for that button's own small panel). **Stop** does what the stop shortcut does (base doc §4.5).
 
@@ -205,7 +205,7 @@ The host's AX API can't see inside a guest; a `VZVirtualMachineView` is one opaq
 | S7 | Bringing an app to the front needs a step card | `test_activateNeedsStepCard`, `test_openAppDoesNotActivate` |
 | S8 | The ghost cursor panel can't take clicks or focus | `test_ghostPanelSpecIsClickThrough` |
 | S9 | Actions outside the dedicated display are refused | `test_actionOutsideDisplayRefused` |
-| S10 | Only permitted apps' windows are moved, and an observation never moves a window | `test_onlyPermittedWindowsMove`, `test_observationNeverMovesWindow` (new; today's first-observation move fails it) |
+| S10 | Only permitted apps' windows are moved, and an observation never moves a window | `test_onlyPermittedWindowsMove`, `test_observationNeverMovesWindow` |
 | S11 | At most two VMs | `test_thirdVMRefused` |
 | S12 | VM sharing defaults: read-only folder, no clipboard, no network | `test_newVMDefaultsAreClosed` |
 | S13 | The home folder (or a folder containing it) can't be shared; Library, Heron's own folder and the credential folders can't be shared, nor any folder inside or containing them | `test_sharingHomeOrHeronRefused`, `test_sharingInsideHeronOrCredentialFolderRefused` (new) |
@@ -268,7 +268,7 @@ The owner wants the avatar to feel alive in Phase 2 (idle breathing, a glance to
 | #218 | `review/copilot-display` | Swift: display policy, window moves, border and Stop | #217 (stacked) |
 | #220 | `review/copilot-sandbox-vm` | Swift: VM library, spec, clone/reset, Virtualization config and window, guest `RemoteDesktop` | #218 (stacked; needs `Desktop.moveWindow`) |
 | (later) | | checkout handover code (§8: the `pay` class, the fail-closed rule, the expiry words, masking), S15/S16. Until it merges, P6 does not hold | #214 |
-| (later) | | follow-ups from the 2026-12-18 review: S10's observation rule (move the placement from `DriverBridge.read` into `openApp`), S13's inside/contains share check, S18's guest limits, S19's spoken-turn test | #218, #220, #213 |
+| (later) | | follow-ups from the 2026-12-18 review: S13's inside/contains share check, S18's guest limits, S19's spoken-turn test | #218, #220, #213 |
 
 ## Follow-ups outside these PRs (fenced paths)
 

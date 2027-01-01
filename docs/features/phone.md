@@ -5,6 +5,7 @@ On the phone you can:
 
 - talk to Heron or one of your agents, and go on with a conversation you began on the computer,
 - call Heron or an agent and talk,
+- rehearse in the [Practice room](practice.md) by voice or text, then see your score and feedback,
 - see who is working on what, and open it,
 - give the computer a new job, which goes on after you close the app,
 - bring a few bots together in one chat and watch them work it out,
@@ -13,6 +14,19 @@ On the phone you can:
 - set your quiet hours, and have Heron ask you first about more things.
 - let Heron use your calendar, reminders, contacts and location, each only if you switch it on.
 - see a red notice while unrestricted mode is on at the Mac, including how long it has left when the computer says. Turning it off stays on the Mac.
+
+## Explore before pairing
+
+On the welcome screen, choose **Feature tour**. Pick a goal such as **Connect my
+iPhone** or **Choose what my phone shares**. You can read the steps before pairing or
+granting access. Close the tour to pair, or leave the phone disconnected.
+
+Open **Settings → Feature tour** to come back later. Some controls require a connection
+to a Mac. If the guide says **Check on Mac**, follow the directions on that page.
+
+For fewer interruptions, choose **Limit interruptions**. Open **Quiet hours**
+to check the schedule in your Mac’s time zone. Wait for the current hours to
+load before editing. With view-only access you can still see the schedule.
 
 ## The lake
 
@@ -67,6 +81,13 @@ the weather, the colours and up to three things to put there, or describe a plac
 place is put together from drawn parts, so once made it works without a connection. The place is kept at your
 computer. A model is asked only when you describe something.
 
+The lake and the seven ready-made places are built in 3D around the characters, lit by the same light: what is
+far fades into haze, water mirrors what stands in it, and on a call the background is soft. A place you gave your own
+colours or things, or described yourself, is drawn as a backdrop instead, so that it shows them. In a 3D place the
+characters are lit by the place they stand in, so their edges take its sky and ground at that hour. The homes
+there are built as real things: planks lashed over logs, canvas tents, crates, woven rugs, lily pads and paper
+boats of folded paper.
+
 A place whose floor is not water stands on a dry floor. Heron is no longer kept on a circular pool.
 
 ## Take it somewhere
@@ -74,7 +95,7 @@ A place whose floor is not water stands on a dry floor. Heron is no longer kept 
 The airplane button takes Heron to one of seven Mobile Office rooms, the same styles as the Mac office
 (Lakeside, Cabin, City loft, Garden room, Beach house, Space station, Snow day), or to a dry outdoor floor:
 stone terrace, oak deck, ceramic plaza, lawn, sand court or snow field. The lake stays one choice away.
-The room is drawn with RealityKit from bundled sculpted USDZ models and PBR maps, lit by a sunlit daylight HDRI, with warm bloom and ACES tone mapping. The USDZ files are meter-scaled and 64-byte aligned so RealityKit can draw them, and a native heron stands in if a file cannot load. Heron keeps separate cream, slate, teal, and gold materials, and the camera pulls back so the desk, mug, and paper airplane stay in frame. Heron breathes, blinks, and looks toward taps.
+The room is drawn with RealityKit from bundled sculpted USDZ models and PBR maps, lit by a sunlit daylight HDRI and one warm key / cool fill / golden rim rig, with warm bloom and ACES tone mapping. The HDRI lights the materials; the backdrop stays the hour's sky. The window looks out on one of the 3D places, sunlight lies on the floor below it by day, and the room's feature piece is the same model as in the Mac office. The USDZ files are meter-scaled and 64-byte aligned so RealityKit can draw them, and a native heron stands in if a file cannot load. Heron keeps separate cream, slate, teal, and gold materials, and the camera pulls back so the desk, mug, and paper airplane stay in frame. Heron breathes, blinks, and looks toward taps.
 Stay here keeps the room or floor and closes the panel. Closing Travel keeps the place that was showing.
 When the phone is paired, Travel, the Dress-Up finish, and feeding are kept at the computer as well as on the phone. The Mac office shows the same companion, and a change on either app appears on the other. Offline, in the demo, or with an older computer, the phone keeps its own copy.
 
@@ -89,12 +110,27 @@ The shirt button changes Heron's look with the same lists as Change look, and a 
 matte, satin, wood, ceramic, anodized or frosted glass. The finish applies in Mobile Office and outdoor floors, and it changes how light hits the visit figure.
 Keep saves the look at the computer, as Change look does, keeps the finish with the visit, and closes the panel.
 Each body, hat, glasses, and wear has its own 3D shape on the visit stage.
+If a change is only on this phone, you see that before leaving the panel.
+Retry an outfit or use the computer's saved choice. A treat is never sent twice
+automatically. Check the count on the computer before giving another.
 
 ## Someone new on the team
 
-Choose Add someone, then say who you need or start from a ready-made helper. You can change everything about them
-before you add them. A bot added from the phone always asks before it changes anything, has no rules of its own, and
-can't be given more freedom from the phone. Only the Mac can do that, and only the Mac can remove a bot.
+Choose Add someone. Describe the helper or start from one of the same 13 templates
+as on the Mac. Your computer applies the template's limits. The phone can ask for
+a more restrictive helper and cannot grant extra permissions. Remove a bot on the Mac.
+If a detail cannot be drawn, the draft tells you which part to change.
+Describing the character cannot give it extra permissions. If the bot was saved
+but its model could not be set, retry just the model change.
+
+## AI sessions
+
+Choose a source to see recent work on the paired computer. Discovery needs your
+consent. Importing or continuing can send text to a different AI provider. Choose
+**Ask before work moves to another account** to review a handoff at a usage limit.
+Cline and Muse can list a conversation through both a folder and an index. When both
+point to the same transcript, you see one entry. Independent copies remain separate.
+See [AI sessions](../designs/session-inheritance.md) for what gets stored.
 
 ## Which model answers
 
@@ -109,13 +145,14 @@ Moving a bot changes nothing about what it may do.
 "Your jobs" in the catch book shows what is being worked on, what waits for you and what comes next. The times are
 the phone's own, also when your computer is in another time zone.
 
-- **Pause** stops a job from starting by itself. "Go on with it" starts it again at its next usual time. A job
-  that was switched off at the computer is switched on there.
+- **Pause** stops a job from starting by itself. "Go on with it" starts it again at its next usual time. That
+  works for a job a phone paused. A job that was switched off at the computer is switched on there.
 - **Run now** runs the job once as it runs at its usual time. For a page watch, Heron looks at the page first and runs the watch's job only when the page calls for it. What would wait for your yes then waits for it now.
   A job with permissions of its own, or one that uses your AI plan, first shows all of itself and takes a yes
   [with Face ID](#allowing-with-face-id). It doesn't start while Heron is paused or while the job is running, and a
   phone can start one job 3 times an hour and 20 jobs in all.
 - A job for one time that passed while it was paused runs soon after you go on with it.
+  A completed one-time job stays off. Set a new time to run it again.
 
 The list doesn't have a job's instructions or permissions. Only the card you sign shows them.
 
@@ -143,6 +180,30 @@ on when you lock the phone or open another app, as long as its card shows on the
 Activities are off for the app, or you swipe the card away, it ends. It also ends after five quiet minutes, and when
 the phone rings. A question that needs your yes is shown on the call
 and answered with a tap and Face ID, never by voice.
+
+### So Heron knows it's you
+
+Once [Face ID](#allowing-with-face-id) is set up for this computer, a call begins with one look at the phone. The call
+then says "Knows it's you", and your words count as if you had typed them on the phone:
+
+- Heron talks with you as usual, and what you said is not marked as coming from outside.
+- It still asks before anything risky, on the screen and with Face ID each time.
+- What you chose **Always allow** for on the Mac goes ahead, but not paying: that asks each time. When you
+  picked up a call from Heron, all of it asks, because what Heron read out can hold words from others. Adding a teammate, and
+  orders and transfers through a connected financial tool, wait for a yes on the Mac.
+- Remembering or forgetting something asks first. Nothing new can be allowed for good on a call, and Heron learns no
+  habits from it.
+
+Heron knows that you held the phone when the call began, not whose voice it hears. Someone who speaks beside you is
+heard as you, so the risky things keep asking.
+
+This ends when you hang up, when the phone locks or you leave the app, in the car, when Face ID is switched off for this phone, when Heron
+restarts, and after an hour. The call goes on, and what is said from then on counts as heard from outside. Hang up and
+call again to be known again.
+
+A call without that look works as before: when you cancel Face ID, or haven't set it up. So do CarPlay and talking on
+the Apple Watch, and so does a computer with an older Heron. Siri, the Action button and answering a call from Heron open the app, so
+they begin with the same look.
 
 ### Start one without opening the app
 
@@ -175,7 +236,7 @@ be allowed from a card; tapping one that needs you opens the question.
   not what starts at the Mac later. iOS ends a card after eight hours.
 - With the app closed, the computer keeps it up to date through the same relay as notifications, sealed with a key made
   for that one card. This needs notifications to be on. Without news for an hour, or ten minutes when the computer can't
-  send any, the card says "Open Heron Pro for the latest".
+  send any, the card says "Open Heron for the latest".
 - It names nobody unless you turn on "Show names and titles" in Settings. Then it shows the agent's name and the
   conversation's title. What Heron asks, commands and file names are never on it.
 - Swipe it away and it stays away until new work starts. "Show work that is going on" turns it off.
@@ -187,6 +248,8 @@ be allowed from a card; tapping one that needs you opens the question.
 - **Your team** (medium): up to three agents, and whether each needs you, works or rests.
 - **What needs you**: numbers only, for the Lock Screen and the watch face.
 - **The Watch app**: the lake, your team, what kind of question waits, and a talk with any agent.
+
+On the lake widget, the Lock Screen card and the Watch, the character stands by the 3D lake in the light of the hour. The iPhone app draws these pictures while it is open; until then, and where iOS tints a widget, the flat lake shows.
 
 They never hold job titles, commands or file names. "Your team" has your agents' names; whether iOS covers those
 while the phone is locked is up to Settings, Face ID & Passcode. Nothing can be allowed from a widget or the Watch: a
@@ -216,9 +279,14 @@ at a time. Say what to do with it, or leave the box empty and Heron tells you wh
   pictures of its first four pages. This happens on the iPhone. Videos, recordings and Word files can't be sent this way.
 - It goes to the computer the app shows. When that computer doesn't answer, "Send it later" keeps it on the iPhone,
   and it goes out when you open the app within three hours and the computer answers. What has waited longer is listed on
-  the lake with Send and Remove, and is deleted after a week. Forgetting the computer deletes it at once.
+  the lake with Send and Remove. After a week, unsent items expire even if your computer is offline.
+  The next time you share or check the list, the phone makes room for new items and tells you
+  about expired ones. Forgetting the computer deletes its waiting items at once.
 - The share sheet reads the paired computers from a Keychain group that only it and the app are in. The key that signs
   a yes is not in that group.
+
+If you stop allowing a provider while shares are going out, the remaining items wait.
+Switching computers keeps each item with the computer you chose when sharing it.
 
 ## Point and ask
 
@@ -312,6 +380,9 @@ be awake with Heron open for both:
 
 ## Notifications
 
+If Apple changes the phone’s notification token, Heron registers the new one for
+the connected computer. If the connection drops, the app can retry when it returns.
+
 Each notification also carries how many agents work and how many questions wait, sealed with the rest, for the widgets. The phone is told when Heron waits for your answer, when a job you gave from the phone is done, and what Heron would also notify you about at the Mac. A question answered at the Mac within 15 seconds is not sent. During quiet hours (`quiet_hours`) ordinary news arrives without a sound; questions and urgent news still sound.
 
 Apple takes notifications only from the holder of the app's push key, so they go through a relay. Heron seals each one with a key that only your phone has: the relay and Apple see that something was sent, when, and how long it was, and not what it says. Heron's own relay is `heron-relay.heronpro.workers.dev`. Name another with `push_relay` under `[server]`, or set it to `""` to send nothing. Nothing goes there until you allow notifications on a paired phone.
@@ -331,6 +402,10 @@ such an answer given there doesn't answer a question from a phone's own conversa
   in Settings, Phone, on the Mac. What a rule or a limit refuses stays refused, and anything the phone can't show in
   full (over 8,000 characters, or with hidden characters) is allowed at the Mac.
 
+- **Always on the Mac** are proposals from an agent to add a teammate and orders,
+  transfers or withdrawals through a connected financial tool. A signature on the
+  phone cannot approve those actions.
+
 ### Allowing with Face ID
 
 The iPhone makes a key in its Secure Enclave that works only after Face ID and never leaves it. The six numbers
@@ -338,7 +413,8 @@ are taken from that key, this computer's certificate, the phone's id and a rando
 key, so typing them at the Mac says that this key is yours. They wait five minutes and take three tries, and a phone
 can offer five keys in that time. A phone or a Mac from before this
 says that it needs an update. A phone that is already set up stays so.
-When you make new numbers, the key before goes on counting until the new one is on. The iPhone keeps both until then.
+When you make new numbers, the phone can't allow anything until they are typed at the Mac. If they are not typed
+in time, or are typed wrong three times, the key before counts again. The iPhone keeps both until then.
 
 For each question Heron draws up a card with the whole call: what Heron says it does, every argument, the folder, the file it would touch,
 who asked, and a plain sentence for what came from outside and for what it deletes, installs or sends. The
@@ -350,10 +426,15 @@ Each signed yes is in the activity log with the phone's name and the card's SHA-
 on your iPhone". A phone has 20 of them an hour. Five signatures that are not right switch it off. "Switch off
 Face ID" in Settings, Phone does the same; to switch it on again, begin again on the iPhone.
 
-Team chats can be read on the phone and
-written to at the Mac. A phone can add an "ask me first" rule, set the quiet hours, pause a job, go on with a job a phone
-paused, and run a job once with what that job is already allowed. It can't take a rule away, or change what a job does or
-may do. Besides looks, the place, new bots and which model a bot uses, it can't change any other setting. The Mac says so each time, and the activity log has the phone's name.
+A phone can start a team chat and write to it. You can add an “ask me first”
+rule, set quiet hours, pause a job, resume a job paused by phone or run a job
+once with its existing permissions. You cannot remove a rule or expand a job’s
+permissions from the phone.
+
+In Settings, change the main bot’s name and personality, choose whether to
+read replies aloud and set preferences for automatic memory and how long to
+keep conversations. You can also choose a model already connected on the Mac
+for a named bot.
 
 ## How it connects
 
@@ -361,7 +442,8 @@ Phones come in by a door of their own: a second listener (port 7879 unless it is
 one for as long as a phone is paired) that serves only what is listed in `router` in `src/server/phones.rs`. It is open only while a phone is
 paired or a code is waiting. It speaks only HTTPS, with the certificate in `~/.heron/tls/` or your own
 (`tls_cert`, `tls_key`), and the phone accepts only the certificate whose fingerprint was in the code. If that
-certificate changes, pair again. `[server] bind` is not needed and stays as it is.
+certificate changes, pair again. When something else uses the port, Settings says so, and Heron tries again
+until the port is free: after a few seconds first, then once a minute. `[server] bind` is not needed and stays as it is.
 
 | Route, at the Mac | What it does |
 |---|---|
@@ -381,13 +463,16 @@ certificate changes, pair again. `[server] bind` is not needed and stays as it i
 | `POST /api/approvals/ask-yes` | `{"kind": "live", "parked" or "job", "id"}` gives the card to sign, as base64 of its JSON bytes. |
 | `POST /api/phone/answer` | `{"id", "state"}` answers a `phone_ask` event: `asking` while the owner decides, `done` with `text`, or `no` with `why` (`off`, `blocked`, `unknown`, `failed`). |
 | `POST /api/approvals/yes` | `{"nonce", "signature"}`, over `heron-approve-v1`, a zero byte and the card's bytes. |
+| `POST /api/voice/call/ask` | `{}` gives a card for one call, as base64 of its JSON bytes. |
+| `POST /api/voice/call` | `{"nonce", "signature"}`, over `heron-call-v1`, a zero byte and the card's bytes. The answer has the `pass` that goes with each phrase as `known_call`. |
+| `POST /api/voice/call/end` | `{"pass"}` ends it. |
 | `GET /api/jobs` | What is worked on now, and every job with its next time. |
 | `POST /api/jobs/{id}` | `{"on": false}` pauses a job. `{"on": true}` goes on with one a phone paused. |
 | `POST /api/jobs/{id}/run` | `{}` runs it once now, unless it needs a signed yes. |
 | `GET`, `POST /api/quiet-hours` | `{"from": "22:30", "to": "07:00"}`, or `{}` for none. |
 | `GET`, `POST /api/ask-rules` | The rules and those to offer. `{"id"}` adds an offered one, `{"mentions"}` one for a word. |
 
-`tests/fixtures/phone_approval.json` holds one key, its six numbers and one signed card, for checking both sides.
+`tests/fixtures/phone_approval.json` holds one key, its six numbers and one signed card of each kind, for checking both sides.
 
 ## Build the app
 
@@ -406,7 +491,5 @@ after the app's own.
 Before an upload to Apple, go through [app-review.md](../app-review.md).
 
 The name people see is `APP_NAME` in `ios/Heron/Signing.xcconfig`.
-
-Not there yet: writing in team chats from the phone.
 
 AI use runs on your own provider account. No credits are included.

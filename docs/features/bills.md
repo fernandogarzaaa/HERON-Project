@@ -1,5 +1,7 @@
 # Bills
 
+AI use runs on your own provider account. No credits are included.
+
 The **Bills** page lists your subscriptions and regular bills: what they cost, when they renew or are
 due, and which got dearer. Heron finds them in your mail.
 
@@ -36,6 +38,10 @@ Heron tells you.
 
 Some companies cancel only in your account on their website. Go there yourself, not through a link in a
 mail.
+
+If you choose **Write another**, any edits you make while the new cancellation
+is being written stay in the draft. You also keep your wording if the request
+or refresh fails. Check the latest draft before opening Mail.
 
 ## Reminders
 

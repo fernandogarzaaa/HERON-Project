@@ -84,12 +84,14 @@ This section is deliberately plain about what ad-hoc signing does and doesn't gi
    ```
    It stores the private key in your login Keychain (item "Private key for signing Sparkle updates", account `ed25519`) and prints the public key, the 44-character string after `SUPublicEDKey`. Run it again any time to print the public key again.
 2. **Put the public key where the build reads it.** Paste it on its own line at the end of `packaging/macos/sparkle-public-ed-key.txt` and merge that through a PR. The comment lines above it stay. (Alternatively, set a repository *variable* named `SPARKLE_PUBLIC_ED_KEY`, under Settings › Secrets and variables › Actions › Variables. Release builds then use it, but local builds won't. The file is preferred.)
-3. **Add the private key as a repository secret, and back it up.**
+3. **Add the private key as a secret of the `release` environment, and back it up.** Only `v*` tags may use that environment.
    ```bash
    ./bin/generate_keys -x sparkle-private-key.txt
-   gh secret set SPARKLE_ED_PRIVATE_KEY --repo fernandogarzaaa/HERON-Project < sparkle-private-key.txt
+   gh secret set SPARKLE_ED_PRIVATE_KEY --env release --repo fernandogarzaaa/HERON-Project < sparkle-private-key.txt
    ```
-   You can also paste the file's contents into Settings › Secrets and variables › Actions › New repository secret. Keep a copy in a password manager, then delete `sparkle-private-key.txt`. Without a Developer ID a lost key can't be rotated (see above). To restore it on another Mac, use `./bin/generate_keys -f sparkle-private-key.txt`.
+   You can also paste the file's contents into Settings › Environments › release › Add environment secret. Don't add it as a repository secret: every workflow could read it there. Keep a copy in a password manager, then delete `sparkle-private-key.txt`. Without a Developer ID a lost key can't be rotated (see above). To restore it on another Mac, use `./bin/generate_keys -f sparkle-private-key.txt`.
+
+   To check the key without a release, push a tag such as `v0.0.0-signing-check.1`. `.github/workflows/signing-check.yml` then signs a throwaway file with the environment's key and checks it against the committed public key. It publishes nothing. It also warns while a repository secret of the same name still exists.
 4. **Install the first Sparkle build by hand, once.** Builds made before this PR have no updater, and builds made before step 2 have none either. The first release tagged after steps 1 to 3 is the one to download. Get its `Heron-macos-universal.dmg`, drag Heron into /Applications (replacing the old one), and open it once past Gatekeeper as described above. From then on, the app checks daily and Heron › Check for Updates… checks now.
 5. **Check the first release.** `appcast.xml` should be among the release assets, and https://raw.githubusercontent.com/fernandogarzaaa/HERON-Project/appcast/appcast.xml should list the version. The real end-to-end test is the release after that: an installed copy should offer it and install it.
 

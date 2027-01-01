@@ -4,7 +4,11 @@ The office is a small 3D room where your agents are characters. The loft lights 
 what that agent is really doing, and you can change how each one looks.
 
 Open **Office** in the sidebar, in the Mac app or the browser. The Mac app draws
-the room itself and needs no browser.
+the room itself and needs no browser. There the sun (the moon at night) comes in
+through the windows, and the view outside them is a picture of one of the app's
+3D places.
+On the Mac the furniture is modelled with wood grain, woven fabric, metal and
+leaves; the browser draws it in plainer shapes, in the same places and colours.
 
 ## What you see
 
@@ -14,7 +18,7 @@ the room itself and needs no browser.
 | at the team table | in a team chat |
 | marked "Speaking" or "Listening to you" | talking out loud with you |
 | on the gold mat, waving | waiting for your answer |
-| celebrating with confetti | just finished |
+| celebrating with confetti | just finished a job: work with a tool, not only an answer |
 | slumped, with "Stopped by a problem" | in a run that failed |
 | in the lounge or by the pond | free |
 | facing another one, with a speech bubble | free, and making small talk |
@@ -47,6 +51,20 @@ Desks, the team table and the gold mat can move but not leave, because agents
 use them. A piece is not put where it would block the way. Gold and violet keep
 their meaning (waiting for you, and content from outside), so the room uses a
 yellow or a plum in their place.
+
+## Travel and treats
+
+The Mac and a paired iPhone share a room, a finish and a feeding count. Giving a treat
+on either device updates both. A new treat animates once in the same room. Opening
+the office again only shows the saved count. Changing an outfit gives a brief sparkle on either device.
+With Reduce Motion, a treat appears briefly
+and disappears without moving. On the Mac, an outdoor floor stands Heron in a real 3D place (a city roof, dunes, snowy
+mountains, a lake or a garden), at the hour it is. The paper plane and steam also stay still.
+The Mac and iPhone share one window frame, without the planner’s overlapping panels.
+
+A trip keeps the finish. A finish change keeps the room. If the Mac refuses a change,
+the controls show the problem and keep the last confirmed value. Check the feeding
+count before trying again if you lost the connection during a feed.
 
 ## Looks
 
@@ -112,9 +130,14 @@ stand still and the picture changes only when something happens.
   shapes are made by code; there are no model files. It uses [three.js](https://threejs.org) (MIT), in
   `assets/office/three.min.js`, which `scripts/build-office-three.sh` rebuilds.
   All of it is part of the program, so the office works offline.
+- The browser paints its surface textures and the three layers of the view from
+  the windows as the office opens, and shades corners, the foot of walls and the
+  floor under furniture; no pictures are downloaded for them.
 - The Mac app draws the same room with SceneKit, in
   `macos/HeronMac/Sources/HeronUI/Office/`, with the characters from
   `shared/HeronAvatar`. Its poses and states are those of the web scene, so change
   both together.
 - Set `HERON_PROOF_DIR` to a folder and run `swift test --filter OfficeTests` to
   get pictures of the Mac office.
+
+AI use runs on your own provider account. No credits are included.

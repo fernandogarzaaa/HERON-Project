@@ -2,13 +2,15 @@
 
 Activity › Changes lists everything Heron changed, by day and by job, with **Undo** on what can be taken back. `heron changes` shows the same list in Terminal, and `heron changes --undo <number>` takes one back.
 
+AI use runs on your own provider account. No credits are included.
+
 ## What can be taken back
 
 | Change | Undo |
 |---|---|
 | Files Heron created or edited with its file tools, documents and slides | Puts back the version from just before |
 | Tasks and reminders added, edited, finished or deleted | Puts the earlier one back. A reminder whose time has passed does not run late |
-| Memories Heron added or reworded | Removes the new one, or restores the old wording |
+| A new memory | Removes it and brings back any entries it replaced |
 | Skills, Heron's character, meeting notes | Puts the earlier text back |
 
 ## What can't, and says so on its row
@@ -16,13 +18,15 @@ Activity › Changes lists everything Heron changed, by day and by job, with **U
 - Anything sent or posted: email, messages, calendar invitations, changes in connected apps.
 - Commands. Heron can't know everything a command did.
 - What Heron did on a website or in another app.
-- A memory you or Heron deleted. Heron keeps no copy of a forgotten memory, on purpose.
+- A memory updated in place. To correct it, open Memories and choose **Edit**.
+- A forgotten memory. The Mac offers a separate **Undo** in Memories for five seconds after you choose **Forget**. If the core restarted, it can save the fact again but cannot recover the original dates and history.
 - Changes brought in from a project copy. Use git in that project.
 - Anything older than 30 days.
 
 ## Rules
 
 - Undo never overwrites newer work. A change is only taken back while the thing is exactly as Heron left it. Otherwise the row says what is in the way, and there is no "undo anyway" here.
+- If you save a file while Heron is writing to it, your version is not lost: Heron leaves the file alone, or keeps your version so Undo can bring it back.
 - Two changes to one file go back newest first. **Undo all** on a job does that by itself, and lists anything it left alone.
 - Undo first shows what would happen. Nothing changes until the second press.
 - Only the owner can undo, on this computer. The model has no undo tool, and a paired phone can't call these routes.

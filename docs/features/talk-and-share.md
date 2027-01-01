@@ -22,10 +22,26 @@ recordings and documents.
 Speaking changes nothing about permissions: a spoken turn asks before every change, and nothing you
 say approves anything.
 
+In the browser, wait for the conversation to open before sending. If you switch while a team
+or project is still loading, the earlier request cannot replace the chat you chose.
+While **Preparing…** appears, you can type the next message. Only the first
+message starts a conversation.
+
+If a send fails, you can edit the message and try again. If you already started
+another draft, send or clear it first, then choose **Restore draft**.
+
+When you switch between existing chats, this browser tab keeps each draft’s
+text with its chat. This includes messages you take back with **Edit**. Reattach
+files after switching. Reloading the page or closing the tab clears unsent drafts.
+If you have yet to send the first message in a new chat, copy your draft before
+leaving it.
+
 ## Share pictures, recordings and documents
 
 In the Mac app use the paperclip, drop files on the message box, or paste with Command-V. In the
 browser use Attach, drop, or paste. Up to six things go with one message, typed or spoken.
+If you switch conversations or start a new one while a file loads, attach it again in
+the conversation where you want to share it.
 
 When you copy cells or text from an office app, Command-V pastes the words. Shift-Command-V shares the
 picture that came with them.
@@ -66,5 +82,6 @@ Heron does not send it to another provider on its own.
 - `link::addressee` finds the agent a transcript calls. The `verdict` event names it in `agent_id`.
 - `POST /api/voice/activity {agent_id, state}` tells every client who is `speaking`, `listening` or
   `idle`, as an `agent_voice` event. A team bot without an agent is `account:<id>`, which
-  `/api/voice/speak` also takes.
+  `/api/voice/speak` also takes. A report holds for about 30 seconds unless it comes again (each sentence
+  reported as played keeps "speaking" going); then the core says `idle`. The Mac app says its reports again every 10 seconds.
 - `team_said {bot, speaker, text}` is one bot's finished post.

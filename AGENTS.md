@@ -9,6 +9,7 @@ For people and agents who change this repository. Heron itself reads this file w
 - `ios/`: the iPhone app. `shared/`: Swift packages both apps use.
 - `assets/index.html`: the browser app, one file.
 - `docs/features/` explains what users get, `docs/designs/` why it is built that way. Read the page of the part you change first.
+- `.claude/skills/heron-craft/SKILL.md`: how to look at and judge anything seen or felt (shapes, screens, motion, 3D places), and what sessions keep relearning about development and model work here. Read the parts your change touches.
 
 ## Before you change something
 

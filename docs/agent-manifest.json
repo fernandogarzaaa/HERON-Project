@@ -1,0 +1,107 @@
+{
+  "actions": {
+    "agentTools": [
+      "get_inspector_state",
+      "inspect_agent_site",
+      "pin_trust_report",
+      "list_pinned_reports"
+    ],
+    "bridge": "./bridge/action-bridge.html",
+    "module": "./site-actions.js",
+    "version": 1,
+    "effects": {
+      "read": [
+        "get_inspector_state",
+        "inspect_agent_site",
+        "list_pinned_reports"
+      ],
+      "irreversible": [
+        "pin_trust_report"
+      ]
+    }
+  },
+  "agent_mcp": {
+    "available": false,
+    "front_man": "sigil_guide",
+    "network": "agent_sigil",
+    "protocol": "nsdeploy-agent-mcp/v1",
+    "reason": "This is a static bundle; a public MCP facade requires an application host."
+  },
+  "allowed_peers": [
+    "https://montbaga.github.io",
+    "https://factgate.vercel.app"
+  ],
+  "brand": "Heron",
+  "deployment": {
+    "browser_mock": false,
+    "direct_byok": true,
+    "direct_mcp_requires_cors": true,
+    "mode": "static",
+    "public_mcp_facade": false,
+    "self_contained_runtime": true
+  },
+  "linking": {
+    "exports": [
+      {
+        "aliases": [
+          "agent_sigil",
+          "sigil_guide"
+        ],
+        "front_man": "sigil_guide",
+        "network": "agent_sigil",
+        "url": "agent_sigil"
+      }
+    ],
+    "imports": [
+      {
+        "network": "agent_customs",
+        "label": "Agent Customs",
+        "url": "https://montbaga.github.io/agent-customs/agent_customs"
+      },
+      {
+        "network": "factgate",
+        "label": "FactGate",
+        "url": "https://factgate.vercel.app/factgate"
+      }
+    ],
+    "link_updates": {
+      "mode": "browser-local"
+    },
+    "protocol": "nsdeploy-link/v1"
+  },
+  "llm_router": {
+    "base_url": "https://api.otari.ai/api/v1",
+    "byok_router": "https://api.otari.ai/api/v1",
+    "mock": false
+  },
+  "networks": [
+    {
+      "description": "Heron is a local-first agent runtime that asks first and keeps an audit log. Its published agent network is Agent Sigil, a trust inspector for open agentic websites: deterministic manifest and network checks, injection-pattern scan, SHA-256 fingerprint, and visitor-confirmed pinned reports, so Heron can check another agent site before trusting it.",
+      "front_man": "sigil_guide",
+      "hocon": "./agent_sigil.network.json",
+      "name": "agent_sigil",
+      "sample_queries": [
+        "Inspect this site itself and explain the score.",
+        "What does Heron check before trusting another agent site?",
+        "Pin the current inspection report.",
+        "Show my pinned trust reports.",
+        "Ask Agent Customs to inspect https://agent-customs-range.github.io/shady_pizza/shady_pizza.",
+        "Ask FactGate how it decides between ALLOW, CAUTION and BLOCK."
+      ],
+      "tags": [
+        "agent-discovery",
+        "trust",
+        "security",
+        "reusable-component"
+      ]
+    }
+  ],
+  "peer_policy": {
+    "deny_origins": [],
+    "mode": "closed",
+    "note": "Inspection fetches only the exact origin the visitor approves. The agents call only the partner sites in allowed_peers, each at most once per message, and only after the visitor approves a card that shows the exact request. The visitor key goes only to the chosen LLM router."
+  },
+  "theme": {
+    "primary": "#27587e"
+  }
+}
