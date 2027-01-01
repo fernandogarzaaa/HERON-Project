@@ -29,8 +29,29 @@ fn replace_once(text: &str, old: &str, new: &str, path: &str) -> Result<String> 
     Ok(text.replacen(old, new, 1))
 }
 
-/// The files a release changes, as they will be. `read` gives each as it is.
+/// The files a release changes, as they will be. `read` gives each as it is. A file git wrote with
+/// Windows line endings keeps them.
 pub fn plan(version: &str, date: &str, read: &dyn Fn(&str) -> Result<String>) -> Result<Vec<(&'static str, String)>> {
+    let windows = std::cell::RefCell::new(Vec::new());
+    let plain = |path: &str| {
+        let text = read(path)?;
+        Ok(if text.contains("\r\n") {
+            windows.borrow_mut().push(path.to_string());
+            text.replace("\r\n", "\n")
+        } else {
+            text
+        })
+    };
+    let mut files = changes(version, date, &plain)?;
+    for (path, text) in &mut files {
+        if windows.borrow().iter().any(|w| w == path) {
+            *text = text.replace('\n', "\r\n");
+        }
+    }
+    Ok(files)
+}
+
+fn changes(version: &str, date: &str, read: &dyn Fn(&str) -> Result<String>) -> Result<Vec<(&'static str, String)>> {
     let new = numbers(version).with_context(|| format!("\"{}\" is not a version like 0.4.3", crate::util::preview(version, 30)))?;
     let cargo = read("Cargo.toml")?;
     let old = current(&cargo)?.to_string();
@@ -135,7 +156,8 @@ mod tests {
     use super::*;
 
     fn repo(path: &str) -> Result<String> {
-        let text = std::fs::read_to_string(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(path))?;
+        // Windows checks files out with its own line endings.
+        let text = std::fs::read_to_string(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(path))?.replace("\r\n", "\n");
         Ok(if path == "CHANGELOG.md" && !text.contains("\n## Unreleased\n") { text.replacen("# Changelog\n", "# Changelog\n\n## Unreleased\n\n- Something new.\n", 1) } else { text })
     }
 
@@ -152,6 +174,15 @@ mod tests {
         for (path, now) in &files {
             let changed = repo(path).unwrap().lines().zip(now.lines()).filter(|(a, b)| a != b).count();
             assert!((1..=2).contains(&changed), "{path}: {changed}");
+        }
+    }
+
+    #[test]
+    fn a_release_keeps_windows_line_endings() {
+        let windows = |path: &str| repo(path).map(|t| if path == "scripts/install.sh" { t } else { t.replace('\n', "\r\n") });
+        let plain = plan("99.0.1", "2027-02-03", &repo).unwrap();
+        for ((path, now), (_, unix)) in plan("99.0.1", "2027-02-03", &windows).unwrap().iter().zip(&plain) {
+            assert_eq!(*now, if *path == "scripts/install.sh" { unix.clone() } else { unix.replace('\n', "\r\n") }, "{path}");
         }
     }
 
