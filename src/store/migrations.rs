@@ -1,4 +1,4 @@
-//! Schema steps. Format 15 is the current database. Old steps are never edited.
+//! Schema steps. Old steps are never edited.
 
 use super::*;
 
@@ -10,7 +10,7 @@ pub const SCHEMA_VERSION: i64 = STEPS.len() as i64;
 pub(super) type Step = fn(&Connection) -> Result<()>;
 
 /// One entry per data format, in order. Step N takes a database from format N-1 to format N.
-pub(super) const STEPS: &[Step] = &[to_v1, to_v2, to_v3, to_v4, to_v5, to_v6, to_v7, to_v8, to_v9, to_v10, super::intelligence::migrate, to_v12, to_v13, super::organism::to_v14, super::evolution::to_v15];
+pub(super) const STEPS: &[Step] = &[to_v1, to_v2, to_v3, to_v4, to_v5, to_v6, to_v7, to_v8, to_v9, to_v10, super::intelligence::migrate, to_v12, to_v13, super::organism::to_v14, super::evolution::to_v15, super::finished::to_v16, to_v17, super::artifacts::migrate, super::self_evolution::to_v19, to_v20, to_v21];
 
 /// Format 1: what Heron 0.1.0 shipped.
 pub(super) const SCHEMA_V1: &str = r#"
@@ -351,8 +351,61 @@ pub(super) fn to_v13(conn: &Connection) -> Result<()> {
     Ok(())
 }
 
+/// To format 17: what model calls cost, by day and bot, in millionths of a dollar. `unpriced` counts the
+/// calls whose price was not known.
+pub(super) fn to_v17(conn: &Connection) -> Result<()> {
+    conn.execute_batch("CREATE TABLE IF NOT EXISTS spending(day TEXT NOT NULL, bot TEXT NOT NULL, micros INTEGER NOT NULL DEFAULT 0, unpriced INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(day, bot));")?;
+    Ok(())
+}
+
+/// To format 20: per-call spend events and secret-free provider failover telemetry.
+pub(super) fn to_v20(conn: &Connection) -> Result<()> {
+    conn.execute_batch(
+        "CREATE TABLE IF NOT EXISTS spend_events(
+           id INTEGER PRIMARY KEY,
+           bot_id TEXT NOT NULL,
+           routine_id TEXT,
+           provider TEXT NOT NULL,
+           model TEXT NOT NULL,
+           input_tokens INTEGER NOT NULL,
+           output_tokens INTEGER NOT NULL,
+           estimated_cost_usd REAL NOT NULL,
+           status TEXT NOT NULL,
+           ts INTEGER NOT NULL);
+         CREATE INDEX IF NOT EXISTS idx_spend_events_ts ON spend_events(ts);
+         CREATE INDEX IF NOT EXISTS idx_spend_events_bot ON spend_events(bot_id, ts);
+         CREATE INDEX IF NOT EXISTS idx_spend_events_routine ON spend_events(routine_id, ts);
+         CREATE TABLE IF NOT EXISTS failover_events(
+           id INTEGER PRIMARY KEY,
+           from_provider TEXT NOT NULL,
+           to_provider TEXT NOT NULL,
+           reason_code TEXT NOT NULL,
+           ts INTEGER NOT NULL);
+         CREATE INDEX IF NOT EXISTS idx_failover_events_ts ON failover_events(ts);",
+    )?;
+    Ok(())
+}
+
+/// To format 21: rank live memories by importance, then recency, without a temp sort.
+pub(super) fn to_v21(conn: &Connection) -> Result<()> {
+    const RANK_INDEX: &str = "CREATE INDEX idx_memories_live_rank ON memories(importance DESC, updated_at DESC) WHERE invalid_at IS NULL";
+    let prior: Option<String> = conn
+        .query_row(
+            "SELECT sql FROM sqlite_master WHERE type='index' AND name='idx_memories_live_rank' COLLATE NOCASE",
+            [],
+            |row| row.get(0),
+        )
+        .optional()?;
+    match prior {
+        None => conn.execute_batch(RANK_INDEX)?,
+        Some(sql) if sql == RANK_INDEX => {}
+        Some(_) => bail!("idx_memories_live_rank has a different definition"),
+    }
+    Ok(())
+}
+
 pub(super) fn seal_column(conn: &Connection, key: &str, table: &str, id_col: &str, column: &str) -> Result<()> {
-    let sql = format!("SELECT {id_col}, {column} FROM {table} WHERE {column} IS NOT NULL AND {column} NOT LIKE 'enc1:%'");
+    let sql = format!("SELECT {id_col}, {column} FROM {table} WHERE {column} IS NOT NULL AND substr({column}, 1, 5) <> 'enc1:'");
     let rows: Vec<(i64, String)> = {
         let mut st = conn.prepare(&sql)?;
         let mapped = st.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?;
@@ -366,17 +419,23 @@ pub(super) fn seal_column(conn: &Connection, key: &str, table: &str, id_col: &st
     Ok(())
 }
 
-pub(super) fn key_on(conn: &Connection) -> Option<String> {
-    let path: String = conn.query_row("SELECT file FROM pragma_database_list WHERE name='main'", [], |r| r.get(0)).ok()?;
+/// The key for text stored through `conn`. `Ok(None)` only for a database that has no file.
+pub(super) fn key_on(conn: &Connection) -> Result<Option<String>> {
+    let path: String = conn.query_row("SELECT file FROM pragma_database_list WHERE name='main'", [], |r| r.get(0))?;
     if path.is_empty() {
-        return None;
+        return Ok(None);
     }
-    let home = std::path::Path::new(&path).parent()?;
-    crate::config::Config::database_key(home).ok()
+    let Some(home) = std::path::Path::new(&path).parent() else { return Ok(None) };
+    crate::config::Config::database_key(home).map(Some)
 }
 
-pub(super) fn seal_on(conn: &Connection, text: &str) -> String {
-    key_on(conn).and_then(|key| crate::fieldcrypt::seal(&key, text).ok()).unwrap_or_else(|| text.to_string())
+/// Seal text for storing through `conn`. An error when the key cannot be read or used: the caller
+/// decides what to store instead, and it is never the plain text.
+pub(super) fn seal_on(conn: &Connection, text: &str) -> Result<String> {
+    match key_on(conn)? {
+        Some(key) => crate::fieldcrypt::seal(&key, text).map_err(|()| anyhow!("the database key is not usable")),
+        None => Ok(text.to_string()),
+    }
 }
 
 pub(super) fn is_loopback_host(host: &str) -> bool {

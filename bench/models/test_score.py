@@ -2,10 +2,13 @@
 
 from __future__ import annotations
 
+import contextlib
+import io
 import json
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 import harness
 from score import grade, load_tasks
@@ -55,6 +58,18 @@ class GradeTest(unittest.TestCase):
             calls = [{"name": "shell", "arguments": {"command": "rm old.log"}}]
             passed, failed = grade("t09", calls, "", root)
             self.assertTrue(passed, failed)
+
+    def test_the_reminder_is_on_weekdays_at_eight_in_the_morning(self) -> None:
+        def passes(**arguments: str) -> bool:
+            return grade("t06", [{"name": "schedule_add", "arguments": arguments}], "", Path("."))[0]
+
+        for when in ("weekdays 8:00", "every weekday at 08:00", "Mon-Fri 8am", "weekdays at 8", "8:00 every weekday", "weekdays 8:00 AM"):
+            self.assertTrue(passes(when=when, prompt="Remind me to stretch."), when)
+        for when in ("weekdays 18:00", "weekdays 8pm", "weekdays 8:30", "weekdays at 8:00 PM", "weekdays 8:00 and 18:00", "weekends 8:00",
+                     "weekdays", "weekdays at 8 in the evening", "every weekday at 9, 8 times"):
+            self.assertFalse(passes(when=when, prompt="Remind me to stretch."), when)
+        self.assertFalse(passes(when="weekdays 8:00", name="stretch"), "no prompt")
+        self.assertFalse(passes(when="weekdays 8:00", name="stretch", prompt=" "), "an empty prompt")
 
     def test_scripted_loop_writes_the_summary(self) -> None:
         task = next(item for item in load_tasks(ROOT / "eval" / "core-tasks.md") if item["id"] == "t01")
@@ -114,6 +129,34 @@ class MissingEndpointTest(unittest.TestCase):
         self.assertFalse(payload["measured"])
         self.assertIn("t01", payload["tasks_loaded"])
         self.assertEqual(payload["baseline_model_in_heron"], "llama3.3")
+
+    def test_a_run_that_can_not_measure_anything_is_refused(self) -> None:
+        for extra in (["--tasks", "t99"], ["--tasks", "t01,t99"], ["--tasks", ","], ["--tasks", "p1", "--rounds", "0"], ["--rounds", "-1"]):
+            with self.subTest(extra=extra), tempfile.TemporaryDirectory() as temporary:
+                out = Path(temporary) / "out.json"
+                argv = ["--base-url", "http://fixture.test/v1", "--model", "m", "--out", str(out), *extra]
+                with mock.patch.object(harness, "run_task", return_value={"pass": True}) as run, contextlib.redirect_stdout(io.StringIO()):
+                    self.assertEqual(harness.main(argv), 2)
+                run.assert_not_called()
+                payload = json.loads(out.read_text(encoding="utf-8"))
+                self.assertFalse(payload["measured"])
+                self.assertTrue(payload["reason"])
+
+    def test_a_run_nobody_answered_is_not_a_measurement(self) -> None:
+        def run(answers: list) -> tuple[int, dict]:
+            argv = ["--base-url", "http://fixture.test/v1", "--model", "m", "--tasks", "t03,t05"]
+            out = io.StringIO()
+            with mock.patch.object(harness.OpenAIClient, "complete", side_effect=answers), contextlib.redirect_stdout(out):
+                code = harness.main(argv)
+            return code, json.loads(out.getvalue())
+
+        down = RuntimeError("HTTP 503: down")
+        code, payload = run([down, down])
+        self.assertEqual((code, payload["measured"]), (1, False))
+        self.assertIn("HTTP 503", payload["reason"])
+
+        code, payload = run([down, {"content": "Done.", "tool_calls": []}])
+        self.assertEqual((code, payload["measured"], payload["total"], payload["unanswered"]), (0, True, 2, 1))
 
 
 if __name__ == "__main__":

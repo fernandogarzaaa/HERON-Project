@@ -13,11 +13,27 @@ final class SnapshotTests: XCTestCase {
                                    detail: "To: team@northwind.example\nSubject: Friday summary", alwaysRule: nil, canAlways: false, canSession: false,
                                    tainted: false, outsideSource: nil, reason: "Heron wants to send the weekly summary you asked for.", sessionID: "s1")
         }
-        return ApprovalRequest(id: "a1", tool: "write_file", summary: "Create a file in your working folder", risk: "write",
+        return ApprovalRequest(id: "a1", tool: "write_file", summary: "~/Work/drafts/northwind-reply.md", risk: "write",
                                detail: "~/Work/drafts/northwind-reply.md", alwaysRule: scopes ? "write_file:~/Work/drafts/**" : nil,
                                canAlways: scopes, canSession: scopes, tainted: tainted,
                                outsideSource: tainted ? "an email from billing@northwind.example" : nil,
-                               reason: "Heron wants to save the reply draft for Northwind.", sessionID: "s1")
+                               reason: "Heron wants to save the reply draft for Northwind.", sessionID: "s1",
+                               alwaysText: scopes ? PreviewDemo.alwaysWrites : nil)
+    }
+
+    private var paying: ApprovalRequest {
+        ApprovalRequest(id: "p1", tool: "browser_click", summary: "Click “Place order” on shop.example", risk: "sensitive-write",
+                        detail: "Click “Place order” on shop.example", alwaysRule: "always=sensitive-write:browser_click:*", canAlways: true, canSession: false,
+                        tainted: true, outsideSource: nil, reason: nil, sessionID: "s1",
+                        alwaysText: "Heron stops asking before buying or paying on any website, also after it has read web pages, mail or other outside content. It can spend your money without asking you. A harmful web page or message could misuse this.",
+                        alwaysSerious: true)
+    }
+
+    private var payingOnASite: ApprovalRequest {
+        var r = paying
+        r.alwaysSite = "shop.example"
+        r.alwaysSiteText = "Heron stops asking before buying or paying on shop.example, also after it has read web pages, mail or other outside content. It can spend your money without asking you. Any other site still asks. A harmful web page or message could misuse this."
+        return r
     }
 
     private let sheetSize = CGSize(width: 520, height: 0)
@@ -25,11 +41,11 @@ final class SnapshotTests: XCTestCase {
 
     // MARK: Approval sheet
 
-    func testApprovalSheetCleanConversationOffersAllThreeScopesLight() throws {
+    func testApprovalSheetCleanConversationOffersEveryAnswerLight() throws {
         try assertSnapshot(ApprovalSheetView(request: request()) { _ in }, name: "approval-clean-light", size: sheetSize, dark: false)
     }
 
-    func testApprovalSheetCleanConversationOffersAllThreeScopesDark() throws {
+    func testApprovalSheetCleanConversationOffersEveryAnswerDark() throws {
         try assertSnapshot(ApprovalSheetView(request: request()) { _ in }, name: "approval-clean-dark", size: sheetSize, dark: true)
     }
 
@@ -45,6 +61,22 @@ final class SnapshotTests: XCTestCase {
 
     func testApprovalSheetHighRiskNamesTheActionLight() throws {
         try assertSnapshot(ApprovalSheetView(request: request(high: true)) { _ in }, name: "approval-high-risk-light", size: sheetSize, dark: false)
+    }
+
+    func testApprovalSheetPayingOffersAlwaysLight() throws {
+        try assertSnapshot(ApprovalSheetView(request: paying) { _ in }, name: "approval-paying-light", size: sheetSize, dark: false)
+    }
+
+    func testApprovalSheetAlwaysAsksOnceMoreLight() throws {
+        try assertSnapshot(ApprovalSheetView(request: paying, confirming: true) { _ in }, name: "approval-always-confirm-light", size: sheetSize, dark: false)
+    }
+
+    func testApprovalSheetAlwaysAsksOnceMoreDark() throws {
+        try assertSnapshot(ApprovalSheetView(request: paying, confirming: true) { _ in }, name: "approval-always-confirm-dark", size: sheetSize, dark: true)
+    }
+
+    func testApprovalSheetPayingOffersOneSiteLight() throws {
+        try assertSnapshot(ApprovalSheetView(request: payingOnASite, confirming: true) { _ in }, name: "approval-paying-site-light", size: sheetSize, dark: false)
     }
 
     // MARK: Risk notice

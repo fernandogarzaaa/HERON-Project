@@ -1,8 +1,8 @@
 # Getting started on a Mac
 
 This guide takes you from a Mac without Heron to a first reply in which Heron
-used one of its tools. Plan on up to 30 minutes, most of it installing and
-logging in to a CLI. You never type a password or key into Heron itself.
+used one of its tools. Plan on up to 30 minutes with a subscription, most of it
+installing and logging in to a CLI, and less with an API key.
 
 Heron v1 is a **research preview**. Read the
 [accepted risks](ACCEPTED_RISKS.md) before you start; Heron shows you the same
@@ -10,14 +10,24 @@ list and won't continue until you accept it.
 
 ## What you need
 
-- A Mac with macOS 14 (Sonoma) or later.
-- A subscription for one of the Tier 1 CLIs: Claude Pro or Max (Claude Code),
-  ChatGPT Plus, Pro or Team (Codex). See
-  [CLI providers](cli-providers.md) for the full list and what each costs.
-- Node.js and npm, to install Claude Code or Codex. If `npm --version` prints
-  nothing in Terminal, install Node first (for example `brew install node`).
+Heron is free and includes no AI credits. AI usage runs on your own account with
+the provider.
 
-## 1. Install a CLI and log in
+- A Mac with macOS 14 (Sonoma) or later.
+- An AI account. You need one of the two below.
+
+## 1. Choose your AI account
+
+- **A subscription you already have:** Claude Pro or Max (Claude Code), or
+  ChatGPT Plus, Pro or Team (Codex). Heron uses it through the provider's own
+  CLI, which you install and log in to here. See [CLI providers](cli-providers.md)
+  for the full list and what each costs.
+- **An API key** from a provider such as OpenAI, Anthropic or OpenRouter. You pay
+  for what you use. You need no CLI: go to [Install Heron](#2-install-heron) and
+  paste the key during setup.
+
+For a subscription, you need Node.js and npm. If `npm --version` prints nothing in
+Terminal, install Node first (for example `brew install node`).
 
 This guide uses Claude Code. For Codex, use the install and login
 commands from the [Tier 1 table](cli-providers.md#tier-1-clis) instead.
@@ -60,26 +70,89 @@ from the [releases page](https://github.com/fernandogarzaaa/HERON-Project/releas
 instead. That build will be signed and notarized and open with a normal
 double-click.
 
-## 3. Accept the risk notice
+## 3. Follow Heron to your first job
 
-On first launch Heron shows its research-preview risk notice. It lists each
-accepted risk by its ID (R-1 in this version) and tells you whether
-the sandbox is on. Read it, then accept it.
+The first time Heron opens, it takes you through five short steps.
 
-Heron runs nothing until you accept: no chat, no schedules, no phone messages.
-If the notice changes in a later version, Heron shows it again. In a terminal,
-`heron` shows the same notice and asks y/n.
+1. **Say hello.** Type what Heron should call you, and what you would like to call
+   your main bot. The bot starts as "Heron", and you can pick a name or type your
+   own; Continue keeps it as it is. The app itself stays Heron. You can change the
+   bot's name later in Settings › Heron.
+2. **Read the risks.** The research-preview risk notice lists each accepted risk
+   by its ID (R-1 in this version) and tells you whether the sandbox is on. Read
+   it, then accept it. Heron runs nothing until you do: no chat, no schedules,
+   no phone messages. If the notice changes in a later version, Heron shows it
+   again. In a terminal, `heron` shows the same notice and asks y/n.
+3. **Connect an AI.** Heron finds the logged-in Claude Code or Codex on its own
+   and checks its version. An app that is missing can be installed from here.
+   You can also paste an API key instead: Heron checks it and picks a model.
+   Limit what it may spend in Settings › Usage.
+4. **Your first job.** Pick one, or type your own: plan your week, make sense of
+   a folder, or write a first draft. Heron shows what it does and asks before it
+   saves the result as a file in your working folder. You can skip this.
+5. **What's next.** Connect email and calendar, pair your iPhone, dress Heron,
+   or add a second bot. None is needed. What you leave stays on Today until you
+   do it or put it away.
 
-## 4. Get a first reply
+The job is an ordinary conversation, so you find it in the sidebar afterwards.
+To see the steps again, open Settings › General and choose **Run setup again**.
+Nothing is reset.
 
-1. Heron finds the logged-in Claude Code on its own and checks its version. If
-   it doesn't, pick **Claude Code** as the provider in Settings.
-2. In the chat, type:
+## Choose which features to use
 
-   > List the files in my working folder.
+At the end of setup, open **Feature tour**. You can replay it from **Help → Feature
+Tour** or **Settings → General**. In the browser, use **Feature tour** in the sidebar
+or in Settings. Choose a goal or use **Next** to see them in order.
 
-3. Heron uses its `list_dir` tool and replies with the list. The activity track
-   beside the reply shows the tool call, the provider and the CLI version.
+- To ask about a document, start with **Search my files**. The tour explains which
+  text can go to your model and where to remove a folder.
+- To limit model use, open **Choose AI and costs**. Review the account and spending
+  limits. AI runs on your own provider account. Heron includes no credits.
+- To change what your assistant learns from chats, open **Review memories**. In
+  **Settings → General**, use **Learn about me from conversations**. Turning it off
+  stops automatic suggestions from new chats. Review or remove saved facts in
+  **Memory**. Folder activity has its own setting.
+- To review actions first, open **Control actions**. Check the current mode and what
+  changes when you allow more automation.
+
+Browsing the guide leaves your choices alone. If a setting is **Unknown**, open its
+controls to check it. You can skip the tour and come back at any time.
+
+## Check what Heron has noticed
+
+Open **Settings → Connections → Awareness**. In the browser, open **Awareness**.
+These choices work independently.
+
+- **Awareness** records file names and change times in the working folder, plus
+  the timing of saved chat activity. It does not record your screen or typing.
+  Use **Refresh** to check the last folder scan, new changes and saved activity.
+  A partial scan can miss changes. Files with older dates may also be missed.
+- **Suggest memories from activity** lets your model review file and folder
+  names, the Git branch and earlier Awareness memories, including suggestions
+  awaiting review. This can use paid tokens on your own provider account.
+  Heron includes no AI credits. Leave this off for local activity counts only.
+  Review pending and confirmed memories in **Memory**.
+- For work suggestions, select sources and turn on **Bring me tasks to approve**
+  on the Mac or **Suggest work** in the browser. Selecting AI sessions also
+  requires session discovery. Turning off the last source stops new suggestions.
+
+A scan, a model attempt and a saved memory have separate counts or dates. A check
+can succeed without finding anything new. If the status is paused, waiting for
+background work or out of date, check it again after resuming. Turn Awareness
+off to stop recording. To remove its activity and memories, including confirmed
+ones, choose **Clear Awareness activity** on Mac or **Clear activity and related
+memories** in the browser. Your original files and chats stay in place.
+
+## 4. Ask for something else
+
+Type in the box on Today or at the bottom of Chat and press Return, or press
+**Talk** (Control-Option-T from any app) and say it. **Find Your Way Around** in
+the Help menu shows this and what each page is for. For example, type:
+
+> List the files in my working folder.
+
+Heron uses its `list_dir` tool and replies with the list. The activity track
+beside the reply shows the tool call, the provider and the CLI version.
 
 Your working folder is `~/Heron` unless you choose another one in Settings.
 Heron reads and changes files there; it treats the rest of your Mac more
@@ -87,9 +160,12 @@ carefully, as the next section explains.
 
 ## What Heron asks before doing
 
-Reading a file outside the working folder now asks you first.
+When you add a folder or turn on **Search across this Mac and connected
+accounts**, you allow indexing within that scope. See [Choose the scope on
+Mac](features/ask-my-files.md#choose-the-scope-on-mac) for the differences.
+A direct request to open a file follows your separate action permissions.
 
-That is new in v1: earlier versions let every mode read anywhere. In detail:
+Check your mode in **Settings → Permissions**.
 
 - **Inside the working folder,** Heron reads without asking. Writes and
   commands ask in Ask mode, the default.
@@ -143,6 +219,12 @@ reading outside the working folder.
 ## Next steps
 
 - Name the agent, pick an avatar and a theme in Settings.
+- Read [Agents, model accounts and teams](features/agent-teams.md) to put
+  several AI models on one task.
+- Rehearse an interview, a pitch or a hard talk in the [Practice room](features/practice.md).
+- Read [Agents in video calls](features/calls.md) to send an agent to a meeting.
 - Read [CLI providers](cli-providers.md) to switch to Codex, or to
   use a second account.
 - Read the [accepted risks](ACCEPTED_RISKS.md) again before pairing Telegram.
+
+AI use runs on your own provider account. No credits are included.

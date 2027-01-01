@@ -39,7 +39,7 @@ pub enum ActionKind {
     McpTool,
     VmExec,
     SelfEvolution,
-    /// Saving a skill, an automation, or the persona. These change how later turns behave.
+    /// Saving a skill, an automation, the persona, or Heron's own settings. These change how later turns behave.
     Config,
 }
 
@@ -64,16 +64,16 @@ impl ActionKind {
     /// The executor a tool must pass through, when it has a side effect this gate covers.
     pub fn for_tool(name: &str) -> Option<ActionKind> {
         match name {
-            "shell" => Some(ActionKind::Shell),
+            "shell" | crate::computers::TOOL => Some(ActionKind::Shell),
             "write_file" | "edit_file" | "create_document" | "create_slides" => Some(ActionKind::FsWrite),
             "web_fetch" | "web_search" => Some(ActionKind::WebFetch),
-            "browser_open" | "browser_click" | "browser_type" | "browser_handoff" => Some(ActionKind::Browser),
-            "browser_fill_login" => Some(ActionKind::Login),
+            "browser_open" | "browser_click" | "browser_type" | "browser_handoff" | "page_check" => Some(ActionKind::Browser),
+            name if crate::login_broker::TOOLS.contains(&name) => Some(ActionKind::Login),
             "draft_email" => Some(ActionKind::Mail),
             "computer_start" | "computer_act" | "computer_open_app" | "computer_stop" => Some(ActionKind::ComputerUse),
             "vm_exec" | "vm_gui" | "vm_task" => Some(ActionKind::VmExec),
             "request_evolution" => Some(ActionKind::SelfEvolution),
-            "save_skill" | "save_automation" | "update_persona" => Some(ActionKind::Config),
+            "save_skill" | "save_automation" | "update_persona" | "propose_team_bot" | crate::own_settings::TOOL => Some(ActionKind::Config),
             other if other.starts_with("mcp__") => Some(ActionKind::McpTool),
             _ => None,
         }
@@ -89,6 +89,15 @@ struct Scope {
     surface: String,
 }
 
+/// Where an explicit approval came from. Only [`ApprovalOrigin::Desktop`] may satisfy
+/// [`desktop_only`] gating; a Face ID signed phone approval is still remote.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ApprovalOrigin {
+    Desktop,
+    SignedPhone,
+    Remote,
+}
+
 /// Proof that a person approved one exact action. Built only by [`CapabilityGate::bind`].
 pub(crate) struct ApprovalProof {
     approval_id: String,
@@ -97,8 +106,7 @@ pub(crate) struct ApprovalProof {
     nonce: String,
     expires_at: i64,
     tainted: bool,
-    /// High-risk work from a phone session is approved at the Mac, not on the phone.
-    approved_on_desktop: bool,
+    origin: ApprovalOrigin,
 }
 
 pub(crate) enum Grant<'a> {
@@ -156,6 +164,9 @@ impl std::error::Error for GateError {}
 /// (and the evolution acceptor, which re-checks the desktop evolution gate).
 pub struct ApprovedToken {
     scope: Scope,
+    /// The command may run without the sandbox: in unrestricted mode, or because the owner said yes
+    /// to exactly that for this call.
+    outside_sandbox: bool,
     spent: AtomicBool,
     _seal: Seal,
 }
@@ -209,6 +220,12 @@ pub(crate) fn take(kind: ActionKind, target: &str, ctx: &ToolCtx) -> Result<Perm
     ARMED.try_with(|token| token.issue(kind, target, ctx)).unwrap_or(Err(GateError::Missing))
 }
 
+/// Whether the armed token lets its command run without the sandbox. It spends nothing: the shell
+/// asks before it builds the sandbox, and spends the token when it starts the command.
+pub(crate) fn outside_sandbox() -> bool {
+    ARMED.try_with(|token| token.outside_sandbox).unwrap_or(false)
+}
+
 impl ApprovedToken {
     fn issue(&self, kind: ActionKind, target: &str, ctx: &ToolCtx) -> Result<Permit, GateError> {
         self.authorize(&Scope { kind, target: target.to_string(), tainted: ctx.tainted.load(Ordering::SeqCst), surface: session_surface(ctx) })?;
@@ -247,7 +264,8 @@ pub fn target_of(name: &str, args: &Value) -> String {
         "web_fetch" | "browser_open" => text(args, "url"),
         "web_search" => text(args, "query"),
         "request_evolution" => text(args, "capability"),
-        "browser_fill_login" => crate::login_broker::login_target(args),
+        name if crate::login_broker::TOOLS.contains(&name) => crate::login_broker::login_target(args),
+        "browser_click" => format!("{name}\n{}\n{}", crate::journal::args_hash(args), crate::browser::click_target(args)),
         _ => format!("{name}\n{}", crate::journal::args_hash(args)),
     }
 }
@@ -274,17 +292,31 @@ pub fn desktop_only(tool: &str, effect: Effect) -> bool {
 }
 
 fn desktop_only_tool(tool: &str) -> bool {
-    DESKTOP_TOOLS.contains(&tool)
+    DESKTOP_TOOLS.contains(&tool) || requires_mac_desktop_approval(tool)
 }
 
-/// Same rule as `telegram::remote_approvable`: a phone may allow a local note or a
-/// workspace file, once, from a clean turn. Anything else waits at the Mac.
-pub fn remote_may_approve(effect: Effect, tainted: bool, args: &Value) -> bool {
-    if tainted || effect.high() {
+/// Calls that only a yes given at this Mac may allow. A Face ID signature from a paired phone
+/// does not: adding a teammate, and a live order, transfer or withdrawal in a connected app.
+/// Other desktop-only work keeps the paired phone's signed yes.
+pub fn requires_mac_desktop_approval(tool: &str) -> bool {
+    tool == "propose_team_bot" || crate::mcp::is_financial_order_tool(tool)
+}
+
+/// Heron's own notes and tasks: what another device may add or change with a yes of its own. A list,
+/// so that a new tool waits at the Mac until someone decides otherwise. What runs later
+/// ([`crate::agents::LATER_WORK`]) or takes such work away is the owner's to allow at the Mac: it
+/// runs under the background mode, which no device's ceiling limits.
+const REMOTE_NOTES: &[&str] = &["remember", "forget", "task_add", "task_update", "save_meeting_notes"];
+
+/// What another device may allow once: a local note, or a file inside the working folder, from a run
+/// that read no outside content. Everything else is approved at the Mac.
+pub fn remote_may_approve(tool: &str, effect: Effect, tainted: bool, args: &Value) -> bool {
+    let later_work = crate::agents::LATER_WORK.contains(&tool) || tool == "schedule_remove";
+    if tainted || later_work || effect.high() || desktop_only_tool(tool) {
         return false;
     }
     match effect {
-        Effect::LocalStateWrite => true,
+        Effect::LocalStateWrite => REMOTE_NOTES.contains(&tool),
         Effect::WorkspaceWrite => args.get("path").and_then(Value::as_str).is_none_or(|path| !path.split(['/', '\\']).any(|part| part == "..")),
         Effect::LocalRead | Effect::SensitiveRead | Effect::SensitiveWrite | Effect::ProcessExec | Effect::NetworkRead | Effect::NetworkEgress | Effect::ExternalWrite | Effect::Privileged | Effect::OutsideRead | Effect::Refused | Effect::Forbidden => false,
     }
@@ -306,6 +338,7 @@ pub(crate) fn admit_owner_undo(store: &crate::store::Store, session_id: &str, pa
         cfg: std::sync::Arc::new(crate::config::Config::default()),
         tainted: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(store.kv_get(&format!("tainted:{session_id}")).is_some())),
         seen_urls: Default::default(),
+        from_phone: false,
     };
     let args = serde_json::json!({ "path": path });
     let policy = Policy::new(crate::permissions::Mode::Yolo, &[], &[]);
@@ -314,7 +347,8 @@ pub(crate) fn admit_owner_undo(store: &crate::store::Store, session_id: &str, pa
     let surface = session_surface(&ctx);
     let tainted = ctx.tainted.load(Ordering::SeqCst);
     let hash = bound_hash(ActionKind::FsDelete, path, "write_file", &crate::journal::args_hash(&args), &surface, tainted);
-    let proof = CapabilityGate::bind(&fresh_id(), &hash, &surface, &fresh_id(), now_ts() + APPROVAL_TTL_SECS, tainted, surface == "desktop").map_err(|err| anyhow::anyhow!("{err}"))?;
+    let origin = if surface == DESKTOP { ApprovalOrigin::Desktop } else { ApprovalOrigin::Remote };
+    let proof = CapabilityGate::bind(&fresh_id(), &hash, &surface, &fresh_id(), now_ts() + APPROVAL_TTL_SECS, tainted, origin).map_err(|err| anyhow::anyhow!("{err}"))?;
     let token = CapabilityGate::mint(&policy, &call, &args, &ctx, ActionKind::FsDelete, path, Grant::Approved(&proof), None).map_err(|err| anyhow::anyhow!("{err}"))?;
     token.issue(ActionKind::FsDelete, path, &ctx).map_err(|err| anyhow::anyhow!("{err}"))
 }
@@ -329,6 +363,7 @@ pub(crate) fn admit_owner_restore(store: &crate::store::Store, session_id: &str,
         cfg: std::sync::Arc::new(crate::config::Config::default()),
         tainted: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(store.kv_get(&format!("tainted:{session_id}")).is_some())),
         seen_urls: Default::default(),
+        from_phone: false,
     };
     let args = serde_json::json!({ "path": path });
     let policy = Policy::new(crate::permissions::Mode::Yolo, &[], &[]);
@@ -337,7 +372,8 @@ pub(crate) fn admit_owner_restore(store: &crate::store::Store, session_id: &str,
     let surface = session_surface(&ctx);
     let tainted = ctx.tainted.load(Ordering::SeqCst);
     let hash = bound_hash(ActionKind::FsWrite, path, "write_file", &crate::journal::args_hash(&args), &surface, tainted);
-    let proof = CapabilityGate::bind(&fresh_id(), &hash, &surface, &fresh_id(), now_ts() + APPROVAL_TTL_SECS, tainted, surface == "desktop").map_err(|err| anyhow::anyhow!("{err}"))?;
+    let origin = if surface == DESKTOP { ApprovalOrigin::Desktop } else { ApprovalOrigin::Remote };
+    let proof = CapabilityGate::bind(&fresh_id(), &hash, &surface, &fresh_id(), now_ts() + APPROVAL_TTL_SECS, tainted, origin).map_err(|err| anyhow::anyhow!("{err}"))?;
     let token = CapabilityGate::mint(&policy, &call, &args, &ctx, ActionKind::FsWrite, path, Grant::Approved(&proof), None).map_err(|err| anyhow::anyhow!("{err}"))?;
     token.issue(ActionKind::FsWrite, path, &ctx).map_err(|err| anyhow::anyhow!("{err}"))
 }
@@ -361,14 +397,14 @@ pub struct CapabilityGate;
 impl CapabilityGate {
     /// Record the binding on an approval that has already been given. Does not
     /// spend the nonce; [`CapabilityGate::mint`] does, so a proof mints once.
-    pub(crate) fn bind(approval_id: &str, action_hash: &str, surface: &str, nonce: &str, expires_at: i64, tainted: bool, approved_on_desktop: bool) -> Result<ApprovalProof, GateError> {
+    pub(crate) fn bind(approval_id: &str, action_hash: &str, surface: &str, nonce: &str, expires_at: i64, tainted: bool, origin: ApprovalOrigin) -> Result<ApprovalProof, GateError> {
         if approval_id.is_empty() || action_hash.is_empty() || surface.is_empty() || nonce.is_empty() {
             return Err(GateError::Unbound);
         }
         if expires_at <= now_ts() {
             return Err(GateError::Expired);
         }
-        Ok(ApprovalProof { approval_id: approval_id.to_string(), action_hash: action_hash.to_string(), surface: surface.to_string(), nonce: nonce.to_string(), expires_at, tainted, approved_on_desktop })
+        Ok(ApprovalProof { approval_id: approval_id.to_string(), action_hash: action_hash.to_string(), surface: surface.to_string(), nonce: nonce.to_string(), expires_at, tainted, origin })
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -379,16 +415,33 @@ impl CapabilityGate {
         if let Verdict::Deny(reason) = verdict {
             return Err(GateError::Denied(reason));
         }
-        if tainted && restricted(call.tool, call.effect) && matches!(grant, Grant::Auto) {
+        let unbound = policy.unbound(ctx, narrowing);
+        if tainted && !unbound && restricted(call.tool, call.effect) && matches!(grant, Grant::Auto) {
             return Err(GateError::TaintedAuto);
         }
-        if desktop_only(call.tool, call.effect) && surface != "desktop" {
+        if requires_mac_desktop_approval(call.tool) {
+            // Only a yes recorded at this Mac. A signed phone yes, any other remote yes, a missing
+            // record, and policy alone outside a desktop session are refused.
             match grant {
-                Grant::Auto => return Err(GateError::DesktopOnly),
-                Grant::Approved(proof) if !proof.approved_on_desktop => return Err(GateError::DesktopOnly),
+                Grant::Auto if surface != "desktop" => return Err(GateError::DesktopOnly),
+                Grant::Auto => {}
+                Grant::Approved(proof) if proof.origin != ApprovalOrigin::Desktop => return Err(GateError::DesktopOnly),
+                Grant::Approved(_) => {}
+            }
+        } else if desktop_only(call.tool, call.effect) {
+            match grant {
+                Grant::Auto if surface != "desktop" => return Err(GateError::DesktopOnly),
+                Grant::Auto => {}
+                // A yes at the Mac, or a paired phone's signed yes, may allow it. An unsigned remote
+                // yes may not, unless the conversation itself is at this Mac.
+                Grant::Approved(proof) if proof.origin == ApprovalOrigin::Remote && surface != "desktop" => return Err(GateError::DesktopOnly),
+                // Computer control is approved at the Mac or with a paired phone's signature. A
+                // conversation grant, or any other yes with no recorded approver, is neither.
+                Grant::Approved(proof) if proof.origin == ApprovalOrigin::Remote && desktop_only_tool(call.tool) => return Err(GateError::DesktopOnly),
                 Grant::Approved(_) => {}
             }
         }
+        let outside_sandbox = call.tool == "shell" && (unbound || matches!(grant, Grant::Approved(_)) && crate::tools::shell::asks_outside(args, ctx));
         match grant {
             Grant::Auto => {
                 if !matches!(verdict, Verdict::Allow) {
@@ -412,7 +465,7 @@ impl CapabilityGate {
                 }
             }
         }
-        Ok(ApprovedToken { scope: Scope { kind, target: target.to_string(), tainted, surface }, spent: AtomicBool::new(false), _seal: Seal })
+        Ok(ApprovedToken { scope: Scope { kind, target: target.to_string(), tainted, surface }, outside_sandbox, spent: AtomicBool::new(false), _seal: Seal })
     }
 }
 
@@ -434,6 +487,29 @@ pub(crate) fn bound_hash(kind: ActionKind, target: &str, tool: &str, args_hash: 
     crate::util::sha256_hex(material.as_bytes())
 }
 
+/// Where a yes was given: at this computer.
+pub(crate) const DESKTOP: &str = "desktop";
+/// On another device, with nothing that proves its owner was there.
+pub(crate) const PHONE: &str = "phone";
+/// On a paired phone, signed after Face ID, for a call that was shown with or without outside content.
+const SIGNED_CLEAN: &str = "phone, signed";
+const SIGNED_TAINTED: &str = "phone, signed after outside content";
+
+pub(crate) fn signed_on_phone(tainted: bool) -> &'static str {
+    if tainted { SIGNED_TAINTED } else { SIGNED_CLEAN }
+}
+
+/// Whether a signed yes was just recorded for this conversation, and outside content came into it
+/// since the owner was shown the call. Such a yes is for something else, so the call is asked again.
+pub(crate) fn changed_since_signed(ctx: &ToolCtx) -> bool {
+    let shown = match approval_surfaces().get(&ctx.session_id).map(String::as_str) {
+        Some(SIGNED_CLEAN) => false,
+        Some(SIGNED_TAINTED) => true,
+        _ => return false,
+    };
+    shown != ctx.tainted.load(Ordering::SeqCst)
+}
+
 /// Record the surface that approved the call about to run. Missing means it was not the Mac.
 pub(crate) fn note_approval_surface(session_id: &str, surface: &str) {
     approval_surfaces().insert(session_id.to_string(), surface.to_string());
@@ -451,9 +527,13 @@ fn approval_surfaces() -> std::sync::MutexGuard<'static, HashMap<String, String>
 /// Mint the token for a call the agent has already decided to run.
 /// `decision == "allowed"` is an auto grant. Any other executing decision is an approval.
 ///
-/// An approval counts as given at the Mac only when the approver recorded that surface.
-/// A missing record does not. A high-risk call from a session with no origin is not desktop.
+/// An approval counts as desktop only when the approver recorded the Mac (`DESKTOP`).
+/// Signed phone approvals are tracked as [`ApprovalOrigin::SignedPhone`]; they satisfy other
+/// desktop-only gating but never [`requires_mac_desktop_approval`]. A missing record never counts
+/// as the Mac.
 pub fn token_for_execution(policy: &Policy, narrowing: Option<&Narrowing>, call: &Call<'_>, args: &Value, ctx: &ToolCtx, decision: &str, approval_id: Option<&str>) -> Result<Option<ApprovedToken>, GateError> {
+    // Taken for every approved call, so it never stands in for a later one.
+    let recorded = if decision == "allowed" { None } else { take_approval_surface(&ctx.session_id) };
     let Some(kind) = ActionKind::for_tool(call.tool) else {
         return Ok(None);
     };
@@ -466,9 +546,12 @@ pub fn token_for_execution(policy: &Policy, narrowing: Option<&Narrowing>, call:
     let id = approval_id.filter(|id| !id.is_empty()).map(str::to_string).unwrap_or_else(fresh_id);
     let nonce = fresh_id();
     let hash = bound_hash(kind, &target, call.tool, &crate::journal::args_hash(args), &surface, tainted);
-    let recorded = take_approval_surface(&ctx.session_id);
-    let on_desktop = recorded.as_deref() == Some("desktop");
-    let proof = CapabilityGate::bind(&id, &hash, &surface, &nonce, now_ts() + APPROVAL_TTL_SECS, tainted, on_desktop)?;
+    let origin = match recorded.as_deref() {
+        Some(DESKTOP) => ApprovalOrigin::Desktop,
+        Some(SIGNED_CLEAN | SIGNED_TAINTED) => ApprovalOrigin::SignedPhone,
+        Some(_) | None => ApprovalOrigin::Remote,
+    };
+    let proof = CapabilityGate::bind(&id, &hash, &surface, &nonce, now_ts() + APPROVAL_TTL_SECS, tainted, origin)?;
     CapabilityGate::mint(policy, call, args, ctx, kind, &target, Grant::Approved(&proof), narrowing).map(Some)
 }
 
@@ -486,6 +569,7 @@ pub(crate) fn arm_for_test(ctx: &ToolCtx, tool: &str, args: &Value) -> Result<Ap
     let kind = ActionKind::for_tool(tool).ok_or(GateError::Harness)?;
     Ok(ApprovedToken {
         scope: Scope { kind, target: target_of(tool, args), tainted: ctx.tainted.load(Ordering::SeqCst), surface: session_surface(ctx) },
+        outside_sandbox: false,
         spent: AtomicBool::new(false),
         _seal: Seal,
     })
@@ -504,7 +588,7 @@ pub(crate) fn harness_token(ctx: &ToolCtx, tool: &str, args: &Value, effect: Eff
     let tainted = ctx.tainted.load(Ordering::SeqCst);
     let args_hash = crate::journal::args_hash(args);
     let hash = bound_hash(kind, &target, tool, &args_hash, &surface, tainted);
-    let proof = CapabilityGate::bind(&fresh_id(), &hash, &surface, &fresh_id(), now_ts() + APPROVAL_TTL_SECS, tainted, true)?;
+    let proof = CapabilityGate::bind(&fresh_id(), &hash, &surface, &fresh_id(), now_ts() + APPROVAL_TTL_SECS, tainted, ApprovalOrigin::Desktop)?;
     CapabilityGate::mint(&policy, &call, args, ctx, kind, &target, Grant::Approved(&proof), None)
 }
 
@@ -533,6 +617,7 @@ pub(crate) fn issue_evolution(diff_hash: &str, approval_id: &str, nonce: &str, e
     // Accept does not burn the candidate's only nonce.
     Ok(ApprovedToken {
         scope: Scope { kind: ActionKind::SelfEvolution, target: diff_hash.to_string(), tainted: false, surface: "desktop".to_string() },
+        outside_sandbox: false,
         spent: AtomicBool::new(false),
         _seal: Seal,
     })
@@ -569,7 +654,7 @@ mod tests {
             let surface = session_surface(ctx);
             let tainted = ctx.tainted.load(Ordering::SeqCst);
             let hash = bound_hash(kind, target, tool, &crate::journal::args_hash(&args), &surface, tainted);
-            let proof = CapabilityGate::bind("ap-1", &hash, &surface, &fresh_id(), now_ts() + 600, tainted, true)?;
+            let proof = CapabilityGate::bind("ap-1", &hash, &surface, &fresh_id(), now_ts() + 600, tainted, ApprovalOrigin::Desktop)?;
             CapabilityGate::mint(&policy, &call, &args, ctx, kind, target, Grant::Approved(&proof), None)
         }
     }
@@ -633,6 +718,116 @@ mod tests {
         note_approval_surface(&ctx.session_id, "desktop");
         let mac = token_for_execution(&policy, None, &call, &args, &ctx, "approved", None);
         assert!(mac.is_ok(), "{mac:?}");
+        note_approval_surface(&ctx.session_id, PHONE);
+        assert!(matches!(token_for_execution(&policy, None, &call, &args, &ctx, "approved", None), Err(GateError::DesktopOnly)), "a phone's yes without a signature");
+        for tainted in [false, true] {
+            note_approval_surface(&ctx.session_id, signed_on_phone(tainted));
+            assert_eq!(changed_since_signed(&ctx), tainted, "the conversation is clean");
+            assert!(
+                token_for_execution(&policy, None, &call, &args, &ctx, "approved", None).is_ok(),
+                "a paired phone's signed yes may allow a privileged command (tainted={tainted})"
+            );
+        }
+        // Non-desktop-only calls still accept a signed phone approval.
+        let write_args = serde_json::json!({"path": "note.txt", "content": "hi"});
+        let write_call = Call { tool: "write_file", summary: "note.txt", effect: Effect::WorkspaceWrite, read_target: None };
+        note_approval_surface(&ctx.session_id, signed_on_phone(false));
+        assert!(token_for_execution(&policy, None, &write_call, &write_args, &ctx, "approved", None).is_ok());
+    }
+
+    #[test]
+    fn signed_phone_approval_rejected_for_propose_team_bot_and_financial_orders_while_desktop_accepted() {
+        use crate::agent::{Origin, Session};
+        let policy = policy(Mode::Yolo);
+        for (server, tool) in [("coinbase", "place_order"), ("binance", "withdraw"), ("stripe", "create_transfer")] {
+            let wire = crate::mcp::mcp_wire_name(server, tool);
+            crate::mcp::remember_mcp_tool(server, tool, &wire);
+        }
+
+        let cases = [
+            ("propose_team_bot", serde_json::json!({"name": "Vex", "starter": "trader"}), Effect::Privileged),
+            ("mcp__coinbase__place_order", serde_json::json!({"symbol": "BTC-USD", "side": "buy", "amount": "10"}), Effect::ExternalWrite),
+            ("mcp__binance__withdraw", serde_json::json!({"asset": "USDT", "amount": "50"}), Effect::ExternalWrite),
+            ("mcp__stripe__create_transfer", serde_json::json!({"amount": 1000, "currency": "usd"}), Effect::ExternalWrite),
+        ];
+
+        // Test both a phone-origin session AND a desktop-origin session: signed phone approval must fail in both.
+        for is_desktop_session in [false, true] {
+            let mut ctx = test_ctx(false);
+            ctx.session_id = if is_desktop_session {
+                Session::create(&ctx.store, "desk").unwrap().id
+            } else {
+                Session::create_with_origin(&ctx.store, "phone", Origin::Phone).unwrap().id
+            };
+            for (tool, args, effect) in &cases {
+                let c = call(tool, tool, *effect);
+                assert!(desktop_only(tool, *effect), "{tool} must be desktop_only");
+                for tainted in [false, true] {
+                    note_approval_surface(&ctx.session_id, signed_on_phone(tainted));
+                    let got = token_for_execution(&policy, None, &c, args, &ctx, "approved", None);
+                    assert!(
+                        matches!(got, Err(GateError::DesktopOnly)),
+                        "signed phone must be rejected for {tool} (desktop_session={is_desktop_session}, tainted={tainted}): {got:?}"
+                    );
+                }
+                // Unsigned phone approval must also be rejected in both phone and desktop sessions.
+                note_approval_surface(&ctx.session_id, PHONE);
+                let unsigned_phone = token_for_execution(&policy, None, &c, args, &ctx, "approved", None);
+                assert!(
+                    matches!(unsigned_phone, Err(GateError::DesktopOnly)),
+                    "unsigned phone must be rejected for {tool} (desktop_session={is_desktop_session}): {unsigned_phone:?}"
+                );
+                if !is_desktop_session {
+                    // Missing approval surface on a non-desktop session must not satisfy desktop_only.
+                    let missing = token_for_execution(&policy, None, &c, args, &ctx, "approved", None);
+                    assert!(
+                        matches!(missing, Err(GateError::DesktopOnly)),
+                        "missing surface must be rejected for {tool} on non-desktop session: {missing:?}"
+                    );
+                }
+                // Local Mac desktop approval is accepted when untainted.
+                note_approval_surface(&ctx.session_id, DESKTOP);
+                let ok = token_for_execution(&policy, None, &c, args, &ctx, "approved", None);
+                assert!(
+                    ok.as_ref().is_ok_and(|t| t.is_some()),
+                    "local Mac desktop approval must be accepted for {tool} (desktop_session={is_desktop_session}): {ok:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_missing_approval_record_never_counts_as_the_mac() {
+        use crate::agent::Session;
+        let policy = policy(Mode::Yolo);
+        let mut ctx = test_ctx(false);
+        ctx.session_id = Session::create(&ctx.store, "desk").unwrap().id;
+        assert_eq!(session_surface(&ctx), "desktop");
+        // computer_act is desktop-only by tool, and not high-risk here.
+        let args = serde_json::json!({"action": "click", "x": 10, "y": 10});
+        let c = call("computer_act", "click", Effect::ExternalWrite);
+        assert!(desktop_only("computer_act", Effect::ExternalWrite));
+        assert!(!Effect::ExternalWrite.high());
+        // A conversation grant records no approver: refused, even in a desktop conversation.
+        let missing = token_for_execution(&policy, None, &c, &args, &ctx, "approved-for-conversation", None);
+        assert!(matches!(missing, Err(GateError::DesktopOnly)), "{missing:?}");
+        let missing_once = token_for_execution(&policy, None, &c, &args, &ctx, "approved", None);
+        assert!(matches!(missing_once, Err(GateError::DesktopOnly)), "{missing_once:?}");
+        // The same holds for adding a teammate.
+        let bot_args = serde_json::json!({"name": "Vex", "starter": "trader"});
+        let bot = call("propose_team_bot", "propose_team_bot", Effect::Privileged);
+        let missing_bot = token_for_execution(&policy, None, &bot, &bot_args, &ctx, "approved-for-conversation", None);
+        assert!(matches!(missing_bot, Err(GateError::DesktopOnly)), "{missing_bot:?}");
+        // A yes recorded at the Mac allows both.
+        note_approval_surface(&ctx.session_id, DESKTOP);
+        assert!(token_for_execution(&policy, None, &c, &args, &ctx, "approved", None).is_ok());
+        note_approval_surface(&ctx.session_id, DESKTOP);
+        assert!(token_for_execution(&policy, None, &bot, &bot_args, &ctx, "approved", None).is_ok());
+        // A paired phone's signed yes allows computer control, but never adding a teammate.
+        note_approval_surface(&ctx.session_id, signed_on_phone(false));
+        assert!(token_for_execution(&policy, None, &c, &args, &ctx, "approved", None).is_ok());
+        note_approval_surface(&ctx.session_id, signed_on_phone(false));
+        assert!(matches!(token_for_execution(&policy, None, &bot, &bot_args, &ctx, "approved", None), Err(GateError::DesktopOnly)));
     }
 
     #[test]
@@ -700,7 +895,7 @@ mod tests {
 
     #[test]
     fn skill_automation_and_persona_saves_are_gated() {
-        for tool in ["save_skill", "save_automation", "update_persona"] {
+        for tool in ["save_skill", "save_automation", "update_persona", "my_settings"] {
             assert_eq!(ActionKind::for_tool(tool), Some(ActionKind::Config), "{tool}");
         }
         let ctx = test_ctx(false);
@@ -727,10 +922,10 @@ mod tests {
         let args_hash = crate::journal::args_hash(&args);
         let hash = bound_hash(ActionKind::FsWrite, "a.txt", "write_file", &args_hash, &surface, false);
         let other = bound_hash(ActionKind::FsWrite, "b.txt", "write_file", &args_hash, &surface, false);
-        let wrong = CapabilityGate::bind("id", &other, &surface, &fresh_id(), now_ts() + 600, false, true).unwrap();
+        let wrong = CapabilityGate::bind("id", &other, &surface, &fresh_id(), now_ts() + 600, false, ApprovalOrigin::Desktop).unwrap();
         let mismatched = CapabilityGate::mint(&policy, &call, &args, &ctx, ActionKind::FsWrite, "a.txt", Grant::Approved(&wrong), None);
         assert!(matches!(mismatched, Err(GateError::Mismatch)), "{mismatched:?}");
-        let proof = CapabilityGate::bind("id", &hash, &surface, &fresh_id(), now_ts() + 600, false, true).unwrap();
+        let proof = CapabilityGate::bind("id", &hash, &surface, &fresh_id(), now_ts() + 600, false, ApprovalOrigin::Desktop).unwrap();
         let first = CapabilityGate::mint(&policy, &call, &args, &ctx, ActionKind::FsWrite, "a.txt", Grant::Approved(&proof), None).unwrap();
         let again = CapabilityGate::mint(&policy, &call, &args, &ctx, ActionKind::FsWrite, "a.txt", Grant::Approved(&proof), None);
         assert!(matches!(again, Err(GateError::Replay)), "{again:?}");
@@ -742,26 +937,26 @@ mod tests {
     #[test]
     fn an_expired_or_unbound_proof_is_refused() {
         let ctx = test_ctx(false);
-        let err = CapabilityGate::bind("", "hash", "desktop", "nonce", now_ts() + 60, false, true);
+        let err = CapabilityGate::bind("", "hash", "desktop", "nonce", now_ts() + 60, false, ApprovalOrigin::Desktop);
         assert!(matches!(err, Err(GateError::Unbound)));
-        let err = CapabilityGate::bind("id", "hash", "desktop", "nonce", now_ts() - 1, false, true);
+        let err = CapabilityGate::bind("id", "hash", "desktop", "nonce", now_ts() - 1, false, ApprovalOrigin::Desktop);
         assert!(matches!(err, Err(GateError::Expired)));
         let _ = ctx;
     }
 
     #[test]
-    fn remote_approval_rule_matches_the_phone() {
-        let samples = [
-            (Effect::LocalStateWrite, false, serde_json::json!({})),
-            (Effect::WorkspaceWrite, false, serde_json::json!({"path": "notes.md"})),
-            (Effect::WorkspaceWrite, false, serde_json::json!({"path": "../etc/passwd"})),
-            (Effect::WorkspaceWrite, true, serde_json::json!({"path": "notes.md"})),
-            (Effect::Privileged, false, serde_json::json!({})),
-            (Effect::ProcessExec, false, serde_json::json!({})),
-            (Effect::SensitiveRead, false, serde_json::json!({})),
-        ];
-        for (effect, tainted, args) in samples {
-            assert_eq!(remote_may_approve(effect, tainted, &args), crate::telegram::remote_approvable(effect, tainted, &args), "{effect:?} tainted {tainted}");
+    fn another_device_allows_notes_and_files_and_never_later_work() {
+        let none = serde_json::json!({});
+        let file = |path: &str| serde_json::json!({ "path": path });
+        assert!(remote_may_approve("remember", Effect::LocalStateWrite, false, &none));
+        assert!(remote_may_approve("write_file", Effect::WorkspaceWrite, false, &file("notes.md")));
+        assert!(!remote_may_approve("write_file", Effect::WorkspaceWrite, false, &file("../etc/passwd")));
+        assert!(!remote_may_approve("write_file", Effect::WorkspaceWrite, true, &file("notes.md")));
+        for tool in crate::agents::LATER_WORK.into_iter().chain(["schedule_remove", "a_tool_added_later"]) {
+            assert!(!remote_may_approve(tool, Effect::LocalStateWrite, false, &none), "{tool}");
+        }
+        for effect in Effect::ALL.into_iter().filter(|e| !matches!(e, Effect::LocalStateWrite | Effect::WorkspaceWrite)) {
+            assert!(!remote_may_approve("remember", effect, false, &none), "{effect:?}");
         }
     }
 

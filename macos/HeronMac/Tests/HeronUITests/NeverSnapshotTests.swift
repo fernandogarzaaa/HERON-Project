@@ -56,14 +56,25 @@ final class NeverSnapshotTests: XCTestCase {
         client.seedLongNevers()
         let model = await permissionsPage(client)
         XCTAssertEqual(model.settings.nevers.count, PreviewDemo.longNevers.count)
-        try assertScrollingSnapshot(SettingsTabContent(model: model, tab: .permissions), name: "never-long-light", size: WindowMinimum.settingsPage, dark: false)
+        try assertScrollingSnapshot(SettingsTabContent(model: model, tab: .permissions), name: "never-long-light", size: WindowMinimum.settingsPage, dark: false,
+                                    scrolledTo: NeverSection.scrollID)
     }
 
     func testLongListScrollsWithThePageAtTheSettingsWindowSizeDark() async throws {
         let client = PreviewCoreClient()
         client.seedLongNevers()
         let model = await permissionsPage(client)
-        try assertScrollingSnapshot(SettingsTabContent(model: model, tab: .permissions), name: "never-long-dark", size: WindowMinimum.settingsPage, dark: true)
+        try assertScrollingSnapshot(SettingsTabContent(model: model, tab: .permissions), name: "never-long-dark", size: WindowMinimum.settingsPage, dark: true,
+                                    scrolledTo: NeverSection.scrollID)
+    }
+
+    /// The two pictures above are skipped where no reference was recorded for this macOS, such as on GitHub's
+    /// runners. This checks on every version that the page still holds the Never list and scrolls to it.
+    func testThePermissionsPageScrollsToTheNeverList() async throws {
+        let client = PreviewCoreClient()
+        client.seedLongNevers()
+        let model = await permissionsPage(client)
+        try Snapshot.checkScrolls(SettingsTabContent(model: model, tab: .permissions), to: NeverSection.scrollID, size: WindowMinimum.settingsPage)
     }
 
     /// The same long list inside the page's scroll view alone, so the picture shows the rows themselves running

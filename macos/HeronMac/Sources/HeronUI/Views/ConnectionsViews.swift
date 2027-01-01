@@ -4,15 +4,24 @@ import HeronCore
 
 /// The words on the Connections rows and sheets, in one place so a test can read them.
 enum SourceCopy {
-    static let scanSentence = "Reads your operating system, time zone, which developer tools are installed, the names of the folders in your home folder, and your Git name. It opens no files."
-    static let documentsSentence = "Pick a folder of notes or documents. Heron reads the files in it and remembers what it learns. Folders that hold keys or passwords are refused."
+    static func mailSkipped(_ n: Int) -> String {
+        "Mail couldn't read \(n == 1 ? "one of your mailboxes" : "\(n) of your mailboxes"), so Heron kept the mail it had. Let Mail finish loading, then refresh."
+    }
+
+    static let sourceNames = [
+        "calendar_local": "Mac Calendar", "mail_local": "Mac Mail", "email": "iCloud Mail",
+        "documents": "Your files", "computer": "This Mac", "calendar": "Calendar link",
+    ]
+    static let folderSearchNote = "If Mac-wide search is on, it can still find these files. To stop it, turn off “Search across this Mac and connected accounts” in Connections."
+    static let scanSentence = "Saves a system profile with your Mac account, language, time zone, operating system, developer tools, up to 25 folder names and your Git name and email if set. This doesn’t index file contents."
+    static let documentsSentence = "Pick a folder and ask about what is in it: PDF, Word, slides, spreadsheets and notes. The index stays on this Mac. When you ask, the passages Heron uses go to your AI model. Files that look like they hold passwords or keys are left out."
     static let calendarHint = "Google Calendar: Settings › your calendar › “Secret address in iCal format”. iCloud: the calendar's public (subscription) link. Anyone with the link can read the calendar, so keep it private."
     static let iCloudWhy = "iCloud doesn't let apps use your Apple ID password. Create an app-specific password for Heron under Sign-In and Security › App-Specific Passwords. Heron stores it only in its own protected secret store."
     static let iCloudURL = "https://account.apple.com"
     static let otherMailboxButton = "Connect another mailbox by app password…"
     static let emailHint = "Gmail and iCloud need an app-specific password, not your usual one. Create one in your account's security settings. Heron checks the sign-in before saving anything."
 
-    static let accountsIntro = "One sign-in connects both your email and your calendar for that account. Heron can only read them, and it asks for nothing else."
+    static let accountsIntro = "Signing in with Google or Microsoft gives Heron read-only access to that account’s email and calendar."
     static let accountScope = "Email and Calendar, read-only"
     static let waitingForSignIn = "Waiting for you to finish signing in…"
     static let readingAccount = "Reading your email and calendar…"
@@ -22,10 +31,11 @@ enum SourceCopy {
     static let calendarAccessDenied = "Heron can't read your calendars yet. Open System Settings › Privacy & Security › Calendars, turn Heron on, then try again."
     static let privacyCalendarsURL = "x-apple.systempreferences:com.apple.preference.security?Privacy_Calendars"
 
-    static let localMailSentence = "Reads the last 14 days of inbox mail from every account in the Mail app on this Mac, read-only. To add Outlook or another Gmail, add it in System Settings › Internet Accounts, then connect here. macOS asks first, and Mail opens if it isn't."
+    static let localMailSentence = "Syncs up to \(LocalMailPolicy.maxMessages) inbox messages from the last \(LocalMailPolicy.daysBack) days across Mail accounts. macOS asks first and may open Mail. For older mail, search by sender or subject and approve each search separately."
     static let mailAccessDenied = "Heron can't read Mail yet. Open System Settings › Privacy & Security › Automation, turn on Mail under Heron, then try again."
     static let mailHasNoAccounts = "The Mail app has no accounts yet. Add one in System Settings › Internet Accounts, then try again."
     static let mailWouldNotOpen = "Heron couldn't open Mail. Open the Mail app once, then try again."
+    static let accountStatusUnknown = "Couldn’t verify account status after syncing. Use Retry to check again."
     static let connectedButCouldNotRefresh = "Connected, but Heron couldn't refresh this list. Close Settings and open it again."
     static let cancelledBeforeFinishing = "That was cancelled before it finished. Try again."
     static let mailWasEmpty = "Mail returned no inbox messages from the last 14 days. Is your account set up in Mail, and has Mail finished downloading? Press Refresh to try again."
@@ -96,12 +106,12 @@ enum SourceCopy {
     /// What the confirm sheet says Heron will forget.
     static func forgetSentence(_ source: ConnectionInfo) -> String {
         switch source.id {
-        case "documents": "Heron will stop reading your folders and forget the notes and facts it learned from them."
+        case "documents": "Heron will clear the index for your selected folders and forget the facts it learned from them. Your files stay where they are. " + folderSearchNote
         case "calendar": "Heron will stop reading your calendar and forget the events and facts it learned from it."
         case "mail_local": "Heron will stop reading the Mail app on this Mac and forget the messages and facts it learned from it. Mail itself is not touched."
         case "calendar_local": "Heron will stop reading the Calendar app on this Mac and forget the events and facts it learned from it."
         case "email": "Heron will delete its saved app password and forget the messages and facts it learned from it."
-        case "computer": "Heron will forget what it learned by scanning this Mac."
+        case "computer": "Heron will forget this system profile and what it learned from it. Your file settings will stay the same."
         default: "Heron will forget what it learned from this source."
         }
     }
@@ -130,12 +140,12 @@ enum SourceCopy {
         }
     }
 
-    static func connectTitle(_ id: String) -> String { id == "computer" ? "Scan" : "Connect…" }
+    static func connectTitle(_ id: String) -> String { id == "computer" ? "Save profile" : "Connect…" }
 }
 
 /// Which sheet is open.
 enum SourceSheet: String, Identifiable {
-    case calendar, email, icloud
+    case calendar, email, icloud, files
     var id: String { rawValue }
 }
 
@@ -146,9 +156,26 @@ struct ConnectionsPanel: View {
     @Environment(\.heronTheme) private var theme
     @State private var sheet: SourceSheet?
     @State private var showsOtherWays = false
+    @State private var retrying = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: Spacing.s4) {
+            if SourceCopy.sourceNames.keys.contains(where: { store.reportedConnection($0) == nil })
+                || store.accountsNeedRetry {
+                HStack {
+                    Text("Heron couldn’t check every connection.").foregroundStyle(theme.ink2)
+                    Spacer()
+                    Button(retrying ? "Checking…" : "Retry") {
+                        retrying = true
+                        Task {
+                            await store.reloadConnections()
+                            retrying = false
+                        }
+                    }
+                    .buttonStyle(HButtonStyle(.secondary))
+                    .disabled(retrying || store.loadState == .loading)
+                }
+            }
             VStack(alignment: .leading, spacing: Spacing.s2) {
                 Text(SourceCopy.accountsIntro).font(HeronFont.callout).foregroundStyle(theme.ink2).fixedSize(horizontal: false, vertical: true)
                 RowGroup {
@@ -169,7 +196,7 @@ struct ConnectionsPanel: View {
                         .font(HeronFont.callout).foregroundStyle(theme.ink2).fixedSize(horizontal: false, vertical: true)
                     SourceRows(store: store, ids: ["calendar"], onSheet: { sheet = $0 })
                     // Heron keeps one password-based mailbox: iCloud above, or another server here.
-                    if store.settings?.connections.first(where: { $0.id == "email" })?.connected != true {
+                    if store.reportedConnection("email")?.connected == false {
                         Button(SourceCopy.otherMailboxButton) { store.clearSourceError("email"); sheet = .email }
                             .buttonStyle(HButtonStyle(.link))
                     }
@@ -184,6 +211,10 @@ struct ConnectionsPanel: View {
             case .calendar: CalendarConnectSheet(store: store)
             case .email: EmailConnectSheet(store: store)
             case .icloud: ICloudConnectSheet(store: store)
+            case .files:
+                MyFilesSheet(client: store.client) { sheet = nil }
+                    .onAppear { store.library.clearResults() }
+                    .onDisappear { Task { await store.load() } }
             }
         }
         .sheet(item: Binding(get: { store.pendingDisconnect }, set: { if $0 == nil { store.cancelDisconnect() } })) { pending in
@@ -206,6 +237,37 @@ struct ProviderSection: View {
     private var atCap: Bool { store.isAtCap(provider) }
 
     var body: some View {
+        if store.hasOAuthStatus(provider) {
+            accountSection
+        } else {
+            UnavailableSourceRow(id: provider.displayName)
+            ForEach(store.accounts(provider)) { account in
+                if let message = store.sourceErrors[provider.accountKey(account.id)], message != SourceCopy.accountStatusUnknown {
+                    Text(verbatim: "Couldn’t update \(SourceCopy.accountName(account, of: provider)). \(message)")
+                        .font(HeronFont.callout).foregroundStyle(theme.danger).fixedSize(horizontal: false, vertical: true)
+                        .padding(.horizontal, Spacing.s4).padding(.bottom, 10)
+                }
+            }
+            if let account = store.accountAwaitingStatus(provider) {
+                HStack(spacing: Spacing.s3) {
+                    VStack(alignment: .leading, spacing: Spacing.s1) {
+                        Text(SourceCopy.accountName(account, of: provider)).foregroundStyle(theme.ink)
+                        Text(SourceCopy.accountStatusUnknown).font(HeronFont.callout).foregroundStyle(theme.ink2)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                    Spacer()
+                    Button("Disconnect") { store.askToDisconnect(account, of: provider) }
+                        .buttonStyle(HButtonStyle(.secondary))
+                        .accessibilityLabel("Disconnect \(SourceCopy.accountName(account, of: provider))")
+                        .disabled(store.isBusy(source: provider.accountKey(account.id)))
+                }
+                .padding(.horizontal, Spacing.s4).padding(.bottom, 10)
+            }
+            if waiting { footer }
+        }
+    }
+
+    private var accountSection: some View {
         VStack(spacing: 0) {
             header
             ForEach(status.accounts) { account in
@@ -235,7 +297,7 @@ struct ProviderSection: View {
         VStack(alignment: .leading, spacing: Spacing.s1) {
             HStack(spacing: Spacing.s3) {
                 if waiting {
-                    ProgressView().controlSize(.small)
+                    Image(systemName: "hourglass").foregroundStyle(theme.accent).accessibilityHidden(true)
                     Text(SourceCopy.waitingForSignIn).font(HeronFont.callout).foregroundStyle(theme.ink2)
                     Spacer(minLength: Spacing.s3)
                     Button("Cancel") { store.cancelSignIn() }.buttonStyle(HButtonStyle(.secondary))
@@ -326,6 +388,9 @@ struct AccountRow: View {
                 Spacer(minLength: Spacing.s3)
                 trailing
             }
+            if !signedOut, let progress = account.mailProgress {
+                Text(verbatim: progress).font(HeronFont.callout).foregroundStyle(theme.ink2).fixedSize(horizontal: false, vertical: true)
+            }
             if let notice = store.accountNotices[key] {
                 Text(notice).font(HeronFont.callout).foregroundStyle(theme.ink2).fixedSize(horizontal: false, vertical: true)
             }
@@ -336,6 +401,9 @@ struct AccountRow: View {
         }
         .padding(.horizontal, Spacing.s4).padding(.vertical, 10)
         .accessibilityElement(children: .contain)
+        .task(id: reading) {
+            if reading { await store.watchAccountRefresh(account, of: provider) }
+        }
     }
 
     @ViewBuilder private var trailing: some View {
@@ -349,7 +417,12 @@ struct AccountRow: View {
                 }
                 .buttonStyle(HButtonStyle(.primary)).disabled(store.signingIn != nil)
                 .accessibilityLabel("Sign in again to \(name)")
+            } else {
+                Button("Refresh") { Task { await store.refreshAccount(account, of: provider) } }
+                    .buttonStyle(HButtonStyle(.secondary)).accessibilityLabel("Refresh mail and calendar for \(name)")
             }
+        }
+        if !busy {
             Button("Disconnect") { store.askToDisconnect(account, of: provider) }
                 .buttonStyle(HButtonStyle(.secondary)).accessibilityLabel("Disconnect \(name)")
         }
@@ -362,20 +435,27 @@ struct LocalCalendarRow: View {
     @Environment(\.heronTheme) private var theme
     @Environment(\.heronURLOpener) private var opener
 
-    private var row: ConnectionInfo? { store.settings?.connections.first { $0.id == "calendar_local" } }
-    private var connected: Bool { row?.connected == true }
     private var busy: Bool { store.isBusy(source: "calendar_local") }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: Spacing.s1) {
+        if let row = store.reportedConnection("calendar_local") {
+            content(row)
+        } else {
+            UnavailableSourceRow(id: "calendar_local")
+        }
+    }
+
+    private func content(_ row: ConnectionInfo) -> some View {
+        let connected = row.connected
+        return VStack(alignment: .leading, spacing: Spacing.s1) {
             HStack(spacing: Spacing.s3) {
                 VStack(alignment: .leading, spacing: 1) {
                     HStack(spacing: Spacing.s2) {
                         Text("Mac Calendar").foregroundStyle(theme.ink)
                         HTag(connected ? "Connected" : "Not connected", tone: connected ? .ok : .neutral)
                     }
-                    if connected, let detail = row?.detail {
-                        Text(detail).font(HeronFont.callout).foregroundStyle(theme.ink2)
+                    if connected {
+                        Text(row.detail).font(HeronFont.callout).foregroundStyle(theme.ink2)
                     }
                 }
                 Spacer(minLength: Spacing.s3)
@@ -410,23 +490,31 @@ struct LocalCalendarRow: View {
 /// "Use your Mac's Mail": one click, then the macOS Automation prompt. Mirrors the Mac Calendar row.
 struct LocalMailRow: View {
     let store: SettingsStore
+    @State private var showingHistory = false
     @Environment(\.heronTheme) private var theme
     @Environment(\.heronURLOpener) private var opener
 
-    private var row: ConnectionInfo? { store.settings?.connections.first { $0.id == "mail_local" } }
-    private var connected: Bool { row?.connected == true }
     private var busy: Bool { store.isBusy(source: "mail_local") }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: Spacing.s1) {
+        if let row = store.reportedConnection("mail_local") {
+            content(row)
+        } else {
+            UnavailableSourceRow(id: "mail_local")
+        }
+    }
+
+    private func content(_ row: ConnectionInfo) -> some View {
+        let connected = row.connected
+        return VStack(alignment: .leading, spacing: Spacing.s1) {
             HStack(spacing: Spacing.s3) {
                 VStack(alignment: .leading, spacing: 1) {
                     HStack(spacing: Spacing.s2) {
                         Text("Mac Mail").foregroundStyle(theme.ink)
                         HTag(connected ? "Connected" : "Not connected", tone: connected ? .ok : .neutral)
                     }
-                    if connected, let detail = row?.detail {
-                        Text(detail).font(HeronFont.callout).foregroundStyle(theme.ink2)
+                    if connected {
+                        Text(row.detail).font(HeronFont.callout).foregroundStyle(theme.ink2)
                     }
                 }
                 Spacer(minLength: Spacing.s3)
@@ -443,6 +531,18 @@ struct LocalMailRow: View {
                 }
             }
             Text(SourceCopy.localMailSentence).font(HeronFont.callout).foregroundStyle(theme.ink3).fixedSize(horizontal: false, vertical: true)
+            if store.canSearchMailHistory {
+                Button("Search older mail and other mailboxes…") { showingHistory = true }
+                    .buttonStyle(HButtonStyle(.link))
+            }
+            if store.localMailSkipped > 0 {
+                if store.sourceErrors["mail_local"] == nil {
+                    Text(SourceCopy.mailSkipped(store.localMailSkipped)).font(HeronFont.callout).foregroundStyle(theme.ink2).fixedSize(horizontal: false, vertical: true)
+                }
+                if connected, !busy {
+                    Button("Use what Mail could read") { Task { await store.connectLocalMail(evenIfPartial: true) } }.buttonStyle(HButtonStyle(.link))
+                }
+            }
             if let message = store.sourceErrors["mail_local"] {
                 Text(message).font(HeronFont.callout).foregroundStyle(theme.danger).fixedSize(horizontal: false, vertical: true)
                     .accessibilityLabel("Couldn't connect the Mac Mail. \(message)")
@@ -455,6 +555,7 @@ struct LocalMailRow: View {
             }
         }
         .padding(.horizontal, Spacing.s4).padding(.vertical, 10)
+        .sheet(isPresented: $showingHistory) { MailHistorySheet(store: store) }
         .accessibilityElement(children: .contain)
     }
 }
@@ -464,19 +565,15 @@ struct SourceRows: View {
     let store: SettingsStore
     let ids: [String]
     let onSheet: (SourceSheet) -> Void
-    @Environment(\.heronTheme) private var theme
 
     var body: some View {
-        let rows = (store.settings?.connections ?? []).filter { ids.contains($0.id) }
-        Group {
-            if rows.isEmpty {
-                Text("Heron couldn't read your sources. Reopen Settings to try again.").foregroundStyle(theme.ink2)
-            } else {
-                RowGroup {
-                    ForEach(Array(rows.enumerated()), id: \.element.id) { i, row in
-                        if i > 0 { RowDivider() }
-                        SourceRow(row: row, store: store, onConnect: { connect(row.id) })
-                    }
+        RowGroup {
+            ForEach(Array(ids.enumerated()), id: \.element) { i, id in
+                if i > 0 { RowDivider() }
+                if let row = store.reportedConnection(id) {
+                    SourceRow(row: row, store: store, onConnect: { connect(id) }, onManage: { onSheet(.files) })
+                } else {
+                    UnavailableSourceRow(id: id)
                 }
             }
         }
@@ -494,14 +591,23 @@ struct SourceRows: View {
     }
 
     private func chooseFolder() {
-        let panel = NSOpenPanel()
-        panel.canChooseDirectories = true
-        panel.canChooseFiles = false
-        panel.allowsMultipleSelection = false
-        panel.message = "Choose a folder of notes or documents for Heron to read."
-        panel.prompt = "Connect"
-        guard panel.runModal() == .OK, let url = panel.url else { return }
-        Task { await store.connect(.documents(path: url.path)) }
+        guard let path = FolderPicker.choose() else { return }
+        Task { await store.connect(.documents(path: path)) }
+    }
+}
+
+private struct UnavailableSourceRow: View {
+    let id: String
+    @Environment(\.heronTheme) private var theme
+
+    var body: some View {
+        HStack(spacing: Spacing.s2) {
+            Text(SourceCopy.sourceNames[id] ?? id).foregroundStyle(theme.ink)
+            HTag("Status unavailable", tone: .waiting)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.horizontal, Spacing.s4).padding(.vertical, 10)
+        .accessibilityElement(children: .combine)
     }
 }
 
@@ -509,9 +615,11 @@ private struct SourceRow: View {
     let row: ConnectionInfo
     let store: SettingsStore
     let onConnect: () -> Void
+    let onManage: () -> Void
     @Environment(\.heronTheme) private var theme
 
     private var busy: Bool { store.isBusy(source: row.id) }
+    private var disconnectIssue: String? { store.sourceDisconnectIssue(row.id) }
 
     var body: some View {
         VStack(alignment: .leading, spacing: Spacing.s1) {
@@ -533,15 +641,20 @@ private struct SourceRow: View {
                 } else {
                     if row.connected {
                         if row.id == "computer" {
-                            Button("Scan again", action: onConnect).buttonStyle(HButtonStyle(.secondary))
+                            Button("Refresh profile", action: onConnect).buttonStyle(HButtonStyle(.secondary))
                         }
-                        Button("Disconnect") { store.askToDisconnect(row.id) }
-                            .buttonStyle(HButtonStyle(.secondary))
-                            .accessibilityLabel("Disconnect \(row.name)")
+                        if row.id == "documents" {
+                            Button("Folders and files…", action: onManage).buttonStyle(HButtonStyle(.secondary))
+                        }
+                        if disconnectIssue == nil {
+                            Button("Disconnect") { store.askToDisconnect(row.id) }
+                                .buttonStyle(HButtonStyle(.secondary))
+                                .accessibilityLabel("Disconnect \(row.name)")
+                        }
                     } else {
                         Button(SourceCopy.connectTitle(row.id), action: onConnect)
                             .buttonStyle(HButtonStyle(.secondary))
-                            .accessibilityLabel(row.id == "computer" ? "Scan this Mac" : "Connect \(row.name)")
+                            .accessibilityLabel(row.id == "computer" ? "Save system profile" : "Connect \(row.name)")
                     }
                 }
             }
@@ -551,6 +664,9 @@ private struct SourceRow: View {
                 Text(SourceCopy.documentsSentence).font(HeronFont.callout).foregroundStyle(theme.ink3).fixedSize(horizontal: false, vertical: true)
             }
             // Email and Calendar show their failures in the sheet that made the request, so the row only repeats the ones it caused itself.
+            if let disconnectIssue {
+                Text(disconnectIssue).font(HeronFont.callout).foregroundStyle(theme.ink2).fixedSize(horizontal: false, vertical: true)
+            }
             if let message = store.sourceErrors[row.id], !(row.id == "email" || row.id == "calendar") || row.connected {
                 Text(message).font(HeronFont.callout).foregroundStyle(theme.danger).fixedSize(horizontal: false, vertical: true)
                     .accessibilityLabel("Couldn't change \(row.name). \(message)")
@@ -579,6 +695,119 @@ private struct SheetFrame<Content: View>: View {
         .overlay(RoundedRectangle(cornerRadius: Radius.sheet, style: .continuous).stroke(theme.cardBorder, lineWidth: theme.cardBorderWidth))
         .accessibilityElement(children: .contain)
         .accessibilityLabel(title)
+    }
+}
+
+private struct MailHistorySheet: View {
+    let store: SettingsStore
+    @State private var search = MailHistorySearch()
+    @Environment(\.dismiss) private var dismiss
+    @Environment(\.heronTheme) private var theme
+
+    var body: some View {
+        SheetFrame(title: "Search Mac Mail") {
+            Text("Keep Mail open. This searches senders and subjects from any date across every enabled account, including Junk and Trash where available. Heron skips bodies and attachments and sends nothing to AI.")
+                .font(HeronFont.callout).foregroundStyle(theme.ink2).fixedSize(horizontal: false, vertical: true)
+            TextField("Sender or subject", text: $search.draft)
+                .textFieldStyle(.roundedBorder).disabled(search.phase == .searching)
+                .onSubmit { search.review() }
+            switch search.phase {
+            case .editing:
+                if !search.draft.isEmpty && MailHistoryQuery(search.draft) == nil {
+                    Text("Enter a single line of up to \(MailHistoryQuery.maxLength) characters.").foregroundStyle(theme.danger)
+                }
+            case .review(let query):
+                VStack(alignment: .leading, spacing: Spacing.s2) {
+                    Text("Allow one search for").font(HeronFont.subLabel)
+                    Text(verbatim: query.text).fixedSize(horizontal: false, vertical: true)
+                    Text("Heron shows up to \(MailHistoryQuery.maxMatches) matches with their dates and mailbox names. Closing this sheet clears the results. Your inbox sync stays the same.")
+                        .font(HeronFont.callout).foregroundStyle(theme.ink2).fixedSize(horizontal: false, vertical: true)
+                }
+            case .searching:
+                HStack {
+                    ProgressView().controlSize(.small)
+                    Text("Searching Mail…")
+                }
+            case .results(let page):
+                results(page)
+            case .failed(let issue):
+                Text(explanation(issue)).foregroundStyle(theme.danger).fixedSize(horizontal: false, vertical: true)
+            }
+            HStack {
+                Button("Close") { search.close(); dismiss() }
+                    .buttonStyle(HButtonStyle(.secondary)).keyboardShortcut(.cancelAction)
+                Spacer()
+                switch search.phase {
+                case .review:
+                    Button("Back") { search.cancel() }.buttonStyle(HButtonStyle(.secondary))
+                    Button("Search once") { search.confirm(in: store) }
+                        .buttonStyle(HButtonStyle(.primary)).disabled(!store.canSearchMailHistory)
+                case .searching:
+                    Button("Stop search") { search.cancel() }.buttonStyle(HButtonStyle(.secondary))
+                default:
+                    Button("Review search") { search.review() }.buttonStyle(HButtonStyle(.primary))
+                        .disabled(MailHistoryQuery(search.draft) == nil || !store.canSearchMailHistory)
+                }
+            }
+        }
+        .onChange(of: store.canSearchMailHistory) { _, allowed in
+            if !allowed { search.close(); dismiss() }
+        }
+        .onDisappear { search.close() }
+    }
+
+    @ViewBuilder private func results(_ page: MailHistoryResults) -> some View {
+        VStack(alignment: .leading, spacing: Spacing.s1) {
+            Text("\(page.matches.count) shown · \(page.mailboxes) \(page.mailboxes == 1 ? "mailbox" : "mailboxes") checked")
+                .font(HeronFont.subLabel)
+            if page.partial {
+                Text("Partial results. \(coverage(page))").font(HeronFont.callout).foregroundStyle(theme.ink2)
+                    .fixedSize(horizontal: false, vertical: true)
+            } else if page.matches.isEmpty {
+                Text("No matches in the mailboxes Mail made available.").foregroundStyle(theme.ink2)
+            }
+        }
+        if !page.matches.isEmpty {
+            ScrollView {
+                LazyVStack(alignment: .leading, spacing: Spacing.s3) {
+                    ForEach(page.matches.indices, id: \.self) { index in
+                        let hit = page.matches[index]
+                        VStack(alignment: .leading, spacing: Spacing.s1) {
+                            Text(verbatim: hit.subject.isEmpty ? "No subject" : hit.subject)
+                                .font(HeronFont.subLabel).lineLimit(2)
+                            Text(verbatim: hit.sender).font(HeronFont.callout).lineLimit(2)
+                            HStack {
+                                Text(verbatim: "\(hit.account) · \(hit.mailbox)").lineLimit(2)
+                                Spacer()
+                                if let date = hit.received {
+                                    Text(Date(timeIntervalSince1970: TimeInterval(date)), style: .date)
+                                        .fixedSize()
+                                }
+                            }.font(HeronFont.foot).foregroundStyle(theme.ink2)
+                        }.textSelection(.enabled)
+                    }
+                }
+            }.frame(height: min(240, CGFloat(page.matches.count) * 100))
+        }
+    }
+
+    private func coverage(_ page: MailHistoryResults) -> String {
+        switch page.stop {
+        case .limit: "The match limit was reached. Try a narrower search."
+        case .timeout: "Mail ran out of time. Some mailboxes may be missing."
+        case .finished: "Mail couldn't read some accounts, mailboxes or messages."
+        }
+    }
+
+    private func explanation(_ issue: MailHistoryIssue) -> String {
+        switch issue {
+        case .denied: SourceCopy.mailAccessDenied
+        case .noAccounts: "Mail has no enabled accounts to search."
+        case .notRunning: "Open Mail, then review your search again."
+        case .disconnected: "Heron couldn't confirm the Mac Mail connection. Check it in Settings."
+        case .timeout: "Mail didn't respond in time. Try a narrower search."
+        case .unreadable: "Heron couldn't read the mailboxes. Let Mail finish loading and try again."
+        }
     }
 }
 
@@ -620,11 +849,13 @@ struct CalendarConnectSheet: View {
             HStack {
                 if busy { ProgressView().controlSize(.small); Text("Checking the link…").font(HeronFont.callout).foregroundStyle(theme.ink2) }
                 Spacer()
-                Button("Cancel") { dismiss() }.buttonStyle(HButtonStyle(.secondary)).keyboardShortcut(.cancelAction)
+                Button("Cancel") { dismiss() }.buttonStyle(HButtonStyle(.secondary)).keyboardShortcut(.cancelAction).disabled(busy)
                 Button("Connect") { submit() }.buttonStyle(HButtonStyle(.primary)).disabled(!canConnect).keyboardShortcut(.defaultAction)
             }
         }
         .onAppear { store.clearSourceError("calendar") }
+        // Once it is on its way it can't be taken back, so the sheet stays until it is answered.
+        .interactiveDismissDisabled(busy)
     }
 
     private func submit() {
@@ -673,6 +904,8 @@ struct ICloudConnectSheet: View {
             }
         }
         .onAppear { store.clearSourceError("email") }
+        // Once it is on its way it can't be taken back, so the sheet stays until it is answered.
+        .interactiveDismissDisabled(busy)
         .onDisappear { password = "" }
     }
 
@@ -725,6 +958,8 @@ struct EmailConnectSheet: View {
             }
         }
         .onAppear { store.clearSourceError("email") }
+        // Once it is on its way it can't be taken back, so the sheet stays until it is answered.
+        .interactiveDismissDisabled(busy)
         .onDisappear { password = "" }
     }
 

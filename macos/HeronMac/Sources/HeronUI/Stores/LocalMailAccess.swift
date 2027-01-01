@@ -20,7 +20,24 @@ public enum LocalMailProblem: Sendable, Equatable { case automationDenied, noAcc
 
 /// Read access to the inbox messages in the Mac's Mail app. The store talks to this protocol so tests never
 /// reach Apple Events or the Automation prompt.
+public struct LocalMailRead: Sendable, Equatable {
+    public var messages: [LocalMailMessage]
+    /// Mailboxes Mail would not read.
+    public var skipped: Int
+
+    public init(messages: [LocalMailMessage], skipped: Int = 0) {
+        self.messages = messages
+        self.skipped = skipped
+    }
+}
+
+public extension LocalMailAccess {
+    func recent() async throws -> LocalMailRead { LocalMailRead(messages: try await messages()) }
+}
+
 public protocol LocalMailAccess: Sendable {
+    /// `messages()`, and how many mailboxes are missing from them.
+    func recent() async throws -> LocalMailRead
     /// True while Mail is open. A quiet refresh only reads an open Mail: Apple Events would open it.
     func isMailRunning() -> Bool
     /// Recent inbox messages from every account in Mail. The first call shows the macOS Automation prompt. It can take
@@ -96,7 +113,9 @@ public struct SystemMailAccess: LocalMailAccess {
         return !NSRunningApplication.runningApplications(withBundleIdentifier: Self.mailBundleID).isEmpty
     }
 
-    public func messages() async throws -> [LocalMailMessage] {
+    public func messages() async throws -> [LocalMailMessage] { try await recent().messages }
+
+    public func recent() async throws -> LocalMailRead {
         // A unit test must never reach the real Mail: Apple Events from a test host with no usage description
         // is killed by macOS. Tests inject a fake behind `LocalMailAccess` (or a `runner` here) instead.
         if runner == nil, NSClassFromString("XCTestCase") != nil { throw MailAccessError.failed("Mail is not available in tests.") }
@@ -104,14 +123,14 @@ public struct SystemMailAccess: LocalMailAccess {
         var result = try await read()
         // Asking opens Mail when it isn't running, and a Mail that was only just launched has usually not loaded its
         // mailboxes yet, so an empty answer then is not believed: wait a moment and ask once more.
-        if result.isEmpty, !wasRunning {
+        if result.messages.isEmpty, !wasRunning {
             if let sleep { try await sleep(launchGrace) } else { try await Task.sleep(for: launchGrace) }
             result = try await read()
         }
         return result
     }
 
-    private func read() async throws -> [LocalMailMessage] {
+    private func read() async throws -> LocalMailRead {
         let runner = self.runner
         // A detached task, so the blocking read of the child's output is never on the main thread or the shared pool's
         // short-lived workers; Mail may first have to launch.
@@ -119,11 +138,13 @@ public struct SystemMailAccess: LocalMailAccess {
             let script = Self.script(daysBack: LocalMailPolicy.daysBack, bodyCharacters: LocalMailPolicy.maxBodyCharacters,
                                      bodyMessages: LocalMailPolicy.bodyMessages, bodySeconds: LocalMailPolicy.bodySeconds)
             let output = try runner?(script) ?? Self.run(script)
-            return LocalMailPolicy.prepare(try Self.parse(output))
+            var read = try Self.parseRead(output)
+            read.messages = LocalMailPolicy.prepare(read.messages)
+            return read
         }.value
     }
 
-    /// The AppleScript. Prints `no-accounts`, `unreadable:N`, or records of `id US sender US subject US secondsAgo US account
+    /// The AppleScript. Prints `no-accounts`, `unreadable:N`, or `skipped:N` and records of `id US sender US subject US secondsAgo US account
     /// US body` joined with RS. Dates are sent as "seconds ago", which doesn't depend on the time zone or the date format.
     ///
     /// Shaped by measurements on a real Mail (3 accounts, ~490 messages in 14 days): the unified inbox's `whose` filter
@@ -215,7 +236,7 @@ public struct SystemMailAccess: LocalMailAccess {
                 set item best of heads to h
               end try
             end repeat
-            set out to ""
+            set out to "skipped:" & skipped & (character id 30)
             repeat with i from 1 to total
               set h to item i of heads
               set rec to (my clean(item 1 of h)) & (character id 31) & (my clean(item 2 of h)) & (character id 31) & (my clean(item 3 of h)) & (character id 31) & ((item 4 of h) as text) & (character id 31) & (my clean(item 5 of h)) & (character id 31) & (my clean(item 8 of h))
@@ -277,6 +298,13 @@ public struct SystemMailAccess: LocalMailAccess {
     }
 
     /// The script's printed text as messages. `now` turns "seconds ago" into a date.
+    static func parseRead(_ output: String, now: Date = Date()) throws -> LocalMailRead {
+        let marker = "skipped:"
+        let first = output.prefix { $0 != recordSeparator }.trimmingCharacters(in: .whitespacesAndNewlines)
+        let skipped = first.hasPrefix(marker) ? Int(first.dropFirst(marker.count)) ?? 0 : 0
+        return LocalMailRead(messages: try parse(output, now: now), skipped: skipped)
+    }
+
     static func parse(_ output: String, now: Date = Date()) throws -> [LocalMailMessage] {
         let text = output.trimmingCharacters(in: .whitespacesAndNewlines)
         if text == "no-accounts" { throw MailAccessError.noAccounts }

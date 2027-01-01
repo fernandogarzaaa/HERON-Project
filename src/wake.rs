@@ -25,8 +25,8 @@ pub enum WakeEvent {
 
 pub fn check_phrase(phrase: &str) -> Result<()> {
     let phrase = phrase.trim();
-    let len = phrase.chars().count();
-    if !(2..=32).contains(&len) {
+    let spoken = plain(phrase);
+    if spoken.chars().count() < 2 || phrase.chars().count() > 32 {
         bail!("the wake phrase must be 2 to 32 characters");
     }
     if !phrase
@@ -36,7 +36,7 @@ pub fn check_phrase(phrase: &str) -> Result<()> {
         bail!("the wake phrase can use letters, spaces, and apostrophes only");
     }
     if matches!(
-        normalize(phrase).as_str(),
+        spoken.as_str(),
         "yes" | "ok" | "okay" | "approve" | "allow" | "accept"
     ) {
         bail!("the wake phrase cannot be an approval word");
@@ -139,6 +139,14 @@ pub fn approve_from_wake(words: &str) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_phrase_that_no_words_can_match_is_refused() {
+        for phrase in ["''", "' '", "a'", "'yes'", "o'k"] {
+            assert!(check_phrase(phrase).is_err(), "{phrase}");
+        }
+        assert!(check_phrase("o'heron").is_ok());
+    }
 
     #[test]
     fn wake_prefix_returns_remainder() {

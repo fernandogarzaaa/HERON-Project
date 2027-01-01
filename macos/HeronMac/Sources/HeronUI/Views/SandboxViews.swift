@@ -1,4 +1,5 @@
 import SwiftUI
+import AppKit
 import HeronCore
 
 /// The words of Settings › Permissions › Sandbox. Public so tests check them directly.
@@ -18,6 +19,9 @@ public enum SandboxCopy {
         }
     }
 
+    public static let foldersSentence = "Heron reads and changes files there as it does in its working folder, and so do its commands. Secrets, git hooks and Heron's own data stay protected. This counts for your phone, chat apps, scheduled jobs and bots too, but not for a conversation in its own copy of a project."
+    public static let outsideSentence = "Some builds and tools can't run inside it. Heron asks first and shows the command, unless you chose “Always allow”, and nothing holds that command back once you say yes: it can read your keys and passwords, and change Heron's own settings, unrestricted mode included."
+
     public static func egressSentence(_ mode: String) -> String {
         mode == "open"
             ? "Open: a sandboxed command can reach any host on the internet."
@@ -27,17 +31,60 @@ public enum SandboxCopy {
 
 struct SandboxSection: View {
     let store: SettingsStore
-    @State private var hostDraft = ""
-    @State private var portDraft = ""
     @Environment(\.heronTheme) private var theme
 
     var body: some View {
         VStack(alignment: .leading, spacing: Spacing.s4) {
+            folders
+            outside
             egress
             hosts
             ports
             toolchain
         }
+    }
+
+    private var folders: some View {
+        VStack(alignment: .leading, spacing: Spacing.s2) {
+            SectionLabel("Other folders Heron may work in")
+            Text(SandboxCopy.foldersSentence).font(HeronFont.callout).foregroundStyle(theme.ink2).fixedSize(horizontal: false, vertical: true)
+            let list = store.settings?.workFolders ?? []
+            if !list.isEmpty {
+                RowGroup {
+                    ForEach(Array(list.enumerated()), id: \.element) { i, folder in
+                        if i > 0 { RowDivider() }
+                        HStack {
+                            Text(folder).font(HeronFont.mono).foregroundStyle(theme.ink).lineLimit(1).truncationMode(.middle).help(folder)
+                            Spacer()
+                            Button("Remove") { Task { await store.removeWorkFolder(folder) } }
+                                .buttonStyle(HButtonStyle(.secondary)).disabled(store.isChangingSandbox)
+                                .accessibilityLabel("Remove the folder \(folder)")
+                        }.padding(.horizontal, Spacing.s4).padding(.vertical, 10)
+                    }
+                }
+            }
+            Button("Add a folder…", action: chooseFolder).buttonStyle(HButtonStyle(.secondary))
+                .disabled(store.settings == nil || store.isChangingSandbox)
+            if let message = store.sandboxError { errorBanner(message, label: "Couldn't change the sandbox.") }
+        }
+    }
+
+    private var outside: some View {
+        VStack(alignment: .leading, spacing: Spacing.s1) {
+            Toggle("Let Heron ask to run a command outside the sandbox",
+                   isOn: Binding(get: { store.settings?.askOutsideSandbox ?? false }, set: { on in Task { await store.setAskOutsideSandbox(on) } }))
+                .disabled(store.settings == nil || store.isChangingSandbox)
+            Text(SandboxCopy.outsideSentence).font(HeronFont.callout).foregroundStyle(theme.ink2).fixedSize(horizontal: false, vertical: true)
+        }
+    }
+
+    private func chooseFolder() {
+        let panel = NSOpenPanel()
+        panel.canChooseDirectories = true
+        panel.canChooseFiles = false
+        panel.prompt = "Add"
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        Task { await store.addWorkFolder(url.path) }
     }
 
     private var egress: some View {
@@ -51,7 +98,6 @@ struct SandboxSection: View {
             .pickerStyle(.segmented).labelsHidden().frame(maxWidth: 280).disabled(store.settings == nil || store.isChangingSandbox)
             Text(SandboxCopy.egressSentence(store.settings?.egress ?? "allowlist"))
                 .font(HeronFont.callout).foregroundStyle(theme.ink2).fixedSize(horizontal: false, vertical: true)
-            if let message = store.sandboxError { errorBanner(message, label: "Couldn't change the sandbox.") }
         }
     }
 
@@ -76,10 +122,10 @@ struct SandboxSection: View {
                 }
             }
             HStack {
-                TextField("github.com or *.github.com", text: $hostDraft).textFieldStyle(.roundedBorder).frame(maxWidth: 320)
+                TextField("github.com or *.github.com", text: Bindable(store).hostDraft).textFieldStyle(.roundedBorder).frame(maxWidth: 320)
                     .accessibilityLabel("Host to allow").onSubmit(addHost)
                 Button("Add", action: addHost).buttonStyle(HButtonStyle(.secondary))
-                    .disabled(hostDraft.trimmingCharacters(in: .whitespaces).isEmpty || store.isChangingSandbox)
+                    .disabled(store.hostDraft.trimmingCharacters(in: .whitespaces).isEmpty || store.isChangingSandbox)
             }
         }
     }
@@ -105,10 +151,10 @@ struct SandboxSection: View {
                 }
             }
             HStack {
-                TextField("Port, such as 5432", text: $portDraft).textFieldStyle(.roundedBorder).frame(maxWidth: 200)
+                TextField("Port, such as 5432", text: Bindable(store).portDraft).textFieldStyle(.roundedBorder).frame(maxWidth: 200)
                     .accessibilityLabel("Port to deny").onSubmit(addPort)
                 Button("Add", action: addPort).buttonStyle(HButtonStyle(.secondary))
-                    .disabled(portDraft.trimmingCharacters(in: .whitespaces).isEmpty || store.isChangingSandbox)
+                    .disabled(store.portDraft.trimmingCharacters(in: .whitespaces).isEmpty || store.isChangingSandbox)
             }
         }
     }
@@ -147,13 +193,7 @@ struct SandboxSection: View {
         .accessibilityLabel("\(label) \(message)")
     }
 
-    private func addHost() {
-        let draft = hostDraft
-        Task { if await store.addEgressHost(draft) { hostDraft = "" } }
-    }
+    private func addHost() { Task { await store.addDraftedHost() } }
 
-    private func addPort() {
-        let draft = portDraft
-        Task { if await store.addDeniedPort(draft) { portDraft = "" } }
-    }
+    private func addPort() { Task { await store.addDraftedPort() } }
 }

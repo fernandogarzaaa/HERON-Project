@@ -1,0 +1,13 @@
+Heron's voices
+
+Kokoro-82M v1.0 by hexgrad, in ONNX form by onnx-community: the model and the voice files in this
+folder, unchanged. Apache License 2.0, http://www.apache.org/licenses/LICENSE-2.0
+https://huggingface.co/hexgrad/Kokoro-82M
+https://huggingface.co/onnx-community/Kokoro-82M-v1.0-ONNX
+
+Kokoro's training data includes Koniwa (CC BY 3.0, https://creativecommons.org/licenses/by/3.0/)
+and SIWIS (CC BY 4.0, https://creativecommons.org/licenses/by/4.0/).
+
+Pronunciation, built into Heron's core: the dictionaries of misaki by hexgrad, Apache License 2.0,
+https://github.com/hexgrad/misaki, through misaki-rs, MIT License,
+https://github.com/MicheleYin/misaki-rs

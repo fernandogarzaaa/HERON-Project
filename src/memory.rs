@@ -5,7 +5,8 @@
 //! a remote embedding model can be configured for stronger semantic recall.
 
 use crate::llm::{ChatRequest, Llm, Message};
-use crate::store::{EmbeddingSnapshot, MemoryItem, Store};
+use crate::store::{EmbeddingSnapshot, MemoryGuard, MemoryItem, Store};
+use crate::store::awareness::AwarenessEpoch;
 use crate::util::{now_ts, redact_secrets};
 use anyhow::Result;
 use std::collections::HashMap;
@@ -38,7 +39,10 @@ pub fn is_outside(source: &str) -> bool {
 fn other_account(save_source: &str, row_source: &str) -> bool {
     match (crate::sources::account_of_source(save_source), crate::sources::account_of_source(row_source)) {
         (Some(a), Some(b)) => a != b,
-        _ => false,
+        _ => {
+            let provider = |s: &str| crate::oauth::Provider::of_base(crate::sources::base_of(s));
+            matches!((provider(save_source), provider(row_source)), (Some(a), Some(b)) if a != b)
+        }
     }
 }
 
@@ -68,6 +72,14 @@ pub struct Memory {
     remote: Option<Arc<dyn Llm>>,
     /// Where the local neural model is kept, when the user has switched it on.
     neural_dir: Option<std::path::PathBuf>,
+}
+
+pub(crate) struct PreparedSave<'a> {
+    source: &'a str,
+    replaces: Option<i64>,
+    content: String,
+    emb: Vec<f32>,
+    embedder: &'static str,
 }
 
 fn fnv1a(s: &[u8]) -> u64 {
@@ -179,10 +191,29 @@ impl Saved {
     }
 }
 
+/// Whether two sentences differ in a name or a number on both sides: "Emma is allergic" and "Emily is allergic".
+/// Such a pair is never taken for one fact. A correction names the memory it replaces.
+/// The first word of a sentence always has a capital, so there it is a name only when it is no usual way to begin.
+fn names_another(a: &str, b: &str) -> bool {
+    const BEGINNINGS: [&str; 56] = [
+        "a", "an", "the", "this", "that", "these", "those", "my", "your", "his", "her", "its", "our", "their", "i", "you", "he", "she", "it", "we", "they", "user", "user's", "owner", "there", "in", "on", "at", "for", "when",
+        "if", "always", "never", "prefers", "likes", "loves", "enjoys", "wants", "uses", "works", "lives", "has", "is", "dislikes",
+        "usually", "mostly", "generally", "often", "sometimes", "favourite", "favorite", "wife", "husband", "spouse", "partner", "currently",
+    ];
+    let words = |s: &str| -> Vec<String> { s.split(|c: char| c.is_whitespace() || ",;!?()\"".contains(c)).map(|w| w.trim_matches(['.', ':']).to_string()).filter(|w| !w.is_empty()).collect() };
+    let (a, b) = (words(a), words(b));
+    let telling = |of: &[String], other: &[String]| {
+        of.iter().enumerate().any(|(i, w)| {
+            !other.iter().any(|o| o.to_lowercase() == w.to_lowercase())
+                && (w.chars().any(|c| c.is_numeric()) || (w.chars().next().is_some_and(char::is_uppercase) && (i > 0 || !BEGINNINGS.contains(&w.to_lowercase().as_str()))))
+        })
+    };
+    telling(&a, &b) && telling(&b, &a)
+}
+
 /// Whether `a` and `b` are the same words: only case, surrounding whitespace and one trailing full stop
 /// are ignored. Symbols that change meaning count (`C++` is not `C`, `F#` is not `F`, `20%` is not `20`).
-/// Stricter than the loose comparison in `save_replacing` (which ignores all punctuation, so "$1,500"
-/// and "$15.00" match).
+/// Anything else is a new version, and the one before stays in its history.
 fn same_words(a: &str, b: &str) -> bool {
     let end = |s: &str| {
         let s = s.trim();
@@ -279,8 +310,7 @@ impl Memory {
             if tag != want {
                 break; // the preferred embedder is unavailable right now; try again later
             }
-            self.store.set_memory_embedding(id, &to_blob(&emb), tag)?;
-            done += 1;
+            done += usize::from(self.store.set_memory_embedding(id, &content, &to_blob(&emb), tag)?);
         }
         Ok(done)
     }
@@ -301,14 +331,33 @@ impl Memory {
     /// As `save_replacing`, also saying whether the fact was kept unconfirmed because an outside memory is
     /// close to it, so the caller can tell the user instead of reporting it as learned.
     pub async fn save_detailed(&self, content: &str, kind: &str, tags: &str, importance: f64, source: &str, replaces: Option<i64>) -> Result<Saved> {
+        let fact = self.prepare_save(content, source, replaces).await?;
+        self.save_prepared(fact, kind, tags, importance, None)
+    }
+
+    pub(crate) async fn save_reflection(&self, content: &str, kind: &str, epoch: AwarenessEpoch) -> Result<SaveOutcome> {
+        let fact = self.prepare_save(content, "observed", None).await?;
+        Ok(self.save_prepared(fact, kind, "noticed", 0.4, Some(MemoryGuard::Reflection(epoch)))?.outcome)
+    }
+
+    pub(crate) async fn prepare_save<'a>(&self, content: &str, source: &'a str, replaces: Option<i64>) -> Result<PreparedSave<'a>> {
         let content = redact_secrets(content.trim());
+        if self.store.expired_memories()?.iter().any(|m| !other_account(source, &m.source)
+            && (replaces == Some(m.id) || same_words(&content, &m.content))) {
+            anyhow::bail!("That memory expired. Renew it in Memories on the Mac before using it again.");
+        }
+        let (emb, embedder) = self.embed(&content).await;
+        Ok(PreparedSave { source, replaces, content, emb, embedder })
+    }
+
+    pub(crate) fn save_prepared(&self, fact: PreparedSave<'_>, kind: &str, tags: &str, importance: f64, guard: Option<MemoryGuard<'_>>) -> Result<Saved> {
+        let PreparedSave { source, replaces, content, emb, embedder } = fact;
         let importance = importance.clamp(0.0, 1.0);
         let confirmed = TRUSTED_SOURCES.contains(&source);
         let vouches = VOUCHING_SOURCES.contains(&source);
         // `auto` is model-written but starts unconfirmed. It still must not confirm or retire
         // an outside memory, the same as `agent` and `about`.
         let model_save = matches!(source, "agent" | "auto" | "about");
-        let (emb, embedder) = self.embed(&content).await;
         // Meaning-based vectors put paraphrases close together, so "same fact" needs a stricter bar there.
         let threshold = if embedder == crate::embed::HASH_TAG { DEDUPE_THRESHOLD } else { 0.93 };
         // Every current memory above the bar, nearest first (equal scores keep the order they were stored in).
@@ -357,13 +406,14 @@ impl Memory {
                     return Ok(Saved { outcome: SaveOutcome::Updated(row.id), standing: Standing::AlreadyUnconfirmed });
                 }
                 if let Some((own, _)) = near.iter().find(|(r, _)| !r.confirmed && TRUSTED_SOURCES.contains(&r.source.as_str())) {
-                    self.store.update_memory(own.id, &content, &merge_tags(&own.tags, tags), importance, Some(&to_blob(&emb)), false, embedder)?;
+                    self.store.update_memory_checked(own.id, &content, &merge_tags(&own.tags, tags), importance, Some(&to_blob(&emb)), false, embedder, guard)?;
                     return Ok(Saved { outcome: SaveOutcome::Updated(own.id), standing: Standing::Unconfirmed });
                 }
             }
         }
 
-        let nearest = near.first().map(|(r, _)| r.clone());
+        // Close words about another person, date or amount are another fact, not a new version of this one.
+        let nearest = near.iter().find(|(r, _)| outside_row(r) || !names_another(&content, &r.content)).map(|(r, _)| r.clone());
         // The text of a model save (`agent`, `auto`, `about`) may echo an outside memory, and the model has no
         // untainted way to read outside text. So the similarity scan decides, whether or not `replaces` is
         // given and whatever it names: a source that doesn't vouch never carries outside text into
@@ -381,15 +431,24 @@ impl Memory {
                 echo.or(named).or(nearest)
             }
         };
+        // The confirmed fact the caller says this one corrects. When the new one has to wait for the user,
+        // it is remembered there, and shown with it.
+        let corrects = replaces.and_then(|rid| self.store.get_memory(rid).ok().flatten()).filter(|r| r.confirmed && !other_account(source, &r.source) && !same_words(&content, &r.content));
+        let waits_for = |id: i64| corrects.as_ref().map_or(Ok(()), |r| self.store.set_correction(id, r.id));
         if let Some(old) = target {
             if !confirmed && old.confirmed {
                 // Outside material never rewrites what the user vouched for, not its text, not its
-                // importance. Only the very same words count as a restatement (the loose comparison
-                // below ignores punctuation, so "$1,500" and "$15.00" would pass as one fact).
-                if content == old.content.trim() {
+                // importance. Only the very same words count as a restatement: "$1,500" and
+                // "$15.00" are two facts.
+                if same_words(&content, &old.content) {
                     return Ok(Saved::settled(SaveOutcome::Unchanged(old.id)));
                 }
-                let id = self.store.insert_memory(kind, &content, tags, importance, source, Some(&to_blob(&emb)), false, embedder)?;
+                if let Some((waiting, _)) = near.iter().find(|(r, _)| !r.confirmed && same_words(&content, &r.content)) {
+                    waits_for(waiting.id)?;
+                    return Ok(Saved::settled(SaveOutcome::Unchanged(waiting.id)));
+                }
+                let id = self.store.insert_memory_checked(kind, &content, tags, importance, source, Some(&to_blob(&emb)), false, embedder, guard)?;
+                waits_for(id)?;
                 return Ok(Saved::settled(SaveOutcome::Created(id)));
             }
             if !old.confirmed && model_save {
@@ -402,15 +461,15 @@ impl Memory {
                 if same_words(&content, &old.content) {
                     return Ok(Saved { outcome: SaveOutcome::Updated(old.id), standing: Standing::AlreadyUnconfirmed });
                 }
-                let id = self.store.insert_memory(kind, &content, tags, importance, source, Some(&to_blob(&emb)), false, embedder)?;
+                let id = self.store.insert_memory_checked(kind, &content, tags, importance, source, Some(&to_blob(&emb)), false, embedder, guard)?;
+                waits_for(id)?;
                 return Ok(Saved { outcome: SaveOutcome::Created(id), standing: Standing::Unconfirmed });
             }
             let merged_tags = merge_tags(&old.tags, tags);
-            let same = |s: &str| s.to_lowercase().chars().filter(|c| c.is_alphanumeric()).collect::<String>();
-            if same(&old.content) == same(&content) {
+            if same_words(&old.content, &content) {
                 // Only the user's own save (or one written during onboarding), or the confirm route,
                 // vouches for an outside memory. Nothing else unconfirms a confirmed one.
-                self.store.update_memory(old.id, &content, &merged_tags, old.importance.max(importance), Some(&to_blob(&emb)), old.confirmed || vouches, embedder)?;
+                self.store.update_memory_checked(old.id, &content, &merged_tags, old.importance.max(importance), Some(&to_blob(&emb)), old.confirmed || vouches, embedder, guard)?;
                 if vouches && is_outside(&old.source) {
                     self.store.set_memory_source(old.id, source)?;
                 }
@@ -424,11 +483,10 @@ impl Memory {
                 }
                 return Ok(Saved::settled(SaveOutcome::Updated(old.id)));
             }
-            let id = self.store.insert_memory(kind, &content, &merged_tags, old.importance.max(importance), source, Some(&to_blob(&emb)), confirmed, embedder)?;
-            self.store.supersede_memory(old.id, id)?;
+            let id = self.store.replace_memory_checked(old.id, kind, &content, &merged_tags, old.importance.max(importance), source, Some(&to_blob(&emb)), confirmed, embedder, guard)?;
             return Ok(Saved::settled(SaveOutcome::Updated(id)));
         }
-        let id = self.store.insert_memory(kind, &content, tags, importance, source, Some(&to_blob(&emb)), confirmed, embedder)?;
+        let id = self.store.insert_memory_checked(kind, &content, tags, importance, source, Some(&to_blob(&emb)), confirmed, embedder, guard)?;
         Ok(Saved::settled(SaveOutcome::Created(id)))
     }
 
@@ -514,9 +572,10 @@ impl Memory {
         }
 
         let now = now_ts();
-        let mut out = Vec::new();
+        let mut candidates = self.store.search_candidates(fused.keys().copied())?;
+        let mut out = Vec::with_capacity(candidates.len());
         for (id, (base, matched)) in fused {
-            if let Some(mut m) = self.store.get_memory(id)? {
+            if let Some(mut m) = candidates.remove(&id).filter(|row| confirmed.is_none_or(|wanted| row.confirmed == wanted)) {
                 // Whole days: a fact saved a second later is not "more recent" in any way that should
                 // decide between two equally good matches (and would make rankings depend on timing).
                 let age_days = ((now - m.updated_at).max(0) / 86_400) as f64;
@@ -848,6 +907,17 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_correction_of_only_a_sign_keeps_the_version_before() {
+        for (was, is) in [("The user codes mainly in C++", "The user codes mainly in C"), ("The rent is $1,500", "The rent is $15.00")] {
+            let m = mem();
+            let old = m.save(was, "fact", "", 0.5, "user").await.unwrap().id();
+            let new = m.save_replacing(is, "fact", "", 0.5, "user", Some(old)).await.unwrap().id();
+            assert_eq!(m.store.get_memory(new).unwrap().unwrap().content, is);
+            assert_eq!(m.store.memory_history(new).unwrap(), [was]);
+        }
+    }
+
+    #[tokio::test]
     async fn near_duplicates_update_instead_of_duplicating() {
         let m = mem();
         let a = m.save("The user prefers dark mode in all apps", "preference", "ui", 0.5, "").await.unwrap();
@@ -929,7 +999,7 @@ mod tests {
         assert_eq!(m.preferred_embedder(), crate::embed::HASH_TAG);
         // Pretend this memory was embedded by another model whose vectors happen to have the same length.
         let foreign: Vec<u8> = local_embed("completely different text about tax returns").iter().flat_map(|f| f.to_le_bytes()).collect();
-        m.store.set_memory_embedding(id, &foreign, "some-other-model").unwrap();
+        m.store.set_memory_embedding(id, "The user keeps bees on the allotment", &foreign, "some-other-model").unwrap();
         // It is ignored for similarity (no false neighbours)...
         assert!(m.store.memory_embeddings(crate::embed::HASH_TAG).unwrap().is_empty());
         assert!(m.search("tax returns", 3).await.unwrap().is_empty());
@@ -1698,6 +1768,26 @@ mod tests {
             let first = m.save(fact, "fact", "", 0.5, &other).await.unwrap().id();
             assert_eq!(m.save(fact, "fact", "", 0.5, &a).await.unwrap(), SaveOutcome::Updated(first), "{other}");
         }
+    }
+
+    #[tokio::test]
+    async fn a_like_sentence_about_another_person_date_or_amount_is_another_memory() {
+        for (first, second) in [
+            ("My daughter Emma is allergic to peanuts and shellfish", "My daughter Emily is allergic to peanuts and shellfish"),
+            ("The dentist appointment for the children is on 3 March at the clinic", "The dentist appointment for the children is on 10 March at the clinic"),
+            ("The wifi network upstairs in the cabin is called Cabin-2G", "The wifi network upstairs in the cabin is called Cabin-5G"),
+            ("Emma is allergic to peanuts, shellfish and strawberries", "Emily is allergic to peanuts, shellfish and strawberries"),
+            ("The dentist appointment is on Monday 3 March at 10:00", "The dentist appointment is on Monday 10 March at 10:00"),
+        ] {
+            let m = mem();
+            m.save(first, "fact", "", 0.7, "user").await.unwrap();
+            let second = m.save(second, "fact", "", 0.7, "user").await.unwrap();
+            assert!(matches!(second, SaveOutcome::Created(_)), "{first}");
+            assert!(m.store.list_memories(None, 10).unwrap().iter().any(|r| r.content == first), "{first} is still there");
+        }
+        assert!(!names_another("The user prefers dark mode in apps", "User prefers a dark mode in all apps"));
+        assert!(!names_another("Prefers dark mode in apps", "Likes dark mode in apps"));
+        assert!(!names_another("My flat is on the third floor", "The flat is on the third floor"));
     }
 }
 

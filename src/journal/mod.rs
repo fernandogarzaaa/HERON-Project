@@ -3,7 +3,7 @@
 //! ("… was interrupted. Run again?") instead of being silently repeated or forgotten.
 
 pub mod sql;
-mod lease;
+pub(crate) mod lease;
 
 pub use lease::{proc_id, sweep, Lease};
 
@@ -162,7 +162,7 @@ pub(crate) fn ask_text(row: &Interrupted) -> AskText {
         Kind::Tool => AskText {
             tool: row.name.clone(),
             args: row.args.clone().unwrap_or_else(|| "{}".into()),
-            summary: format!("{} was interrupted. Run again?", row.summary),
+            summary: format!("{} was interrupted. Run again?", crate::hidden_text::reveal(&row.summary)),
             detail: format!("Heron stopped while doing this, in {}. It may or may not have finished. Check before running it again.", row.workspace.display()),
             risk: row.risk.clone(),
             origin,
@@ -323,6 +323,11 @@ where
         eprintln!("heron: the journal could not record the outcome of effects row {id}: {e:#}");
     }
     Guarded::Ran(ran)
+}
+
+/// The effects row of the guarded call running now. None outside [`guarded`].
+pub fn current_entry() -> Option<EntryId> {
+    CURRENT.try_with(|c| c.id).ok()
 }
 
 /// Record the process group of the shell command the current guarded call started. Outside

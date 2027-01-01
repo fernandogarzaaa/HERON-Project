@@ -1,5 +1,5 @@
 //! Markdown read into a small block model that every writer here renders: headings, paragraphs,
-//! list items, quotes, code blocks and rules, with bold, italic and code runs.
+//! list items, quotes, code blocks and rules, with bold, italic, struck and code runs.
 
 use pulldown_cmark::{Event, HeadingLevel, Options, Parser, Tag, TagEnd};
 
@@ -10,6 +10,7 @@ pub struct Span {
     pub bold: bool,
     pub italic: bool,
     pub code: bool,
+    pub strike: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -46,20 +47,22 @@ pub fn parse(md: &str) -> Vec<Block> {
     opts.insert(Options::ENABLE_STRIKETHROUGH);
     let mut out = vec![];
     let mut spans: Vec<Span> = vec![];
-    let (mut bold, mut italic) = (0u32, 0u32);
+    let (mut bold, mut italic, mut strike) = (0u32, 0u32, 0u32);
     // Lists: one entry per open list, with the next number when it is ordered.
     let mut lists: Vec<Option<u64>> = vec![];
     let mut item_number: Option<Option<u64>> = None;
     let mut in_quote = 0u32;
     let mut heading: Option<u8> = None;
     let mut code: Option<String> = None;
-    let push = |text: &str, spans: &mut Vec<Span>, bold: u32, italic: u32, code: bool| {
+    // An open link: its address, and how much text there was before it.
+    let mut link: Option<(String, usize)> = None;
+    let push = |text: &str, spans: &mut Vec<Span>, (bold, italic, strike): (u32, u32, u32), code: bool| {
         if text.is_empty() {
             return;
         }
-        let span = Span { text: text.to_string(), bold: bold > 0, italic: italic > 0, code };
+        let span = Span { text: text.to_string(), bold: bold > 0, italic: italic > 0, code, strike: strike > 0 };
         match spans.last_mut() {
-            Some(last) if last.bold == span.bold && last.italic == span.italic && last.code == span.code => last.text.push_str(text),
+            Some(last) if last.bold == span.bold && last.italic == span.italic && last.code == span.code && last.strike == span.strike => last.text.push_str(text),
             _ => spans.push(span),
         }
     };
@@ -141,25 +144,36 @@ pub fn parse(md: &str) -> Vec<Block> {
             }
             Event::End(TagEnd::CodeBlock) => {
                 if let Some(text) = code.take() {
-                    out.push(Block::Code(text.trim_end_matches('\n').to_string()));
+                    // The writers have no tab stops: a tab would become one space.
+                    out.push(Block::Code(text.trim_end_matches('\n').replace('\t', "    ")));
                 }
             }
             Event::Start(Tag::Strong) => bold += 1,
             Event::End(TagEnd::Strong) => bold = bold.saturating_sub(1),
             Event::Start(Tag::Emphasis) => italic += 1,
             Event::End(TagEnd::Emphasis) => italic = italic.saturating_sub(1),
+            Event::Start(Tag::Strikethrough) => strike += 1,
+            Event::End(TagEnd::Strikethrough) => strike = strike.saturating_sub(1),
+            Event::Start(Tag::Link { dest_url, .. }) => link = Some((dest_url.to_string(), plain(&spans).len())),
+            Event::End(TagEnd::Link) => {
+                if let Some((to, from)) = link.take() {
+                    if !to.starts_with('#') && plain(&spans).get(from..) != Some(to.as_str()) {
+                        push(&format!(" ({to})"), &mut spans, (bold, italic, strike), false);
+                    }
+                }
+            }
             Event::Text(t) => match code.as_mut() {
                 Some(c) => c.push_str(&t),
-                None => push(&t, &mut spans, bold, italic, false),
+                None => push(&t, &mut spans, (bold, italic, strike), false),
             },
-            Event::Code(t) => push(&t, &mut spans, bold, italic, true),
-            Event::SoftBreak | Event::HardBreak => push(" ", &mut spans, bold, italic, false),
+            Event::Code(t) => push(&t, &mut spans, (bold, italic, strike), true),
+            Event::SoftBreak | Event::HardBreak => push(" ", &mut spans, (bold, italic, strike), false),
             Event::Rule => {
                 flush(&mut spans, &mut out, &lists, &mut item_number, in_quote, None);
                 out.push(Block::Rule);
             }
             // Raw HTML, footnotes, images and the rest are kept as their text, or left out.
-            Event::Html(t) | Event::InlineHtml(t) => push(&t, &mut spans, bold, italic, false),
+            Event::Html(t) | Event::InlineHtml(t) => push(&t, &mut spans, (bold, italic, strike), false),
             _ => {}
         }
     }
@@ -228,6 +242,15 @@ mod tests {
         assert!(b.contains(&Block::Quote(vec![Span { text: "quoted".into(), ..Default::default() }])));
         assert!(b.contains(&Block::Code("fn x() {}".into())));
         assert_eq!(b.last(), Some(&Block::Rule));
+    }
+
+    #[test]
+    fn a_link_keeps_its_address() {
+        let text = |md: &str| plain(parse(md)[0].spans());
+        assert_eq!(text("See [the **plan**](https://example.com/plan) today."), "See the plan (https://example.com/plan) today.");
+        assert_eq!(text("<https://example.com>"), "https://example.com");
+        assert_eq!(text("[https://example.com](https://example.com)"), "https://example.com");
+        assert_eq!(text("[above](#top) and [notes](notes.md)"), "above and notes (notes.md)");
     }
 
     #[test]

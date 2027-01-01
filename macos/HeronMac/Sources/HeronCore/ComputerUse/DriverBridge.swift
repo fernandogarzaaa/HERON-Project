@@ -82,15 +82,15 @@ public protocol DriverOverlay: AnyObject, Sendable {
     func willAct(on frame: CGRect, bundleID: String) async
     /// Whether a window may be acted on; `nil` means yes. A refusal answers that code.
     func refusal(forWindow frame: CGRect, bundleID: String) -> DriverError?
-    /// The driver observed a permitted app for the first time in this permit. True when the
-    /// overlay moved its window (onto the dedicated display), so the driver reads it again.
-    func didFirstObserve(bundleID: String, windowFrame: CGRect) -> Bool
+    /// The driver opened a permitted app, or the owner asked for its window to be moved back. True
+    /// when the overlay moved the window (onto the dedicated display).
+    func place(bundleID: String, windowFrame: CGRect) -> Bool
 }
 
 public extension DriverOverlay {
     func willAct(on frame: CGRect, bundleID: String) async {}
     func refusal(forWindow frame: CGRect, bundleID: String) -> DriverError? { nil }
-    func didFirstObserve(bundleID: String, windowFrame: CGRect) -> Bool { false }
+    func place(bundleID: String, windowFrame: CGRect) -> Bool { false }
 }
 
 /// Runs each `computer_request` through the checks, in order, and stops at the first failure
@@ -208,14 +208,16 @@ public actor DriverBridge {
         return DriverAnswer(id: r.id, ok: true, observation: tree)
     }
 
+    /// Puts an app's window where Heron may act. Only opening the app and the owner's Move back do this; reading a window never does.
+    private func place(_ bundle: String) {
+        guard let frame = desktop.observe(bundleID: bundle)?.windowFrame else { return }
+        _ = overlay?.place(bundleID: bundle, windowFrame: frame)
+    }
+
     /// Reads, caps and remembers an app's window. Secure-field values are dropped here, so they
     /// never leave the driver.
     private func read(_ bundle: String) -> ElementTree? {
         guard var tree = desktop.observe(bundleID: bundle) else { return nil }
-        if observed[bundle] == nil, overlay?.didFirstObserve(bundleID: bundle, windowFrame: tree.windowFrame) == true,
-           let moved = desktop.observe(bundleID: bundle) {
-            tree = moved
-        }
         tree.elements = tree.elements.map { e in
             var e = e
             if Classifier.isSecure(e) { e.value = "" }
@@ -292,6 +294,9 @@ public actor DriverBridge {
         return DriverAnswer(id: answer.id, ok: false, observation: answer.observation, error: .limit)
     }
 
+    /// Whether the permit ended (Stop, or its time ran out) while a step waited for a card or the pointer. Checked last before each action.
+    private func gone(_ r: DriverRequest) -> Bool { book.live(id: r.permit) == nil }
+
     private func stopped(_ r: DriverRequest) -> DriverAnswer {
         book.end(id: r.permit)
         observed = [:]
@@ -346,6 +351,7 @@ public actor DriverBridge {
                 }
             }
             await overlay?.willAct(on: field.frame, bundleID: bundle)
+            if gone(r) { return stopped(r) }
             guard desktop.insertText(text, element: field.n, bundleID: bundle) else { return .refused(r.id, .actionFailed) }
         case .key:
             guard let chord = KeyChord.parse(a.keys ?? ""), KeyChords.allowed(chord) else { return .refused(r.id, .keyNotAllowed) }
@@ -354,6 +360,14 @@ public actor DriverBridge {
                 if let refusal = typingRefusal(desktop.pasteboardText() ?? "", into: focused, live) { return .refused(r.id, refusal) }
                 guard focused != nil else { return .refused(r.id, .staleElement) }
             }
+            // A card can stay open for long: afterwards the keys must still go where they were meant to, and
+            // the clipboard may hold something else. Nil when all is as it was.
+            func changedMeanwhile() -> DriverError? {
+                guard let after = desktop.observe(bundleID: bundle) else { return .targetMoved }
+                if let refusal = overlay?.refusal(forWindow: after.windowFrame, bundleID: bundle) { return refusal }
+                guard after.focused?.role == focused?.role, after.focused?.label == focused?.label, after.focused?.n == focused?.n else { return .targetMoved }
+                return KeyChords.pastes(chord) ? typingRefusal(desktop.pasteboardText() ?? "", into: after.focused, live) : nil
+            }
             let focusedClass = focused.map { Classifier.classify($0, extraWords: words) }
             if KeyChords.irreversible(chord, focusedClass: focusedClass, focusedRole: focused?.role) {
                 switch await card(seen, .irreversibleKey(chord.description), r) {
@@ -361,11 +375,13 @@ public actor DriverBridge {
                 case .skip: return .refused(r.id, .declined)
                 case .stop: return stopped(r)
                 }
+                if let refusal = changedMeanwhile() { return .refused(r.id, refusal) }
             }
             // Return and Escape have Accessibility actions; other keys need the keyboard.
             let axAction: AXAction? = chord == KeyChord(key: "return") || chord == KeyChord(key: "enter") ? .confirm : (chord == KeyChord(key: "escape") ? .cancel : nil)
             if let axAction, let focused, focused.actions.contains(axAction.rawValue) {
                 await overlay?.willAct(on: focused.frame, bundleID: bundle)
+                if gone(r) { return stopped(r) }
                 guard desktop.perform(axAction, element: focused.n, bundleID: bundle) else { return .refused(r.id, .actionFailed) }
             } else {
                 switch await card(seen, .needsPointer("press \(chord.description) with your keyboard focus"), r) {
@@ -373,6 +389,8 @@ public actor DriverBridge {
                 case .skip: return .refused(r.id, .declined)
                 case .stop: return stopped(r)
                 }
+                if gone(r) { return stopped(r) }
+                if let refusal = changedMeanwhile() { return .refused(r.id, refusal) }
                 guard desktop.postKey(chord, bundleID: bundle) else { return .refused(r.id, .actionFailed) }
             }
         case .click, .rightClick:
@@ -387,6 +405,7 @@ public actor DriverBridge {
                 }
                 await overlay?.willAct(on: e.frame, bundleID: bundle)
                 if e.actions.contains(wanted.rawValue) {
+                    if gone(r) { return stopped(r) }
                     guard desktop.perform(wanted, element: e.n, bundleID: bundle) else { return .refused(r.id, .actionFailed) }
                 } else {
                     // No Accessibility path: a posted click moves the owner's pointer, so it asks first.
@@ -397,6 +416,7 @@ public actor DriverBridge {
                     }
                     guard let hit = desktop.hitTest(e.center), hit.bundleID == bundle, pidMatches(hit, bundle),
                           hit.element.role == e.role, hit.element.label == e.label else { return .refused(r.id, .targetMoved) }
+                    if gone(r) { return stopped(r) }
                     guard desktop.postClick(at: e.center, right: a.kind == .rightClick) else { return .refused(r.id, .actionFailed) }
                 }
             } else if let x = a.x, let y = a.y {
@@ -422,6 +442,7 @@ public actor DriverBridge {
                 if AppPolicy.isDenied(owner, category: desktop.appInfo(bundleID: owner)?.category) { return .refused(r.id, .appDenied) }
                 guard owner == bundle, pidMatches(hit, bundle) else { return .refused(r.id, .targetMoved) }
                 await overlay?.willAct(on: CGRect(origin: point, size: .zero), bundleID: bundle)
+                if gone(r) { return stopped(r) }
                 guard desktop.postClick(at: point, right: a.kind == .rightClick) else { return .refused(r.id, .actionFailed) }
             } else {
                 return .refused(r.id, .staleElement)
@@ -429,6 +450,7 @@ public actor DriverBridge {
         case .scroll:
             guard let e = element else { return .refused(r.id, .staleElement) }
             await overlay?.willAct(on: e.frame, bundleID: bundle)
+            if gone(r) { return stopped(r) }
             guard desktop.scroll(element: e.n, bundleID: bundle, direction: a.direction ?? .down, amount: min(max(a.amount ?? 3, 1), 10)) else {
                 return .refused(r.id, .actionFailed)
             }
@@ -464,12 +486,13 @@ public actor DriverBridge {
         return nil
     }
 
-    /// D3: a driven window left Heron's display. The run pauses; on Resume the window is moved
-    /// back, and the model is told to observe again. Nothing is acted on.
+    /// D3: a driven window is not on Heron's display. The run pauses; on Move back the window is moved
+    /// there, and the model is told to observe again. Nothing is acted on.
     private func outside(_ r: DriverRequest, _ refusal: DriverError, bundle: String) async -> DriverAnswer {
         guard refusal == .windowOutsideDisplay else { return .refused(r.id, refusal) }
         guard await pause(.windowLeftDisplay) else { return stopped(r) }
         observed[bundle] = nil
+        place(bundle)
         _ = read(bundle)
         return .refused(r.id, .windowOutsideDisplay)
     }
@@ -521,6 +544,7 @@ public actor DriverBridge {
         } else {
             lastActionAt = now()
             await settle(app)
+            if !gone(r) { place(app) }
             answer = read(app).map { DriverAnswer(id: r.id, ok: true, observation: $0) } ?? .refused(r.id, .actionFailed)
         }
         return counted(r, answer)

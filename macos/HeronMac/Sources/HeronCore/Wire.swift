@@ -1,4 +1,6 @@
+import CoreFoundation
 import Foundation
+import HeronInspector
 
 /// Decoding of the core's wire formats (heron-v1.md §3 and §4, `src/server.rs`, `src/store.rs`,
 /// `src/events.rs`) into the plain models the views read.
@@ -15,7 +17,7 @@ public enum CoreWire {
         return d
     }
 
-    private static func decode<T: Decodable>(_ type: T.Type, _ data: Data) throws -> T {
+    static func decode<T: Decodable>(_ type: T.Type, _ data: Data) throws -> T {
         try decoder().decode(type, from: data)
     }
 
@@ -24,7 +26,7 @@ public enum CoreWire {
     public static func recipePreview(_ data: Data) throws -> RecipePreview { try decode(RecipePreview.self, data) }
     public static func recipeDryRun(_ data: Data) throws -> RecipeDryRun { try decode(RecipeDryRun.self, data) }
 
-    private static func date(_ unix: Int) -> Date { Date(timeIntervalSince1970: TimeInterval(unix)) }
+    static func date(_ unix: Int) -> Date { Date(timeIntervalSince1970: TimeInterval(unix)) }
 
     // MARK: Endpoint line
 
@@ -37,16 +39,35 @@ public enum CoreWire {
 
     // MARK: State
 
+    private static func status(_ mode: UnrestrictedMode?, legacy: Bool?, until: Double?) -> UnrestrictedMode? {
+        guard mode != nil || until != nil else { return nil }
+        let active = (mode?.active ?? legacy ?? false) && mode?.expired != true
+        var end = mode?.expiresAt
+        if end ?? 0 <= 0 {
+            if let remaining = mode?.remainingSecs, remaining > 0 {
+                end = Int64(exactly: (Date().timeIntervalSince1970 + Double(remaining)).rounded(.down))
+            } else {
+                end = until.flatMap { Int64(exactly: $0.rounded(.down)) }
+            }
+        }
+        return UnrestrictedMode(active: active, expiresAt: end, remainingSecs: mode?.remainingSecs, expired: mode?.expired)
+    }
+
     public static func state(_ data: Data) throws -> CoreState {
         struct DTO: Decodable {
             var name: String; var version: String; var model: String; var modelLabel: String?; var mode: String; var workspace: String
             var paused: Bool; var waiting: Int; var unread: Int; var memories: Int; var onboarded: Bool
-            var riskNoticeAccepted: Bool; var sandbox: String; var hasKey: Bool
+            var riskNoticeAccepted: Bool; var sandbox: String; var hasKey: Bool; var modelReady: Bool?; var unrestricted: Bool?
+            var unrestrictedMode: UnrestrictedMode?; var unrestrictedUntil: Double?
         }
         let d = try decode(DTO.self, data)
-        return CoreState(name: d.name, version: d.version, model: d.model, modelLabel: d.modelLabel, mode: try mode(d.mode), workspace: d.workspace,
+        var state = CoreState(name: d.name, version: d.version, model: d.model, modelLabel: d.modelLabel, mode: try mode(d.mode), workspace: d.workspace,
                          paused: d.paused, waiting: d.waiting, unread: d.unread, memories: d.memories, onboarded: d.onboarded,
                          riskNoticeAccepted: d.riskNoticeAccepted, sandbox: d.sandbox, hasKey: d.hasKey)
+        state.modelReady = d.modelReady
+        state.unrestrictedMode = status(d.unrestrictedMode, legacy: d.unrestricted, until: d.unrestrictedUntil)
+        state.unrestricted = state.unrestrictedMode?.active ?? d.unrestricted ?? false
+        return state
     }
 
     static func mode(_ name: String) throws -> PermissionMode {
@@ -70,7 +91,12 @@ public enum CoreWire {
         if let sessionID { body["session_id"] = sessionID }
         if let agent = agent?.trimmingCharacters(in: .whitespacesAndNewlines), !agent.isEmpty { body["agent_id"] = agent }
         if let last = u.lastPlaybackEndMs { body["last_playback_end_ms"] = last }
+        if u.overlapsPlayback { body["overlaps_playback"] = true }
+        if u.othersPlaying { body["others_playing"] = true }
         if let evidence = u.evidence { body["evidence"] = evidence.wire }
+        if !u.attachments.isEmpty { body["attachments"] = u.attachments.map(\.wire) }
+        if u.isCall { body["call"] = true }
+        if u.interrupted { body["interrupted"] = true }
         return body
     }
 
@@ -105,9 +131,10 @@ public enum CoreWire {
         guard let o = try JSONSerialization.jsonObject(with: data) as? [String: Any] else {
             throw DecodingError.dataCorrupted(.init(codingPath: [], debugDescription: "expected a JSON object"))
         }
+        if let draft = o["draft"] as? String { return .draft(draft) }
         if o["dropped"] as? Bool == true { return .dropped }
         if o["stop"] as? Bool == true { return .stop(mutedUntilMs: (o["muted_until_ms"] as? NSNumber)?.int64Value) }
-        throw DecodingError.dataCorrupted(.init(codingPath: [], debugDescription: "an utterance answer is a stream, dropped or stop"))
+        throw DecodingError.dataCorrupted(.init(codingPath: [], debugDescription: "an utterance answer is a stream, a draft, dropped or stop"))
     }
 
     // MARK: Sessions
@@ -127,9 +154,10 @@ public enum CoreWire {
     /// message that called them, and an assistant turn split by tool calls reads as one message.
     public static func session(_ data: Data) throws -> SessionDetail {
         struct Call: Decodable { struct Fn: Decodable { var name: String; var arguments: String? }; var id: String; var function: Fn }
-        struct Raw: Decodable { var role: String; var content: String?; var toolCalls: [Call]?; var toolCallId: String? }
-        struct DTO: Decodable { var id: String; var title: String; var messages: [Raw]; var busy: Bool; var interrupted: Bool; var tainted: Bool?; var origin: String? }
+        struct Raw: Decodable { var role: String; var content: String?; var toolCalls: [Call]?; var toolCallId: String?; var sources: [FileSource]? }
+        struct DTO: Decodable { var id: String; var title: String; var messages: [Raw]; var busy: Bool; var interrupted: Bool; var tainted: Bool?; var origin: String?; var team: Bool?; var waiting: [WaitingMessage]?; var borrowed: Bool? }
         let d = try decode(DTO.self, data)
+        let isTeam = d.team ?? false
 
         var out: [SessionMessage] = []
         // Where each call's step lives, to attach its result: (message index in `out`, step index).
@@ -145,13 +173,17 @@ public enum CoreWire {
                     ToolCallInfo(id: $0.id, name: $0.function.name, summary: stepSentence(name: $0.function.name, arguments: $0.function.arguments),
                                  ok: nil, durationMs: nil, untrusted: false)
                 }
-                let text = raw.content ?? ""
-                if lastWasAssistant, var previous = out.popLast() {
+                var text = raw.content ?? ""
+                var sources = raw.sources ?? []
+                // In a team chat each message is another bot's.
+                if lastWasAssistant, !isTeam, var previous = out.popLast() {
+                    (text, sources) = FileSource.shifted(text, sources, by: previous.sources.count)
+                    previous.sources += sources
                     if !text.isEmpty { previous.content += previous.content.isEmpty ? text : "\n\n" + text }
                     previous.toolCalls += steps
                     out.append(previous)
                 } else {
-                    out.append(SessionMessage(id: index, role: "assistant", content: text, toolCalls: steps))
+                    out.append(SessionMessage(id: index, role: "assistant", content: text, toolCalls: steps, sources: sources))
                 }
                 let at = out.count - 1
                 for (n, step) in out[at].toolCalls.enumerated() { stepOf[step.id] = (at, n) }
@@ -164,7 +196,7 @@ public enum CoreWire {
                 break
             }
         }
-        return SessionDetail(id: d.id, title: d.title, messages: out, busy: d.busy, interrupted: d.interrupted, tainted: d.tainted ?? false, origin: d.origin ?? SessionSummary.typedOrigin)
+        return SessionDetail(id: d.id, title: d.title, messages: out, busy: d.busy, interrupted: d.interrupted, tainted: d.tainted ?? false, origin: d.origin ?? SessionSummary.typedOrigin, isTeam: isTeam, waiting: d.waiting ?? [], borrowed: d.borrowed ?? false)
     }
 
     /// "write file · plan.md": the tool's name in words and its first argument, since the transcript has no summary.
@@ -199,11 +231,13 @@ public enum CoreWire {
     public static func parkedApprovals(_ data: Data) throws -> [ParkedApproval] {
         struct DTO: Decodable {
             var id: Int; var ts: Int; var sessionId: String; var tool: String; var summary: String; var detail: String
-            var risk: String; var tainted: Bool; var origin: String; var status: String
+            var risk: String; var tainted: Bool; var origin: String; var status: String; var card: String; var alwaysText: String?
+            var alwaysSite: String?; var alwaysSiteText: String?
         }
         return try decode([DTO].self, data).map {
             ParkedApproval(id: $0.id, timestamp: date($0.ts), sessionID: $0.sessionId, tool: $0.tool, summary: $0.summary, detail: $0.detail,
-                           risk: $0.risk, tainted: $0.tainted, origin: $0.origin, status: $0.status)
+                           risk: $0.risk, tainted: $0.tainted, origin: $0.origin, status: $0.status, card: $0.card, alwaysText: $0.alwaysText,
+                           alwaysSite: $0.alwaysSite, alwaysSiteText: $0.alwaysSiteText)
         }
     }
 
@@ -212,6 +246,8 @@ public enum CoreWire {
     public static func today(_ data: Data) throws -> TodaySummary {
         struct Due: Decodable { var id: Int; var title: String; var due: String?; var overdue: Bool }
         struct DTO: Decodable {
+            var calendarChanges: [String]?
+            var mailProgress: [String]?
             var events: [String]; var dueTasks: [Due]; var openTasks: Int; var heronTasks: Int; var waiting: Int
             var unconfirmed: Int; var newMail: Int; var unread: Int; var paused: Bool
         }
@@ -219,7 +255,7 @@ public enum CoreWire {
         return TodaySummary(events: d.events.enumerated().map { calendarEvent(line: $0.element, index: $0.offset) },
                             dueTasks: d.dueTasks.map { DueTask(id: $0.id, title: $0.title, due: $0.due, overdue: $0.overdue) },
                             openTasks: d.openTasks, heronTasks: d.heronTasks, waiting: d.waiting, unconfirmed: d.unconfirmed,
-                            newMail: d.newMail, unread: d.unread, paused: d.paused)
+                            newMail: d.newMail, unread: d.unread, paused: d.paused, calendarChanges: d.calendarChanges ?? [], mailProgress: d.mailProgress ?? [])
     }
 
     /// The core serves a calendar line as text, `"Title — When: tomorrow 10:00"` (`sources::upcoming`), not as
@@ -257,9 +293,18 @@ public enum CoreWire {
         struct DTO: Decodable {
             var id: Int; var ts: Int; var title: String; var why: String; var prompt: String?; var status: String
             var `class`: String?
+            var evidence: [Evidence]?; var params: Params?; var sessionId: String?
         }
+        // The label is only for show: an entry in another shape has none, and never takes the whole list down.
+        struct Evidence: Decodable {
+            var label: String?
+            enum CodingKeys: String, CodingKey { case label }
+            init(from decoder: Decoder) throws { label = try? decoder.container(keyedBy: CodingKeys.self).decode(String.self, forKey: .label) }
+        }
+        struct Params: Decodable { var brief: String? }
         return try decode([DTO].self, data).map {
-            Suggestion(id: $0.id, timestamp: date($0.ts), title: $0.title, why: $0.why, prompt: $0.prompt ?? "", status: $0.status, cardClass: $0.`class`)
+            Suggestion(id: $0.id, timestamp: date($0.ts), title: $0.title, why: $0.why, prompt: $0.prompt ?? "", status: $0.status, cardClass: $0.`class`,
+                       evidence: ($0.evidence ?? []).compactMap(\.label), brief: $0.params?.brief, sessionID: $0.sessionId)
         }
     }
 
@@ -272,9 +317,9 @@ public enum CoreWire {
     }
 
     public static func memories(_ data: Data) throws -> [Memory] {
-        struct DTO: Decodable { var id: Int; var kind: String; var content: String; var source: String; var confirmed: Bool; var uses: Int; var createdAt: Int; var outside: Bool? }
+        struct DTO: Decodable { var id: Int; var kind: String; var content: String; var source: String; var confirmed: Bool; var uses: Int; var createdAt: Int; var outside: Bool?; var corrects: String?; var validUntil: Int? }
         return try decode([DTO].self, data).map {
-            Memory(id: $0.id, kind: $0.kind, content: $0.content, source: $0.source, confirmed: $0.confirmed, uses: $0.uses, createdAt: date($0.createdAt), outside: $0.outside ?? false)
+            Memory(id: $0.id, kind: $0.kind, content: $0.content, source: $0.source, confirmed: $0.confirmed, uses: $0.uses, createdAt: date($0.createdAt), outside: $0.outside ?? false, corrects: $0.corrects, validUntil: $0.validUntil.map(date))
         }
     }
 
@@ -311,23 +356,47 @@ public enum CoreWire {
         }
     }
 
+    static func slackTaskLink(_ data: Data) throws -> URL {
+        struct Reply: Decodable { let permalink: String }
+        let raw = try decode(Reply.self, data).permalink
+        let pattern = #"\Ahttps://[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.slack\.com/archives/([CGD][A-Z0-9]{1,63})/p[0-9]{16}(?:\?thread_ts=[0-9]{10}\.[0-9]{6}&cid=\1)?\z"#
+        guard raw.utf8.count <= 512, raw.range(of: pattern, options: .regularExpression) != nil,
+              let url = URL(string: raw) else { throw CoreError.failed("Slack message unavailable.") }
+        return url
+    }
+
     public static func tasks(_ data: Data) throws -> [TaskItem] {
-        struct DTO: Decodable { var id: Int; var title: String; var notes: String; var status: String; var due: String?; var owner: String }
+        struct DTO: Decodable { var id: Int; var title: String; var notes: String; var status: String; var due: String?; var owner: String; var doneAt: Int?; var slackSource: Bool? }
         return try decode([DTO].self, data).map {
-            TaskItem(id: $0.id, title: $0.title, notes: $0.notes, status: $0.status, due: $0.due, owner: $0.owner, progress: nil, completedAt: nil)
+            TaskItem(id: $0.id, title: $0.title, notes: $0.notes, status: $0.status, due: $0.due, owner: $0.owner, progress: nil,
+                     completedAt: $0.status == "done" ? $0.doneAt.map(date) : nil, slackSource: $0.slackSource ?? false)
         }
     }
 
     public static func schedules(_ data: Data) throws -> [ScheduleItem] {
         struct DTO: Decodable {
             var id: Int; var name: String; var cron: String; var prompt: String; var enabled: Bool
-            var nextRun: Int?; var lastRun: Int?; var lastResult: String?; var allow: String; var lastTokens: Int; var trigger: String?
+            var nextRun: Int?; var lastRun: Int?; var lastResult: String?; var allow: String; var lastTokens: Int; var trigger: String?; var outline: String?
+            var page: PageWatchDTO?
+            var modelPolicy: JobModelPolicy?
         }
         return try decode([DTO].self, data).map {
             ScheduleItem(id: $0.id, name: $0.name, prompt: $0.prompt, trigger: triggerText(trigger: $0.trigger, cron: $0.cron, nextRun: $0.nextRun),
                          enabled: $0.enabled, nextRun: $0.nextRun.map(date), lastRun: $0.lastRun.map(date), lastResult: $0.lastResult,
-                         tokens: $0.lastTokens, heldReason: nil, permissionsNote: permissionsNote(allow: $0.allow))
+                         tokens: $0.lastTokens, heldReason: nil, permissionsNote: permissionsNote(allow: $0.allow), page: $0.page?.watch, hasSteps: $0.outline != nil, modelPolicy: $0.modelPolicy)
         }
+    }
+
+    /// `GET /api/schedules/{id}/dry-run`.
+    public static func scheduleDryRun(_ data: Data) throws -> ScheduleDryRun {
+        struct Check: Decodable { var decision: ScheduleDryRunStep.Decision }
+        struct Step: Decodable { var id: String; var depth: Int; var what: String; var input: String?; var check: Check?; var onlyIf: String?; var reached: Bool }
+        struct DTO: Decodable { var steps: [Step]; var endsAt: String?; var ends: String?; var wouldAsk: Int; var wouldRefuse: Int; var usesModel: Bool }
+        let r = try decode(DTO.self, data)
+        let steps = r.steps.enumerated().map { i, s in
+            ScheduleDryRunStep(id: i, stepID: s.id, depth: s.depth, what: s.what, input: s.input, decision: s.check?.decision, onlyIf: s.onlyIf, reached: s.reached)
+        }
+        return ScheduleDryRun(steps: steps, endsAt: r.endsAt, ends: r.ends, wouldAsk: r.wouldAsk, wouldRefuse: r.wouldRefuse, usesModel: r.usesModel)
     }
 
     /// `GET /api/schedules/{id}/runs`. `finished_at` and `session_id` are null (or missing) for a run still going and for a
@@ -411,12 +480,20 @@ public enum CoreWire {
         var modeCeiling: String
         var voice: AgentVoiceDTO?
         var model: String?
+        var account: String?
+        var identity: AgentIdentity?
+        var senses: SensesDTO?
+        var borrowed: Bool?
+
+        struct SensesDTO: Decodable { var see: String; var hear: String }
 
         func agent() throws -> NamedAgent {
             let voice = AgentVoice(engine: filled(voice?.engine) ?? AgentVoice.kokoro,
                                    voiceID: filled(voice?.voiceId) ?? AgentVoice.defaultVoiceID)
             return NamedAgent(id: id, name: name, callNames: callNames ?? [], instructions: instructions ?? "",
-                              modeCeiling: try CoreWire.mode(modeCeiling), voice: voice, model: filled(model))
+                              modeCeiling: try CoreWire.mode(modeCeiling), voice: voice, model: filled(model), account: filled(account),
+                              identity: identity ?? AgentIdentity(),
+                              senses: senses.map { AgentSenses(see: Sense(rawValue: $0.see) ?? .maybe, hear: Sense(rawValue: $0.hear) ?? .maybe) }, borrowed: borrowed ?? false)
         }
     }
 
@@ -501,8 +578,10 @@ public enum CoreWire {
     }
 
     public static func grants(_ data: Data) throws -> [Grant] {
-        struct DTO: Decodable { var kind: String; var rule: String }
-        return try decode([DTO].self, data).map { Grant(rule: $0.rule, kind: $0.kind) }
+        struct DTO: Decodable { var kind: String; var rule: String; var text: String?; var given: String?; var lastUsed: String? }
+        return try decode([DTO].self, data).map {
+            Grant(rule: $0.rule, kind: $0.kind, text: $0.text ?? "", given: $0.given.flatMap(parseISO8601), lastUsed: $0.lastUsed.flatMap(parseISO8601))
+        }
     }
 
     /// `GET /api/browser/waiting`: `{"owner", "waiting": {session_id, reason, site, since} | null}`.
@@ -581,17 +660,23 @@ public enum CoreWire {
             var agentLink: Bool?; var urgentSenders: [String]?
             var provider: String?; var baseUrl: String?; var model: String?; var keySource: String?
             var conversationsExpireAfterDays: Int?
+            var autoMemory: Bool?
+            var keepWorking: Bool?
             var modelContextLimit: Int?
             var handoffThreshold: Double?
             var organismMaxIterations: Int?
+            var modelTrouble: String?; var switchAccounts: Bool?
+            var workFolders: [String]?; var askOutsideSandbox: Bool?; var unrestricted: Bool?
+            var unrestrictedMode: UnrestrictedMode?; var unrestrictedUntil: Double?
         }
         let d = try decode(DTO.self, data)
         struct Awareness: Decodable { var enabled: Bool }
         struct Telegram: Decodable { var paired: Bool }
-        return CoreSettings(workspace: d.workspace, mode: try mode(d.mode), ruleNotices: d.ruleNotices.map { RuleNotice(rule: $0.rule, notice: $0.notice) },
+        let awarenessEnabled = awareness.flatMap { try? decode(Awareness.self, $0).enabled }
+        var settings = CoreSettings(workspace: d.workspace, mode: try mode(d.mode), ruleNotices: d.ruleNotices.map { RuleNotice(rule: $0.rule, notice: $0.notice) },
                             allowSubscriptionUnattended: d.allowUnattendedSubscription,
                             connections: sources.map(connections) ?? [],
-                            awareness: (try? awareness.map { try decode(Awareness.self, $0).enabled }) ?? false,
+                            awareness: awarenessEnabled ?? false,
                             phoneConnected: (try? telegram.map { try decode(Telegram.self, $0).paired }) ?? false,
                             cliModel: d.cliModel ?? "",
                             egress: d.egress ?? "allowlist", egressAllow: d.egressAllow ?? [], denyLocalPorts: d.denyLocalPorts ?? [],
@@ -600,9 +685,22 @@ public enum CoreWire {
                             espeakPath: d.espeakPath ?? "", readRepliesAloud: d.readRepliesAloud ?? false,
                             agentLink: d.agentLink ?? false, urgentSenders: d.urgentSenders ?? [],
                             provider: d.provider ?? "", baseURL: d.baseUrl ?? "", model: d.model ?? "", keySource: filled(d.keySource) ?? "none",
-                            conversationsExpireAfterDays: d.conversationsExpireAfterDays ?? 0,
+                            conversationsExpireAfterDays: d.conversationsExpireAfterDays ?? 0, keepWorking: d.keepWorking ?? false,
                             modelContextLimit: d.modelContextLimit ?? 0, handoffThreshold: d.handoffThreshold ?? 0.82,
                             organismMaxIterations: d.organismMaxIterations ?? 8)
+        settings.modelTrouble = d.modelTrouble
+        settings.autoMemory = d.autoMemory
+        settings.switchAccounts = d.switchAccounts
+        settings.workFolders = d.workFolders ?? []
+        settings.askOutsideSandbox = d.askOutsideSandbox ?? false
+        settings.unrestrictedMode = status(d.unrestrictedMode, legacy: d.unrestricted, until: d.unrestrictedUntil)
+        settings.unrestricted = settings.unrestrictedMode?.active ?? d.unrestricted ?? false
+        if awarenessEnabled == nil { settings.unreported.insert(.awareness) }
+        if d.keepWorking == nil { settings.unreported.insert(.keepWorking) }
+        if d.readRepliesAloud == nil { settings.unreported.insert(.readRepliesAloud) }
+        if d.agentLink == nil { settings.unreported.insert(.agentLink) }
+        if d.unrestricted == nil && d.unrestrictedMode == nil { settings.unreported.insert(.unrestricted) }
+        return settings
     }
 
     // MARK: Agent Link
@@ -628,11 +726,11 @@ public enum CoreWire {
     /// `GET /api/voices`: `{"engines":[{"id","available","reason"}],"voices":[{"engine","id","name"}]}`.
     public static func voices(_ data: Data) throws -> VoiceListing {
         struct Engine: Decodable { var id: String; var available: Bool; var reason: String? }
-        struct Voice: Decodable { var engine: String; var id: String; var name: String }
+        struct Voice: Decodable { var engine: String; var id: String; var name: String; var installed: Bool? }
         struct DTO: Decodable { var engines: [Engine]; var voices: [Voice] }
         let d = try decode(DTO.self, data)
         return VoiceListing(engines: d.engines.map { VoiceEngineStatus(id: $0.id, available: $0.available, reason: filled($0.reason)) },
-                            voices: d.voices.map { VoiceChoice(engine: $0.engine, id: $0.id, name: $0.name) })
+                            voices: d.voices.map { VoiceChoice(engine: $0.engine, id: $0.id, name: $0.name, installed: $0.installed ?? true) })
     }
 
     /// The `503 {"reason"}` of `GET /api/voice/speak`: why the agent's engine can't speak.
@@ -662,10 +760,28 @@ public enum CoreWire {
         func row(_ key: String, _ name: String, own: (connected: String, indexed: String)? = nil,
                  detail: (([String: Any]) -> String)? = nil) -> ConnectionInfo? {
             guard let entry = object[key] as? [String: Any] else { return nil }
-            let connected = own.flatMap { entry[$0.connected] as? Bool } ?? entry["connected"] as? Bool ?? false
+            let reported = own.flatMap { entry[$0.connected] as? Bool } ?? entry["connected"] as? Bool
+            let connected = reported ?? false
             let indexed = own.flatMap { entry[$0.indexed] as? Int } ?? entry["indexed"] as? Int ?? 0
             let text = connected ? (detail?(entry) ?? "\(countPhrase(indexed, "item")) indexed") : "Not connected"
-            return ConnectionInfo(id: key, name: name, connected: connected, detail: text)
+            var row = ConnectionInfo(id: key, name: name, connected: connected, detail: text)
+            row.connectionReported = own.map { entry[$0.connected] is Bool } ?? (reported != nil)
+            if connected && (key == "calendar_local" || key == "mail_local") {
+                if let raw = entry["refresh_revision"] {
+                    guard let revision = raw as? String, !revision.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+                        row.connectionReported = false
+                        return row
+                    }
+                    row.localRefreshRevision = revision
+                } else {
+                    row.localRefreshRevision = ""
+                }
+            }
+            if own != nil, let listed = object["oauth_accounts_listed"] as? NSNumber,
+               CFGetTypeID(listed) == CFBooleanGetTypeID() {
+                row.oauthAccountsListed = listed.boolValue
+            }
+            return row
         }
         return [
             row("calendar", "Calendar link", own: ("ics_connected", "ics_indexed")),
@@ -679,8 +795,23 @@ public enum CoreWire {
                 other.name = "Mailbox (\(host))"
                 return other
             },
-            row("documents", "Documents") { "\(countPhrase(($0["folders"] as? [String])?.count ?? 0, "folder")), \(countPhrase($0["indexed"] as? Int ?? 0, "file")) indexed" },
-            row("computer", "This Mac"),
+            row("documents", "Your files") { entry in
+                let folders = countPhrase((entry["folders"] as? [String])?.count ?? 0, "folder")
+                guard let files = entry["indexed"] as? Int else {
+                    return "\(folders). File count unavailable. Check Folders and files."
+                }
+                let left = entry["left_out"] as? Int ?? 0
+                let counts = "\(folders), \(countPhrase(files, "file")) indexed" + (left > 0 ? ", \(left) left out" : "")
+                switch entry["scan"] as? String {
+                case "reading": return "\(counts). Scan in progress at last check. Open Folders and files for live progress."
+                case "incomplete": return "\(counts). Incomplete scan. Open Folders and files to retry."
+                default: return counts
+                }
+            },
+            row("computer", "This Mac") { entry in
+                guard let count = entry["indexed"] as? Int, count > 0 else { return "Profile count unavailable" }
+                return "\(countPhrase(count, "system profile")) saved"
+            },
             row("calendar_local", "Mac Calendar") { "\(countPhrase($0["indexed"] as? Int ?? 0, "event")) indexed" },
             row("mail_local", "Mac Mail") { "\(countPhrase($0["indexed"] as? Int ?? 0, "message")) indexed" },
         ].compactMap { $0 }
@@ -689,7 +820,7 @@ public enum CoreWire {
     /// `GET /api/oauth`: `{"providers": [one entry per provider]}`. An unknown provider is skipped.
     /// Every key of an entry is present (an empty optional is `null`); a missing one fails loudly.
     public static func oauthProviders(_ data: Data) throws -> [OAuthProviderStatus] {
-        struct Account: Decodable { var id: String; var label: String?; var connected: Bool; var needsSignIn: Bool }
+        struct Account: Decodable { var id: String; var label: String?; var connected: Bool; var needsSignIn: Bool; var mailProgress: String? }
         struct Entry: Decodable {
             var provider: String; var clientConfigured: Bool; var readOnly: Bool; var connected: Bool
             var maxAccounts: Int; var upgradePending: Bool; var accounts: [Account]
@@ -699,7 +830,7 @@ public enum CoreWire {
             guard let provider = OAuthProviderID(rawValue: e.provider) else { return nil }
             return OAuthProviderStatus(provider: provider, clientConfigured: e.clientConfigured, readOnly: e.readOnly, connected: e.connected,
                                        maxAccounts: e.maxAccounts, upgradePending: e.upgradePending,
-                                       accounts: e.accounts.map { OAuthAccount(id: $0.id, label: $0.label, connected: $0.connected, needsSignIn: $0.needsSignIn) })
+                                       accounts: e.accounts.map { OAuthAccount(id: $0.id, label: $0.label, connected: $0.connected, needsSignIn: $0.needsSignIn, mailProgress: $0.mailProgress) })
         }
     }
 
@@ -751,13 +882,13 @@ public enum CoreWire {
     public static func usage(_ data: Data) throws -> UsageReport {
         struct Window: Decodable { var used: Int }
         struct Budget: Decodable { var month: Window }
-        struct DTO: Decodable { var budget: Budget; var models: [[JSONScalar]] }
+        struct DTO: Decodable { var budget: Budget; var models: [[JSONScalar]]; var axiom: TokenSaver?; var spending: Spending? }
         let d = try decode(DTO.self, data)
         let rows = d.models.compactMap { m -> UsageDay? in
             guard m.count >= 3, case .string(let name) = m[0], case .int(let input) = m[1], case .int(let output) = m[2] else { return nil }
             return UsageDay(day: "This month", model: name, promptTokens: input, completionTokens: output)
         }
-        return UsageReport(days: rows, monthTokens: d.budget.month.used)
+        return UsageReport(days: rows, monthTokens: d.budget.month.used, axiom: d.axiom, spending: d.spending)
     }
 
     /// A JSON string or integer, for the core's tuples (`["model", 10, 20, 3]`).
@@ -810,26 +941,54 @@ public enum CoreWire {
                                           detail: o["detail"] as? String ?? "", alwaysRule: o["always_rule"] as? String,
                                           canAlways: o["can_always"] as? Bool ?? false, canSession: o["can_session"] as? Bool ?? false,
                                           tainted: o["tainted"] as? Bool ?? false, outsideSource: o["outside_source"] as? String,
-                                          reason: o["reason"] as? String, sessionID: sessionID)
+                                          reason: o["reason"] as? String ?? (o["bot"] as? String).map { "\($0) is asking." }, sessionID: sessionID,
+                                          alwaysText: o["always_text"] as? String, alwaysSerious: o["always_serious"] as? Bool ?? false,
+                                          alwaysSite: o["always_site"] as? String, alwaysSiteText: o["always_site_text"] as? String)
             return make(.approval(request))
         case "approval_resolved": return make(.approvalResolved(id: try str("id"), decision: try str("decision")))
         case "approval_parked": return make(.approvalParked(id: try str("id"), parkedID: try int("parked_id")))
         case "usage": return make(.usage(prompt: o["prompt"] as? Int ?? 0, completion: o["completion"] as? Int ?? 0))
         case "model": return make(.model(name: try str("name"), why: o["why"] as? String ?? ""))
-        case "notice": return make(.notice(try str("text")))
+        case "notice":
+            switch o["about"] as? String {
+            case "allowed": return make(.allowed(text: try str("text"), kept: true))
+            case "not_kept": return make(.allowed(text: try str("text"), kept: false))
+            default: return make(.notice(try str("text")))
+            }
         case "notification":
             return make(.notification(title: try str("title"), body: o["body"] as? String ?? "",
-                                      kind: o["kind"] as? String ?? "other", priority: o["priority"] as? String ?? "normal"))
+                                      kind: o["kind"] as? String ?? "other", priority: o["priority"] as? String ?? "normal", suggestion: o["suggestion_id"] as? Int))
         case "presence": return make(.presence(faces: try int("faces"), owner: o["owner"] as? Bool ?? false))
         case "look_request": return make(.lookRequest(id: try str("id")))
-        case "speak": return make(.speak(kind: o["kind"] as? String ?? "other", key: o["key"] as? String ?? "", text: try str("text")))
+        case "speak": return make(.speak(kind: o["kind"] as? String ?? "other", key: o["key"] as? String ?? "", text: try str("text"), line: filled(o["line"] as? String)))
+        case "ring_ask": return make(.ringAsk(id: try str("id")))
+        case "ring":
+            return make(.ring(IncomingCall(id: try str("id"), kind: o["kind"] as? String ?? "", agentID: filled(o["agent_id"] as? String) ?? NamedAgent.defaultID,
+                                           name: try str("name"), why: o["why"] as? String ?? "", secs: optionalInt("secs") ?? IncomingCall.usualSecs)))
+        case "ring_end":
+            guard let how = IncomingCall.End(rawValue: try str("how")) else { return Envelope(seq: seq, event: nil) }
+            return make(.ringEnd(id: try str("id"), how: how))
         case "learned": return make(.learned(o["items"] as? [String] ?? []))
-        case "verdict": return make(.verdict(isOwner: try str("verdict") == "owner", reason: o["reason"] as? String ?? ""))
-        case "done": return make(.done(text: o["text"] as? String ?? "", title: o["title"] as? String))
+        case "verdict": return make(.verdict(isOwner: try str("verdict") == "owner", reason: o["reason"] as? String ?? "", agentID: o["agent_id"] as? String))
+        case "agent_voice":
+            guard let state = AgentVoiceState(rawValue: try str("state")) else { return Envelope(seq: seq, event: nil) }
+            return make(.agentVoice(agentID: try str("agent_id"), state: state))
+        case "done": return make(.done(text: o["text"] as? String ?? "", title: o["title"] as? String, sources: FileSource.list(o["sources"])))
         case "cancelled": return make(.cancelled)
         case "error":
             return make(.error(message: o["message"] as? String ?? "", code: o["code"] as? String, provider: o["provider"] as? String, version: o["version"] as? String, login: o["login"] as? String, hint: o["hint"] as? String))
         case "run_end": return make(.runEnd)
+        case "waiting": return make(.waiting(try decode([WaitingMessage].self, try JSONSerialization.data(withJSONObject: o["waiting"] as? [Any] ?? []))))
+        case "message_taken": return make(.messageTaken(id: try str("id"), text: try str("text")))
+        case "team_turn": return make(.teamTurn(bot: try str("bot")))
+        case "team_message": return make(.teamMessage(try str("text")))
+        case "team_said": return make(.teamSaid(bot: try str("bot"), speaker: try str("speaker"), text: try str("text")))
+        case "team_tasks": return make(.teamTasks)
+        case "artifact_changed": return make(.artifactChanged)
+        case "office_changed": return make(.officeChanged)
+        case "memory_changed": return make(.memoryChanged)
+        case "unrestricted_changed": return make(.unrestrictedChanged)
+        case "visit_changed": return make(.visitChanged)
         case "feedback_tick":
             return make(.feedbackTick(iteration: optionalInt("iteration") ?? 0, verdict: o["verdict"] as? String ?? "", status: o["status"] as? String ?? ""))
         case "context_pressure":

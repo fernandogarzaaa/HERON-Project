@@ -342,8 +342,9 @@ async fn an_approved_action_is_consumed_once_and_resume_never_repeats_it() {
     assert_eq!(status, 409, "Resume waits for the approval itself");
     let approvals = api.ok("GET", "/approvals", None).await;
     api.note("approvals", approvals.clone());
-    let approval = approvals.as_array().unwrap().iter().find(|a| a["tool"] == "write_file").unwrap()["id"].as_i64().unwrap();
-    api.ok("POST", &format!("/approvals/{approval}"), Some(json!({"action": "approve"}))).await;
+    let asked = approvals.as_array().unwrap().iter().find(|a| a["tool"] == "write_file").unwrap();
+    let approval = asked["id"].as_i64().unwrap();
+    api.ok("POST", &format!("/approvals/{approval}"), Some(json!({"action": "approve", "card": asked["card"]}))).await;
     assert_eq!(std::fs::read_to_string(dir.path().join("ws/note.txt")).unwrap(), "written once");
     std::fs::write(dir.path().join("ws/note.txt"), "written once").unwrap();
     let modified = std::fs::metadata(dir.path().join("ws/note.txt")).unwrap().modified().unwrap();

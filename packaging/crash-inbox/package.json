@@ -1,0 +1,7 @@
+{
+  "name": "heron-crash-inbox",
+  "private": true,
+  "type": "module",
+  "scripts": { "test": "node --test inbox.test.mjs" },
+  "devDependencies": { "miniflare": "5.20261217.1" }
+}

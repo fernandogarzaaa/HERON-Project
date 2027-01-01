@@ -213,6 +213,8 @@ pub fn secret_component(name: &str) -> bool {
         ".npmrc",
         ".pypirc",
         ".git-credentials",
+        ".heron-signing",
+        "heron-signing",
         "credentials",
         "credentials.json",
         "credentials.toml",
@@ -232,6 +234,9 @@ pub fn secret_component(name: &str) -> bool {
         || n.starts_with(".env.")
         || n.ends_with(".pem")
         || n.ends_with(".key")
+        || n.ends_with(".p8")
+        || n.ends_with(".p12")
+        || n.ends_with(".pfx")
 }
 
 #[cfg(test)]

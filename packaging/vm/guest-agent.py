@@ -12,14 +12,20 @@ import json
 import os
 import re
 import shutil
+import signal
 import socket
 import subprocess
+import tempfile
 import time
 
 PORT = 5022
 HOST_CID = 2
 ID_RE = re.compile(r"[A-Za-z0-9_-]{1,64}")
 MAX_FRAME = 8_000_000
+# Kept of each of stdout and stderr. The host refuses a reply over 8 MB, and JSON can make a byte six.
+MAX_OUTPUT = 500_000
+# A screenshot, before base64 adds a third.
+MAX_PICTURE = 5_900_000
 
 
 def send(sock: socket.socket, payload: dict) -> None:
@@ -73,6 +79,18 @@ def chunk_text(text: str, size: int = 4096) -> list[str]:
     return [text[i : i + size] for i in range(0, len(text), size)]
 
 
+def read_output(handle) -> bytes:
+    """The output in a file, or its two ends when it is long."""
+    size = handle.seek(0, os.SEEK_END)
+    handle.seek(0)
+    if size <= MAX_OUTPUT:
+        return handle.read(size)
+    half = MAX_OUTPUT // 2
+    head = handle.read(half)
+    handle.seek(size - half)
+    return head + f"\n[{size - 2 * half} bytes left out]\n".encode() + handle.read(half)
+
+
 def run_exec(sock: socket.socket, req: dict) -> None:
     ident = str(req.get("id") or "")
     command = str(req.get("command") or "")
@@ -80,21 +98,26 @@ def run_exec(sock: socket.socket, req: dict) -> None:
     timeout = max(1, min(timeout, 1800))
     cwd = "/mnt/heron/0" if os.path.isdir("/mnt/heron/0") else "/"
     try:
-        proc = subprocess.Popen(
-            ["/bin/bash", "-lc", command],
-            cwd=cwd,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
-            stdin=subprocess.DEVNULL,
-        )
-        try:
-            out, err = proc.communicate(timeout=timeout)
-            code = proc.returncode if proc.returncode is not None else -1
-        except subprocess.TimeoutExpired:
-            proc.kill()
-            out, err = proc.communicate()
-            code = -1
-            err += b"\n[timed out]"
+        # Files, not pipes: a pipe stays open as long as anything the command left in the background.
+        with tempfile.TemporaryFile() as stdout, tempfile.TemporaryFile() as stderr:
+            proc = subprocess.Popen(
+                ["/bin/bash", "-lc", command],
+                cwd=cwd,
+                stdout=stdout,
+                stderr=stderr,
+                stdin=subprocess.DEVNULL,
+                start_new_session=True,
+            )
+            try:
+                code = proc.wait(timeout=timeout)
+                note = b""
+            except subprocess.TimeoutExpired:
+                # The whole session: killing bash alone leaves what it started running.
+                os.killpg(proc.pid, signal.SIGKILL)
+                proc.wait()
+                code = -1
+                note = b"\n[timed out]"
+            out, err = read_output(stdout), read_output(stderr) + note
     except OSError as exc:
         out, err, code = b"", str(exc).encode(), -1
     for piece in chunk_text(out.decode("utf-8", "replace")):
@@ -109,6 +132,18 @@ def gui_error(sock: socket.socket, ident: str, message: str) -> None:
     send(sock, {"v": 1, "id": ident, "stream": "exit", "code": 1})
 
 
+def run_tool(command: list[str]) -> str:
+    """Run a screenshot or pointer tool. Returns why it failed, or nothing."""
+    try:
+        done = subprocess.run(command, check=False, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
+    except OSError as exc:
+        return str(exc)
+    if done.returncode == 0:
+        return ""
+    said = done.stderr.decode("utf-8", "replace").strip()[:500]
+    return said or f"{os.path.basename(command[0])} failed with code {done.returncode}"
+
+
 def run_gui(sock: socket.socket, req: dict) -> None:
     ident = str(req.get("id") or "")
     action = str(req.get("action") or "")
@@ -117,20 +152,25 @@ def run_gui(sock: socket.socket, req: dict) -> None:
         gui_error(sock, ident, "no display in the guest")
         return
     if action == "screenshot":
-        path = "/tmp/heron-shot.png"
         tool = shutil.which("scrot") or shutil.which("import")
         if not tool:
             gui_error(sock, ident, "screenshot tool is not installed")
             return
-        if os.path.basename(tool) == "scrot":
-            subprocess.run([tool, "-o", path], check=False)
-        else:
-            subprocess.run([tool, "-window", "root", path], check=False)
-        if not os.path.exists(path):
-            gui_error(sock, ident, "screenshot failed")
+        options = ["-o"] if os.path.basename(tool) == "scrot" else ["-window", "root"]
+        # A new folder each time, so an earlier picture is never sent as this one.
+        with tempfile.TemporaryDirectory() as folder:
+            path = os.path.join(folder, "shot.png")
+            problem = run_tool([tool, *options, path])
+            raw = b""
+            if not problem and os.path.exists(path):
+                with open(path, "rb") as handle:
+                    raw = handle.read(MAX_PICTURE + 1)
+        if problem or not raw:
+            gui_error(sock, ident, f"screenshot failed: {problem or 'no picture was made'}")
             return
-        with open(path, "rb") as handle:
-            raw = handle.read(1_500_000)
+        if len(raw) > MAX_PICTURE:
+            gui_error(sock, ident, "the screenshot is too large to send")
+            return
         encoded = base64.b64encode(raw).decode("ascii")
         send(sock, {"v": 1, "id": ident, "stream": "gui", "ok": True, "png_base64": encoded, "width": 1280, "height": 800})
         send(sock, {"v": 1, "id": ident, "stream": "exit", "code": 0})
@@ -138,14 +178,15 @@ def run_gui(sock: socket.socket, req: dict) -> None:
     if action != "launch_browser" and not shutil.which("xdotool"):
         gui_error(sock, ident, "xdotool is not installed")
         return
+    problem = ""
     if action == "click":
-        subprocess.run(["xdotool", "mousemove", str(int(req.get("x") or 0)), str(int(req.get("y") or 0)), "click", "1"], check=False)
+        problem = run_tool(["xdotool", "mousemove", str(int(req.get("x") or 0)), str(int(req.get("y") or 0)), "click", "1"])
     elif action == "double_click":
-        subprocess.run(["xdotool", "mousemove", str(int(req.get("x") or 0)), str(int(req.get("y") or 0)), "click", "--repeat", "2", "1"], check=False)
+        problem = run_tool(["xdotool", "mousemove", str(int(req.get("x") or 0)), str(int(req.get("y") or 0)), "click", "--repeat", "2", "1"])
     elif action == "type_text":
-        subprocess.run(["xdotool", "type", "--delay", "12", "--", str(req.get("text") or "")], check=False)
+        problem = run_tool(["xdotool", "type", "--delay", "12", "--", str(req.get("text") or "")])
     elif action == "key_press":
-        subprocess.run(["xdotool", "key", "--", str(req.get("key") or "")], check=False)
+        problem = run_tool(["xdotool", "key", "--", str(req.get("key") or "")])
     elif action == "scroll":
         dy = int(req.get("dy") or 0)
         dx = int(req.get("dx") or 0)
@@ -154,7 +195,9 @@ def run_gui(sock: socket.socket, req: dict) -> None:
             button = "7" if dx > 0 else "6"
         times = min(20, abs(dy) or abs(dx) or 1)
         for _ in range(times):
-            subprocess.run(["xdotool", "click", button], check=False)
+            problem = run_tool(["xdotool", "click", button])
+            if problem:
+                break
     elif action == "launch_browser":
         url = str(req.get("url") or "")
         if not (url.startswith("https://") or url.startswith("http://")):
@@ -182,6 +225,9 @@ def run_gui(sock: socket.socket, req: dict) -> None:
         )
     else:
         gui_error(sock, ident, "unknown gui action")
+        return
+    if problem:
+        gui_error(sock, ident, f"{action} failed: {problem}")
         return
     send(sock, {"v": 1, "id": ident, "stream": "gui", "ok": True})
     send(sock, {"v": 1, "id": ident, "stream": "exit", "code": 0})
@@ -236,6 +282,8 @@ def main() -> None:
         sock = connect()
         try:
             serve(sock)
+        except OSError:
+            pass  # The host hung up. Connect again.
         finally:
             sock.close()
             mount_shares()

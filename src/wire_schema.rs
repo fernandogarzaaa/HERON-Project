@@ -19,6 +19,14 @@ pub struct CoreEndpointWire {
     pub version: String,
 }
 
+/// `axiom` in `GET /api/usage`.
+#[derive(Serialize, JsonSchema)]
+pub struct TokenSaverWire {
+    pub enabled: bool,
+    pub saved_today: i64,
+    pub saved_month: i64,
+}
+
 #[derive(Serialize, JsonSchema)]
 pub struct AgentVoiceWire {
     pub engine: String,
@@ -37,6 +45,8 @@ pub struct VoiceChoiceWire {
     pub engine: String,
     pub id: String,
     pub name: String,
+    /// False when its files are not on this Mac.
+    pub installed: bool,
 }
 
 #[derive(Serialize, JsonSchema)]
@@ -50,6 +60,20 @@ pub struct SpeechUnavailableWire {
     pub reason: String,
 }
 
+/// What the agent's model takes: "yes", "no" or "maybe".
+#[derive(Serialize, JsonSchema)]
+pub struct AgentSensesWire {
+    pub see: String,
+    pub hear: String,
+}
+
+#[derive(Serialize, JsonSchema)]
+pub struct AgentIdentityWire {
+    pub title: String,
+    pub personality: String,
+    pub expertise: Vec<String>,
+}
+
 #[derive(Serialize, JsonSchema)]
 pub struct NamedAgentWire {
     pub id: String,
@@ -59,6 +83,18 @@ pub struct NamedAgentWire {
     pub mode_ceiling: String,
     pub voice: AgentVoiceWire,
     pub model: Option<String>,
+    pub account: Option<String>,
+    pub identity: Option<AgentIdentityWire>,
+    pub senses: Option<AgentSensesWire>,
+    pub borrowed: bool,
+}
+
+#[derive(Serialize, JsonSchema)]
+pub struct UnrestrictedModeWire {
+    pub active: bool,
+    pub expires_at: Option<i64>,
+    pub remaining_secs: i64,
+    pub expired: bool,
 }
 
 #[derive(Serialize, JsonSchema)]
@@ -68,6 +104,8 @@ pub struct CoreStateWire {
     pub model: String,
     pub model_label: Option<String>,
     pub mode: String,
+    pub unrestricted: bool,
+    pub unrestricted_mode: Option<UnrestrictedModeWire>,
     pub workspace: String,
     pub paused: bool,
     pub waiting: i64,
@@ -77,6 +115,7 @@ pub struct CoreStateWire {
     pub risk_notice_accepted: bool,
     pub sandbox: String,
     pub has_key: bool,
+    pub model_ready: Option<bool>,
 }
 
 #[derive(Serialize, JsonSchema)]
@@ -109,9 +148,15 @@ pub struct SpokenUtteranceWire {
     pub end_ms: i64,
     pub heron_speaking: bool,
     pub last_playback_end_ms: Option<i64>,
+    /// Heron's own voice was playing during the phrase itself.
+    pub overlaps_playback: bool,
+    /// Another app was playing sound, or could have been.
+    pub others_playing: bool,
     /// Face and voice scores for the phrase (Agent Link U10): `faces_min`, `faces_max`, `face_span_ms`,
     /// `face_score`, `voice_score`, `face_samples`, `enrollment_version`. Numbers only, never a frame or audio.
     pub evidence: Option<serde_json::Value>,
+    /// What was in the message box: `{name, data, text}` each.
+    pub attachments: Vec<serde_json::Value>,
 }
 
 #[derive(Serialize, JsonSchema)]
@@ -119,6 +164,7 @@ pub struct SpokenVerdictWire {
     pub is_owner: bool,
     pub reason: String,
     pub session_id: String,
+    pub agent_id: Option<String>,
 }
 
 #[derive(Serialize, JsonSchema)]
@@ -130,6 +176,10 @@ pub struct ApprovalRequestWire {
     pub detail: String,
     pub always_rule: Option<String>,
     pub can_always: bool,
+    pub always_text: Option<String>,
+    pub always_serious: bool,
+    pub always_site: Option<String>,
+    pub always_site_text: Option<String>,
     pub can_session: bool,
     pub tainted: bool,
     pub session_id: Option<String>,
@@ -147,6 +197,10 @@ pub struct ParkedApprovalWire {
     pub tainted: bool,
     pub origin: String,
     pub status: String,
+    pub card: String,
+    pub always_text: Option<String>,
+    pub always_site: Option<String>,
+    pub always_site_text: Option<String>,
 }
 
 #[derive(Serialize, JsonSchema)]
@@ -160,6 +214,8 @@ pub struct DueTaskWire {
 #[derive(Serialize, JsonSchema)]
 pub struct TodaySummaryWire {
     pub events: Vec<String>,
+    pub calendar_changes: Vec<String>,
+    pub mail_progress: Vec<String>,
     pub due_tasks: Vec<DueTaskWire>,
     pub open_tasks: i64,
     pub heron_tasks: i64,
@@ -189,6 +245,10 @@ pub struct SuggestionWire {
     pub status: String,
     #[serde(rename = "class")]
     pub class_name: Option<String>,
+    /// What a card was made from. An older suggestion has none.
+    pub evidence: Option<Value>,
+    /// The conversation the work was done in.
+    pub session_id: Option<String>,
 }
 
 #[derive(Serialize, JsonSchema)]
@@ -201,6 +261,9 @@ pub struct MemoryWire {
     pub uses: i64,
     pub created_at: i64,
     pub outside: bool,
+    /// What a waiting memory replaces once it is confirmed.
+    pub corrects: Option<String>,
+    pub valid_until: Option<i64>,
 }
 
 #[derive(Serialize, JsonSchema)]
@@ -238,11 +301,14 @@ pub struct RunSummaryWire {
 #[derive(Serialize, JsonSchema)]
 pub struct TaskItemWire {
     pub id: i64,
+    pub slack_source: bool,
     pub title: String,
     pub notes: String,
     pub status: String,
     pub due: Option<String>,
     pub owner: String,
+    /// When it was last finished. Kept when it is opened again.
+    pub done_at: Option<i64>,
 }
 
 #[derive(Serialize, JsonSchema)]
@@ -256,6 +322,38 @@ pub struct ScheduleItemWire {
     pub last_run: Option<i64>,
     pub last_result: Option<String>,
     pub last_tokens: i64,
+    pub model_policy: Option<String>,
+    /// The watched page and its state, for a page watch only (`App::page_summary`).
+    pub page: Option<serde_json::Value>,
+    /// The steps in words, for a saved automation.
+    pub outline: Option<String>,
+}
+
+#[derive(Serialize, JsonSchema)]
+pub struct ScheduleDryRunCheckWire {
+    /// allowed, asks or refused.
+    pub decision: String,
+}
+
+#[derive(Serialize, JsonSchema)]
+pub struct ScheduleDryRunStepWire {
+    pub id: String,
+    pub depth: i64,
+    pub what: String,
+    pub input: Option<String>,
+    pub check: Option<ScheduleDryRunCheckWire>,
+    pub only_if: Option<String>,
+    pub reached: bool,
+}
+
+#[derive(Serialize, JsonSchema)]
+pub struct ScheduleDryRunWire {
+    pub steps: Vec<ScheduleDryRunStepWire>,
+    pub ends_at: Option<String>,
+    pub ends: Option<String>,
+    pub would_ask: i64,
+    pub would_refuse: i64,
+    pub uses_model: bool,
 }
 
 #[derive(Serialize, JsonSchema)]
@@ -289,7 +387,8 @@ pub struct SavedLoginSiteWire {
 }
 
 /// One entry of `GET /api/logins` `logins`. `vault` is `{kind: "keychain", service, account?}` or
-/// `{kind: "1password", item, vault?}`. There is no secret on the wire.
+/// `{kind: "1password", item, vault?}` or, for Heron's own vault, `{kind: "heron", named, username, opens}`. There is no
+/// password on the wire.
 #[derive(Serialize, JsonSchema)]
 pub struct SavedLoginWire {
     pub id: String,
@@ -369,6 +468,9 @@ pub struct ProviderStatusWire {
 pub struct GrantWire {
     pub kind: String,
     pub rule: String,
+    pub text: String,
+    pub given: Option<String>,
+    pub last_used: Option<String>,
 }
 
 #[derive(Serialize, JsonSchema)]
@@ -399,6 +501,7 @@ pub struct LocalCalendarEventWire {
     pub end: Option<i64>,
     pub all_day: bool,
     pub location: String,
+    pub reply: String,
 }
 
 #[derive(Serialize, JsonSchema)]
@@ -414,6 +517,7 @@ pub struct LocalMailMessageWire {
 #[derive(Serialize, JsonSchema)]
 pub struct OAuthAccountWire {
     pub id: String,
+    pub mail_progress: Option<String>,
     pub label: Option<String>,
     pub connected: bool,
     pub needs_sign_in: bool,
@@ -463,6 +567,10 @@ pub struct CoreSettingsWire {
     pub egress: String,
     pub egress_allow: Vec<String>,
     pub deny_local_ports: Vec<i64>,
+    pub work_folders: Vec<String>,
+    pub ask_outside_sandbox: bool,
+    pub unrestricted: bool,
+    pub unrestricted_mode: Option<UnrestrictedModeWire>,
     pub max_repeats: i64,
     pub voice_engine: String,
     pub voice_id: String,
@@ -475,9 +583,13 @@ pub struct CoreSettingsWire {
     pub model: String,
     pub key_source: String,
     pub conversations_expire_after_days: i64,
+    pub keep_working: bool,
     pub model_context_limit: i64,
     pub handoff_threshold: f64,
     pub organism_max_iterations: i64,
+    pub model_trouble: Option<String>,
+    pub switch_accounts: bool,
+    pub auto_memory: bool,
 }
 
 #[derive(Serialize, JsonSchema)]
@@ -508,12 +620,16 @@ pub fn wire_fields() -> BTreeMap<&'static str, BTreeMap<String, ()>> {
         }};
     }
     add!("CoreEndpoint", CoreEndpointWire);
+    add!("TokenSaver", TokenSaverWire);
     add!("AgentVoice", AgentVoiceWire);
+    add!("AgentIdentity", AgentIdentityWire);
     add!("VoiceEngineStatus", VoiceEngineStatusWire);
     add!("VoiceChoice", VoiceChoiceWire);
     add!("VoiceListing", VoiceListingWire);
     add!("SpeechUnavailable", SpeechUnavailableWire);
+    add!("AgentSenses", AgentSensesWire);
     add!("NamedAgent", NamedAgentWire);
+    add!("UnrestrictedMode", UnrestrictedModeWire);
     add!("CoreState", CoreStateWire);
     add!("SessionSummary", SessionSummaryWire);
     add!("ScheduleRun", ScheduleRunWire);
@@ -531,6 +647,8 @@ pub fn wire_fields() -> BTreeMap<&'static str, BTreeMap<String, ()>> {
     add!("RunSummary", RunSummaryWire);
     add!("TaskItem", TaskItemWire);
     add!("ScheduleItem", ScheduleItemWire);
+    add!("ScheduleDryRun", ScheduleDryRunWire);
+    add!("ScheduleDryRunStep", ScheduleDryRunStepWire);
     add!("AuditEntry", AuditEntryWire);
     add!("BrowserWaiting", BrowserWaitingWire);
     add!("SavedLogin", SavedLoginWire);
@@ -566,12 +684,16 @@ pub fn openapi_json() -> String {
         };
     }
     put!("CoreEndpoint", CoreEndpointWire);
+    put!("TokenSaver", TokenSaverWire);
     put!("AgentVoice", AgentVoiceWire);
+    put!("AgentIdentity", AgentIdentityWire);
     put!("VoiceEngineStatus", VoiceEngineStatusWire);
     put!("VoiceChoice", VoiceChoiceWire);
     put!("VoiceListing", VoiceListingWire);
     put!("SpeechUnavailable", SpeechUnavailableWire);
+    put!("AgentSenses", AgentSensesWire);
     put!("NamedAgent", NamedAgentWire);
+    put!("UnrestrictedMode", UnrestrictedModeWire);
     put!("CoreState", CoreStateWire);
     put!("SessionSummary", SessionSummaryWire);
     put!("ScheduleRun", ScheduleRunWire);
@@ -589,6 +711,8 @@ pub fn openapi_json() -> String {
     put!("RunSummary", RunSummaryWire);
     put!("TaskItem", TaskItemWire);
     put!("ScheduleItem", ScheduleItemWire);
+    put!("ScheduleDryRun", ScheduleDryRunWire);
+    put!("ScheduleDryRunStep", ScheduleDryRunStepWire);
     put!("AuditEntry", AuditEntryWire);
     put!("BrowserWaiting", BrowserWaitingWire);
     put!("SavedLogin", SavedLoginWire);

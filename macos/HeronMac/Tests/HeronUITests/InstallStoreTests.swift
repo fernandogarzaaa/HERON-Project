@@ -62,6 +62,31 @@ final class InstallStoreTests: XCTestCase {
         XCTAssertTrue(settings.providers.first { $0.id == "qwen-cli" }?.installed == true, "the row is re-read after the install")
     }
 
+    func testABriefFailureWhileInstallingDoesNotEndTheWatching() async throws {
+        let (client, settings) = await makeStore()
+        client.scriptInstall(lines: ["added 312 packages in 9s"])
+        client.failInstallStatus(times: 4, with: .failed("The connection was lost."))
+        settings.installer.begin(try provider("qwen-cli", in: settings))
+        await settings.installer.confirm()
+        XCTAssertEqual(settings.installer.phase, .finished(installed: true))
+        XCTAssertEqual(settings.installer.lines, ["added 312 packages in 9s"])
+    }
+
+    func testAnInstallThatCanNoLongerBeSeenIsSaid() async throws {
+        let (client, settings) = await makeStore()
+        client.failInstallStatus(times: .max, with: .failed("The connection was lost."))
+        settings.installer.begin(try provider("qwen-cli", in: settings))
+        await settings.installer.confirm()
+        XCTAssertEqual(settings.installer.phase, .failed("The connection was lost."))
+        settings.installer.close()
+        let before = client.recordedInstallCalls.count
+        client.failInstallStatus(times: .max, with: .notFound)
+        settings.installer.begin(try provider("qwen-cli", in: settings))
+        await settings.installer.confirm()
+        guard case .failed = settings.installer.phase else { return XCTFail("\(settings.installer.phase)") }
+        XCTAssertEqual(client.recordedInstallCalls.count, before + 2, "an install the core does not know will not come back")
+    }
+
     func test_installCancelCallsDelete() async throws {
         let (client, settings) = await makeStore()
         client.scriptInstall(lines: ["fetching"], holds: true)

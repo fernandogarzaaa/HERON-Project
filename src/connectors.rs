@@ -86,7 +86,7 @@ fn registry_path(cfg: &Config) -> PathBuf {
 /// A process-local mutex cannot serialize separate HERON instances sharing
 /// one home. Hold an OS file lock throughout each read-modify-write and vault
 /// mutation, preventing silent loss of successfully registered connectors.
-fn lock_registry(cfg: &Config) -> Result<std::fs::File> {
+pub(crate) fn lock_registry(cfg: &Config) -> Result<std::fs::File> {
     cfg.ensure_home()?;
     let mut opts = OpenOptions::new();
     opts.write(true).create(true).truncate(false);
@@ -163,21 +163,26 @@ pub fn validate(spec: &CustomConnector) -> Result<()> {
     validate_endpoint(&spec.endpoint)
 }
 
-fn load(cfg: &Config) -> Result<RegistryFile> {
-    let path = registry_path(cfg);
-    let file = match fs::File::open(&path) {
+/// A small file of HERON's own in its home, or `None` when there is none yet. Too big is an error.
+pub(crate) fn read_own_file(path: &std::path::Path, max: u64) -> Result<Option<Vec<u8>>> {
+    let file = match fs::File::open(path) {
         Ok(file) => file,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-            return Ok(RegistryFile { version: VERSION, custom: Vec::new() });
-        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
         Err(e) => return Err(e).context("Cannot read connector registry."),
     };
     let mut bytes = Vec::new();
-    file.take(MAX_FILE_BYTES + 1).read_to_end(&mut bytes)
+    file.take(max + 1).read_to_end(&mut bytes)
         .context("Cannot read connector registry.")?;
-    if bytes.len() as u64 > MAX_FILE_BYTES {
+    if bytes.len() as u64 > max {
         bail!("Connector registry exceeds its safe size limit.");
     }
+    Ok(Some(bytes))
+}
+
+fn load(cfg: &Config) -> Result<RegistryFile> {
+    let Some(bytes) = read_own_file(&registry_path(cfg), MAX_FILE_BYTES)? else {
+        return Ok(RegistryFile { version: VERSION, custom: Vec::new() });
+    };
     let doc: RegistryFile = serde_json::from_slice(&bytes).context("Connector registry is damaged; refusing to overwrite it.")?;
     if doc.version != VERSION || doc.custom.len() > MAX_CUSTOM {
         bail!("Unsupported connector registry format.");
@@ -194,12 +199,18 @@ fn load(cfg: &Config) -> Result<RegistryFile> {
 
 fn save(cfg: &Config, doc: &RegistryFile) -> Result<()> {
     cfg.ensure_home()?;
-    let path = registry_path(cfg);
-    let tmp = cfg.home.join(format!("connectors.json.tmp-{}", uuid::Uuid::new_v4().simple()));
     let text = serde_json::to_vec_pretty(doc)?;
     if text.len() as u64 > MAX_FILE_BYTES {
         bail!("Connector registry exceeds its safe size limit.");
     }
+    write_own_file(&registry_path(cfg), &text)
+}
+
+/// Replace a file of HERON's own in one step, readable by the owner only: a crash leaves the old one
+/// or the new one, never half of it.
+pub(crate) fn write_own_file(path: &std::path::Path, text: &[u8]) -> Result<()> {
+    let name = path.file_name().and_then(|n| n.to_str()).context("a file needs a name")?;
+    let tmp = path.with_file_name(format!("{name}.tmp-{}", uuid::Uuid::new_v4().simple()));
     let written = (|| -> Result<()> {
         let mut opts = OpenOptions::new();
         opts.write(true).create_new(true);
@@ -209,10 +220,10 @@ fn save(cfg: &Config, doc: &RegistryFile) -> Result<()> {
             opts.mode(0o600);
         }
         let mut file = opts.open(&tmp)?;
-        file.write_all(&text)?;
+        file.write_all(text)?;
         file.sync_all()?;
         drop(file);
-        fs::rename(&tmp, &path)?;
+        fs::rename(&tmp, path)?;
         Ok(())
     })();
     if written.is_err() {

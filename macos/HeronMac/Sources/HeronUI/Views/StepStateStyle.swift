@@ -12,6 +12,7 @@ public enum StepState: Equatable, Sendable {
         case "running": .running
         case "error", "failed": .failed
         case "cancelled": .stopped
+        case "waiting": .waiting
         default: .done
         }
     }
@@ -80,12 +81,14 @@ public enum ApprovalCardCopy {
     }
 
     /// One line of why Heron asks, from the effect label and the taint flag.
-    public static func why(risk: String, tainted: Bool) -> String {
+    public static func why(tool: String = "", risk: String, tainted: Bool) -> String {
         let base: String
         switch risk {
+        case "sensitive-write" where ApprovalCopy.pays(tool: tool, risk: risk): base = "Heron asks because this buys or pays for something."
         case "external", "egress": base = "Heron asks because this sends something outside this Mac."
         case "exec": base = "Heron asks because this runs a command."
-        case "write", "state": base = "Heron asks because this changes a file."
+        case "write": base = "Heron asks because this changes a file."
+        case "state": base = "Heron asks because this changes what it keeps for you."
         case "sensitive", "sensitive-write": base = "Heron asks because this touches something sensitive."
         case "network": base = "Heron asks because this reads from the internet."
         case "outside": base = "Heron asks because this reads outside your working folder."
@@ -108,7 +111,7 @@ struct ApprovalCardFacts: View {
         VStack(alignment: .leading, spacing: Spacing.s1) {
             fact("Tool", tool)
             fact("Acts on", ApprovalCardCopy.target(tool: tool, summary: summary, detail: detail))
-            Text(ApprovalCardCopy.why(risk: risk, tainted: tainted))
+            Text(ApprovalCardCopy.why(tool: tool, risk: risk, tainted: tainted))
                 .font(HeronFont.callout).foregroundStyle(theme.ink2).fixedSize(horizontal: false, vertical: true)
         }
         .accessibilityElement(children: .combine)

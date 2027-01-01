@@ -56,7 +56,10 @@ pub fn draft(store: &Store, paths: &EvolutionPaths, spec: GapSpec, references: V
     if !verdict.allows_desktop_accept() {
         return save_denied(store, id, spec, references, title, diagnosis, plan, research_tainted, verdict, "the security fence refused this change before it was applied or run");
     }
-    let prepared = match worktree::prepare(&paths.repo, &paths.worktree(&id), &id, &patch, runner) {
+    let prepared = persist::last_applied(store).and_then(|last| worktree::base(&paths.repo, last)).and_then(|base| worktree::prepare(&paths.repo, &paths.worktree(&id), &id, &patch, &base, runner));
+    // The candidate keeps the diff, and Accept makes the checkout again from it.
+    worktree::discard(&paths.repo, &paths.worktree(&id), &id, true);
+    let prepared = match prepared {
         Ok(prepared) => prepared,
         Err(err) => return save_denied(store, id, spec, references, title, diagnosis, plan, research_tainted, fence::FenceVerdict::Deny, &format!("{err:#}")),
     };
@@ -148,7 +151,34 @@ fn save_denied(store: &Store, id: String, spec: GapSpec, references: Vec<Researc
     Ok(candidate)
 }
 
-pub fn draft_gap(store: &Store, cfg: &crate::config::Config, signal: &LimitationSignal) -> Result<EvolutionCandidate> {
+/// Whether this signal has a candidate that is waiting for the owner or was answered. One that could not
+/// be made for want of a checkout counts until there is one.
+pub fn drafted(store: &Store, cfg: &crate::config::Config, signal: &LimitationSignal) -> Result<bool> {
+    let checkout = !cfg.evolution.repo_path.trim().is_empty();
+    Ok(list(store)?.iter().any(|c| c.signal_ids.contains(&signal.id) && c.status != CandidateStatus::Failed && !(checkout && (c.diff_patch.is_empty() || waits_for_tests(cfg, c)))))
+}
+
+/// A draft from when tests were only written down, now that they may run. Nothing makes a draft by
+/// itself while they may, so this is only for the owner's own request.
+fn waits_for_tests(cfg: &crate::config::Config, c: &EvolutionCandidate) -> bool {
+    cfg.evolution.verify == "execute" && c.status == CandidateStatus::Drafting && !c.verification_receipt.executed
+}
+
+/// Draft this signal unless it has a candidate already. One at a time, so that two askers make one.
+pub fn draft_once(store: &Store, cfg: &crate::config::Config, signal: &LimitationSignal) -> Result<Option<EvolutionCandidate>> {
+    static DRAFTING: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let _one = DRAFTING.lock().unwrap_or_else(|e| e.into_inner());
+    if drafted(store, cfg, signal)? {
+        return Ok(None);
+    }
+    let made = draft_gap(store, cfg, signal)?;
+    for old in list(store)?.iter().filter(|c| c.id != made.id && c.signal_ids.contains(&signal.id) && waits_for_tests(cfg, c)) {
+        persist::set_status(store, &old.id, CandidateStatus::Failed, "A newer draft, made with a test run, took its place.", None)?;
+    }
+    Ok(Some(made))
+}
+
+fn draft_gap(store: &Store, cfg: &crate::config::Config, signal: &LimitationSignal) -> Result<EvolutionCandidate> {
     let paths = EvolutionPaths::from_config(cfg);
     let spec = GapSpec {
         capability: signal.summary.clone(),
@@ -195,11 +225,17 @@ pub fn get(store: &Store, id: &str) -> Result<Option<EvolutionCandidate>> {
     persist::get_candidate(store, id)
 }
 
-pub fn reject(store: &Store, id: &str) -> Result<EvolutionCandidate> {
+pub fn reject(store: &Store, paths: &EvolutionPaths, id: &str) -> Result<EvolutionCandidate> {
     let Some(candidate) = persist::get_candidate(store, id)? else { bail!("no evolution candidate {id}") };
-    if !matches!(candidate.status, CandidateStatus::Proposed | CandidateStatus::Drafting | CandidateStatus::ReadyForReview | CandidateStatus::Failed) {
+    // Heron may have been stopped in the middle of applying it. Then nothing is applying it now, and no new
+    // version of it is waiting for a start.
+    let left_half_done = matches!(candidate.status, CandidateStatus::Accepted | CandidateStatus::Applying | CandidateStatus::Verifying)
+        && super::apply::APPLYING.try_lock().is_ok()
+        && !super::health::read_sentinel(&paths.sentinel())?.is_some_and(|pending| pending.candidate_id == id);
+    if !left_half_done && !matches!(candidate.status, CandidateStatus::Proposed | CandidateStatus::Drafting | CandidateStatus::ReadyForReview | CandidateStatus::Failed) {
         bail!("that evolution is already {}", candidate.status.as_str());
     }
+    worktree::discard(&paths.repo, &paths.worktree(id), id, true);
     persist::set_status(store, id, CandidateStatus::Rejected, "the owner rejected it", None)?;
     persist::add_event(store, &ProgressEvent { candidate_id: id.to_string(), ts: crate::util::now_ts(), kind: "rejected".into(), message: "the owner rejected it".into() })?;
     get(store, id)?.ok_or_else(|| anyhow::anyhow!("candidate disappeared"))
@@ -283,6 +319,57 @@ mod tests {
         assert_ne!(candidate.status, CandidateStatus::ReadyForReview);
         assert!(!candidate.verification_receipt.executed);
         assert!(!candidate.verification_receipt.output_tail.contains("executed before the fence"), "{}", candidate.verification_receipt.output_tail);
+    }
+
+    #[test]
+    fn a_draft_leaves_no_checkout_and_its_signal_is_drafted_once() {
+        let (_dir, paths) = checkout();
+        let store = Store::in_memory().unwrap();
+        let candidate = draft(&store, &paths, spec(true, false), vec![], &worktree::ScriptedRunner { passed: true }).unwrap();
+        assert!(!paths.worktree(&candidate.id).exists());
+        let branches = worktree::run_git(&paths.repo, &["rev-parse".into(), "--branches=evolution/*".into()]).unwrap();
+        assert!(branches.stdout.is_empty(), "{branches:?}");
+
+        let mut cfg = crate::config::Config { home: paths.home.clone(), ..Default::default() };
+        let signal = LimitationSignal { id: "sig".into(), kind: super::super::SignalKind::MissingCapability, location: String::new(), summary: String::new(), context_hash: String::new(), count: 1, first_seen: 1, last_seen: 1, version: String::new(), commit: String::new(), origin_tainted: false };
+        cfg.evolution.repo_path = paths.repo.display().to_string();
+        assert!(drafted(&store, &cfg, &signal).unwrap());
+        assert!(!drafted(&store, &cfg, &LimitationSignal { id: "other".into(), ..signal.clone() }).unwrap());
+        persist::set_status(&store, &candidate.id, CandidateStatus::Failed, "", None).unwrap();
+        assert!(!drafted(&store, &cfg, &signal).unwrap());
+    }
+
+    /// A draft whose tests were only written down is made again once the owner lets them run.
+    #[test]
+    fn a_draft_without_a_test_run_is_drafted_again_when_tests_may_run() {
+        let (_dir, paths) = checkout();
+        let store = Store::in_memory().unwrap();
+        let mut cfg = crate::config::Config { home: paths.home.clone(), ..Default::default() };
+        cfg.evolution.repo_path = paths.repo.display().to_string();
+        let signal = LimitationSignal { id: "sig".into(), kind: super::super::SignalKind::MissingCapability, location: "tools".into(), summary: "cannot export ics".into(), context_hash: String::new(), count: 1, first_seen: 1, last_seen: 1, version: String::new(), commit: String::new(), origin_tainted: false };
+        cfg.evolution.verify = "record".into();
+        let first = draft_once(&store, &cfg, &signal).unwrap().unwrap();
+        assert!(!first.verification_receipt.executed);
+        assert!(draft_once(&store, &cfg, &signal).unwrap().is_none());
+        cfg.evolution.verify = "execute".into();
+        let second = draft_once(&store, &cfg, &signal).unwrap().expect("the tests run now");
+        assert!(second.verification_receipt.executed);
+        assert_eq!(get(&store, &first.id).unwrap().unwrap().status, CandidateStatus::Failed, "one draft per gap");
+    }
+
+    #[test]
+    fn a_change_left_half_applied_can_be_rejected() {
+        let (_dir, paths) = checkout();
+        let store = Store::in_memory().unwrap();
+        let candidate = draft(&store, &paths, spec(true, false), vec![], &worktree::ScriptedRunner { passed: true }).unwrap();
+        persist::set_status(&store, &candidate.id, CandidateStatus::Verifying, "", None).unwrap();
+        let pending = super::super::health::PendingUpgrade { candidate_id: candidate.id.clone(), previous_bundle: String::new(), known_good: String::new(), new_bundle: String::new(), new_commit: String::new(), ..Default::default() };
+        super::super::health::write_sentinel(&paths.sentinel(), &pending).unwrap();
+        assert!(reject(&store, &paths, &candidate.id).is_err(), "its new version is waiting for a start");
+        std::fs::remove_file(paths.sentinel()).unwrap();
+        // Another test may be applying one at this moment.
+        let rejected = (0..200).find_map(|_| reject(&store, &paths, &candidate.id).map_err(|_| std::thread::sleep(std::time::Duration::from_millis(20))).ok()).unwrap();
+        assert_eq!(rejected.status, CandidateStatus::Rejected);
     }
 
     struct RefuseToRun;

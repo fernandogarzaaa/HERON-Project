@@ -40,6 +40,14 @@ public enum APIKeyProvider: String, CaseIterable, Identifiable, Sendable {
         }
     }
 
+    /// How this provider's keys begin, where that names it for certain.
+    var keyStarts: [String] {
+        switch self {
+        case .openAI: ["sk-proj-", "sk-svcacct-"]
+        case .anthropic: ["sk-ant-"]
+        }
+    }
+
     var host: String {
         switch self {
         case .openAI: "api.openai.com"
@@ -58,7 +66,8 @@ public enum APIKeyProvider: String, CaseIterable, Identifiable, Sendable {
 public enum APIKeyStatus: Equatable, Sendable {
     /// A key is saved, and the saved endpoint is this provider's.
     case saved
-    /// A key comes from the environment (`HERON_API_KEY` or `[llm] api_key_env`). It wins over a saved one.
+    /// A key comes from the environment (`HERON_API_KEY` or `[llm] api_key_env`): nobody entered one here for
+    /// this endpoint. A key saved here is used instead.
     case environment
     /// A key is saved, but for another endpoint. Saving one here replaces it.
     case savedForOtherEndpoint
@@ -87,11 +96,13 @@ public final class APIKeyModelStore {
     public var modelDraft = ""
     public private(set) var error: String?
     public private(set) var isSaving = false
+    public let models: ModelMenuStore
     /// A short line after a save ("Saved. Heron uses Anthropic now."), cleared when the picker changes.
     public private(set) var notice: String?
 
     public init(settings: SettingsStore) {
         self.settings = settings
+        models = ModelMenuStore(client: settings.client)
         syncFromSettings()
     }
 
@@ -137,6 +148,19 @@ public final class APIKeyModelStore {
     public var effectiveModel: String {
         let typed = modelDraft.trimmingCharacters(in: .whitespacesAndNewlines)
         return typed.isEmpty ? provider.defaultModel : typed
+    }
+
+    /// Whose models the menu lists: the typed key's, or the saved one's. Nil until there is a key.
+    public var question: ModelQuestion? {
+        guard typedKey != nil || hasKeyForProvider else { return nil }
+        return .key(provider: "http", baseURL: provider.baseURL, key: typedKey ?? "")
+    }
+
+    /// A key found in the environment, or a typed one that does not name its provider, is used only when the owner
+    /// asks for the list.
+    public var loadsModels: Bool {
+        guard let typedKey else { return keyStatus == .saved }
+        return provider.keyStarts.contains { typedKey.hasPrefix($0) }
     }
 
     /// True when chat runs on this provider's API key: the provider is `http` and the endpoint is this one.

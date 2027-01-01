@@ -34,6 +34,15 @@ pub struct Config {
     /// Self-evolution. Left out of `config.toml` while it is the default (record only, no repo).
     #[serde(skip_serializing_if = "EvolutionConfig::is_default")]
     pub evolution: EvolutionConfig,
+    /// Reading other AI tools' sessions. Off by default; left out of `config.toml` while it is.
+    #[serde(skip_serializing_if = "InheritConfig::is_default")]
+    pub inherit: InheritConfig,
+    /// The built-in token saver. On by default; left out of `config.toml` while nothing was changed.
+    #[serde(skip_serializing_if = "crate::axiom::AxiomConfig::is_default")]
+    pub axiom: crate::axiom::AxiomConfig,
+    /// OpenTelemetry export. Left out of `config.toml` while traces stay on this computer.
+    #[serde(skip_serializing_if = "TraceConfig::is_default")]
+    pub trace: TraceConfig,
     #[serde(skip)]
     pub home: PathBuf,
     /// The standing rules as [`Config::read_saved`] read them from `config.toml`; None when these
@@ -92,6 +101,20 @@ impl ConversationsConfig {
     }
 }
 
+/// Trace export. Empty `otlp_endpoint` means traces stay on this computer.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct TraceConfig {
+    /// OTLP/HTTP JSON collector. Empty (the default) makes no network call.
+    pub otlp_endpoint: String,
+}
+
+impl TraceConfig {
+    pub fn is_default(&self) -> bool {
+        self.otlp_endpoint.trim().is_empty()
+    }
+}
+
 /// How the organism may study a gap and, after the owner accepts on this Mac, rebuild itself.
 ///
 /// The defaults record nothing into a checkout and do not run the compiler. Web research stays off
@@ -104,9 +127,9 @@ pub struct EvolutionConfig {
     pub repo_path: String,
     /// Bundle to swap. Empty uses `<home>/evolution/current/Heron.app` and never touches `/Applications`.
     pub bundle_path: String,
-    /// `execute` runs the verification commands. `record` plans them. `scripted` is the test runner.
+    /// `execute` runs the verification commands. Anything else only plans them, and what was not run can't be accepted.
     pub verify: String,
-    /// `record` writes a stand-in bundle. `macos` runs `packaging/macos/build-app.sh`.
+    /// `record` writes a stand-in, and never over the app at `bundle_path`. `macos` runs `packaging/macos/build-app.sh`.
     pub driver: String,
     /// `offline` writes a local gap note. `web` searches (the `request_evolution` tool then sends the query out).
     pub research: String,
@@ -134,6 +157,40 @@ impl Default for EvolutionConfig {
 }
 
 impl EvolutionConfig {
+    pub fn is_default(&self) -> bool {
+        *self == Self::default()
+    }
+}
+
+/// Session inheritance (docs/designs/session-inheritance.md): whether Heron may read the sessions
+/// other AI tools keep on this computer, how far back, and whether work moves to another account by
+/// itself. While `enabled` is off, nothing moves.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct InheritConfig {
+    pub enabled: bool,
+    pub days: u32,
+    /// What Heron does when an account reaches its usage limit in the middle of work.
+    pub on_limit: OnLimit,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum OnLimit {
+    /// Go on with another model account at once, and tell the owner.
+    #[default]
+    Auto,
+    /// Ask first.
+    Ask,
+}
+
+impl Default for InheritConfig {
+    fn default() -> Self {
+        InheritConfig { enabled: false, days: 14, on_limit: OnLimit::Auto }
+    }
+}
+
+impl InheritConfig {
     pub fn is_default(&self) -> bool {
         *self == Self::default()
     }
@@ -192,13 +249,22 @@ pub struct LlmConfig {
     pub model: String,
     /// Tried in order when the primary model fails after retries.
     pub fallback_models: Vec<String>,
+    /// When a model account can't answer (its key expired, its credit is used up, the provider is
+    /// down), the owner's next account that works does, without a word. Off: the turn fails and says why.
+    pub switch_accounts: bool,
     /// Cheap model for background work (memory extraction, compaction, titles). Empty = use `model`.
     pub fast_model: String,
+    /// Stronger model for hard typed turns. Empty = no deep tier; those turns stay on `model`.
+    pub deep_model: String,
     /// Remote embedding model. Empty = built-in offline embeddings.
     pub embedding_model: String,
     pub max_tokens: u32,
     pub request_timeout_secs: u64,
     pub max_retries: u32,
+    /// The service the saved API key was entered for (scheme, host and port), written when a key is
+    /// saved in the app. A key saved for this endpoint is used ahead of one from the environment, and a
+    /// key saved for another endpoint is never sent here. Empty for a key saved before this was kept, until Heron is pointed at another endpoint.
+    pub key_saved_for: String,
     /// Model provider: "http" (an OpenAI-compatible endpoint, the default),
     /// or one of the CLI providers from `heron providers` (e.g. "claude-cli",
     /// "codex-cli", "opencode-cli"). CLI providers run on the user's own
@@ -233,9 +299,20 @@ pub struct LlmConfig {
     /// Extra argv for "custom-cli", with {prompt} and {model} placeholders.
     /// If no arg contains {prompt}, the prompt is appended as the last arg.
     pub cli_args: Vec<String>,
+    /// Where a key from the environment was in use: the server, and a fingerprint that tells a new key from this one.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub env_key_for: String,
     /// Per CLI provider: is it a subscription login? A provider that is missing counts as one. Set
     /// `false` for a CLI that routes to an API key or a local model. (Last, because it is a table.)
     pub cli_subscription: BTreeMap<String, bool>,
+    /// The model account a turn runs on (`accounts.rs`). Set in memory only: the settings file never
+    /// holds it. While set, only that account's own key is used, never a key from the environment.
+    #[serde(skip)]
+    pub account: String,
+    /// CLI login folders that belong to Heron's other models. They stay refused to the tools of a
+    /// turn that runs on an account. In memory only.
+    #[serde(skip)]
+    pub other_config_dirs: Vec<String>,
 }
 
 /// `[llm] cli_allow_api_key`: `true`, `false`, or a list of provider ids. Kept in the form it was
@@ -311,6 +388,8 @@ pub struct AgentConfig {
     pub browser: String,
     /// Show the browser's window while Heron uses it (default: it works out of sight).
     pub browser_visible: bool,
+    /// Where a conversation's own copy of a project is kept. Empty = `HeronCopies` in the home folder.
+    pub copies_dir: String,
     /// When the window is not shown: keep a real window, minimized, instead of running headless, so
     /// handing the browser to the owner shows that same window with its session and half-finished
     /// sign-in, instead of starting a new browser.
@@ -337,7 +416,7 @@ pub struct AgentConfig {
     /// Do not come up with suggestions while the user is in the middle of something: wait until the
     /// folder has been quiet for this many seconds.
     pub proactive_quiet_secs: u64,
-    /// What suggestion cards may be made from: `mail` and `calendar` (docs/designs/heron-proactive-onboarding.md).
+    /// What suggestion cards may be made from: `mail`, `calendar`, `tasks`, `code` and `sessions` (docs/designs/heron-proactive-onboarding.md).
     /// Empty (the default) makes no cards. Cards are only ever offered; none starts without a click.
     pub proactive_sources: Vec<String>,
     /// The most suggestion cards made in any 24 hours.
@@ -364,6 +443,11 @@ pub struct AgentConfig {
     /// Hosts a sandboxed command may reach under `egress = "allowlist"`. Each is an exact host name or
     /// `*.` followed by at least two labels. A list set here replaces the default.
     pub egress_allow: Vec<String>,
+    /// Folders besides the working folder where Heron may read and change files as it may in the
+    /// working folder, with its file tools and with commands. Read through [`Config::work_folders`].
+    pub work_folders: Vec<String>,
+    /// Let Heron ask to run one command outside the sandbox. It asks every time, in every mode.
+    pub ask_outside_sandbox: bool,
     /// Local ports a sandboxed command may not connect to, on top of Heron's own API ports.
     pub deny_local_ports: Vec<u16>,
     /// Local morning brief, once a day at `morning_brief_at`. Off until the owner turns it on.
@@ -377,9 +461,23 @@ pub struct AgentConfig {
     pub watch_calendar_conflicts: bool,
     /// A note when a mail subject says urgent. Off until the owner turns it on.
     pub watch_urgent_mail: bool,
+    /// Heron calls in the morning, at `call_morning_at`, and says what the day holds. Off until the
+    /// owner turns it on. It never calls a model by itself.
+    pub call_morning: bool,
+    /// Local time `HH:MM` for the morning call. Default `08:00`.
+    pub call_morning_at: String,
+    /// The morning call rings on Saturdays and Sundays too.
+    pub call_weekends: bool,
+    /// Heron calls when an action has waited 10 minutes for the owner's yes. Off until turned on.
+    pub call_waiting: bool,
+    /// Heron calls about an urgent mail from someone the owner has mail from. Off until turned on.
+    pub call_mail: bool,
     /// Local quiet hours for the phone, `HH:MM-HH:MM`. Empty means the phone is not held.
     /// A high alert is still sent. The window may cross midnight (`22:00-07:00`).
     pub quiet_hours: String,
+    /// Keep working while the owner is away: a team that a restart or sleep cut off goes on by itself. In the
+    /// Mac app the same switch keeps the Mac awake. Off until the owner turns it on.
+    pub keep_working: bool,
     /// A local reviewer that can turn an Allow into an Ask, and cannot do the reverse.
     /// Off until the owner turns it on. It does not call a model.
     pub local_reviewer: bool,
@@ -390,6 +488,8 @@ pub struct AgentConfig {
     /// Take an APFS snapshot of this Mac at the start of a run. Off until the owner turns it on.
     /// It does nothing on a computer that is not a Mac.
     pub run_snapshots: bool,
+    /// Write a small report on this computer when Heron crashes. Off until the owner turns it on. Nothing is sent.
+    pub crash_reports: bool,
     /// Agent Link: the camera, microphone and speakers at the desk. Off until the owner turns it on.
     /// While off, hands-free desk turns are refused and Talk turns carry no evidence.
     pub agent_link: bool,
@@ -446,6 +546,27 @@ pub struct PermissionConfig {
     pub deny: Vec<String>,
     /// Globs that ask every time, in every mode. Losing one would loosen Heron, the way a never rule does.
     pub ask: Vec<String>,
+    /// Nothing asks and commands run without the sandbox, in conversations the owner types at this
+    /// computer (see [`crate::permissions::Policy::unbound`]). Turned on only by the owner in Settings.
+    pub unrestricted: bool,
+    /// How long unrestricted mode stays on, in seconds. 0 uses [`DEFAULT_UNRESTRICTED_FOR_SECS`].
+    pub unrestricted_for_secs: u64,
+    /// Unix time when unrestricted mode ends. 0 when it is off and no expiry is waiting to be shown.
+    pub unrestricted_until: i64,
+}
+
+/// Default lifetime of unrestricted mode: four hours.
+pub const DEFAULT_UNRESTRICTED_FOR_SECS: u64 = 4 * 60 * 60;
+
+impl PermissionConfig {
+    /// The configured lifetime, or the default when the setting is 0.
+    pub fn unrestricted_duration_secs(&self) -> u64 {
+        if self.unrestricted_for_secs == 0 {
+            DEFAULT_UNRESTRICTED_FOR_SECS
+        } else {
+            self.unrestricted_for_secs
+        }
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -455,6 +576,28 @@ pub struct ServerConfig {
     pub port: u16,
     /// How long a live approval waits for an answer before it is parked for later.
     pub approval_timeout_secs: u64,
+    /// The owner's own certificate chain and private key (PEM), for HTTPS on a `bind` beyond this
+    /// computer. Both or neither: without them Heron makes its own, in `<home>/tls/`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tls_cert: Option<PathBuf>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tls_key: Option<PathBuf>,
+    /// Serve plain HTTP on a `bind` beyond this computer. Only for a network that encrypts by itself,
+    /// such as a Tailscale address: the token and every reply cross it readable.
+    pub allow_plain_http: bool,
+    /// The name or address the owner's phone reaches this computer at over the internet, for a Heron on
+    /// a server. The Mac finds its own addresses.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub phone_host: Option<String>,
+    /// The relay that hands sealed notifications to Apple (`packaging/relay`). Heron's own when this is not set;
+    /// an empty text sends none.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub push_relay: Option<String>,
+    /// The relay the owner's phones come in through when they are away from home. It carries their
+    /// HTTPS and can't read it. Heron's own when this is not set; with an empty text a phone needs the
+    /// same network or Tailscale.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub phone_relay: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -489,7 +632,9 @@ pub struct McpServerConfig {
     pub oauth_client_id: String,
     /// Scopes to request. Empty uses the scopes the server advertises.
     pub oauth_scopes: Vec<String>,
-    /// How many times each of this server's tools may run. 0 uses the built-in cap.
+    /// How many times each of this server's tools may run. A number set here is a stop until
+    /// Heron restarts. 0 uses the built-in cap (32) for a server elsewhere, which starts again every
+    /// hour, and no cap for a server on this computer. The same goes for the three below.
     pub max_calls: u32,
     /// How many of those calls may happen inside one rate window. 0 uses the built-in cap.
     pub max_calls_per_window: u32,
@@ -525,6 +670,9 @@ impl Default for Config {
             computer: ComputerConfig::default(),
             conversations: ConversationsConfig::default(),
             evolution: EvolutionConfig::default(),
+            inherit: InheritConfig::default(),
+            axiom: crate::axiom::AxiomConfig::default(),
+            trace: TraceConfig::default(),
             home: default_home(),
             loaded_rules: None,
             revision: 0,
@@ -532,10 +680,29 @@ impl Default for Config {
     }
 }
 
+/// Where the key for a model call comes from.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum KeyFrom {
+    /// A model account's own key, kept for that account's address.
+    Account,
+    /// The key the owner entered in Settings or the first-run guide.
+    Saved,
+    /// A key Heron found in this environment variable; nobody entered it in the app.
+    Environment(String),
+}
+
 /// Each known provider's host and the environment variable that conventionally holds its key.
 const PROVIDER_KEY_VARS: [(&str, &str); 3] = [("openrouter.ai", "OPENROUTER_API_KEY"), ("api.openai.com", "OPENAI_API_KEY"), ("api.anthropic.com", "ANTHROPIC_API_KEY")];
 
 impl LlmConfig {
+    /// The provider to start with when there is no config file yet: the one whose key is set.
+    fn found(is_set: impl Fn(&str) -> bool) -> LlmConfig {
+        if is_set("OPENROUTER_API_KEY") || !is_set("OPENAI_API_KEY") {
+            return LlmConfig::default();
+        }
+        LlmConfig { base_url: "https://api.openai.com/v1".into(), api_key_env: "OPENAI_API_KEY".into(), model: "gpt-5.5".into(), ..Default::default() }
+    }
+
     /// Keep the key variable from belonging to a different host than the endpoint. An environment key
     /// wins over the saved one, so a known provider's variable left behind after the endpoint changed
     /// would send that provider's key to the new host: a 401 at another known provider, a leaked key at
@@ -550,6 +717,71 @@ impl LlmConfig {
         }
         self.api_key_env = PROVIDER_KEY_VARS.iter().find(|(h, _)| *h == host).map_or("HERON_API_KEY", |(_, var)| var).to_string();
     }
+
+    /// Point at another endpoint. The keys in use until now stay with the server they were for.
+    pub fn move_to(&mut self, base_url: String) {
+        let origin = crate::accounts::origin;
+        if let Some(before) = origin(&self.base_url).filter(|b| origin(&base_url).as_ref() != Some(b)) {
+            if self.key_saved_for.is_empty() {
+                self.key_saved_for = before.clone();
+            }
+            if let Some((key, _)) = self.key_in_environment().filter(|(key, _)| !self.env_key_for.ends_with(&fingerprint(key))) {
+                self.env_key_for = format!("{before} {}", fingerprint(&key));
+            }
+        }
+        self.base_url = base_url;
+        self.align_key_env();
+    }
+
+    /// The key found in the environment, and the variable that holds it.
+    fn key_in_environment(&self) -> Option<(String, String)> {
+        ["HERON_API_KEY", &self.api_key_env].iter().find_map(|name| Some((usable_key(std::env::var(name).ok()?)?, name.to_string())))
+    }
+
+    /// The key from the environment, unless it was in use at another server.
+    fn environment_key(&self) -> Option<(String, String)> {
+        let here = crate::accounts::origin(&self.base_url).unwrap_or_default();
+        self.key_in_environment().filter(|(key, _)| match self.env_key_for.split_once(' ') {
+            Some((server, print)) => print != fingerprint(key) || server == here,
+            None => true,
+        })
+    }
+
+    /// Whether the saved key may go to the endpoint.
+    pub fn saved_key_fits(&self) -> bool {
+        self.key_saved_for.is_empty() || crate::accounts::origin(&self.base_url).is_some_and(|here| here == self.key_saved_for)
+    }
+
+    /// Whether a key may be sent to the endpoint: not in the clear over the internet.
+    pub fn endpoint_takes_a_key(&self) -> bool {
+        url::Url::parse(&self.base_url).map_or(true, |url| url.scheme() != "http" || on_the_owners_network(&url))
+    }
+}
+
+/// Tells one key from another without giving it away.
+fn fingerprint(key: &str) -> String {
+    crate::util::sha256_hex(format!("heron api key {key}").as_bytes())[..16].to_string()
+}
+
+/// An empty or blank value counts as unset, so it cannot hide the next source or be reported as a key
+/// the HTTP client can send.
+fn usable_key(key: String) -> Option<String> {
+    let key = key.trim();
+    (!key.is_empty()).then(|| key.to_string())
+}
+
+/// This computer, or one on the same private network.
+fn on_the_owners_network(url: &url::Url) -> bool {
+    match url.host() {
+        Some(url::Host::Domain(name)) => {
+            let name = name.trim_end_matches('.').to_ascii_lowercase();
+            !name.contains('.') || [".local", ".lan", ".internal", ".home.arpa", ".localhost", ".ts.net"].iter().any(|end| name.ends_with(end))
+        }
+        // 100.64.0.0/10 is what Tailscale gives its computers.
+        Some(url::Host::Ipv4(ip)) => ip.is_loopback() || ip.is_private() || ip.is_link_local() || (ip.octets()[0] == 100 && ip.octets()[1] & 0xc0 == 64),
+        Some(url::Host::Ipv6(ip)) => ip.is_loopback() || ip.segments()[0] & 0xfe00 == 0xfc00 || ip.segments()[0] & 0xffc0 == 0xfe80,
+        None => false,
+    }
 }
 
 impl Default for LlmConfig {
@@ -557,9 +789,12 @@ impl Default for LlmConfig {
         LlmConfig {
             base_url: "https://openrouter.ai/api/v1".into(),
             api_key_env: "OPENROUTER_API_KEY".into(),
+            env_key_for: String::new(),
             model: "anthropic/claude-sonnet-5.5".into(),
             fallback_models: vec![],
+            switch_accounts: true,
             fast_model: String::new(),
+            deep_model: String::new(),
             embedding_model: String::new(),
             max_tokens: 8192,
             request_timeout_secs: 300,
@@ -574,6 +809,9 @@ impl Default for LlmConfig {
             allow_unattended_subscription: false,
             cli_args: vec![],
             thinking: "adaptive".into(),
+            account: String::new(),
+            key_saved_for: String::new(),
+            other_config_dirs: vec![],
         }
     }
 }
@@ -597,6 +835,7 @@ impl Default for AgentConfig {
             sandbox: "auto".into(),
             browser: String::new(),
             browser_visible: false,
+            copies_dir: String::new(),
             browser_minimized: false,
             workspace: String::new(),
             neural_memory: false,
@@ -616,17 +855,26 @@ impl Default for AgentConfig {
             max_repeats: 4,
             egress: "allowlist".into(),
             egress_allow: crate::egress::DEFAULT_ALLOW.iter().map(|h| h.to_string()).collect(),
+            work_folders: vec![],
+            ask_outside_sandbox: false,
             deny_local_ports: vec![],
             morning_brief: false,
             morning_brief_at: "08:00".into(),
             watch_next_meeting: false,
             watch_calendar_conflicts: false,
             watch_urgent_mail: false,
+            call_morning: false,
+            call_morning_at: "08:00".into(),
+            call_weekends: false,
+            call_waiting: false,
+            call_mail: false,
             quiet_hours: String::new(),
+            keep_working: false,
             local_reviewer: false,
             wake_word: false,
             wake_phrase: "heron".into(),
             run_snapshots: false,
+            crash_reports: false,
             agent_link: false,
             link_owner_verdict: false,
             voice_engine: crate::voices::AgentVoice::default().engine,
@@ -658,6 +906,9 @@ impl AgentConfig {
         if self.deny_local_ports.contains(&0) {
             bail!("Port 0 can't be denied.");
         }
+        for folder in &self.work_folders {
+            validate_work_folder(folder)?;
+        }
         if !matches!(self.shell_backend.as_str(), "" | "host" | "vm") {
             bail!("shell_backend must be \"host\" or \"vm\".");
         }
@@ -679,6 +930,19 @@ impl AgentConfig {
             _ => "invalid",
         }
     }
+}
+
+/// A work folder is written as a full path (or from `~`), and is never the home folder, a disk or
+/// anything above them. Whether it exists is not checked: a disk may be away for now.
+pub fn validate_work_folder(raw: &str) -> Result<()> {
+    let folder = crate::permissions::expand_tilde(raw.trim());
+    if !folder.is_absolute() {
+        bail!("A work folder needs its full path: {raw}.");
+    }
+    if crate::permissions::too_broad(&folder) {
+        bail!("{raw} is too broad to be a work folder. Choose a folder inside it.");
+    }
+    Ok(())
 }
 
 /// An egress allowlist entry: an exact host name, or `*.` followed by at least two labels. An IP
@@ -703,13 +967,13 @@ pub fn validate_egress_host(entry: &str) -> Result<()> {
 
 impl Default for PermissionConfig {
     fn default() -> Self {
-        PermissionConfig { mode: "ask".into(), daemon_mode: "ask".into(), allow: vec![], deny: vec![], ask: vec![] }
+        PermissionConfig { mode: "ask".into(), daemon_mode: "ask".into(), allow: vec![], deny: vec![], ask: vec![], unrestricted: false, unrestricted_for_secs: DEFAULT_UNRESTRICTED_FOR_SECS, unrestricted_until: 0 }
     }
 }
 
 impl Default for ServerConfig {
     fn default() -> Self {
-        ServerConfig { bind: "127.0.0.1".into(), port: 7878, approval_timeout_secs: 900 }
+        ServerConfig { bind: "127.0.0.1".into(), port: 7878, approval_timeout_secs: 900, tls_cert: None, tls_key: None, allow_plain_http: false, phone_host: None, push_relay: None, phone_relay: None }
     }
 }
 
@@ -836,7 +1100,40 @@ pub fn default_home() -> PathBuf {
     dirs::home_dir().unwrap_or_else(|| PathBuf::from(".")).join(".heron")
 }
 
+/// Whether `workspace` lies in a copy of a project: in the folder for copies, or in a git worktree,
+/// which a copy made before that folder was changed still is.
+fn in_a_copy(workspace: &Path, cfg: &Config) -> bool {
+    let real = dunce::canonicalize(workspace).unwrap_or_else(|_| workspace.to_path_buf());
+    let copies = crate::project_copy::copies_dir(cfg).ok().map(|d| dunce::canonicalize(&d).unwrap_or(d));
+    copies.is_some_and(|d| real.starts_with(d))
+        || real.ancestors().map(|d| d.join(".git")).find(|g| g.exists()).is_some_and(|g| {
+            g.is_file() && std::fs::read_to_string(&g).map_or(true, |t| t.replace('\\', "/").contains("/worktrees/"))
+        })
+}
+
 impl Config {
+    /// The folders besides `workspace` where Heron may work ([`AgentConfig::work_folders`]), as they
+    /// really are now. Left out: one that is missing, too broad, or in a place Heron never opens, and
+    /// one inside `workspace` or another of them, since what can change its parent could put a link
+    /// to somewhere else in its place. A conversation in its own copy of a project has none, so that
+    /// it can't change the project it was copied from.
+    pub fn work_folders(&self, workspace: &Path) -> Vec<PathBuf> {
+        if self.agent.work_folders.is_empty() || in_a_copy(workspace, self) {
+            return vec![];
+        }
+        let named: Vec<PathBuf> = self.agent.work_folders.iter().filter(|f| validate_work_folder(f).is_ok()).map(|f| crate::permissions::expand_tilde(f.trim())).collect();
+        let mut out: Vec<PathBuf> = vec![];
+        for (i, folder) in named.iter().enumerate() {
+            let nested = crate::permissions::is_inside(folder, workspace) || named.iter().enumerate().any(|(j, other)| i != j && folder != other && folder.starts_with(other));
+            let Ok(real) = dunce::canonicalize(folder) else { continue };
+            if nested || !real.is_dir() || crate::permissions::too_broad(&real) || crate::permissions::check_workspace(&real, self).is_err() || out.contains(&real) {
+                continue;
+            }
+            out.push(real);
+        }
+        out
+    }
+
     /// Load config from `$HERON_HOME/config.toml` (defaults if absent), then apply env overrides.
     pub fn load() -> Result<Config> {
         let mut cfg = Self::read_saved(&default_home())?;
@@ -844,7 +1141,9 @@ impl Config {
             cfg.llm.model = v;
         }
         if let Ok(v) = std::env::var("HERON_BASE_URL") {
-            cfg.llm.base_url = v;
+            // An address from the environment goes with the key from there.
+            cfg.llm.move_to(v);
+            cfg.llm.env_key_for.clear();
         }
         if let Ok(v) = std::env::var("HERON_PROVIDER") {
             cfg.llm.provider = v;
@@ -857,6 +1156,11 @@ impl Config {
         }
         if let Ok(v) = std::env::var("HERON_MODE") {
             cfg.permissions.mode = v;
+            cfg.permissions.unrestricted = false; // this run is held to the mode it was given
+            cfg.permissions.unrestricted_until = 0;
+        }
+        if let Ok(v) = std::env::var("HERON_OTLP_ENDPOINT") {
+            cfg.trace.otlp_endpoint = v;
         }
         cfg.llm.align_key_env();
         Ok(cfg)
@@ -882,14 +1186,7 @@ impl Config {
             cfg.loaded_rules = Some(SavedRules { allow: cfg.permissions.allow.clone(), deny: cfg.permissions.deny.clone() });
             cfg
         } else {
-            let mut c = Config::default();
-            // Sensible auto-detection when there is no config file yet.
-            if std::env::var("OPENROUTER_API_KEY").is_err() && std::env::var("OPENAI_API_KEY").is_ok() {
-                c.llm.base_url = "https://api.openai.com/v1".into();
-                c.llm.api_key_env = "OPENAI_API_KEY".into();
-                c.llm.model = "gpt-5.5".into();
-            }
-            c
+            Config { llm: LlmConfig::found(|name| std::env::var(name).is_ok()), ..Default::default() }
         };
         cfg.llm.align_key_env();
         cfg.home = home;
@@ -902,6 +1199,8 @@ impl Config {
         if let Some(m) = mode {
             crate::permissions::Mode::parse(m)?;
             self.permissions.mode = m.to_string();
+            self.permissions.unrestricted = false; // held to the mode it was given
+            self.permissions.unrestricted_until = 0;
         }
         if let Some(m) = model {
             self.llm.model = m.to_string();
@@ -989,14 +1288,42 @@ impl Config {
     }
 
     pub fn api_key(&self) -> Option<String> {
-        // An empty or blank value counts as unset, so it cannot hide the next source
-        // or be reported as a key the HTTP client can send.
-        let usable = |k: String| {
-            let k = k.trim().to_string();
-            (!k.is_empty()).then_some(k)
-        };
-        let env = |name: &str| std::env::var(name).ok().and_then(usable);
-        env("HERON_API_KEY").or_else(|| env(&self.llm.api_key_env)).or_else(|| self.stored_api_key().and_then(usable))
+        self.api_key_from().map(|(key, _)| key)
+    }
+
+    /// The key the HTTP client would send, and where it comes from.
+    ///
+    /// A key the owner entered in the app for this endpoint comes first: it is what they chose. A key
+    /// from the environment is one Heron found by itself, so it is used only when no such key is
+    /// saved. A key that was saved for another endpoint is not used here at all.
+    pub fn api_key_from(&self) -> Option<(String, KeyFrom)> {
+        if !self.llm.account.is_empty() {
+            return crate::accounts::key_for(self).map(|key| (key, KeyFrom::Account));
+        }
+        if !self.llm.endpoint_takes_a_key() {
+            return None;
+        }
+        let saved = || self.llm.saved_key_fits().then(|| self.stored_api_key().and_then(usable_key)).flatten().map(|key| (key, KeyFrom::Saved));
+        let found = || self.llm.environment_key().map(|(key, name)| (key, KeyFrom::Environment(name)));
+        if self.llm.key_saved_for.is_empty() {
+            // Saved before Heron kept what a key was entered for: the order it always had.
+            return found().or_else(saved);
+        }
+        saved().or_else(found)
+    }
+
+    /// Why a key that is there is not used, for the messages that ask for one.
+    pub fn unused_key_note(&self) -> Option<String> {
+        let host = |origin: &str| origin.split("://").last().unwrap_or(origin).to_string();
+        if !self.llm.endpoint_takes_a_key() {
+            return Some("a key is never sent over plain http:// on the internet; use an https:// address".into());
+        }
+        if !self.llm.saved_key_fits() && self.stored_api_key().and_then(usable_key).is_some() {
+            return Some(format!("the saved key is for {}; save one for this endpoint in Settings", host(&self.llm.key_saved_for)));
+        }
+        let (server, print) = self.llm.env_key_for.split_once(' ')?;
+        self.llm.key_in_environment().filter(|(key, _)| fingerprint(key) == print && self.llm.environment_key().is_none())?;
+        Some(format!("the key in the environment was used with {}; save one for this endpoint in Settings", host(server)))
     }
 
     fn secrets_path(&self) -> PathBuf {
@@ -1084,13 +1411,18 @@ impl Config {
     }
 
     /// The key for `heron.db`. On macOS and Windows it is kept in the credential store. Where that
-    /// store cannot hold it, it is an owner-only `db.key` file in the Heron folder. Created once.
+    /// store cannot hold it, and for a home in the system's temporary folder, it is an owner-only
+    /// `db.key` file in the Heron folder. Created once.
     pub fn database_key(home: &Path) -> Result<String> {
         crate::test_isolation::refuse_real_data_dir(home);
         // macOS reports the same folder as /var and /private/var. The key must not change
         // between the path SQLite records and the path the caller used.
         let canonical = dunce::canonicalize(home).unwrap_or_else(|_| home.to_path_buf());
-        let home = canonical.as_path();
+        // A restore upgrades an older copy in a folder of its own, for the home around that folder.
+        let home = match canonical.file_name().zip(canonical.parent()) {
+            Some((name, around)) if name.to_string_lossy().starts_with(crate::app::RESTORING_PREFIX) => around,
+            _ => canonical.as_path(),
+        };
         // Held across the read so two first callers cannot each mint a key.
         let mut cache = DATABASE_KEYS.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(cached) = cache.get(home) {
@@ -1151,12 +1483,17 @@ impl Config {
             Err(_) => {}
         }
         let key = new_database_key();
-        let stored = vault_answer({
-            let home = home.to_path_buf();
-            let key = key.clone();
-            move || vault::set(&home, "heron_db_key", &key)
-        })
-        .unwrap_or(false);
+        // A temporary home keeps the key beside its database, so both go when the folder does. In the
+        // credential store it would stay for good. (Unit tests run in temporary homes against a
+        // stand-in store, and must see the path a real home takes.)
+        let throwaway = cfg!(not(test)) && crate::test_isolation::is_temporary(home);
+        let stored = !throwaway
+            && vault_answer({
+                let home = home.to_path_buf();
+                let key = key.clone();
+                move || vault::set(&home, "heron_db_key", &key)
+            })
+            .unwrap_or(false);
         if stored {
             let _ = std::fs::remove_file(&file);
             cache.insert(home.to_path_buf(), key.clone());
@@ -1233,20 +1570,29 @@ impl Config {
     }
 
     /// Where secrets are kept on this computer, for display.
-    pub fn secret_storage(&self) -> &'static str {
-        vault::NAME
+    /// A key that the system's vault did not take is in Heron's own file, and this says so.
+    pub fn secret_storage(&self) -> String {
+        if cfg!(not(any(target_os = "macos", windows))) && crate::file_vault::key_file().is_some() {
+            return "an encrypted vault in the Heron folder".to_string();
+        }
+        let in_file = cfg!(any(target_os = "macos", windows)) && self.read_file_secrets().is_ok_and(|kept| kept.values().any(|v| v.as_str().is_some_and(|v| !v.is_empty())));
+        if in_file {
+            format!("{}, or an owner-only file in the Heron folder where that refused it", vault::NAME)
+        } else {
+            vault::NAME.to_string()
+        }
     }
 
     /// Store a connector credential only in a verified OS credential vault.
     ///
     /// Config::store_secret intentionally has a file fallback for legacy model
     /// keys. Connector/web-login credentials MUST NOT use that fallback:
-    /// on Linux, until a native Secret Service or encrypted vault backend is
-    /// implemented, storing a new connector API key is refused.
+    /// on Linux without the encrypted vault (`HERON_VAULT_KEY_FILE`, see
+    /// `file_vault.rs`), storing a new connector API key is refused.
     pub fn store_vault_only_secret(&self, name: &str, value: &str) -> Result<()> {
         let _one_at_a_time = LEGACY_SECRETS_WRITE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         if !self.vault_available() {
-            anyhow::bail!("Secure connector vault is not available on this OS. A native Secret Service or encrypted vault must be configured first.");
+            anyhow::bail!("Secure connector vault is not available on this OS. An encrypted vault must be configured first (HERON_VAULT_KEY_FILE, see docs/features/cloud-bots.md).");
         }
         let _file_lock = self.lock_legacy_secrets_file()?;
         self.ensure_home()?;
@@ -1303,7 +1649,7 @@ impl Config {
 
     /// Whether vault-only entries can be written here: an OS vault, or (tests only) the test vault.
     pub(crate) fn vault_available(&self) -> bool {
-        cfg!(any(target_os = "macos", windows)) || self.test_vault_enrolled()
+        (cfg!(any(target_os = "macos", windows)) && crate::test_isolation::may_write_vault()) || crate::file_vault::key_file().is_some() || self.test_vault_enrolled()
     }
 
     /// Whether this home uses the in-memory test vault. Always false outside tests.
@@ -1476,10 +1822,19 @@ impl Config {
         self.ensure_home()?;
         let path = self.home.join("config.toml");
         if !path.exists() {
-            std::fs::write(&path, DEFAULT_CONFIG)?;
+            std::fs::write(&path, starter_file(&LlmConfig::found(|name| std::env::var(name).is_ok())))?;
         }
         Ok(path)
     }
+}
+
+/// The commented defaults, with the provider that was found in place of the usual one.
+fn starter_file(found: &LlmConfig) -> String {
+    let usual = LlmConfig::default();
+    let line = |key: &str, value: &str| format!("\n{key} = \"{value}\"");
+    [("base_url", &usual.base_url, &found.base_url), ("api_key_env", &usual.api_key_env, &found.api_key_env), ("model", &usual.model, &found.model)]
+        .into_iter()
+        .fold(DEFAULT_CONFIG.to_string(), |text, (key, old, new)| text.replacen(&line(key, old), &line(key, new), 1))
 }
 
 struct NativeCredential<'a> {
@@ -1695,6 +2050,9 @@ mod vault {
         if super::test_vault::enrolled(home) {
             return super::test_vault::write(home, name, value);
         }
+        if !crate::test_isolation::may_write_vault() {
+            return Err("a test run does not add to the OS credential store".into());
+        }
         let key = key(home, name);
         backend::write(&key, value).map_err(|error| format!("OS credential write rejected: {error}"))?;
         let saved = backend::read(&key).map_err(|error| format!("OS credential read-back failed after write: {error}"))?;
@@ -1730,7 +2088,7 @@ fn vault_usable(home: &Path) -> bool {
         return true;
     }
     let _ = home;
-    cfg!(any(target_os = "macos", windows))
+    cfg!(any(target_os = "macos", windows)) || crate::file_vault::key_file().is_some()
 }
 
 /// Run one credential-store call and give up if it has not answered. The Security framework waits
@@ -1851,9 +2209,15 @@ mod vault_backend {
 
 #[cfg(not(any(target_os = "macos", windows)))]
 mod vault {
+    use crate::file_vault::FileVault;
     use std::path::Path;
 
     pub const NAME: &str = "an owner-only file in the Heron folder";
+
+    /// The encrypted vault, when the owner set one up (a Heron on a server).
+    fn file_vault(home: &Path) -> Option<Result<FileVault, String>> {
+        Some(FileVault::open(home, &crate::file_vault::key_file()?).map_err(|e| format!("{e:#}")))
+    }
 
     pub fn get(home: &Path, name: &str) -> Option<String> {
         crate::test_isolation::refuse_real_data_dir(home);
@@ -1861,8 +2225,7 @@ mod vault {
         if super::test_vault::enrolled(home) {
             return super::test_vault::read(home, name).ok().flatten();
         }
-        let _ = (home, name);
-        None
+        get_checked(home, name).ok().flatten()
     }
     pub fn set(home: &Path, name: &str, value: &str) -> bool {
         set_verified(home, name, value).is_ok()
@@ -1873,8 +2236,10 @@ mod vault {
         if super::test_vault::enrolled(home) {
             return super::test_vault::read(home, name);
         }
-        let _ = (home, name);
-        Err("Secure OS vault is not available on this platform.".into())
+        match file_vault(home) {
+            Some(vault) => Ok(vault?.read(name).map_err(|e| format!("{e:#}"))?.filter(|v| !v.is_empty())),
+            None => Err("Secure OS vault is not available on this platform.".into()),
+        }
     }
     pub fn set_verified(home: &Path, name: &str, value: &str) -> Result<(), String> {
         crate::test_isolation::refuse_real_data_dir(home);
@@ -1882,8 +2247,10 @@ mod vault {
         if super::test_vault::enrolled(home) {
             return super::test_vault::write(home, name, value);
         }
-        let _ = (home, name, value);
-        Err("Secure OS vault is not available on this platform.".into())
+        match file_vault(home) {
+            Some(vault) => vault?.write(name, value).map_err(|e| format!("{e:#}")),
+            None => Err("Secure OS vault is not available on this platform.".into()),
+        }
     }
     pub fn delete(home: &Path, name: &str) -> Result<(), String> {
         crate::test_isolation::refuse_real_data_dir(home);
@@ -1891,8 +2258,10 @@ mod vault {
         if super::test_vault::enrolled(home) {
             return super::test_vault::delete(home, name);
         }
-        let _ = (home, name);
-        Ok(())
+        match file_vault(home) {
+            Some(vault) => vault?.delete(name).map_err(|e| format!("{e:#}")),
+            None => Ok(()),
+        }
     }
 }
 
@@ -1908,7 +2277,9 @@ base_url = "https://openrouter.ai/api/v1"
 api_key_env = "OPENROUTER_API_KEY"   # the key is read from this env var, never stored here
 model = "anthropic/claude-sonnet-5.5"
 fallback_models = []                 # tried in order if the primary fails
+switch_accounts = true               # when an account can't answer, use the next connected one that works
 fast_model = ""                      # cheap model for background work; empty = same as model
+deep_model = ""                      # stronger model for hard typed turns; empty = no deep tier
 embedding_model = ""                 # empty = built-in offline embeddings
 max_tokens = 8192
 # Use a subscription CLI instead of an API key: provider = "claude-cli",
@@ -1937,20 +2308,27 @@ shell_env = []                       # extra variables commands may see, e.g. ["
 shell_backend = "host"               # "host" runs commands here; "vm" runs them in the Linux VM and refuses if it is down
 daily_token_limit = 0                # your own cap per day; 0 = none. Heron economises as it runs down
 monthly_token_limit = 0              # the same, per calendar month
-routing = "auto"                     # send short, simple requests to fast_model when one is set; "off" = never
+routing = "auto"                     # send short, simple requests to fast_model when one is set; hard typed turns to deep_model; "off" = never
 browser = ""                         # empty = find Chrome/Edge/Chromium/Brave; a path; or "off"
 browser_visible = false              # true = show the browser window while Heron uses it
+copies_dir = ""                      # where copies of a project are kept; empty = ~/HeronCopies
 browser_minimized = false            # true = a minimized window instead of headless, so a handoff keeps the same browser
 morning_brief = false                # local note at morning_brief_at; never calls a model
 morning_brief_at = "08:00"
 watch_next_meeting = false           # a note before the next event; calendar text stays data
 watch_calendar_conflicts = false
 watch_urgent_mail = false            # a note when the subject says urgent; the message is not opened
+call_morning = false                 # Heron calls at call_morning_at and says what the day holds; never calls a model by itself
+call_morning_at = "08:00"
+call_weekends = false
+call_waiting = false                 # Heron calls when an action has waited 10 minutes for your yes
+call_mail = false                    # Heron calls about an urgent mail from someone you have mail from
 quiet_hours = ""                     # phone hold, HH:MM-HH:MM, may cross midnight; empty = off. High alerts still send
+keep_working = false                 # when true, a bot team that a restart or sleep cut off goes on by itself
 local_reviewer = false               # when true, an allowed change or send becomes an ask. It cannot allow more
-wake_word = false                    # opt-in. The phrase is matched on this computer and never approves
-wake_phrase = "heron"
+wake_phrase = "heron"                # with Agent Link on, every agent answers to it; it never approves
 run_snapshots = false                # Mac only: an APFS snapshot at the start of a run. Off until turned on
+crash_reports = false                # a small report on this computer when Heron crashes, for you to look at. Nothing is sent
 agent_link = false                   # Mac only: camera, microphone and speakers at the desk. Nothing spoken approves anything
 link_owner_verdict = false           # trust a verified voice; even then every spoken change or send asks at the desk
 # voice_engine = "kokoro"            # Heron's own voice: kokoro | pocket | system. Unset = Kokoro where this build has it, else the Mac's voice
@@ -1958,6 +2336,8 @@ link_owner_verdict = false           # trust a verified voice; even then every s
 espeak_path = ""                     # absolute path to espeak-ng for better Kokoro pronunciation, e.g. /opt/homebrew/bin/espeak-ng. Empty = off; PATH is never searched
 read_replies_aloud = false           # also speak the replies of typed conversations
 urgent_senders = []                  # Agent Link: senders whose mail, when it passed DMARC, is spoken as urgent
+work_folders = []                    # other folders Heron may read and change like its working folder, e.g. ["~/Code"]
+ask_outside_sandbox = false          # true lets Heron ask, every time, to run one command outside the sandbox
 code_mode = true                     # offer run_program: one sandboxed script for bulk tool work; every call still asks as usual
 
 [permissions]
@@ -1966,10 +2346,26 @@ daemon_mode = "ask"                  # unattended jobs: anything needing approva
 allow = []                           # e.g. ["shell:git status*", "shell:cargo *"]
 deny = []                            # e.g. ["shell:*sudo*"]
 ask = []                             # e.g. ["shell:*git push*"]; asks every time, even in yolo
+unrestricted = false                 # true: in conversations typed at this computer nothing asks and commands run without the sandbox. See docs/features/unrestricted.md
+unrestricted_for_secs = 14400         # how long unrestricted mode stays on; it then returns to the mode underneath
+# unrestricted_until = 0              # unix time when unrestricted mode ends; written when it is turned on
 
 [server]
 bind = "127.0.0.1"
 port = 7878
+# For your phone: bind to this Mac's address on your network. Heron then serves HTTPS and prints a
+# certificate fingerprint to type into the phone with the address, port and token.
+# allow_plain_http = false           # true only on a network that encrypts by itself, such as Tailscale
+# phone_host = "heron.example.com"   # where your phone reaches a Heron on a server; your Mac needs none
+# push_relay = "https://..."          # your own relay for notifications to your phone; "" sends none
+# phone_relay = "https://..."         # your own relay for reaching this computer from anywhere; "" uses none
+
+# AXIOM, the built-in token saver, for every model provider. On by default. See docs/axiom.md.
+# [axiom]
+# enabled = true                     # false = send requests as if AXIOM were not there
+# tools = true                       # name rarely used tools instead of describing them on every call
+# results = true                     # clean terminal output, send a repeated result once, outline stored results
+# history = true                     # store long tool results of older requests
 
 # Delete conversations that have not changed for this long. Pinned ones, ones with a run in progress
 # and ones waiting for your answer are kept. 0 = never (the default); the app offers 7, 30 and 90.
@@ -1986,7 +2382,10 @@ port = 7878
 # read = ["/home/me/Documents"]      # extra folders the server may read
 # write = ["/home/me/Documents"]     # extra folders the server may change
 # trust = false
-# trusted = []                       # pinned callers, e.g. ["mcp-serve"]. Empty taints every caller.
+#
+# Who may call Heron's own tools through `heron mcp-serve` without marking the turn as outside content.
+# [mcp]
+# trusted = []                       # e.g. ["mcp-serve"]. Empty marks every caller.
 "#;
 
 #[cfg(test)]
@@ -2144,6 +2543,21 @@ mod tests {
     }
 
     #[test]
+    fn the_first_file_keeps_the_provider_that_was_found() {
+        for (set, url, var) in [
+            (&["OPENAI_API_KEY"][..], "https://api.openai.com/v1", "OPENAI_API_KEY"),
+            (&["OPENAI_API_KEY", "OPENROUTER_API_KEY"], "https://openrouter.ai/api/v1", "OPENROUTER_API_KEY"),
+            (&["OPENROUTER_API_KEY"], "https://openrouter.ai/api/v1", "OPENROUTER_API_KEY"),
+            (&[], "https://openrouter.ai/api/v1", "OPENROUTER_API_KEY"),
+        ] {
+            let found = LlmConfig::found(|name| set.contains(&name));
+            let written: Config = toml::from_str(&starter_file(&found)).unwrap();
+            assert_eq!((written.llm.base_url.as_str(), written.llm.api_key_env.as_str()), (url, var), "{set:?}");
+            assert_eq!(written.llm.model, found.model, "{set:?}");
+        }
+    }
+
+    #[test]
     fn default_config_text_parses_to_defaults() {
         let parsed: Config = toml::from_str(DEFAULT_CONFIG).unwrap();
         let d = Config::default();
@@ -2152,6 +2566,10 @@ mod tests {
         assert_eq!(parsed.server.port, 7878);
         assert_eq!(parsed.agent.tool_output_offload_bytes, d.agent.tool_output_offload_bytes);
         assert_eq!(parsed.agent.tool_output_preview_lines, d.agent.tool_output_preview_lines);
+        assert_eq!(parsed.permissions.unrestricted_for_secs, DEFAULT_UNRESTRICTED_FOR_SECS);
+        assert_eq!(d.permissions.unrestricted_duration_secs(), DEFAULT_UNRESTRICTED_FOR_SECS);
+        let zero = PermissionConfig { unrestricted_for_secs: 0, ..Default::default() };
+        assert_eq!(zero.unrestricted_duration_secs(), DEFAULT_UNRESTRICTED_FOR_SECS);
     }
 
     #[test]
@@ -2426,6 +2844,88 @@ mod tests {
         // nothing temporary is left lying around either
         let stray: Vec<_> = std::fs::read_dir(&cfg.home).unwrap().filter_map(|e| e.ok()).filter(|e| e.file_name().to_string_lossy().contains(".tmp-")).collect();
         assert!(stray.is_empty());
+    }
+
+    #[test]
+    fn a_key_stays_with_the_server_it_was_saved_for() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut cfg = Config { home: dir.path().join("home"), ..Default::default() };
+        let (ours, other) = ("https://openrouter.ai/api/v1", "https://llm.example.com/v1");
+        cfg.store_api_key("sk-ours").unwrap();
+        assert_eq!(cfg.api_key_from(), Some(("sk-ours".into(), KeyFrom::Saved)));
+        cfg.llm.move_to(other.into());
+        assert_eq!(cfg.api_key(), None);
+        assert!(cfg.unused_key_note().unwrap().contains("openrouter.ai"));
+        assert!(crate::llm::model_credential(&cfg).line.contains("openrouter.ai"));
+        // The rule is in the file, so a restart does not lose it.
+        cfg.save().unwrap();
+        assert_eq!(Config::read_saved(&cfg.home).unwrap().api_key(), None);
+        cfg.llm.move_to("https://openrouter.ai/api/v2".into());
+        assert_eq!(cfg.api_key().as_deref(), Some("sk-ours"), "the same server at another path");
+        // From the environment it is the same, and a new value there is a new key.
+        std::env::set_var("HERON_TEST_MOVING_KEY", "sk-first");
+        cfg.llm.api_key_env = "HERON_TEST_MOVING_KEY".into();
+        cfg.store_api_key("").unwrap();
+        assert_eq!(cfg.api_key_from(), Some(("sk-first".into(), KeyFrom::Environment("HERON_TEST_MOVING_KEY".into()))));
+        cfg.llm.move_to(other.into());
+        assert_eq!(cfg.api_key(), None);
+        assert!(cfg.unused_key_note().is_some());
+        cfg.llm.move_to("https://third.example/v1".into());
+        assert_eq!(cfg.api_key(), None);
+        std::env::set_var("HERON_TEST_MOVING_KEY", "sk-second");
+        assert_eq!(cfg.api_key().as_deref(), Some("sk-second"));
+        std::env::set_var("HERON_TEST_MOVING_KEY", "sk-first");
+        cfg.llm.move_to(ours.into());
+        assert_eq!(cfg.api_key().as_deref(), Some("sk-first"));
+    }
+
+    #[test]
+    fn a_key_never_crosses_the_internet_in_the_clear() {
+        for (url, takes) in [
+            ("https://llm.example.com/v1", true),
+            ("http://llm.example.com/v1", false),
+            ("http://8.8.8.8/v1", false),
+            ("http://[2001:db8::1]/v1", false),
+            ("http://localhost.example.com/v1", false),
+            ("http://localhost:11434/v1", true),
+            ("http://127.0.0.1:1/v1", true),
+            ("http://[::1]:1/v1", true),
+            ("http://192.168.1.5:11434/v1", true),
+            ("http://100.100.1.2:11434/v1", true),
+            ("http://100.128.1.2:11434/v1", false),
+            ("http://studio.local:11434/v1", true),
+            ("http://studio:11434/v1", true),
+        ] {
+            assert_eq!(LlmConfig { base_url: url.into(), ..Default::default() }.endpoint_takes_a_key(), takes, "{url}");
+        }
+    }
+
+    #[test]
+    fn a_key_entered_in_the_app_comes_before_one_found_in_the_environment() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut cfg = Config { home: dir.path().join("home"), ..Default::default() };
+        cfg.ensure_home().unwrap();
+        cfg.enroll_test_vault();
+        cfg.llm.api_key_env = "HERON_TEST_FOUND_KEY".into();
+        std::env::set_var("HERON_TEST_FOUND_KEY", "sk-found");
+        cfg.llm.base_url = "https://api.anthropic.com/v1".into();
+        cfg.store_api_key("sk-entered").unwrap();
+
+        // Entered for this service: it is the one used, whatever the environment holds.
+        cfg.llm.key_saved_for = "https://api.anthropic.com".into();
+        assert_eq!(cfg.api_key_from(), Some(("sk-entered".to_string(), KeyFrom::Saved)));
+
+        // Another service never receives it, by any spelling of the address.
+        for other in ["https://openrouter.ai/api/v1", "http://api.anthropic.com/v1", "https://api.anthropic.com.example/v1", "https://api.anthropic.com:8443/v1"] {
+            cfg.llm.base_url = other.into();
+            let got = cfg.api_key_from();
+            assert!(got.as_ref().is_none_or(|(key, from)| key != "sk-entered" && matches!(from, KeyFrom::Environment(_))), "{other}: {got:?}");
+        }
+
+        // A key saved before Heron kept its service keeps the order it had.
+        cfg.llm.key_saved_for.clear();
+        assert!(matches!(cfg.api_key_from(), Some((_, KeyFrom::Environment(_)))));
+        std::env::remove_var("HERON_TEST_FOUND_KEY");
     }
 
     #[test]

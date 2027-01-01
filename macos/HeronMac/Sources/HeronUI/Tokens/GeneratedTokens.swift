@@ -37,7 +37,7 @@ enum GeneratedTokens {
     static let defaults: [String: String] = [
         "theme": "dusk",
         "accentColor": "system",
-        "avatarStyle": "ripple",
+        "avatarStyle": "figure",
         "appearance": "system",
     ]
 }

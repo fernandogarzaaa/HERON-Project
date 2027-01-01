@@ -22,7 +22,7 @@ use crate::store::AuditEntry;
 /// How many of the newest activity rows are read. Older use shows as `null`.
 pub const RECENT_ROWS: usize = 2000;
 
-const STANDING_DECISIONS: [&str; 2] = ["allowed", "approved-always"];
+const STANDING_DECISIONS: [&str; 4] = ["allowed", "allowed-always", "allowed-credential", "approved-always"];
 const SESSION_DECISIONS: [&str; 1] = ["approved-for-conversation"];
 
 /// The newest time, as RFC 3339 in UTC, that a row in `rows` (newest first) used `rule`. With a
@@ -43,6 +43,8 @@ enum Matcher<'a> {
     Folder(&'a str),
     /// `read=:<file>`, one file exactly.
     File(&'a Path),
+    /// A rule that `always` compares, not as a glob.
+    Always(&'a str),
     /// Any other rule, a glob over `tool:summary`.
     Glob(globset::GlobMatcher),
 }
@@ -53,6 +55,8 @@ impl<'a> Matcher<'a> {
             Some(Self::Folder(rule))
         } else if let Some(file) = rule.strip_prefix("read=:") {
             Some(Self::File(Path::new(file)))
+        } else if crate::always::is_literal(rule) {
+            Some(Self::Always(rule))
         } else {
             Glob::new(rule).ok().map(|g| Self::Glob(g.compile_matcher()))
         }
@@ -64,6 +68,7 @@ impl<'a> Matcher<'a> {
         match self {
             Self::Folder(rule) => READ_TOOLS.contains(&row.tool.as_str()) && values.iter().filter_map(|v| absolute(v)).any(|p| read_rule_covers(rule, &p)),
             Self::File(file) => READ_TOOLS.contains(&row.tool.as_str()) && values.iter().filter_map(|v| absolute(v)).any(|p| p == *file),
+            Self::Always(rule) => crate::always::covers_value(rule, &row.tool, "") || values.iter().any(|v| crate::always::covers_value(rule, &row.tool, v)),
             Self::Glob(g) => g.is_match(format!("{}:{}", row.tool, args)) || values.iter().any(|v| g.is_match(format!("{}:{v}", row.tool))),
         }
     }

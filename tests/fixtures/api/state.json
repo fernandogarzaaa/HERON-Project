@@ -18,6 +18,13 @@
   "suggestions": 0,
   "tools": 30,
   "unread": 0,
+  "unrestricted": false,
+  "unrestricted_mode": {
+    "active": false,
+    "expired": false,
+    "expires_at": null,
+    "remaining_secs": 0
+  },
   "usage": {
     "completion_tokens": 0,
     "prompt_tokens": 0

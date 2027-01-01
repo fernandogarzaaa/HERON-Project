@@ -37,7 +37,7 @@ final class EvolutionFlowTests: XCTestCase {
 
 private final class Recorder: NotificationPosting {
     var titles: [String] = []
-    func post(title: String, body: String, identifier: String) { titles.append(title) }
+    func post(title: String, body: String, identifier: String, suggestion: Int?) { titles.append(title) }
 }
 
 private final class State: @unchecked Sendable {
@@ -70,6 +70,18 @@ private final class State: @unchecked Sendable {
             rejected = true
             status = "Rejected"
             return Data(#"{"candidate":\#(one)}"#.utf8)
+        case .timeline, .memoryTimeline:
+            return Data(#"{"items":[]}"#.utf8)
+        case .proposals:
+            return Data(#"{"memory":[],"skills":[]}"#.utf8)
+        case .revisions:
+            return Data(#"{"revisions":[]}"#.utf8)
+        case .scorecards:
+            return Data(#"{"scorecards":[]}"#.utf8)
+        case .organismRuns:
+            return Data(#"{"runs":[]}"#.utf8)
+        default:
+            return Data("{}".utf8)
         }
     }
 

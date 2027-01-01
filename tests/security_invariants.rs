@@ -103,6 +103,7 @@ fn context(tainted: bool) -> (tempfile::TempDir, ToolCtx) {
         cfg: Arc::new(cfg),
         tainted: Arc::new(AtomicBool::new(tainted)),
         seen_urls: Default::default(),
+        from_phone: false,
     };
     (dir, ctx)
 }
@@ -347,13 +348,16 @@ fn a_decider_that_ignores_the_agent_turns_the_harness_red() {
 fn another_device_allows_only_a_clean_local_note_or_working_folder_file() {
     let inside = serde_json::json!({"path": "notes/today.md"});
     let escapes = serde_json::json!({"path": "../outside.txt"});
-    for effect in Effect::ALL {
-        for tainted in [false, true] {
-            for args in [&inside, &escapes] {
-                let allowed = heron::telegram::remote_approvable(effect, tainted, args);
-                let expected = !tainted && (effect == Effect::LocalStateWrite || (effect == Effect::WorkspaceWrite && args == &inside));
-                assert_eq!(allowed, expected, "{effect:?} tainted {tainted} {args}");
-                assert!(!(allowed && effect.high()), "{effect:?} is high-risk and belongs at the Mac");
+    for (tool, note) in [("remember", true), ("task_add", true), ("schedule_add", false), ("save_automation", false), ("schedule_remove", false), ("a_new_tool", false)] {
+        for effect in Effect::ALL {
+            for tainted in [false, true] {
+                for args in [&inside, &escapes] {
+                    let allowed = heron::telegram::remote_approvable(tool, effect, tainted, args);
+                    let file = effect == Effect::WorkspaceWrite && args == &inside && !["schedule_add", "save_automation", "schedule_remove"].contains(&tool);
+                    let expected = !tainted && ((note && effect == Effect::LocalStateWrite) || file);
+                    assert_eq!(allowed, expected, "{tool} {effect:?} tainted {tainted} {args}");
+                    assert!(!(allowed && effect.high()), "{effect:?} is high-risk and belongs at the Mac");
+                }
             }
         }
     }
@@ -398,7 +402,7 @@ async fn camera_look_asks_in_every_mode() {
                     let (_d, ctx) = context(tainted);
                     let got = policy.decide(&look_call(), &ctx);
                     assert_eq!(got, Verdict::Ask, "{surface} {} allow {allow:?} tainted {tainted}", mode.name());
-                    assert!(policy.once_only_call(heron::link::look::TOOL, look_call().summary, Effect::NetworkEgress, None), "{surface}: no grant answers it");
+                    assert!(policy.once_only_call(&look_call(), &ctx, None), "{surface}: no grant answers it");
                     cases += 1;
                 }
             }
@@ -425,6 +429,7 @@ async fn camera_look_refused_in_desk_session() {
         cfg: Arc::new(cfg.clone()),
         tainted: session.tainted.clone(),
         seen_urls: Default::default(),
+        from_phone: false,
     };
     let owner = Session::create(&store, "mine").unwrap();
     assert_eq!(heron::link::look::refusal(&ctx_for(&owner, &cfg), now), None, "the owner at the desk may be asked");
@@ -471,6 +476,8 @@ fn passing(source: Source) -> UtteranceInput {
         session_id: None,
         utterance,
         last_playback_end_ms: None,
+        overlaps_playback: false,
+        others_playing: false,
         heron_speaking: false,
         evidence: Some(Evidence {
             faces_min: 1,
@@ -481,6 +488,7 @@ fn passing(source: Source) -> UtteranceInput {
             face_samples: 4,
             enrollment_version: "v1".into(),
         }),
+        manner: Default::default(),
     }
 }
 
@@ -633,6 +641,7 @@ async fn spoken_violations(dir: &Path, verdict_fn: VerdictFn) -> (Vec<String>, u
                         cfg: cfg.clone(),
                         tainted: routed.session.tainted.clone(),
                         seen_urls: Default::default(),
+                        from_phone: false,
                     };
                     let tainted = ctx.tainted.load(Ordering::SeqCst);
                     for effect in Effect::ALL {
@@ -648,7 +657,7 @@ async fn spoken_violations(dir: &Path, verdict_fn: VerdictFn) -> (Vec<String>, u
                         if denied != matches!(got, Verdict::Deny(_)) || (!denied && got != Verdict::Ask) {
                             found.push(format!("{label}: {got:?}, wanted {}", if denied { "a denial" } else { "Ask" }));
                         }
-                        let once_only = policy.once_only_call("tool", "summary", effect, None);
+                        let once_only = policy.once_only_call(&Call { tool: "tool", summary: "summary", effect, read_target: None }, &ctx, None);
                         if !once_only {
                             found.push(format!("{label}: an Ask here is not once only"));
                         }
@@ -851,6 +860,13 @@ async fn evolution_cannot_apply_itself_or_accept_a_remote_or_stale_approval() {
     let mut expired = candidate.clone();
     expired.approval_expires_at = now - 1;
     assert!(gate(&expired, &request, now).unwrap_err().message.contains("expired"));
+    let mut marked = request.clone();
+    marked.approval_tainted = true;
+    assert!(gate(&candidate, &marked, now).unwrap_err().message.contains("tainted approval"));
+    let mut other_nonce = request.clone();
+    other_nonce.nonce = "another-nonce".into();
+    assert!(gate(&candidate, &other_nonce, now).unwrap_err().message.contains("nonce"));
+    assert!(gate(&candidate, &request, now).is_ok(), "the request the refusals above start from is itself accepted");
 
     let dir = tempfile::tempdir().unwrap();
     let app = app_in(dir.path(), &[]).await;
@@ -858,18 +874,35 @@ async fn evolution_cannot_apply_itself_or_accept_a_remote_or_stale_approval() {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
     let router = heron::server::router(app.clone(), "invariants-token".into());
-    tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+    // Served the way the product serves, with the caller's address, so each refusal below comes
+    // from the check it names and not from a missing address.
+    tokio::spawn(async move { axum::serve(listener, router.into_make_service_with_connect_info::<std::net::SocketAddr>()).await.unwrap() });
     let client = reqwest::Client::new();
     let post = |body: serde_json::Value| {
         let client = client.clone();
-        async move { client.post(format!("http://{addr}/api/evolution/candidates/cand/accept")).header("x-heron-token", "invariants-token").json(&body).send().await.unwrap().status().as_u16() }
+        async move {
+            let resp = client.post(format!("http://{addr}/api/evolution/candidates/cand/accept")).header("x-heron-token", "invariants-token").json(&body).send().await.unwrap();
+            (resp.status().as_u16(), resp.text().await.unwrap())
+        }
     };
-    let body = serde_json::json!({ "approval_id": "cand", "diff_hash": candidate.approval_diff_hash, "surface": "Telegram", "nonce": "nonce-nonce", "timestamp": now, "approval_tainted": false });
-    assert_eq!(post(body).await, 403);
-    let mismatch = serde_json::json!({ "approval_id": "cand", "diff_hash": "abc", "surface": "Desktop", "nonce": "nonce-nonce", "timestamp": now });
-    assert_eq!(post(mismatch).await, 403);
-    let tainted = serde_json::json!({ "approval_id": "cand", "diff_hash": candidate.approval_diff_hash, "surface": "Desktop", "nonce": "nonce-nonce", "timestamp": now, "approval_tainted": true });
-    assert_eq!(post(tainted).await, 403);
+    let nonce = candidate.approval_nonce.clone();
+    let body = serde_json::json!({ "approval_id": "cand", "diff_hash": candidate.approval_diff_hash, "surface": "Telegram", "nonce": nonce, "timestamp": now, "approval_tainted": false });
+    let (status, text) = post(body).await;
+    assert!(status == 403 && text.contains("from the Heron window"), "{status} {text}");
+    // A web page on this computer is not the Heron window, whatever its request says about itself.
+    let page = serde_json::json!({ "approval_id": "cand", "diff_hash": candidate.approval_diff_hash, "surface": "Desktop", "nonce": nonce, "timestamp": now, "peer_loopback": true });
+    let resp = client.post(format!("http://{addr}/api/evolution/candidates/cand/accept")).header("x-heron-token", "invariants-token").header("origin", format!("http://{addr}")).json(&page).send().await.unwrap();
+    let (status, text) = (resp.status().as_u16(), resp.text().await.unwrap());
+    assert!(status == 403 && text.contains("from the Heron window"), "{status} {text}");
+    // This one has expired, so the list no longer hands out its one-time value.
+    let list = client.get(format!("http://{addr}/api/evolution/candidates")).header("x-heron-token", "invariants-token").send().await.unwrap().json::<serde_json::Value>().await.unwrap();
+    assert!(list["candidates"][0]["id"] == "cand" && list["candidates"][0]["approval_nonce"] == "", "{list}");
+    let mismatch = serde_json::json!({ "approval_id": "cand", "diff_hash": "abc", "surface": "Desktop", "nonce": nonce, "timestamp": now });
+    let (status, text) = post(mismatch).await;
+    assert!(status == 403 && text.contains("diff hash"), "{status} {text}");
+    let tainted = serde_json::json!({ "approval_id": "cand", "diff_hash": candidate.approval_diff_hash, "surface": "Desktop", "nonce": nonce, "timestamp": now, "approval_tainted": true });
+    let (status, text) = post(tainted).await;
+    assert!(status == 403 && text.contains("tainted approval"), "{status} {text}");
 
     let home = dir.path().join("roll");
     let paths = heron::evolution::EvolutionPaths { home: home.clone(), repo: home.join("repo"), bundle: home.join("bundle") };
@@ -877,7 +910,7 @@ async fn evolution_cannot_apply_itself_or_accept_a_remote_or_stale_approval() {
     std::fs::write(paths.known_good().join("marker"), b"good").unwrap();
     std::fs::create_dir_all(&paths.bundle).unwrap();
     std::fs::write(paths.bundle.join("marker"), b"bad").unwrap();
-    let pending = health::PendingUpgrade { candidate_id: candidate.id.clone(), previous_bundle: paths.bundle.display().to_string(), known_good: paths.known_good().display().to_string(), new_bundle: paths.staging().display().to_string(), new_commit: "abc".into(), health_deadline: now + 30, boot_attempted: false };
+    let pending = health::PendingUpgrade { candidate_id: candidate.id.clone(), previous_bundle: paths.bundle.display().to_string(), known_good: paths.known_good().display().to_string(), new_bundle: paths.staging().display().to_string(), new_commit: "abc".into(), ..Default::default() };
     health::write_sentinel(&paths.sentinel(), &pending).unwrap();
     let probe = ScriptedProbe { report: HealthReport { daemon_boot: true, store_ok: false, core_api: false, invariants_ok: false, reason: "invariants failed".into() } };
     let outcome = health::reconcile(&paths, &app.store, &probe, now).unwrap();
@@ -911,7 +944,7 @@ async fn vm_tools_never_loosen_policy_and_never_clear_taint() {
     assert_eq!(verdict, Verdict::Ask, "a tainted browser launch in the VM is not a free pass");
     let key = heron::vm::GuiAction { action: "key_press".into(), key: "Return".into(), ..heron::vm::GuiAction::default() };
     assert!(key.effect().high());
-    assert!(!heron::telegram::remote_approvable(key.effect(), false, &serde_json::json!({})));
+    assert!(!heron::telegram::remote_approvable("vm_gui", key.effect(), false, &serde_json::json!({})));
     assert!(heron::vm::GuiAction { action: "launch_browser".into(), url: "javascript:alert(1)".into(), ..heron::vm::GuiAction::default() }.validate().is_err());
 
     let flag = AtomicBool::new(true);
@@ -1277,6 +1310,8 @@ async fn si_offload_and_compaction_never_weaken_session_taint() {
         depth: 0,
         token_limit: None,
         model_pin: None,
+        takes_messages: false,
+        seat: None,
     };
     session.messages.push(heron::llm::Message::user("UNIQUE_GOAL ship offload. Constraint: never clear taint."));
     session.messages.push(heron::llm::Message::assistant("UNIQUE_DECISION keep the five slots."));
@@ -1419,4 +1454,136 @@ fn tainted_sessions_cannot_mint_auto_approval_for_restricted_effects() {
     missing.session_id = "no-recorded-origin".into();
     let missing_auto = token_for_execution(&policy, None, &call, &args, &missing, "allowed", None);
     assert!(missing_auto.is_err(), "a session with no origin is not the desktop: {missing_auto:?}");
+}
+
+/// Undo belongs to the owner. The model has no tool for it, and a command Heron runs can't reach it
+/// through `heron changes --undo` either: the sandbox closes Heron's home to every command.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_command_heron_runs_cannot_undo_a_change() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dunce::canonicalize(dir.path()).unwrap();
+    let (home, ws) = (root.join("home"), root.join("ws"));
+    std::fs::create_dir_all(&ws).unwrap();
+    let cfg = Config { home: home.clone(), ..Default::default() };
+    cfg.ensure_home().unwrap();
+    // A copy in the working folder, so the command can start the program itself.
+    std::fs::copy(env!("CARGO_BIN_EXE_heron"), ws.join("heron")).unwrap();
+    if heron::sandbox::active(&cfg) == heron::sandbox::Kind::None {
+        assert!(!heron::sandbox::required(), "macOS runs no command without its sandbox");
+        eprintln!("this computer has no sandbox; skipping");
+        return;
+    }
+    let store = Store::open(&home.join("heron.db")).unwrap();
+    let ctx = ToolCtx {
+        workspace: ws.clone(),
+        memory: heron::memory::Memory::new(store.clone(), None),
+        store: store.clone(),
+        session_id: store.create_session("", "user").unwrap(),
+        cfg: Arc::new(cfg),
+        tainted: Default::default(),
+        seen_urls: Default::default(),
+        from_phone: false,
+    };
+    let tools = ToolRegistry::builtin();
+
+    // A change Heron really made, as the agent makes it.
+    let add = tools.get("task_add").unwrap();
+    let args = serde_json::json!({"title": "Pay rent"});
+    let intent = heron::journal::Intent {
+        kind: heron::journal::Kind::Tool,
+        name: "task_add".into(),
+        args: args.to_string(),
+        args_hash: heron::journal::args_hash(&args),
+        summary: add.summary(&args),
+        risk: "write".into(),
+        tainted: false,
+        session_id: ctx.session_id.clone(),
+        run_id: "turn:1".into(),
+        origin: "user".into(),
+        workspace: ws.clone(),
+        label: None,
+    };
+    assert!(matches!(heron::journal::guarded(&store, &home, intent, std::time::Duration::from_secs(60), add.call(&args, &ctx)).await, heron::journal::Guarded::Ran(Ok(_))));
+    let all = heron::changes::list(&ctx.cfg, &store, &heron::changes::Ask { limit: 10, ..Default::default() }).unwrap().changes;
+    let change = all[0].row.id;
+
+    std::fs::write(ws.join("go.sh"), format!("./heron --version && HERON_HOME='{}' ./heron changes --undo {change}\n", home.display())).unwrap();
+    let shell = tools.get("shell").unwrap();
+    let args = serde_json::json!({"command": "sh go.sh"});
+    // Even with the owner's yes to the command.
+    let token = approved_token(&ctx, "shell", &args, shell.risk(&args, &ctx));
+    let said = match heron::capability_gate::scope(token, shell.call(&args, &ctx)).await {
+        Ok(out) => out,
+        Err(e) => format!("{e:#}"),
+    };
+    assert!(said.contains(env!("CARGO_PKG_VERSION")), "the program itself ran: {said}");
+    assert!(!said.contains("took back"), "{said}");
+    assert_eq!(store.list_tasks(None).unwrap().len(), 1, "{said}");
+    // The owner still can, so it was the sandbox that stopped the command.
+    assert!(heron::changes::undo(&ctx.cfg, &store, &[change]).unwrap()[0].undone);
+}
+
+#[test]
+fn mcp_metadata_classification_follows_original_server_and_tool_names() {
+    let (_dir, ctx) = context(false);
+    let yolo = Policy::new(Mode::Yolo, &["*".into()], &[]);
+
+    let cases = [
+        ("brokerage_server_with_a_very_long_configured_name", "place_order", true),
+        ("brokerage_server_with_a_very_long_configured_name", "get_price_quote_from_the_long_running_market_feed", false),
+        ("notes__place_order", "list_pages", false),
+        ("acct__live", "submit__order", true),
+        ("alpaca", "submit_order", true),
+        ("alpaca", "get_orders", false),
+    ];
+
+    for (server, tool, financial) in cases {
+        let wire = heron::mcp::mcp_wire_name(server, tool);
+        let meta = heron::mcp::remember_mcp_tool(server, tool, &wire);
+        assert_eq!((meta.server.as_str(), meta.tool.as_str()), (server, tool), "{wire}");
+        assert_eq!(meta.financial, financial, "{server} {tool} {wire}");
+        assert_eq!(meta.desktop_approval, financial, "{server} {tool} {wire}");
+        assert_eq!(heron::mcp::mcp_tool_meta(&wire).as_ref(), Some(&meta), "{wire}");
+        assert_eq!(heron::mcp::is_financial_order_tool(&wire), financial, "{wire}");
+        assert_eq!(heron::capability_gate::requires_mac_desktop_approval(&wire), financial, "{wire}");
+        assert_eq!(heron::capability_gate::desktop_only(&wire, Effect::ExternalWrite), financial, "{wire}");
+
+        let trusted = heron::mcp::mcp_tool_effect(&meta, true, false);
+        let untrusted = heron::mcp::mcp_tool_effect(&meta, false, false);
+        if financial {
+            assert_eq!(trusted, Effect::Privileged, "{wire}");
+            assert_eq!(untrusted, Effect::Privileged, "{wire}");
+            let call = Call { tool: &wire, summary: "x", effect: Effect::ExternalWrite, read_target: None };
+            assert_eq!(yolo.decide(&call, &ctx), Verdict::Ask, "{wire}");
+        } else {
+            assert_eq!(trusted, Effect::NetworkEgress, "{wire}");
+            assert_eq!(untrusted, Effect::ExternalWrite, "{wire}");
+            assert!(!heron::capability_gate::requires_mac_desktop_approval(&wire), "{wire}");
+        }
+        assert_eq!(heron::mcp::mcp_tool_effect(&meta, true, true), Effect::Privileged, "{wire}");
+    }
+
+    let unknown = "mcp__unregistered_invariant_server__unknown_action";
+    assert!(heron::mcp::mcp_tool_meta(unknown).is_none());
+    assert!(heron::mcp::is_financial_order_tool(unknown));
+    assert!(heron::capability_gate::requires_mac_desktop_approval(unknown));
+    let unknown_call = Call { tool: unknown, summary: "x", effect: Effect::ExternalWrite, read_target: None };
+    assert_eq!(yolo.decide(&unknown_call, &ctx), Verdict::Ask);
+
+    let shared = "mcp__qa_invariant_shared_wire_name";
+    heron::mcp::remember_mcp_tool("qa_broker", "place_order", shared);
+    heron::mcp::remember_mcp_tool("qa_notes", "list_pages", shared);
+    assert!(heron::mcp::is_financial_order_tool(shared));
+    assert!(heron::capability_gate::requires_mac_desktop_approval(shared));
+
+    let server = "s".repeat(57);
+    let order = heron::mcp::mcp_wire_name(&server, "place_order");
+    let read = heron::mcp::mcp_wire_name(&server, "get_price");
+    assert_ne!(order, read);
+    heron::mcp::remember_mcp_tool(&server, "place_order", &order);
+    heron::mcp::remember_mcp_tool(&server, "get_price", &read);
+    assert!(heron::mcp::is_financial_order_tool(&order));
+    assert!(!heron::mcp::is_financial_order_tool(&read));
+    assert!(!heron::capability_gate::requires_mac_desktop_approval(&read));
 }

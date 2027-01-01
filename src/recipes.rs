@@ -187,6 +187,62 @@ fn escape_open(v: &mut Value) -> bool {
     }
 }
 
+/// A finished plan's steps with a blank for each input they read, and those blanks. The inputs' values
+/// stay out of the recipe. An input that a blank can't stand for is refused, with the reason.
+pub(crate) fn blanks_for_inputs(mut steps: Value, inputs: &Value) -> Result<(Value, Vec<Placeholder>)> {
+    fn blank(text: &str, condition: bool, inputs: &Value, found: &mut BTreeMap<String, Placeholder>) -> Result<String> {
+        let mut out = text.to_string();
+        for expr in crate::workflow::expressions(text) {
+            let path = crate::workflow::path_of(expr);
+            if path[0] != "inputs" {
+                continue;
+            }
+            let shown = expr.trim();
+            let kind = match path[..] {
+                ["inputs", name] if !expr.contains('|') && name != "event" && valid_name(name) => match &inputs[name] {
+                    Value::String(_) => Some("string"),
+                    Value::Number(_) => Some("number"),
+                    Value::Bool(_) => Some("boolean"),
+                    _ => None,
+                },
+                _ => None,
+            };
+            let Some(kind) = kind else {
+                bail!("a recipe can only ask for single inputs, such as {{{{ inputs.file }}}}, and this plan reads {{{{ {shown} }}}}. Change that step, then save it again");
+            };
+            let whole = format!("{{{{{expr}}}}}");
+            if condition || (kind != "string" && text.trim() == whole) {
+                bail!("this plan needs {{{{ {shown} }}}} as it is in a {}, and a recipe's inputs are filled in as text. Change that step, then save it again", if condition { "condition" } else { "number or a yes or no" });
+            }
+            out = out.replace(&whole, &format!("[[{}]]", path[1]));
+            found.entry(path[1].to_string()).or_insert_with(|| Placeholder { name: path[1].into(), label: path[1].replace('_', " "), example: String::new(), kind: Some(kind.into()), required: Some(true), default: None });
+        }
+        Ok(out)
+    }
+    fn walk(v: &mut Value, condition: bool, inputs: &Value, found: &mut BTreeMap<String, Placeholder>) -> Result<()> {
+        match v {
+            Value::String(s) => *s = blank(s, condition, inputs, found)?,
+            Value::Array(a) => a.iter_mut().try_for_each(|x| walk(x, condition, inputs, found))?,
+            Value::Object(m) => {
+                let step = m.contains_key("do");
+                m.iter_mut().try_for_each(|(k, x)| walk(x, step && matches!(k.as_str(), "condition" | "items"), inputs, found))?;
+            }
+            _ => {}
+        }
+        Ok(())
+    }
+    let mut found = BTreeMap::new();
+    if escape_open(&mut steps) {
+        found.insert(LITERAL_OPEN.into(), literal_open());
+    }
+    walk(&mut steps, false, inputs, &mut found)?;
+    Ok((steps, found.into_values().collect()))
+}
+
+fn literal_open() -> Placeholder {
+    Placeholder { name: LITERAL_OPEN.into(), label: "Literal [[ (leave as it is)".into(), example: String::new(), kind: None, required: Some(false), default: Some(json!("[[")) }
+}
+
 fn fill_value(v: &Value, values: &BTreeMap<String, String>) -> Result<Value> {
     Ok(match v {
         Value::String(s) => Value::String(fill_text(s, values)?),
@@ -361,7 +417,7 @@ impl Recipe {
         let mut array = Value::Array(steps);
         let literal = escape_open(&mut array);
         steps = array.as_array().cloned().unwrap_or_default();
-        let placeholders = if literal { vec![Placeholder { name: LITERAL_OPEN.into(), label: "Literal [[ (leave as it is)".into(), example: String::new(), kind: None, required: Some(false), default: Some(json!("[[")) }] } else { vec![] };
+        let placeholders = if literal { vec![literal_open()] } else { vec![] };
         let recipe = Recipe { recipe: FORMAT, name: schedule.name.clone(), description: String::new(), when: schedule.cron.clone(), placeholders, steps, criteria: vec![] };
         recipe.check()?;
         Ok(recipe)
@@ -449,7 +505,7 @@ fn call_steps<'a>(steps: &'a [Step], out: &mut Vec<(&'a str, Call<'a>)>) {
 /// elsewhere.
 pub fn needs(app: &App, workflow: &Workflow) -> Vec<Need> {
     // Imported content is outside content: the context is tainted, as a run of it would be.
-    let ctx = crate::tools::ToolCtx { workspace: app.workspace.clone(), store: app.store.clone(), memory: app.memory.clone(), session_id: "recipe-preview".into(), cfg: app.cfg(), tainted: std::sync::Arc::new(true.into()), seen_urls: Default::default() };
+    let ctx = crate::tools::ToolCtx { workspace: app.workspace.clone(), store: app.store.clone(), memory: app.memory.clone(), session_id: "recipe-preview".into(), cfg: app.cfg(), tainted: std::sync::Arc::new(true.into()), seen_urls: Default::default(), from_phone: false };
     let mut calls = vec![];
     call_steps(&workflow.steps, &mut calls);
     calls
@@ -513,7 +569,10 @@ impl Host for DryHost {
 
 /// Run the filled recipe with nothing real behind it, and check its schedule.
 pub async fn dry_run(filled: &Filled) -> Result<(RunRecord, String)> {
-    when_of(&filled.when)?;
+    // The import itself is off and takes no room. Turning it on counts the watches.
+    if let When::Trigger(trigger) = when_of(&filled.when)? {
+        crate::page_watch::check_address(&trigger).await?;
+    }
     Ok((crate::workflow::run(&DryHost, &filled.workflow, Some("(dry run)")).await, filled.check()))
 }
 
@@ -543,8 +602,8 @@ pub fn import(app: &App, filled: &Filled, check: &str) -> Result<i64> {
     let workflow = opts.store_with(&filled.workflow)?;
     let id = match when_of(&filled.when)? {
         When::Trigger(trigger) => {
-            if trigger.starts_with("@email") && app.cfg().sources.email.is_none() {
-                bail!("connect your email first, then this recipe can react to new messages");
+            if let Some(why) = crate::sources::trigger_problem(&app.cfg(), &app.store, &trigger) {
+                bail!("{why}");
             }
             app.store.add_automation_off(&filled.name, &trigger, None, &workflow, NO_GRANTS)?
         }
@@ -748,7 +807,17 @@ args = { url = "[[url]]" }
     }
 
     #[tokio::test(flavor = "multi_thread")]
-    async fn enabling_an_imported_recipe_waits_for_its_next_time_instead_of_running_at_once() {
+    async fn a_recipe_cannot_watch_a_page_inside_the_owners_network() {
+        let dir = tempfile::tempdir().unwrap();
+        let app = app_in(dir.path()).await;
+        for (when, ok) in [("when http://192.168.0.1/ changes", false), ("when https://shop.example/ changes", true)] {
+            let r = Recipe::parse(&json!({"recipe": 1, "name": "R", "when": when, "steps": [{"id": "s", "do": "notify", "text": "hi"}]}).to_string()).unwrap();
+            assert_eq!(dry_run(&r.fill(&values(&[]), &app.tools.names()).unwrap()).await.is_ok(), ok, "{when}");
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_job_that_is_turned_on_waits_for_its_next_time_instead_of_running_at_once() {
         let dir = tempfile::tempdir().unwrap();
         let app = app_in(dir.path()).await;
         let r = Recipe::parse(&json!({"recipe": 1, "name": "R", "when": "daily 08:00", "steps": [{"id": "s", "do": "notify", "text": "hi"}]}).to_string()).unwrap();
@@ -763,9 +832,10 @@ args = { url = "[[url]]" }
         app.store.set_schedule_enabled(plain, true).unwrap();
         assert!(app.store.set_schedule_enabled(id, true).unwrap());
         let now = crate::util::now_ts();
-        let due: Vec<i64> = app.store.due_schedules(now).unwrap().iter().map(|s| s.id).collect();
-        assert_eq!(due, vec![plain], "only the ordinary job keeps its catch-up run");
-        assert!(app.store.get_schedule(id).unwrap().next_run.unwrap() > now);
+        assert!(app.store.due_schedules(now).unwrap().is_empty());
+        for job in [id, plain] {
+            assert!(app.store.get_schedule(job).unwrap().next_run.unwrap() > now);
+        }
     }
 
     #[tokio::test(flavor = "multi_thread")]
@@ -894,12 +964,13 @@ args = { url = "[[url]]" }
         let app = app_in(dir.path()).await;
         let r = Recipe::parse(bundled("topic-digest").unwrap()).unwrap();
         let filled = r.fill(&values(&[("topic", "Rust async runtimes")]), &app.tools.names()).unwrap();
+        assert!(r.description.ends_with("adds a task to read that summary."), "the task names no link: {}", r.description);
         let todo = needs(&app, &filled.workflow).into_iter().find(|n| n.step == "todo").unwrap();
         assert!(!todo.waits, "{todo:?}");
         // The policy an imported recipe's run gets (`App::job_work`, no grants), after `web_search`.
         let cfg = app.cfg();
         let policy = Policy::new(Mode::parse(&cfg.permissions.daemon_mode).unwrap(), &cfg.permissions.allow, &[]);
-        let mut ctx = crate::tools::ToolCtx { workspace: app.workspace.clone(), store: app.store.clone(), memory: app.memory.clone(), session_id: String::new(), cfg: cfg.clone(), tainted: std::sync::Arc::new(true.into()), seen_urls: Default::default() };
+        let mut ctx = crate::tools::ToolCtx { workspace: app.workspace.clone(), store: app.store.clone(), memory: app.memory.clone(), session_id: String::new(), cfg: cfg.clone(), tainted: std::sync::Arc::new(true.into()), seen_urls: Default::default(), from_phone: false };
         ctx.session_id = app.store.create_session("⚙ digest", crate::agent::Origin::Automation.as_str()).unwrap();
         let StepKind::Tool { tool, args } = &filled.workflow.steps.iter().find(|s| s.id == "todo").unwrap().kind else { panic!() };
         let t = app.tools.get(tool).unwrap();

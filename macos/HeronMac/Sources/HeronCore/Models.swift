@@ -1,4 +1,5 @@
 import Foundation
+import HeronInspector
 
 // Plain value types the views read. They are shaped after the core's API (heron-v1.md §3 and §4,
 // src/store.rs, src/server.rs) so U4b can add decoding without touching a view. U4a decodes nothing.
@@ -37,7 +38,7 @@ public enum PermissionMode: String, Sendable, CaseIterable, Equatable {
         case .readonly: "Heron can look and search, and changes nothing."
         case .ask: "Heron asks before it writes, sends or runs anything."
         case .auto: "Heron does safe things on its own and asks before anything risky."
-        case .yolo: "Heron does everything without asking. Only for a folder you can lose."
+        case .yolo: "Heron rarely asks. It still does for secrets, and after it has read outside content. Commands stay in the sandbox."
         }
     }
 
@@ -104,11 +105,14 @@ public struct VoiceChoice: Sendable, Equatable, Hashable {
     public var engine: String
     public var id: String
     public var name: String
+    /// False when its files are not on this Mac, so the Mac's own voice would speak instead.
+    public var installed: Bool
 
-    public init(engine: String, id: String, name: String) {
+    public init(engine: String, id: String, name: String, installed: Bool = true) {
         self.engine = engine
         self.id = id
         self.name = name
+        self.installed = installed
     }
 
     public var voice: AgentVoice { AgentVoice(engine: engine, voiceID: id) }
@@ -144,6 +148,72 @@ public struct SpeechUnavailable: Error, Sendable, Equatable {
     public init(reason: String) { self.reason = reason }
 }
 
+/// Whether an agent's model takes one kind of input.
+public enum Sense: String, Sendable, Equatable, Hashable {
+    case yes, no
+    /// The core can't tell before it tries.
+    case maybe
+}
+
+/// What an agent's model takes: pictures and sound.
+public struct AgentSenses: Sendable, Equatable, Hashable {
+    public var see: Sense
+    public var hear: Sense
+
+    public init(see: Sense, hear: Sense) {
+        self.see = see
+        self.hear = hear
+    }
+}
+
+/// Whether an agent is talking or being talked to, as every window shows it.
+public enum AgentVoiceState: String, Sendable, Equatable {
+    case speaking, listening, idle
+}
+
+/// Something the owner shares with a message: a picture, a recording or a document. It is held in memory until it is sent.
+public struct SharedItem: Sendable, Equatable, Identifiable {
+    public enum Kind: Sendable, Equatable { case picture, recording, document }
+
+    public var id = UUID()
+    public var kind: Kind
+    public var name: String
+    /// The bytes of a picture or a recording.
+    public var data: Data?
+    /// A document's text, or the words in a recording.
+    public var text: String?
+
+    public init(kind: Kind, name: String, data: Data? = nil, text: String? = nil) {
+        self.kind = kind
+        self.name = name
+        self.data = data
+        self.text = text
+    }
+
+    /// One entry of a message's `attachments`.
+    public var wire: [String: Any] {
+        var body: [String: Any] = ["name": name]
+        if let data { body["data"] = data.base64EncodedString() }
+        if let text { body["text"] = text }
+        return body
+    }
+}
+
+/// Who an agent is, in the owner's words. It shapes how the agent works and speaks, never what it may do.
+public struct AgentIdentity: Sendable, Equatable, Hashable, Codable {
+    /// What it is, in a few words, such as "Careful code reviewer".
+    public var title: String
+    public var personality: String
+    /// What it is good at, one short phrase each.
+    public var expertise: [String]
+
+    public init(title: String = "", personality: String = "", expertise: [String] = []) {
+        self.title = title
+        self.personality = personality
+        self.expertise = expertise
+    }
+}
+
 /// One named agent from `GET /api/agents`. `heron` is always first and cannot be archived.
 public struct NamedAgent: Sendable, Equatable, Identifiable, Hashable {
     public static let defaultID = "heron"
@@ -156,10 +226,17 @@ public struct NamedAgent: Sendable, Equatable, Identifiable, Hashable {
     public var voice: AgentVoice
     /// A model name on the configured provider. nil runs on Heron's own model.
     public var model: String?
+    /// The model account it runs on. nil is the provider Heron is set to.
+    public var account: String?
+    public var identity: AgentIdentity
+    /// Whether it can see and hear. nil from a core that doesn't say.
+    public var senses: AgentSenses?
+    /// It came from a file someone else made.
+    public var borrowed: Bool
 
     public var isDefault: Bool { id == Self.defaultID }
 
-    public init(id: String, name: String, callNames: [String], instructions: String, modeCeiling: PermissionMode, voice: AgentVoice = .kokoroDefault, model: String? = nil) {
+    public init(id: String, name: String, callNames: [String], instructions: String, modeCeiling: PermissionMode, voice: AgentVoice = .kokoroDefault, model: String? = nil, account: String? = nil, identity: AgentIdentity = AgentIdentity(), senses: AgentSenses? = nil, borrowed: Bool = false) {
         self.id = id
         self.name = name
         self.callNames = callNames
@@ -167,6 +244,15 @@ public struct NamedAgent: Sendable, Equatable, Identifiable, Hashable {
         self.modeCeiling = modeCeiling
         self.voice = voice
         self.model = model
+        self.account = account
+        self.identity = identity
+        self.senses = senses
+        self.borrowed = borrowed
+    }
+
+    func matchesName(_ candidate: String) -> Bool {
+        let folded = candidate.lowercased()
+        return name.lowercased() == folded || callNames.contains { $0.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == folded }
     }
 
     /// The same id the core makes from a display name: lowercase letters, digits and single hyphens.
@@ -205,6 +291,19 @@ public struct NamedAgent: Sendable, Equatable, Identifiable, Hashable {
     }
 }
 
+/// The core alone decides whether the window has ended. The Mac uses the deadline to check again.
+public struct UnrestrictedMode: Decodable, Sendable, Equatable {
+    public let active: Bool
+    public let expiresAt: Int64?
+    public let remainingSecs: Int?
+    public let expired: Bool?
+
+    public var activeUntil: Date? {
+        guard active && expired != true, let expiresAt, expiresAt > 0 else { return nil }
+        return Date(timeIntervalSince1970: TimeInterval(expiresAt))
+    }
+}
+
 /// `GET /api/state`.
 public struct CoreState: Sendable, Equatable {
     public var name: String
@@ -224,6 +323,13 @@ public struct CoreState: Sendable, Equatable {
     /// The core serves the sandbox kind as a name: `seatbelt`, `bubblewrap` or `none`.
     public var sandbox: String
     public var hasKey: Bool
+    /// Whether the core has what it needs to ask a model: a key, a model on this computer, a CLI provider or the demo.
+    /// Nil from a core that does not say.
+    public var modelReady: Bool?
+    /// Unrestricted mode: in conversations typed on this Mac nothing asks, and commands run without the sandbox.
+    public var unrestricted: Bool = false
+    public var unrestrictedMode: UnrestrictedMode?
+    public var unrestrictedUntil: Date? { unrestrictedMode?.activeUntil }
 
     /// On macOS the sandbox is on when the core reports anything but `none`.
     public var sandboxOn: Bool { sandbox != "none" }
@@ -276,6 +382,9 @@ public struct SessionSummary: Sendable, Equatable, Identifiable {
 
     /// A conversation a schedule or an automation wrote. The core leaves these out of the list unless asked.
     public var isScheduledRun: Bool { origin == "schedule" || origin == "automation" }
+
+    /// Work nobody was typing for: a scheduled run, or something Heron started itself. Activity lists these.
+    public var isHeronsOwnRun: Bool { isScheduledRun || origin == "proactive" || origin == "organism" }
 }
 
 /// One run of a schedule, from `GET /api/schedules/{id}/runs`: a plain job's `job_runs` row or an automation's `runs` row.
@@ -292,6 +401,7 @@ public struct ScheduleRun: Sendable, Equatable, Identifiable {
     public var sessionID: String?
 
     public var id: String { "\(source.rawValue)-\(Int(startedAt.timeIntervalSince1970))" }
+    public var statusLabel: String { status == "waiting" ? "Waiting for you" : status.capitalized }
     public var canOpenTranscript: Bool { sessionID != nil }
     /// The text of the transcript button, or of the line that stands in for it.
     public var transcriptLabel: String { canOpenTranscript ? "Open transcript" : "Transcript deleted" }
@@ -322,8 +432,18 @@ public struct SpokenUtterance: Sendable, Equatable {
     public var endMs: Int64
     public var heronSpeaking: Bool
     public var lastPlaybackEndMs: Int64?
+    /// Heron's own voice was playing during the phrase itself, with no margin around it.
+    public var overlapsPlayback: Bool = false
+    /// Another app was playing sound, or could have been, so the words may be a video's.
+    public var othersPlaying: Bool = false
     /// Face and voice scores for this phrase, once the owner is enrolled. Numbers only.
     public var evidence: UtteranceEvidence?
+    /// What was in the message box when Talk heard this. Hands-free phrases carry nothing.
+    public var attachments: [SharedItem] = []
+    /// Said on a voice call: the agent answers in a few spoken sentences, and a new question ends its last answer.
+    public var isCall = false
+    /// The owner talked over the last answer, so they may not have heard its end.
+    public var interrupted = false
 
     public init(text: String, source: UtteranceSource, startMs: Int64, endMs: Int64, heronSpeaking: Bool = false, lastPlaybackEndMs: Int64? = nil,
                 evidence: UtteranceEvidence? = nil) {
@@ -344,11 +464,14 @@ public struct SpokenVerdict: Sendable, Equatable {
     /// Why it was outside content (`no_evidence`, `not_enrolled`, …), as the core names it.
     public var reason: String
     public var sessionID: String
+    /// Who answers: the agent the words named, or else the one the owner was talking with.
+    public var agentID: String?
 
-    public init(isOwner: Bool, reason: String, sessionID: String) {
+    public init(isOwner: Bool, reason: String, sessionID: String, agentID: String? = nil) {
         self.isOwner = isOwner
         self.reason = reason
         self.sessionID = sessionID
+        self.agentID = agentID
     }
 }
 
@@ -356,6 +479,8 @@ public struct SpokenVerdict: Sendable, Equatable {
 public enum UtteranceOutcome: Sendable, Equatable {
     /// A run started in the conversation the verdict names.
     case started(verdict: SpokenVerdict, runID: String)
+    /// The open conversation is a team's: the words go in the message box, for the owner to read and send.
+    case draft(String)
     /// A hands-free phrase that was not addressed to Heron. Nothing was stored.
     case dropped
     /// A stop command ("stop", "not now"). Nothing was stored. `mutedUntilMs` is when spoken alerts are muted until, on the
@@ -388,12 +513,15 @@ public struct SessionMessage: Sendable, Equatable, Identifiable {
     public var role: String
     public var content: String
     public var toolCalls: [ToolCallInfo]
+    /// The passages from the owner's files that `content` cites as `[1]`, `[2]`.
+    public var sources: [FileSource]
 
-    public init(id: Int, role: String, content: String, toolCalls: [ToolCallInfo]) {
+    public init(id: Int, role: String, content: String, toolCalls: [ToolCallInfo], sources: [FileSource] = []) {
         self.id = id
         self.role = role
         self.content = content
         self.toolCalls = toolCalls
+        self.sources = sources
     }
 }
 
@@ -408,8 +536,14 @@ public struct SessionDetail: Sendable, Equatable {
     public var tainted: Bool
     /// Who started it. A core that does not say is an older one; typed is the default.
     public var origin: String
+    /// The chat a team of bots works in.
+    public var isTeam: Bool
+    /// Messages the owner sent that Heron has not read yet.
+    public var waiting: [WaitingMessage]
+    /// It follows a job or a bot someone else wrote.
+    public var borrowed: Bool
 
-    public init(id: String, title: String, messages: [SessionMessage], busy: Bool, interrupted: Bool, tainted: Bool, origin: String = SessionSummary.typedOrigin) {
+    public init(id: String, title: String, messages: [SessionMessage], busy: Bool, interrupted: Bool, tainted: Bool, origin: String = SessionSummary.typedOrigin, isTeam: Bool = false, waiting: [WaitingMessage] = [], borrowed: Bool = false) {
         self.id = id
         self.title = title
         self.messages = messages
@@ -417,6 +551,9 @@ public struct SessionDetail: Sendable, Equatable {
         self.interrupted = interrupted
         self.tainted = tainted
         self.origin = origin
+        self.isTeam = isTeam
+        self.waiting = waiting
+        self.borrowed = borrowed
     }
 
     /// A conversation a schedule or an automation wrote. Opening one is read-only.
@@ -435,6 +572,13 @@ public struct ApprovalRequest: Sendable, Equatable, Identifiable {
     public var detail: String
     public var alwaysRule: String?
     public var canAlways: Bool
+    /// What "Always allow" covers, in the core's words.
+    public var alwaysText: String?
+    /// It also covers risky actions, or ones after outside content, so it takes a second press.
+    public var alwaysSerious: Bool
+    /// The website "Always allow" can be held to, and the core's sentence for that. Nil where it isn't offered.
+    public var alwaysSite: String?
+    public var alwaysSiteText: String?
     public var canSession: Bool
     /// Not in the §4 event table: whether the conversation had read outside content, and what.
     /// The client derives them (see DESIGN-CHOICES.md); the stub sets them directly.
@@ -449,7 +593,8 @@ public struct ApprovalRequest: Sendable, Equatable, Identifiable {
         ["sensitive", "sensitive-write", "DANGEROUS", "refused", "forbidden", "external", "egress"].contains(risk)
     }
 
-    public init(id: String, tool: String, summary: String, risk: String, detail: String, alwaysRule: String?, canAlways: Bool, canSession: Bool, tainted: Bool, outsideSource: String?, reason: String?, sessionID: String?) {
+    public init(id: String, tool: String, summary: String, risk: String, detail: String, alwaysRule: String?, canAlways: Bool, canSession: Bool, tainted: Bool, outsideSource: String?, reason: String?, sessionID: String?,
+                alwaysText: String? = nil, alwaysSerious: Bool = false, alwaysSite: String? = nil, alwaysSiteText: String? = nil) {
         self.id = id
         self.tool = tool
         self.summary = summary
@@ -457,16 +602,38 @@ public struct ApprovalRequest: Sendable, Equatable, Identifiable {
         self.detail = detail
         self.alwaysRule = alwaysRule
         self.canAlways = canAlways
+        self.alwaysText = alwaysText
+        self.alwaysSerious = alwaysSerious
+        self.alwaysSite = alwaysSite
+        self.alwaysSiteText = alwaysSiteText
         self.canSession = canSession
         self.tainted = tainted
         self.outsideSource = outsideSource
         self.reason = reason
         self.sessionID = sessionID
     }
+
+    /// The choice of one website, only where "Always allow" is offered at all.
+    public var siteChoice: AlwaysSiteChoice? { canAlways ? AlwaysSiteChoice(site: alwaysSite, text: alwaysSiteText) : nil }
+}
+
+/// "Always allow" held to one website: the site, and the core's sentence for it.
+public struct AlwaysSiteChoice: Sendable, Equatable {
+    public var site: String
+    public var text: String
+
+    /// Nil unless the core sent both, so a half-sent offer is not shown.
+    public init?(site: String?, text: String?) {
+        guard let site, !site.isEmpty, let text, !text.isEmpty else { return nil }
+        self.site = site
+        self.text = text
+    }
 }
 
 public enum ApprovalDecision: String, Sendable, Equatable {
     case once, always, session, deny
+    /// "Always allow", on the offered website only.
+    case alwaysSite = "always_site"
 }
 
 /// A parked approval (`GET /api/approvals`, src/store.rs `ParkedApproval`).
@@ -482,12 +649,22 @@ public struct ParkedApproval: Sendable, Equatable, Identifiable {
     /// What Heron was doing at the time (the job or suggestion title).
     public var origin: String
     public var status: String
+    /// The core's name for what this card says. A yes sends it back, so it counts for this card only.
+    public var card: String
+    /// What "Always allow" covers, in the core's words. Nil where it isn't offered.
+    public var alwaysText: String?
+    /// The website "Always allow" can be held to, and the core's sentence for that. Nil where it isn't offered.
+    public var alwaysSite: String?
+    public var alwaysSiteText: String?
+
+    /// The choice of one website, only where "Always allow" is offered at all.
+    public var siteChoice: AlwaysSiteChoice? { alwaysText != nil ? AlwaysSiteChoice(site: alwaysSite, text: alwaysSiteText) : nil }
 
     public var isHighRisk: Bool {
         ["sensitive", "sensitive-write", "DANGEROUS", "refused", "forbidden", "external", "egress"].contains(risk)
     }
 
-    public init(id: Int, timestamp: Date, sessionID: String, tool: String, summary: String, detail: String, risk: String, tainted: Bool, origin: String, status: String) {
+    public init(id: Int, timestamp: Date, sessionID: String, tool: String, summary: String, detail: String, risk: String, tainted: Bool, origin: String, status: String, card: String = "", alwaysText: String? = nil, alwaysSite: String? = nil, alwaysSiteText: String? = nil) {
         self.id = id
         self.timestamp = timestamp
         self.sessionID = sessionID
@@ -498,10 +675,19 @@ public struct ParkedApproval: Sendable, Equatable, Identifiable {
         self.tainted = tainted
         self.origin = origin
         self.status = status
+        self.card = card
+        self.alwaysText = alwaysText
+        self.alwaysSite = alwaysSite
+        self.alwaysSiteText = alwaysSiteText
     }
 }
 
-public enum ParkedAction: String, Sendable, Equatable { case approve, dismiss }
+/// `always` is yes, and yes to every later one like it.
+/// `alwaysSite` is the same, for the offered website only.
+public enum ParkedAction: String, Sendable, Equatable {
+    case approve, always, dismiss
+    case alwaysSite = "always_site"
+}
 
 // MARK: Today, inbox, memory, tasks, schedules, activity
 
@@ -540,6 +726,8 @@ public struct DueTask: Sendable, Equatable, Identifiable {
 /// `GET /api/today`.
 public struct TodaySummary: Sendable, Equatable {
     public var events: [CalendarEvent]
+    public var calendarChanges: [String]
+    public var mailProgress: [String]
     public var dueTasks: [DueTask]
     public var openTasks: Int
     public var heronTasks: Int
@@ -549,8 +737,10 @@ public struct TodaySummary: Sendable, Equatable {
     public var unread: Int
     public var paused: Bool
 
-    public init(events: [CalendarEvent], dueTasks: [DueTask], openTasks: Int, heronTasks: Int, waiting: Int, unconfirmed: Int, newMail: Int, unread: Int, paused: Bool) {
+    public init(events: [CalendarEvent], dueTasks: [DueTask], openTasks: Int, heronTasks: Int, waiting: Int, unconfirmed: Int, newMail: Int, unread: Int, paused: Bool, calendarChanges: [String] = [], mailProgress: [String] = []) {
         self.events = events
+        self.calendarChanges = calendarChanges
+        self.mailProgress = mailProgress
         self.dueTasks = dueTasks
         self.openTasks = openTasks
         self.heronTasks = heronTasks
@@ -584,13 +774,23 @@ public struct Suggestion: Sendable, Equatable, Identifiable {
     public var title: String
     public var why: String
     public var prompt: String
-    /// new | prepared | done | failed | accepted | dismissed
+    /// new | prepared | waiting | done | failed | accepted | dismissed
     public var status: String
     /// A suggestion card's class: `run` (approving starts its fixed brief in a conversation the core opens)
     /// or `direct` (status only). nil for an older suggestion, which carries its own `prompt`.
     public var cardClass: String?
+    /// What the card was made from, in the core's words: "An email from ana@example.com, today 09:41".
+    public var evidence: [String]
+    /// The whole brief of work a bot offered. nil for every other card, whose brief is Heron's own.
+    public var brief: String?
+    /// The conversation Heron did the work in.
+    public var sessionID: String?
 
-    public init(id: Int, timestamp: Date, title: String, why: String, prompt: String, status: String, cardClass: String? = nil) {
+    /// Heron has started it, and a step needs the owner's approval.
+    public var isWaiting: Bool { status == "waiting" }
+
+    public init(id: Int, timestamp: Date, title: String, why: String, prompt: String, status: String, cardClass: String? = nil,
+                evidence: [String] = [], brief: String? = nil, sessionID: String? = nil) {
         self.id = id
         self.timestamp = timestamp
         self.title = title
@@ -598,10 +798,27 @@ public struct Suggestion: Sendable, Equatable, Identifiable {
         self.prompt = prompt
         self.status = status
         self.cardClass = cardClass
+        self.evidence = evidence
+        self.brief = brief
+        self.sessionID = sessionID
     }
 }
 
-public enum SuggestionAnswer: String, Sendable, Equatable { case accept, dismiss, approve }
+public enum SuggestionAnswer: String, Sendable, Equatable {
+    case accept, dismiss, approve
+    /// Not now: says nothing about whether it was useful.
+    case snooze
+    /// "Don't suggest this again": from this sender, meeting, task, checkout or bot; or any work of this kind.
+    case neverSource, neverKind
+
+    var body: [String: Any] {
+        switch self {
+        case .neverSource: ["action": "never", "scope": "source"]
+        case .neverKind: ["action": "never", "scope": "kind"]
+        default: ["action": rawValue]
+        }
+    }
+}
 
 public struct Memory: Sendable, Equatable, Identifiable {
     public var id: Int
@@ -615,8 +832,13 @@ public struct Memory: Sendable, Equatable, Identifiable {
     public var createdAt: Date
     /// Whether the core counts `source` as outside content. The core decides; the app never classifies sources.
     public var outside: Bool
+    /// For a waiting memory: the confirmed one that confirming it replaces.
+    public var corrects: String?
+    public var validUntil: Date?
+    public var hasExpired: Bool { validUntil.map { $0 <= Date() } ?? false }
 
-    public init(id: Int, kind: String, content: String, source: String, confirmed: Bool, uses: Int, createdAt: Date, outside: Bool = false) {
+    public init(id: Int, kind: String, content: String, source: String, confirmed: Bool, uses: Int, createdAt: Date, outside: Bool = false,
+                corrects: String? = nil, validUntil: Date? = nil) {
         self.id = id
         self.kind = kind
         self.content = content
@@ -625,6 +847,8 @@ public struct Memory: Sendable, Equatable, Identifiable {
         self.uses = uses
         self.createdAt = createdAt
         self.outside = outside
+        self.corrects = corrects
+        self.validUntil = validUntil
     }
 }
 
@@ -722,8 +946,10 @@ public struct TaskItem: Sendable, Equatable, Identifiable {
     /// "14 of 22 receipts" for work Heron is doing.
     public var progress: String?
     public var completedAt: Date?
+    public var slackSource: Bool
 
-    public init(id: Int, title: String, notes: String, status: String, due: String?, owner: String, progress: String?, completedAt: Date?) {
+    public init(id: Int, title: String, notes: String, status: String, due: String?, owner: String, progress: String?, completedAt: Date?, slackSource: Bool = false) {
+        self.slackSource = slackSource
         self.id = id
         self.title = title
         self.notes = notes
@@ -750,8 +976,13 @@ public struct ScheduleItem: Sendable, Equatable, Identifiable {
     public var heldReason: String?
     /// "May only read and look things up".
     public var permissionsNote: String
+    /// Set when this schedule watches a web page.
+    public var page: PageWatch?
+    /// A saved automation, whose steps a dry run can list. False for a plain request.
+    public var hasSteps: Bool
+    public var modelPolicy: JobModelPolicy?
 
-    public init(id: Int, name: String, prompt: String, trigger: String, enabled: Bool, nextRun: Date?, lastRun: Date?, lastResult: String?, tokens: Int, heldReason: String?, permissionsNote: String) {
+    public init(id: Int, name: String, prompt: String, trigger: String, enabled: Bool, nextRun: Date?, lastRun: Date?, lastResult: String?, tokens: Int, heldReason: String?, permissionsNote: String, page: PageWatch? = nil, hasSteps: Bool = false, modelPolicy: JobModelPolicy? = nil) {
         self.id = id
         self.name = name
         self.prompt = prompt
@@ -763,6 +994,59 @@ public struct ScheduleItem: Sendable, Equatable, Identifiable {
         self.tokens = tokens
         self.heldReason = heldReason
         self.permissionsNote = permissionsNote
+        self.page = page
+        self.hasSteps = hasSteps
+        self.modelPolicy = modelPolicy
+    }
+}
+
+/// One step of a dry run: what it would do.
+public struct ScheduleDryRunStep: Sendable, Equatable, Identifiable {
+    public enum Decision: String, Sendable, Decodable { case allowed, asks, refused }
+
+    /// The step's place in the report: a step in a loop is listed more than once.
+    public var id: Int
+    public var stepID: String
+    /// How deep inside branches and loops the step is.
+    public var depth: Int
+    public var what: String
+    public var input: String?
+    /// What the job's permissions say. Nil for a step that uses no tool.
+    public var decision: Decision?
+    /// `"check" is yes`, when only a real run can tell whether the step comes up.
+    public var onlyIf: String?
+    /// False when an earlier step would already have ended the run.
+    public var reached: Bool
+
+    public init(id: Int, stepID: String, depth: Int = 0, what: String, input: String? = nil, decision: Decision? = nil, onlyIf: String? = nil, reached: Bool = true) {
+        self.id = id
+        self.stepID = stepID
+        self.depth = depth
+        self.what = what
+        self.input = input
+        self.decision = decision
+        self.onlyIf = onlyIf
+        self.reached = reached
+    }
+}
+
+/// `GET /api/schedules/{id}/dry-run`: what each step of a saved automation would do, with nothing done.
+public struct ScheduleDryRun: Sendable, Equatable {
+    public var steps: [ScheduleDryRunStep]
+    /// The step no run gets past, and why.
+    public var endsAt: String?
+    public var ends: String?
+    public var wouldAsk: Int
+    public var wouldRefuse: Int
+    public var usesModel: Bool
+
+    public init(steps: [ScheduleDryRunStep], endsAt: String? = nil, ends: String? = nil, wouldAsk: Int = 0, wouldRefuse: Int = 0, usesModel: Bool = false) {
+        self.steps = steps
+        self.endsAt = endsAt
+        self.ends = ends
+        self.wouldAsk = wouldAsk
+        self.wouldRefuse = wouldRefuse
+        self.usesModel = usesModel
     }
 }
 
@@ -785,7 +1069,7 @@ public struct AuditEntry: Sendable, Equatable, Identifiable {
     public var tainted: Bool
 
     public var isRefused: Bool { decision.contains("refus") || decision.contains("denied") }
-    public var isChange: Bool { !["read_file", "list_dir", "search_files", "find_files", "web_search"].contains(tool) }
+    public var isChange: Bool { !["read_file", "list_dir", "search_files", "find_files", "web_search", "read_artifact", "list_artifacts"].contains(tool) }
 
     public init(id: Int, timestamp: Date, sessionID: String, tool: String, args: String, decision: String, result: String, provider: String, cliVersion: String, agentID: String = NamedAgent.defaultID, agentName: String = "Heron", tainted: Bool = false) {
         self.id = id
@@ -843,6 +1127,26 @@ public struct EgressEntry: Sendable, Equatable, Identifiable {
 // MARK: Persona, risk notice, providers, settings
 
 public struct Persona: Sendable, Equatable {
+    public static let nameLimit = 40
+
+    public static func nameProblem(_ input: String) -> String? {
+        let trimmed = input.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return "Give the main bot a name." }
+        guard trimmed.unicodeScalars.count <= nameLimit else { return "Use at most \(nameLimit) characters." }
+        // The core also checks contextual joiners and selectors, which ordinary emoji can contain.
+        let hidden = input.unicodeScalars.contains { scalar in
+            switch scalar.value {
+            case 0xAD, 0x34F, 0x61C, 0x115F, 0x1160, 0x17B4, 0x17B5, 0x180E, 0x200B, 0x200E, 0x200F,
+                 0x2028...0x202E, 0x2060...0x2064, 0x2066...0x206F, 0x3164, 0xFEFF, 0xFFA0: true
+            default: false
+            }
+        }
+        if hidden || trimmed.unicodeScalars.contains(where: { $0.properties.generalCategory == .control }) {
+            return "Remove hidden characters and line breaks from the name."
+        }
+        return nil
+    }
+
     public var name: String
     public var text: String
     public var isDefault: Bool
@@ -943,11 +1247,20 @@ public struct Grant: Sendable, Equatable, Identifiable {
     public var rule: String
     /// `read` for `read:` rules, `tool` for the rest.
     public var kind: String
+    /// What the rule covers, in the core's words. Empty from an older core.
+    public var text: String
+    /// When it was allowed. Nil for one from the settings file or from before this was kept.
+    public var given: Date?
+    /// When it was last used, as far as recent activity shows. Nil says nothing about older use.
+    public var lastUsed: Date?
     public var id: String { rule }
 
-    public init(rule: String, kind: String) {
+    public init(rule: String, kind: String, text: String = "", given: Date? = nil, lastUsed: Date? = nil) {
         self.rule = rule
         self.kind = kind
+        self.text = text
+        self.given = given
+        self.lastUsed = lastUsed
     }
 }
 
@@ -1007,9 +1320,9 @@ public enum SourceConnection: Sendable, Equatable, CustomStringConvertible {
     /// Scans this Mac (the apps and files Heron may read).
     case computer
     /// Events the app read from the Mac's Calendar app (EventKit); each sync replaces the last.
-    case localCalendar(events: [LocalCalendarEvent])
+    case localCalendar(events: [LocalCalendarEvent], refreshRevision: String? = nil)
     /// Inbox messages the app read from the Mac's Mail app (Apple Events); each sync replaces the last.
-    case localMail(messages: [LocalMailMessage])
+    case localMail(messages: [LocalMailMessage], refreshRevision: String? = nil)
 
     /// iCloud Mail is the `email` IMAP source with iCloud's server filled in: imap.mail.me.com, port 993, TLS,
     /// and the full address as the username. The app-specific password goes to the core once, as any IMAP password does.
@@ -1035,8 +1348,8 @@ public enum SourceConnection: Sendable, Equatable, CustomStringConvertible {
     public var description: String {
         switch self {
         case .email(let host, let username, _, _, _): "email(\(username)@\(host), password hidden)"
-        case .localCalendar(let events): "calendar_local(\(events.count) events)"
-        case .localMail(let messages): "mail_local(\(messages.count) messages)"
+        case .localCalendar(let events, _): "calendar_local(\(events.count) events)"
+        case .localMail(let messages, _): "mail_local(\(messages.count) messages)"
         default: sourceID
         }
     }
@@ -1056,8 +1369,11 @@ public struct LocalCalendarEvent: Sendable, Equatable {
     public var end: Int?
     public var allDay: Bool
     public var location: String
+    /// What the owner answered to an invite: `accepted`, `tentative`, `declined` or `pending`. Empty when it was none.
+    public var reply: String
 
-    public init(uid: String, title: String, start: Int, end: Int? = nil, allDay: Bool = false, location: String = "") {
+    public init(uid: String, title: String, start: Int, end: Int? = nil, allDay: Bool = false, location: String = "", reply: String = "") {
+        self.reply = reply
         self.uid = uid; self.title = title; self.start = start; self.end = end; self.allDay = allDay; self.location = location
     }
 }
@@ -1098,8 +1414,10 @@ public struct OAuthAccount: Sendable, Equatable, Identifiable {
     public var connected: Bool
     /// True when the provider stopped accepting the sign-in: the row is "Signed out" and offers Sign in again.
     public var needsSignIn: Bool
+    public var mailProgress: String?
 
-    public init(id: String, label: String? = nil, connected: Bool = true, needsSignIn: Bool = false) {
+    public init(id: String, label: String? = nil, connected: Bool = true, needsSignIn: Bool = false, mailProgress: String? = nil) {
+        self.mailProgress = mailProgress
         self.id = id; self.label = label; self.connected = connected; self.needsSignIn = needsSignIn
     }
 }
@@ -1149,7 +1467,7 @@ public struct SignInStatus: Sendable, Equatable {
 
     /// The first read of a new or renewed account's mail and calendar.
     public enum FirstSync: String, Sendable, Equatable {
-        case running, done, failed
+        case running, done, failed, pending
     }
 
     public var status: State
@@ -1189,6 +1507,9 @@ public struct ConnectionInfo: Sendable, Equatable, Identifiable {
     public var id: String
     public var name: String
     public var connected: Bool
+    public internal(set) var connectionReported = true
+    public internal(set) var oauthAccountsListed: Bool?
+    public internal(set) var localRefreshRevision: String?
     public var detail: String
 
     public init(id: String, name: String, connected: Bool, detail: String) {
@@ -1201,12 +1522,23 @@ public struct ConnectionInfo: Sendable, Equatable, Identifiable {
 
 /// `GET /api/settings` (the parts the app shows).
 public struct CoreSettings: Sendable, Equatable {
+    public enum Unreported: Sendable, Hashable {
+        case awareness, keepWorking, readRepliesAloud, agentLink, unrestricted
+    }
+    public internal(set) var unreported: Set<Unreported> = []
     public var workspace: String
     public var mode: PermissionMode
     public var ruleNotices: [RuleNotice]
     public var allowSubscriptionUnattended: Bool
+    /// What keeps the main model from answering now, to follow its provider's name. nil when nothing does.
+    public var modelTrouble: String?
+    /// Another connected account answers when the chosen one can't. nil from a core that can't do that.
+    public var autoMemory: Bool?
+    public var switchAccounts: Bool?
     public var connections: [ConnectionInfo]
-    public var awareness: Bool
+    public var awareness: Bool {
+        didSet { unreported.remove(.awareness) }
+    }
     public var phoneConnected: Bool
     /// `[llm] cli_model`: the model a CLI provider is asked for. Empty lets the CLI pick its own.
     public var cliModel: String
@@ -1237,19 +1569,29 @@ public struct CoreSettings: Sendable, Equatable {
     public var keySource: String
     /// `conversations_expire_after_days`: 0 keeps every conversation, 7, 30 or 90 deletes the idle ones older than that.
     public var conversationsExpireAfterDays: Int
+    /// `keep_working`: a bot team that a restart cut off goes on by itself, and the app keeps the Mac awake. Off by default.
+    public var keepWorking: Bool
     /// `model_context_limit`: the context window used for handoff pressure. 0 uses the agent's token budget.
     public var modelContextLimit: Int
     /// `handoff_threshold`: fraction of that window that starts a session handoff.
     public var handoffThreshold: Double
     /// `organism_max_iterations`: how many feedback-loop passes one persistent run may take.
     public var organismMaxIterations: Int
+    /// Folders besides the working folder where Heron may read and change files.
+    public var workFolders: [String] = []
+    /// Heron may ask to run one command outside the sandbox. It asks every time.
+    public var askOutsideSandbox: Bool = false
+    public var unrestricted: Bool = false {
+        didSet { unreported.remove(.unrestricted) }
+    }
+    public var unrestrictedMode: UnrestrictedMode?
 
     public init(workspace: String, mode: PermissionMode, ruleNotices: [RuleNotice], allowSubscriptionUnattended: Bool, connections: [ConnectionInfo], awareness: Bool, phoneConnected: Bool,
                 cliModel: String = "", egress: String = "allowlist", egressAllow: [String] = [], denyLocalPorts: [Int] = [], maxRepeats: Int = 4,
                 voiceEngine: String = AgentVoice.kokoro, voiceID: String = AgentVoice.defaultVoiceID, espeakPath: String = "", readRepliesAloud: Bool = false,
                 agentLink: Bool = false, urgentSenders: [String] = [],
                 provider: String = "", baseURL: String = "", model: String = "", keySource: String = "none",
-                conversationsExpireAfterDays: Int = 0,
+                conversationsExpireAfterDays: Int = 0, keepWorking: Bool = false,
                 modelContextLimit: Int = 0, handoffThreshold: Double = 0.82, organismMaxIterations: Int = 8) {
         self.agentLink = agentLink
         self.urgentSenders = urgentSenders
@@ -1258,6 +1600,7 @@ public struct CoreSettings: Sendable, Equatable {
         self.model = model
         self.keySource = keySource
         self.conversationsExpireAfterDays = conversationsExpireAfterDays
+        self.keepWorking = keepWorking
         self.modelContextLimit = modelContextLimit
         self.handoffThreshold = handoffThreshold
         self.organismMaxIterations = organismMaxIterations
@@ -1325,10 +1668,30 @@ public struct UsageDay: Sendable, Equatable, Identifiable {
 public struct UsageReport: Sendable, Equatable {
     public var days: [UsageDay]
     public var monthTokens: Int
+    /// AXIOM, the built-in token saver. nil from a core that came before it.
+    public var axiom: TokenSaver?
+    /// Money spent and its limits. nil from a core that came before them.
+    public var spending: Spending?
 
-    public init(days: [UsageDay], monthTokens: Int) {
+    public init(days: [UsageDay], monthTokens: Int, axiom: TokenSaver? = nil, spending: Spending? = nil) {
         self.days = days
         self.monthTokens = monthTokens
+        self.axiom = axiom
+        self.spending = spending
+    }
+}
+
+/// Whether AXIOM is on, and the core's estimate of the tokens it kept out of requests. An estimate can be below zero:
+/// loading a tool the request turned out to need costs a step.
+public struct TokenSaver: Sendable, Equatable, Decodable {
+    public var enabled: Bool
+    public var savedToday: Int
+    public var savedMonth: Int
+
+    public init(enabled: Bool, savedToday: Int, savedMonth: Int) {
+        self.enabled = enabled
+        self.savedToday = savedToday
+        self.savedMonth = savedMonth
     }
 }
 

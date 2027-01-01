@@ -18,20 +18,25 @@ public struct AppPolicy: Sendable {
         "com.apple.Terminal", "com.googlecode.iterm2", "dev.warp.Warp-Stable", "net.kovidgoyal.kitty", "com.mitchellh.ghostty",
         "org.alacritty", "com.github.wez.wezterm", "com.apple.ScriptEditor2", "com.apple.Automator", "com.apple.shortcuts",
         "com.microsoft.VSCode", "com.todesktop.230313mzl4w4u92", "dev.zed.Zed", "com.apple.dt.Xcode",
+        "com.vscodium", "com.exafunction.windsurf", "com.sublimetext.4", "co.zeit.hyper",
         // Remote control
         "com.apple.ScreenSharing", "com.teamviewer.TeamViewer", "com.anydesk.anydeskosx",
         // Files
         "com.apple.finder",
         // Mail and messaging
         "com.apple.mail", "com.apple.MobileSMS", "com.tinyspeck.slackmacgap", "net.whatsapp.WhatsApp", "com.microsoft.teams2",
-        "ru.keepcoder.Telegram", "org.whispersystems.signal-desktop", "com.hnc.Discord",
+        "ru.keepcoder.Telegram", "com.tdesktop.Telegram", "org.telegram.desktop", "com.facebook.archon", "com.microsoft.Outlook",
+        "com.readdle.smartemail-Mac", "com.readdle.SparkDesktop", "com.superhuman.electron", "org.whispersystems.signal-desktop", "com.hnc.Discord",
         // Browsers
         "com.apple.Safari", "com.google.Chrome", "com.microsoft.edgemac", "org.mozilla.firefox", "com.brave.Browser",
-        "company.thebrowser.Browser",
+        "company.thebrowser.Browser", "org.chromium.Chromium", "com.kagi.kagimacOS", "com.apple.SafariTechnologyPreview",
+        "com.duckduckgo.macos.browser",
         // Money
         "com.apple.stocks", "com.apple.Wallet",
     ]
-    public static let deniedPrefixes = ["com.jetbrains."]
+    /// Families: beta and developer builds, and a browser's web apps, have ids of their own.
+    public static let deniedPrefixes = ["com.jetbrains.", "com.google.Chrome.", "com.microsoft.edgemac.", "com.brave.Browser.", "org.mozilla.", "com.operasoftware.",
+                                        "com.vivaldi.", "com.microsoft.VSCode", "dev.zed.", "dev.warp.", "com.1password.", "com.bitwarden."]
     public static let deniedCategories: Set<String> = ["public.app-category.developer-tools", "public.app-category.social-networking",
                                                        "public.app-category.finance"]
     /// System prompts that, when in front, pause a run even though Heron acts without focus.

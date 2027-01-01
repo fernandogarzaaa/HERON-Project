@@ -17,6 +17,7 @@ public final class VMStore {
     public private(set) var installPhase = ""
     public private(set) var installFraction: Double?
     public let workspace: String
+    private var shown: VMInstance?
     private let backend: any HeronVMBackend
     private let heronHome: String
 
@@ -35,16 +36,31 @@ public final class VMStore {
 
     private var persistentId: String { backend.kind == .macOSDesktop ? "desktop" : "linux" }
 
+    /// There is one lasting VM of each kind.
+    public var canCreate: Bool { !instances.contains { $0.id == persistentId } }
+    /// A disk is made once. Its size is a choice only before that.
+    public var diskIsFixed: Bool { selected != nil }
+
     public var selected: VMInstance? { instances.first { $0.id == selectedId } }
 
     public func refresh() async {
         do {
             instances = try await backend.list()
             if selected == nil { selectedId = instances.first?.id ?? persistentId }
+            showResources()
             error = nil
         } catch {
             self.error = error.localizedDescription
         }
+    }
+
+    /// Sets the controls to what the VM has, once for each change of it, so a choice that was not applied yet stays.
+    private func showResources() {
+        guard let selected, shown?.id != selected.id || shown?.resources != selected.resources else { return }
+        shown = selected
+        cpu = selected.resources.cpu
+        memoryGiB = selected.resources.memoryMib / 1024
+        diskGiB = selected.resources.diskGib
     }
 
     public func create() async {
@@ -62,7 +78,13 @@ public final class VMStore {
     public func reset() async { await act { try await backend.reset(id: selectedId) } }
 
     public func applyResources() async {
-        await act { try await backend.configure(id: selectedId, resources: VMResources(cpu: cpu, memoryMib: memoryGiB * 1024, diskGib: diskGiB)) }
+        var resources = VMResources(cpu: cpu, memoryMib: memoryGiB * 1024, diskGib: diskGiB)
+        if let has = selected?.resources {
+            resources.diskGib = has.diskGib
+            // The control has whole gigabytes, the VM may not.
+            if has.memoryMib / 1024 == memoryGiB { resources.memoryMib = has.memoryMib }
+        }
+        await act { try await backend.configure(id: selectedId, resources: resources) }
     }
 
     public func shareWorkspace() async {

@@ -3,17 +3,155 @@
 
 use super::{arg_str, opt_i64, schema, FnTool, ToolCtx};
 use crate::permissions::{classify_shell, Effect};
+use crate::slopguard;
 use anyhow::{Context, Result};
 use serde_json::{json, Value};
 use std::process::Stdio;
 use std::time::Duration;
 
+tokio::task_local! {
+    static EXIT_OK: std::cell::Cell<bool>;
+}
+
+pub(crate) fn note_exit(ok: bool) {
+    let _ = EXIT_OK.try_with(|exit| exit.set(ok));
+}
+
+pub(crate) async fn track_exit<F: std::future::Future>(name: &str, call: F, ok: &mut bool) -> F::Output {
+    if !matches!(name, "shell" | "vm_exec") {
+        return call.await;
+    }
+    EXIT_OK.scope(std::cell::Cell::new(true), async {
+        let result = call.await;
+        *ok = EXIT_OK.with(std::cell::Cell::get);
+        result
+    }).await
+}
+
 fn summary(args: &Value) -> String {
     args.get("command").and_then(|c| c.as_str()).unwrap_or("").to_string()
 }
 
-fn risk(args: &Value, _ctx: &ToolCtx) -> Effect {
-    classify_shell(&summary(args))
+/// The packages this command would install from a public registry.
+fn installs(command: &str, ctx: &ToolCtx) -> Vec<slopguard::InstallTarget> {
+    slopguard::install_targets(command, &slopguard::Local { workspace: &ctx.workspace, home: &crate::toolchain::user_home() })
+}
+
+/// Whether this call asks to run without the sandbox, and the owner lets Heron ask that.
+pub(crate) fn asks_outside(args: &Value, ctx: &ToolCtx) -> bool {
+    super::opt_bool(args, "outside_sandbox") && ctx.cfg.agent.ask_outside_sandbox
+}
+
+fn risk(args: &Value, ctx: &ToolCtx) -> Effect {
+    let command = summary(args);
+    // Nothing holds such a command back, so it asks every time, in every mode.
+    if asks_outside(args, ctx) && classify_shell(&command) != Effect::Forbidden {
+        return Effect::SensitiveWrite;
+    }
+    let effect = match classify_shell(&command) {
+        Effect::LocalRead => read_effect(&command, ctx),
+        other => other,
+    };
+    // An install fetches and runs code by a name the model chose, so it asks every time: no standing
+    // rule covers it.
+    // Nor does one cover a folder of the owner's that this command is to read: what is approved is this
+    // command with this folder.
+    if installs(&command, ctx).is_empty() && new_folders(args, ctx).is_empty() {
+        effect
+    } else {
+        crate::permissions::stricter(effect, Effect::Privileged)
+    }
+}
+
+/// The folders of the owner's a command says it must read (`read_folders`), as they really are. An
+/// error names one that no approval opens.
+pub(crate) fn asked_folders(args: &Value, ctx: &ToolCtx) -> Result<Vec<std::path::PathBuf>> {
+    let mut out = vec![];
+    for raw in args.get("read_folders").and_then(|v| v.as_array()).into_iter().flatten() {
+        let raw = raw.as_str().unwrap_or_default().trim();
+        let folder = crate::permissions::resolve_path(&ctx.workspace, raw);
+        if raw.is_empty() || !folder.is_dir() {
+            anyhow::bail!("read_folders: there is no folder \"{raw}\"");
+        }
+        match crate::permissions::classify_path(&folder, &ctx.workspace, &ctx.cfg, false) {
+            Effect::LocalRead => continue,
+            Effect::OutsideRead if !crate::permissions::too_broad(&folder) => {}
+            Effect::OutsideRead => anyhow::bail!("read_folders: \"{raw}\" is too much at once. Name the folder inside it that you need."),
+            _ => anyhow::bail!("read_folders: Heron's commands never read \"{raw}\", and no approval opens it"),
+        }
+        if !out.contains(&folder) {
+            out.push(folder);
+        }
+    }
+    Ok(out)
+}
+
+/// Those of them that nothing the owner granted opens yet.
+fn new_folders(args: &Value, ctx: &ToolCtx) -> Vec<std::path::PathBuf> {
+    let granted = ctx.read_grants();
+    let open = |f: &std::path::Path| granted.iter().any(|g| matches!(g, crate::sandbox::ReadGrant::Folder(p) if f.starts_with(p)));
+    asked_folders(args, ctx).unwrap_or_default().into_iter().filter(|f| !open(f)).collect()
+}
+
+/// A command that only reads, by what it reads. The Mac's sandbox closes secrets and the owner's
+/// other folders to every command. Elsewhere nothing does, so it is asked about as `read_file` is.
+fn read_effect(command: &str, ctx: &ToolCtx) -> Effect {
+    let effect = crate::shell_read::reach(command, ctx);
+    if effect != Effect::ProcessExec && crate::sandbox::active(&ctx.cfg) == crate::sandbox::Kind::Seatbelt {
+        return Effect::LocalRead;
+    }
+    effect
+}
+
+/// What the approval shows: the command, that a server keeps running, and the packages an install names.
+fn detail(args: &Value, ctx: &ToolCtx) -> String {
+    let command = summary(args);
+    let packages: Vec<String> = installs(&command, ctx).iter().map(|t| format!("{} ({})", t.name, t.registry.label())).collect();
+    let mut text = command;
+    if super::opt_bool(args, "keep_running") {
+        text.push_str("\n\nThis keeps running after the reply, until it is stopped or has not been used for 30 minutes.");
+    }
+    if asks_outside(args, ctx) {
+        text.push_str("\n\nThis runs outside Heron's sandbox. It can read and change everything your account on this computer can, and reach any address.");
+    } else {
+        for folder in new_folders(args, ctx) {
+            text.push_str(&format!("\n\nMay read everything in {}, this once. Heron's commands can't read there otherwise.", folder.display()));
+        }
+    }
+    if let Some(files) = super::card::files_named(&summary(args), ctx) {
+        text.push_str(&format!("\n\n{files}"));
+    }
+    if !packages.is_empty() {
+        text.push_str(&format!("\n\nInstalls {}. Heron looks each one up first, and does not run the command if one does not exist.", packages.join(", ")));
+    }
+    text
+}
+
+/// Look up every package `command` would install. Refuses the command when one does not exist or
+/// cannot be checked; returns a note about the risky ones.
+async fn check_installs(command: &str, ctx: &ToolCtx) -> Result<Option<String>> {
+    let targets = installs(command, ctx);
+    let results = slopguard::check_all(&targets).await;
+    if !targets.is_empty() {
+        let (surface, agent) = crate::egress::context(&ctx.store, &ctx.session_id);
+        let mut hosts: Vec<&str> = targets.iter().map(|t| t.registry.host()).collect();
+        hosts.sort_unstable();
+        hosts.dedup();
+        for host in hosts {
+            crate::egress::record(&ctx.store, crate::egress::Note { host, surface: &surface, agent: &agent, session_id: &ctx.session_id, bytes: 0, allowed: true, approval_id: &crate::egress::current_approval_id() });
+        }
+    }
+    let results = results?;
+    for r in &results {
+        ctx.store.audit(&ctx.session_id, "slopguard", &format!("{} {}", r.registry.label(), r.name), r.verdict.label(), &r.explain());
+    }
+    let explain = |verdict| results.iter().filter(|r| r.verdict == verdict).map(|r| r.explain()).collect::<Vec<_>>().join("\n");
+    let missing = explain(slopguard::Verdict::Hallucinated);
+    if !missing.is_empty() {
+        anyhow::bail!("The command was not run, because it installs a package that does not exist. Anyone could register that name with harmful code. Check the name, and do not guess another one.\n{missing}");
+    }
+    let risky = explain(slopguard::Verdict::Suspicious);
+    Ok((!risky.is_empty()).then(|| format!("[package check] Tell the user about this package:\n{risky}")))
 }
 
 /// What the sandbox lets a command read besides the working folder: the standing `read:` rules
@@ -28,108 +166,104 @@ fn spawn_with_capability(permit: &crate::capability_gate::Permit, cmd: &mut toki
     cmd.spawn()
 }
 
+/// Run before a server's command. Its input is a pipe that only Heron holds, so it closes when Heron
+/// is gone, a crash included, and the whole process group ends then.
+const END_WITH_HERON: &str = "exec 3<&0 </dev/null; ( read -r _ <&3; kill -KILL 0 ) & exec 3<&-";
+
+/// A command that has been started, with what must stay alive while it runs.
+pub(super) struct Started {
+    pub(super) child: tokio::process::Child,
+    /// The command's network filter. It stops with this value.
+    pub(super) proxy: Option<crate::egress::EgressProxy>,
+    /// It runs outside the sandbox, by unrestricted mode or the owner's yes: it can read keys, and what
+    /// it prints may hold them or anyone's words.
+    pub(super) outside: bool,
+    in_sandbox: bool,
+    sandboxed: bool,
+    scan_cut: bool,
+    toolchain: crate::toolchain::ToolchainState,
+    user_home: std::path::PathBuf,
+}
+
+/// Programs that print what another computer sent.
+const NETWORK_CLIENTS: &[&str] = &[
+    "curl", "wget", "gh", "glab", "ssh", "scp", "sftp", "rsync", "ftp", "nc", "ncat", "netcat", "telnet", "xh", "aria2c", "lynx", "w3m", "npx", "bunx", "uvx",
+    "iwr", "irm", "invoke-webrequest", "invoke-restmethod",
+];
+/// Programs that do so with some of their subcommands.
+const NETWORK_SUBCOMMANDS: &[(&[&str], &[&str])] = &[
+    (&["git"], &["fetch", "pull", "clone", "ls-remote", "submodule", "push"]),
+    (&["npm", "pnpm", "yarn", "bun"], &["install", "i", "ci", "add", "update", "up", "upgrade", "view", "info", "show", "search", "audit", "outdated", "exec", "dlx", "x", "create", "init"]),
+    (&["pip", "pip3", "uv", "pipx", "poetry"], &["install", "download", "index", "search", "add", "sync", "run", "tool"]),
+];
+
+/// Whether `command` names a program that fetches. For a computer without the network filter, which
+/// sees what really happens.
+fn names_network_client(command: &str) -> bool {
+    let words: Vec<String> = command
+        .split(|c: char| c.is_whitespace() || "|;&()<>`{}$".contains(c))
+        .map(|w| w.trim_matches(['"', '\'']).rsplit(['/', '\\']).next().unwrap_or("").to_lowercase())
+        .map(|w| w.strip_suffix(".exe").map(str::to_string).unwrap_or(w))
+        .collect();
+    words.iter().enumerate().any(|(i, word)| {
+        NETWORK_CLIENTS.contains(&word.as_str())
+            || NETWORK_SUBCOMMANDS.iter().any(|(programs, subs)| programs.contains(&word.as_str()) && words[i + 1..].iter().any(|w| subs.contains(&w.as_str())))
+    }) || command.contains("http://") || command.contains("https://")
+}
+
+/// Whether what a command printed may be another computer's words: it reached a host through the
+/// network filter, or, where there is no filter, it names a program that fetches.
+pub(super) fn may_print_outside_text(command: &str, filter: Option<&crate::egress::ProxyLog>) -> bool {
+    filter.map_or_else(|| names_network_client(command), crate::egress::ProxyLog::reached_any)
+}
+
+type Fetched = std::sync::Mutex<std::collections::HashSet<(String, String)>>;
+
+/// Calls that have run and whose output may be outside text, by conversation and arguments, until the
+/// agent takes the note.
+fn fetched() -> std::sync::MutexGuard<'static, std::collections::HashSet<(String, String)>> {
+    static FETCHED: std::sync::OnceLock<Fetched> = std::sync::OnceLock::new();
+    FETCHED.get_or_init(Default::default).lock().unwrap_or_else(|e| e.into_inner())
+}
+
+pub(super) fn note_outside_output(ctx: &ToolCtx, args: &Value) {
+    fetched().insert((ctx.session_id.clone(), crate::journal::args_hash(args)));
+}
+
+/// Whether the call that just ran printed what may be outside text. Asked once per call.
+pub(crate) fn take_outside_output(session_id: &str, args: &Value) -> bool {
+    fetched().remove(&(session_id.to_string(), crate::journal::args_hash(args)))
+}
+
 async fn run(args: &Value, ctx: &ToolCtx) -> Result<String> {
     let command = arg_str(args, "command")?;
+    // Outside the sandbox nothing of Heron's is closed, so there is no folder to open.
+    let folders = if crate::capability_gate::outside_sandbox() { vec![] } else { asked_folders(args, ctx)? };
+    if !folders.is_empty() && ctx.cfg.agent.shell_target() != "host" {
+        anyhow::bail!("read_folders works only for commands on this computer, not in the virtual machine");
+    }
+    let package_note = check_installs(command, ctx).await?;
+    if super::opt_bool(args, "keep_running") {
+        let mut text = super::dev_server::start(command, args, ctx, &folders).await?;
+        push_note(&mut text, package_note);
+        return Ok(text);
+    }
     let timeout = opt_i64(args, "timeout_secs").unwrap_or(ctx.cfg.agent.tool_timeout_secs as i64).clamp(1, 1800) as u64;
     match ctx.cfg.agent.shell_target() {
         "vm" => {
             let permit = crate::capability_gate::take(crate::capability_gate::ActionKind::VmExec, command, ctx)?;
-            return crate::vm::exec_in_vm(&permit, command, timeout, ctx).await;
+            let mut text = crate::vm::exec_in_vm(&permit, command, timeout, ctx).await?;
+            push_note(&mut text, package_note);
+            return Ok(text);
         }
         "host" => {}
         _ => anyhow::bail!("shell_backend must be \"host\" or \"vm\", so Heron will not run this on the host"),
     }
-    // Windows: PowerShell, falling back to cmd.exe on systems without it. Elsewhere: bash, falling back to sh.
-    #[cfg(windows)]
-    let candidates: [(&str, &[&str]); 2] = [("powershell.exe", &["-NoProfile", "-NonInteractive", "-Command"]), ("cmd.exe", &["/C"])];
-    #[cfg(not(windows))]
-    let candidates: [(&str, &[&str]); 2] = [("/bin/bash", &["-c"]), ("sh", &["-c"])];
-    let chosen = std::env::var("HERON_SHELL").ok().filter(|s| !s.is_empty()).unwrap_or_else(|| ctx.cfg.agent.shell.clone());
-    // Decide by the program's own name, so a full path (C:\Windows\System32\cmd.exe, /usr/bin/pwsh) works too.
-    let chosen_name = chosen.rsplit(['/', '\\']).next().unwrap_or("").to_lowercase();
-    let chosen_flags: &[&str] = match chosen_name.trim_end_matches(".exe") {
-        "cmd" => &["/C"],
-        "powershell" | "pwsh" => &["-NoProfile", "-NonInteractive", "-Command"],
-        _ => &["-c"],
-    };
-    let candidates: Vec<(&str, &[&str])> = if chosen.is_empty() { candidates.to_vec() } else { vec![(chosen.as_str(), chosen_flags)] };
-    let grants = sandbox_grants(ctx);
-    let script_only = ctx.store.kv_get(&format!("script_only:{}", ctx.session_id)).as_deref() == Some("1");
-    let forced = if script_only {
-        let mut cfg = (*ctx.cfg).clone();
-        cfg.agent.sandbox = "auto".into();
-        if crate::sandbox::active(&cfg) == crate::sandbox::Kind::None {
-            anyhow::bail!("this script-only job only runs inside the operating-system sandbox, which is not available here");
+    let Started { mut child, proxy, outside, in_sandbox, sandboxed, scan_cut, toolchain, user_home } = start(command, ctx, None, &folders).await?;
+    let note_outside = || {
+        if outside || may_print_outside_text(command, proxy.as_ref().map(|p| p.log()).as_ref()) {
+            note_outside_output(ctx, args);
         }
-        Some(cfg)
-    } else {
-        None
-    };
-    let sandbox_cfg = forced.as_ref().unwrap_or(ctx.cfg.as_ref());
-    let sandboxed = crate::sandbox::active(sandbox_cfg) != crate::sandbox::Kind::None;
-    let seatbelt = crate::sandbox::active(sandbox_cfg) == crate::sandbox::Kind::Seatbelt;
-    let user_home = crate::toolchain::user_home();
-    let toolchain = if sandboxed { toolchain_state(ctx, &user_home).await } else { Default::default() };
-    if crate::toolchain::names_rust_tool(command) {
-        if let Some(refusal) = crate::toolchain::refusal(&toolchain) {
-            anyhow::bail!("{refusal}");
-        }
-    }
-    let proxy = if seatbelt && ctx.cfg.agent.egress != "open" {
-        Some(start_proxy(ctx.cfg.agent.egress_allow.clone()).await.map_err(|_| anyhow::anyhow!(PROXY_FAILED))?)
-    } else {
-        None
-    };
-    let protect = if seatbelt { scan_workspace(&ctx.workspace).await } else { Default::default() };
-    let scan_cut = protect.truncated;
-    let egress = proxy.as_ref().map(|p| crate::sandbox::EgressRules { deny_ports: denied_ports(&ctx.cfg, p.port) });
-    let sandbox = crate::sandbox::wrap(sandbox_cfg, &ctx.workspace, &crate::sandbox::Profile::Shell { grants, protect, egress, toolchain: toolchain.clone() });
-    // The classifier cannot see what a command reads at run time, so it cannot stand in for the
-    // sandbox: on macOS, no sandbox means no shell.
-    if sandbox.is_none() && crate::sandbox::required() {
-        anyhow::bail!("the sandbox is off, so Heron won't run shell commands");
-    }
-    let permit = crate::capability_gate::take(crate::capability_gate::ActionKind::Shell, command, ctx)?;
-    let mut spawned = None;
-    let mut last_err = None;
-    for (shell, flags) in candidates {
-        let mut cmd = match &sandbox {
-            Some((program, prefix)) => {
-                let mut c = tokio::process::Command::new(program);
-                c.args(prefix).arg(shell);
-                c
-            }
-            None => tokio::process::Command::new(shell),
-        };
-        cmd.args(flags).arg(command).current_dir(&ctx.workspace).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).kill_on_drop(true);
-        // Start from nothing and hand over only what is on the list: a command should not be able to
-        // read (or send away) every token and key that happens to be in the user's environment.
-        cmd.env_clear();
-        for (name, value) in std::env::vars_os() {
-            if env_allowed(&name.to_string_lossy(), &value.to_string_lossy(), &ctx.cfg.agent.shell_env, &ctx.cfg.llm.api_key_env) {
-                cmd.env(name, value);
-            }
-        }
-        if crate::sandbox::active(&ctx.cfg) == crate::sandbox::Kind::Seatbelt {
-            let tmp = crate::sandbox::shell_tmpdir();
-            cmd.env("TMPDIR", &tmp).env("TMP", &tmp).env("TEMP", &tmp);
-        }
-        if let Some(proxy) = &proxy {
-            cmd.envs(crate::egress::proxy_env(proxy.port));
-        }
-        #[cfg(unix)]
-        cmd.process_group(0); // so a timeout kills the whole process tree, not just the shell
-        match spawn_with_capability(&permit, &mut cmd) {
-            Ok(child) => {
-                spawned = Some(child);
-                break;
-            }
-            Err(e) => last_err = Some(e),
-        }
-    }
-    let mut child = match spawned {
-        Some(c) => c,
-        None => return Err(last_err.map(anyhow::Error::from).unwrap_or_else(|| anyhow::anyhow!("no shell available"))).context("could not start a shell"),
     };
     let pid = child.id();
     #[cfg(unix)]
@@ -174,6 +308,9 @@ async fn run(args: &Value, ctx: &ToolCtx) -> Result<String> {
                 crate::egress::record_proxy(&ctx.store, &ctx.session_id, &proxy.decisions());
             }
             push_note(&mut text, sandbox_note(proxy.as_ref(), scan_cut));
+            push_note(&mut text, package_note);
+            note_outside();
+            note_exit(false);
             return Ok(text);
         }
     };
@@ -191,15 +328,21 @@ async fn run(args: &Value, ctx: &ToolCtx) -> Result<String> {
         text.push_str("[stderr]\n");
         text.push_str(stderr.trim_end());
     }
+    note_exit(status.success());
     let code = status.code().unwrap_or(-1);
     if code != 0 {
         text.push_str(&format!("\n[exit code {code}]"));
-        if sandbox.is_some() && crate::sandbox::looks_denied(&text) {
-            text.push('\n');
-            text.push_str(crate::sandbox::DENIED_HINT);
-        }
     } else if text.is_empty() {
         text.push_str("(no output, exit code 0)");
+    }
+    // A pipeline ends with its last command's code, so a refusal inside it can end with 0
+    // (`find ~/Downloads | wc -l` prints 0).
+    if in_sandbox && crate::sandbox::looks_denied(if code == 0 { &stderr } else { &text }) {
+        let hint = crate::sandbox::blocked_hint(&blocked_folders(command, &text, &folders, ctx));
+        push_note(&mut text, Some(hint));
+        if ctx.cfg.agent.ask_outside_sandbox {
+            push_note(&mut text, Some("[If the task needs it, call shell again with outside_sandbox: true. The user is asked.]".into()));
+        }
     }
     if sandboxed {
         push_note(&mut text, toolchain_note(ctx, &user_home, &toolchain, command).await);
@@ -208,7 +351,149 @@ async fn run(args: &Value, ctx: &ToolCtx) -> Result<String> {
         crate::egress::record_proxy(&ctx.store, &ctx.session_id, &proxy.decisions());
     }
     push_note(&mut text, sandbox_note(proxy.as_ref(), scan_cut));
+    push_note(&mut text, (in_sandbox && super::opt_bool(args, "outside_sandbox")).then(|| NOT_OUTSIDE.to_string()));
+    push_note(&mut text, package_note);
+    note_outside();
     Ok(text)
+}
+
+/// Shown when a call asked to leave the sandbox and the owner has not let Heron ask for that.
+const NOT_OUTSIDE: &str = "[This ran inside the sandbox. Asking to run a command outside it is switched off; the user can switch it on in Settings › Permissions.]";
+
+/// The owner's folders named in a command or in what it printed that Heron's own rule kept closed.
+fn blocked_folders(command: &str, printed: &str, open: &[std::path::PathBuf], ctx: &ToolCtx) -> Vec<std::path::PathBuf> {
+    let granted = ctx.read_grants();
+    let mut out: Vec<std::path::PathBuf> = vec![];
+    let command = command.replace("$HOME/", "~/").replace("${HOME}/", "~/");
+    for word in format!("{command}\n{printed}").split(|c: char| c.is_whitespace() || "\"'`;|&()<>:,".contains(c)).filter(|w| w.starts_with("~/") || w.starts_with('/')) {
+        let path = crate::permissions::resolve_path(&ctx.workspace, word);
+        let Some(folder) = path.ancestors().find(|p| p.is_dir()) else { continue };
+        let opened = open.iter().any(|o| folder.starts_with(o)) || granted.iter().any(|g| folder.starts_with(g.path()));
+        let theirs = !crate::permissions::too_broad(folder) && crate::permissions::classify_path(folder, &ctx.workspace, &ctx.cfg, false) == Effect::OutsideRead;
+        if theirs && !opened && !out.iter().any(|o| folder.starts_with(o)) {
+            out.push(folder.to_path_buf());
+        }
+    }
+    out.truncate(3);
+    out
+}
+
+/// Start `command` in the working folder, inside the sandbox and with the environment every command
+/// gets. `port` is for a server that keeps running: it is told its port, and it ends with Heron.
+/// `folders` are those of this call's `read_folders`, which its approval or a grant opened.
+pub(super) async fn start(command: &str, ctx: &ToolCtx, port: Option<u16>, folders: &[std::path::PathBuf]) -> Result<Started> {
+    // Windows: PowerShell, falling back to cmd.exe on systems without it. Elsewhere: bash, falling back to sh.
+    #[cfg(windows)]
+    let candidates: [(&str, &[&str]); 2] = [("powershell.exe", &["-NoProfile", "-NonInteractive", "-Command"]), ("cmd.exe", &["/C"])];
+    #[cfg(not(windows))]
+    let candidates: [(&str, &[&str]); 2] = [("/bin/bash", &["-c"]), ("sh", &["-c"])];
+    let chosen = std::env::var("HERON_SHELL").ok().filter(|s| !s.is_empty()).unwrap_or_else(|| ctx.cfg.agent.shell.clone());
+    // Decide by the program's own name, so a full path (C:\Windows\System32\cmd.exe, /usr/bin/pwsh) works too.
+    let chosen_name = chosen.rsplit(['/', '\\']).next().unwrap_or("").to_lowercase();
+    let chosen_flags: &[&str] = match chosen_name.trim_end_matches(".exe") {
+        "cmd" => &["/C"],
+        "powershell" | "pwsh" => &["-NoProfile", "-NonInteractive", "-Command"],
+        _ => &["-c"],
+    };
+    let candidates: Vec<(&str, &[&str])> = if chosen.is_empty() { candidates.to_vec() } else { vec![(chosen.as_str(), chosen_flags)] };
+    let mut grants = sandbox_grants(ctx);
+    grants.extend(folders.iter().cloned().map(crate::sandbox::ReadGrant::Folder));
+    let script_only = ctx.store.kv_get(&format!("script_only:{}", ctx.session_id)).as_deref() == Some("1");
+    let forced = if script_only {
+        let mut cfg = (*ctx.cfg).clone();
+        cfg.agent.sandbox = "auto".into();
+        if crate::sandbox::active(&cfg) == crate::sandbox::Kind::None {
+            anyhow::bail!("this script-only job only runs inside the operating-system sandbox, which is not available here");
+        }
+        Some(cfg)
+    } else {
+        None
+    };
+    let sandbox_cfg = forced.as_ref().unwrap_or(ctx.cfg.as_ref());
+    let outside = !script_only && crate::capability_gate::outside_sandbox();
+    let kind = if outside { crate::sandbox::Kind::None } else { crate::sandbox::active(sandbox_cfg) };
+    let sandboxed = kind != crate::sandbox::Kind::None;
+    let seatbelt = kind == crate::sandbox::Kind::Seatbelt;
+    let user_home = crate::toolchain::user_home();
+    let toolchain = if sandboxed { toolchain_state(ctx, &user_home).await } else { Default::default() };
+    if crate::toolchain::names_rust_tool(command) {
+        if let Some(refusal) = crate::toolchain::refusal(&toolchain) {
+            anyhow::bail!("{refusal}");
+        }
+    }
+    let proxy = if seatbelt && ctx.cfg.agent.egress != "open" {
+        Some(start_proxy(ctx.cfg.agent.egress_allow.clone()).await.map_err(|_| anyhow::anyhow!(PROXY_FAILED))?)
+    } else {
+        None
+    };
+    let protect = if sandboxed { scan_folders(ctx).await } else { Default::default() };
+    let scan_cut = protect.truncated;
+    let egress = proxy.as_ref().map(|p| crate::sandbox::EgressRules { deny_ports: denied_ports(&ctx.cfg, p.port) });
+    let sandbox = if outside { None } else { crate::sandbox::wrap(sandbox_cfg, &ctx.workspace, &crate::sandbox::Profile::Shell { grants, protect, egress, toolchain: toolchain.clone() }) };
+    // The classifier cannot see what a command reads at run time, so it cannot stand in for the
+    // sandbox: on macOS, no sandbox means no shell.
+    if sandbox.is_none() && !outside && crate::sandbox::required() {
+        anyhow::bail!("the sandbox is off, so Heron won't run shell commands");
+    }
+    let permit = crate::capability_gate::take(crate::capability_gate::ActionKind::Shell, command, ctx)?;
+    let mut spawned = None;
+    let mut last_err = None;
+    for (shell, flags) in candidates {
+        let mut cmd = match &sandbox {
+            Some((program, prefix)) => {
+                let mut c = tokio::process::Command::new(program);
+                c.args(prefix).arg(shell);
+                c
+            }
+            None => tokio::process::Command::new(shell),
+        };
+        let name = shell.rsplit(['/', '\\']).next().unwrap_or("");
+        let (line, stdin) = match port {
+            Some(_) if matches!(name, "bash" | "sh" | "zsh" | "dash") => (std::borrow::Cow::Owned(format!("{END_WITH_HERON}\n{command}")), Stdio::piped()),
+            _ => (std::borrow::Cow::Borrowed(command), Stdio::null()),
+        };
+        cmd.args(flags).arg(line.as_ref()).current_dir(&ctx.workspace).stdin(stdin).stdout(Stdio::piped()).stderr(Stdio::piped()).kill_on_drop(true);
+        // Start from nothing and hand over only what is on the list: a command should not be able to
+        // read (or send away) every token and key that happens to be in the user's environment.
+        cmd.env_clear();
+        for (name, value) in std::env::vars_os() {
+            let (n, v) = (name.to_string_lossy(), value.to_string_lossy());
+            // Outside the sandbox a command gets the owner's own environment, without Heron's keys.
+            if if outside { !herons_own(&n, &ctx.cfg.llm.api_key_env) } else { env_allowed(&n, &v, &ctx.cfg.agent.shell_env, &ctx.cfg.llm.api_key_env) } {
+                cmd.env(name, value);
+            }
+        }
+        if !outside && crate::sandbox::active(&ctx.cfg) == crate::sandbox::Kind::Seatbelt {
+            let tmp = crate::sandbox::shell_tmpdir();
+            cmd.env("TMPDIR", &tmp).env("TMP", &tmp).env("TEMP", &tmp);
+        }
+        if let Some(proxy) = &proxy {
+            cmd.envs(crate::egress::proxy_env(proxy.port));
+        }
+        if classify_shell(command) == Effect::LocalRead {
+            cmd.envs(crate::shell_read::GIT_SETTINGS);
+        }
+        if let Some(port) = port {
+            cmd.env("PORT", port.to_string()).env("BROWSER", "none");
+        }
+        #[cfg(unix)]
+        crate::util::own_session(cmd.as_std_mut()); // so a timeout kills the whole process tree, not just the shell
+        match spawn_with_capability(&permit, &mut cmd) {
+            Ok(child) => {
+                spawned = Some(child);
+                break;
+            }
+            Err(e) => last_err = Some(e),
+        }
+    }
+    let child = match spawned {
+        Some(c) => c,
+        None => return Err(last_err.map(anyhow::Error::from).unwrap_or_else(|| anyhow::anyhow!("no shell available"))).context("could not start a shell"),
+    };
+    if outside {
+        crate::egress::gate::note_secret(ctx);
+    }
+    Ok(Started { child, proxy, outside, in_sandbox: sandbox.is_some(), sandboxed, scan_cut, toolchain, user_home })
 }
 
 /// Shown when the egress proxy can't start: the command is refused rather than run unfiltered.
@@ -231,11 +516,22 @@ async fn start_proxy(allow: Vec<String>) -> std::io::Result<crate::egress::Egres
     crate::egress::start(allow).await
 }
 
-/// The repositories and protected names of the working folder, scanned fresh for each command so a
+/// The repositories and protected names of the working folder and the work folders, scanned fresh for each command so a
 /// repository one command makes is protected in the next. A scan that fails counts as cut off.
-async fn scan_workspace(workspace: &std::path::Path) -> crate::protect::Scan {
-    let ws = workspace.to_path_buf();
-    tokio::task::spawn_blocking(move || crate::protect::scan(&ws)).await.unwrap_or_else(|_| crate::protect::Scan { truncated: true, ..Default::default() })
+async fn scan_folders(ctx: &ToolCtx) -> crate::protect::Scan {
+    let (ws, cfg) = (ctx.workspace.clone(), ctx.cfg.clone());
+    let scanned = tokio::task::spawn_blocking(move || {
+        let mut all = crate::protect::scan(&ws);
+        for folder in cfg.work_folders(&ws) {
+            let more = crate::protect::scan(&folder);
+            all.named.extend(more.named);
+            all.repos.extend(more.repos);
+            all.secrets.extend(more.secrets);
+            all.truncated |= more.truncated;
+        }
+        all
+    });
+    scanned.await.unwrap_or_else(|_| crate::protect::Scan { truncated: true, ..Default::default() })
 }
 
 /// The loopback ports a command may not reach: Heron's API ports, this process's own servers and the
@@ -270,7 +566,7 @@ impl GroupGuard {
 impl Drop for GroupGuard {
     fn drop(&mut self) {
         if let Some(pgid) = self.0.filter(|p| *p > 1) {
-            // SAFETY: SIGKILL to the command's own process group, which `process_group(0)` made.
+            // SAFETY: SIGKILL to the command's own process group, which `own_session` made.
             unsafe {
                 libc::kill(-pgid, libc::SIGKILL);
             }
@@ -314,12 +610,17 @@ const ENV_ALLOWED: &[&str] = &[
 /// Proxy settings are passed on only when they carry no password.
 const ENV_PROXY: &[&str] = &["HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY"];
 
+/// Heron's own variables, and the one the settings name as holding the model's key.
+fn herons_own(name: &str, model_key: &str) -> bool {
+    name.to_uppercase().starts_with("HERON_") || (!model_key.is_empty() && name.eq_ignore_ascii_case(model_key))
+}
+
 /// May a command see this variable? Names are compared without regard to case (Windows does not
 /// distinguish it). The model's own key is never passed, whatever the user's list says: neither
 /// Heron's own variables nor the variable the settings name as holding the key (`model_key`).
 pub(crate) fn env_allowed(name: &str, value: &str, extra: &[String], model_key: &str) -> bool {
     let upper = name.to_uppercase();
-    if upper.starts_with("HERON_") || (!model_key.is_empty() && name.eq_ignore_ascii_case(model_key)) {
+    if herons_own(name, model_key) {
         return false;
     }
     if ENV_ALLOWED.contains(&upper.as_str()) || upper.starts_with("LC_") {
@@ -334,7 +635,7 @@ pub(crate) fn env_allowed(name: &str, value: &str, extra: &[String], model_key: 
 /// Read a pipe to its end, keeping at most `keep` bytes. Reading continues past that point (the bytes
 /// are dropped) so the command is never left blocked on a full pipe. Returns what was kept and whether
 /// anything was dropped.
-async fn read_capped<R: tokio::io::AsyncRead + Unpin>(pipe: Option<R>, keep: usize) -> (Vec<u8>, bool) {
+pub(crate) async fn read_capped<R: tokio::io::AsyncRead + Unpin>(pipe: Option<R>, keep: usize) -> (Vec<u8>, bool) {
     use tokio::io::AsyncReadExt;
     let mut kept = Vec::new();
     let mut dropped = false;
@@ -356,11 +657,11 @@ async fn read_capped<R: tokio::io::AsyncRead + Unpin>(pipe: Option<R>, keep: usi
 pub fn tools() -> Vec<FnTool> {
     vec![FnTool {
         name: "shell",
-        description: if cfg!(windows) { "Run a PowerShell command in the workspace directory and return its output and exit code. Use for builds, tests, git, scripts, and system tasks. Commands are non-interactive (no stdin)." } else { "Run a bash command in the workspace directory and return its output and exit code. Use for builds, tests, git, scripts, and system tasks. Commands are non-interactive (no stdin)." },
-        parameters: schema(json!({"command": {"type": "string"}, "timeout_secs": {"type": "integer", "description": "Default 120, max 1800"}}), &["command"]),
+        description: if cfg!(windows) { "Run a PowerShell command in the workspace directory and return its output and exit code. Use for builds, tests, git, scripts, and system tasks. Commands are non-interactive (no stdin). A command reads only the workspace; name any other folder of the user's it needs in read_folders, and they are asked." } else { "Run a bash command in the workspace directory and return its output and exit code. Use for builds, tests, git, scripts, and system tasks. Commands are non-interactive (no stdin). A command reads only the workspace; name any other folder of the user's it needs in read_folders, and they are asked." },
+        parameters: schema(json!({"command": {"type": "string"}, "read_folders": {"type": "array", "items": {"type": "string"}, "description": "Folders outside the workspace this command reads, such as ~/Downloads. The user approves them with the command."}, "timeout_secs": {"type": "integer", "description": "Default 120, max 1800"}, "keep_running": {"type": "boolean", "description": "For a development server: start it, wait until it answers, and leave it running. Heron puts a free port in the PORT variable; pass it on if the program does not read it (npm run dev -- --port $PORT). Then look at it with page_check"}, "outside_sandbox": {"type": "boolean", "description": "Only after the sandbox stopped a command the task needs: run it outside. The user is asked each time, if their settings let you ask"}}), &["command"]),
         summary,
         risk,
-        detail: None,
+        detail: Some(detail),
         untrusted: false,
         target: None,
         run: |a, c| Box::pin(run(a, c)),
@@ -384,6 +685,89 @@ pub(crate) mod tests {
         crate::capability_gate::scope(token, super::run(args, ctx)).await
     }
 
+    /// A home folder of the test's own is the user's own only under the real home, so one is made there.
+    #[test]
+    fn a_command_asks_for_the_folder_it_names_and_the_card_shows_it() {
+        let Some(home) = dirs::home_dir() else { return };
+        let Ok(theirs) = tempfile::Builder::new().prefix("heron-read-folders-").tempdir_in(&home) else { return };
+        let folder = dunce::canonicalize(theirs.path()).unwrap();
+        let (_d, ctx) = fresh_ctx();
+        if crate::permissions::classify_path(&folder, &ctx.workspace, &ctx.cfg, false) != Effect::OutsideRead {
+            return;
+        }
+        let args = json!({"command": "ls | wc -l", "read_folders": [folder.display().to_string()]});
+        assert_eq!(risk(&args, &ctx), Effect::Privileged);
+        assert!(detail(&args, &ctx).contains(&format!("May read everything in {}, this once", folder.display())));
+        assert_eq!(risk(&json!({"command": "sudo rm -rf /", "read_folders": args["read_folders"]}), &ctx), Effect::Forbidden);
+        assert_eq!(blocked_folders(&format!("find {} -type f | wc -l", folder.display()), "0", &[], &ctx), vec![folder.clone()]);
+        assert!(blocked_folders(&format!("ls {}", folder.display()), "", std::slice::from_ref(&folder), &ctx).is_empty(), "what was open is not Heron's refusal");
+        // A folder the user granted for good asks nothing more.
+        ctx.store.kv_set("allow_rules", &json!([format!("read:{}/**", folder.display())]).to_string()).unwrap();
+        assert_ne!(risk(&args, &ctx), Effect::Privileged);
+    }
+
+    /// `find … | wc -l` ends with 0 when it was refused, so the refusal is told all the same.
+    #[tokio::test]
+    async fn a_refused_folder_is_explained_and_opens_with_read_folders() {
+        let (_d, ctx) = fresh_ctx();
+        if !seatbelt(&ctx.cfg) {
+            return;
+        }
+        let theirs = tempfile::Builder::new().prefix("heron-read-folders-").tempdir_in(dirs::home_dir().unwrap()).unwrap();
+        let folder = dunce::canonicalize(theirs.path()).unwrap();
+        for name in ["a", "b", "c"] {
+            std::fs::write(folder.join(name), "x").unwrap();
+        }
+        let command = format!("find {} -type f | wc -l", folder.display());
+        let shut = run(&json!({"command": command}), &ctx).await.unwrap();
+        assert!(shut.contains("not the operating system") && shut.contains(&format!("\"read_folders\": [\"{}\"]", folder.display())), "{shut}");
+        let open = run(&json!({"command": command, "read_folders": [folder.display().to_string()]}), &ctx).await.unwrap();
+        assert_eq!(open.trim(), "3");
+        let write = run(&json!({"command": format!("touch {}/d", folder.display()), "read_folders": [folder.display().to_string()]}), &ctx).await.unwrap();
+        assert!(!folder.join("d").exists(), "reading is all it opens: {write}");
+    }
+
+    /// The approved folder opens and nothing beside it: not its neighbour, not what a link in it leads
+    /// to, not a secret kept in it, and not Heron's own data.
+    #[tokio::test]
+    async fn read_folders_opens_the_approved_folder_and_nothing_else() {
+        let (_d, ctx) = fresh_ctx();
+        if !seatbelt(&ctx.cfg) {
+            return;
+        }
+        let theirs = tempfile::Builder::new().prefix("heron-read-folders-").tempdir_in(dirs::home_dir().unwrap()).unwrap();
+        let theirs = dunce::canonicalize(theirs.path()).unwrap();
+        let (yes, no) = (theirs.join("yes"), theirs.join("no"));
+        for dir in [&yes, &no, &yes.join(".ssh"), &ctx.cfg.home] {
+            std::fs::create_dir_all(dir).unwrap();
+        }
+        let own = ctx.cfg.home.join("config.toml");
+        for (file, text) in [(yes.join("a.txt"), "OPEN"), (no.join("b.txt"), "SHUT"), (yes.join(".ssh/id_ed25519"), "SHUT"), (yes.join("server.key"), "SHUT"), (own.clone(), "SHUT")] {
+            std::fs::write(file, text).unwrap();
+        }
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(no.join("b.txt"), yes.join("link.txt")).unwrap();
+        let args = |file: &std::path::Path| json!({"command": format!("cat '{}'", file.display()), "read_folders": [yes.display().to_string()]});
+        assert!(run(&args(&yes.join("a.txt")), &ctx).await.unwrap().contains("OPEN"));
+        for shut in [no.join("b.txt"), yes.join("link.txt"), yes.join(".ssh/id_ed25519"), yes.join("server.key"), own] {
+            let said = run(&args(&shut), &ctx).await.unwrap();
+            assert!(!said.contains("SHUT") && said.contains("Operation not permitted"), "{}: {said}", shut.display());
+        }
+        // The yes was for that command: the next one without it is refused again.
+        let next = run(&json!({"command": format!("cat '{}'", yes.join("a.txt").display())}), &ctx).await.unwrap();
+        assert!(!next.contains("OPEN"), "{next}");
+    }
+
+    #[test]
+    fn no_approval_opens_the_whole_home_or_herons_own_data() {
+        let (_d, ctx) = fresh_ctx();
+        std::fs::create_dir_all(&ctx.cfg.home).unwrap();
+        for raw in ["~", "/no/such/folder", "", &ctx.cfg.home.display().to_string()] {
+            assert!(asked_folders(&json!({"read_folders": [raw]}), &ctx).is_err(), "{raw}");
+        }
+        assert!(asked_folders(&json!({"read_folders": ["."]}), &ctx).unwrap().is_empty(), "the working folder needs no word");
+    }
+
     #[tokio::test]
     async fn commands_see_a_short_list_of_variables_not_the_whole_environment() {
         let ws = tempfile::tempdir().unwrap();
@@ -397,7 +781,7 @@ pub(crate) mod tests {
             std::env::set_var(k, v);
         }
         let store = Store::in_memory().unwrap();
-        let ctx = ToolCtx { workspace: dunce::canonicalize(ws.path()).unwrap(), memory: Memory::new(store.clone(), None), store, session_id: "t".into(), cfg: Arc::new(cfg.clone()), tainted: Default::default(), seen_urls: Default::default() };
+        let ctx = ToolCtx { workspace: dunce::canonicalize(ws.path()).unwrap(), memory: Memory::new(store.clone(), None), store, session_id: "t".into(), cfg: Arc::new(cfg.clone()), tainted: Default::default(), seen_urls: Default::default(), from_phone: false };
         let seen = run(&json!({"command": "env"}), &ctx).await.unwrap();
         for secret in ["sk-model-secret", "aws-secret", "ghp_secret", "needed-by-the-build"] {
             assert!(!seen.contains(secret), "a command could read {secret}");
@@ -426,12 +810,86 @@ pub(crate) mod tests {
         }
     }
 
+    /// Leaving the sandbox for one command: only when the owner lets Heron ask, asked in every mode,
+    /// and given by a yes to that very call. Otherwise the command runs inside, and says so.
+    #[tokio::test]
+    async fn one_command_leaves_the_sandbox_only_with_a_yes_to_that() {
+        use crate::permissions::{Call, Mode, Policy, Verdict};
+        let ws = tempfile::tempdir().unwrap();
+        let outside = tempfile::tempdir_in(dirs::home_dir().unwrap()).unwrap();
+        let file = outside.path().join("made.txt");
+        let args = json!({"command": format!("touch '{}'", file.display()), "outside_sandbox": true});
+        let mut cfg = Config::default();
+        let store = Store::in_memory().unwrap();
+        let ctx = |cfg: &Config| ToolCtx { workspace: dunce::canonicalize(ws.path()).unwrap(), memory: Memory::new(store.clone(), None), store: store.clone(), session_id: "t".into(), cfg: Arc::new(cfg.clone()), tainted: Default::default(), seen_urls: Default::default(), from_phone: false };
+
+        let off = ctx(&cfg);
+        assert_ne!(risk(&args, &off), Effect::SensitiveWrite);
+        if crate::sandbox::available() != crate::sandbox::Kind::None {
+            let out = run(&args, &off).await.unwrap();
+            assert!(!file.exists() && out.contains(NOT_OUTSIDE), "{out}");
+            assert!(store.kv_get("egress-gate:secret-read:t").is_none() && !take_outside_output("t", &args));
+        }
+
+        cfg.agent.ask_outside_sandbox = true;
+        let on = ctx(&cfg);
+        assert_eq!(risk(&args, &on), Effect::SensitiveWrite);
+        assert!(detail(&args, &on).contains("outside Heron's sandbox"));
+        for mode in [Mode::Ask, Mode::Auto, Mode::Yolo] {
+            let v = Policy::new(mode, &["shell:*".into()], &[]).decide(&Call { tool: "shell", summary: &summary(&args), effect: risk(&args, &on), read_target: None }, &on);
+            assert_eq!(v, Verdict::Ask, "{mode:?}");
+        }
+        assert_eq!(risk(&json!({"command": "rm -rf /", "outside_sandbox": true}), &on), Effect::Forbidden);
+        // The test's token stands for the owner's yes.
+        run(&args, &on).await.unwrap();
+        assert!(file.exists());
+        // It could have read a key, and what it printed may be anyone's words.
+        assert!(store.kv_get("egress-gate:secret-read:t").is_some());
+        assert!(take_outside_output("t", &args));
+        // The same yes without the words for it stays inside.
+        std::fs::remove_file(&file).unwrap();
+        if crate::sandbox::available() != crate::sandbox::Kind::None {
+            run(&json!({"command": args["command"]}), &on).await.unwrap();
+            assert!(!file.exists());
+        }
+    }
+
+    #[tokio::test]
+    async fn a_command_may_change_a_work_folder_but_not_its_git_hooks() {
+        if crate::sandbox::available() == crate::sandbox::Kind::None {
+            eprintln!("no sandbox on this machine; skipping");
+            return;
+        }
+        let (ws, home) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        let side = tempfile::tempdir_in(dirs::home_dir().unwrap()).unwrap();
+        std::fs::create_dir_all(side.path().join(".git/hooks")).unwrap();
+        std::fs::write(side.path().join(".git/HEAD"), "ref: refs/heads/main\n").unwrap();
+        std::fs::write(side.path().join(".git/config"), "").unwrap();
+        std::fs::create_dir_all(side.path().join(".git/objects")).unwrap();
+        std::fs::create_dir_all(side.path().join(".git/refs")).unwrap();
+        let mut cfg = Config { home: dunce::canonicalize(home.path()).unwrap(), ..Default::default() };
+        let store = Store::in_memory().unwrap();
+        let go = |cfg: Config| {
+            let (store, workspace, dir) = (store.clone(), dunce::canonicalize(ws.path()).unwrap(), side.path().display().to_string());
+            async move {
+                let ctx = ToolCtx { workspace, memory: Memory::new(store.clone(), None), store, session_id: "t".into(), cfg: Arc::new(cfg), tainted: Default::default(), seen_urls: Default::default(), from_phone: false };
+                run(&json!({"command": format!("echo a > '{dir}/a.txt'; echo b > '{dir}/.git/hooks/pre-commit'; true")}), &ctx).await.unwrap()
+            }
+        };
+        go(cfg.clone()).await;
+        assert!(!side.path().join("a.txt").exists(), "closed until the owner names it");
+        cfg.agent.work_folders = vec![side.path().to_string_lossy().into_owned()];
+        let out = go(cfg).await;
+        assert!(side.path().join("a.txt").exists(), "{out}");
+        assert!(!side.path().join(".git/hooks/pre-commit").exists(), "{out}");
+    }
+
     #[tokio::test]
     async fn endless_output_is_cut_off_instead_of_filling_memory() {
         let ws = tempfile::tempdir().unwrap();
         let cfg = Config::default();
         let store = Store::in_memory().unwrap();
-        let ctx = ToolCtx { workspace: dunce::canonicalize(ws.path()).unwrap(), memory: Memory::new(store.clone(), None), store, session_id: "t".into(), cfg: Arc::new(cfg), tainted: Default::default(), seen_urls: Default::default() };
+        let ctx = ToolCtx { workspace: dunce::canonicalize(ws.path()).unwrap(), memory: Memory::new(store.clone(), None), store, session_id: "t".into(), cfg: Arc::new(cfg), tainted: Default::default(), seen_urls: Default::default(), from_phone: false };
         // About 50 MB of output; only a bounded part is kept, and the command still finishes normally.
         let out = run(&json!({"command": "head -c 50000000 /dev/zero | tr '\\0' 'x'; echo; echo finished"}), &ctx).await.unwrap();
         assert!(out.len() < 5 * 1024 * 1024, "kept {} bytes", out.len());
@@ -458,7 +916,7 @@ pub(crate) mod tests {
         std::fs::create_dir_all(&outside).unwrap();
         let store = Store::in_memory().unwrap();
         let workspace = dunce::canonicalize(ws.path()).unwrap();
-        let ctx = ToolCtx { workspace: workspace.clone(), memory: Memory::new(store.clone(), None), store, session_id: "t".into(), cfg: Arc::new(cfg.clone()), tainted: Default::default(), seen_urls: Default::default() };
+        let ctx = ToolCtx { workspace: workspace.clone(), memory: Memory::new(store.clone(), None), store, session_id: "t".into(), cfg: Arc::new(cfg.clone()), tainted: Default::default(), seen_urls: Default::default(), from_phone: false };
         let sh = |command: String| {
             let ctx = ctx.clone();
             async move { run(&json!({"command": command}), &ctx).await.unwrap() }
@@ -472,7 +930,7 @@ pub(crate) mod tests {
         // Writing elsewhere fails and leaves nothing behind; the model is told why.
         let out = sh(format!("echo pwned > '{}/x.txt'", outside.display())).await;
         assert!(!outside.join("x.txt").exists(), "a sandboxed command wrote outside the working folder: {out}");
-        assert!(out.contains("exit code") && out.contains("Heron's sandbox"), "{out}");
+        assert!(out.contains("exit code") && out.contains("Heron's own protection") && out.contains("use write_file"), "{out}");
 
         // Heron's own data (and with it the saved keys) cannot be read, whatever the command line looks like.
         let out = sh(format!("cat '{}/secrets.json' || true; ls '{}' || true", cfg.home.display(), cfg.home.display())).await;
@@ -492,6 +950,68 @@ pub(crate) mod tests {
             assert!(outside.join("y.txt").exists());
         }
         std::fs::remove_dir_all(&outside).unwrap();
+    }
+
+    /// A stand-in registry that knows `real-lib` and `shady-lib`, and the paths it was asked for.
+    async fn registry() -> (String, Arc<std::sync::Mutex<Vec<String>>>) {
+        let asked = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let seen = asked.clone();
+        let answer = move |uri: axum::http::Uri| {
+            seen.lock().unwrap().push(uri.path().to_string());
+            let body = match uri.path().rsplit('/').next().unwrap() {
+                "real-lib" => Some(json!({"downloads": 5_000_000})),
+                "shady-lib" if uri.path().starts_with("/downloads") => Some(json!({"downloads": 3})),
+                "shady-lib" => Some(json!({"versions": {"0.0.1": {}}, "time": {"created": chrono::Utc::now().to_rfc3339()}})),
+                _ => None,
+            };
+            async move { body.map(axum::Json).ok_or(axum::http::StatusCode::NOT_FOUND) }
+        };
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        tokio::spawn(async move { axum::serve(listener, axum::Router::new().fallback(answer)).await });
+        (base, asked)
+    }
+
+    #[tokio::test]
+    async fn an_install_of_a_package_that_does_not_exist_never_runs() {
+        let dir = tempfile::tempdir().unwrap();
+        let ctx = test_ctx(&Config::default(), dir.path(), "s");
+        let (base, asked) = registry().await;
+        // `ran` would exist if any part of the command had run.
+        let command = "touch ran; npm install invented-lib > log 2>&1";
+        let args = json!({"command": command});
+        assert_eq!(risk(&args, &ctx), Effect::Privileged, "an install asks every time");
+        let shown = (tools()[0].detail.unwrap())(&json!({"command": args["command"], "keep_running": true}), &ctx);
+        assert!(shown.contains("Installs invented-lib (npm)") && shown.contains("This keeps running"), "{shown}");
+        let refused = slopguard::TEST_BASE.scope(base, run(&args, &ctx)).await.unwrap_err().to_string();
+        assert!(refused.contains("does not exist") && refused.contains("HALLUCINATED invented-lib on npm"), "{refused}");
+        assert!(!dir.path().join("ran").exists());
+        assert!(asked.lock().unwrap().iter().all(|p| p.ends_with("/invented-lib")), "{asked:?}");
+        let audit = ctx.store.audit_log(5).unwrap();
+        assert!(format!("{audit:?}").contains("HALLUCINATED"), "{audit:?}");
+    }
+
+    #[tokio::test]
+    async fn risky_packages_are_named_and_known_ones_pass_quietly() {
+        let dir = tempfile::tempdir().unwrap();
+        let ctx = test_ctx(&Config::default(), dir.path(), "s");
+        let (base, _) = registry().await;
+        let check = |command: &'static str| slopguard::TEST_BASE.scope(base.clone(), check_installs(command, &ctx));
+        assert_eq!(check("npm i real-lib express").await.unwrap(), None);
+        let note = check("npm i real-lib shady-lib").await.unwrap().unwrap();
+        assert!(note.contains("SUSPICIOUS shady-lib") && !note.contains("real-lib"), "{note}");
+        assert_eq!(check("ls").await.unwrap(), None);
+    }
+
+    #[tokio::test]
+    async fn an_unreachable_registry_stops_the_install() {
+        let dir = tempfile::tempdir().unwrap();
+        let ctx = test_ctx(&Config::default(), dir.path(), "s");
+        let closed = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap();
+        let base = format!("http://{closed}");
+        let refused = slopguard::TEST_BASE.scope(base.clone(), check_installs("pip install some-lib", &ctx)).await.unwrap_err().to_string();
+        assert!(refused.contains("some-lib could not be checked on PyPI"), "{refused}");
+        assert_eq!(slopguard::TEST_BASE.scope(base, check_installs("pip install requests", &ctx)).await.unwrap(), None, "a well-known package needs no registry");
     }
 
     #[tokio::test]
@@ -516,7 +1036,7 @@ pub(crate) mod tests {
 
     fn test_ctx(cfg: &Config, workspace: &std::path::Path, session: &str) -> ToolCtx {
         let store = Store::in_memory().unwrap();
-        ToolCtx { workspace: workspace.to_path_buf(), memory: Memory::new(store.clone(), None), store, session_id: session.into(), cfg: Arc::new(cfg.clone()), tainted: Default::default(), seen_urls: Default::default() }
+        ToolCtx { workspace: workspace.to_path_buf(), memory: Memory::new(store.clone(), None), store, session_id: session.into(), cfg: Arc::new(cfg.clone()), tainted: Default::default(), seen_urls: Default::default(), from_phone: false }
     }
 
     /// A temporary folder inside the home folder (the user roots are what the profile denies), removed
@@ -592,7 +1112,7 @@ pub(crate) mod tests {
         std::fs::create_dir_all(root.join("ws")).unwrap();
         let store = Store::in_memory().unwrap();
         let cfg = Config { home: root.join("heron-home"), ..Default::default() };
-        let ctx = ToolCtx { workspace: root.join("ws"), memory: Memory::new(store.clone(), None), store, session_id: "t".into(), cfg: Arc::new(cfg), tainted: Default::default(), seen_urls: Default::default() };
+        let ctx = ToolCtx { workspace: root.join("ws"), memory: Memory::new(store.clone(), None), store, session_id: "t".into(), cfg: Arc::new(cfg), tainted: Default::default(), seen_urls: Default::default(), from_phone: false };
         (dir, ctx)
     }
 
@@ -1440,14 +1960,16 @@ pub(crate) mod tests {
         let ws = tempfile::tempdir().unwrap();
         let ws = dunce::canonicalize(ws.path()).unwrap();
         let ctx = test_ctx(&cfg, &ws, "t");
-        let out = run(&json!({"command": "sleep 60 & echo $! > child.pid; wait", "timeout_secs": 1}), &ctx).await.unwrap();
+        // The child is known by what it writes: in a sandbox its number is the sandbox's own.
+        let out = run(&json!({"command": "(while :; do echo >> beats; sleep 0.05; done) & wait", "timeout_secs": 1}), &ctx).await.unwrap();
         assert!(out.starts_with("[timed out after 1s"), "{out}");
-        let pid: libc::pid_t = std::fs::read_to_string(ws.join("child.pid")).unwrap().trim().parse().unwrap();
-        let gone = (0..200).any(|_| {
-            std::thread::sleep(std::time::Duration::from_millis(10));
-            (unsafe { libc::kill(pid, 0) }) != 0
+        let beats = || std::fs::metadata(ws.join("beats")).unwrap().len();
+        let gone = (0..8).any(|_| {
+            let before = beats();
+            std::thread::sleep(std::time::Duration::from_millis(500));
+            beats() == before
         });
-        assert!(gone, "the shell's background child {pid} outlived the timeout");
+        assert!(gone, "the shell's background child outlived the timeout");
     }
 
     #[tokio::test]
@@ -1746,6 +2268,7 @@ mod vm_target {
             cfg: Arc::new(cfg),
             tainted: Arc::new(AtomicBool::new(tainted)),
             seen_urls: Default::default(),
+            from_phone: false,
         }
     }
 
@@ -1807,5 +2330,15 @@ mod vm_target {
         assert_eq!(ctx.store.kv_get("tainted:vm").as_deref(), Some("1"));
         assert_eq!(crate::vm::default_guest_network(), crate::vm::GuestNetwork::None);
         assert!(crate::vm::shell_output_is_untrusted("shell", "vm"));
+    }
+
+    #[test]
+    fn programs_that_fetch_are_known_by_name() {
+        for c in ["curl example.com", "/usr/bin/curl x", "cd a && git pull", "gh issue view 4", "git -C a fetch", "npm install x", "X=1 wget y", "python3 -c 'open(\"https://x\")'", "ssh mini ls"] {
+            assert!(names_network_client(c), "{c}");
+        }
+        for c in ["git status", "git log -3", "cargo build", "ls -la", "npm test", "cat curl.md"] {
+            assert!(!names_network_client(c), "{c}");
+        }
     }
 }

@@ -29,6 +29,23 @@ final class ConversationsWireTests: XCTestCase {
         XCTAssertNil(runs[2].finishedAt, "a run still going has no end")
     }
 
+    func test_scheduleDryRunDecodes() async throws {
+        let body = #"""
+        {"steps":[{"id":"save","depth":0,"kind":"tool","what":"Would wait","input":"{}","check":{"decision":"asks","summary":"a.md","effect":"write","reason":null},"only_if":null,"reached":true},
+                  {"id":"tell","depth":1,"kind":"notify","what":"Would tell you this.","input":"Hi","check":null,"only_if":"\"check\" is yes","reached":false}],
+         "ends_at":"save","ends":"Waits.","would_ask":1,"would_refuse":0,"uses_model":false}
+        """#
+        let client = makeClient { _ in .init(200, json: body) }
+        let r = try await client.dryRunSchedule(id: 3)
+        XCTAssertEqual(StubProtocol.seen.first?.method, "GET")
+        XCTAssertEqual(StubProtocol.seen.first?.path, "/api/schedules/3/dry-run")
+        XCTAssertEqual(r.steps.map(\.decision), [.asks, nil])
+        XCTAssertEqual(r.steps.map(\.reached), [true, false])
+        XCTAssertEqual(r.steps[1].onlyIf, "\"check\" is yes")
+        XCTAssertEqual(r.endsAt, "save")
+        XCTAssertEqual(r.wouldAsk, 1)
+    }
+
     func test_sessionsAskForScheduledRunsOnlyWhenToldTo() async throws {
         let client = makeClient { _ in .init(200, json: "[]") }
         _ = try await client.sessions()

@@ -35,7 +35,7 @@ final class NotificationSenderTests: XCTestCase {
             return grants
         }
 
-        func add(identifier: String, title: String, body: String) async throws {
+        func add(identifier: String, title: String, body: String, suggestion: Int?) async throws {
             if addFails { throw Failure() }
             lock.withLock { _added.append((identifier, title, body)) }
         }

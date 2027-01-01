@@ -1,4 +1,7 @@
 use super::*;
+mod calendar_changes;
+mod mail_resume;
+
 use crate::config::VaultOp;
 use crate::llm::ScriptedLlm;
 use crate::store::Store;
@@ -78,6 +81,8 @@ fn titles(app: &App, source: &str) -> Vec<String> {
 /// Script one account's token refresh and its mail and calendar reads.
 fn script(fake: &FakeProvider, refresh: &str, access: &str, next_refresh: Option<&str>, subject: &str) {
     fake.token(refresh, 200, json!({"access_token": access, "refresh_token": next_refresh}));
+    fake.api(access, mail_sync::GMAIL_PROFILE, json!({"historyId":"100"}));
+    fake.api(access, mail_sync::GMAIL_HISTORY, json!({"historyId":"100"}));
     let id = format!("m{subject}");
     fake.api(access, GMAIL_MESSAGES, json!({"messages": [{"id": id}]}));
     fake.api(access, &format!("{GMAIL_MESSAGES}/{id}"), json!({"payload": {"headers": [{"name": "Subject", "value": subject}]}, "snippet": "hello", "internalDate": "1000000"}));
@@ -830,6 +835,36 @@ async fn i5_disconnect_during_an_incomplete_upgrade_stays_disconnected() {
 }
 
 #[tokio::test]
+async fn a_disconnect_that_stops_partway_through_an_upgrade_keeps_the_account_signed_out() {
+    for (op, key) in [(VaultOp::Read, "refresh_token"), (VaultOp::Read, "account_subject"), (VaultOp::Delete, "refresh_token")] {
+        let t = test_app().await;
+        let app = &t.app;
+        let cfg = app.cfg();
+        let a = acct(SUB_A);
+        plant_legacy(app, true, Some(SUB_A));
+        cfg.fail_next_on(VaultOp::Write, &a.record_key());
+        migrate_legacy_accounts(app);
+        assert!(is_listed(&cfg, &a).unwrap() && upgrade_pending(&cfg, G).unwrap());
+
+        cfg.fail_next_on(op, &G.legacy_key(key));
+        assert!(disconnect(app, &a).is_err(), "{op:?} {key}");
+        let signed_out = || {
+            let listed = accounts(&cfg, G).unwrap();
+            assert_eq!((listed.len(), listed[0].connected), (1, false), "{op:?} {key}: it can be removed again");
+        };
+        signed_out();
+        // Heron starts again before the retry.
+        migrate_legacy_accounts(app);
+        signed_out();
+        disconnect(app, &a).unwrap();
+        migrate_legacy_accounts(app);
+        assert!(read_registry(&cfg, G).unwrap().is_empty(), "{op:?} {key}");
+        assert!(record(app, &a).is_none() && !upgrade_pending(&cfg, G).unwrap());
+        assert_eq!(app.store.knowledge_count_family("google_email") + app.store.knowledge_count_family("google_calendar"), 0);
+    }
+}
+
+#[tokio::test]
 async fn migration_files_a_fallback_file_token_as_signed_out() {
     let t = test_app().await;
     let app = &t.app;
@@ -1072,4 +1107,33 @@ async fn the_bare_subject_rule_holds_while_the_upgrade_is_still_pending() {
     assert_eq!(entries(app), before, "a refused sign-in writes nothing");
     // The pending entry of another user doesn't stop this one.
     assert_eq!(install(&cfg, M, "cid", &ms_token("refresh-other", "user-8"), None).unwrap().outcome, Admission::Added);
+}
+
+#[tokio::test]
+async fn what_the_owner_answered_to_an_invite_comes_with_it() {
+    use crate::sources::{attendance, Attendance};
+    let fake = Arc::new(FakeProvider::default());
+    let google = |id: &str, organizer: Value, me: Value| json!({"id": id, "summary": id, "description": "x\nReply: going", "start": {"dateTime": "2030-01-01T10:00:00Z"}, "organizer": organizer, "attendees": [{"email": "sam@example.com", "responseStatus": "accepted"}, me]});
+    let sam = json!({"email": "sam@example.com"});
+    fake.api("g", GOOGLE_EVENTS, json!({"items": [
+        google("own", json!({"self": true}), json!({"self": true, "responseStatus": "needsAction"})),
+        google("open", sam.clone(), json!({"self": true, "responseStatus": "needsAction"})),
+        google("maybe", sam.clone(), json!({"self": true, "responseStatus": "tentative"})),
+        google("no", sam.clone(), json!({"self": true, "responseStatus": "declined"})),
+        google("unsaid", sam, json!({"email": "kim@example.com"})),
+    ]}));
+    let microsoft = |id: &str, answer: &str| json!({"id": id, "subject": id, "start": {"dateTime": "2030-01-01T10:00:00.0000000", "timeZone": "UTC"}, "isOrganizer": answer == "organizer", "organizer": {"emailAddress": {"address": "sam@example.com"}}, "responseStatus": {"response": answer}});
+    fake.api("m", "https://graph.microsoft.com/v1.0/me/calendarView", json!({"value": [
+        microsoft("own", "organizer"), microsoft("open", "notResponded"), microsoft("maybe", "tentativelyAccepted"), microsoft("no", "declined"), microsoft("unsaid", "none"),
+    ]}));
+    let http = ProviderHttp::Fake(fake);
+    let is = [Attendance::Going, Attendance::Invited, Attendance::Going, Attendance::Declined, Attendance::Unknown];
+    let google = get_json(&http, "g", GOOGLE_EVENTS, &[]).await.unwrap();
+    let graph = get_json(&http, "m", "https://graph.microsoft.com/v1.0/me/calendarView", &[]).await.unwrap();
+    for events in [
+        google["items"].as_array().unwrap().iter().map(calendar::google_record).collect::<Result<Vec<_>>>().unwrap(),
+        graph["value"].as_array().unwrap().iter().map(calendar::microsoft_record).collect::<Result<Vec<_>>>().unwrap(),
+    ] {
+        assert_eq!(events.iter().map(|e| attendance(&e.body)).collect::<Vec<_>>(), is);
+    }
 }

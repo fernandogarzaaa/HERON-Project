@@ -1,6 +1,7 @@
 import AppKit
 import Carbon
 import HeronCore
+import HeronUI
 
 /// Starts the driver when the core is running, and only when both switches are on: the app's
 /// own `heron.computerUse.enabled` (off by default) and the core's `[computer] enabled`.
@@ -23,7 +24,7 @@ enum ComputerUseApp {
     /// The core started or restarted on `endpoint`. Every permit from before is dropped (CUJ 6).
     static func coreChanged(_ endpoint: CoreEndpoint) {
         stop()
-        guard UserDefaults.standard.bool(forKey: enabledKey) else { return }
+        guard HeronHome.defaults().bool(forKey: enabledKey) else { return }
         let connection = DriverConnection.live(endpoint: endpoint)
         self.connection = connection
         task = Task { @MainActor in
@@ -33,19 +34,19 @@ enum ComputerUseApp {
             let book = PermitBook()
             let surface = AlertSurface()
             self.surface = surface
-            let presenter = CardPresenter(surface: surface)
+            let presenter = CardPresenter(surface: surface, stopKey: { StopHotKey.key.install() })
             self.presenter = presenter
             let desktop = SystemDesktop()
             let bridge = DriverBridge(desktop: desktop, book: book, presenter: presenter,
-                                      policy: { AppPolicy(defaults: .standard) })
+                                      policy: { AppPolicy(defaults: HeronHome.defaults()) })
             self.bridge = bridge
             var overlays: [DriverOverlay] = []
-            if GhostCursor.enabled(.standard) {
+            if GhostCursor.enabled(HeronHome.defaults()) {
                 overlays.append(GhostCursorOverlay(view: GhostCursorPanel(), primaryHeight: { CGDisplayBounds(CGMainDisplayID()).height }))
             }
             // The dedicated display, when the owner chose one and it is connected.
             var frame: DisplayFramePanel?
-            if let id = DisplayChoice.chosen(.standard), DisplayFramePanel.screen(for: id) != nil {
+            if let id = DisplayChoice.chosen(HeronHome.defaults()), DisplayFramePanel.screen(for: id) != nil {
                 overlays.append(DedicatedDisplayOverlay(desktop: desktop, policy: DisplayPolicy(bounds: CGDisplayBounds(id))))
                 let panel = DisplayFramePanel(displayID: id)
                 panel.onStop = { stopDriving() }
@@ -140,14 +141,14 @@ final class AlertSurface: CardSurface {
             button.action = #selector(OpenAlert.pressed(_:))
         }
         open.append(card)
-        // Esc or the close button ends the window without pressing a button: that is a Stop or Cancel,
+        // The close button ends the window without pressing a button: that is a Stop or Cancel,
         // not a card that stays unanswered while the driver waits.
         closeObservers[ObjectIdentifier(card)] = NotificationCenter.default.addObserver(
             forName: NSWindow.willCloseNotification, object: alert.window, queue: .main
         ) { [weak card] _ in
             MainActor.assumeIsolated { card?.answer(nil) }
         }
-        alert.layout()
+        if let refusal = alert.buttons.last { alert.answersKeys(with: refusal) }
         alert.window.level = .modalPanel
         alert.window.center()
         NSApp.activate(ignoringOtherApps: true)
@@ -192,7 +193,7 @@ final class DrivingPill: NSObject {
             return
         }
         let panel = self.panel ?? make()
-        label.stringValue = "Heron is driving \(live.permit.apps.joined(separator: ", ")) · step \(live.steps)/\(live.permit.maxSteps) · ⌃⌥⌘. to stop"
+        label.stringValue = StopKey.pill(apps: live.permit.apps, step: live.steps, of: live.permit.maxSteps, keyWorks: StopHotKey.key.works)
         if let screen = NSScreen.main {
             let size = NSSize(width: 520, height: 34)
             panel.setFrame(NSRect(x: screen.frame.midX - size.width / 2, y: screen.visibleFrame.maxY - size.height - 8, width: size.width, height: size.height), display: true)
@@ -229,11 +230,16 @@ enum StopHotKey {
 
     static func install(_ onPress: @escaping @MainActor () -> Void) {
         self.onPress = onPress
-        guard hotKey == nil else { return }
-        var spec = EventTypeSpec(eventClass: OSType(kEventClassKeyboard), eventKind: UInt32(kEventHotKeyPressed))
-        InstallEventHandler(GetApplicationEventTarget(), stopHotKeyCallback, 1, &spec, nil, &handler)
-        RegisterEventHotKey(UInt32(kVK_ANSI_Period), UInt32(controlKey | optionKey | cmdKey), stopHotKeyID, GetApplicationEventTarget(), 0, &hotKey)
+        key.install()
     }
+
+    /// Whether macOS gave Heron the keys. Each permit sheet asks again while it did not.
+    static let key = StopKey(addHandler: {
+        var spec = EventTypeSpec(eventClass: OSType(kEventClassKeyboard), eventKind: UInt32(kEventHotKeyPressed))
+        return InstallEventHandler(GetApplicationEventTarget(), stopHotKeyCallback, 1, &spec, nil, &handler) == noErr
+    }, addKey: {
+        RegisterEventHotKey(UInt32(kVK_ANSI_Period), UInt32(controlKey | optionKey | cmdKey), stopHotKeyID, GetApplicationEventTarget(), 0, &hotKey) == noErr
+    })
 }
 
 /// Not the Talk key's signature, so the two handlers can tell their presses apart.

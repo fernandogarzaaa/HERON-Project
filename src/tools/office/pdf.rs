@@ -1,6 +1,6 @@
 //! A small PDF writer for documents made from Markdown: A4 pages, the standard Helvetica and
 //! Courier fonts (nothing embedded), word wrapping and page breaks. Pure Rust, no dependencies.
-//! Text outside Windows-1252 is shown as `?`, since the standard fonts carry no other glyphs.
+//! The standard fonts only carry the letters of Windows-1252, so a text that needs others is refused.
 
 use super::markdown::{Block, Span};
 
@@ -59,24 +59,62 @@ impl Font {
     }
 }
 
+/// Where Windows-1252 puts the characters that are not at their own place in it.
+const WIN_ANSI: &str = "€\u{81}‚ƒ„…†‡ˆ‰Š‹Œ\u{8d}Ž\u{8f}\u{90}‘’“”•–—˜™š›œ\u{9d}žŸ";
+
+/// The character's byte in WinAnsiEncoding, if it has one.
+fn win_ansi(c: char) -> Option<u8> {
+    match c {
+        ' '..='~' | '\u{a0}'..='\u{ff}' => Some(c as u32 as u8),
+        '\t' => Some(b' '),
+        _ if c.is_control() => None,
+        _ => WIN_ANSI.chars().position(|w| w == c).map(|i| 0x80 + i as u8),
+    }
+}
+
+/// Common signs the fonts lack, as people type them without.
+pub fn plain(text: &str) -> std::borrow::Cow<'_, str> {
+    let written = |c| {
+        Some(match c {
+            '→' | '⇒' | '➜' => "->",
+            '←' => "<-",
+            '≥' => ">=",
+            '≤' => "<=",
+            '≠' => "!=",
+            '≈' => "~",
+            '−' | '‑' | '‐' => "-",
+            '✓' | '✔' | '✅' => "[x]",
+            '☐' => "[ ]",
+            '\u{2002}'..='\u{200a}' | '\u{202f}' => " ",
+            '\u{200b}'..='\u{200d}' | '\u{2060}' | '\u{fe0e}' | '\u{fe0f}' | '\u{feff}' => "",
+            _ => return None,
+        })
+    };
+    if !text.chars().any(|c| written(c).is_some()) {
+        return text.into();
+    }
+    text.chars().map(|c| written(c).map_or_else(|| c.to_string(), str::to_string)).collect::<String>().into()
+}
+
+/// The characters of `text`, as [`plain`] gives it, that a PDF from here can't show, each once.
+pub fn missing(text: &str) -> String {
+    let mut out = String::new();
+    for c in text.chars() {
+        if !c.is_control() && win_ansi(c).is_none() && !out.contains(c) {
+            out.push(c);
+        }
+    }
+    out
+}
+
 /// Text as a PDF string literal in WinAnsiEncoding.
 fn literal(text: &str) -> String {
     let mut out = String::from("(");
     for c in text.chars() {
-        let byte: u8 = match c {
-            '(' | ')' | '\\' => {
-                out.push('\\');
-                c as u8
-            }
-            ' '..='~' => c as u8,
-            '\u{a0}'..='\u{ff}' => c as u32 as u8,
-            '\u{2018}' | '\u{2019}' => b'\'',
-            '\u{201c}' | '\u{201d}' => b'"',
-            '\u{2013}' | '\u{2014}' => b'-',
-            '\u{2022}' => 0x95,
-            '\t' => b' ',
-            _ => b'?',
-        };
+        if matches!(c, '(' | ')' | '\\') {
+            out.push('\\');
+        }
+        let byte = win_ansi(c).unwrap_or(b'?');
         if byte >= 0x80 {
             out.push_str(&format!("\\{byte:03o}"));
         } else {
@@ -109,26 +147,41 @@ impl Layout {
         self.page.push_str(&format!("BT /{} {size:.1} Tf {x:.2} {:.2} Td {} Tj ET\n", font.name(), self.y, literal(text)));
     }
 
+    /// One line of code as it is written, spaces and all, cut where the page ends. An empty one takes a line.
+    fn code(&mut self, line: &str, size: f64, left: f64) {
+        let leading = size * 1.35;
+        let fits = ((PAGE_W - MARGIN - left) / Font::Mono.width("m", size)).floor().max(1.0) as usize;
+        let chars: Vec<char> = line.trim_end().chars().collect();
+        for part in if chars.is_empty() { vec![&chars[..]] } else { chars.chunks(fits).collect() } {
+            self.need(leading);
+            self.y -= size;
+            if !part.is_empty() {
+                self.text(left, Font::Mono, size, &part.iter().collect::<String>());
+            }
+            self.y -= leading - size;
+        }
+    }
+
     /// Wrap styled words into lines between `left` and the right margin.
     fn spans(&mut self, spans: &[Span], size: f64, left: f64, bold: bool) {
         let leading = size * 1.35;
         let max = PAGE_W - MARGIN - left;
-        let mut words: Vec<(Font, String)> = vec![];
+        let mut words: Vec<(Font, bool, String)> = vec![];
         for s in spans {
             let font = if bold && !s.code { Font::Bold } else { Font::of(s) };
             for (i, part) in s.text.split(' ').enumerate() {
                 if i > 0 {
-                    words.push((font, " ".into()));
+                    words.push((font, s.strike, " ".into()));
                 }
                 if !part.is_empty() {
-                    words.push((font, part.to_string()));
+                    words.push((font, s.strike, part.to_string()));
                 }
             }
         }
-        let mut line: Vec<(Font, String)> = vec![];
+        let mut line: Vec<(Font, bool, String)> = vec![];
         let mut width = 0.0;
-        let emit = |layout: &mut Layout, line: &mut Vec<(Font, String)>| {
-            while line.last().is_some_and(|(_, w)| w == " ") {
+        let emit = |layout: &mut Layout, line: &mut Vec<(Font, bool, String)>| {
+            while line.last().is_some_and(|(_, _, w)| w == " ") {
                 line.pop();
             }
             if line.is_empty() {
@@ -137,14 +190,19 @@ impl Layout {
             layout.need(leading);
             layout.y -= size;
             let mut x = left;
-            for (font, word) in line.iter() {
+            for (font, strike, word) in line.iter() {
                 layout.text(x, *font, size, word);
-                x += font.width(word, size);
+                let end = x + font.width(word, size);
+                if *strike {
+                    let y = layout.y + size * 0.28;
+                    layout.page.push_str(&format!("{x:.2} {y:.2} m {end:.2} {y:.2} l S\n"));
+                }
+                x = end;
             }
             layout.y -= leading - size;
             line.clear();
         };
-        for (font, word) in words {
+        for (font, strike, word) in words {
             let w = font.width(&word, size);
             if word == " " && line.is_empty() {
                 continue;
@@ -158,17 +216,17 @@ impl Layout {
                 let mut piece = String::new();
                 for c in word.chars() {
                     if font.width(&format!("{piece}{c}"), size) > max && !piece.is_empty() {
-                        line.push((font, std::mem::take(&mut piece)));
+                        line.push((font, strike, std::mem::take(&mut piece)));
                         emit(self, &mut line);
                     }
                     piece.push(c);
                 }
                 width = font.width(&piece, size);
-                line.push((font, piece));
+                line.push((font, strike, piece));
                 continue;
             }
             width += w;
-            line.push((font, word));
+            line.push((font, strike, word));
         }
         emit(self, &mut line);
     }
@@ -219,8 +277,7 @@ fn lay_out(blocks: &[Block]) -> Vec<String> {
             }
             Block::Code(text) => {
                 for line in text.lines() {
-                    let span = Span { text: if line.is_empty() { " ".into() } else { line.to_string() }, code: true, ..Default::default() };
-                    l.spans(std::slice::from_ref(&span), 9.5, MARGIN + 8.0, false);
+                    l.code(line, 9.5, MARGIN + 8.0);
                 }
                 l.y -= 6.0;
             }
@@ -298,7 +355,7 @@ pub(crate) mod tests {
 
     #[test]
     fn markdown_becomes_a_valid_pdf() {
-        let blocks = parse("# Report\n\nHello **world** (and) back\\slash, caf\u{e9} \u{2014} \u{4e2d}.\n\n- a\n- b\n\n1. one\n\n```\ncode\n```\n\n---\n");
+        let blocks = parse("# Report\n\nHello **world** (and) back\\slash, caf\u{e9} \u{2014} \u{20ac}5.\n\n- a\n- b\n\n1. one\n\n```\ncode\n```\n\n---\n");
         let pdf = render(&blocks, "Report");
         assert_eq!(check_pdf(&pdf), 1);
         let text = String::from_utf8_lossy(&pdf);
@@ -306,7 +363,26 @@ pub(crate) mod tests {
         assert!(text.contains("(\\(and\\)) Tj") && text.contains("(back\\\\slash,) Tj"), "parentheses and backslashes are escaped");
         assert!(text.contains("/F2 22.0 Tf"), "the heading is bold");
         assert!(text.contains("/BaseFont /Courier"));
-        assert!(text.contains("(?.) Tj"), "characters the standard fonts lack become ?");
+        assert!(text.contains("(\\2005.) Tj") && text.contains("(\\227) Tj"), "the euro sign and the dash");
+    }
+
+    #[test]
+    fn code_keeps_its_indentation_and_blank_lines_and_strikes_are_drawn() {
+        let page = lay_out(&parse("```\ndef f():\n    return 1\n\n\treturn  2\n```\n")).remove(0);
+        assert!(page.contains("(def f\\(\\):) Tj") && page.contains("(    return 1) Tj") && page.contains("(    return  2) Tj"), "{page}");
+        let heights: Vec<f64> = page.lines().map(|l| l.split(' ').nth(5).unwrap().parse().unwrap()).collect();
+        assert!(((heights[1] - heights[2]) - 2.0 * (heights[0] - heights[1])).abs() < 0.05, "a blank line takes a line: {heights:?}");
+        let long = lay_out(&parse(&format!("```\n    {}\n```\n", "ab ".repeat(100)))).remove(0);
+        assert!(long.lines().count() > 1 && long.starts_with("BT") && long.contains("(    ab ab"), "{long}");
+        let page = lay_out(&parse("Pay ~~50~~ 40")).remove(0);
+        assert_eq!(page.lines().filter(|l| l.ends_with(" l S")).count(), 1, "{page}");
+    }
+
+    #[test]
+    fn letters_the_fonts_lack_are_written_plainly_or_named() {
+        assert_eq!(plain("a \u{2192} b \u{2265} 3 \u{2714}\u{fe0f}"), "a -> b >= 3 [x]");
+        assert_eq!(missing("caf\u{e9} \u{2026} \u{20ac} \u{2122} \u{17d}\n"), "");
+        assert_eq!(missing("\u{4e2d}\u{6587} \u{4e2d} \u{142}"), "\u{4e2d}\u{6587}\u{142}");
     }
 
     #[test]

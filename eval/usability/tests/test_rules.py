@@ -158,13 +158,24 @@ class EvaluateTests(unittest.TestCase):
         self.assertIn("run_end", failed[0])
         self.assertIn("reply_matches", failed[1])
 
+    def test_any_needs_one_that_holds(self):
+        ev = evidence([say([{"type": "done"}])])
+        done, end = {"event_seen": {"type": "done"}}, {"event_seen": {"type": "run_end"}}
+        self.assertEqual(rules.evaluate({"any": [end, done]}, ev), (True, []))
+        ok, failed = rules.evaluate({"any": [end, {"all": [done, end]}]}, ev)
+        self.assertFalse(ok)
+        self.assertEqual(len(failed), 1)
+        self.assertTrue(failed[0].startswith("any "), failed)
+        self.assertTrue(rules.validate_rule({"any": []}))
+        self.assertTrue(rules.validate_rule({"any": [{"nope": {}}]}))
+
     def test_core_pass_uses_the_core_tasks_rule(self):
         with tempfile.TemporaryDirectory() as work:
             ev = evidence([say()], workdir=work)
             self.assertFalse(rules.evaluate({"core_pass": {"task": "t01"}}, ev)[0])
             os.makedirs(os.path.join(work, "notes"))
             with open(os.path.join(work, "notes", "summary.md"), "w") as handle:
-                handle.write("Moved to Thursday")
+                handle.write("- The budget review moves to Thursday.\n- Dev sends the vendor quotes.\n- Priya owns the deck.\n")
             self.assertTrue(rules.evaluate({"core_pass": {"task": "t01"}}, ev)[0])
 
     def test_core_pass_unknown_task(self):
@@ -177,6 +188,8 @@ class MetricsTests(unittest.TestCase):
         rule = {"all": [{"http_status": {"step": 0, "status": 428}}]}
         m = rules.metrics(rule, [say(status=428, end="http"), api(500)])
         self.assertEqual(m["errors"], ["step 1: HTTP 500"])
+        m = rules.metrics({"any": [{"all": [rule]}, {"event_seen": {"type": "done"}}]}, [say(status=428, end="http")])
+        self.assertEqual(m["errors"], [])
 
     def test_unexpected_4xx_and_error_events_and_step_errors(self):
         m = rules.metrics({"event_seen": {"type": "done"}},

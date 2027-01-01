@@ -123,17 +123,17 @@ pub fn effective_effect(tool: &str, claimed: Effect) -> Effect {
     }
 }
 
-pub fn owner_has_approved(store: &crate::store::Store, session_id: &str, tool: &str) -> bool {
-    store
+/// Whether the owner approved this very action: the same tool with the same summary. A yes to one
+/// step says nothing about another step that uses the same tool.
+pub fn owner_has_approved(store: &crate::store::Store, session_id: &str, tool: &str, summary: &str) -> bool {
+    let ids: Vec<i64> = store
         .with_conn(|conn| {
-            let count: i64 = conn.query_row(
-                "SELECT COUNT(*) FROM approvals WHERE session_id=?1 AND tool=?2 AND status='approved'",
-                rusqlite::params![session_id, tool],
-                |row| row.get(0),
-            )?;
-            Ok(count > 0)
+            let mut st = conn.prepare("SELECT id FROM approvals WHERE session_id=?1 AND tool=?2 AND status='approved'")?;
+            let ids = st.query_map(rusqlite::params![session_id, tool], |row| row.get(0))?.collect::<rusqlite::Result<_>>()?;
+            Ok(ids)
         })
-        .unwrap_or(false)
+        .unwrap_or_default();
+    ids.into_iter().filter_map(|id| store.get_approval(id)).any(|approval| approval.summary == summary)
 }
 
 /// Act is allowed only when the live policy allows it, or the owner has a real approval for an Ask.
@@ -142,7 +142,7 @@ pub fn owner_has_approved(store: &crate::store::Store, session_id: &str, tool: &
 pub fn decide_action(gate: &ActionGate<'_>, action: &ProposedAction<'_>) -> GateDecision {
     let claimed = parse_effect(action.effect_name);
     let effect = effective_effect(action.tool, claimed);
-    let approved = owner_has_approved(gate.store, gate.session_id, action.tool);
+    let approved = owner_has_approved(gate.store, gate.session_id, action.tool, action.summary);
     if is_desktop_high_risk(action.tool) && !approved {
         return GateDecision::Blocked {
             reason: "desktop-only high-risk effects need the owner's approval".into(),
@@ -201,8 +201,7 @@ pub async fn advance(org: &Organism, id: &str) -> Result<PersistentRun, Organism
     if run.iteration >= run.max_iterations {
         run.status = RunStatus::BudgetExhausted;
         run.stop_reason = "iteration budget exhausted".into();
-        org.save(&run)?;
-        return Ok(run);
+        return org.save(&run);
     }
     if super::handoff::due(&run) {
         super::handoff::perform(org, &mut run, &HandoffTrigger::pressure()).await?;
@@ -213,7 +212,7 @@ pub async fn advance(org: &Organism, id: &str) -> Result<PersistentRun, Organism
         .position(|step| step.status == StepStatus::Pending)
     else {
         settle(org, &mut run).await;
-        org.save(&run)?;
+        run = org.save(&run)?;
         org.publish(&run.session_id, &run.id, pressure_event(&run));
         return Ok(run);
     };
@@ -284,10 +283,11 @@ pub async fn advance(org: &Organism, id: &str) -> Result<PersistentRun, Organism
         detail,
         created_at: now_ts(),
     })?;
+    // Caller-supplied step output is not a tool result. It must not become a verified memory.
     if executed {
         if let Some(step) = run.steps.get(index) {
             if step.status == StepStatus::Done {
-                remember_verified(org, &run, &observation).await?;
+                remember_unexecuted(org, &run, &observation).await?;
             }
         }
     } else if verdict == FeedbackVerdict::Error {
@@ -301,7 +301,7 @@ pub async fn advance(org: &Organism, id: &str) -> Result<PersistentRun, Organism
             run.stop_reason = "iteration budget exhausted".into();
         }
     }
-    org.save(&run)?;
+    let run = org.save(&run)?;
     org.publish(
         &run.session_id,
         &run.id,
@@ -411,6 +411,7 @@ fn tool_ctx(org: &Organism, run: &PersistentRun) -> ToolCtx {
         cfg: Arc::clone(&org.cfg),
         tainted: Arc::new(AtomicBool::new(run.tainted)),
         seen_urls: crate::tools::SeenUrls::default(),
+        from_phone: false,
     }
 }
 
@@ -523,7 +524,7 @@ fn adapt(
             run.artifacts.push(ArtifactRef {
                 path,
                 sha256: None,
-                label: "verified step".into(),
+                label: "checked step".into(),
             });
         }
         String::new()
@@ -597,13 +598,16 @@ async fn settle(org: &Organism, run: &mut PersistentRun) {
     }
 }
 
-async fn remember_verified(
+async fn remember_unexecuted(
     org: &Organism,
     run: &PersistentRun,
     observation: &str,
 ) -> Result<(), OrganismError> {
-    let text = format!("Verified for {}: {observation}", run.goal);
-    super::memory_sync::record_learning(org, run.tainted, &text, run.tainted).await
+    let text = format!(
+        "Unverified step output for {}: {observation}",
+        run.goal
+    );
+    super::memory_sync::record_learning(org, true, &text, true).await
 }
 
 async fn remember_limitation(

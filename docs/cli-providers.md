@@ -4,7 +4,13 @@ In the v1 research preview, the main way to connect a model is a CLI you are
 already logged in to, on your own Mac, with your own subscription. Heron can
 also use an API key against an OpenAI-compatible endpoint (`[llm] base_url`).
 Heron never reads, copies, or prints a CLI token. You log in inside the CLI
-itself, before Heron ever starts it.
+itself, or press Sign in next to a model account on the Agents screen: Heron
+then starts the CLI's own login command, shows you its sign-in page, and passes
+on the code you paste. The CLI keeps the login. See
+[Agents, model accounts and teams](features/agent-teams.md).
+
+Heron asks these CLIs for one step at a time. Claude Code and Codex can also lead a whole turn with
+Heron's tools: see [Claude Code or Codex in the lead](features/harnesses.md).
 
 Check what is installed and logged in:
 
@@ -64,10 +70,11 @@ outside the supported range, or can't be read, Heron stops before the turn and
 says so, for example:
 
 > codex-cli reports version 1.2.0, which Heron has not been tested with.
-> Continue with this version (POST /api/providers/codex-cli/accept-version), or
-> install a tested one.
+> To use it anyway, choose that in the Heron app or browser page, or install a
+> tested version.
 
-The Mac app offers the same choice as a prompt. Nothing runs through the
+The Mac app offers that choice as a prompt, and the browser page as a button
+under the message. Nothing runs through the
 untested version until you accept it. Heron remembers the exact
 version you accepted, and asks again when it changes. Experimental providers
 have no range, so they show no version prompt.
@@ -117,6 +124,7 @@ Every CLI runs under the same containment on macOS:
    `USER`, `TMPDIR`, `HTTP_PROXY`, `HTTPS_PROXY`, `NO_PROXY` and
    `SSL_CERT_FILE` (those that are set), its config-folder variable
    (`CLAUDE_CONFIG_DIR`, `CODEX_HOME`) when set, and, for claude-cli,
+   `CLAUDE_CODE_TMPDIR` pointing at the private run folder, and
    `DISABLE_AUTOUPDATER=1` and `DISABLE_FEEDBACK_COMMAND=1`, which keep it
    from updating itself past its tested version. API-key variables are passed
    only to providers listed in `cli_allow_api_key`.
@@ -392,7 +400,7 @@ gives a working 200K session rather than a broken 1M one.
 - `<CLI> is logged out: run <login command>`, for example
   "Claude Code (subscription) is logged out: run `claude auth login`": run
   that command in Terminal, as the same user Heron runs as, then try again.
-  Heron never logs in for you.
+  Heron never starts a login unless you press Sign in on a model account.
 - `... reports version x.y.z, which Heron has not been tested with`: see
   [Version checks](#version-checks).
 - `the sandbox is off, so Heron won't run <CLI>`: turn the sandbox back on

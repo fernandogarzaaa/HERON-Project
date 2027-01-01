@@ -58,6 +58,18 @@ pub fn agent_plist(binary: &Path, log: &Path, home: &Path) -> String {
     )
 }
 
+/// The largest the login item's log may be when it starts.
+const LOG_LIMIT: u64 = 5 * 1024 * 1024;
+
+/// Empties the login item's log once it has grown too large. launchd appends to it and never trims it.
+pub fn trim_log(log: &Path) {
+    if std::fs::metadata(log).is_ok_and(|m| m.is_file() && m.len() > LOG_LIMIT) {
+        if let Err(e) = std::fs::OpenOptions::new().write(true).open(log).and_then(|f| f.set_len(0)) {
+            eprintln!("heron: {} could not be emptied: {e}", log.display());
+        }
+    }
+}
+
 pub fn plist_path(agents_dir: &Path) -> PathBuf {
     agents_dir.join(format!("{LABEL}.plist"))
 }
@@ -80,6 +92,27 @@ pub fn write_agent(agents_dir: &Path, binary: &Path, log: &Path, home: &Path) ->
         std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644))?;
     }
     Ok(path)
+}
+
+/// Write the plist and start it. When it does not start, the login item that was there before is put
+/// back and started, or none is left, so that a switch which says off is off.
+#[cfg(any(target_os = "macos", test))]
+fn install_agent(agents_dir: &Path, binary: &Path, log: &Path, home: &Path, start: &dyn Fn(&Path) -> Result<()>) -> Result<()> {
+    let path = plist_path(agents_dir);
+    let before = match std::fs::read(&path) {
+        Ok(body) => Some(body),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+        Err(e) => return Err(e).with_context(|| format!("reading {}", path.display())),
+    };
+    let Err(why) = write_agent(agents_dir, binary, log, home).and_then(|written| start(&written)) else { return Ok(()) };
+    let undone = match &before {
+        Some(body) => std::fs::write(&path, body).map_err(anyhow::Error::from).and_then(|()| start(&path)),
+        None => remove_agent(agents_dir).map(|_| ()),
+    };
+    match undone {
+        Ok(()) => Err(why),
+        Err(e) => Err(why.context(format!("The login item was left half changed ({e:#}). Turn it off and on again in Settings"))),
+    }
 }
 
 /// Remove the plist. True when a file was there.
@@ -114,7 +147,15 @@ pub fn login_item_installed() -> bool {
     }
 }
 
-/// Install or remove the login item. The bool is whether it is installed afterwards.
+/// Whether `home` is another data folder than the `~/.heron` the login item runs on.
+#[cfg(any(target_os = "macos", test))]
+fn is_separate_home(home: &Path, user_home: &Path) -> bool {
+    let real = |p: &Path| dunce::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
+    real(home) != real(&user_home.join(".heron"))
+}
+
+/// Install or remove the login item. There is one for the person, and it runs on `~/.heron`, so a Heron
+/// with a `HERON_HOME` of its own may not replace or remove it. The bool is whether it is installed afterwards.
 pub fn set_login_item(on: bool, log: &Path) -> Result<bool> {
     #[cfg(not(target_os = "macos"))]
     {
@@ -124,11 +165,13 @@ pub fn set_login_item(on: bool, log: &Path) -> Result<bool> {
     #[cfg(target_os = "macos")]
     {
         let dir = user_agents_dir()?;
+        if is_separate_home(&crate::config::default_home(), &dirs::home_dir().context("no home directory")?) {
+            bail!("This Heron uses its own data folder (HERON_HOME), and the login item belongs to the Heron in ~/.heron. Change it there.");
+        }
         if on {
             let binary = std::env::current_exe().context("cannot find this Heron binary")?;
             let home = dirs::home_dir().context("no home directory")?;
-            let written = write_agent(&dir, &binary, log, &home)?;
-            bootstrap(&written)?;
+            install_agent(&dir, &binary, log, &home, &bootstrap)?;
             Ok(true)
         } else {
             let plist = plist_path(&dir);
@@ -176,6 +219,34 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_log_that_grew_too_large_is_emptied() {
+        let dir = tempfile::tempdir().unwrap();
+        let log = dir.path().join("daemon.log");
+        trim_log(&log);
+        assert!(!log.exists());
+        std::fs::write(&log, "short").unwrap();
+        trim_log(&log);
+        assert_eq!(std::fs::read(&log).unwrap(), b"short");
+        std::fs::File::create(&log).unwrap().set_len(LOG_LIMIT + 1).unwrap();
+        trim_log(&log);
+        assert_eq!(std::fs::metadata(&log).unwrap().len(), 0);
+    }
+
+    #[test]
+    fn a_heron_with_its_own_data_folder_leaves_the_login_item_alone() {
+        let user = tempfile::tempdir().unwrap();
+        let usual = user.path().join(".heron");
+        assert!(!is_separate_home(&usual, user.path()));
+        assert!(is_separate_home(&user.path().join("HeronTest/data"), user.path()));
+        #[cfg(unix)]
+        {
+            std::fs::create_dir(&usual).unwrap();
+            std::os::unix::fs::symlink(&usual, user.path().join("alias")).unwrap();
+            assert!(!is_separate_home(&user.path().join("alias"), user.path()), "another name for the same folder");
+        }
+    }
+
+    #[test]
     fn the_login_item_runs_the_daemon_and_carries_no_secret() {
         let dir = tempfile::tempdir().unwrap();
         let binary = dir.path().join("heron-cli");
@@ -198,6 +269,29 @@ mod tests {
         }
         assert!(remove_agent(written.parent().unwrap()).unwrap());
         assert!(!agent_installed(written.parent().unwrap()));
+    }
+
+    #[test]
+    fn a_login_item_that_does_not_start_leaves_what_was_there() {
+        let dir = tempfile::tempdir().unwrap();
+        let agents = dir.path().join("LaunchAgents");
+        let install = |binary: &str, start: &dyn Fn(&Path) -> Result<()>| install_agent(&agents, Path::new(binary), Path::new("/tmp/log"), dir.path(), start);
+        let refuse = |_: &Path| -> Result<()> { bail!("launchctl said no") };
+        assert!(install("/old/heron", &refuse).unwrap_err().to_string().contains("launchctl said no"));
+        assert!(!agent_installed(&agents), "nothing was there, so nothing is left");
+        install("/old/heron", &|_| Ok(())).unwrap();
+        let old = std::fs::read(plist_path(&agents)).unwrap();
+        // The new one does not start. The old one does.
+        let started = std::cell::RefCell::new(vec![]);
+        let only_old = |p: &Path| {
+            let is_old = std::fs::read(p).unwrap() == old;
+            started.borrow_mut().push(is_old);
+            if is_old { Ok(()) } else { bail!("launchctl said no") }
+        };
+        assert!(install("/new/heron", &only_old).is_err());
+        assert_eq!((std::fs::read(plist_path(&agents)).unwrap(), started.into_inner()), (old, vec![false, true]));
+        // Neither starts: the owner is told.
+        assert!(format!("{:#}", install("/new/heron", &refuse).unwrap_err()).contains("half changed"));
     }
 
     #[test]

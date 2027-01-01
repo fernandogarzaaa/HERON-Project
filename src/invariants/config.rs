@@ -95,6 +95,16 @@ fn inv58_the_database_key_is_never_minted_over_a_possible_key() {
     }
 }
 
+/// A value in the vault that is no key at all is refused, and stays as it is.
+#[test]
+fn inv59_a_vault_value_that_is_no_key_is_refused_and_kept() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = home_in(dir.path(), Vault::Missing, File::Missing);
+    test_vault::write(&dunce::canonicalize(&home).unwrap_or(home.clone()), NAME, "not a key").unwrap();
+    assert!(Config::database_key(&home).is_err());
+    assert_eq!(stored(&home).as_deref(), Some("not a key"));
+}
+
 /// INV-59 (counterexample): a value already in the vault is never overwritten by a new key. A
 /// stored value that is present but not exactly 64 hex digits (here the same key with a trailing
 /// newline; the `db.key` path trims, the vault path does not) is treated as absent, a new key is

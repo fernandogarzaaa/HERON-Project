@@ -36,8 +36,12 @@ Every tool call, from every entry point, is classified into one `Effect` and dec
 3. Read-only mode refuses everything that changes anything.
 4. A read that may expose secrets always asks.
 5. After outside content has entered the conversation, anything that changes state or sends
-   model-composed text out asks, in every mode including unrestricted.
+   model-composed text out asks, in every permission mode.
 6. Only then: allow rules and the mode's conveniences.
+
+Unrestricted mode ([docs/features/unrestricted.md](../features/unrestricted.md)) is a switch apart from
+the modes. While the owner has it on, conversations they type at the computer skip steps 3 to 6, and
+`Policy::decide_unbound` says what still asks or is refused.
 
 The full table is the test `permissions::tests::the_decision_table`.
 
@@ -71,6 +75,38 @@ These are tool-specific transport controls, not a solution for T3 (shell
 network egress) or T4 (browser subresource interception). Tests:
 `web_fetch_exceptions_require_explicit_true_values`,
 `redirect_cannot_escape_origin_safety_policy`, and `ssrf_guard`.
+
+## Connected apps and plugins
+
+How they work is in [features/plugins.md](../features/plugins.md). What an app returns, the
+descriptions of its tools, and the text of a plugin HERON did not write are outside content: they
+mark the conversation, so every later change or send asks.
+
+One switch loosens this, by the owner's decision of 2026-12-22. It is per app and off at first. With
+it on, a look-up runs without asking, also after outside content. A look-up is a tool on the list in
+`src/connect/lookups.rs`, checked by hand to read the owner's own account and nothing else, that the
+service also marks as read-only. A call with a web address the owner did not give asks. The switch is
+offered only for services in HERON's own list, at the listed address, where a look-up asks the owner's
+own account. It applies only to turns the owner typed and to their teams: never in a conversation from
+an outside channel, a schedule, an automation, a shortcut or a turn HERON started, since an email someone else sent
+can set those off, nor in a conversation or team that holds a credential. What counts as typed is held
+in memory for the length of the turn (`mcp::AskedTurn`), so a new way to start one asks by default. The
+switch stops when the app's tools change, until the owner has looked at them.
+
+A sign-in is tied to the service it is for. The sign-in page, its token address and its registration
+address must be one site, and that site the app's own; otherwise the owner is told where the page is
+and agrees first, and another listed service's site is refused (`Hub::check_sign_in`). Which hosts
+share an owner is judged from their names (`src/connect/site.rs`), so for an app HERON does not list any
+other host is asked about. Tokens and keys are saved with the origin they were given for and are not
+loaded for another.
+
+What remains: a page with hidden instructions can make an agent put words from the conversation into a
+search in an app that has the switch on. Those words reach that service, in the owner's account. A
+listed service could change what a listed tool does without saying so. An app the owner adds by address
+runs its own sign-in page and can send the browser on from there to another service, which HERON cannot
+see. The page that waits tells the owner to close one that belongs to another service, and an answer that
+names another issuer is refused. The owner can set any tool to
+Never, or leave the switch off so that each use asks.
 
 ## Chat stream backpressure
 
@@ -125,11 +161,14 @@ not replace per-client rate limits or a complete denial-of-service analysis.
 | T5 | One browser and one "last seen" table for all conversations. | Element numbers from one conversation could be used in another. |
 | T6 | A page listing many addresses can signal a few bits by which the user approves. | Low-bandwidth leak with user approval. |
 | T7 | Command classification is pattern based. | A cleverly written command may be rated lower than it deserves; the sandbox is the real boundary where it exists. |
+| T14 | Where Heron has no network filter (Linux and Windows), a command's output counts as outside content when the command names a program that fetches. A script that fetches under another name is not noticed. What `git log` and `git show` print from other people's commits counts as part of the working folder, like its files. | Text from elsewhere may be read as the project's own. |
+| T15 | An approval follows the files a command names, not the ones that those files use in turn (`make`, `npm test`). | A build step changed while the question waits runs as it is then. |
 | T8 | The activity log is hash-chained but lives in the same database. | Someone who can rewrite the database can rewrite the whole chain. |
 | T9 | The local API's own endpoints (the buttons in the app) are not subject to the permission mode. | By design they are the user's direct actions; a program that steals the launch token can use them. |
 | T10 | Installers are unsigned. | A user cannot verify who built them. |
 | T12 | A channel turn runs at the stricter of the desktop mode and that channel's ceiling (ask by default, never yolo). | A paired phone cannot inherit a yolo desktop. High-risk actions and anything after outside content are still approved at the computer. |
 | T11 | Undo replaces by atomic exchange and verifies what was displaced (D-13). Removing a file still has only the narrowed check-then-remove gap: the check is repeated at the last moment, after the old version is ready on disk, but the check and the removal are still two steps. | A save from another program that lands in the instant between the removal check and the removal is deleted without a copy. No operating-system primitive closes that one. |
+| T13 | Hidden characters are removed from outside content and spelled out on approval cards (`src/hidden_text.rs`), but look-alike letters (a Cyrillic `а` in a Latin word) are not detected, and files read from the working folder are not cleaned, because `edit_file` needs their exact text. | A look-alike address or file name can still pass for another on an approval card. |
 
 ## Harness safety
 
@@ -180,8 +219,10 @@ file tools are refused `config.toml` and `heron.db` and the shell can't reach th
     SSH agent, a password manager) to act for it, through a socket or a mach service.
 *   **Source:** PT-E1.
 *   **Mitigation:** the local-socket rules from #79, the egress rules' denies for known daemon
-    sockets and the resolver, and PT-E1's service tests.
-*   **Left open:** a mach service that PT-E1 did not try.
+    sockets and the resolver, and PT-E1's service tests. These rules are for macOS. On Linux the
+    folders and sockets of the login session and of container and virtual machine services are covered.
+*   **Left open:** a mach service that PT-E1 did not try. On Linux, a daemon that listens somewhere
+    else, or on an abstract socket, because commands there share the computer's network.
 
 #### HS-R5. A replaced toolchain run by the owner's own tools
 
@@ -322,17 +363,28 @@ order:
 
 | # | Threat | Vector | What shipped | Tests |
 |---|---|---|---|---|
-| T1 | Heron's own speech accepted as the owner | Speaker output re-enters the microphone, in any voice, including the cloned owner voice | The verdict checks for evidence first, so in Phases 1 and 2 the reason is always `no_evidence`. Once evidence exists, a turn is `outside(heron_speaking)` when the app reports `heron_speaking`, or when it starts 500 ms or less after the last playback ended (`ECHO_GUARD_MS`); identity is not scored. The app reports every sentence it played, from any engine, to `POST /api/voice/played`; the core keeps the last 3 in memory. A desk transcript whose words are at least 80% inside one of them is dropped as echo. Playback and capture share one `AVAudioEngine` with Apple's voice processing (echo cancelling) on. The Pocket `owner` clone voice is refused while Agent Link is on: `/voice/speak` answers 503, `/voices` hides it, Settings refuses it, and Agent Link cannot turn on while an agent uses it. | `speech_during_playback_is_outside`, `echo_of_last_sentence_is_dropped`, `owner_clone_refused_with_link_on` |
+| T1 | Heron's own speech accepted as the owner | Speaker output re-enters the microphone, in any voice, including the cloned owner voice | The verdict checks for evidence first, so in Phases 1 and 2 the reason is always `no_evidence`. Once evidence exists, a turn is `outside(heron_speaking)` when the app reports `heron_speaking`, or when it starts 500 ms or less after the last playback ended (`ECHO_GUARD_MS`); identity is not scored. The app reports every sentence it played, from any engine, to `POST /api/voice/played`; the core keeps the last 3 in memory. A desk transcript whose words are at least 80% inside them, taken together, is dropped as echo, and so is one that overlaps playback, unless it is a stop command. Talk's playback and capture share one `AVAudioEngine` with Apple's voice processing (echo cancelling) on. Hands-free listening runs without it, because it lowers other apps' sound, and relies on the playback times and the echo drop. So does Talk when it spares a wireless headset. The Pocket `owner` clone voice is refused while Agent Link is on: `/voice/speak` answers 503, `/voices` hides it, Settings refuses it, and Agent Link cannot turn on while an agent uses it. | `speech_during_playback_is_outside`, `echo_of_last_sentence_is_dropped`, `several_sentences_in_one_phrase_are_still_echo`, `words_over_herons_own_voice_are_dropped_except_a_stop`, `owner_clone_refused_with_link_on` |
 | T2 | A bystander or recording speaks as the owner | TV, visitor, phone on speaker, a video of the owner | No turn can be `Owner` in Phases 1 and 2 (see above). The verdict function needs every check: evidence, Heron silent, a current enrollment, exactly one face, a face window that brackets the whole utterance with 2 or more samples, face and voice scores at threshold, evidence under 10 s old, and `link_owner_verdict` on. There is no liveness check in any phase. Phase 3 measures replay, and the `Owner` verdict stays off until the owner turns it on. | `verdict_requires_every_check`, `stale_face_window_is_unverified`, `unverified_utterance_is_tainted_for_every_failed_check` |
 | T3 | One stray utterance taints the owner's conversation | Taint is saved per conversation | An outside turn never enters the owner's conversation, whatever `session_id` it names. It goes to the open Talk or desk conversation for that agent (not archived, a turn in the last 10 minutes), or a new one with origin `talk` or `desk`, tainted from creation and wrapped as "heard at the desk". The scheduler tick archives Talk and desk conversations after 10 idle minutes, unless a run is in progress. | `unverified_turn_never_enters_owner_session`, `desk_session_is_tainted_from_creation`, `talk_outside_goes_to_talk_session`, `idle_desk_session_archived_after_ten_minutes` |
 | T4 | A verified turn clears taint from a tainted conversation | Verified speech after outside content | Routing never clears taint. An `Owner` turn joins only the owner's own `user`-origin conversation with the same agent, and a new owner conversation starts clean. | `verified_turn_does_not_clear_taint` |
 | T5 | Speech changes something or sends something without a click | A voice asks for a change, or says "yes" while a card is up | Every turn on the utterance route runs under the `room` channel policy. `channel_policy` caps `room` at Ask whatever ceiling is stored, and builds it with `Policy::spoken()`. Step 4c of `Policy::decide` then asks, once only, for every effect that changes state or sends out, in every mode. Only the refusals that come before it are stricter: `Forbidden`, a deny rule, and a change in Read-only mode. A conversation grant does not answer it. Spoken turns never feed automatic memory. No spoken route reaches `/approve`. The old `POST /voice/wake` route is gone. | `spoken_policy_asks_for_every_change`, `room_ceiling_capped_at_ask_in_channel_policy`, `spoken_turn_rule_holds_for_every_effect`, `a_loosened_verdict_turns_the_sweep_red`, `wake_prefix_cannot_approve`, `spoken_turn_learns_nothing` |
-| T6 | A camera frame is exfiltrated | "Heron, look at this" from a TV, or an injection asking for a look | `camera_look` is `NetworkEgress` and untrusted. Step 4b of `Policy::decide` asks once only for it in every mode, typed or spoken, and no allow rule, conversation grant or yolo mode skips it ("Send one camera frame to {provider}?"). Before policy the tool refuses with Agent Link off, in Talk and desk sessions, when the owner is not present at the desk (a fresh presence report with the owner's face over the core's threshold), and for a CLI provider, which cannot take images. An approved look gets one single-use id that expires after 5 s; the app posts exactly one JPEG (at most 2 MiB, checked for the JPEG signature), shows "Sent a frame" for 5 s with the shutter sound, and a second post or a late one gets 410. The frame goes to the model once, wrapped as outside content, taints the session, and is never written to the database or the transcript. A provider that rejects images gets the turn again without the frame. | `camera_look_asks_in_every_mode`, `camera_look_refused_in_desk_session`, `camera_look_taints_session`, `look_id_is_single_use_and_expires`, `frame_is_not_persisted`, `cli_provider_refuses_images`, `vision_rejection_drops_frame`, `api_look_at_this_end_to_end` |
+| T6 | A camera frame is exfiltrated | "Heron, look at this" from a TV, or an injection asking for a look | `camera_look` is `NetworkEgress` and untrusted. Step 4b of `Policy::decide` asks once only for it in every mode, typed or spoken, and no allow rule, conversation grant or yolo mode skips it ("Send one camera frame to {provider}?"). Before policy the tool refuses with Agent Link off, in Talk and desk sessions, when the owner is not present at the desk (a fresh presence report with the owner's face over the core's threshold), and for a model that cannot take images (`senses::sees`; of the CLI providers, Claude Code and Codex can). An approved look gets one single-use id that expires after 5 s; the app posts exactly one JPEG (at most 2 MiB, checked for the JPEG signature), shows "Sent a frame" for 5 s with the shutter sound, and a second post or a late one gets 410. The frame goes to the model once, wrapped as outside content, taints the session, and is never written to the database or the transcript. A provider that rejects images gets the turn again without the frame. | `camera_look_asks_in_every_mode`, `camera_look_refused_in_desk_session`, `camera_look_taints_session`, `look_id_is_single_use_and_expires`, `frame_is_not_persisted`, `a_blind_cli_provider_refuses_images`, `vision_rejection_drops_frame`, `api_look_at_this_end_to_end` |
 | T7 | Private content spoken to a room | A speak-first alert read aloud with a visitor present | The speak-first gate adds details only when the owner is alone at the desk. `owner` is always false in Phases 1 and 2, so every spoken alert is its content-free line ("Your meeting starts in 5 minutes.", "You have an urgent email."). Details, when Phase 3 allows them: counts for the brief, the meeting title, the sender's name and a subject clipped to 80 characters. A mail body is never read aloud. Replies to spoken questions and personal reads in desk sessions are accepted risks (below). | `details_withheld_unless_owner_alone` |
 | T8 | Mail content steers Heron | A mail written to look urgent, an injection in a subject or body, a forged `From` | Smart triage (`src/link/triage.rs`). Sender gate: a DMARC fail is never eligible, and a sender who is not known must pass DMARC. DMARC is read only from an `Authentication-Results` header whose authserv-id equals the IMAP account's `authserv_id`. Label: one background call per mail, no tools, a fixed system prompt, the mail wrapped as untrusted, room for one word, and only exactly `URGENT` counts. An error, a timeout (30 s) or any other answer is not urgent. The label is kept as a bool under `link:triage:<fp>` and never reaches a conversation or a tool. The worst case is one spoken line, inside the speak-first gate. | `triage_has_no_tools`, `triage_output_is_only_a_label`, `unknown_unauthenticated_sender_never_spoken`, `forged_known_sender_is_not_known`, `urgent_sender_skips_model`, `dmarc_pass_parsed_from_headers`, `speak_first_cap_and_quiet_hours` |
 | T9 | Outside text injected into the espeak-ng command line | Text starting with `-` passed as an argument | The text goes on stdin with a fixed argument list ending in `--stdin`. espeak-ng runs only from the absolute path in `espeak_path`, which Settings checks; `PATH` is never searched. Empty means off. | `espeak_reads_text_from_stdin`, `espeak_never_searches_path` |
 | T10 | Siri or Shortcuts as a bypass | "Hey Siri, ask Heron to ..." from anyone in the room | Accepted risk (OQ1-B, below). `AskHeronIntent` still posts `/api/ask`. The utterance route refuses `source: "siri"` with 400, so no spoken path changes Siri's trust by accident. | `utterance_rejects_siri_source` |
 | T11 | Stale presence | The app hangs or misses a change, so "someone present" stays true | The app posts the face count on each change and every 5 seconds, and only from fresh camera samples. The core stamps each report with its own receive time on the host clock and treats a report older than 12 seconds as nobody at the desk. Presence is kept in memory only. | `stale_presence_is_absent`, `presence_is_never_persisted` |
+
+### Shared pictures, recordings and documents
+
+What the owner attaches to a message (`src/senses.rs`) is outside content: a document can hold an injection, and so can text in a picture.
+
+- The conversation is tainted before a model sees any of it, and the text is wrapped as "shared by the user". In a team chat the whole team is tainted. Test: `a_shared_picture_reaches_the_model_and_taints_the_conversation`, `a_team_gets_what_is_shared_and_says_who_spoke`.
+- The type is read from the first bytes, not from the name. Names are cut to one short line without `<`, `>`, `[` or `]`. Six things at most: 3.75 MB a picture, 15 MB a recording, 100,000 characters a document. Test: `attachments_are_checked_by_their_bytes`.
+- Pictures and recordings are never written to Heron's database. Pictures stay in memory for 30 minutes, so the next question can be about them, and are forgotten when the conversation is deleted. Codex reads pictures only from files, so they are written to the turn's own run folder (mode 0700), which is removed when the turn ends. Test: `claude_and_codex_get_pictures_their_own_way`.
+- They go only to the provider of the agent that was asked. A model that cannot see or hear is told so, the owner gets a notice, and Heron does not send the thing to a second provider. Test: `an_agent_that_cannot_see_says_so_and_bad_files_are_refused`.
+- A hands-free phrase never takes what is in the message box. Words said in a team chat are returned as a draft, because a voice nobody has checked would otherwise taint or steer the team.
+- Saying an agent's name picks who answers, not what is allowed: the turn still runs under the `room` policy and the agent's own ceiling.
 
 ### Kill switch and pause
 

@@ -19,6 +19,16 @@
   <string>Heron reads the events in your Calendar app so it can answer questions about your schedule. It never changes them.</string>
   <key>NSAppleEventsUsageDescription</key>
   <string>Heron asks the Mail app for your recent inbox messages so it can answer questions about them. It only reads, and never sends or changes mail.</string>
+  <key>NSDesktopFolderUsageDescription</key>
+  <string>Heron opens your Desktop when you ask it to work with files there.</string>
+  <key>NSDocumentsFolderUsageDescription</key>
+  <string>Heron opens your Documents folder when you ask it to work with files there.</string>
+  <key>NSDownloadsFolderUsageDescription</key>
+  <string>Heron opens your Downloads folder when you ask it to work with files there.</string>
+  <key>NSRemovableVolumesUsageDescription</key>
+  <string>Heron opens a disk when you ask it to work with files on it.</string>
+  <key>NSNetworkVolumesUsageDescription</key>
+  <string>Heron opens a network disk when you ask it to work with files on it.</string>
   <key>NSMicrophoneUsageDescription</key>
   <string>Heron listens while Talk is on, or with Agent Link on while someone is at the desk. Audio stays in memory on this Mac and is not saved.</string>
   <key>NSCameraUsageDescription</key>

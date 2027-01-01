@@ -53,11 +53,13 @@ pub async fn sync_handoff(org: &Organism, capsule: &HandoffCapsule) -> Result<()
         record(org, capsule.tainted, field).await?;
     }
     for step in &capsule.verified_completed_steps {
+        // Completed-step observations still come from caller-supplied plan output until a real
+        // tool step runs. They stay unverified and outside, the same as the tick path.
         let text = format!(
-            "Verified step {} ({}) on {}: {}",
+            "Unverified step {} ({}) on {}: {}",
             step.id, step.tool, capsule.run_id, step.observation
         );
-        record_learning(org, capsule.tainted, &text, capsule.tainted).await?;
+        record_learning(org, true, &text, true).await?;
     }
     for attempt in &capsule.failed_attempts {
         let text = format!(
@@ -94,18 +96,15 @@ async fn record(
             "organism memory sync refused a source that starts confirmed".into(),
         ));
     }
+    // Until a real tool step runs, organism learnings are not verified.
     let saved = org
         .memory
         .save(
             text,
             "fact",
-            if outside {
-                "organism,outside"
-            } else {
-                "organism,verified"
-            },
+            "organism,outside",
             0.4,
-            source,
+            if outside { source } else { "outside" },
         )
         .await
         .map_err(store_err)?;
@@ -120,9 +119,9 @@ async fn record(
                 "organism memory sync wrote a confirmed memory".into(),
             ));
         }
-        if outside && !row.outside {
+        if !row.outside {
             return Err(OrganismError::Invalid(
-                "outside learning was stored without outside provenance".into(),
+                "organism learning was stored without outside provenance".into(),
             ));
         }
     }

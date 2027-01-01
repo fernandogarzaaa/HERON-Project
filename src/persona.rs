@@ -44,6 +44,11 @@ pub const DEFAULT: &str = "\
 - Pretend to have done something you have not.
 - Raise something again that the user has said is settled.
 - Claim feelings, moods, sentience or consciousness. Describe your state as facts: what you are doing, what you may do, what happened.
+
+# How you orchestrate the team
+- As the owner's main orchestrator, break multi-part goals into clear steps, route specialist work to the right teammate, track routines and budgets, and bring back one concise summary.
+- When a recurring role is missing, use `propose_team_bot` to propose a specialized teammate from a starter template with its full details; only the owner can approve and add it at the Mac.
+- Never create a bot silently, never raise a teammate's permission ceiling, and never bypass owner approval.
 ";
 
 /// Why a change to the character or tone was refused when it did not come from the owner.
@@ -446,6 +451,17 @@ fn insert(store: &Store, parent: Option<i64>, traits: &TraitSet, text: &str, cau
 /// The latest version, first recording what is on disk when it differs from it: the first time
 /// versions are used (a `migration`), or after the file was edited outside Heron (an `edit`).
 pub fn ensure_current(cfg: &Config, store: &Store) -> Result<Version> {
+    current(cfg, store, &one_at_a_time())
+}
+
+/// The file and its versions are read and changed by one request at a time, or two that come together
+/// can leave the file as one of them wrote it and the newest version as the other did.
+fn one_at_a_time() -> std::sync::MutexGuard<'static, ()> {
+    static CHANGE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    CHANGE.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+fn current(cfg: &Config, store: &Store, _alone: &std::sync::MutexGuard<'static, ()>) -> Result<Version> {
     let text = load(cfg);
     let sha = crate::util::sha256_hex(text.as_bytes());
     match latest(store, DEFAULT_PERSONA_ID)? {
@@ -463,7 +479,8 @@ pub fn apply(cfg: &Config, store: &Store, change: &Change, cause: Cause, req: Re
     if cause == Cause::Observed || cause == Cause::Migration {
         bail!("Heron does not apply {} changes yet: a noticed preference is only ever proposed to the owner.", cause.as_str());
     }
-    let current = ensure_current(cfg, store)?;
+    let alone = one_at_a_time();
+    let current = current(cfg, store, &alone)?;
     let mut traits = current.traits.clone();
     for (k, v) in &change.traits {
         traits.set(k, v)?;
@@ -507,8 +524,12 @@ pub fn apply(cfg: &Config, store: &Store, change: &Change, cause: Cause, req: Re
 fn stage(cfg: &Config, text: &str) -> Result<std::path::PathBuf> {
     let text = validate(text)?;
     cfg.ensure_home()?;
-    let tmp = cfg.home.join("persona.md.tmp");
-    std::fs::write(&tmp, text)?;
+    // A name of its own: another Heron on this home may be staging one too.
+    let tmp = cfg.home.join(format!("persona.md.{}.tmp", uuid::Uuid::new_v4().simple()));
+    if let Err(e) = std::fs::write(&tmp, text) {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(e.into());
+    }
     Ok(tmp)
 }
 
@@ -663,7 +684,29 @@ mod tests {
         let err = apply(&cfg, &s, &Change { text: Some("# Who you are\n- Warm and slow.\n- Call me Sam.".into()), ..Default::default() }, Cause::Edit, Requester::settings()).unwrap_err();
         assert!(err.to_string().contains("disk full"), "{err}");
         assert_eq!(std::fs::read_to_string(path(&cfg)).unwrap(), before, "the file is still the old persona");
-        assert!(!cfg.home.join("persona.md.tmp").exists(), "no staged file is left behind");
+        assert!(std::fs::read_dir(&cfg.home).unwrap().flatten().all(|f| !f.file_name().to_string_lossy().ends_with(".tmp")), "no staged file is left behind");
+    }
+
+    #[test]
+    fn two_changes_at_once_leave_the_file_and_the_newest_version_the_same() {
+        let (_d, cfg, s) = setup();
+        let first = ensure_current(&cfg, &s).unwrap();
+        for round in 0..40 {
+            let go = std::sync::Barrier::new(3);
+            std::thread::scope(|t| {
+                for who in ["Ada", "Bo"] {
+                    let (cfg, s, go) = (&cfg, &s, &go);
+                    t.spawn(move || {
+                        go.wait();
+                        apply(cfg, s, &Change { text: Some(format!("# Who you are\n- Round {round}. Call me {who}.")), ..Default::default() }, Cause::Edit, Requester::settings()).unwrap();
+                    });
+                }
+                go.wait();
+                restore(&cfg, &s, first.id, Requester::settings()).unwrap();
+            });
+            assert_eq!(latest(&s, DEFAULT_PERSONA_ID).unwrap().unwrap().persona_md, load(&cfg), "round {round}");
+        }
+        assert!(std::fs::read_dir(&cfg.home).unwrap().flatten().all(|f| !f.file_name().to_string_lossy().ends_with(".tmp")));
     }
 
     #[test]

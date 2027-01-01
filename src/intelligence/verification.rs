@@ -11,6 +11,7 @@ pub async fn verify(criteria: &[Criterion], outputs: &Value, artifacts: &dyn Art
     let mut results = Vec::with_capacity(criteria.len());
     for criterion in criteria {
         let (outcome, observed, evidence_ref) = match &criterion.check {
+            check if check.is_blank() => (CheckOutcome::Unverified, "This check has nothing to look for".into(), None),
             Check::OwnerConfirmation => (CheckOutcome::Unverified, "Waiting for owner confirmation".into(), None),
             Check::OutputContains { step, text } => {
                 match outputs.get(step) {

@@ -24,4 +24,15 @@ final class ApprovalCopyDraftTests: XCTestCase {
         XCTAssertTrue(ApprovalCopy.cannotBeUndone(send))
         XCTAssertEqual(ApprovalCopy.impact(send).first?.text, "Sends something outside this Mac.")
     }
+
+    func testAConnectedAppsToolIsNamedWithItsApp() {
+        var use = request(tool: "mcp__notion__delete_page")
+        use.summary = "{\"id\":\"4711\"}"
+        use.detail = "App: Notion (mcp.notion.com)\nTool: delete_page\n\nid: 4711"
+        XCTAssertEqual(ApprovalCopy.title(use), "Use delete_page in Notion (mcp.notion.com)?")
+        use.detail = "Server: files\nTool: move\n\nto: x"
+        XCTAssertEqual(ApprovalCopy.title(use), "Use move in files?")
+        use.detail = ""
+        XCTAssertEqual(ApprovalCopy.title(use), "Use mcp__notion__delete_page?")
+    }
 }

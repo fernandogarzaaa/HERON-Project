@@ -21,6 +21,8 @@ struct PreviewSession {
 /// Long demo content, so overflow can be seen and snapshot-tested (heron-v1.md item 41b): a long risk list,
 /// long tool output, long approval details and a long transcript. Nothing here is shown in the running app.
 public enum PreviewDemo {
+    public static let alwaysWrites = "Heron stops asking before changing files in the working folder this way. It still asks when one is risky, and once it has read a web page, mail or other outside content."
+
     /// A risk list far taller than the 230 pt risk box, so the box scrolls.
     public static let longRiskNotice = RiskNotice(version: 3, text: longRiskText, acceptedVersion: nil)
 
@@ -163,6 +165,8 @@ struct PreviewData {
     var onboarded = false
     var sandbox = "seatbelt"
     var workspace = "~/Work"
+    /// A folder chosen in Settings. The core works in it from its next start.
+    var savedWorkspace: String?
     var activeModel = "Claude Code"
     /// What `/api/state` serves as `model_label`; the active model when unset.
     var modelLabel: String?
@@ -182,6 +186,8 @@ struct PreviewData {
     /// `GET /api/schedules/{id}/runs`, by schedule id.
     var scheduleRuns: [Int: [ScheduleRun]] = [:]
     var conversationsExpireAfterDays = 0
+    var autoMemory = true
+    var keepWorking = false
     var audit: [AuditEntry] = []
     var egressLog: [EgressEntry] = []
     /// Named agents other than Heron, who is always listed and is not stored here.
@@ -195,11 +201,14 @@ struct PreviewData {
     var nevers: [NeverRule] = []
     /// When set, the next `removeNever` throws it (a test hook), so a screen can show a failed removal.
     var neverRemovalFailure: CoreError?
+    /// When set, the next `setAxiom` throws it (a test hook).
+    var axiomFailure: CoreError?
     /// `GET /api/ask-rules`. Empty in the sample, as on a fresh install.
     var askRules: [AskRule] = []
     /// When set, the next `connectSource` or `disconnectSource` throws it (a test hook).
     var sourceFailure: CoreError?
     var settingsFailure: CoreError?
+    var stateFailure: CoreError?
     /// `GET /api/oauth`. Both providers have no accounts and are configured in the sample.
     var oauth: [OAuthProviderStatus] = [
         OAuthProviderStatus(provider: .google),
@@ -221,6 +230,7 @@ struct PreviewData {
     var connections: [ConnectionInfo] = []
     var usage = UsageReport(days: [], monthTokens: 0)
     var allowSubscriptionUnattended = false
+    var switchAccounts = true
     var cliModel = ""
     /// The API-key endpoint (`[llm] base_url`, `model`), as a fresh core has it.
     var baseURL = "https://openrouter.ai/api/v1"
@@ -230,12 +240,20 @@ struct PreviewData {
     /// Every `saveAPIKeyModel` call with the key left out, only whether one was sent (a test hook).
     var apiKeyModelSaves: [PreviewAPIKeySave] = []
     var awareness = true
+    var reflection = false
+    var proactivity = ProactivitySettings()
+    var watching = WatchSettings()
+    var watchChangeFailure: CoreError?
+    var suggestionFailure: CoreError?
     var egress = "allowlist"
     var egressAllow = [
         "index.crates.io", "static.crates.io", "static.rust-lang.org", "github.com", "codeload.github.com",
         "objects.githubusercontent.com", "release-assets.githubusercontent.com", "pypi.org", "files.pythonhosted.org", "registry.npmjs.org",
     ]
     var denyLocalPorts: [Int] = []
+    var workFolders: [String] = []
+    var askOutsideSandbox = false
+    var unrestricted = false
     var maxRepeats = 4
     var toolchain = ToolchainStatus(state: .trusted)
     var toolchainTrustRequests: [Int?] = []
@@ -248,10 +266,16 @@ struct PreviewData {
     var readRepliesAloud = false
     /// `GET /api/voices`: what each engine can do on this Mac, and the voices to pick from.
     var voiceListing = PreviewData.sampleVoices
+    var voicePacks = [PreviewData.sampleVoicePacks]
+    var voiceWants: [VoiceWant] = []
+    var voiceRemovals: [VoiceWant] = []
+    var voiceCancels = 0
     /// What `GET /api/voice/speak` answers (a test hook), and every request and played report it took.
     var speech = PreviewSpeech.pcm([Data(count: 4_800)])
     var speakRequests: [PreviewSpeakRequest] = []
     var playedReports: [PreviewPlayedReport] = []
+    var voiceReports: [String] = []
+    var lastAttachments: [SharedItem] = []
     /// Agent Link: the switch and the urgent senders (`GET`/`POST /api/settings`), and what the Mac posted about the desk.
     var agentLink = false
     var urgentSenders: [String] = []
@@ -281,6 +305,14 @@ struct PreviewData {
             + VoiceCatalog.kokoroVoices.map { VoiceChoice(engine: AgentVoice.kokoro, id: $0, name: $0) }
             + VoiceCatalog.pocketVoices.map { VoiceChoice(engine: AgentVoice.pocket, id: $0, name: $0) }
     )
+
+    /// The voices that come with the app are here, the others are not.
+    static let sampleVoicePacks: VoicePackListing = {
+        let packs = [("american", "American English", 20, 12), ("british", "British English", 8, 3), ("spanish", "Spanish", 3, 3), ("french", "French", 1, 1),
+                     ("hindi", "Hindi", 4, 4), ("italian", "Italian", 2, 2), ("japanese", "Japanese", 5, 5), ("portuguese", "Portuguese", 3, 3),
+                     ("chinese", "Chinese", 8, 8)].map { VoicePack(id: $0.0, title: $0.1, voices: $0.2, missing: $0.3, bytes: Int64($0.3) * 522_240) }
+        return VoicePackListing(available: true, packs: packs, missing: packs.reduce(0) { $0 + $1.missing }, bytes: packs.reduce(0) { $0 + $1.bytes })
+    }()
 
     /// Stands in for `docs/ACCEPTED_RISKS.md`. The real text comes from `GET /api/risk-notice` and is never rewritten.
     static let riskText = """
@@ -316,7 +348,7 @@ struct PreviewData {
         d.parked = [
             ParkedApproval(id: 1, timestamp: h(-5), sessionID: "s-friday", tool: "send_email", summary: "Send the Friday summary to the team",
                            detail: "To: team@northwind.example\nSubject: Friday summary", risk: "external", tainted: false,
-                           origin: "Friday summary", status: "pending"),
+                           origin: "Friday summary", status: "new"),
         ]
         d.memories = [
             Memory(id: 1, kind: "fact", content: "Works Tuesday to Saturday; Mondays are for rest.", source: "user", confirmed: true, uses: 41, createdAt: h(-500)),
@@ -371,8 +403,8 @@ struct PreviewData {
                            install: .command("npm install -g --ignore-scripts @qwen-code/qwen-code@0.30.6", viaHomebrew: false, runsInstallScripts: false)),
         ]
         d.grants = [
-            Grant(rule: "read:/Users/sam/Notes/**", kind: "read"),
-            Grant(rule: "shell:git *", kind: "tool"),
+            Grant(rule: "read:/Users/sam/Notes/**", kind: "read", text: "Heron stops asking before reading files in /Users/sam/Notes."),
+            Grant(rule: "shell:git *", kind: "tool", text: "Heron stops asking before running commands that start with git. It still asks when one is risky, and once it has read a web page, mail or other outside content."),
         ]
         d.nevers = [
             NeverRule(rule: "web_fetch:*", tool: "web_fetch", inFile: true),
@@ -385,7 +417,7 @@ struct PreviewData {
         d.connections = [
             ConnectionInfo(id: "email", name: "iCloud Mail", connected: true, detail: "sam@northwind.example"),
             ConnectionInfo(id: "calendar", name: "Calendar link", connected: true, detail: "3 events today"),
-            ConnectionInfo(id: "documents", name: "Documents", connected: false, detail: "Not connected"),
+            ConnectionInfo(id: "documents", name: "Your files", connected: false, detail: "Not connected"),
             ConnectionInfo(id: "computer", name: "This Mac", connected: false, detail: "Not connected"),
             ConnectionInfo(id: "calendar_local", name: "Mac Calendar", connected: false, detail: "Not connected"),
             ConnectionInfo(id: "mail_local", name: "Mac Mail", connected: false, detail: "Not connected"),
@@ -393,7 +425,11 @@ struct PreviewData {
         d.usage = UsageReport(days: [
             UsageDay(day: "2026-11-18", model: "Claude Code", promptTokens: 18_400, completionTokens: 3_100),
             UsageDay(day: "2026-11-17", model: "Claude Code", promptTokens: 22_900, completionTokens: 4_800),
-        ], monthTokens: 412_000)
+        ], monthTokens: 412_000, axiom: TokenSaver(enabled: true, savedToday: 9_600, savedMonth: 143_000),
+           spending: Spending(today: 0.42, month: 7.9, monthLimit: 20, bots: [
+               Spending.Bot(id: "heron", name: "Heron", month: 6.1),
+               Spending.Bot(id: "account:openai", name: "ChatGPT", month: 1.8, limit: 5),
+           ], unpriced: ["my-own-model"], pricesRead: "2026-12-24"))
         var s = PreviewSession(id: "s-friday", title: "Friday summary", now: h(-5))
         s.append(role: "user", content: "Summarise the week for the team.", now: h(-5))
         s.append(role: "assistant", content: "Three things shipped and one is blocked on review.", now: h(-5))

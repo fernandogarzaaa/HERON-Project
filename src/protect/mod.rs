@@ -11,8 +11,10 @@
 //!   [`NEW_REPO_CONFIG_KEYS`]).
 
 pub mod scan;
+mod secrets;
 
 pub use scan::{scan, Repo, Scan, SCAN_LIMIT};
+pub use secrets::secrets_to_hide;
 
 use crate::sandbox::{data_volume_alias, literals, seatbelt_regex, subpaths};
 use serde_json::Value;
@@ -63,7 +65,7 @@ pub const HOME_PATHS: &[&str] = &[
 const HOME_DIRECTORIES: &[&str] = &["Library/LaunchAgents", ".config/git"];
 
 /// Heron's files, in each Heron home folder. The folder itself stays writable.
-pub const HERON_FILES: &[&str] = &["config.toml", "heron.db", "heron.db-wal", "heron.db-shm", "secrets.json"];
+pub const HERON_FILES: &[&str] = &["config.toml", "heron.db", "heron.db-wal", "heron.db-shm", "secrets.json", "passwords.json", "logins.json"];
 
 /// Claude Code's user configuration under `~/.claude` that runs or steers later sessions.
 pub const CLAUDE_HOME_ITEMS: &[&str] =
@@ -318,7 +320,7 @@ fn inside_any(path: &Path, writable: &[PathBuf]) -> bool {
     forms(path).iter().any(|p| writable.iter().any(|w| p.starts_with(w)))
 }
 
-fn repo_paths(repo: &Repo) -> Vec<PathBuf> {
+pub(crate) fn repo_paths(repo: &Repo) -> Vec<PathBuf> {
     let mut out = vec![repo.entry.clone()];
     out.extend(repo.parts());
     out.extend(repo.worktree_admin());

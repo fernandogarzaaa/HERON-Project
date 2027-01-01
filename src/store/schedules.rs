@@ -21,10 +21,113 @@ pub struct Schedule {
     pub last_tokens: i64,
     /// The steps of an automation (JSON), or empty when the job is a plain request to the agent.
     pub workflow: String,
+    pub(crate) model_policy: crate::model_policy::ModelPolicy,
+    #[serde(skip)]
+    pub(crate) result_model_policy: crate::model_policy::ModelPolicy,
 }
 
+/// Under this and a job's id: a phone paused it.
+const PHONE_PAUSED: &str = "phone_paused:";
+/// These marks in `kv`. A restore drops them: it switches jobs off, and a phone must not switch those on.
+pub(crate) const PHONE_PAUSED_JOBS: &str = "k GLOB 'phone_paused:*'";
+
+fn phone_paused(id: i64) -> String {
+    format!("{PHONE_PAUSED}{id}")
+}
+
+/// The id of the job just added. SQLite may give it the number of a job that was deleted, so a hook left
+/// from that one goes.
+fn new_schedule_id(db: &rusqlite::Connection) -> Result<i64> {
+    let id = db.last_insert_rowid();
+    clear_schedule_bindings(db, id)?;
+    Ok(id)
+}
+
+/// Delete the webhooks that start this job.
+fn clear_schedule_bindings(db: &rusqlite::Connection, job: i64) -> rusqlite::Result<()> {
+    db.execute("DELETE FROM kv WHERE k IN (?,?)", [format!("job_model_policy:{job}"), format!("result_model_policy:{job}")])?;
+    db.execute("DELETE FROM kv WHERE k GLOB 'habit_job:*' AND v=?", [job.to_string()])?;
+    db.execute(
+        "DELETE FROM kv WHERE k IN (?1, ?2, ?3, ?4, ?5)",
+        params![format!("trigger_cursor:{job}"), format!("trigger_cursor:{job}:all"), format!("trigger_cursor_v2:{job}"), super::awareness::file_trigger_key(job), super::awareness::file_trigger_since(job)],
+    )?;
+    let names = db.prepare("SELECT k FROM kv WHERE k GLOB 'hook:*:job' AND v=?")?.query_map([job.to_string()], |r| r.get::<_, String>(0))?.collect::<rusqlite::Result<Vec<_>>>()?;
+    for name in names.iter().filter_map(|k| k.strip_suffix("job")) {
+        db.execute("DELETE FROM kv WHERE substr(k, 1, length(?1))=?1", [name])?;
+    }
+    Ok(())
+}
+
+pub(crate) struct HabitWrites<'a>(&'a Connection);
+
+impl HabitWrites<'_> {
+    pub(crate) fn notify(&self, title: &str, body: &str) -> Result<()> {
+        super::inbox::insert(self.0, title, body)
+    }
+
+    pub(crate) fn schedule(&self, id: &str, name: &str, cron: &str, prompt: &str, next_run: i64) -> Result<i64> {
+        let job = self.off_marked(name, cron, prompt, next_run, "", &format!("habit_job:{id}"))?;
+        let matches: bool = self.0.query_row("SELECT enabled=0 AND prompt=? AND allow='' FROM schedules WHERE id=?", params![prompt, job], |r| r.get(0))?;
+        if !matches {
+            bail!("The saved job has changed. Check it in Schedules.");
+        }
+        Ok(job)
+    }
+
+    fn off_marked(&self, name: &str, cron: &str, prompt: &str, next_run: i64, allow: &str, mark: &str) -> Result<i64> {
+        let db = self.0;
+        // An earlier version could save the disabled job before saving the owner's decision.
+        let existing = db.query_row("SELECT v FROM kv WHERE k=?", [mark], |r| r.get::<_, String>(0)).optional()?;
+        if let Some(value) = existing {
+            let id = value.parse::<i64>()?;
+            if db.query_row("SELECT 1 FROM schedules WHERE id=?", [id], |_| Ok(())).optional()?.is_some() {
+                return Ok(id);
+            }
+        }
+        db.execute(
+            "INSERT INTO schedules(name, cron, prompt, next_run, created_at, allow, enabled) VALUES (?,?,?,?,?,?,0)",
+            params![name, cron, prompt, next_run, now_ts(), allow],
+        )?;
+        let id = new_schedule_id(db)?;
+        db.execute("INSERT INTO kv(k,v) VALUES (?,?) ON CONFLICT(k) DO UPDATE SET v=excluded.v", params![mark, id.to_string()])?;
+        Ok(id)
+    }
+}
+
+fn read_habits(db: &Connection) -> Result<crate::habits::Book> {
+    let raw = db.query_row("SELECT v FROM kv WHERE k=?", [crate::habits::KEY], |r| r.get::<_, String>(0)).optional()?;
+    let mut book = crate::habits::Book::read(raw)?;
+    if !book.has_jobs() {
+        return Ok(book);
+    }
+    let mut query = db.prepare(
+        "SELECT k, schedules.id FROM kv JOIN schedules ON schedules.id=kv.v WHERE k GLOB 'habit_job:*'",
+    )?;
+    let links = query.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?)))?
+        .collect::<rusqlite::Result<std::collections::HashMap<_, _>>>()?;
+    book.retain_jobs(&links);
+    Ok(book)
+}
 
 impl Store {
+    pub(crate) fn habit_book(&self) -> Result<crate::habits::Book> {
+        read_habits(&self.db())
+    }
+
+    pub(crate) fn update_habits<T>(&self, update: impl FnOnce(&mut crate::habits::Book, HabitWrites<'_>) -> Result<T>) -> Result<T> {
+        let key = crate::habits::KEY;
+        #[cfg(test)]
+        crate::backup_file::tests::has_a_place(key);
+        let mut db = self.db();
+        let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        let mut book = read_habits(&tx)?;
+        let result = update(&mut book, HabitWrites(&tx))?;
+        tx.execute("INSERT INTO kv(k,v) VALUES (?,?) ON CONFLICT(k) DO UPDATE SET v=excluded.v", params![key, serde_json::to_string(&book)?])?;
+        tx.commit()?;
+        Ok(result)
+    }
+
+
 
     // ---------- schedules ----------
 
@@ -32,7 +135,7 @@ impl Store {
     pub fn add_trigger(&self, name: &str, trigger: &str, prompt: &str, allow: &str) -> Result<i64> {
         let db = self.db();
         db.execute("INSERT INTO schedules(name, cron, prompt, next_run, created_at, allow) VALUES (?,?,?,NULL,?,?)", params![name, trigger, prompt, now_ts(), allow])?;
-        Ok(db.last_insert_rowid())
+        new_schedule_id(&db)
     }
 
 
@@ -40,7 +143,7 @@ impl Store {
     pub fn add_trigger_off(&self, name: &str, trigger: &str, prompt: &str, workflow_json: &str, allow: &str) -> Result<i64> {
         let db = self.db();
         db.execute("INSERT INTO schedules(name, cron, prompt, next_run, created_at, allow, workflow, enabled) VALUES (?,?,?,NULL,?,?,?,0)", params![name, trigger, prompt, now_ts(), allow, workflow_json])?;
-        Ok(db.last_insert_rowid())
+        new_schedule_id(&db)
     }
 
 
@@ -60,7 +163,17 @@ impl Store {
             "INSERT INTO schedules(name, cron, prompt, next_run, created_at, allow, workflow, enabled) VALUES (?,?,'automation',?,?,?,?,0)",
             params![name, cron, next_run, now_ts(), allow, workflow_json],
         )?;
-        Ok(db.last_insert_rowid())
+        new_schedule_id(&db)
+    }
+
+
+    /// For the last step of adding a job: when it failed, the half-made job goes again, so none is left
+    /// that would run without its steps or settings.
+    pub fn finish_or_remove_schedule(&self, id: i64, last_step: Result<()>) -> Result<()> {
+        if last_step.is_err() {
+            self.remove_schedule(id)?;
+        }
+        last_step
     }
 
 
@@ -74,6 +187,19 @@ impl Store {
         Ok(self.db().execute("UPDATE schedules SET allow=? WHERE id=?", params![allow, id])? > 0)
     }
 
+
+    pub(crate) fn set_job_model_policy(&self, id: i64, expected: crate::model_policy::ModelPolicy, policy: crate::model_policy::ModelPolicy) -> Result<bool> {
+        self.with_conn(|db| {
+            let tx = db.transaction()?;
+            let current = tx.query_row(&format!("SELECT {SCHED_COLS} FROM schedules WHERE id=?"), [id], row_to_schedule).optional()?;
+            if current.is_none_or(|job| job.model_policy != expected) {
+                return Ok(false);
+            }
+            Store::kv_set_in(&tx, &format!("job_model_policy:{id}"), &serde_json::to_string(&policy)?)?;
+            tx.commit()?;
+            Ok(true)
+        })
+    }
 
     pub fn get_schedule(&self, id: i64) -> Option<Schedule> {
         self.read().query_row(&format!("SELECT {SCHED_COLS} FROM schedules WHERE id=?"), [id], row_to_schedule).ok()
@@ -105,28 +231,105 @@ impl Store {
 
 
     /// Pause or resume a job without deleting it. A paused job is not due.
-    /// Resume leaves its next time as it was, so an overdue job can run again. An imported recipe is
-    /// the exception: it was never run by its owner yet, so one that sat off past its time waits for
-    /// its next time instead of running the moment it is switched on.
+    /// A repeating job goes on at its next time: what it missed while it was off is not made up for.
+    /// A one-time job keeps its time, so one that is overdue runs.
     pub fn set_schedule_enabled(&self, id: i64, enabled: bool) -> Result<bool> {
         let db = self.db();
         if enabled {
-            let row: Option<(String, Option<i64>, String)> = db.query_row("SELECT cron, next_run, workflow FROM schedules WHERE id=?", [id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?))).optional()?;
-            if let Some((cron, Some(due), workflow)) = row {
-                let now = now_ts();
-                if due <= now && crate::job_opts::JobOpts::from_stored(&workflow).imported {
+            let row: Option<(String, Option<i64>)> = db.query_row("SELECT cron, next_run FROM schedules WHERE id=? AND enabled=0", [id], |r| Ok((r.get(0)?, r.get(1)?))).optional()?;
+            if let Some((cron, due)) = row {
+                if due.is_none_or(|due| due <= now_ts()) {
                     if let Some(next) = crate::schedule::next_run(&cron, chrono::Local::now()) {
                         db.execute("UPDATE schedules SET next_run=? WHERE id=?", params![next, id])?;
                     }
                 }
             }
         }
-        Ok(db.execute("UPDATE schedules SET enabled=? WHERE id=?", params![enabled as i64, id])? > 0)
+        // Whatever a phone paused before, this choice at the Mac now stands.
+        db.execute("DELETE FROM kv WHERE k=?", [phone_paused(id)])?;
+        Ok(db.execute("UPDATE schedules SET enabled=?1 WHERE id=?2 AND (?1=0 OR cron<>'' OR next_run IS NOT NULL)", params![enabled as i64, id])? > 0)
+    }
+
+
+    pub(crate) fn save_check_and_disable_if_finished(&self, id: i64, state: &crate::page_watch::state::State) -> Result<bool> {
+        let value = serde_json::to_string(state)?;
+        let mut db = self.db();
+        let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        let current: bool = tx.query_row("SELECT EXISTS(SELECT 1 FROM schedules WHERE id=? AND cron=? AND enabled=1)", params![id, state.trigger], |r| r.get(0))?;
+        if !current {
+            return Ok(false);
+        }
+        Self::kv_set_in(&tx, &crate::page_watch::state::key(id), &value)?;
+        if state.finished {
+            tx.execute("DELETE FROM kv WHERE k=?", [phone_paused(id)])?;
+            tx.execute("UPDATE schedules SET enabled=0 WHERE id=?", [id])?;
+        }
+        tx.commit()?;
+        Ok(true)
+    }
+
+
+    /// Switch a job off from a phone, and remember that a phone did. False when it is off already or gone.
+    pub fn pause_from_phone(&self, id: i64) -> Result<bool> {
+        let mut db = self.db();
+        let tx = db.transaction()?;
+        if tx.execute("UPDATE schedules SET enabled=0 WHERE id=? AND enabled=1", [id])? != 1 {
+            return Ok(false);
+        }
+        tx.execute("INSERT INTO kv(k,v) VALUES (?,'1') ON CONFLICT(k) DO UPDATE SET v=excluded.v", [phone_paused(id)])?;
+        tx.commit()?;
+        Ok(true)
+    }
+
+
+    /// Switch on a job that a phone paused. One switched off at the Mac stays off, and the answer is false.
+    /// A repeating job goes on at its next time: what it missed meanwhile is not made up for.
+    pub fn resume_from_phone(&self, id: i64) -> Result<bool> {
+        let mut db = self.db();
+        let tx = db.transaction()?;
+        if tx.execute("DELETE FROM kv WHERE k=?", [phone_paused(id)])? != 1 {
+            return Ok(false);
+        }
+        let cron: Option<String> = tx.query_row("SELECT cron FROM schedules WHERE id=? AND enabled=0 AND (cron<>'' OR next_run IS NOT NULL)", [id], |r| r.get(0)).optional()?;
+        let Some(cron) = cron else { return Ok(false) };
+        if let Some(next) = crate::schedule::next_run(&cron, chrono::Local::now()) {
+            tx.execute("UPDATE schedules SET next_run=? WHERE id=?", params![next, id])?;
+        }
+        tx.execute("UPDATE schedules SET enabled=1 WHERE id=?", [id])?;
+        tx.commit()?;
+        Ok(true)
+    }
+
+
+    /// The jobs a phone paused and nobody switched on since.
+    pub fn paused_from_phone(&self) -> Result<std::collections::HashSet<i64>> {
+        Ok(self.kv_with_prefix(PHONE_PAUSED)?.iter().filter_map(|(k, _)| k[PHONE_PAUSED.len()..].parse().ok()).collect())
+    }
+
+
+    /// The scheduled runs under way, each with its schedule and, once it has one, its conversation.
+    pub fn running_jobs(&self) -> Result<Vec<(i64, Option<String>)>> {
+        let db = self.read();
+        let mut st = db.prepare("SELECT schedule_id, session_id FROM job_runs WHERE status='running' ORDER BY id")?;
+        let v = st.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?.collect::<rusqlite::Result<_>>()?;
+        Ok(v)
     }
 
 
     pub fn record_schedule_run(&self, id: i64, result: &str, tokens: u64) -> Result<()> {
-        self.db().execute("UPDATE schedules SET last_result=?, last_tokens=?, last_run=? WHERE id=?", params![result, tokens as i64, now_ts(), id])?;
+        let mut db = self.db();
+        let tx = db.transaction()?;
+        let changed = tx.execute("UPDATE schedules SET last_result=?, last_tokens=?, last_run=? WHERE id=?", params![result, tokens as i64, now_ts(), id])?;
+        if changed != 0 {
+            let key = format!("result_model_policy:{id}");
+            let policy = crate::model_policy::current();
+            if policy == crate::model_policy::ModelPolicy::Configured {
+                tx.execute("DELETE FROM kv WHERE k=?", [&key])?;
+            } else {
+                Store::kv_set_in(&tx, &key, &serde_json::to_string(&policy)?)?;
+            }
+        }
+        tx.commit()?;
         Ok(())
     }
 
@@ -135,7 +338,27 @@ impl Store {
     pub fn add_schedule(&self, name: &str, cron: &str, prompt: &str, next_run: i64, allow: &str) -> Result<i64> {
         let db = self.db();
         db.execute("INSERT INTO schedules(name, cron, prompt, next_run, created_at, allow) VALUES (?,?,?,?,?,?)", params![name, cron, prompt, next_run, now_ts(), allow])?;
-        Ok(db.last_insert_rowid())
+        new_schedule_id(&db)
+    }
+
+    /// A timed job saved in one insert, off. Made in two steps, a tick could meet it enabled.
+    pub fn add_schedule_off(&self, name: &str, cron: &str, prompt: &str, next_run: i64, allow: &str) -> Result<i64> {
+        let db = self.db();
+        db.execute(
+            "INSERT INTO schedules(name, cron, prompt, next_run, created_at, allow, enabled) VALUES (?,?,?,?,?,?,0)",
+            params![name, cron, prompt, next_run, now_ts(), allow],
+        )?;
+        new_schedule_id(&db)
+    }
+
+    /// Insert a disabled job and remember its id under `mark`, in one transaction, so a crash
+    /// cannot leave an enabled job or a confirm that cannot find the job it already made.
+    pub fn add_schedule_off_marked(&self, name: &str, cron: &str, prompt: &str, next_run: i64, allow: &str, mark: &str) -> Result<i64> {
+        let mut db = self.db();
+        let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        let id = HabitWrites(&tx).off_marked(name, cron, prompt, next_run, allow, mark)?;
+        tx.commit()?;
+        Ok(id)
     }
 
 
@@ -236,24 +459,34 @@ impl Store {
 
     pub fn finish_job_run(&self, run_id: i64, status: &str, note: &str) -> Result<()> {
         self.db().execute("UPDATE job_runs SET status=?, note=?, finished_at=? WHERE id=? AND status='running'", params![status, note, now_ts(), run_id])?;
+        self.db().execute("DELETE FROM kv WHERE k='job_proc:' || ?", [run_id])?;
         Ok(())
     }
 
 
     /// Runs that were under way when Heron last stopped. Whether they finished is not known, so they are
     /// marked that way and returned (schedule id, job name) for the user to be told. They are not repeated.
-    pub fn recover_interrupted_jobs(&self, notice: &str) -> Result<Vec<(i64, String)>> {
+    /// A run whose process is still `alive` is left alone.
+    pub fn recover_interrupted_jobs(&self, notice: &str, alive: impl Fn(&str) -> bool) -> Result<Vec<(i64, String)>> {
         let mut db = self.db();
         // One transaction: a run is never marked without its notice being written, so stopping
         // half-way cannot leave an interrupted run that nobody is told about.
         let tx = db.transaction()?;
-        let found: Vec<(i64, String)> = {
-            let mut st = tx.prepare("SELECT schedule_id, name FROM job_runs WHERE status='running' ORDER BY id")?;
-            let rows = st.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?.collect::<rusqlite::Result<_>>()?;
+        let running: Vec<(i64, i64, String, Option<String>)> = {
+            let mut st = tx.prepare("SELECT j.id, j.schedule_id, j.name, kv.v FROM job_runs j LEFT JOIN kv ON kv.k='job_proc:' || j.id WHERE j.status='running' ORDER BY j.id")?;
+            let rows = st.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?.collect::<rusqlite::Result<_>>()?;
             rows
         };
         let now = now_ts();
-        tx.execute("UPDATE job_runs SET status='unknown', finished_at=?, note='Heron stopped while this was running' WHERE status='running'", [now])?;
+        let mut found = vec![];
+        for (id, schedule, name, proc) in running {
+            if proc.is_some_and(|p| alive(&p)) {
+                continue;
+            }
+            tx.execute("UPDATE job_runs SET status='unknown', finished_at=?, note='Heron stopped while this was running' WHERE id=?", params![now, id])?;
+            tx.execute("DELETE FROM kv WHERE k='job_proc:' || ?", [id])?;
+            found.push((schedule, name));
+        }
         for (_, name) in &found {
             tx.execute("INSERT INTO inbox(ts, title, body) VALUES (?,?,?)", params![now, name, notice])?;
         }
@@ -278,15 +511,42 @@ impl Store {
     }
 
 
+    /// The webhooks, as `(name, job)`.
+    pub fn hooks(&self) -> Result<Vec<(String, i64)>> {
+        let all = self.kv_with_prefix("hook:")?;
+        Ok(all.iter().filter_map(|(k, v)| Some((k.strip_prefix("hook:")?.strip_suffix(":job")?.to_string(), v.parse().ok()?))).collect())
+    }
+
+
+    /// False when there is no such hook.
+    pub fn remove_hook(&self, name: &str) -> Result<bool> {
+        Ok(self.db().execute("DELETE FROM kv WHERE k GLOB 'hook:*' AND substr(k, 1, length(?1))=?1", [format!("hook:{name}:")])? > 0)
+    }
+
+
     pub fn remove_schedule(&self, id: i64) -> Result<bool> {
         let mut db = self.db();
         let tx = db.transaction()?;
-        tx.execute("DELETE FROM runs WHERE schedule_id=?", [id])?;
-        let ready = tx.prepare("SELECT e.id FROM trigger_receipts r JOIN executions e ON e.id=r.execution_id WHERE r.trigger_id=? AND e.phase='ready'")?.query_map([id], |r| r.get::<_, String>(0))?.collect::<rusqlite::Result<Vec<_>>>()?;
-        for execution in ready { self.cancel_execution_in(&tx, &execution)?; }
-        tx.execute("DELETE FROM trigger_receipts WHERE trigger_id=?", [id])?;
-        let removed = tx.execute("DELETE FROM schedules WHERE id=?", [id])? > 0;
+        let removed = self.remove_schedule_in(&tx, id)?;
+        crate::changes::row_deleted(&tx, crate::store::RowTable::Schedules, id)?;
         tx.commit()?;
         Ok(removed)
+    }
+
+    /// Delete the job and everything that belongs to it, except what the undo list holds about it.
+    pub(super) fn remove_schedule_in(&self, tx: &rusqlite::Transaction, id: i64) -> Result<bool> {
+        tx.execute("DELETE FROM runs WHERE schedule_id=?", [id])?;
+        // The next job made may get this id.
+        tx.execute("DELETE FROM kv WHERE k=?", [phone_paused(id)])?;
+        let ready = tx.prepare("SELECT e.id FROM trigger_receipts r JOIN executions e ON e.id=r.execution_id WHERE r.trigger_id=? AND e.phase='ready'")?.query_map([id], |r| r.get::<_, String>(0))?.collect::<rusqlite::Result<Vec<_>>>()?;
+        for execution in ready { self.cancel_execution_in(tx, &execution)?; }
+        tx.execute("DELETE FROM trigger_receipts WHERE trigger_id=?", [id])?;
+        clear_schedule_bindings(tx, id)?;
+        // Ids are used again, so what a page watch remembered must not outlive it.
+        tx.execute("DELETE FROM kv WHERE k=?", [crate::page_watch::state::key(id)])?;
+        // A later job can get this number, and would show these runs as its own. They stay in the list of
+        // what ran, but belong to no job.
+        tx.execute("UPDATE job_runs SET schedule_id=-id WHERE schedule_id=?", [id])?;
+        Ok(tx.execute("DELETE FROM schedules WHERE id=?", [id])? > 0)
     }
 }

@@ -99,10 +99,10 @@ final class ThemeTokenTests: XCTestCase {
         }
     }
 
-    func testDefaultsAreDuskSystemRipple() {
+    func testDefaultsAreDuskSystemAndThe3DCharacter() {
         XCTAssertEqual(GeneratedTokens.defaults["theme"], "dusk")
         XCTAssertEqual(GeneratedTokens.defaults["accentColor"], "system")
-        XCTAssertEqual(GeneratedTokens.defaults["avatarStyle"], "ripple")
+        XCTAssertEqual(GeneratedTokens.defaults["avatarStyle"], "figure")
         XCTAssertEqual(GeneratedTokens.defaults["appearance"], "system")
     }
 

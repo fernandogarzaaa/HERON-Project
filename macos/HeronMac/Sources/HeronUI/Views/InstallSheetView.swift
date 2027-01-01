@@ -83,7 +83,7 @@ struct InstallSheetView: View {
         switch store.phase {
         case .confirming:
             Button("Cancel") { store.close() }.buttonStyle(HButtonStyle(.secondary)).keyboardShortcut(.cancelAction)
-            Button("Install") { Task { await store.confirm() } }.buttonStyle(HButtonStyle(.primary)).keyboardShortcut(.defaultAction)
+            Button("Install") { Task { await store.confirm() } }.buttonStyle(HButtonStyle(.primary))
         case .running:
             Button("Cancel") { Task { await store.cancel() } }.buttonStyle(HButtonStyle(.secondary))
         case .finished(let installed):

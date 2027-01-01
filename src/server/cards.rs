@@ -4,10 +4,11 @@
 //! conversation of origin `proactive`, tainted before its first turn, under the normal approval
 //! sheet: any write or send inside it asks first. No card does anything else on approval.
 
-use super::{bad, run_chat, ApiError, ApiResult, ServerState, S};
+use super::{bad, ApiError, ApiResult, ServerState, S};
+use super::chat::Turn;
 use crate::agent::{Origin, Session};
 use crate::proactive::{evidence::Source, rules, Kind};
-use crate::store::Card;
+use crate::store::{Card, Store};
 use axum::extract::{Path, State};
 use axum::http::StatusCode;
 use axum::Json;
@@ -26,50 +27,64 @@ pub(super) fn list_cards(st: &ServerState) -> ApiResult {
 
 /// Start a conversation's run in the background, as `/chat` does, without streaming it here: the
 /// app follows it on `/api/events`. None when the conversation is already busy.
-fn start_run(st: &Arc<ServerState>, session: Session, message: String) -> Option<String> {
-    let sid = session.id.clone();
-    let run_id = crate::events::new_run_id();
+pub(super) fn start_run(st: &Arc<ServerState>, session: Session, message: String) -> Option<String> {
+    start_run_as(st, session, message, Turn::Typed)
+}
+
+pub(super) fn start_run_as(st: &Arc<ServerState>, session: Session, message: String, turn: Turn) -> Option<String> {
     let mut running = st.running.lock().unwrap();
-    if running.contains_key(&sid) {
+    if running.contains_key(&session.id) {
         return None;
     }
-    st.app.publish_run_start(&sid, &run_id);
-    let handle = tokio::spawn(run_chat(st.clone(), session, message, run_id.clone(), false));
-    running.insert(sid, (run_id.clone(), handle));
-    Some(run_id)
+    Some(super::chat::begin(st, &mut running, session, message, turn, None))
 }
 
-fn gone() -> ApiError {
-    ApiError(StatusCode::GONE, "That suggestion has expired.".into())
+/// A new conversation for work the owner approved from outside content: tainted before its first turn.
+pub(super) fn outside_session(store: &crate::store::Store, title: &str) -> anyhow::Result<Session> {
+    let session = Session::create_with_origin(store, &format!("✦ {title}"), Origin::Proactive)?;
+    store.kv_set(&format!("tainted:{}", session.id), "1")?;
+    session.tainted.store(true, std::sync::atomic::Ordering::SeqCst);
+    Ok(session)
 }
 
-fn answered() -> ApiError {
-    ApiError(StatusCode::CONFLICT, "That suggestion was already answered.".into())
+fn prior_answer(store: &Store, id: i64, action: &str) -> ApiResult {
+    let current = || store.get_card(id).ok_or_else(|| ApiError::new(StatusCode::NOT_FOUND, "That suggestion no longer exists."));
+    let mut card = current()?;
+    if card.status == "new" && card.expires_at.is_some_and(|t| t <= crate::util::now_ts()) {
+        store.answer_card(id, "expired", None, None)?;
+        card = current()?;
+    }
+    match card.status.as_str() {
+        "approved" if action == "approve" => Ok(Json(json!({"status": "approved", "session_id": card.session_id, "run_id": Value::Null}))),
+        "expired" => Err(ApiError::new(StatusCode::GONE, "That suggestion has expired.")),
+        _ => Err(ApiError::new(StatusCode::CONFLICT, "That suggestion was already answered.")),
+    }
 }
 
 /// One card answered. Bodies are §11's: approve, accept, snooze, dismiss and never.
 pub(super) async fn answer(st: &Arc<ServerState>, card: Card, b: Value) -> ApiResult {
     let store = &st.app.store;
-    let now = crate::util::now_ts();
     let action = b.get("action").and_then(|a| a.as_str()).unwrap_or("");
-    if card.status == "new" && card.expires_at.is_some_and(|t| t <= now) {
-        store.answer_card(card.id, "expired", None, None)?;
-        return Err(gone());
+    let stale = || prior_answer(store, card.id, action);
+    if card.status != "new" || card.expires_at.is_some_and(|t| t <= crate::util::now_ts()) {
+        return stale();
     }
     match action {
         "approve" => {
-            // A second approve (a double click, another window) returns the conversation it started.
-            if card.status == "approved" {
-                return Ok(Json(json!({"status": "approved", "session_id": card.session_id, "run_id": Value::Null})));
-            }
-            if card.status != "new" {
-                return Err(if card.status == "expired" { gone() } else { answered() });
-            }
             if Kind::parse(&card.kind).is_none() || card.class != "run" {
                 return Err(bad("This kind of suggestion can't be approved here."));
             }
             if crate::risk_notice::blocks(store) {
                 return Err(ApiError(StatusCode::PRECONDITION_REQUIRED, "risk_notice_not_accepted".into()));
+            }
+            // The session's own route writes the brief and picks the account. It returns the same
+            // conversation when the session is already being continued.
+            if card.kind == Kind::ContinueSession.as_str() {
+                let key = crate::proactive::session::key_of(&card).ok_or_else(|| bad("This suggestion names no session."))?;
+                let super::inherit::Continuation::Ready(c) = super::inherit::continue_unfinished(st, key, card.id).await? else {
+                    return stale();
+                };
+                return Ok(Json(json!({"status": "approved", "session_id": c.session_id, "run_id": c.run_id})));
             }
             // The owner may edit the brief. Their typing does not launder the evidence it points at,
             // so the conversation is tainted either way.
@@ -82,21 +97,45 @@ pub(super) async fn answer(st: &Arc<ServerState>, card: Card, b: Value) -> ApiRe
                 }
                 _ => card.prompt.clone(),
             };
-            let session = Session::create_with_origin(store, &format!("✦ {}", card.title), Origin::Proactive)?;
-            store.kv_set(&format!("tainted:{}", session.id), "1")?;
-            session.tainted.store(true, std::sync::atomic::Ordering::SeqCst);
+            let session = outside_session(store, &card.title)?;
+            if crate::proactive::offer::is_own_code(&card) {
+                let cfg = st.app.cfg();
+                if let Err(e) = crate::project_copy::create(store, &cfg, &session.id, std::path::Path::new(cfg.evolution.repo_path.trim()), &card.title) {
+                    store.delete_session(&session.id)?;
+                    return Err(bad(&format!("Heron could not make a copy of its code: {e:#}")));
+                }
+            }
             let sid = session.id.clone();
-            store.answer_card(card.id, "approved", None, Some(&sid))?;
+            // A bot's offer is done by that bot, under its own instructions and limits. Heron does it
+            // when the bot is gone.
+            if card.kind == Kind::BotOffer.as_str() {
+                if let Some(agent) = card.evidence[0]["key"].as_str().filter(|a| crate::agents::list(store).is_ok_and(|all| all.iter().any(|x| x.id == *a))) {
+                    store.kv_set(&format!("session_agent:{sid}"), agent)?;
+                }
+            }
+            // Two requests can both have read the card as open. The one that marks it starts the work.
+            if !store.claim_card(card.id, &sid)? {
+                store.delete_session(&sid)?;
+                return stale();
+            }
+            if let Some(id) = crate::followups::card_for(&card) {
+                // Removed meanwhile: the owner's yes still counts for the card they read.
+                let _ = crate::followups::started(store, id, &sid);
+            }
             let run_id = start_run(st, session, brief);
             Ok(Json(json!({"status": "approved", "session_id": sid, "run_id": run_id})))
         }
         // Status only: never a prompt, and nothing starts.
         "accept" => {
-            store.answer_card(card.id, "accepted", None, None)?;
+            if !store.answer_card(card.id, "accepted", None, None)? {
+                return stale();
+            }
             Ok(Json(json!({"status": "accepted", "session_id": card.session_id})))
         }
         "snooze" => {
-            store.answer_card(card.id, "snoozed", None, None)?;
+            if !store.answer_card(card.id, "snoozed", None, None)? {
+                return stale();
+            }
             Ok(Json(json!({"status": "snoozed"})))
         }
         "dismiss" => {
@@ -106,11 +145,15 @@ pub(super) async fn answer(st: &Arc<ServerState>, card: Card, b: Value) -> ApiRe
                 Some("done") => "done",
                 Some(_) => return Err(bad("Unknown reason.")),
             };
-            store.answer_card(card.id, "dismissed", Some(reason), None)?;
+            if !store.answer_card(card.id, "dismissed", Some(reason), None)? {
+                return stale();
+            }
             // "Tell Heron why": the owner's own words, typed in the app.
             if let Some(note) = b.get("note").and_then(|n| n.as_str()).map(str::trim).filter(|n| !n.is_empty()) {
                 let note: String = note.chars().filter(|c| !c.is_control()).take(MAX_NOTE_CHARS).collect();
-                let _ = st.app.memory.save(&format!("About Heron's suggestions: {note}"), "preference", "", 0.6, "user").await;
+                st.app.memory.save(&format!("About suggestions: {note}"), "preference", "", 0.6, "user").await.map_err(|_| {
+                    ApiError::new(StatusCode::INTERNAL_SERVER_ERROR, "The suggestion was dismissed, but saving your preference failed. Check Memory before saving it separately.")
+                })?;
             }
             Ok(Json(json!({"status": "dismissed"})))
         }
@@ -121,7 +164,7 @@ pub(super) async fn answer(st: &Arc<ServerState>, card: Card, b: Value) -> ApiRe
                 Some("kind") => (kind.to_string(), "*".to_string(), "*".to_string(), format!("No {} cards", kind.replace('_', " "))),
                 Some("source") => {
                     let (Some(source), Some(key)) = (lead["source"].as_str(), lead["key"].as_str()) else { return Err(bad("This suggestion has nothing to rule out.")) };
-                    if source != Source::Mail.as_str() && source != Source::Calendar.as_str() {
+                    if Source::parse(source).is_none() {
                         return Err(bad("This suggestion has nothing to rule out."));
                     }
                     (kind.to_string(), source.to_string(), key.to_lowercase(), lead["label"].as_str().unwrap_or(key).to_string())
@@ -132,8 +175,11 @@ pub(super) async fn answer(st: &Arc<ServerState>, card: Card, b: Value) -> ApiRe
                 }
                 _ => return Err(bad("Unknown scope.")),
             };
-            let rule_id = store.add_suggestion_rule(&rule_kind, &source, &key, &label, "card")?;
-            store.answer_card(card.id, "dismissed", Some("never"), None)?;
+            let Some(rule_id) = store.dismiss_card_with_rule(card.id, &rule_kind, &source, &key, &label).map_err(|_| {
+                ApiError::new(StatusCode::INTERNAL_SERVER_ERROR, "The rule could not be saved. Refresh your suggestions and try again.")
+            })? else {
+                return stale();
+            };
             rule_out_open_cards(st)?;
             Ok(Json(json!({"status": "dismissed", "rule_id": rule_id})))
         }
@@ -147,12 +193,8 @@ fn rule_out_open_cards(st: &ServerState) -> anyhow::Result<()> {
     for card in st.app.store.list_cards(true, 200)? {
         let Some(kind) = Kind::parse(&card.kind) else { continue };
         let hit = card.evidence.as_array().into_iter().flatten().any(|e| {
-            let source = match e["source"].as_str() {
-                Some("mail") => Source::Mail,
-                Some("calendar") => Source::Calendar,
-                _ => return false,
-            };
-            let item = crate::proactive::Evidence { id: String::new(), source, origin: String::new(), reference: 0, label: String::new(), key: e["key"].as_str().unwrap_or("").to_string(), title: card.title.clone(), excerpt: String::new(), ts: 0 };
+            let Some(source) = e["source"].as_str().and_then(Source::parse) else { return false };
+            let item = crate::proactive::Evidence { id: String::new(), source, origin: String::new(), reference: String::new(), label: String::new(), key: e["key"].as_str().unwrap_or("").to_string(), title: card.title.clone(), excerpt: String::new(), ts: 0 };
             ruleset.iter().any(|r| rules::blocks(r, kind, &item))
         });
         if hit {
@@ -191,8 +233,11 @@ pub(super) fn parse_sources(v: &Value) -> std::result::Result<Vec<String>, ApiEr
     let mut out: Vec<String> = vec![];
     for s in list {
         match s.as_str() {
-            Some(s @ ("mail" | "calendar")) if !out.iter().any(|o| o == s) => out.push(s.to_string()),
-            Some("mail" | "calendar") => {}
+            Some(s) if Source::SETTINGS.contains(&s) => {
+                if !out.iter().any(|o| o == s) {
+                    out.push(s.to_string());
+                }
+            }
             _ => return Err(bad("Unknown suggestion source.")),
         }
     }

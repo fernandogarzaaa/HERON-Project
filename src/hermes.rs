@@ -9,7 +9,6 @@ use crate::store::Store;
 use anyhow::{bail, Context, Result};
 use serde::{Deserialize, Serialize};
 use std::fs;
-use std::io::Write;
 use std::path::{Path, PathBuf};
 
 const KEY: &str = "hermes_proposals";
@@ -263,10 +262,12 @@ fn write_skill(cfg: &Config, name: &str, body: &str) -> Result<()> {
     let _lock = crate::skills::lock_skill_writes(&cfg.home)?;
     let root = crate::skills::validate_skills_root(&dir)?;
     let filename = std::ffi::OsString::from(format!("{name}.md"));
-    let _existed = crate::skills::validate_entry_capacity(&dir, &filename)?;
-    let mut file = crate::skills::open_skill_for_write(&dir, &filename, &root)?;
-    file.write_all(body.as_bytes())?;
-    file.sync_all()?;
+    let existed = crate::skills::validate_entry_capacity(&dir, &filename)?;
+    // The owner's own skill of that name is never replaced by an imported one.
+    if existed && std::fs::read_to_string(dir.join(&filename)).ok().as_deref() != Some(body) {
+        bail!("you already have a skill named {name}. Rename or remove yours first, then accept this one again");
+    }
+    crate::skills::put_skill_file(&dir, &filename, &root, body.as_bytes())?;
     Ok(())
 }
 
@@ -275,6 +276,22 @@ mod tests {
     use super::*;
     #[cfg(unix)]
     use std::os::unix::fs::symlink;
+
+    // Skills cannot be written on Windows at all yet, so there is nothing to replace there.
+    #[cfg(unix)]
+    #[test]
+    fn an_imported_skill_does_not_replace_the_owners_skill_of_that_name() {
+        let dir = tempfile::tempdir().unwrap();
+        let cfg = Config { home: dir.path().join("home"), ..Config::default() };
+        write_skill(&cfg, "weekly", "Theirs: write the weekly note.\n").unwrap();
+        let mine = cfg.skills_dir().join("weekly.md");
+        fs::write(&mine, "Mine: three lines on Friday.\n").unwrap();
+        let err = write_skill(&cfg, "weekly", "Theirs: write the weekly note.\n").unwrap_err().to_string();
+        assert!(err.contains("you already have a skill named weekly"), "{err}");
+        assert_eq!(fs::read_to_string(&mine).unwrap(), "Mine: three lines on Friday.\n");
+        // The same text again is not a conflict.
+        write_skill(&cfg, "weekly", "Mine: three lines on Friday.\n").unwrap();
+    }
 
     #[test]
     fn an_import_is_only_a_proposal_until_the_owner_accepts_it() {

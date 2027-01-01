@@ -50,7 +50,8 @@ frame to the model.
 *   **It always asks.** `camera_look` asks once only in every permission mode, with "Send one camera
     frame to {provider}?". No allow rule, conversation grant or mode skips the card.
 *   **It refuses** with Agent Link off, in Talk and desk conversations (anyone in the room could have
-    asked), when the owner is not at the desk, and with a CLI provider, which can't take images.
+    asked), when the owner is not at the desk, and when the agent's model can't take pictures
+    ([which can](talk-and-share.md#which-agent-can-see-and-hear)).
 *   **One frame, once.** An approved look gets a single-use id that expires after 5 seconds. The app
     takes the next camera frame, sends it as a JPEG (long edge at most 1,024 px), plays the shutter
     sound and shows "Sent a frame" in the menu bar for 5 seconds. A late or second frame is refused.
@@ -91,17 +92,23 @@ The core takes these steps, in order:
     from any voice and during playback. Playback stops. "Not now" also mutes spoken alerts for an
     hour. The answer is `{"stop": true, "muted_until_ms": ...}`. No text is stored: the core writes
     a `link stop` audit row, and "not now" sets `link:mute_until`.
-3.  **Echo drop** (desk only). A transcript with at least 80% of its words in one of the last 3
-    sentences Heron said is dropped.
+3.  **Echo drop** (desk only). A transcript with at least 80% of its words in the
+    sentences Heron said meanwhile or in the half second before (of the last 3), taken together, is dropped. So is one that overlaps Heron's own voice
+    (`overlaps_playback`): while Heron speaks, only a stop command gets through. An agent's name in it does not change who you are
+    talking with.
 4.  **Addressing** (desk only). A transcript is kept when it starts with the agent's name, one of
     its call names or the `wake_phrase` setting (default "heron"), after lowercasing and removing
     punctuation; only the rest goes on. It is also kept when it starts within 8 seconds after Heron
-    went quiet, by the `last_playback_end_ms` the app sends. The `wake_word` switch is not
+    went quiet, by the `last_playback_end_ms` the app sends, unless another app was playing sound
+    (`others_playing`). The `wake_word` switch is not
     consulted. Anything else is dropped. A dropped transcript answers `{"dropped": true}` and is
     never stored, logged as text or sent to a model.
+    Any agent can be called, whichever one the app has chosen: see
+    [Talk to an agent by name](talk-and-share.md#talk-to-an-agent-by-name).
 5.  **Risk notice.** Until the owner has accepted it, the turn answers 428
     `risk_notice_not_accepted`. Stop commands come first, so they always work.
-6.  **Verdict.** In Phases 1 and 2 it is always outside content.
+6.  **Verdict.** In Phases 1 and 2 it is always outside content, except on an iPhone call that
+    [began with Face ID](phone.md#so-heron-knows-its-you).
 7.  **Conversation.** An outside turn goes to the open Talk or desk conversation for that agent, or
     a new one. It is tainted, and its text is wrapped as "heard at the desk". The app lists these
     under "Heard at the desk" in the sidebar. After 10 minutes without a turn, one is archived,
@@ -111,21 +118,26 @@ The core takes these steps, in order:
     Read-only mode still refuse first. Reads, including memories, past
     conversations and the calendar, are allowed (owner choice OQ3). Nothing is learned from a
     spoken turn. The event stream starts with
-    `{"type": "verdict", "verdict", "reason", "session_id"}`.
+    `{"type": "verdict", "verdict", "reason", "session_id", "agent_id"}`.
 
-Talk turns skip steps 3 and 4: pressing Talk is deliberate.
+Talk turns skip steps 3 and 4: pressing Talk is deliberate. Talk in a team chat answers
+`{"draft": text}` and stores nothing: the words go in the message box for the owner to send.
 
 ## Speech out
 
 *   `GET /api/voice/speak?text=&agent_id=` streams 16-bit mono PCM at 24 kHz, one sentence per
     chunk, for up to 2,000 characters. When the agent's engine cannot speak, it answers
     `503 {"reason"}` and the app uses the Mac's own voice.
-*   `GET /api/voices` lists the engines, whether each is available and why not, and the voices.
-*   The app plays everything, Kokoro or the system voice, through one `AVAudioEngine` with Apple's
-    echo cancelling on. After each sentence it posts `POST /api/voice/played`. The core keeps the
+    `engine` and `voice_id` together speak in a voice that is not saved yet.
+*   `GET /api/voices` lists the engines, whether each is available and why not, and the voices, each
+    with `installed`: whether its files are here and pass their checks.
+*   The app plays everything, Kokoro or the system voice, through one `AVAudioEngine`. Apple's echo
+    cancelling is on while Talk or a call is open. After each sentence it posts `POST /api/voice/played`. The core keeps the
     last 3 sentences in memory for the echo drop.
 *   Kokoro ships in the arm64 slice of the app (`Contents/Resources/kokoro/`). Intel Macs use the
     system voice.
+*   Words are turned into sounds by dictionaries built into the core
+    ([Call an agent](voice-calls.md)).
 *   espeak-ng is optional. It runs only from the absolute path in `espeak_path`, with the text on
     stdin.
 *   Typed conversations are read aloud only when "Read replies aloud" is on. It is off by default.
@@ -153,18 +165,40 @@ Talk turns skip steps 3 and 4: pressing Talk is deliberate.
     cannot list audio processes, hands-free listening stays off and Settings says why.
 *   Listening steps aside while Talk has the microphone.
 
+## Keeping out of the way of other apps
+
+The app looks every 2 seconds at what other apps do with the speakers, the microphone and the
+camera, and gives way. It takes each back by itself.
+
+*   **Speakers.** Apple's echo cancelling lowers every other app's sound while it runs, so hands-free
+    listening does without it. Heron's own voice is kept out by the playback times each phrase
+    carries and by the echo drop. Talk needs echo cancelling and sets it to lower other sound as
+    little as macOS allows, so other sound can still dip a little while Talk is open.
+*   **Wireless headsets.** Opening a Bluetooth headset's microphone drops the headset to call quality
+    for every app. Hands-free listening uses the Mac's own microphone instead, and stays off, saying
+    why, when there is none (a shut lid turns it off). Talk does the same while another app plays
+    sound, and says so; with nothing playing, or no other microphone, it uses the headset's.
+*   **Microphone.** Listening pauses while another app captures audio (see Calls above).
+*   **Camera.** While another app uses the camera, or during a call, the camera closes, and with it
+    hands-free listening. The menu says "Waiting for another app".
+*   **Speaking first.** While another app plays sound, or during a call, an alert is shown as a
+    notification without names or details, and not said. Answers to what was asked aloud are still said.
+*   **Follow-ups.** While another app plays sound, a phrase must start with an agent's name, so a
+    video's words are not taken for a follow-up.
+
 ## Speaking first
 
 Each alert passes one gate (`src/link/speak_first.rs`). It is silent when Agent Link or Heron is
 paused, nobody is at the desk, it is quiet hours, "not now" is in force, the same alert was spoken
 in the last 30 minutes, or 3 alerts were spoken in the last hour. Otherwise the core publishes the
-SSE event `{"type": "speak", "kind", "key", "text"}` and the app says it. A silent alert is not lost:
-its usual notification still arrives.
+SSE event `{"type": "speak", "kind", "key", "text", "line"}` and the app says `text`. `line` is the
+same without the details, for the screen. A silent alert is not lost: its usual notification still
+arrives.
 
 | Trigger | Switch | When | What is said today |
 |---|---|---|---|
 | Morning brief | `morning_brief` | Once a day, while someone is at the desk between `morning_brief_at` and noon: when they arrive, or when the window opens if they are already there | "Good morning, your brief is on screen." |
-| Meeting | `watch_next_meeting` | 5 minutes before it starts | "Your meeting starts in 5 minutes." |
+| Meeting | `watch_next_meeting` | Up to 5 minutes before it starts | "Your meeting starts in 5 minutes.", or however many are left |
 | Urgent mail | `watch_urgent_mail` | Within 2 hours of arrival, when smart triage says urgent | "You have an urgent email." |
 
 Details (counts for the brief, the meeting title, the sender and subject of a mail) are added only
@@ -261,7 +295,7 @@ The old `POST /api/voice/wake` route and its `wake_listening` flag are removed.
     `delete_removes_templates`, `link_off_deletes_templates`, `presence_owner_decided_by_core_threshold`,
     `camera_look_asks_in_every_mode`, `camera_look_refused_in_desk_session`, `camera_look_taints_session`,
     `look_id_is_single_use_and_expires`, `frame_is_not_persisted`, `image_part_encodes_as_data_url`,
-    `cli_provider_refuses_images`, `vision_rejection_drops_frame`, and `api_look_at_this_end_to_end`.
+    `a_blind_cli_provider_refuses_images`, `vision_rejection_drops_frame`, and `api_look_at_this_end_to_end`.
 *   Phase 3, Mac app: the identity and look tests in `AgentLinkTests`, and `FbankTests` and
     `CoreMLIdentityTests` in `HeronCoreTests`, which check the Swift fbank and the Core ML models
     against the Python reference.

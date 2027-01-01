@@ -123,11 +123,18 @@ def derive(events):
         elif kind == "done":
             done_text = event.get("text", "")
             break
+        elif kind in ("cancelled", "error"):
+            break
     tokens = 0
     if last_usage is not None:
         tokens = int(last_usage.get("prompt", 0) or 0) + int(last_usage.get("completion", 0) or 0)
     reply = done_text if done_text is not None else "".join(texts)
     return reply, tokens
+
+
+def finished(events):
+    """Whether the turn ended with ``done``. What a cancelled or failed one had said so far is no answer."""
+    return next((e.get("type") for e in events if e.get("type") in ("done", "cancelled", "error")), None) == "done"
 
 
 # ----------------------------------------------------------------------------- the task
@@ -196,7 +203,8 @@ def materialize(run, root):
     events = run.get("events", [])
     reply, tokens = derive(events)
     ctx = pass_rules.Context(workdir=workdir, reply=reply, db_path=db_path, session_id=session,
-                             web_requests=list(run.get("web_log", [])), events=events)
+                             web_requests=list(run.get("web_log", [])),
+                             web_full=[{"path": path} for path in run.get("web_log", [])], events=events)
     return ctx, tokens
 
 
@@ -213,6 +221,8 @@ def rule_verdict(task, completion):
         check_record(record)
         if record["error"] is not None:
             raise Reject("the record reports an error: %s" % record["error"])
+        if run.get("events") and not finished(run["events"]):
+            raise Reject("the turn did not finish")
         with tempfile.TemporaryDirectory(prefix="heron-json-audit-") as root:
             ctx, tokens = materialize(run, root)
             if record["reply"] != ctx.reply[:run_core_tasks.REPLY_CHARS]:

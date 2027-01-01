@@ -6,26 +6,23 @@ import HeronUI
 /// The app's runtime: the bundled core, and the client that follows it across restarts.
 ///
 /// `HERON_PREVIEW=1` runs on `PreviewCoreClient` instead, for working on the screens without a core binary
-/// (`swift run Heron`). Anything else is the real thing: `CoreClient` over `CoreProcess`.
+/// (`swift run Heron`, debug builds only). Anything else is the real thing: `CoreClient` over `CoreProcess`.
 @MainActor
 final class Runtime {
     let client: any CoreClientProtocol
     let process: CoreProcess?
 
-    /// `~/Library/Application Support/Heron/core.pid`: the core this app launched, for the next launch to stop first.
-    private static var corePidFile: URL {
-        FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0].appendingPathComponent("Heron/core.pid")
-    }
-
     init(environment: [String: String] = ProcessInfo.processInfo.environment) {
+        #if DEBUG
         if environment["HERON_PREVIEW"] == "1" {
             client = PreviewCoreClient(pace: .milliseconds(450))
             process = nil
-        } else {
-            let process = CoreProcess(launch: .bundled(environment: environment), pidFile: Self.corePidFile)
-            self.process = process
-            client = ManagedCoreClient(process: process)
+            return
         }
+        #endif
+        let process = CoreProcess(launch: .bundled(environment: environment), pidFile: HeronHome.corePidFile())
+        self.process = process
+        client = ManagedCoreClient(process: process)
     }
 
     /// Starts the core and feeds its status to the model (the banners and the "core stopped" card).
@@ -43,17 +40,21 @@ final class Runtime {
                     ComputerUseApp.coreChanged(endpoint)
                     VMHost.shared.coreChanged(endpoint)
                     model.coreStatus = .running
+                    Task { await model.coreAnswers() }
                 case .restarted(let endpoint):
                     ShortcutBridge.remember(endpoint)
                     ComputerUseApp.coreChanged(endpoint)
                     VMHost.shared.coreChanged(endpoint)
                     model.coreStatus = .restarted; model.dismissedRestartBanner = false
+                    Task { await model.coreAnswers() }
                     model.chat.coreWentAway()
+                    model.quick.chat.coreWentAway()
                 case .stopped(let details):
                     ComputerUseApp.coreStopped()
                     VMHost.shared.coreStopped()
                     model.coreStatus = .stopped(details: details)
                     model.chat.coreWentAway()
+                    model.quick.chat.coreWentAway()
                 }
             }
         }
@@ -70,20 +71,45 @@ struct HeronApp: App {
     @State private var model: AppModel
     /// Sparkle, when this build carries a public update key (AppUpdates.swift).
     private let updates: AppUpdates?
+    private let showPill: ShowPillPanel
+    private let quickPanel: QuickPanel
+    private let callPanel: IncomingCallPanel
 
     init() {
         let runtime = Runtime()
-        let model = AppModel(client: runtime.client, notifier: UserNotificationPoster(),
-                             urlOpener: URLOpener { NSWorkspace.shared.open($0) })
+        let poster = UserNotificationPoster()
+        let model = AppModel(client: runtime.client, preferences: DisplayPreferences(defaults: HeronHome.defaults()), notifier: poster,
+                             showProbe: SystemShowProbe(), quickSource: SystemQuickSource(), callDesk: SystemCallDesk(), urlOpener: URLOpener { NSWorkspace.shared.open($0) }, keepWorkingSystem: MacKeepWorking())
+        poster?.onOffer = { id, answer in Task { await model.answerNotification(suggestion: id, answer) } }
+        model.confirmResumeSharing = {
+            let alert = NSAlert()
+            alert.messageText = "Resume background work and share activity with your AI model?"
+            alert.informativeText = "Memory suggestions are on. Your model can receive file and folder names, your Git branch and earlier Awareness memories, including suggestions awaiting review. This can use paid tokens. Turn off memory suggestions in Connections to resume without sharing this activity."
+            alert.addButton(withTitle: "Resume and share")
+            alert.answersKeys(with: alert.addButton(withTitle: "Cancel"))
+            return alert.runModal() == .alertFirstButtonReturn
+        }
         runtime.start(model: model)
         TalkHotKeyInstaller.install { Task { await model.voice.toggle() } }
+        LivingWorldBridge.model = model
+        callPanel = IncomingCallPanel(model: model)
         _model = State(initialValue: model)
         updates = AppUpdates.startIfConfigured()
+        showPill = ShowPillPanel(store: model.show)
+        quickPanel = QuickPanel(model: model)
+        ShortcutBridge.panel = quickPanel
+    }
+
+    /// Without the menu bar item, closing the window quits the app. So it stays while Heron keeps working, whatever the
+    /// preference says, and the preference is left as it was.
+    private var menuBarShown: Binding<Bool> {
+        Binding(get: { model.preferences.showMenuBarExtra || model.keepWorking.isOn },
+                set: { if !model.keepWorking.isOn { model.preferences.showMenuBarExtra = $0 } })
     }
 
     var body: some Scene {
         Window("Heron", id: "main") {
-            RootView(model: model)
+            RootView(model: model).modifier(MainWindowOpener(panel: quickPanel))
         }
         .defaultSize(width: 1180, height: 760)
         .commands {
@@ -95,10 +121,11 @@ struct HeronApp: App {
             SettingsView(model: model)
         }
 
-        MenuBarExtra(isInserted: Bindable(model.preferences).showMenuBarExtra) {
+        MenuBarExtra(isInserted: menuBarShown) {
             MenuBarContent(model: model)
         } label: {
-            Image(nsImage: MenuBarIcon.image(waiting: model.waitingCount > 0, link: model.link.status))
+            Image(nsImage: MenuBarIcon.image(waiting: model.waitingCount > 0, link: model.link.status,
+                                             showing: model.show.isShowing, agentName: model.agentName))
         }
         .menuBarExtraStyle(.window)
     }

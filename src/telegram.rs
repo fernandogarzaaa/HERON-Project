@@ -7,7 +7,7 @@
 //! to approve them at the Mac, where they wait in the approval queue. `/stop` halts a running reply. `/status`, `/pending` and `/mute`
 //! answer only the paired chat and never repeat message content. A pairing code lasts five
 //! minutes. Pairing a chat again waits for confirmation on this computer. After a reconnect,
-//! messages older than 15 minutes are held until `/catchup`.
+//! messages older than 15 minutes are held until `/catchup`, through a restart too.
 
 use crate::agent::Session;
 use crate::app::App;
@@ -31,6 +31,8 @@ enum Delivery {
     Sent(Option<String>),
     /// Network trouble, a server error or a rate limit; `after` is Telegram's retry_after in seconds.
     Retry { after: Option<i64> },
+    /// Telegram was never reached: no connection could be made, so nothing was sent.
+    Unreached,
     /// Telegram rejected the message itself (a 4xx other than 429); sending it again cannot help.
     Refused,
 }
@@ -68,9 +70,12 @@ impl Bot {
     /// One sendMessage attempt, classified by what should happen to the queued row.
     async fn send_message(&self, chat: i64, text: &str) -> Delivery {
         let sent = self.client.post(format!("{}/sendMessage", self.base)).json(&json!({"chat_id": chat, "text": text})).send().await;
-        let Ok(resp) = sent else {
-            self.note_api(0, false);
-            return Delivery::Retry { after: None };
+        let resp = match sent {
+            Ok(resp) => resp,
+            Err(err) => {
+                self.note_api(0, false);
+                return if err.is_connect() { Delivery::Unreached } else { Delivery::Retry { after: None } };
+            }
         };
         let status = resp.status();
         let bytes = resp.content_length().unwrap_or(0) as i64;
@@ -108,6 +113,18 @@ impl Bot {
             parts.push(current);
         }
         parts
+    }
+
+    /// How many of this chat's messages wait for `/catchup`.
+    fn held(&self, chat: i64) -> usize {
+        self.spool.held_count(&self.identity(chat))
+    }
+
+    /// Keep a message for `/catchup`. Returns how many older ones had to go for it.
+    fn hold(&self, chat: i64, text: String, forwarded: bool, update_id: i64, now: i64) -> Result<usize> {
+        let identity = self.identity(chat);
+        let event = InboundMessage { identity: identity.clone(), provider_message_id: update_id.to_string(), thread_id: None, text };
+        self.spool.hold_inbound(&identity, &event, forwarded, now)
     }
 
     fn identity(&self, chat: i64) -> ChannelIdentity {
@@ -241,6 +258,7 @@ impl Bot {
                     let now = crate::util::now_ts();
                     self.spool.retry(msg.id, &msg.identity, &msg.lease, now, after.map(|s| now.saturating_add(s)))
                 }
+                Delivery::Unreached => self.spool.retry_unreached(msg.id, &msg.identity, &msg.lease, crate::util::now_ts()),
                 Delivery::Refused => {
                     eprintln!("HERON Telegram: Telegram refused a reply; it will not be retried.");
                     self.spool.fail(msg.id, &msg.identity, &msg.lease, crate::util::now_ts())
@@ -271,9 +289,21 @@ struct Accepted {
     spool: ChannelStore,
     identity: ChannelIdentity,
     provider_message_id: String,
+    /// It waited for `/catchup`, and not for the moment the owner sent it.
+    was_held: bool,
 }
 
 impl Accepted {
+    /// A message from `/catchup` met a reply or a question that began a moment before it. It waits on.
+    fn wait_again(&self, forwarded: bool) -> bool {
+        if self.was_held {
+            if let Err(err) = self.spool.hold_again(&self.identity, &self.provider_message_id, forwarded) {
+                eprintln!("HERON Telegram: could not keep a held message: {err}");
+            }
+        }
+        self.was_held
+    }
+
     /// Done without a reply: an approval answer, or a turn the owner stopped.
     fn close(&self) {
         if let Err(err) = self.spool.complete_inbound(&self.identity, &self.provider_message_id, crate::util::now_ts()) {
@@ -293,13 +323,6 @@ struct PendingApproval {
     tx: oneshot::Sender<bool>,
 }
 
-struct HeldUpdate {
-    chat: i64,
-    text: String,
-    forwarded: bool,
-    update_id: i64,
-}
-
 #[derive(Default)]
 struct Shared {
     /// A question waiting for the owner.
@@ -309,14 +332,15 @@ struct Shared {
     /// The reply in progress.
     running: Mutex<Option<Running>>,
     next_run: std::sync::atomic::AtomicU64,
-    /// Owner messages skipped after a reconnect because they were older than 15 minutes.
-    held: Mutex<Vec<HeldUpdate>>,
     /// True from gateway start, or after a failed poll, until a poll returns nothing.
     reconnecting: std::sync::atomic::AtomicBool,
     /// Process stale messages instead of holding them. Set by `/catchup`.
     catchup: std::sync::atomic::AtomicBool,
-    /// `/catchup` found held messages. The poll loop runs them after the command returns.
-    replay: std::sync::atomic::AtomicBool,
+    /// The bot and chat `/catchup` runs held messages for, one after the other, until none is left or
+    /// the owner stops it.
+    replay: Mutex<Option<(Bot, i64)>>,
+    /// A reply ended or `/catchup` came: the next held message may run.
+    next_held: tokio::sync::Notify,
 }
 
 /// A reply in progress: one run on the bus.
@@ -442,7 +466,7 @@ impl Approver for TelegramApprover {
         });
         let prompt = format!(
             "Heron wants permission ({}):\n\n{}\n\nAllow once or Deny. Or Reply yes {challenge} or no {challenge}.",
-            req.tool, crate::util::truncate_middle(&req.detail, 900)
+            req.tool, req.detail
         );
         let markup = json!({"inline_keyboard": [[
             {"text": "Allow once", "callback_data": allow_data},
@@ -471,7 +495,8 @@ impl Approver for TelegramApprover {
 
 /// Take the phone turn that is waiting on this parked approval, if one is. The desktop
 /// approval handler calls this so the phone cannot answer the same request.
-pub fn take_phone_turn(app: &App, id: i64) -> Option<oneshot::Sender<bool>> {
+/// It takes where the owner said yes, or none for a no.
+pub fn take_phone_turn(app: &App, id: i64) -> Option<oneshot::Sender<Option<&'static str>>> {
     app.phone_waits.lock().unwrap_or_else(|e| e.into_inner()).remove(&id)
 }
 
@@ -493,13 +518,12 @@ impl TelegramApprover {
         }
         let wait = Duration::from_secs(self.bot.app.cfg().server.approval_timeout_secs);
         match tokio::time::timeout(wait, rx).await {
-            Ok(Ok(true)) => {
-                self.bot.app.store.audit(&req.session_id, &req.tool, "", "approved-at-mac", "once");
-                let _ = self.bot.app.store.resolve_approval(id, "approved", Some("Approved at the Mac; ran in the bot's turn"));
-                crate::capability_gate::note_approval_surface(&req.session_id, "desktop");
+            Ok(Ok(Some(surface))) => {
+                close_approved(&self.bot.app, id, req, surface);
+                crate::capability_gate::note_approval_surface(&req.session_id, surface);
                 Approval::Once
             }
-            Ok(Ok(false)) => Approval::Deny(Some("denied at the Mac".into())),
+            Ok(Ok(None)) => Approval::Deny(Some("denied at the Mac".into())),
             _ => {
                 take_phone_turn(&self.bot.app, id);
                 Approval::Deny(Some(crate::permissions::PARKED_FOR_LATER.into()))
@@ -508,25 +532,30 @@ impl TelegramApprover {
     }
 }
 
-const PHONE_APPROVAL_SECS: i64 = 600;
-
-/// Local notes and files inside the working folder can be allowed from the phone.
-/// Anything high-risk, or a turn that already read outside content, stays on the Mac.
-fn phone_approvable(req: &ApprovalRequest) -> bool {
-    remote_approvable(req.risk, req.tainted, &req.args)
+/// Note where the owner allowed a call that a bot's turn waited for, and close its request.
+pub(crate) fn close_approved(app: &App, id: i64, req: &ApprovalRequest, surface: &str) {
+    let (decision, said) = if surface == crate::capability_gate::DESKTOP { ("approved-at-mac", "Approved at the Mac; ran in the bot's turn") } else { ("approved-on-phone", "Approved on the owner's phone; ran in the bot's turn") };
+    app.store.audit(&req.session_id, &req.tool, "", decision, "once");
+    let _ = app.store.resolve_approval(id, "approved", Some(said));
 }
 
-/// What another device may allow once: a local note, or a file inside the working folder, from a
-/// run that read no outside content. Everything else is approved at the Mac.
-pub fn remote_approvable(risk: Effect, tainted: bool, args: &serde_json::Value) -> bool {
-    if tainted || risk.high() {
-        return false;
-    }
-    match risk {
-        Effect::LocalStateWrite => true,
-        Effect::WorkspaceWrite => args.get("path").and_then(|v| v.as_str()).is_none_or(|path| !path.split(['/', '\\']).any(|part| part == "..")),
-        _ => false,
-    }
+const PHONE_APPROVAL_SECS: i64 = 600;
+
+/// The longest card a chat message carries whole. Telegram takes 4,096 characters, and the question
+/// around the card needs some of them.
+const PHONE_CARD_CHARS: usize = 3_500;
+
+/// Local notes and files inside the working folder can be allowed from the phone, when the message
+/// can show all of the change. Anything high-risk, or a turn that already read outside content,
+/// stays on the Mac.
+fn phone_approvable(req: &ApprovalRequest) -> bool {
+    // Telegram counts UTF-16 units.
+    req.detail.encode_utf16().count() <= PHONE_CARD_CHARS && remote_approvable(&req.tool, req.risk, req.tainted, &req.args)
+}
+
+/// [`crate::capability_gate::remote_may_approve`]: the one rule for every other device.
+pub fn remote_approvable(tool: &str, risk: Effect, tainted: bool, args: &serde_json::Value) -> bool {
+    crate::capability_gate::remote_may_approve(tool, risk, tainted, args)
 }
 
 fn approval_id() -> String {
@@ -678,7 +707,6 @@ fn same_code(sent: &str, code: &str) -> bool {
 const PAIRING_TTL_SECS: i64 = 5 * 60;
 /// After a reconnect, owner messages older than this are held instead of run.
 const STALE_UPDATE_SECS: i64 = 15 * 60;
-const HELD_LIMIT: usize = 50;
 
 fn stamp_pairing_code(app: &App, code: &str) {
     let expires = (crate::util::now_ts() + PAIRING_TTL_SECS).to_string();
@@ -850,16 +878,19 @@ pub fn confirm_rebind(app: &App) -> Result<bool> {
     Ok(true)
 }
 
-pub(crate) fn purge_token_spool(app: &App, token: &str) {
-    let account = format!("{:x}", Sha256::digest(token.as_bytes()));
-    if let Ok(spool) = ChannelStore::open(&app.cfg().home.join("channels.db")) {
-        let _ = spool.purge_account(ChannelKind::Telegram, &account);
-        let _ = spool.purge_outbox_account_prefix(ChannelKind::Telegram, &format!("{account}:"));
+/// Unpairing clears every Telegram message in the queue. Heron has one Telegram bot, so this
+/// needs neither the token nor the key.
+pub(crate) fn clear_queue(app: &App) {
+    if let Err(err) = ChannelStore::remove_kind(&app.cfg().home.join("channels.db"), ChannelKind::Telegram) {
+        eprintln!("HERON Telegram: the queued messages of the removed pairing could not be deleted: {err:#}");
+        let _ = app.store.add_inbox(
+            "Telegram messages could not be cleared",
+            "Heron unpaired Telegram, but could not delete the messages it still had queued for it. They stay on this Mac, encrypted, and are not sent. Heron clears them the next time you unpair.",
+        );
     }
 }
 
 pub fn unpair(app: &App) -> Result<()> {
-    let token = app.cfg().secret("telegram_token");
     // Revoke the pairing before purging. Detached turns check this state
     // after their durable enqueue, so no old-epoch write can race in behind
     // a purge that happened while the previous pairing was still valid.
@@ -888,9 +919,7 @@ pub fn unpair(app: &App) -> Result<()> {
         ("telegram_catchup", ""),
         ("telegram_mute_until", ""),
     ])?;
-    if let Some(token) = token {
-        purge_token_spool(app, &token);
-    }
+    clear_queue(app);
     Ok(())
 }
 
@@ -901,7 +930,10 @@ fn session_for(app: &App, fresh: bool) -> Result<Session> {
         }
     }
     let s = Session::create_with_origin(&app.store, "Phone conversation", crate::agent::Origin::Telegram)?;
-    app.store.kv_set("telegram_session", &s.id)?;
+    if let Err(e) = app.store.kv_set("telegram_session", &s.id) {
+        let _ = app.store.delete_session(&s.id);
+        return Err(e);
+    }
     Ok(s)
 }
 
@@ -951,6 +983,11 @@ fn is_forwarded(message: &Value) -> bool {
 
 /// The reply to a message that arrives before the risk notice is accepted.
 const RISK_NOTICE_REPLY: &str = "Heron needs you to accept its risk notice in the Mac app first.";
+const PAIRED_REPLY: &str = "Paired. I'll only answer messages from this chat.";
+
+fn reply_error(error: &anyhow::Error) -> String {
+    format!("I couldn't finish. {}", crate::llm::explain::for_user(&format!("{error:#}")))
+}
 
 /// The text a turn runs on. A forwarded message holds someone else's words, not the owner's: it is
 /// wrapped as outside content, and the conversation is tainted before the turn runs (M-8).
@@ -972,17 +1009,24 @@ async fn handle_message(app: &Arc<App>, bot: &Bot, shared: &Arc<Shared>, chat: i
     // answer the question with "no" and let the work carry on.
     if lower == "/stop" {
         let stopped = stop_reply(app, shared).await;
-        bot.answer(chat, if stopped { "Stopped." } else { "Nothing is running." }, &accepted).await;
+        let said = if stopped { "Stopped." } else { "Nothing is running." };
+        let held = bot.held(chat);
+        let said = if held > 0 { format!("{said} {held} held message(s) still wait. Send /catchup to run them.") } else { said.to_string() };
+        bot.answer(chat, &said, &accepted).await;
         return;
     }
     if lower == "/pause" {
-        app.set_paused(true);
+        let paused = app.try_set_paused(true).is_ok();
         stop_reply(app, shared).await;
-        bot.answer(chat, "Paused. Heron will start nothing on its own (reminders, triggers, suggestions) until you send /resume.", &accepted).await;
+        if !paused {
+            bot.answer(chat, "I couldn't save the pause setting. Try /pause again.", &accepted).await;
+            return;
+        }
+        bot.answer(chat, "Paused. I won't start anything on my own (reminders, triggers, suggestions) until you send /resume.", &accepted).await;
         return;
     }
     if lower == "/catchup" {
-        let n = shared.held.lock().unwrap().len();
+        let n = bot.held(chat);
         shared.catchup.store(true, std::sync::atomic::Ordering::SeqCst);
         let _ = app.store.kv_set("telegram_catchup", "1");
         let reply = if n > 0 {
@@ -994,11 +1038,12 @@ async fn handle_message(app: &Arc<App>, bot: &Bot, shared: &Arc<Shared>, chat: i
         };
         bot.answer(chat, &reply, &accepted).await;
         if n > 0 {
-            shared.replay.store(true, std::sync::atomic::Ordering::SeqCst);
+            *shared.replay.lock().unwrap() = Some((bot.clone(), chat));
+            shared.next_held.notify_one();
         }
         return;
     }
-    if let Some(reply) = phone_command(app, shared, &lower) {
+    if let Some(reply) = phone_command(app, shared, bot.held(chat), &lower) {
         bot.answer(chat, &reply, &accepted).await;
         return;
     }
@@ -1033,6 +1078,9 @@ async fn handle_message(app: &Arc<App>, bot: &Bot, shared: &Arc<Shared>, chat: i
             return;
         }
         Some(Err(())) => {
+            if accepted.wait_again(forwarded) {
+                return;
+            }
             bot.answer(chat, "An approval is pending. Reply using the exact yes/no code displayed in the permission question, or send /stop.", &accepted).await;
             return;
         }
@@ -1040,20 +1088,34 @@ async fn handle_message(app: &Arc<App>, bot: &Bot, shared: &Arc<Shared>, chat: i
     }
     match lower.as_str() {
         "/new" => {
-            let _ = session_for(app, true);
-            bot.answer(chat, "Started a new conversation.", &accepted).await;
+            let said = match session_for(app, true) {
+                Ok(_) => "Started a new conversation.",
+                Err(_) => "I couldn't start a new conversation, so this one goes on. Try /new again.",
+            };
+            bot.answer(chat, said, &accepted).await;
             return;
         }
         "/resume" => {
-            app.set_paused(false);
-            bot.answer(chat, "Resumed.", &accepted).await;
+            let reply = if app.try_set_paused(false).is_ok() { "Resumed." } else { "I couldn't resume. Try /resume again." };
+            bot.answer(chat, reply, &accepted).await;
             return;
         }
         "/start" | "/help" => {
-            bot.answer(chat, "This is your Heron. Send a message to ask for something. /new starts a fresh conversation, /stop halts a running reply, /pause stops everything Heron does on its own, /resume turns it back on. /status and /pending report state without message text. /mute 2h holds scheduled notes. /catchup runs messages held after a reconnect.", &accepted).await;
+            let name = crate::agents::main_agent_name(&app.store);
+            let help = format!(
+                "Hi, I'm {name}. Send a message to ask for something. /new starts a fresh conversation. /stop halts a running reply. \
+                 /pause stops everything I do on my own. /resume turns it back on. /status and /pending report state without message text. \
+                 /mute 2h holds scheduled notes. /catchup runs messages held after a reconnect."
+            );
+            bot.answer(chat, &help, &accepted).await;
             return;
         }
         _ => {}
+    }
+    // A mistyped command is answered here. Sent on, the model would take it for a request.
+    if let Some(said) = crate::slips::unknown_command(&lower, &["/new", "/resume", "/start", "/help", "/stop", "/pause", "/status", "/pending", "/mute", "/catchup"]) {
+        bot.answer(chat, &said, &accepted).await;
+        return;
     }
     let failed = {
         // The entry is written while the lock is held, so even a reply that finishes instantly finds
@@ -1072,7 +1134,10 @@ async fn handle_message(app: &Arc<App>, bot: &Bot, shared: &Arc<Shared>, chat: i
         }
     };
     if let Some(e) = failed {
-        bot.answer(chat, &format!("Heron could not finish: {e:#}"), &accepted).await;
+        bot.answer(chat, &reply_error(&e), &accepted).await;
+        return;
+    }
+    if accepted.wait_again(forwarded) {
         return;
     }
     bot.answer(chat, "Still working on your last message. Send /stop to halt it.", &accepted).await;
@@ -1099,14 +1164,15 @@ fn start_reply(app: &Arc<App>, bot: &Bot, shared: &Arc<Shared>, chat: i64, mut s
         agent.policy = app.channel_policy("telegram");
         let sink = app.sink_for(&sid, &run_id);
         let frame = crate::agent::RunFrame::new(crate::agent::turn_run_id(&run_id), app.workspace.clone(), app.store.clone(), sink.clone());
-        let outcome = crate::agent::in_run(frame, agent.run_turn(&mut session, &input, &sink)).await;
+        let outcome = crate::agent::in_run(frame, crate::llm::standby::run(crate::llm::standby::Rule { attended: true, ..Default::default() }, agent.run_turn(&mut session, &input, &sink))).await;
         // A stop that got here first ends the run on the bus, and settles the update it answers.
         if !shared.finish(n) {
             return;
         }
+        let _next = NextHeld(shared.clone());
         app.publish_outcome(&sid, &run_id, outcome.as_deref());
+        app.persist_rules_after(&sid, &run_id);
         if let Ok(text_out) = &outcome {
-            app.persist_rules();
             let learned = agent.learn(&session, &input, text_out).await;
             if !learned.is_empty() {
                 app.events.publish(&sid, &run_id, json!({"type": "learned", "items": learned}));
@@ -1117,7 +1183,7 @@ fn start_reply(app: &Arc<App>, bot: &Bot, shared: &Arc<Shared>, chat: i64, mut s
             Ok(t) if t.trim().is_empty() => "(done)".to_string(),
             Ok(t) => t,
             Err(e) if e.chain().any(|c| c.downcast_ref::<crate::risk_notice::RiskNoticeNotAccepted>().is_some()) => RISK_NOTICE_REPLY.to_string(),
-            Err(e) => format!("Heron could not finish: {e:#}"),
+            Err(e) => reply_error(&e),
         };
         bot.answer(chat, &reply, &answers).await;
     });
@@ -1169,7 +1235,7 @@ fn should_hold(reconnecting: bool, catchup: bool, date: Option<i64>, now: i64) -
     reconnecting && !catchup && date.is_some_and(|sent| now.saturating_sub(sent) > STALE_UPDATE_SECS)
 }
 
-fn status_text(app: &App, shared: &Shared) -> String {
+fn status_text(app: &App, shared: &Shared, held: usize) -> String {
     let running = if shared.running.lock().unwrap().is_some() { "A reply is running." } else { "Nothing is running." };
     let paused = if app.paused() { "Paused." } else { "Not paused." };
     let desktop = app.policy.mode().name();
@@ -1184,7 +1250,6 @@ fn status_text(app: &App, shared: &Shared) -> String {
     };
     let phone_q = if shared.pending.lock().unwrap().is_some() { "1 phone question waiting." } else { "No phone question." };
     let parked = app.store.pending_approvals().map(|rows| rows.len()).unwrap_or(0);
-    let held = shared.held.lock().unwrap().len();
     format!("{running} {paused} Desktop mode {desktop}. Phone mode {phone}. {mute} {phone_q} {parked} approval(s) waiting on this computer. {held} message(s) held.")
 }
 
@@ -1205,34 +1270,59 @@ fn pending_text(app: &App, shared: &Shared) -> String {
     }
 }
 
-fn phone_command(app: &App, shared: &Shared, lower: &str) -> Option<String> {
+fn phone_command(app: &App, shared: &Shared, held: usize, lower: &str) -> Option<String> {
     let (cmd, rest) = lower.split_once(char::is_whitespace).unwrap_or((lower, ""));
     match cmd {
-        "/status" => Some(status_text(app, shared)),
+        "/status" => Some(status_text(app, shared, held)),
         "/pending" => Some(pending_text(app, shared)),
         "/mute" => {
             let Some(secs) = mute_seconds(rest) else {
                 return Some("Mute for how long? For example /mute 2h, /mute 15m, or /mute 1 hour.".to_string());
             };
             let until = crate::util::now_ts() + secs;
-            let _ = app.store.kv_set("telegram_mute_until", &until.to_string());
+            if app.store.kv_set("telegram_mute_until", &until.to_string()).is_err() {
+                return Some("I couldn't mute scheduled notes. Try again.".to_string());
+            }
             Some(format!("Muted for {} minute(s). Scheduled notes wait until then.", secs / 60 + i64::from(secs % 60 != 0)))
         }
         _ => None,
     }
 }
 
-async fn replay_held(app: &Arc<App>, bot: &Bot, shared: &Arc<Shared>) {
-    let held = std::mem::take(&mut *shared.held.lock().unwrap());
-    let mut rest = held.into_iter();
-    while let Some(item) = rest.next() {
-        if take_owner_update(app, bot, shared, item.chat, item.text.clone(), item.forwarded, item.update_id).await.is_err() {
-            let mut held = shared.held.lock().unwrap();
-            held.push(item);
-            held.extend(rest);
-            break;
+/// Lets the next held message run once a reply is out, however its task ends.
+struct NextHeld(Arc<Shared>);
+impl Drop for NextHeld {
+    fn drop(&mut self) {
+        self.0.next_held.notify_one();
+    }
+}
+
+/// Run what `/catchup` asked for: each held message is a turn of its own, begun when the one before it
+/// has ended. The poll loop goes on meanwhile, so a stop or an approval is heard at once.
+async fn run_held(app: Arc<App>, shared: Arc<Shared>) {
+    loop {
+        shared.next_held.notified().await;
+        loop {
+            let busy = shared.running.lock().unwrap().is_some() || shared.pending.lock().unwrap().is_some();
+            let Some((bot, chat)) = shared.replay.lock().unwrap().clone().filter(|_| !busy) else { break };
+            match bot.spool.take_held(&bot.identity(chat)) {
+                Ok(Some((event, forwarded))) => {
+                    let accepted = Accepted { spool: bot.spool.clone(), identity: event.identity, provider_message_id: event.provider_message_id, was_held: true };
+                    handle_message(&app, &bot, &shared, chat, event.text, forwarded, accepted).await;
+                }
+                Ok(None) => *shared.replay.lock().unwrap() = None,
+                Err(err) => {
+                    eprintln!("HERON Telegram: cannot read a held message: {err}");
+                    *shared.replay.lock().unwrap() = None;
+                }
+            }
         }
     }
+}
+
+fn held_notice(held: usize, dropped: usize) -> String {
+    let gone = if dropped > 0 { format!(" I kept the newest {held} and dropped {dropped} older one(s). Send the older ones again if you still need them.") } else { String::new() };
+    format!("Held {held} message(s) while I was offline. Send /catchup to run them.{gone}")
 }
 
 async fn take_owner_update(app: &Arc<App>, bot: &Bot, shared: &Arc<Shared>, chat: i64, text: String, forwarded: bool, update_id: i64) -> Result<(), ()> {
@@ -1245,7 +1335,11 @@ async fn take_owner_update(app: &Arc<App>, bot: &Bot, shared: &Arc<Shared>, chat
     };
     match bot.spool.accept_inbound(&identity, &event, crate::util::now_ts()) {
         Ok(true) => {
-            let accepted = Accepted { spool: bot.spool.clone(), identity, provider_message_id: event.provider_message_id };
+            let accepted = Accepted { spool: bot.spool.clone(), identity, provider_message_id: event.provider_message_id, was_held: false };
+            // The owner stops everything with these, so what still waits is not started either.
+            if !forwarded && matches!(text.trim().to_lowercase().as_str(), "/stop" | "/pause") {
+                *shared.replay.lock().unwrap() = None;
+            }
             handle_message(app, bot, shared, chat, text, forwarded, accepted).await;
             Ok(())
         }
@@ -1255,14 +1349,6 @@ async fn take_owner_update(app: &Arc<App>, bot: &Bot, shared: &Arc<Shared>, chat
             Err(())
         }
     }
-}
-
-fn hold_update(shared: &Shared, item: HeldUpdate) {
-    let mut held = shared.held.lock().unwrap();
-    if held.len() >= HELD_LIMIT {
-        held.remove(0);
-    }
-    held.push(item);
 }
 
 /// Forward results of scheduled and self-started work to the paired chat.
@@ -1454,16 +1540,45 @@ pub fn run(
     }
 }
 
+const QUEUE_FIRST_WAIT: Duration = Duration::from_secs(5);
+const QUEUE_LONGEST_WAIT: Duration = Duration::from_secs(300);
+
+/// Open the message queue, trying again with growing waits for as long as this gateway is the
+/// current one. The owner is told once, in the inbox, and again when it works.
+async fn open_queue(app: &App, fence: &Fence, first_wait: Duration) -> Option<ChannelStore> {
+    let mut wait = first_wait;
+    let mut told = false;
+    loop {
+        match ChannelStore::open(&app.cfg().home.join("channels.db")) {
+            Ok(spool) => {
+                if told {
+                    let _ = app.store.add_inbox("Telegram is working again", "Heron could open its message queue again, so it answers on Telegram.");
+                }
+                return Some(spool);
+            }
+            Err(err) => {
+                if !told {
+                    told = true;
+                    eprintln!("HERON Telegram: waiting, because the secure local queue cannot open: {err:#}");
+                    let _ = app.store.add_inbox(
+                        "Telegram is paused",
+                        &format!("Heron cannot open its message queue, so it is not answering on Telegram. It keeps trying and starts again by itself. The reason: {err:#}"),
+                    );
+                }
+            }
+        }
+        tokio::time::sleep(wait).await;
+        wait = (wait * 2).min(QUEUE_LONGEST_WAIT);
+        if fence.superseded(app) {
+            return None;
+        }
+    }
+}
+
 async fn run_with_generation(app: Arc<App>, api_base: String, token: String, started: String) {
     let fence = Fence { started, token: token.clone(), unreadable: Default::default() };
     let Some(_gateway_lock) = take_gateway_lock(&app, &fence).await else { return };
-    let spool = match ChannelStore::open(&app.cfg().home.join("channels.db")) {
-        Ok(spool) => spool,
-        Err(err) => {
-            eprintln!("HERON Telegram: gateway disabled because its secure local queue cannot open: {err}");
-            return;
-        }
-    };
+    let Some(spool) = open_queue(&app, &fence, QUEUE_FIRST_WAIT).await else { return };
     let mut bot = Bot {
         client: reqwest::Client::builder().timeout(Duration::from_secs(40)).build().expect("http client"),
         base: format!("{}/bot{token}", api_base.trim_end_matches('/')),
@@ -1526,6 +1641,7 @@ async fn run_with_generation(app: Arc<App>, api_base: String, token: String, sta
             tokio::time::sleep(Duration::from_millis(250)).await;
         }
     }));
+    let _held_worker = AbortTaskOnDrop(tokio::spawn(run_held(app.clone(), shared.clone())));
     let offset_key = offset_key(&bot.account_id);
     let mut offset = read_offset(&app.store, &bot.account_id);
     let poll_secs = if api_base.contains("127.0.0.1") { 0 } else { 25 };
@@ -1556,7 +1672,9 @@ async fn run_with_generation(app: Arc<App>, api_base: String, token: String, sta
             shared.catchup.store(false, std::sync::atomic::Ordering::SeqCst);
             let _ = app.store.kv_set("telegram_catchup", "");
         }
-        let held_before = shared.held.lock().unwrap().len();
+        let count_held = |bot: &Bot| paired_chat(&app).map_or(0, |chat| bot.held(chat));
+        let held_before = count_held(&bot);
+        let mut dropped = 0;
         for u in batch {
             if fence.superseded(&app) {
                 eprintln!("HERON Telegram: the bot token changed; this gateway stopped.");
@@ -1569,6 +1687,8 @@ async fn run_with_generation(app: Arc<App>, api_base: String, token: String, sta
             let now = crate::util::now_ts();
             let reconnecting = shared.reconnecting.load(std::sync::atomic::Ordering::SeqCst);
             let catchup = shared.catchup.load(std::sync::atomic::Ordering::SeqCst);
+            // A message that can't be saved stays with Telegram, and is asked for again a little later.
+            let storage_wait = Duration::from_secs(if poll_secs == 0 { 1 } else { 10 });
             if let Some(query) = callback_query(&u) {
                 let date = u["callback_query"]["message"]["date"].as_i64();
                 if !should_hold(reconnecting, catchup, date, now) {
@@ -1580,11 +1700,18 @@ async fn run_with_generation(app: Arc<App>, api_base: String, token: String, sta
                 continue;
             }
             if let Some(Inbound { chat, text, forwarded, date }) = inbound(&u) {
-                let text_is_catchup = text.as_deref().is_some_and(|t| t.trim().eq_ignore_ascii_case("/catchup"));
+                let text_is_catchup = !forwarded && text.as_deref().is_some_and(|t| t.trim().eq_ignore_ascii_case("/catchup"));
                 if should_hold(reconnecting, catchup, date, now) && !text_is_catchup {
                     if paired_chat(&app) == Some(chat) {
                         if let Some(text) = text {
-                            hold_update(&shared, HeldUpdate { chat, text, forwarded, update_id });
+                            match bot.hold(chat, text, forwarded, update_id, now) {
+                                Ok(gone) => dropped += gone,
+                                Err(err) => {
+                                    eprintln!("HERON Telegram: cannot keep an incoming message: {err}");
+                                    tokio::time::sleep(storage_wait).await;
+                                    break;
+                                }
+                            }
                         }
                     }
                     offset = next_offset;
@@ -1596,13 +1723,11 @@ async fn run_with_generation(app: Arc<App>, api_base: String, token: String, sta
                     Some(owner) if owner == chat => match text {
                         Some(t) => {
                             if take_owner_update(&app, &bot, &shared, chat, t, forwarded, update_id).await.is_err() {
+                                tokio::time::sleep(storage_wait).await;
                                 break;
                             }
-                            while shared.replay.swap(false, std::sync::atomic::Ordering::SeqCst) {
-                                replay_held(&app, &bot, &shared).await;
-                            }
                         }
-                        None => bot.send(chat, "Heron can only read text messages for now.").await,
+                        None => bot.send(chat, "I can only read text messages for now.").await,
                     },
                     Some(_) => {} // A different person: no response, no action
                     None => {
@@ -1621,7 +1746,7 @@ async fn run_with_generation(app: Arc<App>, api_base: String, token: String, sta
                                 // older cloned Bots retain their previous epoch and cannot
                                 // send queued results after re-pairing.
                                 bot.pairing_epoch = pairing_epoch(&app);
-                                bot.send(chat, "Paired. This chat now talks to your Heron, and nobody else's messages will be answered.").await;
+                                bot.send(chat, PAIRED_REPLY).await;
                             }
                         } else if wrong_code(&app) {
                             bot.notice_unpaired(chat, "Too many wrong codes. Pairing is locked and the code has been replaced. If this Heron is yours, open it on your computer (Settings) to see the new code.").await;
@@ -1634,16 +1759,16 @@ async fn run_with_generation(app: Arc<App>, api_base: String, token: String, sta
             // Keep the legacy single-bot cursor current for downgrade compatibility.
             let _ = app.store.kv_set("telegram_offset", &offset.to_string());
         }
-        let held_now = shared.held.lock().unwrap().len();
-        if held_now > held_before && !muted(&app) {
+        let held_now = count_held(&bot);
+        if (held_now > held_before || dropped > 0) && !muted(&app) {
             if let Some(chat) = paired_chat(&app) {
-                bot.send(chat, &format!("Held {held_now} message(s) from while Heron was away. Send /catchup to run them.")).await;
+                bot.send(chat, &held_notice(held_now, dropped)).await;
             }
         }
         if app.store.kv_get("telegram_rebind_announce").as_deref() == Some("1") {
             if let Some(chat) = paired_chat(&app) {
                 bot.pairing_epoch = pairing_epoch(&app);
-                bot.send(chat, "Paired. This chat now talks to your Heron, and nobody else's messages will be answered.").await;
+                bot.send(chat, PAIRED_REPLY).await;
                 let _ = app.store.kv_set("telegram_rebind_announce", "");
             }
         }
@@ -1728,7 +1853,7 @@ mod tests {
             tainted: true,
             args: json!({}),
             session_id: "s".into(),
-            always_rule: None,
+            always_rule: None, always_site: None,
             once_only: false,
         };
         let mut task = tokio::spawn(async move { approver.approve(&req).await });
@@ -1750,7 +1875,7 @@ mod tests {
         let id = parked[0].id;
         let tx = take_phone_turn(&app, id).expect("the phone turn is waiting on the Mac");
         assert!(app.store.claim_approval(id).unwrap());
-        tx.send(true).unwrap();
+        tx.send(Some("desktop")).unwrap();
         assert!(matches!(task.await.unwrap(), Approval::Once));
         assert!(app.store.pending_approvals().unwrap().is_empty());
         assert!(app.store.audit_log(5).unwrap().iter().any(|row| row.decision == "approved-at-mac"));
@@ -1784,7 +1909,7 @@ mod tests {
             tainted: false,
             args: json!({}),
             session_id: "s".into(),
-            always_rule: None,
+            always_rule: None, always_site: None,
             once_only: false,
         };
         let mut sub = app.events.subscribe(Some(0));
@@ -1812,7 +1937,7 @@ mod tests {
         assert_eq!(event["parked_id"], id);
         let tx = take_phone_turn(&app, id).unwrap();
         assert!(app.store.claim_approval(id).unwrap());
-        tx.send(true).unwrap();
+        tx.send(Some("desktop")).unwrap();
         assert!(matches!(task.await.unwrap(), Approval::Once));
         let row = app.store.get_approval(id).unwrap();
         assert_eq!(row.status, "approved", "an approved ask is not left running");
@@ -1847,7 +1972,7 @@ mod tests {
             tainted: false,
             args: json!({}),
             session_id: "s".into(),
-            always_rule: None,
+            always_rule: None, always_site: None,
             once_only: false,
         };
         let task = tokio::spawn(async move { approver.approve(&req).await });
@@ -1861,7 +1986,7 @@ mod tests {
         let id = app.store.pending_approvals().unwrap()[0].id;
         let tx = take_phone_turn(&app, id).unwrap();
         assert!(app.store.dismiss_approval(id).unwrap());
-        tx.send(false).unwrap();
+        tx.send(None).unwrap();
         assert!(matches!(task.await.unwrap(), Approval::Deny(Some(reason)) if reason == "denied at the Mac"));
         assert!(app.store.pending_approvals().unwrap().is_empty());
     }
@@ -1901,7 +2026,7 @@ mod tests {
             tainted: false,
             args: json!({}),
             session_id: "s".into(),
-            always_rule: None,
+            always_rule: None, always_site: None,
             once_only: false,
         }));
         assert!(phone_approvable(&ApprovalRequest {
@@ -1912,7 +2037,7 @@ mod tests {
             tainted: false,
             args: json!({}),
             session_id: "s".into(),
-            always_rule: None,
+            always_rule: None, always_site: None,
             once_only: false,
         }));
         assert!(!phone_approvable(&ApprovalRequest {
@@ -1923,7 +2048,7 @@ mod tests {
             tainted: true,
             args: json!({}),
             session_id: "s".into(),
-            always_rule: None,
+            always_rule: None, always_site: None,
             once_only: false,
         }));
     }
@@ -2269,6 +2394,43 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn the_gateway_waits_for_its_queue_says_so_once_and_starts_when_it_opens() {
+        let dir = tempfile::tempdir().unwrap();
+        let app = heron_process(dir.path()).await;
+        app.cfg().store_secret("telegram_token", "T").unwrap();
+        // Something that is not a file stands where the queue belongs, so it cannot open.
+        let queue = app.cfg().home.join("channels.db");
+        std::fs::create_dir_all(&queue).unwrap();
+        let titles = |app: &App| app.store.inbox(false, 20).unwrap().into_iter().map(|i| i.title).collect::<Vec<_>>();
+
+        let waiting = {
+            let app = app.clone();
+            tokio::spawn(async move {
+                let fence = Fence { started: generation(&app), token: "T".into(), unreadable: Default::default() };
+                open_queue(&app, &fence, Duration::from_millis(10)).await.is_some()
+            })
+        };
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        assert!(!waiting.is_finished(), "it keeps trying instead of giving up");
+        assert_eq!(titles(&app), ["Telegram is paused"], "said once, however often it tried");
+
+        std::fs::remove_dir(&queue).unwrap();
+        assert!(waiting.await.unwrap(), "it starts once the queue opens");
+        assert_eq!(titles(&app), ["Telegram is working again", "Telegram is paused"]);
+    }
+
+    #[tokio::test]
+    async fn a_replaced_gateway_stops_waiting_for_its_queue() {
+        let dir = tempfile::tempdir().unwrap();
+        let app = heron_process(dir.path()).await;
+        app.cfg().store_secret("telegram_token", "T").unwrap();
+        std::fs::create_dir_all(app.cfg().home.join("channels.db")).unwrap();
+        let fence = Fence { started: generation(&app), token: "T".into(), unreadable: Default::default() };
+        bump_generation(&app).unwrap();
+        assert!(open_queue(&app, &fence, Duration::from_millis(10)).await.is_none());
+    }
+
+    #[tokio::test]
     async fn gateway_spawned_before_replacement_cannot_adopt_the_new_generation() {
         let (base, paths) = mock_telegram(|_| (200, json!({"ok": true, "result": []}))).await;
         let dir = tempfile::tempdir().unwrap();
@@ -2335,7 +2497,7 @@ mod tests {
 
         let spool = ChannelStore::open(&app.cfg().home.join("channels.db")).unwrap();
         assert_eq!(spool.count_pending().unwrap(), 1, "the old row is not visible to the new epoch");
-        purge_token_spool(&app, token);
+        clear_queue(&app);
         assert_eq!(spool.count_pending().unwrap(), 0, "token revocation purges every pairing-scoped outbox row");
         assert_ne!(old_epoch, new_epoch);
     }
@@ -2356,7 +2518,8 @@ mod tests {
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn draining_outbox_does_not_block_inbound_polling() {
-        let (base, paths) = mock_telegram_with_send_delay(Duration::from_millis(400), false).await;
+        // The first send never ends within the test, so any later poll came while it was in flight.
+        let (base, paths) = mock_telegram_with_send_delay(Duration::from_secs(60), false).await;
         let dir = tempfile::tempdir().unwrap();
         let app = paired_heron(dir.path()).await;
         queue_test_replies(&app, "OUTBOX-SLOW-SEND", 3);
@@ -2365,13 +2528,10 @@ mod tests {
         let count = |suffix: &str| paths.lock().unwrap().iter()
             .filter(|path| path.ends_with(suffix)).count();
         until("first slow outbound send", || count("/sendMessage") > 0).await;
+        // More than one, because a poll may already have been on its way.
         let polls_before = count("/getUpdates");
-        tokio::time::sleep(Duration::from_millis(120)).await;
-        let polls_after = count("/getUpdates");
-        assert!(
-            polls_after > polls_before,
-            "inbound polling stopped while sendMessage was in flight: before={polls_before}, after={polls_after}"
-        );
+        until("inbound polling while sendMessage is in flight", || count("/getUpdates") > polls_before + 1).await;
+        assert_eq!(count("/sendMessage"), 1, "the first send must still be in flight");
         gateway.abort();
     }
 
@@ -2402,7 +2562,7 @@ mod tests {
         assert_eq!(bot("BAD").send_message(42, "hi").await, Delivery::Refused);
         assert_eq!(bot("DOWN").send_message(42, "hi").await, Delivery::Retry { after: None });
         let offline = Bot { base: "http://127.0.0.1:1/botX".into(), ..bot("X") };
-        assert_eq!(offline.send_message(42, "hi").await, Delivery::Retry { after: None });
+        assert_eq!(offline.send_message(42, "hi").await, Delivery::Unreached, "no connection: kept, not counted");
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -2495,6 +2655,7 @@ mod tests {
             args: json!({"path":"private.txt"}),
             session_id: "stale-turn".into(),
             always_rule: Some("write_file:*".into()),
+            always_site: None,
             once_only: false,
         }).await;
         assert!(matches!(approval, Approval::Deny(Some(reason)) if reason.contains("revoked")));
@@ -2518,7 +2679,7 @@ mod tests {
         let provider_message_id = uuid::Uuid::new_v4().simple().to_string();
         let event = InboundMessage { identity: identity.clone(), provider_message_id: provider_message_id.clone(), thread_id: None, text: "message".into() };
         assert!(bot.spool.accept_inbound(&identity, &event, crate::util::now_ts()).unwrap());
-        Accepted { spool: bot.spool.clone(), identity, provider_message_id }
+        Accepted { spool: bot.spool.clone(), identity, provider_message_id, was_held: false }
     }
 
     /// An accepted update in a journal of its own, for a reply built by hand.
@@ -2527,7 +2688,7 @@ mod tests {
         let identity = ChannelIdentity { kind: ChannelKind::Telegram, account_id: "bot".into(), chat_id: "42".into(), sender_id: "42".into() };
         let event = InboundMessage { identity: identity.clone(), provider_message_id: "1".into(), thread_id: None, text: "message".into() };
         assert!(spool.accept_inbound(&identity, &event, crate::util::now_ts()).unwrap());
-        Accepted { spool, identity, provider_message_id: "1".into() }
+        Accepted { spool, identity, provider_message_id: "1".into(), was_held: false }
     }
 
     /// A paired Heron, its risk notice accepted, whose model never answers. The flag turns true
@@ -2977,6 +3138,52 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn paired_commands_follow_the_main_bots_name() {
+        let dir = tempfile::tempdir().unwrap();
+        let app = paired_heron(dir.path()).await;
+        app.share();
+        let bot = Bot {
+            client: reqwest::Client::new(),
+            base: "http://127.0.0.1:1/botOFFLINE".into(),
+            app: app.clone(),
+            account_id: "help-bot".into(),
+            pairing_epoch: pairing_epoch(&app),
+            spool: ChannelStore::in_memory().unwrap(),
+            dispatch_lock: Arc::new(tokio::sync::Mutex::new(())),
+        };
+        let shared = Arc::<Shared>::default();
+        let reply = || {
+            let now = crate::util::now_ts();
+            let row = bot.spool.due(ChannelKind::Telegram, &bot.outbox_account_id(), now, 1).unwrap().pop().unwrap();
+            assert_eq!(row.identity.chat_id, "42");
+            bot.spool.delivered(row.id, &row.identity, &row.lease, None, now).unwrap();
+            row.text
+        };
+        for (command, name) in [("/start", "Wren"), ("/help", "Élan")] {
+            app.update_config(crate::app::ConfigChange::edit(|c| c.agent.name = name.into())).unwrap();
+            handle_message(&app, &bot, &shared, 42, command.into(), false, accepted_update(&bot, 42)).await;
+            let text = reply();
+            assert!(text.starts_with(&format!("Hi, I'm {name}.")), "{text}");
+            assert!(text.contains("/pause") && text.contains("/resume") && !text.contains("Heron"), "{text}");
+        }
+        app.store.execute_batch_for_test(
+            "CREATE TRIGGER reject_session BEFORE INSERT ON kv WHEN NEW.k = 'telegram_session'
+             BEGIN SELECT RAISE(ABORT, 'session unavailable'); END;
+             CREATE TRIGGER reject_mute BEFORE INSERT ON kv WHEN NEW.k = 'telegram_mute_until'
+             BEGIN SELECT RAISE(ABORT, 'mute unavailable'); END;",
+        );
+        for (message, expected) in [("/new", "couldn't start a new conversation"), ("/mute 2h", "couldn't mute"), ("/staus", "Did you mean /status?"), ("hello", "I couldn't finish."), ("/pause", "/resume")] {
+            handle_message(&app, &bot, &shared, 42, message.into(), false, accepted_update(&bot, 42)).await;
+            let text = reply();
+            assert!(text.contains(expected) && !text.contains("Heron") && !text.contains("Élan"), "{text}");
+        }
+        assert!(app.store.list_sessions(10, true).unwrap().is_empty(), "no empty conversation is left behind");
+        rotate_pairing_epoch(&app);
+        handle_message(&app, &bot, &shared, 42, "/help".into(), false, accepted_update(&bot, 42)).await;
+        assert_eq!(bot.spool.count_pending().unwrap(), 0, "a revoked pairing gets no greeting");
+    }
+
+    #[tokio::test]
     async fn status_pending_and_mute_do_not_repeat_message_content() {
         let dir = tempfile::tempdir().unwrap();
         let cfg = Config { home: dir.path().join("home"), ..Default::default() };
@@ -3073,9 +3280,54 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn an_urgent_note_goes_out_past_a_night_full_of_ordinary_ones() {
+        let dir = tempfile::tempdir().unwrap();
+        let cfg = Config { home: dir.path().join("home"), ..Default::default() };
+        cfg.ensure_home().unwrap();
+        let app = Arc::new(App::assemble(cfg, dir.path().join("ws"), Store::in_memory().unwrap(), Arc::new(ScriptedLlm::new(vec![]))).await.unwrap());
+        app.store.kv_set("telegram_chat", "42").unwrap();
+        let _ = pairing_epoch(&app);
+        app.update_config(crate::app::ConfigChange::edit(|c| c.agent.quiet_hours = "00:00-23:59".into())).unwrap();
+        if crate::alerts::local_minutes() == 23 * 60 + 59 {
+            app.update_config(crate::app::ConfigChange::edit(|c| c.agent.quiet_hours = "23:00-22:00".into())).unwrap();
+        }
+        let bot = Bot {
+            client: reqwest::Client::new(),
+            base: "http://127.0.0.1:1/botOFFLINE".into(),
+            app: app.clone(),
+            account_id: "full-bot".into(),
+            pairing_epoch: pairing_epoch(&app),
+            spool: ChannelStore::open(&app.cfg().home.join("channels.db")).unwrap(),
+            dispatch_lock: Arc::new(tokio::sync::Mutex::new(())),
+        };
+        let queued = || {
+            let conn = crate::test_isolation::open_connection(app.cfg().home.join("channels.db")).unwrap();
+            conn.query_row("SELECT count(*) FROM channel_outbox", [], |r| r.get::<_, i64>(0)).unwrap()
+        };
+        for n in 0..60 {
+            app.store.add_inbox("Job finished", &format!("Report {n}")).unwrap();
+        }
+        for _ in 0..4 {
+            forward_inbox(&app, &bot, 42).await;
+        }
+        assert_eq!(queued(), 0, "quiet hours");
+        app.store.add_inbox("Urgent mail", "\"URGENT: invoice\"").unwrap();
+        forward_inbox(&app, &bot, 42).await;
+        assert_eq!(queued(), 1, "the urgent one goes at once");
+        forward_inbox(&app, &bot, 42).await;
+        assert_eq!(queued(), 1, "and once");
+        app.update_config(crate::app::ConfigChange::edit(|c| c.agent.quiet_hours.clear())).unwrap();
+        forward_inbox(&app, &bot, 42).await;
+        assert_eq!(queued(), 61, "the ordinary ones follow when quiet hours end");
+    }
+
+    #[tokio::test]
     async fn stale_updates_after_reconnect_wait_for_catchup() {
         use std::collections::VecDeque;
         let queue = Arc::new(Mutex::new(VecDeque::from([json!({
+            "update_id": 6,
+            "message": {"message_id": 6, "date": 1, "chat": {"id": 42, "type": "private"}, "from": {"id": 42}, "forward_date": 1, "text": "/catchup"}
+        }), json!({
             "update_id": 7,
             "message": {"message_id": 7, "date": 1, "chat": {"id": 42, "type": "private"}, "from": {"id": 42}, "text": "SECRET-NOTE"}
         })])));
@@ -3105,13 +3357,20 @@ mod tests {
         cfg.agent.auto_memory = false;
         cfg.agent.ambient_context = false;
         cfg.ensure_home().unwrap();
-        let llm = Arc::new(ScriptedLlm::new(vec![Message::assistant("Done.")]));
+        let llm = Arc::new(ScriptedLlm::new(vec![Message::assistant("Done."), Message::assistant("Done.")]));
         let app = Arc::new(App::assemble(cfg, dir.path().join("ws"), Store::open(&dir.path().join("home/heron.db")).unwrap(), llm.clone()).await.unwrap());
         crate::risk_notice::accept_current(&app.store).unwrap();
         let _ = pairing_epoch(&app);
         app.store.kv_set("telegram_chat", "42").unwrap();
-        let gateway = tokio::spawn(run_test(app.clone(), base, "CATCHUP".into()));
+        let gateway = tokio::spawn(run_test(app.clone(), base.clone(), "CATCHUP".into()));
         until("the old message is held", || sent.lock().unwrap().iter().any(|t| t.contains("Held") && t.contains("/catchup"))).await;
+        // Cut off in the middle of sending, a notice would hold back later replies for a minute.
+        let spool = ChannelStore::open(&app.cfg().home.join("channels.db")).unwrap();
+        until("the notice is recorded as sent", || spool.count_pending().unwrap() == 0).await;
+        // Heron quits and starts again before the owner answers.
+        gateway.abort();
+        let _ = gateway.await;
+        let gateway = tokio::spawn(run_test(app.clone(), base, "CATCHUP".into()));
         assert!(llm.requests.lock().unwrap().is_empty(), "a stale message must not reach the model");
         assert!(sent.lock().unwrap().iter().all(|t| !t.contains("SECRET-NOTE")));
         queue.lock().unwrap().push_back(json!({
@@ -3122,5 +3381,78 @@ mod tests {
         until("the held turn is answered", || sent.lock().unwrap().iter().any(|t| t == "Done.")).await;
         assert!(sent.lock().unwrap().iter().all(|t| !t.contains("SECRET-NOTE")), "catchup replies must not quote the held text");
         gateway.abort();
+    }
+
+    /// A phone whose messages come from `queue`, and what the bot sent to it.
+    async fn phone(token: &str) -> (String, Arc<Mutex<std::collections::VecDeque<Value>>>, Arc<Mutex<Vec<String>>>) {
+        let queue = Arc::<Mutex<std::collections::VecDeque<Value>>>::default();
+        let sent = Arc::<Mutex<Vec<String>>>::default();
+        let (q, s) = (queue.clone(), sent.clone());
+        let router = axum::Router::new()
+            .route(&format!("/bot{token}/getUpdates"), axum::routing::post(move || {
+                let q = q.clone();
+                async move { axum::Json(json!({"ok": true, "result": q.lock().unwrap().drain(..).collect::<Vec<Value>>()})) }
+            }))
+            .route(&format!("/bot{token}/sendMessage"), axum::routing::post(move |axum::Json(b): axum::Json<Value>| {
+                let s = s.clone();
+                async move {
+                    s.lock().unwrap().push(b["text"].as_str().unwrap_or("").to_string());
+                    axum::Json(json!({"ok": true, "result": {"message_id": 1}}))
+                }
+            }));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+        (base, queue, sent)
+    }
+
+    /// Answers after a moment, so a second message finds the first still at work. The second answer
+    /// never comes, so on a slow machine too it is the stop that ends it.
+    struct Slow(ScriptedLlm);
+    #[async_trait::async_trait]
+    impl crate::llm::Llm for Slow {
+        async fn chat(&self, req: crate::llm::ChatRequest, on_delta: crate::llm::DeltaFn<'_>) -> Result<crate::llm::ChatResponse> {
+            let answer = self.0.chat(req, on_delta).await;
+            if self.0.requests.lock().unwrap().len() == 2 {
+                std::future::pending::<()>().await;
+            }
+            tokio::time::sleep(Duration::from_millis(400)).await;
+            answer
+        }
+    }
+
+    #[tokio::test]
+    async fn catchup_runs_every_held_message_one_after_the_other() {
+        let (base, queue, sent) = phone("QUEUE").await;
+        let message = |id: i64, text: &str, date: Option<i64>| json!({"update_id": id, "message": {"message_id": id, "date": date, "chat": {"id": 42, "type": "private"}, "from": {"id": 42}, "text": text}});
+        let dir = tempfile::tempdir().unwrap();
+        let mut cfg = Config { home: dir.path().join("home"), ..Default::default() };
+        cfg.agent.auto_memory = false;
+        cfg.agent.ambient_context = false;
+        cfg.ensure_home().unwrap();
+        let llm = Arc::new(Slow(ScriptedLlm::new(["First.", "Second.", "Third."].map(Message::assistant).into())));
+        let app = Arc::new(App::assemble(cfg, dir.path().join("ws"), Store::open(&dir.path().join("home/heron.db")).unwrap(), llm.clone()).await.unwrap());
+        crate::risk_notice::accept_current(&app.store).unwrap();
+        let _ = pairing_epoch(&app);
+        app.store.kv_set("telegram_chat", "42").unwrap();
+        queue.lock().unwrap().extend([message(7, "question one", Some(1)), message(8, "question two", Some(1)), message(9, "question three", Some(1))]);
+        let _gateway = AbortTaskOnDrop(tokio::spawn(run_test(app.clone(), base, "QUEUE".into())));
+        let said = |text: &str| sent.lock().unwrap().iter().any(|t| t.contains(text));
+        until("the messages are held", || said("Held 3")).await;
+        queue.lock().unwrap().push_back(message(10, "/catchup", None));
+        until("the first is answered", || said("First.")).await;
+        // A stop is heard at once, and what still waits is kept for the next catch-up.
+        until("the second reaches the model", || llm.0.requests.lock().unwrap().len() == 2).await;
+        queue.lock().unwrap().push_back(message(11, "/stop", None));
+        until("it stops", || said("Stopped. 1 held message(s) still wait.")).await;
+        tokio::time::sleep(Duration::from_millis(600)).await;
+        assert_eq!(llm.0.requests.lock().unwrap().len(), 2);
+        queue.lock().unwrap().push_back(message(12, "/catchup", None));
+        until("the last is answered", || said("Third.")).await;
+        assert!(!said("Still working"));
+        let asked: Vec<String> = llm.0.requests.lock().unwrap().iter().map(|r| r.messages.last().unwrap().text().to_string()).collect();
+        for (asked, question) in asked.iter().zip(["question one", "question two", "question three"]) {
+            assert!(asked.contains(question), "{asked}");
+        }
     }
 }

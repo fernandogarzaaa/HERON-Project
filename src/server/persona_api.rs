@@ -25,7 +25,7 @@ pub(super) async fn get_self(State(st): S, Query(q): Query<SelfQuery>) -> ApiRes
     let cfg = st.app.cfg();
     let mode = st.app.policy.mode().name();
     // The owner reads this at the Mac, so it is not redacted; the model's `describe_self` is.
-    let lines = crate::self_model::describe(&cfg, &st.app.store, crate::self_model::Ask { mode: Some(mode), session: q.session.as_deref(), private: false });
+    let lines = crate::self_model::describe(&cfg, &st.app.store, crate::self_model::Ask { mode: Some(mode), session: q.session.as_deref(), private: false, from_phone: false });
     Ok(Json(json!({"lines": lines})))
 }
 

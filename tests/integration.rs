@@ -413,7 +413,7 @@ async fn mcp_client_talks_to_a_real_server_and_detects_changed_tools() {
     assert_eq!(attached.tools, heron::mcp::SERVED_TOOLS.len());
     assert!(!attached.changed);
     let store = Store::in_memory().unwrap();
-    let ctx = ToolCtx { workspace: dir.path().to_path_buf(), memory: heron::memory::Memory::new(store.clone(), None), store, session_id: "t".into(), cfg: Arc::new(cfg.clone()), tainted: Default::default(), seen_urls: Default::default() };
+    let ctx = ToolCtx { workspace: dir.path().to_path_buf(), memory: heron::memory::Memory::new(store.clone(), None), store, session_id: "t".into(), cfg: Arc::new(cfg.clone()), tainted: Default::default(), seen_urls: Default::default(), from_phone: false };
     let remember = registry.get("mcp__other-heron__remember").unwrap();
     assert_eq!(remember.risk(&json!({}), &ctx), heron::permissions::Effect::ExternalWrite, "an unknown app's tool is assumed able to change things elsewhere");
     assert!(remember.untrusted_output());
@@ -618,6 +618,8 @@ async fn browser_reads_pages_follows_links_and_fills_in_forms() {
     let router = Router::new().route("/", get(move || async move { Html(first) })).route("/second", get(|| async { Html("<title>Second</title><p>Second page here</p><a href=\"/\">Back</a>") }))
         .route("/sign-in", get(|| async { Html("<title>Sign in</title><p id=c></p><script>document.cookie = 'sid=half-done; path=/'; document.getElementById('c').textContent = 'set';</script>") }))
         .route("/two-factor", get(|| async { Html("<title>Verify</title><p>Enter the code from your authenticator app</p><form onsubmit=\"return false\"><input name=\"otp\" autocomplete=\"one-time-code\"><button>Verify</button></form><script>if (location.hash === '#owner') setTimeout(() => { location.href = '/second'; }, 1500);</script>") }))
+        .route("/moves", get(|| async { Html("<title>Shop</title><button>Greet</button><script>setTimeout(() => { location.href = 'http://localhost:' + location.port + '/other-site#' + document.querySelector('button').dataset.heronId; }, 2500);</script>") }))
+        .route("/other-site", get(|| async { Html("<title>Waiting</title><button>Greet</button><script>const b = document.querySelector('button'); b.setAttribute('data-heron-id', location.hash.slice(1)); b.onclick = () => { document.title = 'Pressed'; };</script>") }))
         .route("/tab-state", get(|| async { Html("<title>Tab state</title><p id=c></p><script>if (!sessionStorage.getItem('step')) sessionStorage.setItem('step', 'two-factor'); document.getElementById('c').textContent = 'step: ' + sessionStorage.getItem('step') + ' loaded: ' + performance.timeOrigin;</script>") }))
         .route("/cookies", get(|| async { Html("<title>Cookies</title><p id=c></p><script>document.getElementById('c').textContent = 'cookies: [' + document.cookie + ']';</script>") }));
     let base = spawn(router).await;
@@ -700,8 +702,45 @@ async fn browser_reads_pages_follows_links_and_fills_in_forms() {
         let err = run("browser_fill_login", json!({"id": 3, "login": "test-site", "site": "https://elsewhere.example"})).await.unwrap_err().to_string();
         assert!(err.contains("different site"), "{err}");
     }
+    // The page moved to another site that numbered its own button the same: that one is not pressed.
+    run("browser_open", json!({"url": format!("{base}/moves")})).await.unwrap();
+    tokio::time::sleep(std::time::Duration::from_secs(4)).await;
+    assert!(run("browser_click", json!({"id": 1})).await.unwrap_err().to_string().contains("no longer on the page"));
+    let moved = run("browser_read", json!({})).await.unwrap();
+    assert!(moved.contains("Page: Waiting") && moved.contains("/other-site#1"), "{moved}");
     // Addresses that are not web pages are refused.
     assert!(run("browser_open", json!({"url": "file:///etc/passwd"})).await.is_err());
+
+    // Two conversations each have a page of their own. What one is allowed to do lands on its own
+    // page, whatever the other opened in the meantime, and neither can use the other's numbers.
+    {
+        run("browser_open", json!({"url": format!("{base}/")})).await.unwrap();
+        let other = heron::agent::Session::create(&app.store, "").unwrap();
+        let other_ctx = agent.tool_ctx(&other.id);
+        let by_other = |name: &'static str, args: Value| {
+            let (tools, ctx) = (app.tools.clone(), other_ctx.clone());
+            async move { run_approved(tools.get(name).unwrap().as_ref(), &args, &ctx).await }
+        };
+        assert!(by_other("browser_read", json!({})).await.unwrap_err().to_string().contains("no page is open yet"));
+        let theirs = by_other("browser_open", json!({"url": format!("{base}/")})).await.unwrap();
+        let number = |page: &str, item: &str| -> i64 { page.lines().find(|l| l.contains(item)).and_then(|l| l.trim_start_matches('[').split(']').next()?.parse().ok()).unwrap_or_else(|| panic!("no {item}: {page}")) };
+        let (name, greet) = (number(&theirs, "field \"Your name\""), number(&theirs, "button \"Greet\""));
+        assert!(name > 100 && greet > 100, "{theirs}");
+        by_other("browser_type", json!({"id": name, "text": "Grace"})).await.unwrap();
+        run("browser_type", json!({"id": 2, "text": "Ada"})).await.unwrap();
+        assert!(run("browser_click", json!({"id": greet})).await.unwrap_err().to_string().contains("no longer on the page"));
+        assert!(by_other("browser_click", json!({"id": 5})).await.unwrap_err().to_string().contains("no longer on the page"));
+        assert!(by_other("browser_click", json!({"id": greet})).await.unwrap().contains("Good morning, Grace"));
+        let mine = run("browser_click", json!({"id": 5})).await.unwrap();
+        assert!(mine.contains("Good morning, Ada") && !mine.contains("Grace"), "{mine}");
+        // Many conversations do not keep many pages: the one used longest ago is closed.
+        for _ in 0..8 {
+            let one_more = heron::agent::Session::create(&app.store, "").unwrap();
+            let ctx = agent.tool_ctx(&one_more.id);
+            run_approved(app.tools.get("browser_open").unwrap().as_ref(), &json!({"url": format!("{base}/second")}), &ctx).await.unwrap();
+        }
+        assert!(by_other("browser_read", json!({})).await.unwrap_err().to_string().contains("no page is open yet"));
+    }
 
     // A session-only cookie (a half-finished sign-in) survives the browser being started again for
     // the owner, and the owner's "forget this site" clears it.
@@ -767,6 +806,19 @@ async fn browser_reads_pages_follows_links_and_fills_in_forms() {
 /// grows moves to the main model, and a nearly spent allowance changes how Heron behaves.
 #[tokio::test]
 async fn usage_is_recorded_and_shapes_model_choice_and_effort() {
+    struct Metered(Arc<ScriptedLlm>);
+
+    #[async_trait::async_trait]
+    impl Llm for Metered {
+        async fn chat(&self, req: ChatRequest, on_delta: heron::llm::DeltaFn<'_>) -> anyhow::Result<heron::llm::ChatResponse> {
+            self.0.chat(req, on_delta).await
+        }
+
+        fn audit_identity(&self) -> (String, String) {
+            ("metered-fixture".into(), String::new())
+        }
+    }
+
     let dir = tempfile::tempdir().unwrap();
     let mut cfg = Config { home: dir.path().join("home"), ..Default::default() };
     cfg.llm.model = "big".into();
@@ -787,7 +839,8 @@ async fn usage_is_recorded_and_shapes_model_choice_and_effort() {
         // 4: after the allowance is spent
         Message::assistant("Short answer."),
     ]));
-    let app = Arc::new(App::assemble(cfg, dir.path().join("ws"), Store::in_memory().unwrap(), llm.clone()).await.unwrap());
+    let provider = Arc::new(Metered(llm.clone()));
+    let app = Arc::new(App::assemble(cfg, dir.path().join("ws"), Store::in_memory().unwrap(), provider.clone()).await.unwrap());
     heron::risk_notice::accept_current(&app.store).unwrap();
     let agent = app.agent(Arc::new(heron::permissions::DenyAll));
     let events = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
@@ -815,7 +868,8 @@ async fn usage_is_recorded_and_shapes_model_choice_and_effort() {
 
     // Every call was recorded (estimated here, since the stand-in model reports no usage).
     let report = heron::usage::report(&app.store, &app.cfg(), 0);
-    assert!(report.budget.today.used > 0 && report.budget.month.used == report.budget.today.used);
+    assert_eq!(report.budget.today.used, 6 * (10 + 5));
+    assert_eq!(report.budget.month.used, report.budget.today.used);
     assert_eq!(report.models.iter().map(|m| m.3).sum::<u64>(), 6, "six model calls so far");
     assert_eq!(report.budget.level, heron::usage::Level::Normal);
     assert!(report.routing);
@@ -825,7 +879,7 @@ async fn usage_is_recorded_and_shapes_model_choice_and_effort() {
     tight.agent.daily_token_limit = 10;
     app.update_config(tight).unwrap();
     // update_config swaps in a client built from the settings; put the stand-in back for the test.
-    app.llm.swap(llm.clone());
+    app.llm.swap(provider.clone());
     let agent = app.agent(Arc::new(heron::permissions::DenyAll));
     agent.run_turn(&mut session, "Research the best way to learn Go and write a plan", &sink).await.unwrap();
     let calls_so_far = {
@@ -841,7 +895,7 @@ async fn usage_is_recorded_and_shapes_model_choice_and_effort() {
     let mut learning = (*app.cfg()).clone();
     learning.agent.auto_memory = true;
     app.update_config(learning).unwrap();
-    app.llm.swap(llm.clone());
+    app.llm.swap(provider);
     let agent = app.agent(Arc::new(heron::permissions::DenyAll));
     assert!(agent.learn(&session, "I always take the train to work", "Noted").await.is_empty());
     assert_eq!(llm.requests.lock().unwrap().len(), calls_so_far, "no extra model call for learning when the allowance is spent");
@@ -1132,7 +1186,7 @@ async fn api_approval_waits_on_the_bus_then_parks_on_timeout() {
     assert_eq!(api.status_of_post("/approve", json!({"id": live["id"], "decision": "once"})).await, 404);
 
     // The parked request is answered on its own route, and then the action is done.
-    api.post_json(&format!("/approvals/{parked_id}"), json!({"action": "approve"})).await;
+    api.post_json(&format!("/approvals/{parked_id}"), json!({"action": "approve", "card": waiting[0]["card"]})).await;
     assert_eq!(std::fs::read_to_string(ws.join("parked.txt")).unwrap(), "later");
     assert!(api.get_json("/approvals").await.as_array().unwrap().is_empty());
 }
@@ -1719,7 +1773,7 @@ async fn api_fixtures_match_the_live_core() {
     // Something in every list the app shows: a waiting approval and a standing permission.
     app.store.park_approval(&sid, "write_file", r#"{"path":"later.txt","content":"later"}"#, "Write later.txt", "later.txt", heron::permissions::Effect::WorkspaceWrite.label(), false, "user").unwrap();
     app.policy.add_allow("shell:git *").unwrap();
-    app.persist_rules();
+    app.persist_rules().unwrap();
     // And a "never" rule, on a tool the demo turn did not use.
     app.set_tool_setting("web_fetch", "never").unwrap();
     api.post_json("/memories", json!({"content": "The user plays the cello", "kind": "profile"})).await;
@@ -1899,6 +1953,34 @@ async fn api_audit_marks_steps_taken_after_outside_content() {
     assert_eq!(mark(&outside), vec![json!(true)], "{audit}");
 }
 
+/// Each home gets a database key. In a throwaway home it must be the `db.key` file, never an entry in
+/// the Keychain or Credential Manager: those outlive the folder, one for every run.
+#[test]
+fn a_throwaway_home_leaves_nothing_in_the_credential_store() {
+    let dir = tempfile::tempdir().unwrap();
+    // This test binary, which is recognized as a test run.
+    let own = dir.path().join("own");
+    std::fs::create_dir_all(&own).unwrap();
+    drop(Store::open(&own.join("heron.db")).unwrap());
+    let cfg = Config { home: own.clone(), ..Default::default() };
+    cfg.store_secret("api_key", "sk-test").unwrap();
+    assert_eq!(cfg.secret("api_key").as_deref(), Some("sk-test"));
+    assert!(std::fs::read_to_string(own.join("secrets.json")).unwrap().contains("sk-test"));
+
+    // A plain `heron`, as a script starts it: only the temporary home says so. The second run reads
+    // back what the first one wrote.
+    let plain = dir.path().join("plain");
+    for _ in 0..2 {
+        let out = std::process::Command::new(env!("CARGO_BIN_EXE_heron")).arg("tasks").env("HERON_HOME", &plain).env("HERON_BASE_URL", "demo").env_remove("HERON_TEST_ISOLATION").output().unwrap();
+        assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    }
+
+    for home in [own, plain] {
+        let key = std::fs::read_to_string(home.join("db.key")).unwrap_or_else(|e| panic!("{} has no key file: {e}", home.display()));
+        assert_eq!(key.trim().len(), 64);
+    }
+}
+
 fn bot_connect(home: &Path, args: &[&str], stdin: &str) -> std::process::Output {
     use std::io::Write;
     let mut child = std::process::Command::new(env!("CARGO_BIN_EXE_heron"))
@@ -2016,4 +2098,22 @@ async fn api_look_at_this_end_to_end() {
     assert!(app.store.kv_get(&format!("tainted:{sid}")).is_some());
     let stored = serde_json::to_string(&app.store.load_messages(&sid).unwrap()).unwrap();
     assert!(stored.contains("[camera frame sent to openrouter]") && !stored.contains("/9j/"), "{stored}");
+}
+
+#[test]
+fn a_command_with_nothing_to_show_says_so_and_an_empty_memory_is_refused() {
+    let dir = tempfile::tempdir().unwrap();
+    // The real home folder stays: without it macOS finds no Keychain for the database key.
+    let heron = |args: &[&str]| {
+        std::process::Command::new(env!("CARGO_BIN_EXE_heron")).args(args).current_dir(dir.path()).env("HERON_HOME", dir.path().join("home")).env("HERON_TEST_ISOLATION", "1").env("HERON_BASE_URL", "demo").output().unwrap()
+    };
+    for args in [&["sessions"][..], &["egress"], &["inherit", "tools"]] {
+        let out = heron(args);
+        assert!(out.status.success() && !out.stdout.is_empty(), "{args:?}: {}", String::from_utf8_lossy(&out.stderr));
+    }
+    for args in [&["memory", "add"][..], &["memory", "add", "  "]] {
+        let out = heron(args);
+        assert!(!out.status.success() && String::from_utf8_lossy(&out.stderr).contains("Write what Heron should remember"), "{args:?}: {out:?}");
+    }
+    assert!(String::from_utf8_lossy(&heron(&["memory"]).stdout).contains("no memories yet"));
 }

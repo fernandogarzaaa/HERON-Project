@@ -12,6 +12,7 @@ a few bash scripts.
 | `run-core-tasks.sh`, `run_core_tasks.py` | The runner. |
 | `pass_rules.py` | The pass-rule grammar: `validate_rule` and `evaluate`. |
 | `eve_adapter.py`, `eve/heron-core.yaml` | The bridge from EVE to Heron's `/api/chat`. |
+| `score.sh`, `score/` | The score on 50 tasks, to compare versions of Heron and AI models. See `score/README.md`. |
 | `check_tasks.py` | Structure check for `core-tasks.md`. |
 | `check_gate.py` | Schema check, the G7 gate, and the topology decision for the spike. |
 | `require-tests.sh` | Fails if a named Rust test was renamed away from a check. |
@@ -19,6 +20,8 @@ a few bash scripts.
 | `genesis.yaml`, `genesis_verifier.py` | The evaluator audit spec and the grader it audits. |
 | `containment/discover-dirs.sh` | Owner-run helper that finds a CLI's config folders (for U2c). |
 | `tests/` | `python3 -I -m unittest discover -s eval/tests -t eval` |
+| `calibrate.py` | Judge calibration against human labels: agreement, precision, recall, Cohen's kappa |
+| `diff_eval.py` | Baseline-vs-candidate regression diff for a structured eval run or a schema-1 summary. `--strict` also fails when the candidate lacks a run of the baseline. |
 
 ## Running the tasks
 
@@ -31,11 +34,12 @@ a few bash scripts.
 | `--out DIR` | Folder that gets `summary.json`. |
 | `--driver eve\|direct` | How the turn is sent. Default `eve`. |
 | `--topology envelope` | The only topology. `hybrid` was removed in U2w (the envelope won the spike) and is refused. |
+| `--axiom on\|off` | Run with the built-in token saver on (the default) or off, to compare the two. Use a different `--out` for each. |
 | `--build debug\|release` | Build with `cargo build --locked` (plus `--release`). Default `release`. |
 | `--heron-bin PATH` | Use this binary and skip the build. |
 | `--artifacts DIR` | Per-run folders (home, working folder, logs). Default `DIR/runs`. |
 | `--tasks t01,t02,...` | Only these ids. The default is every task, the probe included. |
-| `--resume` | Skip runs already in `summary.json` without an error. A summary made with other settings is refused. |
+| `--resume` | Skip runs already in `summary.json` without an error. A summary made with other settings, another build, or other tasks, fixtures or judging code is refused, and so is one with more runs than you ask for. |
 
 Each run gets a disposable Heron home and working folder, a copy of the task's fixture, a fixture web
 server on 127.0.0.1 (which logs request paths to `web.log`), and its own `heron serve --no-open
@@ -49,9 +53,9 @@ errors is retried once.
 | Code | Meaning |
 |---|---|
 | 0 | Every requested run executed and `summary.json` was written. Failed pass rules still exit 0: judging them is `check_gate.py`'s job. |
-| 1 | At least one run still has an `error` after the retry (the build failed, the core did not start, the CLI failed, or EVE failed). The summary is written with those runs marked. |
-| 2 | Usage error: bad flags, an unknown task id, an unknown provider, `hybrid` without a debug build. |
-| 3 | The `eve` driver can't run at all. Nothing is run. |
+| 1 | At least one run still has an `error` after the retry (the core did not start, the CLI failed, or EVE failed). The summary is written with those runs marked. |
+| 2 | Usage error: bad flags, an unknown task id, an unknown provider, `hybrid`, or a `--resume` that does not fit the saved summary. |
+| 3 | Heron can't be built, or the `eve` driver can't run at all. Nothing is run, and a saved summary stays as it is. |
 
 ### `summary.json`
 

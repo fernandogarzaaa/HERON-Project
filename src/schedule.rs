@@ -87,7 +87,16 @@ impl Cron {
 
     /// First matching time strictly after `after`.
     pub fn next_after(&self, after: DateTime<Local>) -> Option<DateTime<Local>> {
-        let start = (after + Duration::minutes(1)).with_second(0)?.with_nanosecond(0)?.naive_local();
+        self.next_in(after)
+    }
+
+    fn next_in<Z: TimeZone>(&self, after: DateTime<Z>) -> Option<DateTime<Z>> {
+        let zone = after.timezone();
+        // The clock's own digits first: a moment in the hour that repeats when clocks go back can't have
+        // its seconds set, because that time of day exists twice.
+        let start = (after.clone() + Duration::minutes(1)).naive_local().with_second(0)?.with_nanosecond(0)?;
+        // A job for every hour goes on through the repeated hour. One for a time of day runs once.
+        let every_hour = self.hours.iter().all(|h| *h);
         let mut date = start.date();
         for day in 0..(366 * 5) {
             if self.day_matches(date) {
@@ -95,26 +104,30 @@ impl Cron {
                     if !self.hours[h as usize] {
                         continue;
                     }
+                    let mut soonest: Option<DateTime<Z>> = None;
                     for m in 0..60u32 {
                         if !self.minutes[m as usize] {
                             continue;
                         }
                         let cand = NaiveDateTime::new(date, NaiveTime::from_hms_opt(h, m, 0)?);
-                        if day == 0 && cand < start {
+                        if day == 0 && cand < start && !every_hour {
                             continue;
                         }
                         // A local time can exist twice (the hour repeated when clocks go back) or not at
                         // all (the hour skipped when they go forward). Take the first real moment that is
                         // truly later than `after`; otherwise a job in the repeated hour would be given a
                         // time already past and run again on every check.
-                        let moment = match Local.from_local_datetime(&cand) {
+                        let moment = match zone.from_local_datetime(&cand) {
                             chrono::LocalResult::Single(t) => Some(t).filter(|t| *t > after),
                             chrono::LocalResult::Ambiguous(first, second) => [first, second].into_iter().find(|t| *t > after),
-                            chrono::LocalResult::None => None,
+                            // A daily 2:30 on the day that has none runs as soon as the clock goes on.
+                            chrono::LocalResult::None if every_hour => None,
+                            chrono::LocalResult::None => moment_in(&zone, cand).filter(|t| *t > after),
                         };
-                        if let Some(t) = moment {
-                            return Some(t);
-                        }
+                        soonest = soonest.into_iter().chain(moment).min();
+                    }
+                    if soonest.is_some() {
+                        return soonest;
                     }
                 }
             }
@@ -123,6 +136,10 @@ impl Cron {
         None
     }
 }
+
+#[path = "schedule_words.rs"]
+mod words;
+pub use words::due_date;
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct When {
@@ -177,22 +194,36 @@ fn event_needle(rest: &str) -> String {
 }
 
 fn local_ts(dt: NaiveDateTime) -> Result<i64> {
-    Local.from_local_datetime(&dt).earliest().map(|t| t.timestamp()).ok_or_else(|| anyhow!("that local time does not exist (DST gap)"))
+    moment_in(&Local, dt).map(|t| t.timestamp()).ok_or_else(|| anyhow!("That time is skipped when the clocks change. Choose another one."))
+}
+
+/// A time the clocks skip as they go forward is taken as the moment they go on.
+fn moment_in<Z: TimeZone>(zone: &Z, dt: NaiveDateTime) -> Option<DateTime<Z>> {
+    (0..=180).find_map(|later| zone.from_local_datetime(&(dt + Duration::minutes(later))).earliest())
 }
 
 /// Recognise "when something happens" expressions. Returns the stored trigger:
 /// `@file:<glob>` (a file or folder changes in the working folder), `@email:<text>` (a new email),
 /// `@calendar:<text>` (a calendar event is added) or `@message:<text>` (an incoming message).
+/// A phrase that names a web address becomes a page watch, `@page:<json>` (see [`crate::page_watch`]).
 /// Empty text means any of that kind. Otherwise the sender, title or subject must contain it.
 pub fn parse_trigger(expr: &str) -> Option<String> {
     let e = expr.trim();
+    // A web address may hold "mail" or end in ".md": it is never one of the phrases below.
+    if crate::page_watch::names_a_page(e) {
+        return crate::page_watch::parse_phrase(e)?.trigger().ok();
+    }
     // ASCII lowercasing keeps every byte offset, so `lower`'s offsets index `e` too.
     let lower = e.to_ascii_lowercase();
     let rest = lower.strip_prefix("when ").or_else(|| lower.strip_prefix("whenever "))?;
     let rest = rest.trim();
+    // A path may hold any of the words below.
+    let changes = [" changes", " change", " is changed"].iter().any(|end| rest.ends_with(end)) || rest.contains(" changes in ");
+    if let Some(target) = changed_file(&e[e.len() - rest.len()..]).filter(|t| changes && (t.contains(['/', '*', '?']) || has_extension(t))) {
+        return Some(file_trigger(&target));
+    }
     if rest.contains("email") || rest.contains("mail arrives") {
-        let needle = rest.split_once(" from ").or_else(|| rest.split_once(" about ")).map(|(_, n)| n.trim().trim_matches(['"', '\'', '.']).to_lowercase()).unwrap_or_default();
-        return Some(format!("@email:{needle}"));
+        return Some(format!("@email:{}", event_needle(rest)));
     }
     if rest.contains("calendar") {
         return Some(format!("@calendar:{}", event_needle(rest)));
@@ -200,20 +231,34 @@ pub fn parse_trigger(expr: &str) -> Option<String> {
     if rest.contains("message") {
         return Some(format!("@message:{}", event_needle(rest)));
     }
-    // "when notes/*.md changes", "when a file changes in notes", "when anything in drafts changes"
-    let original_rest = &e[e.len() - rest.len()..];
+    Some(file_trigger(&changed_file(&e[e.len() - rest.len()..])?))
+}
+
+/// The file or folder in "notes/*.md changes", "a file changes in notes" or "anything in drafts changes".
+fn changed_file(original_rest: &str) -> Option<String> {
     let lower_rest = original_rest.to_ascii_lowercase();
-    let target = if let Some(i) = lower_rest.find(" in ") {
-        original_rest[i + 4..].trim().trim_end_matches(" changes").trim_end_matches(" change").to_string()
-    } else {
-        let t = lower_rest.strip_suffix(" changes").or_else(|| lower_rest.strip_suffix(" change")).or_else(|| lower_rest.strip_suffix(" is changed"))?;
-        original_rest[..t.len()].trim().to_string()
+    let subject = lower_rest.strip_suffix(" changes").or_else(|| lower_rest.strip_suffix(" change")).or_else(|| lower_rest.strip_suffix(" is changed"));
+    let stem = subject.unwrap_or(&lower_rest);
+    let target = match stem.split_once(" in ") {
+        Some((prefix, _)) if subject.is_none() || generic_file_subject(prefix.trim()) => &original_rest[prefix.len() + 4..stem.len()],
+        _ => &original_rest[..subject?.len()],
     };
-    let target = target.trim().trim_matches(['"', '\'']).trim_start_matches("./").trim_end_matches('/').to_string();
-    if target.is_empty() || ["a file", "any file", "anything", "something", "files", "my files", "a folder", "any folder", "folders", "my folder"].contains(&target.to_lowercase().as_str()) {
-        return Some("@file:**".into());
+    Some(target.trim().trim_matches(['"', '\'']).trim_start_matches("./").trim_end_matches('/').to_string())
+}
+
+fn has_extension(target: &str) -> bool {
+    target.rsplit('/').next().is_some_and(|f| f.contains('.'))
+}
+
+fn generic_file_subject(subject: &str) -> bool {
+    matches!(subject, "a file" | "any file" | "anything" | "something" | "files" | "my files" | "a folder" | "any folder" | "folders" | "my folder")
+}
+
+fn file_trigger(target: &str) -> String {
+    if target.is_empty() || generic_file_subject(&target.to_ascii_lowercase()) {
+        return "@file:**".into();
     }
-    Some(if target.contains(['*', '?']) || target.rsplit('/').next().map(|f| f.contains('.')).unwrap_or(false) { format!("@file:{target}") } else { format!("@file:{target}/**") })
+    if target.contains(['*', '?']) || has_extension(target) { format!("@file:{target}") } else { format!("@file:{target}/**") }
 }
 
 /// What the Reminders form should say about a phrase before it is saved.
@@ -245,8 +290,57 @@ fn fmt_local(ts: i64, now: &DateTime<Local>) -> String {
         .unwrap_or_else(|| "that time".into())
 }
 
+/// How often a stored cron expression comes round, without the hour: a phone may be in another time
+/// zone, and shows the next time itself.
+pub fn describe_repeat(cron: &str) -> String {
+    let f: Vec<&str> = cron.split_whitespace().collect();
+    let [minute, hour, dom, month, dow] = f[..] else { return "Repeats".into() };
+    let number = |s: &str| s.parse::<u32>().ok();
+    let every = |s: &str, one: &str, many: &str| match s.strip_prefix("*/").and_then(number) {
+        Some(1) => Some(one.to_string()),
+        Some(n) => Some(format!("Every {n} {many}")),
+        None => None,
+    };
+    if month != "*" {
+        return "Repeats".into();
+    }
+    let days = (dom, dow);
+    if days == ("*", "*") {
+        let often = if hour == "*" {
+            if minute == "*" { Some("Every minute".into()) } else { every(minute, "Every minute", "minutes").or_else(|| number(minute).map(|_| "Every hour".into())) }
+        } else {
+            every(hour, "Every hour", "hours").filter(|_| number(minute).is_some())
+        };
+        if let Some(often) = often {
+            return often;
+        }
+    }
+    if number(minute).is_none() || number(hour).is_none() {
+        return "Repeats".into();
+    }
+    match days {
+        ("*", "*") => "Every day".into(),
+        (day, "*") => number(day).map_or_else(|| "Repeats".into(), |d| format!("Every month on day {d}")),
+        ("*", _) => {
+            let Ok(set) = parse_field(dow, 0, 7) else { return "Repeats".into() };
+            let on: Vec<usize> = (1..=7).filter(|d| set[*d] || (*d == 7 && set[0])).collect();
+            match on[..] {
+                [1, 2, 3, 4, 5, 6, 7] => "Every day".into(),
+                [1, 2, 3, 4, 5] => "Every weekday".into(),
+                [6, 7] => "Every weekend".into(),
+                [day] => format!("Every {}", ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"][day - 1]),
+                _ => on.iter().map(|d| ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"][d - 1]).collect::<Vec<_>>().join(", "),
+            }
+        }
+        _ => "Repeats".into(),
+    }
+}
+
 /// Plain description of a stored trigger, for display.
 pub fn describe_trigger(trigger: &str) -> String {
+    if let Some(watch) = crate::page_watch::Watch::of(trigger) {
+        return watch.describe();
+    }
     match trigger.split_once(':') {
         Some(("@file", "**")) => "When any file in your folder changes".into(),
         Some(("@file", glob)) => format!("When {glob} changes"),
@@ -280,7 +374,9 @@ fn days_phrase(phrase: &str) -> Option<(&'static str, NaiveTime)> {
 }
 
 pub fn parse_when(expr: &str, now: DateTime<Local>) -> Result<When> {
-    let e = expr.trim();
+    // Everyday wording ("every morning", "at 5pm", "next monday") is put into a form read below.
+    let reworded = words::plain(expr, now);
+    let e = reworded.as_deref().unwrap_or(expr).trim();
     let lower = e.to_lowercase();
 
     if let Some(rest) = lower.strip_prefix("in ") {
@@ -297,9 +393,11 @@ pub fn parse_when(expr: &str, now: DateTime<Local>) -> Result<When> {
         let cron = if let Some(t) = rest.strip_prefix("day at ").or_else(|| rest.strip_prefix("day ")).and_then(parse_time) {
             format!("{} {} * * *", t.minute(), t.hour())
         } else {
-            let d = parse_duration(rest).or_else(|| parse_duration(&format!("1 {rest}"))).ok_or_else(|| anyhow!("could not parse interval '{rest}'"))?;
+            let d = parse_duration(rest).or_else(|| parse_duration(&format!("1 {rest}"))).ok_or_else(|| anyhow!(words::every_help(rest)))?;
             let mins = d.num_minutes();
             match mins {
+                // A clock schedule has whole minutes.
+                _ if d.num_seconds() % 60 != 0 => bail!("interval '{rest}' does not divide evenly into a clock schedule; use whole minutes instead"),
                 1..=59 if 60 % mins == 0 => format!("*/{mins} * * * *"),
                 60..=1439 if mins % 60 == 0 && 24 % (mins / 60) == 0 => format!("0 */{} * * *", mins / 60),
                 1440 => format!("{} {} * * *", now.minute(), now.hour()),
@@ -385,7 +483,7 @@ mod tests {
     fn a_trigger_with_letters_that_grow_when_lowercased_is_parsed() {
         assert_eq!(parse_trigger("When İİİ/*.md changes").as_deref(), Some("@file:İİİ/*.md"));
         assert_eq!(parse_trigger("WHENEVER anything in İzmir changes").as_deref(), Some("@file:İzmir/**"));
-        assert_eq!(parse_trigger("when email from ÉMILE arrives").as_deref(), Some("@email:émile arrives"));
+        assert_eq!(parse_trigger("when email from ÉMILE arrives").as_deref(), Some("@email:émile"));
     }
 
     fn next(cron: &str, from: &str) -> String {
@@ -409,6 +507,20 @@ mod tests {
     }
 
     #[test]
+    fn a_file_watch_keeps_the_word_in_inside_a_path() {
+        for (phrase, trigger) in [
+            ("when projects/check in notes.md changes", "@file:projects/check in notes.md"),
+            ("when \"Reports in Progress/Calendar.ics\" is changed", "@file:Reports in Progress/Calendar.ics"),
+            ("whenever 'Days in May.md' changes", "@file:Days in May.md"),
+            ("when plans in progress/*.txt change", "@file:plans in progress/*.txt"),
+            ("when a file changes in Drafts/Days in May", "@file:Drafts/Days in May/**"),
+            ("WHENEVER anything in İzmir CHANGES", "@file:İzmir/**"),
+        ] {
+            assert_eq!(parse_trigger(phrase).as_deref(), Some(trigger), "{phrase}");
+        }
+    }
+
+    #[test]
     fn trigger_expressions() {
         assert_eq!(parse_trigger("when notes/*.md changes").as_deref(), Some("@file:notes/*.md"));
         assert_eq!(parse_trigger("When a file changes in Drafts/Chapter 3").as_deref(), Some("@file:Drafts/Chapter 3/**"));
@@ -421,7 +533,17 @@ mod tests {
         assert_eq!(describe_trigger("@calendar:the dentist"), "When a calendar event about \"the dentist\" is added");
         assert_eq!(parse_trigger("when a folder changes").as_deref(), Some("@file:**"));
         assert_eq!(parse_trigger("when I get an email from Maria").as_deref(), Some("@email:maria"));
-        assert_eq!(parse_trigger("when a new email about invoices arrives").as_deref(), Some("@email:invoices arrives").map(|_| "@email:invoices arrives").map(|s| s.trim_end_matches(" arrives")).map(|_| "@email:invoices arrives"));
+        assert_eq!(parse_trigger("when a new email about invoices arrives").as_deref(), Some("@email:invoices"));
+        // A web address is a page to watch, whatever words it holds, and never a file or an email.
+        assert_eq!(parse_trigger("when https://mail.example/a.md changes").map(|t| describe_trigger(&t)).as_deref(), Some("When the page at mail.example changes"));
+        assert_eq!(parse_trigger("when https://mail.example/a.md is nice"), None);
+        // A path that holds one of those words is still a path.
+        assert_eq!(parse_trigger("when notes/email-drafts.md changes").as_deref(), Some("@file:notes/email-drafts.md"));
+        assert_eq!(parse_trigger("when Calendar.ics changes").as_deref(), Some("@file:Calendar.ics"));
+        assert_eq!(parse_trigger("when a file changes in work/messages").as_deref(), Some("@file:work/messages/**"));
+        assert_eq!(parse_trigger("when messages/*.txt is changed").as_deref(), Some("@file:messages/*.txt"));
+        assert_eq!(parse_trigger("when an email about v2.0 arrives").as_deref(), Some("@email:v2.0"));
+        assert_eq!(parse_trigger("when an email in my inbox from jo@example.com arrives").as_deref(), Some("@email:jo@example.com"));
         assert_eq!(parse_trigger("tomorrow 9:00"), None);
         assert_eq!(parse_trigger("when I feel like it"), None);
         assert_eq!(describe_trigger("@email:maria"), "When an email arrives from or about \"maria\"");
@@ -432,6 +554,28 @@ mod tests {
         assert_eq!(explain_phrase("when an email arrives", now), "When a new email arrives");
         assert!(explain_phrase("daily 08:00", now).starts_with("Repeats. Next: "));
         assert!(explain_phrase("not a time", now).contains("Could not understand"));
+    }
+
+    #[test]
+    fn a_repeat_is_said_in_words() {
+        for (cron, words) in [
+            ("0 8 * * *", "Every day"),
+            ("30 7 * * 1-5", "Every weekday"),
+            ("0 9 * * 0,6", "Every weekend"),
+            ("0 9 * * 7", "Every Sunday"),
+            ("0 9 * * 1,3", "Mon, Wed"),
+            ("*/30 * * * *", "Every 30 minutes"),
+            ("0 */2 * * *", "Every 2 hours"),
+            ("0 */1 * * *", "Every hour"),
+            ("15 * * * *", "Every hour"),
+            ("0 9 1 * *", "Every month on day 1"),
+            ("0 9 1 1 *", "Repeats"),
+            ("0 9,17 * * *", "Repeats"),
+            ("0 9 1 * 1", "Repeats"),
+            ("bad", "Repeats"),
+        ] {
+            assert_eq!(describe_repeat(cron), words, "{cron}");
+        }
     }
 
     #[test]
@@ -461,6 +605,11 @@ mod tests {
         assert!(parse_when("today 9:00", now).is_err());
         assert!(parse_when("2020-01-01 00:00", now).is_err());
         assert!(parse_when("every 7m", now).is_err());
+        for not_whole in ["every 90 seconds", "every 119s", "every 61 secs", "every 3601s"] {
+            assert!(parse_when(not_whole, now).is_err(), "{not_whole} is not rounded to something else");
+        }
+        assert_eq!(parse_when("every 120 seconds", now).unwrap().cron, "*/2 * * * *");
+        assert_eq!(parse_when("in 90 seconds", now).unwrap().next_run, now.timestamp() + 90);
         assert!(parse_when("whenever", now).is_err());
     }
 
@@ -493,5 +642,38 @@ mod tests {
         // other "every ..." phrases still mean what they did
         assert_eq!(parse_when("every 2h", now).unwrap().cron, "0 */2 * * *");
         assert_eq!(parse_when("every day at 7am", now).unwrap().cron, "0 7 * * *");
+    }
+
+    #[test]
+    fn a_one_time_job_in_the_skipped_hour_runs_when_the_clock_goes_on() {
+        // 8 March 2026: New York goes from 02:00 straight to 03:00.
+        let local = NaiveDate::from_ymd_opt(2026, 3, 8).unwrap().and_hms_opt(2, 30, 0).unwrap();
+        let at = moment_in(&chrono_tz::America::New_York, local).unwrap();
+        assert_eq!(at.format("%H:%M %Z").to_string(), "03:00 EDT");
+    }
+
+    #[test]
+    fn jobs_go_on_when_the_clocks_change() {
+        let zone = chrono_tz::America::New_York;
+        // Every run between two UTC moments, as local times.
+        let runs = |cron: &str, from: &str, to: &str| -> Vec<String> {
+            let utc = |s: &str| NaiveDateTime::parse_from_str(s, "%Y-%m-%d %H:%M").unwrap().and_utc();
+            let (cron, mut now, to) = (Cron::parse(cron).unwrap(), utc(from).with_timezone(&zone), utc(to));
+            let mut out = vec![];
+            loop {
+                now = cron.next_in(now).expect("a repeating job always has a next time");
+                if now > to {
+                    return out;
+                }
+                out.push(now.format("%d %H:%M %Z").to_string());
+            }
+        };
+        // 1 November 2026: 01:00 to 02:00 comes twice.
+        let (from, to) = ("2026-11-01 04:30", "2026-11-01 08:00");
+        assert_eq!(runs("0 * * * *", from, to), ["01 01:00 EDT", "01 01:00 EST", "01 02:00 EST", "01 03:00 EST"]);
+        assert_eq!(runs("*/30 * * * *", from, "2026-11-01 07:00"), ["01 01:00 EDT", "01 01:30 EDT", "01 01:00 EST", "01 01:30 EST", "01 02:00 EST"]);
+        assert_eq!(runs("30 1 * * *", from, "2026-11-02 08:00"), ["01 01:30 EDT", "02 01:30 EST"], "a nightly job runs once");
+        // 14 March 2027: there is no 02:30.
+        assert_eq!(runs("30 2 * * *", "2027-03-14 05:00", "2027-03-15 08:00"), ["14 03:00 EDT", "15 02:30 EDT"]);
     }
 }

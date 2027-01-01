@@ -7,6 +7,42 @@ use anyhow::{bail, Result};
 
 pub const PROGRAM: &str = "/usr/bin/tmutil";
 
+/// How long a run waits for its snapshot.
+pub const PATIENCE: std::time::Duration = std::time::Duration::from_secs(20);
+
+/// How long one snapshot counts for the runs after it.
+const COVERS: std::time::Duration = std::time::Duration::from_secs(300);
+
+static LAST: std::sync::Mutex<Option<std::time::Instant>> = std::sync::Mutex::new(None);
+
+/// Whether a run starting at `now` takes a snapshot. A yes counts as taking it, until `failed` says otherwise.
+pub fn due(now: std::time::Instant) -> bool {
+    due_after(&mut LAST.lock().unwrap_or_else(|e| e.into_inner()), now)
+}
+
+fn due_after(last: &mut Option<std::time::Instant>, now: std::time::Instant) -> bool {
+    let due = last.is_none_or(|at| now.saturating_duration_since(at) >= COVERS);
+    if due {
+        *last = Some(now);
+    }
+    due
+}
+
+/// The snapshot a run at `at` was to take was not taken, so the next run tries again. Off a Mac there
+/// is nothing to try.
+pub fn failed(at: std::time::Instant) {
+    if cfg!(target_os = "macos") {
+        forget(&mut LAST.lock().unwrap_or_else(|e| e.into_inner()), at);
+    }
+}
+
+fn forget(last: &mut Option<std::time::Instant>, at: std::time::Instant) {
+    // One taken since then still counts.
+    if *last == Some(at) {
+        *last = None;
+    }
+}
+
 pub fn arguments() -> Vec<String> {
     vec!["localsnapshot".to_string()]
 }
@@ -55,6 +91,20 @@ pub fn run_tmutil(program: &str, args: &[String]) -> Result<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_snapshot_covers_the_runs_right_after_it() {
+        let start = std::time::Instant::now();
+        let mut last = None;
+        assert!(due_after(&mut last, start));
+        assert!(!due_after(&mut last, start + COVERS / 2));
+        assert!(due_after(&mut last, start + COVERS));
+        // One that failed covers nothing, and does not undo a later one.
+        forget(&mut last, start + COVERS);
+        assert!(due_after(&mut last, start + COVERS * 3 / 2));
+        forget(&mut last, start + COVERS);
+        assert!(!due_after(&mut last, start + COVERS * 2));
+    }
 
     #[test]
     fn the_snapshot_command_is_fixed_and_is_not_started_off_a_mac() {

@@ -15,7 +15,9 @@ server, daemon, MCP server) and `heron-desktop` (a window around the local serve
 | `sandbox` | Wraps commands in bubblewrap (Linux) or Seatbelt (macOS) |
 | `store` | SQLite: conversations, memories, tasks, schedules, runs, approvals, audit log, usage, key-value. Owns the data format: numbered upgrade steps, the copy taken before an upgrade, backup, restore, integrity check and log housekeeping |
 | `memory`, `embed`, `eval` | Hybrid retrieval, optional neural embeddings, the retrieval test |
+| `trace`, `eval_suite` | Run traces, OpenTelemetry GenAI spans, structured evals and judge calibration ([docs/features/agent-debugger.md](../features/agent-debugger.md)) |
 | `schedule`, `workflow`, `app` | Time and event triggers, fixed-step automations, background loops |
+| `axiom` | The built-in token saver: tool deferral, tool-result cleaning and outlines, older results to the store, the savings estimate ([docs/axiom.md](../axiom.md)) |
 | `usage` | Token ledger, limits, projection, effort level, model routing |
 | `sources`, `mail`, `ambient` | Onboarding sources, read-only IMAP, folder awareness |
 | `server`, `assets/index.html` | Local HTTP API (loopback, per-launch token) and the single-file interface |

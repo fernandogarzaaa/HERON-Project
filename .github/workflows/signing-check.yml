@@ -1,0 +1,79 @@
+name: Signing check
+# Shows that a tag's run can sign an update with the key in the `release` environment, without a release.
+# The owner pushes a tag such as v0.0.0-signing-check.1 (only the owner can make v* tags). release.yml skips
+# these tags. This signs a throwaway file with the script a release uses and checks the signature against the
+# public key in the repository. Nothing here can write to the repository, so nothing is published.
+on:
+  push:
+    tags: ["v0.0.0-signing-check.*"]
+permissions:
+  contents: read
+
+jobs:
+  # A job gets a repository secret of the same name when its environment has none, so a good signature alone does
+  # not say where the key came from. This job is outside the environment: once it finds no key, the signature
+  # below can only come from the environment's key. It gets the answer, never the key.
+  outside-environment:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Is the key readable without the environment?
+        env:
+          READABLE: ${{ secrets.SPARKLE_ED_PRIVATE_KEY != '' }}
+        run: |
+          if [[ "$READABLE" == true ]]; then
+            echo "::warning::A job outside the release environment can read SPARKLE_ED_PRIVATE_KEY: the repository secret still exists. Delete it once release.yml with the environment is on main, then run this check again."
+          else
+            echo "::notice::No key outside the release environment."
+          fi
+
+  # The same runner, environment, pinned actions and script as the macos job of release.yml.
+  sign:
+    runs-on: macos-latest
+    environment: release
+    outputs:
+      signature: ${{ steps.sparkle.outputs.signature }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - name: Make a throwaway file as large as an update, and the part of an app that names the public key
+        run: |
+          set -euo pipefail
+          mkdir -p check/Heron.app/Contents
+          { echo "Heron signing check, not an update: $GITHUB_REF_NAME $GITHUB_SHA run $GITHUB_RUN_ID"; head -c 200000000 /dev/zero; } > check/signing-check.bin
+          key=$(sed -e 's/#.*//' packaging/macos/sparkle-public-ed-key.txt | tr -d '[:space:]')
+          /usr/libexec/PlistBuddy -c "Add :SUPublicEDKey string $key" check/Heron.app/Contents/Info.plist
+      - name: Sign it as a release would
+        id: sparkle
+        env:
+          SPARKLE_ED_PRIVATE_KEY: ${{ secrets.SPARKLE_ED_PRIVATE_KEY }}
+        run: bash packaging/macos/sparkle-sign.sh check/signing-check.bin check/Heron.app
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: signing-check
+          path: check/signing-check.bin
+          if-no-files-found: error
+          retention-days: 1
+
+  # Without the key, on the system that checks a release's signature.
+  verify:
+    needs: sign
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: signing-check
+          path: check
+      - name: Check the signature against the committed public key
+        env:
+          SIGNATURE: ${{ needs.sign.outputs.signature }}
+        run: |
+          set -euo pipefail
+          key=$(sed -e 's/#.*//' packaging/macos/sparkle-public-ed-key.txt | tr -d '[:space:]')
+          echo "Committed public key: $key"
+          bash packaging/macos/sparkle-verify.sh check/signing-check.bin "$SIGNATURE" "$key"
+          echo changed >> check/signing-check.bin
+          if bash packaging/macos/sparkle-verify.sh check/signing-check.bin "$SIGNATURE" "$key" 2>/dev/null; then
+            echo "::error::A changed file passed the same check"
+            exit 1
+          fi
+          echo "A changed file is refused."

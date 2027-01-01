@@ -8,7 +8,6 @@ import HeronCore
 struct APIKeyModelSection: View {
     @Bindable var model: AppModel
     @State private var store: APIKeyModelStore
-    @FocusState private var keyFocused: Bool
     @Environment(\.heronTheme) private var theme
 
     init(model: AppModel) {
@@ -41,7 +40,6 @@ struct APIKeyModelSection: View {
                         HStack(spacing: Spacing.s2) {
                             SecureField(store.provider.keyPlaceholder, text: $store.keyDraft)
                                 .textFieldStyle(.roundedBorder).frame(maxWidth: 360)
-                                .focused($keyFocused)
                                 .onSubmit { if store.canSave { Task { await store.save(); await model.refreshState() } } }
                                 .accessibilityLabel("\(store.provider.title) API key")
                             if store.canRemove {
@@ -55,11 +53,9 @@ struct APIKeyModelSection: View {
 
                     VStack(alignment: .leading, spacing: Spacing.s1) {
                         Text("Model").font(HeronFont.body.weight(.semibold)).foregroundStyle(theme.ink)
-                        TextField(store.provider.defaultModel, text: $store.modelDraft)
-                            .textFieldStyle(.roundedBorder).frame(maxWidth: 360)
-                            .accessibilityLabel("Model for \(store.provider.title)")
-                        Text("The model name as \(store.provider.title) writes it. Leave it empty for \(store.provider.defaultModel).")
-                            .font(HeronFont.callout).foregroundStyle(theme.ink2).fixedSize(horizontal: false, vertical: true)
+                        ModelMenu(selection: $store.modelDraft, store: store.models, question: store.question,
+                                  emptyTitle: "\(store.provider.defaultModel) (default)", loads: store.loadsModels,
+                                  hint: "Enter a key to see the models it can use.", label: "Model for \(store.provider.title)")
                     }
 
                     HStack(spacing: Spacing.s2) {
@@ -84,12 +80,8 @@ struct APIKeyModelSection: View {
             }
         }
         .accessibilityElement(children: .contain)
-        .onAppear {
-            store.syncFromSettings()
-            focusIfAsked()
-        }
+        .onAppear { store.syncFromSettings() }
         .onChange(of: model.settings.settings?.baseURL) { _, _ in if !store.isSaving { store.syncFromSettings() } }
-        .onChange(of: model.focusAPIKeySection) { _, _ in focusIfAsked() }
     }
 
     private var keyLine: String {
@@ -99,12 +91,5 @@ struct APIKeyModelSection: View {
         case .savedForOtherEndpoint: "The saved key is for another endpoint. Saving one here replaces it."
         case .notSet: "Paste a key from your \(store.provider.title) account. Heron keeps it in its secret store, and tools can't read it."
         }
-    }
-
-    /// First run's "Use an API key instead" lands here, with the key field ready.
-    private func focusIfAsked() {
-        guard model.focusAPIKeySection else { return }
-        model.focusAPIKeySection = false
-        keyFocused = true
     }
 }

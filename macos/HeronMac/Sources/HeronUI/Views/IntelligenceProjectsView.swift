@@ -27,11 +27,11 @@ struct IntelligenceProjectsView: View {
                             Button(project.name + (project.archived ? " · Archived" : "")) {
                                 editingID = project.id; name = project.name; summary = project.summary
                                 Task { await store.loadContext(project: project.id) }
-                            }
+                            }.disabled(store.busy)
                             Spacer()
                             Button(project.archived ? "Restore" : "Archive") {
                                 Task { await store.saveProject(id: project.id, name: project.name, summary: project.summary, archived: !project.archived) }
-                            }
+                            }.disabled(store.busy)
                         }
                     }
                     Divider()
@@ -39,8 +39,8 @@ struct IntelligenceProjectsView: View {
                     TextField("Name", text: $name)
                     TextField("Purpose and background", text: $summary, axis: .vertical).lineLimit(2...5)
                     HStack {
-                        Button("Save project") { Task { let saved = await store.saveProject(id: editingID, name: name, summary: summary); if store.error == nil { editingID = saved } } }
-                            .disabled(name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                        Button("Save project") { Task { await save() } }
+                            .disabled(name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || store.busy)
                         Button("New project") { editingID = nil; name = ""; summary = "" }
                     }
                     if let id = editingID {
@@ -51,7 +51,7 @@ struct IntelligenceProjectsView: View {
                                 Text(entry.kind.rawValue.replacingOccurrences(of: "_", with: " ").capitalized).font(.caption)
                                 Text(entry.content).textSelection(.enabled)
                                 if let ref = entry.source_ref { Text(ref).font(.caption).foregroundStyle(.secondary) }
-                                Button("Remove") { Task { await store.deleteContext(project: id, entry: entry.id) } }
+                                Button("Remove") { Task { await store.deleteContext(project: id, entry: entry.id) } }.disabled(store.busy)
                             }
                         }
                         Picker("Kind", selection: $kind) {
@@ -59,8 +59,8 @@ struct IntelligenceProjectsView: View {
                         }
                         TextField("Decision, constraint, reference or question", text: $content, axis: .vertical).lineLimit(2...5)
                         TextField("Source reference (optional)", text: $source)
-                        Button("Add context") { Task { await store.addContext(project: id, kind: kind, content: content, source: source.isEmpty ? nil : source); if store.error == nil { content = ""; source = "" } } }
-                            .disabled(content.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                        Button("Add context") { Task { await addContext(to: id) } }
+                            .disabled(content.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || store.busy)
                     }
                 }
             }
@@ -70,5 +70,19 @@ struct IntelligenceProjectsView: View {
         .textFieldStyle(.roundedBorder)
         .padding(24).frame(width: 600, height: 540)
         .task { await store.load() }
+    }
+
+    private func save() async {
+        let project = editingID
+        guard let saved = await store.saveProject(id: project, name: name, summary: summary), editingID == project else { return }
+        editingID = saved
+    }
+
+    /// Clears only what was saved. Words typed meanwhile stay.
+    private func addContext(to project: Int) async {
+        let (words, reference) = (content, source)
+        guard await store.addContext(project: project, kind: kind, content: words, source: reference.isEmpty ? nil : reference) else { return }
+        if content == words { content = "" }
+        if source == reference { source = "" }
     }
 }

@@ -17,6 +17,8 @@ use std::sync::Arc;
 use std::time::Duration;
 use tokio_tungstenite::tungstenite::Message as Frame;
 
+pub(crate) mod task_link;
+
 const API: &str = "https://slack.com/api";
 /// Slack takes up to 40,000 characters but advises keeping a message under 4,000.
 const MAX_CHARS: usize = 3500;
@@ -73,6 +75,10 @@ fn escape(text: &str) -> String {
     text.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;")
 }
 
+fn unescape(text: &str) -> String {
+    text.replace("&lt;", "<").replace("&gt;", ">").replace("&amp;", "&")
+}
+
 #[async_trait]
 impl Transport for Slack {
     async fn post(&self, chat_id: &str, thread_id: Option<&str>, text: &str) -> Delivery {
@@ -80,8 +86,9 @@ impl Transport for Slack {
         if let Some(thread) = thread_id {
             body["thread_ts"] = json!(thread);
         }
-        let Ok(resp) = self.client.post(format!("{}/chat.postMessage", self.base)).bearer_auth(&self.bot_token).json(&body).send().await else {
-            return Delivery::Retry { after: None };
+        let resp = match self.client.post(format!("{}/chat.postMessage", self.base)).bearer_auth(&self.bot_token).json(&body).send().await {
+            Ok(resp) => resp,
+            Err(err) => return Delivery::after_failed_request(&err),
         };
         let status = resp.status();
         let after = resp.headers().get("retry-after").and_then(|v| v.to_str().ok()).and_then(|v| v.parse::<i64>().ok());
@@ -130,8 +137,7 @@ fn heard_from(payload: &Value, team: &str, bot_user: &str) -> Option<Heard> {
         }
         _ => return None,
     };
-    let own_mention = format!("<@{bot_user}>");
-    let text = event["text"].as_str().unwrap_or("").replace(&own_mention, " ");
+    let text = bot_channel::without_mention(event["text"].as_str().unwrap_or(""), &format!("<@{bot_user}>"));
     let thread = event["thread_ts"].as_str().map(str::to_string);
     Some(Heard {
         surface: Surface::Slack,
@@ -142,7 +148,7 @@ fn heard_from(payload: &Value, team: &str, bot_user: &str) -> Option<Heard> {
         message_id: format!("{channel}:{ts}"),
         // A mention in a channel starts a thread on it; a DM is answered in the DM.
         thread_id: if direct { thread } else { thread.or(Some(ts)) },
-        text: text.split_whitespace().collect::<Vec<_>>().join(" "),
+        text: unescape(text.trim()),
         direct,
         mentioned,
         from_bot,
@@ -325,6 +331,20 @@ mod tests {
         assert!(heard_from(&other_team, "T1", "UHERON").is_none());
         let channel_msg = json!({"team_id": "T1", "event": {"type": "message", "channel_type": "channel", "user": "U2", "channel": "C1", "text": "x", "ts": "9.9"}});
         assert!(heard_from(&channel_msg, "T1", "UHERON").is_none(), "only mentions are read in channels");
+    }
+
+    #[test]
+    fn a_message_keeps_its_lines_and_indentation() {
+        let p = json!({"team_id": "T1", "event": {"type": "app_mention", "user": "U2", "channel": "C1", "text": "<@UHERON> fix this:\n```\nif a:\n    b()\n\nc()\n```\nand ask <@U7>\n", "ts": "5.5"}});
+        assert_eq!(heard_from(&p, "T1", "UHERON").unwrap().text, "fix this:\n```\nif a:\n    b()\n\nc()\n```\nand ask <@U7>");
+        let p = json!({"team_id": "T1", "event": {"type": "app_mention", "user": "U2", "channel": "C1", "text": "hey <@UHERON> status?", "ts": "5.5"}});
+        assert_eq!(heard_from(&p, "T1", "UHERON").unwrap().text, "hey status?");
+    }
+
+    #[test]
+    fn a_message_is_read_as_it_was_typed() {
+        let p = json!({"team_id": "T1", "event": {"type": "app_mention", "user": "U2", "channel": "C1", "text": "<@UHERON> is a &lt; b &amp;&amp; b &gt; c? write &amp;lt; and &lt;@UHERON&gt;", "ts": "5.5"}});
+        assert_eq!(heard_from(&p, "T1", "UHERON").unwrap().text, "is a < b && b > c? write &lt; and <@UHERON>");
     }
 
     #[test]

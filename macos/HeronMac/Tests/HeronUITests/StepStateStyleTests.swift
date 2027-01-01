@@ -9,6 +9,7 @@ final class StepStateStyleTests: XCTestCase {
         XCTAssertEqual(StepState.run("done"), .done)
         XCTAssertEqual(StepState.run("error"), .failed)
         XCTAssertEqual(StepState.run("cancelled"), .stopped)
+        XCTAssertEqual(StepState.run("waiting"), .waiting)
         XCTAssertEqual(StepState.run("something-new"), .done, "an unknown status reads as finished, as before")
     }
 
@@ -39,6 +40,8 @@ final class StepStateStyleTests: XCTestCase {
         XCTAssertEqual(ApprovalCardCopy.why(risk: "external", tainted: false),
                        "Heron asks because this sends something outside this Mac.")
         XCTAssertTrue(ApprovalCardCopy.why(risk: "write", tainted: true).contains("outside content"))
+        XCTAssertEqual(ApprovalCardCopy.why(tool: "browser_click", risk: "sensitive-write", tainted: false), "Heron asks because this buys or pays for something.")
+        XCTAssertEqual(ApprovalCardCopy.why(tool: "browser_fill_login", risk: "sensitive-write", tainted: false), "Heron asks because this touches something sensitive.")
         XCTAssertEqual(ApprovalCardCopy.why(risk: "unknown", tainted: false), "Heron asks before actions like this.")
     }
 }

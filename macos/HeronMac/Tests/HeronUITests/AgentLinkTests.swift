@@ -1382,7 +1382,9 @@ final class AgentLinkTests: XCTestCase {
         bench.permissions.refused = []
         bench.processes.all = []
         rig.store.tick()
-        XCTAssertEqual(rig.listener.state, .listening, "the Zoom call is over")
+        XCTAssertTrue(rig.source.isOpen, "the camera comes back after the call")
+        rig.source.see(1)
+        await waitUntil("listening again: the Zoom call is over") { rig.listener.state == .listening }
         bench.processes.all = [MeetBench.chrome()]
         rig.store.tick()
         XCTAssertFalse(rig.store.screenRecordingOff)
@@ -1647,6 +1649,39 @@ final class AgentLinkTests: XCTestCase {
         XCTAssertEqual(rig.store.statusText, "Paused")
     }
 
+    func testFailedUnmuteKeepsTheMutedLineAndOffersRetry() async throws {
+        let preview = try await client()
+        let rig = linkRig(preview)
+        await rig.turnLinkOn()
+        await rig.store.notNow()
+        let previous = try XCTUnwrap(rig.store.mutedUntil)
+        preview.failWrites(with: .failed("offline"))
+        await rig.store.clearNotNow()
+        XCTAssertEqual(rig.store.mutedUntil, previous)
+        XCTAssertNotNil(rig.store.mutedLine)
+        XCTAssertNotNil(rig.store.muteError)
+        XCTAssertFalse(rig.store.isUpdatingMute)
+        preview.failWrites(with: nil)
+        await rig.store.clearNotNow()
+        XCTAssertNil(rig.store.mutedLine)
+        XCTAssertNil(rig.store.muteError)
+        XCTAssertNil(preview.mutedUntilMs)
+    }
+
+    func testFailedPauseSyncKeepsLocalPauseAndRetries() async throws {
+        let preview = try await client()
+        let rig = linkRig(preview)
+        await rig.turnLinkOn()
+        preview.failWrites(with: .failed("offline"))
+        await rig.store.setPaused(true)
+        XCTAssertTrue(rig.store.isPaused)
+        XCTAssertNotNil(rig.store.pauseError)
+        preview.failWrites(with: nil)
+        await rig.store.tellCoreAboutPause()
+        XCTAssertEqual(preview.pauseRequests, [true])
+        XCTAssertNil(rig.store.pauseError)
+    }
+
     func test_menuNotNowMutesOneHour() async throws {
         let preview = try await client()
         let rig = linkRig(preview)
@@ -1884,6 +1919,7 @@ final class LinkRig {
     let calls: FakeCallDetector
     let permissions: FakePermissions
     let watcher: FakeSessionWatcher
+    let mac: FakeMacInUse
     let engine: FakePlaybackEngine
     let clock: ManualClock
     /// Seconds without keyboard or mouse input.
@@ -1905,6 +1941,7 @@ final class LinkRig {
         let capture = FakeDeskCapture()
         let calls = FakeCallDetector()
         let watcher = FakeSessionWatcher()
+        let mac = FakeMacInUse()
         let audio = AudioOut(client: preview, engine: engine, system: FakeSystemVoice(), clock: { clock.now })
         let observer = PresenceObserver(source: source, client: preview, clock: { clock.now }, idleSeconds: { Double(idle.now) })
         let listener = DeskListener(capture: capture, calls: detector ?? calls, client: preview, clock: { clock.now })
@@ -1918,12 +1955,13 @@ final class LinkRig {
         self.calls = calls
         self.permissions = permissions
         self.watcher = watcher
+        self.mac = mac
         self.audio = audio
         self.observer = observer
         self.listener = listener
         self.defaults = defaults
         store = AgentLinkStore(client: preview, observer: observer, listener: listener, audio: audio, permissions: permissions,
-                               watcher: watcher, defaults: defaults, now: { now }, tickEvery: nil)
+                               watcher: watcher, mac: mac, defaults: defaults, now: { now }, tickEvery: nil)
     }
 
     /// The switch on, through the consent sheet and macOS's (fake) prompts, as the owner does it.
@@ -2017,14 +2055,31 @@ final class FakeDeskCapture: DeskCapture, @unchecked Sendable {
     private var everHandler: (@Sendable (HeardPhrase) -> Void)?
     private var starts = 0
     private var stops = 0
+    private var stale = false
+
+    /// The microphones changed. Opening it again settles that.
+    var needsReopening: Bool {
+        get { lock.withLock { stale } }
+        set { lock.withLock { stale = newValue } }
+    }
 
     var isRunning: Bool { lock.withLock { handler != nil } }
     var startCount: Int { lock.withLock { starts } }
     var stopCount: Int { lock.withLock { stops } }
 
+    private var problem: (@Sendable (String) -> Void)?
+    /// The classifier or the recognizer failed for good.
+    func fail(_ why: String) { lock.withLock { problem }?(why) }
+
+    func start(onPhrase: @escaping @Sendable (HeardPhrase) -> Void, onProblem: @escaping @Sendable (String) -> Void) throws {
+        try start(onPhrase: onPhrase)
+        lock.withLock { problem = onProblem }
+    }
+
     func start(onPhrase: @escaping @Sendable (HeardPhrase) -> Void) throws {
         lock.withLock {
             starts += 1
+            stale = false
             handler = onPhrase
             everHandler = onPhrase
         }
@@ -2041,6 +2096,26 @@ final class FakeDeskCapture: DeskCapture, @unchecked Sendable {
 
     /// A phrase the recognizer finished after the microphone had closed.
     func hearStale(_ phrase: HeardPhrase) { lock.withLock { everHandler }?(phrase) }
+}
+
+/// What other apps do with the speakers and the camera, as the test says it is.
+final class FakeMacInUse: MacInUse, @unchecked Sendable {
+    private let lock = NSLock()
+    private var sound: Bool? = false
+    private var camera = false
+
+    var playing: Bool? {
+        get { lock.withLock { sound } }
+        set { lock.withLock { sound = newValue } }
+    }
+
+    var cameraTaken: Bool {
+        get { lock.withLock { camera } }
+        set { lock.withLock { camera = newValue } }
+    }
+
+    func soundIsPlaying() -> Bool? { playing }
+    func cameraIsTaken(heronHasIt: Bool) -> Bool { cameraTaken }
 }
 
 final class FakeCallDetector: CallDetecting, @unchecked Sendable {

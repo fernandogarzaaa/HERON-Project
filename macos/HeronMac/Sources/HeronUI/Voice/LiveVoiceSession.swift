@@ -61,11 +61,14 @@ public struct SpokenTurn: Equatable, Sendable {
     public var send: Bool
 }
 
-public enum VoiceSessionError: Error, Equatable, Sendable {
+public enum VoiceSessionError: LocalizedError, Equatable, Sendable {
     case talkIsOff
     case notWritten
     case cannotApprove
     case unavailable
+    case noMicrophone
+
+    public var errorDescription: String? { message }
 
     public var message: String {
         switch self {
@@ -73,6 +76,7 @@ public enum VoiceSessionError: Error, Equatable, Sendable {
         case .notWritten: "Live voice audio stays on this computer and is not written to disk."
         case .cannotApprove: "A spoken turn cannot approve an action."
         case .unavailable: "Speech recognition on this Mac isn't available."
+        case .noMicrophone: "This Mac has no microphone connected."
         }
     }
 }

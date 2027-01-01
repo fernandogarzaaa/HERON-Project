@@ -24,7 +24,7 @@ pub enum Level {
     Normal,
     /// A quarter or less left: fewer steps, shorter answers, nothing in the background.
     Careful,
-    /// Nearly gone: the cheapest model and the least work that answers the question.
+    /// Nearly gone: the cheaper model, when there is one, and the least work that answers the question.
     Minimal,
     /// The allowance is used up. A person asking directly is still answered, as cheaply as possible;
     /// nothing runs on its own.
@@ -167,8 +167,8 @@ impl Budget {
         match self.level {
             Level::Normal => None,
             Level::Careful => Some(format!("Economy mode: about {pct}% of your token allowance is left, so Heron is taking fewer steps and keeping answers short.")),
-            Level::Minimal => Some(format!("Strict economy: about {pct}% of your token allowance is left. Heron is using its cheapest model and the least work that answers you.")),
-            Level::Spent => Some("Your token allowance is used up. Heron will still answer you, as cheaply as it can, and has stopped everything it does on its own. You can raise the limit in Usage.".into()),
+            Level::Minimal => Some(format!("Strict economy: about {pct}% of your token allowance is left. Heron is taking as few steps as it can and keeping answers very short.")),
+            Level::Spent => Some("Your token allowance is used up. Heron still answers you, in few steps and with short answers, and has stopped everything it does on its own. You can raise the limit in Usage.".into()),
         }
     }
 }
@@ -200,24 +200,20 @@ pub fn looks_simple(input: &str) -> bool {
 
 /// Choose the model for a request. Routing only happens when a separate cheaper model is configured;
 /// otherwise everything goes to the main model as before.
+///
+/// This is the typed, untainted path. The turn loop calls [`crate::router::decide`] with taint,
+/// whether the owner typed the turn, and the harness choice.
 pub fn route(cfg: &Config, level: Level, input: &str) -> Route {
-    let fast = cfg.llm.fast_model.trim();
-    let has_fast = !fast.is_empty() && fast != cfg.llm.model;
-    if !has_fast {
-        return Route { model: None, escalate_after: None, why: "one model is configured" };
-    }
-    // "Off" means the main model, always: the user's explicit choice outranks economy.
-    if cfg.agent.routing.eq_ignore_ascii_case("off") {
-        return Route { model: None, escalate_after: None, why: "routing is switched off" };
-    }
-    if level >= Level::Minimal {
-        return Route { model: Some(fast.to_string()), escalate_after: None, why: "the token allowance is nearly used up" };
-    }
-    if looks_simple(input) {
-        // A wrong guess corrects itself: real work shows up as steps, and then the main model takes over.
-        return Route { model: Some(fast.to_string()), escalate_after: Some(if level == Level::Careful { 4 } else { 2 }), why: "a short, simple request" };
-    }
-    Route { model: None, escalate_after: None, why: "a request that needs the main model" }
+    crate::router::as_route(&crate::router::decide(cfg, &crate::router::Inputs {
+        text: input,
+        typed: true,
+        tainted: false,
+        unattended: false,
+        level,
+        pin: None,
+        harness: crate::harness::Harness::Heron,
+        harness_auto: false,
+    }))
 }
 
 /// Everything the Usage page shows.
@@ -234,6 +230,8 @@ pub struct Report {
     pub routing: bool,
     pub background_today: u64,
     pub background_limit: u64,
+    /// What the built-in token saver kept out of requests.
+    pub axiom: crate::axiom::ledger::Summary,
 }
 
 pub fn report(store: &Store, cfg: &Config, background_today: u64) -> Report {
@@ -250,9 +248,15 @@ pub fn report(store: &Store, cfg: &Config, background_today: u64) -> Report {
         models,
         main_model: cfg.llm.model.clone(),
         fast_model: fast.to_string(),
-        routing: !fast.is_empty() && fast != cfg.llm.model && !cfg.agent.routing.eq_ignore_ascii_case("off"),
+        routing: {
+            let deep = cfg.llm.deep_model.trim();
+            let has_fast = !fast.is_empty() && fast != cfg.llm.model;
+            let has_deep = !deep.is_empty() && deep != cfg.llm.model;
+            (has_fast || has_deep) && !cfg.agent.routing.eq_ignore_ascii_case("off")
+        },
         background_today,
         background_limit: cfg.agent.background_tokens_per_day,
+        axiom: crate::axiom::ledger::summary(store, cfg.axiom.enabled, today),
     }
 }
 
@@ -262,6 +266,15 @@ mod tests {
 
     fn day(s: &str) -> NaiveDate {
         NaiveDate::parse_from_str(s, "%Y-%m-%d").unwrap()
+    }
+
+    #[test]
+    fn the_economy_notices_promise_no_model_heron_may_not_have() {
+        let all = Window { used: 95, limit: 100, left: Some(5) };
+        for level in [Level::Careful, Level::Minimal, Level::Spent] {
+            let said = Budget { level, today: all.clone(), month: all.clone(), daily_average: 0, projected_month: 0, limit_reached_on: None }.notice().unwrap();
+            assert!(!said.contains("cheap") && said.contains("short"), "{said}");
+        }
     }
 
     #[test]

@@ -38,6 +38,7 @@ pub(super) async fn revise_memory(State(st): S, Path(id): Path<i64>, Json(b): Js
     } else {
         st.app.memory.reword_waiting(&existing, content).await.map_err(|e| ApiError(StatusCode::CONFLICT, e.to_string()))?
     };
+    super::memory::memory_changed(&st);
     let confirmed = st.app.store.get_memory(new_id)?.map(|m| m.confirmed).unwrap_or(existing.confirmed);
     Ok(Json(json!({"id": new_id, "confirmed": confirmed})))
 }

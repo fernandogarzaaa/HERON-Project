@@ -119,7 +119,7 @@ struct VMSectionView: View {
 
     private var controls: some View {
         HStack {
-            Button("Create") { Task { await store.create() } }.buttonStyle(HButtonStyle(.primary))
+            Button("Create") { Task { await store.create() } }.buttonStyle(HButtonStyle(.primary)).disabled(!store.canCreate)
             Button("Boot") { Task { await store.boot() } }.buttonStyle(HButtonStyle(.secondary))
             Button("Pause") { Task { await store.pause() } }.buttonStyle(HButtonStyle(.secondary))
             Button("Resume") { Task { await store.resume() } }.buttonStyle(HButtonStyle(.secondary))
@@ -133,9 +133,9 @@ struct VMSectionView: View {
             SectionLabel("Resources")
             Stepper("CPU \(store.cpu)", value: $store.cpu, in: 1...8)
             Stepper("Memory \(store.memoryGiB) GB", value: $store.memoryGiB, in: 1...8)
-            Stepper("Disk \(store.diskGiB) GB", value: $store.diskGiB, in: 8...128)
+            Stepper("Disk \(store.diskGiB) GB", value: $store.diskGiB, in: 8...128).disabled(store.diskIsFixed)
             Button("Apply") { Task { await store.applyResources() } }.buttonStyle(HButtonStyle(.secondary))
-            Text("Defaults are 4 CPU, 4 GB and a 32 GB sparse disk. Memory stays at or below 8 GB on this Mac.")
+            Text("Defaults are 4 CPU, 4 GB and a 32 GB sparse disk. Memory stays at or below 8 GB on this Mac. The disk keeps the size it is created with.")
                 .font(HeronFont.callout).foregroundStyle(.secondary)
         }
     }

@@ -26,11 +26,15 @@ public struct CoreEvent: Sendable, Equatable {
         case usage(prompt: Int, completion: Int)
         case model(name: String, why: String)
         case notice(String)
+        /// About the owner's "Always allow" answers: what Heron did on one without asking, or, when not `kept`,
+        /// that an answer wasn't kept.
+        case allowed(text: String, kept: Bool)
         /// Something the owner should see outside the app: a scheduled job's result, an automation's notice.
         /// Not part of any conversation, so `sessionID` and `runID` are empty.
-        /// `kind` is `brief`, `meeting`, `urgent` or `other`, and `priority` is `normal` or `high`: what the core says the
+        /// `suggestion` is the id of the one offer it is about, which can be answered from the notification.
+        /// `kind` is `brief`, `meeting`, `urgent`, `suggestion` or `other`, and `priority` is `normal` or `high`: what the core says the
         /// notification is. A core that doesn't say gets `other` and `normal`.
-        case notification(title: String, body: String, kind: String = "other", priority: String = "normal")
+        case notification(title: String, body: String, kind: String = "other", priority: String = "normal", suggestion: Int? = nil)
         /// Who is at the desk, as the core decides it (`{type: "presence", faces, owner}`). No score, no time, no frame.
         /// `owner` is false until the Mac can tell whose face it is.
         case presence(faces: Int, owner: Bool)
@@ -39,18 +43,48 @@ public struct CoreEvent: Sendable, Equatable {
         case lookRequest(id: String)
         /// Something Heron should say out loud now, unasked: the morning brief, a meeting in 5 minutes, urgent mail.
         /// `kind` is `brief`, `meeting` or `urgent`; `key` names the alert, so one is never said twice.
-        case speak(kind: String, key: String, text: String)
+        /// `text` is for the owner's ears: it may name a meeting or a sender. `line` never does, so it may be shown.
+        case speak(kind: String, key: String, text: String, line: String? = nil)
+        /// Heron is about to call. The app has a moment to say that the owner is busy (`IncomingCallRequest.busy`).
+        case ringAsk(id: String)
+        /// Heron calls: it rings until `ringEnd`.
+        case ring(IncomingCall)
+        /// The call is over. `how` says who ended it, or that nobody did.
+        case ringEnd(id: String, how: IncomingCall.End)
         case learned([String])
         /// The ruling on a spoken turn, first in its stream: the owner's, or outside content with the reason.
         /// The event's `sessionID` is the conversation the turn went to.
-        case verdict(isOwner: Bool, reason: String)
-        case done(text: String, title: String?)
+        case verdict(isOwner: Bool, reason: String, agentID: String? = nil)
+        /// An agent started or stopped talking or listening. It holds until that agent's next one.
+        case agentVoice(agentID: String, state: AgentVoiceState)
+        /// `sources`: the passages from the owner's files that `text` cites as `[1]`, `[2]`.
+        case done(text: String, title: String?, sources: [FileSource] = [])
         case cancelled
         /// `code` is `cli_version_untested` (with `provider` and `version`), `cli_logged_out` (with
         /// `provider`, the CLI's name; `login`, a command that runs as is, only when the CLI has one;
         /// and `hint`, how to sign in, in words), `risk_notice_not_accepted`, `workspace_refused`, or nil.
         case error(message: String, code: String?, provider: String?, version: String?, login: String? = nil, hint: String? = nil)
         case runEnd
+        /// The messages that wait in a conversation now, oldest first.
+        case waiting([WaitingMessage])
+        /// Heron read a waiting message at this point: in the reply under way, or at the start of a new one.
+        case messageTaken(id: String, text: String)
+        /// In a team chat: another bot takes its turn. Its text follows.
+        case teamTurn(bot: String)
+        /// The owner wrote in a team chat while the team was at work.
+        case teamMessage(String)
+        /// A bot's finished post. `speaker` is whose voice it has in `/api/voice/speak`.
+        case teamSaid(bot: String, speaker: String, text: String)
+        /// The team's task list changed.
+        case teamTasks
+        /// The owner changed, pinned or deleted an artifact in some window or on a phone.
+        case artifactChanged
+        /// The main bot's name or the list of agents changed.
+        case officeChanged
+        case memoryChanged
+        case unrestrictedChanged
+        /// Travel, Dress-Up finish, or feeding changed on this computer or a paired phone.
+        case visitChanged
         /// One pass of a persistent run's verify loop.
         case feedbackTick(iteration: Int, verdict: String, status: String)
         /// How full the session's context window is.
@@ -82,6 +116,12 @@ public enum CoreError: Error, Sendable, Equatable {
     case riskNoticeNotAccepted
     /// `409` on `POST /api/risk-notice`: the register changed while the screen was open.
     case riskNoticeOutdated
+    /// `409` on a change to an artifact: a bot or another window changed it since it was opened.
+    case artifactChanged
+    case lookChanged
+    case finishChanged
+    /// `409` on adding a shared bot: it needs another name. The core says why.
+    case nameTaken(String)
     case notFound
     /// The core stopped twice within a minute and is not running. The details (exit, last log lines) are for
     /// the "Heron's core stopped" card's Copy button, not for a screen's text.
@@ -92,7 +132,10 @@ public enum CoreError: Error, Sendable, Equatable {
 extension CoreError: LocalizedError {
     public var errorDescription: String? {
         switch self {
-        case .failed(let message): message
+        case .failed(let message), .nameTaken(let message): message
+        case .finishChanged: "The finish changed. Review it before saving again."
+        case .lookChanged: "The saved look changed. Review it before saving again."
+        case .artifactChanged: "This was changed since you opened it."
         case .notFound: "That item no longer exists."
         case .sessionBusy: "Heron is still working on this conversation."
         case .riskNoticeNotAccepted: "Accept the risk notice first."

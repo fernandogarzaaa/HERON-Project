@@ -14,6 +14,11 @@ const ALIAS: &[(&str, &str, &str)] = &[
     ("Suggestion", "timestamp", "ts"),
     ("Suggestion", "cardClass", "class"),
     ("ScheduleItem", "tokens", "last_tokens"),
+    ("TaskItem", "completedAt", "done_at"),
+    // Only an automation has an outline.
+    ("ScheduleItem", "hasSteps", "outline"),
+    ("ScheduleDryRunStep", "stepID", "id"),
+    ("ScheduleDryRunStep", "decision", "check"),
     ("AuditEntry", "timestamp", "ts"),
     ("EgressEntry", "timestamp", "ts"),
     ("Persona", "maxCharacters", "max"),
@@ -26,10 +31,12 @@ const ALIAS: &[(&str, &str, &str)] = &[
 const CLIENT_ONLY: &[(&str, &str)] = &[
     ("ApprovalRequest", "outsideSource"),
     ("ApprovalRequest", "reason"),
+    // Read out of `params`, which holds more than this.
+    ("Suggestion", "brief"),
     ("TaskItem", "progress"),
-    ("TaskItem", "completedAt"),
     ("ScheduleItem", "heldReason"),
     ("ScheduleItem", "permissionsNote"),
+    ("ScheduleDryRunStep", "id"),
     ("AuditEntry", "id"),
     ("ProviderStatus", "loginCommand"),
     ("ProviderStatus", "authKind"),
@@ -49,11 +56,15 @@ const NOT_A_DIRECT_WIRE_OBJECT: &[&str] = &[
     "CalendarEvent",
     // `conflict` is `{why, confirm}` on the wire and two strings on the model.
     "RunUndoResult",
+    // Two fields of an approval, shown as one choice.
+    "AlwaysSiteChoice",
     // Built by reading several keys of `GET /api/sources`, not one object.
     "ConnectionInfo",
     // Reshaped from the usage tuple `["model", prompt, completion, calls]`.
     "UsageDay",
     "UsageReport",
+    // An entry of `attachments`: `data` is base64 there, and the kind and id are the app's own.
+    "SharedItem",
 ];
 
 fn camel_to_snake(name: &str) -> String {
@@ -105,7 +116,11 @@ fn swift_structs(source: &str) -> BTreeMap<String, BTreeSet<String>> {
             depth -= raw.matches('}').count() as i32;
             let trimmed = raw.trim();
             if let Some(decl) = trimmed.strip_prefix("public var ").or_else(|| trimmed.strip_prefix("public let ")) {
-                if !trimmed.contains('{') {
+                let observed = trimmed.split_once('{').is_some_and(|(_, rest)| {
+                    let body = std::iter::once(rest).chain(lines[i + 1..].iter().copied()).map(str::trim).find(|s| !s.is_empty());
+                    matches!(body.and_then(|s| s.split([' ', '{', '(']).next()), Some("willSet" | "didSet"))
+                });
+                if !trimmed.contains('{') || observed {
                     if let Some(name) = decl.split(':').next() {
                         let name = name.trim();
                         if !name.is_empty() && !name.contains(' ') {
@@ -119,6 +134,23 @@ fn swift_structs(source: &str) -> BTreeMap<String, BTreeSet<String>> {
         structs.insert(name, fields);
     }
     structs
+}
+
+#[test]
+fn observed_swift_properties_remain_part_of_the_wire_contract() {
+    let fields = swift_structs(
+        r#"public struct Example {
+    public var off: Bool {
+        didSet { update() }
+    }
+    public var count: Int = 0 { willSet { check(newValue) } }
+    public var display: String { "Name" }
+    public var empty: Bool {
+        count == 0
+    }
+}"#,
+    );
+    assert_eq!(fields["Example"], BTreeSet::from(["off".to_owned(), "count".to_owned()]));
 }
 
 #[test]

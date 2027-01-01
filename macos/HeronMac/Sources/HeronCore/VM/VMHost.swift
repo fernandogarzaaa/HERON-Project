@@ -28,8 +28,10 @@ public final class VMHost {
                 macosDesktop.setLocations(home: home, workspace: workspace)
             }
             while !Task.isCancelled {
-                try? await client.hello()
+                // The core answers as soon as there is work, or after a while with nothing.
+                var rest: UInt64 = 1_000_000_000
                 if let pending = try? await client.pending() {
+                    rest = 100_000_000
                     for request in pending.pending {
                         if !request.home.isEmpty {
                             let home = URL(fileURLWithPath: request.home)
@@ -39,12 +41,22 @@ public final class VMHost {
                         }
                         let backend: any HeronVMBackend = request.kind == VMBackendKind.macOSDesktop.rawValue ? macosDesktop : linux
                         let result = await backend.perform(request)
-                        try? await client.finish(result)
+                        if await !Self.deliver(result, by: { try await client.finish($0) }) { rest = 1_000_000_000 }
                     }
                 }
-                try? await Task.sleep(nanoseconds: 400_000_000)
+                try? await Task.sleep(nanoseconds: rest)
             }
         }
+    }
+
+    /// Send what came out of a request. It is tried again, because the core gives a request out only once; and when
+    /// the core will not have it, it is told that much, so that nobody waits for the rest.
+    nonisolated static func deliver(_ result: VMHostResult, pause: Duration = .seconds(1), by send: @Sendable (VMHostResult) async throws -> Void) async -> Bool {
+        for attempt in 0..<3 {
+            if attempt > 0 { try? await Task.sleep(for: pause) }
+            if (try? await send(result)) != nil { return true }
+        }
+        return (try? await send(VMHostResult(id: result.id, ok: false, error: "The request was carried out, but its result could not be passed on. Look at what it changed before you do it again."))) != nil
     }
 
     public func coreStopped() {
@@ -74,12 +86,9 @@ final class VMDaemonClient: Sendable {
         try decode(await send("GET", "/vm"))
     }
 
-    func hello() async throws {
-        _ = try await send("POST", "/vm/host", body: Data("{}".utf8))
-    }
-
+    /// Waits up to 20 seconds for a request, which is less than this session's own limit.
     func pending() async throws -> VMPending {
-        try decode(await send("GET", "/vm/pending"))
+        try decode(await send("GET", "/vm/pending?wait=20"))
     }
 
     func finish(_ result: VMHostResult) async throws {

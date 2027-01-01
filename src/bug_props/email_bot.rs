@@ -18,7 +18,7 @@ fn prop_a_reply_has_one_message_id_per_content_and_a_new_one_for_new_content() {
     for seed in 0..1500u64 {
         let mut r = Rng::new(seed);
         let (to, parent, text) = (r.pick(&addrs).to_string(), r.pick(&ids).to_string(), r.string(&words, 6));
-        let reply = ReplyTo { message_id: parent.clone(), references: String::new(), subject: r.string(&words, 3) };
+        let reply = ReplyTo { message_id: parent.clone(), references: String::new(), subject: r.string(&words, 3), ..Default::default() };
         let first = message_id(&compose("heron@example.org", &to, &reply, &text));
         let again = message_id(&compose("heron@example.org", &to, &ReplyTo { subject: "another subject".into(), ..reply }, &text));
         assert!(!first.is_empty() && first.starts_with('<') && first.ends_with("@example.org>"), "seed {seed}: {first}");

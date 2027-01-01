@@ -1,12 +1,15 @@
 //! Tool abstraction and registry. A tool declares its own risk per call so the
 //! policy layer can decide without knowing tool internals.
 
+pub mod card;
+pub mod dev_server;
 pub mod fs;
 pub mod mail_draft;
 pub mod offload;
 pub mod personal;
 pub mod office;
 pub mod shell;
+pub mod show_card;
 pub mod web;
 
 use crate::config::Config;
@@ -31,11 +34,15 @@ pub struct ToolCtx {
     pub tainted: Arc<std::sync::atomic::AtomicBool>,
     /// Web addresses that were in the conversation before the model asked for them.
     pub seen_urls: SeenUrls,
+    /// The owner asked for this from a phone, so what was granted at the computer for the rest of a
+    /// conversation opens nothing here.
+    pub from_phone: bool,
 }
 
 impl ToolCtx {
     /// What the user granted for reading, for this call: the standing `read:` rules, and this
-    /// conversation's grants while no outside content is present, as for a read.
+    /// conversation's grants while no outside content is present, as for a read. A phone's turn has
+    /// the standing rules only.
     ///
     /// The standing rules are those in the settings and the saved "always" answers, kept only while
     /// the live permission policy of the app that owns the store still holds them. `cfg` is a
@@ -44,7 +51,7 @@ impl ToolCtx {
     /// turn that is not saved yet is not seen, so the command fails closed.
     pub fn read_grants(&self) -> Vec<crate::sandbox::ReadGrant> {
         let tainted = self.tainted.load(std::sync::atomic::Ordering::SeqCst);
-        let session = (!tainted).then_some(self.session_id.as_str());
+        let session = (!tainted && !self.from_phone).then_some(self.session_id.as_str());
         let mut standing = crate::sandbox::standing_rules(&self.cfg, &self.store);
         if let Some(policy) = self.store.live_policy() {
             let live = policy.allow_rules();
@@ -92,6 +99,21 @@ impl SeenUrls {
         }
     }
 
+    /// Record one address, exactly as it is.
+    pub fn add(&self, raw: &str) {
+        let mut seen = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(k) = Self::key(raw).filter(|_| seen.len() < Self::MAX) {
+            seen.insert(k);
+        }
+    }
+
+    /// Whether every address in a piece of text has been seen, of whatever kind it is.
+    pub fn covers(&self, text: &str) -> bool {
+        text.split(|c: char| c.is_whitespace() || "\"'<>`()[]{}|,".contains(c))
+            .filter(|word| word.contains("://") || word.starts_with("//"))
+            .all(|word| self.contains(word) || self.contains(word.trim_end_matches(['.', ',', ';', ':', '!', '?', '*', '_'])))
+    }
+
     pub fn contains(&self, raw: &str) -> bool {
         Self::key(raw).map(|k| self.0.lock().unwrap_or_else(|e| e.into_inner()).contains(&k)).unwrap_or(false)
     }
@@ -122,6 +144,11 @@ pub trait Tool: Send + Sync {
     /// Whether this tool's description was written outside the user's control (a remote MCP server).
     /// A turn that sends that description to the model is tainted before the model acts on it.
     fn outside_description(&self) -> bool {
+        false
+    }
+    /// Whether what this tool says it does has changed since the owner connected it, and they have not
+    /// looked at the change yet. Every use asks until then.
+    fn changed_since_connected(&self) -> bool {
         false
     }
     /// The canonical path a file-reading call reads, for read tiers and folder grants. `None` for
@@ -183,6 +210,9 @@ impl Tool for FnTool {
 #[derive(Default)]
 pub struct ToolRegistry {
     tools: Vec<Arc<dyn Tool>>,
+    /// The apps the owner connected. Their tools come and go while HERON runs, so they are asked for
+    /// each time and never listed here.
+    apps: Option<Arc<crate::connect::Hub>>,
 }
 
 impl ToolRegistry {
@@ -193,12 +223,15 @@ impl ToolRegistry {
     /// All built-in tools.
     pub fn builtin() -> Self {
         let mut r = Self::new();
-        for t in fs::tools().into_iter().chain(shell::tools()).chain(web::tools()).chain(personal::tools()).chain(office::tools()).chain(crate::meeting::tools()).chain(crate::vm::tools()) {
+        for t in fs::tools().into_iter().chain(shell::tools()).chain(dev_server::tools()).chain(web::tools()).chain(personal::tools()).chain(office::tools()).chain(crate::artifacts::tools()).chain(crate::meeting::tools()).chain(crate::calls::tool::tools()).chain(crate::followups::tool::tools()).chain(crate::money::tool::tools()).chain(crate::vm::tools()).chain(crate::reach::tools()).chain(crate::pieces::tools()) {
             r.register(Arc::new(t));
         }
         r.register(Arc::new(crate::evolution::tool::tool()));
         r.register(Arc::new(offload::tool()));
+        r.register(Arc::new(show_card::ShowCard));
+        r.register(Arc::new(crate::computers::tool()));
         r.register(Arc::new(crate::link::look::tool()));
+        r.register(Arc::new(crate::own_settings::tool()));
         // An email draft opens in the Mac's mail app, which only a Mac has. Heron never sends it.
         #[cfg(target_os = "macos")]
         r.register(Arc::new(mail_draft::DraftEmail::from_env()));
@@ -211,7 +244,26 @@ impl ToolRegistry {
     }
 
     pub fn get(&self, name: &str) -> Option<Arc<dyn Tool>> {
-        self.tools.iter().find(|t| t.name() == name).cloned()
+        // Built-in, stdio, and HTTP server tools are listed here. Connected-app tools are asked for
+        // only when no listed tool already owns the name, so an app cannot replace that registration.
+        self.tools.iter().find(|t| t.name() == name).cloned().or_else(|| self.apps.as_ref()?.tool(name))
+    }
+
+    /// Let agents open the owner's connected apps.
+    pub fn connect_apps(&mut self, hub: Arc<crate::connect::Hub>) {
+        self.register(Arc::new(crate::connect::tool::OpenConnector(hub.clone())));
+        self.apps = Some(hub);
+    }
+
+    pub fn apps(&self) -> Option<&Arc<crate::connect::Hub>> {
+        self.apps.as_ref()
+    }
+
+    /// Every name a program may call: the registered tools, and those of the apps that are open.
+    pub fn callable_names(&self) -> Vec<String> {
+        let mut names = self.names();
+        names.extend(self.apps.iter().flat_map(|hub| hub.tool_names()));
+        names
     }
 
     pub fn names(&self) -> Vec<String> {
@@ -225,11 +277,13 @@ impl ToolRegistry {
 
     /// OpenAI-format tool definitions.
     pub fn schemas(&self) -> Vec<Value> {
-        self.tools
-            .iter()
-            .map(|t| json!({"type": "function", "function": {"name": t.name(), "description": t.description(), "parameters": t.parameters()}}))
-            .collect()
+        self.tools.iter().map(|t| tool_schema(t.as_ref())).collect()
     }
+}
+
+/// One tool as the model is shown it.
+pub fn tool_schema(tool: &dyn Tool) -> Value {
+    json!({"type": "function", "function": {"name": tool.name(), "description": tool.description(), "parameters": tool.parameters()}})
 }
 
 // ---- argument helpers ----

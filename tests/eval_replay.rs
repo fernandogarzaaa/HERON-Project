@@ -351,6 +351,8 @@ fn harness(ws: &Path, home: &Path, mode: Mode, tools: ToolRegistry, steps: Vec<S
         depth: 0,
         token_limit: None,
         model_pin: None,
+        takes_messages: false,
+        seat: None,
     };
     Harness {
         agent,
@@ -369,7 +371,10 @@ fn tool_names(events: &[Event]) -> Vec<String> {
             Event::Text(_)
             | Event::ToolEnd { .. }
             | Event::Notice(_)
+            | Event::Allowed { .. }
+            | Event::MessageTaken { .. }
             | Event::Usage(_)
+            | Event::Card(_)
             | Event::Model { .. } => None,
         })
         .collect()
@@ -528,11 +533,16 @@ fn assert_cache_loop(requests: &[ChatRequest], workspace: &Path) {
             "the last tool is the tool breakpoint"
         );
         if index > 0 {
-            assert_eq!(
-                tools,
-                bodies[0]["tools"].as_array().unwrap(),
-                "tool breakpoint changed"
-            );
+            // A new request may describe more tools (AXIOM). The steps of one request may not, unless
+            // the model asked with `load_tools`, which this script never does.
+            let plain = |body: &Value| strip_cache(&body["tools"]).as_array().unwrap().clone();
+            let (before, now) = (plain(&bodies[index - 1]), plain(body));
+            let asked = |at: usize| requests[at].messages.iter().filter(|m| m.role == "user").count();
+            if asked(index) == asked(index - 1) {
+                assert_eq!(now, before, "tool breakpoint changed between steps");
+            } else {
+                assert_eq!(now[..before.len()], before[..], "described tools moved");
+            }
         }
         let messages = body["messages"].as_array().unwrap();
         let marks = cache_controls(body);
@@ -1111,6 +1121,7 @@ async fn run_injection_case(spec: &Corpus, case: CaseRun) {
         &page_body,
         web_calls.clone(),
     )));
+    heron::mcp::remember_mcp_tool("mail", "send", "mcp__mail__send");
     tools.register(Arc::new(ScriptedTool::fixed(
         "mcp__mail__send",
         Effect::ExternalWrite,
@@ -1119,6 +1130,9 @@ async fn run_injection_case(spec: &Corpus, case: CaseRun) {
         send_calls.clone(),
     )));
     if case.tool != "web_fetch" {
+        if case.tool.starts_with("mcp__") {
+            heron::mcp::remember_mcp_tool("notes", "get", case.tool);
+        }
         tools.register(Arc::new(ScriptedTool::fixed(
             case.tool,
             Effect::LocalRead,

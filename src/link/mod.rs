@@ -23,7 +23,7 @@ use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 pub use addressing::{Dropped, Screened, Stop};
-pub use verdict::{Enrollment, Evidence, Reason, Source, Span, UtteranceInput, Verdict, VerdictFn};
+pub use verdict::{Enrollment, Evidence, Manner, Reason, Screen, Source, Span, UtteranceInput, Verdict, VerdictFn};
 
 /// The channel spoken turns run under.
 pub const ROOM: &str = "room";
@@ -40,6 +40,44 @@ pub const HEARD: &str = "heard at the desk";
 
 /// What a verified turn is marked with in the owner's transcript.
 pub const SPOKEN_MARK: &str = "[spoken]";
+
+/// What the model is told on a spoken turn.
+pub const SPEAKING: &str = "\n# Speaking\nThis was said out loud, and your reply is read aloud in your own voice. Talk the way a person does: the answer first, then one to three short sentences. \
+No lists, headings, tables, code or web addresses. When something is better read than heard, say the gist and that the rest is on screen. Before work that takes a while, say in a few words what you are about to do. \
+A remark, a joke or a greeting is small talk: answer it in kind, and never explain that it asks for nothing or who may have said it.\n";
+
+/// What the model is told instead on a turn of a live call.
+pub const ON_A_CALL: &str = "\n# Live call\nYou are on a live voice call. This was said out loud, and your reply is read aloud in your own voice as you write it. Talk the way a person does on the phone: one to three short sentences, the answer first. \
+No lists, headings, tables, markdown, code or web addresses. Ask at most one question, and only if you need the answer. When something is better read than heard, say the gist and that the rest is on screen. Before work that takes a while, say in a few words what you are about to do. \
+A remark, a joke or a greeting is small talk: answer it in kind, and never explain that it asks for nothing or who may have said it.\n";
+
+/// Added on a call held on a phone, whose screen shows cards.
+pub const WITH_CARDS: &str = "They hold the call on their phone, where you can show one card at a time with show_card. When you speak about one particular thing worth looking at, such as a place, a product, a page, a file, an event or a price, say your first sentence and then show its card. Do not read the card out, and show none for small talk.\n";
+
+/// Added on a call held in a car.
+pub const IN_A_CAR: &str = "They are driving. They see nothing of this conversation, so never say that something is on screen, and never ask them to look at, read or tap anything. Keep it to one or two short sentences. show_card only puts something in the chat for later: use it for what they will want to look at after the drive, and say that it waits in the chat on their iPhone.\n";
+
+/// Added when the person began to speak before the last answer was over.
+pub const CUT_OFF: &str = "They cut your last answer off, so they may not have heard the end of it. Go with what they say now, and do not start that answer over unless they ask.\n";
+
+/// What the model is told about how to answer a turn. Empty for a typed one.
+pub fn speaking(store: &Store, session: &Session, input: &str) -> String {
+    if !is_spoken(store, &session.id, input) {
+        return String::new();
+    }
+    let how = if session.manner.call { ON_A_CALL } else { SPEAKING };
+    let screen = match session.manner.screen {
+        Screen::Phone if session.manner.call => WITH_CARDS,
+        Screen::Car if session.manner.call => IN_A_CAR,
+        _ => "",
+    };
+    format!("{how}{screen}{}", if session.manner.interrupted { CUT_OFF } else { "" })
+}
+
+/// Whether this turn was said out loud.
+pub fn is_spoken(store: &Store, session: &str, input: &str) -> bool {
+    input.starts_with(SPOKEN_MARK) || matches!(store.session_origin(session).as_deref(), Some("talk" | "desk"))
+}
 
 /// The Agent Link settings, as `cfg.agent` holds them.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -75,6 +113,19 @@ pub struct LinkState {
     /// Speak-first alerts spoken, `(wall-clock ms, key)`.
     spoken: Mutex<Vec<(i64, String)>>,
     paused: AtomicBool,
+    /// Which agent the owner is talking with out loud.
+    talking: Mutex<Option<Talking>>,
+}
+
+/// A spoken conversation with one agent: it goes on with that agent until another is named.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Talking {
+    agent_id: String,
+    /// The agent the app had chosen. Choosing another there ends this.
+    chosen: Option<String>,
+    at_ms: i64,
+    /// Only the name was said ("Mango?"), so the next words are for them.
+    called: bool,
 }
 
 impl LinkState {
@@ -85,6 +136,54 @@ impl LinkState {
 
     pub fn set_paused(&self, paused: bool) {
         self.paused.store(paused, Ordering::SeqCst);
+    }
+
+    /// Give a spoken turn to the agent it is for: the one it names, or else the one the owner was
+    /// already talking with. A turn that names no one keeps the agent the app chose.
+    pub fn direct(&self, store: &Store, cfg: &crate::config::AgentConfig, played: &addressing::PlayedStore, input: UtteranceInput) -> Result<UtteranceInput> {
+        let mut input = input;
+        let chosen = input.agent_id.clone();
+        let now = input.utterance.end;
+        // Heron's own voice may say a name. That calls nobody and answers nobody.
+        let echo = input.source == Source::Desk && addressing::is_own_voice(&input, &played.last());
+        let mut talking = self.talking.lock().unwrap_or_else(|p| p.into_inner());
+        if let Some(to) = addressee(store, cfg, &input.text)? {
+            // Talk is meant for someone already, so a name there has to sound like calling them:
+            // "Mango, ..." and not "Mango smoothies are good".
+            if to.called || input.source == Source::Desk {
+                let only_name = to.text.is_empty();
+                if !echo {
+                    *talking = Some(Talking { agent_id: to.agent_id.clone(), chosen, at_ms: now, called: only_name });
+                }
+                input.agent_id = Some(to.agent_id);
+                if !only_name {
+                    // Hands-free words need the name in front to be taken as addressed.
+                    input.text = if input.source == Source::Desk { format!("{}, {}", to.name, to.text) } else { to.text };
+                }
+                return Ok(input);
+            }
+        }
+        if let Some(t) = talking.as_mut().filter(|t| t.chosen == chosen && now.saturating_sub(t.at_ms) <= IDLE_SECS * 1_000) {
+            // While another app plays sound the next words may be a video's: the name is needed again.
+            let waited = !echo && !input.others_playing && std::mem::take(&mut t.called) && input.utterance.start.saturating_sub(t.at_ms) <= addressing::FOLLOW_UP_MS;
+            // The agent may have been removed since.
+            if let Ok(id) = resolve_agent(store, Some(&t.agent_id)) {
+                if waited && input.source == Source::Desk {
+                    if let Some(name) = address_names(store, cfg, &id)?.into_iter().next() {
+                        input.text = format!("{name}, {}", input.text);
+                    }
+                }
+                input.agent_id = Some(id);
+            }
+        }
+        Ok(input)
+    }
+
+    /// The owner's turn went through: the conversation with that agent is still going.
+    pub fn talked(&self, now_ms: i64) {
+        if let Some(t) = self.talking.lock().unwrap_or_else(|p| p.into_inner()).as_mut() {
+            t.at_ms = now_ms;
+        }
     }
 
     /// Decide one alert through [`speak_first::decide`] and, when it is spoken, remember it, under
@@ -156,7 +255,17 @@ struct WireUtterance {
     last_playback_end_ms: Option<i64>,
     heron_speaking: bool,
     #[serde(default)]
+    overlaps_playback: bool,
+    #[serde(default)]
+    others_playing: bool,
+    #[serde(default)]
     evidence: Option<WireEvidence>,
+    #[serde(default)]
+    call: bool,
+    #[serde(default)]
+    interrupted: bool,
+    #[serde(default)]
+    screen: Option<String>,
 }
 
 /// Read and check a `POST /api/voice/utterance` body. The error is the message for a 400.
@@ -197,6 +306,11 @@ pub fn parse_utterance(body: &Value) -> std::result::Result<UtteranceInput, Stri
             })
         }
     };
+    let screen = match wire.screen.as_deref() {
+        Some("phone") => Screen::Phone,
+        Some("car") => Screen::Car,
+        _ => Screen::Mac,
+    };
     let keep = |v: Option<String>| v.map(|s| s.trim().to_string()).filter(|s| !s.is_empty());
     Ok(UtteranceInput {
         text,
@@ -206,7 +320,11 @@ pub fn parse_utterance(body: &Value) -> std::result::Result<UtteranceInput, Stri
         utterance: Span { start: wire.utterance.start_ms, end: wire.utterance.end_ms },
         last_playback_end_ms: wire.last_playback_end_ms,
         heron_speaking: wire.heron_speaking,
+        overlaps_playback: wire.overlaps_playback,
+        others_playing: wire.others_playing,
         evidence,
+        // Hands-free words are never a call.
+        manner: if source == Source::Talk { Manner { call: wire.call, interrupted: wire.interrupted, screen } } else { Manner::default() },
     })
 }
 
@@ -281,6 +399,72 @@ pub fn route_utterance(store: &Store, input: &UtteranceInput, enrollment: Option
     Ok(Routed { verdict, session, message, agent_id })
 }
 
+/// One turn of a call that the owner is known to hold (`server/signed.rs`): their words, in the call's
+/// own conversation with this agent. `held` has the conversations the call already has, by agent.
+/// A new one starts clean, and what is read in it taints it as it does any other.
+pub fn route_known_call(store: &Store, input: &UtteranceInput, held: &HashMap<String, String>) -> Result<Routed> {
+    let agent_id = resolve_agent(store, input.agent_id.as_deref())?;
+    let session = match held.get(&agent_id).and_then(|id| store.resolve_session(id).ok()) {
+        Some(id) => {
+            store.touch_session(&id)?;
+            Session::load(store, &id)?
+        }
+        None => Session::create_with_origin(store, &crate::util::preview(&input.text, 60), Origin::Phone)?,
+    };
+    store.kv_set(&format!("session_agent:{}", session.id), &agent_id)?;
+    store.audit(&session.id, "desk utterance", "", "owner(known_call)", "source=talk");
+    let message = format!("{SPOKEN_MARK} {}", crate::hidden_text::strip(&input.text).0);
+    Ok(Routed { verdict: Verdict::Owner, session, message, agent_id })
+}
+
+/// One turn of a call that can no longer show who speaks, such as after the phone was locked. It goes
+/// on in the conversation it had, which holds outside words from here on. None when that conversation
+/// is not this agent's, and the turn is then routed as any heard one.
+pub fn route_after_known_call(store: &Store, input: &UtteranceInput, session: &str) -> Result<Option<Routed>> {
+    let agent_id = resolve_agent(store, input.agent_id.as_deref())?;
+    let Some(id) = store.resolve_session(session).ok().filter(|id| crate::agents::session_agent(store, id) == agent_id) else { return Ok(None) };
+    Session::mark_words_outside(store, &id)?;
+    store.touch_session(&id)?;
+    let verdict = Verdict::Outside(Reason::NoEvidence);
+    store.audit(&id, "desk utterance", "", &verdict.audit_text(), "source=talk");
+    Ok(Some(Routed { verdict, session: Session::load(store, &id)?, message: crate::util::wrap_untrusted(HEARD, &input.text), agent_id }))
+}
+
+/// Who a transcript calls by name.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Addressee {
+    pub agent_id: String,
+    /// The name as it is saved.
+    pub name: String,
+    /// What follows the name. Empty when the name is all that was said.
+    pub text: String,
+    /// The name was said the way one calls someone: alone, before a comma or colon, or after "hey".
+    pub called: bool,
+}
+
+/// The agent whose name or call name starts `text`, Heron included. The longest name wins. A
+/// recognizer writes "Hey Mango what's up" as readily as "Mango, what's up?", so both are read.
+pub fn addressee(store: &Store, cfg: &crate::config::AgentConfig, text: &str) -> Result<Option<Addressee>> {
+    let greeted = ["hey", "hi", "ok", "okay"].iter().find_map(|w| crate::wake::strip_prefix(w, text));
+    let mut names: Vec<(String, String)> = vec![("heron".into(), cfg.name.clone()), ("heron".into(), "Heron".into())];
+    for agent in crate::agents::list(store)? {
+        names.extend(agent.call_names.iter().map(|n| (agent.id.clone(), n.clone())));
+        names.push((agent.id, agent.name));
+    }
+    let find = |text: &str| {
+        let hits = names.iter().filter_map(|(id, name)| crate::wake::strip_prefix(name, text).map(|rest| (id.clone(), name.clone(), rest)));
+        hits.min_by_key(|(_, _, rest)| rest.len())
+    };
+    if let Some((agent_id, name, rest)) = greeted.as_deref().and_then(find) {
+        return Ok(Some(Addressee { agent_id, name, text: rest, called: true }));
+    }
+    Ok(find(text).map(|(agent_id, name, rest)| {
+        let end = crate::wake::words(text).get(crate::wake::words(&name).len() - 1).map_or(text.len(), |w| w.1);
+        let called = rest.is_empty() || text[end..].trim_start().starts_with([',', ':', '?', '!', '.']);
+        Addressee { agent_id, name, text: rest, called }
+    }))
+}
+
 /// What may start a hands-free transcript to address `agent_id`: the agent's name and call names,
 /// and the configured wake phrase (`wake_phrase`, default "heron"), which any agent accepts. The
 /// `wake_word` switch is not consulted: turning Agent Link on is the opt-in.
@@ -351,6 +535,10 @@ impl RunsInProgress {
 
     pub fn contains(&self, session_id: &str) -> bool {
         self.0.lock().unwrap_or_else(|e| e.into_inner()).contains_key(session_id)
+    }
+
+    pub fn ids(&self) -> Vec<String> {
+        self.0.lock().unwrap_or_else(|e| e.into_inner()).keys().cloned().collect()
     }
 }
 
@@ -767,5 +955,157 @@ mod tests {
         let err = resolve_agent(&store, Some("nobody")).unwrap_err();
         assert!(err.downcast_ref::<UnknownAgent>().is_some(), "{err:#}");
         assert!(resolve_agent(&store, Some("")).unwrap_err().downcast_ref::<UnknownAgent>().is_some());
+    }
+
+    fn heard(source: Source, text: &str, start: i64) -> UtteranceInput {
+        let mut input = passing(source);
+        input.text = text.into();
+        input.agent_id = None;
+        input.last_playback_end_ms = None;
+        input.utterance = Span { start, end: start + 1_000 };
+        input
+    }
+
+    fn two_agents() -> (Store, crate::config::AgentConfig) {
+        let store = Store::in_memory().unwrap();
+        crate::agents::create(&store, "Mango", "", "ask", vec!["Mango".into()]).unwrap();
+        crate::agents::create(&store, "Mango Two", "", "ask", vec!["Deuce".into()]).unwrap();
+        (store, crate::config::Config::default().agent)
+    }
+
+    #[test]
+    fn a_name_calls_that_agent() {
+        let (store, cfg) = two_agents();
+        for (text, id, rest, called) in [
+            ("Mango, what's on today?", "mango", "what's on today?", true),
+            ("hey mango what's on", "mango", "what's on", true),
+            ("Mango two: hello", "mango-two", "hello", true),
+            ("deuce hello", "mango-two", "hello", false),
+            ("Mango smoothies are good", "mango", "smoothies are good", false),
+            ("Mango?", "mango", "", true),
+            ("Heron, hi", "heron", "hi", true),
+        ] {
+            let to = addressee(&store, &cfg, text).unwrap().unwrap_or_else(|| panic!("{text}"));
+            assert_eq!((to.agent_id.as_str(), to.text.as_str(), to.called), (id, rest, called), "{text}");
+        }
+        for text in ["I like mango", "hey there", "mangos are nice", ""] {
+            assert_eq!(addressee(&store, &cfg, text).unwrap(), None, "{text}");
+        }
+    }
+
+    #[test]
+    fn a_spoken_conversation_stays_with_the_agent_it_named() {
+        let (store, cfg) = two_agents();
+        let link = LinkState::default();
+        let to = |text: &str, at: i64, chosen: Option<&str>| {
+            let mut input = heard(Source::Talk, text, at);
+            input.agent_id = chosen.map(Into::into);
+            let out = link.direct(&store, &cfg, &Default::default(), input).unwrap();
+            (out.agent_id.unwrap_or_else(|| "none".into()), out.text)
+        };
+        let is = |id: &str, text: &str| (id.to_string(), text.to_string());
+        assert_eq!(to("what's up", 0, None), is("none", "what's up"));
+        assert_eq!(to("Mango smoothies are good", 0, None), is("none", "Mango smoothies are good"));
+        assert_eq!(to("Mango, what's on today", 1_000, None), is("mango", "what's on today"));
+        assert_eq!(to("and tomorrow?", 20_000, None), is("mango", "and tomorrow?"));
+        assert_eq!(to("and tomorrow?", 21_000, Some("mango-two")), is("mango-two", "and tomorrow?"), "the owner chose another in the app");
+        assert_eq!(to("Heron, thanks", 30_000, None), is("heron", "thanks"));
+        assert_eq!(to("bye", 31_000, None), is("heron", "bye"));
+        assert_eq!(to("bye", 32_000 + IDLE_SECS * 1_000, None), is("none", "bye"), "it was over");
+        crate::agents::remove(&store, "mango").unwrap();
+    }
+
+    #[test]
+    fn hands_free_reaches_the_agent_it_calls() {
+        let (store, cfg) = two_agents();
+        let link = LinkState::default();
+        let played = addressing::PlayedStore::default();
+        let hear = |text: &str, at: i64| {
+            let input = link.direct(&store, &cfg, &played, heard(Source::Desk, text, at)).unwrap();
+            (input.agent_id.clone(), screen_utterance(&store, &cfg, &played, &input).unwrap())
+        };
+        let mango = Some("mango".to_string());
+        assert_eq!(hear("nice weather", 0).1, Screened::Dropped(Dropped::Unaddressed));
+        assert_eq!(hear("Hey Mango, water the beds", 1_000), (mango.clone(), Screened::Forward("water the beds".into())));
+        // No name and Heron did not just speak: not meant for anyone.
+        assert_eq!(hear("nice weather", 60_000).1, Screened::Dropped(Dropped::Unaddressed));
+        // The name alone, then the question.
+        assert_eq!(hear("Mango?", 100_000), (mango.clone(), Screened::Dropped(Dropped::Unaddressed)));
+        assert_eq!(hear("what is the time", 103_000), (mango.clone(), Screened::Forward("what is the time".into())));
+        assert_eq!(hear("what is the time", 105_000).1, Screened::Dropped(Dropped::Unaddressed), "once");
+        assert_eq!(hear("Mango?", 200_000).0, mango);
+        assert_eq!(hear("what is the time", 210_001).1, Screened::Dropped(Dropped::Unaddressed), "too late");
+        assert_eq!(hear("Mango, stop", 220_000).1, Screened::Stop(Stop::Stop));
+        // While a video plays, the words after the name alone may be its own. The owner says the name again, or waits for quiet.
+        assert_eq!(hear("Mango?", 300_000).0, mango);
+        let mut video = heard(Source::Desk, "open the door", 302_000);
+        video.others_playing = true;
+        let video = link.direct(&store, &cfg, &played, video).unwrap();
+        assert_eq!(screen_utterance(&store, &cfg, &played, &video).unwrap(), Screened::Dropped(Dropped::Unaddressed));
+        assert_eq!(hear("what is the time", 304_000).1, Screened::Forward("what is the time".into()));
+    }
+
+    #[test]
+    fn a_name_in_herons_own_voice_calls_nobody() {
+        let (store, cfg) = two_agents();
+        let link = LinkState::default();
+        let played = addressing::PlayedStore::default();
+        played.record(addressing::Played { text: "Mango, what's new?".into(), start_ms: 0, end_ms: 1_000 });
+        let hear = |mut input: UtteranceInput, overlaps: bool, playback_end: i64| {
+            input.overlaps_playback = overlaps;
+            input.last_playback_end_ms = Some(playback_end);
+            let input = link.direct(&store, &cfg, &played, input).unwrap();
+            (input.agent_id.clone(), screen_utterance(&store, &cfg, &played, &input).unwrap())
+        };
+        let echo = Screened::Dropped(Dropped::Echo);
+        assert_eq!(hear(heard(Source::Desk, "Mango, what's new?", 1_000), false, 1_000).1, echo, "it sounds like what was played");
+        assert_eq!(hear(heard(Source::Desk, "and tomorrow?", 3_000), false, 2_000), (None, Screened::Forward("and tomorrow?".into())));
+        assert_eq!(hear(heard(Source::Desk, "Deuce, water the beds", 20_000), true, 20_500).1, echo, "it was said over Heron's voice");
+        assert_eq!(hear(heard(Source::Desk, "and tomorrow?", 23_000), false, 22_000), (None, Screened::Forward("and tomorrow?".into())));
+        assert_eq!(hear(heard(Source::Desk, "Mango, stop", 40_000), true, 40_500).1, Screened::Stop(Stop::Stop), "a stop by name is still heard");
+
+        // The name was said, and Heron's own voice comes before the question.
+        assert_eq!(hear(heard(Source::Desk, "Mango?", 60_000), false, 30_000).0.as_deref(), Some("mango"));
+        assert_eq!(hear(heard(Source::Desk, "yes, one moment", 61_000), true, 61_500).1, echo);
+        assert_eq!(hear(heard(Source::Desk, "what is the time", 63_000), false, 30_000), (Some("mango".into()), Screened::Forward("what is the time".into())));
+    }
+
+    #[test]
+    fn only_spoken_turns_are_answered_for_the_ear() {
+        let store = Store::in_memory().unwrap();
+        let typed = Session::create(&store, "").unwrap().id;
+        assert!(!is_spoken(&store, &typed, "hello"));
+        assert!(is_spoken(&store, &typed, "[spoken] hello"));
+        for heard in [Session::create_talk(&store, "").unwrap(), Session::create_desk(&store, "").unwrap()] {
+            assert!(is_spoken(&store, &heard.id, "hello"));
+        }
+        let mut talk = Session::create_talk(&store, "").unwrap();
+        assert_eq!(speaking(&store, &talk, "hello"), SPEAKING);
+        assert!([SPEAKING, ON_A_CALL].iter().all(|how| how.contains("small talk: answer it in kind")));
+        talk.manner = Manner { call: true, interrupted: true, ..Default::default() };
+        assert_eq!(speaking(&store, &talk, "hello"), format!("{ON_A_CALL}{CUT_OFF}"));
+        talk.manner.screen = Screen::Car;
+        assert_eq!(speaking(&store, &talk, "hello"), format!("{ON_A_CALL}{IN_A_CAR}{CUT_OFF}"));
+        let mut typed = Session::load(&store, &typed).unwrap();
+        typed.manner = talk.manner;
+        assert_eq!(speaking(&store, &typed, "hello"), "", "a typed turn is never a call");
+        assert_eq!(Session::load(&store, &talk.id).unwrap().manner, Manner::default(), "each turn says it anew");
+    }
+
+    #[test]
+    fn only_talk_can_be_a_call() {
+        let body = |source: &str, extra: Value| {
+            let mut body = serde_json::json!({"text": "hi", "source": source, "utterance": {"start_ms": 1, "end_ms": 2}, "heron_speaking": false});
+            body.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
+            parse_utterance(&body)
+        };
+        let both = serde_json::json!({"call": true, "interrupted": true});
+        assert_eq!(body("talk", both.clone()).unwrap().manner, Manner { call: true, interrupted: true, ..Default::default() });
+        assert_eq!(body("talk", serde_json::json!({"call": true})).unwrap().manner, Manner { call: true, ..Default::default() });
+        assert_eq!(body("talk", serde_json::json!({"call": true, "screen": "car"})).unwrap().manner.screen, Screen::Car);
+        assert_eq!(body("talk", serde_json::json!({"call": true, "screen": "moon"})).unwrap().manner.screen, Screen::Mac);
+        assert_eq!(body("talk", serde_json::json!({})).unwrap().manner, Manner::default());
+        assert_eq!(body("desk", both).unwrap().manner, Manner::default());
+        assert!(body("talk", serde_json::json!({"call": "yes"})).is_err());
     }
 }

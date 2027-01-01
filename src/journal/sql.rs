@@ -207,12 +207,18 @@ pub fn waiting_approvals(conn: &Connection) -> Result<Vec<i64>> {
 }
 
 /// Delete rows that ended before `older_than` (unix seconds): `done`, `failed` and `cancelled`
-/// rows, and `asked` rows whose approval no longer waits or runs. Open rows are kept.
+/// rows, and `asked` rows whose approval no longer waits or runs. Open rows are kept. What a deleted
+/// row needed for its undo goes with it, in the same transaction, because a later row may be given
+/// the same number.
 pub fn prune(conn: &Connection, older_than: i64) -> Result<usize> {
-    Ok(conn.execute(
+    let tx = conn.unchecked_transaction()?;
+    let pruned = tx.execute(
         "DELETE FROM effects WHERE COALESCE(finished_at, started_at) < ? AND (\
            state IN ('done','failed','cancelled') \
            OR (state='asked' AND NOT EXISTS (SELECT 1 FROM approvals a WHERE a.id=effects.approval_id AND a.status IN ('new','running'))))",
         [older_than],
-    )?)
+    )?;
+    tx.execute("DELETE FROM kv WHERE substr(k, 1, 7)='change:' AND CAST(substr(k, 8) AS INTEGER) NOT IN (SELECT id FROM effects)", [])?;
+    tx.commit()?;
+    Ok(pruned)
 }

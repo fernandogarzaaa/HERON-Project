@@ -30,6 +30,9 @@ pub const READ_TOOL: &str = "read_tool_output";
 /// First line of every preview. A transcript that contains it already points at a stored result.
 pub const PREVIEW_HEADER: &str = "[offloaded tool output]";
 
+/// Starts the part of a preview that lists the lines worth reading.
+const OUTLINE_HEADER: &str = "outline of the rest:";
+
 pub const SLOT_HEADERS: [&str; 5] = [
     "## 1. User goal & constraints",
     "## 2. Verified facts & key decisions",
@@ -43,6 +46,10 @@ const LINE_WIDTH: usize = 160;
 const MAX_REREAD_LINES: usize = 200;
 const MAX_RANGE_BYTES: usize = 64 * 1024;
 const MAX_BULLETS: usize = 12;
+/// The number before a line, and the line's end.
+const LINE_NUMBER: usize = 8;
+/// The most that the head of a page and the note on where to read on take.
+const PAGE_WORDS: usize = 320;
 
 /// What was stored, and the preview that replaces the tool result in the transcript.
 pub struct OffloadResult {
@@ -61,23 +68,48 @@ struct Record {
     tainted: bool,
     bytes: usize,
     lines: usize,
+    /// `"json"`: line numbers count the body laid out one value per line. Empty: the body's own lines.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    view: String,
     body: String,
 }
+
+impl Record {
+    fn text(&self) -> std::borrow::Cow<'_, str> {
+        let laid = if self.view == JSON_VIEW { crate::axiom::results::json_lines(&self.body) } else { None };
+        laid.map_or(std::borrow::Cow::Borrowed(self.body.as_str()), std::borrow::Cow::Owned)
+    }
+}
+
+const JSON_VIEW: &str = "json";
 
 /// Store `body` for `session_id` and return the preview the model should see.
 ///
 /// `tainted` is the session's outside-content mark for this result. An untrusted tool passes
 /// `true`, and the file keeps that mark. This function does not clear a session's taint.
 pub fn offload_tool_output(home: &Path, session_id: &str, tool: &str, body: &str, tainted: bool, preview_lines: usize) -> Result<OffloadResult> {
+    store_output(home, session_id, tool, body, tainted, preview_lines, false)
+}
+
+/// [`offload_tool_output`] with AXIOM's reading aids: JSON on one long line is numbered one value per
+/// line, and the preview ends with an outline of the lines it leaves out. The stored body is the same.
+pub fn offload_outlined(home: &Path, session_id: &str, tool: &str, body: &str, tainted: bool, preview_lines: usize) -> Result<OffloadResult> {
+    store_output(home, session_id, tool, body, tainted, preview_lines, true)
+}
+
+fn store_output(home: &Path, session_id: &str, tool: &str, body: &str, tainted: bool, preview_lines: usize, outlined: bool) -> Result<OffloadResult> {
     let dir = session_dir(home, session_id)?;
     let handle = new_handle();
     let tool = checked_tool(tool);
-    let lines = split_lines(body);
-    let record = Record { v: 1, handle: handle.clone(), tool: tool.clone(), tainted, bytes: body.len(), lines: lines.len(), body: body.to_string() };
+    let laid = if outlined { crate::axiom::results::json_lines(body) } else { None };
+    let view = if laid.is_some() { JSON_VIEW } else { "" };
+    let shown = laid.as_deref().unwrap_or(body);
+    let lines = split_lines(shown);
+    let record = Record { v: 1, handle: handle.clone(), tool: tool.clone(), tainted, bytes: body.len(), lines: lines.len(), view: view.into(), body: body.to_string() };
     let key = crate::config::Config::database_key(home).context("no key for tool output")?;
     let sealed = crate::fieldcrypt::seal(&key, &serde_json::to_string(&record)?).map_err(|_| anyhow!("could not seal tool output"))?;
     write_sealed(&dir, &handle, &sealed)?;
-    let preview = format_preview(&handle, &tool, tainted, body, preview_lines);
+    let preview = format_preview(&handle, &tool, tainted, body, &lines, preview_lines, outlined);
     Ok(OffloadResult { handle, bytes: body.len(), lines: lines.len(), tainted, preview })
 }
 
@@ -93,8 +125,15 @@ pub fn output_is_tainted(home: &Path, session_id: &str, handle: &str) -> bool {
 
 /// Lines `start_line`..=`end_line` (1-based, inclusive). `end_line == 0` means a default window.
 pub fn read_tool_output(home: &Path, session_id: &str, handle: &str, start_line: usize, end_line: usize) -> Result<String> {
+    read_tool_page(home, session_id, handle, start_line, end_line, 1, usize::MAX)
+}
+
+/// [`read_tool_output`] from the character `start_char` (1-based) of the first line, in a page of at
+/// most `max_chars` characters. The page says where the next one starts, also within a line.
+pub fn read_tool_page(home: &Path, session_id: &str, handle: &str, start_line: usize, end_line: usize, start_char: usize, max_chars: usize) -> Result<String> {
     let record = load(home, session_id, handle)?;
-    let lines = split_lines(&record.body);
+    let text = record.text();
+    let lines = split_lines(&text);
     let word = if record.tainted { "yes" } else { "no" };
     if lines.is_empty() {
         return Ok(format!("[tool output handle={handle} lines 0 of 0 bytes={} tainted={word}]\n(empty)\n", record.bytes));
@@ -112,26 +151,35 @@ pub fn read_tool_output(home: &Path, session_id: &str, handle: &str, start_line:
     end = end.min(lines.len());
     let selected = &lines[start - 1..end];
     let mut shown = Vec::new();
-    let mut used = 0usize;
+    // Room is kept for the words around the lines.
+    let (mut bytes, mut chars) = (MAX_RANGE_BYTES, max_chars.saturating_sub(PAGE_WORDS).max(64));
     let mut actual_end = start;
     for (i, line) in selected.iter().enumerate() {
-        let room = MAX_RANGE_BYTES.saturating_sub(used);
-        if room == 0 && !shown.is_empty() {
+        let skipped = if i == 0 { start_char.max(1) - 1 } else { 0 };
+        let from = line.char_indices().nth(skipped).map_or(line.len(), |(at, _)| at);
+        if from == line.len() && skipped > 0 && !line.is_empty() {
+            bail!("character {start_char} is past the end of line {start} of {handle}");
+        }
+        let line = &line[from..];
+        if !shown.is_empty() && (bytes == 0 || chars <= LINE_NUMBER) {
             clipped = true;
             break;
         }
-        if line.len() > room {
-            let cut = clip_bytes(line, room.max(1));
-            shown.push(format!("{cut}… [line truncated; the rest stays stored under {handle}]"));
-            actual_end = start + i;
-            clipped = true;
-            break;
-        }
-        shown.push((*line).to_string());
-        used += line.len() + 1;
+        chars = chars.saturating_sub(LINE_NUMBER);
+        let cut = clip_bytes(line, bytes);
+        let cut = cut.char_indices().nth(chars).map_or(cut, |(at, _)| &cut[..at]);
         actual_end = start + i;
+        if cut.len() < line.len() {
+            let next = skipped + cut.chars().count() + 1;
+            shown.push(format!("{cut}… [the line goes on; read it with start_line={actual_end} start_char={next}]"));
+            clipped = true;
+            break;
+        }
+        shown.push(line.to_string());
+        bytes = bytes.saturating_sub(line.len() + 1);
+        chars -= line.chars().count();
     }
-    let note = if clipped { " (capped; ask for a smaller range to read the rest)" } else { "" };
+    let note = if clipped { " (capped; read on where this ends)" } else { "" };
     let mut out = format!(
         "[tool output handle={handle} lines {start}-{actual_end} of {} bytes={} tainted={word}{note}]\n",
         lines.len(),
@@ -157,6 +205,15 @@ pub fn preview_handle(text: &str) -> Option<&str> {
         }
     }
     None
+}
+
+/// What to leave of an older `read_tool_output` result: which lines of which stored result it was.
+pub(crate) fn reread_note(tool: &str, text: &str) -> Option<String> {
+    let head = crate::util::unwrap_untrusted(text).lines().next()?;
+    if tool != READ_TOOL || !head.starts_with("[tool output handle=") || head.len() > 300 {
+        return None;
+    }
+    Some(format!("{head}\n[These lines were shown earlier and are left out now. Read them again with {READ_TOOL} if you need them.]"))
 }
 
 /// Source name on a tool result Heron wrapped as outside content.
@@ -256,13 +313,15 @@ pub fn five_slot_summary(previous: Option<&str>, messages: &[Message], session_t
     let mut files = Vec::new();
     let mut open = Vec::new();
     let mut sources = sources_from_summary(previous.unwrap_or(""));
-    let mut first_user = true;
+    let carried = carried_bullets(previous, SLOT_HEADERS[0]);
+    // The first message of a later part is one more wish, and not a new goal.
+    let mut first_user = !carried.iter().any(|b| b.starts_with("goal:"));
     if let Some(prev) = previous {
         if !summary_has_all_slots(prev) && !prev.trim().is_empty() {
             facts.push(format!("earlier summary: {}", one_line(prev, 400)));
         }
     }
-    for m in messages {
+    for (at, m) in messages.iter().enumerate() {
         if m.role == "user" && !m.text().trim_start().starts_with("[system notice]") {
             let label = if first_user { "goal" } else { "constraint" };
             first_user = false;
@@ -276,7 +335,15 @@ pub fn five_slot_summary(previous: Option<&str>, messages: &[Message], session_t
         }
         for call in &m.tool_calls {
             if let Some(bullet) = call_bullet(&call.function.name, &call.function.arguments) {
-                files.push(bullet);
+                let result = messages[at + 1..].iter().find(|r| r.role == "tool" && r.tool_call_id.as_deref() == Some(call.id.as_str()));
+                let failed = |text: &str| crate::repeat::is_failure(&call.function.name, text) || preview_info(text).is_some_and(|p| p.failed);
+                files.push(match result.map(|r| r.text()) {
+                    None => format!("result unknown: {bullet}"),
+                    Some(text) if text == crate::agent::INTERRUPTED_RESULT => format!("result unknown: {bullet}"),
+                    Some(text) if failed(text) && call.function.name == "shell" => format!("failed: {bullet}"),
+                    Some(text) if failed(text) => format!("not changed: {bullet}"),
+                    Some(_) => bullet,
+                });
             }
         }
         if m.role != "tool" {
@@ -311,7 +378,7 @@ pub fn five_slot_summary(previous: Option<&str>, messages: &[Message], session_t
     sources.sort();
     sources.dedup();
     let slots = [
-        merge_goals(&carried_bullets(previous, SLOT_HEADERS[0]), &goals, MAX_BULLETS),
+        merge_goals(&carried, &goals, MAX_BULLETS),
         merge_newest(&carried_bullets(previous, SLOT_HEADERS[1]), &facts, MAX_BULLETS),
         merge_newest(&carried_bullets(previous, SLOT_HEADERS[2]), &files, MAX_BULLETS),
         merge_newest(&carried_bullets(previous, SLOT_HEADERS[3]), &open, MAX_BULLETS),
@@ -370,12 +437,14 @@ fn carried_bullets(previous: Option<&str>, header: &str) -> Vec<String> {
 }
 
 fn merge_goals(carried: &[String], fresh: &[String], max: usize) -> Vec<String> {
-    let mut out = Vec::new();
+    let mut out: Vec<String> = Vec::new();
     if let Some(goal) = carried.iter().find(|b| b.starts_with("goal:")).or_else(|| carried.first()) {
         out.push(goal.clone());
     }
-    for b in fresh {
-        if !out.contains(b) {
+    // What was asked for before stays, so a second summary does not drop it. The same words count once.
+    let words = |b: &str| b.split_once(": ").map_or(b, |(_, said)| said).to_string();
+    for b in carried.iter().chain(fresh) {
+        if !out.iter().any(|kept| words(kept) == words(b)) {
             out.push(b.clone());
         }
     }
@@ -523,6 +592,8 @@ fn preview_info(text: &str) -> Option<PreviewInfo<'_>> {
             if lines.is_empty() {
                 lines = bounded_count(rest)?;
             }
+        } else if line == OUTLINE_HEADER {
+            break; // preview lines start with their number, so a result cannot write this line
         } else if line == "preview:" {
             in_preview = true;
         } else if in_preview {
@@ -566,8 +637,7 @@ fn one_line(text: &str, max: usize) -> String {
     }
 }
 
-fn format_preview(handle: &str, tool: &str, tainted: bool, body: &str, head_lines: usize) -> String {
-    let lines = split_lines(body);
+fn format_preview(handle: &str, tool: &str, tainted: bool, body: &str, lines: &[&str], head_lines: usize, outlined: bool) -> String {
     let head_n = head_lines.max(1);
     let tail_n = (head_n / 2).max(1);
     let word = if tainted { "yes" } else { "no" };
@@ -589,6 +659,16 @@ fn format_preview(handle: &str, tool: &str, tainted: bool, body: &str, head_line
         out.push_str(&format!("[... {omitted} lines omitted; call read_tool_output handle=\"{handle}\" start_line={} end_line={} ...]\n", head_n + 1, tail_start));
         for (offset, line) in lines.iter().skip(tail_start).enumerate() {
             out.push_str(&format!("{:>5}|{}\n", tail_start + offset + 1, clip_chars(line, LINE_WIDTH)));
+        }
+    }
+    let outline = if outlined { crate::axiom::results::outline(body, lines, head_n, tail_n) } else { Vec::new() };
+    if !outline.is_empty() {
+        out.push_str(OUTLINE_HEADER);
+        out.push('\n');
+        for entry in outline {
+            out.push_str("- ");
+            out.push_str(entry.trim_start());
+            out.push('\n');
         }
     }
     out.push_str(&format!("Read a line range with read_tool_output handle=\"{handle}\" (start_line, end_line; 1-based, at most {MAX_REREAD_LINES} lines).\n"));
@@ -906,6 +986,62 @@ preview:
         assert!(taint_weakened(true, true, Some(&clean)));
         assert!(!taint_weakened(false, false, Some(&clean)));
         assert!(!taint_weakened(true, true, None));
+    }
+
+    #[test]
+    fn only_a_write_that_worked_is_a_changed_file() {
+        let ask = |id: &str, path: &str| {
+            let mut m = Message::assistant("");
+            m.tool_calls = vec![ToolCall { id: id.into(), ..call("write_file", &format!(r#"{{"path":"{path}"}}"#)) }];
+            m
+        };
+        let summary = five_slot_summary(None, &[
+            Message::user("Write three files"),
+            ask("w1", "good.md"), Message::tool("w1", "wrote good.md"),
+            ask("w2", "bad.md"), Message::tool("w2", "Permission denied: not here"),
+            ask("w3", "cut.md"),
+        ], false);
+        let files = slot_text(&summary, SLOT_HEADERS[2]);
+        assert!(files.contains("- write_file good.md"), "{files}");
+        assert!(files.contains("- not changed: write_file bad.md"), "{files}");
+        assert!(files.contains("- result unknown: write_file cut.md"), "{files}");
+    }
+
+    #[tokio::test]
+    async fn a_long_line_can_be_read_to_its_end() {
+        for (max, body) in [(30_000, format!("{}REF-4711", "é".repeat(45_000))), (900, format!("{}REF-4711", "x".repeat(2_000)))] {
+            let dir = home();
+            let mut ctx = crate::permissions::test_ctx(false);
+            let mut cfg = crate::config::Config { home: dir.path().to_path_buf(), ..Default::default() };
+            cfg.agent.max_tool_output_chars = max;
+            ctx.cfg = std::sync::Arc::new(cfg);
+            let stored = offload_tool_output(dir.path(), &ctx.session_id, "shell", &body, false, 4).unwrap();
+            let tool = crate::tools::ToolRegistry::builtin().get(READ_TOOL).unwrap();
+            let (mut from, mut read) = (1u64, String::new());
+            for _ in 0..10 {
+                let page = tool.call(&serde_json::json!({"handle": stored.handle, "start_line": 1, "end_line": 1, "start_char": from}), &ctx).await.unwrap();
+                assert!(page.chars().count() <= max, "the turn would cut a longer page in the middle: {}", page.chars().count());
+                let line = page.lines().nth(1).unwrap().split_once('|').unwrap().1;
+                read.push_str(line.split_once("… [").map_or(line, |(l, _)| l));
+                let Some(next) = page.split("start_char=").nth(1) else { break };
+                from = next.chars().take_while(char::is_ascii_digit).collect::<String>().parse().unwrap();
+            }
+            assert!(read == body, "{} of {} characters came back", read.chars().count(), body.chars().count());
+        }
+    }
+
+    #[test]
+    fn what_the_owner_asked_for_earlier_survives_the_next_summary() {
+        let first = five_slot_summary(None, &[Message::user("Compare supplier quotes"), Message::user("Express every price in euros")], false);
+        let second = five_slot_summary(Some(&first), &[Message::user("Include delivery")], false);
+        let third = five_slot_summary(Some(&second), &[Message::user("Express every price in euros")], false);
+        let goals = |s: &str| slot_text(s, SLOT_HEADERS[0]).lines().filter_map(|l| l.trim().strip_prefix("- ").map(str::to_string)).collect::<Vec<_>>();
+        let all = ["goal: Compare supplier quotes", "constraint: Express every price in euros", "constraint: Include delivery"];
+        assert_eq!(goals(&second), all);
+        assert_eq!(goals(&third).len(), 3, "said twice, kept once: {third}");
+        let many: Vec<Message> = (0..30).map(|n| Message::user(format!("wish {n}"))).collect();
+        let capped = goals(&five_slot_summary(Some(&third), &many, false));
+        assert!(capped.len() == MAX_BULLETS && capped[0] == all[0] && capped.last().unwrap().ends_with("wish 29"), "{capped:?}");
     }
 
     #[test]

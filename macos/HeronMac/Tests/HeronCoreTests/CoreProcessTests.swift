@@ -22,7 +22,8 @@ final class FakeCore {
     let script: URL
 
     /// `exitFirst(n)`: the first `n` runs exit at once, later ones wait for stdin.
-    enum Behaviour { case exitAtOnce, waitForStdin, exitFirst(Int)
+    /// `crashFirst(n)`: the same, but they end by a segmentation fault.
+    enum Behaviour { case exitAtOnce, waitForStdin, exitFirst(Int), crashFirst(Int)
         /// Never prints an endpoint line and never exits by itself.
         case hang
         /// Exits with status 3 without printing an endpoint line.
@@ -40,6 +41,7 @@ final class FakeCore {
         case .exitAtOnce: tail = "exit 0"
         case .waitForStdin: tail = "cat > /dev/null\necho closed > \"$dir/stdin-closed\""
         case .exitFirst(let n): tail = "[ $n -le \(n) ] && exit 0\ncat > /dev/null"
+        case .crashFirst(let n): tail = "[ $n -le \(n) ] && kill -SEGV $$\ncat > /dev/null"
         case .hang, .dieBeforeEndpoint: tail = ""
         }
         let beforeEndpoint: String
@@ -198,6 +200,18 @@ final class CoreProcessTests: XCTestCase {
         XCTAssertTrue(details.contains("No endpoint line within"), details)
         let count = try String(contentsOf: core.directory.appendingPathComponent("count"), encoding: .utf8).trimmingCharacters(in: .whitespacesAndNewlines)
         XCTAssertEqual(count, "2", "the hung core was terminated once and started once more")
+    }
+
+    /// Each hung start takes longer than the window, so the window alone would restart it for ever.
+    func testASecondHungStartStopsTheCoreHoweverFarApart() async throws {
+        let core = try FakeCore(.hang)
+        let process = CoreProcess(launch: .init(executable: core.script), restartWindow: 60, endpointTimeout: 0.2,
+                                  startCeiling: 0.5, now: StepClock(step: 600).now)
+        defer { process.stop(grace: 0.2) }
+        let stream = process.statuses()
+        process.start()
+        let seen = try await collect(stream, until: { isStopped($0.last) })
+        XCTAssertTrue(isStopped(seen.last), "\(seen)")
     }
 
     func testProgressLinesFromTheCoreExtendTheCeiling() async throws {
