@@ -1,5 +1,6 @@
 import Combine
 import Foundation
+import HeronUI
 import Sparkle
 import SwiftUI
 
@@ -8,11 +9,12 @@ import SwiftUI
 /// The feed, the public EdDSA key and the daily check come from Info.plist, which
 /// packaging/macos/build-app.sh writes. A build made without a public key (CI, a local build before the
 /// owner has run `generate_keys`, `swift run`) has neither `SUPublicEDKey` nor `SUFeedURL`, and then no
-/// updater is started and no menu item is shown: an ad-hoc signed app without a key could never accept an
+/// updater is started, no menu item is shown and Settings › General says updates aren't set up: an ad-hoc signed app without a key could never accept an
 /// update, so a "Check for Updates…" item would only ever show an error.
 @MainActor
-final class AppUpdates {
+final class AppUpdates: UpdateSystem {
     let controller: SPUStandardUpdaterController
+    private var watches: Set<AnyCancellable> = []
 
     private init(controller: SPUStandardUpdaterController) {
         self.controller = controller
@@ -24,6 +26,31 @@ final class AppUpdates {
         // Starting checks once a day in the background (SUEnableAutomaticChecks, SUScheduledCheckInterval).
         let controller = SPUStandardUpdaterController(startingUpdater: true, updaterDelegate: nil, userDriverDelegate: nil)
         return AppUpdates(controller: controller)
+    }
+
+    // MARK: Settings › General › Updates
+
+    private var updater: SPUUpdater { controller.updater }
+    var canCheck: Bool { updater.canCheckForUpdates }
+    var checksAutomatically: Bool {
+        get { updater.automaticallyChecksForUpdates }
+        set { updater.automaticallyChecksForUpdates = newValue }
+    }
+    var installsAutomatically: Bool { updater.automaticallyDownloadsUpdates }
+    var lastCheck: Date? { updater.lastUpdateCheckDate }
+    func check() { updater.checkForUpdates() }
+
+    /// The date of the last check sends no change of its own. A check that ends makes `canCheckForUpdates` true again,
+    /// and the date is read then.
+    func onChange(_ changed: @escaping @MainActor () -> Void) {
+        watches.removeAll()
+        let keys: [KeyPath<SPUUpdater, Bool>] = [\.canCheckForUpdates, \.automaticallyChecksForUpdates, \.automaticallyDownloadsUpdates]
+        for key in keys {
+            updater.publisher(for: key)
+                .receive(on: RunLoop.main)
+                .sink { _ in MainActor.assumeIsolated { changed() } }
+                .store(in: &watches)
+        }
     }
 
     /// True when Info.plist names a feed and carries a public key that is not the build placeholder.

@@ -8,6 +8,7 @@
 - Talk, calls and live practice on Mac understand you again. The echo canceller delivers the microphone's sound on several channels, and speech recognition heard only silence in it.
 - Hands-free listening on Mac knows the names of your agents, so it mishears them less. When you are alone in view of the camera, Heron also answers to what its name is often taken for, such as "Karen, what time is it?". See [Agent Link](docs/features/agent-link.md).
 - Enrolling your voice stops when the microphone picks up no sound. Before, silence could be saved as your voice.
+- On Mac, Settings › General shows your version, a **Check for Updates…** button, when Heron last looked, and a switch for the daily check.
 
 ## 0.4.2 — 2027-01-01
 
