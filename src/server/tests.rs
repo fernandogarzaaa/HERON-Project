@@ -1234,6 +1234,30 @@ use super::voice::MAX_SPEAK_CHARS;
         assert_eq!(h.send("GET", &format!("/teams/{chat}"), Value::Null).await.status, 404);
     }
 
+    /// A rule given while a team works is kept when the team then stops on an error.
+    #[tokio::test]
+    async fn what_was_allowed_for_good_is_saved_when_the_team_breaks() {
+        let h = harness(scripted(vec![]), true, |_| {}).await;
+        let gpt = Arc::new(ScriptedLlm::new(vec![ScriptedLlm::tool_call("shell", json!({"command": "touch a"})), Message::assistant("```team\n{\"done\": [1]}\n```")]));
+        let gemini = Arc::new(ScriptedLlm::new(vec![Message::assistant("```team\n{\"tasks\": [{\"title\": \"Make a\", \"owner\": \"ChatGPT\"}]}\n```")]));
+        let [a, b] = team_accounts(&h, gpt, gemini).await;
+        let mut bus = h.app.events.subscribe(None);
+        let made = h.json("POST", "/teams", json!({"goal": "Make a", "members": [{"account": a}, {"account": b}], "roles": {"lead": 1, "builder": 0, "reviewer": 1, "researcher": 1}})).await;
+        while let Some(crate::events::Item::Event(e)) = bus.next().await {
+            match e.kind() {
+                "approval" => {
+                    h.json("DELETE", &format!("/accounts/{b}"), Value::Null).await;
+                    h.json("POST", "/approve", json!({"id": e.json["id"], "decision": "always"})).await;
+                }
+                "run_end" => break,
+                _ => {}
+            }
+        }
+        assert_eq!(team_run(&h, made["session_id"].as_str().unwrap()).await["status"], "stopped");
+        assert!(h.app.workspace.join("a").exists());
+        assert!(h.app.store.kv_get("allow_rules").is_some_and(|rules| rules.contains("touch")));
+    }
+
     #[tokio::test]
     async fn a_team_is_listed_however_many_chats_are_newer() {
         use crate::team::{Member, Status, Team};

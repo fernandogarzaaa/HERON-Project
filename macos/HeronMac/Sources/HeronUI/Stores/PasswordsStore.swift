@@ -262,7 +262,7 @@ public final class PasswordsStore {
 
 /// The words of the Passwords page. Public so tests check them directly.
 public enum PasswordsCopy {
-    public static let intro = "Heron can sign in to websites with these. It asks you each time, and types a login only on the site it belongs to. The AI model never gets your passwords."
+    public static let intro = "Heron can sign in to websites with these. It asks you first, unless you chose “Always allow”, and types a login only on the site it belongs to. The AI model never gets your passwords."
     public static let kept = "They are encrypted on this Mac, and the key is only in its Keychain. A backup or another Mac can't open them without that key, so keep your password manager too."
     public static let plain = "An export holds all your passwords as plain text. Heron offers to delete it after the import."
     public static let copies = "Backups and synced folders, such as Time Machine or iCloud Drive, may still have a copy."

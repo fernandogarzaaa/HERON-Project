@@ -91,6 +91,7 @@ public final class PreviewCoreClient: CoreClientProtocol, @unchecked Sendable {
     private var beforeStateReturns: (@Sendable () async -> Void)?
     private var sendFailure: CoreError?
     private var writeFailure: CoreError?
+    private var notKept: String?
     private var callHook: (@Sendable (String) async throws -> Void)?
     private var starterResult: Result<[AgentStarter], CoreError> = .success([])
     private var createdStarter: String?
@@ -989,11 +990,19 @@ public final class PreviewCoreClient: CoreClientProtocol, @unchecked Sendable {
         lock.withLock { liveRequests.values.sorted { $0.id < $1.id } }
     }
 
-    public func answerParked(id: Int, card: String, action: ParkedAction) async throws {
+    /// What the next "Always allow" answers say when they aren't kept.
+    public var alwaysNotKept: String? {
+        get { lock.withLock { notKept } }
+        set { lock.withLock { notKept = newValue } }
+    }
+
+    @discardableResult
+    public func answerParked(id: Int, card: String, action: ParkedAction) async throws -> String? {
         try with { d in
             guard let i = d.parked.firstIndex(where: { $0.id == id }) else { throw CoreError.notFound }
             d.parked[i].status = action == .dismiss ? "dismissed" : "approved"
         }
+        return [.always, .alwaysSite].contains(action) ? alwaysNotKept : nil
     }
 
     // MARK: Mode, pause, today, inbox

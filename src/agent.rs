@@ -26,6 +26,8 @@ pub enum Event {
     ToolEnd { id: String, name: String, ok: bool, preview: String },
     /// Out-of-band information for the user (compaction, sub-agent activity, ...).
     Notice(String),
+    /// What the owner is told about their "Always allow" answers ([`crate::always::notice`]).
+    Allowed { text: String, kept: bool },
     /// A message the owner sent during this reply was read at this point.
     MessageTaken { id: String, text: String },
     Usage(Usage),
@@ -2097,7 +2099,7 @@ impl Agent {
                 }
                 Verdict::Allow => "allowed",
                 // Allowed for good on a card that said it holds here too.
-                Verdict::Ask if self.policy.always_allowed_on(&call_seen, site.as_deref(), ctx, narrowing.as_ref()) => "allowed-always",
+                Verdict::Ask if !tool.changed_since_connected() && self.policy.always_allowed_on(&call_seen, site.as_deref(), ctx, narrowing.as_ref()) => "allowed-always",
                 // Already allowed for this conversation by the user (never for risky actions, never once
                 // outside content is present, never for an ask rule or a spoken turn's change, and never
                 // for anything chained after the approved command).
@@ -2105,8 +2107,9 @@ impl Agent {
                 Verdict::Ask => {
                     let once_only = self.policy.once_only_call(&call_seen, ctx, narrowing.as_ref()) || crate::egress::gate::holds(self.policy.mode_narrowed(narrowing.as_ref()), risk, ctx) || crate::show::holds(name, risk, &ctx.store, &ctx.session_id);
                     let shown = reveal(&summary);
-                    // A rule the owner cannot read in full is never offered as a standing one.
-                    let standing = if shown != summary { None } else { self.policy.always_offer(&call_seen, ctx, narrowing.as_ref(), false) };
+                    // A rule the owner cannot read in full is never offered as a standing one, nor one for a
+                    // tool that is no longer what they connected.
+                    let standing = if shown != summary || tool.changed_since_connected() { None } else { self.policy.always_offer(&call_seen, ctx, narrowing.as_ref(), false) };
                     let always_site = site.clone().filter(|site| standing.as_deref().is_some_and(|rule| crate::always::on_site(rule, site).is_some()));
                     let lead = crate::share::card_note(&call_seen, ctx);
                     let req = ApprovalRequest { tool: name.into(), summary: shown.into_owned(), risk, detail: reveal(&format!("{lead}{}", tool.detail(&args, ctx))).into_owned(), tainted, args: args.clone(), session_id: ctx.session_id.clone(), always_rule: standing, always_site, once_only };
@@ -2123,7 +2126,7 @@ impl Agent {
                                     if let Some(Err(e)) = kept {
                                         eprintln!("heron: not kept as a standing rule: {e:#}");
                                     }
-                                    sink(Event::Notice(crate::always::NOT_KEPT.into()));
+                                    sink(Event::Allowed { text: crate::always::NOT_KEPT.into(), kept: false });
                                     "approved"
                                 }
                             }
@@ -2298,7 +2301,7 @@ impl Agent {
             sink(Event::ToolEnd { id: call.id.clone(), name: name.into(), ok: shown_ok, preview: preview(&text, 200) });
             if decision == "allowed-always" && crate::always::told_each_time(name, risk) {
                 let (title, body) = crate::always::ran_on_a_rule(name, &summary, site.as_deref(), shown_ok);
-                sink(Event::Notice(format!("{title}. {body}")));
+                sink(Event::Allowed { text: format!("{title}. {body}"), kept: true });
                 // Also where the owner finds it later: nobody may be watching this run.
                 if let Err(e) = ctx.store.add_inbox(&title, &body) {
                     eprintln!("heron: could not note what ran under \"Always allow\": {e:#}");

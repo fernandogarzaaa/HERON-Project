@@ -186,7 +186,8 @@ then says "Knows it's you", and your words count as if you had typed them on the
 
 - Heron talks with you as usual, and what you said is not marked as coming from outside.
 - It still asks before anything risky, on the screen and with Face ID each time.
-- What you chose **Always allow** for on the Mac goes ahead, but not paying: that asks each time. Adding a teammate, and
+- What you chose **Always allow** for on the Mac goes ahead, but not paying: that asks each time. When you
+  picked up a call from Heron, all of it asks, because what Heron read out can hold words from others. Adding a teammate, and
   orders and transfers through a connected financial tool, wait for a yes on the Mac.
 - Remembering or forgetting something asks first. Nothing new can be allowed for good on a call, and Heron learns no
   habits from it.

@@ -270,6 +270,8 @@ pub struct Policy {
     spoken: bool,
     /// A call that the owner is known to hold (see [`Policy::for_known_call`]).
     known_call: bool,
+    /// Work Heron began by itself (see [`Policy::for_own_work`]).
+    own_work: bool,
     /// A phone's turn (see [`Policy::for_phone`]): each question is answered for its one call.
     phone: bool,
     /// Unrestricted mode (see [`Policy::unbound`]). Only the app's live policy is ever given it. Every
@@ -402,7 +404,7 @@ impl Narrowing {
 impl Policy {
     pub fn new(mode: Mode, allow: &[String], deny: &[String]) -> Self {
         let (rejected, kept): (Vec<String>, Vec<String>) = allow.iter().cloned().partition(|r| unloadable(r).is_some());
-        Policy { mode: RwLock::new(mode), allow: RwLock::new(compile(&kept)), deny: RwLock::new(compile(deny)), ask: RwLock::new(vec![]), rejected: RwLock::new(rejected), standing: vec![], review: RwLock::new(false), spoken: false, known_call: false, phone: false, unrestricted: RwLock::new(false), unrestricted_until: RwLock::new(0) }
+        Policy { mode: RwLock::new(mode), allow: RwLock::new(compile(&kept)), deny: RwLock::new(compile(deny)), ask: RwLock::new(vec![]), rejected: RwLock::new(rejected), standing: vec![], review: RwLock::new(false), spoken: false, known_call: false, own_work: false, phone: false, unrestricted: RwLock::new(false), unrestricted_until: RwLock::new(0) }
     }
 
     /// The same policy, with ask rules loaded. An ask rule forces [`Verdict::Ask`] in every mode.
@@ -431,6 +433,17 @@ impl Policy {
 
     pub fn is_spoken(&self) -> bool {
         self.spoken
+    }
+
+    /// The same policy, for work nobody asked for. It has the grants it was made with and no others:
+    /// what the owner always allows is for what they ask for, and does not answer here.
+    pub fn for_own_work(mut self) -> Self {
+        self.own_work = true;
+        self
+    }
+
+    pub fn is_own_work(&self) -> bool {
+        self.own_work
     }
 
     /// The same policy, for a turn the owner asked for from a phone. What it allows is unchanged, but

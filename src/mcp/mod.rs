@@ -530,6 +530,9 @@ impl Tool for McpTool {
         // even on a server the user otherwise trusts.
         mcp_tool_effect(&self.meta, self.trust, self.changed)
     }
+    fn changed_since_connected(&self) -> bool {
+        self.changed
+    }
     fn untrusted_output(&self) -> bool {
         !self.owner_trusted
     }

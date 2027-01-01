@@ -358,6 +358,7 @@ pub fn event_json(e: Event) -> Value {
         Event::ToolEnd { id, name, ok, preview } => json!({"type": "tool_end", "id": id, "name": name, "ok": ok, "preview": preview}),
         Event::Card(card) => json!({"type": "call_card", "card": card}),
         Event::Notice(t) => json!({"type": "notice", "text": t}),
+        Event::Allowed { text, kept } => crate::always::notice(&text, kept),
         Event::MessageTaken { id, text } => json!({"type": "message_taken", "id": id, "text": text}),
         Event::Usage(u) => {
             let mut event = json!({"type": "usage", "prompt": u.prompt_tokens, "completion": u.completion_tokens});

@@ -843,15 +843,24 @@ async fn a_known_call_asks_before_anything_risky_unless_it_is_always_allowed() {
 
 #[tokio::test]
 async fn picking_up_and_showing_a_face_goes_on_from_what_heron_said_first() {
-    let mac = mac(vec![Message::assistant("Moved.")], |_| {}).await;
+    let mac = mac(vec![Message::assistant("Moved."), shell("echo hi > made.txt"), Message::assistant("It waits.")], |_| {}).await;
     let (phone, hand) = trusted(&mac).await;
-    let sid = mac.st.app.store.create_session("Your morning call", "talk").unwrap();
-    crate::agent::Session::mark_words_outside(&mac.st.app.store, &sid).unwrap();
+    let sid = crate::agent::Session::create_talk(&mac.st.app.store, "Your morning call").unwrap().id;
     picked_up(&mac.st, &phone.id, "heron", &sid);
     let pass = hand.begin_call(&phone).await;
     let heard = say(&phone, "move the first one", json!({"known_call": pass})).await;
     assert_eq!((heard["verdict"].as_str(), heard["session_id"].as_str()), (Some("owner"), Some(sid.as_str())));
     assert!(is_tainted(&mac, &sid), "what it read out came from outside");
+
+    // Other people's words may be in this conversation, so what is always allowed still asks in it.
+    mac.st.app.policy.add_allow("always=exec:shell:*").unwrap();
+    let ask = async {
+        wait_for("it asks", || !mac.st.approvals.lock().unwrap().is_empty()).await;
+        let id = mac.st.approvals.lock().unwrap().keys().next().unwrap().clone();
+        assert_eq!(phone.send("POST", "/approve", json!({"id": id, "decision": "deny"})).await.status(), 200);
+    };
+    tokio::join!(say(&phone, "make it", json!({"known_call": pass})), ask);
+    assert!(!mac.st.app.workspace.join("made.txt").exists());
 }
 
 #[tokio::test]

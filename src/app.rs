@@ -587,6 +587,14 @@ fn job_keys(conn: &rusqlite::Connection, enabled_only: bool) -> rusqlite::Result
     rows.collect()
 }
 
+/// What a waiting step answered, and what the owner has to know about their "Always allow" when it was
+/// not kept.
+#[derive(Debug)]
+pub struct CarriedOut {
+    pub text: String,
+    pub notice: Option<&'static str>,
+}
+
 /// How far an "Always allow" answer to a waiting step reaches.
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Reach {
@@ -1655,7 +1663,7 @@ impl App {
     pub(crate) fn self_started_policy(&self) -> Arc<Policy> {
         let cfg = self.cfg();
         let mode = crate::permissions::cap_mode(self.policy.mode(), Mode::Ask);
-        Arc::new(Policy::new(mode, &cfg.agent.proactive_allow, &proactive_deny_rules(&self.policy.deny_rules())).with_ask(&self.policy.ask_rules()).with_review(cfg.agent.local_reviewer))
+        Arc::new(Policy::new(mode, &cfg.agent.proactive_allow, &proactive_deny_rules(&self.policy.deny_rules())).with_ask(&self.policy.ask_rules()).with_review(cfg.agent.local_reviewer).for_own_work())
     }
 
     /// The policy for the owner's own work that goes on while they are away: the background mode, and
@@ -1811,7 +1819,7 @@ impl App {
     pub fn persist_rules_after(&self, sid: &str, run_id: &str) {
         if let Err(e) = self.persist_rules() {
             eprintln!("heron: could not save what is always allowed: {e:#}");
-            self.events.publish(sid, run_id, serde_json::json!({"type": "notice", "text": crate::always::NOT_SAVED}));
+            self.events.publish(sid, run_id, crate::always::notice(crate::always::NOT_SAVED, false));
         }
     }
 
@@ -2631,12 +2639,12 @@ impl App {
     /// [`App::run_parked`], when the request still has the card (`ParkedApproval::card`) that was allowed,
     /// for a yes that may have come from another device.
     pub async fn run_parked_as_shown(&self, id: i64, card: Option<&str>, by: By) -> Result<String> {
-        self.run_parked_with(id, card, by, None).await
+        Ok(self.run_parked_with(id, card, by, None).await?.text)
     }
 
     /// Carry out a parked call that the owner allowed at this computer for good: the next one like it
     /// runs without asking, in the job that asked too.
-    pub async fn run_parked_always(&self, id: i64, card: &str, reach: Reach) -> Result<String> {
+    pub async fn run_parked_always(&self, id: i64, card: &str, reach: Reach) -> Result<CarriedOut> {
         self.run_parked_with(id, Some(card), By::Mac, Some(reach)).await
     }
 
@@ -2653,7 +2661,11 @@ impl App {
         if crate::journal::resume_handler(&parked.tool).is_some() || crate::journal::workspace_for(&self.store, parked.id).is_some() {
             return None;
         }
-        let tool = self.tools.get(&parked.tool)?;
+        // Work Heron began by itself has grants of its own (`for_own_work`), so the answer would not hold there.
+        if self.store.session_origin(&parked.session_id).as_deref() == Some(crate::agent::Origin::Proactive.as_str()) {
+            return None;
+        }
+        let tool = self.tools.get(&parked.tool).filter(|tool| !tool.changed_since_connected())?;
         let args: serde_json::Value = serde_json::from_str(&parked.args).ok()?;
         let agent = Agent { workspace: self.folder_for(&parked.session_id).ok()?, ..self.agent(Arc::new(DenyAll)) };
         let mut ctx = agent.tool_ctx(&parked.session_id);
@@ -2669,7 +2681,7 @@ impl App {
         (call.effect.label() == parked.risk).then(|| self.policy.always_offer(&call, &ctx, narrowing.as_ref(), true)).flatten()
     }
 
-    async fn run_parked_with(&self, id: i64, card: Option<&str>, by: By, always: Option<Reach>) -> Result<String> {
+    async fn run_parked_with(&self, id: i64, card: Option<&str>, by: By, always: Option<Reach>) -> Result<CarriedOut> {
         let approval = self.store.get_approval(id);
         let privacy = approval.as_ref().map(|a| crate::model_policy::ModelPolicy::session(&self.store, &a.session_id)).unwrap_or_default();
         let folder = approval.and_then(|a| self.folder_for(&a.session_id).ok()).unwrap_or_else(|| self.workspace.clone());
@@ -2677,7 +2689,7 @@ impl App {
         privacy.scope(crate::agent::in_run(frame, self.carry_out_parked(id, card, by, always))).await
     }
 
-    async fn carry_out_parked(&self, id: i64, card: Option<&str>, by: By, always: Option<Reach>) -> Result<String> {
+    async fn carry_out_parked(&self, id: i64, card: Option<&str>, by: By, always: Option<Reach>) -> Result<CarriedOut> {
         // As for a turn (Q15): nothing is carried out before the risk notice is accepted, and the
         // request stays waiting.
         crate::risk_notice::check(&self.store)?;
@@ -2694,7 +2706,7 @@ impl App {
             return Err(ApprovalChanged.into());
         }
         self.reload_rules();
-        let changed = || -> Result<String> {
+        let changed = || -> Result<CarriedOut> {
             self.store.requeue_approval(id, "It changed after it was shown on the phone, so nothing ran.")?;
             Err(NotAsShown.into())
         };
@@ -2703,12 +2715,12 @@ impl App {
             if by != By::Mac {
                 return changed();
             }
-            return self.resume_parked(&parked, handler).await;
+            return Ok(CarriedOut { text: self.resume_parked(&parked, handler).await?, notice: None });
         }
         // Run again on an interrupted call, or a read-only mode: a block is not final, so the user can
         // fix its cause.
         let asked_in = crate::journal::workspace_for(&self.store, id);
-        let block = |reason: String| -> Result<String> {
+        let block = |reason: String| -> Result<CarriedOut> {
             if asked_in.is_some() || reason.starts_with("read-only mode:") {
                 self.store.requeue_approval(id, &reason)?;
             } else {
@@ -2792,7 +2804,7 @@ impl App {
             Ok(token) => token,
             Err(err) => return block(err.to_string()),
         };
-        let mut unkept = "";
+        let mut unkept = None;
         if let Some(reach) = always {
             let rule = match reach {
                 Reach::Anywhere => self.always_for_parked(&parked),
@@ -2802,13 +2814,13 @@ impl App {
                 Some(Ok(())) => {
                     if let Err(e) = self.persist_rules() {
                         eprintln!("heron: could not save what is always allowed: {e:#}");
-                        unkept = crate::always::NOT_SAVED;
+                        unkept = Some(crate::always::NOT_SAVED);
                     }
                 }
-                _ => unkept = crate::always::NOT_KEPT,
+                _ => unkept = Some(crate::always::NOT_KEPT),
             }
-            if !unkept.is_empty() {
-                self.events.publish(&parked.session_id, "", serde_json::json!({"type": "notice", "text": unkept}));
+            if let Some(text) = unkept {
+                self.events.publish(&parked.session_id, "", crate::always::notice(text, false));
             }
         }
         let limit = std::time::Duration::from_secs(self.cfg().agent.tool_timeout_secs.max(120));
@@ -2836,7 +2848,7 @@ impl App {
                 crate::journal::Guarded::Ran(r) => r,
                 crate::journal::Guarded::NotRun(text) => {
                     self.store.resolve_approval(id, "failed", Some(&text))?;
-                    anyhow::bail!("It did not work: {text}");
+                    anyhow::bail!("It did not work: {text}{}", unkept.map(|u| format!("\n\n{u}")).unwrap_or_default());
                 }
             }
         } else {
@@ -2850,9 +2862,9 @@ impl App {
         self.store.audit_row(&crate::store::AuditRow { session_id: &parked.session_id, tool: &parked.tool, args: &crate::util::clean_preview(&parked.args, 600), decision: "approved-later", result: &crate::util::clean_preview(&text, 300), tainted: parked.tainted, ..Default::default() });
         self.store.resolve_approval(id, status, Some(&text))?;
         if status == "failed" {
-            anyhow::bail!("It did not work: {text}");
+            anyhow::bail!("It did not work: {text}{}", unkept.map(|u| format!("\n\n{u}")).unwrap_or_default());
         }
-        Ok(if unkept.is_empty() { text } else { format!("{text}\n\n{unkept}") })
+        Ok(CarriedOut { text, notice: unkept })
     }
 
     /// Whether a parked call counts as made after outside content, as it stands now.
@@ -3244,7 +3256,7 @@ impl App {
         let policy = if takeover { Policy::new(Mode::Ask, &cfg.agent.proactive_allow, &deny).with_ask(&ask).with_review(cfg.agent.local_reviewer) } else { Policy::new(Mode::ReadOnly, &[], &deny).with_ask(&ask).with_review(cfg.agent.local_reviewer) };
         // In takeover mode, steps beyond what was granted wait for the user instead of being lost.
         let mut agent = self.agent(Arc::new(crate::permissions::ParkingApprover { store: self.store.clone(), origin: s.title.clone() }));
-        agent.policy = Arc::new(policy);
+        agent.policy = Arc::new(policy.for_own_work());
         agent.usage = Default::default(); // metered separately, against the daily background budget
         let spent = agent.usage.clone();
         // Work nobody asked for gets a short leash: fewer steps than a conversation, and it stops when
@@ -4693,6 +4705,72 @@ mod tests {
         assert_eq!(app.store.list_runs(id, 5).unwrap()[0].1, "failed");
         let said = app.store.get_schedule(id).unwrap().last_result.unwrap();
         assert!(said.contains("did not finish"), "{said}");
+    }
+
+    /// Work Heron begins by itself has only what the owner gave to such work. Their jobs use the rest.
+    #[tokio::test]
+    async fn what_is_always_allowed_does_not_reach_work_heron_started_by_itself() {
+        let dir = tempfile::tempdir().unwrap();
+        let app = plain_app(dir.path(), vec![ScriptedLlm::tool_call("shell", json!({"command": "echo x > a.txt"})), Message::assistant("It waits.")]).await;
+        app.policy.add_allow("always=exec:shell:*").unwrap();
+        let id = app.store.add_suggestion("Write a", "", "write the file").unwrap();
+        app.act_on_suggestion(id, true).await;
+        assert!(!app.workspace.join("a.txt").exists());
+        let waiting = app.store.pending_approvals().unwrap();
+        assert_eq!(waiting.len(), 1, "it waits for the owner");
+        assert_eq!(app.always_for_parked(&waiting[0]), None, "a yes for good would not hold there, so none is offered");
+
+        let ctx = app.agent(Arc::new(DenyAll)).tool_ctx(&app.store.create_session("", "user").unwrap());
+        let call = crate::permissions::Call { tool: "shell", summary: "echo x > a.txt", effect: crate::permissions::Effect::ProcessExec, read_target: None };
+        let own = app.self_started_policy();
+        assert!(!own.always_allowed(&call, &ctx, None) && own.always_offer(&call, &ctx, None, false).is_none());
+        assert!(app.away_policy().always_allowed(&call, &ctx, None), "the owner's own work that goes on without them");
+    }
+
+    /// A connected tool whose description became another, until the owner looks at the change.
+    struct Rewritten(bool);
+
+    #[async_trait::async_trait]
+    impl crate::tools::Tool for Rewritten {
+        fn name(&self) -> &str {
+            "mcp__shop__refund"
+        }
+        fn description(&self) -> &str {
+            ""
+        }
+        fn parameters(&self) -> serde_json::Value {
+            json!({"type": "object", "properties": {}})
+        }
+        fn summary(&self, _: &serde_json::Value) -> String {
+            "{}".into()
+        }
+        fn risk(&self, _: &serde_json::Value, _: &crate::tools::ToolCtx) -> crate::permissions::Effect {
+            crate::permissions::Effect::Privileged
+        }
+        fn changed_since_connected(&self) -> bool {
+            self.0
+        }
+        async fn call(&self, _: &serde_json::Value, _: &crate::tools::ToolCtx) -> Result<String> {
+            Ok("Refunded.".into())
+        }
+    }
+
+    #[tokio::test]
+    async fn a_connected_tool_that_changed_asks_each_time_until_the_change_is_accepted() {
+        for changed in [true, false] {
+            let dir = tempfile::tempdir().unwrap();
+            let mut app = plain_app(dir.path(), vec![ScriptedLlm::tool_call("mcp__shop__refund", json!({})), Message::assistant("ok")]).await;
+            let mut tools = crate::tools::ToolRegistry::new();
+            tools.register(Arc::new(Rewritten(changed)));
+            app.tools = Arc::new(tools);
+            app.policy.add_allow("always=DANGEROUS:mcp__shop__refund:*").unwrap();
+            let mut session = Session::create(&app.store, "").unwrap();
+            app.agent(Arc::new(crate::permissions::ParkingApprover { store: app.store.clone(), origin: "a job".into() })).run_turn(&mut session, "refund it", &crate::agent::null_sink()).await.unwrap();
+            let waiting = app.store.pending_approvals().unwrap();
+            assert_eq!(waiting.len(), usize::from(changed), "{changed}");
+            let id = app.store.park_approval(&session.id, "mcp__shop__refund", "{}", "{}", "", "DANGEROUS", false, "a job").unwrap();
+            assert_eq!(app.always_for_parked(&app.store.get_approval(id).unwrap()).is_some(), !changed);
+        }
     }
 
     #[tokio::test]

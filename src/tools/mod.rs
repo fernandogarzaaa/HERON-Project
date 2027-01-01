@@ -146,6 +146,11 @@ pub trait Tool: Send + Sync {
     fn outside_description(&self) -> bool {
         false
     }
+    /// Whether what this tool says it does has changed since the owner connected it, and they have not
+    /// looked at the change yet. Every use asks until then.
+    fn changed_since_connected(&self) -> bool {
+        false
+    }
     /// The canonical path a file-reading call reads, for read tiers and folder grants. `None` for
     /// every tool that does not read files.
     fn read_target(&self, _args: &Value, _ctx: &ToolCtx) -> Option<PathBuf> {

@@ -310,9 +310,8 @@ async fn run(st: Arc<super::ServerState>, chat: String, run_id: String, away: Op
         }
         set_status(&st, &chat, Status::Stopped);
     }
-    if outcome.is_ok() {
-        st.app.persist_rules_after(&chat, &run_id);
-    }
+    // Also after a team that broke: an answer given for good is kept.
+    st.app.persist_rules_after(&chat, &run_id);
     st.app.publish_outcome(&chat, &run_id, outcome.as_ref().map(String::as_str));
     st.app.publish_run_end(&chat, &run_id);
 }
@@ -519,7 +518,7 @@ async fn take_turn(
         };
         st.app.events.publish(&chat, run_id, json!({"type": "team_turn", "bot": me.name, "roles": me.roles, "model": model, "account": me.current_account(), "task": task, "reviewing": matches!(step, Step::Review(_))}));
         let account = me.current_account();
-        if account != crate::accounts::SETTINGS && crate::accounts::get(store, account).is_err() {
+        if account != crate::accounts::SETTINGS && !crate::accounts::list(store)?.iter().any(|a| a.id == account) {
             anyhow::bail!("{}'s model account was removed, so it cannot go on. Start a new team with another account.", me.name);
         }
         let mut agent = st.app.agent(Arc::new(super::chat::WebApprover { state: st.clone(), session_id: chat.clone(), run_id: run_id.to_string(), bot: Some(me.name.clone()), allowed_at: Default::default() }));

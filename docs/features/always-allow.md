@@ -50,6 +50,9 @@ An answer given without that sentence does not count there.
 - What you ask by voice, from your phone, or from a chat app such as Telegram. Your iPhone says
   yes once, with Face ID for risky actions. One exception: a call on your iPhone that
   [began with Face ID](phone.md#so-heron-knows-its-you) goes by what you allowed here.
+- A call that Heron made to you, also after Face ID: what it read out to you can hold words from others.
+- Work Heron begins by itself. It has permissions of its own, which you set.
+- A connected service whose tools changed, until you accept the change in Settings.
 - Jobs and bots that someone else wrote.
 - Read-only mode changes nothing, whatever you allowed.
 

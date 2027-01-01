@@ -1171,8 +1171,8 @@ fn start_reply(app: &Arc<App>, bot: &Bot, shared: &Arc<Shared>, chat: i64, mut s
         }
         let _next = NextHeld(shared.clone());
         app.publish_outcome(&sid, &run_id, outcome.as_deref());
+        app.persist_rules_after(&sid, &run_id);
         if let Ok(text_out) = &outcome {
-            app.persist_rules_after(&sid, &run_id);
             let learned = agent.learn(&session, &input, text_out).await;
             if !learned.is_empty() {
                 app.events.publish(&sid, &run_id, json!({"type": "learned", "items": learned}));

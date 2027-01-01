@@ -83,7 +83,7 @@ public enum ApprovalCopy {
         }
         if let asked = PasswordsCopy.signIn(r) {
             return [Impact(symbol: "key", text: "Types your saved login on \(asked.site) and signs in. The AI model doesn't see the password."),
-                    Impact(symbol: "1.circle", text: "Covers this sign-in only. Heron asks again next time.")]
+                    Impact(symbol: "1.circle", text: r.canAlways ? "Covers this sign-in only, unless you choose “Always allow”." : "Covers this sign-in only. Heron asks again next time.")]
         }
         if r.tool == "create_artifact" || r.tool == "update_artifact" {
             return [Impact(symbol: "square.on.square", text: "Heron keeps it under Artifacts. No file is changed."),
@@ -166,7 +166,7 @@ public enum ApprovalCopy {
     /// A serious permission, or a choice of where it holds, is given on a second question.
     public static func asksAgain(_ r: ApprovalRequest) -> Bool { r.alwaysSerious || r.siteChoice != nil }
 
-    public static let untaintedNoScope = "Because this conversation has read outside content, Heron asks every time. This permission can't be saved."
+    public static let untaintedNoScope = "Heron asks about this every time. This permission can't be saved."
 }
 
 /// The window-modal sheet for a live approval: what will happen, what it changes, whether outside content

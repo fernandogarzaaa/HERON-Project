@@ -506,7 +506,7 @@ fn standing_rules() -> Vec<String> {
 }
 
 /// INV-92: a yes for good is neither given nor used outside a turn at this computer: not by a phone,
-/// a spoken turn, a chat channel, or a conversation or job in someone else's words. With every rule in
+/// a spoken turn, a chat channel, work Heron began by itself, or a conversation or job in someone else's words. With every rule in
 /// place, 4 modes x 10 origins x taint x secret mark x 7 calls.
 #[test]
 fn inv92_a_yes_for_good_belongs_to_the_owner_at_this_computer() {
@@ -525,6 +525,10 @@ fn inv92_a_yes_for_good_belongs_to_the_owner_at_this_computer() {
                 silent(&plain().for_phone(), &c.ctx, "a phone's policy");
                 silent(&plain(), &phone, "a phone's turn");
                 silent(&plain().spoken(), &c.ctx, "a spoken turn");
+                silent(&plain().for_own_work(), &c.ctx, "work Heron began by itself");
+                if c.origin != Some(Origin::Phone) {
+                    silent(&plain().for_known_call(), &c.ctx, "a known call taken into another conversation");
+                }
                 if outside {
                     silent(&plain(), &c.ctx, "a chat channel");
                 }
@@ -599,7 +603,8 @@ fn inv94_a_yes_for_good_never_reaches_another_kind_of_action_or_another_site() {
                         let fetch = given == Effect::NetworkEgress.label() && effect == Effect::NetworkRead;
                         assert!(given == effect.label() || fetch, "INV-94 {rule} answered {tool} {effect:?}");
                         assert!(rule.ends_with(&format!(":{tool}:*")) || (rule.ends_with(&format!(":{tool}@shop.example")) && site == Some("shop.example")), "INV-94 {rule} answered {tool} on {site:?}");
-                        assert!(with_secret || !secret || !gate::carries_out(effect), "INV-94 {rule} answered {tool} {effect:?} with a secret");
+                        let sends = gate::carries_out(effect) || (effect.high() && (tool == "shell" || tool.starts_with("mcp__")));
+                        assert!(with_secret || !secret || !sends, "INV-94 {rule} answered {tool} {effect:?} with a secret");
                     }
                 }
             }

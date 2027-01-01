@@ -76,6 +76,16 @@ final class ApprovalSafetyTests: XCTestCase {
         XCTAssertEqual(answers, [.deny], "back at the first question, Escape is Don't allow")
     }
 
+    func testASignInPromisesToAskAgainOnlyWhereNothingCanBeSaved() {
+        var r = request("browser_sign_in", "sensitive-write", summary: "sign in to a.example with saved login mine")
+        guard PasswordsCopy.signIn(r) != nil else { return XCTFail("not read as a sign-in") }
+        let promises = { (r: ApprovalRequest) in ApprovalCopy.impact(r).contains { $0.text.contains("asks again next time") } }
+        XCTAssertTrue(promises(r))
+        r.canAlways = true
+        XCTAssertFalse(promises(r))
+        XCTAssertFalse(ApprovalCopy.untaintedNoScope.contains("outside content"), "a rule of the owner's can be the reason as well")
+    }
+
     func testOneSiteIsOfferedOnlyWhenTheCoreSentAllOfIt() {
         var r = request("browser_click", "sensitive-write")
         r.canAlways = true

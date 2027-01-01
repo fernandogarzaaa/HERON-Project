@@ -153,6 +153,9 @@ struct RecapView: View {
             } else {
                 Text("That's everything. Nothing is waiting for you.").foregroundStyle(theme.ink2)
             }
+            if let notice = model.approvals.notice {
+                Text(verbatim: notice).font(HeronFont.callout).foregroundStyle(theme.danger).fixedSize(horizontal: false, vertical: true)
+            }
             if let error = model.approvals.error, store.answering == .reading {
                 Text(verbatim: error).font(HeronFont.callout).foregroundStyle(theme.danger).fixedSize(horizontal: false, vertical: true)
             }

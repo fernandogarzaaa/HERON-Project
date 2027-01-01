@@ -1958,6 +1958,9 @@ impl Tool for HttpTool {
         }
         super::mcp_tool_effect(&self.meta, self.trust, self.changed)
     }
+    fn changed_since_connected(&self) -> bool {
+        self.changed || self.app.as_ref().is_some_and(|app| app.changed.load(Ordering::SeqCst))
+    }
     fn untrusted_output(&self) -> bool {
         true
     }

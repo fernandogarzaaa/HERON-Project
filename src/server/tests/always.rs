@@ -174,3 +174,22 @@ async fn an_answer_that_cannot_be_saved_says_so() {
     assert!(events.iter().all(|e| e["type"] != "approval" && e["type"] != "notice"), "{events:?}");
     assert!(h.app.store.kv_get("allow_rules").unwrap().contains("touch"));
 }
+
+#[tokio::test]
+async fn a_waiting_step_whose_answer_cannot_be_saved_says_so_beside_its_result() {
+    let steps = [vec![call("touch a")], vec![Message::assistant("Skipped.")], vec![sign_in("https://a.example")], vec![Message::assistant("Skipped.")]].concat();
+    let h = harness(scripted(steps), true, |_| {}).await;
+    job(&h, "First").await;
+    job(&h, "Second").await;
+    h.app.store.with_conn(|c| Ok(c.execute_batch("CREATE TRIGGER full BEFORE INSERT ON kv WHEN NEW.k = 'allow_rules' BEGIN SELECT RAISE(ABORT, 'the disk is full'); END;")?)).unwrap();
+    let waiting = h.json("GET", "/approvals", Value::Null).await;
+    let of = |tool: &str| waiting.as_array().unwrap().iter().find(|w| w["tool"] == tool).unwrap().clone();
+    let (touch, login) = (of("shell"), of("browser_sign_in"));
+    let done = h.json("POST", &format!("/approvals/{}", touch["id"]), json!({"action": "always", "card": touch["card"]})).await;
+    assert_eq!(done["notice"], crate::always::NOT_SAVED, "{done}");
+    assert!(!done["result"].as_str().unwrap().contains(crate::always::NOT_SAVED) && h.app.workspace.join("a").exists(), "{done}");
+    // The step fails as well (there is no such login), and both are said.
+    let failed = h.send("POST", &format!("/approvals/{}", login["id"]), json!({"action": "always", "card": login["card"]})).await;
+    let said = failed.text().await;
+    assert!(said.contains("It did not work") && said.contains(crate::always::NOT_SAVED), "{said}");
+}

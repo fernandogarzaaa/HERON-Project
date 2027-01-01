@@ -131,6 +131,8 @@ public struct ChatMessage: Identifiable, Equatable, Sendable {
     public var error: ChatErrorCard?
     /// The passages from the owner's files that the text cites as `[1]`, `[2]`.
     public var sources: [FileSource] = []
+    /// What Heron did on an "Always allow" answer, or that one wasn't kept. Shown under the reply while the conversation is open.
+    public var notes: [String] = []
     /// How much of `text` came before the last step. What follows is the part that `done` gives again, with its sources.
     var settledCharacters = 0
     /// The stream joins a team member's post and the following system notice in one message.
@@ -1426,6 +1428,8 @@ public final class ChatStore {
             // The core posts tasks after the member's turn and before any separate notice.
             if hasTeamTranscript { mutateAssistant { $0.teamPostLength = $0.text.count } }
             refreshTeam()
+        case .allowed(let text, _):
+            mutateAssistant { if !$0.notes.contains(text) { $0.notes.append(text) } }
         case .usage, .model, .notice, .notification, .presence, .speak, .ringAsk, .ring, .ringEnd, .lookRequest, .agentVoice, .teamSaid, .learned, .verdict, .resync, .feedbackTick, .contextPressure, .sessionHandoff, .artifactChanged, .officeChanged, .memoryChanged, .visitChanged, .unrestrictedChanged, .browserWaiting:
             break
         }
@@ -1457,6 +1461,8 @@ public final class ApprovalsStore {
     public private(set) var loadState: LoadState = .idle
     /// Why the last answer did not go through, shown at the top of the Inbox until the next one.
     public private(set) var error: String?
+    /// The last "Always allow" answer went through, and wasn't kept. Shown until the next one.
+    public private(set) var notice: String?
 
     public init(client: any CoreClientProtocol) { self.client = client }
 
@@ -1481,14 +1487,15 @@ public final class ApprovalsStore {
         case .approvalParked(let id, _):
             live.removeAll { $0.id == id }
             Task { await load() }
+        case .allowed(let text, kept: false): notice = text
         default: break
         }
     }
 
-    public func clearError() { error = nil }
+    public func clearError() { (error, notice) = (nil, nil) }
 
     public func answer(_ request: ApprovalRequest, _ decision: ApprovalDecision) async {
-        error = nil
+        clearError()
         do {
             try await client.approve(id: request.id, decision: decision)
             live.removeAll { $0.id == request.id }
@@ -1500,8 +1507,11 @@ public final class ApprovalsStore {
 
     /// Approving a parked item runs this one step now; dismissing drops it.
     public func answerParked(_ item: ParkedApproval, _ action: ParkedAction) async {
-        error = nil
-        do { try await client.answerParked(id: item.id, card: item.card, action: action); parked.removeAll { $0.id == item.id } } catch {
+        clearError()
+        do {
+            notice = try await client.answerParked(id: item.id, card: item.card, action: action)
+            parked.removeAll { $0.id == item.id }
+        } catch {
             self.error = describe(error)
             // It may wait again with a new card.
             if let now = try? await client.approvals() { parked = now }

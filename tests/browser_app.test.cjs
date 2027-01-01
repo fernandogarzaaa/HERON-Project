@@ -3845,6 +3845,18 @@ test('a waiting step can be allowed on one website, and sends the card that was 
   }
 });
 
+test('a waiting step allowed for good says so when the answer was not kept', async t => {
+  let now = 1e12; t.mock.method(Date, 'now', () => now);
+  const waiting = { id: 7, tool: 'shell', detail: 'make', origin: 'job', ts: 1, card: 'c7', always_text: 'Commands that start with make.' };
+  const { get } = await openApp({ 'GET /approvals': [waiting], 'POST /approvals/7': { result: 'Done.', notice: 'Heron couldn’t save it.' } });
+  const thread = get('thread');
+  thread.querySelector('.wait').button('Always allow…').onclick();
+  now += 1500;
+  thread.querySelector('.wait').button('Yes, always allow').onclick();
+  await settle();
+  assert.match(thread.textContent, /Heron couldn’t save it\./);
+});
+
 test('what is always allowed is listed in Settings and can be taken back', async () => {
   let grants = [{ kind: 'tool', rule: 'shell:git *', text: 'Commands that start with git.', last_used: null }];
   const { get, show, sent } = await openApp({ 'GET /settings': { mcp: [], daemon_mode: 'ask' }, 'GET /grants': () => grants, 'DELETE /grants': () => { grants = []; return {}; } });

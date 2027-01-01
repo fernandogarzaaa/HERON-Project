@@ -26,6 +26,9 @@ public struct CoreEvent: Sendable, Equatable {
         case usage(prompt: Int, completion: Int)
         case model(name: String, why: String)
         case notice(String)
+        /// About the owner's "Always allow" answers: what Heron did on one without asking, or, when not `kept`,
+        /// that an answer wasn't kept.
+        case allowed(text: String, kept: Bool)
         /// Something the owner should see outside the app: a scheduled job's result, an automation's notice.
         /// Not part of any conversation, so `sessionID` and `runID` are empty.
         /// `suggestion` is the id of the one offer it is about, which can be answered from the notification.

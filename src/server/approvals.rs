@@ -287,14 +287,15 @@ pub(super) async fn answer(st: &Arc<super::ServerState>, from: From, id: i64, b:
                 if let Some(reach) = always {
                     app.run_parked_always(id, &card, reach).await
                 } else {
-                    app.run_parked_as_shown(id, Some(&card), by).await
+                    app.run_parked_as_shown(id, Some(&card), by).await.map(|text| crate::app::CarriedOut { text, notice: None })
                 }
             }
         })
         .await
         .unwrap_or_else(|e| Err(anyhow::anyhow!("the approved action stopped unexpectedly: {e}")))
         {
-            Ok(result) => Ok(Json(json!({"result": result}))),
+            Ok(crate::app::CarriedOut { text, notice: None }) => Ok(Json(json!({"result": text}))),
+            Ok(crate::app::CarriedOut { text, notice }) => Ok(Json(json!({"result": text, "notice": notice}))),
             // It waits again, with a card that says what it would do now.
             Err(e) if e.downcast_ref::<crate::app::ApprovalChanged>().is_some() => Err(super::ApiError(StatusCode::CONFLICT, e.to_string())),
             // As for `/api/chat` (Q15): the request stays waiting until the notice is accepted.

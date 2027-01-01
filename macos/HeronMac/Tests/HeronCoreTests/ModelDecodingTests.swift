@@ -683,6 +683,8 @@ final class ModelDecodingTests: XCTestCase {
         XCTAssertEqual(try kind(#"{"seq":2,"type":"learned","items":["x","y"]}"#), .learned(["x", "y"]))
         XCTAssertEqual(try kind(#"{"seq":3,"type":"model","name":"fast","why":"short"}"#), .model(name: "fast", why: "short"))
         XCTAssertEqual(try kind(#"{"seq":4,"type":"notice","text":"careful"}"#), .notice("careful"))
+        XCTAssertEqual(try kind(#"{"seq":4,"type":"notice","text":"Heron paid","about":"allowed"}"#), .allowed(text: "Heron paid", kept: true))
+        XCTAssertEqual(try kind(#"{"seq":4,"type":"notice","text":"not saved","about":"not_kept"}"#), .allowed(text: "not saved", kept: false))
         XCTAssertEqual(try kind(#"{"seq":5,"type":"cancelled"}"#), .cancelled)
     }
 

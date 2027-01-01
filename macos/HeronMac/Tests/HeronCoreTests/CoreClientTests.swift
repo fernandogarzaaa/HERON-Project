@@ -627,6 +627,15 @@ final class CoreClientTests: XCTestCase {
         XCTAssertEqual(older.map(\.archived), [false])
     }
 
+    func testAnAlwaysAnswerThatWasNotKeptSaysSo() async throws {
+        let client = makeClient { _ in .init(200, json: #"{"result":"Done.","notice":"Heron couldn't save it."}"#) }
+        let notice = try await client.answerParked(id: 2, card: "c1", action: .always)
+        XCTAssertEqual(notice, "Heron couldn't save it.")
+        let kept = makeClient { _ in .init(200, json: #"{"result":"Done."}"#) }
+        let nothing = try await kept.answerParked(id: 2, card: "c1", action: .always)
+        XCTAssertNil(nothing)
+    }
+
     func testQueriesAndPaths() async throws {
         let client = makeClient { _ in .init(200, json: "[]") }
         _ = try await client.memories(query: "tea & milk")

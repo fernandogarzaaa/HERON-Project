@@ -51,15 +51,18 @@ pub(crate) fn is_literal(rule: &str) -> bool {
     is_strong(rule) || exact_tool(rule).is_some()
 }
 
-/// Whether a password or key is in the conversation and this call could carry it out.
+/// Whether a password or key is in the conversation and this call could carry it out. A risky command
+/// can send as well (`scp`, `rsync`), and a connected tool always does.
 fn could_leak(call: &Call, ctx: &ToolCtx) -> bool {
-    crate::egress::gate::carries_out(call.effect) && crate::egress::gate::holds_secret(ctx)
+    let sends = crate::egress::gate::carries_out(call.effect) || (call.effect.high() && (runs_commands(call.tool) || call.tool.starts_with("mcp__")));
+    sends && crate::egress::gate::holds_secret(ctx)
 }
 
 impl Policy {
     /// Whether this is a turn at this computer, in a conversation that did not come in from outside.
+    /// Not work Heron began by itself either, which has grants of its own.
     fn at_the_computer(&self, ctx: &ToolCtx) -> bool {
-        !self.is_for_phone() && !ctx.from_phone && !self.is_spoken() && !crate::egress::gate::from_outside_channel(ctx)
+        !self.is_own_work() && !self.is_for_phone() && !ctx.from_phone && !self.is_spoken() && !crate::egress::gate::from_outside_channel(ctx)
     }
 
     /// Whether a yes for good may answer for this call, wherever the turn came from.
@@ -90,7 +93,9 @@ impl Policy {
             .collect();
         // On a call the owner is known to hold, others may speak near the phone: what orders, pays or adds a teammate asks each time.
         let asks_each_time = crate::capability_gate::requires_mac_desktop_approval(call.tool) || pays(call.tool, call.effect.label());
-        let here = self.at_the_computer(ctx) || (self.is_known_call() && !self.is_spoken() && !asks_each_time);
+        // A call can go on in what Heron said when it rang, which may quote others: there it asks.
+        let on_its_own_call = || ctx.store.session_origin(&ctx.session_id).as_deref() == Some(crate::agent::Origin::Phone.as_str());
+        let here = self.at_the_computer(ctx) || (self.is_known_call() && !self.is_spoken() && !asks_each_time && on_its_own_call());
         here && !kinds.is_empty() && kinds_cover(&kinds, call, site) && self.always_holds(call, ctx, narrowing)
     }
 
@@ -352,6 +357,12 @@ pub const NOT_KEPT: &str = "Heron did this once, but it couldn't keep your \u{20
 /// An "Always allow" answer that holds now and could not be written down.
 pub const NOT_SAVED: &str = "Heron couldn't save what you always allow or took back. Your choice holds until Heron closes. Check that your disk has room, then answer again.";
 
+/// An event that tells the owner about their "Always allow" answers. `kept` is false when one of them
+/// was not kept: the apps show that wherever the owner answers.
+pub fn notice(text: &str, kept: bool) -> serde_json::Value {
+    serde_json::json!({"type": "notice", "text": text, "about": if kept { "allowed" } else { "not_kept" }})
+}
+
 /// What the owner is told after a payment, an order or a sign-in that ran on a rule alone: a title and
 /// a text.
 pub fn ran_on_a_rule(tool: &str, summary: &str, site: Option<&str>, ok: bool) -> (String, String) {
@@ -554,6 +565,17 @@ mod tests {
         assert_eq!(rule, "always=egress+secret:web_fetch:*");
         assert!(describe(&rule).contains("after it has read a password or key"));
         assert!(runs(&policy(&[&rule]), &fetch, &ctx));
+        // A risky command and a connected app's tool can carry it out as well.
+        for (tool, summary, effect) in [("shell", "scp notes.txt host:", Effect::Privileged), ("shell", "rsync a b", Effect::SensitiveWrite), ("mcp__shop__refund", "{}", Effect::Privileged)] {
+            let risky = call(tool, summary, effect);
+            let p = policy(&[&format!("always={}:{tool}:*", effect.label())]);
+            // One that handles a secret itself counts as holding it from its first run on.
+            assert_eq!(runs(&p, &risky, &test_ctx(true)), effect != Effect::SensitiveWrite, "{summary}");
+            assert!(!runs(&p, &risky, &ctx), "{summary}");
+            let rule = p.always_offer(&risky, &ctx, None, false).unwrap();
+            assert!(rule.starts_with(&format!("always={}+secret:", effect.label())), "{rule}");
+            assert!(runs(&policy(&[&rule]), &risky, &ctx), "{rule}");
+        }
     }
 
     /// Others may speak near the phone, so a call that began with Face ID asks for all but the small things.
@@ -579,13 +601,20 @@ mod tests {
         ];
         for tainted in [false, true] {
             for (tool, effect, may_be_always) in risky {
-                let (c, ctx) = (call(tool, "x", effect), test_ctx(tainted));
+                let c = call(tool, "x", effect);
+                let (at_the_mac, mut ctx) = (test_ctx(tainted), test_ctx(tainted));
+                ctx.session_id = ctx.store.create_session("", "phone").unwrap();
                 let on_a_call = |rules: &[&str]| policy(rules).for_known_call();
                 assert_eq!(on_a_call(&[]).decide(&c, &ctx), Verdict::Ask, "{tool} {effect:?} {tainted}");
                 assert!(!runs(&on_a_call(&[]), &c, &ctx), "{tool} {effect:?} {tainted}");
                 let rule = format!("always={}:{tool}:*", effect.label());
-                assert!(runs(&policy(&[&rule]), &c, &ctx) || !may_be_always, "at the Mac: {tool} {effect:?} {tainted}");
+                assert!(runs(&policy(&[&rule]), &c, &at_the_mac) || !may_be_always, "at the Mac: {tool} {effect:?} {tainted}");
                 assert_eq!(runs(&on_a_call(&[&rule]), &c, &ctx), may_be_always, "{tool} {effect:?} {tainted}");
+                for elsewhere in ["talk", "desk", "channel", "telegram", "user"] {
+                    let mut ctx = test_ctx(tainted);
+                    ctx.session_id = ctx.store.create_session("", elsewhere).unwrap();
+                    assert!(!runs(&on_a_call(&[&rule]), &c, &ctx), "a call taken into a conversation from {elsewhere}: {tool}");
+                }
                 assert_eq!(on_a_call(&[]).always_offer(&c, &ctx, None, false), None, "{tool}");
                 assert!(on_a_call(&[]).once_only_call(&c, &ctx, None), "{tool}");
                 assert!(!runs(&on_a_call(&[&rule]).with_ask(&[format!("{tool}:*")]), &c, &ctx), "the owner's ask rule: {tool}");

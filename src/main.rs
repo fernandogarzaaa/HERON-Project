@@ -588,7 +588,7 @@ fn terminal_sink() -> EventSink {
                     let _ = writeln!(out, "{}", st.red(&format!("  ✗ {name}: {preview}")));
                 }
             }
-            Event::Notice(n) => {
+            Event::Notice(n) | Event::Allowed { text: n, .. } => {
                 newline_if_needed(&mut out);
                 let _ = writeln!(out, "{}", st.dim(&format!("  {n}")));
             }

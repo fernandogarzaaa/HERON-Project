@@ -949,7 +949,12 @@ public enum CoreWire {
         case "approval_parked": return make(.approvalParked(id: try str("id"), parkedID: try int("parked_id")))
         case "usage": return make(.usage(prompt: o["prompt"] as? Int ?? 0, completion: o["completion"] as? Int ?? 0))
         case "model": return make(.model(name: try str("name"), why: o["why"] as? String ?? ""))
-        case "notice": return make(.notice(try str("text")))
+        case "notice":
+            switch o["about"] as? String {
+            case "allowed": return make(.allowed(text: try str("text"), kept: true))
+            case "not_kept": return make(.allowed(text: try str("text"), kept: false))
+            default: return make(.notice(try str("text")))
+            }
         case "notification":
             return make(.notification(title: try str("title"), body: o["body"] as? String ?? "",
                                       kind: o["kind"] as? String ?? "other", priority: o["priority"] as? String ?? "normal", suggestion: o["suggestion_id"] as? Int))

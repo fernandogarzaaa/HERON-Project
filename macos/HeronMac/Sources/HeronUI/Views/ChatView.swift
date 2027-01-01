@@ -516,6 +516,10 @@ private struct MessageRow: View {
                     if message.finished, !message.sources.isEmpty {
                         SourceList(sources: message.sources, session: model.chat.currentSessionID, client: model.chat.client)
                     }
+                    ForEach(message.notes, id: \.self) { note in
+                        Label(note, systemImage: "checkmark.shield").font(HeronFont.callout).foregroundStyle(theme.ink2)
+                            .fixedSize(horizontal: false, vertical: true).textSelection(.enabled)
+                    }
                     if let error = message.error { ErrorCardView(card: error, reply: message.id, model: model) }
                     if let session = secondOpinionSession {
                         HStack(spacing: Spacing.s3) {

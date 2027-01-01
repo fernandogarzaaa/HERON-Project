@@ -442,6 +442,23 @@ final class ScreenStoreTests: XCTestCase {
         XCTAssertEqual(store.waitingCount, 0)
     }
 
+    func testAnAlwaysAnswerThatWasNotKeptIsShownUntilTheNextAnswer() async throws {
+        let client = try await makeClient()
+        let store = ApprovalsStore(client: client)
+        await store.load()
+        client.alwaysNotKept = "Heron couldn't save it."
+        await store.answerParked(store.parked[0], .always)
+        XCTAssertTrue(store.parked.isEmpty, "it was done all the same")
+        XCTAssertEqual(store.notice, "Heron couldn't save it.")
+        XCTAssertNil(store.error)
+        store.clearError()
+        XCTAssertNil(store.notice)
+        store.handle(CoreEvent(kind: .allowed(text: "Heron paid.", kept: true)))
+        XCTAssertNil(store.notice, "the conversation and the Inbox tell that")
+        store.handle(CoreEvent(kind: .allowed(text: "Not kept.", kept: false)))
+        XCTAssertEqual(store.notice, "Not kept.")
+    }
+
     // MARK: Inbox
 
     func testInboxCombinesThreeSourcesAndFilters() async throws {

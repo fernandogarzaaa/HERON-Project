@@ -52,7 +52,7 @@ extension ParkedApproval {
     /// A parked item as an approval request, so the sheet's impact lines can describe it.
     var asRequest: ApprovalRequest {
         ApprovalRequest(id: "parked-\(id)", tool: tool, summary: summary, risk: risk, detail: detail, alwaysRule: nil,
-                        canAlways: false, canSession: false, tainted: tainted, outsideSource: nil, reason: nil, sessionID: sessionID)
+                        canAlways: alwaysText != nil, canSession: false, tainted: tainted, outsideSource: nil, reason: nil, sessionID: sessionID)
     }
 }
 
@@ -311,7 +311,7 @@ struct InboxView: View {
                     .padding(.bottom, Spacing.s2)
                 }
             }
-            if let problem = inbox.approvals.error ?? inbox.readError {
+            if let problem = inbox.approvals.error ?? inbox.approvals.notice ?? inbox.readError {
                 Text(problem).font(HeronFont.callout).foregroundStyle(theme.danger).fixedSize(horizontal: false, vertical: true)
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .padding(.horizontal, Spacing.s4).padding(.bottom, Spacing.s2)
@@ -564,6 +564,8 @@ struct ParkedApprovalCard: View {
     @Environment(\.heronTheme) private var theme
     /// The request whose "Always allow" was pressed once: it says what that opens, and asks again.
     @State private var confirmingID: ParkedApproval.ID?
+    /// The one that has been asked about for a moment. Before that, a second click of the same press answers nothing for good.
+    @State private var settledID: ParkedApproval.ID?
 
     var body: some View {
         let request = item.asRequest
@@ -590,13 +592,13 @@ struct ParkedApprovalCard: View {
             }
             if let text = item.alwaysText, confirmingID == item.id {
                 if let choice = item.siteChoice {
-                    AlwaysSiteWarning(choice: choice, anyText: text, onSite: { answer(.alwaysSite) }, onAny: { answer(.always) })
+                    AlwaysSiteWarning(choice: choice, anyText: text, onSite: { confirm(.alwaysSite) }, onAny: { confirm(.always) })
                     Button("Go back") { confirmingID = nil }.buttonStyle(HButtonStyle(.secondary))
                 } else {
                     AlwaysWarning(text: text)
                     HStack {
                         Button("Go back") { confirmingID = nil }.buttonStyle(HButtonStyle(.secondary))
-                        Button("Yes, always allow") { answer(.always) }.buttonStyle(HButtonStyle(.danger))
+                        Button("Yes, always allow") { confirm(.always) }.buttonStyle(HButtonStyle(.danger))
                     }
                 }
             }
@@ -619,6 +621,16 @@ struct ParkedApprovalCard: View {
                  : "Approving runs this one step now. “Always allow” also stops Heron from asking next time.")
                 .font(HeronFont.callout).foregroundStyle(theme.ink3)
         }
+        .task(id: confirmingID) {
+            settledID = nil
+            guard let asked = confirmingID else { return }
+            try? await Task.sleep(for: .seconds(1))
+            if !Task.isCancelled { settledID = asked }
+        }
+    }
+
+    private func confirm(_ action: ParkedAction) {
+        if settledID == item.id { answer(action) }
     }
 
     private func answer(_ action: ParkedAction) {
