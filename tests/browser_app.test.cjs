@@ -4576,5 +4576,5 @@ test('cards tell who waits or works, group work is one list, and accounts are on
   assert.match(cards[1].textContent, /Working on “Sign-in page”/);
   assert.match(cards[2].textContent, /PipYour main agentReady/);
   assert.deepEqual(get('g-list').querySelectorAll('b').map(b => b.textContent), ['Move office?', 'Dark mode']);
-  assert.match(get('acc-line').textContent, /2 AI accounts connected\. Both work\.Manage/);
+  assert.match(get('acc-line').textContent, /2 AI accounts connected\. No known problems\.Manage/);
 });

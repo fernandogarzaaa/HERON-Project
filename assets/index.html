@@ -2778,7 +2778,7 @@ const accountTrouble = a => a.blocked ? `${a.name}: ${a.blocked}` : a.limited_un
 function renderAccountLine() {
   const line = $('#acc-line'), n = ag.accounts.length, bad = ag.accounts.map(accountTrouble).filter(Boolean), manage = el('button', 'link', 'Manage'); manage.type = 'button'; manage.onclick = openAccounts;
   const words = el('span'); if (!n) words.append('No AI accounts yet. ', nameLabel(), ' uses the model in Settings.');
-  else words.textContent = `${count(n, 'AI account', 'AI accounts')} connected. ${bad.length ? bad[0] + (bad.length > 1 ? ` And ${bad.length - 1} more.` : '') : n === 1 ? 'It works.' : n === 2 ? 'Both work.' : 'All work.'}`;
+  else words.textContent = `${count(n, 'AI account', 'AI accounts')} connected. ${bad.length ? bad[0] + (bad.length > 1 ? ` And ${bad.length - 1} more.` : '') : 'No known problems.'}`;
   line.classList.toggle('ok', n > 0 && !bad.length); line.replaceChildren(words, manage);
 }
 function openAccounts() { const d = $('#acc'); renderAccounts(); if (!d.open) d.showModal(); }
@@ -3260,7 +3260,7 @@ function renderAccounts() {
       if (s.error) throw new Error(s.error); n.textContent = Object.entries(s.last.scores).map(([k, v]) => `${k} ${Math.round(v * 100)}`).join(', ') + ' (out of 100).'; renderRoles(); });
     items.push(['Rename or change model', () => editAccount(a, c, note)]);
     act('Remove', async n => { if (!confirm(`Remove ${a.name}${a.has_key ? ' and its saved key' : ''}?`)) { n.textContent = ''; return; } await api('/accounts/' + a.id, { method: 'DELETE' }); await loadAgents(); });
-    head.append(who, el('span', bad ? 'bad' : 'ok', a.blocked ? 'Can’t be used' : a.limited_until ? 'At its limit' : a.trouble ? 'Having trouble' : 'Works'), moreMenu(`More for ${a.name}`, items));
+    head.append(who, el('span', bad ? 'bad' : 'ok', a.blocked ? 'Can’t be used' : a.limited_until ? 'At its limit' : a.trouble ? 'Having trouble' : 'Connected'), moreMenu(`More for ${a.name}`, items));
     c.append(head);
     if (a.blocked) c.append(el('div', 'fail', a.blocked)); if (a.limited_until) c.append(el('p', 'st', `At its limit until ${fmtTime(a.limited_until)}. Another account stands in for it.`)); if (a.trouble) c.append(el('p', 'st', `${a.name} ${a.trouble}. Another account answers when it can.`));
     c.append(note); box.append(c); }

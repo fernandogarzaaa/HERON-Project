@@ -382,6 +382,6 @@ public final class AgentDeskStore {
         if let first = trouble.first {
             return ("\(connected) \(first)\(trouble.count > 1 ? " And \(trouble.count - 1) more." : "")", false)
         }
-        return ("\(connected) \(count == 1 ? "It works." : count == 2 ? "Both work." : "All work.")", true)
+        return ("\(connected) No known problems.", true)
     }
 }

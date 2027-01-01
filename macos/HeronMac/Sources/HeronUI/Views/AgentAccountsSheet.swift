@@ -156,8 +156,8 @@ struct ModelAccountsSection: View {
     }
 
     private func state(_ account: ModelAccount) -> some View {
-        let words = account.blocked != nil ? "Can't be used" : account.limitedUntil != nil ? "At its limit" : account.trouble != nil ? "Having trouble" : "Works"
-        return Text(words).font(HeronFont.subLabel).foregroundStyle(words == "Works" ? theme.ok : theme.danger)
+        let words = account.blocked != nil ? "Can't be used" : account.limitedUntil != nil ? "At its limit" : account.trouble != nil ? "Having trouble" : "Connected"
+        return Text(words).font(HeronFont.subLabel).foregroundStyle(words == "Connected" ? theme.ok : theme.danger)
     }
 
     private func menu(_ account: ModelAccount) -> some View {
