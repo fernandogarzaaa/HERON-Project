@@ -20,8 +20,11 @@ export function requestBody(base, { model, messages, tools }) {
   const body = { model, messages };
   // Providers refuse an empty tool list, or a tool choice with no tools.
   if (tools.length) Object.assign(body, { tools, tool_choice: "auto" });
-  // Newer Claude models answer 400 to a temperature below 1.
-  if (!isAnthropic(base, model)) body.temperature = 0.2;
+  const openAi = new URL(base).hostname === "api.openai.com";
+  // At this address GPT-6 uses tools only with its reasoning turned off.
+  if (openAi && tools.length && /^gpt-6/.test(model)) body.reasoning_effort = "none";
+  // Newer Claude models answer 400 to a temperature below 1, and OpenAI's newer ones limit it.
+  if (!openAi && !isAnthropic(base, model)) body.temperature = 0.2;
   return body;
 }
 

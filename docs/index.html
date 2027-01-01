@@ -46,8 +46,9 @@ footer{background:var(--deep);color:#fff;padding-block:36px}footer a{color:#fff;
 
 #sigil{--accent:#27587e;--border:#8886;--fail:#c0392b;--warn:#b7791f;--pass:#1e7d32}
 #sigil .row{display:flex;gap:8px;flex-wrap:wrap;margin:10px 0}
-#sigil input,#sigil textarea{width:100%;padding:10px;border:1px solid var(--border);border-radius:8px;background:transparent;color:inherit;font:inherit}
+#sigil input,#sigil textarea,#sigil select{width:100%;padding:10px;border:1px solid var(--border);border-radius:8px;background:transparent;color:inherit;font:inherit}
 #sigil .row input{flex:1;width:auto;min-width:220px}
+#sigil select{background-color:var(--bg);color:var(--ink);min-height:44px}#sigil .pick{flex-wrap:nowrap;margin-top:0}#sigil .pick select{flex:1;width:auto;min-width:0}#sigil #settings-status:empty{display:none}#sigil #settings label{display:block;margin-top:10px}
 #sigil label{display:block;margin:10px 0}
 #sigil button{padding:10px 16px;border-radius:8px;border:1px solid var(--accent);background:var(--accent);color:#fff;cursor:pointer;font-weight:600;font:inherit}
 #sigil button[disabled]{opacity:.45;cursor:not-allowed}
@@ -144,13 +145,19 @@ footer{background:var(--deep);color:#fff;padding-block:36px}footer a{color:#fff;
 <p class="hint">A registry bundle carries only targets, scores, fingerprints, and per-agent digests. Importing asks you to confirm first, and an older imported pin never replaces a newer one you already hold.</p>
 
 <h3 id="ask-h">Ask Agent Sigil</h3>
-<details id="settings">
-<summary>AI model settings</summary>
-<label>Router base URL <input id="router" value="https://api.otari.ai/api/v1"></label>
-<label>Model <input id="model" value="alibaba/qwen3.8-flash"></label>
-<label>API key (stored only in this browser) <input id="key" type="password" autocomplete="off" data-agent-check="key"></label>
+<div id="settings" role="group" aria-labelledby="settings-h">
+<h4 id="settings-h">AI model settings</h4>
+<label>API key (stored only in this browser) <input id="key" type="password" autocomplete="off" placeholder="Paste your key" data-agent-check="key"></label>
+<label>Provider <select id="provider"></select></label>
+<label for="model">Model</label>
+<div class="row pick"><select id="model"></select><button type="button" id="refresh-models" aria-label="Refresh the model list">Refresh</button></div>
+<p class="hint" id="settings-status" role="status"></p>
 <div class="row"><button type="button" id="save-settings" data-agent-check="key-save">Save and start</button><button type="button" id="clear-settings">Delete stored key</button></div>
+<details id="advanced"><summary>Advanced</summary>
+<label>Router address <input id="router" type="url" inputmode="url" autocapitalize="off" spellcheck="false" autocomplete="off"></label>
+<label>Model name, if it isn't in the menu <input id="model-name" autocapitalize="off" spellcheck="false" autocomplete="off"></label>
 </details>
+</div>
 <div id="chat" aria-live="polite"></div>
 <form id="chat-form" class="row">
 <input id="chat-input" data-agent-check="input" placeholder="Inspect this site itself and explain the score." autocomplete="off">
