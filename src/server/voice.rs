@@ -455,7 +455,7 @@ pub(super) async fn take_utterance(st: Arc<super::ServerState>, body: Value, mut
         (Some((phone, held)), _) => {
             turn = super::chat::Turn::KnownCall;
             let routed = crate::link::route_known_call(&st.app.store, &input, held).map_err(utterance_error)?;
-            super::signed::hold(&st, phone, &routed.agent_id, &routed.session.id);
+            super::signed::hold(&st, phone, &routed.agent_id, &routed.session.id)?;
             routed
         }
         (None, Some(routed)) => routed,

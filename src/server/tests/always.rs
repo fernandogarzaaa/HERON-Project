@@ -101,13 +101,13 @@ async fn a_login_allowed_on_one_site_still_asks_on_another_and_is_told_each_time
     let h = harness(scripted(steps), true, |_| {}).await;
     let mut chat = h.chat(json!({"message": "Sign in"})).await;
     let ask = chat.until("approval").await.pop().unwrap();
-    assert_eq!((&ask["always_rule"], &ask["always_site"]), (&json!("always=sensitive-write:browser_sign_in:*"), &json!("a.example")), "{ask}");
+    assert_eq!((&ask["always_rule"], &ask["always_site"]), (&json!("always=sensitive-write+secret:browser_sign_in:*"), &json!("a.example")), "{ask}");
     assert!(ask["always_site_text"].as_str().unwrap().contains("using your saved logins on a.example, ") && ask["always_text"].as_str().unwrap().contains("any site"), "{ask}");
     h.json("POST", "/approve", json!({"id": ask["id"], "decision": "always_site"})).await;
     let events = chat.all().await;
     assert!(events.iter().all(|e| e["type"] != "notice"), "the owner just said yes, so there is nothing to tell: {events:?}");
     let grants = h.json("GET", "/grants", Value::Null).await;
-    assert_eq!((grants.as_array().unwrap().len(), &grants[0]["rule"], &grants[0]["text"]), (1, &json!("always=sensitive-write:browser_sign_in@a.example"), &ask["always_site_text"]), "{grants}");
+    assert_eq!((grants.as_array().unwrap().len(), &grants[0]["rule"], &grants[0]["text"]), (1, &json!("always=sensitive-write+secret:browser_sign_in@a.example"), &ask["always_site_text"]), "{grants}");
     let given = chrono::DateTime::parse_from_rfc3339(grants[0]["given"].as_str().unwrap()).unwrap().timestamp();
     assert!((crate::util::now_ts() - given).abs() < 60 && grants[0]["last_used"].is_null(), "{grants}");
 
@@ -125,9 +125,9 @@ async fn a_login_allowed_on_one_site_still_asks_on_another_and_is_told_each_time
     assert_eq!(ask["always_site"], "b.example", "another site asks: {ask}");
     h.json("POST", "/approve", json!({"id": ask["id"], "decision": "always"})).await;
     chat.all().await;
-    assert!(h.app.policy.allow_rules().contains(&"always=sensitive-write:browser_sign_in:*".to_string()), "any site can still be chosen");
+    assert!(h.app.policy.allow_rules().contains(&"always=sensitive-write+secret:browser_sign_in:*".to_string()), "any site can still be chosen");
 
-    h.json("DELETE", "/grants", json!({"rule": "always=sensitive-write:browser_sign_in@a.example"})).await;
+    h.json("DELETE", "/grants", json!({"rule": "always=sensitive-write+secret:browser_sign_in@a.example"})).await;
     assert_eq!(h.app.rules_since().len(), 1, "a rule taken back takes its date along");
 }
 
@@ -140,7 +140,7 @@ async fn a_waiting_login_can_be_allowed_on_its_site_alone() {
     assert_eq!(waiting["always_site"], "a.example", "{waiting}");
     // There is no such login, so the step itself fails. The answer is kept all the same.
     h.send("POST", &format!("/approvals/{}", waiting["id"]), json!({"action": "always_site", "card": waiting["card"]})).await;
-    assert_eq!(h.app.policy.allow_rules(), ["always=sensitive-write:browser_sign_in@a.example"]);
+    assert_eq!(h.app.policy.allow_rules(), ["always=sensitive-write+secret:browser_sign_in@a.example"]);
     job(&h, "Second").await;
     assert_eq!(h.json("GET", "/approvals", Value::Null).await[0]["always_site"], "b.example");
 }
@@ -192,4 +192,64 @@ async fn a_waiting_step_whose_answer_cannot_be_saved_says_so_beside_its_result()
     let failed = h.send("POST", &format!("/approvals/{}", login["id"]), json!({"action": "always", "card": login["card"]})).await;
     let said = failed.text().await;
     assert!(said.contains("It did not work") && said.contains(crate::always::NOT_SAVED), "{said}");
+}
+
+#[tokio::test]
+async fn a_yes_for_good_covers_only_what_its_waiting_card_said() {
+    let h = harness(scripted(vec![call("touch a"), Message::assistant("Skipped.")]), true, |_| {}).await;
+    job(&h, "First").await;
+    let list = || async { h.json("GET", "/approvals", Value::Null).await[0].clone() };
+    let old = list().await;
+    assert!(!old["always_text"].as_str().unwrap().contains("password"), "{old}");
+    // The conversation reads a password while the card is on the screen.
+    let sid = old["session_id"].as_str().unwrap();
+    crate::egress::gate::note_secret(&h.app.agent(Arc::new(crate::permissions::DenyAll)).tool_ctx(sid));
+    let path = format!("/approvals/{}", old["id"]);
+    assert_eq!(h.send("POST", &path, json!({"action": "always", "card": old["card"]})).await.status, 409);
+    assert!(h.app.policy.allow_rules().is_empty() && !h.app.workspace.join("a").exists(), "nothing was allowed or done");
+    let new = list().await;
+    assert!(new["id"] == old["id"] && new["card"] != old["card"] && new["always_text"].as_str().unwrap().contains("password"), "{new}");
+    h.json("POST", &path, json!({"action": "always", "card": new["card"]})).await;
+    assert_eq!(h.app.policy.allow_rules(), ["always=exec+secret:shell:touch *"]);
+    assert!(h.app.workspace.join("a").exists());
+}
+
+#[tokio::test]
+async fn a_yes_once_still_counts_when_only_the_standing_offer_changed() {
+    let h = harness(scripted(vec![call("touch a"), Message::assistant("Skipped.")]), true, |_| {}).await;
+    job(&h, "First").await;
+    let waiting = h.json("GET", "/approvals", Value::Null).await[0].clone();
+    crate::egress::gate::note_secret(&h.app.agent(Arc::new(crate::permissions::DenyAll)).tool_ctx(waiting["session_id"].as_str().unwrap()));
+    h.json("POST", &format!("/approvals/{}", waiting["id"]), json!({"action": "approve", "card": waiting["card"]})).await;
+    assert!(h.app.workspace.join("a").exists() && h.app.policy.allow_rules().is_empty());
+}
+
+/// Asks for one command, then breaks off in the middle of the reply.
+struct Breaks(std::sync::atomic::AtomicBool);
+
+#[async_trait]
+impl Llm for Breaks {
+    async fn chat(&self, _req: ChatRequest, _on_delta: DeltaFn<'_>) -> Result<ChatResponse> {
+        assert!(!self.0.swap(true, std::sync::atomic::Ordering::SeqCst), "odd model output");
+        Ok(ChatResponse { message: call("touch a"), usage: Default::default(), model: "t".into() })
+    }
+}
+
+#[tokio::test]
+async fn a_yes_for_good_is_saved_when_the_reply_breaks_or_is_stopped() {
+    for stopped in [false, true] {
+        let h = harness(if stopped { scripted(vec![call("touch a"), call("curl https://a.example")]) } else { Arc::new(Breaks(Default::default())) }, true, |_| {}).await;
+        // It can't be saved either, and the conversation hears of it before its run ends.
+        h.app.store.with_conn(|c| Ok(c.execute_batch("CREATE TRIGGER full BEFORE INSERT ON kv WHEN NEW.k = 'allow_rules' BEGIN SELECT RAISE(ABORT, 'the disk is full'); END;")?)).unwrap();
+        let mut chat = h.chat(json!({"message": "Make a"})).await;
+        let ask = chat.until("approval").await.pop().unwrap();
+        h.json("POST", "/approve", json!({"id": ask["id"], "decision": "always"})).await;
+        if stopped {
+            chat.until("approval").await;
+            h.json("POST", "/cancel", json!({"session_id": ask["session_id"]})).await;
+        }
+        let rest = chat.all().await;
+        assert!(rest.iter().any(|e| e["text"] == crate::always::NOT_SAVED), "stopped: {stopped} {rest:?}");
+        assert_eq!(rest.last().unwrap()["type"], "run_end");
+    }
 }

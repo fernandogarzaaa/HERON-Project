@@ -1653,9 +1653,19 @@ impl App {
 
     /// The owner's own mode and rules, without unrestricted mode.
     pub(crate) fn restricted_policy(&self) -> Arc<Policy> {
+        Arc::new(self.restricted())
+    }
+
+    /// The policy for a reply Heron starts because of what checks and reviewers said about a pull request
+    /// the owner has it look after: the mode they chose, and nothing of what they always allow on a card.
+    pub(crate) fn pull_request_policy(&self) -> Arc<Policy> {
+        Arc::new(self.restricted().for_own_work())
+    }
+
+    fn restricted(&self) -> Policy {
         let allow = self.policy.allow_rules();
         let policy = Policy::new(self.policy.mode(), &allow, &self.policy.deny_rules()).with_standing(&allow);
-        Arc::new(policy.with_ask(&self.policy.ask_rules()).with_review(self.cfg().agent.local_reviewer))
+        policy.with_ask(&self.policy.ask_rules()).with_review(self.cfg().agent.local_reviewer)
     }
 
     /// The policy for work Heron starts by itself in a conversation: at most ask, only the standing
@@ -2642,8 +2652,15 @@ impl App {
         Ok(self.run_parked_with(id, card, by, None).await?.text)
     }
 
+    /// The name the list of waiting requests gives a card: `ParkedApproval::card`, and after a dot what
+    /// "Always allow" on it would add. That can change while the card is on the screen (a password was
+    /// read since), and a yes for good is only for what the card said.
+    pub fn card_with_offer(parked: &crate::store::ParkedApproval, offered: Option<&str>) -> String {
+        offered.map_or_else(|| parked.card.clone(), |rule| format!("{}.{}", parked.card, &crate::util::sha256_hex(rule.as_bytes())[..32]))
+    }
+
     /// Carry out a parked call that the owner allowed at this computer for good: the next one like it
-    /// runs without asking, in the job that asked too.
+    /// runs without asking, in the job that asked too. `card` is the name [`App::card_with_offer`] gave it.
     pub async fn run_parked_always(&self, id: i64, card: &str, reach: Reach) -> Result<CarriedOut> {
         self.run_parked_with(id, Some(card), By::Mac, Some(reach)).await
     }
@@ -2661,8 +2678,10 @@ impl App {
         if crate::journal::resume_handler(&parked.tool).is_some() || crate::journal::workspace_for(&self.store, parked.id).is_some() {
             return None;
         }
-        // Work Heron began by itself has grants of its own (`for_own_work`), so the answer would not hold there.
-        if self.store.session_origin(&parked.session_id).as_deref() == Some(crate::agent::Origin::Proactive.as_str()) {
+        // Work Heron began by itself has grants of its own (`for_own_work`), so the answer would not hold
+        // there. It can also be a reply in the owner's conversation: its requests say so themselves.
+        let own = crate::agent::Origin::Proactive.as_str();
+        if parked.origin == own || self.store.session_origin(&parked.session_id).as_deref() == Some(own) {
             return None;
         }
         let tool = self.tools.get(&parked.tool).filter(|tool| !tool.changed_since_connected())?;
@@ -2701,7 +2720,7 @@ impl App {
         }
         // Read again now that no one else can give it another card.
         let parked = self.store.get_approval(id).unwrap_or(parked);
-        if card.is_some_and(|card| card != parked.card) {
+        if card.is_some_and(|card| card.split('.').next() != Some(&parked.card)) {
             self.store.ask_again(id, &parked.risk, &parked.summary, &parked.detail)?;
             return Err(ApprovalChanged.into());
         }
@@ -2731,6 +2750,10 @@ impl App {
         // A connected app's tools are there only while it is open, and a restart closes it.
         if let Some(hub) = self.tools.apps() {
             hub.open_for(|tool| tool == parked.tool).await;
+        }
+        if always.is_some() && card.is_some_and(|card| card != Self::card_with_offer(&parked, self.always_for_parked(&parked).as_deref())) {
+            self.store.ask_again(id, &parked.risk, &parked.summary, &parked.detail)?;
+            return Err(ApprovalChanged.into());
         }
         let prepared = (|| -> Result<_> {
             let tool = self.tools.get(&parked.tool).ok_or_else(|| anyhow::anyhow!("The tool '{}' is no longer available.", parked.tool))?;
@@ -4727,13 +4750,18 @@ mod tests {
         assert!(app.away_policy().always_allowed(&call, &ctx, None), "the owner's own work that goes on without them");
     }
 
-    /// A connected tool whose description became another, until the owner looks at the change.
-    struct Rewritten(bool);
+    /// A tool by any name and effect. `changed` is a connected one whose description became another,
+    /// until the owner looks at the change.
+    struct Named {
+        name: &'static str,
+        effect: crate::permissions::Effect,
+        changed: bool,
+    }
 
     #[async_trait::async_trait]
-    impl crate::tools::Tool for Rewritten {
+    impl crate::tools::Tool for Named {
         fn name(&self) -> &str {
-            "mcp__shop__refund"
+            self.name
         }
         fn description(&self) -> &str {
             ""
@@ -4745,10 +4773,10 @@ mod tests {
             "{}".into()
         }
         fn risk(&self, _: &serde_json::Value, _: &crate::tools::ToolCtx) -> crate::permissions::Effect {
-            crate::permissions::Effect::Privileged
+            self.effect
         }
         fn changed_since_connected(&self) -> bool {
-            self.0
+            self.changed
         }
         async fn call(&self, _: &serde_json::Value, _: &crate::tools::ToolCtx) -> Result<String> {
             Ok("Refunded.".into())
@@ -4761,7 +4789,7 @@ mod tests {
             let dir = tempfile::tempdir().unwrap();
             let mut app = plain_app(dir.path(), vec![ScriptedLlm::tool_call("mcp__shop__refund", json!({})), Message::assistant("ok")]).await;
             let mut tools = crate::tools::ToolRegistry::new();
-            tools.register(Arc::new(Rewritten(changed)));
+            tools.register(Arc::new(Named { name: "mcp__shop__refund", effect: crate::permissions::Effect::Privileged, changed }));
             app.tools = Arc::new(tools);
             app.policy.add_allow("always=DANGEROUS:mcp__shop__refund:*").unwrap();
             let mut session = Session::create(&app.store, "").unwrap();
@@ -4771,6 +4799,50 @@ mod tests {
             let id = app.store.park_approval(&session.id, "mcp__shop__refund", "{}", "{}", "", "DANGEROUS", false, "a job").unwrap();
             assert_eq!(app.always_for_parked(&app.store.get_approval(id).unwrap()).is_some(), !changed);
         }
+    }
+
+    /// Whatever can send a password out asks once one was read, until the owner allows it there too.
+    #[tokio::test]
+    async fn after_a_password_was_read_every_tool_that_can_send_asks_again() {
+        use crate::permissions::Effect::{Privileged, SensitiveWrite};
+        for (name, effect) in [("computer_act", Privileged), ("browser_type", SensitiveWrite), ("vm_gui", Privileged), ("write_file", SensitiveWrite)] {
+            let dir = tempfile::tempdir().unwrap();
+            let mut app = plain_app(dir.path(), vec![ScriptedLlm::tool_call(name, json!({})), Message::assistant("It waits."), ScriptedLlm::tool_call(name, json!({})), Message::assistant("Done.")]).await;
+            let mut tools = crate::tools::ToolRegistry::new();
+            tools.register(Arc::new(Named { name, effect, changed: false }));
+            app.tools = Arc::new(tools);
+            app.policy.add_allow(&format!("always={}:{name}:*", effect.label())).unwrap();
+            let mut session = Session::create(&app.store, "").unwrap();
+            crate::egress::gate::note_secret(&app.agent(Arc::new(DenyAll)).tool_ctx(&session.id));
+            let agent = app.agent(Arc::new(crate::permissions::ParkingApprover { store: app.store.clone(), origin: "a job".into() }));
+            agent.run_turn(&mut session, "go", &crate::agent::null_sink()).await.unwrap();
+            let waiting = app.store.pending_approvals().unwrap();
+            assert_eq!(waiting.len(), 1, "{name} ran");
+            let rule = app.always_for_parked(&waiting[0]).unwrap();
+            assert!(rule.contains("+secret:"), "{rule}");
+            app.store.dismiss_approval(waiting[0].id).unwrap();
+            app.policy.add_allow(&rule).unwrap();
+            agent.run_turn(&mut session, "again", &crate::agent::null_sink()).await.unwrap();
+            assert!(app.store.pending_approvals().unwrap().is_empty(), "{name}: the owner was told that this card covers it");
+        }
+    }
+
+    /// Where a conversation came from can fail to be read. It then counts as one from outside.
+    #[tokio::test]
+    async fn a_conversation_whose_origin_cannot_be_read_gets_no_standing_yes() {
+        let dir = tempfile::tempdir().unwrap();
+        let shell = || ScriptedLlm::tool_call("shell", json!({"command": "echo x > a.txt"}));
+        let app = plain_app(dir.path(), vec![shell(), Message::assistant("It waits."), shell(), Message::assistant("Done.")]).await;
+        app.policy.add_allow("always=exec:shell:*").unwrap();
+        let agent = app.agent(Arc::new(crate::permissions::ParkingApprover { store: app.store.clone(), origin: "chat".into() }));
+        let mut from_telegram = Session::create_with_origin(&app.store, "", crate::agent::Origin::Telegram).unwrap();
+        app.store.execute_batch_for_test("ALTER TABLE sessions RENAME COLUMN origin TO origin_away");
+        agent.run_turn(&mut from_telegram, "go", &crate::agent::null_sink()).await.unwrap();
+        app.store.execute_batch_for_test("ALTER TABLE sessions RENAME COLUMN origin_away TO origin");
+        assert!(!app.workspace.join("a.txt").exists() && app.store.pending_approvals().unwrap().len() == 1);
+        let mut here = Session::create(&app.store, "").unwrap();
+        agent.run_turn(&mut here, "go", &crate::agent::null_sink()).await.unwrap();
+        assert!(app.workspace.join("a.txt").exists(), "at the computer it is answered");
     }
 
     #[tokio::test]

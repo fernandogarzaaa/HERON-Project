@@ -291,3 +291,24 @@ async fn a_reply_that_fails_or_a_paused_heron_sends_nothing() {
     assert_eq!(b.h.send("POST", &format!("/copies/{}/look-after", "nope"), json!({"on": true})).await.status, 400);
     assert!(!super::super::auth::another_device_may_call(&axum::http::Method::POST, "/api/copies/x/look-after"));
 }
+
+/// Heron starts on a reviewer's words by itself, so what the owner always allows is not for it.
+#[tokio::test]
+async fn a_fix_asks_also_for_what_is_always_allowed() {
+    let change = ScriptedLlm::tool_call("shell", json!({"command": "echo 3 > price.txt"}));
+    let b = Bench::new(vec![change, Message::assistant("The price was wrong.")], failing()).await;
+    b.h.app.policy.add_allow("always=exec+secret:shell:*").unwrap();
+    b.on(json!({"on": true, "push": true})).await;
+    b.h.json("POST", &format!("/copies/{}/look-now", b.sid), Value::Null).await;
+    let mut asked = Value::Null;
+    for _ in 0..500 {
+        asked = b.h.json("GET", "/approvals/live", Value::Null).await[0].clone();
+        if !asked.is_null() || b.h.json("GET", &format!("/sessions/{}", b.sid), Value::Null).await["busy"] == false {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    assert_eq!((asked["tool"].as_str(), asked["can_always"].as_bool()), (Some("shell"), Some(false)), "{asked}");
+    b.look().await;
+    assert_eq!(b.remote("price.txt"), "3", "allowed once, it goes on");
+}

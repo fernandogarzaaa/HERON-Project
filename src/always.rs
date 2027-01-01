@@ -51,11 +51,16 @@ pub(crate) fn is_literal(rule: &str) -> bool {
     is_strong(rule) || exact_tool(rule).is_some()
 }
 
-/// Whether a password or key is in the conversation and this call could carry it out. A risky command
-/// can send as well (`scp`, `rsync`), and a connected tool always does.
+/// Whether a password or key is in the conversation and this call could carry it out. What is risky can
+/// send as well, whichever tool does it: a command (`scp`), a key pressed in another app, a form on a page.
 fn could_leak(call: &Call, ctx: &ToolCtx) -> bool {
-    let sends = crate::egress::gate::carries_out(call.effect) || (call.effect.high() && (runs_commands(call.tool) || call.tool.starts_with("mcp__")));
+    let sends = crate::egress::gate::carries_out(call.effect) || matches!(call.effect, Effect::SensitiveWrite | Effect::Privileged);
     sends && crate::egress::gate::holds_secret(ctx)
+}
+
+/// Set on every conversation of a call that Heron made (`server/voice.rs`).
+pub fn rang_key(session: &str) -> String {
+    format!("heron_rang:{session}")
 }
 
 impl Policy {
@@ -93,8 +98,8 @@ impl Policy {
             .collect();
         // On a call the owner is known to hold, others may speak near the phone: what orders, pays or adds a teammate asks each time.
         let asks_each_time = crate::capability_gate::requires_mac_desktop_approval(call.tool) || pays(call.tool, call.effect.label());
-        // A call can go on in what Heron said when it rang, which may quote others: there it asks.
-        let on_its_own_call = || ctx.store.session_origin(&ctx.session_id).as_deref() == Some(crate::agent::Origin::Phone.as_str());
+        // A call Heron made can go on in what it said when it rang, which may quote others: there it asks.
+        let on_its_own_call = || ctx.store.session_origin(&ctx.session_id).as_deref() == Some(crate::agent::Origin::Phone.as_str()) && matches!(ctx.store.kv_read(&rang_key(&ctx.session_id)), Ok(None));
         let here = self.at_the_computer(ctx) || (self.is_known_call() && !self.is_spoken() && !asks_each_time && on_its_own_call());
         here && !kinds.is_empty() && kinds_cover(&kinds, call, site) && self.always_holds(call, ctx, narrowing)
     }
@@ -695,7 +700,7 @@ mod tests {
             let ctx = test_ctx(true);
             let anywhere = policy(&[]).always_offer(&c, &ctx, None, false).unwrap();
             let here = on_site(&anywhere, "shop.example").unwrap();
-            assert_eq!(here, format!("always=sensitive-write:{tool}@shop.example"));
+            assert_eq!(here, format!("always=sensitive-write+secret:{tool}@shop.example"), "what pays or signs in handles a secret itself");
             let p = policy(&[&here]);
             assert_eq!(p.allow_rules(), vec![here.clone()], "kept as it is");
             let on = |site| p.always_allowed_on(&c, site, &ctx, None);

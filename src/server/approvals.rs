@@ -136,7 +136,9 @@ pub(super) async fn list_approvals(State(st): super::S) -> super::ApiResult {
         .iter()
         .map(|p| {
             let mut shown = json!(p);
-            shown["always_text"] = json!(st.app.always_for_parked(p).as_deref().map(crate::always::describe));
+            let rule = st.app.always_for_parked(p);
+            shown["card"] = json!(crate::app::App::card_with_offer(p, rule.as_deref()));
+            shown["always_text"] = json!(rule.as_deref().map(crate::always::describe));
             let here = st.app.always_on_site_for_parked(p);
             shown["always_site"] = json!(here.as_ref().map(|(site, _)| site));
             shown["always_site_text"] = json!(here.as_ref().map(|(_, rule)| crate::always::describe(rule)));
@@ -260,7 +262,7 @@ pub(super) async fn answer(st: &Arc<super::ServerState>, from: From, id: i64, b:
             let signed = matches!(by, By::Signed(_));
             // The yes names the card it was given to. Another window may still show an older one.
             let card = b.get("card").and_then(|c| c.as_str()).unwrap_or_default().to_string();
-            if st.app.store.get_approval(id).is_some_and(|p| p.status == "new" && p.card != card) {
+            if st.app.store.get_approval(id).is_some_and(|p| p.status == "new" && card.split('.').next() != Some(&p.card)) {
                 let why = if card.is_empty() { "Heron can't tell which question this answers. Load the list again, then allow or dismiss it.".into() } else { crate::app::ApprovalChanged.to_string() };
                 return Err(super::ApiError(StatusCode::CONFLICT, why));
             }

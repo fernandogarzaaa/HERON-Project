@@ -521,7 +521,7 @@ async fn take_turn(
         if account != crate::accounts::SETTINGS && !crate::accounts::list(store)?.iter().any(|a| a.id == account) {
             anyhow::bail!("{}'s model account was removed, so it cannot go on. Start a new team with another account.", me.name);
         }
-        let mut agent = st.app.agent(Arc::new(super::chat::WebApprover { state: st.clone(), session_id: chat.clone(), run_id: run_id.to_string(), bot: Some(me.name.clone()), allowed_at: Default::default() }));
+        let mut agent = st.app.agent(Arc::new(super::chat::WebApprover { state: st.clone(), session_id: chat.clone(), run_id: run_id.to_string(), bot: Some(me.name.clone()), allowed_at: Default::default(), own_work: false }));
         if away {
             agent.policy = st.app.away_policy();
         }

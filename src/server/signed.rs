@@ -91,10 +91,10 @@ pub(super) struct Cards {
     yeses: HashMap<String, VecDeque<i64>>,
     bad: HashMap<String, u8>,
     /// Per phone: the question about the call it wants to start, the call its owner is known to hold,
-    /// and the call from Heron it picked up last (the agent, the conversation, when).
+    /// and the call from Heron it picked up last (the agent, the conversation that holds what it said first, when).
     call_asked: HashMap<String, (CallCard, Vec<u8>)>,
     calls: HashMap<String, KnownCall>,
-    picked_up: HashMap<String, (String, String, i64)>,
+    picked_up: HashMap<String, (String, Option<String>, i64)>,
 }
 
 /// What a phone signs when a call starts. It says nothing but which call at which computer.
@@ -117,6 +117,8 @@ struct KnownCall {
     until: i64,
     /// Its conversations, by agent.
     sessions: HashMap<String, String>,
+    /// Heron made this call, and may have read out what others wrote.
+    rang: bool,
 }
 
 impl Cards {
@@ -712,9 +714,11 @@ pub(super) async fn begin_call(State(st): super::S, axum::Extension(phone): axum
     {
         let mut cards = cards(&st);
         cards.bad.remove(&phone.id);
-        let picked_up = cards.picked_up.remove(&phone.id).filter(|(_, _, at)| now - at < PICKED_UP_SECS);
-        let sessions = picked_up.into_iter().map(|(agent, session, _)| (agent, session)).collect();
-        let call = KnownCall { pass: Some(crate::util::sha256_hex(pass.as_bytes())), key: key.to_string(), until: now + KNOWN_CALL_SECS, sessions };
+        // Shown too late to go on from what Heron said, it can still be the same call.
+        let picked_up = cards.picked_up.remove(&phone.id).filter(|(_, _, at)| now - at < KNOWN_CALL_SECS);
+        let rang = picked_up.is_some();
+        let sessions = picked_up.into_iter().filter(|(_, _, at)| now - at < PICKED_UP_SECS).filter_map(|(agent, session, _)| Some((agent, session?))).collect();
+        let call = KnownCall { pass: Some(crate::util::sha256_hex(pass.as_bytes())), key: key.to_string(), until: now + KNOWN_CALL_SECS, sessions, rang };
         cards.calls.insert(phone.id.clone(), call);
     }
     st.app.store.audit("", "phone.call", &phone.name, "known", &phone.id);
@@ -736,9 +740,9 @@ pub(super) async fn end_call(State(st): super::S, axum::Extension(phone): axum::
     Ok(Json(json!({"ok": true})))
 }
 
-/// A phone picked up a call from Heron, and what the agent says first is in `session`.
-pub(super) fn picked_up(st: &super::ServerState, phone: &str, agent: &str, session: &str) {
-    cards(st).picked_up.insert(phone.into(), (agent.into(), session.into(), crate::util::now_ts()));
+/// A phone picked up a call from Heron. What the agent says first is in `session`, when it could be kept.
+pub(super) fn picked_up(st: &super::ServerState, phone: &str, agent: &str, session: Option<&str>) {
+    cards(st).picked_up.insert(phone.into(), (agent.into(), session.map(Into::into), crate::util::now_ts()));
 }
 
 /// The conversations of the call this phone's owner is known to hold, by agent. None when `pass` is not
@@ -751,11 +755,17 @@ pub(super) fn known_call(st: &super::ServerState, phone: &str, pass: Option<&str
     (call.pass.as_ref() == Some(&pass) && now < call.until && phone.signing_key(now) == Some(call.key.as_str())).then(|| call.sessions.clone())
 }
 
-/// This conversation is the known call's with that agent.
-pub(super) fn hold(st: &super::ServerState, phone: &str, agent: &str, session: &str) {
-    if let Some(call) = cards(st).calls.get_mut(phone) {
+/// This conversation is the known call's with that agent. On a call Heron made it is marked, and what the
+/// owner always allows asks there.
+pub(super) fn hold(st: &super::ServerState, phone: &str, agent: &str, session: &str) -> anyhow::Result<()> {
+    let rang = cards(st).calls.get_mut(phone).is_none_or(|call| {
         call.sessions.insert(agent.into(), session.into());
+        call.rang
+    });
+    if rang {
+        st.app.store.kv_set(&crate::always::rang_key(session), "1")?;
     }
+    Ok(())
 }
 
 /// Whether this conversation is one of this phone's last known call.
