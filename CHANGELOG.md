@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- In the browser, the [office](docs/features/office.md) has wood grain, plaster and woven fabric, cushions and feet on the seats, soft shadows, sunlight through the windows and a painted view with depth, by day and by night.
+- The [look editor](docs/features/avatars.md) stands the character on a photographer's curved backdrop with a soft shadow under its feet, in light and dark, and on Mac an [outdoor visit](docs/features/office.md) shows a real 3D place around or behind Heron instead of a flat sky and painted hills.
+- On Mac, the [lake](docs/features/lake.md) on Today and behind the first-run guide is the same 3D place as on iPhone, with your Heron wading in it, water that mirrors, haze and the light of the hour; visitors, what grew and the weather still show your day.
 - On Mac, the [office](docs/features/office.md)'s furniture looks like real miniature furniture, with legs, rounded edges, wood grain, woven fabric and metal, in the same colours as before.
 - On Mac, sunlight comes into the [office](docs/features/office.md) through its windows, the view outside is one of the 3D places, and the room casts a soft shadow on the ground.
 - On the iPhone's lake, in a 3D place, the rafts, rugs, desks and other homes have grain, wood streaks and raised wood, fabric and stone that catch the light, and darken where they meet the ground, instead of one flat colour each. The Mac's 3D office has the same relief.

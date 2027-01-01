@@ -27,7 +27,8 @@ character's name and its look now, and nothing else about the agent.
 
 **Or choose.** There are eleven characters, any colour for the character and its
 outfit, and hair, hats, glasses, faces, clothes, chest signs, body shapes and
-something for the desk.
+something for the desk. The preview stands the character on a curved paper
+backdrop with a soft shadow under its feet, light or dark as your computer or phone is.
 
 A description can use only the shapes in those lists. If a part is unavailable,
 the preview tells you which choice to change. If the description fails, try

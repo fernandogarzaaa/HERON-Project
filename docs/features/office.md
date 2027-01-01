@@ -58,7 +58,8 @@ The Mac and a paired iPhone share a room, a finish and a feeding count. Giving a
 on either device updates both. A new treat animates once in the same room. Opening
 the office again only shows the saved count. Changing an outfit gives a brief sparkle on either device.
 With Reduce Motion, a treat appears briefly
-and disappears without moving. The paper plane and steam also stay still.
+and disappears without moving. On the Mac, an outdoor floor has a real 3D place around or behind Heron (a city roof, dunes, snowy
+mountains, a lake or a garden), at the hour it is. The paper plane and steam also stay still.
 The Mac and iPhone share one window frame, without the planner’s overlapping panels.
 
 A trip keeps the finish. A finish change keeps the room. If the Mac refuses a change,
@@ -129,6 +130,9 @@ stand still and the picture changes only when something happens.
   shapes are made by code; there are no model files. It uses [three.js](https://threejs.org) (MIT), in
   `assets/office/three.min.js`, which `scripts/build-office-three.sh` rebuilds.
   All of it is part of the program, so the office works offline.
+- The browser paints its surface textures and the three layers of the view from
+  the windows as the office opens, and shades corners, the foot of walls and the
+  floor under furniture; no pictures are downloaded for them.
 - The Mac app draws the same room with SceneKit, in
   `macos/HeronMac/Sources/HeronUI/Office/`, with the characters from
   `shared/HeronAvatar`. Its poses and states are those of the web scene, so change
