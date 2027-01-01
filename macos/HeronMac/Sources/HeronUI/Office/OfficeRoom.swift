@@ -49,7 +49,8 @@ final class OfficeRoom {
         paths = OfficePaths(built.grid)
 
         mat = OfficeRoom.disc(inner: 1.42, outer: 1.62, .gold)
-        let clay = OfficeLight.clay(night: night, lamps: night ? OfficeFurniture.lamps(built) : [])
+        let clay = OfficeLight.clay(night: night, lamps: night ? OfficeFurniture.lamps(built) : [], room: true,
+                                    corner: SIMD2<Float>(built.bounds.x0, built.bounds.z0), boards: OfficeFurniture.boards(built))
         shell = OfficeFurniture(built.shell, clay: clay, night: night)
         node.addChildNode(shell.node)
         for piece in built.pieces {

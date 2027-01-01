@@ -296,6 +296,41 @@ final class HeronAvatarTests: XCTestCase {
         }
     }
 
+    func test_onlyTheRoomsClayHasGrainAndShade() async throws {
+        let planner = await OfficePlanner.shared, first = await planner.first
+        let made = await planner.build(first, rows: 2, night: true)
+        let built = try XCTUnwrap(made)
+        let width = try XCTUnwrap(OfficeFurniture.boards(built), "the first room has a floor of boards")
+        XCTAssertGreaterThan(width, 0.4)
+        XCTAssertLessThan(width, 0.6)
+        var carpeted = first
+        carpeted.floor = "carpet"
+        let soft = await planner.build(carpeted, rows: 2, night: false)
+        let carpet = try XCTUnwrap(soft)
+        XCTAssertNil(OfficeFurniture.boards(carpet))
+
+        let corner = SIMD2<Float>(built.bounds.x0, built.bounds.z0)
+        for night in [false, true] {
+            let lamps = night ? OfficeFurniture.lamps(built) : []
+            let plain = try XCTUnwrap(OfficeLight.clay(night: night, lamps: lamps).shaderModifiers)
+            XCTAssertEqual(Array(plain.keys), [.fragment])
+            let room = OfficeLight.clay(night: night, lamps: lamps, room: true, corner: corner, boards: width)
+            let detailed = try XCTUnwrap(room.shaderModifiers)
+            let surface = try XCTUnwrap(detailed[.surface]), fragment = try XCTUnwrap(detailed[.fragment])
+            let unchanged = try XCTUnwrap(plain[.fragment])
+            XCTAssertTrue(fragment.hasPrefix(unchanged), "the light stays as it was")
+            for source in [unchanged, surface, fragment] {
+                for wrong in ["nan", "inf", "e-0", "Optional"] { XCTAssertFalse(source.contains(wrong), wrong) }
+            }
+            for helper in ["officeHash", "officeNoise"] {
+                let declared = try XCTUnwrap(surface.range(of: "float \(helper)(float2"), helper)
+                let body = try XCTUnwrap(surface.range(of: "#pragma body"))
+                XCTAssertLessThan(declared.lowerBound, body.lowerBound, helper)
+                XCTAssertTrue(surface[body.upperBound...].contains(helper == "officeHash" ? "officeHash(" : "officeNoise("), helper)
+            }
+        }
+    }
+
     func test_anUnknownChoiceIsLeftOutAndTheCharacterStillAppears() async throws {
         let plain = try XCTUnwrap(CharacterWorkshop.shared.model(AgentLook(), light: true))
         // The second is a name every object of the script has.

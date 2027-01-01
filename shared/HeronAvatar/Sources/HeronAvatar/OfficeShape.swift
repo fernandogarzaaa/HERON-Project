@@ -398,19 +398,30 @@ public struct OfficeLamp: Sendable {
 public enum OfficeLight {
     /// `lamps` are worked out here and are no lights of the scene,
     /// because SceneKit would shine them on the characters too, and those would turn white.
-    public static func clay(night: Bool, lamps: [OfficeLamp] = []) -> SCNMaterial {
+    ///
+    /// `room` adds the grain and the soft shade of a real room, for shapes that stand in one. `corner` is the x of its left
+    /// wall and the z of its back wall, and `boards` how wide each board of a wooden floor is, nil when it is not one.
+    public static func clay(night: Bool, lamps: [OfficeLamp] = [], room: Bool = false,
+                            corner: SIMD2<Float>? = nil, boards: Float? = nil) -> SCNMaterial {
         let material = SCNMaterial()
         material.lightingModel = .lambert
         material.diffuse.contents = PlatformColor.white
         material.ambient.contents = PlatformColor.black
         let sky = (night ? OfficeColor(0xC3D0E6) : OfficeColor(0xFFFFFF)).rgb * ((night ? 1.75 : 2.05) / Float.pi)
         let floor = (night ? OfficeColor(0x5A4E4C) : OfficeColor(0xE2D6C6)).rgb * ((night ? 1.75 : 2.05) / Float.pi)
-        material.shaderModifiers = [.fragment: """
+        let light = """
         float officeUp = (scn_frame.inverseViewTransform * float4(_surface.normal, 0.0)).y * 0.5 + 0.5;
         float3 officeSky = mix(float3(\(floor.x), \(floor.y), \(floor.z)), float3(\(sky.x), \(sky.y), \(sky.z)), officeUp);
         _output.color.rgb += _surface.diffuse.rgb * officeSky * _output.color.a;
         \(lamps.isEmpty ? "" : lit(by: lamps))
-        """]
+        """
+        if room {
+            var shine = ""
+            if let corner, boards != nil { shine = sheen(night: night, corner: corner) }
+            material.shaderModifiers = [.surface: detail(corner: corner, boards: boards), .fragment: light + shine]
+        } else {
+            material.shaderModifiers = [.fragment: light]
+        }
         return material
     }
 
@@ -429,6 +440,74 @@ public enum OfficeLight {
             float officeFar = length(officeWay), officeNear = saturate((officeReach[i] - officeFar) / (officeReach[i] - 0.4));
             _output.color.rgb += _surface.diffuse.rgb * officeGlows[i] * saturate(dot(officeOut, officeWay / officeFar)) * officeNear * officeNear * _output.color.a;
         }
+        """
+    }
+
+    /// What makes the room's surfaces look like something. It only makes the colour lighter or darker, so every hue stays,
+    /// and it does so before the light, so the sun, the sky and the lamps all see it.
+    private static func detail(corner: SIMD2<Float>?, boards: Float?) -> String {
+        // How far the nearer of the two walls is. Far away when there are none.
+        let walls = corner.map { """
+        float2 officeGap = officeP.xz - float2(\($0.x), \($0.y));
+        float officeWallGap = min(officeGap.x, officeGap.y);
+        """ } ?? "float officeWallGap = 100.0;"
+        // The boards run along x, side by side from the back wall. Their top is 2 cm up; rugs lie higher.
+        var wood = ""
+        if corner != nil, let boards {
+            wood = """
+            float officeBoard = smoothstep(0.008, 0.014, officeP.y) * (1.0 - smoothstep(0.024, 0.03, officeP.y)) * step(0.7, officeN.y) * step(0.0, officeWallGap);
+            float officeSeed = officeHash(float2(floor(officeGap.y / \(boards)), 7.0));
+            float2 officeAlong = float2(officeP.x * 2.4 + officeSeed * 37.0, officeP.z * 48.0);
+            float officeStreak = officeNoise(officeAlong) * 0.65 + officeNoise(officeAlong * float2(2.1, 1.9) + 17.0) * 0.35;
+            officeTone += officeBoard * (officeStreak * 0.1 + (officeSeed - 0.5) * 0.08);
+            """
+        }
+        return """
+        float officeHash(float2 officeIn) {
+            float3 officeMix = fract(float3(officeIn.x, officeIn.y, officeIn.x) * 0.1031);
+            officeMix += dot(officeMix, float3(officeMix.y, officeMix.z, officeMix.x) + 33.33);
+            return fract((officeMix.x + officeMix.y) * officeMix.z);
+        }
+        float officeNoise(float2 officeIn) {
+            float2 officeCell = floor(officeIn);
+            float2 officePart = fract(officeIn);
+            float2 officeEase = officePart * officePart * (3.0 - 2.0 * officePart);
+            float officeLow = mix(officeHash(officeCell), officeHash(officeCell + float2(1.0, 0.0)), officeEase.x);
+            float officeHigh = mix(officeHash(officeCell + float2(0.0, 1.0)), officeHash(officeCell + float2(1.0, 1.0)), officeEase.x);
+            return mix(officeLow, officeHigh, officeEase.y) * 2.0 - 1.0;
+        }
+        #pragma body
+        float3 officeP = (scn_frame.inverseViewTransform * float4(_surface.position, 1.0)).xyz;
+        float3 officeN = normalize((scn_frame.inverseViewTransform * float4(_surface.normal, 0.0)).xyz);
+        float3 officeAbs = abs(officeN);
+        float2 officeUV = officeAbs.y >= max(officeAbs.x, officeAbs.z) ? officeP.xz : (officeAbs.x >= officeAbs.z ? officeP.zy : officeP.xy);
+        float officeUpright = 1.0 - smoothstep(0.3, 0.7, officeAbs.y);
+        float officeGrain = officeNoise(officeUV * 19.0) * 0.65 + officeNoise(officeUV * 47.0 + 11.0) * 0.35;
+        float officeTone = 1.0 + officeGrain * 0.07 + officeNoise(officeUV * 1.7 + 5.0) * 0.035;
+        \(walls)
+        float officePlaster = officeUpright * max(1.0 - smoothstep(0.06, 0.12, officeWallGap), smoothstep(1.1, 1.3, officeP.y));
+        officeTone += officePlaster * (officeNoise(officeUV * 70.0 + 23.0) * 0.035 + officeNoise(officeUV * 0.9 + 31.0) * 0.04);
+        \(wood)
+        officeTone = max(0.86, min(1.14, officeTone));
+        float officeFoot = officeUpright * smoothstep(-0.02, 0.015, officeP.y) * (1.0 - smoothstep(0.02, 0.14, officeP.y));
+        float officeLying = smoothstep(0.3, 0.7, officeN.y) * step(-0.01, officeP.y) * (1.0 - smoothstep(0.05, 0.08, officeP.y));
+        float officeCrease = officeLying * (1.0 - smoothstep(0.0, 0.15, officeWallGap));
+        _surface.diffuse.rgb *= officeTone * (1.0 - 0.18 * officeFoot) * (1.0 - 0.16 * officeCrease);
+        """
+    }
+
+    /// The soft shine of varnished boards. It is the light from the windows in the back wall, which the floor mirrors
+    /// towards the viewer; the sun stands on the viewer's side, so its own shine would never be seen.
+    private static func sheen(night: Bool, corner: SIMD2<Float>) -> String {
+        let strength: Float = night ? 0.03 : 0.06
+        return """
+
+        float3 officeShineAt = (scn_frame.inverseViewTransform * float4(_surface.position, 1.0)).xyz;
+        float3 officeShineOut = normalize((scn_frame.inverseViewTransform * float4(_surface.normal, 0.0)).xyz);
+        float3 officeEye = normalize((scn_frame.inverseViewTransform * float4(_surface.view, 0.0)).xyz);
+        float3 officeHalf = normalize(officeEye + normalize(float3(-0.35, 0.6, -0.72)));
+        float officeGloss = smoothstep(0.008, 0.014, officeShineAt.y) * (1.0 - smoothstep(0.024, 0.03, officeShineAt.y)) * step(0.7, officeShineOut.y) * step(0.0, min(officeShineAt.x - (\(corner.x)), officeShineAt.z - (\(corner.y))));
+        _output.color.rgb *= 1.0 + \(strength) * officeGloss * pow(saturate(dot(officeShineOut, officeHalf)), 24.0);
         """
     }
 
