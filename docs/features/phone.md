@@ -308,7 +308,8 @@ for Answer and In 10 minutes, or tap it to answer. It is not a phone call, so Fo
 
 Five things, all off at first. Each is offered once, on a card, the first time Heron needs it. The card says where
 the answer goes. After a "Not now" Heron doesn't ask again. All five are in Settings, under "What Heron can reach",
-for each paired computer by itself. Switching one off stops it at once.
+for each paired computer by itself. Switching one off stops it at once. Pairing the same computer again keeps the
+switches and its jobs at places. Jobs of a computer that is no longer paired are removed.
 
 | | What Heron gets | What it can change |
 |---|---|---|

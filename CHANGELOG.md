@@ -15,6 +15,7 @@
 - A step that waited from a chat now says which chat, not a job named “user”.
 - Settings > General no longer says "Phone connection: Not connected" when your iPhone is paired. It shows Telegram, only when Telegram is paired.
 - The note about subscription logins under **Keep working while I'm away** now opens Settings > Model, where that switch is.
+- On iPhone, pairing again with the same computer keeps your jobs at places and what Heron can reach there. Jobs left behind by an earlier pairing are removed, and no longer go off.
 - On iPhone, pairing again with the same computer ends the old pairing's notifications, so each one no longer comes twice. If the computer can't be reached at that moment, remove the older entry in Settings, then Phone, on the computer.
 
 ## 0.4.2 — 2027-01-01
