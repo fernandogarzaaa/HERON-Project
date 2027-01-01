@@ -46,6 +46,7 @@ PUBLISHED = {
     # The agent check on the home page, what other agents read, and the two made-up sites it is tried on.
     ".well-known/agent-card.json", "agent-manifest.json", "agent_sigil.network.json", "links.json",
     "app.js", "inspector.js", "site-actions.js", "runtime/runtime.js", "bridge/action-bridge.html",
+    "runtime/partner.js", "bridge/action-bridge.js", "bridge/bridge-actions.js", "bridge/agent-manifest.json",
     "demo/harbor-transit/agent-manifest.json", "demo/harbor-transit/harbor_transit.network.json", "demo/harbor-transit/index.html",
     "demo/shady-deals/agent-manifest.json", "demo/shady-deals/shady_deals.network.json", "demo/shady-deals/index.html",
 }
@@ -115,6 +116,9 @@ class PublicSite(unittest.TestCase):
                 self.assertTrue(link.path.startswith("image/svg+xml,"))
                 continue
             if link.scheme == "https":
+                # The two partner sites.
+                if link.netloc + link.path.rstrip("/") in {"montbaga.github.io/agent-customs", "factgate.vercel.app"}:
+                    continue
                 self.assertEqual(link.netloc, "github.com")
                 self.assertIn(link.path, {
                     "/fernandogarzaaa/HERON-Project/issues",
