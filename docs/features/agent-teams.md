@@ -124,6 +124,9 @@ spending limit. It sees the part it was given, not the whole chat.
   agent that asked it. In a chat with a read-only agent, the ones it asks can only read.
 - A permission card names the agent that asks. "For this conversation" then holds for that agent's part
   only. "Always allow" is your own rule and holds for every agent, unless that agent must always ask.
+  A request you answer later, when the work is over, offers only this once in such a chat.
+- A job for a place or a call to join is the agent's own. An agent that was handed work can't split it
+  into pieces, because those would run as your main agent.
 - An agent never changes Heron's settings, also when your main agent hands it the work.
 - A bot that someone else made works only in a chat of its own. It isn't told about your
   other agents.

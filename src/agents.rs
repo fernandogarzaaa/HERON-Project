@@ -1210,6 +1210,11 @@ pub fn route_chat(store: &Store, session_id: Option<&str>, message: &str, explic
     Ok(ChatRoute { session_id, agent_id, text, from_session })
 }
 
+/// Set once a conversation handed work to a named agent. A request it leaves waiting doesn't say whose it was.
+pub fn handed_out_key(session_id: &str) -> String {
+    format!("handed_out:{session_id}")
+}
+
 /// Tools whose work runs later, outside the conversation that asked for it.
 pub const LATER_WORK: [&str; 2] = ["schedule_add", "save_automation"];
 

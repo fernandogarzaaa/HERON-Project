@@ -4967,7 +4967,7 @@ use super::voice::MAX_SPEAK_CHARS;
     async fn an_approved_offer_runs_as_the_bot_that_made_it() {
         let h = harness(scripted(vec![Message::assistant("Done."), Message::assistant("Done.")]), true, |c| c.agent.proactive = "suggest".into()).await;
         let bot = crate::agents::create(&h.app.store, "Mango", "Keep the notes tidy.", "ask", vec![]).unwrap();
-        let offer = |session: &str, title: &str| crate::proactive::offer::save(&h.app.store, &h.app.cfg(), session, title, "The notes are out of order.", "Sort the notes by date.", crate::util::now_ts()).unwrap();
+        let offer = |session: &str, title: &str| crate::proactive::offer::save(&h.app.store, &h.app.cfg(), (session, &crate::agents::session_agent(&h.app.store, session)), title, "The notes are out of order.", "Sort the notes by date.", crate::util::now_ts()).unwrap();
         h.app.store.kv_set("session_agent:s1", &bot.id).unwrap();
         h.app.store.kv_set("session_agent:s2", "long-gone").unwrap();
         let (mine, orphan) = (offer("s1", "Tidy the notes"), offer("s2", "Sort the notes"));
@@ -4997,7 +4997,7 @@ use super::voice::MAX_SPEAK_CHARS;
         })
         .await;
         let mut events = h.app.events.subscribe(None);
-        let id = crate::proactive::offer::save_own_code(&h.app.store, "s1", "Teach Heron to export a calendar", "No ics writer.", "Add an ics writer.", crate::util::now_ts()).unwrap();
+        let id = crate::proactive::offer::save_own_code(&h.app.store, ("s1", "heron"), "Teach Heron to export a calendar", "No ics writer.", "Add an ics writer.", crate::util::now_ts()).unwrap();
         let approved = h.json("POST", &format!("/suggestions/{id}"), json!({"action": "approve"})).await;
         let sid = approved["session_id"].as_str().unwrap();
         let copy = crate::project_copy::of(&h.app.store, sid).unwrap().expect("its own copy");
@@ -5013,7 +5013,7 @@ use super::voice::MAX_SPEAK_CHARS;
     #[tokio::test]
     async fn a_missing_code_folder_leaves_the_offer_open() {
         let h = harness(scripted(vec![]), true, |c| c.evolution.repo_path = "/nowhere/heron".into()).await;
-        let id = crate::proactive::offer::save_own_code(&h.app.store, "s1", "Teach Heron to export a calendar", "No ics writer.", "Add an ics writer.", crate::util::now_ts()).unwrap();
+        let id = crate::proactive::offer::save_own_code(&h.app.store, ("s1", "heron"), "Teach Heron to export a calendar", "No ics writer.", "Add an ics writer.", crate::util::now_ts()).unwrap();
         assert_eq!(h.send("POST", &format!("/suggestions/{id}"), json!({"action": "approve"})).await.status, 400);
         assert_eq!(h.app.store.get_card(id).unwrap().status, "new");
     }

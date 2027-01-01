@@ -205,7 +205,7 @@ async fn task_add(args: &Value, ctx: &ToolCtx) -> Result<String> {
 /// asks, even after outside content: that would be a question before a question. The caps, the owner's
 /// rules and the checks on the card's text hold whatever a page or an email talked the bot into.
 async fn offer_work(args: &Value, ctx: &ToolCtx) -> Result<String> {
-    let id = crate::proactive::offer::save(&ctx.store, &ctx.cfg, &ctx.session_id, arg_str(args, "title")?, arg_str(args, "why")?, arg_str(args, "brief")?, crate::util::now_ts())?;
+    let id = crate::proactive::offer::save(&ctx.store, &ctx.cfg, (&ctx.session_id, &ctx.doer()), arg_str(args, "title")?, arg_str(args, "why")?, arg_str(args, "brief")?, crate::util::now_ts())?;
     Ok(format!("offered as suggestion #{id}; it starts only if the owner approves it, so do not wait for it"))
 }
 

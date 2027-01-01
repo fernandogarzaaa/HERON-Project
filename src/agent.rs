@@ -2491,6 +2491,9 @@ impl Agent {
             }
         }
         if named.is_some() {
+            if let Err(e) = self.store.kv_set(&crate::agents::handed_out_key(&ctx.session_id), "1") {
+                return failed(e);
+            }
             self.audit(&ctx.session_id, DELEGATE, &crate::util::clean_preview(&summary, 600), "allowed", "", ctx.tainted.load(std::sync::atomic::Ordering::SeqCst));
         }
         // A sub-agent gets a smaller allowance than its parent, so delegation cannot multiply the work without bound.
@@ -5495,6 +5498,10 @@ pub(crate) mod tests {
         let child = agent.as_colleague(&named, &null_sink()).unwrap();
         assert_eq!(child.policy.mode_narrowed(child.narrowing(&s.id).as_ref()), Mode::Yolo);
         assert_eq!((agent.tool_ctx(&s.id).doer(), child.tool_ctx(&s.id).doer()), ("heron".to_string(), "mango".to_string()));
+        // Work split off runs as Heron, so Mango can't start any here.
+        let split = crate::pieces::tools().into_iter().find(|t| t.name == "work_split").unwrap();
+        let pieces = json!({"pieces": [{"title": "Tests", "brief": "Write the missing tests."}]});
+        assert!((split.run)(&pieces, &child.tool_ctx(&s.id)).await.unwrap_err().to_string().contains("belongs to"));
         agent.store.kv_set("named_agents", "[]").unwrap();
         assert_eq!(child.policy.mode_narrowed(child.narrowing(&s.id).as_ref()), Mode::ReadOnly);
     }
