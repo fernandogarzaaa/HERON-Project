@@ -390,10 +390,14 @@ public final class ChatStore {
         !conversations.isEmpty || showsArchived || !archivedSessions.isEmpty || isSelecting
             || sessionActionError != nil || sessionsError != nil || bulkDeleteSummary != nil
     }
+    /// How many rows a sidebar list shows before "Show all".
+    public static let sidebarLimit = 8
+    public var showsAllConversations = false
+    public var showsAllDesk = false
     /// The desk conversations the sidebar draws.
-    public var sidebarDeskConversations: [SessionSummary] { Array(heardAtDesk.prefix(8)) }
+    public var sidebarDeskConversations: [SessionSummary] { isSelecting || showsAllDesk ? heardAtDesk : Array(heardAtDesk.prefix(Self.sidebarLimit)) }
     /// The sidebar's rows in order. Select mode lists every conversation, not just the first eight.
-    public var sidebarConversations: [SessionSummary] { isSelecting ? conversations : Array(conversations.prefix(8)) }
+    public var sidebarConversations: [SessionSummary] { isSelecting || showsAllConversations ? conversations : Array(conversations.prefix(Self.sidebarLimit)) }
     /// What a click can select, in the order the sidebar draws it.
     public var selectableIDs: [String] { sidebarConversations.map(\.id) + (showsArchived ? archivedSessions.map(\.id) : []) + sidebarDeskConversations.map(\.id) }
 

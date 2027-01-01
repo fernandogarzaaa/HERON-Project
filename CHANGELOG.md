@@ -9,6 +9,7 @@
 - After you approve a step that was waiting, its conversation now says what happened, so you see the result and Heron no longer thinks the step was not done.
 - Removed advice to change a setting that does not exist when a reply is cut off, and corrected directions that named screens Heron does not have.
 - When Heron can't take a camera look, it now says what to do: type the request if you spoke it, or enroll your face and voice in Settings › Agent Link if you haven't.
+- On Mac, the sidebar can show all your conversations, not only the 8 newest: press **Show all**.
 
 ## 0.4.2 — 2027-01-01
 
