@@ -88,6 +88,13 @@ final class CloudFilesStoreTests: XCTestCase {
         XCTAssertEqual(store.clientID, "")
         XCTAssertEqual(store.query, "")
         XCTAssertFalse(store.consent)
+        store.clientID = "google desktop client"
+        store.clientSecret = "made-up"
+        store.consent = true
+        store.connect(opener)
+        XCTAssertEqual(store.clientSecret, "", "sent once, then cleared")
+        await store.operation?.value
+        XCTAssertTrue(requests.contains(.begin(provider: .google, clientID: "google desktop client", clientSecret: "made-up", consent: true)))
     }
 
     func testExpiredPageNeedsAnExplicitRetryAndRevocationClearsAllResults() async throws {

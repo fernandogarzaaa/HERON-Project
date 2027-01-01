@@ -415,7 +415,18 @@ pub struct Pending {
     pub issued_at: Instant,
     /// For Sign in again: the account the sign-in must renew.
     pub requested: Option<String>,
+    /// File search only: its Google app's client secret, held no longer than the sign-in.
+    client_secret: Option<Hidden>,
 }
+
+/// A secret that never prints.
+struct Hidden(String);
+impl std::fmt::Debug for Hidden {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("(hidden)")
+    }
+}
+
 impl Pending {
     pub fn expired(&self) -> bool {
         self.issued_at.elapsed() > Duration::from_secs(600)
@@ -478,7 +489,7 @@ pub fn begin(provider: Provider, client_id: &str, redirect_uri: &str, login_hint
             q.append_pair("login_hint", hint);
         }
     }
-    Ok((state, Pending {provider, client_id: client_id.to_string(), redirect_uri: redirect_uri.to_string(), verifier, issued_at: Instant::now(), requested: None}, url))
+    Ok((state, Pending {provider, client_id: client_id.to_string(), redirect_uri: redirect_uri.to_string(), verifier, issued_at: Instant::now(), requested: None, client_secret: None}, url))
 }
 
 /// Google's desktop-app client secret, bundled at compile time like the client ID. Google documents it as

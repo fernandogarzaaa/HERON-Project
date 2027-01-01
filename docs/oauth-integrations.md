@@ -85,6 +85,10 @@ refresh alike, so a distributor who bundles an ID must also bundle
 in the token and refresh requests, which its token endpoint does not follow. Heron sends the bundled secret only
 to Google's token endpoint and only with the bundled client ID.
 
+Google Drive file search uses its own, separate Google client and needs that client's secret too. It is entered with
+the client ID, used for that one sign-in and not saved. A build that bundles `HERON_GOOGLE_DRIVE_CLIENT_ID` must also
+bundle `HERON_GOOGLE_DRIVE_CLIENT_SECRET`.
+
 A refresh token belongs to the client it was issued to. After the owner switches to another Google app,
 accounts from the old one show Signed out, and Sign in again renews them under the new app with their data kept.
 

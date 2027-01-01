@@ -23,6 +23,10 @@ pub(crate) fn is_google_client_id(id: &str) -> bool {
     })
 }
 
+pub(crate) fn is_client_secret(secret: &str) -> bool {
+    !secret.is_empty() && secret.len() <= 256 && secret.bytes().all(|b| b.is_ascii_graphic())
+}
+
 /// A damaged entry reads as none, so that the owner can enter it again.
 pub(crate) fn read(cfg: &Config, provider: Provider) -> Result<Option<OwnClient>> {
     if provider != Provider::Google {
@@ -36,7 +40,7 @@ pub(crate) fn save(cfg: &Config, client_id: &str, client_secret: &str) -> Result
     if !is_google_client_id(client_id) {
         bail!("That isn't a Google client ID. It ends in .apps.googleusercontent.com.");
     }
-    if client_secret.is_empty() || client_secret.len() > 256 || !client_secret.bytes().all(|b| b.is_ascii_graphic()) {
+    if !is_client_secret(client_secret) {
         bail!("Enter the client secret Google shows for this client ID.");
     }
     cfg.store_vault_only_secret(KEY, &serde_json::to_string(&OwnClient { client_id: client_id.into(), client_secret: client_secret.into() })?)
