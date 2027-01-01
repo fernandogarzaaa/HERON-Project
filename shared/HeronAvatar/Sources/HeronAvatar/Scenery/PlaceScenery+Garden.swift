@@ -379,8 +379,12 @@ extension PlaceScenery {
             let deep = dice.next(core, 1.08)
             let middle = at + way * size * deep
             let other = gardenWay(&dice)
-            let u = simd_normalize(simd_cross(way, other) + SIMD3<Float>(0.001, 0, 0)) * (leaf * dice.next(0.7, 1.3))
-            let v = simd_normalize(simd_cross(way, u) + SIMD3<Float>(0, 0.001, 0)) * (leaf * dice.next(0.5, 0.9))
+            let long: Float = leaf * dice.next(0.7, 1.3)
+            let broad: Float = leaf * dice.next(0.5, 0.9)
+            let across: SIMD3<Float> = simd_cross(way, other) + SIMD3<Float>(0.001, 0, 0)
+            let u: SIMD3<Float> = simd_normalize(across) * long
+            let along: SIMD3<Float> = simd_cross(way, u) + SIMD3<Float>(0, 0.001, 0)
+            let v: SIMD3<Float> = simd_normalize(along) * broad
             let shade: Float = (0.5 + 0.5 * deep) * (0.9 + 0.22 * way.y) * dice.next(0.9, 1.1)
             mesh.color = tone * shade
             let out = simd_normalize(way + SIMD3<Float>(0, 0.55, 0.2))
@@ -626,8 +630,11 @@ extension PlaceScenery {
         for k in 0..<5 {
             let a = turn + Float(k) * 2 * Float.pi / 5
             let b = a + 1.25
-            let tip = head + (one * cos(a) + two * sin(a)) * wide + face * (wide * 0.25)
-            let next = head + (one * cos(b) + two * sin(b)) * wide + face * (wide * 0.25)
+            let middle: SIMD3<Float> = head + face * (wide * 0.25)
+            let toTip: SIMD3<Float> = one * cos(a) + two * sin(a)
+            let toNext: SIMD3<Float> = one * cos(b) + two * sin(b)
+            let tip: SIMD3<Float> = middle + toTip * wide
+            let next: SIMD3<Float> = middle + toNext * wide
             mesh.color = tone * (shade * (k % 2 == 0 ? 1 : 0.86))
             mesh.card(head, tip, next, face)
         }

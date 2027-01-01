@@ -629,14 +629,15 @@ extension PlaceScenery {
             let r = dice.next(0.035, 0.12)
             let c = SIMD3<Float>(x, max(forestHeight(x, z), PlaceScenery.waterLevel - 0.02) + r * 0.15, z)
             let a = dice.next(0, 6.28)
-            let u = SIMD3<Float>(cos(a), 0, sin(a)) * (r * dice.next(1, 1.6))
-            let w = SIMD3<Float>(-sin(a), 0, cos(a)) * r
+            let long: Float = r * dice.next(1, 1.6)
+            let u: SIMD3<Float> = SIMD3<Float>(cos(a), 0, sin(a)) * long
+            let w: SIMD3<Float> = SIMD3<Float>(-sin(a), 0, cos(a)) * r
             let up = SIMD3<Float>(0, r * dice.next(0.45, 0.8), 0)
             set.rock.tint = SIMD3<Float>(repeating: dice.next(0.6, 1.4))
-            let ring = [c + u, c + w, c - u, c - w]
+            let ring: [SIMD3<Float>] = [c + u, c + w, c - u, c - w]
             for k in 0..<4 {
                 let first = ring[k], second = ring[(k + 1) % 4]
-                let out = (first + second) * 0.5 - c
+                let out: SIMD3<Float> = (first + second) * 0.5 - c
                 set.rock.blade(c + up, first, second, facing: out + up)
                 set.rock.blade(c - up, first, second, facing: out - up)
             }
