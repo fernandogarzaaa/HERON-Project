@@ -685,6 +685,14 @@ async fn read_file(args: &Value, ctx: &ToolCtx) -> Result<String> {
     let path = resolve_path(&ctx.workspace, arg_str(args, "path")?);
     let bytes = read_regular_file(&path).await?;
     if bytes.iter().take(8192).any(|b| *b == 0) {
+        let kind = path.extension().and_then(|e| e.to_str()).unwrap_or_default().to_ascii_lowercase();
+        // Only PDF and Word files can be attached to a chat.
+        if matches!(kind.as_str(), "pdf" | "doc" | "docx") {
+            bail!("{} cannot be read here. Attach it to the chat, or add it to My files.", path.display());
+        }
+        if matches!(kind.as_str(), "xls" | "xlsx") {
+            bail!("{} cannot be read here. Add it to My files, or save it as a CSV file.", path.display());
+        }
         bail!("{} appears to be a binary file ({} bytes)", path.display(), bytes.len());
     }
     if crate::login_import::looks_like_export(&path.to_string_lossy(), &bytes) {
@@ -1166,6 +1174,21 @@ mod undo_tests {
         std::fs::write(&file, "a\r\nb\nc\n").unwrap();
         edit_file(&json!({"path": "win.txt", "old_string": "b\nc", "new_string": "B\nC"}), &c).await.unwrap();
         assert_eq!(std::fs::read_to_string(&file).unwrap(), "a\r\nB\nC\n");
+    }
+
+    #[tokio::test]
+    async fn a_document_that_cannot_be_read_says_what_to_do() {
+        let dir = tempfile::tempdir().unwrap();
+        let c = ctx(dir.path());
+        for name in ["a.pdf", "b.DOCX", "c.xlsx"] {
+            std::fs::write(c.workspace.join(name), b"PK\0\0binary").unwrap();
+            let said = super::read_file(&json!({"path": name}), &c).await.unwrap_err().to_string();
+            let advice = if name.ends_with("xlsx") { "Add it to My files, or save it as a CSV file" } else { "Attach it to the chat, or add it to My files" };
+            assert!(said.contains(advice), "{said}");
+        }
+        std::fs::write(c.workspace.join("d.bin"), b"\0\0").unwrap();
+        let said = super::read_file(&json!({"path": "d.bin"}), &c).await.unwrap_err().to_string();
+        assert!(said.contains("appears to be a binary file") && !said.contains("My files"), "{said}");
     }
 
     #[cfg(unix)]
