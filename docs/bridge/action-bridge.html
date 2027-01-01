@@ -1,1 +1,24 @@
-<!doctype html><html lang="en"><head><meta charset="utf-8"><title>Agent Sigil action bridge</title></head><body><p>Agent Sigil site actions run on the main page after visitor consent and confirmation. Open the site root to inspect an agent site or pin a report.</p></body></html>
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="robots" content="noindex">
+<title>Agent Sigil: request from another site</title>
+<style>
+:root{color-scheme:light dark}
+body{font:16px/1.5 system-ui,sans-serif;max-width:36em;margin:0 auto;padding:24px;overflow-wrap:anywhere}
+h1{font-size:1.3rem}
+button{font:inherit;padding:10px 16px;border-radius:8px;border:1px solid #27587e;cursor:pointer;margin-right:8px}
+#allow{background:#27587e;color:#fff}
+</style>
+<script type="module" src="./action-bridge.js"></script>
+</head>
+<body>
+<main>
+<h1 id="title">Agent Sigil</h1>
+<div id="text"><p>Other agent sites open this page to ask Heron's public trust inspector for a check. To use it yourself, go to the <a href="../">Heron site</a>.</p></div>
+<p id="choice" hidden><button id="allow" type="button">Allow once</button><button id="decline" type="button">Decline</button></p>
+</main>
+</body>
+</html>
