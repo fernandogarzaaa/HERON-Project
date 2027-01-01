@@ -64,6 +64,9 @@ avatar takes its pose and stands still.
 - `shared/HeronAvatar` is a Swift package for macOS and iOS with the SceneKit
   character. `AvatarFigure` is the moving view, `AvatarPicture` and `AvatarStill`
   draw a still, and `AvatarCharacter` is a character for a scene of your own.
+  `ScenePace` says when a moving scene takes its next step, so steps are equally
+  long on every screen. `PlaceScenery.made` builds a place away from the main
+  thread. `FrameTimesTests` in the Mac app measures both when asked.
   The portrait, call, and look stages use a warm key, a cool fill, a golden rim,
   and the shared lighting environment so feathers, fur, and eyes keep catchlights.
 - All apps use one description of the shapes and the movement,
