@@ -1,24 +1,5 @@
 # Changelog
 
-## Unreleased
-
-- The Mac lake, outdoor visits, the recap and your year's picture keep showing what was there while a 3D place is prepared, instead of holding the window still, and the iPhone finishes the widget's lake pictures even when the lake keeps changing; the widget's picture is sharper.
-- In a 3D place on the iPhone's [lake](docs/features/phone.md), the homes are built as real things (rafts of lashed planks, canvas tents, crates, camp desks, woven rugs, lily pads and folded paper boats), and in the iPhone and Mac visit rooms of [Mobile Office](docs/features/phone.md) the window shows one of the 3D places, sunlight lies on the floor and the room's feature piece is the Mac office's furniture model.
-- The lake widget, the Lock Screen cards and the [Watch](docs/features/phone.md) show your character standing by the 3D lake of the hour, and on Mac the [recap and your year's picture](docs/features/while-away.md) use that lake too, with the characters in its light.
-- In the browser, the [office](docs/features/office.md) has wood grain, plaster and woven fabric, cushions and feet on the seats, soft shadows, sunlight through the windows and a painted view with depth, by day and by night.
-- The [look editor](docs/features/avatars.md) stands the character on a photographer's curved backdrop with a soft shadow under its feet, in light and dark, and on Mac an [outdoor visit](docs/features/office.md) stands Heron in a real 3D place, on weathered boards, lawn, tiles, sand or snow, instead of on a flat floor under painted hills.
-- On Mac, the [lake](docs/features/lake.md) on Today and behind the first-run guide is the same 3D place as on iPhone, with your Heron wading in it, water that mirrors, haze and the light of the hour; visitors, what grew and the weather still show your day.
-- On Mac, the [office](docs/features/office.md)'s furniture looks like real miniature furniture, with legs, rounded edges, wood grain, woven fabric and metal, in the same colours as before.
-- On Mac, sunlight comes into the [office](docs/features/office.md) through its windows, the view outside is one of the 3D places, and the room casts a soft shadow on the ground.
-- On the iPhone's lake, in a 3D place, the rafts, rugs, desks and other homes have grain, wood streaks and raised wood, fabric and stone that catch the light, and darken where they meet the ground, instead of one flat colour each. The Mac's 3D office has the same relief.
-- In a 3D place, on the iPhone's lake and on a Mac [call](docs/features/voice-calls.md), the characters are lit by the place and the hour, so their edges take its sky and ground instead of the same warm studio light everywhere.
-- On iPhone, the lake and the seven other [places](docs/features/phone.md) stand in real 3D around the characters: a town below a roof terrace, hills, trees, dunes, mountains, still water that mirrors them, haze in the distance, and a soft background on calls. A place with your own colours or things keeps its drawn backdrop.
-- On Mac, the character on a [call](docs/features/voice-calls.md) stands by the lake in 3D at the hour it is, with trees, hills and water that mirrors them, darker at night. On iPhone, the row of cards on the lake fades at its ends.
-- On the iPhone's lake, names no longer cover each other or a neighbour's face. Each name sits just above its own character and follows it smoothly.
-- The [look editor](docs/features/avatars.md) shows a small picture of the character on each choice of character, hair, face, clothes, hat and glasses, on Mac and iPhone.
-- The Mac sidebar groups its 22 pages under four headings: Keeping track, Heron's team, Automation and Tools. Click a heading to fold it. Automation and Tools start folded and still show the page you have open. The Go menu and ⌘1 to ⌘9 reach every page as before.
-- On Mac, the controls over the team room and the lake sit in frosted bars, as rounded buttons with icons.
-
 ## 0.4.2 — 2027-01-01
 
 - Every permission request has an **Always allow** button on your computer, also for commands, risky actions, paying and saved logins. The card says what it covers, and a risky one asks you to confirm. You can take each one back in Settings. Your "never" and "always ask" rules still win. See [Always allow](docs/features/always-allow.md).
@@ -458,6 +439,23 @@ AI use runs on your own provider account. No credits are included.
 - On Mac, after sleep or a restart of Heron's core, the sidebar character shows what is really happening: it no longer stays on working or waiting, and does not miss an approval.
 - On Mac, the sidebar names your open conversation only when that one is working, and says "Working…" for a scheduled job or another bot.
 - On Mac, the bottom of the sidebar says "Starting…" until Heron has answered and "No model connected" when there is none, with a grey dot, and names no safety setting before it is read.
+- The Mac lake, outdoor visits, the recap and your year's picture keep showing what was there while a 3D place is prepared, instead of holding the window still, and the iPhone finishes the widget's lake pictures even when the lake keeps changing; the widget's picture is sharper.
+- In a 3D place on the iPhone's [lake](docs/features/phone.md), the homes are built as real things (rafts of lashed planks, canvas tents, crates, camp desks, woven rugs, lily pads and folded paper boats), and in the iPhone and Mac visit rooms of [Mobile Office](docs/features/phone.md) the window shows one of the 3D places, sunlight lies on the floor and the room's feature piece is the Mac office's furniture model.
+- The lake widget, the Lock Screen cards and the [Watch](docs/features/phone.md) show your character standing by the 3D lake of the hour, and on Mac the [recap and your year's picture](docs/features/while-away.md) use that lake too, with the characters in its light.
+- In the browser, the [office](docs/features/office.md) has wood grain, plaster and woven fabric, cushions and feet on the seats, soft shadows, sunlight through the windows and a painted view with depth, by day and by night.
+- The [look editor](docs/features/avatars.md) stands the character on a photographer's curved backdrop with a soft shadow under its feet, in light and dark, and on Mac an [outdoor visit](docs/features/office.md) stands Heron in a real 3D place, on weathered boards, lawn, tiles, sand or snow, instead of on a flat floor under painted hills.
+- On Mac, the [lake](docs/features/lake.md) on Today and behind the first-run guide is the same 3D place as on iPhone, with your Heron wading in it, water that mirrors, haze and the light of the hour; visitors, what grew and the weather still show your day.
+- On Mac, the [office](docs/features/office.md)'s furniture looks like real miniature furniture, with legs, rounded edges, wood grain, woven fabric and metal, in the same colours as before.
+- On Mac, sunlight comes into the [office](docs/features/office.md) through its windows, the view outside is one of the 3D places, and the room casts a soft shadow on the ground.
+- On the iPhone's lake, in a 3D place, the rafts, rugs, desks and other homes have grain, wood streaks and raised wood, fabric and stone that catch the light, and darken where they meet the ground, instead of one flat colour each. The Mac's 3D office has the same relief.
+- In a 3D place, on the iPhone's lake and on a Mac [call](docs/features/voice-calls.md), the characters are lit by the place and the hour, so their edges take its sky and ground instead of the same warm studio light everywhere.
+- On iPhone, the lake and the seven other [places](docs/features/phone.md) stand in real 3D around the characters: a town below a roof terrace, hills, trees, dunes, mountains, still water that mirrors them, haze in the distance, and a soft background on calls. A place with your own colours or things keeps its drawn backdrop.
+- On Mac, the character on a [call](docs/features/voice-calls.md) stands by the lake in 3D at the hour it is, with trees, hills and water that mirrors them, darker at night. On iPhone, the row of cards on the lake fades at its ends.
+- On the iPhone's lake, names no longer cover each other or a neighbour's face. Each name sits just above its own character and follows it smoothly.
+- The [look editor](docs/features/avatars.md) shows a small picture of the character on each choice of character, hair, face, clothes, hat and glasses, on Mac and iPhone.
+- The Mac sidebar groups its 22 pages under four headings: Keeping track, Heron's team, Automation and Tools. Click a heading to fold it. Automation and Tools start folded and still show the page you have open. The Go menu and ⌘1 to ⌘9 reach every page as before.
+- On Mac, the controls over the team room and the lake sit in frosted bars, as rounded buttons with icons.
+- On Mac, a main button that can't be pressed yet is grey with readable words instead of faded, in light and dark.
 
 ## 0.4.1 — 2026-12-18
 
