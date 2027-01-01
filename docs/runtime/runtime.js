@@ -3,6 +3,7 @@
 // Internal agents and website actions are exposed to the model as tools.
 // Writes and third-party contact are confirmed by this runtime, not the model.
 import { callPartner, isPartnerRef, partnerOf } from "./partner.js";
+import { callProvider } from "./provider.js";
 
 export class AgentRuntime {
   constructor({ manifest, network, actions, confirm, onEvent, partnerMode = false }) {
@@ -112,15 +113,6 @@ export class AgentRuntime {
       throw new Error("Router base URL must be HTTPS (or localhost for development).");
     }
     if (!settings.apiKey) throw new Error("Add your LLM key in AI model settings, or use the no-key inspector on this page.");
-    const res = await fetch(`${base}/chat/completions`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json", Authorization: `Bearer ${settings.apiKey}` },
-      body: JSON.stringify({ model: settings.model, messages, tools, tool_choice: "auto", temperature: 0.2 }),
-    });
-    if (!res.ok) throw new Error(`Model router returned HTTP ${res.status}. Check the router, model, and key.`);
-    const data = await res.json();
-    const message = data.choices?.[0]?.message;
-    if (!message) throw new Error("Model router returned no message.");
-    return message;
+    return callProvider({ ...settings, baseUrl: base }, messages, tools);
   }
 }
