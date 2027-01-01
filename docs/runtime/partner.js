@@ -183,7 +183,12 @@ export async function callPartner(partner, request, { manifest, asked, confirm, 
   asked.add(partner.origin); // Counted before the card, so a declined partner is not asked about again.
   const ok = await confirm({
     title: `Ask ${partner.label}?`,
-    body: `Heron wants to contact ${partner.host} with this request: "${request}" Nothing has been sent yet. Check that it holds no name or other personal detail. If you confirm, this page loads ${partner.label}'s public agents, which answer on your AI model and may use the read-only tools ${partner.label} shares, including to look up an address named in the request. Your key goes only to your AI router, never to ${partner.label}.`,
+    body: [
+      `Heron wants to contact ${partner.host} with this request:`,
+      `"${request}"`,
+      "Nothing has been sent yet. Check that it holds no name or other personal detail.",
+      `If you confirm, this page loads ${partner.label} and its agents answer on your AI model. They may look up an address named in the request. Your key goes only to your AI router, never to ${partner.label}.`,
+    ].join("\n\n"),
   });
   if (!ok) return { error: `Visitor declined to contact ${partner.label}. Nothing was sent.`, outcome: "declined" };
   const loaded = await loadPartner(partner);
