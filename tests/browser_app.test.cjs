@@ -1707,6 +1707,32 @@ for (const { view, url, toggle, box, prefix, data } of [
     assert.equal(field().value, view === 'bills' ? 'Please cancel.' : 'Which day?');
   });
 }
+test('a statement is added with its password, and a month shows its payments', async () => {
+  const empty = { on: false, can_read_mail: false, days: 3, a_month: [], bills: [], statements: { accounts: [], in_chat: false, problem: null } };
+  const account = { id: 'a1', name: 'GCash', currency: 'PHP', from: '2026-05-01', to: '2026-05-27', unsure: 1, months: [{ month: '2026-05', money_in: 500000, money_out: 9900, rows: 2 }] };
+  const routes = { 'GET /bills': empty, 'POST /statements': { error: 'That password doesn’t open this file.' },
+    'GET /statements/a1/2026-05': { rows: [{ day: '2026-05-27', cents: -9900, balance: 1, what: 'Load <b>', sure: true }] } };
+  class FileReader { readAsDataURL() { this.result = 'data:application/pdf;base64,JVBERg=='; this.onload(); } }
+  const { show, get, sent } = await openApp(routes, { FileReader });
+  await show('bills');
+  await get('st-add').onclick();
+  assert.match(get('st-err').textContent, /Choose a statement/);
+  get('st-file').files = [{ name: 'history.pdf' }];
+  get('st-password').value = 'delacruz0002';
+  await get('st-add').onclick();
+  assert.match(get('st-err').textContent, /doesn’t open/);
+  assert.equal(get('st-password').value, 'delacruz0002');
+  routes['POST /statements'] = { ...empty, statements: { accounts: [account], in_chat: false, problem: null }, added: { account: 'GCash', added: 2, known: 0, skipped: 0, adds_up: true } };
+  await get('st-add').onclick();
+  assert.deepEqual(sent('POST /statements').at(-1), { data: 'JVBERg==', file: 'history.pdf', password: 'delacruz0002', account: '' });
+  assert.equal(get('st-password').value, '');
+  assert.match(get('st-note').textContent, /Added 2 payments to GCash. The balances add up/);
+  const month = get('st-accounts').querySelectorAll('details')[0];
+  month.open = true;
+  await month.ontoggle();
+  assert.match(get('st-accounts').textContent, /5,000.00 in/);
+  assert.match(get('st-accounts').textContent, /out .*99.00, Load <b>/);
+});
 const permission = setting => ({ name: 'shell', about: 'Run a command', setting, always_safe: false });
 
 test('a rejected permission restores the last saved value and explains why', async () => {

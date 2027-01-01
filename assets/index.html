@@ -846,6 +846,20 @@ td,.meta,.note,#hint,.usage{font-variant-numeric:tabular-nums}
     <div id="bl-subs"></div>
     <div id="bl-bills-part"><h3 class="part">Bills</h3><div id="bl-bills"></div></div>
     <details id="bl-old" hidden><summary>Cancelled</summary><div id="bl-ended"></div></details>
+    <h3 class="part">Statements</h3>
+    <p class="st">See what came in and went out of your Philippine bank and e-wallet accounts, such as GCash, Maya, BDO or BPI. Add the PDF or CSV they send you.</p>
+    <div id="st-accounts"></div>
+    <div class="src">
+      <label class="field"><span>Statement (PDF or CSV)</span><input type="file" id="st-file" accept=".pdf,.csv,.tsv,application/pdf,text/csv"></label>
+      <label class="field"><span>Password, if the file is locked</span><input type="password" id="st-password" autocomplete="off"></label>
+      <p class="st">The mail with your statement says how its password is made. For GCash it’s your last name in small letters and the last 4 digits of your number. Never type your MPIN, a one-time code or your bank sign-in here.</p>
+      <label class="field"><span>Account name, if Heron can’t tell</span><input type="text" id="st-account" maxlength="40" placeholder="BDO savings"></label>
+      <button type="button" class="btn" id="st-add">Add the statement</button>
+      <p class="st" id="st-note" role="status"></p>
+      <div class="fail" id="st-err" role="alert" hidden></div>
+      <p class="st">The file is read on this computer, without AI. Heron keeps its payments, encrypted, and not the file or its password.</p>
+      <label class="pick"><input type="checkbox" id="st-chat"><div>Let conversations use my statements<span>Then you can ask “How much did I spend with GCash in May?”. The payments and sums Heron looks up for that go to your AI model.</span></div></label>
+    </div>
     <h3 class="part">Mail</h3>
     <div class="src">
       <label class="pick"><input type="checkbox" id="bl-on"><div>Look for bills in my mail<span>Heron looks through your mail for subjects such as “receipt”, “invoice” and “renewal”, up to 13 months back. The lines about money go to your AI model. Heron keeps the company, the price, the days and one sentence from each mail, not the mail.</span></div></label>
@@ -3015,12 +3029,13 @@ $('#fu-forget').onclick = () => { if (confirm('Remove all follow-ups found in yo
 $('#fu-wait').onchange = e => fu.save({ wait_days: Number(e.target.value) });
 
 // ----- bills -----
-const bl = mailList('/bills', [$('#bl-on'), $('#bl-days'), $('#bl-forget')], $('#bl-err'), drawBills);
+const bl = mailList('/bills', [$('#bl-on'), $('#bl-days'), $('#bl-forget'), $('#st-chat')], $('#bl-err'), drawBills);
 const blDay = d => new Date(d + 'T12:00:00').toLocaleDateString([], { month: 'short', day: 'numeric', year: d.slice(0, 4) === String(new Date().getFullYear()) ? undefined : 'numeric' });
 const blMoney = m => { try { return new Intl.NumberFormat([], { style: 'currency', currency: m.currency }).format(m.cents / 100); } catch (e) { return `${m.currency} ${(m.cents / 100).toFixed(2)}`; } };
 const blEvery = { week: ' a week', month: ' a month', quarter: ' every 3 months', year: ' a year' };
 function loadBills() { return bl.load(); }
 function drawBills(d) {
+  drawStatements(d.statements || { accounts: [] });
   // What someone may only have made up stands apart until the owner says it is theirs.
   const live = d.bills.filter(b => !b.ended && !b.is_new), near = d.bills.filter(b => b.events.length && !b.is_new), rest = live.filter(b => !b.events.length);
   near.sort((a, b) => a.events[0].day.localeCompare(b.events[0].day)); rest.sort((a, b) => a.name.localeCompare(b.name));
@@ -3081,6 +3096,61 @@ function bill(b) {
 $('#bl-on').onchange = e => bl.save({ on: e.target.checked });
 $('#bl-days').onchange = e => bl.save({ days: Number(e.target.value) });
 $('#bl-forget').onclick = () => { if (confirm('Remove all bills and subscriptions found in your mail?')) bl.save({ forget: true }); };
+
+// ----- statements -----
+const stMonth = m => new Date(m + '-15T12:00:00').toLocaleDateString([], { month: 'long', year: 'numeric' });
+function drawStatements(s) {
+  $('#st-chat').checked = !!s.in_chat;
+  $('#st-accounts').replaceChildren(...s.accounts.map(statementCard));
+  if (s.problem) $('#st-accounts').append(el('p', 'blank', s.problem));
+}
+function statementCard(a) {
+  const box = el('div', 'src'), err = el('div', 'fail'), row = el('div', 'row'), sum = cents => blMoney({ cents, currency: a.currency });
+  err.hidden = true; err.setAttribute('role', 'alert'); box.setAttribute('role', 'group'); box.setAttribute('aria-label', a.name);
+  box.append(el('h4', '', a.name), el('p', 'st', `Statements from ${blDay(a.from)} to ${blDay(a.to)}.${a.unsure ? ` Heron could not tell for ${a.unsure} ${a.unsure === 1 ? 'payment' : 'payments'} if the money came in or went out. The sums leave ${a.unsure === 1 ? 'it' : 'them'} out.` : ''}`));
+  for (const m of a.months) {
+    const d = el('details'), rows = el('div'); let shown = false;
+    d.append(el('summary', '', `${stMonth(m.month)}: ${sum(m.money_in)} in, ${sum(m.money_out)} out`), rows);
+    d.ontoggle = async () => {
+      if (!d.open || shown) return;
+      shown = true; say(err, '');
+      try {
+        const got = await api(`/statements/${a.id}/${m.month}`);
+        rows.replaceChildren(...got.rows.map(r => el('p', 'st', `${blDay(r.day)}: ${r.sure ? (r.cents > 0 ? 'in ' : 'out ') : 'in or out not known, '}${sum(Math.abs(r.cents))}${r.what ? `, ${r.what}` : ''}`)));
+      } catch (e) { shown = false; say(err, e.message); d.open = false; }
+    };
+    box.append(d);
+  }
+  const remove = el('button', 'btn quiet', 'Remove'); remove.type = 'button'; remove.setAttribute('aria-label', `Remove ${a.name}`);
+  remove.onclick = async () => {
+    if (!confirm(`Remove ${a.name} and all its payments from Heron?`)) return;
+    remove.disabled = true; say(err, '');
+    try { bl.replace(await api('/statements/' + a.id, { method: 'DELETE' })); } catch (e) { say(err, e.message); remove.disabled = false; }
+  };
+  row.append(remove); box.append(row, err); return box;
+}
+function statementAdded(a) {
+  const n = (count, one, more) => `${count} ${count === 1 ? one : more}`;
+  const words = [a.added ? `Added ${n(a.added, 'payment', 'payments')} to ${a.account}.` : `${a.account} had all these payments already.`];
+  if (a.added && a.known) words.push(`${n(a.known, 'was', 'were')} there already.`);
+  if (a.adds_up) words.push('The balances add up from start to end.');
+  if (a.skipped) words.push(`${n(a.skipped, 'line', 'lines')} could not be read, so check the sums against the file.`);
+  return words.join(' ');
+}
+$('#st-add').onclick = async () => {
+  const file = $('#st-file').files?.[0], add = $('#st-add');
+  say($('#st-err'), ''); say($('#st-note'), '');
+  if (!file) { say($('#st-err'), 'Choose a statement first.'); return; }
+  add.disabled = true; say($('#st-note'), 'Reading the statement…');
+  try {
+    const data = await new Promise((done, fail) => { const r = new FileReader(); r.onload = () => done(String(r.result).split(',')[1] || ''); r.onerror = () => fail(new Error('Heron couldn’t open this file.')); r.readAsDataURL(file); });
+    const all = await api('/statements', { method: 'POST', body: { data, file: file.name, password: $('#st-password').value, account: $('#st-account').value } });
+    bl.replace(all); say($('#st-note'), statementAdded(all.added));
+    $('#st-file').value = ''; $('#st-password').value = ''; $('#st-account').value = '';
+  } catch (e) { say($('#st-note'), ''); say($('#st-err'), e.message); }
+  add.disabled = false;
+};
+$('#st-chat').onchange = e => bl.save({ statements: e.target.checked });
 
 // ----- onboarding -----
 const SOURCES = {

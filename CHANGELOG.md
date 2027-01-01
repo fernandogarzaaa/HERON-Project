@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- See what came in and went out of your Philippine bank and e-wallet accounts. Add a statement from GCash, Maya, BDO, BPI or another bank on the Bills page, as a PDF (also a locked one) or CSV. It is read on your computer without AI, and your password for the file is not kept. You choose whether conversations may use it. See [Statements](docs/features/statements.md).
+- Bills finds mail about an SOA, eSOA, eStatement or eBill, and reads amounts written like P1,234.50.
+
 ## 0.4.2 — 2027-01-01
 
 - Every permission request has an **Always allow** button on your computer, also for commands, risky actions, paying and saved logins. The card says what it covers, and a risky one asks you to confirm. You can take each one back in Settings. Your "never" and "always ask" rules still win. See [Always allow](docs/features/always-allow.md).

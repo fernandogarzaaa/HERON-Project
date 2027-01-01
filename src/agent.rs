@@ -3286,6 +3286,7 @@ pub(crate) mod tests {
             ("save_meeting_notes", json!({"id": "m", "notes": "n"}), LocalStateWrite),
             ("list_follow_ups", json!({}), LocalRead),
             ("list_bills", json!({}), LocalRead),
+            ("look_at_statements", json!({}), LocalRead),
             ("join_call", json!({"link": "https://meet.google.com/abc-defg-hij"}), ExternalWrite),
             ("phone_look", json!({"what": "calendar"}), LocalRead),
             ("phone_add", json!({"kind": "reminder", "title": "Buy milk"}), ExternalWrite),

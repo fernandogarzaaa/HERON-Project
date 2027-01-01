@@ -13,6 +13,8 @@ pub const VERSION: i64 = 3;
 
 /// The hidden command that runs [`child_main`].
 pub const CHILD_COMMAND: &str = "read-document";
+/// What it is given instead of an extension for [`pdf_lines`].
+const PDF_LINES: &str = "pdf-lines";
 
 /// The largest text file, and the largest PDF or Office file, in bytes.
 pub const MAX_TEXT_BYTES: u64 = 5_000_000;
@@ -192,13 +194,45 @@ pub fn read_apart(kind: Kind, ext: &str, bytes: Vec<u8>) -> Read1 {
     child(ext, bytes).unwrap_or(Err(Unread::Damaged))
 }
 
+/// The lines of a PDF as they stand on its pages, opened with the password its owner gave. Read in a
+/// process of its own, which gets the password on stdin and never as an argument others could list.
+pub fn pdf_lines(bytes: Vec<u8>, password: &str) -> Result<Vec<String>, Unread> {
+    if cfg!(test) {
+        return std::panic::catch_unwind(|| read_pdf_lines(&bytes, password)).unwrap_or(Err(Unread::Damaged));
+    }
+    let mut input = (password.len() as u32).to_le_bytes().to_vec();
+    input.extend_from_slice(password.as_bytes());
+    input.extend(bytes);
+    child(PDF_LINES, input).unwrap_or(Err(Unread::Damaged))
+}
+
+fn read_pdf_lines(bytes: &[u8], password: &str) -> Result<Vec<String>, Unread> {
+    let mut room = MAX_CHARS;
+    let mut out = vec![];
+    for (_, text) in pdf_pages(bytes, password)? {
+        // A statement without one of its pages would be wrong, and not look it.
+        let text = text.ok_or(Unread::Damaged)?;
+        for line in text.lines().map(|l| l.split_whitespace().collect::<Vec<_>>().join(" ")).filter(|l| !l.is_empty()) {
+            // Half a statement would show half the money.
+            room = room.checked_sub(line.len()).ok_or(Unread::TooSlow)?;
+            out.push(line);
+        }
+    }
+    if out.is_empty() { Err(Unread::NoText) } else { Ok(out) }
+}
+
+/// A text file's characters, whatever it was saved as.
+pub fn text(bytes: &[u8]) -> Result<String, Unread> {
+    decode(bytes)
+}
+
 #[cfg(test)]
 thread_local! {
     /// The reading process does not finish in time.
     pub(super) static FAKE_SLOW: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
-fn child(ext: &str, bytes: Vec<u8>) -> Option<Read1> {
+fn child<T: serde::de::DeserializeOwned>(ext: &str, bytes: Vec<u8>) -> Option<Result<T, Unread>> {
     use std::process::{Command, Stdio};
     let mut child = Command::new(std::env::current_exe().ok()?)
         .args([CHILD_COMMAND, ext])
@@ -235,6 +269,15 @@ fn child(ext: &str, bytes: Vec<u8>) -> Option<Read1> {
 /// `heron read-document <extension>`: the document on stdin, its blocks as JSON on stdout. It reads
 /// no settings and opens no file.
 pub fn child_main(ext: &str) -> anyhow::Result<()> {
+    if ext == PDF_LINES {
+        let mut all = vec![];
+        std::io::stdin().take(MAX_DOCUMENT_BYTES + 1).read_to_end(&mut all)?;
+        let (length, rest) = all.split_first_chunk::<4>().ok_or_else(|| anyhow::anyhow!("no document"))?;
+        let (password, bytes) = rest.split_at_checked(u32::from_le_bytes(*length) as usize).ok_or_else(|| anyhow::anyhow!("no document"))?;
+        let lines = read_pdf_lines(bytes, std::str::from_utf8(password)?);
+        std::io::stdout().write_all(&serde_json::to_vec(&lines)?)?;
+        return Ok(());
+    }
     let kind = Kind::of(ext).ok_or_else(|| anyhow::anyhow!("unknown kind of document"))?;
     let mut bytes = vec![];
     std::io::stdin().take(MAX_DOCUMENT_BYTES + 1).read_to_end(&mut bytes)?;
@@ -362,11 +405,17 @@ fn html(bytes: &[u8]) -> Result<Vec<Block>, Unread> {
 }
 
 fn pdf(bytes: &[u8]) -> Result<Vec<Block>, Unread> {
-    use pdf_extract::{output_doc_page, Document, PlainTextOutput};
+    let pages = pdf_pages(bytes, "")?;
+    Ok(pages.into_iter().filter_map(|(number, text)| Some((number, text?))).flat_map(|(number, text)| paragraphs(&text).into_iter().map(move |text| Block { at: At::Page(number), heading: String::new(), text })).collect())
+}
+
+/// The text of each page, None for one that can't be read. Many files are encrypted with an empty password, only to carry printing rules.
+fn pdf_pages(bytes: &[u8], password: &str) -> Result<Vec<(usize, Option<String>)>, Unread> {
+    use pdf_extract::{output_doc_page, Document, LoadOptions, PlainTextOutput};
     let mut doc = Document::load_mem(bytes).map_err(|_| Unread::Damaged)?;
-    // Many files are encrypted with an empty password, only to carry printing rules.
     if doc.is_encrypted() && doc.decrypt("").is_err() {
-        return Err(Unread::Locked);
+        // A file that needs a password is read whole only when it is opened with it from the start.
+        doc = Some(password).filter(|p| !p.is_empty()).and_then(|p| Document::load_mem_with_options(bytes, LoadOptions::with_password(p)).ok()).ok_or(Unread::Locked)?;
     }
     let mut out = vec![];
     for number in doc.get_pages().into_keys() {
@@ -375,9 +424,7 @@ fn pdf(bytes: &[u8]) -> Result<Vec<Block>, Unread> {
             let mut text = String::new();
             output_doc_page(&doc, &mut PlainTextOutput::new(&mut text), number).ok().map(|()| text)
         }));
-        if let Ok(Some(text)) = page {
-            out.extend(paragraphs(&text).into_iter().map(|text| Block { at: At::Page(number as usize), heading: String::new(), text }));
-        }
+        out.push((number as usize, page.ok().flatten()));
     }
     Ok(out)
 }
