@@ -97,6 +97,8 @@ The airplane button takes Heron to one of seven Mobile Office rooms, the same st
 stone terrace, oak deck, ceramic plaza, lawn, sand court or snow field. The lake stays one choice away.
 The room is drawn with RealityKit from bundled sculpted USDZ models and PBR maps, lit by a sunlit daylight HDRI and one warm key / cool fill / golden rim rig, with warm bloom and ACES tone mapping. The HDRI lights the materials; the backdrop stays the hour's sky. The window looks out on one of the 3D places, sunlight lies on the floor below it by day, and the room's feature piece is the same model as in the Mac office. The USDZ files are meter-scaled and 64-byte aligned so RealityKit can draw them, and a native heron stands in if a file cannot load. Heron keeps separate cream, slate, teal, and gold materials, and the camera pulls back so the desk, mug, and paper airplane stay in frame. Heron breathes, blinks, and looks toward taps.
 Stay here keeps the room or floor and closes the panel. Closing Travel keeps the place that was showing.
+Up to four of your other agents come along and stand around your main one: those who work or wait first, otherwise the ones who were on the lake. Tap one, or its name, for what you can do with it. With more agents, **Everyone** at the end of the row of cards lists them all. On a call only the one you talk to is there.
+
 When the phone is paired, Travel, the Dress-Up finish, and feeding are kept at the computer as well as on the phone. The Mac office shows the same companion, and a change on either app appears on the other. Offline, in the demo, or with an older computer, the phone keeps its own copy.
 
 ## Feed treat

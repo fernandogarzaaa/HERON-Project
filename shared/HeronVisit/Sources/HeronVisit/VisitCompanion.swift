@@ -15,8 +15,8 @@ final class VisitCompanion {
         return cache
     }()
     /// The cache may drop any figure, even the one just read. Whoever is on stage keeps theirs, for the next change of clothes.
-    private struct OnStage { let url: URL?; weak var figure: Entity? }
-    private static var onStage: OnStage?
+    private struct OnStage { weak var figure: Entity? }
+    private static var onStage: [URL: OnStage] = [:]
     private let original: Entity
 
     let root = Entity()
@@ -47,7 +47,8 @@ final class VisitCompanion {
             return nil
         }
         self.original = original
-        Self.onStage = OnStage(url: kind.url, figure: original)
+        Self.onStage = Self.onStage.filter { $0.value.figure != nil }
+        if let url = kind.url { Self.onStage[url] = OnStage(figure: original) }
         self.model = model
         self.body = kind
         self.rest = rest
@@ -101,16 +102,29 @@ final class VisitCompanion {
     private static func original(_ url: URL?) -> Entity? {
         guard let url else { return nil }
         let key = url as NSURL
-        if let onStage, onStage.url == url, let figure = onStage.figure { return figure }
+        if let figure = onStage[url]?.figure { return figure }
         if let figure = originals.object(forKey: key) { return figure }
         do {
             let figure = try Entity.load(contentsOf: url)
-            let bytes = try url.resourceValues(forKeys: [.fileSizeKey]).fileSize ?? 0
-            originals.setObject(figure, forKey: key, cost: bytes)
+            keep(figure, from: url)
             return figure
         } catch {
             log.error("Companion import failed \(error.localizedDescription, privacy: .private)")
             return nil
+        }
+    }
+
+    private static func keep(_ figure: Entity, from url: URL) {
+        let bytes = (try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0
+        originals.setObject(figure, forKey: url as NSURL, cost: bytes)
+    }
+
+    /// Reads the body and hair without holding up the main thread. Before iOS 18 they are read when the figure is made.
+    static func prepare(_ wardrobe: StageWardrobe) async {
+        guard #available(iOS 18.0, macOS 15.0, *), let body = CompanionBody(look: wardrobe.look) else { return }
+        for url in [body.url, body.hairURL(wardrobe.look)].compactMap({ $0 }) {
+            guard onStage[url]?.figure == nil, originals.object(forKey: url as NSURL) == nil else { continue }
+            if let figure = try? await Entity(contentsOf: url) { keep(figure, from: url) }
         }
     }
 

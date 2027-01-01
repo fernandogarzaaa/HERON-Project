@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- On iPhone, your other agents are with you in the Mobile Office and on the outdoor floors, up to four beside your main one. Their names stay clear of the "Unrestricted mode" notice, and a tap on one opens what you can do with it. The clock and the battery stay readable in front of dark walls.
+
 ## 0.4.2 — 2027-01-01
 
 - Every permission request has an **Always allow** button on your computer, also for commands, risky actions, paying and saved logins. The card says what it covers, and a risky one asks you to confirm. You can take each one back in Settings. Your "never" and "always ask" rules still win. See [Always allow](docs/features/always-allow.md).

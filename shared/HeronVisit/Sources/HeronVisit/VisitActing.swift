@@ -48,6 +48,19 @@ public final class VisitActing {
         bind(figure)
     }
 
+    /// Loads the sculpture ahead, off the main thread where the system can, so that the next `makeFigure` only copies it.
+    public static func prepare(_ wardrobe: StageWardrobe) async {
+        await VisitCompanion.prepare(StageWardrobe.clean(wardrobe))
+    }
+
+    /// Stands another agent in its spot. `from` sets its breath and blinks apart from the others'.
+    public func place(_ figure: Entity, at spot: VisitCrowd.Spot, from start: Float) {
+        figure.position = spot.at
+        figure.orientation = simd_quatf(angle: spot.turn, axis: SIMD3(0, 1, 0))
+        bind(figure)
+        time = start
+    }
+
     public func bind(_ figure: Entity) {
         if self.figure === figure, practiceVoice != nil, mouth != nil { return }
         if self.figure !== figure { build = figure.scale } else { setEyeHeight(1, on: figure) }

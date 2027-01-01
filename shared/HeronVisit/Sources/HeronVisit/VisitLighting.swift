@@ -56,8 +56,9 @@ public enum VisitLighting {
         return group
     }
 
-    public static func camera(visit: VisitPlace, typing: Bool, sheet: Bool, closeUp: Bool, call: Bool = false) -> (eye: SIMD3<Float>, aim: SIMD3<Float>, fov: Float) {
-        let shot = SceneLighting.camera(visit: visit, typing: typing, sheet: sheet, closeUp: closeUp, call: call)
+    public static func camera(visit: VisitPlace, typing: Bool, sheet: Bool, closeUp: Bool, call: Bool = false,
+                              crowd: VisitShot = .alone) -> (eye: SIMD3<Float>, aim: SIMD3<Float>, fov: Float) {
+        let shot = SceneLighting.camera(visit: visit, typing: typing, sheet: sheet, closeUp: closeUp, call: call, crowd: crowd)
         return (shot.eye, shot.aim, shot.fov)
     }
 

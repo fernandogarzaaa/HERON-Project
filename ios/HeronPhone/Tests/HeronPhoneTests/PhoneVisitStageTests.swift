@@ -1,4 +1,5 @@
 #if os(iOS) && canImport(RealityKit)
+import HeronAvatar
 import UIKit
 import Observation
 import HeronVisit
@@ -96,6 +97,46 @@ final class PhoneVisitStageTests: XCTestCase {
         canvas.show(visit: terrace, wardrobe: crowned, night: false, still: true, typing: false, sheet: false)
         XCTAssertNotNil(root.findEntity(named: "hat:crown"))
         XCTAssertNil(root.findEntity(named: "sparkle"))
+    }
+
+    @MainActor
+    func testTheOtherAgentsStandInTheRoomWithNamesAboveThem() async throws {
+        try XCTSkipUnless(MTLCreateSystemDefaultDevice() != nil, "RealityKit needs a Metal device")
+        func guest(_ id: String, _ body: String) -> VisitGuest {
+            var look = AgentLook()
+            look.body = body
+            return VisitGuest(id: id, wardrobe: StageWardrobe(look: look))
+        }
+        let canvas = RealityVisitCanvas(visit: VisitPlace(kind: .office, id: "loft"), wardrobe: StageWardrobe(), night: false, still: true,
+                                        typing: false, sheet: false, tapped: {})
+        canvas.frame = CGRect(x: 0, y: 0, width: 393, height: 852)
+        canvas.layoutIfNeeded()
+        let marks = VisitMarks()
+        canvas.marks = marks
+        let root = try XCTUnwrap(canvas.subviews.compactMap { $0 as? ARView }.first?.scene.anchors.first)
+        func names() -> [String] { root.children.map(\.name).filter { $0.hasPrefix("guest:") }.sorted() }
+        func wait(for expected: [String]) async throws {
+            for _ in 0..<400 where names() != expected { try await Task.sleep(for: .milliseconds(50)) }
+            XCTAssertEqual(names(), expected)
+        }
+
+        canvas.seat([guest("cloudy", "robot"), guest("reed", "frog")])
+        try await wait(for: ["guest:cloudy", "guest:reed"])
+        canvas.tick(1.0 / 60)
+        XCTAssertEqual(Set(marks.heads.keys), ["heron", "cloudy", "reed"])
+        let cloudy = try XCTUnwrap(root.findEntity(named: "guest:cloudy"))
+        let spot = cloudy.position
+
+        // Another room keeps them. One who leaves makes room, and the other stays put.
+        canvas.show(visit: VisitPlace(kind: .office, id: "cabin"), wardrobe: StageWardrobe(), night: false, still: true, typing: false, sheet: false)
+        XCTAssertEqual(names(), ["guest:cloudy", "guest:reed"])
+        canvas.seat([guest("cloudy", "robot")])
+        XCTAssertEqual(names(), ["guest:cloudy"])
+        XCTAssertEqual(cloudy.position, spot)
+        canvas.inCall = true
+        XCTAssertFalse(cloudy.isEnabled)
+        canvas.inCall = false
+        XCTAssertTrue(cloudy.isEnabled)
     }
 
     @MainActor
