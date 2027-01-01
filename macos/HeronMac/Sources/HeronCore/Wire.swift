@@ -57,13 +57,14 @@ public enum CoreWire {
         struct DTO: Decodable {
             var name: String; var version: String; var model: String; var modelLabel: String?; var mode: String; var workspace: String
             var paused: Bool; var waiting: Int; var unread: Int; var memories: Int; var onboarded: Bool
-            var riskNoticeAccepted: Bool; var sandbox: String; var hasKey: Bool; var unrestricted: Bool?
+            var riskNoticeAccepted: Bool; var sandbox: String; var hasKey: Bool; var modelReady: Bool?; var unrestricted: Bool?
             var unrestrictedMode: UnrestrictedMode?; var unrestrictedUntil: Double?
         }
         let d = try decode(DTO.self, data)
         var state = CoreState(name: d.name, version: d.version, model: d.model, modelLabel: d.modelLabel, mode: try mode(d.mode), workspace: d.workspace,
                          paused: d.paused, waiting: d.waiting, unread: d.unread, memories: d.memories, onboarded: d.onboarded,
                          riskNoticeAccepted: d.riskNoticeAccepted, sandbox: d.sandbox, hasKey: d.hasKey)
+        state.modelReady = d.modelReady
         state.unrestrictedMode = status(d.unrestrictedMode, legacy: d.unrestricted, until: d.unrestrictedUntil)
         state.unrestricted = state.unrestrictedMode?.active ?? d.unrestricted ?? false
         return state

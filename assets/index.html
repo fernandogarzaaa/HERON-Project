@@ -1690,7 +1690,7 @@ function newTurn(into = thread) {
       // The keyboard never lands on a button, and stays where someone is writing. The question is read out there instead.
       const at = document.activeElement; if (at?.matches('input, textarea, select, [contenteditable]')) h.setAttribute('role', 'alert'); else { box.tabIndex = -1; box.focus(); }
     },
-    fail(msg) { const f = el('div', 'fail'); f.append(el('b', '', `${team ? 'The team' : assistantName()} could not finish. `), document.createTextNode(msg)); if (/key|401|403/i.test(msg)) { const b = el('button', 'btn quiet', 'Open settings'); b.style.marginLeft = '10px'; b.onclick = () => show('settings'); f.append(b); } turn.append(f); },
+    fail(msg, ev) { const f = el('div', 'fail'); f.append(el('b', '', `${team ? 'The team' : assistantName()} could not finish. `), document.createTextNode(msg)); if (ev?.code === 'cli_version_untested' && ev.version) { const b = el('button', 'btn quiet', 'Use this version anyway'); b.type = 'button'; b.style.marginLeft = '10px'; b.onclick = async () => { b.disabled = true; try { await api(`/providers/${encodeURIComponent(ev.provider)}/accept-version`, { method: 'POST', body: { version: ev.version } }); b.replaceWith(document.createTextNode(' Saved. Send your message again.')); } catch (e) { b.disabled = false; b.textContent = 'That was not saved. Try again'; } }; f.append(b); } if (/key|401|403/i.test(msg)) { const b = el('button', 'btn quiet', 'Open settings'); b.style.marginLeft = '10px'; b.onclick = () => show('settings'); f.append(b); } turn.append(f); },
   };
   return T;
 }
@@ -2193,7 +2193,7 @@ async function watch(open, only, next, joined) {
         else if (ev.type === 'notice') turn.note(ev.text);
         else if (ev.type === 'model') turn.note(`Using ${ev.name || 'another model'}: ${ev.why}.`);
         else if (ev.type === 'learned') turn.note('Saved to memory: ' + ev.items.join(' / '));
-        else if (ev.type === 'error') { turn.done(); turn.fail(ev.message); mood('error'); finished = stopped = true; if (abortCtl === requestCtl) setBusy(false); }
+        else if (ev.type === 'error') { turn.done(); turn.fail(ev.message, ev); mood('error'); finished = stopped = true; if (abortCtl === requestCtl) setBusy(false); }
         else if (ev.type === 'cancelled') { turn.done(); turn.note('Stopped.'); finished = stopped = true; if (abortCtl === requestCtl) setBusy(false); }
         else if (ev.type === 'done') { turn.done(ev); mood('done'); finished = answered = true; if (abortCtl === requestCtl) { setBusy(false); if (ev.title) setTitle(ev.title); refreshSessions(); refreshState(); } }
         if (ev.type !== 'text' && !finished) mood();

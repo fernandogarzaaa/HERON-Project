@@ -50,6 +50,9 @@ extension HeronLink {
     func offer(_ key: SigningKey) async throws -> Data { throw LinkError.unreachable }
     func card(for need: Need) async throws -> ApprovalCard { throw LinkError.unreachable }
     func allow(_ card: ApprovalCard, signature: Data) async throws { throw LinkError.unreachable }
+    func callCard() async throws -> CallProof { throw LinkError.unreachable }
+    func beginCall(_ proof: CallProof, signature: Data) async throws -> String { throw LinkError.unreachable }
+    func endCall(_ pass: String) async throws { throw LinkError.unreachable }
     func finished() async throws -> Finished { throw LinkError.unreachable }
     func looks() async throws -> [String: AgentLook] { throw LinkError.unreachable }
     func wear(_ look: AgentLook, agent: String) async throws { throw LinkError.unreachable }
@@ -888,6 +891,26 @@ final class PhoneModelTests: XCTestCase {
         XCTAssertEqual(model.digits, digits)
     }
 
+    func testACallIsSignedForOnlyWhenThisPhoneIsSetUpAndItsOwnerLooks() async {
+        let link = SigningLink(), signer = OpenSigner()
+        let model = await signing(link, signer)
+        var pass = await model.proveCall()
+        XCTAssertNil(pass, "not set up")
+        await model.startApproving()
+        pass = await model.proveCall()
+        XCTAssertNil(pass, "its numbers were not typed yet")
+        await link.type()
+        await again(model)
+        await until("on") { model.approving == .on }
+        signer.stops = true
+        pass = await model.proveCall()
+        XCTAssertNil(pass, "the owner stopped it")
+        signer.stops = false
+        pass = await model.proveCall()
+        XCTAssertEqual(pass, "pass")
+        XCTAssertNil(model.problem, "a call goes on without it, so nothing is wrong")
+    }
+
     func testAYesIsSignedForExactlyWhatTheCardSays() async throws {
         let link = SigningLink(), signer = OpenSigner()
         let model = await signing(link, signer)
@@ -1200,6 +1223,14 @@ private actor SigningLink: HeronLink {
         try await reply()
         let said: [String: Any] = ["v": 2, "computer": me.fingerprint, "phone": me.id, "kind": "parked", "id": "4", "nonce": "bm9uY2U=", "until": 9_999_999_999, "tool": "shell", "tainted": false, "who": "Heron", "text": "command: rm old.txt", "warnings": ["This deletes or throws away: rm old.txt"]]
         return try ApprovalCard(JSONSerialization.data(withJSONObject: said), for: need, computer: me.fingerprint, phone: me.id)
+    }
+    func callCard() throws -> CallProof {
+        let said: [String: Any] = ["v": 1, "kind": "call", "computer": me.fingerprint, "phone": me.id, "nonce": "bm9uY2U=", "until": 9_999_999_999]
+        return try CallProof(JSONSerialization.data(withJSONObject: said), computer: me.fingerprint, phone: me.id)
+    }
+    func beginCall(_ proof: CallProof, signature: Data) throws -> String {
+        guard let on, try P256.Signing.PublicKey(x963Representation: on).isValidSignature(.init(derRepresentation: signature), for: Data("heron-call-v1\0".utf8) + proof.bytes) else { throw LinkError.refused("Not signed by this phone.") }
+        return "pass"
     }
     func allow(_ card: ApprovalCard, signature: Data) async throws {
         guard let key, try P256.Signing.PublicKey(x963Representation: key).isValidSignature(.init(derRepresentation: signature), for: Data("heron-approve-v1\0".utf8) + card.bytes) else { throw LinkError.refused("Not signed by this phone.") }

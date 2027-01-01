@@ -42,7 +42,7 @@ struct OfficeView: View {
             if let place = store.visibleVisit {
                 MacVisitStage(visit: place, wardrobe: store.visit.wardrobe, still: reduceMotion, feedTick: store.visit.feedTick, treat: store.visit.lastTreat,
                               weather: model.lake.day?.weather,
-                              speechLevel: { model.audio.mouth(for: NamedAgent.defaultID, at: CACurrentMediaTime())?.open ?? 0 },
+                              speechLevel: { model.audio.mouth(for: NamedAgent.defaultID, at: CACurrentMediaTime() + 1 / 60)?.open ?? 0 }, // Seen a frame from now.
                               onProp: { model.runOfficeProp($0) })
             } else {
                 OfficeSceneView(now: store.shown.hearing(model.agents.voices), picked: store.pickedID, cardWidth: cardWidth, plan: room.plan, hands: hands,

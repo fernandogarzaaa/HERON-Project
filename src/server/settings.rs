@@ -20,7 +20,7 @@ pub(super) async fn get_state(State(st): super::S) -> super::ApiResult {
         "name": cfg.agent.name, "version": env!("CARGO_PKG_VERSION"), "model": cfg.llm.model, "model_label": model_label(&cfg), "mode": st.app.policy.mode().name(), "unrestricted": unrestricted["active"],
         "unrestricted_mode": unrestricted,
         "workspace": st.app.workspace.display().to_string(), "has_key": cred.http_key, "model_ready": cred.model_ready, "provider": cfg.llm.provider, "demo": crate::llm::is_demo(&cfg),
-        "memories": st.app.store.memory_count(), "unread": unread, "paused": st.app.paused(), "waiting": st.app.store.pending_approvals()?.len(), "onboarded": st.app.store.kv_get("onboarded").is_some(), "suggestions": st.app.store.list_suggestions(true, 50)?.len() + st.app.store.list_cards(true, 100)?.len(), "mcp": st.app.mcp_status, "usage": usage,
+        "memories": st.app.store.memory_count(), "unread": unread, "paused": st.app.paused(), "waiting": st.app.store.pending_approvals()?.len(), "onboarded": st.app.store.kv_get("onboarded").is_some(), "suggestions": st.app.store.list_suggestions(true, 50)?.len() + st.app.store.list_cards(true, 100)?.len(), "mcp": st.app.mcp_lines(), "usage": usage,
         "tools": st.app.tools.names().len(), "os": std::env::consts::OS, "sandbox": crate::sandbox::active(&cfg).name(),
         "risk_notice_accepted": crate::risk_notice::accepted(&st.app.store), "risk_notice_required": crate::risk_notice::required(),
     })))
@@ -67,7 +67,7 @@ pub(super) async fn get_settings(State(st): super::S) -> super::ApiResult {
         "watch_urgent_mail": cfg.agent.watch_urgent_mail, "quiet_hours": cfg.agent.quiet_hours,
         "allow_rules": st.app.policy.allow_rules(), "secret_storage": cfg.secret_storage(),
         "rule_notices": st.app.policy.rule_notices().into_iter().map(|(rule, notice)| json!({"rule": rule, "notice": notice})).collect::<Vec<_>>(),
-        "mcp": st.app.mcp_status, "mcp_changed": st.app.mcp_pending.keys().collect::<Vec<_>>(),
+        "mcp": st.app.mcp_lines(), "mcp_changed": st.app.mcp_changes().keys().collect::<Vec<_>>(),
     });
     for (key, value) in [("call_morning", json!(cfg.agent.call_morning)), ("call_morning_at", json!(cfg.agent.call_morning_at)), ("call_weekends", json!(cfg.agent.call_weekends)), ("call_waiting", json!(cfg.agent.call_waiting)), ("call_mail", json!(cfg.agent.call_mail))] {
         settings[key] = value;

@@ -152,8 +152,8 @@ public final class CallStore: AvatarVoice {
     }
 
     /// A finished phrase: whether it is for the agent. The agent's own voice coming back, and a "yeah" said while it talks, are not.
-    /// A "yes" right after it spoke is.
-    func takes(_ phrase: HeardPhrase, name: String) -> Bool {
+    /// A "yes" right after it spoke is. While an answer is worked on or waits for a click, a nod or a thank-you is not.
+    func takes(_ phrase: HeardPhrase, name: String, waiting: Bool = false) -> Bool {
         guard isOn else { return false }
         lastSound = now()
         hearing = ""
@@ -167,6 +167,8 @@ public final class CallStore: AvatarVoice {
             let said = Set(audio.recentlySaid.flatMap(CallWords.tokens))
             guard !CallWords.tokens(phrase.words).allSatisfy(said.contains) else { return false }
         }
+        // Sent on, it would end the work. A "yes" to something that waits still gets told to click.
+        if run != nil || waiting, CallWords.isNodOrThanks(phrase.words), !(waiting && CallWords.isAssent(phrase.words)) { return false }
         lastHeard = phrase.words
         return true
     }

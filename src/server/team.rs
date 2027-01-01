@@ -278,6 +278,9 @@ async fn turns_through_sleep(st: &Arc<super::ServerState>, chat: &str, run_id: &
     }
 }
 
+/// How the post that says why a team stopped begins. A phone is not shown the rest of it.
+pub(super) const STOPPED_POST: &str = "**Heron**\n\nThe team stopped.";
+
 async fn run(st: Arc<super::ServerState>, chat: String, run_id: String, away: Option<usize>) {
     use futures_util::FutureExt;
     let _running = st.app.runs.hold(&chat);
@@ -295,9 +298,15 @@ async fn run(st: Arc<super::ServerState>, chat: String, run_id: String, away: Op
     });
     let outcome = std::panic::AssertUnwindSafe(turns).catch_unwind().await.unwrap_or_else(|_| Err(anyhow::anyhow!("Heron hit an internal error while the team was working. Write a message to let it go on.")));
     // On success the run is already freed, under the lock that owner messages take.
-    if outcome.is_err() {
+    if let Err(e) = &outcome {
         if !st.finish(&chat, &run_id) {
             return;
+        }
+        // Saved, so it is still there when the live view is gone.
+        let why = crate::util::clean_preview(&format!("{e:#}"), 400);
+        let next = if why.contains("Start a new team") { "" } else { "\n\nWrite a message to let it go on." };
+        if let Err(e) = save_post(&st, &chat, &format!("{STOPPED_POST} {why}{next}")) {
+            eprintln!("heron: why a team stopped was not saved: {e:#}");
         }
         set_status(&st, &chat, Status::Stopped);
     }
@@ -509,6 +518,10 @@ async fn take_turn(
             _ => None,
         };
         st.app.events.publish(&chat, run_id, json!({"type": "team_turn", "bot": me.name, "roles": me.roles, "model": model, "account": me.current_account(), "task": task, "reviewing": matches!(step, Step::Review(_))}));
+        let account = me.current_account();
+        if account != crate::accounts::SETTINGS && crate::accounts::get(store, account).is_err() {
+            anyhow::bail!("{}'s model account was removed, so it cannot go on. Start a new team with another account.", me.name);
+        }
         let mut agent = st.app.agent(Arc::new(super::chat::WebApprover { state: st.clone(), session_id: chat.clone(), run_id: run_id.to_string(), bot: Some(me.name.clone()), allowed_at: Default::default() }));
         if away {
             agent.policy = st.app.away_policy();

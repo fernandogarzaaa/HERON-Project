@@ -60,25 +60,30 @@ export function createSiteActions(state, hooks) {
   ];
 }
 
+// hooks.checkUrl, when given, must accept every address before it is contacted. Redirects
+// are then refused, since they could lead to an address it never saw.
 export async function inspectUrl(input, hooks) {
+  const options = { credentials: "omit", ...(hooks.checkUrl && { redirect: "error", referrerPolicy: "no-referrer" }) };
   const { base, networkName } = resolveSiteBase(input);
   const origin = new URL(base).origin;
+  hooks.checkUrl?.(base);
   if (origin !== location.origin) {
     const ok = await hooks.consent(origin, "fetch its public agent-manifest.json and network definition for inspection");
     if (!ok) throw new Error(`Visitor declined contact with ${origin}. Nothing was fetched.`);
   }
-  const manifestRes = await fetch(new URL("agent-manifest.json", base), { credentials: "omit" });
+  const manifestRes = await fetch(new URL("agent-manifest.json", base), options);
   if (!manifestRes.ok) throw new Error(`agent-manifest.json at ${base} returned HTTP ${manifestRes.status}.`);
   const manifestText = await manifestRes.text();
   const manifest = JSON.parse(manifestText);
   const entry = (manifest.networks || []).find((n) => n.name === networkName) || manifest.networks?.[0];
   if (!entry?.hocon) throw new Error("Manifest does not point to a network definition (networks[].hocon).");
   const networkUrl = new URL(entry.hocon, base);
+  hooks.checkUrl?.(networkUrl.href);
   if (networkUrl.origin !== origin && networkUrl.origin !== location.origin) {
     const ok = await hooks.consent(networkUrl.origin, "fetch the network definition the manifest points to");
     if (!ok) throw new Error(`Visitor declined contact with ${networkUrl.origin}.`);
   }
-  const networkRes = await fetch(networkUrl, { credentials: "omit" });
+  const networkRes = await fetch(networkUrl, options);
   if (!networkRes.ok) throw new Error(`Network definition returned HTTP ${networkRes.status}.`);
   const networkText = await networkRes.text();
   const network = JSON.parse(networkText);

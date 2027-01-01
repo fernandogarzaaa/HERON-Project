@@ -12,7 +12,7 @@ pub(super) struct SearchQuery {
 pub(super) async fn list_memories(State(st): super::S, Query(q): Query<SearchQuery>) -> super::ApiResult {
     let items = match q.q.as_deref().map(str::trim).filter(|q| !q.is_empty()) {
         Some(query) => st.app.memory.search(query, 50).await?,
-        None => st.app.store.list_memories(None, 500)?,
+        None => st.app.store.list_memories_filtered(None, None, None)?,
     };
     let mut rows = Vec::with_capacity(items.len());
     // Heron's notes on its own errors have a page of their own.

@@ -343,6 +343,9 @@ public actor DemoLink: HeronLink {
     public func offer(_ key: SigningKey) -> Data { Data() }
     public func card(for need: Need) throws -> ApprovalCard { throw LinkError.refused("The demo has nothing to sign.") }
     public func allow(_ card: ApprovalCard, signature: Data) {}
+    public func callCard() throws -> CallProof { throw LinkError.refused("The demo has nothing to sign.") }
+    public func beginCall(_ proof: CallProof, signature: Data) throws -> String { throw LinkError.refused("The demo has nothing to sign.") }
+    public func endCall(_ pass: String) {}
 
     public func speak(_ text: String, agent: String) -> Data? { DemoVoices.sound(text, voice: chosen[agent]?.id ?? "af_heart") }
 

@@ -4249,3 +4249,64 @@ test('a streaming reply is drawn once a frame and is whole at the end', async ()
   await settle();
   assert.match(prose.innerHTML, /One two three four/);
 });
+
+// A character's movement, stepped at 60 frames a second: how high it is and which way its body faces.
+function character() {
+  const context = vm.createContext({});
+  vm.runInContext(readFileSync(join(__dirname, '..', 'shared/HeronAvatar/Characters/characters.js'), 'utf8'), context);
+  const script = context.HeronCharacters, model = script.build({}), at = model.bones.findIndex(bone => bone.name === 'root'), rest = model.bones[at].rest[1];
+  const place = out => {
+    const [x, y, z, w] = out.slice(at * 11 + 3, at * 11 + 7);
+    return { height: out[at * 11 + 1] - rest, facing: Math.atan2(2 * (x * z + y * w), 1 - 2 * (x * x + y * y)) };
+  };
+  return { make: id => script.actor(model, id), place };
+}
+
+// The largest change between two frames. `pose(frame)` names the state, `reactions[frame]` what starts just before that frame.
+function largestStep({ make, place }, frames, pose = () => 'stand', reactions = {}) {
+  const actor = make();
+  let last, height = 0, facing = 0;
+  for (let i = 1; i <= frames; i++) {
+    if (reactions[i]) actor.react(reactions[i], (i - 1) / 60);
+    const now = place(actor.frame({ pose: pose(i), time: i / 60, dt: 1 / 60 }));
+    if (last) {
+      height = Math.max(height, Math.abs(now.height - last.height));
+      facing = Math.max(facing, Math.abs(Math.atan2(Math.sin(now.facing - last.facing), Math.cos(now.facing - last.facing))));
+    }
+    last = now;
+  }
+  return { height, facing, end: last.height };
+}
+
+test('a reaction that cuts in on a hop does not drop the character or spin it round at once', () => {
+  const figure = character(), normal = largestStep(figure, 300, undefined, { 30: 'party' });
+  for (const reactions of [{ 30: 'tap', 54: 'tap' }, { 30: 'party', 110: 'tap' }, { 30: 'tap', 66: 'hello' }]) {
+    const cut = largestStep(figure, 300, undefined, reactions);
+    assert.ok(cut.height <= normal.height * 1.1, `height ${cut.height}`);
+    assert.ok(cut.facing <= normal.facing * 1.1, `facing ${cut.facing}`);
+  }
+});
+
+test('a cheer starts on the ground and lands, however long it lasts', () => {
+  const figure = character();
+  for (let length = 6; length <= 240; length += 9) {
+    const cheer = largestStep(figure, length + 120, frame => frame >= 37 && frame < 37 + length ? 'cheer' : 'stand');
+    assert.ok(cheer.height <= .03, `${length} frames: ${cheer.height}`);
+    assert.ok(Math.abs(cheer.end) < .001, `${length} frames: left at ${cheer.end}`);
+  }
+});
+
+test('two characters with the same look move apart once each is told whose it is', () => {
+  const figure = character(), alike = (first, second) => {
+    const a = figure.make(first), b = figure.make(second);
+    let same = 0;
+    for (let i = 1; i <= 600; i++) {
+      const now = { time: i / 60, dt: 1 / 60 };
+      if (a.frame(now).join() === b.frame(now).join()) same++;
+    }
+    return same;
+  };
+  assert.equal(alike(), 600);
+  assert.equal(alike(undefined, ''), 600);
+  assert.ok(alike('planner', 'reviewer') < 60);
+});

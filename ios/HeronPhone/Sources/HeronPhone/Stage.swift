@@ -96,6 +96,8 @@ public final class Stage {
         call.isInCar = screens.contains(.car)
         guard screens.isEmpty else { return }
         stopRinging()
+        // The phone was locked or shows something else, so anyone could be speaking.
+        call.forgetOwner()
         // It goes on only where the owner can see that it does, and end it.
         if call.isOn, cards.showsCall { return call.isOutOfSight = true }
         call.end("Your call ended when you left \(AppName.text).")

@@ -17,7 +17,8 @@
 //! (`browser_click@shop.example`) in place of `:*`, and another site asks as before.
 //!
 //! Neither answers for the owner's own "always ask" rules, a phone's turn, a spoken turn, a chat
-//! channel, or words someone else wrote. "Never" rules and what is blocked in every mode never get
+//! channel, or words someone else wrote. A call from a phone that proved its owner is there is the one
+//! exception ([`Policy::for_known_call`]): the rules answer on it, and no card there offers one. "Never" rules and what is blocked in every mode never get
 //! this far, because `decide` refuses them.
 
 use crate::permissions::{always_rule, is_compound, read_rule_covers, read_rule_folder, runs_commands, Call, Effect, Narrowing, Policy, Verdict, READ_TOOLS};
@@ -56,13 +57,14 @@ fn could_leak(call: &Call, ctx: &ToolCtx) -> bool {
 }
 
 impl Policy {
-    /// Whether a yes for good may answer for this call at all.
+    /// Whether this is a turn at this computer, in a conversation that did not come in from outside.
+    fn at_the_computer(&self, ctx: &ToolCtx) -> bool {
+        !self.is_for_phone() && !ctx.from_phone && !self.is_spoken() && !crate::egress::gate::from_outside_channel(ctx)
+    }
+
+    /// Whether a yes for good may answer for this call, wherever the turn came from.
     fn always_holds(&self, call: &Call, ctx: &ToolCtx, narrowing: Option<&Narrowing>) -> bool {
         !matches!(call.effect, Effect::Forbidden | Effect::Refused)
-            && !self.is_for_phone()
-            && !ctx.from_phone
-            && !self.is_spoken()
-            && !crate::egress::gate::from_outside_channel(ctx)
             && !self.owner_asks(call, ctx, narrowing)
             && !crate::show::borrowed(&ctx.store, &ctx.session_id)
             && matches!(ctx.store.kv_read(&format!("words_outside:{}", ctx.session_id)), Ok(None))
@@ -86,7 +88,10 @@ impl Policy {
             .filter(|s| s.secret || !leaks)
             .map(|s| s.kind)
             .collect();
-        !kinds.is_empty() && kinds_cover(&kinds, call, site) && self.always_holds(call, ctx, narrowing)
+        // On a call the owner is known to hold, others may speak near the phone: what orders, pays or adds a teammate asks each time.
+        let asks_each_time = crate::capability_gate::requires_mac_desktop_approval(call.tool) || pays(call.tool, call.effect.label());
+        let here = self.at_the_computer(ctx) || (self.is_known_call() && !self.is_spoken() && !asks_each_time);
+        here && !kinds.is_empty() && kinds_cover(&kinds, call, site) && self.always_holds(call, ctx, narrowing)
     }
 
     /// The rule an "always" answer to this question adds: a plain one when it would be enough, else a
@@ -95,7 +100,7 @@ impl Policy {
     /// `later` is for a step a job left waiting: the job may be held to rules of its own, which a plain
     /// rule would not reach.
     pub fn always_offer(&self, call: &Call, ctx: &ToolCtx, narrowing: Option<&Narrowing>, later: bool) -> Option<String> {
-        if !self.always_holds(call, ctx, narrowing) {
+        if !self.at_the_computer(ctx) || !self.always_holds(call, ctx, narrowing) {
             return None;
         }
         if let Some(plain) = always_rule(call.tool, call.summary, call.read_target).filter(|_| !later) {
@@ -549,6 +554,45 @@ mod tests {
         assert_eq!(rule, "always=egress+secret:web_fetch:*");
         assert!(describe(&rule).contains("after it has read a password or key"));
         assert!(runs(&policy(&[&rule]), &fetch, &ctx));
+    }
+
+    /// Others may speak near the phone, so a call that began with Face ID asks for all but the small things.
+    #[test]
+    fn a_known_call_asks_for_everything_risky_and_offers_nothing() {
+        let financial = "mcp__broker__place_order";
+        assert!(crate::mcp::is_financial_order_tool(financial));
+        let risky = [
+            ("write_file", Effect::WorkspaceWrite, true),
+            ("shell", Effect::ProcessExec, true),
+            ("shell", Effect::Privileged, true),
+            ("send_email", Effect::ExternalWrite, true),
+            ("schedule_add", Effect::LocalStateWrite, true),
+            ("remember", Effect::LocalStateWrite, true),
+            ("forget", Effect::LocalStateWrite, true),
+            ("read_file", Effect::SensitiveRead, true),
+            ("browser_click", Effect::ExternalWrite, true),
+            ("browser_click", Effect::SensitiveWrite, false),
+            ("computer_act", Effect::SensitiveWrite, false),
+            (financial, Effect::ExternalWrite, false),
+            (financial, Effect::SensitiveWrite, false),
+            ("propose_team_bot", Effect::Privileged, false),
+        ];
+        for tainted in [false, true] {
+            for (tool, effect, may_be_always) in risky {
+                let (c, ctx) = (call(tool, "x", effect), test_ctx(tainted));
+                let on_a_call = |rules: &[&str]| policy(rules).for_known_call();
+                assert_eq!(on_a_call(&[]).decide(&c, &ctx), Verdict::Ask, "{tool} {effect:?} {tainted}");
+                assert!(!runs(&on_a_call(&[]), &c, &ctx), "{tool} {effect:?} {tainted}");
+                let rule = format!("always={}:{tool}:*", effect.label());
+                assert!(runs(&policy(&[&rule]), &c, &ctx) || !may_be_always, "at the Mac: {tool} {effect:?} {tainted}");
+                assert_eq!(runs(&on_a_call(&[&rule]), &c, &ctx), may_be_always, "{tool} {effect:?} {tainted}");
+                assert_eq!(on_a_call(&[]).always_offer(&c, &ctx, None, false), None, "{tool}");
+                assert!(on_a_call(&[]).once_only_call(&c, &ctx, None), "{tool}");
+                assert!(!runs(&on_a_call(&[&rule]).with_ask(&[format!("{tool}:*")]), &c, &ctx), "the owner's ask rule: {tool}");
+            }
+        }
+        assert!(matches!(Policy::new(Mode::ReadOnly, &[], &[]).for_known_call().decide(&call("write_file", "a", Effect::WorkspaceWrite), &test_ctx(false)), Verdict::Deny(_)));
+        assert_eq!(policy(&[]).for_known_call().decide(&call("task_add", "milk", Effect::LocalStateWrite), &test_ctx(false)), Verdict::Allow);
     }
 
     #[test]

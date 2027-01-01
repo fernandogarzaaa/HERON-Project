@@ -2298,6 +2298,23 @@ public final class PhoneModel {
         return taken && session == reads.session
     }
 
+    /// Whether a call can show the computer that its owner holds it.
+    var canProveCalls: Bool { canSign && approving == .on && status == .awake }
+
+    /// Look at the owner's face, and get the pass for the call about to start. Nil when that is not set up, the owner
+    /// stopped it, or the computer can't tell. The call then goes on without it.
+    func proveCall() async -> String? {
+        guard canProveCalls, let link, let chosen else { return nil }
+        let session = reads.session
+        do {
+            let proof = try await link.callCard()
+            guard session == reads.session, !Task.isCancelled,
+                  let signature = try await signer.sign(proof.message, for: chosen, why: "Show \(mainName) that it's you on this call"),
+                  session == reads.session, !Task.isCancelled else { return nil }
+            return try await link.beginCall(proof, signature: signature)
+        } catch { return nil }
+    }
+
     /// Say no, or yes to a small thing the computer lets a phone allow as it is. A yes asks for the owner first; `confirm` does that.
     public func answer(_ need: Need, allow: Bool, confirm: () async -> Bool = { true }) async {
         guard let link, !answering.contains(need.id), !allow || (need.phoneMayAllow && !need.phoneMaySign) else { return }

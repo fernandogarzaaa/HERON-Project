@@ -30,12 +30,17 @@ enum CallWords {
     /// Said while listening. They don't ask the agent to stop.
     private static let nods: Set<String> = ["ah", "aha", "cool", "hm", "hmm", "huh", "mhm", "mm", "nice", "oh", "ok", "okay", "right", "sure",
                                             "uh", "um", "wow", "yeah", "yep", "yes"]
+    /// A thank-you. Like a nod, it asks for nothing.
+    private static let thanks: Set<String> = ["cheers", "thank", "thanks", "you"]
     static let stops: Set<String> = ["be quiet", "hang on", "hold on", "no", "quiet", "stop", "wait"]
     private static let assents: Set<String> = ["absolutely", "ahead", "allow", "always", "approve", "approved", "confirm", "definitely", "do", "fine", "go",
                                                "good", "it", "once", "please", "sounds", "that", "that's"]
     private static let farewells: Set<String> = ["bye", "bye bye", "end call", "end the call", "goodbye", "hang up"]
     /// Without the echo canceller the agent's own voice comes back misheard, so more new words are needed to interrupt it.
     private static let newWordsWithoutEchoCancelling = 3
+
+    /// Heron's voice can still be heard this long after it stopped.
+    static let echoAfterMs: Int64 = 1_000
 
     static func tokens(_ text: String) -> [String] {
         text.lowercased().replacingOccurrences(of: "’", with: "'")
@@ -52,6 +57,19 @@ enum CallWords {
         if echoCancelled { return !new.isEmpty }
         let run = said.flatMap(tokens).joined()
         return new.filter { word in !run.contains(word) && !own.contains { isMisheard(word, as: $0) } }.count >= newWordsWithoutEchoCancelling
+    }
+
+    /// Whether a phrase is most likely the agent's own voice come back: it began before that voice had died away, and every
+    /// word is one the agent just said, also when heard slightly wrong. With the echo canceller only a phrase that began
+    /// while the voice could be heard counts, so an answer that repeats the question ("the second one") gets through.
+    static func isEcho(_ words: String, of said: [String], beganMs: Int64, voiceEndedMs: Int64?, echoCancelled: Bool) -> Bool {
+        guard let ended = voiceEndedMs, beganMs <= ended + (echoCancelled ? 0 : echoAfterMs) else { return false }
+        let heard = tokens(words)
+        let own = Set(said.flatMap(tokens))
+        let run = said.flatMap(tokens).joined()
+        return !heard.isEmpty && heard.allSatisfy { word in
+            own.contains(word) || (word.count >= 5 && run.contains(word)) || own.contains { isMisheard(word, as: $0) }
+        }
     }
 
     /// Whether `heard` is most likely `said` heard back wrong, as "meanings" is for "meetings": long words of about the same
@@ -77,6 +95,12 @@ enum CallWords {
     static func isAssent(_ words: String) -> Bool {
         let heard = tokens(words)
         return !heard.isEmpty && heard.allSatisfy { nods.contains($0) || assents.contains($0) }
+    }
+
+    /// "Okay, thanks": nods and thanks and nothing else. Sent on while the agent works, it would end the work.
+    static func isNodOrThanks(_ words: String) -> Bool {
+        let heard = tokens(words)
+        return !heard.isEmpty && heard.allSatisfy { nods.contains($0) || thanks.contains($0) }
     }
 
     /// "Goodbye", "hang up", alone or with the agent's name.

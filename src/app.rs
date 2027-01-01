@@ -47,6 +47,8 @@ pub struct App {
     pub mcp_status: Vec<String>,
     /// Servers whose tool definitions changed: name -> new fingerprint awaiting the user's acceptance.
     pub mcp_pending: std::collections::BTreeMap<String, String>,
+    /// The servers on this computer, which can come back with other tools while Heron runs.
+    mcp_local: Vec<Arc<crate::mcp::LocalServer>>,
     pub usage: Arc<Mutex<Usage>>,
     /// The phone gateway, while it is running.
     pub telegram_task: Mutex<Option<tokio::task::AbortHandle>>,
@@ -930,17 +932,34 @@ impl App {
         }
         let mut mcp_status = vec![];
         let mut mcp_pending = std::collections::BTreeMap::new();
-        for (name, server) in &cfg.mcp.servers {
-            let off_key = format!("mcp_off:{name}");
-            if store.kv_get(&off_key).is_some() {
+        let mut mcp_local = vec![];
+        let launch = crate::mcp::McpLaunch { cfg: &cfg, workspace: &workspace };
+        // Waited for side by side, so servers that don't answer cost one wait, not one each.
+        let connecting = cfg.mcp.servers.iter().map(|(name, server)| {
+            let off = store.kv_get(&format!("mcp_off:{name}")).is_some();
+            let launch = &launch;
+            async move {
+                let listed = match off {
+                    true => None,
+                    false => Some(crate::mcp::connect(name, server, launch).await),
+                };
+                (name, server, listed)
+            }
+        });
+        // Registered in the order of their names, whichever answered first.
+        for (name, server, listed) in futures_util::future::join_all(connecting).await {
+            let Some(listed) = listed else {
                 mcp_status.push(format!("{name}: disconnected — its tools are off until you turn it back on"));
                 continue;
-            }
+            };
             let pin_key = format!("mcp_pin:{name}");
             let pinned = store.kv_get(&pin_key);
             let owner_trusted = crate::mcp::caller_is_pinned(&cfg, name);
-            let launch = crate::mcp::McpLaunch { cfg: &cfg, workspace: &workspace };
-            match crate::mcp::attach(&mut registry, name, server, pinned.as_deref(), owner_trusted, &launch).await {
+            let attached = listed.map(|listed| crate::mcp::register(&mut registry, name, server, pinned.as_deref(), owner_trusted, &launch, listed));
+            if let Ok(a) = &attached {
+                mcp_local.extend(a.local.clone());
+            }
+            match attached {
                 Ok(a) if a.changed => {
                     mcp_status.push(format!("{name}: its tools CHANGED since you connected it — every use needs your approval until you accept the change"));
                     mcp_pending.insert(name.clone(), a.fingerprint);
@@ -974,7 +993,7 @@ impl App {
         let home = cfg.home.clone();
         let live = Arc::new(RwLock::new(Arc::new(cfg)));
         llm.stand_by(live.clone());
-        let app = App { cfg: live, store, search_access: Default::default(), llm, memory, tools: Arc::new(registry), policy, workspace, mcp_status, mcp_pending, usage: Default::default(), telegram_task: Default::default(), phone_waits: Default::default(), background: Default::default(), events: EventBus::for_process(), native_app: AtomicBool::new(false), hosted_server: AtomicBool::new(false), played: Default::default(), link: Default::default(), rings: Default::default(), rules_seen: Mutex::new(saved), config_seen, runs: Default::default(), unattended: Default::default(), idle_wake: std::sync::Arc::new(tokio::sync::Notify::new()), #[cfg(test)] test_hooks: Default::default() };
+        let app = App { cfg: live, store, search_access: Default::default(), llm, memory, tools: Arc::new(registry), policy, workspace, mcp_status, mcp_pending, mcp_local, usage: Default::default(), telegram_task: Default::default(), phone_waits: Default::default(), background: Default::default(), events: EventBus::for_process(), native_app: AtomicBool::new(false), hosted_server: AtomicBool::new(false), played: Default::default(), link: Default::default(), rings: Default::default(), rules_seen: Mutex::new(saved), config_seen, runs: Default::default(), unattended: Default::default(), idle_wake: std::sync::Arc::new(tokio::sync::Notify::new()), #[cfg(test)] test_hooks: Default::default() };
         app.sync_unrestricted_window()?;
         // "Look at this": the look broker asks the Mac app for a frame through this core's event bus.
         let bus = app.events.clone();
@@ -986,6 +1005,25 @@ impl App {
 
     pub fn cfg(&self) -> Arc<Config> {
         self.cfg.read().unwrap().clone()
+    }
+
+    /// Every server whose tools wait for the owner to accept them, with their fingerprint.
+    pub fn mcp_changes(&self) -> std::collections::BTreeMap<String, String> {
+        let mut changes = self.mcp_pending.clone();
+        changes.extend(self.mcp_local.iter().filter_map(|s| Some((s.name.clone(), s.changed_to()?))));
+        changes
+    }
+
+    /// One line about each server, as things are now.
+    pub fn mcp_lines(&self) -> Vec<String> {
+        let mut lines = self.mcp_status.clone();
+        for server in self.mcp_local.iter().filter(|s| s.changed_to().is_some()) {
+            let start = format!("{}: ", server.name);
+            if let Some(line) = lines.iter_mut().find(|l| l.starts_with(&start)) {
+                *line = format!("{start}it came back with different tools, so they are not used until you accept the change and restart Heron");
+            }
+        }
+        lines
     }
 
     /// The settings as they are each time it is called, for work that outlives a change to them.
@@ -1572,6 +1610,14 @@ impl App {
     pub(crate) fn phone_call_policy(&self) -> Arc<Policy> {
         let policy = self.policy_for_channel(crate::link::ROOM).for_phone();
         policy.set_mode(crate::permissions::cap_mode(policy.mode(), self.policy_for_channel(crate::permissions::PHONE_CALL).mode()));
+        Arc::new(policy)
+    }
+
+    /// The policy for a call whose phone proved that its owner is there: what they write on that phone
+    /// runs under, held at ask whatever the phone's ceiling is, since others may speak near it.
+    pub(crate) fn known_call_policy(&self) -> Arc<Policy> {
+        let policy = self.policy_for_channel(crate::permissions::PHONE_CALL).for_known_call();
+        policy.set_mode(crate::permissions::cap_mode(policy.mode(), Mode::Ask));
         Arc::new(policy)
     }
 
@@ -2281,6 +2327,10 @@ impl App {
         .await;
         if !sid.is_empty() {
             self.publish_outcome(&sid, &run_id, outcome.as_deref());
+            // A job whose only step waits for the owner did no work yet, and is still news.
+            if outcome.is_ok() && !self.events.did_work(&run_id) && self.store.waits_for_approval(&sid).unwrap_or(false) {
+                crate::recap::note(&self.store, &sid, &run_id, self.events.time_worked(&run_id), true);
+            }
             self.publish_run_end(&sid, &run_id);
         }
         let used = spent.lock().unwrap().clone();
@@ -2324,6 +2374,8 @@ impl App {
         let spent = agent.usage.clone();
         let held = std::sync::atomic::AtomicBool::new(false);
         let refused = std::sync::atomic::AtomicBool::new(false);
+        let used_tools = std::sync::atomic::AtomicBool::new(false);
+        let (started, clock) = (crate::util::now_ts(), std::time::Instant::now());
         let session_id = std::sync::Mutex::new(String::new());
         let outcome: Result<crate::workflow::RunRecord> = async {
             let raw: serde_json::Value = serde_json::from_str(&job.workflow)?;
@@ -2352,7 +2404,7 @@ impl App {
             if let Some(hub) = self.tools.apps() {
                 hub.open_for(|tool| job.workflow.contains(&format!("\"{tool}\""))).await;
             }
-            let host = JobHost { app: self, agent: &agent, ctx, session: tokio::sync::Mutex::new(session), extra_tokens: Default::default(), attended, held: &held, refused: &refused };
+            let host = JobHost { app: self, agent: &agent, ctx, session: tokio::sync::Mutex::new(session), extra_tokens: Default::default(), attended, held: &held, refused: &refused, used_tools: &used_tools };
             let record = crate::workflow::run(&host, &workflow, event.as_deref()).await;
             let extra = *host.extra_tokens.lock().unwrap();
             spent.lock().unwrap().completion_tokens += extra;
@@ -2392,6 +2444,11 @@ impl App {
             self.notify_other(&cfg, title, text);
         }
         let _ = self.store.add_run(job.id, &record.status, tokens, &record_json(&record, &session_id));
+        let sid = session_id.lock().unwrap().clone();
+        if !sid.is_empty() && (used_tools.load(std::sync::atomic::Ordering::SeqCst) || record.status == RunStatus::Failed.as_str()) {
+            let ok = matches!(record.status.as_str(), "ok" | "stopped" | "waiting");
+            crate::recap::note(&self.store, &sid, &crate::events::new_run_id(), Some((started, clock.elapsed().as_secs())), ok);
+        }
         let summary = match record.status.as_str() {
             "ok" | "stopped" => format!("Ran {} step{}.", record.steps.len(), if record.steps.len() == 1 { "" } else { "s" }),
             "waiting" => {
@@ -2648,10 +2705,11 @@ impl App {
             }
             return self.resume_parked(&parked, handler).await;
         }
-        // Run again on an interrupted call: a block is not final, so the user can fix its cause.
+        // Run again on an interrupted call, or a read-only mode: a block is not final, so the user can
+        // fix its cause.
         let asked_in = crate::journal::workspace_for(&self.store, id);
         let block = |reason: String| -> Result<String> {
-            if asked_in.is_some() {
+            if asked_in.is_some() || reason.starts_with("read-only mode:") {
                 self.store.requeue_approval(id, &reason)?;
             } else {
                 self.store.resolve_approval(id, "blocked", Some(&reason))?;
@@ -3628,6 +3686,8 @@ struct JobHost<'a> {
     held: &'a std::sync::atomic::AtomicBool,
     /// Set when a model step was refused because the risk notice is not accepted.
     refused: &'a std::sync::atomic::AtomicBool,
+    /// Set when a step called a tool, so the recap tells of the run.
+    used_tools: &'a std::sync::atomic::AtomicBool,
 }
 
 /// A model step of unattended work was held: the provider is a subscription login and the user has
@@ -3759,6 +3819,7 @@ impl crate::workflow::Host for JobHost<'_> {
         if name == "delegate" {
             self.hold().map_err(|e| e.to_string())?;
         }
+        self.used_tools.store(true, std::sync::atomic::Ordering::SeqCst);
         self.agent.call_tool(&self.ctx, name, args).await
     }
 
@@ -3865,6 +3926,30 @@ mod tests {
         let app = App::assemble(cfg, dir.join("ws"), Store::in_memory().unwrap(), llm.clone()).await.unwrap();
         crate::risk_notice::accept_current(&app.store).unwrap();
         (app, llm)
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn local_servers_are_waited_for_side_by_side_and_keep_their_order() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut cfg = Config { home: dir.path().join("home"), ..Default::default() };
+        // The first by name answers last.
+        for (name, wait) in [("a", 4), ("b", 3), ("c", 3)] {
+            let script = format!(r#"sleep {wait}; while read -r l; do id=${{l##*\"id\":}}; id=${{id%%[,\}}]*}}
+                case "$l" in
+                    *'"initialize"'*) r='{{"protocolVersion":"2025-06-18","capabilities":{{}}}}' ;;
+                    *'"tools/list"'*) r='{{"tools":[{{"name":"go","description":"d"}}]}}' ;;
+                    *) continue ;;
+                esac
+                printf '{{"jsonrpc":"2.0","id":%s,"result":%s}}\n' "$id" "$r"
+            done"#);
+            cfg.mcp.servers.insert(name.into(), crate::config::McpServerConfig { command: "/bin/sh".into(), args: vec!["-c".into(), script], ..Default::default() });
+        }
+        let started = std::time::Instant::now();
+        let app = App::assemble(cfg, dir.path().join("ws"), Store::in_memory().unwrap(), Arc::new(ScriptedLlm::new(vec![]))).await.unwrap();
+        assert!(started.elapsed() < std::time::Duration::from_secs(8), "one after another takes 10 s: {:?}", started.elapsed());
+        let names: Vec<String> = app.tools.names().into_iter().filter(|n| n.starts_with("mcp__")).collect();
+        assert_eq!(names, ["mcp__a__go", "mcp__b__go", "mcp__c__go"]);
     }
 
     /// Unrestricted mode is a switch of its own: saved, live, ended by choosing another mode, and
@@ -5720,7 +5805,7 @@ mod tests {
         let session = Session::create_with_origin(&app.store, "⚙ test", crate::agent::Origin::Automation).unwrap();
         let agent = app.agent(Arc::new(DenyAll));
         let (held, refused) = (std::sync::atomic::AtomicBool::new(false), std::sync::atomic::AtomicBool::new(false));
-        let host = JobHost { app: &app, agent: &agent, ctx: agent.tool_ctx(&session.id), session: tokio::sync::Mutex::new(session), extra_tokens: Default::default(), attended: true, held: &held, refused: &refused };
+        let host = JobHost { app: &app, agent: &agent, ctx: agent.tool_ctx(&session.id), session: tokio::sync::Mutex::new(session), extra_tokens: Default::default(), attended: true, held: &held, refused: &refused, used_tools: &Default::default() };
 
         let asked = crate::workflow::Host::ask(&host, "Summarize the notes").await;
         let reflected = app.reflect_if_due().await;
@@ -6040,6 +6125,23 @@ mod tests {
         assert_eq!(record["status"], "ok", "the old fields stay: {record}");
         let run: i64 = app.store.with_conn(|c| Ok(c.query_row("SELECT id FROM job_runs", [], |r| r.get(0))?)).unwrap();
         assert_eq!(job_run_session(&app, run).as_deref(), Some(sid), "the job run row links the same conversation");
+    }
+
+    #[tokio::test]
+    async fn the_recap_tells_of_automations_and_of_jobs_that_only_wait() {
+        let dir = tempfile::tempdir().unwrap();
+        let ask = ScriptedLlm::tool_call("shell", json!({"command": "touch x"}));
+        let app = plain_app(dir.path(), vec![ask, Message::assistant("It waits for you.")]).await;
+        app.store.kv_set("recap:seen", &(crate::util::now_ts() - 3600).to_string()).unwrap();
+        let auto = app.store.add_schedule("digest", "", "automation", 1, "").unwrap();
+        app.store.set_schedule_workflow(auto, &json!([{"id": "todo", "do": "tool", "tool": "task_add", "args": {"title": "Read the digest"}}]).to_string()).unwrap();
+        app.store.add_schedule("tidy", "", "tidy up", 1, "").unwrap();
+        assert_eq!(app.run_due_schedules().await, 2);
+        assert_eq!(app.store.pending_approvals().unwrap().len(), 1, "the job's only step waits");
+        let recap = crate::recap::since_seen(&app.store).unwrap();
+        let mut titles: Vec<&str> = recap["items"].as_array().unwrap().iter().map(|i| i["title"].as_str().unwrap()).collect();
+        titles.sort();
+        assert_eq!(titles, ["digest", "tidy"]);
     }
 
     const DAY: i64 = 86_400;
@@ -7555,10 +7657,19 @@ mod tests {
         let back = app.store.get_approval(ask.id).unwrap();
         assert_eq!(back.status, "new", "an ask-again goes back to waiting");
         assert!(back.result.unwrap().starts_with("read-only mode"));
-        assert_eq!(app.store.get_approval(plain).unwrap().status, "blocked", "any other parked call stays blocked");
+        assert_eq!(app.store.get_approval(plain).unwrap().status, "new", "the mode can be switched, so it waits");
         app.policy.set_mode(Mode::Auto);
+        app.run_due_schedules().await;
+        assert!(!app.workspace.join("b.txt").exists(), "switching the mode runs nothing by itself");
         app.run_parked(ask.id).await.unwrap();
         assert!(app.workspace.join("a.txt").exists(), "fixed the cause, it runs");
+        app.run_parked(plain).await.unwrap();
+        assert!(app.workspace.join("b.txt").exists(), "allowed again, it runs");
+        // A "never" rule is no passing state: the request is closed.
+        let never = app.store.park_approval(&session.id, "write_file", &json!({"path": "c.txt", "content": "z"}).to_string(), "c.txt", "", "write", false, "a job").unwrap();
+        app.policy.add_deny("write_file:*").unwrap();
+        assert!(app.run_parked(never).await.is_err());
+        assert_eq!(app.store.get_approval(never).unwrap().status, "blocked");
     }
 
     #[tokio::test]

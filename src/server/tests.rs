@@ -1675,6 +1675,54 @@ use super::voice::MAX_SPEAK_CHARS;
         assert_eq!(h.send("GET", "/calls/none", Value::Null).await.status, 404);
     }
 
+    /// Says the start of an answer and then the connection is lost.
+    struct CutOff;
+
+    #[async_trait]
+    impl Llm for CutOff {
+        async fn chat(&self, _: crate::llm::ChatRequest, on_delta: crate::llm::DeltaFn<'_>) -> anyhow::Result<crate::llm::ChatResponse> {
+            on_delta("The beds are dry, ");
+            on_delta("and also ");
+            anyhow::bail!("the model's reply was cut off before it finished")
+        }
+        fn audit_identity(&self) -> (String, String) {
+            ("test".into(), String::new())
+        }
+    }
+
+    #[tokio::test]
+    async fn the_text_of_a_cut_off_reply_stays_in_the_chat() {
+        let h = harness(Arc::new(CutOff), true, |_| {}).await;
+        let events = h.chat(json!({"message": "How is the garden?"})).await.all().await;
+        let sid = events[0]["session_id"].as_str().unwrap().to_string();
+        assert!(events.iter().any(|e| e["type"] == "error"), "{events:?}");
+        assert_eq!(chat_texts(&h, &sid), ["How is the garden?", "The beds are dry, and also \n\n(This reply was cut off before it finished.)"]);
+    }
+
+    #[tokio::test]
+    async fn a_team_that_stops_on_an_error_says_why_in_its_chat() {
+        let h = harness(scripted(vec![]), true, |_| {}).await;
+        let [a, b] = team_accounts(&h, Arc::new(FailingLlm("401: this key was refused")), scripted(vec![])).await;
+        let made = h.json("POST", "/teams", json!({"goal": "Go", "members": [{"account": a}, {"account": b}], "roles": {"lead": 0, "builder": 0, "reviewer": 1, "researcher": 1}})).await;
+        let chat = made["session_id"].as_str().unwrap();
+        assert_eq!(team_run(&h, chat).await["status"], "stopped");
+        let last = chat_texts(&h, chat).pop().unwrap();
+        assert!(last.starts_with("**Heron**\n\nThe team stopped.") && last.contains("this key was refused"), "{last}");
+    }
+
+    #[tokio::test]
+    async fn a_team_names_the_bot_whose_account_is_gone() {
+        let h = harness(scripted(vec![]), true, |_| {}).await;
+        let [a, b] = team_accounts(&h, scripted(vec![Message::assistant("Done.\n```team\n{\"finish\": true}\n```")]), scripted(vec![])).await;
+        let made = h.json("POST", "/teams", json!({"goal": "Go", "members": [{"account": a}, {"account": b}], "roles": {"lead": 0, "builder": 0, "reviewer": 1, "researcher": 1}})).await;
+        let chat = made["session_id"].as_str().unwrap();
+        assert_eq!(team_run(&h, chat).await["status"], "done");
+        h.json("DELETE", &format!("/accounts/{a}"), Value::Null).await;
+        let events = h.chat(json!({"session_id": chat, "message": "@ChatGPT you there?"})).await.all().await;
+        let said = find(&events, "error")["message"].as_str().unwrap().to_string();
+        assert_eq!(said, "ChatGPT's model account was removed, so it cannot go on. Start a new team with another account.");
+    }
+
     #[tokio::test]
     async fn a_bot_at_its_limit_carries_on_with_another_account() {
         let h = harness(scripted(vec![Message::assistant("Done here.\n```team\n{\"finish\": true}\n```")]), true, |_| {}).await;
@@ -1726,6 +1774,18 @@ use super::voice::MAX_SPEAK_CHARS;
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
         panic!("the second opinion never ended");
+    }
+
+    #[tokio::test]
+    async fn a_second_opinion_says_in_plain_words_why_one_left() {
+        let h = harness(scripted(vec![]), true, |_| {}).await;
+        let gpt = Arc::new(ScriptedLlm::new(vec![Message::assistant("Rust.")]));
+        let broken = FailingLlm("[gemini-4-carbon] 401 Unauthorized from https://generativelanguage.googleapis.com/v1beta/openai: {\"error\":{\"message\":\"bad key\"}}\nCheck your API key (see `heron doctor`).");
+        let [a, b] = team_accounts(&h, gpt, Arc::new(broken)).await;
+        let made = h.json("POST", "/opinions", json!({"question": "Rust or Go?", "members": [{"account": a}, {"account": b}], "rounds": 1})).await;
+        let o = opinion_end(&h, made["id"].as_str().unwrap()).await;
+        let why = o["voices"][1]["left"].as_str().unwrap();
+        assert!(why.starts_with("Your API key was not accepted") && !why.contains("401") && !why.contains('{'), "{why}");
     }
 
     #[tokio::test]
@@ -2092,15 +2152,16 @@ use super::voice::MAX_SPEAK_CHARS;
         h.json("POST", "/approve", json!({"id": live[0]["id"], "decision": "once"})).await;
         team_run(&h, chat).await;
         // `busy` ends just before the outcome is published.
-        let mut done = Value::Null;
+        let mut office = Value::Null;
         for _ in 0..100 {
-            done = in_office(&h.json("GET", "/office", Value::Null).await, "mango")["state"].clone();
-            if done == "done" {
+            office = h.json("GET", "/office", Value::Null).await;
+            if in_office(&office, &format!("account:{a}"))["state"] == "done" {
                 break;
             }
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
-        assert_eq!(done, "done");
+        assert_eq!(in_office(&office, &format!("account:{a}"))["state"], "done", "it did the work: {office}");
+        assert_eq!(in_office(&office, "mango")["state"], "idle", "it never had a turn: {office}");
     }
 
     #[tokio::test]
@@ -2118,6 +2179,9 @@ use super::voice::MAX_SPEAK_CHARS;
         h.json("POST", "/approve", json!({"id": ask["id"], "decision": "once"})).await;
         chat.all().await;
         assert_eq!(in_office(&h.json("GET", "/office", Value::Null).await, "heron")["state"], "done");
+        let talk = harness(scripted(vec![Message::assistant("Hello.")]), true, |_| {}).await;
+        talk.chat(json!({"message": "Hi"})).await.all().await;
+        assert_eq!(in_office(&talk.json("GET", "/office", Value::Null).await, "heron")["state"], "idle", "an answer is not a finished job");
         let broken = harness(Arc::new(FailingLlm("401: bad key")), true, |_| {}).await;
         broken.chat(json!({"message": "Hi"})).await.all().await;
         assert_eq!(in_office(&broken.json("GET", "/office", Value::Null).await, "heron")["state"], "error");
@@ -2443,6 +2507,24 @@ use super::voice::MAX_SPEAK_CHARS;
         assert_eq!(h.send("POST", "/voice/activity", json!({"state": "singing"})).await.status, 400);
         let seen: Vec<_> = bus_events(&mut events, "agent_voice").await.into_iter().map(|e| (e["type"].clone(), e["agent_id"].clone(), e["state"].clone())).collect();
         assert_eq!(seen, [(json!("agent_voice"), json!("mango"), json!("speaking")), (json!("agent_voice"), json!("heron"), json!("idle"))]);
+    }
+
+    #[tokio::test]
+    async fn a_voice_report_nobody_renews_runs_out() {
+        let h = harness(scripted(vec![]), true, |_| {}).await;
+        let mut events = h.app.events.subscribe(None);
+        let wait = || tokio::time::sleep(Duration::from_millis(1200));
+        let states = |seen: Vec<Value>| seen.into_iter().map(|e| e["state"].as_str().unwrap().to_string()).collect::<Vec<_>>();
+        // The tests' reports hold for two seconds. A second report, and then a sentence played, keep it going.
+        assert_eq!(h.send("POST", "/voice/activity", json!({"state": "speaking"})).await.status, 204);
+        wait().await;
+        assert_eq!(h.send("POST", "/voice/activity", json!({"state": "speaking"})).await.status, 204);
+        wait().await;
+        assert_eq!(h.send("POST", "/voice/played", json!({"text": "Still here.", "start_ms": 1, "end_ms": 2})).await.status, 204);
+        wait().await;
+        assert_eq!(states(bus_events(&mut events, "agent_voice").await), ["speaking", "speaking"]);
+        tokio::time::sleep(Duration::from_millis(1500)).await;
+        assert_eq!(states(bus_events(&mut events, "agent_voice").await), ["idle"], "whoever reported has gone quiet");
     }
 
     #[tokio::test]
@@ -5568,6 +5650,72 @@ use super::voice::MAX_SPEAK_CHARS;
         assert_eq!(titles, vec!["Buy green tea"]);
         assert_eq!(h.send("POST", &format!("/tasks/{id}"), json!({"title": "   "})).await.status, 400);
         assert_eq!(h.send("POST", "/tasks/99999", json!({"title": "Gone"})).await.status, 404);
+    }
+
+    #[tokio::test]
+    async fn a_task_keeps_only_a_date_status_and_priority_the_list_understands() {
+        let h = harness(scripted(vec![]), true, |_| {}).await;
+        assert_eq!(h.send("POST", "/tasks", json!({"title": "Buy tea", "due": "soonish"})).await.status, 400);
+        let id = h.json("POST", "/tasks", json!({"title": "Buy tea", "due": "tomorrow"})).await["id"].as_i64().unwrap();
+        let path = format!("/tasks/{id}");
+        let due = h.json("GET", "/tasks", Value::Null).await[0]["due"].as_str().unwrap().to_string();
+        assert!(chrono::NaiveDate::parse_from_str(&due, "%Y-%m-%d").is_ok(), "{due}");
+        for bad in [json!({"due": "soonish"}), json!({"status": "banana"})] {
+            assert_eq!(h.send("POST", &path, bad.clone()).await.status, 400, "{bad}");
+        }
+        h.json("POST", &path, json!({"priority": 99, "due": ""})).await;
+        let task = h.json("GET", "/tasks", Value::Null).await[0].clone();
+        assert_eq!((task["priority"].as_i64(), task["status"].as_str(), task["due"].as_str()), (Some(3), Some("open"), None));
+        h.json("POST", &path, json!({"status": "done"})).await;
+    }
+
+    #[tokio::test]
+    async fn a_plan_that_could_not_be_proposed_says_why_in_plain_words() {
+        let raw = "[gpt-5] 401 Unauthorized from https://api.openai.com/v1: {}";
+        let h = harness(Arc::new(FailingLlm(raw)), true, |_| {}).await;
+        let task = h.json("POST", "/tasks", json!({"title": "Tidy"})).await["id"].as_i64().unwrap();
+        let reply = h.send("POST", &format!("/tasks/{task}/plan"), json!({"instruction": "tidy up"})).await;
+        let said = reply.json().await["error"].as_str().unwrap().to_string();
+        let plain = crate::llm::explain::plain(raw).unwrap();
+        assert!(said.starts_with(&plain), "{said}");
+    }
+
+    #[tokio::test]
+    async fn resuming_a_plan_that_stopped_at_a_step_names_it_and_says_to_retry() {
+        let h = harness(scripted(vec![]), true, |_| {}).await;
+        let task = h.json("POST", "/tasks", json!({"title": "Read"})).await["id"].as_i64().unwrap();
+        let plan = json!({"steps": [{"id": "read_notes", "do": "tool", "tool": "read_file", "args": {"path": "missing.txt"}}]});
+        let id = h.json("POST", &format!("/tasks/{task}/plan"), json!({"workflow": plan})).await["id"].as_str().unwrap().to_string();
+        h.json("POST", &format!("/executions/{id}/start"), Value::Null).await;
+        for _ in 0..500 {
+            if h.json("GET", &format!("/executions/{id}"), Value::Null).await["execution"]["phase"] != "running" {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        let reply = h.send("POST", &format!("/executions/{id}/resume"), Value::Null).await;
+        assert_eq!(reply.status, 409);
+        assert_eq!(reply.json().await["error"], "The step \"read_notes\" failed. Retry that step to go on.");
+    }
+
+    #[tokio::test]
+    async fn run_now_on_a_watch_that_is_off_says_so() {
+        let h = harness(scripted(vec![]), true, |_| {}).await;
+        let watch = crate::page_watch::Watch::of(&crate::schedule::parse_trigger("when https://example.com/a changes").unwrap()).unwrap();
+        let id = h.app.store.add_trigger("w", &watch.trigger().unwrap(), "", "").unwrap();
+        h.app.store.set_schedule_enabled(id, false).unwrap();
+        let reply = h.send("POST", &format!("/schedules/{id}/run"), Value::Null).await;
+        assert_eq!(reply.status, 409);
+        assert_eq!(reply.json().await["error"], "This watch is off. Turn it on first.");
+    }
+
+    #[tokio::test]
+    async fn the_memory_list_holds_every_memory() {
+        let h = harness(scripted(vec![]), true, |_| {}).await;
+        for i in 0..502 {
+            h.app.store.insert_memory("fact", &format!("note number {i}"), "", 0.5, "user", None, true, "").unwrap();
+        }
+        assert_eq!(h.json("GET", "/memories", Value::Null).await.as_array().unwrap().len(), 502);
     }
 
     #[tokio::test]

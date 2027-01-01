@@ -2099,3 +2099,20 @@ async fn api_look_at_this_end_to_end() {
     let stored = serde_json::to_string(&app.store.load_messages(&sid).unwrap()).unwrap();
     assert!(stored.contains("[camera frame sent to openrouter]") && !stored.contains("/9j/"), "{stored}");
 }
+
+#[test]
+fn a_command_with_nothing_to_show_says_so_and_an_empty_memory_is_refused() {
+    let dir = tempfile::tempdir().unwrap();
+    let heron = |args: &[&str]| {
+        std::process::Command::new(env!("CARGO_BIN_EXE_heron")).args(args).current_dir(dir.path()).env("HERON_HOME", dir.path().join("home")).env("HOME", dir.path()).env("USERPROFILE", dir.path()).env("HERON_TEST_ISOLATION", "1").env("HERON_BASE_URL", "demo").output().unwrap()
+    };
+    for args in [&["sessions"][..], &["egress"], &["inherit", "tools"]] {
+        let out = heron(args);
+        assert!(out.status.success() && !out.stdout.is_empty(), "{args:?}: {}", String::from_utf8_lossy(&out.stderr));
+    }
+    for args in [&["memory", "add"][..], &["memory", "add", "  "]] {
+        let out = heron(args);
+        assert!(!out.status.success() && String::from_utf8_lossy(&out.stderr).contains("Write what Heron should remember"), "{args:?}: {out:?}");
+    }
+    assert!(String::from_utf8_lossy(&heron(&["memory"]).stdout).contains("no memories yet"));
+}

@@ -32,8 +32,8 @@ use std::sync::{Arc, Mutex, OnceLock, Weak};
 use std::time::Duration;
 
 const ORDER: &str = "calls:order";
-/// Calls kept in the list. The transcripts stay with the meetings.
-const KEEP: usize = 50;
+/// Calls kept. An older one is deleted with what was saved for it.
+const KEEP: usize = 100;
 /// How many calls may run at once.
 const MAX_LIVE: usize = 3;
 const PACE: Duration = Duration::from_millis(2500);
@@ -203,7 +203,11 @@ fn add(store: &Store, call: &Call) -> Result<()> {
         order.join("\n")
     })?;
     for id in dropped {
-        store.kv_delete(&key(&id))?;
+        match get(store, &id) {
+            Ok(old) => remove(store, &old)?,
+            Err(_) => store.kv_delete(&key(&id))?,
+        }
+        crate::followups::forget_call(store, &id)?;
     }
     Ok(())
 }

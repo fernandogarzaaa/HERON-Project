@@ -5,6 +5,7 @@
 - Every permission request has an **Always allow** button on your computer, also for commands, risky actions, paying and saved logins. The card says what it covers, and a risky one asks you to confirm. You can take each one back in Settings. Your "never" and "always ask" rules still win. See [Always allow](docs/features/always-allow.md).
 - "Always allow" also counts for scheduled jobs, and for steps joined in one command, such as `cd app && npm test`. A step a job left waiting can be allowed for good too.
 - For paying and saved logins, "Always allow" can be held to the website you are on, or cover any site. Heron tells you each time it pays, orders or signs in without asking. Settings shows when you allowed something and when it was last used, and Heron says so when an answer could not be saved.
+- On iPhone, a call can begin with Face ID, so Heron knows that it's you and talks with you as usual. It still asks before anything risky, unless you chose "Always allow" for it on your Mac, and paying always asks. This needs Face ID approvals switched on in the app, and the new Heron on both.
 - Choose a model from a menu of the ones your API key offers, in Settings, for a new account and for each bot. A button gets the latest list, also on iPhone. You can still type a name.
 - All eleven [characters](docs/features/avatars.md) are new sculptures in felt, knitwear and painted metal, in the office, on the lake, on calls, on visits and in the look editor. The colours, clothes, hats and glasses you chose stay. Maple in the Practice Room has finer fur and knitwear.
 - On iPhone, the top bar shows more of your computer's name. With very large text, a card on a call stays short enough to see the character.
@@ -21,6 +22,18 @@
 - A calendar event of several days is listed until its last day is over.
 - On iPhone, words you send again right after a lost answer are not done twice.
 - The bear, the dog and the rabbit have round chins, clean lips and a clear mouth while they talk.
+- The Mac download and the iPhone app are smaller: the characters' files pack better and look the same.
+- The text of a reply that is cut off stays in the chat. A model that reports an overload in the middle of its answer is tried again.
+- A team that stops says why in its chat, and names the bot whose account was removed.
+- Files with Windows line endings can be edited over several lines and keep their endings. Heron says what to do with a PDF, Word or Excel file it can't read directly.
+- A request stopped by read-only mode stays in the list until you allow it again.
+- A one-time job set in the hour skipped by a clock change runs when the clock goes on. A morning brief turned on late in the day waits for tomorrow.
+- The recap tells of automations, and of jobs that wait for your approval.
+- Heron keeps 100 calls, as its guide says, and deletes an older one with its transcript. The memory list shows every memory.
+- A local MCP server that stopped is started again on the next call, and the limits you set for it apply. Several servers no longer add up their waiting time at the start.
+- A borrowed bot asks before it looks anywhere outside the working folder.
+- **Your files** reads older Latin-1 text with its umlauts.
+- The browser has a button to use a Claude Code or Codex version that Heron was not tested with.
 - On a call, Heron treats a casual remark or a joke as small talk.
 - On iPhone, the names on the lake sit just above their characters and keep off each other and off faces.
 - Spending limits say whether a request without a confirmed cost was charged.
@@ -416,6 +429,16 @@ AI use runs on your own provider account. No credits are included.
 - A second Mac copy using its own `HERON_HOME` keeps separate preferences and leaves the regular copy running. Only the regular copy can change the login item.
 - The legacy Slint window, `heron-desktop`, is gone. You can still use the command-line tool, background service, native Mac app, and iPhone companion.
 - See the [Heron Companion License](LICENSE) for the terms that apply starting with 0.4.2, the [previous license](LICENSE-APACHE) for earlier versions and the [third-party notices](THIRD_PARTY_NOTICES.md).
+- In the office, characters celebrate only a finished job, not every answer, and in a team only those who had a turn.
+- An agent no longer stays "Speaking" or "Listening to you" when the app that said so quits: the mark ends after about half a minute.
+- Characters no longer jump to the ground in one step when you tap them again mid-hop or when a cheer starts or ends. The movement code can also keep two bots with the same look from moving as one, though the apps do not use that yet.
+- On a call in Mobile Office or an outdoor place, on Mac and iPhone, the character's mouth now opens and closes with the words instead of hanging half open.
+- On an iPhone call, Heron's own voice is not shown or sent as something you said.
+- On a call, saying "okay" or "thanks" while Heron works lets it go on.
+- On iPhone, the character's mouth moves while Heron speaks with your Personal Voice.
+- On Mac, after sleep or a restart of Heron's core, the sidebar character shows what is really happening: it no longer stays on working or waiting, and does not miss an approval.
+- On Mac, the sidebar names your open conversation only when that one is working, and says "Working…" for a scheduled job or another bot.
+- On Mac, the bottom of the sidebar says "Starting…" until Heron has answered and "No model connected" when there is none, with a grey dot, and names no safety setting before it is read.
 
 ## 0.4.1 — 2026-12-18
 

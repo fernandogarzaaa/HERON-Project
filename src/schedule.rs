@@ -122,7 +122,7 @@ impl Cron {
                             chrono::LocalResult::Ambiguous(first, second) => [first, second].into_iter().find(|t| *t > after),
                             // A daily 2:30 on the day that has none runs as soon as the clock goes on.
                             chrono::LocalResult::None if every_hour => None,
-                            chrono::LocalResult::None => (1..=180).find_map(|later| zone.from_local_datetime(&(cand + Duration::minutes(later))).earliest()).filter(|t| *t > after),
+                            chrono::LocalResult::None => moment_in(&zone, cand).filter(|t| *t > after),
                         };
                         soonest = soonest.into_iter().chain(moment).min();
                     }
@@ -194,7 +194,12 @@ fn event_needle(rest: &str) -> String {
 }
 
 fn local_ts(dt: NaiveDateTime) -> Result<i64> {
-    Local.from_local_datetime(&dt).earliest().map(|t| t.timestamp()).ok_or_else(|| anyhow!("that local time does not exist (DST gap)"))
+    moment_in(&Local, dt).map(|t| t.timestamp()).ok_or_else(|| anyhow!("That time is skipped when the clocks change. Choose another one."))
+}
+
+/// A time the clocks skip as they go forward is taken as the moment they go on.
+fn moment_in<Z: TimeZone>(zone: &Z, dt: NaiveDateTime) -> Option<DateTime<Z>> {
+    (0..=180).find_map(|later| zone.from_local_datetime(&(dt + Duration::minutes(later))).earliest())
 }
 
 /// Recognise "when something happens" expressions. Returns the stored trigger:
@@ -637,6 +642,14 @@ mod tests {
         // other "every ..." phrases still mean what they did
         assert_eq!(parse_when("every 2h", now).unwrap().cron, "0 */2 * * *");
         assert_eq!(parse_when("every day at 7am", now).unwrap().cron, "0 7 * * *");
+    }
+
+    #[test]
+    fn a_one_time_job_in_the_skipped_hour_runs_when_the_clock_goes_on() {
+        // 8 March 2026: New York goes from 02:00 straight to 03:00.
+        let local = NaiveDate::from_ymd_opt(2026, 3, 8).unwrap().and_hms_opt(2, 30, 0).unwrap();
+        let at = moment_in(&chrono_tz::America::New_York, local).unwrap();
+        assert_eq!(at.format("%H:%M %Z").to_string(), "03:00 EDT");
     }
 
     #[test]

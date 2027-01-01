@@ -1320,9 +1320,10 @@ impl Agent {
                 reply.message_to_save.content = Some(format!("{}{gap}{note}", reply.message_to_save.text().trim_end()));
             }
         }
-        if session.persist {
+        // Others may speak near a phone, so what is said on its calls makes no habit.
+        if session.persist && !self.policy.is_known_call() {
             match crate::habits::notice(&self.store, input, session.owner_typed, tainted) {
-                Ok(Some(proposal)) => sink(Event::Notice(format!("{} A schedule would stay off until you turn it on.", proposal.title))),
+                Ok(Some(proposal)) => sink(Event::Notice(format!("{}. A schedule would stay off until you turn it on.", proposal.title))),
                 Ok(None) => {}
                 Err(_) => sink(Event::Notice("Could not save this request to Habits. Check the Inbox before trying again.".into())),
             }
@@ -4641,6 +4642,26 @@ pub(crate) mod tests {
         assert_eq!(approver.0.load(std::sync::atomic::Ordering::SeqCst), 1, "the second walk is covered by the conversation grant");
         assert_eq!(*seen.lock().unwrap(), vec![false, true], "the answered walk ran before its single-path grant was recorded");
         assert_eq!(session_grants(&agent.tool_ctx(&s.id)), vec![format!("read=:{}", dirs::home_dir().unwrap().display())]);
+    }
+
+    #[tokio::test]
+    async fn the_offer_to_schedule_a_repeated_request_reads_as_two_sentences() {
+        let ws = tempfile::tempdir().unwrap();
+        let replies = (0..3).map(|_| Message::assistant("ok")).collect();
+        let (agent, _) = agent_with(ScriptedLlm::new(replies), Mode::Auto, Arc::new(DenyAll), ws.path());
+        let said = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let heard = said.clone();
+        let sink: EventSink = Arc::new(move |e| {
+            if let Event::Notice(text) = e {
+                heard.lock().unwrap().push(text);
+            }
+        });
+        for _ in 0..3 {
+            let mut session = Session::create(&agent.store, "chat").unwrap();
+            agent.run_turn(&mut session, "Summarise the open pull requests for me", &sink).await.unwrap();
+        }
+        let said = said.lock().unwrap();
+        assert!(said.iter().any(|n| n == "You asked this 3 times. A schedule would stay off until you turn it on."), "{said:?}");
     }
 
     #[test]

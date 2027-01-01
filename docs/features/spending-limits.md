@@ -21,7 +21,8 @@ time, for example a price in the browser and a limit on the Mac, are both kept.
 - It goes on when you raise the limit, or when the next day or month begins.
 
 A reply that is already being written is finished, so spending can end a little
-above a limit.
+above a limit. Several replies written at the same time are all finished, so the
+more of them run at once, the further over the limit spending can go.
 
 A bot stopped by your limit is not moved to another account. That happens only
 when a provider's own limit is reached.
