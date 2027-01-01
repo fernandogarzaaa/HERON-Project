@@ -13,6 +13,9 @@
 //!   the card was shown in a conversation holding a password or key, so a rule given without that
 //!   does not send anything out of such a conversation.
 //!
+//! Paying and saved logins can also be allowed on one website: the rule then ends in `@<site>`
+//! (`browser_click@shop.example`) in place of `:*`, and another site asks as before.
+//!
 //! Neither answers for the owner's own "always ask" rules, a phone's turn, a spoken turn, a chat
 //! channel, or words someone else wrote. A call from a phone that proved its owner is there is the one
 //! exception ([`Policy::for_known_call`]): the rules answer on it, and no card there offers one. "Never" rules and what is blocked in every mode never get
@@ -70,6 +73,11 @@ impl Policy {
     /// Whether a strong rule answers a question [`Policy::decide`] asks. The rules are the live
     /// policy's, so one taken back in Settings ends at once, also for a job that is running.
     pub fn always_allowed(&self, call: &Call, ctx: &ToolCtx, narrowing: Option<&Narrowing>) -> bool {
+        self.always_allowed_on(call, None, ctx, narrowing)
+    }
+
+    /// [`Policy::always_allowed`], for a call whose website is known ([`site_of`]).
+    pub fn always_allowed_on(&self, call: &Call, site: Option<&str>, ctx: &ToolCtx, narrowing: Option<&Narrowing>) -> bool {
         let rules = ctx.store.live_policy().map_or_else(|| self.allow_rules(), |live| live.allow_rules());
         let leaks = could_leak(call, ctx);
         let kinds: Vec<&str> = rules
@@ -83,7 +91,7 @@ impl Policy {
         // On a call the owner is known to hold, others may speak near the phone: what orders, pays or adds a teammate asks each time.
         let asks_each_time = crate::capability_gate::requires_mac_desktop_approval(call.tool) || pays(call.tool, call.effect.label());
         let here = self.at_the_computer(ctx) || (self.is_known_call() && !self.is_spoken() && !asks_each_time);
-        here && !kinds.is_empty() && kinds_cover(&kinds, call) && self.always_holds(call, ctx, narrowing)
+        here && !kinds.is_empty() && kinds_cover(&kinds, call, site) && self.always_holds(call, ctx, narrowing)
     }
 
     /// The rule an "always" answer to this question adds: a plain one when it would be enough, else a
@@ -111,14 +119,51 @@ impl Policy {
     }
 }
 
-fn kinds_cover(kinds: &[&str], call: &Call) -> bool {
+/// The tool a rule is for as a whole, and the one website it is held to.
+fn tool_and_site(kind: &str) -> Option<(&str, Option<&str>)> {
+    match kind.split_once('@') {
+        Some((tool, site)) if on_websites(tool) && !site.is_empty() => Some((tool, Some(site))),
+        _ => kind.strip_suffix(":*").map(|tool| (tool, None)),
+    }
+}
+
+/// Tools that pay or sign in on a website Heron can name for certain.
+fn on_websites(tool: &str) -> bool {
+    tool == "browser_click" || crate::login_broker::TOOLS.contains(&tool)
+}
+
+/// The https website a call pays or signs in on, as `host` or `host:port`. The call itself is held to
+/// it: a login is typed on no other site, and a click is refused when the page has moved to another.
+pub fn site_of(tool: &str, args: &serde_json::Value) -> Option<String> {
+    let site = match tool {
+        "browser_click" => crate::browser::site_of_click(args)?,
+        tool if on_websites(tool) => crate::login_broker::Origin::parse(args.get("site")?.as_str()?).ok()?,
+        _ => return None,
+    };
+    Some(site.host().to_string())
+}
+
+/// The same rule held to one website. `None` when it is not one that pays or signs in there.
+pub fn on_site(rule: &str, site: &str) -> Option<String> {
+    let s = strong(rule)?;
+    let (tool, None) = tool_and_site(s.kind)? else { return None };
+    (on_websites(tool) && (pays(tool, s.effect) || signs_in(tool))).then(|| format!("{}@{site}", rule.strip_suffix(":*").unwrap_or(rule)))
+}
+
+/// Whether a call spends money or uses a saved login, so that the owner is told each time one ran on a
+/// rule alone.
+pub fn told_each_time(tool: &str, effect: Effect) -> bool {
+    pays(tool, effect.label()) || signs_in(tool)
+}
+
+fn kinds_cover(kinds: &[&str], call: &Call, site: Option<&str>) -> bool {
     if runs_commands(call.tool) {
         return command_covered(kinds, call.tool, call.summary);
     }
     kinds.iter().any(|kind| match kind.strip_prefix("read=:") {
         Some(file) => READ_TOOLS.contains(&call.tool) && call.read_target == Some(Path::new(file)),
         None if kind.starts_with("read:") => READ_TOOLS.contains(&call.tool) && call.read_target.is_some_and(|t| read_rule_covers(kind, t)),
-        None => kind.strip_suffix(":*") == Some(call.tool),
+        None => tool_and_site(kind).is_some_and(|(tool, only)| tool == call.tool && (only.is_none() || only == site)),
     })
 }
 
@@ -126,7 +171,8 @@ fn kinds_cover(kinds: &[&str], call: &Call) -> bool {
 pub(crate) fn covers_value(rule: &str, tool: &str, value: &str) -> bool {
     let kind = strong(rule).map_or(rule, |s| s.kind);
     let path = Path::new(value);
-    kinds_cover(&[kind], &Call { tool, summary: value, effect: Effect::ProcessExec, read_target: path.is_absolute().then_some(path) })
+    let site = on_websites(tool).then(|| crate::login_broker::Origin::parse(value).ok()).flatten();
+    kinds_cover(&[kind], &Call { tool, summary: value, effect: Effect::ProcessExec, read_target: path.is_absolute().then_some(path) }, site.as_ref().map(|s| s.host()))
 }
 
 // ---------- commands ----------
@@ -301,6 +347,24 @@ fn split(command: &str) -> Option<Vec<String>> {
 
 // ---------- what a card and Settings say ----------
 
+/// An "Always allow" answer that added no rule.
+pub const NOT_KEPT: &str = "Heron did this once, but it couldn't keep your \u{201c}Always allow\u{201d}. It will ask again next time.";
+/// An "Always allow" answer that holds now and could not be written down.
+pub const NOT_SAVED: &str = "Heron couldn't save what you always allow or took back. Your choice holds until Heron closes. Check that your disk has room, then answer again.";
+
+/// What the owner is told after a payment, an order or a sign-in that ran on a rule alone: a title and
+/// a text.
+pub fn ran_on_a_rule(tool: &str, summary: &str, site: Option<&str>, ok: bool) -> (String, String) {
+    let on = site.map(|s| format!(" on {s}")).unwrap_or_default();
+    let what = if signs_in(tool) { "used a saved login" } else { "made a payment or order" };
+    let title = if ok { format!("Heron {what}{on} without asking") } else { format!("Heron tried something{on} without asking, and it ended with an error") };
+    // A page chose some of these words, and the inbox reads Markdown: no links, pictures or tags from it.
+    let plain: String = crate::hidden_text::reveal(&crate::util::clean_preview(summary, 200)).chars().map(|c| if c.is_alphanumeric() || " .,:'\"$€£¥%&+-".contains(c) { c } else { ' ' }).collect();
+    let did = plain.split_whitespace().collect::<Vec<_>>().join(" ");
+    let check = if ok || signs_in(tool) { "" } else { " Check whether it went through." };
+    (title, format!("You allowed this for good: {did}.{check} To be asked again, take it back in Settings, under Permissions."))
+}
+
 /// What a rule covers, in a sentence for the card and for Settings.
 pub fn describe(rule: &str) -> String {
     let Some(s) = strong(rule) else {
@@ -308,8 +372,9 @@ pub fn describe(rule: &str) -> String {
         let what = what(rule, "");
         return if folder { format!("Heron stops asking before {what}.") } else { format!("Heron stops asking before {what}. It still asks when one is risky, and once it has read a web page, mail or other outside content.") };
     };
-    let pays = s.kind.strip_suffix(":*").is_some_and(|tool| pays(tool, s.effect));
-    let signs_in = signs_in(s.kind);
+    let of = tool_and_site(s.kind);
+    let pays = of.is_some_and(|(tool, _)| pays(tool, s.effect));
+    let signs_in = of.is_some_and(|(tool, _)| signs_in(tool));
     let mut out = format!("Heron stops asking before {}, also after it has read web pages, mail or other outside content.", what(s.kind, s.effect));
     out.push_str(if pays {
         " It can spend your money without asking you."
@@ -323,6 +388,9 @@ pub fn describe(rule: &str) -> String {
             _ => "",
         }
     });
+    if of.is_some_and(|(_, site)| site.is_some()) {
+        out.push_str(" Any other site still asks.");
+    }
     if s.secret {
         out.push_str(" This holds after it has read a password or key too, which it could then send out.");
     }
@@ -330,8 +398,8 @@ pub fn describe(rule: &str) -> String {
     out
 }
 
-fn signs_in(kind: &str) -> bool {
-    kind.strip_suffix(":*").is_some_and(|tool| crate::login_broker::TOOLS.contains(&tool))
+fn signs_in(tool: &str) -> bool {
+    crate::login_broker::TOOLS.contains(&tool)
 }
 
 fn pays(tool: &str, effect: &str) -> bool {
@@ -347,6 +415,9 @@ fn what(kind: &str, effect: &str) -> String {
     }
     if exact_tool(kind).is_some() {
         return format!("running exactly this command: {}", kind.split_once(':').map_or("", |(_, said)| said));
+    }
+    if let Some((tool, Some(site))) = tool_and_site(kind) {
+        return if signs_in(tool) { format!("using your saved logins on {site}") } else { format!("buying or paying on {site}") };
     }
     let (tool, rest) = kind.split_once(':').unwrap_or((kind, "*"));
     if runs_commands(tool) && rest != "*" {
@@ -584,5 +655,64 @@ mod tests {
         assert!(pay.contains("buying or paying on any website") && pay.contains("spend your money without asking"), "{pay}");
         let sign_in = describe("always=sensitive-write:browser_sign_in:*");
         assert!(sign_in.contains("saved logins") && sign_in.contains("sign in as you without asking"), "{sign_in}");
+    }
+
+    const PAY_ANYWHERE: &str = "always=sensitive-write:browser_click:*";
+
+    #[test]
+    fn paying_and_signing_in_can_be_allowed_on_one_site() {
+        for tool in ["browser_click", "browser_sign_in", "browser_fill_login"] {
+            let c = call(tool, "x", Effect::SensitiveWrite);
+            let ctx = test_ctx(true);
+            let anywhere = policy(&[]).always_offer(&c, &ctx, None, false).unwrap();
+            let here = on_site(&anywhere, "shop.example").unwrap();
+            assert_eq!(here, format!("always=sensitive-write:{tool}@shop.example"));
+            let p = policy(&[&here]);
+            assert_eq!(p.allow_rules(), vec![here.clone()], "kept as it is");
+            let on = |site| p.always_allowed_on(&c, site, &ctx, None);
+            assert!(on(Some("shop.example")), "{tool}");
+            for other in [None, Some(""), Some("www.shop.example"), Some("shop.example:8443"), Some("shop.example.evil.example"), Some("evil.example"), Some("SHOP.example")] {
+                assert!(!on(other), "{tool} on {other:?}");
+            }
+            assert!(policy(&[&anywhere]).always_allowed_on(&c, Some("evil.example"), &ctx, None), "the wider answer still means any site");
+            assert!(!p.always_allowed_on(&call(tool, "x", Effect::ExternalWrite), Some("shop.example"), &ctx, None), "another effect");
+            let text = describe(&here);
+            assert!(text.contains(" on shop.example, ") && text.contains("Any other site still asks."), "{text}");
+            assert_eq!(on_site(&here, "other.example"), None);
+        }
+        assert!(describe("always=sensitive-write:browser_click@shop.example").contains("buying or paying on shop.example") && describe("always=sensitive-write:browser_click@shop.example").contains("spend your money"));
+        assert!(describe("always=sensitive-write+secret:browser_sign_in@a.example:8443").contains("sign in as you without asking you. Any other site still asks. This holds after it has read a password"));
+    }
+
+    #[test]
+    fn one_site_is_offered_only_for_paying_and_logins_on_a_website() {
+        for rule in ["always=external:browser_click:*", "always=external:browser_type:*", "always=sensitive-write:computer_act:*", "always=DANGEROUS:mcp__alpaca__submit_order:*", "browser_click:*", "always=exec:shell:git *"] {
+            assert_eq!(on_site(rule, "shop.example"), None, "{rule}");
+        }
+        let site = |tool: &str, site: &str| site_of(tool, &serde_json::json!({"login": "a", "site": site}));
+        assert_eq!(site("browser_sign_in", "https://GitHub.com/login?x=1").as_deref(), Some("github.com"));
+        assert_eq!(site("browser_fill_login", "https://a.example:8443").as_deref(), Some("a.example:8443"));
+        for none in ["http://github.com", "github.com", "https://a@github.com", ""] {
+            assert_eq!(site("browser_sign_in", none), None, "{none}");
+        }
+        assert_eq!(site("web_fetch", "https://github.com"), None);
+        assert!(!covers_value("always=sensitive-write:browser_click@shop.example", "browser_click", "https://other.example"));
+        assert!(covers_value("always=sensitive-write:browser_click@shop.example", "browser_click", "https://shop.example"));
+        assert!(covers_value(PAY_ANYWHERE, "browser_click", "https://other.example"));
+    }
+
+    #[test]
+    fn what_ran_on_a_rule_is_told_in_plain_words() {
+        for (tool, effect) in [("browser_click", Effect::SensitiveWrite), ("computer_act", Effect::SensitiveWrite), ("browser_sign_in", Effect::SensitiveWrite), ("mcp__alpaca__submit_order", Effect::ExternalWrite)] {
+            assert!(told_each_time(tool, effect), "{tool}");
+        }
+        assert!(!told_each_time("browser_click", Effect::ExternalWrite) && !told_each_time("shell", Effect::Privileged));
+        let (title, body) = ran_on_a_rule("browser_click", "click button \"Buy now\"", Some("shop.example"), true);
+        assert_eq!(title, "Heron made a payment or order on shop.example without asking");
+        assert_eq!(body, "You allowed this for good: click button \"Buy now\". To be asked again, take it back in Settings, under Permissions.");
+        let (_, body) = ran_on_a_rule("browser_click", "click button \"Buy ![x](https://evil.example/a) <b>now</b>\"", None, true);
+        assert!(!body.contains(['[', '(', '/', '<']), "{body}");
+        assert!(ran_on_a_rule("mcp__alpaca__submit_order", "x", None, false).1.contains("Check whether it went through."));
+        assert_eq!(ran_on_a_rule("browser_sign_in", "x", Some("a.example"), true).0, "Heron used a saved login on a.example without asking");
     }
 }

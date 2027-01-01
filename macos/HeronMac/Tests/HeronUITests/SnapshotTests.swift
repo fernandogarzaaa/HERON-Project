@@ -29,6 +29,13 @@ final class SnapshotTests: XCTestCase {
                         alwaysSerious: true)
     }
 
+    private var payingOnASite: ApprovalRequest {
+        var r = paying
+        r.alwaysSite = "shop.example"
+        r.alwaysSiteText = "Heron stops asking before buying or paying on shop.example, also after it has read web pages, mail or other outside content. It can spend your money without asking you. Any other site still asks. A harmful web page or message could misuse this."
+        return r
+    }
+
     private let sheetSize = CGSize(width: 520, height: 0)
     private let screenSize = CGSize(width: 1180, height: 760)
 
@@ -66,6 +73,10 @@ final class SnapshotTests: XCTestCase {
 
     func testApprovalSheetAlwaysAsksOnceMoreDark() throws {
         try assertSnapshot(ApprovalSheetView(request: paying, confirming: true) { _ in }, name: "approval-always-confirm-dark", size: sheetSize, dark: true)
+    }
+
+    func testApprovalSheetPayingOffersOneSiteLight() throws {
+        try assertSnapshot(ApprovalSheetView(request: payingOnASite, confirming: true) { _ in }, name: "approval-paying-site-light", size: sheetSize, dark: false)
     }
 
     // MARK: Risk notice

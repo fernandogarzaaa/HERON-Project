@@ -56,6 +56,8 @@ const NOT_A_DIRECT_WIRE_OBJECT: &[&str] = &[
     "CalendarEvent",
     // `conflict` is `{why, confirm}` on the wire and two strings on the model.
     "RunUndoResult",
+    // Two fields of an approval, shown as one choice.
+    "AlwaysSiteChoice",
     // Built by reading several keys of `GET /api/sources`, not one object.
     "ConnectionInfo",
     // Reshaped from the usage tuple `["model", prompt, completion, calls]`.

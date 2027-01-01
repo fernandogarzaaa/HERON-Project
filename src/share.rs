@@ -913,7 +913,7 @@ mod tests {
         let away = Call { read_target: Some(&tmp), ..call("read_file", Effect::LocalRead) };
         assert_eq!(policy.decide(&away, &own), Verdict::Allow);
         assert_eq!(policy.decide(&away, &ctx), Verdict::Ask, "outside the working folder");
-        let inside = ctx.workspace.canonicalize().unwrap().join("a.txt");
+        let inside = dunce::canonicalize(&ctx.workspace).unwrap().join("a.txt");
         assert_eq!(policy.decide(&Call { read_target: Some(&inside), ..call("read_file", Effect::LocalRead) }, &ctx), Verdict::Allow);
         for (tool, effect) in [("recall", Effect::LocalRead), ("read_file", Effect::OutsideRead), ("shell", Effect::LocalRead)] {
             assert!(card_note(&call(tool, effect), &ctx).starts_with("From someone else"));

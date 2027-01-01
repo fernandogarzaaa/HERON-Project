@@ -543,6 +543,8 @@ private struct PermissionsTab: View {
                                 VStack(alignment: .leading, spacing: 1) {
                                     Text(g.text.isEmpty ? (g.kind == "read" ? "Read files in" : "Allowed") : g.text).foregroundStyle(theme.ink)
                                         .fixedSize(horizontal: false, vertical: true)
+                                    Text(GrantCopy.dates(g)).font(HeronFont.callout).foregroundStyle(theme.ink2)
+                                        .fixedSize(horizontal: false, vertical: true)
                                     Text(g.rule).font(HeronFont.mono).foregroundStyle(theme.ink2)
                                 }
                                 Spacer()
@@ -702,5 +704,15 @@ private struct SavedLoginsSection: View {
             }
         }
         .task { await store.load() }
+    }
+}
+
+/// The words under a permission in "What you've allowed".
+enum GrantCopy {
+    /// When it was allowed and last used. Only recent activity is looked at, so this never says "never used".
+    static func dates(_ g: Grant) -> String {
+        let used = g.lastUsed.map { "Last used \(Fmt.format("d MMM yyyy", $0))" } ?? "Not used lately"
+        guard let given = g.given else { return used }
+        return "Allowed on \(Fmt.format("d MMM yyyy", given)) · \(used)"
     }
 }

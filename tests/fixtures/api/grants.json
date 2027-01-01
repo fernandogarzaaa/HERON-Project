@@ -1,5 +1,6 @@
 [
   {
+    "given": "2027-01-01T00:00:00Z",
     "kind": "tool",
     "last_used": null,
     "rule": "shell:git *",

@@ -89,3 +89,88 @@ async fn only_this_computer_allows_a_waiting_step_for_good() {
     assert_eq!(h.send("POST", &format!("/approvals/{id}"), yes).await.status, 403);
     assert!(h.app.policy.allow_rules().is_empty() && !h.app.workspace.join("later.txt").exists());
 }
+
+/// Signing in on `site`. No login is saved, so it fails right after the yes, without a browser.
+fn sign_in(site: &str) -> Message {
+    ScriptedLlm::tool_call("browser_sign_in", json!({"login": "mine", "site": site}))
+}
+
+#[tokio::test]
+async fn a_login_allowed_on_one_site_still_asks_on_another_and_is_told_each_time() {
+    let steps = ["https://a.example", "https://a.example/login", "https://b.example"].map(|s| [sign_in(s), Message::assistant("ok")]).concat();
+    let h = harness(scripted(steps), true, |_| {}).await;
+    let mut chat = h.chat(json!({"message": "Sign in"})).await;
+    let ask = chat.until("approval").await.pop().unwrap();
+    assert_eq!((&ask["always_rule"], &ask["always_site"]), (&json!("always=sensitive-write:browser_sign_in:*"), &json!("a.example")), "{ask}");
+    assert!(ask["always_site_text"].as_str().unwrap().contains("using your saved logins on a.example, ") && ask["always_text"].as_str().unwrap().contains("any site"), "{ask}");
+    h.json("POST", "/approve", json!({"id": ask["id"], "decision": "always_site"})).await;
+    let events = chat.all().await;
+    assert!(events.iter().all(|e| e["type"] != "notice"), "the owner just said yes, so there is nothing to tell: {events:?}");
+    let grants = h.json("GET", "/grants", Value::Null).await;
+    assert_eq!((grants.as_array().unwrap().len(), &grants[0]["rule"], &grants[0]["text"]), (1, &json!("always=sensitive-write:browser_sign_in@a.example"), &ask["always_site_text"]), "{grants}");
+    let given = chrono::DateTime::parse_from_rfc3339(grants[0]["given"].as_str().unwrap()).unwrap().timestamp();
+    assert!((crate::util::now_ts() - given).abs() < 60 && grants[0]["last_used"].is_null(), "{grants}");
+
+    let events = h.chat(json!({"message": "Sign in again"})).await.all().await;
+    assert!(events.iter().all(|e| e["type"] != "approval"), "{events:?}");
+    let told = events.iter().find(|e| e["type"] == "notice").unwrap_or_else(|| panic!("nothing told: {events:?}"));
+    assert!(told["text"].as_str().unwrap().contains("a.example without asking"), "{told}");
+    assert!(h.json("GET", "/grants", Value::Null).await[0]["last_used"].is_string(), "it has answered for one now");
+    let notes = h.app.store.inbox(true, 10).unwrap();
+    assert_eq!(notes.len(), 1);
+    assert!(notes[0].title.contains("a.example") && notes[0].body.contains("take it back in Settings"), "{} {}", notes[0].title, notes[0].body);
+
+    let mut chat = h.chat(json!({"message": "Sign in elsewhere"})).await;
+    let ask = chat.until("approval").await.pop().unwrap();
+    assert_eq!(ask["always_site"], "b.example", "another site asks: {ask}");
+    h.json("POST", "/approve", json!({"id": ask["id"], "decision": "always"})).await;
+    chat.all().await;
+    assert!(h.app.policy.allow_rules().contains(&"always=sensitive-write:browser_sign_in:*".to_string()), "any site can still be chosen");
+
+    h.json("DELETE", "/grants", json!({"rule": "always=sensitive-write:browser_sign_in@a.example"})).await;
+    assert_eq!(h.app.rules_since().len(), 1, "a rule taken back takes its date along");
+}
+
+#[tokio::test]
+async fn a_waiting_login_can_be_allowed_on_its_site_alone() {
+    let steps = ["https://a.example", "https://b.example"].map(|s| [sign_in(s), Message::assistant("Skipped.")]).concat();
+    let h = harness(scripted(steps), true, |_| {}).await;
+    job(&h, "First").await;
+    let waiting = h.json("GET", "/approvals", Value::Null).await[0].clone();
+    assert_eq!(waiting["always_site"], "a.example", "{waiting}");
+    // There is no such login, so the step itself fails. The answer is kept all the same.
+    h.send("POST", &format!("/approvals/{}", waiting["id"]), json!({"action": "always_site", "card": waiting["card"]})).await;
+    assert_eq!(h.app.policy.allow_rules(), ["always=sensitive-write:browser_sign_in@a.example"]);
+    job(&h, "Second").await;
+    assert_eq!(h.json("GET", "/approvals", Value::Null).await[0]["always_site"], "b.example");
+}
+
+#[tokio::test]
+async fn a_site_answer_where_none_was_offered_counts_once() {
+    let h = harness(scripted(vec![call("touch a"), Message::assistant("ok")]), true, |_| {}).await;
+    let mut chat = h.chat(json!({"message": "Make a"})).await;
+    let ask = chat.until("approval").await.pop().unwrap();
+    assert_eq!((&ask["always_site"], &ask["always_site_text"]), (&Value::Null, &Value::Null));
+    h.json("POST", "/approve", json!({"id": ask["id"], "decision": "always_site"})).await;
+    let events = chat.all().await;
+    assert!(h.app.workspace.join("a").exists() && h.app.policy.allow_rules().is_empty());
+    assert!(events.iter().any(|e| e["text"] == crate::always::NOT_KEPT), "{events:?}");
+}
+
+#[tokio::test]
+async fn an_answer_that_cannot_be_saved_says_so() {
+    let steps = ["touch a", "touch b"].map(|c| [call(c), Message::assistant("ok")]).concat();
+    let h = harness(scripted(steps), true, |_| {}).await;
+    h.app.store.with_conn(|c| Ok(c.execute_batch("CREATE TRIGGER full BEFORE INSERT ON kv WHEN NEW.k = 'allow_rules' BEGIN SELECT RAISE(ABORT, 'the disk is full'); END;")?)).unwrap();
+    let mut chat = h.chat(json!({"message": "Make a"})).await;
+    let ask = chat.until("approval").await.pop().unwrap();
+    h.json("POST", "/approve", json!({"id": ask["id"], "decision": "always"})).await;
+    let events = chat.all().await;
+    assert!(events.iter().any(|e| e["text"] == crate::always::NOT_SAVED), "{events:?}");
+    assert!(h.app.workspace.join("a").exists());
+    // Room again: the next turn saves it.
+    h.app.store.with_conn(|c| Ok(c.execute_batch("DROP TRIGGER full;")?)).unwrap();
+    let events = h.chat(json!({"message": "Make b"})).await.all().await;
+    assert!(events.iter().all(|e| e["type"] != "approval" && e["type"] != "notice"), "{events:?}");
+    assert!(h.app.store.kv_get("allow_rules").unwrap().contains("touch"));
+}

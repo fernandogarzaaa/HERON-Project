@@ -1172,7 +1172,7 @@ fn start_reply(app: &Arc<App>, bot: &Bot, shared: &Arc<Shared>, chat: i64, mut s
         let _next = NextHeld(shared.clone());
         app.publish_outcome(&sid, &run_id, outcome.as_deref());
         if let Ok(text_out) = &outcome {
-            app.persist_rules();
+            app.persist_rules_after(&sid, &run_id);
             let learned = agent.learn(&session, &input, text_out).await;
             if !learned.is_empty() {
                 app.events.publish(&sid, &run_id, json!({"type": "learned", "items": learned}));
@@ -1853,7 +1853,7 @@ mod tests {
             tainted: true,
             args: json!({}),
             session_id: "s".into(),
-            always_rule: None,
+            always_rule: None, always_site: None,
             once_only: false,
         };
         let mut task = tokio::spawn(async move { approver.approve(&req).await });
@@ -1909,7 +1909,7 @@ mod tests {
             tainted: false,
             args: json!({}),
             session_id: "s".into(),
-            always_rule: None,
+            always_rule: None, always_site: None,
             once_only: false,
         };
         let mut sub = app.events.subscribe(Some(0));
@@ -1972,7 +1972,7 @@ mod tests {
             tainted: false,
             args: json!({}),
             session_id: "s".into(),
-            always_rule: None,
+            always_rule: None, always_site: None,
             once_only: false,
         };
         let task = tokio::spawn(async move { approver.approve(&req).await });
@@ -2026,7 +2026,7 @@ mod tests {
             tainted: false,
             args: json!({}),
             session_id: "s".into(),
-            always_rule: None,
+            always_rule: None, always_site: None,
             once_only: false,
         }));
         assert!(phone_approvable(&ApprovalRequest {
@@ -2037,7 +2037,7 @@ mod tests {
             tainted: false,
             args: json!({}),
             session_id: "s".into(),
-            always_rule: None,
+            always_rule: None, always_site: None,
             once_only: false,
         }));
         assert!(!phone_approvable(&ApprovalRequest {
@@ -2048,7 +2048,7 @@ mod tests {
             tainted: true,
             args: json!({}),
             session_id: "s".into(),
-            always_rule: None,
+            always_rule: None, always_site: None,
             once_only: false,
         }));
     }
@@ -2655,6 +2655,7 @@ mod tests {
             args: json!({"path":"private.txt"}),
             session_id: "stale-turn".into(),
             always_rule: Some("write_file:*".into()),
+            always_site: None,
             once_only: false,
         }).await;
         assert!(matches!(approval, Approval::Deny(Some(reason)) if reason.contains("revoked")));

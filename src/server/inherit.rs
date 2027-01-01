@@ -253,14 +253,14 @@ async fn may_move(st: &Arc<ServerState>, session: &Session, run_id: &str, from: 
         tainted: session.tainted.load(std::sync::atomic::Ordering::SeqCst),
         args: json!({"account": to.id}),
         session_id: session.id.clone(),
-        always_rule: None,
+        always_rule: None, always_site: None,
         once_only: true,
     };
     let answer = asks.wait(&id, &request).await;
     if answer.is_none() {
         st.app.events.publish(&session.id, run_id, json!({"type": "approval_resolved", "id": id, "decision": "deny"}));
     }
-    matches!(answer, Some(Approval::Once | Approval::Session | Approval::Always))
+    matches!(answer, Some(Approval::Once | Approval::Session | Approval::Always | Approval::AlwaysOnSite))
 }
 
 fn tell(st: &ServerState, title: &str, body: &str) {

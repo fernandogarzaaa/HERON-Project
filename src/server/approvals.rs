@@ -9,13 +9,16 @@ use super::*;
 pub(super) async fn list_grants(State(st): super::S) -> std::result::Result<Response, super::ApiError> {
     // Including what another Heron on this home granted or revoked since this one last looked.
     st.app.reload_rules();
+    // `given` (additive): when it was allowed, or null for one from the settings file or from before
+    // this was kept.
     // `last_used` (additive): when a call this rule covers last ran, from recent activity rows, or null.
     // The activity rows are read and opened only when there is a rule to date.
     let rules = st.app.policy.allow_rules();
     let recent = if rules.is_empty() { Vec::new() } else { st.app.store.audit_log(crate::grant_usage::RECENT_ROWS).unwrap_or_default() };
+    let since = if rules.is_empty() { Default::default() } else { st.app.rules_since() };
     let grants: Vec<Value> = rules.into_iter().map(|rule| {
         let last_used = crate::grant_usage::last_used(&recent, &rule, None);
-        json!({"kind": if rule.starts_with("read:") { "read" } else { "tool" }, "text": crate::always::describe(&rule), "rule": rule, "last_used": last_used})
+        json!({"kind": if rule.starts_with("read:") { "read" } else { "tool" }, "text": crate::always::describe(&rule), "given": since.get(&rule).and_then(|at| chrono::DateTime::from_timestamp(*at, 0)).map(|at| at.to_rfc3339_opts(chrono::SecondsFormat::Secs, true)), "rule": rule, "last_used": last_used})
     }).collect();
     let mut response = Json(json!(grants)).into_response();
     if let Some(notice) = st.app.config_notice() {
@@ -134,6 +137,9 @@ pub(super) async fn list_approvals(State(st): super::S) -> super::ApiResult {
         .map(|p| {
             let mut shown = json!(p);
             shown["always_text"] = json!(st.app.always_for_parked(p).as_deref().map(crate::always::describe));
+            let here = st.app.always_on_site_for_parked(p);
+            shown["always_site"] = json!(here.as_ref().map(|(site, _)| site));
+            shown["always_site_text"] = json!(here.as_ref().map(|(_, rule)| crate::always::describe(rule)));
             shown
         })
         .collect();
@@ -230,14 +236,18 @@ pub(super) async fn answer(st: &Arc<super::ServerState>, from: From, id: i64, b:
     use crate::app::By;
     let action = b.get("action").and_then(|a| a.as_str());
     // Yes, and to every later one like it. Only this computer gives such a yes.
-    let always = action == Some("always");
-    if always && !matches!(from, From::Mac) {
+    let always = match action {
+        Some("always") => Some(crate::app::Reach::Anywhere),
+        Some("always_site") => Some(crate::app::Reach::ThisSite),
+        _ => None,
+    };
+    if always.is_some() && !matches!(from, From::Mac) {
         return Err(super::auth::approve_at_the_mac());
     }
     match action {
         // Carried out on its own task: a client that stops waiting (a timeout, a closed window) must
         // not cancel the action halfway and leave it marked as running.
-        Some("approve" | "always") => {
+        Some("approve" | "always" | "always_site") => {
             let (by, surface) = match from {
                 From::Mac => (By::Mac, crate::capability_gate::DESKTOP),
                 From::Device if !phone_may_allow_parked(st, id) => return Err(super::auth::approve_at_the_mac()),
@@ -274,8 +284,8 @@ pub(super) async fn answer(st: &Arc<super::ServerState>, from: From, id: i64, b:
             match tokio::spawn({
             let app = st.app.clone();
             async move {
-                if always {
-                    app.run_parked_always(id, &card).await
+                if let Some(reach) = always {
+                    app.run_parked_always(id, &card, reach).await
                 } else {
                     app.run_parked_as_shown(id, Some(&card), by).await
                 }
