@@ -50,10 +50,10 @@ final class PlaceSceneryTests: XCTestCase {
         renderer.autoenablesDefaultLighting = false
         let size = CGSize(width: 1280, height: 800)
         // The same call with the lens wide open, to see how soft the place can get.
-        AvatarStage.placeStop = 0.3
-        defer { AvatarStage.placeStop = 1.4 }
+        AvatarStage.placeStop = 0.2
+        defer { AvatarStage.placeStop = 0.45 }
         for pass in ["soft", ""] {
-        if pass.isEmpty { AvatarStage.placeStop = 1.4 }
+        if pass.isEmpty { AvatarStage.placeStop = 0.45 }
         for scene in (pass.isEmpty ? Self.scenes : ["lake"]) {
             for hour in scene == "lake" && pass.isEmpty ? ["dawn", "day", "dusk", "night"] : ["day"] {
                 let stage = AvatarStage(look: AgentLook(), mood: .speaking, framing: .call, light: false, now: true)

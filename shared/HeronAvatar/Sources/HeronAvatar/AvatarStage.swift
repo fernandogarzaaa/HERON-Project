@@ -121,7 +121,7 @@ final class AvatarStage {
     /// The places are built for the lake's larger characters.
     private static let placeSize: Float = 0.6
     /// How open the lens is in a place: smaller is softer behind the character.
-    static var placeStop: CGFloat = 1.4
+    static var placeStop: CGFloat = 0.45
     /// How much of the day's light the surroundings keep at each hour. The character's own light stays, so its colours do.
     private static let placeLight: [String: CGFloat] = ["dawn": 0.86, "dusk": 0.72, "night": 0.34]
 
