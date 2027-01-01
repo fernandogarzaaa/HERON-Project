@@ -46,7 +46,17 @@ enum SourceCopy {
     static let internetAccountsURL = "x-apple.systempreferences:com.apple.Internet-Accounts-Settings.extension"
 
     static func signInButton(_ provider: OAuthProviderID) -> String { "Sign in with \(provider.displayName)" }
-    static func signInNotSetUp(_ provider: OAuthProviderID) -> String { "\(provider.displayName) sign-in isn't set up in this build yet." }
+    static func signInNotSetUp(_ provider: OAuthProviderID) -> String {
+        switch provider {
+        case .google: "Google sign-in needs a Google app of your own. Set it up once, then sign in. Without one, use your Mac's Mail and Calendar below."
+        case .microsoft: "Microsoft sign-in isn't set up in this build yet."
+        }
+    }
+    static let setUpGoogleButton = "Set up Google sign-in…"
+    static let changeGoogleButton = "Change your Google app…"
+    static let googleClientsURL = "https://console.cloud.google.com/auth/clients"
+    static let googleAppSteps = "In Google Cloud, turn on the Gmail API and the Google Calendar API, then create an OAuth client of type Desktop app. Copy its client ID and client secret here."
+    static let googleAppTesting = "While your Google app is in testing, add each Gmail address under Audience › Test users first. Google then asks you to sign in again every seven days."
     static func addAnotherButton(_ provider: OAuthProviderID) -> String { "Add another \(provider.displayName) account" }
     static let signInAgainButton = "Sign in again"
     static let signedOutTag = "Signed out"
@@ -231,6 +241,7 @@ struct ProviderSection: View {
     let store: SettingsStore
     @Environment(\.heronTheme) private var theme
     @Environment(\.heronURLOpener) private var opener
+    @State private var showsGoogleApp = false
 
     private var status: OAuthProviderStatus { store.provider(provider) }
     private var waiting: Bool { store.signingIn?.provider == provider }
@@ -314,6 +325,11 @@ struct ProviderSection: View {
             }
             if !status.clientConfigured {
                 Text(SourceCopy.signInNotSetUp(provider)).font(HeronFont.callout).foregroundStyle(theme.ink3)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            if provider == .google, !waiting, !status.clientConfigured || status.ownClientID != nil {
+                Button(status.ownClientID == nil ? SourceCopy.setUpGoogleButton : SourceCopy.changeGoogleButton) { showsGoogleApp = true }
+                    .buttonStyle(HButtonStyle(.link)).disabled(store.signingIn != nil)
             }
             if atCap && !waiting {
                 Text(SourceCopy.capSentence(provider, max: status.maxAccounts)).font(HeronFont.callout).foregroundStyle(theme.ink3)
@@ -327,6 +343,7 @@ struct ProviderSection: View {
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(.horizontal, Spacing.s4).padding(.vertical, 10)
+        .sheet(isPresented: $showsGoogleApp) { GoogleAppSheet(store: store, current: status.ownClientID) }
     }
 
     private func beginAdd() {
@@ -913,6 +930,74 @@ struct ICloudConnectSheet: View {
         let request = SourceConnection.iCloudMail(address: address.trimmingCharacters(in: .whitespacesAndNewlines), password: password)
         Task {
             if await store.connect(request) { password = ""; dismiss() }
+        }
+    }
+}
+
+/// The owner's own Google app: its client ID and client secret, kept in the Keychain by the core.
+struct GoogleAppSheet: View {
+    let store: SettingsStore
+    /// The client ID already set up, if any. Its secret is never shown again.
+    let current: String?
+    @Environment(\.dismiss) private var dismiss
+    @Environment(\.heronTheme) private var theme
+    @Environment(\.heronURLOpener) private var opener
+    @State private var clientID: String
+    /// Lives only in this sheet: sent once with the request, then cleared.
+    @State private var secret = ""
+    @State private var busy = false
+
+    init(store: SettingsStore, current: String?) {
+        self.store = store
+        self.current = current
+        _clientID = State(initialValue: current ?? "")
+    }
+
+    private var canSave: Bool {
+        ![clientID, secret].contains { $0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty } && !busy
+    }
+
+    var body: some View {
+        SheetFrame(title: "Set up Google sign-in") {
+            Text(SourceCopy.googleAppSteps).foregroundStyle(theme.ink2).fixedSize(horizontal: false, vertical: true)
+            Button("Open Google Cloud") {
+                if let url = URL(string: SourceCopy.googleClientsURL) { _ = opener.open(url) }
+            }.buttonStyle(HButtonStyle(.link))
+            VStack(alignment: .leading, spacing: Spacing.s2) {
+                SectionLabel("Client ID")
+                TextField("….apps.googleusercontent.com", text: $clientID).textFieldStyle(.roundedBorder).disabled(busy).accessibilityLabel("Client ID")
+            }
+            VStack(alignment: .leading, spacing: Spacing.s2) {
+                SectionLabel("Client secret")
+                SecureField("Client secret", text: $secret).textFieldStyle(.roundedBorder).disabled(busy).accessibilityLabel("Client secret")
+                    .onSubmit { if canSave { save() } }
+            }
+            Text(SourceCopy.googleAppTesting).font(HeronFont.callout).foregroundStyle(theme.ink2).fixedSize(horizontal: false, vertical: true)
+            SheetError(message: store.sourceErrors[SettingsStore.googleAppKey])
+            HStack {
+                if current != nil {
+                    Button("Remove") { run(nil) }.buttonStyle(HButtonStyle(.secondary)).disabled(busy)
+                        .accessibilityLabel("Remove your Google app")
+                }
+                Spacer()
+                Button("Cancel") { dismiss() }.buttonStyle(HButtonStyle(.secondary)).keyboardShortcut(.cancelAction).disabled(busy)
+                Button("Save") { save() }.buttonStyle(HButtonStyle(.primary)).disabled(!canSave).keyboardShortcut(.defaultAction)
+            }
+        }
+        .onAppear { store.clearSourceError(SettingsStore.googleAppKey) }
+        .interactiveDismissDisabled(busy)
+        .onDisappear { secret = "" }
+    }
+
+    private func save() {
+        run((clientID.trimmingCharacters(in: .whitespacesAndNewlines), secret.trimmingCharacters(in: .whitespacesAndNewlines)))
+    }
+
+    private func run(_ app: (clientID: String, clientSecret: String)?) {
+        busy = true
+        Task {
+            if await store.setGoogleApp(app) { secret = ""; dismiss() }
+            busy = false
         }
     }
 }

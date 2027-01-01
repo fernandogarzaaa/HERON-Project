@@ -36,6 +36,12 @@ final class ConnectionsSnapshotTests: XCTestCase {
         try assertScrollingSnapshot(SettingsTabContent(model: model, tab: .connections), name: "connections-tab-not-configured-light", size: WindowMinimum.settingsPage, dark: false)
     }
 
+    func testTheGoogleAppSheetLight() async throws {
+        let (model, _) = await model { $0.setOAuthConfigured(.google, false) }
+        // Real views: the plain picture can't draw text fields.
+        try assertScrollingSnapshot(GoogleAppSheet(store: model.settings, current: nil), name: "google-app-sheet-light", size: CGSize(width: 480, height: 400))
+    }
+
     func testConnectionsTabWithAGoogleAccountConnectedLight() async throws {
         let (model, client) = await model()
         client.completeSignIn(afterPolls: 1, address: "sam@studio.example")

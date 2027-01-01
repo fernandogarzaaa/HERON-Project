@@ -380,6 +380,20 @@ final class CoreClientTests: XCTestCase {
         XCTAssertEqual([seen.method, seen.path], ["DELETE", "/api/oauth/google/accounts/\(id)"])
     }
 
+    func testTheGoogleAppIsSavedAndASignInThatCannotFinishIsOff() async throws {
+        var client = makeClient { _ in .init(200, json: #"{"saved":true}"#) }
+        try await client.saveGoogleApp(clientID: "1-h.apps.googleusercontent.com", clientSecret: "made-up")
+        let seen = try XCTUnwrap(StubProtocol.seen.first)
+        XCTAssertEqual([seen.method, seen.path], ["PUT", "/api/oauth/google/client"])
+        let body = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(try XCTUnwrap(seen.body).utf8)) as? [String: String])
+        XCTAssertEqual(body, ["client_id": "1-h.apps.googleusercontent.com", "client_secret": "made-up"])
+        // The ID is known but its secret is not: the sign-in button stays off.
+        client = makeClient { _ in .init(200, json: #"{"providers":[{"provider":"google","client_configured":true,"client_ready":false,"own_client_id":null,"read_only":true,"connected":false,"max_accounts":5,"upgrade_pending":false,"accounts":[]}]}"#) }
+        let google = try await client.oauthProviders().first
+        XCTAssertEqual(google?.clientConfigured, false)
+        XCTAssertNil(google?.ownClientID)
+    }
+
     func testAnAccountThatIsNotListedIsNotFound() async throws {
         let client = makeClient { _ in .init(404, json: #"{"error":"No such account."}"#) }
         do { _ = try await client.disconnectOAuth(provider: .google, accountID: "0123456789abcdef0123456789abcdef"); XCTFail("expected the failure") } catch {

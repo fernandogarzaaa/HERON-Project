@@ -519,7 +519,7 @@ use super::voice::MAX_SPEAK_CHARS;
         let cfg = h.app.cfg();
         let epochs: Vec<String> = [&a, &b].iter().map(|x| crate::oauth::read_record(&cfg, x).unwrap().unwrap().epoch).collect();
         let status = h.json("GET", "/oauth", Value::Null).await;
-        let provider_keys = vec!["accounts", "client_configured", "connected", "max_accounts", "provider", "read_only", "upgrade_pending"];
+        let provider_keys = vec!["accounts", "client_configured", "client_ready", "connected", "max_accounts", "own_client_id", "provider", "read_only", "upgrade_pending"];
         let google = &status["providers"][0];
         assert_eq!(keys(google), provider_keys);
         assert_eq!((google["provider"].as_str(), google["connected"].as_bool(), google["max_accounts"].as_u64(), google["upgrade_pending"].as_bool(), google["client_configured"].as_bool(), google["read_only"].as_bool()),
@@ -644,6 +644,55 @@ use super::voice::MAX_SPEAK_CHARS;
         }
         // An unknown handle is expired, not an error.
         assert_eq!(poll(&h, "no-such-attempt").await["status"], "expired");
+    }
+
+    #[tokio::test]
+    async fn the_owners_google_app_signs_in_with_its_secret_and_never_shows_it() {
+        const ID: &str = "123-heron.apps.googleusercontent.com";
+        let (h, fake) = oauth_harness().await;
+        // As in the public build, for someone who signed in with an older build: the ID is known, its secret is not.
+        let a = add_account(&h, Provider::Google, "1-old.apps.googleusercontent.com", "user-1", "refresh-a", Some("you@gmail.com"));
+        let google = || async { h.json("GET", "/oauth", Value::Null).await["providers"][0].clone() };
+        let before = google().await;
+        assert_eq!((&before["client_configured"], &before["client_ready"], &before["own_client_id"]), (&json!(true), &json!(false), &Value::Null));
+        // Google's answer to that is named, in the browser and in the app.
+        let missing = json!({"error": "invalid_request", "error_description": "client_secret is missing."});
+        fake.token("code-1", 400, missing.clone());
+        let (attempt, state, _) = start_sign_in(&h, "google", json!({})).await;
+        let page = callback(&h, "google", &[("state", &state), ("code", "code-1")]).await.1;
+        assert!(page.contains("client secret") && page.contains("Set up Google sign-in"), "{page}");
+        assert!(poll(&h, &attempt).await["message"].as_str().unwrap().contains("client secret"));
+
+        // Only the owner, in the app's window, may set the app, and only with values that can work.
+        let good = json!({"client_id": format!(" {ID} "), "client_secret": " made-up-secret "});
+        let web = h.request("PUT", "/api/oauth/google/client", good.clone(), "x-heron-token: test-token\r\nSec-Fetch-Site: same-origin\r\n").await;
+        assert_eq!(web.status, 403);
+        for bad in [json!({}), json!({"client_id": "me@gmail.com", "client_secret": "s"}), json!({"client_id": ID, "client_secret": " "}), json!({"client_id": ID, "client_secret": "two words"})] {
+            assert_eq!(h.send("PUT", "/oauth/google/client", bad).await.status, 400);
+        }
+        let saved = h.json("PUT", "/oauth/google/client", good).await;
+        let after = google().await;
+        assert_eq!((&after["client_ready"], &after["own_client_id"]), (&json!(true), &json!(ID)));
+        assert!(!format!("{saved}{after}").contains("made-up-secret"));
+
+        // An account from the other app needs a new sign-in, which uses the owner's app.
+        fake.token("refresh-a", 400, missing);
+        assert_eq!(h.send("POST", &format!("/oauth/google/accounts/{}/sync", a.id), json!({})).await.status, 400);
+        assert_eq!(google().await["accounts"][0]["needs_sign_in"], true);
+        let (attempt, state, query) = start_sign_in(&h, "google", json!({"account_id": a.id})).await;
+        assert_eq!(query["client_id"], ID);
+        assert!(!query.values().any(|v| v.contains("made-up-secret")), "the browser never gets the secret");
+        fake.token("code-2", 401, json!({"error": "invalid_client", "error_description": "PROVIDER-TEXT"}));
+        let page = callback(&h, "google", &[("state", &state), ("code", "code-2")]).await.1;
+        assert!(page.contains("check both") && !page.contains("PROVIDER-TEXT") && !page.contains("made-up-secret"), "{page}");
+        assert_eq!(poll(&h, &attempt).await["status"], "failed");
+        {
+            let sent = fake.token_requests.lock().unwrap();
+            assert_eq!(sent.last().unwrap()["client_secret"], "made-up-secret");
+            assert!(sent[..sent.len() - 1].iter().all(|r| !r.contains_key("client_secret")), "never sent with another client ID");
+        }
+        h.json("DELETE", "/oauth/google/client", Value::Null).await;
+        assert_eq!(google().await["client_ready"], false);
     }
 
     #[tokio::test]
