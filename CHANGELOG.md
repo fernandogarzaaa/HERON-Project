@@ -19,7 +19,7 @@
 - Two similar facts that name different people, dates or amounts are both remembered. Heron's notes on its own errors no longer ask to be confirmed as memories.
 - A calendar event of several days is listed until its last day is over.
 - On iPhone, words you send again right after a lost answer are not done twice.
-- The bear, the dog and the rabbit have clean lips and a clear mouth while they talk.
+- The bear, the dog and the rabbit have round chins, clean lips and a clear mouth while they talk.
 - On a call, Heron treats a casual remark or a joke as small talk.
 - On iPhone, the names on the lake sit just above their characters and keep off each other and off faces.
 - Spending limits say whether a request without a confirmed cost was charged.

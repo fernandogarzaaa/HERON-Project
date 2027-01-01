@@ -3405,12 +3405,16 @@ mod tests {
         (base, queue, sent)
     }
 
-    /// Answers after a moment, so a second message finds the first still at work.
+    /// Answers after a moment, so a second message finds the first still at work. The second answer
+    /// never comes, so on a slow machine too it is the stop that ends it.
     struct Slow(ScriptedLlm);
     #[async_trait::async_trait]
     impl crate::llm::Llm for Slow {
         async fn chat(&self, req: crate::llm::ChatRequest, on_delta: crate::llm::DeltaFn<'_>) -> Result<crate::llm::ChatResponse> {
             let answer = self.0.chat(req, on_delta).await;
+            if self.0.requests.lock().unwrap().len() == 2 {
+                std::future::pending::<()>().await;
+            }
             tokio::time::sleep(Duration::from_millis(400)).await;
             answer
         }
