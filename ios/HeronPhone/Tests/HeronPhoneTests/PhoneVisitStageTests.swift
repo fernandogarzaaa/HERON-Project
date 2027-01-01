@@ -109,7 +109,9 @@ final class PhoneVisitStageTests: XCTestCase {
         }
         let canvas = RealityVisitCanvas(visit: VisitPlace(kind: .outdoor, id: "deck"), wardrobe: StageWardrobe(), night: false, still: true,
                                         typing: false, sheet: false, tapped: {})
-        canvas.frame = CGRect(x: 0, y: 0, width: 393, height: 852)
+        // Small, because the floor is drawn all the while the others arrive. At full size that was too much for the graphics of
+        // GitHub's virtual Mac, which gave up and took the test with it.
+        canvas.frame = CGRect(x: 0, y: 0, width: 118, height: 256)
         canvas.layoutIfNeeded()
         let marks = VisitMarks()
         canvas.marks = marks
