@@ -730,6 +730,11 @@ async fn edit_file(args: &Value, ctx: &ToolCtx) -> Result<String> {
     }
     let read = read_regular_file(&path).await?;
     let text = String::from_utf8(read.clone()).map_err(|_| anyhow::anyhow!("cannot read {}: it is not text", path.display()))?;
+    // Reading hides Windows line endings, so the text asked for is given the file's own.
+    let crlf = |s: &str| s.replace("\r\n", "\n").replace('\n', "\r\n");
+    let windows = text.contains("\r\n") && (!text.contains(old) || text.matches('\n').count() == text.matches("\r\n").count());
+    let (old, new) = if windows { (crlf(old), crlf(new)) } else { (old.to_string(), new.to_string()) };
+    let (old, new) = (old.as_str(), new.as_str());
     let count = text.matches(old).count();
     if count == 0 {
         bail!("old_string was not found in {}. Read the file again and copy the exact text, including whitespace.", path.display());
@@ -1145,6 +1150,22 @@ mod undo_tests {
     fn ctx(ws: &Path) -> ToolCtx {
         let store = Store::in_memory().unwrap();
         ToolCtx { workspace: dunce::canonicalize(ws).unwrap(), memory: Memory::new(store.clone(), None), store, session_id: "s".into(), cfg: Arc::new(Config::default()), tainted: Default::default(), seen_urls: Default::default(), from_phone: false }
+    }
+
+    #[tokio::test]
+    async fn a_file_with_windows_line_endings_is_edited_and_keeps_them() {
+        let dir = tempfile::tempdir().unwrap();
+        let c = ctx(dir.path());
+        let file = c.workspace.join("win.txt");
+        std::fs::write(&file, "one\r\ntwo\r\nthree\r\n").unwrap();
+        edit_file(&json!({"path": "win.txt", "old_string": "one\ntwo", "new_string": "1\n2"}), &c).await.unwrap();
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "1\r\n2\r\nthree\r\n");
+        edit_file(&json!({"path": "win.txt", "old_string": "three", "new_string": "3\nfour"}), &c).await.unwrap();
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "1\r\n2\r\n3\r\nfour\r\n");
+        // A file that already has both kinds is left as it is where the text matches.
+        std::fs::write(&file, "a\r\nb\nc\n").unwrap();
+        edit_file(&json!({"path": "win.txt", "old_string": "b\nc", "new_string": "B\nC"}), &c).await.unwrap();
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "a\r\nB\nC\n");
     }
 
     #[cfg(unix)]
