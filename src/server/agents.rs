@@ -296,6 +296,19 @@ async fn delete_archived(State(st): super::S, Path(id): Path<String>) -> super::
     Ok(Json(json!({"deleted": true})))
 }
 
+/// The latest conversations an agent leads, scheduled ones included, newest first.
+async fn recent_work(State(st): super::S, Path(id): Path<String>) -> super::ApiResult {
+    let store = &st.app.store;
+    if id != "heron" && !crate::agents::list(store)?.iter().any(|a| a.id == id) {
+        return Err(super::ApiError(StatusCode::NOT_FOUND, "That agent is not here.".into()));
+    }
+    let mut chats: Vec<_> = store.chats(500, true, false)?.into_iter().map(|(s, _)| s).filter(|s| crate::agents::session_agent(store, &s.id) == id).collect();
+    chats.sort_by_key(|s| std::cmp::Reverse(s.updated_at));
+    let running = st.running.lock().unwrap();
+    let recent: Vec<Value> = chats.iter().take(5).map(|s| json!({"id": s.id, "title": s.title, "at": s.updated_at, "busy": running.contains_key(&s.id) || st.app.runs.contains(&s.id)})).collect();
+    Ok(Json(json!({"sessions": recent})))
+}
+
 pub(super) fn routes() -> Router<Arc<super::ServerState>> {
     Router::new()
         .route("/agents", get(list_named_agents).post(add_named_agent))
@@ -303,6 +316,7 @@ pub(super) fn routes() -> Router<Arc<super::ServerState>> {
         .route("/agent-drafts", post(draft_agent))
         .route("/agent-picks", post(pick_for))
         .route("/agents/{id}", post(edit_named_agent).delete(archive_named_agent))
+        .route("/agents/{id}/recent", get(recent_work))
         .route("/agents/{id}/suggest", post(suggest_change))
         .route("/archived-agents", get(list_archived))
         .route("/archived-agents/{id}", delete(delete_archived))

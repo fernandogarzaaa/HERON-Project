@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- A simpler Agents page on Mac and in the browser. Say what you want done, and Heron picks the agent or the team for it and tells you who does what before you start. You can still choose the team yourself, ask several AIs or pick one agent.
+- Click any agent, your main one too, to see its profile: who it is, what it may do and its latest work, with menus for its AI provider and model.
+- Describe who you need and Heron fills in the new agent, or say what to change about one. You see everything first, and nothing is saved until you say so.
+- You can rename an agent. An archived agent can come back as it was.
 - Command all your agents from one chat. Every agent now knows who else is on the team. In a chat with your main agent, say "ask everyone to…", or start with `@Name`, and it hands out the work and gives you each answer there. Each agent works on its own model and within its own limits, and a permission card names the one who asks.
 
 ## 0.4.2 — 2027-01-01

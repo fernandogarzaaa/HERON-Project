@@ -143,6 +143,8 @@ public final class AppModel {
     public let teams: TeamsStore
     /// Several AIs on one question.
     public let opinions: OpinionStore
+    /// The Agents page: the box that starts work, profiles and the agents put away.
+    public let desk: AgentDeskStore
     /// The logins Heron signs in to websites with.
     public let passwords: PasswordsStore
     /// Agents in video calls.
@@ -317,6 +319,7 @@ public final class AppModel {
         agents = AgentsStore(client: client)
         teams = TeamsStore(client: client)
         opinions = OpinionStore(client: client)
+        desk = AgentDeskStore(client: client, agents: agents, teams: teams)
         calls = CallsStore(client: client)
         followUps = FollowUpsStore(client: client)
         bills = BillsStore(client: client)

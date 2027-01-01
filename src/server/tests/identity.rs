@@ -312,3 +312,54 @@ async fn heron_says_who_would_do_the_work_and_an_archived_agent_comes_back() {
     assert_eq!(h.json("DELETE", "/archived-agents/bolt", Value::Null).await, json!({"deleted": true}));
     assert_eq!(h.json("GET", "/archived-agents", Value::Null).await["agents"], json!([]));
 }
+
+#[tokio::test]
+async fn the_main_agent_answers_with_a_connected_account_and_its_old_key_stays() {
+    let h = harness(scripted(vec![]), true, |c| {
+        c.llm.provider = "http".into();
+        c.llm.base_url = "https://api.openai.com/v1".into();
+        c.llm.model = "gpt-6-luna".into();
+    }).await;
+    h.json("POST", "/settings", json!({"api_key": "sk-old-key"})).await;
+    let groq = h.json("POST", "/accounts", json!({"name": "Groq", "provider": "http", "base_url": "https://api.groq.com/openai/v1", "model": "fast-1", "key": "gsk-new-key"})).await;
+    let claude = h.json("POST", "/accounts", json!({"name": "Claude", "provider": "claude-cli"})).await;
+    let apart = h.json("POST", "/accounts", json!({"name": "Work Claude", "provider": "claude-cli", "separate_login": true})).await;
+    assert_eq!(h.json("GET", "/accounts", Value::Null).await["main"]["account"], Value::Null);
+
+    let now = h.json("POST", "/accounts/main", json!({"account": groq["id"], "model": "big-1"})).await;
+    assert_eq!((&now["account"], &now["model"]), (&groq["id"], &json!("big-1")));
+    assert_eq!(h.app.cfg().api_key().as_deref(), Some("gsk-new-key"));
+    let all = h.json("GET", "/accounts", Value::Null).await;
+    assert!(!all.to_string().contains("-key\""), "no key is shown");
+    let old = all["accounts"].as_array().unwrap().iter().find(|a| a["base_url"] == "https://api.openai.com/v1").expect("the old key became an account").clone();
+
+    assert_eq!(h.json("POST", "/accounts/main", json!({"model": "small-1"})).await["model"], "small-1");
+    assert_eq!(h.send("POST", "/accounts/main", json!({})).await.status, 400);
+    assert_eq!(h.json("POST", "/accounts/main", json!({"account": claude["id"], "model": "opus"})).await["account"], claude["id"]);
+    assert_eq!((h.app.cfg().llm.provider.as_str(), h.app.cfg().llm.cli_model.as_str()), ("claude-cli", "opus"));
+    assert_eq!(h.send("POST", "/accounts/main", json!({"account": apart["id"]})).await.status, 409);
+    assert_eq!(h.send("POST", "/accounts/main", json!({"account": "gone"})).await.status, 404);
+
+    h.json("POST", "/accounts/main", json!({"account": old["id"]})).await;
+    assert_eq!((h.app.cfg().api_key().as_deref(), h.app.cfg().llm.model.as_str()), (Some("sk-old-key"), "gpt-6-luna"));
+    assert_eq!(h.json("GET", "/accounts", Value::Null).await["accounts"].as_array().unwrap().len(), 4, "a key Heron has already is not kept twice");
+}
+
+#[tokio::test]
+async fn an_agents_profile_lists_only_its_own_latest_work() {
+    let h = harness(scripted(vec![]), true, |_| {}).await;
+    let mango = h.json("POST", "/agents", json!({"name": "Mango"})).await["id"].as_str().unwrap().to_string();
+    let chat = |title: &str, agent: Option<&str>| {
+        let id = h.app.store.create_session(title, "user").unwrap();
+        h.app.store.append_message(&id, &Message::user(title)).unwrap();
+        if let Some(a) = agent {
+            h.app.store.kv_set(&format!("session_agent:{id}"), a).unwrap();
+        }
+        id
+    };
+    let (own, heron) = (chat("Sort the bills", Some(&mango)), chat("Hello", None));
+    let of = |list: Value| list["sessions"].as_array().unwrap().iter().map(|s| s["id"].as_str().unwrap().to_string()).collect::<Vec<_>>();
+    assert_eq!(of(h.json("GET", &format!("/agents/{mango}/recent"), Value::Null).await), [own]);
+    assert_eq!(of(h.json("GET", "/agents/heron/recent", Value::Null).await), [heron]);
+    assert_eq!(h.send("GET", "/agents/nobody/recent", Value::Null).await.status, 404);
+}
