@@ -50,6 +50,18 @@ pub enum Check {
     OwnerConfirmation,
 }
 
+impl Check {
+    /// It names nothing to look for, so whatever the step wrote would pass it.
+    pub fn is_blank(&self) -> bool {
+        match self {
+            Check::OutputContains { text, .. } => text.trim().is_empty(),
+            Check::OutputEquals { value, .. } => value.is_null() || value.as_str().is_some_and(|text| text.trim().is_empty()),
+            Check::ArtifactDigest { path, sha256 } => path.trim().is_empty() || sha256.trim().is_empty(),
+            Check::OwnerConfirmation => false,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct Criterion { pub id: String, pub description: String, pub check: Check }
 

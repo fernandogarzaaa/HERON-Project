@@ -19,8 +19,13 @@ const PEOPLE: &str = "followups:people";
 const KEEP_PEOPLE: usize = 1000;
 const LAST: &str = "followups:last";
 const STATUS: &str = "followups:status";
+/// Mail the model gave no list for: see [`SetAside`].
 const FAILS: &str = "followups:failures";
 const MAX_FAILS: u32 = 3;
+/// Threads whose answer was looked for, one a line, the latest first.
+const CHECKED: &str = "followups:checked";
+/// Threads that still wait for their turn. Their rows are not brought up before that.
+const UNCHECKED: &str = "followups:unchecked";
 const EVERY: i64 = 30 * 60;
 /// Older mail is history.
 const LOOK_BACK: i64 = 14 * super::DAY;
@@ -34,6 +39,8 @@ const MAX_TO: usize = 8;
 const MAX_CHECKS: usize = 40;
 /// A promise older than this is not offered as a card.
 const OFFER_FOR: i64 = 7 * super::DAY;
+pub(crate) const NO_ANSWER: &str = "The AI model did not answer. Heron tries again.";
+pub(crate) const SOME_LEFT: &str = "The AI model could not read some mail. Heron tries it again later.";
 pub(crate) const MAILBOX: &str = "email";
 
 pub(crate) fn lines(store: &Store, key: &str) -> Vec<String> {
@@ -55,6 +62,102 @@ pub(crate) fn remember(store: &Store, key: &str, new: Vec<String>, keep: usize) 
     Ok(())
 }
 
+/// Why a call about some mails came to nothing.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) enum NoList {
+    /// The service gave no answer at all.
+    Outage,
+    /// The answer was not the list that was asked for.
+    Unreadable,
+}
+
+/// Mail the model gave no list for. It is tried again: at the next passes, and after [`MAX_FAILS`] times
+/// less often and fewer mails together, so one that no model can read neither holds up the others nor
+/// costs a call in every pass. Once the service answers again, what an outage left goes first. Kept as `<times> <try again at> <mark>`, one a line.
+pub(crate) struct SetAside<'a> {
+    store: &'a Store,
+    key: &'static str,
+    mails: std::collections::HashMap<String, (u32, i64)>,
+}
+
+impl<'a> SetAside<'a> {
+    const KEEP: usize = 1000;
+    const OUTAGE_WAIT: i64 = 3600;
+    const FIRST_WAIT: i64 = 6 * 3600;
+    const LONGEST_WAIT: i64 = 14 * 86_400;
+
+    pub(crate) fn load(store: &'a Store, key: &'static str) -> Self {
+        let read = |line: String| {
+            let mut parts = line.splitn(3, ' ');
+            let (times, at) = (parts.next()?.parse().ok()?, parts.next()?.parse().ok()?);
+            Some((parts.next()?.to_string(), (times, at)))
+        };
+        SetAside { store, key, mails: lines(store, key).into_iter().filter_map(read).collect() }
+    }
+
+    fn times(&self, mark: &str) -> u32 {
+        self.mails.get(mark).map_or(0, |(times, _)| *times)
+    }
+
+    /// Whether this mail is left alone for now.
+    pub(crate) fn waits(&self, mark: &str, now: i64) -> bool {
+        self.mails.get(mark).is_some_and(|(_, at)| *at > now)
+    }
+
+    /// How many mails wait to be tried again.
+    pub(crate) fn waiting(&self, now: i64) -> usize {
+        self.mails.values().filter(|(_, at)| *at > now).count()
+    }
+
+    /// The mails in groups to ask about together, `most` at a time: new ones first, then those that failed.
+    pub(crate) fn groups<T>(&self, mut mails: Vec<T>, most: usize, mark: impl Fn(&T) -> String) -> Vec<Vec<T>> {
+        let step = |m: &T| self.times(&mark(m)).saturating_sub(MAX_FAILS - 1).min(8);
+        mails.sort_by_key(&step);
+        let mut out: Vec<Vec<T>> = vec![];
+        let mut last = 0;
+        for m in mails {
+            let now = step(&m);
+            match out.last_mut() {
+                Some(group) if now == last && group.len() < (most >> now).max(1) => group.push(m),
+                _ => out.push(vec![m]),
+            }
+            last = now;
+        }
+        out
+    }
+
+    pub(crate) fn failed(&mut self, marks: &[String], why: NoList, now: i64) -> Result<()> {
+        for mark in marks {
+            let times = self.times(mark) + 1;
+            let wait = match why {
+                _ if times < MAX_FAILS => 0,
+                NoList::Outage => Self::OUTAGE_WAIT,
+                NoList::Unreadable => (Self::FIRST_WAIT << (times - MAX_FAILS).min(8)).min(Self::LONGEST_WAIT),
+            };
+            self.mails.insert(mark.clone(), (times, now + wait));
+        }
+        self.save()
+    }
+
+    pub(crate) fn done(&mut self, marks: &[String], now: i64) -> Result<()> {
+        if self.mails.is_empty() {
+            return Ok(());
+        }
+        self.mails.retain(|mark, _| !marks.contains(mark));
+        for (times, at) in self.mails.values_mut().filter(|(_, at)| *at <= now + Self::OUTAGE_WAIT) {
+            (*times, *at) = ((*times).min(MAX_FAILS), now);
+        }
+        self.save()
+    }
+
+    fn save(&self) -> Result<()> {
+        let mut all: Vec<_> = self.mails.iter().collect();
+        all.sort_by_key(|(_, (_, at))| std::cmp::Reverse(*at));
+        let text: Vec<String> = all.into_iter().take(Self::KEEP).map(|(mark, (times, at))| format!("{times} {at} {mark}")).collect();
+        self.store.kv_set(self.key, &text.join("\n"))
+    }
+}
+
 pub(crate) fn mark(origin: &str, reference: &str) -> String {
     format!("{origin} {}", reference.replace(['\r', '\n'], " "))
 }
@@ -67,7 +170,9 @@ pub fn status(store: &Store) -> (i64, String) {
 
 /// Forget which mail was read and who the owner writes to, when a mail account is disconnected.
 pub(super) fn start_over(store: &Store) -> Result<()> {
-    store.kv_delete(READ)?;
+    for key in [READ, FAILS, CHECKED, UNCHECKED] {
+        store.kv_delete(key)?;
+    }
     store.kv_delete(PEOPLE)
 }
 
@@ -132,7 +237,7 @@ impl App {
                 Ok(note) => note,
                 Err(e) => {
                     eprintln!("heron: mail could not be looked through for follow-ups: {e:#}");
-                    "The AI model did not answer. Heron tries again.".into()
+                    NO_ANSWER.into()
                 }
             };
             self.store.kv_set(STATUS, &format!("{now} {note}"))?;
@@ -159,6 +264,7 @@ impl App {
         let cfg = self.cfg();
         let me = crate::sources::owner_emails(&cfg);
         let known: HashSet<String> = lines(store, READ).into_iter().collect();
+        let mut aside = SetAside::load(store, FAILS);
         let mut trouble = vec![];
         let mut accounts: Vec<AccountRef> = vec![];
         for provider in Provider::ALL {
@@ -209,30 +315,45 @@ impl App {
         }
         remember(store, READ, skipped, KEEP_READ)?;
         // 3. The oldest first, so a long list is worked through in order.
+        let of = |m: &Mail| mark(&m.origin, &m.reference);
+        mails.retain(|m| !aside.waits(&of(m), now));
         mails.sort_by_key(|m| m.at);
-        mails.truncate(MAX_MAILS);
-        let mut held = None;
+        let mails = aside.groups(mails, MAX_MAILS, of).into_iter().next().unwrap_or_default();
+        let marks: Vec<String> = mails.iter().map(of).collect();
+        let (mut held, mut failed) = (None, false);
         let mut found = vec![];
         if !mails.is_empty() {
             held = self.background_model_held();
             if held.is_none() {
-                found = self.ask_about_mail(&mails, now).await?;
+                match self.ask_about_mail(&mails, now).await? {
+                    Ok(list) => found = list,
+                    // Nothing was read, which is not the same as nothing found.
+                    Err(why) => {
+                        aside.failed(&marks, why, now)?;
+                        failed = true;
+                    }
+                }
             }
         }
         self.drop_others_words(&mut found, now);
         // 4. Who has answered, the rows just found included, so an answered mail never shows as waiting.
+        let (mut checked, mut unchecked) = (vec![], vec![]);
         for account in &accounts {
             let origin = account.mail_source();
-            let waiting = self.waiting(&origin, &found);
+            let (waiting, later) = self.waiting(&origin, &found, now);
+            unchecked.extend(later);
             if waiting.is_empty() {
                 continue;
             }
+            checked.extend(waiting.iter().map(|(thread, _)| mark(&origin, thread)));
             match crate::oauth::answered(self, http, account, &waiting).await {
                 Ok(threads) => self.close_answered(&origin, &threads, &mut found)?,
                 Err(_) => trouble.push(account.provider.name().to_string()),
             }
         }
-        let waiting = self.waiting(MAILBOX, &found);
+        let (waiting, later) = self.waiting(MAILBOX, &found, now);
+        unchecked.extend(later);
+        checked.extend(waiting.iter().map(|(thread, _)| mark(MAILBOX, thread)));
         if cfg.sources.email.is_some() && !waiting.is_empty() {
             match self.mailbox_sent(0, &waiting.into_iter().map(|(id, _)| id).collect::<Vec<_>>()).await {
                 Ok(seen) => self.close_answered(MAILBOX, &seen.answered, &mut found)?,
@@ -249,14 +370,19 @@ impl App {
         if !super::settings(store).mail {
             return Ok(String::new());
         }
+        remember(store, CHECKED, checked, KEEP_READ)?;
+        store.kv_set(UNCHECKED, &unchecked.join("\n"))?;
         super::add(store, found)?;
-        if held.is_none() {
-            remember(store, READ, mails.iter().map(|m| mark(&m.origin, &m.reference)).collect(), KEEP_READ)?;
+        if held.is_none() && !failed {
+            aside.done(&marks, now)?;
+            remember(store, READ, marks, KEEP_READ)?;
         }
         trouble.dedup();
         Ok(match (trouble.is_empty(), held) {
             (false, _) => format!("Could not read sent mail from {}.", trouble.join(" and ")),
             (true, Some(why)) => why.into(),
+            (true, None) if failed => NO_ANSWER.into(),
+            (true, None) if aside.waiting(now) > 0 => SOME_LEFT.into(),
             (true, None) => String::new(),
         })
     }
@@ -281,46 +407,37 @@ impl App {
         crate::mail::fetch_sent(&email.host, email.port, email.tls, &email.username, &password, limit, waiting).await
     }
 
-    /// One model call without tools. Mail that fails three times in a row is given up, so it is not paid for for ever.
-    async fn ask_about_mail(&self, mails: &[Mail], now: i64) -> Result<Vec<FollowUp>> {
+    /// One model call without tools.
+    async fn ask_about_mail(&self, mails: &[Mail], now: i64) -> Result<std::result::Result<Vec<FollowUp>, NoList>> {
         let request = ChatRequest { messages: vec![Message::user(read::mail_prompt(mails, now))], tools: vec![], model: Some(self.cfg().fast_model().to_string()), max_tokens: Some(2000) };
-        let answer = match self.llm.chat(request, &|_| {}).await {
+        match self.llm.chat(request, &|_| {}).await {
             Ok(reply) => {
                 self.spend_background(&reply.usage);
-                read::from_mail(reply.message.text(), mails)
+                Ok(read::from_mail(reply.message.text(), mails).ok_or(NoList::Unreadable))
             }
-            Err(e) if crate::app::is_risk_notice_refusal(&e) => return Err(e),
-            Err(_) => None,
-        };
-        let fails: u32 = self.store.kv_get(FAILS).and_then(|v| v.parse().ok()).unwrap_or(0);
-        match answer {
-            Some(found) => {
-                if fails > 0 {
-                    self.store.kv_delete(FAILS)?;
-                }
-                Ok(found)
-            }
-            None if fails + 1 >= MAX_FAILS => {
-                self.store.kv_delete(FAILS)?;
-                Ok(vec![])
-            }
-            None => {
-                self.store.kv_set(FAILS, &(fails + 1).to_string())?;
-                bail!("the model gave no list");
+            Err(e) if crate::app::is_risk_notice_refusal(&e) => Err(e),
+            Err(e) => {
+                eprintln!("heron: the model gave no answer about mail for follow-ups: {e:#}");
+                Ok(Err(NoList::Outage))
             }
         }
     }
 
-    /// Threads of one mail account that still wait for an answer.
-    fn waiting(&self, origin: &str, found: &[FollowUp]) -> Vec<(String, i64)> {
+    /// Threads of one mail account that still wait for an answer: the ones to look at now, and the marks
+    /// of those that have to wait for a later pass. What is about to be brought up goes first, then what
+    /// was looked at longest ago.
+    fn waiting(&self, origin: &str, found: &[FollowUp], now: i64) -> (Vec<(String, i64)>, Vec<String>) {
+        let wait = super::settings(&self.store).wait_days;
         let stored = super::list(&self.store);
-        let mut open: Vec<(String, i64)> = found.iter().chain(&stored).filter(|f| f.kind == Kind::Reply && f.state == State::Open && f.origin == origin && !f.thread.is_empty()).map(|f| (f.thread.clone(), f.at)).collect();
+        let mut open: Vec<(String, i64, bool)> = found.iter().chain(&stored).filter(|f| f.kind == Kind::Reply && f.state == State::Open && f.origin == origin && !f.thread.is_empty()).map(|f| (f.thread.clone(), f.at, !f.told && f.due_at(wait) <= now + EVERY)).collect();
         // The newest mail in a thread is the one that waits: an answer to an earlier one does not count.
-        open.sort_by_key(|(_, at)| std::cmp::Reverse(*at));
+        open.sort_by_key(|(_, at, _)| std::cmp::Reverse(*at));
         let mut seen = HashSet::new();
-        open.retain(|(thread, _)| seen.insert(thread.clone()));
-        open.truncate(MAX_CHECKS);
-        open
+        open.retain(|(thread, ..)| seen.insert(thread.clone()));
+        let checked: std::collections::HashMap<String, usize> = lines(&self.store, CHECKED).into_iter().enumerate().map(|(i, line)| (line, i)).collect();
+        open.sort_by_key(|(thread, _, soon)| (!soon, std::cmp::Reverse(checked.get(&mark(origin, thread)).copied().unwrap_or(usize::MAX))));
+        let later = open.split_off(open.len().min(MAX_CHECKS));
+        (open.into_iter().map(|(thread, at, _)| (thread, at)).collect(), later.into_iter().map(|(thread, ..)| mark(origin, &thread)).collect())
     }
 
     fn close_answered(&self, origin: &str, threads: &[String], found: &mut [FollowUp]) -> Result<()> {
@@ -363,31 +480,35 @@ impl App {
         Ok(())
     }
 
-    /// One notice for everything that has just become due.
+    /// One notice for everything that has just become due. The rows are marked as told with it, or not at all.
     fn tell_follow_ups(&self, now: i64) -> Result<()> {
-        let wait = super::settings(&self.store).wait_days;
-        let due: Vec<FollowUp> = super::list(&self.store).into_iter().filter(|f| f.state == State::Open && !f.told && f.due_at(wait) <= now).collect();
-        if due.is_empty() {
-            return Ok(());
+        let settings = super::settings(&self.store);
+        let unchecked: HashSet<String> = if settings.mail { lines(&self.store, UNCHECKED).into_iter().collect() } else { HashSet::new() };
+        let told = super::edit_telling(&self.store, |items| {
+            let mut due: Vec<&mut FollowUp> = items.iter_mut().filter(|f| f.state == State::Open && !f.told && f.due_at(settings.wait_days) <= now && !unchecked.contains(&mark(&f.origin, &f.thread))).collect();
+            if due.is_empty() {
+                return None;
+            }
+            for f in due.iter_mut() {
+                f.told = true;
+            }
+            let theirs = due.iter().filter(|f| f.side == Side::Theirs).count();
+            let title = match (theirs, due.len() - theirs) {
+                (1, 0) => "Someone owes you an answer".to_string(),
+                (n, 0) => format!("{n} people or promises to follow up"),
+                (0, 1) => "One of your promises is due".into(),
+                (0, n) => format!("{n} of your promises are due"),
+                (a, b) => format!("{} follow-ups are due", a + b),
+            };
+            let mut body: Vec<String> = due.iter().take(5).map(|f| if f.side == Side::Mine { format!("You: {}", f.what) } else { format!("{}: {}", f.who, f.what) }).collect();
+            if due.len() > 5 {
+                body.push(format!("and {} more", due.len() - 5));
+            }
+            Some((title, body.join("\n")))
+        })?;
+        if let Some((title, body)) = told {
+            self.notify(&self.cfg(), &title, &body, crate::brief::NoticeKind::Other, crate::alerts::Priority::Normal);
         }
-        for f in &due {
-            super::change(&self.store, &f.id, |f| f.told = true)?;
-        }
-        let theirs = due.iter().filter(|f| f.side == Side::Theirs).count();
-        let title = match (theirs, due.len() - theirs) {
-            (1, 0) => "Someone owes you an answer".to_string(),
-            (n, 0) => format!("{n} people or promises to follow up"),
-            (0, 1) => "You promised something for today".into(),
-            (0, n) => format!("{n} of your promises are due"),
-            (a, b) => format!("{} follow-ups are due", a + b),
-        };
-        let mut body: Vec<String> = due.iter().take(5).map(|f| if f.side == Side::Mine { format!("You: {}", f.what) } else { format!("{}: {}", f.who, f.what) }).collect();
-        if due.len() > 5 {
-            body.push(format!("and {} more", due.len() - 5));
-        }
-        let body = body.join("\n");
-        self.store.add_inbox(&title, &body)?;
-        self.notify(&self.cfg(), &title, &body, crate::brief::NoticeKind::Other, crate::alerts::Priority::Normal);
         Ok(())
     }
 

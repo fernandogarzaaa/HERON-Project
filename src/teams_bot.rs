@@ -87,6 +87,9 @@ async fn connect(app: Arc<App>) -> Result<()> {
 }
 
 /// The bot's access token, cached until shortly before it expires.
+/// The longest a token or a socket is kept, whatever the answer says.
+const A_DAY: u64 = 24 * 60 * 60;
+
 struct Tokens {
     client: reqwest::Client,
     login: String,
@@ -113,7 +116,7 @@ impl Tokens {
             let code: String = v["error"].as_str().unwrap_or("").chars().filter(|c| c.is_ascii_alphanumeric() || *c == '_').take(40).collect();
             bail!("Microsoft sign-in refused the bot (HTTP {}, {code})", status.as_u16());
         };
-        let secs = v["expires_in"].as_u64().unwrap_or(3600).saturating_sub(300).max(60);
+        let secs = v["expires_in"].as_u64().unwrap_or(3600).saturating_sub(300).clamp(60, A_DAY);
         *self.cached.lock().unwrap_or_else(|e| e.into_inner()) = Some((token.to_string(), std::time::Instant::now() + Duration::from_secs(secs)));
         Ok(token.to_string())
     }
@@ -184,32 +187,24 @@ impl Transport for Teams {
     }
 }
 
-/// Remove `<at>…</at>` mentions and any other markup from a Teams message's text.
-fn plain_text(text: &str) -> String {
-    let mut out = String::new();
-    let mut rest = text;
-    while let Some(start) = rest.find("<at>") {
-        out.push_str(&rest[..start]);
-        match rest[start..].find("</at>") {
-            Some(end) => rest = &rest[start + end + 5..],
-            None => {
-                rest = "";
-            }
-        }
-        out.push(' ');
-    }
-    out.push_str(rest);
-    let mut plain = String::new();
-    let mut in_tag = false;
-    for c in out.chars() {
-        match c {
-            '<' => in_tag = true,
-            '>' if in_tag => in_tag = false,
-            _ if !in_tag => plain.push(c),
-            _ => {}
+/// What the person wrote: without the bot's own mention and Teams' markup, with everyone else's
+/// name, the lines and the indentation as they were.
+fn plain_text(activity: &Value, bot: &str) -> String {
+    use regex::Regex;
+    use std::sync::OnceLock;
+    static LINE: OnceLock<Regex> = OnceLock::new();
+    static TAG: OnceLock<Regex> = OnceLock::new();
+    let mut text = activity["text"].as_str().unwrap_or("").to_string();
+    for m in activity["entities"].as_array().into_iter().flatten().filter(|m| m["type"].as_str() == Some("mention") && m["mentioned"]["id"].as_str() == Some(bot)) {
+        if let Some(own) = m["text"].as_str().filter(|own| !own.is_empty()) {
+            text = bot_channel::without_mention(&text, own);
         }
     }
-    plain.replace("&nbsp;", " ").replace("&lt;", "<").replace("&gt;", ">").replace("&amp;", "&").split_whitespace().collect::<Vec<_>>().join(" ")
+    // Only the tags Teams writes are markup. Any other "<" is something the person typed.
+    let line = LINE.get_or_init(|| Regex::new(r"(?i)<br\s*/?>|</(?:p|div|li|h[1-6]|blockquote|pre)>").unwrap());
+    let tag = TAG.get_or_init(|| Regex::new(r"(?i)</?(?:at|p|div|span|br|b|strong|i|em|u|s|strike|a|code|pre|ul|ol|li|h[1-6]|blockquote|img|attachment)(?:\s[^<>]*)?/?>").unwrap());
+    let text = tag.replace_all(&line.replace_all(&text, "\n"), "").into_owned();
+    text.replace("&nbsp;", " ").replace("&lt;", "<").replace("&gt;", ">").replace("&quot;", "\"").replace("&#39;", "'").replace("&amp;", "&").trim().to_string()
 }
 
 /// A message activity as a heard message, or None for anything Heron does not answer.
@@ -238,7 +233,7 @@ fn heard_from(activity: &Value, app_id: &str, tenant: &str) -> Option<Heard> {
         sender_name: from["name"].as_str().unwrap_or("").to_string(),
         message_id: id.clone(),
         thread_id: Some(id),
-        text: plain_text(activity["text"].as_str().unwrap_or("")),
+        text: plain_text(activity, bot),
         direct,
         mentioned,
         from_bot,
@@ -275,6 +270,8 @@ struct Opened {
     socket: bot_channel::Socket,
     connection_id: String,
     expires: tokio::time::Instant,
+    /// Records that came in the same frame as `SocketReady`. They are answered before any other.
+    held: String,
 }
 
 /// Steps 1–3 of socket mode: connect, negotiate, open, handshake, wait for `SocketReady`.
@@ -297,7 +294,7 @@ async fn open_region(client: &reqwest::Client, tokens: &Tokens, endpoints: &Endp
         bail!("Teams offered a socket protocol Heron does not speak");
     }
     let (mut url, mut access) = (v["url"].as_str().ok_or_else(|| anyhow!("Teams gave no socket address"))?.to_string(), v["accessToken"].as_str().ok_or_else(|| anyhow!("Teams gave no socket token"))?.to_string());
-    let expires_in = v["expiresIn"].as_u64().unwrap_or(3600);
+    let expires_in = v["expiresIn"].as_u64().unwrap_or(3600).min(A_DAY);
     // SignalR negotiate, following at most two redirects.
     let mut negotiated = Value::Null;
     for _ in 0..3 {
@@ -322,14 +319,17 @@ async fn open_region(client: &reqwest::Client, tokens: &Tokens, endpoints: &Endp
     loop {
         let frame = tokio::time::timeout_at(deadline, socket.next()).await.map_err(|_| anyhow!("no SocketReady from Teams within 30 seconds"))?;
         let Some(Ok(Frame::Text(text))) = frame else { bail!("the Teams socket closed before it was ready") };
-        for part in text.split(RS).filter(|p| !p.trim().is_empty()) {
+        let mut rest = text.as_str();
+        while !rest.is_empty() {
+            let (part, after) = rest.split_once(RS).unwrap_or((rest, ""));
+            rest = after;
             let v: Value = serde_json::from_str(part).unwrap_or(Value::Null);
             if !v["error"].is_null() && v["type"].is_null() {
                 bail!("the Teams socket refused the handshake");
             }
             if v["type"].as_u64() == Some(1) && v["target"].as_str() == Some("SocketReady") {
                 let id = v["arguments"][0]["connectionId"].as_str().unwrap_or("").to_string();
-                return Ok(Opened { socket, connection_id: id, expires: tokio::time::Instant::now() + Duration::from_secs(expires_in) });
+                return Ok(Opened { socket, connection_id: id, expires: tokio::time::Instant::now() + Duration::from_secs(expires_in), held: rest.to_string() });
             }
         }
     }
@@ -354,10 +354,12 @@ async fn serve_socket(gateway: &Arc<Gateway>, opened: &mut Opened, app_id: &str,
     let mut ping = tokio::time::interval(Duration::from_secs(15));
     let mut check = tokio::time::interval(Duration::from_secs(1));
     loop {
-        tokio::select! {
+        let held = std::mem::take(&mut opened.held);
+        let text = if !held.is_empty() { held } else { tokio::select! {
             _ = tokio::time::sleep_until(refresh_at) => return Ok(Ended::Refresh),
             _ = ping.tick() => {
                 opened.socket.send(record(&json!({"type": 6}))).await.map_err(|_| anyhow!("the Teams socket closed"))?;
+                continue;
             }
             _ = check.tick() => {
                 if gateway.superseded() {
@@ -365,58 +367,57 @@ async fn serve_socket(gateway: &Arc<Gateway>, opened: &mut Opened, app_id: &str,
                     let _ = opened.socket.close(None).await;
                     return Ok(Ended::Stop);
                 }
+                continue;
             }
-            frame = opened.socket.next() => {
-                let text = match frame {
-                    None | Some(Err(_)) => return Ok(Ended::Reconnect),
-                    Some(Ok(Frame::Text(text))) => text.to_string(),
-                    Some(Ok(Frame::Close(_))) => return Ok(Ended::Reconnect),
-                    Some(Ok(_)) => continue,
-                };
-                gateway.touch();
-                for part in text.split(RS).filter(|p| !p.trim().is_empty()) {
-                    let Ok(v) = serde_json::from_str::<Value>(part) else { continue };
-                    match (v["type"].as_u64(), v["target"].as_str()) {
-                        (Some(1), Some("Activity")) => {
-                            let envelope = &v["arguments"][0];
-                            if envelope["protocolVersion"].as_u64() != Some(1) {
-                                continue;
+            frame = opened.socket.next() => match frame {
+                None | Some(Err(_)) => return Ok(Ended::Reconnect),
+                Some(Ok(Frame::Text(text))) => text.to_string(),
+                Some(Ok(Frame::Close(_))) => return Ok(Ended::Reconnect),
+                Some(Ok(_)) => continue,
+            },
+        } };
+        gateway.touch();
+        for part in text.split(RS).filter(|p| !p.trim().is_empty()) {
+            let Ok(v) = serde_json::from_str::<Value>(part) else { continue };
+            match (v["type"].as_u64(), v["target"].as_str()) {
+                (Some(1), Some("Activity")) => {
+                    let envelope = &v["arguments"][0];
+                    if envelope["protocolVersion"].as_u64() != Some(1) {
+                        continue;
+                    }
+                    let activity = &envelope["payload"];
+                    let mut status = 200;
+                    if let Some(heard) = heard_from(activity, app_id, tenant) {
+                        // Remember where replies to this conversation go.
+                        match activity["serviceUrl"].as_str() {
+                            Some(service) if service_ok(service, hosts) => {
+                                let _ = store.kv_set(&service_key(&heard.chat_id), service);
+                                gateway.hear(heard).await;
                             }
-                            let activity = &envelope["payload"];
-                            let mut status = 200;
-                            if let Some(heard) = heard_from(activity, app_id, tenant) {
-                                // Remember where replies to this conversation go.
-                                match activity["serviceUrl"].as_str() {
-                                    Some(service) if service_ok(service, hosts) => {
-                                        let _ = store.kv_set(&service_key(&heard.chat_id), service);
-                                        gateway.hear(heard).await;
-                                    }
-                                    _ => status = 400,
-                                }
-                            }
-                            if let Some(invocation) = v["invocationId"].as_str() {
-                                opened.socket.send(record(&json!({"type": 3, "invocationId": invocation, "result": reply_frame(envelope, status)}))).await.map_err(|_| anyhow!("the Teams socket closed"))?;
-                            }
+                            _ => status = 400,
                         }
-                        (Some(1), Some("SocketClosing")) => {
-                            let notice = &v["arguments"][0];
-                            match notice["code"].as_str() {
-                                Some("SocketModeDisabled") => return Ok(Ended::Disabled),
-                                Some("Replaced") => return Ok(Ended::Refresh),
-                                _ if notice["reconnect"].as_bool() == Some(false) => return Ok(Ended::Disabled),
-                                _ => return Ok(Ended::Reconnect),
-                            }
-                        }
-                        (Some(1), _) => {
-                            // Any other call that wants a result gets an empty one, so ACS is not left waiting.
-                            if let Some(invocation) = v["invocationId"].as_str() {
-                                opened.socket.send(record(&json!({"type": 3, "invocationId": invocation, "result": null}))).await.map_err(|_| anyhow!("the Teams socket closed"))?;
-                            }
-                        }
-                        (Some(7), _) => return Ok(Ended::Reconnect),
-                        _ => {}
+                    }
+                    if let Some(invocation) = v["invocationId"].as_str() {
+                        opened.socket.send(record(&json!({"type": 3, "invocationId": invocation, "result": reply_frame(envelope, status)}))).await.map_err(|_| anyhow!("the Teams socket closed"))?;
                     }
                 }
+                (Some(1), Some("SocketClosing")) => {
+                    let notice = &v["arguments"][0];
+                    match notice["code"].as_str() {
+                        Some("SocketModeDisabled") => return Ok(Ended::Disabled),
+                        Some("Replaced") => return Ok(Ended::Refresh),
+                        _ if notice["reconnect"].as_bool() == Some(false) => return Ok(Ended::Disabled),
+                        _ => return Ok(Ended::Reconnect),
+                    }
+                }
+                (Some(1), _) => {
+                    // Any other call that wants a result gets an empty one, so ACS is not left waiting.
+                    if let Some(invocation) = v["invocationId"].as_str() {
+                        opened.socket.send(record(&json!({"type": 3, "invocationId": invocation, "result": null}))).await.map_err(|_| anyhow!("the Teams socket closed"))?;
+                    }
+                }
+                (Some(7), _) => return Ok(Ended::Reconnect),
+                _ => {}
             }
         }
     }
@@ -540,6 +541,8 @@ mod tests {
         connects: Mutex<u32>,
         handshakes: Mutex<Vec<String>>,
         flap: std::sync::atomic::AtomicBool,
+        /// Everything the service has to say arrives in one frame, the handshake answer first.
+        one_frame: std::sync::atomic::AtomicBool,
     }
 
     fn activity(id: &str, from: &str, text: &str, mention: bool, base: &str) -> Value {
@@ -574,15 +577,28 @@ mod tests {
                     let mut socket = tokio_tungstenite::accept_async(tcp).await.unwrap();
                     let Some(Ok(Frame::Text(hs))) = socket.next().await else { return };
                     fake.handshakes.lock().unwrap().push(hs.to_string());
-                    socket.send(Frame::Text(format!("{{}}{RS}").into())).await.unwrap();
-                    socket.send(record(&json!({"type": 1, "target": "SocketReady", "arguments": [{"protocolVersion": 1, "botKey": "APP", "connectionId": "conn-1"}]}))).await.unwrap();
+                    let one_frame = fake.one_frame.load(std::sync::atomic::Ordering::SeqCst);
+                    let ready = json!({"type": 1, "target": "SocketReady", "arguments": [{"protocolVersion": 1, "botKey": "APP", "connectionId": "conn-1"}]});
+                    let mut frame = format!("{{}}{RS}{ready}{RS}");
+                    if !one_frame {
+                        socket.send(Frame::Text(format!("{{}}{RS}").into())).await.unwrap();
+                        socket.send(record(&ready)).await.unwrap();
+                    }
                     if fake.flap.load(std::sync::atomic::Ordering::SeqCst) {
                         return;
                     }
                     let base = fake.base.lock().unwrap().clone();
                     for (n, (id, from, text, mention)) in [("a1", "STRANGER", "<at>Heron</at> leak", true), ("a2", "FRIEND", "<at>Heron</at> when is the release?", true)].into_iter().enumerate() {
                         let envelope = json!({"protocolVersion": 1, "type": "activity", "envelopeId": format!("env-{id}"), "botKey": "APP", "deadlineMs": 25000, "ackRequired": true, "headers": {}, "payload": activity(id, from, text, mention, &base)});
-                        socket.send(record(&json!({"type": 1, "invocationId": n.to_string(), "target": "Activity", "arguments": [envelope]}))).await.unwrap();
+                        let call = json!({"type": 1, "invocationId": n.to_string(), "target": "Activity", "arguments": [envelope]});
+                        if one_frame {
+                            frame.push_str(&format!("{call}{RS}"));
+                        } else {
+                            socket.send(record(&call)).await.unwrap();
+                        }
+                    }
+                    if one_frame {
+                        socket.send(Frame::Text(frame.into())).await.unwrap();
                     }
                     while let Some(Ok(frame)) = socket.next().await {
                         if let Frame::Text(text) = frame {
@@ -615,6 +631,16 @@ mod tests {
         base
     }
 
+    #[tokio::test]
+    async fn a_sign_in_that_claims_to_last_forever_is_kept_for_a_day() {
+        let router = Router::new().route("/TENANT/oauth2/v2.0/token", post(|| async { Json(json!({"access_token": "BOT-TOKEN", "expires_in": u64::MAX})) }));
+        let api = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let login = format!("http://{}", api.local_addr().unwrap());
+        tokio::spawn(async move { axum::serve(api, router).await.unwrap() });
+        let tokens = Tokens { client: reqwest::Client::new(), login, tenant: "TENANT".into(), app_id: "APP".into(), secret: "S".into(), cached: Default::default() };
+        assert_eq!(tokens.get().await.unwrap(), "BOT-TOKEN");
+    }
+
     #[test]
     fn activities_become_heard_and_mentions_are_stripped() {
         let a = activity("x", "U", "<at>Heron</at>&nbsp;what's <b>new</b>?", true, "https://smba.trafficmanager.net/amer/");
@@ -627,6 +653,21 @@ mod tests {
         let mut typing = a.clone();
         typing["type"] = json!("typing");
         assert!(heard_from(&typing, "APP", "TENANT").is_none());
+    }
+
+    #[test]
+    fn a_teams_message_keeps_other_names_signs_and_lines() {
+        let said = |text: &str, entities: Value| {
+            let mut a = activity("x", "U", text, true, "https://smba.trafficmanager.net/amer/");
+            a["entities"] = entities;
+            heard_from(&a, "APP", "TENANT").unwrap().text
+        };
+        let heron = json!({"type": "mention", "mentioned": {"id": "28:APP", "name": "Heron"}, "text": "<at>Heron</at>"});
+        let dana = json!({"type": "mention", "mentioned": {"id": "29:DANA", "name": "Dana Lee"}, "text": "<at>Dana Lee</at>"});
+        assert_eq!(said("<at>Heron</at> tell <at>Dana Lee</at> the date", json!([heron, dana])), "tell Dana Lee the date");
+        assert_eq!(said("<at>Heron</at> is 3 < 5 and 7 > 6?", json!([heron])), "is 3 < 5 and 7 > 6?");
+        assert_eq!(said("<at>Heron</at> what is &lt;at&gt; and a Vec<u8>?", json!([heron])), "what is <at> and a Vec<u8>?");
+        assert_eq!(said("<p><at>Heron</at> fix this:</p><p>if a:<br>&nbsp;&nbsp;b()</p>", json!([heron])), "fix this:\nif a:\n  b()");
     }
 
     #[tokio::test]
@@ -692,6 +733,22 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn messages_that_arrive_with_the_handshake_are_answered_once() {
+        let (_dir, app, _llm) = app_with(vec![]).await;
+        turn_on(&app.store, Some(Surface::Teams)).unwrap();
+        let fake = Arc::new(Fake::default());
+        fake.one_frame.store(true, std::sync::atomic::Ordering::SeqCst);
+        let base = fake_teams(fake.clone()).await;
+        let endpoints = Endpoints { login: base.clone(), connect: format!("{base}/v3/websockets/connect"), regions: vec!["amer".into()], service_hosts: vec!["127.0.0.1".into()] };
+        let task = tokio::spawn(run(app.clone(), endpoints, "APP".into(), "TENANT".into(), "CLIENT-SECRET".into()));
+        until("both messages answered", || fake.results.lock().unwrap().len() >= 2).await;
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        let answered: Vec<_> = fake.results.lock().unwrap().iter().map(|r| r["result"]["envelopeId"].clone()).collect();
+        assert_eq!(answered, ["env-a1", "env-a2"]);
+        task.abort();
+    }
+
+    #[tokio::test]
     async fn a_region_whose_socket_failed_opens_a_new_one_instead_of_giving_up() {
         use tokio_tungstenite::tungstenite::protocol::Role;
         let (_dir, app, _llm) = app_with(vec![]).await;
@@ -699,7 +756,7 @@ mod tests {
         let gateway = Gateway::new(app, Surface::Teams, "APP", Arc::new(crate::bot_channel::tests::Recorder::default())).unwrap();
         let (client, server) = tokio::io::duplex(1 << 16);
         let socket = tokio_tungstenite::WebSocketStream::from_raw_socket(Box::new(client) as Box<dyn bot_channel::Io>, Role::Client, None).await;
-        let mut opened = Opened { socket, connection_id: "c".into(), expires: tokio::time::Instant::now() + Duration::from_secs(3600) };
+        let mut opened = Opened { socket, connection_id: "c".into(), expires: tokio::time::Instant::now() + Duration::from_secs(3600), held: String::new() };
         let mut server = tokio_tungstenite::WebSocketStream::from_raw_socket(server, Role::Server, None).await;
         // A call that wants an answer, and then the connection goes away before the answer is sent.
         server.send(record(&json!({"type": 1, "invocationId": "0", "target": "Other", "arguments": []}))).await.unwrap();

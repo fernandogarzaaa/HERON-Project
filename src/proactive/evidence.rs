@@ -29,9 +29,9 @@ pub enum Source {
     Task,
     /// Unfinished branches in the working folder (`super::code`).
     Code,
-    /// What the owner is working on right now (`crate::observe`).
+    /// A retained offer about a window from an earlier build.
     Activity,
-    /// Steps the owner repeats on this Mac (`crate::observe`); read when `activity` is on.
+    /// A retained offer about a sequence of apps from an earlier build.
     Routine,
     /// Sessions other AI tools left unfinished (`super::session`).
     Session,
@@ -44,7 +44,7 @@ pub enum Source {
 impl Source {
     pub const ALL: [Source; 9] = [Source::Mail, Source::Calendar, Source::Task, Source::Code, Source::Activity, Source::Routine, Source::Session, Source::Promise, Source::Bot];
     /// The names `agent.proactive_sources` takes.
-    pub const SETTINGS: [&'static str; 6] = ["mail", "calendar", "tasks", "code", "sessions", "activity"];
+    pub const SETTINGS: [&'static str; 5] = ["mail", "calendar", "tasks", "code", "sessions"];
 
     pub fn parse(s: &str) -> Option<Source> {
         Source::ALL.into_iter().find(|k| k.as_str() == s)
@@ -185,6 +185,12 @@ pub fn meeting_item(k: &KnowledgeItem) -> Evidence {
     }
 }
 
+/// A pass over a store with no backlog left, or the first one.
+#[cfg(test)]
+pub fn gather(store: &Store, sources: &[String], mail_after: i64, now: i64, ruleset: &[SuggestionRule]) -> (Vec<Evidence>, Option<i64>) {
+    gather_with_backlog(store, sources, mail_after, if mail_after == 0 { i64::MAX } else { 0 }, now, ruleset)
+}
+
 /// Mail rows read per mail family in one pass.
 const MAIL_READ_LIMIT: usize = 200;
 
@@ -193,7 +199,10 @@ const MAIL_READ_LIMIT: usize = 200;
 /// oldest first, so what a pass leaves out is still past the cursor for the next one; the cursor
 /// is `None` when no mail was looked at. Items every rule-free kind they could lead is ruled out
 /// for are left out before the model sees them.
-pub fn gather(store: &Store, sources: &[String], mail_after: i64, now: i64, ruleset: &[SuggestionRule]) -> (Vec<Evidence>, Option<i64>) {
+///
+/// `backlog` is the newest id there was at the first pass: up to it, only mail of the last days counts,
+/// however many passes it takes to get there.
+pub fn gather_with_backlog(store: &Store, sources: &[String], mail_after: i64, backlog: i64, now: i64, ruleset: &[SuggestionRule]) -> (Vec<Evidence>, Option<i64>) {
     let on = |s: &str| sources.iter().any(|x| x == s);
     let mut items = vec![];
     let mut cursor = None;
@@ -225,7 +234,7 @@ pub fn gather(store: &Store, sources: &[String], mail_after: i64, now: i64, rule
                 break;
             }
             cursor = Some(k.id);
-            if mail_after == 0 && k.ts < now - FIRST_PASS_MAIL_SECS {
+            if k.id <= backlog && k.ts < now - FIRST_PASS_MAIL_SECS {
                 continue;
             }
             picked.extend(mail_item(k).filter(|e| !rules::excluded(ruleset, e)));
@@ -291,9 +300,9 @@ fn fingerprint(e: &Evidence, detail: &str) -> String {
     crate::util::sha256_hex(format!("{}\n{}\n{}\n{detail}", e.reference, e.title, e.excerpt).as_bytes())[..24].to_string()
 }
 
-/// Open tasks, unfinished code and what `crate::observe` found (`observed`) that no recent card used and no recent pass showed, with the
+/// Open tasks and unfinished code that no recent card used and no recent pass showed, with the
 /// fingerprints to mark as seen once this pass has succeeded.
-pub fn gather_local(store: &Store, sources: &[String], unfinished: &[Unfinished], observed: Vec<Evidence>, recent: &[Card], now: i64, ruleset: &[SuggestionRule]) -> (Vec<Evidence>, Vec<String>) {
+pub fn gather_local(store: &Store, sources: &[String], unfinished: &[Unfinished], recent: &[Card], now: i64, ruleset: &[SuggestionRule]) -> (Vec<Evidence>, Vec<String>) {
     let on = |s: Source| sources.iter().any(|x| x == s.as_str());
     let seen = super::code::seen(store, now);
     let used: std::collections::HashSet<&str> = recent.iter().flat_map(|c| c.evidence.as_array().into_iter().flatten()).filter_map(|e| e["ref"].as_str()).collect();
@@ -307,16 +316,11 @@ pub fn gather_local(store: &Store, sources: &[String], unfinished: &[Unfinished]
     if on(Source::Code) {
         found.push((MAX_CODE, unfinished.iter().map(|c| (code_item(c), c.tip.clone())).collect()));
     }
-    found.push((observed.len(), observed.into_iter().map(|e| (e, String::new())).collect()));
     let (mut items, mut marks) = (vec![], vec![]);
     for (cap, group) in found {
         let fresh = group
             .into_iter()
-            .map(|(e, detail)| match e.source {
-                // Its reference names its state: the minutes and days in it change all the time.
-                Source::Activity | Source::Routine => (e.reference.clone(), e),
-                _ => (fingerprint(&e, &detail), e),
-            })
+            .map(|(e, detail)| (fingerprint(&e, &detail), e))
             .filter(|(f, e)| !seen.contains(f) && !used.contains(e.reference.as_str()) && !rules::excluded(ruleset, e))
             .take(cap);
         for (f, e) in fresh {
@@ -394,6 +398,25 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn mail_from_before_the_first_pass_stays_out_however_many_passes_it_takes() {
+        let store = Store::in_memory().unwrap();
+        let now = crate::util::now_ts();
+        let from = "From: ana@example.com\nDate: x\n\nhi";
+        for n in 0..=MAIL_READ_LIMIT {
+            store.upsert_knowledge("google_email", &format!("old{n}"), "Old", from, now - 30 * 86_400).unwrap();
+        }
+        let backlog = store.max_knowledge_id_all();
+        store.upsert_knowledge("google_email", "new", "New", from, now).unwrap();
+        // One that was sent long ago and came only now is news.
+        store.upsert_knowledge("google_email", "late", "Late", from, now - 5 * 86_400).unwrap();
+        let mail = vec!["mail".to_string()];
+        let (items, cursor) = gather_with_backlog(&store, &mail, 0, backlog, now, &[]);
+        assert!(items.is_empty());
+        let (items, _) = gather_with_backlog(&store, &mail, cursor.unwrap(), backlog, now, &[]);
+        assert_eq!(items.iter().map(|e| e.title.as_str()).collect::<Vec<_>>(), ["New", "Late"]);
+    }
+
+    #[test]
     fn local_items_are_offered_once_until_they_change() {
         let store = Store::in_memory().unwrap();
         let now = crate::util::now_ts();
@@ -403,17 +426,17 @@ pub(crate) mod tests {
         store.set_task_owner(own, "heron").unwrap();
         let mut branch = Unfinished { repo: "site".into(), branch: "feat/login".into(), tip: "abc1234".into(), subject: "wip".into(), unpushed: 2, changed: 0, ts: now - 90_000 };
         let all = vec!["tasks".to_string(), "code".to_string()];
-        let (items, marks) = gather_local(&store, &all, std::slice::from_ref(&branch), vec![], &[], now, &[]);
+        let (items, marks) = gather_local(&store, &all, std::slice::from_ref(&branch), &[], now, &[]);
         let refs: Vec<&str> = items.iter().map(|e| e.reference.as_str()).collect();
         assert_eq!(refs, [format!("task:{soon}").as_str(), "task:1", "code:site#feat/login"], "due first, Heron's own left out");
         assert!(items[2].label.contains("2 commits on no other branch"));
         crate::proactive::code::mark_seen(&store, marks.into_iter(), now);
-        assert!(gather_local(&store, &all, std::slice::from_ref(&branch), vec![], &[], now, &[]).0.is_empty());
+        assert!(gather_local(&store, &all, std::slice::from_ref(&branch), &[], now, &[]).0.is_empty());
         branch.tip = "def5678".into();
-        assert_eq!(gather_local(&store, &all, std::slice::from_ref(&branch), vec![], &[], now, &[]).0.len(), 1, "new commits make it news again");
+        assert_eq!(gather_local(&store, &all, std::slice::from_ref(&branch), &[], now, &[]).0.len(), 1, "new commits make it news again");
         let rule = SuggestionRule { id: 1, kind: "finish_code".into(), source: "code".into(), key: "site".into(), label: String::new(), origin: "card".into(), created_at: 0 };
-        assert!(gather_local(&store, &all, std::slice::from_ref(&branch), vec![], &[], now, &[rule]).0.is_empty());
-        assert!(gather_local(&store, &["mail".to_string()], &[branch], vec![], &[], now, &[]).0.is_empty(), "sources that are off are not read");
+        assert!(gather_local(&store, &all, std::slice::from_ref(&branch), &[], now, &[rule]).0.is_empty());
+        assert!(gather_local(&store, &["mail".to_string()], &[branch], &[], now, &[]).0.is_empty(), "sources that are off are not read");
     }
 
     #[test]

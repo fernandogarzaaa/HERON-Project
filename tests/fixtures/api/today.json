@@ -1,7 +1,9 @@
 {
+  "calendar_changes": [],
   "due_tasks": [],
   "events": [],
   "heron_tasks": 0,
+  "mail_progress": [],
   "new_mail": 0,
   "open_tasks": 0,
   "paused": false,

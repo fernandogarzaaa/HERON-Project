@@ -87,8 +87,9 @@ async function heronSignIn(step, site, username, password) {
         let address;
         try { address = to.trim() ? new URL(to, document.baseURI) : new URL(location.href); } catch { return stop('elsewhere'); }
         if (address.origin !== site) return stop('elsewhere');
-        const how = (el.getAttribute(el === form ? 'method' : 'formmethod') || '').trim().toLowerCase();
-        if (how && how !== 'post') return stop('in_address');
+        // Anything but exactly "post" means "get" to the browser, also an empty one.
+        const how = el.getAttribute(el === form ? 'method' : 'formmethod');
+        if (how !== null && how.toLowerCase() !== 'post') return stop('in_address');
       }
       const visible = presses.filter(shown);
       const expected = visible.filter(el => EXPECTED.test(words(el)) && !REFUSED.test(words(el)));

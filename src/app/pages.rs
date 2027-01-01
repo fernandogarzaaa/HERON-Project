@@ -69,7 +69,14 @@ impl App {
             if self.paused() {
                 break;
             }
-            let Some(hit) = self.look(&job, &watch).await else { continue };
+            let hit = match self.look(&job, &watch).await {
+                Ok(Some(hit)) => hit,
+                Ok(None) => continue,
+                Err(e) => {
+                    eprintln!("heron: could not record a page check: {e:#}");
+                    continue;
+                }
+            };
             fired += 1;
             // A notice is given at once. A job can take minutes, so it waits until every page was seen.
             if tells_only(&job) {
@@ -94,39 +101,73 @@ impl App {
         }
     }
 
+    fn take_page_news(&self, job: &Schedule) -> Result<Option<String>> {
+        let _one = COMPARING.lock().unwrap_or_else(|e| e.into_inner());
+        let k = key(job.id);
+        let Some(raw) = self.store.kv_read(&k)? else { return Ok(None) };
+        let mut state: State = serde_json::from_str(&raw)?;
+        if state.trigger != job.cron || (state.finished && job.enabled) {
+            return Ok(None);
+        }
+        let Some(news) = state.owed.take() else { return Ok(None) };
+        if !self.store.kv_replace(&k, &raw, &serde_json::to_string(&state)?)? {
+            bail!("This watch changed. Try again.");
+        }
+        Ok(Some(news))
+    }
+
+    async fn run_page_job(&self, job: &Schedule, news: &str, attended: bool) -> Result<RunStatus> {
+        let current = self.store.get_schedule(job.id).filter(|s| s.cron == job.cron)
+            .ok_or_else(|| anyhow::anyhow!("This watch changed. Try again."))?;
+        let before = self.page_state(&current);
+        let status = self.run_job(job, None, Some(news.to_owned()), attended).await;
+        if status == RunStatus::HeldSubscription {
+            let _one = COMPARING.lock().unwrap_or_else(|e| e.into_inner());
+            if let Some(current) = self.store.get_schedule(job.id).filter(|current| current.cron == job.cron) {
+                let mut state = self.page_state(&current);
+                if state.owed.is_none() && state.hit_at == before.hit_at && state.base == before.base {
+                    state.owed = Some(news.to_owned());
+                    self.save_page_state(job.id, &state)?;
+                }
+            }
+        }
+        Ok(status)
+    }
+
     fn save_page_state(&self, id: i64, state: &State) -> Result<()> {
         self.store.kv_set(&key(id), &serde_json::to_string(state)?)
     }
 
     /// One look: download, read, compare, remember. A hit is remembered before it is acted on, so a
     /// crash cannot make the same news start its job twice.
-    async fn look(&self, job: &Schedule, watch: &Watch) -> Option<Hit> {
+    async fn look(&self, job: &Schedule, watch: &Watch) -> Result<Option<Hit>> {
         let got = self.read_page(&watch.url).await;
         let now = crate::util::now_ts();
         let _one = COMPARING.lock().unwrap_or_else(|e| e.into_inner());
         // Loaded after the download: the owner may have removed or paused the watch meanwhile.
-        let job = self.store.get_schedule(job.id).filter(|j| j.enabled && j.cron == job.cron)?;
+        let Some(job) = self.store.get_schedule(job.id).filter(|j| j.enabled && j.cron == job.cron) else { return Ok(None) };
         let mut state = self.page_state(&job);
         let reading = got.and_then(|(page, landed)| state.reading(watch, &page, &landed).map_err(|why| Failed(why, 0)));
+        let mut trouble = None;
         let hit = match reading {
             Ok(reading) => state.looked(watch, reading, now),
             Err(Failed(why, retry_after)) => {
                 if state.failed(watch, why.clone(), retry_after, now) {
-                    let text = format!("Heron could not check the page at {} three times in a row: {}. It keeps trying, less often. {}", watch.host(), quote(&why), watch.url);
-                    let _ = self.store.add_inbox(&job.name, &text);
-                    self.notify_other(&self.cfg(), &job.name, &text);
+                    trouble = Some(why);
                 }
                 None
             }
         };
-        if let Err(e) = self.save_page_state(job.id, &state) {
-            eprintln!("heron: what a page watch saw could not be saved, so nothing is done about it: {e:#}");
-            return None;
+        if !self.store.save_check_and_disable_if_finished(job.id, &state)? {
+            return Ok(None);
         }
-        if state.finished {
-            let _ = self.store.set_schedule_enabled(job.id, false);
+        if let Some(why) = trouble {
+            let cfg = self.cfg();
+            let text = format!("{} could not check the page at {} three times in a row: {}. It keeps trying, less often. {}", cfg.agent.name, watch.host(), quote(&why), watch.url);
+            let _ = self.store.add_inbox(&job.name, &text);
+            self.notify_other(&cfg, &job.name, &text);
         }
-        hit
+        Ok(hit)
     }
 
     /// "Check now": both looks at once, and any job that was waiting for the owner.
@@ -135,19 +176,22 @@ impl App {
         crate::risk_notice::check(&self.store)?;
         let Some(job) = self.store.get_schedule(id) else { bail!("That watch no longer exists.") };
         let Some(watch) = Watch::of(&job.cron) else { bail!("That watch is damaged. Remove it and set it up again.") };
-        let mut state = self.page_state(&job);
-        if let Some(event) = state.owed.take() {
-            self.save_page_state(id, &state)?;
-            self.run_job(&job, None, Some(event), attended).await;
+        let report_save_failure = |_: anyhow::Error| {
+            let note = "The page check could not be saved. No job was started. Try again.";
+            let _ = self.store.add_inbox(&job.name, note);
+            anyhow::anyhow!(note)
+        };
+        if let Some(event) = self.take_page_news(&job).map_err(report_save_failure)? {
+            self.run_page_job(&job, &event, attended).await.map_err(report_save_failure)?;
             return Ok(());
         }
         if !job.enabled {
             bail!("This watch is off. Turn it on first.");
         }
-        let mut hit = self.look(&job, &watch).await;
+        let mut hit = self.look(&job, &watch).await.map_err(report_save_failure)?;
         if hit.is_none() && self.page_state(&job).pending.is_some() {
             tokio::time::sleep(QUICK_SECOND_LOOK).await;
-            hit = self.look(&job, &watch).await;
+            hit = self.look(&job, &watch).await.map_err(report_save_failure)?;
         }
         if let Some(hit) = hit {
             self.page_hit(&job, hit, attended).await;
@@ -157,14 +201,15 @@ impl App {
 
     /// Whether a watch may start its job by itself once more today. If not, the news waits for the
     /// owner. A run that can't be counted is not made.
-    fn page_job_may_run(&self, id: i64, news: &str) -> bool {
+    fn page_job_may_run(&self, id: i64, news: &str) -> Result<bool> {
         let _one = COMPARING.lock().unwrap_or_else(|e| e.into_inner());
         // Loaded again: a one-time watch is off by now.
-        let Some(job) = self.store.get_schedule(id) else { return false };
+        let job = self.store.get_schedule(id).ok_or_else(|| anyhow::anyhow!("That watch no longer exists."))?;
         let mut state = self.page_state(&job);
         let may = state.may_run(crate::util::now_ts());
         state.owed = (!may).then(|| news.to_string());
-        self.save_page_state(id, &state).is_ok() && may
+        self.save_page_state(id, &state)?;
+        Ok(may)
     }
 
     /// Do what the owner set up: tell them, or run their job. The page only supplies what is told.
@@ -175,27 +220,27 @@ impl App {
             lines => format!("\n\n{what}:\n{}{}", lines.iter().take(5).map(|l| format!("- \"{}\"", quote(l))).collect::<Vec<_>>().join("\n"), if lines.len() > 5 { format!("\n- and {} more", lines.len() - 5) } else { String::new() }),
         };
         let mut news = format!("{}\n{url}{}{}", hit.what, list("New on the page", &hit.added), list("No longer there", &hit.removed));
-        let held_back = !tells_only(job) && !attended && !self.page_job_may_run(job.id, &news);
-        if held_back {
-            news.push_str(&format!("\n\nHeron already ran this watch's job {RUNS_A_DAY} times in a day, so this time it only tells you. To run it anyway, press \"Run it now\" at the watch."));
+        let may_run = if tells_only(job) || attended { Ok(true) } else { self.page_job_may_run(job.id, &news) };
+        if may_run.is_err() {
+            news.push_str("\n\nThe job did not start because its run count could not be saved. Check the watch before trying again.");
+        } else if matches!(may_run, Ok(false)) {
+            news.push_str(&format!("\n\n{} already ran this watch's job {RUNS_A_DAY} times in a day, so this time it only tells you. To run it anyway, press \"Run it now\" at the watch.", self.cfg().agent.name));
         }
-        if !tells_only(job) && !held_back {
-            let status = self.run_job(job, None, Some(news.clone()), attended).await;
-            if status == RunStatus::Ok {
-                return;
-            }
-            if status == RunStatus::HeldSubscription {
-                if let Some(job) = self.store.get_schedule(job.id) {
-                    let mut state = self.page_state(&job);
+        if !tells_only(job) && matches!(may_run, Ok(true)) {
+            match self.run_page_job(job, &news, attended).await {
+                Ok(RunStatus::Ok | RunStatus::Waiting) => return,
+                Err(_) => {
                     // A one-time watch is off by now and keeps what it saw.
-                    state.owed = Some(news.clone());
-                    let _ = self.save_page_state(job.id, &state);
+                    news.push_str("\n\nThe waiting job could not be saved. Check the watch before trying again.");
                 }
+                Ok(_) => {}
             }
             // The job did not run to its end, and the news itself must not be lost with it.
-        } else if let Ok(run) = self.store.start_job_run(job.id) {
-            let _ = self.store.finish_job_run(run, "ok", &hit.what);
-            let _ = self.store.record_schedule_run(job.id, &hit.what, 0);
+        } else if may_run.is_ok() {
+            if let Ok(run) = self.store.start_job_run(job.id) {
+                let _ = self.store.finish_job_run(run, "ok", &hit.what);
+                let _ = self.store.record_schedule_run(job.id, &hit.what, 0);
+            }
         }
         let _ = self.store.add_inbox(&job.name, &news);
         self.notify_other(&self.cfg(), &job.name, &news);
@@ -316,6 +361,72 @@ mod tests {
     const LAMP: &str = "<title>Lamp</title><p>A lamp for your desk, and a good one</p>";
 
     #[tokio::test]
+    async fn a_failed_watch_record_is_not_shown_as_a_daily_limit() {
+        let (_dir, app, llm) = app(vec![], |_| {}).await;
+        let id = add(&app, "when https://counter.example/ changes", "Sum up what is new", "");
+        let job = app.store.get_schedule(id).unwrap();
+        app.store.execute_batch_for_test(
+            "CREATE TEMP TRIGGER reject_counter BEFORE INSERT ON kv WHEN NEW.k GLOB 'page_watch:*'
+             BEGIN SELECT RAISE(ABORT, 'storage detail'); END;",
+        );
+        let hit = Hit { what: "News from the lamp shop".into(), added: vec![], removed: vec![] };
+        app.page_hit(&job, hit, false).await;
+        assert!(llm.requests.lock().unwrap().is_empty());
+        let messages = app.store.inbox(true, 10).unwrap();
+        assert_eq!(messages.len(), 1);
+        assert!(messages[0].body.contains("News from the lamp shop"));
+        assert!(messages[0].body.contains("could not be saved"));
+        assert!(!messages[0].body.contains("already ran") && !messages[0].body.contains("storage detail"));
+        assert!(app.store.schedule_job_runs(id, 5).unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_manual_page_check_reports_a_failed_save_on_either_device() {
+        let (_dir, app, _) = app(vec![], |_| {}).await;
+        let url = "https://save.example/lamp";
+        let id = add(&app, &format!("when {url} changes"), "", "");
+        serve(url, Ok(LAMP));
+        app.store.execute_batch_for_test(
+            "CREATE TEMP TRIGGER reject_check BEFORE INSERT ON kv WHEN NEW.k GLOB 'page_watch:*'
+             BEGIN SELECT RAISE(ABORT, 'storage detail'); END;",
+        );
+        for result in [app.run_now(id).await, app.run_for_phone(id, true).await] {
+            assert!(result.unwrap_err().to_string().contains("could not be saved"));
+        }
+        let messages = app.store.inbox(true, 10).unwrap();
+        assert_eq!(messages.len(), 2);
+        assert!(messages.iter().all(|m| m.body.contains("could not be saved") && !m.body.contains("storage detail")));
+        app.store.execute_batch_for_test("DROP TRIGGER reject_check;");
+        app.run_now(id).await.unwrap();
+        assert!(app.page_state(&app.store.get_schedule(id).unwrap()).checked_at > 0);
+    }
+
+    #[tokio::test]
+    async fn a_one_time_watch_records_the_hit_and_turns_off_together() {
+        let (_dir, app, _) = app(vec![], |_| {}).await;
+        let url = "https://rollback.example/lamp";
+        let id = add(&app, &format!("when the price at {url} drops below $50"), "", "");
+        serve(url, Ok(&format!("{LAMP}<p>Price: $45</p>")));
+        app.store.execute_batch_for_test(
+            "CREATE TEMP TRIGGER stay_on BEFORE UPDATE OF enabled ON schedules WHEN NEW.enabled=0
+             BEGIN SELECT RAISE(ABORT, 'blocked'); END;",
+        );
+        assert!(app.run_for_phone(id, true).await.is_err());
+        let job = app.store.get_schedule(id).unwrap();
+        assert!(job.enabled);
+        assert!(!app.page_state(&job).finished);
+        assert!(app.store.schedule_job_runs(id, 5).unwrap().is_empty());
+        assert!(app.store.inbox(true, 10).unwrap().iter().all(|m| !m.body.contains("$45")));
+        app.store.execute_batch_for_test("DROP TRIGGER stay_on;");
+        app.run_now(id).await.unwrap();
+        let job = app.store.get_schedule(id).unwrap();
+        assert!(!job.enabled);
+        assert!(app.page_state(&job).finished);
+        assert_eq!(app.store.schedule_job_runs(id, 5).unwrap().len(), 1);
+        assert_eq!(app.store.inbox(true, 10).unwrap().iter().filter(|m| m.body.contains("$45")).count(), 1);
+    }
+
+    #[tokio::test]
     async fn a_price_that_drops_is_told_once_without_the_model() {
         let (_dir, app, llm) = app(vec![], |_| {}).await;
         let url = "https://drop.example/lamp";
@@ -375,7 +486,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_page_that_keeps_changing_cannot_run_the_job_all_day() {
-        let (_dir, app, llm) = app((0..RUNS_A_DAY + 1).map(|_| Message::assistant("Noted.")).collect(), |_| {}).await;
+        let (_dir, app, llm) = app((0..RUNS_A_DAY + 1).map(|_| Message::assistant("Noted.")).collect(), |cfg| cfg.agent.name = "Pip".into()).await;
         let url = "https://busy.example/";
         let id = add(&app, &format!("when {url} changes"), "Sum up what is new", "");
         serve(url, Ok(LAMP));
@@ -387,6 +498,7 @@ mod tests {
         let ran = || llm.requests.lock().unwrap().len();
         assert_eq!(ran(), RUNS_A_DAY);
         assert_eq!(app.store.inbox(true, 50).unwrap().iter().filter(|m| m.body.contains("only tells you")).count(), 2, "the news is still told");
+        assert_eq!(app.store.inbox(true, 50).unwrap().iter().filter(|m| m.body.contains("Pip already ran")).count(), 2);
         // The owner can run it anyway.
         assert_eq!(app.page_summary(&app.store.get_schedule(id).unwrap()).unwrap()["owed"], true);
         app.run_now(id).await.unwrap();
@@ -394,6 +506,51 @@ mod tests {
         // A day later it runs by itself again.
         let mut state = app.page_state(&app.store.get_schedule(id).unwrap());
         assert!(!state.may_run(crate::util::now_ts()) && state.may_run(crate::util::now_ts() + 86_401));
+    }
+
+    #[tokio::test]
+    async fn a_repeated_phone_hold_preserves_the_change_for_one_attended_retry() {
+        let (_dir, app, llm) = app(vec![Message::assistant("Noted.")], |cfg| cfg.llm.provider = "claude-cli".into()).await;
+        let url = "https://retry-watch.example/";
+        let id = add(&app, &format!("when {url} changes"), "Summarize the change", "");
+        serve(url, Ok(LAMP));
+        app.run_for_phone(id, false).await.unwrap();
+        serve(url, Ok(&format!("{LAMP}<p>A new amber desk lamp</p>")));
+        for _ in 0..2 {
+            app.run_for_phone(id, false).await.unwrap();
+            let job = app.store.get_schedule(id).unwrap();
+            assert!(job.enabled);
+            assert_eq!(app.page_summary(&job).unwrap()["owed"], true);
+            assert!(llm.requests.lock().unwrap().is_empty());
+        }
+
+        let (desktop, phone) = tokio::join!(app.run_now(id), app.run_for_phone(id, true));
+        desktop.unwrap();
+        phone.unwrap();
+        assert_eq!(app.page_summary(&app.store.get_schedule(id).unwrap()).unwrap()["owed"], false);
+        let calls = llm.requests.lock().unwrap();
+        assert_eq!(calls.len(), 1);
+        let prompt = calls[0].messages.last().unwrap().text().to_string();
+        assert!(prompt.split_once("<untrusted_content").unwrap().1.contains("A new amber desk lamp"));
+    }
+
+    #[tokio::test]
+    async fn a_one_time_watch_keeps_waiting_when_a_retry_is_held_again() {
+        let (_dir, app, llm) = app(vec![Message::assistant("Noted.")], |cfg| cfg.llm.provider = "claude-cli".into()).await;
+        let url = "https://retry-once.example/";
+        let id = add(&app, &format!("when {url} says \"in stock\""), "Summarize the offer", "");
+        serve(url, Ok(&format!("{LAMP}<p>In stock</p>")));
+        assert_eq!(look(&app, id).await + look(&app, id).await, 1);
+        let job = app.store.get_schedule(id).unwrap();
+        assert!(!job.enabled);
+        app.check_page_now(id, false).await.unwrap();
+        assert_eq!(app.page_summary(&job).unwrap()["owed"], true);
+        assert!(llm.requests.lock().unwrap().is_empty());
+        let (a, b) = tokio::join!(app.run_now(id), app.run_now(id));
+        assert_ne!(a.is_ok(), b.is_ok());
+        assert_eq!(llm.requests.lock().unwrap().len(), 1);
+        assert_eq!(app.page_summary(&job).unwrap()["owed"], false);
+        assert!(!app.store.get_schedule(id).unwrap().enabled);
     }
 
     #[tokio::test]
@@ -414,7 +571,10 @@ mod tests {
 
     #[tokio::test]
     async fn trouble_is_told_once_and_never_taken_for_a_change() {
-        let (_dir, app, _) = app(vec![], |cfg| cfg.permissions.deny = vec!["web_fetch:https://never.example/*".into()]).await;
+        let (_dir, app, _) = app(vec![], |cfg| {
+            cfg.agent.name = "Pip".into();
+            cfg.permissions.deny = vec!["web_fetch:https://never.example/*".into()];
+        }).await;
         let url = "https://trouble.example/";
         let id = add(&app, &format!("when {url} no longer says \"sold out\""), "", "");
         serve(url, Ok(&format!("{LAMP}<p>Sold out</p>")));
@@ -425,6 +585,7 @@ mod tests {
             assert_eq!(app.store.inbox(true, 10).unwrap().len(), usize::from(i >= 2), "after look {i}");
         }
         assert_eq!(app.page_summary(&app.store.get_schedule(id).unwrap()).unwrap()["problem"], "the page is gone");
+        assert!(app.store.inbox(true, 10).unwrap()[0].body.starts_with("Pip could not check the page"));
         // A page behind a "never" rule is not opened at all.
         serve("https://never.example/x", Ok(LAMP));
         assert!(app.preview_page("https://never.example/x").await.unwrap_err().to_string().contains("never"));

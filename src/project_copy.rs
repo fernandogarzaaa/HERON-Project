@@ -220,6 +220,18 @@ pub fn folder(store: &Store, session_id: &str) -> Result<Option<PathBuf>> {
     Ok(Some(copy.path))
 }
 
+pub(crate) async fn recording_head(store: &Store, session_id: &str, workspace: &Path) -> Option<String> {
+    let owner = store.kv_read(&format!("{ATTACHED}{session_id}")).ok()?;
+    let owner = owner.as_deref().unwrap_or(session_id);
+    let copy = of(store, owner).ok()??;
+    if copy.state != State::Open || copy.session_id != owner || copy.path != workspace
+        || !store.session_exists(session_id) || !store.session_exists(owner)
+    {
+        return None;
+    }
+    tokio::task::spawn_blocking(move || copy.checked_out_head()).await.ok()?
+}
+
 /// Where copies are kept: `[agent] copies_dir`, or `HeronCopies` in the user's home folder.
 pub(crate) fn copies_dir(cfg: &Config) -> Result<PathBuf> {
     let set = cfg.agent.copies_dir.trim();
@@ -474,8 +486,24 @@ impl ProjectCopy {
         })
     }
 
-    fn head(&self) -> Result<String> {
+    pub(crate) fn head(&self) -> Result<String> {
         self.git_text(&["rev-parse", "--verify", &format!("{}^{{commit}}", self.branch_ref())])
+    }
+
+    pub(crate) fn checked_out_head(&self) -> Option<String> {
+        if dunce::canonicalize(&self.path).ok()? != self.path || dunce::canonicalize(&self.git_dir).ok()? != self.git_dir {
+            return None;
+        }
+        let mut cmd = git_command();
+        cmd.current_dir(&self.path)
+            .arg("--git-dir").arg(&self.git_dir).arg("--work-tree").arg(&self.path)
+            .args(["rev-parse", "--verify", "HEAD^{commit}"])
+            .env("GIT_OPTIONAL_LOCKS", "0").env("GIT_NO_LAZY_FETCH", "1").env("GIT_ALLOW_PROTOCOL", "")
+            .env("GIT_CONFIG_NOSYSTEM", "1").env("GIT_CONFIG_GLOBAL", "/dev/null");
+        let output = finish_within(cmd, None, std::time::Duration::from_millis(300)).ok()?;
+        let id = text(&output);
+        (output.status.success() && matches!(id.len(), 40 | 64) && id.bytes().all(|b| b.is_ascii_hexdigit()) && id.bytes().any(|b| b != b'0'))
+            .then(|| id.to_ascii_lowercase())
     }
 
     /// The copy's files right now, as a tree. Works on a spare index, so looking changes nothing.

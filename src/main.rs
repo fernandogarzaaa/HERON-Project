@@ -41,7 +41,7 @@ enum Cmd {
     /// Interactive chat in the terminal (default)
     Chat {
         /// Continue the most recent conversation
-        #[arg(short = 'c', long = "continue")]
+        #[arg(short = 'c', long = "continue", conflicts_with = "session")]
         cont: bool,
         /// Resume a conversation by id (or unique prefix)
         #[arg(short, long)]
@@ -108,13 +108,13 @@ enum Cmd {
     /// Measure memory retrieval quality with the built-in test set
     Eval {
         /// Use the local neural model (needs a build with the `neural` feature; downloads it on first use)
-        #[arg(long)]
+        #[arg(long, conflicts_with_all = ["spec", "diff", "calibrate"])]
         neural: bool,
         /// Score a structured eval spec (JSON) from recorded outputs. No model is called.
-        #[arg(long, value_name = "FILE")]
+        #[arg(long, value_name = "FILE", conflicts_with_all = ["diff", "calibrate"])]
         spec: Option<std::path::PathBuf>,
         /// Compare two eval summaries or stored run JSON files: baseline then candidate
-        #[arg(long, num_args = 2, value_names = ["BASELINE", "CANDIDATE"])]
+        #[arg(long, num_args = 2, value_names = ["BASELINE", "CANDIDATE"], conflicts_with = "calibrate")]
         diff: Option<Vec<std::path::PathBuf>>,
         /// Judge calibration JSON: labelled items with human and judge verdicts
         #[arg(long, value_name = "FILE")]
@@ -137,7 +137,11 @@ enum Cmd {
         id: i64,
     },
     /// Show results delivered by scheduled jobs
-    Inbox,
+    Inbox {
+        /// Show the messages before this one. The command prints the number when there are older ones.
+        #[arg(long, value_name = "ID")]
+        before: Option<i64>,
+    },
     /// Heron runs this itself: one document on stdin, its text on stdout
     #[command(name = "read-document", hide = true)]
     ReadDocument { kind: String },
@@ -525,8 +529,20 @@ impl Approver for TerminalApprover {
                 eprintln!("  {}", st.yellow(&format!("That was {} in {lines} lines. Scroll up to read all of it before you answer.", req.tool)));
             }
             let can_always = req.can_always();
+            if let Some(text) = req.always_text() {
+                eprintln!("  Always: {}", if req.always_serious() { st.yellow(&text) } else { text });
+            }
+            let on_site = req.always_site_text();
+            if let Some(text) = &on_site {
+                eprintln!("  Always on this site: {}", st.yellow(text));
+            }
+            let question = match (can_always, on_site.is_some()) {
+                (true, true) => "Allow? [y]es / always on this [s]ite / [a]lways on any site / [n]o: ",
+                (true, false) => "Allow? [y]es / [a]lways / [n]o: ",
+                _ => "Allow? [y]es / [n]o: ",
+            };
             loop {
-                eprint!("{}", if can_always { "Allow? [y]es / [a]lways / [n]o: " } else { "Allow? [y]es / [n]o: " });
+                eprint!("{question}");
                 let _ = std::io::stderr().flush();
                 let mut line = String::new();
                 if std::io::stdin().read_line(&mut line).unwrap_or(0) == 0 {
@@ -535,6 +551,7 @@ impl Approver for TerminalApprover {
                 match line.trim().to_lowercase().as_str() {
                     "y" | "yes" => return Approval::Once,
                     "a" | "always" if can_always => return Approval::Always,
+                    "s" | "site" if on_site.is_some() => return Approval::AlwaysOnSite,
                     "n" | "no" | "" => return Approval::Deny(None),
                     other if other.len() > 3 => return Approval::Deny(Some(format!("the user declined and said: {other}"))),
                     _ => continue,
@@ -571,7 +588,7 @@ fn terminal_sink() -> EventSink {
                     let _ = writeln!(out, "{}", st.red(&format!("  ✗ {name}: {preview}")));
                 }
             }
-            Event::Notice(n) => {
+            Event::Notice(n) | Event::Allowed { text: n, .. } => {
                 newline_if_needed(&mut out);
                 let _ = writeln!(out, "{}", st.dim(&format!("  {n}")));
             }
@@ -873,7 +890,9 @@ async fn turn(app: &App, agent: &Agent, session: &mut Session, input: &str) -> R
         }
     };
     println!();
-    app.persist_rules();
+    if let Err(e) = app.persist_rules() {
+        eprintln!("heron: {} ({e:#})", heron::always::NOT_SAVED);
+    }
     let text = result?;
     // The answer was printed as it came. Its sources are known only now.
     let sources = heron::my_files::cite::reply(&agent.cfg.home, &session.id, &session.messages).map(|(_, all)| all).unwrap_or_default();
@@ -891,14 +910,17 @@ async fn turn(app: &App, agent: &Agent, session: &mut Session, input: &str) -> R
 }
 
 fn print_inbox(app: &App) -> Result<()> {
-    let unread = app.store.inbox(true, 20)?;
+    let (unread, older) = app.store.inbox_page(true, None, 20)?;
     if !unread.is_empty() {
         let st = style();
         println!("{}", st.bold(&format!("{} new result(s) from scheduled jobs:", unread.len())));
         for m in unread.iter().rev() {
             println!("{} {}\n{}\n", st.blue(&format!("[{}]", fmt_ts(m.ts))), st.bold(&m.title), m.body);
         }
-        app.store.mark_inbox_read()?;
+        if let Some(last) = unread.last().filter(|_| older > 0) {
+            println!("{}", st.dim(&format!("{older} older one(s) are still unread. See them with `heron inbox --before {}`.", last.id)));
+        }
+        app.store.mark_inbox_shown(&unread.iter().map(|m| m.id).collect::<Vec<_>>())?;
     }
     Ok(())
 }
@@ -912,6 +934,14 @@ const HELP: &str = "Commands:
   /tokens            token usage this run             /compact       summarize older context now
   /exit              quit            (Ctrl-C stops a running reply, Ctrl-D exits)";
 
+/// What stands between the owner and real answers, if anything does.
+fn model_notice(cfg: &Config) -> Option<String> {
+    if heron::llm::is_demo(cfg) {
+        return Some("Demo mode: canned replies, real actions. Set a model in ~/.heron/config.toml for real answers.".into());
+    }
+    (!heron::llm::model_credential(cfg).model_ready).then(|| format!("No API key found. Set {} (or run `heron doctor`).", cfg.llm.api_key_env))
+}
+
 async fn repl(app: Arc<App>, mut session: Session) -> Result<()> {
     let st = style();
     let cfg = app.cfg();
@@ -920,10 +950,8 @@ async fn repl(app: Arc<App>, mut session: Session) -> Result<()> {
     for s in &app.mcp_status {
         println!("{}", st.dim(&format!("  mcp {s}")));
     }
-    if heron::llm::is_demo(&cfg) {
-        println!("{}", st.yellow("Demo mode: canned replies, real actions. Set a model in ~/.heron/config.toml for real answers."));
-    } else if cfg.api_key().is_none() && !cfg.llm.base_url.contains("localhost") && !cfg.llm.base_url.contains("127.0.0.1") {
-        println!("{}", st.yellow(&format!("No API key found. Set {} (or run `heron doctor`).", cfg.llm.api_key_env)));
+    if let Some(notice) = model_notice(&cfg) {
+        println!("{}", st.yellow(&notice));
     }
     print_inbox(&app)?;
     println!("{}", st.dim("Type a request, or /help."));
@@ -1067,14 +1095,21 @@ fn inherit_cmd(app: &App, action: InheritCmd) -> Result<()> {
             println!("{}", if on_limit == OnLimit::Auto { "At a usage limit, Heron goes on with another model account by itself." } else { "At a usage limit, Heron asks before it goes on with another model account." });
         }
         InheritCmd::Tools => {
-            for t in inherit::tools(&cfg.home)?.iter().filter(|t| t.present) {
+            let found: Vec<_> = inherit::tools(&cfg.home)?.into_iter().filter(|t| t.present).collect();
+            if found.is_empty() {
+                println!("no other AI tools found on this computer");
+            }
+            for t in &found {
                 println!("{:<20} {}", t.name, if t.readable { "sessions can be continued" } else { "found; Heron can't read its sessions yet" });
             }
         }
         InheritCmd::List { .. } if !cfg.inherit.enabled => println!("Session inheritance is off. Turn it on with `heron inherit on`."),
         InheritCmd::List { all } => {
-            let sessions = if all { inherit::list(&cfg)? } else { inherit::unfinished(&cfg)? };
-            if sessions.is_empty() {
+            let (tools, sessions) = inherit::discover(&cfg, all)?;
+            for tool in tools.iter().filter(|tool| tool.partial) {
+                eprintln!("{} scan incomplete. Some sessions from the last {} days may be missing.", tool.name, cfg.inherit.days);
+            }
+            if sessions.is_empty() && !tools.iter().any(|tool| tool.partial) {
                 println!("no {}sessions in the last {} days", if all { "" } else { "unfinished " }, cfg.inherit.days);
             }
             for f in sessions {
@@ -1095,7 +1130,11 @@ fn inherit_cmd(app: &App, action: InheritCmd) -> Result<()> {
 }
 
 fn list_sessions(app: &App) -> Result<()> {
-    for s in app.store.list_sessions(20, true)?.iter().filter(|s| s.messages > 0) {
+    let sessions: Vec<_> = app.store.list_sessions(20, true)?.into_iter().filter(|s| s.messages > 0).collect();
+    if sessions.is_empty() {
+        println!("no conversations yet");
+    }
+    for s in &sessions {
         println!("{}  {}  {:>3} msgs  {}", s.id, fmt_ts(s.updated_at), s.messages, s.title);
     }
     Ok(())
@@ -1141,7 +1180,11 @@ async fn memory_cmd(app: &App, cmd: MemoryCmd) -> Result<()> {
             }
         }
         MemoryCmd::Add { content } => {
-            let out = app.memory.save(&content.join(" "), "fact", "", 0.7, "user").await?;
+            let content = content.join(" ");
+            if content.trim().is_empty() {
+                anyhow::bail!("Write what Heron should remember, like: heron memory add \"I drink tea\"");
+            }
+            let out = app.memory.save(content.trim(), "fact", "", 0.7, "user").await?;
             println!("saved as #{}", out.id());
         }
         MemoryCmd::Forget { id } => println!("{}", if app.store.delete_memory(id)? { "forgotten" } else { "no such memory" }),
@@ -1346,11 +1389,12 @@ async fn doctor(cfg: &Config) -> Result<()> {
             None => "login status not probed for this provider".to_string(),
         };
         println!(
-            "{} cli         {} — {} — version {}, {}",
+            "{} cli         {} — {} — version {}{}{}",
             ok(st.installed),
             spec.binary,
             login,
             st.version.as_deref().unwrap_or("unknown"),
+            if st.hint.is_empty() { "" } else { ", " },
             st.hint
         );
     }
@@ -1366,15 +1410,24 @@ async fn doctor(cfg: &Config) -> Result<()> {
     quick.llm.max_retries = 0;
     quick.llm.request_timeout_secs = 30;
     let llm = heron::llm::build_with_store(&quick, doctor_store.as_ref())?;
-    match llm.chat(ChatRequest { messages: vec![Message::user("Reply with the single word: ok")], tools: vec![], model: None, max_tokens: Some(16) }, &|_| {}).await {
-        Ok(r) => println!("{} model call  replied \"{}\"", ok(true), heron::util::preview(r.message.text(), 40)),
-        Err(e) => println!("{} model call  {}", ok(false), heron::util::preview(&format!("{e:#}"), 300)),
-    }
+    let answered = match llm.chat(ChatRequest { messages: vec![Message::user("Reply with the single word: ok")], tools: vec![], model: None, max_tokens: Some(16) }, &|_| {}).await {
+        Ok(r) => {
+            println!("{} model call  replied \"{}\"", ok(true), heron::util::preview(r.message.text(), 40));
+            true
+        }
+        Err(e) => {
+            println!("{} model call  {}", ok(false), heron::util::preview(&format!("{e:#}"), 300));
+            false
+        }
+    };
     if database_failed {
         bail!("the database is damaged or cannot be read, so the \"never\" rules saved in it may not hold (see the database line above)");
     }
     if never_failed {
         bail!("the \"never\" rules saved in the database need attention (see the never line above)");
+    }
+    if !answered {
+        bail!("the model did not answer (see the model call line above)");
     }
     Ok(())
 }
@@ -1677,12 +1730,20 @@ fn ready_for_server(cfg: &Config) -> Result<()> {
     Ok(())
 }
 
+/// The port `heron serve --server` last opened, which `--port` can make another than the settings say.
+const SERVER_PORT: &str = "server_port";
+
+fn linked_port(cfg: &Config) -> u16 {
+    let last = heron::store::Store::open(&cfg.db_path()).ok().and_then(|s| s.kv_get(SERVER_PORT)).and_then(|p| p.parse().ok());
+    last.unwrap_or(cfg.server.port)
+}
+
 /// `heron link`: the address and token of the Heron on this server.
 fn link(cfg: &Config) -> Result<()> {
     if !cfg.home.join("server.token").exists() {
         bail!("No Heron has run here with `heron serve --server` yet.");
     }
-    let port = cfg.server.port;
+    let port = linked_port(cfg);
     println!("http://127.0.0.1:{port}/?token={}", heron::server::kept_token(&cfg.home)?);
     println!("\nKeep this link private. It opens on this server only. To use it from your own computer, leave this running there:");
     println!("  ssh -N -L {port}:127.0.0.1:{port} you@this-server");
@@ -1879,9 +1940,7 @@ async fn real_main() -> Result<()> {
     }
     let mut cfg = finish_restore(cfg, load)?;
 
-    if matches!(command, Cmd::Serve { .. }) {
-        heron::evolution::health::note_start_on_boot(&cfg);
-    }
+    let _starting = matches!(command, Cmd::Serve { .. }).then(|| heron::evolution::health::note_start_on_boot(&cfg));
     if matches!(command, Cmd::Serve { server: true, .. }) {
         ready_for_server(&cfg)?;
     }
@@ -1901,6 +1960,8 @@ async fn real_main() -> Result<()> {
         cfg.mcp.servers.clear(); // acting as a server: do not spawn our own MCP clients
     }
     let app = Arc::new(App::build(cfg, workspace).await?);
+    // Held until this process ends, so another Heron can tell that its runs are still going.
+    let _ = heron::journal::Lease::acquire(&app.cfg().home);
     app.share();
     if matches!(command, Cmd::Chat { .. } | Cmd::Run { .. }) {
         ensure_risk_notice(&app)?;
@@ -1954,6 +2015,8 @@ async fn real_main() -> Result<()> {
             let cfg = app.cfg();
             if server {
                 let started = heron::server::start_server(app.clone(), port.unwrap_or(cfg.server.port)).await?;
+                // `heron link` runs beside this one and has to name the port that is really open.
+                app.store.kv_set(SERVER_PORT, &started.port.to_string())?;
                 // The link holds the token, and a server keeps this output in its log.
                 println!("Heron is running on port {}. For its private link, run: heron link", started.port);
                 return started.task.await?;
@@ -2008,15 +2071,18 @@ async fn real_main() -> Result<()> {
             print!("{}", heron::dry_run::schedule(&app, &job)?.text());
             Ok(())
         }
-        Cmd::Inbox => {
-            let all = app.store.inbox(false, 20)?;
+        Cmd::Inbox { before } => {
+            let (all, older) = app.store.inbox_page(false, before, 20)?;
             if all.is_empty() {
-                println!("inbox is empty");
+                println!("{}", if before.is_some() { "nothing older" } else { "inbox is empty" });
             }
             for m in all.iter().rev() {
                 println!("[{}] {}\n{}\n", fmt_ts(m.ts), m.title, m.body);
             }
-            app.store.mark_inbox_read()?;
+            if let Some(last) = all.last().filter(|_| older > 0) {
+                println!("{older} older message(s). See them with `heron inbox --before {}`.", last.id);
+            }
+            app.store.mark_inbox_shown(&all.iter().map(|m| m.id).collect::<Vec<_>>())?;
             Ok(())
         }
         Cmd::Usage => {
@@ -2111,7 +2177,11 @@ async fn real_main() -> Result<()> {
             Ok(())
         }
         Cmd::Egress => {
-            for row in app.store.egress_log(50)?.iter().rev() {
+            let rows = app.store.egress_log(50)?;
+            if rows.is_empty() {
+                println!("no network connections logged yet");
+            }
+            for row in rows.iter().rev() {
                 println!("{}  {:<8} {:<40} {:>10} bytes  {:<10} {}", fmt_ts(row.ts), row.decision, row.host, row.bytes, row.surface, row.agent);
             }
             Ok(())
@@ -2175,6 +2245,39 @@ fn default_workspace(uses_app_folder: bool, cfg: &Config, started_in: PathBuf) -
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_key_is_asked_for_only_when_the_model_needs_one() {
+        let notice = |provider: &str, base_url: &str| {
+            let mut cfg = Config { home: std::env::temp_dir().join("heron-no-such-home"), ..Default::default() };
+            cfg.llm.provider = provider.into();
+            cfg.llm.base_url = base_url.into();
+            cfg.llm.api_key_env = "HERON_TEST_NO_SUCH_KEY".into();
+            model_notice(&cfg)
+        };
+        assert_eq!(notice("claude-cli", "https://openrouter.ai/api/v1"), None, "it signs in through its own command");
+        assert_eq!(notice("http", "http://[::1]:11434/v1"), None, "a model on this computer needs none");
+        for far in ["https://openrouter.ai/api/v1", "https://localhost.example.com/v1"] {
+            assert!(notice("http", far).is_some_and(|n| n.contains("HERON_TEST_NO_SUCH_KEY")), "{far}");
+        }
+        assert!(notice("http", "demo").is_some_and(|n| n.starts_with("Demo mode")));
+    }
+
+    #[test]
+    fn contradictory_eval_modes_and_chat_targets_fail_before_any_work() {
+        let modes: &[&[&str]] = &[&["--neural"], &["--spec", "spec.json"], &["--diff", "before.json", "after.json"], &["--calibrate", "labels.json"]];
+        for (i, mode) in modes.iter().enumerate() {
+            let one = ["heron", "eval"].into_iter().chain(mode.iter().copied());
+            assert!(Cli::try_parse_from(one.clone()).is_ok());
+            for other in &modes[i + 1..] {
+                let both = one.clone().chain(other.iter().copied());
+                assert!(matches!(Cli::try_parse_from(both), Err(error) if error.kind() == clap::error::ErrorKind::ArgumentConflict));
+            }
+        }
+        assert!(Cli::try_parse_from(["heron", "chat", "--session", "work"]).is_ok());
+        assert!(Cli::try_parse_from(["heron", "chat", "--continue"]).is_ok());
+        assert!(matches!(Cli::try_parse_from(["heron", "chat", "--continue", "--session", "work"]), Err(error) if error.kind() == clap::error::ErrorKind::ArgumentConflict));
+    }
 
     #[test]
     fn the_app_never_takes_the_disk_or_the_home_folder_as_its_working_folder() {
@@ -2298,6 +2401,27 @@ mod tests {
         std::fs::write(cfg.db_path(), "this is not a database").unwrap();
         let said = format!("{:#}", run_standalone(&cfg, &Cmd::Doctor { clear_damaged_nevers: false }).await.unwrap().expect_err("an unreadable database fails `heron doctor`"));
         assert!(said.contains("database"), "{said}");
+    }
+
+    #[test]
+    fn the_link_names_the_port_that_was_opened() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut cfg = doctor_home(dir.path());
+        cfg.server.port = 7777;
+        assert_eq!(linked_port(&cfg), 7777);
+        Store::open(&cfg.db_path()).unwrap().kv_set(SERVER_PORT, "18888").unwrap();
+        assert_eq!(linked_port(&cfg), 18888);
+    }
+
+    #[tokio::test]
+    async fn doctor_fails_when_the_model_does_not_answer() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut cfg = doctor_home(dir.path());
+        let port = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+        cfg.llm.base_url = format!("http://127.0.0.1:{port}/v1");
+        cfg.llm.provider = "http".into();
+        let said = format!("{:#}", doctor(&cfg).await.expect_err("fails"));
+        assert!(said.contains("model"), "{said}");
     }
 
     /// The "never" rules are damaged and cannot be rebuilt (config.toml cannot be parsed): the never

@@ -201,8 +201,7 @@ pub async fn advance(org: &Organism, id: &str) -> Result<PersistentRun, Organism
     if run.iteration >= run.max_iterations {
         run.status = RunStatus::BudgetExhausted;
         run.stop_reason = "iteration budget exhausted".into();
-        org.save(&run)?;
-        return Ok(run);
+        return org.save(&run);
     }
     if super::handoff::due(&run) {
         super::handoff::perform(org, &mut run, &HandoffTrigger::pressure()).await?;
@@ -213,7 +212,7 @@ pub async fn advance(org: &Organism, id: &str) -> Result<PersistentRun, Organism
         .position(|step| step.status == StepStatus::Pending)
     else {
         settle(org, &mut run).await;
-        org.save(&run)?;
+        run = org.save(&run)?;
         org.publish(&run.session_id, &run.id, pressure_event(&run));
         return Ok(run);
     };
@@ -302,7 +301,7 @@ pub async fn advance(org: &Organism, id: &str) -> Result<PersistentRun, Organism
             run.stop_reason = "iteration budget exhausted".into();
         }
     }
-    org.save(&run)?;
+    let run = org.save(&run)?;
     org.publish(
         &run.session_id,
         &run.id,
@@ -525,7 +524,7 @@ fn adapt(
             run.artifacts.push(ArtifactRef {
                 path,
                 sha256: None,
-                label: "verified step".into(),
+                label: "checked step".into(),
             });
         }
         String::new()

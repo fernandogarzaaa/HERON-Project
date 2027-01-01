@@ -89,6 +89,12 @@ async fn add_key(State(st): super::S, headers: HeaderMap, Json(b): Json<KeyBody>
     Ok(Json(json!({"account": account_json(&st, &a), "provider": preset.id, "models": made.models, "main": main})))
 }
 
+/// The models to choose from, for the address and key being typed or the model in Settings. Asked anew every time.
+async fn menu(State(st): super::S, headers: HeaderMap, Json(ask): Json<crate::accounts::Menu>) -> super::ApiResult {
+    super::connectors::local_connector_admin(&st, &headers)?;
+    Ok(Json(json!({"models": crate::accounts::menu(&st.app.cfg(), &ask).await.map_err(failed)?})))
+}
+
 async fn edit(State(st): super::S, Path(id): Path<String>, headers: HeaderMap, Json(d): Json<Draft>) -> super::ApiResult {
     super::connectors::local_connector_admin(&st, &headers)?;
     let a = crate::accounts::update(&st.app.cfg(), &st.app.store, &id, &d).map_err(failed)?;
@@ -169,6 +175,7 @@ pub(super) fn routes() -> Router<Arc<super::ServerState>> {
     Router::new()
         .route("/accounts", get(list_accounts).post(add))
         .route("/accounts/key", post(add_key))
+        .route("/accounts/models", post(menu))
         .route("/accounts/{id}", post(edit).delete(drop_account))
         .route("/accounts/{id}/check", post(check))
         .route("/accounts/{id}/login", post(start_login).get(login_status).delete(cancel_login))

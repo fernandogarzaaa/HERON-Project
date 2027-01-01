@@ -63,6 +63,8 @@ pub struct ItemResult {
     pub passed: bool,
     pub scores: Vec<Score>,
     pub latency_ms: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub latency_recorded: Option<bool>,
     pub error: Option<String>,
 }
 
@@ -115,18 +117,32 @@ fn as_text(v: &Value) -> String {
 }
 
 fn score_item(item: &EvalItem, scorers: &[Scorer]) -> ItemResult {
-    let output = as_text(&item.output);
-    let expected = as_text(&item.expected);
-    let latency_ms = item.latency_ms.unwrap_or(0);
-    if item.output.is_null() && item.expected.is_null() {
-        return ItemResult { item_id: item.id.clone(), passed: false, scores: vec![], latency_ms, error: Some("no recorded output".into()) };
+    let list: &[Scorer] = if scorers.is_empty() { &[Scorer::ExactMatch] } else { scorers };
+    let mut result = ItemResult {
+        item_id: item.id.clone(),
+        passed: false,
+        scores: Vec::new(),
+        latency_ms: item.latency_ms.unwrap_or_default(),
+        latency_recorded: Some(item.latency_ms.is_some()),
+        error: None,
+    };
+    result.error = if item.output.is_null() {
+        Some("no recorded output".into())
+    } else if item.expected.is_null() && list.iter().any(|s| matches!(s, Scorer::ExactMatch)) {
+        Some("no expected output for exact match".into())
+    } else if item.latency_ms.is_none() && list.iter().any(|s| matches!(s, Scorer::Latency { .. })) {
+        Some("no recorded latency".into())
+    } else {
+        None
+    };
+    if result.error.is_some() {
+        return result;
     }
-    let mut scores = Vec::new();
-    let list = if scorers.is_empty() { vec![Scorer::ExactMatch] } else { scorers.to_vec() };
-    for scorer in &list {
-        scores.push(match scorer {
+    let output = as_text(&item.output);
+    for scorer in list {
+        result.scores.push(match scorer {
             Scorer::ExactMatch => {
-                let passed = output == expected;
+                let passed = item.output == item.expected;
                 Score { name: "exact_match".into(), value: if passed { 1.0 } else { 0.0 }, passed, reason: if passed { "matched".into() } else { "output differs from expected".into() } }
             }
             Scorer::Contains { value, case_sensitive } => {
@@ -142,13 +158,14 @@ fn score_item(item: &EvalItem, scorers: &[Scorer]) -> ItemResult {
                 Err(e) => Score { name: "regex".into(), value: 0.0, passed: false, reason: format!("bad pattern: {e}") },
             },
             Scorer::Latency { max_ms } => {
+                let latency_ms = result.latency_ms;
                 let passed = latency_ms <= *max_ms;
                 Score { name: "latency".into(), value: latency_ms as f64, passed, reason: format!("{latency_ms} ms") }
             }
         });
     }
-    let passed = scores.iter().all(|s| s.passed);
-    ItemResult { item_id: item.id.clone(), passed, scores, latency_ms, error: None }
+    result.passed = result.scores.iter().all(|s| s.passed);
+    result
 }
 
 /// Score a spec's recorded outputs and store the run.
@@ -211,26 +228,46 @@ pub struct RegressionDiff {
     pub regressions: Vec<ItemDelta>,
     pub improvements: Vec<ItemDelta>,
     pub unchanged: usize,
+    #[serde(default)]
+    pub baseline_only: Vec<String>,
+    #[serde(default)]
+    pub candidate_only: Vec<String>,
+    #[serde(default)]
+    pub unscored: Vec<String>,
 }
 
 /// Per-item comparison: a regression passed in the baseline and failed in the candidate.
 pub fn diff_runs(baseline: &EvalRun, candidate: &EvalRun) -> Result<RegressionDiff> {
-    fn index(run: &EvalRun) -> Result<std::collections::HashMap<&str, bool>> {
+    fn index(run: &EvalRun) -> Result<std::collections::HashMap<&str, &ItemResult>> {
         let mut rows = std::collections::HashMap::with_capacity(run.results.len());
         for item in &run.results {
-            if item.item_id.trim().is_empty() || item.item_id.contains("[REDACTED]") || rows.insert(item.item_id.as_str(), item.passed).is_some() {
+            if item.item_id.trim().is_empty() || item.item_id.contains("[REDACTED]") || rows.insert(item.item_id.as_str(), item).is_some() {
                 return Err(anyhow!("Give each eval item a unique, non-sensitive ID before comparing these runs."));
             }
         }
         Ok(rows)
     }
-    index(baseline)?;
+    let originals = index(baseline)?;
     let candidates = index(candidate)?;
     let mut regressions = Vec::new();
     let mut improvements = Vec::new();
     let mut unchanged = 0;
+    let mut baseline_only = Vec::new();
+    let mut unscored = Vec::new();
+    let candidate_only = candidate.results.iter()
+        .filter(|item| !originals.contains_key(item.item_id.as_str()))
+        .map(|item| item.item_id.clone())
+        .collect();
     for base in &baseline.results {
-        let Some(&passed) = candidates.get(base.item_id.as_str()) else { continue };
+        let Some(next) = candidates.get(base.item_id.as_str()) else {
+            baseline_only.push(base.item_id.clone());
+            continue;
+        };
+        if base.error.is_some() || next.error.is_some() {
+            unscored.push(base.item_id.clone());
+            continue;
+        }
+        let passed = next.passed;
         let delta = ItemDelta { item_id: base.item_id.clone(), baseline_passed: base.passed, candidate_passed: passed };
         match (base.passed, passed) {
             (true, false) => regressions.push(delta),
@@ -238,7 +275,13 @@ pub fn diff_runs(baseline: &EvalRun, candidate: &EvalRun) -> Result<RegressionDi
             _ => unchanged += 1,
         }
     }
-    Ok(RegressionDiff { baseline_id: baseline.id.clone(), candidate_id: candidate.id.clone(), regressions, improvements, unchanged })
+    if unchanged == 0 && regressions.is_empty() && improvements.is_empty() {
+        return Err(anyhow!("No shared eval items have a verdict in both runs."));
+    }
+    Ok(RegressionDiff {
+        baseline_id: baseline.id.clone(), candidate_id: candidate.id.clone(),
+        regressions, improvements, unchanged, baseline_only, candidate_only, unscored,
+    })
 }
 
 /// Diff two Heron eval `summary.json` files from `eval/` (schema 1: tasks[].runs[].pass).
@@ -252,16 +295,23 @@ fn summary_as_run(id: &str, summary: &Value) -> Result<EvalRun> {
     let tasks = summary.get("tasks").and_then(Value::as_array).ok_or_else(|| anyhow!("summary has no tasks"))?;
     let mut results = Vec::new();
     for task in tasks {
-        let task_id = task.get("id").and_then(Value::as_str).unwrap_or("task");
-        let runs = task.get("runs").and_then(Value::as_array).cloned().unwrap_or_default();
+        let task_id = task.get("id").and_then(Value::as_str).filter(|id| !id.trim().is_empty())
+            .ok_or_else(|| anyhow!("Each summary task needs a nonempty ID."))?;
+        let runs = task.get("runs").and_then(Value::as_array).ok_or_else(|| anyhow!("Each summary task needs a runs array."))?;
         for (i, run) in runs.iter().enumerate() {
-            let passed = run.get("pass").and_then(Value::as_bool).unwrap_or(false);
+            let passed = run.get("pass").and_then(Value::as_bool).ok_or_else(|| anyhow!("Each summary verdict must be true or false."))?;
+            let error = match run.get("error") {
+                Some(Value::String(s)) if !s.is_empty() => Some(s.clone()),
+                Some(Value::String(_) | Value::Null) | None => None,
+                _ => return Err(anyhow!("A summary error must be text or null.")),
+            };
             results.push(ItemResult {
                 item_id: format!("{task_id}#{i}"),
                 passed,
                 scores: vec![Score { name: "pass".into(), value: if passed { 1.0 } else { 0.0 }, passed, reason: String::new() }],
                 latency_ms: 0,
-                error: run.get("error").and_then(Value::as_str).map(str::to_string),
+                latency_recorded: Some(false),
+                error,
             });
         }
     }
@@ -492,6 +542,98 @@ mod tests {
         assert_eq!(diff.regressions[0].item_id, "a");
         assert_eq!(diff.improvements.len(), 1);
         assert_eq!(diff.improvements[0].item_id, "b");
+    }
+
+    #[test]
+    fn an_exact_match_is_of_the_same_kind_too() {
+        let item = |expected: Value, output: Value| EvalItem { id: "a".into(), input: json!("q"), expected, output, latency_ms: None };
+        for (expected, output, same) in [(json!(true), json!("true"), false), (json!(5), json!("5"), false), (json!({"a": 1}), json!("{\"a\":1}"), false), (json!({"a": 1, "b": 2}), json!({"b": 2, "a": 1}), true), (json!("5"), json!("5"), true)] {
+            assert_eq!(score_item(&item(expected.clone(), output.clone()), &[]).passed, same, "{expected} and {output}");
+        }
+    }
+
+    #[test]
+    fn a_missing_time_is_not_a_measured_zero() {
+        let store = Store::in_memory().unwrap();
+        let spec = serde_json::from_value(json!({
+            "name": "times",
+            "scorers": [{"type": "latency", "max_ms": 0}],
+            "items": [
+                {"id": "missing", "output": "yes"},
+                {"id": "immediate", "output": "yes", "latency_ms": 0},
+                {"id": "late", "output": "yes", "latency_ms": 1}
+            ]
+        })).unwrap();
+        let saved = run_spec(&store, &spec).unwrap();
+        let run = load_run(&store, &saved.id).unwrap().unwrap();
+        assert_eq!((run.passed, run.failed, run.errors), (1, 1, 1));
+        assert!(!run.results[0].passed && run.results[0].error.is_some());
+        assert!(run.results[1].passed && run.results[1].error.is_none());
+        assert!(!run.results[2].passed && run.results[2].error.is_none());
+        let rows = json!(run.results);
+        assert_eq!(rows[0]["latency_recorded"], false);
+        assert_eq!(rows[1]["latency_recorded"], true);
+        assert_eq!(rows[1]["latency_ms"], 0);
+    }
+
+    #[test]
+    fn missing_and_explicitly_empty_outputs_have_different_verdicts() {
+        let store = Store::in_memory().unwrap();
+        let mut spec: EvalSpec = serde_json::from_value(json!({
+            "name": "blank",
+            "items": [
+                {"id": "absent", "expected": ""},
+                {"id": "present", "expected": "", "output": ""},
+                {"id": "unknown", "output": ""}
+            ]
+        })).unwrap();
+        let run = run_spec(&store, &spec).unwrap();
+        assert_eq!((run.passed, run.failed, run.errors), (1, 0, 2));
+        assert!(run.results[1].passed);
+        spec.scorers = vec![Scorer::Regex { pattern: "^$".into() }];
+        let run = run_spec(&store, &spec).unwrap();
+        assert_eq!((run.passed, run.failed, run.errors), (2, 0, 1));
+        assert!(run.results[0].error.is_some());
+    }
+
+    #[test]
+    fn comparing_results_reports_coverage_and_requires_a_shared_verdict() {
+        let baseline = json!({"tasks":[
+            {"id":"same","runs":[{"pass":true}]},
+            {"id":"old","runs":[{"pass":true}]},
+            {"id":"missing","runs":[{"pass":false,"error":"not recorded"}]}
+        ]});
+        let candidate = json!({"tasks":[
+            {"id":"same","runs":[{"pass":true}]},
+            {"id":"new","runs":[{"pass":true}]},
+            {"id":"missing","runs":[{"pass":true}]}
+        ]});
+        let diff = diff_summaries(&baseline, &candidate).unwrap();
+        assert_eq!(diff.unchanged, 1);
+        assert!(diff.regressions.is_empty() && diff.improvements.is_empty());
+        let report = json!(diff);
+        assert_eq!(report["baseline_only"], json!(["old#0"]));
+        assert_eq!(report["candidate_only"], json!(["new#0"]));
+        assert_eq!(report["unscored"], json!(["missing#0"]));
+        for other in ["unrelated", "missing"] {
+            let disjoint = json!({"tasks":[{"id":other,"runs":[{"pass":true}]}]});
+            assert!(diff_summaries(&baseline, &disjoint).is_err());
+        }
+    }
+
+    #[test]
+    fn malformed_summaries_do_not_supply_missing_ids_or_verdicts() {
+        let valid = json!({"id":"t","runs":[{"pass":true}]});
+        let baseline = json!({"tasks":[valid]});
+        for invalid in [
+            json!({"runs":[{"pass":false}]}),
+            json!({"id":" ","runs":[{"pass":true}]}),
+            json!({"id":"other","runs":null}),
+            json!({"id":"other","runs":[{"pass":"false"}]}),
+            json!({"id":"other","runs":[{}]})
+        ] {
+            assert!(diff_summaries(&baseline, &json!({"tasks":[valid,invalid]})).is_err());
+        }
     }
 
     #[test]

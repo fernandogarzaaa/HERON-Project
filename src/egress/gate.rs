@@ -19,8 +19,9 @@
 //!
 //! In an exposed conversation every call that can carry data off the machine asks: a web fetch of
 //! any address (one already in the conversation included), a search, a connected app's call, an
-//! external write, and a shell command. The ask is once only: no global or tool-wide allow rule, no
-//! "always" answer and no conversation grant answers it. Both marks last for the whole conversation
+//! external write, and a shell command. The ask is once only: no global or tool-wide allow rule
+//! and no conversation grant answers it. Only an "always" given on a card for this kind of call does,
+//! and that card says that a password or key could leave (`always`). Both marks last for the whole conversation
 //! (`tainted:<id>` and `egress-gate:secret-read:<id>` in the KV store).
 //!
 //! Auto mode for a conversation the owner types at the desktop, and unrestricted mode, are
@@ -80,9 +81,10 @@ pub fn carries_out(effect: Effect) -> bool {
 /// Auto mode, so the gate covers them there too.
 pub const OUTSIDE_CHANNELS: &[&str] = &["telegram", "phone", "talk", "desk", "channel"];
 
-/// Whether this conversation came in over an outside channel.
+/// Whether this conversation came in over an outside channel. One whose origin can't be read counts as
+/// one that did.
 pub fn from_outside_channel(ctx: &ToolCtx) -> bool {
-    ctx.store.session_origin(&ctx.session_id).is_some_and(|o| OUTSIDE_CHANNELS.contains(&o.as_str()))
+    ctx.store.read_session_origin(&ctx.session_id).map_or(true, |origin| origin.is_some_and(|o| OUTSIDE_CHANNELS.contains(&o.as_str())))
 }
 
 /// Whether the gate applies in this mode to this conversation: always in Ask and read-only mode;

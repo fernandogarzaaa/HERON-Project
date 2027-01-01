@@ -14,7 +14,64 @@ pub struct KnowledgeItem {
 }
 
 
+#[derive(Clone, Copy)]
+pub(crate) struct LearningBatch<'a> {
+    pub generation: uuid::Uuid,
+    pub items: &'a [&'a KnowledgeItem],
+}
+
+impl LearningBatch<'_> {
+    pub(crate) fn check(self, store: &Store) -> Result<()> {
+        self.check_in(store, &store.db())
+    }
+
+    pub(super) fn check_in(self, store: &Store, db: &Connection) -> Result<()> {
+        let first = self.items.first().context("No items to learn from.")?;
+        if store.learning_generation(&first.source) != self.generation {
+            bail!("The source was disconnected during learning. Check its connection and try again.");
+        }
+        let mut current = db.prepare(
+            "SELECT 1 FROM knowledge WHERE id=?1 AND source=?2 AND ref=?3 AND title=?4 AND body=?5 AND digested=0",
+        )?;
+        for item in self.items {
+            if !current.exists(params![item.id, first.source, item.reference, item.title, item.body])? {
+                bail!("The source changed during learning. Try again with the latest items.");
+            }
+        }
+        Ok(())
+    }
+
+    pub(crate) fn finish(self, store: &Store) -> Result<()> {
+        let mut db = store.db();
+        let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        self.check_in(store, &tx)?;
+        for item in self.items {
+            tx.execute("UPDATE knowledge SET digested=1 WHERE id=?", [item.id])?;
+        }
+        tx.commit()?;
+        Ok(())
+    }
+}
+
+/// The highest id an item ever had. What looks for new items remembers the last id it saw, so the id
+/// of an item that is gone is not given to another.
+const LAST_ID: &str = "knowledge_last_id";
+const NEXT_ID: &str = "(SELECT 1 + MAX(COALESCE((SELECT MAX(id) FROM knowledge), 0), COALESCE((SELECT CAST(v AS INTEGER) FROM kv WHERE k='knowledge_last_id'), 0)))";
+
+fn note_last_id(db: &Connection) -> Result<()> {
+    let highest: i64 = db.query_row("SELECT COALESCE(MAX(id), 0) FROM knowledge", [], |r| r.get(0))?;
+    let noted: Option<i64> = db.query_row("SELECT CAST(v AS INTEGER) FROM kv WHERE k=?", [LAST_ID], |r| r.get(0)).optional()?;
+    if noted.is_none_or(|n| n < highest) {
+        Store::kv_set_in(db, LAST_ID, &highest.to_string())?;
+    }
+    Ok(())
+}
+
 impl Store {
+    pub(crate) fn learning_generation(&self, source: &str) -> uuid::Uuid {
+        let mut generations = self.pool.learning_generations.lock().unwrap_or_else(|e| e.into_inner());
+        *generations.entry(source.to_owned()).or_insert_with(uuid::Uuid::new_v4)
+    }
 
     pub fn knowledge_after(&self, source: &str, after_id: i64, limit: usize) -> Result<Vec<KnowledgeItem>> {
         self.knowledge_rows("SELECT id, source, ref, title, body, ts FROM knowledge WHERE source=?1 AND id>?2 ORDER BY id LIMIT ?3", &[&source, &after_id, &(limit as i64)])
@@ -45,7 +102,8 @@ impl Store {
                 Ok(true)
             }
             None => {
-                db.execute("INSERT INTO knowledge(source, ref, title, body, ts) VALUES (?,?,?,?,?)", params![source, reference, title, body, ts])?;
+                db.execute(&format!("INSERT INTO knowledge(id, source, ref, title, body, ts) VALUES ({NEXT_ID},?,?,?,?,?)"), params![source, reference, title, body, ts])?;
+                note_last_id(&db)?;
                 Ok(true)
             }
         }
@@ -96,18 +154,109 @@ impl Store {
     pub fn replace_knowledge_snapshot(&self, source: &str, records: &[(String, String, String, i64)]) -> Result<()> {
         let mut db = self.db();
         let tx = db.transaction()?;
-        for (reference, title, body, ts) in records {
-            tx.execute(
-                "INSERT INTO knowledge(source,ref,title,body,ts,digested)
-                 VALUES (?1,?2,?3,?4,?5,0)
+        Self::replace_knowledge_in(&tx, source, records)?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    pub(crate) fn checkpoint_sources(&self) -> Result<Vec<String>> {
+        let db = self.read();
+        let mut query = db.prepare("SELECT substr(k, 13) FROM kv WHERE k GLOB 'source-sync:*' ORDER BY k")?;
+        let keys = query.query_map([], |row| row.get(0))?.collect::<rusqlite::Result<_>>()?;
+        Ok(keys)
+    }
+
+    pub(crate) fn mail_progress_sources(&self) -> Result<Vec<String>> {
+        let db = self.read();
+        let mut query = db.prepare("SELECT substr(k, 13) FROM kv WHERE k GLOB 'source-sync:*'
+            UNION SELECT source FROM knowledge WHERE source GLOB 'google_email:*' OR source GLOB 'microsoft_email:*'")?;
+        let keys = query.query_map([], |row| row.get(0))?.collect::<rusqlite::Result<_>>()?;
+        Ok(keys)
+    }
+
+    pub(crate) fn checkpoint<T: serde::de::DeserializeOwned>(&self, source: &str) -> Result<Option<T>> {
+        self.read_checkpoint(&self.read(), source)
+    }
+
+    fn read_checkpoint<T: serde::de::DeserializeOwned>(&self, db: &Connection, source: &str) -> Result<Option<T>> {
+        let raw: Option<String> = db.query_row("SELECT v FROM kv WHERE k=?", [format!("source-sync:{source}")], |row| row.get(0)).optional()?;
+        raw.map(|text| {
+            let opened = self.try_open_text(&text)?;
+            Ok(serde_json::from_str(&opened)?)
+        }).transpose()
+    }
+
+    pub(crate) fn update_checkpoint<T: Serialize + serde::de::DeserializeOwned>(
+        &self,
+        source: &str,
+        records: Option<&[(String, String, String, i64)]>,
+        change: impl FnOnce(Option<T>) -> Option<T>,
+    ) -> Result<()> {
+        self.update_checkpoint_with_keys(source, records, &[], change)
+    }
+
+    pub(crate) fn update_checkpoint_with_keys<T: Serialize + serde::de::DeserializeOwned>(
+        &self,
+        source: &str,
+        records: Option<&[(String, String, String, i64)]>,
+        keys: &[(&str, Option<String>)],
+        change: impl FnOnce(Option<T>) -> Option<T>,
+    ) -> Result<()> {
+        let mut db = self.db();
+        let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        let Some(next) = change(self.read_checkpoint(&tx, source)?) else { return Ok(()) };
+        let sealed = self.seal_text(&serde_json::to_string(&next)?)?;
+        if let Some(records) = records {
+            Self::replace_knowledge_in(&tx, source, records)?;
+        }
+        Self::kv_set_in(&tx, &format!("source-sync:{source}"), &sealed)?;
+        for (key, value) in keys {
+            if let Some(value) = value {
+                Self::kv_set_in(&tx, key, value)?;
+            } else {
+                tx.execute("DELETE FROM kv WHERE k=?", [*key])?;
+            }
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// Change the checkpoints of `sources`, each with `change` (None leaves it), and put the note that
+    /// `note` then gives in the inbox, all or nothing.
+    pub(crate) fn update_checkpoints_telling<T: Serialize + serde::de::DeserializeOwned>(
+        &self,
+        sources: &[String],
+        mut change: impl FnMut(T) -> Option<T>,
+        note: impl FnOnce() -> Option<(String, String)>,
+    ) -> Result<()> {
+        let mut db = self.db();
+        let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        for source in sources {
+            // One that cannot be read must not keep the others waiting.
+            let Ok(Some(old)) = self.read_checkpoint::<T>(&tx, source) else { continue };
+            let Some(next) = change(old) else { continue };
+            Self::kv_set_in(&tx, &format!("source-sync:{source}"), &self.seal_text(&serde_json::to_string(&next)?)?)?;
+        }
+        if let Some((title, body)) = note() {
+            inbox::insert(&tx, &title, &body)?;
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
+    fn replace_knowledge_in(tx: &Connection, source: &str, records: &[(String, String, String, i64)]) -> Result<()> {
+        let insert = format!("INSERT INTO knowledge(id,source,ref,title,body,ts,digested)
+                 VALUES ({NEXT_ID},?1,?2,?3,?4,?5,0)
                  ON CONFLICT(source,ref) DO UPDATE SET
                    ts=excluded.ts,
                    digested=CASE WHEN knowledge.title=excluded.title
                      AND knowledge.body=excluded.body THEN knowledge.digested ELSE 0 END,
-                   title=excluded.title, body=excluded.body",
-                params![source, reference, title, body, ts],
-            )?;
+                   title=excluded.title, body=excluded.body");
+        let mut insert = tx.prepare(&insert)?;
+        for (reference, title, body, ts) in records {
+            insert.execute(params![source, reference, title, body, ts])?;
         }
+        note_last_id(tx)?;
         // Rows the new snapshot no longer holds go, one by one, so a large snapshot never runs
         // into the limit on values in one statement.
         let kept: std::collections::HashSet<&str> = records.iter().map(|row| row.0.as_str()).collect();
@@ -119,7 +268,6 @@ impl Store {
         for id in gone {
             tx.execute("DELETE FROM knowledge WHERE id=?1", [id])?;
         }
-        tx.commit()?;
         Ok(())
     }
 
@@ -134,6 +282,24 @@ impl Store {
 
 
     /// Items of a source, newest first. `undigested_only` = not yet learned from.
+    pub(crate) fn search_excerpts(&self, expr: &str, source: &str, references: Option<&str>, limit: usize) -> Result<Vec<KnowledgeItem>> {
+        self.knowledge_rows(
+            "SELECT k.id, k.source, k.ref, k.title, snippet(knowledge_fts, 1, '', '', '…', 24), k.ts
+             FROM knowledge_fts f JOIN knowledge k ON k.id=f.rowid
+             WHERE knowledge_fts MATCH ?1 AND k.source=?2 AND (?3 IS NULL OR k.ref IN (SELECT value FROM json_each(?3)))
+             ORDER BY bm25(knowledge_fts) LIMIT ?4",
+            &[&expr, &source, &references, &(limit as i64)],
+        )
+    }
+
+    pub(crate) fn count_references(&self, source: &str, references: &str) -> Result<usize> {
+        let count = self.read().query_row(
+            "SELECT COUNT(*) FROM knowledge WHERE source=?1 AND ref IN (SELECT value FROM json_each(?2))",
+            params![source, references], |row| row.get::<_, i64>(0),
+        )?;
+        Ok(usize::try_from(count)?)
+    }
+
     pub fn knowledge_of(&self, source: &str, undigested_only: bool, limit: usize) -> Result<Vec<KnowledgeItem>> {
         self.knowledge_rows(
             "SELECT id, source, ref, title, body, ts FROM knowledge WHERE source=?1 AND (?2=0 OR digested=0) ORDER BY ts DESC LIMIT ?3",
@@ -158,6 +324,16 @@ impl Store {
         }
     }
 
+
+    pub(crate) fn knowledge_sources(&self) -> Result<Vec<(String, usize)>> {
+        let db = self.read();
+        let mut stmt = db.prepare("SELECT source,COUNT(*) FROM knowledge GROUP BY source")?;
+        let rows = stmt.query_map([], |r| Ok((r.get(0)?, r.get::<_, i64>(1)?)))?;
+        rows.map(|row| {
+            let (source, count) = row?;
+            Ok((source, usize::try_from(count)?))
+        }).collect()
+    }
 
     pub fn knowledge_count(&self, source: &str) -> i64 {
         self.read().query_row("SELECT COUNT(*) FROM knowledge WHERE source=?", [source], |r| r.get(0)).unwrap_or(0)
@@ -196,6 +372,17 @@ impl Store {
         )
     }
 
+    pub(crate) fn newest_knowledge_between_family(&self, base: &str, from: i64, to: i64, limit: usize) -> Result<Vec<KnowledgeItem>> {
+        self.knowledge_rows(
+            &format!("SELECT id, source, ref, title, body, ts FROM knowledge WHERE {} AND ts>=?2 AND ts<=?3 ORDER BY ts DESC, id ASC LIMIT ?4", family_match("source", "?1")),
+            &[&base, &from, &to, &(limit as i64)],
+        )
+    }
+
+
+    pub(crate) fn knowledge_count_between_family(&self, base: &str, from: i64, to: i64) -> Result<i64> {
+        Ok(self.read().query_row(&format!("SELECT count(*) FROM knowledge WHERE {} AND ts>=?2 AND ts<=?3", family_match("source", "?1")), params![base, from, to], |r| r.get(0))?)
+    }
 
     /// Rename sources in one transaction: for each `(old, new)`, items and memories move from `old` to
     /// `new`, and memory tags equal to `old` become `new`. An `old` item whose reference `new` already
@@ -256,13 +443,36 @@ impl Store {
         Ok(refs)
     }
 
+    pub(crate) fn knowledge_refs_after(&self, source: &str, after: &str) -> Result<Vec<String>> {
+        let db = self.read();
+        let mut st = db.prepare("SELECT ref FROM knowledge WHERE source=? AND ref>? ORDER BY ref LIMIT 256")?;
+        let refs = st.query_map(params![source, after], |r| r.get(0))?.collect::<rusqlite::Result<_>>()?;
+        Ok(refs)
+    }
+
+    pub(crate) fn remove_knowledge_refs(&self, source: &str, references: &[String]) -> Result<()> {
+        if !references.is_empty() {
+            self.db().execute(
+                "DELETE FROM knowledge WHERE source=?1 AND ref IN (SELECT value FROM json_each(?2))",
+                params![source, serde_json::to_string(references)?],
+            )?;
+        }
+        Ok(())
+    }
+
     pub fn remove_knowledge(&self, source: &str, reference: &str) -> Result<()> {
         self.db().execute("DELETE FROM knowledge WHERE source=? AND ref=?", params![source, reference])?;
         Ok(())
     }
 
     pub fn clear_knowledge(&self, source: &str) -> Result<usize> {
-        Ok(self.db().execute("DELETE FROM knowledge WHERE source=?", [source])?)
+        let mut db = self.db();
+        let tx = db.transaction()?;
+        tx.execute("DELETE FROM kv WHERE k=?", [format!("source-sync:{source}")])?;
+        let count = tx.execute("DELETE FROM knowledge WHERE source=?", [source])?;
+        tx.commit()?;
+        self.pool.learning_generations.lock().unwrap_or_else(|e| e.into_inner()).remove(source);
+        Ok(count)
     }
 
 

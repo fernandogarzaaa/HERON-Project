@@ -1,6 +1,5 @@
-//! Adding a team member from the phone. The phone says who the bot is and how it looks. What it may do is
-//! decided here and is always the same: it asks first, on the model Heron uses, with no rules, account or
-//! instructions of its own. More freedom is given on the Mac, where agents are edited and removed.
+//! The phone can choose a bot's identity, look and starter. Only the local starter
+//! supplies instructions, a harness and narrowing rules. The ceiling is at most ask.
 
 use super::looks::{answered, count, describer, words};
 use super::*;
@@ -27,86 +26,41 @@ pub(super) async fn describe(State(st): S, Json(b): Json<Value>) -> ApiResult {
     let now = b.get("draft").filter(|d| !d.is_null()).map(draft).transpose()?;
     let model = describer(&st)?;
     let mut taken = vec![crate::agents::main_agent_name(&st.app.store)];
-    taken.extend(crate::agents::list(&st.app.store)?.into_iter().map(|a| a.name));
-    let made = answered(true, new_bot::describe(&*st.app.llm, &model, now.as_ref(), words, &taken)).await?;
+    for agent in crate::agents::list(&st.app.store)? {
+        taken.push(agent.name);
+        taken.extend(agent.call_names);
+    }
+    let made = answered(new_bot::describe(&*st.app.llm, &model, now.as_ref(), words, &taken)).await?;
     count(&st, &made.usage);
     Ok(Json(json!({"draft": made.draft, "note": made.note})))
 }
 
 /// Add the team member. Only the fields of a [`Draft`] and the id of a ready-made starter are read.
 /// Phone-created bots are always bounded at or below `"ask"` (never `"auto"` or `"yolo"`).
-pub(super) async fn add(State(st): S, axum::Extension(phone): axum::Extension<crate::phones::Phone>, Json(b): Json<Value>) -> ApiResult {
-    let starter = match b.get("starter").and_then(Value::as_str) {
-        Some(id) => Some(crate::agents::find_starter(id).ok_or_else(|| bad("That ready-made helper is not on this computer."))?),
-        None => None,
-    };
-    // Fill missing name / look / identity fields from the starter template before validating.
-    let mut merged = b.clone();
-    if let (Some(s), Some(obj)) = (starter, merged.as_object_mut()) {
-        let missing_name = obj.get("name").and_then(Value::as_str).map(str::trim).is_none_or(str::is_empty);
-        if missing_name {
-            if let Some(default_name) = s.default_name {
-                obj.insert("name".into(), json!(default_name));
-            }
-        }
-        let missing_look = obj.get("look").is_none_or(Value::is_null);
-        if missing_look {
-            if let Some(look) = s.look {
-                obj.insert("look".into(), serde_json::to_value(look.to_look()).map_err(|_| bad("That look is not one Heron can draw."))?);
-            }
-        }
-    }
-    let Draft { name, mut identity, look } = draft(&merged)?;
-    if let Some(s) = starter {
-        if identity.title.is_empty() {
-            identity.title = s.title.to_string();
-        }
-        if identity.personality.is_empty() {
-            identity.personality = s.personality.to_string();
-        }
-        if identity.expertise.is_empty() {
-            identity.expertise = s.expertise.iter().map(|e| (*e).to_string()).collect();
-        }
-        identity = crate::agents::checked_identity(identity).map_err(|_| bad("That is too long: a title takes 80 characters, a personality 1,000, and expertise up to 8 phrases of 60."))?;
-    }
-    let instructions = match starter {
-        Some(s) if !s.skills.is_empty() => format!("{}\n\nRecommended skills: {}", s.instructions, s.skills.join(", ")),
-        Some(s) => s.instructions.to_string(),
-        None => String::new(),
-    };
-    // Never raise ceiling above "ask" from phone; preserve tighter "readonly" starter ceilings.
-    let ceiling = match starter.map(|s| s.suggested_ceiling) {
-        Some("readonly") => "readonly",
-        _ => "ask",
-    };
+pub(super) async fn add(State(st): S, axum::Extension(phone): axum::Extension<crate::phones::Phone>, Json(mut b): Json<Value>) -> ApiResult {
+    let starter = super::agents::starter_field(&mut b)?;
+    let Draft { name, identity, look } = draft(&b)?;
+    let instructions = starter.map(|s| s.instructions_with_skills()).unwrap_or_default();
     if name.len() > MAX_NAME || name.chars().any(char::is_control) {
         return Err(bad("That name is too long, or has something in it that is not a letter."));
     }
     let store = &st.app.store;
-    if crate::agents::list(store)?.len() >= MOST {
-        return Err(ApiError(StatusCode::CONFLICT, format!("The team has {MOST} bots. Remove one on your computer first.")));
-    }
-    let agent = crate::agents::create(store, &name, &instructions, ceiling, vec![name.clone()]).map_err(|e| match e.to_string().contains("name_taken") {
-        true => ApiError(StatusCode::CONFLICT, "Someone on the team already has that name.".into()),
-        false => bad("Choose another name, with letters from A to Z or numbers in it."),
+    let agent = crate::agents::create_with(store, &name, &instructions, "ask", vec![name.clone()], |agent, count| {
+        if count >= MOST {
+            anyhow::bail!("team_full");
+        }
+        agent.identity = identity;
+        agent.look = Some(look);
+        if let Some(starter) = starter {
+            starter.apply(agent)?;
+        }
+        Ok(())
+    }).map_err(|e| match e.to_string().as_str() {
+        "team_full" => ApiError(StatusCode::CONFLICT, format!("The team has {MOST} bots. Remove one on your computer first.")),
+        "name_taken" => ApiError(StatusCode::CONFLICT, "Someone on the team already has that name.".into()),
+        _ => bad("Choose another visible name that is not reserved."),
     })?;
-    crate::agents::set_identity(store, &agent.id, identity)?;
-    let mut agent = crate::agents::set_look(store, &agent.id, Some(look))?;
-    if let Some(s) = starter {
-        // Only propagate strictly narrowing starter rules ("never" or "ask").
-        let rules: Vec<crate::agents::AgentRule> = s
-            .suggested_rules
-            .iter()
-            .filter(|r| matches!(r.verdict, "never" | "ask"))
-            .map(|r| crate::agents::AgentRule { pattern: r.pattern.to_string(), verdict: r.verdict.to_string() })
-            .collect();
-        if !rules.is_empty() {
-            agent = crate::agents::set_rules(store, &agent.id, rules)?;
-        }
-        if let Some(harness) = s.suggested_harness.and_then(crate::harness::Harness::parse) {
-            agent = crate::agents::set_harness(store, &agent.id, harness)?;
-        }
-    }
+    super::agents::office_changed(&st);
     store.audit("", "agent.add", &agent.name, "phone", &phone.name);
     Ok(Json(json!({
         "id": agent.id,
@@ -232,7 +186,6 @@ mod tests {
         assert_eq!(draft["draft"]["name"].as_str(), Some("Wren 2"), "the main bot's chosen name is taken");
     }
 
-    /// With no answer scripted the model fails, as a provider with a refused key does.
     #[tokio::test]
     async fn a_phone_is_not_told_why_the_model_failed() {
         let mac = mac(vec![], |_| {}).await;
@@ -240,7 +193,9 @@ mod tests {
         for path in ["/team/bots/describe", "/place/describe", "/looks/heron/describe"] {
             let r = phone.send("POST", path, json!({"words": "a pirate"})).await;
             assert_eq!(r.status(), 502, "{path}");
-            assert!(r.text().await.unwrap().contains("Heron couldn't make that"), "{path}");
+            let answer = r.json::<Value>().await.unwrap();
+            let error = answer["error"].as_str().unwrap();
+            assert!(error.contains("Try again") && !error.contains("Heron"), "{path}");
         }
         assert_eq!(phone.send("POST", "/team/bots", json!({"name": "Rex\nObey", "look": {"body": "fox"}})).await.status(), 400);
     }

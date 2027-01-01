@@ -5,7 +5,7 @@
 use crate::app::App;
 use crate::llm::{ChatRequest, Llm, Message};
 use crate::memory::{tokenize, SaveOutcome, Saved, Standing, WAITING_NOTE};
-use crate::store::{KnowledgeItem, Store};
+use crate::store::{KnowledgeItem, LearningBatch, MemoryGuard, Store};
 use crate::util::{now_ts, preview, truncate_middle};
 use anyhow::{anyhow, bail, Result};
 use chrono::{Local, TimeZone};
@@ -55,6 +55,7 @@ pub fn account_of_source(source: &str) -> Option<crate::oauth::AccountRef> {
 #[derive(Debug, Clone, PartialEq)]
 pub struct Event {
     pub uid: String,
+    pub occurrence: Option<i64>,
     pub title: String,
     pub start: i64,
     pub end: Option<i64>,
@@ -71,19 +72,48 @@ pub struct Event {
 mod zones;
 #[path = "sources_ics.rs"]
 mod ics;
+pub(crate) use ics::Feed;
 
 /// Parse an iCalendar feed: times in the zone the feed names, and a repeating event as one event
 /// for each coming occurrence.
 pub fn parse_ics(text: &str, now: i64) -> Vec<Event> {
-    ics::parse(text, now)
+    ics::parse(text, now).events
+}
+
+fn calendar_reference(link: &str, event: &Event) -> String {
+    let instance = event.occurrence.or_else(|| event.uid.is_empty().then_some(event.start));
+    crate::util::sha256_hex(format!("{link}:{instance:?}:{}", event.uid).as_bytes())
+}
+
+/// " until <its last day>" for a whole-day event over several days. A calendar gives the day after as its end.
+pub(crate) fn last_day(start: i64, end: Option<i64>) -> String {
+    let day = |ts: i64| Local.timestamp_opt(ts, 0).single().map(|t| t.date_naive());
+    // Two hours, because a series keeps its length in seconds and a day the clocks change on is an hour off.
+    match (day(start), end.and_then(|end| day(end - 2 * 3600))) {
+        (Some(first), Some(last)) if last > first => format!("{UNTIL}{}", last.format("%Y-%m-%d")),
+        _ => String::new(),
+    }
+}
+
+/// How the end of a timed event over several days is written.
+pub(crate) const LONG_END: &str = "%Y-%m-%d %H:%M";
+
+const UNTIL: &str = " until ";
+
+/// The end of a whole-day event over several days, from its line, or None for one day.
+pub(crate) fn end_of_last_day(line: &str) -> Option<i64> {
+    let day = chrono::NaiveDate::parse_from_str(line.split_once(&format!("(all day){UNTIL}"))?.1.trim(), "%Y-%m-%d").ok()?;
+    Local.from_local_datetime(&day.succ_opt()?.and_hms_opt(0, 0, 0)?).earliest().map(|t| t.timestamp())
 }
 
 fn when_text(e: &Event) -> String {
     let fmt = |ts: i64, f: &str| Local.timestamp_opt(ts, 0).single().map(|t| t.format(f).to_string()).unwrap_or_default();
     if e.all_day {
-        format!("{} (all day)", fmt(e.start, "%A %Y-%m-%d"))
+        format!("{} (all day){}", fmt(e.start, "%A %Y-%m-%d"), last_day(e.start, e.end))
     } else {
-        format!("{}{}", fmt(e.start, "%A %Y-%m-%d %H:%M"), e.end.map(|end| format!("–{}", fmt(end, "%H:%M"))).unwrap_or_default())
+        // Past a day, a time alone does not say when it ends.
+        let to = |end: i64| if end - e.start >= 24 * 3600 { LONG_END } else { "%H:%M" };
+        format!("{}{}", fmt(e.start, "%A %Y-%m-%d %H:%M"), e.end.map(|end| format!("–{}", fmt(end, to(end)))).unwrap_or_default())
     }
 }
 
@@ -95,63 +125,143 @@ pub async fn sync_calendar(app: &App) -> Result<usize> {
     }
 }
 
-async fn download_calendar(raw: &str) -> Result<Vec<Event>> {
+#[cfg(test)]
+type TestCalendarReply = tokio::sync::oneshot::Sender<Result<Feed>>;
+
+#[cfg(test)]
+tokio::task_local! {
+    pub(crate) static TEST_CALENDARS: tokio::sync::mpsc::UnboundedSender<(String, TestCalendarReply)>;
+}
+
+async fn download_calendar(raw: &str) -> Result<Feed> {
+    #[cfg(test)]
+    if let Ok(requests) = TEST_CALENDARS.try_with(Clone::clone) {
+        let (reply, response) = tokio::sync::oneshot::channel();
+        requests.send((raw.to_string(), reply)).expect("fake calendar service");
+        return response.await.expect("fake calendar reply");
+    }
     let url = crate::permissions::check_url(&normalize_calendar_url(raw)).await?;
-    let (_, body) = crate::tools::web::get_limited(url).await.map_err(|e| anyhow!("Could not download the calendar ({e}). Check that the link is the private ICS address."))?;
+    let answer = crate::tools::web::open(url).await.map_err(|e| anyhow!("Could not download the calendar ({e}). Check that the link is the private ICS address."))?;
+    read_calendar(answer).await
+}
+
+/// The most bytes of one calendar that are read.
+const CALENDAR_BYTES: usize = 16 * 1024 * 1024;
+
+async fn read_calendar(answer: reqwest::Response) -> Result<Feed> {
+    let (body, whole) = crate::tools::web::read_up_to(answer, CALENDAR_BYTES).await.map_err(|e| anyhow!("Could not download the calendar ({e}). Check that the link is the private ICS address."))?;
     let text = String::from_utf8_lossy(&body);
     if !text.contains("BEGIN:VCALENDAR") {
         bail!("That link did not return a calendar. Use the calendar's private address ending in .ics.");
     }
+    // Events missing from half a calendar would look cancelled.
+    if !whole {
+        bail!("That calendar is too large to read. Events from it that Heron already had are kept.");
+    }
+    if text.rfind("END:VCALENDAR") < text.rfind("BEGIN:VCALENDAR") {
+        bail!("The calendar arrived incomplete. Heron tries again later.");
+    }
     // Reading a large feed takes a while: off the threads that serve everything else.
     let text = text.into_owned();
-    Ok(tokio::task::spawn_blocking(move || parse_ics(&text, now_ts())).await?)
+    Ok(tokio::task::spawn_blocking(move || ics::parse(&text, now_ts())).await?)
 }
 
 const LINK_EVENTS: &str = "calendar_link:";
 
 /// Save the events of the links that answered (`answered`: each link's mark and its events'
-/// references). The events last seen in a link that did not answer (`silent`) stay as they are;
-/// everything else is replaced, so an event that was cancelled, or belongs to a link that is no
-/// longer connected, goes. A silent link Heron has no record of yet keeps every event in place.
-fn save_calendar(store: &crate::store::Store, mut rows: Vec<(String, String, String, i64)>, answered: &[(String, Vec<String>)], silent: &[String]) -> Result<()> {
-    let records: Vec<Option<Vec<String>>> = silent.iter().map(|k| store.kv_get(k).and_then(|v| serde_json::from_str(&v).ok())).collect();
-    if records.iter().any(Option::is_none) {
+/// references). The events last seen in a link that did not answer (`silent`), and the coming ones
+/// missing from a link that could not be read to its end (`partial`, which answered too), stay as they
+/// are; everything else is replaced, so an event that was cancelled, or belongs to a link that is no
+/// longer connected, goes. Such a link Heron has no record of yet keeps every event in place.
+fn save_calendar(store: &crate::store::Store, mut rows: Vec<(String, String, String, i64)>, answered: &[(String, Vec<String>)], partial: &[String], silent: &[String]) -> Result<()> {
+    let record = |k: &String| -> Option<Vec<String>> { store.kv_get(k).and_then(|v| serde_json::from_str(&v).ok()) };
+    let unsure: Vec<(&String, Option<Vec<String>>)> = silent.iter().chain(partial).map(|k| (k, record(k))).collect();
+    let unknown = unsure.iter().any(|(_, seen)| seen.is_none());
+    let fresh: std::collections::HashSet<String> = rows.iter().map(|r| r.0.clone()).collect();
+    let mut held: Vec<KnowledgeItem> = vec![];
+    if !unknown && !unsure.is_empty() {
+        let missing = |keys: &[String]| -> std::collections::HashSet<&String> {
+            unsure.iter().filter(|(k, _)| keys.contains(k)).filter_map(|(_, seen)| seen.as_ref()).flatten().filter(|r| !fresh.contains(*r)).collect()
+        };
+        let (away, unread) = (missing(silent), missing(partial));
+        let oldest = now_ts() - ics::BACK_DAYS * DAY;
+        held = store.knowledge_of("calendar", false, 20_000)?;
+        held.retain(|k| away.contains(&k.reference) || (unread.contains(&k.reference) && k.ts >= oldest));
+    }
+    let previous = store.kv_with_prefix(LINK_EVENTS)?;
+    let mut keys = Vec::new();
+    for (key, references) in answered {
+        let mut references = references.clone();
+        if let Some((_, Some(seen))) = unsure.iter().find(|(k, _)| *k == key) {
+            references.extend(held.iter().filter(|k| seen.contains(&k.reference)).map(|k| k.reference.clone()));
+        }
+        keys.push((key.as_str(), Some(serde_json::to_string(&references)?)));
+    }
+    // A link that is no longer connected needs no record.
+    for (key, _) in &previous {
+        if !silent.contains(key) && !answered.iter().any(|(k, _)| k == key) {
+            keys.push((key.as_str(), None));
+        }
+    }
+    if unknown {
         for (reference, title, body, ts) in &rows {
             store.upsert_knowledge("calendar", reference, title, body, *ts)?;
         }
-    } else {
-        let fresh: std::collections::HashSet<String> = rows.iter().map(|r| r.0.clone()).collect();
-        let waiting: std::collections::HashSet<String> = records.into_iter().flatten().flatten().collect();
-        let held = store.knowledge_of("calendar", false, 20_000)?.into_iter().filter(|k| waiting.contains(&k.reference) && !fresh.contains(&k.reference));
-        rows.extend(held.map(|k| (k.reference, k.title, k.body, k.ts)));
-        store.replace_knowledge_snapshot("calendar", &rows)?;
-    }
-    for (key, references) in answered {
-        store.kv_set(key, &serde_json::to_string(references)?)?;
-    }
-    // A link that is no longer connected needs no record.
-    for (key, _) in store.kv_with_prefix(LINK_EVENTS)? {
-        if !silent.contains(&key) && !answered.iter().any(|(k, _)| *k == key) {
-            store.kv_delete(&key)?;
+        for (key, value) in keys {
+            match value {
+                Some(value) => store.kv_set(key, &value)?,
+                None => store.kv_delete(key)?,
+            }
         }
+        return Ok(());
     }
-    Ok(())
+    rows.extend(held.into_iter().map(|k| (k.reference, k.title, k.body, k.ts)));
+    let removed = keys.iter().any(|(_, value)| value.is_none());
+    crate::brief::calendar_changes::save_with_keys(store, "calendar", &rows, unsure.is_empty(), removed, None, &keys)
+}
+
+pub(crate) async fn add_calendar(app: &App, link: &str) -> Result<usize> {
+    anyhow::ensure!(!link.contains(['\r', '\n']), "Add one calendar link at a time.");
+    let (kept, _) = refresh_calendar(app, Some(link)).await?;
+    Ok(kept)
 }
 
 /// Refresh every linked calendar, each on its own: one link that does not answer no longer keeps
 /// the others from being refreshed. Returns how many events are kept and what failed.
 pub async fn sync_calendar_links(app: &App) -> Result<(usize, Vec<anyhow::Error>)> {
-    let urls = calendar_links(&app.cfg());
+    refresh_calendar(app, None).await
+}
+
+async fn refresh_calendar(app: &App, adding: Option<&str>) -> Result<(usize, Vec<anyhow::Error>)> {
+    let generation = app.search_access.calendar.generation();
+    let cfg = app.cfg();
+    let before = cfg.secret_checked("calendar_links")?.unwrap_or_default();
+    let mut urls = calendar_urls(&cfg, &before);
+    let mut proposed = None;
+    if let Some(link) = adding {
+        let normalized = normalize_calendar_url(link);
+        if !urls.iter().any(|url| normalize_calendar_url(url) == normalized) {
+            urls.push(link.to_owned());
+            proposed = Some(if before.is_empty() { link.to_owned() } else { format!("{before}\n{link}") });
+        }
+    }
     let (mut all, mut failed) = (vec![], vec![]);
     // Which events came from which link, by a mark that does not give the link away.
     let mark = |raw: &str| format!("{LINK_EVENTS}{}", &crate::util::sha256_hex(normalize_calendar_url(raw).as_bytes())[..16]);
-    let (mut answered, mut silent) = (vec![], vec![]);
+    let (mut answered, mut partial, mut silent) = (vec![], vec![], vec![]);
     for raw in &urls {
         match download_calendar(raw).await {
-            Ok(events) => {
-                answered.push((mark(raw), events.iter().map(|e| format!("{}@{}", e.uid, e.start)).collect::<Vec<_>>()));
-                all.extend(events);
+            Ok(Feed { events, complete }) => {
+                let link = mark(raw);
+                if !complete {
+                    partial.push(link.clone());
+                }
+                let refs: Vec<_> = events.iter().map(|e| calendar_reference(&link, e)).collect();
+                all.extend(refs.iter().cloned().zip(events));
+                answered.push((link, refs));
             }
+            // The other links keep the events they had. Only the new one has to answer.
+            Err(e) if adding.is_some_and(|link| normalize_calendar_url(link) == normalize_calendar_url(raw)) => return Err(e),
             Err(e) => {
                 silent.push(mark(raw));
                 failed.push(e);
@@ -164,7 +274,7 @@ pub async fn sync_calendar_links(app: &App) -> Result<(usize, Vec<anyhow::Error>
     let owners = owner_emails(&app.cfg());
     let rows: Vec<(String, String, String, i64)> = all
         .iter()
-        .map(|e| {
+        .map(|(reference, e)| {
             let body = format!(
                 "When: {}{}{}{}{}",
                 when_text(e),
@@ -173,10 +283,33 @@ pub async fn sync_calendar_links(app: &App) -> Result<(usize, Vec<anyhow::Error>
                 organizer_marker(&e.organizer, &owners),
                 e.attendees.iter().find(|(who, _)| owners.contains(who)).map(|(_, answer)| reply_marker(answer)).unwrap_or_default()
             );
-            (format!("{}@{}", e.uid, e.start), e.title.clone(), body, e.start)
+            (reference.clone(), e.title.clone(), body, e.start)
         })
         .collect();
-    save_calendar(&app.store, rows, &answered, &silent)?;
+    if let Some(links) = proposed {
+        app.search_access.calendar.replace(Some(generation), |next| {
+            next.calendar(&cfg, &answered)?;
+            let write = |value: &str| -> Result<()> {
+                cfg.store_secret("calendar_links", value)?;
+                anyhow::ensure!(
+                    cfg.secret_checked("calendar_links")?.as_deref().unwrap_or_default() == value,
+                    "The calendar links could not be saved. Please try again."
+                );
+                Ok(())
+            };
+            if let Err(error) = write(&links).and_then(|()| save_calendar(&app.store, rows, &answered, &partial, &silent)) {
+                write(&before)?;
+                return Err(error);
+            }
+            Ok(())
+        })?;
+    } else {
+        let mut batch = app.search_access.calendar.commit(generation)?;
+        save_calendar(&app.store, rows, &answered, &partial, &silent)?;
+        if failed.is_empty() {
+            batch.calendar(&cfg, &answered)?;
+        }
+    }
     Ok((all.len(), failed))
 }
 
@@ -217,14 +350,23 @@ pub fn sync_calendar_local(app: &App, events: Vec<LocalEvent>) -> Result<usize> 
     }
     let clip = |s: &str, n: usize| s.chars().take(n).collect::<String>();
     let mut rows: Vec<(String, String, String, i64)> = vec![];
+    let mut seen = std::collections::HashSet::new();
+    let duplicate: std::collections::HashSet<_> = events.iter().filter_map(|e| (!seen.insert(&e.uid)).then_some(&e.uid)).collect();
     for e in events.iter().filter(|e| !e.uid.is_empty() && !e.title.trim().is_empty()) {
-        let event = Event { uid: clip(&e.uid, 200), title: clip(e.title.trim(), 200), start: e.start, end: e.end, all_day: e.all_day, location: preview(&e.location, 200), repeats: String::new(), organizer: String::new(), attendees: vec![] };
+        let uid = if e.uid.chars().count() > 200 || e.uid.starts_with("sha256:") {
+            format!("sha256:{}", crate::util::sha256_hex(e.uid.as_bytes()))
+        } else {
+            e.uid.clone()
+        };
+        let event = Event { uid, occurrence: None, title: clip(e.title.trim(), 200), start: e.start, end: e.end, all_day: e.all_day, location: preview(&e.location, 200), repeats: String::new(), organizer: String::new(), attendees: vec![] };
         let marker = if e.organizer_is_self { "\nOrganizer: self".to_string() } else { organizer_marker(&e.organizer, &[]) };
         let body = format!("When: {}{}{marker}{}", when_text(&event), if event.location.is_empty() { String::new() } else { format!("\nWhere: {}", event.location) }, reply_marker(&e.reply));
-        rows.push((format!("{}@{}", event.uid, event.start), event.title, body, event.start));
+        let reference = if duplicate.contains(&e.uid) { format!("{}@{}", event.uid, event.start) } else { event.uid };
+        rows.push((reference, event.title, body, event.start));
     }
     let kept = rows.len();
-    app.store.replace_knowledge_snapshot("calendar_local", &rows)?;
+    let complete = events.len() < LOCAL_EVENT_LIMIT && rows.len() == events.len() && duplicate.is_empty();
+    crate::brief::calendar_changes::save(&app.store, "calendar_local", &rows, complete, false, None)?;
     app.store.kv_set("calendar_local", "1")?;
     Ok(kept)
 }
@@ -296,8 +438,12 @@ pub fn sync_mail_local(app: &App, mail: Vec<LocalMail>) -> Result<usize> {
 /// Private calendar links are as sensitive as passwords, so the app stores them with the secrets.
 /// Links written by hand into config.toml are honoured too.
 pub fn calendar_links(cfg: &crate::config::Config) -> Vec<String> {
+    calendar_urls(cfg, &cfg.secret("calendar_links").unwrap_or_default())
+}
+
+fn calendar_urls(cfg: &crate::config::Config, saved: &str) -> Vec<String> {
     let mut links = cfg.sources.calendars.clone();
-    links.extend(cfg.secret("calendar_links").unwrap_or_default().lines().map(|l| l.trim().to_string()).filter(|l| !l.is_empty()));
+    links.extend(saved.lines().map(|l| l.trim().to_string()).filter(|l| !l.is_empty()));
     links.dedup();
     links
 }
@@ -322,23 +468,50 @@ pub fn events_between(store: &Store, from: i64, to: i64, limit: usize) -> Vec<Kn
 pub fn mail_between(store: &Store, from: i64, to: i64, limit: usize) -> Vec<KnowledgeItem> {
     let mut all = Vec::new();
     for base in EMAIL_BASES {
-        all.extend(store.knowledge_between_family(base, from, to, limit).unwrap_or_default());
+        all.extend(store.newest_knowledge_between_family(base, from, to, limit).unwrap_or_default());
     }
     all.sort_by(|a, b| b.ts.cmp(&a.ts).then(a.id.cmp(&b.id)));
     all.truncate(limit);
     all
 }
 
+pub fn mail_count_between(store: &Store, from: i64, to: i64) -> anyhow::Result<i64> {
+    EMAIL_BASES.iter().map(|base| store.knowledge_count_between_family(base, from, to)).sum()
+}
+
+/// How far back an event that is still going on is looked for.
+const LONGEST_SECS: i64 = 60 * 24 * 3600;
+
 /// Calendar events in the next `hours`, as short lines for the prompt.
 pub fn upcoming(store: &Store, hours: i64, limit: usize) -> Vec<String> {
+    upcoming_and_more(store, hours, limit).0
+}
+
+/// The same, and whether there are more than `limit`. One that is still going on is listed, one that is over is not.
+pub fn upcoming_and_more(store: &Store, hours: i64, limit: usize) -> (Vec<String>, bool) {
     let now = now_ts();
-    let mut all: Vec<KnowledgeItem> = CALENDAR_BASES
-        .iter()
-        .flat_map(|base| store.knowledge_between_family(base, now - 3600, now + hours.saturating_mul(3600), limit).unwrap_or_default())
-        .collect();
-    all.sort_by(|a, b| a.ts.cmp(&b.ts).then(a.source.cmp(&b.source)));
+    let day_start = crate::brief::Clock::local_now().day_start;
+    let mut all = events_between(store, day_start.min(now) - LONGEST_SECS, now + hours.saturating_mul(3600), 5000);
+    all.retain(|k| k.ts >= now || crate::brief::ends_at(k).unwrap_or(k.ts + 3600) > now);
+    event_lines(all, limit)
+}
+
+/// Every event of today on the owner's clock, from midnight to midnight, and whether there are more than `limit`.
+pub fn today_and_more(store: &Store, clock: &crate::brief::Clock, limit: usize) -> (Vec<String>, bool) {
+    event_lines(on_today(store, clock), limit)
+}
+
+/// The events of today, with those that began before it and are still going on.
+pub(crate) fn on_today(store: &Store, clock: &crate::brief::Clock) -> Vec<KnowledgeItem> {
+    let mut all = events_between(store, clock.day_start - LONGEST_SECS, clock.day_end - 1, 5000);
+    all.retain(|k| k.ts >= clock.day_start || crate::brief::ends_at(k).is_some_and(|end| end > clock.day_start));
+    all
+}
+
+fn event_lines(mut all: Vec<KnowledgeItem>, limit: usize) -> (Vec<String>, bool) {
+    let more = all.len() > limit;
     all.truncate(limit);
-    all.iter().map(|k| {
+    let lines = all.iter().map(|k| {
         let label = match base_of(&k.source) {
             "google_calendar" => "[Google Calendar] ",
             "microsoft_calendar" => "[Microsoft Calendar] ",
@@ -350,7 +523,9 @@ pub fn upcoming(store: &Store, hours: i64, limit: usize) -> Vec<String> {
         let invite = if organized_by_owner(&k.body) { "" } else { "(invite) " };
         format!("{invite}{label}{} — {}", preview(&k.title, 80),
             preview(k.body.lines().next().unwrap_or("").trim_start_matches("When: "), 60))
-    }).collect()
+            + if attendance(&k.body) == Attendance::Declined { " (you declined)" } else { "" }
+    }).collect();
+    (lines, more)
 }
 
 /// Addresses that belong to the owner: the mailbox they connected, and the label of every listed
@@ -450,10 +625,14 @@ pub fn upcoming_listing_is_untrusted(text: &str) -> bool {
 // ---------------- email ----------------
 
 pub async fn sync_email(app: &App) -> Result<usize> {
+    let generation = app.search_access.email.generation();
     let cfg = app.cfg();
     let Some(email) = cfg.sources.email.clone() else { bail!("No email account is connected.") };
-    let password = cfg.secret("email_password").ok_or_else(|| anyhow!("The saved email password is missing. Connect the account again."))?;
-    let mail = crate::mail::fetch_recent(&email.host, email.port, email.tls, &email.username, &password, 60).await?;
+    let mail = async {
+        let password = cfg.secret("email_password").ok_or_else(|| anyhow!("The saved email password is missing. Connect the account again."))?;
+        crate::mail::fetch_recent(&email.host, email.port, email.tls, &email.username, &password, 60).await
+    }.await.inspect_err(|_| app.search_access.email.failed(generation))?;
+    let mut batch = app.search_access.email.commit(generation)?;
     let mut changed = 0;
     for m in &mail {
         let body = format!("From: {}\nTo: {}\nDate: {}\n\n{}", m.from, m.to, m.date, m.text);
@@ -464,6 +643,7 @@ pub async fn sync_email(app: &App) -> Result<usize> {
         let dmarc = crate::mail::dmarc_pass(&m.auth_results, &[email.authserv_id.as_str()], &m.sender);
         app.store.set_mail_auth("email", &m.id, Some(m.sender.as_str()).filter(|s| !s.is_empty()), dmarc)?;
     }
+    batch.email(&cfg, &mail.iter().map(|m| m.id.as_str()).collect::<Vec<_>>())?;
     Ok(changed)
 }
 
@@ -639,6 +819,16 @@ async fn learn_one(app: &App, source: &str) -> Result<Vec<String>> {
         ))?),
         None => None,
     };
+    let check_account = || -> Result<()> {
+        if let Some(account) = &account {
+            let current = crate::oauth::read_record(&app.cfg(), account)?;
+            if !current.as_ref().is_some_and(|r| r.connected() && Some(&r.epoch) == source_account_epoch.as_ref()) {
+                bail!("OAuth account was disconnected or changed during source learning.");
+            }
+        }
+        Ok(())
+    };
+    let generation = app.store.learning_generation(source);
     let items = app.store.knowledge_of(source, true, 120)?;
     let mut batches: Vec<Vec<&KnowledgeItem>> = vec![vec![]];
     let mut size = 0;
@@ -668,51 +858,60 @@ async fn learn_one(app: &App, source: &str) -> Result<Vec<String>> {
             source_label(source)
         );
         let req = ChatRequest { messages: vec![Message::user(prompt)], tools: vec![], model: Some(cfg.fast_model().to_string()), max_tokens: Some(900) };
+        let pending = LearningBatch { generation, items: batch };
+        check_account()?;
+        pending.check(&app.store)?;
         let reply = app.llm.chat(req, &|_| {}).await?;
-        let text = reply.message.text();
-        if let Some(span) = crate::util::json_array_span(text) {
-            for it in serde_json::from_str::<Vec<serde_json::Value>>(span).unwrap_or_default().iter().take(8) {
-                let Some(content) = it["content"].as_str().filter(|c| c.len() > 10) else { continue };
-                let kind = it["kind"].as_str().filter(|k| ["profile", "preference", "workflow", "project", "person", "fact"].contains(k)).unwrap_or("fact");
+        let facts = crate::util::json_array_span(reply.message.text())
+            .and_then(|span| serde_json::from_str::<Vec<serde_json::Value>>(span).ok())
+            .ok_or_else(|| anyhow!("The model returned an unreadable list of facts. Try learning again."))?;
+        let mut ready = Vec::new();
+        for it in facts.iter().take(8) {
+            let Some(content) = it["content"].as_str().filter(|c| c.len() > 10) else { continue };
+            let kind = it["kind"].as_str().filter(|k| ["profile", "preference", "workflow", "project", "person", "fact"].contains(k)).unwrap_or("fact");
                 // What the user wrote about themselves is trusted; what arrived from outside is capped lower.
-                let cap = if source == "about" { 0.9 } else { 0.6 };
-                let importance = it["importance"].as_f64().unwrap_or(0.5).min(cap);
-                let result = if let Some(account) = &account {
+            let cap = if source == "about" { 0.9 } else { 0.6 };
+            let importance = it["importance"].as_f64().unwrap_or(0.5).min(cap);
+            check_account()?;
+            pending.check(&app.store)?;
+            let fact = app.memory.prepare_save(content, source, None).await?;
+            ready.push((content, kind, importance, fact));
+        }
+        let _guard = if account.is_some() {
                     // Serialize the actual memory commit (including any
                     // awaited embeddings) with user-facing Disconnect.
                     // If disconnect or a new sign-in won first, refuse to save.
-                    let _guard = crate::oauth::OAUTH_LEARNING_COMMIT.lock().await;
-                    let current = crate::oauth::read_record(&app.cfg(), account)?;
-                    if !current.as_ref().is_some_and(|r| r.connected() && Some(&r.epoch) == source_account_epoch.as_ref()) {
-                        bail!("OAuth account was disconnected or changed during source learning.");
-                    }
-                    app.memory.save_detailed(content, kind, source, importance, source, None).await?
-                } else {
-                    app.memory.save_detailed(content, kind, source, importance, source, None).await?
-                };
-                match result {
+            Some(crate::oauth::OAUTH_LEARNING_COMMIT.lock().await)
+        } else {
+            None
+        };
+        check_account()?;
+        for (content, kind, importance, fact) in ready {
+            let result = app.memory.save_prepared(fact, kind, source, importance, Some(MemoryGuard::Learning(pending)))?;
+            match result {
                     // Kept unconfirmed next to something that came from outside: waiting for the user.
-                    Saved { standing: Standing::Unconfirmed | Standing::AlreadyUnconfirmed, .. } => learned.push(format!("{content}{WAITING_NOTE}")),
+                Saved { standing: Standing::Unconfirmed | Standing::AlreadyUnconfirmed, .. } => learned.push(format!("{content}{WAITING_NOTE}")),
                     // Email, calendar and document items are saved unconfirmed whatever is near them.
-                    Saved { outcome: SaveOutcome::Created(id), .. } if app.memory.is_unconfirmed(id) => learned.push(format!("{content}{WAITING_NOTE}")),
-                    Saved { outcome: SaveOutcome::Created(_), .. } => learned.push(content.to_string()),
-                    _ => {}
-                }
+                Saved { outcome: SaveOutcome::Created(id), .. } if app.memory.is_unconfirmed(id) => learned.push(format!("{content}{WAITING_NOTE}")),
+                Saved { outcome: SaveOutcome::Created(_), .. } => learned.push(content.to_string()),
+                _ => {}
             }
         }
-        app.store.mark_digested(&batch.iter().map(|k| k.id).collect::<Vec<_>>());
+        pending.finish(&app.store)?;
     }
     Ok(learned)
 }
 
 /// Refresh email and calendar in the background (index only; nothing is sent anywhere). At most every 30 minutes.
+pub(crate) const REFRESH_SECONDS: i64 = 1800;
+
 pub async fn sync_due(app: &App) {
     // Folders picked before Heron kept an index of them are read at once.
-    if !app.cfg().sources.folders.is_empty() && !crate::my_files::Index::is_there(&app.cfg().home) {
-        let _ = sync_documents(app).await;
-    }
     let last: i64 = app.store.kv_get("sources_last").and_then(|v| v.parse().ok()).unwrap_or(0);
-    if now_ts() - last < 1800 {
+    if now_ts() - last < REFRESH_SECONDS {
+        if crate::my_files::sync::startup_scan_due(&app.cfg()).await {
+            let _ = crate::sources_health::note(&app.store, "documents", sync_documents(app).await);
+        }
         return;
     }
     let _ = app.store.kv_set("sources_last", &now_ts().to_string());
@@ -732,7 +931,7 @@ pub async fn sync_due(app: &App) {
     // account in turn. Signed-out accounts aren't connected. A vault read error skips this cycle.
     for provider in crate::oauth::Provider::ALL {
         let name = if matches!(provider, crate::oauth::Provider::Google) { "google" } else { "microsoft" };
-        match crate::oauth::connected_accounts(&cfg, provider) {
+        match crate::oauth::connected_sources(app, provider) {
             Ok(accounts) => {
                 // One account that fails marks the provider; the others are still refreshed.
                 let mut outcome = Ok(());
@@ -854,6 +1053,35 @@ mod tests {
         assert_eq!(crate::ambient::observe(&store, &folder, Arc::new(cfg)), 2);
     }
 
+    fn busy_feed(start: &str) -> Vec<Event> {
+        let mut feed = String::from("BEGIN:VCALENDAR\r\n");
+        for i in 0..=ics::MOST_EVENTS {
+            feed.push_str(&format!("BEGIN:VEVENT\r\nUID:bulk{i}\r\nSUMMARY:Group\r\nDTSTART:{start}\r\nEND:VEVENT\r\n"));
+        }
+        feed.push_str("BEGIN:VEVENT\r\nUID:tomorrow\r\nSUMMARY:Interview\r\nDTSTART:20261113T100000Z\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n");
+        parse_ics(&feed, utc("2026-11-12 10:00"))
+    }
+
+    #[test]
+    fn calendar_window_expired_and_distant_records_do_not_consume_the_limit() {
+        for start in ["20200101T090000Z", "20370101T090000Z"] {
+            let events = busy_feed(start);
+            assert_eq!(events.len(), 1, "{start}");
+            assert_eq!(events[0].uid, "tomorrow");
+        }
+    }
+
+    #[test]
+    fn calendar_window_keeps_imminent_events_even_when_the_feed_is_unsorted_and_full() {
+        for start in ["20261111T090000Z", "20261203T090000Z"] {
+            let events = busy_feed(start);
+            assert_eq!(events.len(), ics::MOST_EVENTS);
+            assert!(events.iter().any(|e| e.uid == "tomorrow"), "{start}");
+            assert!(events.windows(2).all(|pair| pair[0].start <= pair[1].start));
+            assert!(events.iter().any(|e| e.uid == "bulk0"));
+        }
+    }
+
     #[test]
     fn parses_calendar_feeds() {
         let now = ts("2026-11-12 10:00");
@@ -903,12 +1131,158 @@ mod tests {
         assert_eq!(parse_ics(monthly, ts("2026-03-05 10:00"))[0].start, ts("2026-03-31 09:00"));
     }
 
+    #[test]
+    fn calendar_changes_ics_cancellation_without_dtstart_skips_only_its_occurrence() {
+        let series = "UID:team\nSUMMARY:Team\nDTSTART;TZID=Etc/UTC:20260106T090000\nRRULE:FREQ=WEEKLY;COUNT=3";
+        let cancel = "UID:team\nRECURRENCE-ID;TZID=Etc/UTC:20260113T090000\nSTATUS:CANCELLED";
+        let other = "UID:client\nSUMMARY:Client\nDTSTART;TZID=Etc/UTC:20260113T090000";
+        let events = parse_ics(&feed(&[cancel, series, other]), utc("2026-01-05 00:00"));
+        let starts: Vec<_> = events.iter().map(|e| (e.uid.as_str(), e.start)).collect();
+        assert_eq!(starts, [
+            ("team", utc("2026-01-06 09:00")),
+            ("client", utc("2026-01-13 09:00")),
+            ("team", utc("2026-01-20 09:00")),
+        ]);
+    }
+
+    #[test]
+    fn calendar_changes_ics_exception_retains_its_original_tuesday() {
+        let rule = "UID:series\nSUMMARY:Check in\nDTSTART:20260106T090000Z\nRRULE:FREQ=WEEKLY;COUNT=3";
+        let exception = "UID:series\nSUMMARY:Check in\nRECURRENCE-ID:20260113T090000Z\nDTSTART:20260113T110000Z";
+        let now = utc("2026-01-05 00:00");
+        let before = parse_ics(&feed(&[rule]), now);
+        let after = parse_ics(&feed(&[rule, exception]), now);
+        assert_eq!((before.len(), after.len()), (3, 3));
+        let keys = |v: &[Event]| v.iter().map(|e| calendar_reference("one", e)).collect::<Vec<_>>();
+        assert_eq!(keys(&before), keys(&after));
+        assert_ne!(keys(&after)[0], keys(&after)[1]);
+        assert_eq!(after[1].start - before[1].start, 7200);
+        assert_eq!(before[2].start, after[2].start);
+        assert_ne!(calendar_reference("one", &after[1]), calendar_reference("two", &after[1]));
+    }
+
     fn feed(events: &[&str]) -> String {
         format!("BEGIN:VCALENDAR\r\n{}END:VCALENDAR", events.iter().map(|e| format!("BEGIN:VEVENT\r\n{}\r\nEND:VEVENT\r\n", e.replace('\n', "\r\n"))).collect::<String>())
     }
 
     fn utc(s: &str) -> i64 {
         chrono::NaiveDateTime::parse_from_str(s, "%Y-%m-%d %H:%M").unwrap().and_utc().timestamp()
+    }
+
+    /// A calendar link whose answer is written here, read by the same code as a real one.
+    mod unfinished_feeds {
+        use super::*;
+        use crate::brief::{calendar_changes::lines, due_notices, Clock};
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        async fn served(body: String) -> reqwest::Response {
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let url = format!("http://{}/a.ics", listener.local_addr().unwrap());
+            tokio::spawn(async move {
+                let (mut to, _) = listener.accept().await.unwrap();
+                let _ = to.read(&mut [0; 4096]).await;
+                let _ = to.write_all(format!("HTTP/1.1 200 OK\r\nContent-Type: text/calendar\r\nConnection: close\r\n\r\n{body}").as_bytes()).await;
+            });
+            reqwest::Client::builder().no_proxy().build().unwrap().get(url).send().await.unwrap()
+        }
+
+        async fn refresh(app: &App, body: &str) -> Result<usize> {
+            let (send, mut asked) = tokio::sync::mpsc::unbounded_channel();
+            let run = TEST_CALENDARS.scope(send, sync_calendar(app));
+            tokio::pin!(run);
+            loop {
+                tokio::select! {
+                    done = &mut run => return done,
+                    Some((_, reply)) = asked.recv() => {
+                        let feed = read_calendar(served(body.to_string()).await).await;
+                        assert!(reply.send(feed).is_ok());
+                    }
+                }
+            }
+        }
+
+        fn day(ahead: i64) -> String {
+            (Local::now().date_naive() + chrono::Duration::days(ahead)).format("%Y%m%d").to_string()
+        }
+
+        fn all_day(uid: &str, ahead: i64) -> String {
+            format!("UID:{uid}\nSUMMARY:{uid}\nDTSTART;VALUE=DATE:{}", day(ahead))
+        }
+
+        /// A calendar that was read whole, and a morning brief about it.
+        async fn after_the_brief(events: &[&str]) -> (tempfile::TempDir, App, Clock) {
+            let dir = tempfile::tempdir().unwrap();
+            let mut cfg = Config { home: dir.path().join("home"), ..Default::default() };
+            cfg.sources.calendars = vec!["https://work.example.test/a.ics".into()];
+            cfg.agent.morning_brief = true;
+            let app = App::assemble(cfg, dir.path().join("ws"), Store::in_memory().unwrap(), Arc::new(ScriptedLlm::new(vec![]))).await.unwrap();
+            assert_eq!(refresh(&app, &feed(events)).await.unwrap(), events.len());
+            let clock = Clock { minutes: 9 * 60, ..Clock::local_now() };
+            assert_eq!(due_notices(&app.store, &app.cfg().agent, &clock, false).len(), 1);
+            (dir, app, clock)
+        }
+
+        fn kept(app: &App) -> Vec<String> {
+            let mut titles: Vec<String> = app.store.knowledge_of("calendar", false, 20_000).unwrap().into_iter().map(|k| k.title).filter(|t| !t.starts_with("Filler")).collect();
+            titles.sort();
+            titles.dedup();
+            titles
+        }
+
+        #[tokio::test]
+        async fn a_calendar_longer_than_the_download_limit_cancels_nothing() {
+            let review = all_day("Review", 0);
+            let (_dir, app, clock) = after_the_brief(&[&review]).await;
+            let long = format!("UID:Filler\nSUMMARY:Filler\nDTSTART;VALUE=DATE:{}\nDESCRIPTION:{}", day(0), "x".repeat(CALENDAR_BYTES));
+            let error = refresh(&app, &feed(&[&long, &review])).await.unwrap_err().to_string();
+            assert!(error.contains("too large"), "{error}");
+            assert_eq!((kept(&app), lines(&app.store, &clock)), (vec!["Review".to_string()], vec![]));
+            // Read whole again, and the meeting really is gone.
+            refresh(&app, &feed(&[&all_day("Lunch", 1)])).await.unwrap();
+            assert_eq!(kept(&app), ["Lunch"]);
+            assert!(lines(&app.store, &clock)[0].contains("Canceled \"Review\""));
+        }
+
+        #[tokio::test]
+        async fn a_calendar_that_stops_halfway_cancels_nothing() {
+            let (lunch, review) = (all_day("Lunch", 0), all_day("Review", 0));
+            let (_dir, app, clock) = after_the_brief(&[&lunch, &review]).await;
+            let whole = feed(&[&lunch, &review]);
+            let half = &whole[..whole.rfind("BEGIN:VEVENT").unwrap()];
+            assert!(refresh(&app, half).await.is_err());
+            assert_eq!((kept(&app), lines(&app.store, &clock)), (vec!["Lunch".to_string(), "Review".into()], vec![]));
+        }
+
+        #[tokio::test]
+        async fn a_calendar_with_more_events_than_the_limit_cancels_nothing() {
+            let (review, offsite) = (all_day("Review", 0), all_day("Offsite", 100));
+            let (_dir, app, clock) = after_the_brief(&[&review, &offsite]).await;
+            let filler: Vec<String> = (0..ics::MOST_EVENTS).map(|i| format!("UID:f{i}\nSUMMARY:Filler\nDTSTART;VALUE=DATE:{}", day(1))).collect();
+            let mut events: Vec<&str> = filler.iter().map(String::as_str).collect();
+            events.extend([review.as_str(), offsite.as_str()]);
+            refresh(&app, &feed(&events)).await.unwrap();
+            assert_eq!((kept(&app), lines(&app.store, &clock)), (vec!["Offsite".to_string(), "Review".into()], vec![]));
+            // A second pass over the same long calendar, and one that does not answer, keep it too.
+            refresh(&app, &feed(&events)).await.unwrap();
+            refresh(&app, "offline").await.unwrap_err();
+            assert_eq!(kept(&app), ["Offsite", "Review"]);
+            refresh(&app, &feed(&[&review])).await.unwrap();
+            assert_eq!((kept(&app), lines(&app.store, &clock)), (vec!["Review".to_string()], vec![]));
+        }
+
+        #[tokio::test]
+        async fn a_calendar_whose_rules_take_too_long_cancels_nothing() {
+            let standup = format!("UID:Standup\nSUMMARY:Standup\nDTSTART;VALUE=DATE:{}\nRRULE:FREQ=WEEKLY;COUNT=1", day(0));
+            let (_dir, app, clock) = after_the_brief(&[&standup]).await;
+            let old: Vec<String> = (0..400).map(|i| format!("UID:o{i}\nSUMMARY:Filler\nDTSTART:19660103T090000Z\nRRULE:FREQ=MONTHLY;BYDAY=MO;BYSETPOS=9;COUNT=9")).collect();
+            let mut events: Vec<&str> = old.iter().map(String::as_str).collect();
+            events.push(&standup);
+            refresh(&app, &feed(&events)).await.unwrap();
+            assert_eq!((kept(&app), lines(&app.store, &clock)), (vec!["Standup".to_string()], vec![]));
+            refresh(&app, &feed(&[&all_day("Lunch", 1)])).await.unwrap();
+            assert_eq!(kept(&app), ["Lunch"]);
+            assert!(lines(&app.store, &clock)[0].contains("Canceled \"Standup\""));
+        }
     }
 
     #[test]
@@ -921,16 +1295,16 @@ mod tests {
             refs.sort();
             refs
         };
-        save_calendar(&store, vec![row("w1"), row("w2"), row("h1")], &[(work.clone(), vec!["w1".into(), "w2".into()]), (home.clone(), vec!["h1".into()])], &[]).unwrap();
+        save_calendar(&store, vec![row("w1"), row("w2"), row("h1")], &[(work.clone(), vec!["w1".into(), "w2".into()]), (home.clone(), vec!["h1".into()])], &[], &[]).unwrap();
         // Home does not answer; work cancelled one event. Home's event stays, the cancelled one goes.
-        save_calendar(&store, vec![row("w1")], &[(work.clone(), vec!["w1".into()])], std::slice::from_ref(&home)).unwrap();
+        save_calendar(&store, vec![row("w1")], &[(work.clone(), vec!["w1".into()])], &[], std::slice::from_ref(&home)).unwrap();
         assert_eq!(listed(&store), ["h1", "w1"]);
         // Work is disconnected while home still does not answer: its events go, home's stay.
-        save_calendar(&store, vec![], &[], std::slice::from_ref(&home)).unwrap();
+        save_calendar(&store, vec![], &[], &[], std::slice::from_ref(&home)).unwrap();
         assert_eq!(listed(&store), ["h1"]);
         assert!(store.kv_get(&work).is_none() && store.kv_get(&home).is_some());
         // A link Heron has no record of yet removes nothing while it is silent.
-        save_calendar(&store, vec![row("w1")], &[(work.clone(), vec!["w1".into()])], &[format!("{LINK_EVENTS}new")]).unwrap();
+        save_calendar(&store, vec![row("w1")], &[(work.clone(), vec!["w1".into()])], &[], &[format!("{LINK_EVENTS}new")]).unwrap();
         assert_eq!(listed(&store), ["h1", "w1"]);
     }
 
@@ -987,6 +1361,30 @@ mod tests {
     }
 
     #[test]
+    fn a_repeating_event_follows_every_part_of_its_rule() {
+        let days = |rule: &str, start: &str| {
+            let ics = feed(&[&format!("UID:1\nSUMMARY:Call\nDTSTART;TZID=Etc/UTC:{start}T100000\nRRULE:{rule}")]);
+            parse_ics(&ics, utc("2026-01-27 00:00")).iter().map(|e| chrono::DateTime::from_timestamp(e.start, 0).unwrap().format("%m-%d").to_string()).collect::<Vec<_>>()
+        };
+        assert_eq!(days("FREQ=WEEKLY;BYMONTH=1;COUNT=2", "20260128"), ["01-28"], "the second is next January");
+        assert_eq!(days("FREQ=MONTHLY;BYMONTHDAY=13;BYDAY=FR;COUNT=2", "20260213"), ["02-13", "03-13"]);
+        assert_eq!(days("FREQ=MONTHLY;BYMONTHDAY=1,2,3,4,5,6,7;BYDAY=TU;BYSETPOS=1;COUNT=2", "20260203"), ["02-03", "03-03"]);
+        assert_eq!(days("FREQ=DAILY;BYMONTHDAY=1,15;COUNT=2", "20260201"), ["02-01", "02-15"]);
+        assert_eq!(days("FREQ=WEEKLY;BYDAY=TU,TH;BYSETPOS=1;COUNT=2", "20260203"), ["02-03", "02-10"]);
+        assert_eq!(days("FREQ=WEEKLY;INTERVAL=2;WKST=SU;BYDAY=SU,MO;COUNT=3", "20260201"), ["02-01", "02-02", "02-15"]);
+    }
+
+    #[test]
+    fn a_series_in_utc_stays_there_when_the_clocks_change() {
+        for zone in ["DTSTART:20260302T140000Z\nEXDATE:20260316T140000Z", "DTSTART;TZID=Etc/UTC:20260302T140000\nEXDATE;TZID=Etc/UTC:20260316T140000"] {
+            let ics = feed(&[&format!("UID:1\nSUMMARY:Call\n{zone}\nRRULE:FREQ=WEEKLY;COUNT=5")]);
+            let starts: Vec<i64> = parse_ics(&ics, utc("2026-03-01 00:00")).iter().map(|e| e.start).collect();
+            let want = ["2026-03-02 14:00", "2026-03-09 14:00", "2026-03-23 14:00", "2026-03-30 14:00"].map(utc);
+            assert_eq!(starts, want, "{zone}");
+        }
+    }
+
+    #[test]
     fn a_moved_or_cancelled_occurrence_is_shown_once_or_not_at_all() {
         let series = "UID:1\nSUMMARY:Sync\nDTSTART;TZID=Etc/UTC:20260105T140000\nRRULE:FREQ=WEEKLY;COUNT=4";
         // The second week is moved to Tuesday 16:00, the third is cancelled.
@@ -1005,6 +1403,157 @@ mod tests {
         let app = App::assemble(cfg, dir.join("ws"), Store::in_memory().unwrap(), llm.clone()).await.unwrap();
         crate::risk_notice::accept_current(&app.store).unwrap();
         (app, llm)
+    }
+
+    mod learning {
+        use super::*;
+        use crate::llm::{ChatResponse, DeltaFn};
+        use std::sync::Once;
+
+        const FIRST: &str = "The museum opens its new wing on Monday.";
+        const EDIT: &str = "The museum opens its new wing on Friday.";
+
+        fn fact(content: &str) -> Message {
+            Message::assistant(serde_json::json!([{"content":content,"kind":"project","importance":0.6}]).to_string())
+        }
+
+        struct DuringRequest<F>(Arc<ScriptedLlm>, Once, F);
+
+        #[async_trait::async_trait]
+        impl<F: Fn() + Send + Sync> Llm for DuringRequest<F> {
+            async fn chat(&self, req: ChatRequest, on_delta: DeltaFn<'_>) -> Result<ChatResponse> {
+                let reply = self.0.chat(req, on_delta).await?;
+                self.1.call_once(&self.2);
+                Ok(reply)
+            }
+
+            async fn embed(&self, texts: &[String]) -> Result<Vec<Vec<f32>>> {
+                self.1.call_once(&self.2);
+                self.0.embed(texts).await
+            }
+
+            fn audit_identity(&self) -> (String, String) {
+                self.0.audit_identity()
+            }
+        }
+
+        fn two_batches(store: &Store, source: &str) {
+            for n in 1..=8 {
+                store.upsert_knowledge(source, &n.to_string(), "Opening", &FIRST.repeat(40), n).unwrap();
+            }
+        }
+
+        #[tokio::test]
+        async fn disconnect_discards_in_flight_facts_and_stops_later_requests() {
+            for (source, family) in [("mail_local", "email"), ("calendar_local", "calendar"), ("documents", "documents")] {
+                let dir = tempfile::tempdir().unwrap();
+                let (app, llm) = app_with(ScriptedLlm::new(vec![fact(FIRST), fact(FIRST)]), dir.path()).await;
+                let store = app.store.clone();
+                two_batches(&store, source);
+                if source != "documents" {
+                    store.kv_set(source, "1").unwrap();
+                }
+                app.llm.swap(Arc::new(DuringRequest(llm.clone(), Once::new(), move || {
+                    if source != "documents" {
+                        store.kv_delete(source).unwrap();
+                    }
+                    store.clear_knowledge(source).unwrap();
+                    store.delete_memories_by_source(source).unwrap();
+                })));
+                let result = learn(&app, family).await;
+                assert!(app.store.memories_by_source(source, 10).unwrap().is_empty(), "{source}");
+                assert_eq!(llm.requests.lock().unwrap().len(), 1, "{source}");
+                assert!(result.is_err(), "{source}");
+            }
+        }
+
+        #[tokio::test]
+        async fn reconnect_with_identical_documents_requires_a_new_request() {
+            let dir = tempfile::tempdir().unwrap();
+            let (app, llm) = app_with(ScriptedLlm::new(vec![fact(FIRST), fact(FIRST)]), dir.path()).await;
+            let store = app.store.clone();
+            store.upsert_knowledge("documents", "a", "Opening", FIRST, 7).unwrap();
+            app.llm.swap(Arc::new(DuringRequest(llm.clone(), Once::new(), move || {
+                store.clear_knowledge("documents").unwrap();
+                store.delete_memories_by_source("documents").unwrap();
+                store.upsert_knowledge("documents", "a", "Opening", FIRST, 7).unwrap();
+            })));
+            assert!(learn(&app, "documents").await.is_err());
+            assert!(app.store.memories_by_source("documents", 10).unwrap().is_empty());
+            assert_eq!(learn(&app, "documents").await.unwrap(), vec![format!("{FIRST}{WAITING_NOTE}")]);
+            assert_eq!(llm.requests.lock().unwrap().len(), 2);
+        }
+
+        #[tokio::test]
+        async fn malformed_replies_leave_the_document_open_for_retry() {
+            for broken in [r#"[{"content":"incomplete"}"#, r#"[{"content":}]"#] {
+                let dir = tempfile::tempdir().unwrap();
+                let (app, llm) = app_with(ScriptedLlm::new(vec![Message::assistant(broken), fact(EDIT)]), dir.path()).await;
+                app.store.upsert_knowledge("documents", "a", "Opening", EDIT, 7).unwrap();
+                assert!(learn(&app, "documents").await.is_err());
+                assert!(app.store.memories_by_source("documents", 10).unwrap().is_empty());
+                assert_eq!(learn(&app, "documents").await.unwrap(), vec![format!("{EDIT}{WAITING_NOTE}")]);
+                assert_eq!(llm.requests.lock().unwrap().len(), 2);
+            }
+        }
+
+        #[tokio::test]
+        async fn empty_array_completes_a_document_even_if_its_timestamp_moves() {
+            let dir = tempfile::tempdir().unwrap();
+            let (app, llm) = app_with(ScriptedLlm::new(vec![Message::assistant("[]")]), dir.path()).await;
+            let store = app.store.clone();
+            store.upsert_knowledge("documents", "a", "Opening", FIRST, 7).unwrap();
+            app.llm.swap(Arc::new(DuringRequest(llm.clone(), Once::new(), move || {
+                store.upsert_knowledge("documents", "a", "Opening", FIRST, 8).unwrap();
+            })));
+            assert!(learn(&app, "documents").await.unwrap().is_empty());
+            assert!(learn(&app, "documents").await.unwrap().is_empty());
+            assert_eq!(llm.requests.lock().unwrap().len(), 1);
+        }
+
+        #[tokio::test]
+        async fn edited_during_chat_or_embedding_retries_only_the_outstanding_document() {
+            for during_embedding in [false, true] {
+                let dir = tempfile::tempdir().unwrap();
+                let (mut app, llm) = app_with(ScriptedLlm::new(vec![Message::assistant("[]"), fact(FIRST), fact(EDIT)]), dir.path()).await;
+                let store = app.store.clone();
+                store.upsert_knowledge("documents", "b", "Neighbor", "No change here", 6).unwrap();
+                assert!(learn(&app, "documents").await.unwrap().is_empty());
+                store.upsert_knowledge("documents", "a", "Opening", FIRST, 7).unwrap();
+                let change = Arc::new(DuringRequest(llm.clone(), Once::new(), move || {
+                    store.upsert_knowledge("documents", "a", "Opening", EDIT, 7).unwrap();
+                }));
+                if during_embedding {
+                    app.memory = crate::memory::Memory::new(app.store.clone(), Some(change));
+                } else {
+                    app.llm.swap(change);
+                }
+                let stale = learn(&app, "documents").await;
+                assert!(app.store.memories_by_source("documents", 10).unwrap().is_empty());
+                assert!(stale.is_err());
+                assert_eq!(learn(&app, "documents").await.unwrap(), vec![format!("{EDIT}{WAITING_NOTE}")]);
+                let requests = llm.requests.lock().unwrap();
+                assert_eq!(requests.len(), 3);
+                let text = requests[2].messages[0].text();
+                assert!(text.contains(EDIT) && !text.contains(FIRST) && !text.contains("Neighbor"));
+            }
+        }
+
+        #[tokio::test]
+        async fn later_batch_is_checked_before_sending_its_text() {
+            let dir = tempfile::tempdir().unwrap();
+            let (app, llm) = app_with(ScriptedLlm::new(vec![Message::assistant("[]"), fact(EDIT)]), dir.path()).await;
+            let store = app.store.clone();
+            two_batches(&store, "documents");
+            app.llm.swap(Arc::new(DuringRequest(llm.clone(), Once::new(), move || {
+                store.upsert_knowledge("documents", "1", "Updated opening", EDIT, 1).unwrap();
+            })));
+            let interrupted = learn(&app, "documents").await;
+            assert_eq!(llm.requests.lock().unwrap().len(), 1);
+            assert!(interrupted.is_err());
+            assert_eq!(learn(&app, "documents").await.unwrap(), vec![format!("{EDIT}{WAITING_NOTE}")]);
+            assert!(llm.requests.lock().unwrap()[1].messages[0].text().contains(EDIT));
+        }
     }
 
     #[tokio::test]
@@ -1034,7 +1583,8 @@ mod tests {
         )]);
         let (app, llm) = app_with(llm, dir.path()).await;
         let mut cfg = (*app.cfg()).clone();
-        cfg.sources.folders = vec![notes.to_string_lossy().to_string()];
+        let folder = crate::permissions::resolve_path(&app.workspace, notes.to_str().unwrap());
+        cfg.sources.folders = vec![folder.to_str().unwrap().to_owned()];
         app.update_config(cfg).unwrap();
         // update_config rebuilt the client from config; put the scripted model back for the test
         app.llm.swap(llm.clone());
@@ -1080,6 +1630,29 @@ mod tests {
         LocalEvent { uid: uid.into(), title: title.into(), start, end: Some(start + 1800), all_day: false, location: "Room 4".into(), organizer_is_self: false, organizer: String::new(), reply: String::new() }
     }
 
+    #[test]
+    fn an_item_that_is_gone_leaves_its_id_to_no_other() {
+        let store = Store::in_memory().unwrap();
+        let row = |r: &str| (r.to_string(), r.to_string(), String::new(), 5);
+        store.replace_knowledge_snapshot("calendar", &[row("a"), row("b")]).unwrap();
+        for (gone, came) in [("b", "c"), ("c", "d")] {
+            let seen = store.max_knowledge_id_all();
+            if came == "c" {
+                store.replace_knowledge_snapshot("calendar", &[row("a"), row(came)]).unwrap();
+            } else {
+                store.replace_knowledge_snapshot("calendar", &[row("a")]).unwrap();
+                store.upsert_knowledge("calendar", came, came, "", 5).unwrap();
+            }
+            let new: Vec<String> = store.knowledge_after_family("calendar", seen, 9).unwrap().into_iter().map(|k| k.title).collect();
+            assert_eq!(new, [came], "after {gone}");
+        }
+        // Everything gone, as when a calendar is disconnected and another is added.
+        let seen = store.max_knowledge_id_all();
+        store.clear_knowledge("calendar").unwrap();
+        store.upsert_knowledge("google_calendar:x", "e", "e", "", 5).unwrap();
+        assert_eq!(store.knowledge_after_family("google_calendar", seen, 9).unwrap().len(), 1);
+    }
+
     #[tokio::test]
     async fn mac_calendar_events_replace_each_sync_and_show_in_upcoming() {
         let dir = tempfile::tempdir().unwrap();
@@ -1116,6 +1689,25 @@ mod tests {
         sync_mail_local(&app, vec![local_mail("<b@x>", "Lunch?", now, "iCloud"), local_mail("<a@x>", "Invoice", now - 60, "iCloud")]).unwrap();
         let new: Vec<String> = app.store.knowledge_after("mail_local", cursor, 50).unwrap().into_iter().map(|k| k.title).collect();
         assert_eq!(new, ["Lunch?"]);
+    }
+
+    #[tokio::test]
+    async fn mac_calendar_preserves_distinct_long_occurrence_ids_when_one_meeting_moves() {
+        let dir = tempfile::tempdir().unwrap();
+        let (app, _) = app_with(ScriptedLlm::new(vec![]), dir.path()).await;
+        let prefix = "x".repeat(200);
+        let first = format!("{prefix}a");
+        let second = format!("{prefix}b");
+        let events = |hour: i64| vec![local_event(&first, "Design", hour * 3600), local_event(&second, "Planning", 12 * 3600)];
+        sync_calendar_local(&app, events(9)).unwrap();
+        assert_eq!(app.store.knowledge_count("calendar_local"), 2);
+        let clock = crate::brief::Clock { now: 8 * 3600, day_start: 0, day_end: 86_400, day: "1970-01-01".into(), minutes: 480 };
+        let config = crate::config::AgentConfig { morning_brief: true, morning_brief_at: "08:00".into(), ..Default::default() };
+        crate::brief::due_notices(&app.store, &config, &clock, false);
+        sync_calendar_local(&app, events(10)).unwrap();
+        let changes = crate::brief::calendar_changes::lines(&app.store, &clock);
+        assert_eq!(changes.len(), 1);
+        assert!(changes[0].contains("Moved") && changes[0].contains("Design"));
     }
 
     #[tokio::test]
@@ -1228,6 +1820,42 @@ mod tests {
 
     const ACCOUNT_A: &str = "68c0b45ff8d4a21e5bb2430d4507a770";
     const ACCOUNT_B: &str = "b71c0000000000000000000000000000";
+
+    #[test]
+    fn meetings_that_are_over_take_no_place_among_the_coming_ones() {
+        let store = Store::in_memory().unwrap();
+        let now = now_ts();
+        let event = |reference: &str, start: i64, end: i64, reply: &str| {
+            let e = Event { uid: String::new(), occurrence: None, title: String::new(), start, end: Some(end), all_day: false, location: String::new(), repeats: String::new(), organizer: String::new(), attendees: vec![] };
+            store.upsert_knowledge("calendar", reference, reference, &format!("When: {}\nOrganizer: sam@example.com{}", when_text(&e), reply_marker(reply)), start).unwrap();
+        };
+        for n in 0..10 {
+            event(&format!("over {n}"), now - 3000 + n * 120, now - 2880 + n * 120, "accepted");
+        }
+        event("running", now - 600, now + 1200, "accepted");
+        event("refused", now + 600, now + 1200, "declined");
+        event("review", now + 900, now + 1800, "accepted");
+        let (lines, more) = upcoming_and_more(&store, 24, 10);
+        assert_eq!((lines.len(), more), (3, false), "{lines:?}");
+        assert!(lines[0].contains("running") && lines[2].contains("review"));
+        assert!(lines[1].contains("refused") && lines[1].ends_with("(you declined)") && !lines[2].contains("declined"), "{lines:?}");
+        assert!(upcoming_and_more(&store, 24, 2).1);
+    }
+
+    #[test]
+    fn the_agenda_of_a_day_is_that_day_only() {
+        let store = Store::in_memory().unwrap();
+        let clock = crate::brief::Clock { day_start: 1_000_000, day_end: 1_000_000 + 23 * 3600, now: 1_000_000 + 8 * 3600, ..crate::brief::Clock::local_now() };
+        for (reference, ts) in [("yesterday", clock.day_start - 60), ("holiday", clock.day_start), ("early", clock.day_start + 5 * 3600), ("late", clock.day_end - 60), ("breakfast", clock.day_end)] {
+            store.upsert_knowledge("calendar", reference, reference, "When: then", ts).unwrap();
+        }
+        let titles = |limit| {
+            let (lines, more) = today_and_more(&store, &clock, limit);
+            (lines.iter().map(|l| l.trim_start_matches("(invite) ").split(' ').next().unwrap().to_string()).collect::<Vec<_>>(), more)
+        };
+        assert_eq!(titles(30), (vec!["holiday".to_string(), "early".into(), "late".into()], false));
+        assert_eq!(titles(2), (vec!["holiday".to_string(), "early".into()], true));
+    }
 
     #[test]
     fn an_event_the_owner_organized_is_not_marked_as_an_invite() {
@@ -1454,4 +2082,41 @@ mod tests {
         }
     }
 
+
+    #[test]
+    fn an_event_that_began_long_ago_is_kept_while_it_goes_on() {
+        let feed = |rule: &str, end: &str| format!("BEGIN:VCALENDAR\r\nBEGIN:VEVENT\r\nUID:a\r\nSUMMARY:Residency\r\nDTSTART:20260601T080000Z\r\nDTEND:{end}T080000Z\r\n{rule}END:VEVENT\r\nEND:VCALENDAR");
+        let now = chrono::Utc.with_ymd_and_hms(2026, 6, 20, 12, 0, 0).unwrap().timestamp();
+        assert_eq!(parse_ics(&feed("", "20260625"), now).len(), 1);
+        assert!(parse_ics(&feed("", "20260605"), now).is_empty(), "long over");
+        let monthly = parse_ics(&feed("RRULE:FREQ=MONTHLY\r\n", "20260625"), now);
+        assert!(monthly.iter().any(|e| e.start < now && e.end.unwrap() > now), "{monthly:?}");
+    }
+
+    #[test]
+    fn a_trip_is_listed_until_its_last_day_is_over() {
+        let store = crate::store::Store::in_memory().unwrap();
+        let clock = crate::brief::Clock::local_now();
+        let day = 24 * 3600;
+        let midday = |n: i64| clock.day_start + n * day + day / 2;
+        let start_of = |n: i64| Local.from_local_datetime(&Local.timestamp_opt(midday(n), 0).unwrap().date_naive().and_hms_opt(0, 0, 0).unwrap()).unwrap().timestamp();
+        for (title, from, to) in [("Trip", -2, 5), ("Over", -4, 0), ("Conference", 0, 3), ("One day", 0, 1), ("Yesterday", -1, 0), ("Festival", -1, 2)] {
+            let e = Event { uid: title.into(), occurrence: None, title: title.into(), start: start_of(from), end: Some(start_of(to)), all_day: title != "Festival", location: String::new(), repeats: String::new(), organizer: String::new(), attendees: vec![] };
+            store.upsert_knowledge("calendar", title, title, &format!("When: {}", when_text(&e)), e.start).unwrap();
+        }
+        for lines in [upcoming_and_more(&store, 14 * 24, 50).0, today_and_more(&store, &clock, 50).0] {
+            let shown = lines.join("\n");
+            for title in ["Trip", "Conference", "One day", "Festival"] {
+                assert!(shown.contains(title), "{title}: {shown}");
+            }
+            assert!(!shown.contains("Over") && !shown.contains("Yesterday"), "{shown}");
+            assert_eq!(shown.matches(" until ").count(), 2, "{shown}");
+        }
+        assert_eq!(on_today(&store, &clock).len(), 4);
+        // An hour more or less, on a day the clocks change, is no other day.
+        for off in [-3600, 0, 3600] {
+            assert_eq!(last_day(start_of(0), Some(start_of(1) + off)), "");
+            assert_eq!(last_day(start_of(0), Some(start_of(3) + off)), last_day(start_of(0), Some(start_of(3))));
+        }
+    }
 }

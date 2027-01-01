@@ -6,7 +6,7 @@
 
 use super::{bad, ApiError, ApiResult, ServerState, S};
 use crate::intelligence::runner;
-use crate::intelligence::{ContextKind, Criterion, ExecutionPhase, Provenance};
+use crate::intelligence::{ContextKind, Criterion, ExecutionPhase, Provenance, StepPhase};
 use axum::extract::{Path, Query, State};
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
@@ -112,19 +112,26 @@ async fn get_session_project(State(st): S, Path(id): Path<String>) -> ApiResult 
     Ok(Json(json!({ "project_id": st.app.store.session_project(&id)? })))
 }
 
+pub(super) fn project_exists(st: &ServerState, id: i64) -> Result<(), ApiError> {
+    st.app.store.project(id)?.ok_or_else(|| not_found("project"))?;
+    Ok(())
+}
+
+pub(super) fn not_bound(e: anyhow::Error) -> ApiError {
+    let msg = format!("{e:#}");
+    let status = if msg.contains("new conversation") || msg.contains("archived") { StatusCode::CONFLICT } else { StatusCode::BAD_REQUEST };
+    ApiError(status, msg)
+}
+
 async fn bind_session_project(State(st): S, Path(id): Path<String>, Json(b): Json<Value>) -> ApiResult {
     if !session_exists(&st, &id)? {
         return Err(not_found("conversation"));
     }
     let project = b.get("project_id").and_then(Value::as_i64);
     if let Some(p) = project {
-        st.app.store.project(p)?.ok_or_else(|| not_found("project"))?;
+        project_exists(&st, p)?;
     }
-    if let Err(e) = st.app.store.bind_session_project(&id, project) {
-        let msg = format!("{e:#}");
-        let status = if msg.contains("new conversation") || msg.contains("archived") { StatusCode::CONFLICT } else { StatusCode::BAD_REQUEST };
-        return Err(ApiError(status, msg));
-    }
+    st.app.store.bind_session_project(&id, project).map_err(not_bound)?;
     Ok(Json(json!({ "project_id": st.app.store.session_project(&id)? })))
 }
 
@@ -142,6 +149,7 @@ fn workflow_of(st: &ServerState, b: &Value) -> Result<crate::workflow::Workflow,
     let raw = b.get("workflow").cloned().ok_or_else(|| bad("a plan needs a workflow"))?;
     let workflow = crate::workflow::Workflow::parse(&raw)?;
     workflow.validate(&st.app.tools.names())?;
+    runner::validate_plan(&workflow)?;
     Ok(workflow)
 }
 
@@ -163,7 +171,12 @@ async fn propose_draft(st: &Arc<ServerState>, task: i64, project: Option<i64>, i
     let app = st.app.clone();
     let instruction = instruction.to_string();
     let job = tokio::spawn(async move {
-        let (workflow, criteria) = runner::propose(&app, &instruction, project).await?;
+        let (workflow, criteria) = runner::propose(&app, &instruction, project).await.map_err(|e| {
+            let raw = format!("{e:#}");
+            let mut refused = ApiError::from(e);
+            refused.1 = crate::llm::explain::for_user(&raw);
+            refused
+        })?;
         runner::validate_criteria(&workflow, &criteria)?;
         app.store.create_execution(task, project, workflow, json!({}), criteria).map_err(classify)
     });
@@ -199,6 +212,7 @@ async fn plan_task(State(st): S, Path(task): Path<i64>, Json(b): Json<Value>) ->
         }
         let inputs = recipe.typed_values(&values)?;
         let filled = recipe.fill(&values, &st.app.tools.names())?;
+        runner::validate_plan(&filled.workflow)?;
         (filled.workflow, inputs, recipe.criteria.clone())
     } else {
         (workflow_of(&st, &b)?, b.get("inputs").cloned().unwrap_or(json!({})), criteria_of(&b)?)
@@ -257,6 +271,11 @@ async fn resume_execution(State(st): S, Path(id): Path<String>) -> ApiResult {
         return Err(ApiError(StatusCode::CONFLICT, "Only a stopped execution can be resumed.".into()));
     }
     runner::settle_waiting(&st.app, &id).map_err(classify)?;
+    let steps = runner::detail(&st.app, &id)?.ok_or_else(|| not_found("execution"))?.steps;
+    if let Some(step) = steps.iter().find(|s| matches!(s.phase, StepPhase::Uncertain | StepPhase::Failed)) {
+        let what = if step.phase == StepPhase::Failed { "failed. Retry that step to go on." } else { "was cut off, so it may or may not have happened. Check it, then retry that step." };
+        return Err(ApiError(StatusCode::CONFLICT, format!("The step \"{}\" {what}", step.step_id)));
+    }
     runner::claim(&st.app, &id).map_err(classify)?;
     spawn(&st, id.clone());
     detail(&st, &id)
@@ -294,10 +313,10 @@ async fn save_recipe(State(st): S, Path(id): Path<String>, Json(b): Json<Value>)
     if !matches!(execution.phase, ExecutionPhase::Verified | ExecutionPhase::Completed) {
         return Err(ApiError(StatusCode::CONFLICT, "Only a finished plan can be saved as a recipe.".into()));
     }
-    let steps = serde_json::to_value(&execution.workflow.steps)?.as_array().cloned().unwrap_or_default();
+    let (steps, placeholders) = crate::recipes::blanks_for_inputs(serde_json::to_value(&execution.workflow.steps)?, &execution.inputs)?;
     let doc = json!({
         "recipe": crate::recipes::FORMAT, "name": text(&b, "name"), "description": text(&b, "description"),
-        "when": text(&b, "when"), "placeholders": [], "steps": steps, "criteria": execution.criteria,
+        "when": text(&b, "when"), "placeholders": placeholders, "steps": steps, "criteria": execution.criteria,
     });
     let recipe = crate::recipes::Recipe::parse(&doc.to_string())?;
     Ok(Json(json!({ "recipe": recipe })))
@@ -320,6 +339,16 @@ async fn create_trigger(State(st): S, Json(b): Json<Value>) -> ApiResult {
         return Err(bad("kind is file, email, calendar or message"));
     }
     let pattern = text(&b, "pattern").trim();
+    let pattern = if kind == "file" {
+        if b.get("pattern").and_then(Value::as_str).is_none() {
+            return Err(bad("Provide a file pattern or choose any file."));
+        }
+        let glob = if pattern.is_empty() { "**" } else { pattern };
+        globset::Glob::new(glob).map_err(|_| bad("Enter a valid file pattern, such as Notes/*.md, or leave it empty."))?;
+        glob
+    } else {
+        pattern
+    };
     let prompt = text(&b, "prompt");
     let workflow = match b.get("workflow") {
         None | Some(Value::Null) => {
@@ -343,6 +372,85 @@ mod tests {
     use crate::llm::ScriptedLlm;
     use serde_json::{json, Value};
     use std::sync::Arc;
+
+    #[tokio::test]
+    async fn new_file_triggers_are_paused_and_invalid_patterns_create_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        let cfg = crate::config::Config { home: dir.path().join("home"), ..Default::default() };
+        cfg.ensure_home().unwrap();
+        let app = Arc::new(crate::app::App::assemble(cfg, dir.path().join("ws"), crate::store::Store::in_memory().unwrap(), Arc::new(ScriptedLlm::new(vec![]))).await.unwrap());
+        let state = super::ServerState::new(app.clone(), "test-token".into(), true, crate::oauth::ProviderHttp::Live);
+        let request = |pattern: &str| axum::Json(json!({"name": "Notes", "kind": "file", "pattern": pattern, "prompt": "Review notes"}));
+        let tasks = app.store.list_tasks(None).unwrap().len();
+        let before = app.store.list_schedules().unwrap().len();
+        assert!(super::create_trigger(axum::extract::State(state.clone()), request("Notes/[")).await.is_err());
+        assert_eq!(app.store.list_schedules().unwrap().len(), before);
+        assert_eq!(app.store.list_tasks(None).unwrap().len(), tasks);
+        let Ok(axum::Json(reply)) = super::create_trigger(axum::extract::State(state), request("  ")).await else { panic!("optional pattern rejected") };
+        assert_eq!(reply["cron"], "@file:**");
+        assert_eq!(reply["enabled"], false);
+    }
+
+    async fn state(dir: &std::path::Path) -> Arc<super::ServerState> {
+        let cfg = crate::config::Config { home: dir.join("home"), ..Default::default() };
+        cfg.ensure_home().unwrap();
+        std::fs::create_dir_all(dir.join("ws")).unwrap();
+        let app = Arc::new(crate::app::App::assemble(cfg, dir.join("ws"), crate::store::Store::in_memory().unwrap(), Arc::new(ScriptedLlm::new(vec![]))).await.unwrap());
+        crate::risk_notice::accept_current(&app.store).unwrap();
+        super::ServerState::new(app, "test-token".into(), true, crate::oauth::ProviderHttp::Live)
+    }
+
+    /// A plan asks the owner before it does a failed step again, so it can't promise to do so alone.
+    #[tokio::test]
+    async fn a_plan_that_would_retry_alone_is_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        let st = state(dir.path()).await;
+        let steps = |retry: u32| json!([{"id": "c", "do": "if", "condition": "true", "then": [{"id": "read", "do": "tool", "tool": "read_file", "args": {"path": "a.txt"}, "retry": retry}]}]);
+        let body = |retry: u32| json!({"name": "Mail", "kind": "email", "pattern": "", "workflow": steps(retry)});
+        let refused = super::create_trigger(axum::extract::State(st.clone()), axum::Json(body(2))).await.expect_err("refused");
+        assert!(refused.1.contains("retry"), "{}", refused.1);
+        assert!(st.app.store.all_triggers().unwrap().is_empty());
+        assert!(super::create_trigger(axum::extract::State(st.clone()), axum::Json(body(0))).await.is_ok());
+        let task = st.app.store.add_task("Read", "", 2, None).unwrap();
+        assert!(super::plan_task(axum::extract::State(st.clone()), axum::extract::Path(task), axum::Json(json!({"workflow": steps(1)}))).await.is_err());
+        assert!(super::plan_task(axum::extract::State(st), axum::extract::Path(task), axum::Json(json!({"workflow": steps(0)}))).await.is_ok());
+    }
+
+    #[tokio::test]
+    async fn a_plans_inputs_become_blanks_of_its_recipe() {
+        let dir = tempfile::tempdir().unwrap();
+        let st = state(dir.path()).await;
+        std::fs::write(dir.path().join("ws/a.txt"), "DONE").unwrap();
+        let task = st.app.store.add_task("Read", "", 2, None).unwrap();
+        let finished = |steps: Value, inputs: Value| {
+            let st = st.clone();
+            async move {
+                let plan = st.app.store.create_execution(task, None, crate::workflow::Workflow::parse(&steps).unwrap(), inputs, vec![]).unwrap();
+                crate::intelligence::runner::claim(&st.app, &plan.id).unwrap();
+                crate::intelligence::runner::drive(&st.app, &plan.id, true).await.unwrap();
+                let body = json!({"name": "Read it", "description": "", "when": "daily 09:00"});
+                super::save_recipe(axum::extract::State(st), axum::extract::Path(plan.id), axum::Json(body)).await
+            }
+        };
+        let read = |path: &str| json!({"id": "read", "do": "tool", "tool": "read_file", "args": {"path": path}});
+        let Ok(axum::Json(said)) = finished(json!([read("{{ inputs.file }}"), {"id": "n", "do": "set", "value": "{{inputs.file}} has {{ inputs.count }} of {{ steps.read.out }}"}]), json!({"file": "a.txt", "count": 3, "unused": "private"})).await else { panic!("not saved") };
+        let recipe = &said["recipe"];
+        assert_eq!(recipe["steps"][0]["args"]["path"], "[[file]]");
+        assert_eq!(recipe["steps"][1]["value"], "[[file]] has [[count]] of {{ steps.read.out }}");
+        let blanks: Vec<(String, String)> = recipe["placeholders"].as_array().unwrap().iter().map(|p| (p["name"].as_str().unwrap().into(), p["type"].as_str().unwrap().into())).collect();
+        assert_eq!(blanks, [("count".into(), "number".into()), ("file".into(), "string".into())]);
+        assert!(!said.to_string().contains("a.txt") && !said.to_string().contains("private"), "the values stay here: {said}");
+        let again = crate::recipes::Recipe::parse(&recipe.to_string()).unwrap();
+        let tools = st.app.tools.names();
+        let filled = again.fill(&[("file".to_string(), "b.txt".to_string()), ("count".into(), "4".into())].into(), &tools).unwrap();
+        assert!(serde_json::to_string(&filled.workflow.steps).unwrap().contains("b.txt has 4 of"));
+
+        // What a blank can't stand for is said, and not left to fail in the recipe.
+        for text in ["{{ inputs.file | upper }}", "{{ inputs.list }}", "{{ inputs.list.0 }}"] {
+            let refused = finished(json!([{"id": "n", "do": "set", "value": text}]), json!({"file": "a.txt", "list": ["x"]})).await.err().unwrap_or_else(|| panic!("{text} was saved"));
+            assert!(refused.1.contains("inputs"), "{}", refused.1);
+        }
+    }
 
     #[tokio::test]
     async fn a_trigger_prompt_names_the_event_placeholder_for_the_renderer_to_wrap() {

@@ -1,0 +1,252 @@
+use super::*;
+
+#[tokio::test]
+async fn a_team_plan_follows_the_main_name_without_renaming_the_settings_account() {
+    let h = harness(scripted(vec![]), true, |_| {}).await;
+    for (name, label) in [("Reed", "Reed's model"), ("Finch", "Finch's model")] {
+        h.json("POST", "/persona", json!({"name": name})).await;
+        let plan = h.json("POST", "/teams/plan", json!({"members": [{"account": "settings"}]})).await;
+        let member = &plan["members"][0];
+        assert_eq!(member["name"], label);
+        assert_eq!(member["account_name"], label);
+        assert_eq!(member["account"], crate::accounts::SETTINGS);
+    }
+}
+
+#[tokio::test]
+async fn a_bad_main_name_leaves_the_persona_and_settings_untouched() {
+    let h = harness(scripted(vec![]), true, |_| {}).await;
+    let name = "e\u{301}".repeat(20);
+    let saved = h.json("POST", "/persona", json!({"name": format!(" {name} "), "text": "Give short answers in plain language."})).await;
+    assert_eq!(saved["name"], name);
+    for bad in [json!("  "), json!(null), json!(7), json!("e\u{301}".repeat(21)), json!("Ae\nBee"), json!("Ae\u{200B}Bee"), json!("Ae\u{202E}Bee")] {
+        let reply = h.send("POST", "/persona", json!({"name": bad, "text": "Always begin with a detailed summary."})).await;
+        assert_eq!(reply.status, 400, "{bad}");
+        assert!(reply.json().await["error"].is_string());
+        assert_eq!(h.send("POST", "/settings", json!({"name": bad, "auto_memory": true})).await.status, 400, "{bad}");
+        assert_eq!(h.json("GET", "/persona", Value::Null).await, saved);
+        assert!(!h.app.cfg().agent.auto_memory);
+    }
+    assert_eq!(h.send("POST", "/persona", json!({"text": 1, "name": "Pip"})).await.status, 400);
+    assert_eq!(h.json("POST", "/persona", json!({"text": "Give one concrete example every time."})).await["name"], name);
+}
+
+#[tokio::test]
+async fn the_main_bot_and_named_bots_share_one_set_of_names_and_aliases() {
+    let h = harness(scripted(vec![]), true, |_| {}).await;
+    let before = h.json("POST", "/persona", json!({"name": "Élan", "text": "Give short answers in plain language."})).await;
+    h.json("POST", "/agents", json!({"name": "Eli", "call_names": ["Straße", "Pip"]})).await;
+    h.json("POST", "/agents", json!({"name": "River"})).await;
+    let roster = h.json("GET", "/agents", Value::Null).await;
+    for name in [" ELI ", "straße", "pIP"] {
+        assert_eq!(h.send("POST", "/persona", json!({"name": name, "text": "Start every answer with a question."})).await.status, 409);
+        assert_eq!(h.send("POST", "/settings", json!({"name": name, "auto_memory": true})).await.status, 409);
+    }
+    assert_eq!(h.json("GET", "/persona", Value::Null).await, before);
+    assert!(!h.app.cfg().agent.auto_memory);
+    for bad in [
+        json!({"name": " éLAN "}),
+        json!({"name": "Élan", "voice_engine": "system", "voice_id": "system"}),
+        json!({"name": "Blue", "call_names": [" ÉLAN "]}),
+        json!({"name": "Blue", "call_names": [" straße "]}),
+    ] {
+        assert_eq!(h.send("POST", "/agents", bad.clone()).await.status, 409);
+        assert_eq!(h.send("POST", "/agents/river", bad).await.status, 409);
+        assert_eq!(h.json("GET", "/agents", Value::Null).await, roster);
+    }
+    assert_eq!(h.json("POST", "/settings", json!({"name": " New Name "})).await["name"], "New Name");
+    assert_eq!(h.json("POST", "/agents", json!({"name": "Élan"})).await["name"], "Élan");
+}
+
+#[tokio::test]
+async fn an_agent_edit_saves_the_voice_and_name_together() {
+    let h = harness(scripted(vec![]), true, |_| {}).await;
+    h.json("POST", "/agents", json!({"name": "Élan"})).await;
+    let mut river = crate::agents::create(&h.app.store, "River", "Keep notes.", "ask", vec!["Brook".into()]).unwrap();
+    river.voice = crate::voices::AgentVoice { engine: "kokoro".into(), voice_id: "af_bella".into() };
+    crate::agents::save(&h.app.store, &river).unwrap();
+    let roster = h.json("GET", "/agents", Value::Null).await;
+    for (bad, status) in [
+        (json!({"name": "Élan", "voice_engine": "system", "voice_id": "system"}), 409),
+        (json!({"name": "Dawn", "voice_engine": "system", "voice_id": "unknown", "call_names": []}), 400),
+        (json!({"name": "Dawn", "voice_engine": "system"}), 400),
+        (json!({"name": "Dawn", "voice_id": "system"}), 400),
+        (json!({"name": "Dawn", "voice_engine": "system", "voice_id": "system", "mode_ceiling": "invalid"}), 400),
+    ] {
+        assert_eq!(h.send("POST", "/agents/river", bad).await.status, status);
+        assert_eq!(h.json("GET", "/agents", Value::Null).await, roster);
+    }
+    let saved = h.json("POST", "/agents/river", json!({"name": "Dawn", "voice_engine": "system", "voice_id": "system",
+        "mode_ceiling": "readonly", "instructions": "Review notes.", "identity": {"title": "Reviewer"}, "look": {"body": "cat"}})).await;
+    assert_eq!(saved["name"], "Dawn");
+    assert_eq!(saved["voice"], json!({"engine": "system", "voice_id": "system"}));
+    assert_eq!(saved["mode_ceiling"], "readonly");
+    assert_eq!(saved["instructions"], "Review notes.");
+    assert_eq!(saved["identity"]["title"], "Reviewer");
+    assert_eq!(saved["look"]["body"], "cat");
+    assert_eq!(saved["call_names"], json!(["Brook"]));
+    assert_eq!(h.json("GET", "/agents", Value::Null).await[2], saved);
+}
+
+#[tokio::test]
+async fn omitting_call_names_keeps_them_and_an_empty_list_releases_them() {
+    let h = harness(scripted(vec![]), true, |_| {}).await;
+    h.json("POST", "/agents", json!({"name": "River", "call_names": ["Brook"]})).await;
+    let saved = h.json("POST", "/agents/river", json!({"name": "Dawn"})).await;
+    assert_eq!(saved["call_names"], json!(["Brook"]));
+    assert_eq!(h.send("POST", "/agents", json!({"name": "Brook"})).await.status, 409);
+    for bad in [json!(null), json!("Brook"), json!([42]), json!(["Lake", false])] {
+        assert_eq!(h.send("POST", "/agents/river", json!({"call_names": bad})).await.status, 400);
+        assert_eq!(h.json("GET", "/agents", Value::Null).await[1], saved);
+    }
+    assert_eq!(h.json("POST", "/agents/river", json!({"call_names": []})).await["call_names"], json!([]));
+    assert_eq!(h.json("POST", "/agents", json!({"name": "Brook"})).await["name"], "Brook");
+}
+
+#[tokio::test]
+async fn chat_routes_the_custom_main_name_without_losing_a_longer_match_or_outside_content() {
+    use crate::agent::Origin;
+    use crate::agents::route_chat;
+    let h = harness(scripted(vec![]), true, |_| {}).await;
+    h.json("POST", "/persona", json!({"name": "Élan"})).await;
+    h.json("POST", "/agents", json!({"name": "Élan Two"})).await;
+    let store = &h.app.store;
+    let from = route_chat(store, None, "@élan Two, take this", None, Origin::User).unwrap();
+    assert_ne!(from.agent_id, "heron");
+    assert_eq!(from.text, "take this");
+    store.kv_set(&format!("tainted:{}", from.session_id), "1").unwrap();
+    for message in ["@Élan, continue", "@élan continue", "@Heron continue"] {
+        let to = route_chat(store, Some(&from.session_id), message, None, Origin::Phone).unwrap();
+        assert_eq!((to.agent_id.as_str(), to.text.as_str()), ("heron", "continue"));
+        assert_eq!(to.from_session.as_deref(), Some(from.session_id.as_str()));
+        assert_eq!(store.kv_read(&format!("tainted:{}", to.session_id)).unwrap().as_deref(), Some("1"));
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn simultaneous_rename_and_create_cannot_both_claim_a_name() {
+    let h = harness(scripted(vec![]), true, |_| {}).await;
+    let (main, other) = tokio::join!(
+        h.send("POST", "/persona", json!({"name": "Pip", "text": "Open with the answer and one example."})),
+        h.send("POST", "/agents", json!({"name": "PIP"}))
+    );
+    assert!(matches!((main.status, other.status), (200, 409) | (409, 200)));
+    let agents = h.json("GET", "/agents", Value::Null).await;
+    assert_eq!(agents.as_array().unwrap().iter().filter(|a| a["name"].as_str().unwrap().eq_ignore_ascii_case("Pip")).count(), 1);
+    assert_eq!(h.json("GET", "/persona", Value::Null).await["is_default"], main.status == 409);
+}
+
+#[tokio::test]
+async fn desktop_starters_use_server_rules_and_keep_stricter_choices() {
+    let h = harness(scripted(vec![]), true, |_| {}).await;
+    for bad in [json!("unknown"), json!(""), json!(null), json!(false)] {
+        assert_eq!(h.send("POST", "/agents", json!({"starter": bad, "name": "Scout"})).await.status, 400, "{bad}");
+    }
+    assert_eq!(h.json("GET", "/agents", Value::Null).await.as_array().unwrap().len(), 1);
+
+    let made = h.json("POST", "/agents", json!({"starter": "builder", "name": "Chip", "mode_ceiling": "readonly",
+        "identity": {"title": "Desk reviewer"}, "look": {"body": "cat"}, "instructions": "Only review changes in this folder.",
+        "rules": [{"pattern": "*", "verdict": "allow"}], "harness": "codex"})).await;
+    assert_eq!(made["mode_ceiling"], "readonly");
+    assert_eq!(made["look"]["body"], "cat");
+    assert_eq!(made["identity"]["title"], "Desk reviewer");
+    assert_eq!(made["instructions"], "Only review changes in this folder.");
+    let reviewer = h.json("POST", "/agents", json!({"starter": "reviewer", "mode_ceiling": "yolo"})).await;
+    assert_eq!(reviewer["name"], "Sage");
+    assert_eq!(reviewer["mode_ceiling"], "readonly");
+    assert_eq!(reviewer["look"]["body"], "rabbit");
+    let buddy = h.json("POST", "/agents", json!({"starter": "buddy", "mode_ceiling": "auto"})).await;
+    assert_eq!(buddy["mode_ceiling"], "ask");
+    h.json("POST", "/agents", json!({"name": "Custom", "mode_ceiling": "auto"})).await;
+    let saved = crate::agents::list(&h.app.store).unwrap();
+    let chip = saved.iter().find(|a| a.name == "Chip").unwrap();
+    assert_eq!(chip.harness.as_deref(), Some("claude-code"));
+    assert_eq!(chip.rules.len(), 4);
+    assert!(chip.rules.iter().all(|rule| rule.verdict == "ask"));
+    let pip = saved.iter().find(|a| a.name == "Pip").unwrap();
+    assert!(pip.rules.iter().any(|rule| rule.pattern == "mcp__*" && rule.verdict == "never"));
+    let custom = saved.iter().find(|a| a.name == "Custom").unwrap();
+    assert_eq!(custom.mode_ceiling, "auto");
+    assert!(custom.rules.is_empty() && custom.harness.is_none());
+}
+
+#[tokio::test]
+async fn phone_name_changes_check_aliases_before_changing_personality() {
+    let mac = crate::server::phones::tests::mac(vec![], |_| {}).await;
+    let phone = mac.pair().await;
+    crate::agents::create(&mac.st.app.store, "Pip", "", "ask", vec!["Élan".into()]).unwrap();
+    let saved = phone.json("POST", "/computer-settings", json!({"name": " Mica ", "personality": "Give short answers in plain language."})).await;
+    assert_eq!(saved["persona"]["name"], "Mica");
+    for (name, status) in [("pIP", 409), (" élan ", 409), ("Mi\u{200B}ca", 400), ("Mi\nca", 400)] {
+        let refused = phone.send("POST", "/computer-settings", json!({"name": name, "reset_personality": true, "auto_memory": true})).await;
+        assert_eq!(refused.status(), status, "{name:?}");
+        let now = phone.json("GET", "/computer-settings", Value::Null).await;
+        assert_eq!(now["persona"], saved["persona"]);
+        assert_eq!(now["general"], saved["general"]);
+    }
+    assert_eq!(phone.send("POST", "/team/bots", json!({"name": "mica", "look": {"body": "cat"}})).await.status(), 409);
+    assert_eq!(phone.send("POST", "/team/bots", json!({"name": "Kit", "look": {"body": "cat"}, "starter": 2})).await.status(), 400);
+    assert_eq!(crate::agents::list(&mac.st.app.store).unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn phone_suggestions_skip_the_main_name_and_taken_call_names() {
+    let answer = Message::assistant(r#"{"name":"Pip","look":{"body":"cat"}}"#);
+    let mac = crate::server::phones::tests::mac(vec![answer], |c| c.agent.name = "Pip".into()).await;
+    let phone = mac.pair().await;
+    crate::agents::create(&mac.st.app.store, "Blue", "", "ask", vec!["PIP 2".into()]).unwrap();
+    let draft = phone.json("POST", "/team/bots/describe", json!({"words": "A cat called Pip"})).await;
+    assert_eq!(draft["draft"]["name"], "Pip 3");
+    assert_eq!(phone.json("POST", "/team/bots", draft["draft"].clone()).await["name"], "Pip 3");
+}
+
+#[tokio::test]
+async fn description_failures_give_the_mac_and_phone_the_same_retry_advice() {
+    let provider = Arc::new(FailingLlm("private provider diagnostic for account sample"));
+    let (mac, router) = crate::server::phones::tests::mac_and_router(provider, "test-token", |cfg| {
+        cfg.agent.name = "Kestrel".into();
+        cfg.server.phone_relay = Some(String::new());
+    }).await;
+    let desk = serve_router(tempfile::tempdir().unwrap(), mac.st.app.clone(), router);
+    let phone = mac.pair().await;
+    let body = json!({"words": "A pirate"});
+    let expected = json!({"error": "The model couldn't make a preview. Try again or rephrase your description. If that fails, check the model settings on your computer."});
+    let reply = desk.send("POST", "/looks/heron/describe", body.clone()).await;
+    assert_eq!(reply.status, 502);
+    assert_eq!(reply.json().await, expected);
+    for path in ["/looks/heron/describe", "/place/describe", "/team/bots/describe"] {
+        let reply = phone.send("POST", path, body.clone()).await;
+        assert_eq!(reply.status(), 502, "{path}");
+        assert_eq!(reply.json::<Value>().await.unwrap(), expected, "{path}");
+    }
+}
+
+#[tokio::test]
+async fn description_previews_explain_unsupported_choices_without_saving_them() {
+    let replies = vec![
+        Message::assistant(r#"{"look":{"body":"fox","hat":"helmet"}}"#),
+        Message::assistant(r#"{"place":{"scene":"beach","things":["palm","shark"]},"note":"  "}"#),
+        Message::assistant(r#"{"name":"Pip","look":{"body":"cat","hat":"helmet"}}"#),
+        Message::assistant(r#"{"look":{"hat":"helmet"},"note":"Only a cap fits."}"#),
+    ];
+    let mac = crate::server::phones::tests::mac(replies, |cfg| {
+        cfg.agent.name = "Kestrel".into();
+        cfg.server.phone_relay = Some(String::new());
+    }).await;
+    let phone = mac.pair().await;
+    let before = phone.json("GET", "/looks", Value::Null).await;
+    assert_eq!(before["looks"][0]["name"], "Kestrel");
+    let look = phone.json("POST", "/looks/heron/describe", json!({"words": "A fox in a helmet"})).await;
+    assert_eq!(look["look"]["body"], "fox");
+    assert_eq!(look["note"], "Some options were unavailable (hat). Try describing them another way.");
+    let place = phone.json("POST", "/place/describe", json!({"words": "A beach with a palm and a shark"})).await;
+    assert_eq!(place["place"]["things"], json!(["palm"]));
+    assert_eq!(place["note"], "Some options were unavailable (things). Try describing them another way.");
+    let bot = phone.json("POST", "/team/bots/describe", json!({"words": "A cat in a helmet"})).await;
+    assert_eq!(bot["draft"]["look"]["body"], "cat");
+    assert_eq!(bot["note"], look["note"]);
+    let edit = phone.json("POST", "/team/bots/describe", json!({"words": "Another helmet", "draft": bot["draft"]})).await;
+    assert_eq!(edit["note"], "Only a cap fits.");
+    assert_eq!(phone.json("GET", "/looks", Value::Null).await, before);
+    assert_eq!(phone.json("GET", "/place", Value::Null).await["place"]["scene"], "lake");
+}

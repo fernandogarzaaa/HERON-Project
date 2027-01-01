@@ -33,8 +33,8 @@ pub enum Kind {
 
 impl Kind {
     pub const ALL: [Kind; 9] = [Kind::DraftReply, Kind::PrepMeeting, Kind::DoTask, Kind::FinishCode, Kind::HelpWith, Kind::AutomateRoutine, Kind::ContinueSession, Kind::KeepPromise, Kind::BotOffer];
-    /// The kinds the proposer may pick. A bot's offer comes only from its tool, and Heron offers sessions and promises itself.
-    pub const PROPOSED: [Kind; 6] = [Kind::DraftReply, Kind::PrepMeeting, Kind::DoTask, Kind::FinishCode, Kind::HelpWith, Kind::AutomateRoutine];
+    /// Only these kinds can be proposed. Older activity and routine cards remain recognizable for Forget.
+    pub const PROPOSED: [Kind; 4] = [Kind::DraftReply, Kind::PrepMeeting, Kind::DoTask, Kind::FinishCode];
 
     pub fn as_str(self) -> &'static str {
         match self {
@@ -85,10 +85,7 @@ impl Kind {
             Kind::PrepMeeting => meetings == 1 && mail == items.len() - 1 && mail <= MAX_MEETING_RELATED,
             Kind::DoTask => only(Source::Task),
             Kind::FinishCode => only(Source::Code),
-            Kind::HelpWith => only(Source::Activity),
-            Kind::AutomateRoutine => only(Source::Routine),
-            // Never from the proposer: `session`, `crate::followups` and `offer` build these cards.
-            Kind::ContinueSession | Kind::KeepPromise | Kind::BotOffer => false,
+            Kind::HelpWith | Kind::AutomateRoutine | Kind::ContinueSession | Kind::KeepPromise | Kind::BotOffer => false,
         }
     }
 
@@ -209,6 +206,14 @@ mod tests {
         let mut refs: Vec<&Evidence> = vec![&c1];
         refs.extend(many.iter());
         assert!(!Kind::PrepMeeting.fits(&refs), "at most 4 related items");
+    }
+
+    #[test]
+    fn passive_observation_cannot_support_a_new_card_even_with_legacy_evidence() {
+        for (kind, source) in [(Kind::HelpWith, Source::Activity), (Kind::AutomateRoutine, Source::Routine)] {
+            let item = Evidence { source, ..mail("E1", 1, "test.notes", "Draft") };
+            assert!(!kind.fits(&[&item]));
+        }
     }
 
     #[test]

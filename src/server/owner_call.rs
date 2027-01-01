@@ -19,7 +19,13 @@ pub(super) fn end(st: &super::ServerState, id: &str, how: End, by: &str) -> supe
         return Err(super::bad("A call is missed by itself."));
     }
     match st.app.end_ring(id, how, by, &crate::brief::Clock::local_now()) {
-        Some(opening) => Ok(Json(json!(opening))),
+        Some(opening) => {
+            // The call this phone starts now goes on from what the agent says first.
+            if !by.is_empty() {
+                super::signed::picked_up(st, by, &opening.agent, opening.session.as_deref());
+            }
+            Ok(Json(json!(opening)))
+        }
         None => Err(super::ApiError(StatusCode::CONFLICT, "This call is already over.".into())),
     }
 }
@@ -43,7 +49,8 @@ async fn now(State(st): super::S) -> super::ApiResult {
         return Err(super::ApiError(StatusCode::PRECONDITION_REQUIRED, "risk_notice_not_accepted".into()));
     }
     if !st.app.ring_now() {
-        return Err(super::ApiError(StatusCode::CONFLICT, "Heron can't call now: a call is on, or no app is there to ring.".into()));
+        let name = crate::agents::main_agent_name(&st.app.store);
+        return Err(super::ApiError(StatusCode::CONFLICT, format!("{name} can't call right now. A call is in progress or no app is available to ring.")));
     }
     Ok(Json(json!({"ok": true})))
 }
@@ -69,10 +76,12 @@ mod tests {
 
     #[tokio::test]
     async fn a_phone_answers_a_call_once_and_the_conversation_knows_what_was_said() {
-        let mac = mac(vec![crate::llm::Message::assistant("Moved.")], |_| {}).await;
+        let mac = mac(vec![crate::llm::Message::assistant("Moved.")], |cfg| cfg.agent.name = "Wren".into()).await;
         let phone = mac.pair().await;
         assert_eq!(phone.json("GET", "/ring", Value::Null).await, Value::Null);
-        assert!(now(State(mac.st.clone())).await.is_err(), "nobody is there to ring at");
+        let blocked = now(State(mac.st.clone())).await.unwrap_err();
+        assert_eq!(blocked.0, StatusCode::CONFLICT);
+        assert_eq!(blocked.1, "Wren can't call right now. A call is in progress or no app is available to ring.");
         mac.st.app.attach_native_app();
         // To a phone this is a call by the name of "now", which is over. The Mac can start one after it, so none was started.
         assert_eq!(phone.send("POST", "/ring/now", json!({"how": "answered"})).await.status(), 409);
@@ -81,6 +90,8 @@ mod tests {
         until("it rings", || !mac.st.app.ringing().is_null()).await;
         let ring = phone.json("GET", "/ring", Value::Null).await;
         let path = format!("/ring/{}", ring["id"].as_str().unwrap());
+        assert_eq!(ring["agent_id"], "heron");
+        assert_eq!(ring["name"], "Wren");
         assert_eq!(ring["why"], "The test call you asked for");
         assert_eq!(phone.send("POST", &path, json!({"how": "missed"})).await.status(), 400);
         let opening = phone.json("POST", &path, json!({"how": "answered"})).await;

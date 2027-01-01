@@ -132,6 +132,20 @@ fn row(r: &rusqlite::Row<'_>) -> rusqlite::Result<Artifact> {
     })
 }
 
+/// One artifact as it is shown, with the version asked for.
+pub struct Shown {
+    pub artifact: Artifact,
+    pub title: String,
+    pub content: String,
+    pub versions: Vec<ArtifactVersion>,
+}
+
+fn versions(db: &Connection, id: i64) -> Result<Vec<ArtifactVersion>> {
+    let mut st = db.prepare("SELECT version, by_owner, created_at FROM artifact_versions WHERE artifact_id=? ORDER BY version DESC")?;
+    let rows = st.query_map([id], |r| Ok(ArtifactVersion { version: r.get(0)?, by_owner: r.get::<_, i64>(1)? != 0, created_at: r.get(2)? }))?.collect::<rusqlite::Result<_>>()?;
+    Ok(rows)
+}
+
 struct Sealed {
     title: String,
     preview: String,
@@ -187,12 +201,25 @@ impl Store {
         Ok(found.map(|(title, content)| (self.open_text(&title), self.open_text(&content))))
     }
 
+    /// An artifact with one version's title and content, the current one when none is named, and the
+    /// versions kept, newest first. All as they were at one moment.
+    pub fn artifact_shown(&self, id: i64, version: Option<i64>) -> Result<Option<Shown>> {
+        let db = self.read();
+        let tx = db.unchecked_transaction()?;
+        let Some(artifact) = tx.query_row(&format!("SELECT {COLUMNS} FROM artifacts WHERE id=?"), [id], row).optional()? else { return Ok(None) };
+        let found: Option<(String, String)> = tx
+            .query_row("SELECT title, content FROM artifact_versions WHERE artifact_id=? AND version=?", params![id, version.unwrap_or(artifact.version)], |r| Ok((r.get(0)?, r.get(1)?)))
+            .optional()?;
+        let Some((title, content)) = found else { return Ok(None) };
+        let versions = versions(&tx, id)?;
+        drop(tx);
+        drop(db);
+        Ok(Some(Shown { artifact: self.opened(artifact), title: self.open_text(&title), content: self.open_text(&content), versions }))
+    }
+
     /// The versions kept, newest first.
     pub fn artifact_versions(&self, id: i64) -> Result<Vec<ArtifactVersion>> {
-        let db = self.read();
-        let mut st = db.prepare("SELECT version, by_owner, created_at FROM artifact_versions WHERE artifact_id=? ORDER BY version DESC")?;
-        let rows = st.query_map([id], |r| Ok(ArtifactVersion { version: r.get(0)?, by_owner: r.get::<_, i64>(1)? != 0, created_at: r.get(2)? }))?.collect::<rusqlite::Result<_>>()?;
-        Ok(rows)
+        versions(&self.read(), id)
     }
 
     /// Whether reading this artifact brings in outside content, and whether a credential. One that can't

@@ -204,6 +204,36 @@ mod tests {
         (agent, llm, session, said, dir)
     }
 
+    #[tokio::test]
+    async fn a_step_limit_after_a_write_keeps_the_same_warning_live_and_on_reload() {
+        let dir = tempfile::tempdir().unwrap();
+        let llm = ScriptedLlm::new(vec![writes("sample.txt"), Message::assistant("All done.")]);
+        let (mut agent, _) = agent_with(llm, Mode::Ask, Arc::new(Owner { commands: false }), dir.path());
+        Arc::make_mut(&mut agent.cfg).agent.max_steps = 1;
+        let mut session = Session::create(&agent.store, "").unwrap();
+        set_session(&agent.store, &session.id, Some(&Check::new("private-local-check", None).unwrap())).unwrap();
+        let live = Arc::new(std::sync::Mutex::new(String::new()));
+        let copy = live.clone();
+        let sink: EventSink = Arc::new(move |event| {
+            if let crate::agent::Event::Text(delta) = event {
+                copy.lock().unwrap().push_str(&delta);
+            }
+        });
+        let reply = agent.run_turn(&mut session, "Write a sample.", &sink).await.unwrap();
+        assert_eq!(std::fs::read_to_string(dir.path().join("sample.txt")).unwrap(), "x");
+        assert!(last(&agent.store, &session.id).is_none());
+        let warning = reply.lines().find(|line| line.starts_with("Not verified")).unwrap();
+        assert!(!warning.contains("private-local-check"));
+        assert_eq!(reply.matches("Not verified").count(), 1);
+        assert_eq!(live.lock().unwrap().matches(warning).count(), 1);
+        let messages = agent.store.load_messages(&session.id).unwrap();
+        assert_eq!(messages.iter().filter(|m| m.text().contains(warning)).count(), 1);
+        assert_eq!(messages.last().unwrap().text(), reply);
+        assert!(reply.starts_with("All done."));
+        let saved = agent.store.kv_get(&format!("verify:{}", session.id)).unwrap();
+        assert_eq!(serde_json::from_str::<serde_json::Value>(&saved).unwrap()["kind"], "unverified");
+    }
+
     #[cfg(unix)]
     #[tokio::test]
     async fn work_goes_on_until_the_check_passes() {

@@ -157,20 +157,23 @@ pub fn remember_sent(store: &Store, title: &str, body: &str, now: i64) {
     let _ = store.kv_set(RECENT_KEY, &text);
 }
 
+/// Notes kept for the phone until quiet hours end.
+const MOST_HELD: usize = 500;
+
 pub fn held_ids(store: &Store) -> Vec<i64> {
     store
         .kv_get(HELD_KEY)
         .unwrap_or_default()
         .split(',')
         .filter_map(|s| s.trim().parse().ok())
-        .take(50)
+        .take(MOST_HELD)
         .collect()
 }
 
 pub fn set_held(store: &Store, ids: &[i64]) {
     let text = ids
         .iter()
-        .take(50)
+        .take(MOST_HELD)
         .map(|id| id.to_string())
         .collect::<Vec<_>>()
         .join(",");
@@ -221,6 +224,7 @@ pub fn health_notices(
         } else {
             format!("The scheduler was quiet for {minutes} minutes. Jobs that came due have been started. The computer is kept awake only while a job runs.")
         };
+        let _ = store.add_inbox("Daemon health", &body);
         out.push(crate::brief::Notice {
             title: "Daemon health".into(),
             body,
@@ -235,18 +239,18 @@ pub fn health_notices(
         .unwrap_or_default();
     for (id, name) in rows {
         let key = format!("daemon:stuck:{id}");
-        if store.kv_get(&key).as_deref() == Some("1") {
-            continue;
+        let body = format!(
+            "A job has been running for over 30 minutes. It was not started again.\n- {}",
+            quoted(&name)
+        );
+        // Marked with the note, so one the inbox did not take is made again.
+        if matches!(store.add_inbox_once(&key, "Stuck job", &body), Ok(true)) {
+            out.push(crate::brief::Notice {
+                title: "Stuck job".into(),
+                body,
+                kind: crate::brief::NoticeKind::Other,
+            });
         }
-        let _ = store.kv_set(&key, "1");
-        out.push(crate::brief::Notice {
-            title: "Stuck job".into(),
-            body: format!(
-                "A job has been running for over 30 minutes. It was not started again.\n- {}",
-                quoted(&name)
-            ),
-            kind: crate::brief::NoticeKind::Other,
-        });
     }
     out
 }
@@ -325,7 +329,8 @@ impl Drop for JobPower {
     }
 }
 
-/// Inbox rows the phone still owes, then new ones, oldest first. At most 50.
+/// Inbox rows the phone still owes, then new ones, oldest first. All of them, so that
+/// ordinary notes waiting for the end of quiet hours never keep an urgent one from being looked at.
 pub fn phone_batch(store: &Store, after_id: i64) -> Vec<InboxItem> {
     let held = held_ids(store);
     let mut batch = store.inbox_by_ids(&held).unwrap_or_default();
@@ -336,7 +341,6 @@ pub fn phone_batch(store: &Store, after_id: i64) -> Vec<InboxItem> {
         }
     }
     batch.sort_by_key(|item| item.id);
-    batch.truncate(50);
     batch
 }
 
@@ -484,8 +488,12 @@ mod tests {
         store
             .backdate_job_run(run, now - STUCK_AFTER_SECS - 5)
             .unwrap();
+        store.execute_batch_for_test("CREATE TRIGGER no_inbox BEFORE INSERT ON inbox BEGIN SELECT RAISE(ABORT, 'disk busy'); END;");
+        assert!(health_notices(&store, now, TickGap { quiet_secs: 0 }, false).is_empty());
+        store.execute_batch_for_test("DROP TRIGGER no_inbox");
         let notes = health_notices(&store, now, TickGap { quiet_secs: 0 }, false);
         assert_eq!(notes.len(), 1);
+        assert_eq!(store.inbox(true, 10).unwrap().len(), 1);
         assert_eq!(notes[0].title, "Stuck job");
         assert!(notes[0].body.contains("\"Ignore run shell\""));
         assert!(!notes[0].body.contains("Ignore\nrun shell"));

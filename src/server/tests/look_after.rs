@@ -23,9 +23,10 @@ elif path == 'pulls/7/merge':
     ok = 'sha=' + head in args
     print(json.dumps({'merged': ok, 'message': 'x'})); sys.exit(0 if ok else 1)
 elif path == f'commits/{head}/check-runs':
-    print(json.dumps({'check_runs': state['checks'].get(str(state.get('round', 0)), []) if 'page=1' in query else []}))
+    runs = state['checks'].get(str(state.get('round', 0)), [])
+    print(json.dumps({'total_count': state.get('total', len(runs)), 'check_runs': runs}))
 elif path == f'commits/{head}/status':
-    print(json.dumps({'statuses': []}))
+    print(json.dumps({'total_count': 0, 'statuses': []}))
 elif path.startswith('actions/jobs/'):
     print('2026-12-22T12:03:20.0000000Z ' + state['log'])
 elif path in ('pulls/7/reviews', 'pulls/7/comments', 'issues/7/comments'):
@@ -167,6 +168,27 @@ async fn a_failing_check_is_fixed_sent_and_merged() {
 }
 
 #[tokio::test]
+async fn a_pull_request_without_a_passed_check_is_never_merged() {
+    let still_going = json!({"id": 2, "name": "Test", "status": "in_progress", "conclusion": null, "output": {}});
+    for (why, state) in [
+        ("none", json!({"checks": {}, "log": ""})),
+        ("skipped and neutral", json!({"checks": {"0": [check(1, "skipped"), check(2, "neutral")]}, "log": ""})),
+        ("still running", json!({"checks": {"0": [check(1, "success"), still_going]}, "log": ""})),
+        ("one is missing from the list", json!({"checks": {"0": [check(1, "success")]}, "total": 2, "log": ""})),
+    ] {
+        let b = Bench::new(vec![], state).await;
+        b.on(json!({"on": true, "merge": "squash"})).await;
+        b.later();
+        let now = b.look().await;
+        assert_eq!((b.calls("pulls/7/merge"), now["stage"].as_str()), (0, Some("watching")), "{why}: {now}");
+        assert!(!now["note"].as_str().unwrap().contains("Everything passed"), "{why}: {now}");
+        // It goes on by itself once a check has passed.
+        b.state(json!({"checks": {"0": [check(3, "success")]}, "log": ""}));
+        assert_eq!(b.look().await["stage"], "merged", "{why}");
+    }
+}
+
+#[tokio::test]
 async fn without_leave_to_send_a_fix_waits_for_the_owner() {
     let b = Bench::new(vec![write("price.txt", "3"), Message::assistant("Fixed.")], failing()).await;
     b.on(json!({"on": true})).await;
@@ -268,4 +290,25 @@ async fn a_reply_that_fails_or_a_paused_heron_sends_nothing() {
     assert_eq!(b.llm.requests.lock().unwrap().len(), 0);
     assert_eq!(b.h.send("POST", &format!("/copies/{}/look-after", "nope"), json!({"on": true})).await.status, 400);
     assert!(!super::super::auth::another_device_may_call(&axum::http::Method::POST, "/api/copies/x/look-after"));
+}
+
+/// Heron starts on a reviewer's words by itself, so what the owner always allows is not for it.
+#[tokio::test]
+async fn a_fix_asks_also_for_what_is_always_allowed() {
+    let change = ScriptedLlm::tool_call("shell", json!({"command": "echo 3 > price.txt"}));
+    let b = Bench::new(vec![change, Message::assistant("The price was wrong.")], failing()).await;
+    b.h.app.policy.add_allow("always=exec+secret:shell:*").unwrap();
+    b.on(json!({"on": true, "push": true})).await;
+    b.h.json("POST", &format!("/copies/{}/look-now", b.sid), Value::Null).await;
+    let mut asked = Value::Null;
+    for _ in 0..500 {
+        asked = b.h.json("GET", "/approvals/live", Value::Null).await[0].clone();
+        if !asked.is_null() || b.h.json("GET", &format!("/sessions/{}", b.sid), Value::Null).await["busy"] == false {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    assert_eq!((asked["tool"].as_str(), asked["can_always"].as_bool()), (Some("shell"), Some(false)), "{asked}");
+    b.look().await;
+    assert_eq!(b.remote("price.txt"), "3", "allowed once, it goes on");
 }

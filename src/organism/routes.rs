@@ -28,6 +28,9 @@ pub fn create_run(org: &Organism, body: &Value) -> Result<Value, OrganismError> 
         Some(value) => serde_json::from_value(value.clone())
             .map_err(|error| OrganismError::Invalid(format!("steps: {error}")))?,
     };
+    if steps.is_empty() {
+        return Err(OrganismError::Invalid("Add a step before starting a run.".into()));
+    }
     let assumptions = provenance_list(body.get("assumptions"))?;
     let spec = NewRun {
         goal,

@@ -83,8 +83,15 @@ pub fn split_by(store: &Store, parent: &str) -> Result<Vec<Piece>> {
     Ok(all(store)?.into_iter().filter(|p| p.parent == parent).collect())
 }
 
-fn save(store: &Store, piece: &Piece) -> Result<()> {
-    store.kv_set(&format!("{KEY}{}", piece.session_id), &serde_json::to_string(piece)?)
+/// All of them or none.
+fn save(store: &Store, pieces: &[Piece]) -> Result<()> {
+    store.with_conn(|db| {
+        let tx = db.transaction()?;
+        for piece in pieces {
+            Store::kv_set_in(&tx, &format!("{KEY}{}", piece.session_id), &serde_json::to_string(piece)?)?;
+        }
+        Ok(tx.commit()?)
+    })
 }
 
 /// Change one piece's record in one step. None when it has none (any more).
@@ -243,8 +250,9 @@ fn split(ctx: &ToolCtx, wanted: Vec<Asked>) -> Result<Vec<Piece>> {
         }
     }
     // Recorded once all of them are there, so none starts before.
-    for p in &made {
-        save(store, p)?;
+    if let Err(e) = save(store, &made) {
+        made.iter().for_each(|p| take_back(store, &p.session_id));
+        return Err(e.context("nothing was started, because the work could not be recorded"));
     }
     store.audit(parent, "work.split", &made.iter().map(|p| p.title.as_str()).collect::<Vec<_>>().join(", "), "user-approved", "");
     Ok(made)

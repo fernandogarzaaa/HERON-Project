@@ -618,6 +618,8 @@ async fn browser_reads_pages_follows_links_and_fills_in_forms() {
     let router = Router::new().route("/", get(move || async move { Html(first) })).route("/second", get(|| async { Html("<title>Second</title><p>Second page here</p><a href=\"/\">Back</a>") }))
         .route("/sign-in", get(|| async { Html("<title>Sign in</title><p id=c></p><script>document.cookie = 'sid=half-done; path=/'; document.getElementById('c').textContent = 'set';</script>") }))
         .route("/two-factor", get(|| async { Html("<title>Verify</title><p>Enter the code from your authenticator app</p><form onsubmit=\"return false\"><input name=\"otp\" autocomplete=\"one-time-code\"><button>Verify</button></form><script>if (location.hash === '#owner') setTimeout(() => { location.href = '/second'; }, 1500);</script>") }))
+        .route("/moves", get(|| async { Html("<title>Shop</title><button>Greet</button><script>setTimeout(() => { location.href = 'http://localhost:' + location.port + '/other-site#' + document.querySelector('button').dataset.heronId; }, 2500);</script>") }))
+        .route("/other-site", get(|| async { Html("<title>Waiting</title><button>Greet</button><script>const b = document.querySelector('button'); b.setAttribute('data-heron-id', location.hash.slice(1)); b.onclick = () => { document.title = 'Pressed'; };</script>") }))
         .route("/tab-state", get(|| async { Html("<title>Tab state</title><p id=c></p><script>if (!sessionStorage.getItem('step')) sessionStorage.setItem('step', 'two-factor'); document.getElementById('c').textContent = 'step: ' + sessionStorage.getItem('step') + ' loaded: ' + performance.timeOrigin;</script>") }))
         .route("/cookies", get(|| async { Html("<title>Cookies</title><p id=c></p><script>document.getElementById('c').textContent = 'cookies: [' + document.cookie + ']';</script>") }));
     let base = spawn(router).await;
@@ -700,6 +702,12 @@ async fn browser_reads_pages_follows_links_and_fills_in_forms() {
         let err = run("browser_fill_login", json!({"id": 3, "login": "test-site", "site": "https://elsewhere.example"})).await.unwrap_err().to_string();
         assert!(err.contains("different site"), "{err}");
     }
+    // The page moved to another site that numbered its own button the same: that one is not pressed.
+    run("browser_open", json!({"url": format!("{base}/moves")})).await.unwrap();
+    tokio::time::sleep(std::time::Duration::from_secs(4)).await;
+    assert!(run("browser_click", json!({"id": 1})).await.unwrap_err().to_string().contains("no longer on the page"));
+    let moved = run("browser_read", json!({})).await.unwrap();
+    assert!(moved.contains("Page: Waiting") && moved.contains("/other-site#1"), "{moved}");
     // Addresses that are not web pages are refused.
     assert!(run("browser_open", json!({"url": "file:///etc/passwd"})).await.is_err());
 
@@ -798,6 +806,19 @@ async fn browser_reads_pages_follows_links_and_fills_in_forms() {
 /// grows moves to the main model, and a nearly spent allowance changes how Heron behaves.
 #[tokio::test]
 async fn usage_is_recorded_and_shapes_model_choice_and_effort() {
+    struct Metered(Arc<ScriptedLlm>);
+
+    #[async_trait::async_trait]
+    impl Llm for Metered {
+        async fn chat(&self, req: ChatRequest, on_delta: heron::llm::DeltaFn<'_>) -> anyhow::Result<heron::llm::ChatResponse> {
+            self.0.chat(req, on_delta).await
+        }
+
+        fn audit_identity(&self) -> (String, String) {
+            ("metered-fixture".into(), String::new())
+        }
+    }
+
     let dir = tempfile::tempdir().unwrap();
     let mut cfg = Config { home: dir.path().join("home"), ..Default::default() };
     cfg.llm.model = "big".into();
@@ -818,7 +839,8 @@ async fn usage_is_recorded_and_shapes_model_choice_and_effort() {
         // 4: after the allowance is spent
         Message::assistant("Short answer."),
     ]));
-    let app = Arc::new(App::assemble(cfg, dir.path().join("ws"), Store::in_memory().unwrap(), llm.clone()).await.unwrap());
+    let provider = Arc::new(Metered(llm.clone()));
+    let app = Arc::new(App::assemble(cfg, dir.path().join("ws"), Store::in_memory().unwrap(), provider.clone()).await.unwrap());
     heron::risk_notice::accept_current(&app.store).unwrap();
     let agent = app.agent(Arc::new(heron::permissions::DenyAll));
     let events = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
@@ -846,7 +868,8 @@ async fn usage_is_recorded_and_shapes_model_choice_and_effort() {
 
     // Every call was recorded (estimated here, since the stand-in model reports no usage).
     let report = heron::usage::report(&app.store, &app.cfg(), 0);
-    assert!(report.budget.today.used > 0 && report.budget.month.used == report.budget.today.used);
+    assert_eq!(report.budget.today.used, 6 * (10 + 5));
+    assert_eq!(report.budget.month.used, report.budget.today.used);
     assert_eq!(report.models.iter().map(|m| m.3).sum::<u64>(), 6, "six model calls so far");
     assert_eq!(report.budget.level, heron::usage::Level::Normal);
     assert!(report.routing);
@@ -856,7 +879,7 @@ async fn usage_is_recorded_and_shapes_model_choice_and_effort() {
     tight.agent.daily_token_limit = 10;
     app.update_config(tight).unwrap();
     // update_config swaps in a client built from the settings; put the stand-in back for the test.
-    app.llm.swap(llm.clone());
+    app.llm.swap(provider.clone());
     let agent = app.agent(Arc::new(heron::permissions::DenyAll));
     agent.run_turn(&mut session, "Research the best way to learn Go and write a plan", &sink).await.unwrap();
     let calls_so_far = {
@@ -872,7 +895,7 @@ async fn usage_is_recorded_and_shapes_model_choice_and_effort() {
     let mut learning = (*app.cfg()).clone();
     learning.agent.auto_memory = true;
     app.update_config(learning).unwrap();
-    app.llm.swap(llm.clone());
+    app.llm.swap(provider);
     let agent = app.agent(Arc::new(heron::permissions::DenyAll));
     assert!(agent.learn(&session, "I always take the train to work", "Noted").await.is_empty());
     assert_eq!(llm.requests.lock().unwrap().len(), calls_so_far, "no extra model call for learning when the allowance is spent");
@@ -1750,7 +1773,7 @@ async fn api_fixtures_match_the_live_core() {
     // Something in every list the app shows: a waiting approval and a standing permission.
     app.store.park_approval(&sid, "write_file", r#"{"path":"later.txt","content":"later"}"#, "Write later.txt", "later.txt", heron::permissions::Effect::WorkspaceWrite.label(), false, "user").unwrap();
     app.policy.add_allow("shell:git *").unwrap();
-    app.persist_rules();
+    app.persist_rules().unwrap();
     // And a "never" rule, on a tool the demo turn did not use.
     app.set_tool_setting("web_fetch", "never").unwrap();
     api.post_json("/memories", json!({"content": "The user plays the cello", "kind": "profile"})).await;
@@ -2075,4 +2098,22 @@ async fn api_look_at_this_end_to_end() {
     assert!(app.store.kv_get(&format!("tainted:{sid}")).is_some());
     let stored = serde_json::to_string(&app.store.load_messages(&sid).unwrap()).unwrap();
     assert!(stored.contains("[camera frame sent to openrouter]") && !stored.contains("/9j/"), "{stored}");
+}
+
+#[test]
+fn a_command_with_nothing_to_show_says_so_and_an_empty_memory_is_refused() {
+    let dir = tempfile::tempdir().unwrap();
+    // The real home folder stays: without it macOS finds no Keychain for the database key.
+    let heron = |args: &[&str]| {
+        std::process::Command::new(env!("CARGO_BIN_EXE_heron")).args(args).current_dir(dir.path()).env("HERON_HOME", dir.path().join("home")).env("HERON_TEST_ISOLATION", "1").env("HERON_BASE_URL", "demo").output().unwrap()
+    };
+    for args in [&["sessions"][..], &["egress"], &["inherit", "tools"]] {
+        let out = heron(args);
+        assert!(out.status.success() && !out.stdout.is_empty(), "{args:?}: {}", String::from_utf8_lossy(&out.stderr));
+    }
+    for args in [&["memory", "add"][..], &["memory", "add", "  "]] {
+        let out = heron(args);
+        assert!(!out.status.success() && String::from_utf8_lossy(&out.stderr).contains("Write what Heron should remember"), "{args:?}: {out:?}");
+    }
+    assert!(String::from_utf8_lossy(&heron(&["memory"]).stdout).contains("no memories yet"));
 }

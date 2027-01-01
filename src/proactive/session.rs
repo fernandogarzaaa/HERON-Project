@@ -135,7 +135,7 @@ mod tests {
     static NOW: std::sync::LazyLock<i64> = std::sync::LazyLock::new(crate::util::now_ts);
 
     fn found(key: &str, stop: Stop, idle: i64) -> Found {
-        Found { key: key.into(), tool: "Codex".into(), provider: "codex-cli", title: "Add a cart page".into(), folder: "/work/shop".into(), branch: String::new(), model: String::new(), stop, last_activity: *NOW - idle, size: 0 }
+        Found { key: key.into(), session_ref: String::new(), tool: "Codex".into(), provider: "codex-cli", title: "Add a cart page".into(), folder: "/work/shop".into(), branch: String::new(), model: String::new(), stop, last_activity: *NOW - idle, size: 0 }
     }
 
     fn cfg() -> Config {

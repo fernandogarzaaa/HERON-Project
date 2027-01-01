@@ -17,7 +17,7 @@ const REPEAT: i64 = 2;
 pub fn run(store: &Store, cfg: &Config) -> Result<Vec<SkillProposal>> {
     let mut signals = evolution::signals::list(store)?;
     signals.sort_by(|a, b| a.id.cmp(&b.id));
-    let pending = persist::pending_skill_names(store)?;
+    let pending_at_start = persist::pending_skill_names(store)?;
     let mut made = Vec::new();
     for signal in signals {
         if signal.count < REPEAT {
@@ -28,13 +28,13 @@ pub fn run(store: &Store, cfg: &Config) -> Result<Vec<SkillProposal>> {
         }
         let kind = if signal.kind == SignalKind::UserReported { "preference" } else { "skill" };
         let name = skill_name(&signal);
-        if pending.iter().any(|held| held == &name) {
+        if pending_at_start.iter().any(|held| held == &name) {
             continue;
         }
-        if persist::list_skill_proposals(store)?.iter().any(|p| p.name == name && p.status == ProposalStatus::Pending) {
+        if persist::skill_pending(store, &name)? {
             continue;
         }
-        let previous = skills::find(&cfg.skills_dir(), &name).map(|s| file_of(&s)).unwrap_or_default();
+        let previous = skills::review_target(&cfg.skills_dir(), &name)?;
         let body = skill_body(&signal, kind);
         if loosens_policy(&body) {
             continue;
@@ -45,7 +45,7 @@ pub fn run(store: &Store, cfg: &Config) -> Result<Vec<SkillProposal>> {
             status: ProposalStatus::Pending,
             name: name.clone(),
             title: title_of(&signal),
-            diff: unified_diff(&previous, &body),
+            diff: unified_diff(&skills::review_preview(&previous), &body),
             previous_body: previous,
             body,
             signal_ids: vec![signal.id.clone()],
@@ -115,8 +115,8 @@ fn skill_body(signal: &LimitationSignal, kind: &str) -> String {
     )
 }
 
-fn file_of(skill: &skills::Skill) -> String {
-    format!("---\ndescription: {}\n---\n{}\n", skill.description, skill.body)
+pub(super) fn previous_for_display<S: serde::Serializer>(text: &str, serializer: S) -> std::result::Result<S::Ok, S::Error> {
+    serializer.serialize_str(&skills::review_preview(text))
 }
 
 fn clip(text: &str, max: usize) -> String {

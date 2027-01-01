@@ -93,6 +93,17 @@ pub fn install_text(spec: &CliSpec) -> String {
     }
 }
 
+const FOLDER_YOU_OWN: &str = if cfg!(windows) {
+    "run `npm config set prefix %USERPROFILE%\\npm-global` and add that folder to your PATH"
+} else {
+    "run `npm config set prefix ~/.npm-global` and add ~/.npm-global/bin to your PATH"
+};
+const NOT_ON_PATH: &str = if cfg!(target_os = "macos") {
+    "is not on this Mac's PATH yet. Add the install folder to PATH, or open a new Terminal, then check again."
+} else {
+    "is not on this computer's PATH yet. Add the install folder to PATH, restart Heron, then check again."
+};
+
 /// The environment for the install child: the allowed names that `get` finds, with `PATH` rewritten
 /// so the folder of the resolved `npm` or `brew` comes first.
 pub fn install_env(get: &dyn Fn(&str) -> Option<String>, program_dir: &Path) -> Vec<(String, String)> {
@@ -100,8 +111,10 @@ pub fn install_env(get: &dyn Fn(&str) -> Option<String>, program_dir: &Path) -> 
     for name in CHILD_ENV_ALLOWED.iter().chain(INSTALL_ENV_EXTRA) {
         let value = get(name);
         if *name == "PATH" {
-            let rest = value.unwrap_or_else(|| "/usr/bin:/bin:/usr/sbin:/sbin".to_string());
-            env.push((name.to_string(), format!("{}:{rest}", program_dir.display())));
+            let rest = value.unwrap_or_else(|| if cfg!(windows) { String::new() } else { "/usr/bin:/bin:/usr/sbin:/sbin".to_string() });
+            let joined = std::env::join_paths(std::iter::once(program_dir.to_path_buf()).chain(std::env::split_paths(&rest).filter(|p| !p.as_os_str().is_empty())));
+            // A folder with the separator in its name cannot be in a PATH.
+            env.push((name.to_string(), joined.map(|p| p.to_string_lossy().into_owned()).unwrap_or(rest)));
         } else if let Some(v) = value {
             env.push((name.to_string(), v));
         }
@@ -116,7 +129,7 @@ pub fn map_error(lines: &[String], exit_code: Option<i32>) -> Option<String> {
     }
     let has = |needle: &str| lines.iter().any(|l| l.contains(needle));
     if has("EACCES") || has("EPERM") {
-        return Some("npm has no permission to write to its global folder. Give npm a folder you own (run `npm config set prefix ~/.npm-global` and add ~/.npm-global/bin to your PATH), or fix the folder's permission, then try again.".to_string());
+        return Some(format!("npm has no permission to write to its global folder. Give npm a folder you own ({FOLDER_YOU_OWN}), or fix the folder's permission, then try again."));
     }
     if has("ENOTFOUND") || has("ETIMEDOUT") || has("ECONNRESET") || has("EAI_AGAIN") {
         return Some("The install could not reach the package registry. Check the network or proxy, then try again.".to_string());
@@ -269,7 +282,7 @@ impl Installs {
                     None => "The install was stopped by a signal.".to_string(),
                 }))
             } else if installed == Some(false) {
-                Some(format!("The install finished, but `{binary}` is not on this Mac's PATH yet. Add the install folder to PATH, or open a new Terminal, then check again. ({name})"))
+                Some(format!("The install finished, but `{binary}` {NOT_ON_PATH} ({name})"))
             } else {
                 None
             };
@@ -490,8 +503,19 @@ mod tests {
         literal.sort_unstable();
         assert_eq!(names, literal, "the allowed set changed: update the design's safety row too");
         let path = &env.iter().find(|(k, _)| k == "PATH").unwrap().1;
-        assert!(path.starts_with("/opt/node/bin:"), "{path}");
-        assert!(path.ends_with("v-PATH"), "{path}");
+        assert_eq!(std::env::split_paths(path).collect::<Vec<_>>(), [Path::new("/opt/node/bin"), Path::new("v-PATH")]);
+    }
+
+    #[test]
+    fn install_path_keeps_every_folder_of_this_system() {
+        let folders = if cfg!(windows) { [r"C:\Program Files\nodejs", r"C:\Windows\System32"] } else { ["/usr/local/bin", "/usr/bin"] };
+        let parent = std::env::join_paths(folders).unwrap().into_string().unwrap();
+        let program = Path::new(if cfg!(windows) { r"D:\npm" } else { "/opt/npm" });
+        let env = install_env(&|k| (k == "PATH").then(|| parent.clone()), program);
+        let path = &env.iter().find(|(k, _)| k == "PATH").unwrap().1;
+        assert_eq!(std::env::split_paths(path).collect::<Vec<_>>(), [program, Path::new(folders[0]), Path::new(folders[1])]);
+        let env = install_env(&|k| (k == "PATH").then(String::new), program);
+        assert_eq!(env, [("PATH".to_string(), program.display().to_string())], "an empty entry would mean the current folder");
     }
 
     #[test]

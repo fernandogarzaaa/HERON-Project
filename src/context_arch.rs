@@ -46,6 +46,10 @@ const LINE_WIDTH: usize = 160;
 const MAX_REREAD_LINES: usize = 200;
 const MAX_RANGE_BYTES: usize = 64 * 1024;
 const MAX_BULLETS: usize = 12;
+/// The number before a line, and the line's end.
+const LINE_NUMBER: usize = 8;
+/// The most that the head of a page and the note on where to read on take.
+const PAGE_WORDS: usize = 320;
 
 /// What was stored, and the preview that replaces the tool result in the transcript.
 pub struct OffloadResult {
@@ -121,6 +125,12 @@ pub fn output_is_tainted(home: &Path, session_id: &str, handle: &str) -> bool {
 
 /// Lines `start_line`..=`end_line` (1-based, inclusive). `end_line == 0` means a default window.
 pub fn read_tool_output(home: &Path, session_id: &str, handle: &str, start_line: usize, end_line: usize) -> Result<String> {
+    read_tool_page(home, session_id, handle, start_line, end_line, 1, usize::MAX)
+}
+
+/// [`read_tool_output`] from the character `start_char` (1-based) of the first line, in a page of at
+/// most `max_chars` characters. The page says where the next one starts, also within a line.
+pub fn read_tool_page(home: &Path, session_id: &str, handle: &str, start_line: usize, end_line: usize, start_char: usize, max_chars: usize) -> Result<String> {
     let record = load(home, session_id, handle)?;
     let text = record.text();
     let lines = split_lines(&text);
@@ -141,26 +151,35 @@ pub fn read_tool_output(home: &Path, session_id: &str, handle: &str, start_line:
     end = end.min(lines.len());
     let selected = &lines[start - 1..end];
     let mut shown = Vec::new();
-    let mut used = 0usize;
+    // Room is kept for the words around the lines.
+    let (mut bytes, mut chars) = (MAX_RANGE_BYTES, max_chars.saturating_sub(PAGE_WORDS).max(64));
     let mut actual_end = start;
     for (i, line) in selected.iter().enumerate() {
-        let room = MAX_RANGE_BYTES.saturating_sub(used);
-        if room == 0 && !shown.is_empty() {
+        let skipped = if i == 0 { start_char.max(1) - 1 } else { 0 };
+        let from = line.char_indices().nth(skipped).map_or(line.len(), |(at, _)| at);
+        if from == line.len() && skipped > 0 && !line.is_empty() {
+            bail!("character {start_char} is past the end of line {start} of {handle}");
+        }
+        let line = &line[from..];
+        if !shown.is_empty() && (bytes == 0 || chars <= LINE_NUMBER) {
             clipped = true;
             break;
         }
-        if line.len() > room {
-            let cut = clip_bytes(line, room.max(1));
-            shown.push(format!("{cut}… [line truncated; the rest stays stored under {handle}]"));
-            actual_end = start + i;
-            clipped = true;
-            break;
-        }
-        shown.push((*line).to_string());
-        used += line.len() + 1;
+        chars = chars.saturating_sub(LINE_NUMBER);
+        let cut = clip_bytes(line, bytes);
+        let cut = cut.char_indices().nth(chars).map_or(cut, |(at, _)| &cut[..at]);
         actual_end = start + i;
+        if cut.len() < line.len() {
+            let next = skipped + cut.chars().count() + 1;
+            shown.push(format!("{cut}… [the line goes on; read it with start_line={actual_end} start_char={next}]"));
+            clipped = true;
+            break;
+        }
+        shown.push(line.to_string());
+        bytes = bytes.saturating_sub(line.len() + 1);
+        chars -= line.chars().count();
     }
-    let note = if clipped { " (capped; ask for a smaller range to read the rest)" } else { "" };
+    let note = if clipped { " (capped; read on where this ends)" } else { "" };
     let mut out = format!(
         "[tool output handle={handle} lines {start}-{actual_end} of {} bytes={} tainted={word}{note}]\n",
         lines.len(),
@@ -294,13 +313,15 @@ pub fn five_slot_summary(previous: Option<&str>, messages: &[Message], session_t
     let mut files = Vec::new();
     let mut open = Vec::new();
     let mut sources = sources_from_summary(previous.unwrap_or(""));
-    let mut first_user = true;
+    let carried = carried_bullets(previous, SLOT_HEADERS[0]);
+    // The first message of a later part is one more wish, and not a new goal.
+    let mut first_user = !carried.iter().any(|b| b.starts_with("goal:"));
     if let Some(prev) = previous {
         if !summary_has_all_slots(prev) && !prev.trim().is_empty() {
             facts.push(format!("earlier summary: {}", one_line(prev, 400)));
         }
     }
-    for m in messages {
+    for (at, m) in messages.iter().enumerate() {
         if m.role == "user" && !m.text().trim_start().starts_with("[system notice]") {
             let label = if first_user { "goal" } else { "constraint" };
             first_user = false;
@@ -314,7 +335,15 @@ pub fn five_slot_summary(previous: Option<&str>, messages: &[Message], session_t
         }
         for call in &m.tool_calls {
             if let Some(bullet) = call_bullet(&call.function.name, &call.function.arguments) {
-                files.push(bullet);
+                let result = messages[at + 1..].iter().find(|r| r.role == "tool" && r.tool_call_id.as_deref() == Some(call.id.as_str()));
+                let failed = |text: &str| crate::repeat::is_failure(&call.function.name, text) || preview_info(text).is_some_and(|p| p.failed);
+                files.push(match result.map(|r| r.text()) {
+                    None => format!("result unknown: {bullet}"),
+                    Some(text) if text == crate::agent::INTERRUPTED_RESULT => format!("result unknown: {bullet}"),
+                    Some(text) if failed(text) && call.function.name == "shell" => format!("failed: {bullet}"),
+                    Some(text) if failed(text) => format!("not changed: {bullet}"),
+                    Some(_) => bullet,
+                });
             }
         }
         if m.role != "tool" {
@@ -349,7 +378,7 @@ pub fn five_slot_summary(previous: Option<&str>, messages: &[Message], session_t
     sources.sort();
     sources.dedup();
     let slots = [
-        merge_goals(&carried_bullets(previous, SLOT_HEADERS[0]), &goals, MAX_BULLETS),
+        merge_goals(&carried, &goals, MAX_BULLETS),
         merge_newest(&carried_bullets(previous, SLOT_HEADERS[1]), &facts, MAX_BULLETS),
         merge_newest(&carried_bullets(previous, SLOT_HEADERS[2]), &files, MAX_BULLETS),
         merge_newest(&carried_bullets(previous, SLOT_HEADERS[3]), &open, MAX_BULLETS),
@@ -408,12 +437,14 @@ fn carried_bullets(previous: Option<&str>, header: &str) -> Vec<String> {
 }
 
 fn merge_goals(carried: &[String], fresh: &[String], max: usize) -> Vec<String> {
-    let mut out = Vec::new();
+    let mut out: Vec<String> = Vec::new();
     if let Some(goal) = carried.iter().find(|b| b.starts_with("goal:")).or_else(|| carried.first()) {
         out.push(goal.clone());
     }
-    for b in fresh {
-        if !out.contains(b) {
+    // What was asked for before stays, so a second summary does not drop it. The same words count once.
+    let words = |b: &str| b.split_once(": ").map_or(b, |(_, said)| said).to_string();
+    for b in carried.iter().chain(fresh) {
+        if !out.iter().any(|kept| words(kept) == words(b)) {
             out.push(b.clone());
         }
     }
@@ -955,6 +986,62 @@ preview:
         assert!(taint_weakened(true, true, Some(&clean)));
         assert!(!taint_weakened(false, false, Some(&clean)));
         assert!(!taint_weakened(true, true, None));
+    }
+
+    #[test]
+    fn only_a_write_that_worked_is_a_changed_file() {
+        let ask = |id: &str, path: &str| {
+            let mut m = Message::assistant("");
+            m.tool_calls = vec![ToolCall { id: id.into(), ..call("write_file", &format!(r#"{{"path":"{path}"}}"#)) }];
+            m
+        };
+        let summary = five_slot_summary(None, &[
+            Message::user("Write three files"),
+            ask("w1", "good.md"), Message::tool("w1", "wrote good.md"),
+            ask("w2", "bad.md"), Message::tool("w2", "Permission denied: not here"),
+            ask("w3", "cut.md"),
+        ], false);
+        let files = slot_text(&summary, SLOT_HEADERS[2]);
+        assert!(files.contains("- write_file good.md"), "{files}");
+        assert!(files.contains("- not changed: write_file bad.md"), "{files}");
+        assert!(files.contains("- result unknown: write_file cut.md"), "{files}");
+    }
+
+    #[tokio::test]
+    async fn a_long_line_can_be_read_to_its_end() {
+        for (max, body) in [(30_000, format!("{}REF-4711", "é".repeat(45_000))), (900, format!("{}REF-4711", "x".repeat(2_000)))] {
+            let dir = home();
+            let mut ctx = crate::permissions::test_ctx(false);
+            let mut cfg = crate::config::Config { home: dir.path().to_path_buf(), ..Default::default() };
+            cfg.agent.max_tool_output_chars = max;
+            ctx.cfg = std::sync::Arc::new(cfg);
+            let stored = offload_tool_output(dir.path(), &ctx.session_id, "shell", &body, false, 4).unwrap();
+            let tool = crate::tools::ToolRegistry::builtin().get(READ_TOOL).unwrap();
+            let (mut from, mut read) = (1u64, String::new());
+            for _ in 0..10 {
+                let page = tool.call(&serde_json::json!({"handle": stored.handle, "start_line": 1, "end_line": 1, "start_char": from}), &ctx).await.unwrap();
+                assert!(page.chars().count() <= max, "the turn would cut a longer page in the middle: {}", page.chars().count());
+                let line = page.lines().nth(1).unwrap().split_once('|').unwrap().1;
+                read.push_str(line.split_once("… [").map_or(line, |(l, _)| l));
+                let Some(next) = page.split("start_char=").nth(1) else { break };
+                from = next.chars().take_while(char::is_ascii_digit).collect::<String>().parse().unwrap();
+            }
+            assert!(read == body, "{} of {} characters came back", read.chars().count(), body.chars().count());
+        }
+    }
+
+    #[test]
+    fn what_the_owner_asked_for_earlier_survives_the_next_summary() {
+        let first = five_slot_summary(None, &[Message::user("Compare supplier quotes"), Message::user("Express every price in euros")], false);
+        let second = five_slot_summary(Some(&first), &[Message::user("Include delivery")], false);
+        let third = five_slot_summary(Some(&second), &[Message::user("Express every price in euros")], false);
+        let goals = |s: &str| slot_text(s, SLOT_HEADERS[0]).lines().filter_map(|l| l.trim().strip_prefix("- ").map(str::to_string)).collect::<Vec<_>>();
+        let all = ["goal: Compare supplier quotes", "constraint: Express every price in euros", "constraint: Include delivery"];
+        assert_eq!(goals(&second), all);
+        assert_eq!(goals(&third).len(), 3, "said twice, kept once: {third}");
+        let many: Vec<Message> = (0..30).map(|n| Message::user(format!("wish {n}"))).collect();
+        let capped = goals(&five_slot_summary(Some(&third), &many, false));
+        assert!(capped.len() == MAX_BULLETS && capped[0] == all[0] && capped.last().unwrap().ends_with("wish 29"), "{capped:?}");
     }
 
     #[test]

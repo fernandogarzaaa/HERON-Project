@@ -187,7 +187,7 @@ pub fn refusal(ctx: &ToolCtx, now_ms: i64) -> Option<String> {
     if !ctx.cfg.agent.agent_link {
         return Some("Agent Link is off, so Heron has no camera.".into());
     }
-    if matches!(ctx.store.session_origin(&ctx.session_id).as_deref(), Some("talk" | "desk")) {
+    if matches!(ctx.store.session_origin(&ctx.session_id).as_deref(), Some("talk" | "desk")) || ctx.store.kv_get(&format!("words_outside:{}", ctx.session_id)).is_some() {
         return Some(only_owner_text());
     }
     if !broker(&ctx.cfg.home).owner_present(now_ms) {

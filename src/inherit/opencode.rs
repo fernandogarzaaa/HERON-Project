@@ -7,16 +7,16 @@
 
 use super::read::{self, limited, s, End, Parsed};
 use super::sqlite::{self, open};
-use super::{SessionFile, Stop, TurnText, MAX_ENTRIES, MAX_FILES};
+use super::{registry::PROBE_FILES, SessionFile, Stop, TurnText, MAX_ENTRIES};
 use anyhow::Result;
 use rusqlite::OptionalExtension;
 use serde_json::Value;
 use std::path::Path;
 
 /// The owner's sessions changed since `since`, newest first. Subagents' and archived ones are left out.
-pub fn sessions(path: &Path, since: i64) -> Result<Vec<SessionFile>> {
+pub fn sessions(path: &Path, since: i64, limited: &mut bool) -> Result<Vec<SessionFile>> {
     if path.is_dir() {
-        return Ok(diff_files(path, since));
+        return Ok(diff_files(path, since, limited));
     }
     let db = open(path)?;
     let mut out = vec![];
@@ -31,44 +31,54 @@ pub fn sessions(path: &Path, since: i64) -> Result<Vec<SessionFile>> {
         }
     }
     if let Some(storage) = path.parent().map(|p| p.join("storage").join("session_diff")) {
-        for file in diff_files(&storage, since) {
+        for file in diff_files(&storage, since, limited) {
             if !out.iter().any(|o| o.session == file.session) {
                 out.push(file);
             }
         }
-    }
-    out.sort_by_key(|f| std::cmp::Reverse(f.changed));
-    if since > 0 {
-        out.truncate(MAX_FILES);
     }
     Ok(out)
 }
 
 fn list_v1(db: &rusqlite::Connection, path: &Path, since: i64) -> Result<Vec<SessionFile>> {
     let mut rows = db.prepare(
-        "SELECT id, max(time_updated, coalesce((SELECT max(time_updated) FROM message WHERE session_id = session.id), 0)) AS changed
-         FROM session WHERE parent_id IS NULL AND time_archived IS NULL AND time_updated >= ?1 ORDER BY changed DESC LIMIT ?2",
+        "WITH recent AS (
+            SELECT session_id, max(time_updated) AS latest FROM message
+            WHERE time_updated >= ?1 GROUP BY session_id
+         )
+         SELECT s.id, max(s.time_updated, coalesce(recent.latest, 0)) AS changed
+         FROM session s LEFT JOIN recent ON recent.session_id = s.id
+         WHERE s.parent_id IS NULL AND s.time_archived IS NULL AND (s.time_updated >= ?1 OR recent.latest IS NOT NULL)
+         ORDER BY changed DESC, s.id LIMIT ?2",
     )?;
-    let most = if since > 0 { MAX_FILES as i64 } else { -1 };
+    let most = if since > 0 { PROBE_FILES as i64 } else { -1 };
     let found = rows.query_map((since * 1000, most), |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?)))?;
     found.map(|r| r.map(|(id, ms)| SessionFile { path: path.to_path_buf(), session: id, changed: ms / 1000, size: ms.max(0) as u64 }).map_err(Into::into)).collect()
 }
 
 fn list_v2(db: &rusqlite::Connection, path: &Path, since: i64) -> Result<Vec<SessionFile>> {
     let mut rows = db.prepare(
-        "SELECT id, time_updated FROM session_v2 WHERE parent_id IS NULL AND time_archived IS NULL AND time_updated >= ?1 ORDER BY time_updated DESC LIMIT ?2",
+        "WITH recent AS (
+            SELECT session_id, max(time_updated) AS latest FROM session_message
+            WHERE time_updated >= ?1 GROUP BY session_id
+         )
+         SELECT s.id, max(s.time_updated, coalesce(recent.latest, 0)) AS changed
+         FROM session_v2 s LEFT JOIN recent ON recent.session_id = s.id
+         WHERE s.parent_id IS NULL AND s.time_archived IS NULL AND (s.time_updated >= ?1 OR recent.latest IS NOT NULL)
+         ORDER BY changed DESC, s.id LIMIT ?2",
     )?;
-    let most = if since > 0 { MAX_FILES as i64 } else { -1 };
+    let most = if since > 0 { PROBE_FILES as i64 } else { -1 };
     let found = rows.query_map((since * 1000, most), |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?)))?;
     found.map(|r| r.map(|(id, ms)| SessionFile { path: path.to_path_buf(), session: id, changed: ms / 1000, size: ms.max(0) as u64 }).map_err(Into::into)).collect()
 }
 
-fn diff_files(dir: &Path, since: i64) -> Vec<SessionFile> {
+fn diff_files(dir: &Path, since: i64, limited: &mut bool) -> Vec<SessionFile> {
     let mut out = vec![];
     let Ok(entries) = std::fs::read_dir(dir) else { return out };
     let mut left = MAX_ENTRIES;
     for entry in entries.flatten() {
         if left == 0 {
+            *limited = true;
             break;
         }
         left -= 1;
@@ -184,13 +194,17 @@ fn read_v2(db: &rusqlite::Connection, id: &str) -> Result<Option<Parsed>> {
         out.model = s(&model, "id").into();
         out.vendor = s(&model, "providerID").into();
     }
-    let _ = revert;
+    let revert: Value = revert.and_then(|r| serde_json::from_str(&r).ok()).unwrap_or_default();
+    let undone = s(&revert, "messageID");
     if !sqlite::has_table(db, "session_message") {
         return Ok(Some(out));
     }
-    let mut messages = db.prepare("SELECT type, data FROM session_message WHERE session_id = ?1 ORDER BY seq")?;
+    let mut messages = db.prepare("SELECT type, data, id FROM session_message WHERE session_id = ?1 ORDER BY seq")?;
     let mut rows = messages.query([id])?;
     while let Some(row) = rows.next()? {
+        if !undone.is_empty() && row.get::<_, String>(2)? == undone {
+            break;
+        }
         let (kind, data): (String, String) = (row.get(0)?, row.get(1)?);
         let Ok(data) = serde_json::from_str::<Value>(&data) else { continue };
         match kind.as_str() {
@@ -206,7 +220,7 @@ fn read_v2(db: &rusqlite::Connection, id: &str) -> Result<Option<Parsed>> {
                 for part in data["content"].as_array().into_iter().flatten() {
                     match s(part, "type") {
                         "text" => text.push(s(part, "text").trim().to_string()),
-                        "tool" if matches!(s(part, "name"), "write" | "edit" | "patch") => {
+                        "tool" if matches!(s(part, "name"), "write" | "edit" | "patch") && s(&part["state"], "status") == "completed" => {
                             let input = &part["state"]["input"];
                             let file = if s(input, "path").is_empty() { s(input, "filePath") } else { s(input, "path") };
                             if !file.is_empty() {

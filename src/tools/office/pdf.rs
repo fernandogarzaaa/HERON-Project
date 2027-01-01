@@ -147,26 +147,41 @@ impl Layout {
         self.page.push_str(&format!("BT /{} {size:.1} Tf {x:.2} {:.2} Td {} Tj ET\n", font.name(), self.y, literal(text)));
     }
 
+    /// One line of code as it is written, spaces and all, cut where the page ends. An empty one takes a line.
+    fn code(&mut self, line: &str, size: f64, left: f64) {
+        let leading = size * 1.35;
+        let fits = ((PAGE_W - MARGIN - left) / Font::Mono.width("m", size)).floor().max(1.0) as usize;
+        let chars: Vec<char> = line.trim_end().chars().collect();
+        for part in if chars.is_empty() { vec![&chars[..]] } else { chars.chunks(fits).collect() } {
+            self.need(leading);
+            self.y -= size;
+            if !part.is_empty() {
+                self.text(left, Font::Mono, size, &part.iter().collect::<String>());
+            }
+            self.y -= leading - size;
+        }
+    }
+
     /// Wrap styled words into lines between `left` and the right margin.
     fn spans(&mut self, spans: &[Span], size: f64, left: f64, bold: bool) {
         let leading = size * 1.35;
         let max = PAGE_W - MARGIN - left;
-        let mut words: Vec<(Font, String)> = vec![];
+        let mut words: Vec<(Font, bool, String)> = vec![];
         for s in spans {
             let font = if bold && !s.code { Font::Bold } else { Font::of(s) };
             for (i, part) in s.text.split(' ').enumerate() {
                 if i > 0 {
-                    words.push((font, " ".into()));
+                    words.push((font, s.strike, " ".into()));
                 }
                 if !part.is_empty() {
-                    words.push((font, part.to_string()));
+                    words.push((font, s.strike, part.to_string()));
                 }
             }
         }
-        let mut line: Vec<(Font, String)> = vec![];
+        let mut line: Vec<(Font, bool, String)> = vec![];
         let mut width = 0.0;
-        let emit = |layout: &mut Layout, line: &mut Vec<(Font, String)>| {
-            while line.last().is_some_and(|(_, w)| w == " ") {
+        let emit = |layout: &mut Layout, line: &mut Vec<(Font, bool, String)>| {
+            while line.last().is_some_and(|(_, _, w)| w == " ") {
                 line.pop();
             }
             if line.is_empty() {
@@ -175,14 +190,19 @@ impl Layout {
             layout.need(leading);
             layout.y -= size;
             let mut x = left;
-            for (font, word) in line.iter() {
+            for (font, strike, word) in line.iter() {
                 layout.text(x, *font, size, word);
-                x += font.width(word, size);
+                let end = x + font.width(word, size);
+                if *strike {
+                    let y = layout.y + size * 0.28;
+                    layout.page.push_str(&format!("{x:.2} {y:.2} m {end:.2} {y:.2} l S\n"));
+                }
+                x = end;
             }
             layout.y -= leading - size;
             line.clear();
         };
-        for (font, word) in words {
+        for (font, strike, word) in words {
             let w = font.width(&word, size);
             if word == " " && line.is_empty() {
                 continue;
@@ -196,17 +216,17 @@ impl Layout {
                 let mut piece = String::new();
                 for c in word.chars() {
                     if font.width(&format!("{piece}{c}"), size) > max && !piece.is_empty() {
-                        line.push((font, std::mem::take(&mut piece)));
+                        line.push((font, strike, std::mem::take(&mut piece)));
                         emit(self, &mut line);
                     }
                     piece.push(c);
                 }
                 width = font.width(&piece, size);
-                line.push((font, piece));
+                line.push((font, strike, piece));
                 continue;
             }
             width += w;
-            line.push((font, word));
+            line.push((font, strike, word));
         }
         emit(self, &mut line);
     }
@@ -257,8 +277,7 @@ fn lay_out(blocks: &[Block]) -> Vec<String> {
             }
             Block::Code(text) => {
                 for line in text.lines() {
-                    let span = Span { text: if line.is_empty() { " ".into() } else { line.to_string() }, code: true, ..Default::default() };
-                    l.spans(std::slice::from_ref(&span), 9.5, MARGIN + 8.0, false);
+                    l.code(line, 9.5, MARGIN + 8.0);
                 }
                 l.y -= 6.0;
             }
@@ -345,6 +364,18 @@ pub(crate) mod tests {
         assert!(text.contains("/F2 22.0 Tf"), "the heading is bold");
         assert!(text.contains("/BaseFont /Courier"));
         assert!(text.contains("(\\2005.) Tj") && text.contains("(\\227) Tj"), "the euro sign and the dash");
+    }
+
+    #[test]
+    fn code_keeps_its_indentation_and_blank_lines_and_strikes_are_drawn() {
+        let page = lay_out(&parse("```\ndef f():\n    return 1\n\n\treturn  2\n```\n")).remove(0);
+        assert!(page.contains("(def f\\(\\):) Tj") && page.contains("(    return 1) Tj") && page.contains("(    return  2) Tj"), "{page}");
+        let heights: Vec<f64> = page.lines().map(|l| l.split(' ').nth(5).unwrap().parse().unwrap()).collect();
+        assert!(((heights[1] - heights[2]) - 2.0 * (heights[0] - heights[1])).abs() < 0.05, "a blank line takes a line: {heights:?}");
+        let long = lay_out(&parse(&format!("```\n    {}\n```\n", "ab ".repeat(100)))).remove(0);
+        assert!(long.lines().count() > 1 && long.starts_with("BT") && long.contains("(    ab ab"), "{long}");
+        let page = lay_out(&parse("Pay ~~50~~ 40")).remove(0);
+        assert_eq!(page.lines().filter(|l| l.ends_with(" l S")).count(), 1, "{page}");
     }
 
     #[test]

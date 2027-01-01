@@ -7,7 +7,7 @@
     {"name": "time", "label": "Time of day", "example": "8:00"}
   ],
   "steps": [
-    {"id": "events", "do": "tool", "tool": "upcoming_events", "args": {"days": 1}},
+    {"id": "events", "do": "tool", "tool": "upcoming_events", "args": {"today": true, "limit": 30}},
     {"id": "tasks", "do": "tool", "tool": "task_list", "args": {}},
     {"id": "tell", "do": "notify", "title": "Today", "text": "{{ steps.events.out }}\n\nOpen tasks:\n{{ steps.tasks.out }}"}
   ]

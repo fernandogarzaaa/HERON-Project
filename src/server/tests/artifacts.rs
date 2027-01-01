@@ -69,3 +69,28 @@ async fn an_outside_artifact_a_helper_reads_marks_the_conversation_that_sent_it(
     let session = h.app.store.list_sessions(10, true).unwrap().into_iter().find(|s| s.title.contains("have a helper")).expect("the owner's conversation");
     assert!(h.app.store.kv_get(&format!("tainted:{}", session.id)).is_some(), "{ran}");
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_artifact_changed_while_it_is_read_keeps_its_own_version_number() {
+    let dir = tempfile::tempdir().unwrap();
+    let cfg = Config { home: dir.path().join("home"), ..Default::default() };
+    cfg.ensure_home().unwrap();
+    // On disk, where a reader does not wait for the writer.
+    let store = Store::open(&cfg.db_path()).unwrap();
+    let app = Arc::new(App::assemble(cfg, dir.path().join("ws"), store, scripted(vec![])).await.unwrap());
+    let h = serve_app(dir, app);
+    let first = crate::artifacts::check(crate::artifacts::Kind::Document, "t", "version 1").unwrap();
+    let id = h.app.store.create_artifact("document", "s", None, &crate::store::artifacts::Draft { title: &first.title, content: &first.content, preview: &first.preview, outside: false, secret: false, by_owner: true, run_id: "" }).unwrap();
+    let store = h.app.store.clone();
+    let writer = std::thread::spawn(move || {
+        for base in 1..600 {
+            crate::artifacts::owner_edit(&store, id, base, None, Some(&format!("version {}", base + 1))).unwrap().unwrap();
+        }
+    });
+    while !writer.is_finished() {
+        let shown = h.json("GET", &format!("/artifacts/{id}"), Value::Null).await;
+        assert_eq!(shown["content"], format!("version {}", shown["shown_version"]));
+        assert_eq!((&shown["artifact"]["version"], &shown["versions"][0]["version"]), (&shown["shown_version"], &shown["shown_version"]));
+    }
+    writer.join().unwrap();
+}

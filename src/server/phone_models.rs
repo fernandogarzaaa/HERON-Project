@@ -52,7 +52,7 @@ fn known(provider: &str, own: &str, used: impl Iterator<Item = String>) -> Vec<S
 
 /// The model in Settings, which Heron itself always answers with.
 fn settled(cfg: &Config) -> &str {
-    if crate::cli_llm::is_cli_provider(cfg.llm.provider.trim()) { &cfg.llm.cli_model } else { &cfg.llm.model }
+    accounts::settings_model(cfg)
 }
 
 fn used(bots: &[crate::agents::NamedAgent], account: &str) -> impl Iterator<Item = String> {
@@ -102,7 +102,8 @@ pub(super) async fn switch(State(st): S, Path(id): Path<String>, axum::Extension
     let (Some(chosen), Some(model)) = (b.get("account").and_then(Value::as_str), b.get("model").and_then(Value::as_str)) else { return Err(bad("Say which account and which model.")) };
     let store = &st.app.store;
     if id == "heron" {
-        return Err(ApiError(StatusCode::CONFLICT, "Heron answers with the model in Settings on your computer.".into()));
+        let name = crate::agents::main_agent_name(store);
+        return Err(ApiError(StatusCode::CONFLICT, format!("{name} answers with the model in Settings on your computer.")));
     }
     let bots = crate::agents::list(store)?;
     if !bots.iter().any(|b| b.id == id) {
@@ -160,7 +161,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_bot_moves_only_to_a_model_that_is_already_here() {
-        let mac = mac(vec![], |_| {}).await;
+        let mac = mac(vec![], |cfg| cfg.agent.name = "Wren".into()).await;
         let phone = mac.pair().await;
         let store = &mac.st.app.store;
         crate::agents::create(store, "Penny", "Be brief.", "ask", vec!["Penny".into()]).unwrap();
@@ -175,13 +176,15 @@ mod tests {
         let saved = crate::agents::list(store).unwrap().remove(0);
         assert_eq!(crate::agents::NamedAgent { account: None, model: None, ..saved.clone() }, before, "nothing else about the bot changes");
 
+        let refused = phone.send("POST", "/team/bots/heron/model", went(&claude.id, "")).await;
+        assert_eq!(refused.status(), 409);
+        assert_eq!(refused.json::<Value>().await.unwrap()["error"], "Wren answers with the model in Settings on your computer.");
         for (path, body, status) in [
             ("/team/bots/penny/model", went("nope", ""), 404),
             ("/team/bots/penny/model", went(&empty.id, "gpt-6-luna"), 409),
             ("/team/bots/penny/model", went(&claude.id, "--yolo"), 400),
             ("/team/bots/penny/model", went(&claude.id, "made-up"), 400),
             ("/team/bots/penny/model", json!({"account": claude.id}), 400),
-            ("/team/bots/heron/model", went(&claude.id, ""), 409),
             ("/team/bots/nobody/model", went(&claude.id, ""), 404),
         ] {
             assert_eq!(phone.send("POST", path, body.clone()).await.status(), status, "{path} {body}");

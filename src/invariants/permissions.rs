@@ -480,3 +480,155 @@ fn inv26_every_tainted_from_creation_origin_is_gated_in_auto() {
         assert_eq!(v, Verdict::Ask, "{origin:?}");
     }
 }
+
+/// Calls with the strong rules that could answer for them: the tool, its effect, the site it is on.
+const STANDING: [(&str, Effect, Option<&str>); 10] = [
+    ("shell", Effect::Privileged, None),
+    ("web_fetch", Effect::NetworkEgress, None),
+    ("browser_click", Effect::ExternalWrite, Some("shop.example")),
+    ("browser_click", Effect::SensitiveWrite, Some("shop.example")),
+    ("browser_sign_in", Effect::SensitiveWrite, Some("shop.example")),
+    ("computer_act", Effect::SensitiveWrite, None),
+    ("computer_act", Effect::Privileged, None),
+    ("browser_type", Effect::SensitiveWrite, None),
+    ("vm_gui", Effect::Privileged, None),
+    ("mcp__alpaca__submit_order", Effect::ExternalWrite, None),
+];
+
+/// Every rule a card could have added for these calls: any site, one site, with and without a secret.
+fn standing_rules() -> Vec<String> {
+    let mut out = vec![];
+    for (tool, effect, site) in STANDING {
+        for secret in ["", "+secret"] {
+            let rule = format!("always={}{secret}:{tool}:*", effect.label());
+            out.extend(site.and_then(|site| crate::always::on_site(&rule, site)));
+            out.push(rule);
+        }
+    }
+    out
+}
+
+/// INV-92: a yes for good is neither given nor used outside a turn at this computer: not by a phone,
+/// a spoken turn, a chat channel, work Heron began by itself, or a conversation or job in someone else's words. With every rule in
+/// place, 4 modes x 10 origins x taint x secret mark x 10 calls.
+#[test]
+fn inv92_a_yes_for_good_belongs_to_the_owner_at_this_computer() {
+    let rules = standing_rules();
+    for mode in MODES {
+        let plain = || Policy::new(mode, &rules, &[]);
+        for c in contexts() {
+            let outside = gate::from_outside_channel(&c.ctx);
+            let phone = ToolCtx { from_phone: true, ..c.ctx.clone() };
+            for (tool, effect, site) in STANDING {
+                let call = Call { tool, summary: "x", effect, read_target: None };
+                let silent = |p: &Policy, ctx: &ToolCtx, why: &str| {
+                    assert!(!p.always_allowed_on(&call, site, ctx, None), "INV-92 used: {why} {mode:?} {tool} {effect:?} {:?}", c.origin);
+                    assert_eq!(p.always_offer(&call, ctx, None, false), None, "INV-92 given: {why} {mode:?} {tool} {effect:?} {:?}", c.origin);
+                };
+                silent(&plain().for_phone(), &c.ctx, "a phone's policy");
+                silent(&plain(), &phone, "a phone's turn");
+                silent(&plain().spoken(), &c.ctx, "a spoken turn");
+                silent(&plain().for_own_work(), &c.ctx, "work Heron began by itself");
+                if c.origin != Some(Origin::Phone) {
+                    silent(&plain().for_known_call(), &c.ctx, "a known call taken into another conversation");
+                }
+                if outside {
+                    silent(&plain(), &c.ctx, "a chat channel");
+                }
+                // The test can fail: the same call at the computer is answered.
+                if !outside {
+                    assert!(plain().always_allowed_on(&call, site, &c.ctx, None), "{tool} {effect:?}");
+                }
+            }
+        }
+        let ctx = test_ctx(true);
+        ctx.store.kv_set(&format!("words_outside:{}", ctx.session_id), "1").unwrap();
+        let borrowed = test_ctx(true);
+        crate::show::mark_borrowed(&borrowed.store, &borrowed.session_id).unwrap();
+        for (tool, effect, site) in STANDING {
+            let call = Call { tool, summary: "x", effect, read_target: None };
+            for ctx in [&ctx, &borrowed] {
+                assert!(!plain().always_allowed_on(&call, site, ctx, None) && plain().always_offer(&call, ctx, None, false).is_none(), "INV-92 someone else's words: {tool}");
+            }
+        }
+    }
+}
+
+/// INV-93: the owner's "never" and "always ask" rules, those of a bot, and read-only mode win over
+/// every yes for good.
+#[test]
+fn inv93_never_and_ask_rules_win_over_a_yes_for_good() {
+    let rules = standing_rules();
+    for mode in MODES {
+        for c in contexts() {
+            for (tool, effect, site) in STANDING {
+                let call = Call { tool, summary: "x", effect, read_target: None };
+                let this = vec![format!("{tool}:*")];
+                let never = Policy::new(mode, &rules, &this);
+                assert!(matches!(never.decide(&call, &c.ctx), Verdict::Deny(_)), "INV-93 never {mode:?} {tool}");
+                let ask = Policy::new(mode, &rules, &[]).with_ask(&this);
+                assert!(!ask.always_allowed_on(&call, site, &c.ctx, None) && ask.always_offer(&call, &c.ctx, None, false).is_none(), "INV-93 ask {mode:?} {tool}");
+                let bot = Narrowing::new(Mode::Yolo, &[], &this).unwrap();
+                let owner = Policy::new(mode, &rules, &[]);
+                assert!(!owner.always_allowed_on(&call, site, &c.ctx, Some(&bot)) && owner.always_offer(&call, &c.ctx, Some(&bot), false).is_none(), "INV-93 a bot's ask {mode:?} {tool}");
+                if effect.mutates() {
+                    assert!(matches!(Policy::new(Mode::ReadOnly, &rules, &[]).decide(&call, &c.ctx), Verdict::Deny(_)), "INV-93 read-only {tool}");
+                }
+            }
+        }
+    }
+    for effect in [Effect::Forbidden, Effect::Refused] {
+        let rule = format!("always={}:shell:*", effect.label());
+        assert!(!Policy::new(Mode::Yolo, &[rule], &[]).always_allowed(&Call { tool: "shell", summary: "x", effect, read_target: None }, &test_ctx(false), None), "INV-93 {effect:?}");
+    }
+}
+
+/// INV-94: one rule answers for its own tool, effect and site and for nothing else, and never for a
+/// conversation with a password in it unless it was given for one. Every rule against every call.
+#[test]
+fn inv94_a_yes_for_good_never_reaches_another_kind_of_action_or_another_site() {
+    for rule in standing_rules() {
+        let p = Policy::new(Mode::Ask, std::slice::from_ref(&rule), &[]);
+        for secret in [false, true] {
+            let ctx = test_ctx(true);
+            if secret {
+                gate::note_secret(&ctx);
+            }
+            for (tool, _, _) in STANDING {
+                for effect in Effect::ALL {
+                    for site in [None, Some("shop.example"), Some("other.example"), Some("shop.example.other.example")] {
+                        let call = Call { tool, summary: "x", effect, read_target: None };
+                        if !p.always_allowed_on(&call, site, &ctx, None) {
+                            continue;
+                        }
+                        let head = rule.strip_prefix("always=").unwrap().split(':').next().unwrap();
+                        let (given, with_secret) = head.strip_suffix("+secret").map_or((head, false), |e| (e, true));
+                        let fetch = given == Effect::NetworkEgress.label() && effect == Effect::NetworkRead;
+                        assert!(given == effect.label() || fetch, "INV-94 {rule} answered {tool} {effect:?}");
+                        assert!(rule.ends_with(&format!(":{tool}:*")) || (rule.ends_with(&format!(":{tool}@shop.example")) && site == Some("shop.example")), "INV-94 {rule} answered {tool} on {site:?}");
+                        // The only effects that leave a password where it is: reading, and writing Heron's own notes or ordinary files here.
+                        let stays = matches!(effect, Effect::LocalRead | Effect::OutsideRead | Effect::SensitiveRead | Effect::LocalStateWrite | Effect::WorkspaceWrite);
+                        assert!(with_secret || !secret || stays, "INV-94 {rule} answered {tool} {effect:?} with a secret");
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// INV-95: adding a yes for good changes no decision of `decide`: it only answers what that asks, so
+/// what is refused stays refused and what asks is still known to have asked.
+#[test]
+fn inv95_a_yes_for_good_leaves_the_decision_table_as_it_was() {
+    let rules = standing_rules();
+    for mode in MODES {
+        let (bare, with) = (Policy::new(mode, &[], &[]), Policy::new(mode, &rules, &[]));
+        for c in contexts() {
+            for (tool, summary) in CALLS.into_iter().chain([("browser_click", "x"), ("browser_sign_in", "x")]) {
+                for effect in Effect::ALL {
+                    assert_eq!(decide(&with, &c, tool, summary, effect, None), decide(&bare, &c, tool, summary, effect, None), "INV-95 {mode:?} {tool} {effect:?} {:?}", c.origin);
+                }
+            }
+        }
+    }
+}

@@ -4,8 +4,8 @@ use super::*;
 
 /// The user reviewed a connected app whose tools changed and accepts the new definitions.
 pub(super) async fn accept_mcp(State(st): super::S, Path(name): Path<String>) -> super::ApiResult {
-    let fingerprint = st.app.mcp_pending.get(&name).ok_or_else(|| super::ApiError(StatusCode::NOT_FOUND, "Nothing to accept for that app.".into()))?;
-    st.app.store.kv_set(&format!("mcp_pin:{name}"), fingerprint)?;
+    let fingerprint = st.app.mcp_changes().remove(&name).ok_or_else(|| super::ApiError(StatusCode::NOT_FOUND, "Nothing to accept for that app.".into()))?;
+    st.app.store.kv_set(&format!("mcp_pin:{name}"), &fingerprint)?;
     Ok(Json(json!({"accepted": true, "note": "Restart Heron for the change to take effect."})))
 }
 

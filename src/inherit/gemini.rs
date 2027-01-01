@@ -52,6 +52,7 @@ fn jsonl(path: &Path) -> Result<Option<Parsed>> {
         }
         message(&mut out, &r);
     }
+    out.partial |= lines.partial;
     Ok(Some(out))
 }
 

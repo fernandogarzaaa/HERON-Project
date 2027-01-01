@@ -485,7 +485,7 @@ pub fn preview(cfg: &Config, bytes: &[u8]) -> Result<Preview> {
                     seen.insert(key, plans.len());
                     match known.iter().find(|k| k.site == *site && *k.username == *found.username) {
                         Some(k) if k.same_password(&found.password) => (RowState::Saved, "", None, title),
-                        Some(k) => (RowState::Changed, "", Some(Plan::Replace(NewPassword { id: k.id.clone(), site: site.clone(), username: found.username.clone(), password: found.password.clone() })), title),
+                        Some(k) => (RowState::Changed, "", Some(Plan::Replace(NewPassword { id: k.id.clone(), seal: k.seal.clone(), site: site.clone(), username: found.username.clone(), password: found.password.clone() })), title),
                         None => (RowState::New, "", Some(Plan::Add(NewLogin { label: title.clone(), named: false, site: site.clone(), username: found.username.clone(), password: found.password.clone() })), title),
                     }
                 }
@@ -639,6 +639,24 @@ mod tests {
                 assert!(got.1 == "GitHub" || source == "Firefox");
             }
         }
+    }
+
+    #[test]
+    fn a_login_changed_after_the_preview_is_not_replaced_or_doubled() {
+        let (_dir, cfg) = desk();
+        let file = |rows: &str| format!("name,url,username,password,note\n{rows}").into_bytes();
+        let known = || login_vault::known(&cfg).unwrap();
+        let first = preview(&cfg, &file("A,https://a.example,ada,one-pass,\n")).unwrap();
+        commit(&cfg, &first.id, &[0]).unwrap();
+        let again = preview(&cfg, &file("A,https://a.example,ada,old-pass,\nB,https://b.example,ada,two-pass,\n")).unwrap();
+        login_vault::change(&cfg, &known()[0].id, login_vault::Change { password: Some(zeroize::Zeroizing::new("newest-pass".into())), ..Default::default() }).unwrap();
+        assert!(commit(&cfg, &again.id, &[0, 1]).unwrap_err().to_string().contains("changed meanwhile"));
+        assert!(known().len() == 1 && known()[0].same_password("newest-pass"));
+
+        let new = preview(&cfg, &file("B,https://b.example,ada,two-pass,\n")).unwrap();
+        login_vault::add(&cfg, NewLogin { label: "B".into(), named: true, site: site_of("https://b.example").unwrap(), username: zeroize::Zeroizing::new("ada".into()), password: zeroize::Zeroizing::new("typed-pass".into()) }).unwrap();
+        assert!(commit(&cfg, &new.id, &[0]).unwrap_err().to_string().contains("added meanwhile"));
+        assert_eq!(known().len(), 2);
     }
 
     fn zipped(name: &str, text: &str) -> Vec<u8> {

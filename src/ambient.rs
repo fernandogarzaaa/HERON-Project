@@ -4,38 +4,75 @@
 
 use crate::config::Config;
 use crate::permissions::{classify_path, Effect, ReadRoots};
+use crate::store::awareness::{ScanResult, ScanWindow};
 use std::path::Path;
 use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
 const MAX_ENTRIES: usize = 20_000;
+const MAX_DEPTH: usize = 6;
 
 /// Files modified within `window`, newest first, as (relative path, seconds ago). Refused locations
 /// and secret-looking files are never observed, and a Refused folder is not entered.
 pub fn recent_changes(workspace: &Path, cfg: &Config, window: Duration, limit: usize) -> Vec<(String, u64)> {
+    let (changes, _) = scan_changes(workspace, cfg, window, limit, None);
+    let now = crate::util::now_ts();
+    changes.into_iter().map(|(path, modified)| (path, now.saturating_sub(modified).max(0) as u64)).collect()
+}
+
+fn scan_changes(workspace: &Path, cfg: &Config, window: Duration, limit: usize, activity: Option<&ScanWindow>) -> (Vec<(String, i64)>, ScanResult) {
     let now = SystemTime::now();
-    let mut found: Vec<(String, u64)> = vec![];
+    let mut found = vec![];
+    let mut result = ScanResult::Success;
     let roots = ReadRoots::of(cfg);
+    if roots.refused(workspace).is_some() || !workspace.is_dir() {
+        return (found, ScanResult::Error);
+    }
     let walk = ignore::WalkBuilder::new(workspace)
-        .max_depth(Some(6))
+        .max_depth(Some(MAX_DEPTH))
         .hidden(true)
         .filter_entry(move |e| !matches!(e.file_name().to_str(), Some("node_modules" | "target" | "dist" | "build" | "__pycache__" | "Library" | "AppData")) && roots.refused(e.path()).is_none())
         .build();
-    for entry in walk.flatten().take(MAX_ENTRIES) {
+    for (i, entry) in walk.enumerate() {
+        if i == MAX_ENTRIES {
+            result = ScanResult::Partial;
+            break;
+        }
+        let Ok(entry) = entry else {
+            result = ScanResult::Partial;
+            continue;
+        };
+        let file_type = entry.file_type();
+        if entry.error().is_some() || file_type.is_none() || (entry.depth() == MAX_DEPTH && file_type.is_some_and(|t| t.is_dir())) {
+            result = ScanResult::Partial;
+        }
         let path = entry.path();
-        if !entry.file_type().map(|t| t.is_file()).unwrap_or(false) || matches!(classify_path(path, workspace, cfg, false), Effect::Refused | Effect::SensitiveRead) {
+        if !file_type.is_some_and(|t| t.is_file()) || matches!(classify_path(path, workspace, cfg, false), Effect::Refused | Effect::SensitiveRead) {
             continue;
         }
-        let Ok(modified) = entry.metadata().map_err(|_| ()).and_then(|m| m.modified().map_err(|_| ())) else { continue };
-        let Ok(age) = now.duration_since(modified) else { continue };
+        let Some(modified) = entry.metadata().ok().and_then(|m| m.modified().ok()) else {
+            result = ScanResult::Partial;
+            continue;
+        };
+        if activity.is_some_and(|window| !window.accepts(modified)) {
+            continue;
+        }
+        let Ok(age) = now.duration_since(modified) else {
+            result = ScanResult::Partial;
+            continue;
+        };
         if age <= window {
             let rel = path.strip_prefix(workspace).unwrap_or(path).to_string_lossy().replace('\\', "/");
-            found.push((rel, age.as_secs()));
+            let modified_at = modified.duration_since(SystemTime::UNIX_EPOCH).unwrap_or_default().as_secs() as i64;
+            found.push((rel, modified_at));
         }
     }
-    found.sort_by_key(|(_, age)| *age);
-    found.truncate(limit);
-    found
+    found.sort_by_key(|(_, modified)| std::cmp::Reverse(*modified));
+    if found.len() > limit {
+        result = ScanResult::Partial;
+        found.truncate(limit);
+    }
+    (found, result)
 }
 
 pub fn describe_age(secs: u64) -> String {
@@ -94,28 +131,33 @@ pub struct Awareness {
 
 /// One observation pass: record files changed since the last pass. Returns how many new things were noticed.
 pub fn observe(store: &Store, workspace: &Path, cfg: Arc<Config>) -> usize {
+    if !cfg.agent.ambient_context {
+        return 0;
+    }
     let now = crate::util::now_ts();
-    let last: i64 = store.kv_get("observer_last").and_then(|v| v.parse().ok()).unwrap_or(now - DAY);
+    let Ok((epoch, activity)) = store.begin_scan(now) else { return 0 };
+    let last = activity.last.unwrap_or(now - DAY);
     // Look back a little past the last pass so nothing slips between two scans.
-    let window = Duration::from_secs(((now - last).clamp(60, 7 * DAY) + 30) as u64);
+    let window = Duration::from_secs((now.saturating_sub(last).clamp(60, 7 * DAY) + 30) as u64);
     // Heron's own edits are not the user's activity; counting them would make it react to itself.
-    let own: std::collections::HashSet<String> = store
-        .checkpoint_paths_since(last - 3600)
+    let Ok(checkpoints) = store.try_checkpoint_paths_since(last.saturating_sub(3600)) else {
+        let _ = store.finish_scan(epoch, now, ScanResult::Error, &[]);
+        return 0;
+    };
+    let own: std::collections::HashSet<String> = checkpoints
         .iter()
         .filter_map(|p| Path::new(p).strip_prefix(workspace).ok().map(|r| r.to_string_lossy().replace('\\', "/")))
         .collect();
-    let mut noticed = 0;
-    for (path, age) in recent_changes(workspace, &cfg, window, 400) {
-        if own.contains(&path) {
-            continue;
-        }
-        if store.observe("file", &path, now - age as i64) {
-            noticed += 1;
-        }
+    let (mut changes, mut result) = scan_changes(workspace, &cfg, window, usize::MAX, Some(&activity));
+    changes.retain(|(path, _)| !own.contains(path));
+    if changes.len() > MAX_ENTRIES {
+        result = ScanResult::Partial;
+        changes.truncate(MAX_ENTRIES);
     }
-    let _ = store.kv_set("observer_last", &now.to_string());
-    store.prune_observations(30 * DAY);
-    noticed
+    store.finish_scan(epoch, now, result, &changes).unwrap_or_else(|_| {
+        let _ = store.finish_scan(epoch, now, ScanResult::Error, &[]);
+        0
+    })
 }
 
 /// The git branch checked out in the folder, read straight from `.git/HEAD` (no command is run).
@@ -170,12 +212,10 @@ fn usual_hours(hist: &[usize; 24]) -> Option<(u32, u32)> {
 
 pub fn awareness(store: &Store, workspace: &Path) -> Awareness {
     let now = crate::util::now_ts();
-    let week = store.observations_since(now - 7 * DAY, 5000).unwrap_or_default();
+    let week = store.file_observations_since(now - 7 * DAY, 5000).unwrap_or_default();
     let mut areas: std::collections::HashMap<String, usize> = Default::default();
-    for (_, kind, subject) in &week {
-        if kind == "file" {
-            *areas.entry(area_of(subject)).or_default() += 1;
-        }
+    for (_, subject) in &week {
+        *areas.entry(area_of(subject)).or_default() += 1;
     }
     let mut focus: Vec<(String, usize)> = areas.into_iter().collect();
     focus.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(&b.0)));
@@ -190,9 +230,9 @@ pub fn awareness(store: &Store, workspace: &Path) -> Awareness {
     let mut seen = std::collections::HashSet::new();
     let recent = week
         .iter()
-        .filter(|(ts, kind, subject)| kind == "file" && now - ts <= 2 * DAY && seen.insert(subject.clone()))
+        .filter(|(ts, subject)| now - ts <= 2 * DAY && seen.insert(subject.clone()))
         .take(8)
-        .map(|(ts, _, subject)| (subject.clone(), (now - ts).max(0) as u64))
+        .map(|(ts, subject)| (subject.clone(), (now - ts).max(0) as u64))
         .collect();
     Awareness { focus, active_hours: usual_hours(&hist), branch: git_branch(workspace), recent }
 }

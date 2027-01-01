@@ -141,7 +141,8 @@ fn of_program(name: &str) -> Option<Rules> {
         "stat" => rules("*", "", &["format", "printf", "terse", "dereference", "file-system"], Names),
         "file" => rules("bhiIkLNnr", "", &["brief", "mime", "mime-type", "mime-encoding", "dereference", "no-dereference"], Names),
         // `-o` and `-R` write files.
-        "tree" => rules("adfilpsugDFQNSnCAxhrtUcvXJq", "LPI", &["dirsfirst", "filesfirst", "noreport", "du", "si", "prune", "filelimit", "gitignore", "inodes", "device", "sort", "matchdirs", "ignore-case", "charset"], Names),
+        // It reads on after `L`, `P` and `I`, whose values are the next words.
+        "tree" => rules("adfilpsugDFQNSnCAxhrtUcvXJqLPI0123456789", "", &["dirsfirst", "filesfirst", "noreport", "du", "si", "prune", "filelimit", "gitignore", "inodes", "device", "sort", "matchdirs", "ignore-case", "charset"], Names),
         // `-f` reads patterns from a file, `-R` follows links out of the folder.
         "grep" => rules("aEFGHIhiLlnoPqrsvwxzcbUTyZ0123456789", "ABCme", GREP, Pattern),
         // `--pre` and `-z` start programs, `-f` reads patterns from a file, `-L` follows links.
@@ -255,6 +256,10 @@ impl<'a> Reader<'a> {
             // An unquoted wildcard here is expanded the same way as a pattern operand.
             if rules.operands == Operands::Pattern && rules.takes_next(name, text) {
                 if let Some(value) = words.next() {
+                    // Not every grep takes the next word here, and then this one is an option.
+                    if value.text.starts_with('-') && !text.ends_with('e') && text != "--regexp" {
+                        return None;
+                    }
                     open_pattern |= open_glob(value);
                     values.push(value);
                 }
@@ -528,14 +533,14 @@ mod tests {
     fn options_are_read_as_the_program_reads_them() {
         for c in [
             "rg \"--pre=sh\" . page.txt", "rg --pre sh . page.txt", "rg -z x", "sort --compress-prog=sh -S 1k big.txt", "sort a \"-o\" b", "sort a \\-o b", "sort --o=b a", "sort -uo b a", "sort a -'o' b",
-            "git diff \"--output=x\"", "git log --outp=x", "git diff --ext-diff", "git -c core.pager=sh log", "tree \"-o\" z", "tree -Ro z", "uniq a b", "uniq a *", "date 010100002030", "hostname other",
+            "git diff \"--output=x\"", "git log --outp=x", "git diff --ext-diff", "git -c core.pager=sh log", "tree \"-o\" z", "tree -Ro z", "tree -Lo 2 z", "tree -aPo x z", "tree -Io x z", "grep --context -r KEY .", "grep -C -r KEY .", "uniq a b", "uniq a *", "date 010100002030", "hostname other",
             "git branch new", "git tag v1", "git remote add a b", "sort *.txt -*", "cat 'open", "find . -name x",
         ] {
             assert_ne!(classify_shell(c), Effect::LocalRead, "{c}");
         }
         for c in [
             "rg -n 'fn main' src", "rg -A3 \"two words\" src", "sort -t, -k2 names.csv", "grep -rn --include='*.rs' TODO src", "git log --oneline -5 --author='Sam Lee'", "git log -5 --format='%h'", "git diff --stat HEAD~1",
-            "git show HEAD -- src/lib.rs", "ls -la src/*.rs", "cut -d, -f1 names.csv", "head -n 5 a.txt", "wc -l < /dev/null",
+            "git show HEAD -- src/lib.rs", "tree -L 2 src", "tree -aI target -L 3", "grep -C 2 KEY a.txt", "grep -e -x a.txt", "ls -la src/*.rs", "cut -d, -f1 names.csv", "head -n 5 a.txt", "wc -l < /dev/null",
         ] {
             let expect = if c.contains('%') || c.contains('<') { Effect::ProcessExec } else { Effect::LocalRead };
             assert_eq!(classify_shell(c), expect, "{c}");

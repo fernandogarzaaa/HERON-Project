@@ -83,6 +83,11 @@ async fn run(st: &ServerState, request: VmRequest) -> R {
         request.task_id.clone()
     };
     match bridge.dispatch(request).await {
+        Ok(response) if !response.ok => {
+            let why = if response.error.is_empty() { "the Linux VM refused the request".to_string() } else { response.error };
+            st.app.store.audit("vm", &format!("vm_{op}"), &detail, "failed", &why);
+            Err(ApiError::new(StatusCode::BAD_GATEWAY, why))
+        }
         Ok(response) => {
             st.app.store.audit(
                 "vm",
@@ -112,8 +117,10 @@ async fn list(State(st): S) -> R {
         bridge
             .dispatch(VmRequest::named("list", "linux"))
             .await
+            .ok()
+            .filter(|response| response.ok)
             .map(|response| response.statuses)
-            .unwrap_or_else(|_| bridge.snapshot())
+            .unwrap_or_else(|| bridge.snapshot())
     } else {
         bridge.snapshot()
     };
@@ -373,7 +380,8 @@ mod tests {
         assert_eq!(boot.status(), StatusCode::SERVICE_UNAVAILABLE);
 
         let bridge = bridge::for_home(&app.cfg().home).unwrap();
-        bridge.install_mock(Arc::new(MockRuntime::new(app.cfg().home.clone())));
+        let mock = Arc::new(MockRuntime::new(app.cfg().home.clone()));
+        bridge.install_mock(mock.clone());
         let created = post(
             "/api/vm/create".into(),
             json!({"vm_id": "linux", "kind": "linux"}),
@@ -429,12 +437,34 @@ mod tests {
             "{}",
             spawned.text().await.unwrap_or_default()
         );
-        let gone = client
-            .delete(format!("http://{addr}/api/vm/ephemeral/task1"))
-            .header("x-heron-token", "vm-token")
-            .send()
-            .await
-            .unwrap();
-        assert_eq!(gone.status(), StatusCode::OK);
+        let teardown = || {
+            client
+                .delete(format!("http://{addr}/api/vm/ephemeral/task1"))
+                .header("x-heron-token", "vm-token")
+                .send()
+        };
+        let known = || bridge.snapshot().iter().any(|m| m.task_id == "task1");
+        bridge.install_mock(Arc::new(NoDisk));
+        for answer in [post("/api/vm/linux/boot".into(), json!({})).await, teardown().await.unwrap()] {
+            assert_eq!(answer.status(), StatusCode::BAD_GATEWAY);
+            assert!(answer.text().await.unwrap().contains("the disk is missing"));
+        }
+        let rows = app.store.audit_log(2).unwrap();
+        assert!(rows.iter().all(|r| r.decision == "failed" && r.result == "the disk is missing"));
+        assert!(["vm_boot", "vm_teardown_ephemeral"].iter().all(|op| rows.iter().any(|r| r.tool == *op)));
+        assert!(known(), "a machine that is still there stays on the list");
+        bridge.install_mock(mock);
+        assert_eq!(teardown().await.unwrap().status(), StatusCode::OK);
+        assert!(!known());
+    }
+
+    /// A host that answers, but could not do it.
+    struct NoDisk;
+
+    #[async_trait::async_trait]
+    impl crate::vm::runtime::VmRuntime for NoDisk {
+        async fn handle(&self, request: VmRequest) -> Result<VmResponse, VmFail> {
+            Ok(VmResponse { id: request.id, error: "the disk is missing".into(), ..VmResponse::default() })
+        }
     }
 }

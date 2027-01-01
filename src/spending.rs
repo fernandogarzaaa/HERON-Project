@@ -8,6 +8,9 @@
 //! A subscription's CLI and a model on this computer cost nothing per call, so no limit stops them.
 //! The figures are estimates: the provider's bill is what counts.
 
+pub(crate) mod routes;
+pub use routes::ModelChange;
+
 use crate::config::Config;
 use crate::llm::Usage;
 use crate::store::Store;
@@ -20,7 +23,7 @@ use std::sync::OnceLock;
 /// The bot that is not a saved agent: Heron itself, and all it does in the background.
 pub const HERON: &str = "heron";
 const LIMITS: &str = "spending_limits";
-const PRICES: &str = "spending_prices";
+pub(crate) const PRICES: &str = "spending_prices";
 /// A warning is given when this share of a limit is spent.
 const WARN_AT: f64 = 0.8;
 const MOST: f64 = 1_000_000.0;
@@ -77,7 +80,7 @@ struct Long {
 
 impl Price {
     /// What one call cost, in millionths of a dollar.
-    fn micros(&self, u: &Usage) -> u64 {
+    pub(crate) fn micros(&self, u: &Usage) -> u64 {
         if let Some(long) = self.long.as_ref().filter(|l| u.prompt_tokens > l.over) {
             return long.price.micros(u);
         }
@@ -103,7 +106,7 @@ fn published() -> &'static Published {
 
 /// The published price of a model. OpenRouter's names (`anthropic/claude-opus-5.6`) and dated names
 /// (`claude-opus-5-6-20261101`) count as the same model. A newer version does not: it is unknown.
-fn published_price(model: &str) -> Option<Price> {
+pub(crate) fn published_price(model: &str) -> Option<Price> {
     let name = model.trim().to_ascii_lowercase();
     if name.contains('/') && name.ends_with(":free") {
         return Some(Price { input: 0.0, output: 0.0, read: None, write: None, long: None });
@@ -119,12 +122,17 @@ fn published_price(model: &str) -> Option<Price> {
     models.get(&dated.captures(&name)?[1]).cloned()
 }
 
+/// A saved record. One that cannot be read is an error, never an empty one.
+fn parsed<T: Default + serde::de::DeserializeOwned>(raw: Option<String>) -> Result<T> {
+    Ok(raw.map(|raw| serde_json::from_str(&raw)).transpose()?.unwrap_or_default())
+}
+
 fn own_prices(store: &Store) -> Result<BTreeMap<String, Price>> {
-    Ok(store.kv_read(PRICES)?.map(|raw| serde_json::from_str(&raw)).transpose()?.unwrap_or_default())
+    parsed(store.kv_read(PRICES)?)
 }
 
 /// The owner's own price wins over the published one.
-fn price(store: &Store, model: &str) -> Result<Option<Price>> {
+pub(crate) fn price(store: &Store, model: &str) -> Result<Option<Price>> {
     Ok(own_prices(store)?.remove(model.trim()).or_else(|| published_price(model)))
 }
 
@@ -140,7 +148,7 @@ pub struct Limits {
 
 /// An unreadable record is an error: the owner's limit must not vanish.
 pub fn limits(store: &Store) -> Result<Limits> {
-    Ok(store.kv_read(LIMITS)?.map(|raw| serde_json::from_str(&raw)).transpose()?.unwrap_or_default())
+    parsed(store.kv_read(LIMITS)?)
 }
 
 /// The limits that hold after a restore, from the records here now and in the copy: the lower one where both
@@ -173,13 +181,22 @@ pub fn is_stop(e: &anyhow::Error) -> bool {
     e.downcast_ref::<Stop>().is_some()
 }
 
+pub(crate) fn check_failed_charge(store: &Store, charge: Result<Option<u64>>) -> Result<()> {
+    match charge {
+        Ok(Some(_)) => Ok(()),
+        Ok(None) if limits(store).is_ok_and(|c| c.day.is_none() && c.month.is_none() && !c.bots.contains_key(&bot())) => Ok(()),
+        Ok(None) => bail!(Stop("Stopped. The provider gave no usable answer and its cost is unknown. Check Usage before retrying with a spending limit.".into())),
+        Err(_) => bail!(Stop("Stopped. The cost of the last attempt could not be saved. Check Usage before retrying.".into())),
+    }
+}
+
 fn dollars(n: f64) -> String {
     format!("${n:.2}")
 }
 
 fn name_of(store: &Store, bot: &str) -> String {
     if bot == HERON {
-        return "Heron".into();
+        return crate::agents::main_agent_name(store);
     }
     let name = match bot.strip_prefix("account:") {
         Some(id) => crate::accounts::get(store, id).ok().map(|a| a.name),
@@ -241,12 +258,21 @@ pub fn before(store: &Store, model: &str) -> Result<()> {
 
 /// Record what the call cost. `asked` is the model it was sent to; the provider may name it differently.
 pub fn after(store: &Store, asked: &str, answered: &str, usage: &Usage) -> Result<()> {
-    let price = match price(store, answered)? {
+    let price = match routes::verified_price(store, asked, answered)? {
         Some(p) => Some(p),
-        None => price(store, asked)?,
+        None => own_prices(store)?.remove(asked.trim()),
     };
+    record_charge(store, price, usage).map(|_| ())
+}
+
+pub(crate) fn charge(store: &Store, asked: &str, answered: &str, usage: &Usage) -> Result<Option<u64>> {
+    record_charge(store, routes::verified_price(store, asked, answered)?, usage)
+}
+
+fn record_charge(store: &Store, price: Option<Price>, usage: &Usage) -> Result<Option<u64>> {
     let cost = price.as_ref().map(|p| p.micros(usage));
-    store.record_spending(&crate::usage::day_key(today()), &bot(), cost)
+    store.record_spending(&crate::usage::day_key(today()), &bot(), cost)?;
+    Ok(cost)
 }
 
 /// What a call would cost, or did.
@@ -260,15 +286,23 @@ pub enum Cost {
 }
 
 /// The cost of `usage` with the model `cfg` names.
+pub(crate) fn comparison_price(store: &Store, cfg: &Config) -> Result<Price> {
+    let Some(model) = billed_model(cfg) else {
+        return Ok(Price { input: 0.0, output: 0.0, read: None, write: None, long: None });
+    };
+    price(store, routes::for_config(cfg, model))?.ok_or_else(|| anyhow::anyhow!("Add the missing model price in Usage before comparing."))
+}
+
 pub fn cost(store: &Store, cfg: &Config, usage: &Usage) -> Result<Cost> {
     let Some(model) = billed_model(cfg) else { return Ok(Cost::Nothing) };
+    let model = routes::for_config(cfg, model);
     Ok(price(store, model)?.map_or_else(|| Cost::Unknown(model.into()), |p| Cost::Dollars(p.micros(usage) as f64 / 1e6)))
 }
 
 /// Why this bot's next call with `cfg`'s model would be refused, if it would be.
 pub fn refusal(store: &Store, bot: &str, cfg: &Config) -> Result<Option<String>> {
     let Some(model) = billed_model(cfg) else { return Ok(None) };
-    match stop_on(store, bot, Some(model), today()) {
+    match stop_on(store, bot, Some(routes::for_config(cfg, model)), today()) {
         Ok(()) => Ok(None),
         Err(e) if is_stop(&e) => Ok(Some(e.to_string())),
         Err(e) => Err(e),
@@ -308,9 +342,13 @@ fn news_on(store: &Store, bot: &str, today: NaiveDate) -> Vec<String> {
         if g.limit <= 0.0 || g.spent < g.limit * WARN_AT || store.kv_get(&key).is_some() {
             continue;
         }
-        let text = format!("{} of {} spending limit of {} for {} is used. Heron stops when it is all used.", dollars(g.spent), g.whose, dollars(g.limit), g.period);
+        let (title, text) = if g.spent >= g.limit {
+            ("Spending limit reached", format!("{} spent, which reaches {} spending limit of {} for {}. Raise the limit to go on.", dollars(g.spent), g.whose, dollars(g.limit), g.period))
+        } else {
+            ("Spending limit nearly used", format!("{} of {} spending limit of {} for {} is used. Heron stops when it is all used.", dollars(g.spent), g.whose, dollars(g.limit), g.period))
+        };
         if store.kv_set(&key, "1").is_ok() {
-            let _ = store.add_inbox("Spending limit nearly used", &text);
+            let _ = store.add_inbox(title, &text);
             out.push(text);
         }
     }
@@ -347,8 +385,16 @@ fn amount(n: f64) -> Result<f64> {
     Ok(n)
 }
 
+/// Limits and prices are read and written in one step, so a change made at the same time, by another
+/// screen or another part of Heron, is never put back.
 pub fn change(store: &Store, c: Change) -> Result<()> {
-    let mut limits = limits(store)?;
+    store.try_kv_update_all([LIMITS, PRICES], |[limits, prices]| {
+        let (limits, prices) = changed(c, parsed(limits)?, parsed(prices)?)?;
+        Ok([serde_json::to_string(&limits)?, serde_json::to_string(&prices)?])
+    })
+}
+
+fn changed(c: Change, mut limits: Limits, mut prices: BTreeMap<String, Price>) -> Result<(Limits, BTreeMap<String, Price>)> {
     if let Some(day) = c.day {
         limits.day = day.map(amount).transpose()?;
     }
@@ -361,7 +407,6 @@ pub fn change(store: &Store, c: Change) -> Result<()> {
             None => limits.bots.remove(&bot),
         };
     }
-    let mut prices = own_prices(store)?;
     for (model, p) in c.prices {
         let model = model.trim().to_string();
         match p {
@@ -370,8 +415,7 @@ pub fn change(store: &Store, c: Change) -> Result<()> {
             None => prices.remove(&model),
         };
     }
-    store.kv_set(PRICES, &serde_json::to_string(&prices)?)?;
-    store.kv_set(LIMITS, &serde_json::to_string(&limits)?)
+    Ok((limits, prices))
 }
 
 /// The model `cfg` pays for by use, if it does.
@@ -385,6 +429,7 @@ pub struct Bot {
     pub id: String,
     pub name: String,
     pub month: f64,
+    pub unpriced_calls: u64,
     pub limit: Option<f64>,
 }
 
@@ -399,6 +444,7 @@ pub struct OwnPriceRow {
 #[derive(Debug, Serialize)]
 pub struct Report {
     pub today: f64,
+    pub today_unpriced_calls: u64,
     pub month: f64,
     pub day_limit: Option<f64>,
     pub month_limit: Option<f64>,
@@ -410,6 +456,7 @@ pub struct Report {
     pub own_prices: Vec<OwnPriceRow>,
     /// The day the published prices were read.
     pub prices_read: String,
+    pub model_changes: Vec<ModelChange>,
 }
 
 pub fn report(store: &Store, cfg: &Config) -> Result<Report> {
@@ -425,25 +472,45 @@ pub fn report(store: &Store, cfg: &Config) -> Result<Report> {
             ids.push(id.clone());
         }
     }
-    let of = |id: &str| spent.iter().find(|(b, _, _)| b == id).map_or(0.0, |(_, n, _)| *n);
-    let bots = ids.into_iter().map(|id| Bot { name: name_of(store, &id), month: of(&id), limit: limits.bots.get(&id).copied(), id }).collect();
+    let bots = ids.into_iter().map(|id| {
+        let (month, unpriced_calls) = spent.iter().find(|(bot, _, _)| bot == &id).map_or((0.0, 0), |(_, amount, count)| (*amount, *count));
+        Bot { name: name_of(store, &id), month, unpriced_calls, limit: limits.bots.get(&id).copied(), id }
+    }).collect();
     let mut unpriced: Vec<String> = vec![];
+    let mut model_changes = Vec::new();
     let configs = std::iter::once(cfg.clone()).chain(accounts.iter().map(|a| crate::accounts::config_for(cfg, a, None)));
-    for model in configs.filter_map(|c| billed_model(&c).map(str::to_string)) {
-        if price(store, &model)?.is_none() && !unpriced.contains(&model) {
+    let models = configs.flat_map(|c| {
+        let routed = match billed_model(&c) {
+            Some(_) if c.llm.account.is_empty() => crate::router::fallback_chain(&c, None),
+            Some(model) => vec![model.to_owned()],
+            None => Vec::new(),
+        };
+        let provider = routes::provider(&c);
+        routed.into_iter().map(move |m| (provider.clone(), m)).chain(crate::provider_failover::billed_fallbacks(store, &c))
+    });
+    for (provider, requested) in models {
+        let (model, change) = routes::describe(store, &provider, &requested)?;
+        if routes::verified_price(store, &requested, &model)?.is_none() && !unpriced.contains(&model) {
             unpriced.push(model);
         }
+        if let Some(change) = change.filter(|c| !model_changes.contains(c)) {
+            model_changes.push(change);
+        }
     }
+    let (today, today_unpriced_calls) = store.spending_total(&crate::usage::day_key(now))?;
+    let (month, unpriced_calls) = store.spending_total(&month)?;
     Ok(Report {
-        today: store.spent(&crate::usage::day_key(now), None)?,
-        month: store.spent(&month, None)?,
+        today,
+        today_unpriced_calls,
+        month,
         day_limit: limits.day,
         month_limit: limits.month,
         bots,
         unpriced,
-        unpriced_calls: spent.iter().map(|(_, _, n)| n).sum(),
+        unpriced_calls,
         own_prices: own.into_iter().map(|(model, p)| OwnPriceRow { model, input: p.input, output: p.output }).collect(),
         prices_read: published().read.clone(),
+        model_changes,
     })
 }
 
@@ -457,6 +524,31 @@ mod tests {
 
     fn set(store: &Store, change_: serde_json::Value) {
         change(store, serde_json::from_value(change_).unwrap()).unwrap();
+    }
+
+    #[test]
+    fn changes_made_at_the_same_time_all_stay() {
+        let store = Store::in_memory().unwrap();
+        set(&store, serde_json::json!({"day": 0.0}));
+        let start = std::sync::Barrier::new(3);
+        std::thread::scope(|all| {
+            all.spawn(|| {
+                start.wait();
+                (0..200).for_each(|n| set(&store, serde_json::json!({"bots": {format!("a{n}"): 1.0}})));
+            });
+            all.spawn(|| {
+                start.wait();
+                (0..200).for_each(|n| set(&store, serde_json::json!({"prices": {format!("m{n}"): {"input": 1.0, "output": 2.0}}})));
+            });
+            all.spawn(|| {
+                start.wait();
+                (0..200).for_each(|n| set(&store, serde_json::json!({"month": n as f64})));
+            });
+        });
+        let kept = limits(&store).unwrap();
+        assert_eq!((kept.bots.len(), kept.month, kept.day), (200, Some(199.0), Some(0.0)));
+        assert_eq!(own_prices(&store).unwrap().len(), 200);
+        assert!(before(&store, "claude-opus-5-6").is_err_and(|e| is_stop(&e)), "a limit of zero still stops every call");
     }
 
     #[test]
@@ -523,6 +615,17 @@ mod tests {
     }
 
     #[test]
+    fn a_limit_already_passed_is_not_called_nearly_used() {
+        let store = Store::in_memory().unwrap();
+        set(&store, serde_json::json!({"month": 0.5}));
+        store.record_spending("2026-11-10", HERON, Some(600_000)).unwrap();
+        let said = news_on(&store, HERON, NaiveDate::from_ymd_opt(2026, 11, 10).unwrap());
+        assert_eq!(said.len(), 1, "{said:?}");
+        assert!(said[0].starts_with("$0.60 spent") && said[0].ends_with("Raise the limit to go on."), "{said:?}");
+        assert_eq!(store.inbox(false, 10).unwrap()[0].title, "Spending limit reached");
+    }
+
+    #[test]
     fn a_limit_needs_a_price_and_the_owner_can_enter_one() {
         let store = Store::in_memory().unwrap();
         before(&store, "my-model").unwrap();
@@ -542,6 +645,62 @@ mod tests {
             assert!(change(&store, serde_json::from_value(bad).unwrap()).is_err());
         }
         assert_eq!(limits(&store).unwrap().month, Some(5.0), "a refused change changes nothing");
+    }
+
+    #[test]
+    fn saving_prices_and_limits_rolls_back_both_on_failure() {
+        let store = Store::in_memory().unwrap();
+        set(&store, serde_json::json!({ "day": 5, "prices": { "custom": { "input": 1, "output": 2 } } }));
+        store.execute_batch_for_test(
+            "CREATE TRIGGER reject_limit BEFORE INSERT ON kv
+             WHEN NEW.k = 'spending_limits'
+             BEGIN SELECT RAISE(ABORT, 'cannot save limit'); END;",
+        );
+        let body = serde_json::json!({ "day": 2, "prices": { "custom": null } });
+        assert!(change(&store, serde_json::from_value(body).unwrap()).is_err());
+        assert_eq!(limits(&store).unwrap().day, Some(5.0));
+        assert!(before(&store, "custom").is_ok());
+        after(&store, "custom", "custom", &used(1_000_000, 1_000_000)).unwrap();
+        let report = report(&store, &Config::default()).unwrap();
+        assert_eq!((report.today, report.unpriced_calls), (3.0, 0));
+    }
+
+    #[test]
+    fn even_the_first_unpriced_request_is_stopped_by_an_applicable_daily_dollar_cap() {
+        use crate::spend_guardrails::{self, GuardrailConfig, TokenPrice};
+        let store = Store::in_memory().unwrap();
+        let check = || routes::before(&store, "http:models.invalid", "new-alias");
+        assert!(check().is_ok());
+        let mut caps = GuardrailConfig::default();
+        caps.global.tokens = Some(500);
+        spend_guardrails::save_config(&store, caps.clone()).unwrap();
+        assert!(check().is_ok());
+        caps.global.usd = Some(1.0);
+        spend_guardrails::save_config(&store, caps).unwrap();
+        assert!(is_stop(&check().unwrap_err()));
+        spend_guardrails::save_price(&store, "new-alias", Some(TokenPrice { input: 5.0, output: 7.0 })).unwrap();
+        assert!(check().is_ok());
+        set(&store, serde_json::json!({"month": 1}));
+        assert!(is_stop(&check().unwrap_err()));
+    }
+
+    #[test]
+    fn retired_model_prices_do_not_override_the_replacement_in_daily_usage() {
+        use crate::spend_guardrails::{self, TokenPrice};
+        let provider = "http:generativelanguage.googleapis.com";
+        for response in ["gemini-4-argon", "gemini-4-carbon"] {
+            let store = Store::in_memory().unwrap();
+            spend_guardrails::save_price(&store, "gemini-4-argon", Some(TokenPrice { input: 1.0, output: 2.0 })).unwrap();
+            let reply = crate::llm::ChatResponse {
+                message: crate::llm::Message::assistant("ok"),
+                model: response.into(),
+                usage: used(1_000_000, 100_000),
+            };
+            spend_guardrails::note_reply(&store, provider, Some("gemini-4-argon"), &reply);
+            assert_eq!(store.spending_total("").unwrap(), (6.0, 0));
+            let daily = spend_guardrails::report(&store).unwrap().utc;
+            assert_eq!((daily.usd, daily.calls, daily.unpriced_calls), (6.0, 1, 0));
+        }
     }
 
     #[test]

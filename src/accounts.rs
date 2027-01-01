@@ -202,15 +202,27 @@ fn check(draft: &Draft) -> Result<Account> {
         bail!("Say which model this account uses.");
     }
     let base = draft.base_url.trim().trim_end_matches('/');
-    let url = url::Url::parse(base).ok().filter(|u| u.host_str().is_some()).ok_or_else(|| anyhow::anyhow!("The address must be a full URL, such as https://api.openai.com/v1."))?;
-    if !(url.scheme() == "https" || (url.scheme() == "http" && is_loopback(&url))) {
+    let url = check_address(base)?;
+    if !(url.scheme() == "https" || is_loopback(&url)) {
         bail!("The address must start with https://, unless the model runs on this computer.");
-    }
-    if !url.username().is_empty() || url.password().is_some() || url.query().is_some() || url.fragment().is_some() {
-        bail!("Leave keys and options out of the address.");
     }
     account.base_url = base.into();
     Ok(account)
+}
+
+fn check_address(base: &str) -> Result<url::Url> {
+    let url = url::Url::parse(base).ok().filter(|u| matches!(u.scheme(), "http" | "https") && u.host_str().is_some()).ok_or_else(|| anyhow::anyhow!("The address must be a full URL, such as https://api.openai.com/v1."))?;
+    if !url.username().is_empty() || url.password().is_some() || url.query().is_some() || url.fragment().is_some() {
+        bail!("Leave keys and options out of the address.");
+    }
+    Ok(url)
+}
+
+fn check_key(key: &str) -> Result<()> {
+    if key.is_empty() || key.len() > 4096 || key.chars().any(|c| c.is_control() || c.is_whitespace()) {
+        bail!("That does not look like an API key.");
+    }
+    Ok(())
 }
 
 fn secret_name(id: &str) -> String {
@@ -230,12 +242,26 @@ fn store_key(cfg: &Config, account: &Account, key: &str) -> Result<()> {
     }
     let origin = origin(&account.base_url).context("the account has no address")?;
     let value = serde_json::to_string(&SavedKey { origin, key: key.into() })?;
-    let name = secret_name(&account.id);
+    put_secret(cfg, &account.id, &value)
+}
+
+fn put_secret(cfg: &Config, id: &str, value: &str) -> Result<()> {
+    let name = secret_name(id);
     if cfg.vault_available() {
-        cfg.store_vault_only_secret(&name, &value)
+        cfg.store_vault_only_secret(&name, value)
     } else {
-        cfg.store_secret(&name, &value)
+        cfg.store_secret(&name, value)
     }
+}
+
+/// Delete an account's key once the list without it is saved. When that fails, the list goes back to
+/// `old`, so the account is still there to try again.
+fn delete_key_or(cfg: &Config, store: &Store, id: &str, old: &[Account]) -> Result<()> {
+    let deleted = delete_key(cfg, id);
+    if deleted.is_err() {
+        save_all(store, old)?;
+    }
+    deleted
 }
 
 fn delete_key(cfg: &Config, id: &str) -> Result<()> {
@@ -302,23 +328,29 @@ pub fn update(cfg: &Config, store: &Store, id: &str, draft: &Draft) -> Result<Ac
     name_free(&accounts, &account.name, id)?;
     account.id = before.id.clone();
     let moved = origin(&before.base_url) != origin(&account.base_url);
-    account.has_key = match draft.key.as_deref().map(str::trim) {
-        Some(key) if !key.is_empty() => {
-            store_key(cfg, &account, key)?;
-            true
-        }
-        Some(_) => {
-            delete_key(cfg, id)?;
-            false
-        }
-        None if moved && before.has_key => {
-            delete_key(cfg, id)?;
-            false
-        }
-        None => before.has_key,
-    };
+    let key = draft.key.as_deref().map(str::trim);
+    let new_key = key.filter(|k| !k.is_empty());
+    let drop_key = new_key.is_none() && (key.is_some() || (moved && before.has_key));
+    account.has_key = new_key.is_some() || (before.has_key && !drop_key);
+    let old_list = accounts.clone();
     accounts[at] = account.clone();
-    save_all(store, &accounts)?;
+    if let Some(key) = new_key {
+        let old_key = cfg.secret(&secret_name(id));
+        store_key(cfg, &account, key)?;
+        if let Err(e) = save_all(store, &accounts) {
+            // The account stays as it was, and so does the key it is used with.
+            let _ = match old_key {
+                Some(old) => put_secret(cfg, id, &old),
+                None => delete_key(cfg, id),
+            };
+            return Err(e);
+        }
+    } else {
+        save_all(store, &accounts)?;
+        if drop_key {
+            delete_key_or(cfg, store, id, &old_list)?;
+        }
+    }
     Ok(account)
 }
 
@@ -331,11 +363,12 @@ pub fn remove(cfg: &Config, store: &Store, id: &str) -> Result<()> {
     if !users.is_empty() {
         bail!("in_use: {}", users.join(", "));
     }
+    let old_list = accounts.clone();
     let account = accounts.remove(at);
-    if account.has_key {
-        delete_key(cfg, id)?;
-    }
     save_all(store, &accounts)?;
+    if account.has_key {
+        delete_key_or(cfg, store, id, &old_list)?;
+    }
     clear_limit(store, id)?;
     if account.separate_login {
         let dir = login_dir(cfg, &account);
@@ -455,6 +488,11 @@ pub fn plain(name: &str) -> Option<&str> {
     (!secret && !name.is_empty()).then_some(name)
 }
 
+/// The model in Settings: a sign-in through a program has a model of its own there.
+pub(crate) fn settings_model(cfg: &Config) -> &str {
+    if crate::cli_llm::is_cli_provider(cfg.llm.provider.trim()) { &cfg.llm.cli_model } else { &cfg.llm.model }
+}
+
 /// Whether the account can be used now, and what to do when it cannot. No keychain read.
 pub fn blocker(account: &Account) -> Option<String> {
     if account.is_cli() || account.has_key || crate::llm::endpoint_is_local(&account.base_url) {
@@ -481,7 +519,73 @@ pub async fn models(cfg: &Config, account: &Account) -> Result<Vec<String>> {
     if account.is_cli() {
         return Ok(vec![]);
     }
-    models_at(&account.name, &account.provider, &account.base_url, config_for(cfg, account, None).api_key()).await
+    models_at(&account.name, &account.provider, &account.base_url, config_for(cfg, account, None).api_key()).await.map(for_chat)
+}
+
+/// What a model menu asks about. No address: the model in Settings. No key: the one saved for that address.
+#[derive(Default, Deserialize)]
+#[serde(default)]
+pub struct Menu {
+    pub provider: String,
+    pub base_url: String,
+    pub key: String,
+}
+
+/// The models to choose from before anything is saved, newest first. A key only goes to the provider it is
+/// for: a typed one is refused when it plainly belongs to another, and a saved or found one is used only at
+/// the address in Settings.
+pub async fn menu(cfg: &Config, ask: &Menu) -> Result<Vec<String>> {
+    let base = ask.base_url.trim().trim_end_matches('/');
+    if base.is_empty() {
+        if spec_for(&cfg.llm.provider).is_some() {
+            return Ok(suggested_models(&cfg.llm.provider).iter().map(|m| m.to_string()).collect());
+        }
+        if crate::llm::is_demo(cfg) {
+            return Ok(vec![]);
+        }
+        return settings_models(cfg).await.map(for_chat);
+    }
+    let provider = match ask.provider.trim() {
+        "anthropic" => "anthropic",
+        "" | "http" => "http",
+        _ => bail!("Pick a provider from the list."),
+    };
+    check_address(base)?;
+    // As in Settings, a server on the owner's own network needs no https.
+    let mut there = cfg.llm.clone();
+    there.base_url = base.into();
+    if !there.endpoint_takes_a_key() {
+        bail!("The address must start with https://, unless the model runs on your own network.");
+    }
+    let here = origin(base);
+    let at = |p: &&Preset| origin(p.base_url) == here;
+    let typed = ask.key.trim();
+    let key = if typed.is_empty() {
+        let saved = if origin(cfg.llm.base_url.trim()) == here { cfg.api_key() } else { None };
+        if saved.is_none() && PRESETS.iter().find(at).is_some_and(|p| !p.key_page.is_empty()) {
+            bail!("Enter an API key to see its models.");
+        }
+        saved
+    } else {
+        check_key(typed)?;
+        if typed.starts_with("sk-ant-oat") {
+            bail!("That is a sign-in token from a Claude subscription, not an API key. Make an API key on Anthropic's page.");
+        }
+        if let Some(owner) = PRESETS.iter().find(|p| p.key_starts.iter().any(|start| typed.starts_with(start))).filter(|p| !at(p)) {
+            bail!("That looks like a key for {}. It was not sent anywhere.", owner.short);
+        }
+        Some(typed.to_string())
+    };
+    let name = company(provider, base).unwrap_or_else(|| "The model server on this computer".into());
+    models_at(&name, provider, base, key).await.map(for_chat)
+}
+
+/// Without the models that make pictures, sound or numbers and can't answer in a chat. A provider's list has
+/// only names to go by, so when nothing would be left, all of it stays.
+fn for_chat(models: Vec<String>) -> Vec<String> {
+    const OTHER: &[&str] = &["embed", "embedding", "embeddings", "whisper", "tts", "dall", "moderation", "transcribe", "realtime", "sora", "image", "imagen", "veo", "audio", "rerank", "babbage", "davinci"];
+    let chat: Vec<String> = models.iter().filter(|m| !m.to_lowercase().split(|c: char| !c.is_ascii_alphanumeric()).any(|part| OTHER.contains(&part))).cloned().collect();
+    if chat.is_empty() { models } else { chat }
 }
 
 /// The model names the provider in Settings offers. Empty for a CLI, which cannot list its own.
@@ -494,9 +598,13 @@ pub(crate) async fn settings_models(cfg: &Config) -> Result<Vec<String>> {
 }
 
 async fn models_at(name: &str, provider: &str, base: &str, key: Option<String>) -> Result<Vec<String>> {
-    let anthropic = provider == "anthropic";
     let base = base.trim_end_matches('/');
-    let url = if anthropic && !base.ends_with("/v1") { format!("{base}/v1/models?limit=500") } else { format!("{base}/models") };
+    // Settings reaches Anthropic at its OpenAI-compatible address, but the list there is Anthropic's own.
+    let anthropic = provider == "anthropic" || url::Url::parse(base).is_ok_and(|u| u.host_str() == Some("api.anthropic.com"));
+    let url = match anthropic {
+        true => format!("{}/v1/models?limit=500", base.strip_suffix("/v1").unwrap_or(base)),
+        false => format!("{base}/models"),
+    };
     // A redirect could carry the key to another server.
     let client = reqwest::Client::builder().redirect(reqwest::redirect::Policy::none()).timeout(std::time::Duration::from_secs(20)).build()?;
     let mut req = client.get(url);
@@ -510,11 +618,12 @@ async fn models_at(name: &str, provider: &str, base: &str, key: Option<String>) 
         code => bail!("{} answered {code} when asked for its models.", name),
     }
     let body: serde_json::Value = resp.json().await.map_err(|_| anyhow::anyhow!("{} did not send a list of models.", name))?;
-    let mut ids: Vec<String> = body["data"].as_array().into_iter().flatten().filter_map(|m| m["id"].as_str()).map(|id| id.strip_prefix("models/").unwrap_or(id).to_string()).filter(|id| crate::job_opts::check_model_pin(id).is_ok()).collect();
-    ids.sort();
-    ids.dedup();
-    ids.truncate(500);
-    Ok(ids)
+    // Newest first where the provider says when a model came out: seconds, or a date at Anthropic.
+    let made = |m: &serde_json::Value| m["created"].as_i64().or_else(|| Some(chrono::DateTime::parse_from_rfc3339(m["created_at"].as_str()?).ok()?.timestamp())).unwrap_or(0);
+    let mut found: Vec<(i64, String)> = body["data"].as_array().into_iter().flatten().filter_map(|m| Some((made(m), m["id"].as_str()?))).map(|(at, id)| (at, id.strip_prefix("models/").unwrap_or(id).to_string())).filter(|(_, id)| crate::job_opts::check_model_pin(id).is_ok()).collect();
+    found.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
+    let mut seen = std::collections::HashSet::new();
+    Ok(found.into_iter().map(|(_, id)| id).filter(|id| seen.insert(id.clone())).take(500).collect())
 }
 
 /// What came of a key: an account that answered, or the models to choose from when none is a clear first choice.
@@ -545,14 +654,13 @@ pub fn preset_for(key: &str, chosen: &str) -> Result<&'static Preset> {
 /// once. A key that does not work leaves nothing behind.
 pub async fn connect(cfg: &Config, store: &Store, preset: &Preset, key: &str, model: &str) -> Result<Connected> {
     let key = key.trim();
-    if key.is_empty() || key.chars().any(|c| c.is_control() || c.is_whitespace()) {
-        bail!("That does not look like an API key.");
-    }
+    check_key(key)?;
     let models = models_at(preset.short, preset.provider, preset.base_url, Some(key.into())).await?;
     let model = match model.trim() {
         "" => preset.first_choice.iter().find(|m| models.iter().any(|have| have == *m)).map(|m| m.to_string()),
         typed => Some(typed.to_string()),
     };
+    let models = for_chat(models);
     let Some(model) = model else { return Ok(Connected { account: None, models }) };
     let taken = list(store)?;
     let name = (1..).map(|n| if n == 1 { preset.short.to_string() } else { format!("{} {n}", preset.short) }).find(|n| name_free(&taken, n, "").is_ok()).unwrap_or_default();
@@ -632,19 +740,18 @@ pub fn available(store: &Store) -> Result<Vec<Account>> {
 /// other error. The providers word it differently, so an unreadable time counts as an hour, and a
 /// plain "too many requests" as ten minutes.
 pub fn limit_from_error(text: &str, now: chrono::DateTime<chrono::Local>) -> Option<i64> {
-    use chrono::{Datelike, TimeZone};
     static RE: std::sync::OnceLock<[regex::Regex; 3]> = std::sync::OnceLock::new();
     let [epoch, wait, clock] = RE.get_or_init(|| {
         [
             r"limit reached\|(\d{10})\b",
             r"(?:try again|resets?|available again|retry) (?:again )?in (?:about )?((?:\d+ ?(?:days?|d|hours?|hrs?|h|minutes?|mins?|m|seconds?|secs?|s)\b[ ,]*(?:and )?)+)",
-            r"(?:resets?|try again)(?: at)? (\d{1,2})(?::(\d{2}))? ?(am|pm)\b",
+            r"(?:resets?|try again)(?: at)? (\d{1,2})(?::(\d{2}))? ?(am|pm)\b(?: \(([a-z0-9_+/-]+)\))?",
         ]
         .map(|p| regex::Regex::new(p).expect("a fixed pattern"))
     });
     let lower = text.to_lowercase();
     let used_up = ["usage limit", "hit your limit", "limit reached", "quota exceeded", "exceeded your current quota", "insufficient_quota", "resource_exhausted", "out of credits", "weekly limit"].iter().any(|p| lower.contains(p));
-    let busy = ["429", "rate limit", "rate_limit", "too many requests"].iter().any(|p| lower.contains(p));
+    let busy = crate::provider_failover::status_in(text) == Some(429) || ["rate limit", "rate_limit", "too many requests"].iter().any(|p| lower.contains(p));
     if !used_up && !busy {
         return None;
     }
@@ -665,10 +772,25 @@ pub fn limit_from_error(text: &str, now: chrono::DateTime<chrono::Local>) -> Opt
     if let Some(c) = clock.captures(&lower) {
         let hour = c[1].parse::<u32>().ok().filter(|h| (1..=12).contains(h))? % 12 + if &c[3] == "pm" { 12 } else { 0 };
         let minute = c.get(2).and_then(|m| m.as_str().parse().ok()).unwrap_or(0);
-        let at = chrono::Local.with_ymd_and_hms(now.year(), now.month(), now.day(), hour, minute, 0).earliest()?.timestamp();
-        return Some(if at > ts { at } else { at + 86_400 });
+        // The next time a clock there shows it. A name that is not known counts as the time here.
+        let zone = c.get(4).and_then(|z| chrono_tz::TZ_VARIANTS.iter().find(|t| t.name().eq_ignore_ascii_case(z.as_str())));
+        return match zone {
+            Some(zone) => next_at(*zone, ts, hour, minute),
+            None => next_at(chrono::Local, ts, hour, minute),
+        };
     }
     Some(ts + if used_up { 3_600 } else { 600 })
+}
+
+/// The first moment after `ts` at which a clock in `zone` shows this time.
+fn next_at<Z: chrono::TimeZone>(zone: Z, ts: i64, hour: u32, minute: u32) -> Option<i64> {
+    let today = zone.timestamp_opt(ts, 0).single()?.date_naive();
+    (0..3).filter_map(|day| {
+        let at = (today + chrono::Days::new(day)).and_hms_opt(hour, minute, 0)?;
+        // An hour that the clock skips has no moment of its own.
+        let at = zone.from_local_datetime(&at).earliest().or_else(|| zone.from_local_datetime(&(at + chrono::Duration::hours(1))).earliest())?;
+        Some(at.timestamp())
+    }).find(|at| *at > ts)
 }
 
 /// Tests put a scripted model behind an account id. Ids are random, so tests cannot collide.
@@ -749,6 +871,24 @@ mod tests {
     }
 
     #[test]
+    fn a_change_that_cannot_be_saved_leaves_the_account_and_its_key() {
+        let (_d, cfg, store) = home();
+        let a = create(&cfg, &store, &openai("sk-one")).unwrap();
+        store.execute_batch_for_test("CREATE TEMP TRIGGER stuck BEFORE UPDATE ON kv WHEN new.k='model_accounts' BEGIN SELECT RAISE(ABORT, 'disk busy'); END;");
+        let elsewhere = Draft { base_url: "https://openrouter.ai/api/v1".into(), ..openai("sk-two") };
+        for (what, draft) in [("cleared", openai("")), ("moved", Draft { key: None, ..elsewhere.clone() }), ("moved with a key", elsewhere), ("another key", openai("sk-two"))] {
+            assert!(update(&cfg, &store, &a.id, &draft).is_err(), "{what}");
+            assert_eq!(list(&store).unwrap(), std::slice::from_ref(&a), "{what}");
+            assert_eq!(config_for(&cfg, &a, None).api_key().as_deref(), Some("sk-one"), "{what}");
+        }
+        assert!(remove(&cfg, &store, &a.id).is_err());
+        assert_eq!(config_for(&cfg, &a, None).api_key().as_deref(), Some("sk-one"));
+        store.execute_batch_for_test("DROP TRIGGER stuck;");
+        remove(&cfg, &store, &a.id).unwrap();
+        assert_eq!((list(&store).unwrap().len(), cfg.secret(&secret_name(&a.id))), (0, None));
+    }
+
+    #[test]
     fn a_key_is_only_sent_to_the_provider_it_is_for() {
         let id = |key: &str, chosen: &str| preset_for(key, chosen).map(|p| p.id).map_err(|e| e.to_string());
         assert_eq!(id("sk-ant-api03-x", ""), Ok("anthropic"));
@@ -792,6 +932,46 @@ mod tests {
         let unknown = connect(&cfg, &store, &provider(&["other"]).await, "good", "").await.unwrap();
         assert!(unknown.account.is_none() && unknown.models == ["other"], "the owner chooses");
         assert_eq!(list(&store).unwrap().len(), 2);
+    }
+
+    #[tokio::test]
+    async fn a_menu_lists_the_newest_models_first_and_only_shows_a_key_to_its_own_provider() {
+        use axum::{routing::get, Json, Router};
+        let (_d, mut cfg, _store) = home();
+        let asked = std::sync::Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+        let log = asked.clone();
+        let list = move |headers: axum::http::HeaderMap| async move {
+            log.lock().unwrap().push(headers.get("authorization").and_then(|v| v.to_str().ok()).unwrap_or("none").into());
+            Json(serde_json::json!({"data": [{"id": "old", "created": 1}, {"id": "text-embedding-3", "created": 9}, {"id": "new", "created": 5}, {"id": "dated", "created_at": "1970-01-01T00:00:03Z"}, {"id": "new", "created": 2}]}))
+        };
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base_url = format!("http://{}/v1", listener.local_addr().unwrap());
+        tokio::spawn(async move { axum::serve(listener, Router::new().route("/v1/models", get(list))).await.unwrap() });
+        let ask = |base_url: &str, key: &str| Menu { base_url: base_url.into(), key: key.into(), ..Default::default() };
+
+        assert_eq!(menu(&cfg, &ask(&base_url, " typed ")).await.unwrap(), ["new", "dated", "old"]);
+        // A key saved for another server stays here, also one saved before Heron kept what it was for.
+        cfg.store_api_key("sk-saved").unwrap();
+        cfg.llm.provider = "http".into();
+        cfg.llm.base_url = "https://api.openai.com/v1".into();
+        menu(&cfg, &ask(&base_url, "")).await.unwrap();
+        cfg.llm.base_url = base_url.clone();
+        cfg.llm.key_saved_for = origin(&base_url).unwrap();
+        menu(&cfg, &ask(&base_url, "")).await.unwrap();
+        menu(&cfg, &Menu::default()).await.unwrap();
+        assert_eq!(*asked.lock().unwrap(), ["Bearer typed", "none", "Bearer sk-saved", "Bearer sk-saved"]);
+
+        let no = |e: Result<Vec<String>>| e.unwrap_err().to_string();
+        let other = no(menu(&cfg, &ask("https://api.openai.com/v1", "sk-ant-api03-secret")).await);
+        assert!(other.contains("Claude") && !other.contains("secret"), "{other}");
+        assert!(no(menu(&cfg, &ask(&base_url, "sk-proj-secret")).await).contains("not sent"));
+        assert!(no(menu(&cfg, &ask("https://api.openai.com/v1", "")).await).contains("Enter an API key"));
+        assert!(no(menu(&cfg, &ask("http://example.com/v1", "k")).await).contains("https"));
+        assert_eq!(asked.lock().unwrap().len(), 4, "a refused question is never sent");
+
+        cfg.llm.provider = "claude-cli".into();
+        assert_eq!(menu(&cfg, &Menu::default()).await.unwrap(), suggested_models("claude-cli"));
+        assert_eq!(for_chat(vec!["whisper-1".into()]), ["whisper-1"]);
     }
 
     #[test]
@@ -838,14 +1018,30 @@ mod tests {
         let ts = now.timestamp();
         let after = |text: &str| limit_from_error(text, now).map(|t| t - ts);
         assert_eq!(limit_from_error(&format!("Claude AI usage limit reached|{}", ts + 5000), now), Some(ts + 5000));
-        assert_eq!(after("You've hit your limit \u{b7} resets 3:30pm (Asia/Manila)"), Some(5400));
+        assert_eq!(after("You've hit your limit \u{b7} resets 3:30pm"), Some(5400));
         assert_eq!(after("You've hit your limit \u{b7} resets 1pm"), Some(23 * 3600), "already past today");
         assert_eq!(after("You've hit your usage limit. Try again in 3 hours 12 minutes."), Some(3 * 3600 + 720));
         assert_eq!(after("usage limit; try again in 2 days 1 hour"), Some(49 * 3600));
         assert_eq!(after("You exceeded your current quota, please check your plan"), Some(3600));
         assert_eq!(after("429 Too Many Requests from https://api.openai.com/v1"), Some(600));
-        for other in ["401 Unauthorized", "network error", "the model's reply was cut off before it finished"] {
+        for other in ["401 Unauthorized", "400 Bad Request: 14290 tokens in request 429", "invalid id a1429f", "network error", "the model's reply was cut off before it finished"] {
             assert_eq!(after(other), None, "{other}");
+        }
+    }
+
+    #[test]
+    fn a_reset_named_in_another_time_zone_is_that_instant() {
+        use chrono::TimeZone;
+        let at = |s: &str| chrono::DateTime::parse_from_rfc3339(s).unwrap();
+        for (now, said, reset) in [
+            ("2026-12-22T06:00:00Z", "resets 3:30pm (Asia/Manila)", "2026-12-22T07:30:00Z"),
+            ("2026-12-22T09:00:00Z", "resets 3:30pm (Asia/Manila)", "2026-12-23T07:30:00Z"),
+            ("2026-12-22T23:00:00Z", "resets 8am (Asia/Manila)", "2026-12-23T00:00:00Z"),
+            // The clock goes back that night: the next 1pm is 25 hours later.
+            ("2026-10-31T17:30:00Z", "resets 1pm (America/New_York)", "2026-11-01T18:00:00Z"),
+        ] {
+            let now = chrono::Local.timestamp_opt(at(now).timestamp(), 0).unwrap();
+            assert_eq!(limit_from_error(&format!("You've hit your limit \u{b7} {said}"), now), Some(at(reset).timestamp()), "{said} at {now}");
         }
     }
 
