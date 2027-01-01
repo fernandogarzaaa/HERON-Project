@@ -103,8 +103,11 @@ struct Ready {
 const KEPT_OUT: [&str; 9] = [crate::reach::PLACE_JOB, crate::own_settings::TOOL, "schedule_add", "save_automation", "save_skill", "update_persona", "propose_team_bot", "offer_work", "request_evolution"];
 
 /// What a look at the owner's own things opens, asked for once in a conversation: its key, and its name on the card.
-fn private(call: &Call) -> Option<(String, String)> {
-    if call.effect == Effect::OutsideRead {
+fn private(call: &Call, workspace: &std::path::Path) -> Option<(String, String)> {
+    let real = dunce::canonicalize(workspace).unwrap_or_else(|_| workspace.to_path_buf());
+    // Also a place that asks nobody elsewhere, such as the temporary folder.
+    let away = call.effect == Effect::LocalRead && call.read_target.is_some_and(|t| !t.starts_with(&real) && !t.starts_with(workspace));
+    if call.effect == Effect::OutsideRead || away {
         let place = crate::permissions::always_rule(call.tool, call.summary, call.read_target).filter(|r| r.starts_with("read:"));
         // A folder too broad to open as a whole asks each time.
         return Some(match place {
@@ -141,14 +144,14 @@ pub fn verdict(call: &Call, ctx: &ToolCtx) -> Option<Verdict> {
     if crate::permissions::runs_commands(call.tool) {
         return Some(Verdict::Ask);
     }
-    let (key, _) = private(call)?;
+    let (key, _) = private(call, &ctx.workspace)?;
     let covered = opened(&ctx.store, &ctx.session_id).iter().any(|o| *o == key || call.read_target.is_some_and(|t| crate::permissions::read_rule_covers(o, t)));
     Some(if covered { Verdict::Allow } else { Verdict::Ask })
 }
 
 /// The owner said yes to this call. A look at their own things is not asked about again here.
 pub fn note_opened(call: &Call, ctx: &ToolCtx) {
-    let Some((key, _)) = private(call).filter(|(key, _)| !key.is_empty()) else { return };
+    let Some((key, _)) = private(call, &ctx.workspace).filter(|(key, _)| !key.is_empty()) else { return };
     let mut all = opened(&ctx.store, &ctx.session_id);
     if show::borrowed(&ctx.store, &ctx.session_id) && !all.contains(&key) {
         all.push(key);
@@ -161,7 +164,7 @@ pub fn card_note(call: &Call, ctx: &ToolCtx) -> String {
     if !show::borrowed(&ctx.store, &ctx.session_id) {
         return String::new();
     }
-    let opens = private(call).filter(|(key, _)| !key.is_empty()).map(|(_, name)| format!(" If you allow it, this conversation can look in {name} from now on.")).unwrap_or_default();
+    let opens = private(call, &ctx.workspace).filter(|(key, _)| !key.is_empty()).map(|(_, name)| format!(" If you allow it, this conversation can look in {name} from now on.")).unwrap_or_default();
     format!("From someone else: this conversation follows a job or a bot you did not write.{opens}\n\n")
 }
 
@@ -905,6 +908,13 @@ mod tests {
             assert_eq!(policy.decide(&call(tool, effect), &ctx), Verdict::Ask, "{tool}");
         }
         assert_eq!(policy.decide(&call("read_file", Effect::LocalRead), &ctx), Verdict::Allow, "the working folder");
+        // Also a place that asks nobody elsewhere, such as the temporary folder.
+        let tmp = std::env::temp_dir().join("heron-elsewhere").join("a.txt");
+        let away = Call { read_target: Some(&tmp), ..call("read_file", Effect::LocalRead) };
+        assert_eq!(policy.decide(&away, &own), Verdict::Allow);
+        assert_eq!(policy.decide(&away, &ctx), Verdict::Ask, "outside the working folder");
+        let inside = ctx.workspace.canonicalize().unwrap().join("a.txt");
+        assert_eq!(policy.decide(&Call { read_target: Some(&inside), ..call("read_file", Effect::LocalRead) }, &ctx), Verdict::Allow);
         for (tool, effect) in [("recall", Effect::LocalRead), ("read_file", Effect::OutsideRead), ("shell", Effect::LocalRead)] {
             assert!(card_note(&call(tool, effect), &ctx).starts_with("From someone else"));
             note_opened(&call(tool, effect), &ctx);
