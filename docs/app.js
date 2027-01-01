@@ -1,6 +1,7 @@
 import { createSiteActions, inspectUrl, inspectPasted } from "./site-actions.js";
 import { comparePinned, exportPinnedBundle, parsePinnedBundle, mergePinned } from "./inspector.js";
 import { AgentRuntime } from "./runtime/runtime.js";
+import { createModelMenu } from "./model-menu.js";
 
 const $ = (id) => document.getElementById(id);
 const state = {
@@ -118,15 +119,14 @@ $("import-registry").addEventListener("change", async (e) => {
 });
 
 // Settings: key stays in this browser, sent only to the chosen router.
-const saved = JSON.parse(localStorage.getItem("agent-sigil-settings") || "{}");
-if (saved.baseUrl) $("router").value = saved.baseUrl;
-if (saved.model) $("model").value = saved.model;
-if (saved.apiKey) $("key").value = saved.apiKey;
+const menu = createModelMenu();
 $("save-settings").addEventListener("click", () => {
-  localStorage.setItem("agent-sigil-settings", JSON.stringify({ baseUrl: $("router").value, model: $("model").value, apiKey: $("key").value }));
+  const problem = menu.problem();
+  if (problem) { addMsg("agent", problem); return; }
+  menu.save();
   addMsg("agent", "Settings saved in this browser. Ask me to inspect a site, explain findings, or pin a report.");
 });
-$("clear-settings").addEventListener("click", () => { localStorage.removeItem("agent-sigil-settings"); $("key").value = ""; });
+$("clear-settings").addEventListener("click", () => menu.clear());
 
 function addMsg(who, text) {
   const div = document.createElement("div");
@@ -197,8 +197,10 @@ $("chat-form").addEventListener("submit", async (e) => {
   $("chat-input").value = "";
   addMsg("user", text);
   try {
-    const settings = { baseUrl: $("router").value, model: $("model").value, apiKey: $("key").value };
+    const settings = menu.current();
     if (!settings.apiKey) { addMsg("agent", await noKeyAnswer(text)); return; }
+    const problem = menu.problem();
+    if (problem) { addMsg("agent", problem); return; }
     const rt = await getRuntime();
     addMsg("agent", await rt.run(text, settings));
   } catch (err) {
