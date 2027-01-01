@@ -1426,7 +1426,7 @@ impl Agent {
         result
     }
 
-    fn tally(&self, usage: &Usage) -> Usage {
+    pub(crate) fn tally(&self, usage: &Usage) -> Usage {
         let mut u = self.usage.lock().unwrap();
         u.prompt_tokens += usage.prompt_tokens;
         u.completion_tokens += usage.completion_tokens;
@@ -2583,7 +2583,9 @@ impl Agent {
         // message cannot become a confirmed core memory even if the model extracts a fact from it.
         let tainted = session.tainted.load(std::sync::atomic::Ordering::SeqCst);
         let (assistant, source) = if tainted { ("(not shown)", "outside") } else { (assistant, "auto") };
-        self.memory.learn_from_exchange_as(self.llm.as_ref(), self.cfg.fast_model(), user, assistant, source).await.unwrap_or_default()
+        let mut learned = self.memory.learn_from_exchange_as(self.llm.as_ref(), self.cfg.fast_model(), user, assistant, source).await.unwrap_or_default();
+        learned.extend(crate::lessons::after_job(self, session, user, assistant).await);
+        learned
     }
 }
 
