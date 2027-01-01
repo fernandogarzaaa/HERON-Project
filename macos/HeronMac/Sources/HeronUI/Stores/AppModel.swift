@@ -1059,6 +1059,25 @@ public final class AppModel {
         await approvals.load()
         await sortLiveApprovals()
         if quick.chat.currentSessionID != nil { await quick.resynchronize(live: try? await client.liveApprovals()) }
+        await rebuildAvatar()
+    }
+
+    /// The avatar follows events, and a resync skips some: it is set again from what is going on now. The office
+    /// answer names the conversations the core is working in, also scheduled jobs and other bots.
+    private func rebuildAvatar() async {
+        let rebuild = avatar.beginRebuild()
+        let data = try? await client.office(.now)
+        let office = data.flatMap { try? JSONDecoder().decode(OfficeNow.self, from: $0) }
+        let approvals = try? await client.liveApprovals()
+        var running: Set<String>?
+        if let office {
+            let busy: Set<OfficeNow.State> = [.working, .talking, .thinking, .listening]
+            var sessions = Set(office.agents.filter { busy.contains($0.state) }.compactMap(\.sessionID))
+            // The office shows one thing per agent, so the open conversation speaks for itself.
+            if chat.isRunning, let id = chat.currentSessionID { sessions.insert(id) }
+            running = sessions
+        }
+        avatar.finishRebuild(rebuild, running: running, approvals: approvals)
     }
 
     /// Shows what the open conversation waits on as its sheet, and the rest in the feed.

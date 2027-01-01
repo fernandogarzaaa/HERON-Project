@@ -129,10 +129,58 @@ final class AvatarStateMachineTests: XCTestCase {
         var m = AvatarStateMachine()
         m.handle(started(), at: t0)
         let before = m
-        for kind in [CoreEvent.Kind.usage(prompt: 1, completion: 2), .model(name: "m", why: "w"), .notice("n"), .learned(["x"]), .resync(oldest: 4)] {
+        for kind in [CoreEvent.Kind.usage(prompt: 1, completion: 2), .model(name: "m", why: "w"), .notice("n"), .learned(["x"])] {
             m.handle(event(kind), at: t0)
         }
         XCTAssertEqual(m, before)
+    }
+
+    // MARK: After a resync
+
+    func testResyncAloneChangesNothing() {
+        var m = AvatarStateMachine()
+        m.handle(started(), at: t0)
+        let before = m
+        m.handle(event(.resync(oldest: 4)), at: t0)
+        XCTAssertEqual(m, before, "the event carries no truth: rebuild does")
+    }
+
+    func testRebuildClearsStuckWorking() {
+        var m = AvatarStateMachine()
+        m.handle(started(), at: t0)
+        m.rebuild(running: [], approvals: [])
+        XCTAssertEqual(m.state, .idle)
+        XCTAssertTrue(m.activeRuns.isEmpty)
+    }
+
+    func testRebuildClearsStuckWaiting() {
+        var m = AvatarStateMachine()
+        m.handle(started(), at: t0)
+        m.handle(approval(), at: t0)
+        m.rebuild(running: [], approvals: [])
+        XCTAssertEqual(m.state, .idle)
+        XCTAssertTrue(m.pendingApprovals.isEmpty)
+    }
+
+    func testRebuildShowsAMissedApprovalUntilItsRunEnds() {
+        var m = AvatarStateMachine()
+        let missed = ApprovalRequest(id: "a9", tool: "write_file", summary: "s", risk: "write", detail: "d", alwaysRule: nil, canAlways: false,
+                                     canSession: false, tainted: false, outsideSource: nil, reason: nil, sessionID: "s1")
+        m.rebuild(running: [], approvals: [missed])
+        XCTAssertEqual(m.state, .awaitingApproval)
+        m.handle(event(.approvalResolved(id: "a9", decision: "once")), at: t0)
+        XCTAssertEqual(m.state, .thinking, "the run goes on after an answer")
+        m.handle(event(.done(text: "", title: nil)), at: t0)
+        XCTAssertEqual(m.state, .idle)
+    }
+
+    @MainActor
+    func testEventsDuringARebuildAreNotLost() {
+        let model = AvatarModel(clock: { Date(timeIntervalSince1970: 5_000) }, sleep: { _ in })
+        let rebuild = model.beginRebuild()
+        model.handle(event(.done(text: "", title: nil)))
+        model.finishRebuild(rebuild, running: ["s1"], approvals: [])
+        XCTAssertEqual(model.state, .idle, "the run ended after the core answered")
     }
 
     // MARK: Errors

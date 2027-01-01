@@ -9,6 +9,7 @@
 - On an iPhone call, Heron's own voice is not shown or sent as something you said.
 - On a call, saying "okay" or "thanks" while Heron works lets it go on.
 - On iPhone, the character's mouth moves while Heron speaks with your Personal Voice.
+- On Mac, after sleep or a restart of Heron's core, the sidebar character shows what is really happening: it no longer stays on working or waiting, and does not miss an approval.
 
 ## 0.4.2 — 2027-01-01
 
