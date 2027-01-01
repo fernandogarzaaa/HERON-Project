@@ -115,9 +115,9 @@ public struct HButtonStyle: ButtonStyle {
                         RoundedRectangle(cornerRadius: Radius.control, style: .continuous).stroke(hovered ? theme.ink3 : theme.hairline, lineWidth: 1)
                     }
                 }
-                .brightness(hovered && (kind == .primary || kind == .danger) ? 0.05 : 0)
+                .brightness(hovered && isFilled ? 0.05 : 0)
                 .underline(hovered && kind == .link)
-                .opacity(enabled ? 1 : 0.45)
+                .opacity(enabled || isFilled ? 1 : 0.45)
                 .scaleEffect(pressed && kind != .link && !reduceMotion ? 0.97 : 1)
                 .animation(Motion.fast, value: pressed)
                 .animation(Motion.fast, value: hovering)
@@ -125,8 +125,12 @@ public struct HButtonStyle: ButtonStyle {
                 .onHover { hovering = $0 }
         }
 
+        private var isFilled: Bool { kind == .primary || kind == .danger }
+
+        /// A main button that can't be pressed yet is plain grey with readable words: a faded one hides what it waits for.
         private var fill: Color {
-            switch kind {
+            if isFilled, !enabled { return theme.ink.opacity(0.1) }
+            return switch kind {
             case .primary: theme.accent
             case .danger: theme.danger
             case .secondary: theme.raised
@@ -135,7 +139,8 @@ public struct HButtonStyle: ButtonStyle {
         }
 
         private var foreground: Color {
-            switch kind {
+            if isFilled, !enabled { return theme.ink2 }
+            return switch kind {
             case .primary: theme.onAccent
             case .danger: theme.isDark ? Color.black : Color.white
             case .secondary: theme.ink

@@ -15,7 +15,7 @@ struct PracticeView: View {
             if !model.practice.isActive && !snapshotMode && AvatarPicture.canDraw {
                 PracticeCastButton(look: model.practice.castPreviewPerson?.look, isPresented: $showingCast)
                     .frame(maxWidth: 760, alignment: .trailing)
-                    .padding(.horizontal)
+                    .padding(.horizontal).padding(.top, Spacing.s3)
             }
             if model.practice.isActive, case .stopped = model.coreStatus, let restart = model.restartCore {
                 Button("Restart the core", action: restart)
