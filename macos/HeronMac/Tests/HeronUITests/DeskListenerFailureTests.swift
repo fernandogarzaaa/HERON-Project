@@ -36,7 +36,7 @@ final class DeskListenerFailureTests: XCTestCase {
 
     func test_recognitionIsToldTheNamesOfTheAgents() async throws {
         let client = PreviewCoreClient()
-        _ = try await client.createAgent(name: "Mango", instructions: nil, modeCeiling: nil)
+        _ = try await client.addAgent(name: "Mango", instructions: nil, modeCeiling: nil, identity: nil, look: nil, starter: nil)
         let capture = FakeDeskCapture()
         let listener = DeskListener(capture: capture, calls: FakeCallDetector(), client: client, clock: { 1_000 })
         listener.start()
