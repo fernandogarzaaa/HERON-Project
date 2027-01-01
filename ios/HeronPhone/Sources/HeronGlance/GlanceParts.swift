@@ -90,7 +90,9 @@ public struct GlanceScene: View {
             return
         }
         guard var read = UIImage(contentsOfFile: file.path) else { return nil }
+        #if !os(watchOS) // The Watch has no such call, and no card with that limit.
         if let side, read.size.width > side, let small = read.preparingThumbnail(of: CGSize(width: side, height: side)) { read = small }
+        #endif
         Self.kept.setObject(read, forKey: key)
         picture = read
     }
