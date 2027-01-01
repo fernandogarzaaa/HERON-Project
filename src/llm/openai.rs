@@ -158,7 +158,7 @@ impl HttpLlm {
             while let Some(pos) = buf.iter().position(|b| *b == b'\n') {
                 let line: Vec<u8> = buf.drain(..=pos).collect();
                 let line = String::from_utf8_lossy(&line);
-                acc.feed_line(line.trim_end(), on_delta).map_err(|e| CallError::fatal(e.to_string(), 0))?;
+                acc.feed_line(line.trim_end(), on_delta).map_err(|e| refused(acc, e))?;
             }
             // A "line" that never ends is a broken or hostile server, not a reply: stop reading it.
             if buf.len() > MAX_EVENT_LINE {
@@ -170,10 +170,10 @@ impl HttpLlm {
             if acc.comparison && (v["choices"][0]["message"]["role"] != "assistant" || v["object"] == "chat.completion.chunk") {
                 acc.uncertain_zero = true;
             }
-            acc.feed_value(&v, on_delta).map_err(|e| CallError::fatal(e.to_string(), 0))?;
+            acc.feed_value(&v, on_delta).map_err(|e| refused(acc, e))?;
         } else if !buf.is_empty() {
             let line = String::from_utf8_lossy(&buf).to_string();
-            acc.feed_line(line.trim_end(), on_delta).map_err(|e| CallError::fatal(e.to_string(), 0))?;
+            acc.feed_line(line.trim_end(), on_delta).map_err(|e| refused(acc, e))?;
         }
         if acc.is_empty() && !(self.use_for == super::retry::ModelUse::Comparison && acc.explicit_stop) {
             // Thinking arrived but no answer: asking again the same way would end the same way.
@@ -194,6 +194,31 @@ impl HttpLlm {
             let _ = super::CONFIRMED_EMPTY.try_with(|flag| flag.set(true));
         }
         Ok(())
+    }
+}
+
+/// An error the server reported inside a reply, with the status it named (0: none).
+#[derive(Debug)]
+struct StreamError {
+    status: u16,
+    msg: String,
+}
+
+impl std::fmt::Display for StreamError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.msg)
+    }
+}
+
+impl std::error::Error for StreamError {}
+
+/// Treat an error inside the stream like the same HTTP status, while nothing has been shown.
+fn refused(acc: &StreamAccumulator, e: anyhow::Error) -> CallError {
+    let status = e.downcast_ref::<StreamError>().map_or(0, |e| e.status);
+    if acc.is_empty() && reqwest::StatusCode::from_u16(status).is_ok_and(super::retry::status_is_retryable) {
+        CallError::retryable(e.to_string())
+    } else {
+        CallError::fatal(e.to_string(), status)
     }
 }
 
@@ -316,7 +341,15 @@ impl StreamAccumulator {
     pub fn feed_value(&mut self, v: &Value, on_delta: DeltaFn<'_>) -> Result<()> {
         if let Some(err) = v.get("error").filter(|e| !e.is_null()) {
             let text = err.get("message").and_then(|m| m.as_str()).map(|m| m.to_string()).unwrap_or_else(|| err.to_string());
-            bail!("provider error: {}", crate::util::preview(&text, 400));
+            let code = err.get("code").and_then(|c| c.as_u64().or_else(|| c.as_str()?.parse().ok()));
+            let kind = err.get("type").and_then(|t| t.as_str()).unwrap_or_default();
+            let status = code.and_then(|c| u16::try_from(c).ok()).unwrap_or(match kind {
+                "overloaded_error" => 529,
+                "server_error" => 500,
+                "rate_limit_error" | "rate_limit_exceeded" => 429,
+                _ => 0,
+            });
+            return Err(StreamError { status, msg: format!("provider error: {}", crate::util::preview(&text, 400)) }.into());
         }
         if let Some(reported) = v.get("model").and_then(|m| m.as_str()).filter(|m| !m.trim().is_empty()) {
             let name = crate::spending::routes::identifier(reported);
@@ -613,6 +646,44 @@ mod tests {
         }
         assert_eq!(forwarded.load(Ordering::SeqCst), 0);
         serving.abort();
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn an_overload_reported_inside_the_stream_is_tried_again() -> Result<()> {
+        use axum::{routing::post, Router};
+        use std::sync::{Arc, atomic::{AtomicUsize, Ordering}};
+
+        for (error, tries) in [
+            (r#"{"message":"overloaded","code":503}"#, 2),
+            (r#"{"message":"slow down","code":"429"}"#, 2),
+            (r#"{"message":"overloaded","type":"overloaded_error"}"#, 2),
+            (r#"{"message":"bad request","code":400}"#, 1),
+        ] {
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+            let mut cfg = Config::default();
+            cfg.llm.base_url = format!("http://{}", listener.local_addr()?);
+            cfg.llm.model = "fixture".into();
+            cfg.llm.max_retries = 1;
+            cfg.llm.fallback_models.clear();
+            let calls = Arc::new(AtomicUsize::new(0));
+            let seen = calls.clone();
+            let router = Router::new().route("/chat/completions", post(move || async move {
+                let answer = if seen.fetch_add(1, Ordering::SeqCst) == 0 {
+                    format!("data: {{\"error\":{error}}}\n\n")
+                } else {
+                    "data: {\"choices\":[{\"delta\":{\"content\":\"fine\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n".to_string()
+                };
+                ([("content-type", "text/event-stream")], answer)
+            }));
+            let serving = tokio::spawn(async move { axum::serve(listener, router).await });
+            let model = HttpLlm::from_config(&cfg)?;
+            assert!(model.api_key.set(None).is_ok());
+            let request = ChatRequest { messages: vec![Message::user("hi")], ..Default::default() };
+            let reply = model.chat(request, &|_| {}).await;
+            assert_eq!((calls.load(Ordering::SeqCst), reply.is_ok()), (tries, tries == 2), "{error}");
+            serving.abort();
+        }
         Ok(())
     }
 
