@@ -18,6 +18,9 @@ struct CloneVoice: View {
     /// Why a text has to be read again.
     @State private var again: String?
     @State private var isGone = false
+    @State private var openedFor: UUID?
+    @State private var session: UUID?
+    private var isCurrent: Bool { !isGone && openedFor == model.linkSelection }
     @Environment(\.dismiss) private var dismiss
     @Environment(\.scenePhase) private var phase
 
@@ -29,19 +32,31 @@ struct CloneVoice: View {
             }
             .background(Look.window)
             .navigationTitle("Clone a voice").navigationBarTitleDisplayMode(.inline)
-            .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Close") { dismiss() } } }
+            .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Close") { leave(); dismiss() } } }
         }
         .foregroundStyle(Look.ink)
         .modifier(Around(model: model))
         .task { await model.followDownload() }
-        .onChange(of: phase) { if phase != .active, records { cutShort() } }
-        .onDisappear {
-            isGone = true
-            recorder.stop()
-            sample.stop()
-            if case .reading = step { model.stopClone() }
+        .onChange(of: phase) {
+            if phase != .active, records { cutShort() }
+            if phase == .background, recorder.access != nil {
+                cutShort()
+                waits = false
+            }
         }
+        .onAppear { if openedFor == nil { openedFor = model.linkSelection } }
+        .onChange(of: model.linkSelection) { leave(); dismiss() }
+        .onDisappear { leave() }
         .interactiveDismissDisabled(records || waits)
+    }
+
+    private func leave() {
+        guard !isGone else { return }
+        isGone = true
+        records = false
+        recorder.stop()
+        sample.stop()
+        if let session { model.stopClone(session) }
     }
 
     @ViewBuilder
@@ -103,9 +118,15 @@ struct CloneVoice: View {
     }
 
     private func begin() {
+        guard isCurrent, !waits else { return }
+        let id = UUID()
+        session = id
         waits = true
         Task {
-            if let reading = await model.startClone(name, mine: mine), !reading.pages.isEmpty { step = .reading(reading, 0) }
+            guard isCurrent, session == id else { return }
+            let reading = await model.startClone(name, mine: mine, session: id)
+            guard isCurrent, session == id else { return }
+            if let reading { step = .reading(reading, 0) }
             waits = false
         }
     }
@@ -125,19 +146,27 @@ struct CloneVoice: View {
     }
 
     private func record() {
+        guard isCurrent else { return }
+        guard model.canUseVoiceAudio else { return model.problem = "Finish the call or practice session first, then record your voice." }
         again = nil
         waits = true
-        Task {
+        recorder.requestAccess { result in
+            guard isCurrent else { return }
+            defer { waits = false }
             do {
-                try await PhoneCall.microphone()
+                try result.get()
                 // It may have been closed while iOS asked.
-                guard !isGone else { return }
+                guard model.canUseVoiceAudio else {
+                    model.problem = "Finish the call or practice session first, then record your voice."
+                    return
+                }
                 try recorder.start { how in
                     if how == .full, case .reading(let reading, let page) = step { finish(reading, page) } else { cutShort() }
                 }
                 records = true
-            } catch { model.problem = (error as? PhoneCall.Off)?.errorDescription ?? "The microphone could not be opened. Try again." }
-            waits = false
+            } catch {
+                model.problem = (error as? PhoneCall.Off)?.errorDescription ?? "The microphone could not be opened. Try again."
+            }
         }
     }
 
@@ -149,12 +178,14 @@ struct CloneVoice: View {
     }
 
     private func finish(_ reading: Reading, _ page: Int) {
-        guard records else { return }
+        guard isCurrent, records else { return }
         (records, waits) = (false, true)
         let sound = recorder.finish()
         Task {
             do {
+                guard isCurrent else { return }
                 let voice = try await model.read(reading, page: page, sound: sound)
+                guard isCurrent else { return }
                 Buzz.joy()
                 if let voice {
                     step = .made(voice)
@@ -164,6 +195,7 @@ struct CloneVoice: View {
                     model.problem = "Your computer made no copy. Try again."
                 }
             } catch {
+                guard isCurrent else { return }
                 again = PhoneModel.describe(error)
                 UIAccessibility.post(notification: .announcement, argument: again)
             }
@@ -177,12 +209,18 @@ struct CloneVoice: View {
     private func made(_ voice: Voice) -> some View {
         Text("\(voice.title)'s voice is ready").font(Look.panelTitle)
         Text(model.packs?.closer == true ? "It sounds close, not the same. For the first half minute you hear a simpler copy." : "It sounds related, not the same.").foregroundStyle(Look.ink2)
-        Button { sample.toggle(voice, model) } label: { Label(sample.now == nil ? "Listen" : "Stop", systemImage: sample.now == nil ? "play.fill" : "stop.fill") }.buttonStyle(WideButton(quiet: true))
-        Button("Use it for \(model.name(of: agent))") { Task { if await model.speak(with: voice, agent: agent) { dismiss() } } }.buttonStyle(WideButton())
+        Button { if isCurrent { sample.toggle(voice, model) } } label: { Label(sample.now == nil ? "Listen" : "Stop", systemImage: sample.now == nil ? "play.fill" : "stop.fill") }.buttonStyle(WideButton(quiet: true))
+        Button("Use it for \(model.name(of: agent))") {
+            Task {
+                guard isCurrent else { return }
+                if await model.speak(with: voice, agent: agent), isCurrent { dismiss() }
+            }
+        }.buttonStyle(WideButton())
         Button("Delete it", role: .destructive) {
             Task {
+                guard isCurrent else { return }
                 await model.deleteClone(voice.id)
-                dismiss()
+                if isCurrent { dismiss() }
             }
         }
         .frame(maxWidth: .infinity, minHeight: 44)

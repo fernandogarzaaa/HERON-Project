@@ -31,6 +31,10 @@ final class LakeCharacter {
     /// Its shapes are there, at first or after a new look.
     var onReady: (() -> Void)?
 
+    var isReady: Bool { body.isReady }
+    /// Its highest point above its feet, before the lake scales it.
+    var height: Float? { body.height }
+
     /// `rich` draws every feather, for the one closest to the camera.
     init(_ look: AgentLook, rich: Bool) {
         body = AvatarCharacter(look: look, light: !rich)
@@ -140,13 +144,20 @@ enum LakeProps {
     enum Home: Int, CaseIterable { case raft, dock, pad }
 
     /// Another scene has three homes of its own, in the same order.
-    static func home(_ kind: Home, in scene: String, night: Bool) -> SCNNode {
-        guard scene != HeronPlace.lake, let names = PlaceBook.shared.scenes[scene]?.homes, names.indices.contains(kind.rawValue), let shapes = PlaceBook.shared.homes[names[kind.rawValue]] else { return home(kind, night: night) }
-        return node(shapes, night: night)
+    /// `outdoors` is for a place in real 3D, where a flat colour would look like cut paper.
+    static func home(_ kind: Home, in scene: String, night: Bool, outdoors: Bool = false) -> SCNNode {
+        // In 3D the lake's own homes are built from the same list of solids as every other scene's.
+        if outdoors, isBuilt, let names = PlaceBook.shared.scenes[scene]?.homes ?? PlaceBook.shared.scenes[HeronPlace.lake]?.homes,
+           names.indices.contains(kind.rawValue), let shapes = PlaceBook.shared.homes[names[kind.rawValue]] {
+            return node(shapes, night: night, outdoors: true)
+        }
+        guard scene != HeronPlace.lake, let names = PlaceBook.shared.scenes[scene]?.homes, names.indices.contains(kind.rawValue), let shapes = PlaceBook.shared.homes[names[kind.rawValue]] else { return home(kind, night: night, outdoors: outdoors) }
+        return node(shapes, night: night, outdoors: outdoors)
     }
 
     /// The solids of a thing or a home, as one.
-    static func node(_ shapes: [PlaceBook.Shape], night: Bool) -> SCNNode {
+    static func node(_ shapes: [PlaceBook.Shape], night: Bool, outdoors: Bool = false) -> SCNNode {
+        if outdoors, isBuilt { return OfficeModels.home(shapes.map { solid($0) }, night: night) }
         let s = OfficeShape()
         for one in shapes {
             let color = OfficeColor(one.color), at = one.at, size = one.size, turn = one.turn
@@ -157,10 +168,29 @@ enum LakeProps {
             case .cone: s.cone(size[0], size[1], color, at.x, at.y, at.z, rx: turn.x, ry: turn.y, rz: turn.z)
             }
         }
-        return s.node(OfficeLight.clay(night: night))
+        return s.node(clay(night: night, outdoors: outdoors))
     }
 
-    private static func home(_ kind: Home, night: Bool) -> SCNNode {
+    /// False draws a 3D place's homes with the flat solids, for the pictures that compare the two.
+    static var isBuilt = true
+
+    private static func solid(_ one: PlaceBook.Shape) -> OfficeModels.HomeSolid {
+        let kind: OfficeModels.HomeSolid.Kind = switch one.kind {
+        case .box: .box
+        case .cyl: .cylinder
+        case .ball: .ball
+        case .cone: .cone
+        }
+        return OfficeModels.HomeSolid(kind: kind, color: one.color, at: one.at, size: one.size, turn: one.turn)
+    }
+
+    /// Homes and things stand at the height of the water, or of the ground that is level with it.
+    private static func clay(night: Bool, outdoors: Bool) -> SCNMaterial {
+        // `sun` is from where `LakeWorld`'s key light looks to where it stands.
+        OfficeLight.clay(night: night, props: outdoors, ground: LakeWorld.water, sun: SIMD3<Float>(5, 8, 11))
+    }
+
+    private static func home(_ kind: Home, night: Bool, outdoors: Bool) -> SCNNode {
         let s = OfficeShape()
         switch kind {
         case .raft:
@@ -194,7 +224,7 @@ enum LakeProps {
             }
             s.ball(0.05, .white, -0.62, 0.2, 0.28)
         }
-        return s.node(OfficeLight.clay(night: night))
+        return s.node(clay(night: night, outdoors: outdoors))
     }
 
     private static let wood = OfficeColor(0x8F6A48)

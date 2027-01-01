@@ -5,6 +5,7 @@ import SwiftUI
 /// Nothing is downloaded before a tap.
 struct VoiceDownloads: View {
     let model: PhoneModel
+    let agent: String
     @State private var access: PersonalVoice.Access?
     @Environment(\.dismiss) private var dismiss
     @Environment(\.scenePhase) private var phase
@@ -38,6 +39,7 @@ struct VoiceDownloads: View {
     }
 
     private func row(_ pack: VoicePacks.Pack) -> some View {
+        let selection = model.linkSelection
         let here = pack.voices - pack.missing
         return HStack {
             VStack(alignment: .leading) {
@@ -47,12 +49,12 @@ struct VoiceDownloads: View {
             Spacer()
             if pack.missing > 0 { DownloadButton(model: model, want: .pack(pack.id), name: pack.title) }
         }
-        .swipeActions { if pack.removable > 0 { Button("Remove", role: .destructive) { Task { await model.remove(.pack(pack.id)) } } } }
+        .swipeActions { if pack.removable > 0 { Button("Remove", role: .destructive) { model.voiceAction(for: selection) { await model.remove(.pack(pack.id)) } } } }
     }
 
     @ViewBuilder
     private var personal: some View {
-        Text("Your own voice, made by your iPhone. Heron can speak with it on this phone, for you alone. The character's mouth stays still, because no app can hear a Personal Voice.")
+        Text("Your own voice, made by your iPhone. \(model.name(of: agent)) can speak with it on this phone, for you alone. The character's mouth stays still, because no app can hear a Personal Voice.")
         switch access {
         case nil: Button("Use my Personal Voice") { Task { await ask() } }
         case .unsupported: Text("This phone can't make a Personal Voice.").foregroundStyle(Look.ink2)
@@ -77,11 +79,12 @@ struct EngineCard: View {
     let engine: VoicePacks.Engine
 
     var body: some View {
+        let selection = model.linkSelection
         VStack(alignment: .leading, spacing: 8) {
             HStack {
                 Text(engine.title).fontWeight(.semibold)
                 Spacer()
-                if engine.installed { Button("Remove", role: .destructive) { Task { await model.remove(.engine(engine.id)) } }.font(.subheadline) } else if engine.available {
+                if engine.installed { Button("Remove", role: .destructive) { model.voiceAction(for: selection) { await model.remove(.engine(engine.id)) } }.font(.subheadline) } else if engine.available {
                     DownloadButton(model: model, want: .engine(engine.id), name: engine.title)
                 }
             }
@@ -101,10 +104,13 @@ struct DownloadButton: View {
     let name: String
 
     var body: some View {
+        let selection = model.linkSelection
         let job = model.packs?.job, runs = job?.isRunning == true, mine = runs && job?.want == want
         Button {
             Buzz.tap()
-            Task { if mine { await model.cancelDownload() } else { await model.download(want) } }
+            model.voiceAction(for: selection) {
+                if mine { await model.cancelDownload() } else { await model.download(want) }
+            }
         } label: {
             Group {
                 if mine, let job {

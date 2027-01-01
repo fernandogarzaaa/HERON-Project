@@ -59,7 +59,7 @@ struct ReachView: View {
         .id(phase == .active)
         .sheet(item: $edited) { job in
             NavigationStack {
-                PlaceJobForm(reach: reach, draft: job) { saved in
+                PlaceJobForm(model: model, draft: job) { saved in
                     edited = nil
                     if let saved { save(saved) }
                 }
@@ -80,6 +80,7 @@ struct ReachView: View {
             switch await reach.places.save(job) {
             case .yes: break
             case .notYet: model.problem = "The job is saved, but iOS doesn't let \(AppName.text) notice places while it is closed yet. In Settings, under \(AppName.text), set Location to Always and switch on Precise Location."
+            case .notKept: model.problem = "Your phone could not save this job. Free some space on it and try again."
             case .no: model.problem = "This job can't be saved. A job needs a place and words, and there can be \(PlaceJobs.most) at most."
             }
         }
@@ -88,7 +89,7 @@ struct ReachView: View {
 
 /// A place, arriving or leaving, and the owner's own words for the job.
 struct PlaceJobForm: View {
-    let reach: PhoneReach
+    let model: PhoneModel
     @State var draft: PlaceJob
     /// With nil when the owner doesn't save.
     let done: (PlaceJob?) -> Void
@@ -96,17 +97,18 @@ struct PlaceJobForm: View {
     @State private var found: [Spot]?
     @State private var searching = false
 
-    init(reach: PhoneReach, draft: PlaceJob, done: @escaping (PlaceJob?) -> Void) {
-        (self.reach, self.done) = (reach, done)
+    init(model: PhoneModel, draft: PlaceJob, done: @escaping (PlaceJob?) -> Void) {
+        (self.model, self.done) = (model, done)
         _draft = State(initialValue: draft)
         _search = State(initialValue: draft.spot.latitude == 0 && draft.spot.longitude == 0 ? draft.spot.name : "")
     }
 
+    private var agentName: String { model.name(of: draft.agent) }
     private var hasPlace: Bool { draft.spot.latitude != 0 || draft.spot.longitude != 0 }
 
     var body: some View {
         Form {
-            if draft.outside { Section { Text("Heron read something from outside before it wrote this. Check that these are your words. Each time it starts, Heron treats them as coming from outside and asks before it changes or sends anything.").font(.subheadline).foregroundStyle(Look.outside) }.listRowBackground(Look.outsideSoft) }
+            if draft.outside { Section { Text("\(agentName) read something from outside before writing this. Check that these are your words. Each time the job starts, \(agentName) treats them as coming from outside and asks before changing or sending anything.").font(.subheadline).foregroundStyle(Look.outside) }.listRowBackground(Look.outsideSoft) }
             Section("Place") {
                 if hasPlace {
                     TextField("Name", text: $draft.spot.name)
@@ -137,7 +139,7 @@ struct PlaceJobForm: View {
                     Text("I leave").tag(true)
                 }
                 .pickerStyle(.segmented)
-                TextField("What should Heron do then?", text: $draft.words, axis: .vertical).lineLimit(3...8)
+                TextField("What should \(agentName) do then?", text: $draft.words, axis: .vertical).lineLimit(3...8)
             } footer: {
                 Text("These words are sent to your computer each time, as if you had typed them. To notice the place while the app is closed, iOS has to allow location Always with Precise Location on, and asks you for it.")
             }
@@ -152,7 +154,7 @@ struct PlaceJobForm: View {
         guard !searching else { return }
         searching = true
         Task {
-            found = (try? await reach.data.find(search)) ?? []
+            found = (try? await model.reach.data.find(search)) ?? []
             searching = false
         }
     }
@@ -184,14 +186,14 @@ struct ReachCard: View {
         case .person(let name):
             card {
                 Text(name.isEmpty ? "Who do you mean?" : "Who is this?").font(Look.panelTitle)
-                if !name.isEmpty { Text("Heron looks for: \(String(name.prefix(200)))") }
+                if !name.isEmpty { Text("Looking for \(String(name.prefix(200)))") }
                 Text("Your contacts open. Only the person you pick is sent.").font(.subheadline).foregroundStyle(Look.ink2)
                 Button("Choose a contact") { reach.answer(.yes) }.buttonStyle(WideButton())
                 Button("Nobody") { reach.answer(.no) }.buttonStyle(WideButton(quiet: true))
             }
         case .job(let draft):
             NavigationStack {
-                PlaceJobForm(reach: reach, draft: draft) { saved in
+                PlaceJobForm(model: model, draft: draft) { saved in
                     reach.answer(saved.map { PhoneReach.Reply.save($0) } ?? .no)
                 }
                 .navigationTitle("Save this job?").navigationBarTitleDisplayMode(.inline)
@@ -203,7 +205,8 @@ struct ReachCard: View {
                 card {
                     Text(job.title).font(Look.panelTitle)
                     let when = job.last.map { "At \($0.formatted(date: .abbreviated, time: .shortened)), your" } ?? "Your"
-                    Text(model.isDemo ? "With your own computer paired, this job would have started by itself:" : "\(when) computer didn't take this job:")
+                    Text(model.isDemo ? "With your own computer paired, this job would have started by itself:"
+                         : job.unconfirmed == true ? "\(when) computer didn't confirm this job. It may have started already, so look at your conversations first:" : "\(when) computer didn't take this job:")
                     Text(job.words).frame(maxWidth: .infinity, alignment: .leading).padding(12).background(Look.raised, in: .rect(cornerRadius: 12))
                     Button("Start it now") { Task { await model.start(job) } }.buttonStyle(WideButton())
                     Button("Skip it this time") { reach.places.settle(job.id) }.buttonStyle(WideButton(quiet: true))

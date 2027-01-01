@@ -5,6 +5,14 @@ import SwiftUI
 struct InheritView: View {
     let model: PhoneModel
     let read: (String) -> Void
+    var body: some View {
+        ComputerSessions(model: model, read: read).id(model.chosen)
+    }
+}
+
+private struct ComputerSessions: View {
+    let model: PhoneModel
+    let read: (String) -> Void
     @State private var store: PhoneInheritStore
     @Environment(\.dismiss) private var dismiss
 
@@ -14,18 +22,31 @@ struct InheritView: View {
         _store = State(initialValue: PhoneInheritStore(model: model))
     }
 
+    private var ready: Bool { model.isDemo || model.status == .awake }
+
     var body: some View {
         NavigationStack {
             List {
                 Section {
                     Text("Find work you started in Claude Code, Codex, Cursor, OpenCode, Kilo or Cline, then continue it here.")
                         .foregroundStyle(Look.ink2)
-                    Toggle("Find my sessions from other AI tools", isOn: Binding(get: { store.isOn }, set: { on in Task { await store.setOn(on) } }))
+                    if let found = store.found {
+                        if !ready {
+                            Text("Waiting for your computer to confirm which AI providers it uses.")
+                                .font(.subheadline).foregroundStyle(Look.ink2)
+                        }
+                        Toggle("Find my sessions from other AI tools", isOn: Binding(get: { store.isOn }, set: { on in Task { await store.setOn(on) } }))
+                            .disabled(store.busy || (!ready && !found.enabled))
+                        Toggle("Ask before work moves to another account", isOn: Binding(get: { store.found?.onLimit == .ask }, set: { asks in Task { await store.setAsksFirst(asks) } }))
+                            .disabled(store.busy || (!ready && found.enabled && found.onLimit == .ask))
+                        Text(found.onLimit == .ask ? "At a usage limit, \(model.mainName) asks before switching accounts." : "At a usage limit, \(model.mainName) switches accounts automatically and tells you.")
+                            .font(.subheadline).foregroundStyle(Look.ink2)
+                    }
                 }
                 if let error = store.error {
                     Section {
                         Text(error).foregroundStyle(Look.danger)
-                        Button("Try again") { Task { await store.load(); await store.discover() } }
+                        Button("Try again") { Task { await store.discover() } }.disabled(store.busy)
                     }
                 }
                 if let summary = store.summary {
@@ -36,8 +57,12 @@ struct InheritView: View {
                 } else if store.found == nil && store.error == nil {
                     Section { Text("Looking for the AI tools on your computer.") }
                 } else if store.isOn {
-                    sources
-                    sessions
+                    if store.discovered != nil {
+                        sources
+                        sessions
+                    } else if store.error == nil {
+                        Section { ProgressView("Looking for sessions") }
+                    }
                 } else if store.found != nil {
                     Section { Text("Turn this on to see sessions from other AI tools.") }
                 }
@@ -45,47 +70,55 @@ struct InheritView: View {
             .navigationTitle("Import past AI sessions")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } } }
-            .refreshable { await store.load(); await store.discover() }
+            .refreshable { await store.discover() }
             .confirmationDialog("Let Heron read your sessions from other AI tools?", isPresented: Bindable(store).isAsking, titleVisibility: .visible) {
-                Button("Turn on") { Task { await store.confirm() } }
+                Button("Turn on") { Task { await store.confirm() } }.disabled(!ready)
                 Button("Cancel", role: .cancel) { store.isAsking = false }
             } message: {
                 Text(PhoneInheritStore.consent.joined(separator: " "))
             }
+            .confirmationDialog("Continue \(store.importAsk?.count ?? 0) sessions?", isPresented: Binding(get: { store.importAsk != nil }, set: { if !$0 { store.importAsk = nil } }),
+                                titleVisibility: .visible, presenting: store.importAsk) { ask in
+                Button("Continue \(ask.count) sessions") { Task { await store.importSessions(from: ask.source) } }.disabled(!ready)
+                Button("Cancel", role: .cancel) {}
+            } message: { _ in
+                Text("Each one starts now with your AI provider, finished ones too, and counts toward your usage.")
+            }
         }
         .modifier(Around(model: model))
-        .task {
-            await store.load()
-            await store.discover()
-        }
+        .task { await store.discover() }
     }
 
     private var sources: some View {
         Section("Sources on your computer") {
             if store.sources.isEmpty {
-                Text("No sessions of other AI tools are on your computer.").foregroundStyle(Look.ink2)
+                Text("No other AI tools detected on your computer.").foregroundStyle(Look.ink2)
             } else {
+                if let days = store.discovered?.days {
+                    Text("Showing sessions from the last \(days) days. Import continues eligible sessions with your AI provider, including finished sessions.")
+                        .font(.subheadline).foregroundStyle(Look.ink2)
+                }
                 ForEach(store.sources) { source in
                     VStack(alignment: .leading, spacing: 4) {
                         Text(source.name).fontWeight(.semibold)
-                        Text(source.readable ? "\(source.count) session\(source.count == 1 ? "" : "s")" : "Heron can see this tool, and can't read its sessions yet.")
+                        Text(source.readable ? source.countLine : "\(model.mainName) can see this tool but can't read its sessions yet.")
                             .font(.subheadline).foregroundStyle(Look.ink2)
                         if let preview = source.preview {
                             Text(preview.title).font(.subheadline).foregroundStyle(Look.ink2).lineLimit(1)
                         }
                         if source.readable {
-                            Button(store.importing == source.name ? "Importing…" : "Import") {
-                                Task { await store.importSessions(from: source.name) }
+                            Button(store.importing == source.id ? "Importing…" : "Import") {
+                                Task { await store.startImport(from: source.id) }
                             }
-                            .disabled(store.importing != nil || store.importable(from: source.name).isEmpty)
+                            .disabled(!ready || store.busy || !source.sessions.contains(where: \.canContinue))
                         }
                     }
                     .padding(.vertical, 4)
                 }
                 Button(store.importing == "*" ? "Importing…" : "Import every source") {
-                    Task { await store.importSessions() }
+                    Task { await store.startImport() }
                 }
-                .disabled(store.importing != nil || store.importable(from: nil).isEmpty)
+                .disabled(!ready || store.busy || store.importable(from: nil).isEmpty)
             }
         }
     }
@@ -94,7 +127,7 @@ struct InheritView: View {
         Section(store.showsFinished ? "Recent sessions" : "Unfinished sessions") {
             Toggle("Show finished sessions too", isOn: Binding(get: { store.showsFinished }, set: { shows in Task { await store.setShowsFinished(shows) } }))
             if store.sessions.isEmpty {
-                Text(store.showsFinished ? "There are no sessions from the last \(store.found?.days ?? 0) days." : "Nothing was left unfinished in the last \(store.found?.days ?? 0) days.")
+                Text(store.emptySessionsLine)
                     .foregroundStyle(Look.ink2)
             } else {
                 ForEach(store.sessions) { session in
@@ -107,10 +140,10 @@ struct InheritView: View {
                         } else if session.canContinue {
                             Button("Continue") {
                                 Task {
-                                    if let id = await store.resume(session) { read(id) }
+                                    if let id = await store.resume(session), store.isCurrent { read(id) }
                                 }
                             }
-                            .disabled(store.continuing != nil || store.importing != nil)
+                            .disabled(!ready || store.busy)
                         }
                     }
                     .padding(.vertical, 4)

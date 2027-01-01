@@ -3,6 +3,17 @@ import Testing
 @testable import HeronPhone
 
 struct SettingsMirrorTests {
+    @Test func onlyAShorterTimeDeletesMoreConversations() {
+        var general = ComputerSettings.General(conversationsExpireAfterDays: 0, readRepliesAloud: false, autoMemory: true)
+        #expect(general.deletesMore(after: 90))
+        #expect(!general.deletesMore(after: 0))
+        general.conversationsExpireAfterDays = 30
+        #expect(general.deletesMore(after: 7))
+        #expect(!general.deletesMore(after: 30))
+        #expect(!general.deletesMore(after: 90))
+        #expect(!general.deletesMore(after: 0))
+    }
+
     @Test func decodesComputerSettingsFromSnakeCaseJSON() throws {
         let json = """
         {
@@ -52,6 +63,40 @@ struct SettingsMirrorTests {
         #expect(decoded.usage.models.first?.model == "claude-sonnet-4-6")
         #expect(decoded.usage.spending.dayLimit == 5.0)
         #expect(decoded.usage.spending.monthLimit == nil)
+        #expect(decoded.usage.spending.todayEstimate == 0.12.formatted(.currency(code: "USD")) + " (priced only)")
+        #expect(decoded.usage.spending.monthEstimate == 3.45.formatted(.currency(code: "USD")) + " (priced only)")
+    }
+
+    @Test func unpricedCallsQualifyOnlyAffectedSpendingEstimates() throws {
+        let json = #"{"today":0.0,"today_unpriced_calls":1,"month":2.25,"unpriced_calls":2}"#
+        let amount = try Wire.decode(ComputerSettings.Usage.Spending.self, Data(json.utf8))
+        #expect(amount.todayEstimate == "Cost unknown")
+        #expect(amount.monthEstimate == 2.25.formatted(.currency(code: "USD")) + " (partial)")
+        let free = #"{"today":0.0,"today_unpriced_calls":0,"month":0.0,"unpriced_calls":1}"#
+        let other = try Wire.decode(ComputerSettings.Usage.Spending.self, Data(free.utf8))
+        #expect(other.todayEstimate == 0.0.formatted(.currency(code: "USD")))
+        #expect(other.monthEstimate == "Cost unknown")
+    }
+
+    @Test func decodesTheReplacementModelAndItsLocalRate() throws {
+        let json = """
+        {"today":0,"month":0,"model_changes":[{"requested":"first","reported":"second","billable":"second",
+         "input_per_million":3,"output_per_million":9,"owner_price":true}]}
+        """
+        let spending = try Wire.decode(ComputerSettings.Usage.Spending.self, Data(json.utf8))
+        let change = try #require(spending.modelChanges?.first)
+        #expect(change.summary.contains("first"))
+        #expect(change.summary.contains("second"))
+        #expect(change.quote.contains("US$3"))
+        #expect(change.quote.contains("US$9"))
+        #expect(change.ownerPrice)
+    }
+
+    @Test func aSubcentLimitIsNeverPresentedAsZero() {
+        typealias Spending = ComputerSettings.Usage.Spending
+        #expect(Spending.currency(0.004) == "Less than one US cent")
+        #expect(Spending.currency(0.0) == 0.0.formatted(.currency(code: "USD")))
+        #expect(Spending.currency(0.01) == 0.01.formatted(.currency(code: "USD")))
     }
 
     @Test func encodesOnlySafePatchFieldsInSnakeCase() throws {

@@ -8,7 +8,7 @@ final class SignedYesTests: XCTestCase {
     private struct Fixture: Decodable {
         struct Enrol: Decodable { var salt: Data, digits: String, message: Data, proof: Data }
         struct Approve: Decodable { var card: Data, message: Data, signature: Data }
-        var computer: String, phone: String, `public`: Data, enrol: Enrol, approve: Approve
+        var computer: String, phone: String, `public`: Data, enrol: Enrol, approve: Approve, call: Approve
     }
 
     private func fixture() throws -> Fixture {
@@ -38,6 +38,16 @@ final class SignedYesTests: XCTestCase {
         XCTAssertNotNil(card.says)
         XCTAssertEqual(card.warnings, said["warnings"] as? [String])
         XCTAssertTrue(try P256.Signing.PublicKey(x963Representation: f.public).isValidSignature(try .init(derRepresentation: f.approve.signature), for: card.message))
+    }
+
+    func testACallIsSignedForItsOwnComputerAndPhone() throws {
+        let f = try fixture()
+        let proof = try CallProof(f.call.card, computer: f.computer, phone: f.phone)
+        XCTAssertEqual(proof.message, f.call.message)
+        XCTAssertTrue(try P256.Signing.PublicKey(x963Representation: f.public).isValidSignature(try .init(derRepresentation: f.call.signature), for: proof.message))
+        XCTAssertThrowsError(try CallProof(f.call.card, computer: String(repeating: "CD", count: 32), phone: f.phone))
+        XCTAssertThrowsError(try CallProof(f.call.card, computer: f.computer, phone: "another"))
+        XCTAssertThrowsError(try CallProof(f.approve.card, computer: f.computer, phone: f.phone), "a question about an action is not a call")
     }
 
     func testACardWithOtherWordsAsksAgain() throws {

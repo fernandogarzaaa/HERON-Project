@@ -136,6 +136,15 @@ public struct LakeWidget: Widget {
 struct LakeWidgetView: View {
     let entry: GlanceEntry
     @Environment(\.widgetRenderingMode) private var mode
+    @Environment(\.showsWidgetContainerBackground) private var hasGround
+    @Environment(\.redactionReasons) private var redaction
+
+    /// The 3D picture is the whole ground. Where the system tints the widget, takes the ground away or hides what is
+    /// private, the flat lake and the cut-out character serve.
+    private var scene: GlanceScene? {
+        guard mode == .fullColor, hasGround, !redaction.contains(.privacy) else { return nil }
+        return GlanceScene(entry.glance?.figure(at: entry.date), at: entry.date, in: entry.store)
+    }
 
     private var words: (title: String, more: String?) {
         guard let glance = entry.glance else { return ("Open to update", nil) }
@@ -150,12 +159,18 @@ struct LakeWidgetView: View {
     var body: some View {
         GeometryReader { box in
             ZStack(alignment: .bottomLeading) {
-                GlancePicture(entry.glance?.figure(at: entry.date), in: entry.store)
-                    .frame(width: box.size.height * 0.72, height: box.size.height * 0.72)
-                    .opacity(entry.news == .old ? 0.5 : 1)
-                    .privacySensitive()
-                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topTrailing)
-                    .padding(.top, 8)
+                if let scene {
+                    scene.frame(width: box.size.width, height: box.size.height).clipped()
+                        .overlay(GlanceLook.deep.opacity(entry.news == .old ? 0.45 : 0))
+                        .privacySensitive()
+                } else {
+                    GlancePicture(entry.glance?.figure(at: entry.date), in: entry.store)
+                        .frame(width: box.size.height * 0.72, height: box.size.height * 0.72)
+                        .opacity(entry.news == .old ? 0.5 : 1)
+                        .privacySensitive()
+                        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topTrailing)
+                        .padding(.top, 8)
+                }
                 // The foot of the character goes under the dark, as on the lake.
                 LinearGradient(colors: [GlanceLook.deep.opacity(0), GlanceLook.deep.opacity(0.88)], startPoint: UnitPoint(x: 0.5, y: 0.5), endPoint: UnitPoint(x: 0.5, y: 0.82))
                     .opacity(mode == .fullColor ? 1 : 0)

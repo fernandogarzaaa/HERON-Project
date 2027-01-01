@@ -67,6 +67,36 @@ final class WatchTalkTests: XCTestCase {
         XCTAssertEqual(onWatch, [true, false])
     }
 
+    func testSwitchWhileRecognizingEndsTheWatchTalkWithoutPostingToEitherComputer() async throws {
+        let name = "watch-switch-\(UUID().uuidString)"
+        let settings = try XCTUnwrap(UserDefaults(suiteName: name))
+        defer { settings.removePersistentDomain(forName: name) }
+        let first = DemoLink(), second = DemoLink()
+        let computers = ["one", "two"].map { Computer(id: $0, name: $0, hosts: [], port: 7879, fingerprint: $0, key: "k") }
+        let model = PhoneModel(vault: MemoryVault(computers), settings: settings, connect: { $0.id == "one" ? first : second })
+        defer { model.pause() }
+        model.resume()
+        for _ in 0..<500 where model.status != .awake { try await Task.sleep(for: .milliseconds(10)) }
+        XCTAssertEqual(model.status, .awake)
+        model.allowAI()
+        let talk = WatchTalk(model, isOnCall: { false }, onChange: { _ in }, recognize: { _ in
+            await MainActor.run { model.choose("two") }
+            return "Describe this afternoon."
+        })
+        var last = 0
+        await ask(talk, .begin(agent: "heron"))
+        _ = await listen(talk, after: &last)
+        await ask(talk, .said(phrase: 1, sound: Data([1, 2, 3]), seconds: 1, cutIn: false))
+        let answer = await listen(talk, after: &last)
+        XCTAssertEqual(model.chosen, "two")
+        guard let final = answer.last, case .over(let reason?) = final.what, !reason.isEmpty else { return XCTFail("The first talk should end on a switch.") }
+        XCTAssertNil(talk.talk)
+        for peer in [first, second] {
+            let chats = await peer.conversations()
+            XCTAssertFalse(chats.contains { $0.id == "demo-call" })
+        }
+    }
+
     func testAYesOnTheWatchAllowsNothing() async {
         let model = await model()
         await model.refresh()

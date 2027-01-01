@@ -61,7 +61,7 @@ public final class PhoneReach {
 
     // MARK: Switches
 
-    private func on(_ computer: String) -> Set<String> { Set(settings.stringArray(forKey: "reach-on-\(computer)") ?? []) }
+    private func on(_ computer: String) -> Set<String> { Set(settings.stringArray(forKey: PlaceJobs.switchKey(computer)) ?? []) }
     private func offered(_ computer: String) -> Set<String> { Set(settings.stringArray(forKey: "reach-offered-\(computer)") ?? []) }
 
     /// Whether the owner switched it on for this computer. iOS may still be in the way: see `isBlocked`.
@@ -71,16 +71,21 @@ public final class PhoneReach {
     }
 
     /// Switched on here, and refused by iOS. For places also when iOS allowed Always once and doesn't any more.
-    public func isBlocked(_ kind: ReachKind, for computer: String) -> Bool {
-        guard isOn(kind, for: computer) else { return false }
+    func switchAccess(_ kind: ReachKind, for computer: String) -> Access? {
+        guard isOn(kind, for: computer) else { return nil }
         let access = data.access(kind)
-        return access == .no || kind == .places && access != .yes && !places.jobs(for: computer).isEmpty
+        if kind == .places, access != .yes, !places.jobs(for: computer).isEmpty { return .no }
+        return access
+    }
+
+    public func isBlocked(_ kind: ReachKind, for computer: String) -> Bool {
+        switchAccess(kind, for: computer) == .no
     }
 
     private func set(_ kind: ReachKind, _ value: Bool, for computer: String) {
         var now = on(computer)
         if value { now.insert(kind.rawValue) } else { now.remove(kind.rawValue) }
-        settings.set(now.sorted(), forKey: "reach-on-\(computer)")
+        settings.set(now.sorted(), forKey: PlaceJobs.switchKey(computer))
         settings.set(offered(computer).union([kind.rawValue]).sorted(), forKey: "reach-offered-\(computer)")
         changes += 1
     }
@@ -110,7 +115,7 @@ public final class PhoneReach {
 
     /// Nothing of a computer that is no longer paired stays.
     func forget(_ computer: String) {
-        settings.removeObject(forKey: "reach-on-\(computer)")
+        settings.removeObject(forKey: PlaceJobs.switchKey(computer))
         settings.removeObject(forKey: "reach-offered-\(computer)")
         places.forget(computer: computer)
         changes += 1
@@ -230,7 +235,7 @@ public final class PhoneReach {
         switch await places.save(job) {
         case .yes: return "The owner saved it. It starts on \(job.leaving ? "leaving" : "arriving at") the place, with the words the owner saved."
         case .notYet: return "The owner saved it, but it can't start yet: iOS doesn't let the app notice places while it is closed. Tell the owner to open the iPhone's Settings, then this app, and set Location to Always with Precise Location on. It works by itself after that."
-        case .no: throw PhoneAnswer.Why.failed
+        case .no, .notKept: throw PhoneAnswer.Why.failed
         }
     }
 }

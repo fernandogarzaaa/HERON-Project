@@ -34,7 +34,7 @@ import UserNotifications
 
 extension PlaceJobs {
     /// The jobs of this phone, for the screens and for when iOS starts the app at a place.
-    static let shared = PlaceJobs(file: URL.applicationSupportDirectory.appending(path: "places.json"))
+    static let shared = PlaceJobs(file: URL.applicationSupportDirectory.appending(path: "places.json"), settings: AppGroup.settings)
 }
 
 /// This phone's own data. Nothing read here is kept.
@@ -397,9 +397,9 @@ final class PlaceWatch: NSObject, CLLocationManagerDelegate, PlaceWatching {
         running[id] = UIApplication.running?.beginBackgroundTask(withName: "place") { MainActor.assumeIsolated { self.end(id) } }
         Task {
             let taken = await PlaceStart.start(job, vault: KeychainVault(), settings: AppGroup.settings) { ComputerLink($0) }
-            if !taken {
-                jobs.miss(job)
-                await tell(job)
+            if taken != .yes {
+                jobs.miss(job, unconfirmed: taken == .unconfirmed)
+                await tell(job, unconfirmed: taken == .unconfirmed)
             }
             end(id)
         }
@@ -410,10 +410,11 @@ final class PlaceWatch: NSObject, CLLocationManagerDelegate, PlaceWatching {
     }
 
     /// The computer didn't answer. The owner can start it by opening the app.
-    private func tell(_ job: PlaceJob) async {
+    private func tell(_ job: PlaceJob, unconfirmed: Bool = false) async {
         let note = UNMutableNotificationContent()
         note.title = job.title
-        note.body = "\(job.computer == PhoneModel.demoID ? "This is the demo." : "Your computer didn't take this job.") Open \(AppName.text) to start it: \(job.words)"
+        note.body = unconfirmed ? "Your computer didn't confirm this job. It may have started already. Open \(AppName.text) to look: \(job.words)"
+            : "\(job.computer == PhoneModel.demoID ? "This is the demo." : "Your computer didn't take this job.") Open \(AppName.text) to start it: \(job.words)"
         note.sound = .default
         note.userInfo = ["heron-note": ["kind": "notice", "session": "", "computer": job.computer]]
         try? await UNUserNotificationCenter.current().add(UNNotificationRequest(identifier: "place-\(job.id)", content: note, trigger: nil))

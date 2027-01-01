@@ -15,6 +15,10 @@ public struct PlaceJob: Codable, Equatable, Identifiable, Sendable {
     public var outside: Bool
     /// When it last started.
     public var last: Date?
+    /// The name of that start. The computer does nothing twice under one name.
+    var run: String?
+    /// Its computer may have taken that start: it was sent, and no answer came.
+    public var unconfirmed: Bool?
 
     public init(computer: String, agent: String = "heron", spot: Spot, leaving: Bool, words: String, outside: Bool = false) {
         (self.computer, self.agent, self.spot, self.leaving, self.words, self.outside) = (computer, agent, spot, leaving, words, outside)
@@ -56,13 +60,43 @@ public final class PlaceJobs {
     /// The file is there and can't be read, as before the first unlock. Nothing is written over it, and iOS goes on watching what it watches.
     @ObservationIgnored private var unreadable = false
     @ObservationIgnored private let file: URL?
+    /// Holds the owner's switches, and what was removed until the file says so too.
+    @ObservationIgnored private let settings: UserDefaults?
     @ObservationIgnored public weak var watcher: (any PlaceWatching)?
 
     /// Without a file nothing outlives the app, which is what tests want.
-    public init(file: URL? = nil) {
-        self.file = file
+    public init(file: URL? = nil, settings: UserDefaults? = nil) {
+        (self.file, self.settings) = (file, settings)
         kept = Kept()
         read()
+    }
+
+    // MARK: What the owner took away
+
+    private static let goneKey = "places-gone"
+    static func switchKey(_ computer: String) -> String { "reach-on-\(computer)" }
+
+    /// Ids of removed jobs, and computers all of whose jobs were forgotten.
+    private var gone: Set<String> { Set(settings?.stringArray(forKey: Self.goneKey) ?? []) }
+
+    private func note(gone new: [String]) {
+        guard file != nil, !new.isEmpty else { return }
+        settings?.set(gone.union(new).sorted(), forKey: Self.goneKey)
+    }
+
+    /// Whether the owner switched places off for this computer. A switch that was never touched says nothing.
+    private func isOff(_ computer: String) -> Bool {
+        settings?.stringArray(forKey: Self.switchKey(computer)).map { !$0.contains(ReachKind.places.rawValue) } ?? false
+    }
+
+    /// Takes out what the owner removed while the file could not be written.
+    private func dropGone() {
+        let gone = gone
+        func stays(_ job: PlaceJob) -> Bool { !gone.contains(job.id) && !gone.contains("computer:\(job.computer)") && !isOff(job.computer) }
+        let left = Kept(jobs: kept.jobs.filter(stays), missed: kept.missed.filter(stays))
+        guard !gone.isEmpty || left.jobs.count != kept.jobs.count || left.missed.count != kept.missed.count else { return }
+        kept = left
+        store()
     }
 
     private func read() {
@@ -72,6 +106,7 @@ public final class PlaceJobs {
             return
         }
         unreadable = false
+        defer { if !unreadable { dropGone() } }
         if let all = try? JSONDecoder().decode(Kept.self, from: data) { return kept = all }
         // Damaged, or from a newer Heron. What it held stays beside it, as nothing else has it.
         let some = try? JSONDecoder().decode(Whole.self, from: data)
@@ -102,26 +137,35 @@ public final class PlaceJobs {
         case notYet
         /// Not a whole job, or one too many.
         case no
+        /// The phone could not write it down, so what was there before still counts.
+        case notKept
     }
 
     /// Add a job, or change one, and have iOS asked if it still has to be. The job is kept first, so a slow answer loses nothing.
     public func save(_ job: PlaceJob) async -> Saved {
         let known = kept.jobs.firstIndex { $0.id == job.id }
         guard job.isReady, known != nil || kept.jobs.count < Self.most else { return .no }
+        let before = kept
         if let known { kept.jobs[known] = job } else { kept.jobs.append(job) }
-        store()
+        guard store() else {
+            kept = before
+            sync()
+            return .notKept
+        }
         guard await watcher?.allow() ?? false else { return .notYet }
         sync()
         return .yes
     }
 
     public func remove(_ id: String) {
+        note(gone: [id])
         kept.jobs.removeAll { $0.id == id }
         kept.missed.removeAll { $0.id == id }
         store()
     }
 
     func forget(computer: String) {
+        note(gone: ["computer:\(computer)"])
         kept.jobs.removeAll { $0.computer == computer }
         kept.missed.removeAll { $0.computer == computer }
         if let file { try? FileManager.default.removeItem(at: Self.aside(file)) }
@@ -131,18 +175,20 @@ public final class PlaceJobs {
     /// The phone crossed the edge of a place. The job to start, unless it just did.
     func crossed(_ id: String, leaving: Bool, now: Date = .now) -> PlaceJob? {
         reread()
-        guard let i = kept.jobs.firstIndex(where: { $0.id == id }), kept.jobs[i].leaving == leaving else { return nil }
+        guard let i = kept.jobs.firstIndex(where: { $0.id == id }), kept.jobs[i].leaving == leaving, !isOff(kept.jobs[i].computer) else { return nil }
         if let last = kept.jobs[i].last, now.timeIntervalSince(last) < Self.pause, now >= last { return nil }
-        kept.jobs[i].last = now
+        (kept.jobs[i].last, kept.jobs[i].run, kept.jobs[i].unconfirmed) = (now, UUID().uuidString, nil)
         store()
         return kept.jobs[i]
     }
 
-    /// Its computer didn't take it. Only the last time counts.
-    func miss(_ job: PlaceJob) {
+    /// Its computer didn't take it, or didn't say so. Only the last time counts.
+    func miss(_ job: PlaceJob, unconfirmed: Bool = false) {
         // Removed while it was on its way: then it is not wanted.
         guard kept.jobs.contains(where: { $0.id == job.id }) else { return }
         kept.missed.removeAll { $0.id == job.id }
+        var job = job
+        job.unconfirmed = unconfirmed ? true : nil
         kept.missed.append(job)
         store()
     }
@@ -157,9 +203,12 @@ public final class PlaceJobs {
         if !unreadable { watcher?.watch(kept.jobs) }
     }
 
-    private func store() {
+    /// False when it could not be written down.
+    @discardableResult
+    private func store() -> Bool {
         sync()
-        guard var file, !unreadable else { return }
+        guard !unreadable else { return false }
+        guard var file else { return true }
         do {
             try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
             var options: Data.WritingOptions = .atomic
@@ -168,34 +217,54 @@ public final class PlaceJobs {
             options.insert(.completeFileProtectionUntilFirstUserAuthentication)
             #endif
             try JSONEncoder().encode(kept).write(to: file, options: options)
-            var no = URLResourceValues()
-            no.isExcludedFromBackup = true
-            try file.setResourceValues(no)
-        } catch { return }
+        } catch { return false }
+        if gone.contains(where: { $0.hasPrefix("computer:") }) { try? FileManager.default.removeItem(at: Self.aside(file)) }
+        settings?.removeObject(forKey: Self.goneKey)
+        var no = URLResourceValues()
+        no.isExcludedFromBackup = true
+        try? file.setResourceValues(no)
+        return true
     }
 }
 
 /// Starts a job at its computer, by itself or when the owner taps.
 enum PlaceStart {
-    /// False when the computer didn't take it, or the owner hasn't agreed to who would read it.
+    enum Taken { case yes, no, unconfirmed }
+
+    private actor Sent {
+        private(set) var it = false
+        func now() { it = true }
+    }
+
+    /// Whether a start that failed like this may have arrived all the same.
+    static func mayHaveArrived(_ error: Error) -> Bool {
+        switch error as? LinkError {
+        case .refused?, .notPaired?, .busy?, .changed?, .relayFull?, .anotherComputer?: false
+        case .unreachable?, nil: true
+        }
+    }
+
+    /// `no` when the computer didn't take it, or the owner hasn't agreed to who would read it.
     @MainActor
-    static func start(_ job: PlaceJob, vault: any ComputerVault, settings: UserDefaults, connect: (Computer) -> any HeronLink) async -> Bool {
-        guard let computer = try? vault.load().first(where: { $0.id == job.computer }) else { return false }
-        let link = connect(computer)
-        let taken = await withTaskGroup(of: Bool.self) { group in
+    static func start(_ job: PlaceJob, vault: any ComputerVault, settings: UserDefaults, patience: Duration = .seconds(24), connect: (Computer) -> any HeronLink) async -> Taken {
+        guard let computer = try? vault.load().first(where: { $0.id == job.computer }) else { return .no }
+        let link = connect(computer), sent = Sent()
+        let taken = await withTaskGroup(of: Taken?.self) { group in
             group.addTask {
                 do {
                     let readers = try await link.hello().ai ?? [PhoneModel.unnamedAI]
-                    guard PhoneModel.agreed(to: readers, computer: job.computer, settings: settings) else { return false }
+                    guard PhoneModel.agreed(to: readers, computer: job.computer, settings: settings), !Task.isCancelled else { return .no }
+                    await sent.now()
                     try await link.start(job)
-                    return true
-                } catch { return false }
+                    return .yes
+                } catch { return await sent.it && mayHaveArrived(error) ? .unconfirmed : .no }
             }
             // iOS gives the app about half a minute.
-            group.addTask { try? await Task.sleep(for: .seconds(24)); return false }
-            let first = await group.next() ?? false
+            group.addTask { try? await Task.sleep(for: patience); return nil }
+            let first = await group.next() ?? nil
             group.cancelAll()
-            return first
+            if let first { return first }
+            return await sent.it ? .unconfirmed : .no
         }
         await link.rest()
         return taken

@@ -57,6 +57,19 @@ struct CallAgent: AppIntent {
 
 /// What Siri understands without any set-up. Every phrase has to hold the app's name, which may also be said as "Heron"
 /// (INAlternativeAppNames in Info.plist).
+struct OpenPracticeIntent: AppIntent {
+    static let title: LocalizedStringResource = "Open Practice"
+    static let description = IntentDescription("Open your pinned rehearsal after unlocking this device. The microphone stays off.")
+    static let openAppWhenRun = true
+    static let authenticationPolicy: IntentAuthenticationPolicy = .requiresLocalDeviceAuthentication
+
+    @MainActor
+    func perform() async throws -> some IntentResult {
+        Stage.shared.requestPracticeShortcut()
+        return .result()
+    }
+}
+
 struct CallShortcuts: AppShortcutsProvider {
     static var appShortcuts: [AppShortcut] {
         AppShortcut(intent: CallHeron(), phrases: [
@@ -81,6 +94,9 @@ struct CallShortcuts: AppShortcutsProvider {
             "Morning briefing from \(.applicationName)",
             "Brief me with \(.applicationName)",
         ], shortTitle: "Morning Briefing", systemImageName: "sun.max")
+        AppShortcut(intent: OpenPracticeIntent(), phrases: [
+            "Open Practice in \(.applicationName)",
+        ], shortTitle: "Open Practice", systemImageName: "person.wave.2")
         AppShortcut(intent: PhoneCheckInboxIntent(), phrases: [
             "Check \(.applicationName) inbox",
             "What needs me in \(.applicationName)",

@@ -9,6 +9,7 @@ import VisionKit
 struct PairView: View {
     let model: PhoneModel
     @State private var world: LakeWorld?
+    @State private var touring = false
     @State private var tall: CGFloat = 0
     @Environment(\.accessibilityReduceMotion) private var still
     private let sky = LakeSky.now
@@ -17,16 +18,10 @@ struct PairView: View {
         ZStack(alignment: .bottom) {
             LakeStage(world: world, sky: sky, place: HeronPlace(), still: still) { if $0 != nil { world?.greet("heron") } }
                 .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { tall = $0 }
-            VStack(alignment: .leading, spacing: 12) {
-                Text("Hello, I'm Heron.").font(Look.title)
-                Text("I live on your computer. Pair this phone with it, and you can give me jobs, call me and answer my questions from anywhere.")
-                Text("Get \(AppName.text) on your computer first. Then open Settings there, then Phone, and choose Pair a phone.").font(.subheadline).foregroundStyle(Look.ink2)
-                if let problem = model.problem { Text(problem).font(.subheadline).foregroundStyle(Look.danger) }
-                PairButtons(model: model)
-                Button("Look around first") { model.choose(PhoneModel.demoID) }.buttonStyle(WideButton(quiet: true))
-                Link("Privacy policy", destination: Web.privacy).font(.footnote).frame(maxWidth: .infinity, minHeight: 44)
+            ViewThatFits(in: .vertical) {
+                welcome.fixedSize(horizontal: false, vertical: true)
+                ScrollView { welcome }
             }
-            .padding(24)
             .background(Look.window, in: .rect(topLeadingRadius: 28, topTrailingRadius: 28))
             .background(alignment: .bottom) { Look.window.frame(height: 60).offset(y: 60) }
             .onGeometryChange(for: CGFloat.self) { $0.frame(in: .global).minY } action: { world?.look(at: "heron", free: max(160, $0)) }
@@ -40,6 +35,27 @@ struct PairView: View {
             world = made
         }
         .modifier(Around(model: model))
+        .sheet(isPresented: $touring) {
+            NavigationStack { PhoneFeatureTourView(model: model) { _ in EmptyView() } }
+        }
+    }
+
+    private var welcome: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text("Hello, I'm Heron.").font(Look.title)
+            Text("I live on your computer. Pair this phone with it, and you can give me jobs, call me and answer my questions from anywhere.")
+            Text("Get \(AppName.text) on your computer first. Then open Settings there, then Phone, and choose Pair a phone.").font(.subheadline).foregroundStyle(Look.ink2)
+            if let problem = model.problem { Text(problem).font(.subheadline).foregroundStyle(Look.danger) }
+            PairButtons(model: model)
+            Button("Look around first") { model.choose(PhoneModel.demoID) }.buttonStyle(WideButton(quiet: true))
+            SideBySide {
+                Button("Feature tour") { touring = true }
+                    .font(.footnote.weight(.semibold)).frame(maxWidth: .infinity, minHeight: 44)
+                    .accessibilityIdentifier("phone.welcome.tour")
+                Link("Privacy policy", destination: Web.privacy).font(.footnote).frame(maxWidth: .infinity, minHeight: 44)
+            }
+        }
+        .padding(24)
     }
 }
 

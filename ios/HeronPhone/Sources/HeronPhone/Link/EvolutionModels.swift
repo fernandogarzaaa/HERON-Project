@@ -1,9 +1,8 @@
 import Foundation
 
-/// Read-only phone routes for the Evolution and Memory timeline. Mutations stay on the Mac.
+/// Read-only phone routes for the Evolution timeline. Mutations stay on the Mac.
 enum PhoneEvolutionRead: String, CaseIterable, Sendable {
     case evolutionTimeline = "/evolution/timeline"
-    case memoryTimeline = "/memory/timeline"
     case proposals = "/evolution/proposals"
     case revisions = "/evolution/revisions"
     case scorecards = "/evolution/scorecards"
@@ -18,6 +17,7 @@ public struct EvolutionTimelineItem: Decodable, Identifiable, Equatable, Sendabl
     public var title: String
     public var status: String
     public var tainted: Bool
+    public var validUntil: Int64?
 
     public var isMemory: Bool { kind == "memory" || kind == "memory_proposal" }
     public var isEvolution: Bool { kind == "evolution_signal" || kind == "evolution_candidate" || kind == "skill_proposal" }
@@ -30,9 +30,10 @@ public struct EvolutionTimelineItem: Decodable, Identifiable, Equatable, Sendabl
         title = try c.decodeIfPresent(String.self, forKey: .title) ?? ""
         status = try c.decodeIfPresent(String.self, forKey: .status) ?? ""
         tainted = try c.decodeIfPresent(Bool.self, forKey: .tainted) ?? false
+        validUntil = try c.decodeIfPresent(Int64.self, forKey: .validUntil)
     }
 
-    private enum CodingKeys: String, CodingKey { case id, kind, at, title, status, tainted }
+    private enum CodingKeys: String, CodingKey { case id, kind, at, title, status, tainted, validUntil }
 }
 
 public struct MemoryProposalMember: Decodable, Identifiable, Equatable, Sendable {
@@ -58,6 +59,7 @@ public struct MemoryEvolutionProposal: Decodable, Identifiable, Equatable, Senda
     public var id: String
     public var kind: String
     public var status: String
+    public var validUntil: Int64?
     public var memoryIds: [Int64]
     public var summary: String
     public var keepId: Int64?
@@ -69,24 +71,34 @@ public struct MemoryEvolutionProposal: Decodable, Identifiable, Equatable, Senda
 
     public var isPending: Bool { status == "pending" }
 
+    func disposition(of member: MemoryProposalMember) -> String? {
+        guard let keepId, members.contains(where: { $0.id == keepId }) else { return nil }
+        switch status {
+        case "pending": return member.id == keepId ? "Suggested to keep" : "Would retire"
+        case "approved": return member.id == keepId ? "Kept" : "Retired"
+        default: return nil
+        }
+    }
+
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         id = try c.decodeIfPresent(String.self, forKey: .id) ?? ""
         kind = try c.decodeIfPresent(String.self, forKey: .kind) ?? ""
         status = try c.decodeIfPresent(String.self, forKey: .status) ?? ""
+        validUntil = try c.decodeIfPresent(Int64.self, forKey: .validUntil)
         memoryIds = try c.decodeIfPresent([Int64].self, forKey: .memoryIds) ?? []
         summary = try c.decodeIfPresent(String.self, forKey: .summary) ?? ""
         originTainted = try c.decodeIfPresent(Bool.self, forKey: .originTainted) ?? false
         outside = try c.decodeIfPresent(Bool.self, forKey: .outside) ?? false
         createdAt = try c.decodeIfPresent(Int64.self, forKey: .createdAt) ?? 0
         decidedAt = try c.decodeIfPresent(Int64.self, forKey: .decidedAt) ?? 0
-        let detail = try? c.decode(Detail.self, forKey: .detail)
+        let detail = try c.decodeIfPresent(Detail.self, forKey: .detail)
         keepId = detail?.keepId
         members = detail?.members ?? []
     }
 
     private enum CodingKeys: String, CodingKey {
-        case id, kind, status, memoryIds, summary, detail, originTainted, outside, createdAt, decidedAt
+        case id, kind, status, memoryIds, summary, detail, originTainted, outside, createdAt, decidedAt, validUntil
     }
 
     private struct Detail: Decodable {
@@ -182,6 +194,11 @@ public struct SkillEvolutionScorecard: Decodable, Identifiable, Equatable, Senda
 
     public var id: String { name }
 
+    var checkSummary: String {
+        guard doneCheckPass > 0 || doneCheckFail > 0 else { return "No checks yet." }
+        return String(format: "Done-check pass rate %.0f%%", doneCheckPassRate * 100)
+    }
+
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         name = try c.decodeIfPresent(String.self, forKey: .name) ?? ""
@@ -192,7 +209,9 @@ public struct SkillEvolutionScorecard: Decodable, Identifiable, Equatable, Senda
         doneCheckFail = try c.decodeIfPresent(Int64.self, forKey: .doneCheckFail) ?? 0
         undoCount = try c.decodeIfPresent(Int64.self, forKey: .undoCount) ?? 0
         updatedAt = try c.decodeIfPresent(Int64.self, forKey: .updatedAt) ?? 0
-        doneCheckPassRate = try c.decodeIfPresent(Double.self, forKey: .doneCheckPassRate) ?? 0
+        let checks = Double(doneCheckPass) + Double(doneCheckFail)
+        let rate = checks > 0 ? Double(doneCheckPass) / checks : 0
+        doneCheckPassRate = try c.decodeIfPresent(Double.self, forKey: .doneCheckPassRate) ?? rate
     }
 
     private enum CodingKeys: String, CodingKey {

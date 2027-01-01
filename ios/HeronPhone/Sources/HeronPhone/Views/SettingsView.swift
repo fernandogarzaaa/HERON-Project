@@ -1,5 +1,6 @@
 #if os(iOS)
 import AppIntents
+import HeronInspector
 import SwiftUI
 
 /// The computers this phone knows, and how it behaves.
@@ -7,12 +8,14 @@ struct SettingsView: View {
     let model: PhoneModel
     let cards: CardKeeper
     let read: (String) -> Void
+    let open: (LakeHome.Page) -> Void
     @AppStorage(Buzz.key) private var buzzes = true
     @AppStorage(CarRules.seen) private var carSeen = false
     @AppStorage(CarRules.whileLocked) private var carWhileLocked = false
     @AppStorage(CardChoice.work) private var showsWork = true
     @AppStorage(CardChoice.names) private var showsNames = false
     @State private var approves = false
+    @State private var readingScan = false
     @State private var forgets: Computer?
     @Environment(\.dismiss) private var dismiss
 
@@ -21,31 +24,39 @@ struct SettingsView: View {
             List {
                 Section { AwayNote(model: model).listRowInsets(EdgeInsets()) }.listRowBackground(Color.clear)
                 Section {
-                    NavigationLink { MacPersonaView(model: model) } label: { Label("Name & personality", systemImage: "person.text.rectangle") }
-                    NavigationLink { MacVoiceSettingsView(model: model) } label: { Label("Voice", systemImage: "waveform") }
-                    NavigationLink { MacLookSettingsView(model: model) } label: { Label("Look", systemImage: "sparkles") }
-                    NavigationLink { MacModelsView(model: model) } label: { Label("Models", systemImage: "cpu") }
-                    NavigationLink { MacGeneralView(model: model) } label: { Label("General", systemImage: "slider.horizontal.3") }
-                    NavigationLink { MacUsageView(model: model) } label: { Label("Usage", systemImage: "chart.bar") }
-                    NavigationLink { PhoneDebuggerView(model: model) } label: { Label("Agent debugger", systemImage: "ladybug") }
-                    NavigationLink { EvolutionTimelineView(model: model) } label: { Label("Memory & Evolution", systemImage: "brain") }
-                    NavigationLink { InheritView(model: model, read: read) } label: { Label("Import past AI sessions", systemImage: "rectangle.stack") }
+                    NavigationLink { PhoneFeatureTourView(model: model, control: featureControl) } label: {
+                        Label("Feature tour", systemImage: "map")
+                    }
+                    .accessibilityIdentifier("phone.settings.tour")
+                }
+                Section {
+                    featureControl(.persona)
+                    featureControl(.voice)
+                    featureControl(.look)
+                    featureControl(.models)
+                    featureControl(.general)
+                    featureControl(.usage)
+                    featureControl(.debugger)
+                    featureControl(.memory)
+                    featureControl(.sessions)
                 } header: { Text("Heron on your Mac") } footer: {
                     Text("Permissions, connections, API keys, subscriptions, and VM settings stay on your Mac. Approvals and rollbacks happen there too.")
                 }
                 Section {
-                    NavigationLink { HistoryView(model: model, read: read) } label: { Label("Conversations", systemImage: "bubble.left") }
+                    featureControl(.conversations)
+                    Button { readingScan = true } label: { Label("Read a scan on this iPhone", systemImage: "text.viewfinder") }
                     if !model.isDemo {
                         Button { approves = true } label: {
                             LabeledContent { Text(approving) } label: { Label("Allow things from here", systemImage: "faceid").foregroundStyle(Look.ink) }
                         }
                     }
-                    NavigationLink { RulesView(model: model) } label: { Label("Ask me first", systemImage: "hand.raised") }
-                    NavigationLink { QuietView(model: model) } label: { Label("Quiet hours", systemImage: "moon") }
-                    if let id = model.chosen {
-                        NavigationLink { ReachView(model: model, computer: id) } label: { Label("What Heron can reach", systemImage: "iphone") }
-                    }
+                    featureControl(.rules)
+                    featureControl(.quiet)
+                    featureControl(.reach)
                     Toggle(isOn: $buzzes) { Label("Vibrations", systemImage: "hand.tap") }
+                    NavigationLink { StageReportView() } label: {
+                        Label("Animation performance", systemImage: "gauge.with.dots.needle.50percent")
+                    }
                 }
                 Section {
                     Text("Hold the Action button to call Heron: in the iPhone's Settings app, open Action Button, choose Shortcut, then Call Heron.")
@@ -99,8 +110,47 @@ struct SettingsView: View {
             .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } } }
         }
         .modifier(Around(model: model))
+        .sheet(isPresented: $readingScan) { ScanReviewView() }
         .sheet(isPresented: $approves) { ApproveSetup(model: model) }
         .forgetting($forgets, model)
+    }
+
+    @ViewBuilder
+    private func featureControl(_ destination: PhoneFeatureTour.Destination) -> some View {
+        switch destination {
+        case .persona:
+            NavigationLink { MacPersonaView(model: model) } label: { Label(destination.rawValue, systemImage: "person.text.rectangle") }
+        case .look:
+            NavigationLink { MacLookSettingsView(model: model) } label: { Label(destination.rawValue, systemImage: "sparkles") }
+        case .debugger:
+            NavigationLink { PhoneDebuggerView(model: model) } label: { Label(destination.rawValue, systemImage: "ladybug") }
+        case .sessions:
+            NavigationLink { InheritView(model: model, read: read) } label: { Label(destination.rawValue, systemImage: "rectangle.stack") }
+        case .voice:
+            NavigationLink { MacVoiceSettingsView(model: model) } label: { Label(destination.rawValue, systemImage: "waveform") }
+        case .models:
+            NavigationLink { MacModelsView(model: model) } label: { Label(destination.rawValue, systemImage: "cpu") }
+        case .general:
+            NavigationLink { MacGeneralView(model: model) } label: { Label(destination.rawValue, systemImage: "slider.horizontal.3") }
+        case .usage:
+            NavigationLink { MacUsageView(model: model) } label: { Label(destination.rawValue, systemImage: "chart.bar") }
+        case .memory:
+            NavigationLink { EvolutionTimelineView(model: model) } label: { Label(destination.rawValue, systemImage: "brain") }
+        case .conversations:
+            NavigationLink { HistoryView(model: model, read: read) } label: { Label(destination.rawValue, systemImage: "bubble.left") }
+        case .rules:
+            NavigationLink { RulesView(model: model) } label: { Label(destination.rawValue, systemImage: "hand.raised") }
+        case .quiet:
+            NavigationLink { QuietView(model: model) } label: { Label(destination.rawValue, systemImage: "moon") }
+        case .reach:
+            if let id = model.chosen {
+                NavigationLink { ReachView(model: model, computer: id) } label: { Label(destination.rawValue, systemImage: "iphone") }
+            }
+        case .jobs:
+            Button { open(.jobs) } label: { Label(destination.rawValue, systemImage: "clock") }
+        case .practice:
+            Button { open(.practice) } label: { Label(destination.rawValue, systemImage: "bubble.left.and.bubble.right") }
+        }
     }
 
     private var example: String { model.callable.first { $0.id != "heron" }?.name ?? "Willow" }
@@ -116,7 +166,7 @@ struct SettingsView: View {
     private func row(_ id: String, _ name: String, _ more: String) -> some View {
         Button {
             if model.chosen != id { model.choose(id) }
-            dismiss()
+            if model.chosen == id { dismiss() }
         } label: {
             HStack {
                 VStack(alignment: .leading) {

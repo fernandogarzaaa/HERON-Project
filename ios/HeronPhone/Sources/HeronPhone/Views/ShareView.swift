@@ -63,6 +63,7 @@ public struct ShareView: View {
             Button("Not now") { model.back() }.buttonStyle(WideButton(quiet: true))
         case .away:
             words("\(name) doesn't answer", "It may be asleep or offline. This can wait on your iPhone. Open \(AppName.text) in the next few hours and it goes out by itself. After that \(AppName.text) asks you first.")
+            if let problem = model.problem { Text(problem).font(.subheadline).foregroundStyle(Look.ink2) }
             Button("Send it later") { model.keep() }.buttonStyle(WideButton())
             Button("Try again") { Task { await model.send() } }.buttonStyle(WideButton(quiet: true))
         case .sent: end("checkmark.circle.fill", Look.ok, "Heron has it", "The answer will be in \(AppName.text).")
@@ -78,8 +79,8 @@ public struct ShareView: View {
         ThingsRow(links: model.links, things: model.things)
         if !model.links.isEmpty { Text("Heron asks you before it opens a link from another app.").font(.footnote).foregroundStyle(Look.ink2) }
         ForEach(model.left, id: \.self) { Text($0).font(.footnote).foregroundStyle(Look.ink2) }
-        TextField("What should Heron do with it?", text: $model.note, axis: .vertical)
-            .lineLimit(2...6).focused($typing)
+        TextField("What would you like done with it?", text: $model.note, axis: .vertical)
+            .lineLimit(2...6).focused($typing).disabled(model.phase == .sending)
             .padding(.horizontal, 16).padding(.vertical, 12)
             .background(Look.raised, in: .rect(cornerRadius: 18))
         if let problem = model.problem { Text(problem).font(.subheadline).foregroundStyle(Look.danger) }
@@ -90,7 +91,7 @@ public struct ShareView: View {
             if model.phase == .sending { ProgressView().tint(Look.onAccent).accessibilityLabel("Sending") } else { Text("Send") }
         }
         .buttonStyle(WideButton()).disabled(model.phase == .sending)
-        Text("Goes to \(name). Leave the box empty and Heron tells you what matters.").font(.footnote).foregroundStyle(Look.ink2)
+        Text("Goes to \(name). Leave the box empty to ask what matters.").font(.footnote).foregroundStyle(Look.ink2)
     }
 
     private func words(_ title: String, _ more: String) -> some View {

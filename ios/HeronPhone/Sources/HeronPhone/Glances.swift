@@ -19,6 +19,7 @@ extension PhoneModel {
 #if os(iOS)
 import BackgroundTasks
 import HeronAvatar
+import HeronPlaces
 import Observation
 import UIKit
 import WatchConnectivity
@@ -32,17 +33,24 @@ public final class GlanceKeeper: NSObject, WCSessionDelegate {
     public nonisolated static let task = (Bundle.main.bundleIdentifier ?? "app.heron.phone") + ".glance"
 
     /// The question the owner chose on the Watch, until the app shows it.
-    private(set) var asked: String?
-    @ObservationIgnored private var askedAt = Date.distantPast
+    private(set) var asked: GlanceWire.Question?
+    @ObservationIgnored private var onlyComputer: String?
     @ObservationIgnored private var last: Glance?
     @ObservationIgnored private var reloadedAt = Date.distantPast
     @ObservationIgnored private var drawing: Task<Void, Never>?
+    /// What the pictures are for, by their names, as last said.
+    @ObservationIgnored private var sketches: [String: Sketch] = [:]
+    @ObservationIgnored private var toDraw: Glance?
+    /// Pictures that could not be drawn. A name changes with the look, which is then tried afresh.
+    @ObservationIgnored private var failed: Set<String> = []
+    /// Pictures the Watch asked for before they were drawn.
+    @ObservationIgnored private var wanted: Set<String> = []
     private nonisolated let store = GlanceStore()
     @ObservationIgnored private let talk: WatchTalk
 
     /// Made as the app starts, also when it starts out of sight, so nothing the Watch sends is missed.
     public init(stage: Stage) {
-        talk = WatchTalk(stage.model, isOnCall: { stage.call.isOn || stage.call.isConnecting }, onChange: { stage.isTalkingOnWatch = $0 })
+        talk = WatchTalk(stage.model, isOnCall: { stage.call.isOn || stage.call.isConnecting || stage.model.isPracticing }, onChange: { stage.isTalkingOnWatch = $0 })
         super.init()
         last = store?.read()
         guard WCSession.isSupported() else { return }
@@ -54,8 +62,10 @@ public final class GlanceKeeper: NSObject, WCSessionDelegate {
 
     /// Another computer was chosen, or one is gone.
     func follow(chosen: String?, paired: [String]) {
+        onlyComputer = paired.count == 1 ? paired.first : nil
         guard store?.follow(chosen: chosen, paired: paired) == true else { return }
         drawing?.cancel()
+        (drawing, toDraw) = (nil, nil)
         last = nil
         reload()
         send(news: true)
@@ -76,6 +86,16 @@ public final class GlanceKeeper: NSObject, WCSessionDelegate {
         let heron = model.look(of: "heron")
         glance.heron = .init(waving: name(Sketch(look: heron, mood: .waiting, framing: .full)), fishing: name(Sketch(look: heron, mood: .fishing, framing: .full)),
                              sleeping: name(Sketch(look: heron, mood: .sleeping, framing: .full)))
+        // Who the lake widget and the Watch show is also drawn standing by the water, once for each hour, because they
+        // change their sky while the app sleeps.
+        for figure in glance.scenicFigures {
+            guard let plain = sketches[figure] else { continue }
+            for sky in LakeSky.allCases {
+                var one = plain
+                one.sky = sky
+                sketches[Glance.scenic(figure, sky)] = one
+            }
+        }
         // A notification may have changed it since.
         let before = store.read(), news = before.map { !$0.says(glance) } ?? true
         // While a job runs the same is said many times a minute.
@@ -96,6 +116,8 @@ public final class GlanceKeeper: NSObject, WCSessionDelegate {
     /// One picture to draw. Its name changes with the look.
     private struct Sketch {
         let look: AgentLook, mood: AvatarMood, framing: AvatarFraming
+        /// Set when it is drawn standing by the lake at this hour.
+        var sky: LakeSky?
 
         @MainActor var name: String {
             var look = look
@@ -104,23 +126,65 @@ public final class GlanceKeeper: NSObject, WCSessionDelegate {
         }
     }
 
+    /// Starts drawing what is missing, or tells the drawing already under way what is wanted now. What is finished stays.
     private func draw(_ sketches: [String: Sketch], for glance: Glance) {
-        guard let store, !store.missing(glance).isEmpty else { return }
-        drawing?.cancel()
-        drawing = Task {
-            // The lake is on screen and goes first.
-            try? await Task.sleep(for: .seconds(2))
-            for name in store.missing(glance) {
-                // iOS lets no app draw in 3D out of sight. The next time it opens will do.
-                guard !Task.isCancelled, UIApplication.running?.applicationState == .active, let sketch = sketches[name] else { return }
-                guard let picture = await AvatarPicture.load(look: sketch.look, mood: sketch.mood, framing: sketch.framing, pixels: sketch.framing == .portrait ? 160 : 360),
-                      let data = UIImage(cgImage: picture).pngData(), !Task.isCancelled else { continue }
-                store.add(data, named: name)
+        (self.sketches, toDraw) = (sketches, glance)
+        guard let store, drawing == nil, nextPicture(in: store) != nil else { return }
+        drawing = Task { await drawMissing(into: store) }
+    }
+
+    /// The cut-outs first, then the lake at this hour, beginning with who the widget shows now, then the other hours. One
+    /// hour and look after another, so the place is built once for them.
+    private func nextPicture(in store: GlanceStore) -> String? {
+        guard let glance = toDraw else { return nil }
+        let now = LakeSky.now
+        let shown: String? = glance.figure().map { Glance.scenic($0, now) }
+        func turn(_ name: String) -> (Int, String, String) {
+            guard let sketch = sketches[name], let sky = sketch.sky else { return (0, "", name) }
+            let rank: Int = sky != now ? 3 : name == shown ? 1 : 2
+            return (rank, sky.rawValue, "\(sketch.look)")
+        }
+        let left: [String] = store.missing(glance).filter { sketches[$0] != nil && !failed.contains($0) }
+        return left.min { turn($0) < turn($1) }
+    }
+
+    private func drawMissing(into store: GlanceStore) async {
+        // A drawing that was called off has already been cleared away, and another may have taken its place.
+        defer {
+            if !Task.isCancelled { drawing = nil }
+            PlacePicture.rest()
+        }
+        // The lake is on screen and goes first.
+        try? await Task.sleep(for: .seconds(2))
+        while !Task.isCancelled, let name = nextPicture(in: store), let sketch = sketches[name] {
+            // Each takes a moment on the main thread; the screen gets a turn between two.
+            if sketch.sky == nil { await Task.yield() } else { try? await Task.sleep(for: .milliseconds(200)) }
+            // iOS lets no app draw in 3D out of sight. The next time it opens will do.
+            guard !Task.isCancelled, UIApplication.running?.applicationState == .active else { return }
+            let drawn: CGImage?
+            if let sky = sketch.sky {
+                drawn = await PlacePicture.standing(look: sketch.look, mood: sketch.mood, in: Self.lake(sky), pixels: 512)
+            } else {
+                drawn = await AvatarPicture.load(look: sketch.look, mood: sketch.mood, framing: sketch.framing, pixels: sketch.framing == .portrait ? 160 : 360)
             }
             guard !Task.isCancelled else { return }
-            store.tidy(glance)
-            reload()
+            if let drawn, let data = UIImage(cgImage: drawn).pngData(), store.add(data, named: name) {
+                sendWanted()
+            } else {
+                // Leaving the screen in the middle is no fault of the picture.
+                guard UIApplication.running?.applicationState == .active else { return }
+                failed.insert(name)
+            }
         }
+        guard !Task.isCancelled, let glance = toDraw else { return }
+        store.tidy(glance)
+        reload()
+    }
+
+    /// The lake the widgets show, in its own colours for that hour.
+    private static func lake(_ sky: LakeSky) -> AvatarScenery {
+        let all = PlaceBook.shared.scenes[HeronPlace.lake]?.colors
+        return AvatarScenery(scene: HeronPlace.lake, hour: sky.rawValue, colors: all?[sky.rawValue] ?? all?["day"] ?? [])
     }
 
     // MARK: Out of sight
@@ -149,9 +213,9 @@ public final class GlanceKeeper: NSObject, WCSessionDelegate {
     private struct Reply: @unchecked Sendable { let send: (Data) -> Void }
 
     /// The question to show first, once, unless the owner tapped it long ago.
-    func takeAsked() -> String? {
+    func takeAsked() -> GlanceWire.Question? {
         defer { asked = nil }
-        return askedAt.timeIntervalSinceNow > -600 ? asked : nil
+        return asked
     }
 
     private func send(news: Bool) {
@@ -163,13 +227,31 @@ public final class GlanceKeeper: NSObject, WCSessionDelegate {
         if news, session.isComplicationEnabled, session.remainingComplicationUserInfoTransfers > 0 { session.transferCurrentComplicationUserInfo(packed) }
     }
 
+    /// What the Watch still waits for and is drawn now. What nothing shows any more is not drawn, so it is let go.
+    private func sendWanted() {
+        guard let store else { return }
+        wanted.formIntersection(last?.pictures ?? [])
+        for name in wanted {
+            guard let file = store.picture(name) else { continue }
+            wanted.remove(name)
+            WCSession.default.transferFile(file, metadata: ["name": name])
+        }
+    }
+
     private nonisolated func hear(_ packed: [String: Any]) {
         switch GlanceWire.open(packed) {
         case .want(let names):
-            for name in names.prefix(40) {
-                if let file = store?.picture(name) { WCSession.default.transferFile(file, metadata: ["name": name]) }
+            Task { @MainActor in
+                wanted.formUnion(names.prefix(40))
+                sendWanted()
             }
-        case .show(let need): Task { @MainActor in (askedAt, asked) = (.now, need) }
+        case .question(let question): Task { @MainActor in asked = question }
+        case .show(let need):
+            Task { @MainActor in
+                guard let onlyComputer, let last, last.computer == onlyComputer,
+                      last.asks.contains(where: { $0.id == need }) else { return }
+                asked = .init(need: need, computer: onlyComputer)
+            }
         case .glance, nil: break
         }
     }
