@@ -556,8 +556,9 @@ extension PlaceScenery {
                     let s = side * hand
                     let wing = one + s * half - up * (half * 0.35)
                     if fine {
-                        let notch = (one + two) * Float(0.5) + s * (half * 0.34) - up * (half * 0.15)
-                        let outer = two + s * (half * 0.72) - up * (half * 0.32)
+                        let between: SIMD3<Float> = (one + two) * Float(0.5)
+                        let notch: SIMD3<Float> = between + s * (half * Float(0.34)) - up * (half * Float(0.15))
+                        let outer: SIMD3<Float> = two + s * (half * Float(0.72)) - up * (half * Float(0.32))
                         needles.leaf(root, one, wing, normal, tone)
                         needles.leaf(one, notch, wing, normal, tone)
                         needles.leaf(one, two, notch, normal, tone)
