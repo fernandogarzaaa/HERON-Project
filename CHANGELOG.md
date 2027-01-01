@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- In the office, characters celebrate only a finished job, not every answer, and in a team only those who had a turn.
+
 ## 0.4.2 — 2027-01-01
 
 - Choose a model from a menu of the ones your API key offers, in Settings, for a new account and for each bot. A button gets the latest list, also on iPhone. You can still type a name.

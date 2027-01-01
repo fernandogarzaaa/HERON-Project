@@ -38,6 +38,11 @@ impl Store {
         Ok(new == 1)
     }
 
+    /// Whether this run was counted as a finished job, by [`Store::finish_job`]'s rules.
+    pub fn is_finished_job(&self, run_id: &str) -> bool {
+        self.read().query_row("SELECT 1 FROM finished_jobs WHERE run_id=?", [run_id], |_| Ok(())).is_ok()
+    }
+
     /// How many jobs each agent finished.
     pub fn finished_by_agent(&self) -> Result<std::collections::BTreeMap<String, i64>> {
         self.finished_since(0)

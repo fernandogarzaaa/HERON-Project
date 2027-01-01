@@ -2091,15 +2091,16 @@ use super::voice::MAX_SPEAK_CHARS;
         h.json("POST", "/approve", json!({"id": live[0]["id"], "decision": "once"})).await;
         team_run(&h, chat).await;
         // `busy` ends just before the outcome is published.
-        let mut done = Value::Null;
+        let mut office = Value::Null;
         for _ in 0..100 {
-            done = in_office(&h.json("GET", "/office", Value::Null).await, "mango")["state"].clone();
-            if done == "done" {
+            office = h.json("GET", "/office", Value::Null).await;
+            if in_office(&office, &format!("account:{a}"))["state"] == "done" {
                 break;
             }
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
-        assert_eq!(done, "done");
+        assert_eq!(in_office(&office, &format!("account:{a}"))["state"], "done", "it did the work: {office}");
+        assert_eq!(in_office(&office, "mango")["state"], "idle", "it never had a turn: {office}");
     }
 
     #[tokio::test]
@@ -2117,6 +2118,9 @@ use super::voice::MAX_SPEAK_CHARS;
         h.json("POST", "/approve", json!({"id": ask["id"], "decision": "once"})).await;
         chat.all().await;
         assert_eq!(in_office(&h.json("GET", "/office", Value::Null).await, "heron")["state"], "done");
+        let talk = harness(scripted(vec![Message::assistant("Hello.")]), true, |_| {}).await;
+        talk.chat(json!({"message": "Hi"})).await.all().await;
+        assert_eq!(in_office(&talk.json("GET", "/office", Value::Null).await, "heron")["state"], "idle", "an answer is not a finished job");
         let broken = harness(Arc::new(FailingLlm("401: bad key")), true, |_| {}).await;
         broken.chat(json!({"message": "Hi"})).await.all().await;
         assert_eq!(in_office(&broken.json("GET", "/office", Value::Null).await, "heron")["state"], "error");
