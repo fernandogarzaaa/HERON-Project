@@ -93,7 +93,7 @@ impl Policy {
         let rules = ctx.store.live_policy().map_or_else(|| self.allow_rules(), |live| live.allow_rules());
         let leaks = could_leak(call, ctx);
         let usable = || rules.iter().filter_map(|r| strong(r)).filter(|s| s.secret || !leaks);
-        let in_project = usable().filter_map(|s| project_rule(s.kind)).any(|(bot, folder)| covers_in(Path::new(folder), call, ctx) && bot == crate::agents::session_agent(&ctx.store, &ctx.session_id));
+        let in_project = usable().filter_map(|s| project_rule(s.kind)).any(|(bot, folder)| covers_in(Path::new(folder), call, ctx) && bot == ctx.doer());
         let kinds: Vec<&str> = usable()
             // An address the owner gave is a smaller thing than one Heron made up.
             .filter(|s| s.effect == call.effect.label() || (s.effect == Effect::NetworkEgress.label() && call.effect == Effect::NetworkRead))
@@ -118,7 +118,7 @@ impl Policy {
         }
         let secret = || if could_leak(call, ctx) { SECRET } else { "" };
         if let Some(folder) = project_of(call, ctx) {
-            return Some(format!("{STRONG}{}{}:{}{}", Effect::ProcessExec.label(), secret(), project_kind(&crate::agents::session_agent(&ctx.store, &ctx.session_id)), folder.display()));
+            return Some(format!("{STRONG}{}{}:{}{}", Effect::ProcessExec.label(), secret(), project_kind(&ctx.doer()), folder.display()));
         }
         if let Some(plain) = always_rule(call.tool, call.summary, call.read_target).filter(|_| !later) {
             let with_it = Policy::new(self.mode_narrowed(narrowing), std::slice::from_ref(&plain), &[]).with_review(self.local_review());
@@ -972,6 +972,14 @@ mod tests {
         for (bot, covered) in [("mango", true), ("kiwi", false), ("heron", false)] {
             assert_eq!(asked(&mangos, serde_json::json!({"command": command, "read_folders": [at]}), &of(bot)).1, covered, "{bot}");
         }
+        // Work handed to a bot in Heron's conversation is that bot's: Heron's yes does not cover it, its own does,
+        // and a new yes is kept for it.
+        let handed = |bot: &str| ToolCtx { handed: Some(crate::tools::Handed { agent: bot.into(), ..Default::default() }), ..fresh() };
+        let args = serde_json::json!({"command": command, "read_folders": [at]});
+        let (_, runs_now, offered) = asked(&p, args.clone(), &handed("mango"));
+        assert_eq!((runs_now, offered), (false, Some(rule.clone())));
+        assert!(asked(&mangos, args.clone(), &handed("mango")).1);
+        assert!(!asked(&mangos, args, &handed("kiwi")).1);
         // The folder moved away and a link stands in its place.
         let ctx = fresh();
         assert!(call_of(&ctx));
