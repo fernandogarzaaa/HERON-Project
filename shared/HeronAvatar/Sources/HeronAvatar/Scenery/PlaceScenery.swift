@@ -9,7 +9,7 @@ import simd
 @MainActor
 public enum PlaceScenery {
     public struct Built {
-        /// Everything that stands there. Nothing in it casts a shadow or can be tapped.
+        /// Everything that stands there. Nothing in it can be tapped; only things near the characters cast shadows.
         public let node: SCNNode
         /// The whole sky, as a picture wrapped around the world.
         public let sky: CGImage
@@ -43,6 +43,139 @@ public enum PlaceScenery {
         guard let builder = builders[scene] else { return nil }
         guard colors.count >= 8 else { return nil }
         return builder(Palette(hour: hour, colors: colors.map { OfficeColor(css: $0).rgb }))
+    }
+
+    // MARK: The light of a place
+
+    /// How a place lights whoever stands in it at one hour. Without it the characters keep the light of a photo studio, whose
+    /// pale warm room shows as the same bright edge round their fur on a snowfield at night as on a desert at noon.
+    /// `@unchecked`: nothing here changes once made.
+    public struct Light: @unchecked Sendable, Equatable {
+        /// What shines in eyes, beaks and the edges of fur: the place's sky, ground and sun as six faces of a cube.
+        public let environment: [CGImage]
+        public let environmentStrength: CGFloat
+        /// The lamp that casts the shadows.
+        public let sun: PlatformColor
+        public let sunStrength: CGFloat
+        /// The lamp behind, which draws the edge of a character.
+        public let rim: PlatformColor
+        public let rimStrength: CGFloat
+        /// Place, hour and colours. Everything else follows from them, so two lights are the same when this is.
+        fileprivate let made: String
+
+        public static func == (a: Light, b: Light) -> Bool { a.made == b.made }
+    }
+
+    /// False draws every place in the studio's light, as before, so a test can put the two side by side.
+    public static var matchesPlace = true
+
+    /// The lamp that casts the shadows by day.
+    static let daySun = CGFloat(2.8 / Float.pi * 1000)
+
+    /// The light of the place that `build` makes from the same three. nil where it makes none.
+    public static func light(_ scene: String, hour: String, colors: [String]) -> Light? {
+        guard matchesPlace, builders[scene] != nil, colors.count >= 8 else { return nil }
+        let palette = Palette(hour: hour, colors: colors.map { OfficeColor(css: $0).rgb })
+        let space = scene == "space", night = palette.night
+        // The hour's lamp, how much light there is next to the day's, and how strong the lamp behind is next to the studio's.
+        let (key, strength, level, edge): (UInt32, Float, Float, Float) = switch hour {
+        case "dawn": (0xFFD9C2, 2.4, 0.64 / 0.76, 0.35)
+        case "dusk": (0xFFB48A, 2.5, 0.54 / 0.76, 0.35)
+        case "night": (0xC9D6F2, 1.5, 0.38 / 0.76, 0.18)
+        default: (0xFFF3E0, 2.8, 1, 0.45)
+        }
+        // The sun takes on some of the sky it comes through, as strong as before. The Moon has no air to colour it.
+        var sun = OfficeColor(key).rgb
+        if !space {
+            let tint = palette.low / max(palette.low.max(), 0.0001)
+            let mixed = sun * 0.7 + tint * 0.3
+            sun = mixed * (sun.max() / max(mixed.max(), 0.0001))
+        }
+        // The sky behind, which draws the edge. Lifted where it is dark, so the strength says how strong the edge is.
+        var rim = simd_mix(palette.low, palette.top, SIMD3<Float>(repeating: 0.3))
+        rim *= max(1, 0.5 / max(rim.max(), 0.0001))
+        // No air on the Moon to scatter light round a character.
+        let behind: Float = space ? (night ? 0.01 : 0.02) : edge
+        let faces = surroundingsSeen(palette, space: space, sun: sun)
+        guard faces.count == 6 else { return nil }
+        return Light(environment: faces, environmentStrength: CGFloat(environmentPeak * 0.62 * level),
+                     sun: OfficeColor(rgb: sun).platformColor, sunStrength: CGFloat(strength / Float.pi * 1000),
+                     rim: OfficeColor(rgb: rim).platformColor, rimStrength: CGFloat(behind * 2 / Float.pi * 1000),
+                     made: ([scene, hour] + colors).joined(separator: " "))
+    }
+
+    /// The brightest the six pictures can show, on the scale of the studio room's lamps (`CharacterSurface.room`).
+    private static let environmentPeak: Float = 6
+    /// The studio room's light averaged over every direction, worked out from its lamps and walls.
+    private static let studioAverage: Float = 0.618
+
+    /// Sky above, ground below and the sun or moon where the shadow lamp stands, on average as bright as the studio room.
+    /// The same faces, in the same order, as `CharacterSurface.room`.
+    private static func surroundingsSeen(_ palette: Palette, space: Bool, sun: SIMD3<Float>) -> [CGImage] {
+        let night = palette.night, dim = night || space
+        let brightness = SIMD3<Float>(0.2126, 0.7152, 0.0722)
+        /// Part of the way to grey, so a character keeps its own colours. At night the ground and the sky are also brought
+        /// nearer to each other, or the little light there is would all come from one thin band at the horizon.
+        func soft(_ color: SIMD3<Float>) -> SIMD3<Float> {
+            let light = simd_dot(color, brightness)
+            let paled = simd_mix(color, SIMD3<Float>(repeating: light), SIMD3<Float>(repeating: dim ? 0.65 : 0.4))
+            return dim ? paled * pow(max(light, 0.0001), -0.4) : paled
+        }
+        // The ground gives back about half the light that falls on it.
+        let floor = soft(simd_mix(palette.ground, palette.near, SIMD3<Float>(repeating: 0.25)) * 0.55)
+        var low = soft(palette.low), top = soft(palette.top)
+        if space {
+            // A black sky over bright dust would light a face from below only.
+            let glow = SIMD3<Float>(repeating: simd_dot(floor, brightness) * 0.4)
+            low += glow
+            top += glow
+        }
+        func eased(_ from: Float, _ to: Float, _ value: Float) -> Float {
+            let t = min(1, max(0, (value - from) / (to - from)))
+            return t * t * (3 - 2 * t)
+        }
+        // From the middle of the scene toward the lamp that casts the shadows: the catch in an eye agrees with them.
+        let toSun = simd_normalize(v3(5, 8, 11))
+        // How wide the patch is and how soft its edge, and how bright: a sun, a moon, or a small hard sun in a black sky.
+        let (inner, outer, peak): (Float, Float, Float) = space ? (4, 6, 6) : night ? (5, 12, 4.4) : (8, 20, 5)
+        let side = 64
+        let directions: [(Float, Float) -> SIMD3<Float>] = [
+            { v3(1, $1, -$0) }, { v3(-1, $1, $0) }, { v3($0, 1, -$1) }, { v3($0, -1, $1) }, { v3($0, $1, 1) }, { v3(-$0, $1, -1) },
+        ]
+        var around: [SIMD3<Float>] = [], patch: [SIMD3<Float>] = []
+        var aroundSum: Float = 0, patchSum: Float = 0, weights: Float = 0
+        for direction in directions {
+            for y in 0..<side {
+                for x in 0..<side {
+                    let u: Float = (Float(x) + 0.5) / Float(side) * 2 - 1, v: Float = 1 - (Float(y) + 0.5) / Float(side) * 2
+                    let d = simd_normalize(direction(u, v))
+                    let sky = simd_mix(low, top, SIMD3<Float>(repeating: eased(0, 0.8, d.y)))
+                    let seen = simd_mix(floor, sky, SIMD3<Float>(repeating: eased(-0.08, 0.08, d.y)))
+                    let angle = acos(min(1, max(-1, simd_dot(d, toSun)))) * 180 / Float.pi
+                    let shine = sun * (peak * (1 - eased(inner, outer, angle)))
+                    // A corner of a cube's face covers less of the view than its middle.
+                    let weight = pow(u * u + v * v + 1, -1.5)
+                    around.append(seen)
+                    patch.append(shine)
+                    aroundSum += simd_dot(seen, brightness) * weight
+                    patchSum += simd_dot(shine, brightness) * weight
+                    weights += weight
+                }
+            }
+        }
+        let scale = max(0, studioAverage * weights - patchSum) / max(aroundSum, 0.0001)
+        guard let screenColors = CGColorSpace(name: CGColorSpace.sRGB) else { return [] }
+        return (0..<6).compactMap { face -> CGImage? in
+            var bytes: [UInt8] = []
+            bytes.reserveCapacity(side * side * 4)
+            for i in face * side * side..<(face + 1) * side * side {
+                let screen = shown(simd_min((around[i] * scale + patch[i]) / environmentPeak, SIMD3<Float>(repeating: 1)))
+                bytes += [byte(screen.x), byte(screen.y), byte(screen.z), 255]
+            }
+            guard let data = CGDataProvider(data: Data(bytes) as CFData) else { return nil }
+            return CGImage(width: side, height: side, bitsPerComponent: 8, bitsPerPixel: 32, bytesPerRow: side * 4, space: screenColors,
+                           bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.noneSkipLast.rawValue), provider: data, decode: nil, shouldInterpolate: true, intent: .defaultIntent)
+        }
     }
 
     /// The height of the water the characters stand in.

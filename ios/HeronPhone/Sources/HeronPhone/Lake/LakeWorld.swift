@@ -92,6 +92,9 @@ final class LakeWorld {
     /// The place in real 3D, where `PlaceScenery` has one, and which place and hour it was built for.
     private var scenery: SCNNode?
     private var sceneryOf = ""
+    /// How that scenery lights the characters. nil keeps the studio's light.
+    private var sceneryLight: PlaceScenery.Light?
+    private var isLitByPlace = false
     /// A soft dark patch under everyone's feet, which ties them to the floor. Only shown on a 3D place.
     private var grounding: [SCNNode] = []
     private struct Prop { let node: SCNNode; let size: Float; let height: Float; let floats: Bool; let since: Float }
@@ -302,9 +305,11 @@ final class LakeWorld {
         sceneryOf = wanted
         scenery?.removeFromParentNode()
         scenery = nil
+        sceneryLight = nil
         let lens = camera.camera
         if !wanted.isEmpty, let built = LakeScenery.build(place, hour: sky.rawValue) {
             scenery = built.node
+            sceneryLight = LakeScenery.light(place, hour: sky.rawValue)
             scene.rootNode.addChildNode(built.node)
             scene.background.contents = built.sky
             (scene.fogColor, scene.fogStartDistance, scene.fogEndDistance, scene.fogDensityExponent) = (built.air, built.airFrom, built.airTo, 1.4)
@@ -377,7 +382,21 @@ final class LakeWorld {
         if pace.arrived != there { pace.arrived = there }
     }
 
-    private func light() {
+    /// The lamps and what shines in the characters: the place's own where it stands in 3D, else the studio's by the hour.
+    private func lamps() {
+        if let place = sceneryLight {
+            AvatarCharacter.light(scene, place: place)
+            // The lake shows its characters a little brighter than a single stage does, by day 0.76 of the room against 0.62.
+            scene.lightingEnvironment.intensity = place.environmentStrength * (0.76 / 0.62)
+            (key.color, key.intensity) = (place.sun, place.sunStrength)
+            (back.color, back.intensity) = (place.rim, place.rimStrength)
+            isLitByPlace = true
+            return
+        }
+        if isLitByPlace {
+            AvatarCharacter.light(scene)
+            isLitByPlace = false
+        }
         let (color, strength, behind, room): (UInt32, Float, UInt32, CGFloat) = switch sky {
         case .dawn: (0xFFD9C2, 2.4, 0xFFD089, 0.64)
         case .day: (0xFFF3E0, 2.8, 0xFFE0A8, 0.76)
@@ -389,12 +408,17 @@ final class LakeWorld {
         back.color = OfficeColor(behind).platformColor
         back.intensity = CGFloat(2 / Float.pi * 1000)
         scene.lightingEnvironment.intensity = shine * room / 0.62
+    }
+
+    private func light() {
         // As the painted water is about where Heron stands.
         if place.isPlainLake {
             let a = OfficeColor(sky.colors[5]).rgb, b = OfficeColor(sky.colors[6]).rgb
             surface.diffuse.contents = OfficeColor(rgb: (a + b) / 2).platformColor
         } else { surface.diffuse.contents = OfficeColor(PlaceBook.shared.water(place, sky.rawValue).hex).platformColor }
         applyGround()
+        // After the ground: that is where the scenery, and with it its light, comes and goes.
+        lamps()
         guard !isLake else { return }
         let hour = sky.rawValue
         if let hex = PlaceBook.shared.scenes[place.scene]?.colors[hour]?[6] ?? PlaceBook.shared.scenes[place.scene]?.colors["day"]?[6] {

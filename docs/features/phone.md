@@ -83,7 +83,8 @@ computer. A model is asked only when you describe something.
 
 The lake and the seven ready-made places are built in 3D around the characters, lit by the same light: what is
 far fades into haze, water mirrors what stands in it, and on a call the background is soft. A place you gave your own
-colours or things, or described yourself, is drawn as a backdrop instead, so that it shows them.
+colours or things, or described yourself, is drawn as a backdrop instead, so that it shows them. In a 3D place the
+characters are lit by the place they stand in, so their edges take its sky and ground at that hour.
 
 A place whose floor is not water stands on a dry floor. Heron is no longer kept on a circular pool.
 

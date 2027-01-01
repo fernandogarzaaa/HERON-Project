@@ -48,13 +48,18 @@ final class LakeSceneryTests: XCTestCase {
         }
     }
 
-    /// Only the characters throw shadows, and a tap must pass through the scenery to them.
+    /// A tap must pass through the scenery to the characters. Things near them throw shadows, as the characters do;
+    /// the far ones must not, or the one shadow picture is spent on hills nobody sees a shadow on.
     @MainActor
-    func testSceneryCastsNoShadowAndIsNotACharacter() throws {
+    func testSceneryIsNotACharacterAndOnlyNearThingsThrowShadows() throws {
         for scene in PlaceBook.sceneOrder {
             let built = try XCTUnwrap(LakeScenery.build(place(scene), hour: "night"))
             built.node.enumerateHierarchy { node, _ in
-                XCTAssertFalse(node.castsShadow, "\(scene): \(node.name ?? "a node") casts a shadow")
+                if node.castsShadow, node.geometry != nil {
+                    let (low, high) = node.boundingBox
+                    let middle = node.simdConvertPosition((SIMD3<Float>(low) + SIMD3<Float>(high)) / 2, to: built.node)
+                    XCTAssertLessThan(simd_length(SIMD2(middle.x, middle.z)), 60, "\(scene): \(node.name ?? "a node") far away casts a shadow")
+                }
                 XCTAssertEqual(node.categoryBitMask, 1, "\(scene): \(node.name ?? "a node")")
             }
         }

@@ -6,58 +6,83 @@ import simd
 extension PlaceScenery {
     // MARK: Lake
 
-    /// Calm water with reeds and lilies at the sides, a wooded shore across it, and three ranges of green hills fading into the air.
+    /// A quiet lake shore: pebbly banks with old trees to both sides, reeds, rocks and driftwood at the water's edge,
+    /// a weathered jetty, lilies, a wooded far shore and three ranges of hills fading into the air.
     static func lake(_ p: Palette) -> Built {
         var dice = Dice(41)
         let root = SCNNode()
-        root.addChildNode(water(simd_mix(p.colors[5], p.colors[6], SIMD3<Float>(repeating: 0.6))))
+        // Deep water is darker than the sky it mirrors, so the shallows and the far shore read against it.
+        root.addChildNode(water(simd_mix(p.colors[5], p.colors[6], SIMD3<Float>(repeating: 0.7)) * 0.62, mirror: 0.36))
 
-        // One mesh for each surface, so thousands of things cost only nine draws.
-        var land = LakeMesh(), bank = LakeMesh(), wood = LakeMesh(), rock = LakeMesh(), reed = LakeMesh(), pad = LakeMesh(), bloom = LakeMesh()
-        // Two greens of leaves: a warmer one and a deeper, bluer one.
-        var leaves = [LakeMesh(), LakeMesh()]
-        let small = lakeBall(0), ball = lakeBall(1)
+        // One mesh for each surface, so thousands of things cost only a dozen draws.
+        var land = LakeMesh(), bank = LakeMesh(), beach = LakeMesh(), wood = LakeMesh(), plank = LakeMesh(), rock = LakeMesh(), flora = LakeMesh()
+        var shallows = LakeMesh(), haze = LakeMesh()
+        // Leaves close by, and those across the water which the air has already paled.
+        var leaves = LakeMesh()
+        var distant = [LakeMesh(), LakeMesh()]
+        let small = lakeBall(0), ball = lakeBall(1), fine = lakeBall(2)
+        // Where something stands on the ground: x, z and how wide. The ground is darker there.
+        var feet: [SIMD3<Float>] = []
 
-        lakeHills(&dice, ball: small, land: &land, leaves: &leaves)
-        lakeShore(&dice, ball: ball, bank: &bank, leaves: &leaves, wood: &wood, reed: &reed, bloom: &bloom)
-        lakeNear(&dice, ball: ball, leaves: &leaves, wood: &wood, rock: &rock, reed: &reed)
-        lakePads(&dice, pad: &pad, bloom: &bloom)
+        lakeHills(&dice, ball: small, land: &land, leaves: &distant)
+        lakeShore(&dice, ball: ball, small: small, bank: &bank, leaves: &distant, wood: &wood, flora: &flora)
+        lakeTrees(&dice, ball: ball, leaves: &leaves, wood: &wood, feet: &feet)
+        lakeRocks(&dice, fine: fine, ball: ball, small: small, rock: &rock, shallows: &shallows, feet: &feet)
+        lakeJetty(&dice, plank: &plank, shallows: &shallows)
+        lakeDriftwood(&dice, plank: &plank, feet: &feet)
+        lakeReeds(&dice, flora: &flora)
+        lakePads(&dice, flora: &flora)
+        lakeBeach(beach: &beach, shallows: &shallows, feet: feet)
+        lakeHaze(haze: &haze)
 
-        // A little of the hour's own near colour, so stone and reeds belong to it.
-        let stone = simd_mix(SIMD3<Float>(0.17, 0.165, 0.145), p.near, SIMD3<Float>(repeating: 0.15))
-        let lily = finish(SIMD3<Float>(0.06, 0.2, 0.06), rough: 0.5)
-        lily.isDoubleSided = true
-
+        let beachPaint = lakeSand(p)
         root.addChildNode(land.node(lakeAtlas(p)))
         root.addChildNode(bank.node(lakeMeadow(p)))
-        root.addChildNode(leaves[0].node(lakeFoliage(SIMD3<Float>(0.15, 0.245, 0.055), seed: 101)))
-        root.addChildNode(leaves[1].node(lakeFoliage(SIMD3<Float>(0.07, 0.165, 0.065), seed: 111)))
+        root.addChildNode(beach.node(beachPaint))
+        root.addChildNode(leaves.node(lakeFoliage(simd_mix(SIMD3<Float>(0.105, 0.19, 0.052), p.near, SIMD3<Float>(repeating: 0.12)), seed: 101)))
+        // The far shore leans to the hour's distant colour. Its two greens share one picture; the second is only tinted deeper.
+        let across = lakeFoliage(simd_mix(SIMD3<Float>(0.13, 0.215, 0.065), p.far, SIMD3<Float>(repeating: 0.22)), seed: 111)
+        distant[1].tints = distant[1].tints.map { $0 * SIMD3<Float>(0.55, 0.68, 0.95) }
+        root.addChildNode(distant[0].node(across))
+        root.addChildNode(distant[1].node(across))
         root.addChildNode(wood.node(lakeBark()))
-        root.addChildNode(rock.node(finish(stone, rough: 0.82)))
-        root.addChildNode(reed.node(lakeBlades(p)))
-        root.addChildNode(pad.node(lily))
-        root.addChildNode(bloom.node(lakePetals()))
+        root.addChildNode(plank.node(lakeTimber(p)))
+        root.addChildNode(rock.node(lakeStone(p)))
+        root.addChildNode(flora.node(lakeFlora(p)))
+
+        // The two see-through sheets lie just over the water. They hide nothing behind them.
+        let ramp = lakeRamp()
+        let bed = lakeVeil(shallows, beachPaint, ramp: ramp)
+        root.addChildNode(bed)
+        let pale = SCNMaterial()
+        pale.lightingModel = .constant
+        pale.diffuse.contents = OfficeColor(rgb: simd_mix(p.low, p.far, SIMD3<Float>(repeating: 0.25))).platformColor
+        pale.transparency = 0.5
+        root.addChildNode(lakeVeil(haze, pale, ramp: ramp))
 
         settle(root)
         let air = simd_mix(p.low, p.far, SIMD3<Float>(repeating: 0.35))
         // The sky takes screen colours, so it meets the haze without a seam.
         let picture = sky(top: shown(p.top), low: shown(p.low), air: shown(air), night: p.night, clouds: p.night ? 0 : 7)
-        return Built(node: root, sky: picture, air: OfficeColor(rgb: air).platformColor, airFrom: 40, airTo: p.night ? 600 : 520)
+        return Built(node: root, sky: picture, air: OfficeColor(rgb: air).platformColor, airFrom: 32, airTo: p.night ? 560 : 470)
     }
 
     // MARK: Lake meshes
 
     /// Shared points and triangles, gathered by hand. Counter-clockwise faces the viewer.
+    /// Each point has a tint that multiplies the picture there, for shade and wet that the picture can't know about.
     private struct LakeMesh {
         var points: [SCNVector3] = []
         var normals: [SCNVector3] = []
         var spots: [CGPoint] = []
+        var tints: [SIMD3<Float>] = []
         var order: [UInt32] = []
 
-        mutating func point(_ at: SIMD3<Float>, _ out: SIMD3<Float>, _ spot: CGPoint = .zero) -> UInt32 {
+        mutating func point(_ at: SIMD3<Float>, _ out: SIMD3<Float>, _ spot: CGPoint = .zero, _ tint: SIMD3<Float> = SIMD3<Float>(1, 1, 1)) -> UInt32 {
             points.append(SCNVector3(at))
             normals.append(SCNVector3(out))
             spots.append(spot)
+            tints.append(tint)
             return UInt32(points.count - 1)
         }
 
@@ -67,15 +92,18 @@ extension PlaceScenery {
             order.append(c)
         }
 
-        /// A flat face, for petals.
-        mutating func face(_ a: SIMD3<Float>, _ b: SIMD3<Float>, _ c: SIMD3<Float>, _ spot: CGPoint) {
+        /// A flat face, for petals and the ends of beams.
+        mutating func face(_ a: SIMD3<Float>, _ b: SIMD3<Float>, _ c: SIMD3<Float>, _ spot: CGPoint, _ tint: SIMD3<Float> = SIMD3<Float>(1, 1, 1)) {
             let out = simd_normalize(simd_cross(b - a, c - a))
-            let i = point(a, out, spot), j = point(b, out, spot), k = point(c, out, spot)
+            let i = point(a, out, spot, tint), j = point(b, out, spot, tint), k = point(c, out, spot, tint)
             triangle(i, j, k)
         }
 
         func node(_ material: SCNMaterial) -> SCNNode {
-            let sources = [SCNGeometrySource(vertices: points), SCNGeometrySource(normals: normals), SCNGeometrySource(textureCoordinates: spots)]
+            let shade = tints.withUnsafeBufferPointer { Data(buffer: $0) }
+            let colors = SCNGeometrySource(data: shade, semantic: .color, vectorCount: tints.count, usesFloatComponents: true,
+                                           componentsPerVector: 3, bytesPerComponent: 4, dataOffset: 0, dataStride: MemoryLayout<SIMD3<Float>>.stride)
+            let sources = [SCNGeometrySource(vertices: points), SCNGeometrySource(normals: normals), SCNGeometrySource(textureCoordinates: spots), colors]
             let faces = SCNGeometryElement(indices: order, primitiveType: .triangles)
             let shape = SCNGeometry(sources: sources, elements: [faces])
             shape.materials = [material]
@@ -132,7 +160,7 @@ extension PlaceScenery {
 
     /// A softly lumpy ball. Its normals lean towards those of the whole `crown` it is part of, so that several
     /// of them shade as one soft volume. `lift` makes one tree lighter or darker than the next.
-    private static func lakeBlob(_ ball: LakeBall, at: SIMD3<Float>, size: SIMD3<Float>, crown: SIMD3<Float>, reach: SIMD3<Float>, uneven: Float, lift: Float, _ dice: inout Dice, into mesh: inout LakeMesh) {
+    private static func lakeBlob(_ ball: LakeBall, at: SIMD3<Float>, size: SIMD3<Float>, crown: SIMD3<Float>, reach: SIMD3<Float>, uneven: Float, lift: Float, tint: SIMD3<Float> = SIMD3<Float>(1, 1, 1), _ dice: inout Dice, into mesh: inout LakeMesh) {
         let first = UInt32(mesh.points.count)
         let phase = SIMD3<Float>(dice.next(0, 6.28), dice.next(0, 6.28), dice.next(0, 6.28))
         for way in ball.points {
@@ -144,7 +172,7 @@ extension PlaceScenery {
             let out = simd_normalize(own * 0.45 + whole * 0.55)
             let height: Float = 0.5 + (place.y - crown.y) / reach.y * 0.5
             let s: Float = height * 0.7 + (0.5 + way.y * 0.5) * 0.3 + way.z * 0.07 + lift
-            _ = mesh.point(place, out, lakeLeafSpot(place, s))
+            _ = mesh.point(place, out, lakeLeafSpot(place, s), tint)
         }
         for i in stride(from: 0, to: ball.faces.count, by: 3) {
             mesh.triangle(first + UInt32(ball.faces[i]), first + UInt32(ball.faces[i + 1]), first + UInt32(ball.faces[i + 2]))
@@ -177,7 +205,8 @@ extension PlaceScenery {
     }
 
     /// A sheet of points laid row by row from front to back, with normals rounded over its neighbours.
-    private static func lakeSheet(_ grid: [SIMD3<Float>], columns: Int, rows: Int, into mesh: inout LakeMesh, spot: (Int, Int) -> CGPoint) {
+    private static func lakeSheet(_ grid: [SIMD3<Float>], columns: Int, rows: Int, into mesh: inout LakeMesh, spot: (Int, Int) -> CGPoint,
+                                  tint: (Int, Int) -> SIMD3<Float> = { _, _ in SIMD3<Float>(1, 1, 1) }) {
         let wide = columns + 1
         var normals = [SIMD3<Float>](repeating: SIMD3<Float>(0, 0, 0), count: grid.count)
         var faces: [Int] = []
@@ -197,7 +226,7 @@ extension PlaceScenery {
         }
         let first = UInt32(mesh.points.count)
         for (i, at) in grid.enumerated() {
-            _ = mesh.point(at, simd_normalize(normals[i]), spot(i % wide, i / wide))
+            _ = mesh.point(at, simd_normalize(normals[i]), spot(i % wide, i / wide), tint(i % wide, i / wide))
         }
         for i in stride(from: 0, to: faces.count, by: 3) {
             mesh.triangle(first + UInt32(faces[i]), first + UInt32(faces[i + 1]), first + UInt32(faces[i + 2]))
@@ -217,7 +246,7 @@ extension PlaceScenery {
         let ranges: [(z: Float, depth: Float, high: Float, spacing: Float, half: Float)] = [
             (-395, 80, 50, 120, 300), (-225, 65, 25, 74, 220), (-118, 40, 12, 40, 160),
         ]
-        let columns = 100, rows = 11
+        let columns = 80, rows = 10
         for (band, range) in ranges.enumerated() {
             let seed = UInt64(band * 7 + 61)
             var tops: [SIMD3<Float>] = []
@@ -253,13 +282,13 @@ extension PlaceScenery {
 
             guard band == 2 else { continue }
             let wide = columns + 1
-            for _ in 0..<72 {
-                let i = Int(dice.next(25, 75.99)), j = Int(dice.next(3, 11.4))
+            for _ in 0..<40 {
+                let i = Int(dice.next(20, 60.99)), j = Int(dice.next(3, 10.4))
                 let foot = grid[min(j, rows) * wide + i] + SIMD3<Float>(dice.next(-1.5, 1.5), 0, dice.next(-0.6, 0.6))
                 let green = dice.next(0, 1) < 0.35 ? 0 : 1
                 let lift = dice.next(-0.1, 0.1)
                 for _ in 0..<3 {
-                    let size = dice.next(0.65, 1.35)
+                    let size = dice.next(0.8, 1.6)
                     let at = foot + SIMD3<Float>(dice.next(-1.6, 1.6), size * 0.4 - 0.3, dice.next(-0.5, 0.5))
                     let round = SIMD3<Float>(size, size * 0.9, size)
                     lakeBlob(ball, at: at, size: round, crown: at, reach: round, uneven: 0.16, lift: lift, &dice, into: &leaves[green])
@@ -284,8 +313,8 @@ extension PlaceScenery {
     }
 
     /// The grassy bank across the water, with trees in loose groups, bushes, meadow flowers and a belt of reeds at its foot.
-    private static func lakeShore(_ dice: inout Dice, ball: LakeBall, bank: inout LakeMesh, leaves: inout [LakeMesh], wood: inout LakeMesh, reed: inout LakeMesh, bloom: inout LakeMesh) {
-        let columns = 100, half: Float = 140
+    private static func lakeShore(_ dice: inout Dice, ball: LakeBall, small: LakeBall, bank: inout LakeMesh, leaves: inout [LakeMesh], wood: inout LakeMesh, flora: inout LakeMesh) {
+        let columns = 80, half: Float = 140
         let backs: [Float] = [0, 0.3, 0.8, 1.4, 2, 3, 4, 5.5, 7, 8.5, 10, 11.5, 13, 16, 19, 23, 30, 38, 48, 60]
         var grid: [SIMD3<Float>] = []
         for back in backs {
@@ -295,11 +324,11 @@ extension PlaceScenery {
             }
         }
         // One meadow picture covers 64 m along the shore. It is finest near the water.
-        lakeSheet(grid, columns: columns, rows: backs.count - 1, into: &bank) { i, j in
+        lakeSheet(grid, columns: columns, rows: backs.count - 1, into: &bank, spot: { i, j in
             let x: Float = -half + Float(i) / Float(columns) * half * 2
             let v: Float = min(0.996, max(0.004, (backs[j] / 60).squareRoot()))
             return CGPoint(x: CGFloat(x / 64), y: CGFloat(v))
-        }
+        })
 
         // x, how far back, how many, how tall. The middle stays low and far, to look through to the hills.
         let clumps: [(Float, Float, Int, Float)] = [
@@ -311,10 +340,9 @@ extension PlaceScenery {
                 let px = x + dice.next(-3.2, 3.2), deep = max(2, back + dice.next(-3, 3))
                 let foot = SIMD3<Float>(px, lakeRise(px, deep) - 0.15, lakeEdge(px) - deep)
                 let high = tall * dice.next(0.7, 1.15)
-                let close = deep < 14 && abs(px) < 19
-                let sprigs = close ? 60 : (abs(px) < 27 ? 24 : 0)
+                let seen = abs(px) < 14
                 let green = dice.next(0, 1) < 0.55 ? 0 : 1
-                lakeTree(ball, at: foot, tall: high, lumps: close ? 4 : 3, sprigs: sprigs, &dice, leaf: &leaves[green], wood: &wood)
+                lakeTree(seen ? ball : small, at: foot, tall: high, lumps: 4, sprigs: seen ? 24 : 10, &dice, leaf: &leaves[green], wood: &wood)
             }
         }
         // Firs stand behind and between, darker and pointed.
@@ -324,8 +352,8 @@ extension PlaceScenery {
             lakeFir(at: foot, tall: dice.next(4, 6.6), &dice, leaf: &leaves[1], wood: &wood)
         }
         // Low bushes along the top of the bank, a few together.
-        for n in 0..<18 {
-            let x = -40 + Float(n) * 4.6 + dice.next(-1.6, 1.6), back = dice.next(1.4, 5)
+        for n in 0..<12 {
+            let x = -30 + Float(n) * 5.4 + dice.next(-1.6, 1.6), back = dice.next(1.4, 5)
             let green = dice.next(0, 1) < 0.5 ? 0 : 1
             let size = dice.next(0.45, 0.85)
             let heart = SIMD3<Float>(x, lakeRise(x, back) + size * 0.1, lakeEdge(x) - back)
@@ -335,27 +363,27 @@ extension PlaceScenery {
                 let part: Float = size * (k == 1 ? 1 : dice.next(0.6, 0.8))
                 let at = heart + SIMD3<Float>(side, part * 0.12, dice.next(-0.3, 0.3))
                 let round = SIMD3<Float>(part * 1.15, part * 0.7, part)
-                lakeBlob(ball, at: at, size: round, crown: heart, reach: reach, uneven: 0.16, lift: 0.02, &dice, into: &leaves[green])
+                lakeBlob(ball, at: at, size: round, crown: heart, reach: reach, uneven: 0.18, lift: 0.02, &dice, into: &leaves[green])
             }
-            lakeSprigs(26, around: heart + SIMD3<Float>(0, size * 0.1, 0), reach: reach * SIMD3<Float>(0.85, 0.9, 0.8), leaf: 0.1, lift: 0.05, &dice, into: &leaves[green])
+            lakeSprigs(30, around: heart + SIMD3<Float>(0, size * 0.1, 0), reach: reach * SIMD3<Float>(0.85, 0.9, 0.8), leaf: 0.11, lift: 0.05, &dice, into: &leaves[green])
         }
         // Patches of taller grass in the meadow.
-        for _ in 0..<44 {
-            let x = dice.next(-27, 27), back = dice.next(1, 15)
+        for _ in 0..<30 {
+            let x = dice.next(-24, 24), back = dice.next(1, 15)
             let foot = SIMD3<Float>(x, lakeRise(x, back) - 0.04, lakeEdge(x) - back)
-            lakeTuft(at: foot, blades: 8, tall: dice.next(0.25, 0.55), wide: 0.07, spread: 0.45, &dice, into: &reed)
+            lakeTuft(at: foot, blades: 8, tall: dice.next(0.25, 0.55), wide: 0.07, spread: 0.45, &dice, into: &flora)
         }
         // Wildflowers in drifts, white and yellow.
-        for drift in 0..<30 {
-            let x = dice.next(-24, 24), back = dice.next(1, 13)
-            let spot = CGPoint(x: drift % 2 == 0 ? 0.25 : 0.75, y: 0.5)
+        for drift in 0..<24 {
+            let x = dice.next(-22, 22), back = dice.next(1, 13)
+            let spot = CGPoint(x: drift % 2 == 0 ? 0.47 : 0.34, y: 0.75)
             for _ in 0..<8 {
                 let px = x + dice.next(-1.1, 1.1), deep = max(0.6, back + dice.next(-0.8, 0.8))
                 let at = SIMD3<Float>(px, lakeRise(px, deep) + dice.next(0.07, 0.17), lakeEdge(px) - deep)
                 let r = dice.next(0.04, 0.065)
                 let left = at - SIMD3<Float>(r, 0, 0), right = at + SIMD3<Float>(r, 0, 0)
-                bloom.face(left, right, at + SIMD3<Float>(0, r, -r * 0.4), spot)
-                bloom.face(right, left, at - SIMD3<Float>(0, r * 0.7, -r * 0.4), spot)
+                flora.face(left, right, at + SIMD3<Float>(0, r, -r * 0.4), spot)
+                flora.face(right, left, at - SIMD3<Float>(0, r * 0.7, -r * 0.4), spot)
             }
         }
         // The reed belt at the waterline, here and there with cattails.
@@ -363,52 +391,50 @@ extension PlaceScenery {
             if dice.next(0, 1) < 0.25 { continue }
             let x = -35 + Float(i) + dice.next(-0.4, 0.4)
             let root = SIMD3<Float>(x, PlaceScenery.waterLevel - 0.05, lakeEdge(x) + dice.next(0, 0.5))
-            lakeTuft(at: root, blades: 11, tall: dice.next(0.65, 1.2), wide: 0.085, spread: 0.5, &dice, into: &reed)
-            if i % 5 == 0 {
-                for _ in 0..<2 {
-                    let foot = root + SIMD3<Float>(dice.next(-0.35, 0.35), 0, dice.next(-0.15, 0.15))
-                    lakeCattail(at: foot, tall: dice.next(0.9, 1.2), thick: 0.06, &dice, reed: &reed, wood: &wood)
-                }
+            lakeTuft(at: root, blades: 11, tall: dice.next(0.65, 1.2), wide: 0.085, spread: 0.5, &dice, into: &flora)
+            if i % 7 == 0 {
+                let foot = root + SIMD3<Float>(dice.next(-0.35, 0.35), 0, dice.next(-0.15, 0.15))
+                lakeCattail(at: foot, tall: dice.next(0.9, 1.2), thick: 0.06, &dice, flora: &flora)
             }
         }
     }
 
-    /// A broad-leaved tree: a tapered trunk, three boughs and one full crown of overlapping soft lumps.
+    /// A broad-leaved tree across the water: a tapered trunk, three boughs and a crown of overlapping soft lumps.
     private static func lakeTree(_ ball: LakeBall, at: SIMD3<Float>, tall: Float, lumps: Int, sprigs: Int, _ dice: inout Dice, leaf: inout LakeMesh, wood: inout LakeMesh) {
         let radius: Float = tall * 0.04
         let flare: SIMD3<Float> = at + SIMD3<Float>(0, tall * 0.07, 0)
         let neck: SIMD3<Float> = at + SIMD3<Float>(dice.next(-0.03, 0.03) * tall, tall * 0.52, 0)
-        lakeLimb(from: at, to: flare, radius: radius * 1.5, end: radius, sides: 7, into: &wood)
-        lakeLimb(from: flare, to: neck, radius: radius, end: radius * 0.55, sides: 7, into: &wood)
+        lakeLimb(from: at, to: flare, radius: radius * 1.9, end: radius, sides: 6, into: &wood)
+        lakeLimb(from: flare, to: neck, radius: radius, end: radius * 0.55, sides: 6, into: &wood)
         let wide = tall * dice.next(0.24, 0.31), lift = dice.next(-0.12, 0.1)
         let middle = at + SIMD3<Float>(0, tall * 0.64, 0)
         let fork: SIMD3<Float> = at + SIMD3<Float>(0, tall * 0.31, 0)
         let boughs: [SIMD3<Float>] = [SIMD3<Float>(-0.7, -0.15, 0.2), SIMD3<Float>(0.72, -0.05, 0.15), SIMD3<Float>(0.1, 0.35, 0.2)]
         for bough in boughs {
-            lakeLimb(from: fork, to: middle + bough * wide, radius: radius * 0.5, end: radius * 0.18, sides: 5, into: &wood)
+            lakeLimb(from: fork, to: middle + bough * wide, radius: radius * 0.5, end: radius * 0.18, sides: 4, into: &wood)
         }
         let reach = SIMD3<Float>(wide * 1.4, tall * 0.34, wide * 1.4)
-        let heart = SIMD3<Float>(wide * 0.95, tall * 0.25, wide * 0.95)
-        lakeBlob(ball, at: middle, size: heart, crown: middle, reach: reach, uneven: 0.15, lift: lift, &dice, into: &leaf)
-        let places: [SIMD3<Float>] = [SIMD3<Float>(-0.72, -0.18, 0.25), SIMD3<Float>(0.72, -0.08, 0.2), SIMD3<Float>(0.08, 0.72, 0)]
+        let heart = SIMD3<Float>(wide * 0.9, tall * 0.23, wide * 0.9)
+        lakeBlob(ball, at: middle, size: heart, crown: middle, reach: reach, uneven: 0.2, lift: lift, &dice, into: &leaf)
+        let places: [SIMD3<Float>] = [SIMD3<Float>(-0.78, -0.2, 0.25), SIMD3<Float>(0.76, -0.06, 0.2), SIMD3<Float>(0.08, 0.76, 0)]
         for (n, place) in places.prefix(lumps - 1).enumerated() {
-            let size = wide * dice.next(0.62, 0.8)
-            var at = middle + place * wide + SIMD3<Float>(dice.next(-0.18, 0.18), dice.next(-0.18, 0.18), 0) * wide
+            let size = wide * dice.next(0.56, 0.78)
+            var at = middle + place * wide + SIMD3<Float>(dice.next(-0.2, 0.2), dice.next(-0.2, 0.2), 0) * wide
             if n == 2 { at.y += tall * 0.03 }
-            let round = SIMD3<Float>(size, size * 0.85, size)
-            lakeBlob(ball, at: at, size: round, crown: middle, reach: reach, uneven: 0.18, lift: lift, &dice, into: &leaf)
+            let round = SIMD3<Float>(size, size * 0.8, size)
+            lakeBlob(ball, at: at, size: round, crown: middle, reach: reach, uneven: 0.22, lift: lift, &dice, into: &leaf)
         }
-        lakeSprigs(sprigs, around: middle, reach: reach * SIMD3<Float>(0.98, 0.94, 0.9), leaf: wide * 0.13, lift: lift, &dice, into: &leaf)
+        lakeSprigs(sprigs, around: middle, reach: reach * SIMD3<Float>(1.02, 0.98, 0.95), leaf: wide * 0.14, lift: lift, &dice, into: &leaf)
     }
 
-    /// A fir: a trunk and four tiers of drooping boughs, each smaller than the one under it.
+    /// A fir: a trunk and five tiers of drooping boughs, each smaller than the one under it.
     private static func lakeFir(at: SIMD3<Float>, tall: Float, _ dice: inout Dice, leaf: inout LakeMesh, wood: inout LakeMesh) {
         lakeLimb(from: at, to: at + SIMD3<Float>(0, tall * 0.35, 0), radius: tall * 0.035, end: tall * 0.02, sides: 6, into: &wood)
         let around = 12, lift = dice.next(-0.08, 0.06)
-        for tier in 0..<4 {
+        for tier in 0..<5 {
             let f = Float(tier)
-            let base: Float = tall * (0.15 + f * 0.19), top: Float = tall * (0.52 + f * 0.16)
-            let radius: Float = tall * (0.24 - f * 0.045)
+            let base: Float = tall * (0.14 + f * 0.155), top: Float = tall * (0.45 + f * 0.137)
+            let radius: Float = tall * (0.24 - f * 0.037)
             let crest = at + SIMD3<Float>(0, top, 0)
             let apex = leaf.point(crest, SIMD3<Float>(0, 1, 0), lakeLeafSpot(crest, 0.3 + lift))
             var inner: [UInt32] = [], outer: [UInt32] = []
@@ -436,9 +462,12 @@ extension PlaceScenery {
 
     /// A round tapered piece of wood or stalk from one point to another, smooth all round and open at both ends.
     /// With a `spot` the whole piece takes that one place in its picture.
-    private static func lakeLimb(from: SIMD3<Float>, to: SIMD3<Float>, radius: Float, end: Float, sides: Int, spot: CGPoint? = nil, into mesh: inout LakeMesh) {
+    private static func lakeLimb(from: SIMD3<Float>, to: SIMD3<Float>, radius: Float, end: Float, sides: Int, spot: CGPoint? = nil,
+                                 tint: SIMD3<Float> = SIMD3<Float>(1, 1, 1), into mesh: inout LakeMesh) {
         let axis = simd_normalize(to - from)
-        let one = simd_normalize(simd_cross(axis, SIMD3<Float>(0, 0, 1)))
+        // Any direction that doesn't run along the piece will do to start the circle from.
+        let aside = abs(axis.z) > 0.9 ? SIMD3<Float>(1, 0, 0) : SIMD3<Float>(0, 0, 1)
+        let one = simd_normalize(simd_cross(axis, aside))
         let two = simd_cross(one, axis)
         let long: Float = simd_distance(from, to)
         let first = UInt32(mesh.points.count)
@@ -446,8 +475,8 @@ extension PlaceScenery {
             let a = Float(k) / Float(sides) * 2 * Float.pi
             let out: SIMD3<Float> = one * cos(a) + two * sin(a)
             let u = CGFloat(Float(k) / Float(sides))
-            _ = mesh.point(from + out * radius, out, spot ?? CGPoint(x: u, y: CGFloat(from.y / 1.5)))
-            _ = mesh.point(to + out * end, out, spot ?? CGPoint(x: u, y: CGFloat((from.y + long) / 1.5)))
+            _ = mesh.point(from + out * radius, out, spot ?? CGPoint(x: u, y: CGFloat(from.y / 1.5)), tint)
+            _ = mesh.point(to + out * end, out, spot ?? CGPoint(x: u, y: CGFloat((from.y + long) / 1.5)), tint)
         }
         for k in 0..<sides {
             let a = first + UInt32(k * 2)
@@ -458,20 +487,405 @@ extension PlaceScenery {
     }
 
     /// A cattail: a green stalk, a brown velvet head and the thin spike above it.
-    private static func lakeCattail(at: SIMD3<Float>, tall: Float, thick: Float, _ dice: inout Dice, reed: inout LakeMesh, wood: inout LakeMesh) {
-        let green = CGPoint(x: 0.5, y: 0.45)
+    private static func lakeCattail(at: SIMD3<Float>, tall: Float, thick: Float, _ dice: inout Dice, flora: inout LakeMesh) {
+        let green = CGPoint(x: 0.12, y: 0.45), brown = CGPoint(x: 0.44, y: 0.75)
         let neck = at + SIMD3<Float>(dice.next(-0.06, 0.06), tall, 0)
         let low = neck + SIMD3<Float>(0, 0.035, 0)
         let high = neck + SIMD3<Float>(0, 0.2, 0)
         let crown = neck + SIMD3<Float>(0, 0.235, 0)
-        lakeLimb(from: at, to: neck, radius: thick * 0.3, end: thick * 0.25, sides: 4, spot: green, into: &reed)
-        lakeLimb(from: neck, to: low, radius: thick * 0.3, end: thick, sides: 6, into: &wood)
-        lakeLimb(from: low, to: high, radius: thick, end: thick, sides: 6, into: &wood)
-        lakeLimb(from: high, to: crown, radius: thick, end: thick * 0.2, sides: 6, into: &wood)
-        lakeLimb(from: crown, to: crown + SIMD3<Float>(0, 0.09, 0), radius: thick * 0.22, end: 0.002, sides: 3, spot: green, into: &reed)
+        lakeLimb(from: at, to: neck, radius: thick * 0.3, end: thick * 0.25, sides: 4, spot: green, into: &flora)
+        lakeLimb(from: neck, to: low, radius: thick * 0.3, end: thick, sides: 6, spot: brown, into: &flora)
+        lakeLimb(from: low, to: high, radius: thick, end: thick, sides: 6, spot: brown, into: &flora)
+        lakeLimb(from: high, to: crown, radius: thick, end: thick * 0.2, sides: 6, spot: brown, into: &flora)
+        lakeLimb(from: crown, to: crown + SIMD3<Float>(0, 0.09, 0), radius: thick * 0.22, end: 0.002, sides: 3, spot: green, into: &flora)
     }
 
-    // MARK: Lake edges
+    // MARK: Lake banks
+
+    /// Where the near water meets land, as a distance from the middle, on one side (-1 left, 1 right). A headland
+    /// comes in on each side behind the characters, and the banks open out to meet the far shore.
+    private static func lakeNearEdge(_ side: Float, _ z: Float) -> Float {
+        // z and distance, from front to back.
+        let right: [SIMD2<Float>] = [SIMD2(14, 3.7), SIMD2(6, 3.8), SIMD2(1, 4.6), SIMD2(-4, 5.3), SIMD2(-9, 4.9), SIMD2(-14, 5.3), SIMD2(-19, 4.4), SIMD2(-23, 5), SIMD2(-28, 7.5), SIMD2(-34, 11.5), SIMD2(-41, 16)]
+        let left: [SIMD2<Float>] = [SIMD2(14, 3.8), SIMD2(7, 3.7), SIMD2(2, 4.3), SIMD2(-3, 4.8), SIMD2(-8, 5.4), SIMD2(-14, 5), SIMD2(-20, 3.9), SIMD2(-24, 4.6), SIMD2(-29, 7.8), SIMD2(-35, 12), SIMD2(-41, 16)]
+        let knots = side > 0 ? right : left
+        var far: Float = knots[knots.count - 1].y
+        for i in 1..<knots.count where z >= knots[i].x {
+            let a = knots[i - 1], b = knots[i]
+            let part: Float = min(1, max(0, (a.x - z) / (a.x - b.x)))
+            far = a.y + (b.y - a.y) * part
+            break
+        }
+        let wobble: Float = 0.2 * sin(z * 1.3 + side) + 0.1 * sin(z * 3.1 + side * 2)
+        return far + wobble
+    }
+
+    /// A point of a near bank: `inland` from the water's edge, negative out under the water.
+    private static func lakeGround(_ side: Float, _ z: Float, _ inland: Float) -> SIMD3<Float> {
+        let level = PlaceScenery.waterLevel
+        var y: Float = level + inland * 0.2
+        if inland > 0 {
+            let lumps: Float = lakeWave(inland * 0.9 + z * 0.7, seed: 141) - 0.5 + (lakeWave(z * 1.9 - inland * 0.4, seed: 143) - 0.5) * 0.5
+            y = level + min(inland, 1) * 0.09 + max(0, inland - 1) * 0.085 + lumps * 0.16 * min(1, inland)
+            // The banks sink where they meet the far shore, so that one lies over them.
+            y = level + (y - level) * min(1, max(0.25, (z + 41) / 11))
+        }
+        return SIMD3<Float>(side * (lakeNearEdge(side, z) + inland), y, z)
+    }
+
+    /// A place in the sand picture: along the shore, and from under the water up to the grass.
+    private static func lakeSandSpot(_ z: Float, _ inland: Float) -> CGPoint {
+        let v: Float = min(0.996, max(0.004, (max(0, inland + 1.4) / 19.4).squareRoot()))
+        return CGPoint(x: CGFloat(z / 5), y: CGFloat(v))
+    }
+
+    /// Both near banks, and the clear shallows along them where the bed shows through.
+    private static func lakeBeach(beach: inout LakeMesh, shallows: inout LakeMesh, feet: [SIMD3<Float>]) {
+        let inlands: [Float] = [-1.4, -0.6, -0.15, 0.1, 0.35, 0.65, 1, 1.45, 2.1, 3, 4.3, 6.5, 10, 18]
+        let wet: [Float] = [-1.7, -1, -0.45, 0.06]
+        let rows = 72, front: Float = 14, long: Float = 55
+        for side in [Float(-1), Float(1)] {
+            // Columns always run from left to right, so both sheets face up.
+            let across: [Float] = side > 0 ? inlands : Array(inlands.reversed())
+            let thin: [Float] = side > 0 ? wet : Array(wet.reversed())
+            var grid: [SIMD3<Float>] = []
+            var veil: [SIMD3<Float>] = []
+            for j in 0...rows {
+                let z: Float = front - Float(j) / Float(rows) * long
+                for inland in across { grid.append(lakeGround(side, z, inland)) }
+                for inland in thin {
+                    let x: Float = side * (lakeNearEdge(side, z) + inland)
+                    veil.append(SIMD3<Float>(x, PlaceScenery.waterLevel + 0.004, z))
+                }
+            }
+            lakeSheet(grid, columns: across.count - 1, rows: rows, into: &beach, spot: { i, j in
+                lakeSandSpot(front - Float(j) / Float(rows) * long, across[i])
+            }, tint: { i, j in
+                let at = grid[j * across.count + i]
+                // Broad patches, so the repeating picture never shows.
+                let broad: Float = lakeWave(at.z * 0.31 + at.x * 0.17, seed: 145) * 0.6 + lakeWave(at.x * 0.53 - at.z * 0.11, seed: 147) * 0.4
+                var light: Float = 0.78 + broad * 0.44
+                for foot in feet {
+                    let off: Float = simd_distance(SIMD2<Float>(at.x, at.z), SIMD2<Float>(foot.x, foot.y))
+                    if off < foot.z { light *= 0.5 + 0.5 * off / foot.z }
+                }
+                return SIMD3<Float>(light, light * (0.97 + broad * 0.06), light * 0.98)
+            })
+            lakeSheet(veil, columns: thin.count - 1, rows: rows, into: &shallows, spot: { i, j in
+                lakeSandSpot(front - Float(j) / Float(rows) * long, thin[i] * 0.82)
+            }, tint: { i, _ in
+                // Deeper water takes the red out first.
+                let deep: Float = min(1, max(0, -thin[i] / 1.7))
+                return SIMD3<Float>(0.85 - deep * 0.45, 0.9 - deep * 0.3, 0.88 - deep * 0.25)
+            })
+        }
+        // Clear patches in the foreground, where pebbles show on the bed beside the characters.
+        let pools: [SIMD3<Float>] = [SIMD3<Float>(-2.3, 1.2, 1.1), SIMD3<Float>(2.6, 0.2, 1), SIMD3<Float>(-1.9, 3.4, 1.2), SIMD3<Float>(1.8, 2.8, 0.9), SIMD3<Float>(-3, -3.4, 0.9), SIMD3<Float>(3.4, -4.4, 1.1)]
+        for pool in pools {
+            lakeDisc(at: SIMD2<Float>(pool.x, pool.y), radius: pool.z, strength: 0.17, tint: SIMD3<Float>(0.5, 0.66, 0.6), into: &shallows)
+        }
+    }
+
+    /// A soft round patch on the water, strongest in the middle (`strength` up to 0.27) and gone at its rim.
+    private static func lakeDisc(at: SIMD2<Float>, radius: Float, strength: Float, tint: SIMD3<Float>, into mesh: inout LakeMesh) {
+        let around = 14, up = SIMD3<Float>(0, 1, 0)
+        let y = PlaceScenery.waterLevel + 0.005
+        let centre = mesh.point(SIMD3<Float>(at.x, y, at.y), up, CGPoint(x: CGFloat(at.x / 5), y: CGFloat(strength)), tint)
+        var ring: [UInt32] = []
+        for k in 0...around {
+            let a = Float(k) / Float(around) * 2 * Float.pi
+            let r: Float = radius * (1 + 0.22 * sin(a * 3 + at.x) + 0.14 * sin(a * 5 + at.y))
+            let place = SIMD3<Float>(at.x + cos(a) * r, y, at.y + sin(a) * r)
+            ring.append(mesh.point(place, up, CGPoint(x: CGFloat(place.x / 5), y: 0.004), tint))
+        }
+        for k in 0..<around { mesh.triangle(centre, ring[k + 1], ring[k]) }
+    }
+
+    /// A soft pale band on the water under the far shore, where the low sky lies on it.
+    private static func lakeHaze(haze: inout LakeMesh) {
+        let columns = 60, half: Float = 90
+        // How far out from the shore, and how strong there.
+        let bands: [SIMD2<Float>] = [SIMD2(9, 0.004), SIMD2(5, 0.09), SIMD2(2.4, 0.22), SIMD2(0.9, 0.12)]
+        var grid: [SIMD3<Float>] = []
+        for band in bands {
+            for i in 0...columns {
+                let x = -half + Float(i) / Float(columns) * half * 2
+                grid.append(SIMD3<Float>(x, PlaceScenery.waterLevel + 0.006, lakeEdge(x) + band.x))
+            }
+        }
+        lakeSheet(grid, columns: columns, rows: bands.count - 1, into: &haze, spot: { i, j in
+            CGPoint(x: CGFloat(Float(i) / Float(columns)), y: CGFloat(bands[j].y))
+        })
+    }
+
+    // MARK: Lake trees
+
+    /// The old trees on the near banks. Their feet are noted for the shade under them.
+    private static func lakeTrees(_ dice: inout Dice, ball: LakeBall, leaves: inout LakeMesh, wood: inout LakeMesh, feet: inout [SIMD3<Float>]) {
+        // Side, z, how far inland, how tall.
+        let trees: [(Float, Float, Float, Float)] = [
+            (-1, -20.5, 1.2, 4.6), (1, -19.5, 1.3, 5.2), (-1, -12.5, 2.4, 5.6), (1, -24.5, 1.8, 4.2), (1, -9, 3.6, 6), (-1, -5, 4, 6.2), (-1, -27, 2, 4.4),
+        ]
+        for (side, z, inland, tall) in trees {
+            let ground = lakeGround(side, z, inland)
+            feet.append(SIMD3<Float>(ground.x, ground.z, tall * 0.2))
+            lakeOldTree(ball, at: ground - SIMD3<Float>(0, 0.08, 0), tall: tall, lean: -side * dice.next(0.02, 0.09), &dice, leaf: &leaves, wood: &wood)
+        }
+    }
+
+    /// A tree seen from close by: a bent trunk that swells into roots, boughs that fork, and on each a mass of
+    /// single leaves, with gaps between the masses where the wood shows.
+    private static func lakeOldTree(_ ball: LakeBall, at: SIMD3<Float>, tall: Float, lean: Float, _ dice: inout Dice, leaf: inout LakeMesh, wood: inout LakeMesh) {
+        let radius: Float = tall * 0.045, sides = 10
+        let heights: [Float] = [0, 0.025, 0.06, 0.11, 0.2, 0.32, 0.45, 0.58]
+        let turn = dice.next(0, 6.28)
+        var grid: [SIMD3<Float>] = []
+        for h in heights {
+            let low: Float = max(0, 1 - h / 0.14)
+            for k in 0...sides {
+                let a = Float(k) / Float(sides) * 2 * Float.pi
+                // Five ridges at the foot, which run on into the roots.
+                let ridge: Float = max(0, cos(a * 5 + turn))
+                let thick: Float = radius * (1 - h * 0.75) * (1 + low * low * (0.5 + ridge * 1.1))
+                let bend: Float = lean * tall * h * h + sin(h * 9 + turn) * radius * 0.2
+                grid.append(at + SIMD3<Float>(bend + cos(a) * thick, h * tall, -sin(a) * thick))
+            }
+        }
+        lakeSheet(grid, columns: sides, rows: heights.count - 1, into: &wood, spot: { i, j in
+            CGPoint(x: CGFloat(Float(i) / Float(sides)), y: CGFloat(heights[j] * tall / 1.5))
+        }, tint: { _, j in
+            // Damp and shaded where it leaves the ground.
+            let light: Float = 0.55 + min(1, heights[j] / 0.18) * 0.45
+            return SIMD3<Float>(light, light, light)
+        })
+        for root in 0..<5 {
+            let a = (Float(root) * 2 * Float.pi - turn) / 5
+            let out = SIMD3<Float>(cos(a), 0, -sin(a))
+            let start: SIMD3<Float> = at + out * radius * 1.2 + SIMD3<Float>(0, tall * 0.035, 0)
+            let knee: SIMD3<Float> = at + out * radius * dice.next(2.4, 3.2) + SIMD3<Float>(0, 0.09, 0)
+            let end: SIMD3<Float> = at + out * radius * dice.next(3.8, 5) + SIMD3<Float>(0, -0.05, 0)
+            lakeLimb(from: start, to: knee, radius: radius * 0.55, end: radius * 0.3, sides: 6, tint: SIMD3<Float>(0.75, 0.75, 0.75), into: &wood)
+            lakeLimb(from: knee, to: end, radius: radius * 0.3, end: radius * 0.06, sides: 6, tint: SIMD3<Float>(0.65, 0.65, 0.65), into: &wood)
+        }
+        let top: SIMD3<Float> = at + SIMD3<Float>(lean * tall * 0.34, tall * 0.56, 0)
+        // Where each mass of leaves sits from the top of the trunk, in parts of the height, and how big it is.
+        let masses: [SIMD4<Float>] = [
+            SIMD4(-0.27, -0.04, 0.03, 0.16), SIMD4(0.26, 0.0, -0.02, 0.17), SIMD4(-0.15, 0.17, -0.06, 0.18), SIMD4(0.13, 0.2, 0.06, 0.17),
+            SIMD4(0.01, 0.34, 0, 0.15), SIMD4(0.02, 0.08, 0.16, 0.15), SIMD4(-0.03, 0.09, -0.17, 0.17),
+        ]
+        let lift = dice.next(-0.08, 0.08)
+        let crown: SIMD3<Float> = top + SIMD3<Float>(0, tall * 0.12, 0)
+        let reach = SIMD3<Float>(tall * 0.42, tall * 0.34, tall * 0.4)
+        for mass in masses {
+            let wander = SIMD3<Float>(dice.next(-0.04, 0.04), dice.next(-0.03, 0.03), dice.next(-0.03, 0.03))
+            let centre: SIMD3<Float> = top + (SIMD3<Float>(mass.x, mass.y, mass.z) + wander) * tall
+            let fork: SIMD3<Float> = at + SIMD3<Float>(lean * tall * 0.2, tall * dice.next(0.33, 0.5), 0)
+            let elbow: SIMD3<Float> = (fork + centre) * 0.5 + SIMD3<Float>(0, tall * 0.035, 0)
+            lakeLimb(from: fork, to: elbow, radius: radius * 0.45, end: radius * 0.27, sides: 5, into: &wood)
+            lakeLimb(from: elbow, to: centre, radius: radius * 0.27, end: radius * 0.08, sides: 5, into: &wood)
+            let size: Float = tall * mass.w
+            let round = SIMD3<Float>(size, size * 0.62, size)
+            // A small dark heart keeps the mass from being seen through.
+            lakeBlob(ball, at: centre, size: round * 0.72, crown: crown, reach: reach, uneven: 0.24, lift: lift - 0.22, &dice, into: &leaf)
+            for _ in 0..<54 {
+                let raw = SIMD3<Float>(dice.next(-1, 1), dice.next(-1, 1), dice.next(-0.6, 1))
+                let way = simd_normalize(raw)
+                let spot: SIMD3<Float> = centre + way * round * dice.next(0.75, 1.18)
+                let s: Float = 0.5 + (spot.y - crown.y) / reach.y * 0.32 + way.y * 0.2 + lift
+                lakeLeaf(at: spot, out: way, size: dice.next(0.09, 0.15), s: s, &dice, into: &leaf)
+            }
+        }
+    }
+
+    /// One pointed leaf, folded a little along its middle and turned its own way.
+    private static func lakeLeaf(at: SIMD3<Float>, out: SIMD3<Float>, size: Float, s: Float, _ dice: inout Dice, into mesh: inout LakeMesh) {
+        let lean = SIMD3<Float>(dice.next(-0.6, 0.6), dice.next(-0.3, 0.8), dice.next(0, 0.8))
+        let face = simd_normalize(out + lean)
+        let one = simd_normalize(simd_cross(face, SIMD3<Float>(0.31, 0.9, 0.3)))
+        let two = simd_cross(face, one)
+        let turn = dice.next(0, 6.28)
+        let long: SIMD3<Float> = (one * cos(turn) + two * sin(turn)) * size
+        let wide: SIMD3<Float> = (two * cos(turn) - one * sin(turn)) * (size * 0.52)
+        let fold: SIMD3<Float> = face * (size * 0.22)
+        let shade = dice.next(0.82, 1.18)
+        let tint = SIMD3<Float>(shade, shade, shade * 0.94)
+        let tip = mesh.point(at + long, face, lakeLeafSpot(at + long, s + 0.08), tint)
+        let left = mesh.point(at + wide + fold, face, lakeLeafSpot(at + wide, s), tint)
+        let stem = mesh.point(at - long, face, lakeLeafSpot(at - long, s - 0.1), tint)
+        let right = mesh.point(at - wide + fold, face, lakeLeafSpot(at - wide, s), tint)
+        mesh.triangle(tip, left, stem)
+        mesh.triangle(tip, stem, right)
+    }
+
+    // MARK: Lake shore things
+
+    /// A stone: a ball pushed in and out into flats and knobs, mossy on top and dark where it is wet.
+    private static func lakeBoulder(_ ball: LakeBall, at: SIMD3<Float>, size: SIMD3<Float>, mossy: Bool, _ dice: inout Dice, into mesh: inout LakeMesh) {
+        let phase = SIMD3<Float>(dice.next(0, 6.28), dice.next(0, 6.28), dice.next(0, 6.28))
+        let turn = dice.next(0, 6.28), c = cos(turn), s = sin(turn)
+        var places: [SIMD3<Float>] = []
+        for way in ball.points {
+            let big: Float = sin(way.x * 2.3 + phase.x) * sin(way.y * 2.1 + phase.y) + sin(way.z * 2.6 + phase.z) * 0.6
+            let knob: Float = sin(way.x * 6.1 + phase.z) * sin(way.z * 5.3 + phase.y) * sin(way.y * 5.7 + phase.x)
+            let swell: Float = 1 + big * 0.17 + knob * 0.09
+            // Flatter underneath than on top.
+            var own: SIMD3<Float> = way * size * swell
+            if own.y < 0 { own.y *= 0.6 }
+            places.append(at + SIMD3<Float>(own.x * c + own.z * s, own.y, own.z * c - own.x * s))
+        }
+        var normals = [SIMD3<Float>](repeating: SIMD3<Float>(0, 0, 0), count: places.count)
+        for i in stride(from: 0, to: ball.faces.count, by: 3) {
+            let a = ball.faces[i], b = ball.faces[i + 1], d = ball.faces[i + 2]
+            let out = simd_cross(places[b] - places[a], places[d] - places[a])
+            normals[a] += out
+            normals[b] += out
+            normals[d] += out
+        }
+        let first = UInt32(mesh.points.count)
+        let shade = dice.next(0.75, 1.2)
+        for (i, place) in places.enumerated() {
+            let up: Float = min(1, max(0, ball.points[i].y * 0.5 + 0.5))
+            let v: Float = mossy ? 0.97 - up * 0.94 : 0.75 - up * 0.25
+            let along: Float = (place.x + place.z * 0.7 + place.y * 0.4) * 0.6
+            _ = mesh.point(place, simd_normalize(normals[i]), CGPoint(x: CGFloat(along), y: CGFloat(v)), SIMD3<Float>(shade, shade, shade))
+        }
+        for i in stride(from: 0, to: ball.faces.count, by: 3) {
+            mesh.triangle(first + UInt32(ball.faces[i]), first + UInt32(ball.faces[i + 1]), first + UInt32(ball.faces[i + 2]))
+        }
+    }
+
+    /// Boulders half in the water, stones along the banks and a scatter of pebbles.
+    private static func lakeRocks(_ dice: inout Dice, fine: LakeBall, ball: LakeBall, small: LakeBall, rock: inout LakeMesh, shallows: inout LakeMesh, feet: inout [SIMD3<Float>]) {
+        // Standing in the water: x, z, size.
+        let stones: [SIMD3<Float>] = [
+            SIMD3<Float>(-3.9, -10, 0.46), SIMD3<Float>(-4.5, -10.7, 0.27), SIMD3<Float>(4.4, -13.2, 0.42), SIMD3<Float>(-2.9, -2.3, 0.22),
+            SIMD3<Float>(3.4, -2.6, 0.17), SIMD3<Float>(6.4, -30, 0.9), SIMD3<Float>(-7.4, -31, 1.1)]
+        for stone in stones {
+            let size = stone.z
+            let at = SIMD3<Float>(stone.x, PlaceScenery.waterLevel + size * 0.06, stone.y)
+            lakeBoulder(fine, at: at, size: SIMD3<Float>(size, size * 0.66, size * 0.82), mossy: true, &dice, into: &rock)
+            lakeBoulder(ball, at: at + SIMD3<Float>(size * 0.9, -size * 0.12, size * 0.3), size: SIMD3<Float>(size, size * 0.6, size) * 0.38, mossy: true, &dice, into: &rock)
+            lakeDisc(at: SIMD2<Float>(stone.x, stone.y), radius: size * 1.9, strength: 0.25, tint: SIMD3<Float>(0.3, 0.38, 0.33), into: &shallows)
+        }
+        // On the banks: side, z, how far inland, size.
+        let banked: [(Float, Float, Float, Float)] = [
+            (-1, -6.4, 0.1, 0.5), (1, -3.2, 0.3, 0.38), (-1, -15.4, 0.4, 0.6), (1, -9.8, 0, 0.55), (-1, -20.8, -0.1, 0.5),
+            (1, -20.6, 0.1, 0.65), (1, 2.5, 0.5, 0.34), (-1, 1.2, 0.6, 0.42), (-1, -10.8, 1.5, 0.3)]
+        for (side, z, inland, size) in banked {
+            let ground = lakeGround(side, z, inland)
+            feet.append(SIMD3<Float>(ground.x, ground.z, size * 1.7))
+            lakeBoulder(fine, at: ground + SIMD3<Float>(0, size * 0.18, 0), size: SIMD3<Float>(size, size * 0.62, size * 0.85), mossy: true, &dice, into: &rock)
+            let next = lakeGround(side, z + size * 1.1, inland + dice.next(-0.2, 0.3))
+            lakeBoulder(ball, at: next + SIMD3<Float>(0, size * 0.05, 0), size: SIMD3<Float>(0.46, 0.28, 0.4) * size, mossy: false, &dice, into: &rock)
+        }
+        for _ in 0..<100 {
+            let side: Float = dice.next(0, 1) < 0.5 ? -1 : 1
+            let z = dice.next(-24, 6), inland = dice.next(-0.08, 1.15)
+            let size = dice.next(0.035, 0.11)
+            let ground = lakeGround(side, z, inland)
+            lakeBoulder(small, at: ground + SIMD3<Float>(0, size * 0.2, 0), size: SIMD3<Float>(size, size * 0.55, size * 0.75), mossy: false, &dice, into: &rock)
+        }
+    }
+
+    /// A squared timber from one end to the other, its four long edges cut off so they catch the light.
+    private static func lakeBeam(from: SIMD3<Float>, to: SIMD3<Float>, wide: Float, thick: Float, tint: SIMD3<Float>, shift: Float, into mesh: inout LakeMesh) {
+        let axis = simd_normalize(to - from)
+        let aside = abs(axis.y) > 0.9 ? SIMD3<Float>(1, 0, 0) : SIMD3<Float>(0, 1, 0)
+        let across = simd_normalize(simd_cross(aside, axis))
+        let up = simd_cross(axis, across)
+        let w = wide / 2, t = thick / 2, cut: Float = min(w, t) * 0.3
+        let high: Float = t - cut, under: Float = cut - t, inner: Float = w - cut, outer: Float = cut - w
+        let ring: [SIMD2<Float>] = [SIMD2(w, under), SIMD2(w, high), SIMD2(inner, t), SIMD2(outer, t), SIMD2(-w, high), SIMD2(-w, under), SIMD2(outer, -t), SIMD2(inner, -t)]
+        let long: Float = simd_distance(from, to)
+        var round: Float = 0
+        for k in 0..<ring.count {
+            let a = ring[k], b = ring[(k + 1) % ring.count]
+            let here: SIMD3<Float> = across * a.x + up * a.y, there: SIMD3<Float> = across * b.x + up * b.y
+            let step: Float = simd_distance(here, there)
+            let out = simd_normalize(simd_cross(there - here, axis))
+            let near = CGFloat(shift + round * 1.6), next = CGFloat(shift + (round + step) * 1.6)
+            let i = mesh.point(from + here, out, CGPoint(x: CGFloat(shift), y: near), tint)
+            let j = mesh.point(from + there, out, CGPoint(x: CGFloat(shift), y: next), tint)
+            let m = mesh.point(to + there, out, CGPoint(x: CGFloat(shift + long * 0.8), y: next), tint)
+            let n = mesh.point(to + here, out, CGPoint(x: CGFloat(shift + long * 0.8), y: near), tint)
+            mesh.triangle(i, j, m)
+            mesh.triangle(i, m, n)
+            round += step
+        }
+        // The sawn ends, darker than the faces.
+        let end = tint * 0.6
+        for k in 1..<(ring.count - 1) {
+            let a: SIMD3<Float> = across * ring[0].x + up * ring[0].y
+            let b: SIMD3<Float> = across * ring[k].x + up * ring[k].y
+            let c: SIMD3<Float> = across * ring[k + 1].x + up * ring[k + 1].y
+            mesh.face(from + a, from + c, from + b, CGPoint(x: 0.3, y: 0.3), end)
+            mesh.face(to + a, to + b, to + c, CGPoint(x: 0.6, y: 0.6), end)
+        }
+    }
+
+    /// A weathered jetty reaching in from the right bank, well behind everyone: loose planks with gaps on two
+    /// beams, and round posts standing in the water.
+    private static func lakeJetty(_ dice: inout Dice, plank: inout LakeMesh, shallows: inout LakeMesh) {
+        let z: Float = -15.6, deck: Float = PlaceScenery.waterLevel + 0.3
+        let tip: Float = 1.7, shore: Float = lakeNearEdge(1, z) + 0.9
+        for side in [Float(-0.48), Float(0.48)] {
+            lakeBeam(from: SIMD3<Float>(tip + 0.08, deck - 0.1, z + side), to: SIMD3<Float>(shore, deck - 0.1, z + side), wide: 0.1, thick: 0.14,
+                     tint: SIMD3<Float>(0.5, 0.48, 0.45), shift: side, into: &plank)
+        }
+        var x = tip
+        while x < shore {
+            let wide = dice.next(0.19, 0.26)
+            let high = deck + dice.next(-0.012, 0.012)
+            let front = z + 0.7 + dice.next(-0.07, 0.09), back = z - 0.7 + dice.next(-0.09, 0.07)
+            let shade = dice.next(0.72, 1.18)
+            lakeBeam(from: SIMD3<Float>(x + wide / 2 + dice.next(-0.012, 0.012), high, back), to: SIMD3<Float>(x + wide / 2, high + dice.next(-0.012, 0.012), front),
+                     wide: wide, thick: 0.065, tint: SIMD3<Float>(shade, shade * 0.98, shade * 0.95), shift: dice.next(0, 1), into: &plank)
+            x += wide + dice.next(0.018, 0.04)
+        }
+        // Posts in pairs. The two at the tip stand taller, to tie a boat to.
+        for (n, along) in [Float(1.75), 3.05, 4.4, 5.6].enumerated() {
+            for side in [Float(-0.66), Float(0.66)] {
+                let high: Float = deck + (n == 0 ? dice.next(0.34, 0.5) : dice.next(0.03, 0.14))
+                let foot = SIMD3<Float>(along + dice.next(-0.05, 0.05), PlaceScenery.waterLevel - 0.15, z + side)
+                let head = SIMD3<Float>(foot.x + dice.next(-0.03, 0.03), high, foot.z)
+                let line = SIMD3<Float>(foot.x, PlaceScenery.waterLevel + 0.07, foot.z)
+                // Black and wet where the water reaches.
+                lakeLimb(from: foot, to: line, radius: 0.1, end: 0.098, sides: 9, tint: SIMD3<Float>(0.28, 0.3, 0.24), into: &plank)
+                lakeLimb(from: line, to: head, radius: 0.098, end: 0.088, sides: 9, tint: SIMD3<Float>(0.68, 0.64, 0.58), into: &plank)
+                lakeLimb(from: head, to: head + SIMD3<Float>(0, 0.022, 0), radius: 0.088, end: 0.004, sides: 9, tint: SIMD3<Float>(0.95, 0.9, 0.8), into: &plank)
+                lakeDisc(at: SIMD2<Float>(foot.x, foot.z), radius: 0.28, strength: 0.25, tint: SIMD3<Float>(0.25, 0.3, 0.26), into: &shallows)
+            }
+        }
+    }
+
+    /// Bleached branches washed up where the bank meets the water.
+    private static func lakeDriftwood(_ dice: inout Dice, plank: inout LakeMesh, feet: inout [SIMD3<Float>]) {
+        // Side, z at one end, inland there, z at the other, inland there, thickness.
+        let logs: [(Float, Float, Float, Float, Float, Float)] = [(-1, -4.4, 1.1, -7.2, -0.6, 0.15), (1, -1.4, 0.8, -4.6, -0.2, 0.11), (-1, -17, 0.9, -18.8, -0.7, 0.13)]
+        let pale = SIMD3<Float>(1.35, 1.3, 1.2)
+        for (side, z0, in0, z1, in1, thick) in logs {
+            let a = lakeGround(side, z0, in0) + SIMD3<Float>(0, thick * 0.7, 0)
+            var b = lakeGround(side, z1, in1)
+            b.y = max(b.y, PlaceScenery.waterLevel - 0.02)
+            var last = a
+            let parts = 6
+            for k in 1...parts {
+                let t = Float(k) / Float(parts)
+                let crook = SIMD3<Float>(dice.next(-0.09, 0.09), dice.next(-0.03, 0.05), dice.next(-0.07, 0.07))
+                let next: SIMD3<Float> = simd_mix(a, b, SIMD3<Float>(repeating: t)) + (k == parts ? SIMD3<Float>(0, 0, 0) : crook)
+                let from: Float = thick * (1 - (t - 1 / Float(parts)) * 0.55), to: Float = thick * (1 - t * 0.55)
+                lakeLimb(from: last, to: next, radius: from, end: to, sides: 8, tint: pale, into: &plank)
+                if k == 2 || k == 4 {
+                    let stub = SIMD3<Float>(dice.next(-0.3, 0.3), dice.next(0.18, 0.42), dice.next(-0.3, 0.3))
+                    lakeLimb(from: next, to: next + stub, radius: to * 0.5, end: 0.012, sides: 5, tint: pale, into: &plank)
+                }
+                feet.append(SIMD3<Float>(next.x, next.z, thick * 3.5))
+                last = next
+            }
+            // The broken ends.
+            lakeLimb(from: a, to: a + simd_normalize(a - b) * 0.05, radius: thick, end: 0.01, sides: 8, tint: pale * 0.55, into: &plank)
+        }
+    }
 
     /// Curved blades that lean out from one root, facing the viewer. Some are bent over.
     private static func lakeTuft(at: SIMD3<Float>, blades: Int, tall: Float, wide: Float, spread: Float, _ dice: inout Dice, into mesh: inout LakeMesh) {
@@ -487,11 +901,15 @@ extension PlaceScenery {
             let tip: SIMD3<Float> = root + lean * (bent ? 1.15 : 1) + SIMD3<Float>(0, high * (bent ? 0.68 : 1), 0)
             let face = simd_normalize(simd_cross(across, one - root))
             let out = simd_normalize(face + SIMD3<Float>(0, 0.6, 0))
-            let foot = CGPoint(x: 0.5, y: 0.97), mid = CGPoint(x: 0.5, y: 0.55), upper = CGPoint(x: 0.5, y: 0.25), top = CGPoint(x: 0.5, y: 0.03)
-            let a = mesh.point(root - across * 0.7, out, foot), b = mesh.point(root + across * 0.7, out, foot)
-            let c = mesh.point(one - across, out, mid), d = mesh.point(one + across, out, mid)
-            let e = mesh.point(two - across * 0.65, out, upper), f = mesh.point(two + across * 0.65, out, upper)
-            let g = mesh.point(tip, out, top)
+            let foot = CGPoint(x: 0.12, y: 0.97), mid = CGPoint(x: 0.12, y: 0.55), upper = CGPoint(x: 0.12, y: 0.25), top = CGPoint(x: 0.12, y: 0.03)
+            // No two blades are quite the same green, and some have dried.
+            let dry: Float = dice.next(0, 1) < 0.14 ? 1 : 0
+            let light = dice.next(0.75, 1.15)
+            let tint = SIMD3<Float>(light + dry * 0.35, light, light - dry * 0.25)
+            let a = mesh.point(root - across * 0.7, out, foot, tint), b = mesh.point(root + across * 0.7, out, foot, tint)
+            let c = mesh.point(one - across, out, mid, tint), d = mesh.point(one + across, out, mid, tint)
+            let e = mesh.point(two - across * 0.65, out, upper, tint), f = mesh.point(two + across * 0.65, out, upper, tint)
+            let g = mesh.point(tip, out, top, tint)
             mesh.triangle(a, b, d)
             mesh.triangle(a, d, c)
             mesh.triangle(c, d, f)
@@ -500,73 +918,75 @@ extension PlaceScenery {
         }
     }
 
-    /// Reeds, cattails, mossy rocks and old posts to both sides. What could hide a character stays under half a metre.
-    private static func lakeNear(_ dice: inout Dice, ball: LakeBall, leaves: inout [LakeMesh], wood: inout LakeMesh, rock: inout LakeMesh, reed: inout LakeMesh) {
+    /// Reeds and cattails at the water's edge, and grass that thickens up the banks.
+    private static func lakeReeds(_ dice: inout Dice, flora: inout LakeMesh) {
         let level = PlaceScenery.waterLevel - 0.04
-        // Low tufts close by: x, z.
+        // Low tufts close by in the shallows: x, z.
         let low: [SIMD2<Float>] = [SIMD2(-2.9, -4.5), SIMD2(-3.5, -8), SIMD2(3.2, -6), SIMD2(4, -10.5), SIMD2(-4.6, -12.5), SIMD2(3.1, -0.8), SIMD2(-3.3, 0.6), SIMD2(5.2, -3.5)]
         for spot in low {
             let root = SIMD3<Float>(spot.x, level, spot.y)
-            lakeTuft(at: root, blades: 18, tall: 0.46, wide: 0.028, spread: 0.22, &dice, into: &reed)
+            lakeTuft(at: root, blades: 18, tall: 0.46, wide: 0.028, spread: 0.22, &dice, into: &flora)
         }
-        // Tall clumps with cattails, further out: x, z, height.
-        let clumps: [SIMD3<Float>] = [
-            SIMD3<Float>(-4.3, -16, 1.5), SIMD3<Float>(-5.2, -17.5, 1.2), SIMD3<Float>(4.9, -19, 1.7), SIMD3<Float>(5.8, -17.6, 1.1),
-            SIMD3<Float>(-7.6, -9, 1.4), SIMD3<Float>(7.8, -7, 1.3), SIMD3<Float>(-8.4, -3, 1.1), SIMD3<Float>(8.8, -12, 1.6),
-            SIMD3<Float>(-6.6, -26, 1.3), SIMD3<Float>(7.4, -29, 1.4), SIMD3<Float>(-10, -18, 1.6), SIMD3<Float>(11, -22, 1.5)]
-        for clump in clumps {
-            let root = SIMD3<Float>(clump.x, level, clump.y), tall = clump.z
-            lakeTuft(at: root, blades: 32, tall: tall, wide: 0.055, spread: 0.55, &dice, into: &reed)
-            for _ in 0..<3 {
+        // Tall clumps with cattails along the banks: side, z, how far out from the edge, height.
+        let clumps: [(Float, Float, Float, Float)] = [
+            (-1, -16.4, 0.4, 1.5), (-1, -17.6, -0.1, 1.2), (1, -21.6, 0.5, 1.7), (1, -17.8, 0.1, 1.1), (-1, -9.2, 0.35, 1.4),
+            (1, -6.8, 0.3, 1.3), (-1, -2.4, 0.2, 1.1), (1, -12, 0.4, 1.5), (-1, -25.6, 0.5, 1.3), (1, -29, 0.4, 1.4), (1, 1.4, 0.1, 0.8)]
+        for (side, z, out, tall) in clumps {
+            let root = SIMD3<Float>(side * (lakeNearEdge(side, z) - out), level, z)
+            lakeTuft(at: root, blades: 26, tall: tall, wide: 0.05, spread: 0.5, &dice, into: &flora)
+            for _ in 0..<2 {
                 let foot = root + SIMD3<Float>(dice.next(-0.4, 0.4), 0, dice.next(-0.2, 0.2))
                 let high = tall * dice.next(0.75, 1.05)
-                lakeCattail(at: foot, tall: high, thick: 0.035, &dice, reed: &reed, wood: &wood)
+                lakeCattail(at: foot, tall: high, thick: 0.035, &dice, flora: &flora)
             }
         }
-        // Rocks breaking the surface: x, z, size. Moss sits on top of each.
-        let stones: [SIMD3<Float>] = [
-            SIMD3<Float>(-3.9, -10, 0.42), SIMD3<Float>(-4.5, -10.6, 0.25), SIMD3<Float>(4.4, -13.5, 0.38),
-            SIMD3<Float>(-2.8, -2.2, 0.2), SIMD3<Float>(7.2, -20, 0.9), SIMD3<Float>(-8.8, -23, 1.1)]
-        for stone in stones {
-            let size = stone.z
-            let at = SIMD3<Float>(stone.x, PlaceScenery.waterLevel + size * 0.08, stone.y)
-            let round = SIMD3<Float>(size, size * 0.55, size * 0.8)
-            lakeBlob(ball, at: at, size: round, crown: at, reach: round, uneven: 0.09, lift: 0, &dice, into: &rock)
-            let moss = at + SIMD3<Float>(-size * 0.1, size * 0.36, 0)
-            let cap = SIMD3<Float>(size * 0.68, size * 0.25, size * 0.55)
-            lakeBlob(ball, at: moss, size: cap, crown: moss, reach: cap, uneven: 0.08, lift: 0.05, &dice, into: &leaves[1])
-        }
-        // Old mooring posts: x, z, height.
-        let posts: [SIMD3<Float>] = [SIMD3<Float>(-3.6, -6.4, 0.45), SIMD3<Float>(-4, -7, 0.32), SIMD3<Float>(5.4, -15.5, 0.9), SIMD3<Float>(6, -16.4, 0.7)]
-        for post in posts {
-            let foot = SIMD3<Float>(post.x, level, post.y)
-            let head = foot + SIMD3<Float>(0, post.z, 0)
-            lakeLimb(from: foot, to: head, radius: 0.085, end: 0.075, sides: 8, into: &wood)
-            lakeLimb(from: head, to: head + SIMD3<Float>(0, 0.015, 0), radius: 0.075, end: 0.002, sides: 8, into: &wood)
+        for _ in 0..<70 {
+            let side: Float = dice.next(0, 1) < 0.5 ? -1 : 1
+            let z = dice.next(-27, 5), inland = dice.next(1, 4.2)
+            let foot = lakeGround(side, z, inland) - SIMD3<Float>(0, 0.03, 0)
+            lakeTuft(at: foot, blades: 6, tall: dice.next(0.14, 0.42), wide: 0.026, spread: 0.24, &dice, into: &flora)
         }
     }
 
-    /// Groups of lily pads lying on the water, some with a flower. They keep clear of the pads the bots live on.
-    private static func lakePads(_ dice: inout Dice, pad: inout LakeMesh, bloom: inout LakeMesh) {
-        let groups: [SIMD2<Float>] = [SIMD2(-3.4, -5.6), SIMD2(3.8, -7.6), SIMD2(-4.4, -14.5), SIMD2(3.6, -16.5), SIMD2(-1.8, -21), SIMD2(6.4, -11), SIMD2(-6.5, -6), SIMD2(2.2, -27)]
-        let up = SIMD3<Float>(0, 1, 0), around = 11
+    /// Groups of lily pads lying on the water, some with a flower, and a few fallen leaves adrift. They keep clear
+    /// of the pads the bots live on.
+    private static func lakePads(_ dice: inout Dice, flora: inout LakeMesh) {
+        let groups: [SIMD2<Float>] = [SIMD2(-3.4, -5.6), SIMD2(3.8, -7.6), SIMD2(-4.1, -14.5), SIMD2(3.4, -18), SIMD2(-1.8, -21), SIMD2(4.6, -11), SIMD2(-4, -6.8), SIMD2(2.2, -27)]
+        let up = SIMD3<Float>(0, 1, 0), around = 14
         for group in groups {
             for n in 0..<6 {
                 let x = group.x + dice.next(-0.8, 0.8), z = group.y + dice.next(-0.9, 0.9)
                 // Each lies a hair higher than the last, so two that overlap don't flicker.
-                let y = PlaceScenery.waterLevel + 0.008 + Float(n) * 0.001
+                let y = PlaceScenery.waterLevel + 0.01 + Float(n) * 0.001
                 let middle = SIMD3<Float>(x, y, z)
                 let radius = dice.next(0.13, 0.27), turn = dice.next(0, 6.28)
-                let centre = pad.point(middle, up)
+                let light = dice.next(0.78, 1.15), old: Float = dice.next(0, 1) < 0.18 ? 0.5 : 0
+                let tint = SIMD3<Float>(light + old, light, light - old * 0.3)
+                let centre = flora.point(middle, up, CGPoint(x: 0.75, y: 0.25), tint)
                 var ring: [UInt32] = []
-                // The ring stops short of a full turn, which leaves the notch.
+                // The ring stops short of a full turn, which leaves the notch. The rim curls up a little.
                 for k in 0...around {
                     let a = turn + Float(k) / Float(around) * 5.75
-                    ring.append(pad.point(middle + SIMD3<Float>(cos(a), 0, sin(a)) * radius, up))
+                    let wave: Float = 0.006 + 0.007 * max(0, sin(a * 3 + turn))
+                    let rim = middle + SIMD3<Float>(cos(a) * radius, wave, sin(a) * radius)
+                    let spot = CGPoint(x: CGFloat(0.75 + cos(a) * 0.23), y: CGFloat(0.25 + sin(a) * 0.23))
+                    ring.append(flora.point(rim, up, spot, tint))
                 }
-                for k in 0..<around { pad.triangle(centre, ring[k + 1], ring[k]) }
-                if n == 0 { lakeFlower(at: middle + SIMD3<Float>(0, 0.01, 0), into: &bloom) }
+                for k in 0..<around { flora.triangle(centre, ring[k + 1], ring[k]) }
+                if n == 0 { lakeFlower(at: middle + SIMD3<Float>(0, 0.012, 0), into: &flora) }
             }
+        }
+        for _ in 0..<26 {
+            let x = dice.next(-3.6, 3.6), z = dice.next(-9, 3.5)
+            // None where the characters are.
+            if abs(x) < 1.4 && z > -5 { continue }
+            let a = dice.next(0, 6.28), long = dice.next(0.045, 0.08)
+            let at = SIMD3<Float>(x, PlaceScenery.waterLevel + 0.011, z)
+            let way = SIMD3<Float>(cos(a), 0, sin(a)) * long, side = SIMD3<Float>(-sin(a), 0, cos(a)) * (long * 0.48)
+            let tint = SIMD3<Float>(dice.next(0.55, 0.85), dice.next(0.4, 0.65), 0.35)
+            let spot = CGPoint(x: 0.34, y: 0.75)
+            flora.face(at + way, at - side, at - way, spot, tint)
+            flora.face(at + way, at - way, at + side, spot, tint)
         }
     }
 
@@ -581,7 +1001,7 @@ extension PlaceScenery {
                 let side = SIMD3<Float>(-out.z, 0, out.x) * (long * 0.28)
                 let mid = at + out * (long * 0.5) + SIMD3<Float>(0, lift * 0.4, 0)
                 let tip = at + out * long + SIMD3<Float>(0, lift, 0)
-                let white = CGPoint(x: 0.25, y: 0.5)
+                let white = CGPoint(x: 0.28, y: 0.75)
                 mesh.face(at, mid + side, tip, white)
                 mesh.face(at, tip, mid - side, white)
             }
@@ -687,59 +1107,276 @@ extension PlaceScenery {
         return material
     }
 
-    /// Leaves in clumps: light and shade in the colour, bumps and uneven shine. Dark at the foot of the picture.
-    private static func lakeFoliage(_ base: SIMD3<Float>, seed: UInt64) -> SCNMaterial {
-        let side = 256
-        let material = textured(side: side, across: 1, along: 1, relief: 2.4, height: { x, y in
-            let clump = noise(x, y, side: side, cells: 13, seed: seed)
-            let leaf = noise(x, y, side: side, cells: 40, seed: seed &+ 1)
-            return clump * 0.55 + leaf * 0.45
-        }, color: { x, y, h in
-            let s: Float = 1 - (Float(y) + 0.5) / Float(side)
-            let fleck = noise(x, y, side: side, cells: 64, seed: seed &+ 2)
-            let light: Float = (0.52 + s * 0.78) * (0.35 + h * 1.3) * (0.85 + fleck * 0.3)
-            let warm: Float = max(0, h - 0.55) * 0.18
-            return shown(base * light + SIMD3<Float>(warm, warm, 0))
-        }, rough: { _, _, h in 0.95 - h * 0.35 })
-        material.normal.intensity = 0.8
+    /// Cells like pebbles or leaves, `wide` by `high` pixels, which wrap around `side`. For each point: how far it is
+    /// from the middle of its cell, how far from the border with the next one, and a number of the cell's own.
+    private static func lakeCells(side: Int, wide: Int, high: Int, seed: UInt64) -> [SIMD3<Float>] {
+        let columns = side / wide, rows = side / high
+        var middles: [SIMD3<Float>] = []
+        var dice = Dice(seed)
+        for _ in 0..<(columns * rows) { middles.append(SIMD3<Float>(dice.next(0.1, 0.9), dice.next(0.1, 0.9), dice.next(0, 1))) }
+        var made = [SIMD3<Float>](repeating: SIMD3<Float>(0, 0, 0), count: side * side)
+        for y in 0..<side {
+            let row = y / high, down = Float(y) / Float(high)
+            for x in 0..<side {
+                let column = x / wide, across = Float(x) / Float(wide)
+                var first: Float = 9, second: Float = 9, kind: Float = 0
+                for j in (row - 1)...(row + 1) {
+                    for i in (column - 1)...(column + 1) {
+                        let one = middles[((j + rows) % rows) * columns + (i + columns) % columns]
+                        let dx: Float = across - (Float(i) + one.x), dy: Float = down - (Float(j) + one.y)
+                        let far: Float = (dx * dx + dy * dy).squareRoot()
+                        if far < first {
+                            second = first
+                            first = far
+                            kind = one.z
+                        } else if far < second {
+                            second = far
+                        }
+                    }
+                }
+                made[y * side + x] = SIMD3<Float>(first, second - first, kind)
+            }
+        }
+        return made
+    }
+
+    /// The near banks, from under the water at the top of the picture to the grass at its foot: dark bed, wet sand,
+    /// dry sand strewn with pebbles, then turf that breaks into it in patches. Five metres along the shore.
+    private static func lakeSand(_ p: Palette) -> SCNMaterial {
+        let side = 512
+        let near = p.near
+        // Eight centimetres along the shore, and about as much up it near the water.
+        let cells = lakeCells(side: side, wide: 8, high: 4, seed: 151)
+        var inland = [Float](repeating: 0, count: side)
+        for y in 0..<side {
+            let v = (Float(y) + 0.5) / Float(side)
+            inland[y] = v * v * 19.4 - 1.4
+        }
+        // How much turf, and how much pebble, at a point.
+        func turf(_ x: Int, _ y: Int) -> Float {
+            let ragged: Float = (noise(x, y, side: side, cells: 11, seed: 153) - 0.5) * 1.9 + (noise(x, y, side: side, cells: 43, seed: 154) - 0.5) * 0.8
+            return min(1, max(0, (inland[y] - 1.35 + ragged) * 1.8))
+        }
+        func pebble(_ x: Int, _ y: Int) -> Float {
+            let cell = cells[y * side + x]
+            let drift = noise(x, y, side: side, cells: 15, seed: 155)
+            guard cell.z + drift * 0.8 > 0.92 else { return 0 }
+            let size: Float = 0.38 + cell.z * 0.24
+            let off: Float = cell.x / size
+            return max(0, 1 - off * off)
+        }
+        let material = textured(side: side, across: 1, along: 1, relief: 2.2, height: { x, y in
+            let grain = noise(x, y, side: side, cells: 180, seed: 156)
+            let tufts = noise(x, y, side: side, cells: 96, seed: 157)
+            let green = turf(x, y)
+            let bare: Float = grain * 0.18 + pebble(x, y).squareRoot() * 0.7
+            let grown: Float = tufts * 0.7 + grain * 0.3
+            return bare + (grown - bare) * green
+        }, color: { x, y, _ in
+            let grain = noise(x, y, side: side, cells: 180, seed: 156)
+            let broad = noise(x, y, side: side, cells: 7, seed: 158)
+            let d = inland[y]
+            var tone: SIMD3<Float> = simd_mix(SIMD3<Float>(0.31, 0.24, 0.15), SIMD3<Float>(0.42, 0.34, 0.22), SIMD3<Float>(repeating: broad)) * (0.72 + grain * 0.56)
+            let stone = pebble(x, y)
+            if stone > 0 {
+                let kind = (cells[y * side + x].z * 7.3).truncatingRemainder(dividingBy: 1)
+                var own: SIMD3<Float> = simd_mix(SIMD3<Float>(0.13, 0.125, 0.115), SIMD3<Float>(0.46, 0.43, 0.37), SIMD3<Float>(repeating: kind))
+                if kind > 0.82 { own = SIMD3<Float>(0.28, 0.14, 0.09) }
+                tone = own * (0.55 + stone * 0.55 + grain * 0.12)
+            } else if pebble(x, max(0, y - 2)) > 0.3 {
+                // Each pebble's shade on the sand beside it.
+                tone *= 0.6
+            }
+            // Dark and rich where the water has just been.
+            let wet: Float = min(1, max(0, (0.5 - d + (broad - 0.5) * 0.5) * 2.6))
+            tone *= simd_mix(SIMD3<Float>(1, 1, 1), SIMD3<Float>(0.42, 0.4, 0.37), SIMD3<Float>(repeating: wet))
+            let green = turf(x, y)
+            if green > 0 {
+                let tufts = noise(x, y, side: side, cells: 96, seed: 157)
+                let patch = noise(x, y, side: side, cells: 23, seed: 159)
+                var grass: SIMD3<Float> = simd_mix(SIMD3<Float>(0.085, 0.15, 0.038), SIMD3<Float>(0.24, 0.29, 0.085), SIMD3<Float>(repeating: patch))
+                grass *= 0.4 + tufts * 0.9 + grain * 0.35
+                // Dead stalks and soil between the blades.
+                if grain > 0.72 { grass = SIMD3<Float>(0.27, 0.21, 0.1) * (0.6 + tufts * 0.6) }
+                grass = simd_mix(grass, near, SIMD3<Float>(repeating: 0.08))
+                tone = simd_mix(tone, grass, SIMD3<Float>(repeating: green))
+            }
+            return shown(tone)
+        }, rough: { x, y, h in
+            let wet: Float = min(1, max(0, (0.5 - inland[y]) * 2.6))
+            return 0.93 - wet * 0.62 + h * 0.06 + turf(x, y) * 0.04
+        })
         return material
     }
 
-    /// Furrowed bark.
+    /// Timber grey with years out in the rain: long grain, dark checks and paler raised fibres.
+    private static func lakeTimber(_ p: Palette) -> SCNMaterial {
+        let side = 256
+        let near = p.near
+        return textured(side: side, across: 1, along: 1, relief: 2, height: { x, y in
+            let grain = noise(x, y * 9, side: side, cells: 7, seed: 161)
+            let fibre = noise(x, y * 5, side: side, cells: 40, seed: 162)
+            let check = noise(x, y * 12, side: side, cells: 5, seed: 163)
+            let split: Float = check > 0.74 ? 0.45 : 0
+            return grain * 0.6 + fibre * 0.4 - split
+        }, color: { x, y, h in
+            let broad = noise(x, y, side: side, cells: 5, seed: 164)
+            var tone: SIMD3<Float> = simd_mix(SIMD3<Float>(0.2, 0.16, 0.115), SIMD3<Float>(0.25, 0.235, 0.21), SIMD3<Float>(repeating: broad))
+            tone *= max(0.18, 0.35 + h * 1.25)
+            tone = simd_mix(tone, near, SIMD3<Float>(repeating: 0.06))
+            return shown(tone)
+        }, rough: { _, _, h in 0.93 - max(0, h) * 0.18 })
+    }
+
+    /// Stone, from moss at the top of the picture to the black wet line at its foot.
+    private static func lakeStone(_ p: Palette) -> SCNMaterial {
+        let side = 256
+        let near = p.near
+        // How mossy a point is: a ragged edge a third of the way down.
+        func moss(_ x: Int, _ y: Int) -> Float {
+            let v: Float = (Float(y) + 0.5) / Float(side)
+            let ragged: Float = (noise(x, y, side: side, cells: 9, seed: 171) - 0.5) * 0.65 + (noise(x, y, side: side, cells: 37, seed: 172) - 0.5) * 0.3
+            return min(1, max(0, (0.27 - v + ragged) * 9))
+        }
+        return textured(side: side, across: 1, along: 1, relief: 2.6, height: { x, y in
+            let lump = noise(x, y, side: side, cells: 11, seed: 173)
+            let pit = noise(x, y, side: side, cells: 52, seed: 174)
+            let seam = noise(x, y, side: side, cells: 7, seed: 175)
+            let crack: Float = max(0, 0.06 - abs(seam - 0.5)) * 6
+            let stone: Float = lump * 0.6 + pit * 0.4 - crack
+            let soft: Float = noise(x, y, side: side, cells: 80, seed: 176) * 0.5 + 0.4
+            return stone + (soft - stone) * moss(x, y)
+        }, color: { x, y, h in
+            let v: Float = (Float(y) + 0.5) / Float(side)
+            let broad = noise(x, y, side: side, cells: 6, seed: 177)
+            let speck = noise(x, y, side: side, cells: 100, seed: 178)
+            var tone: SIMD3<Float> = simd_mix(SIMD3<Float>(0.14, 0.13, 0.11), SIMD3<Float>(0.27, 0.255, 0.22), SIMD3<Float>(repeating: broad))
+            tone *= max(0.25, 0.5 + h * 0.8 + (speck - 0.5) * 0.7)
+            let lichen = noise(x, y, side: side, cells: 19, seed: 179)
+            if lichen > 0.7 && speck > 0.4 { tone = SIMD3<Float>(0.36, 0.37, 0.27) * (0.7 + speck * 0.5) }
+            let green: SIMD3<Float> = simd_mix(SIMD3<Float>(0.055, 0.11, 0.022), SIMD3<Float>(0.17, 0.22, 0.045), SIMD3<Float>(repeating: speck))
+            tone = simd_mix(tone, green, SIMD3<Float>(repeating: moss(x, y)))
+            let wet: Float = min(1, max(0, (v - 0.72 + (broad - 0.5) * 0.12) * 9))
+            tone *= 1 - wet * 0.65
+            tone = simd_mix(tone, near, SIMD3<Float>(repeating: 0.07))
+            return shown(tone)
+        }, rough: { x, y, h in
+            let v: Float = (Float(y) + 0.5) / Float(side)
+            let wet: Float = min(1, max(0, (v - 0.72) * 9))
+            return 0.86 - h * 0.1 + moss(x, y) * 0.12 - wet * 0.55
+        })
+    }
+
+    /// Everything soft that grows, in one picture. At the left a blade, deep green at the foot and yellow at the tip;
+    /// beside it a pink petal, a yellow one and a cattail's brown velvet; at the top right a lily pad with its veins.
+    private static func lakeFlora(_ p: Palette) -> SCNMaterial {
+        let side = 256
+        let near = p.near
+        let material = textured(side: side, across: 1, along: 1, relief: 0.6, height: { x, y in
+            noise(x * 4, y, side: side, cells: 48, seed: 181)
+        }, color: { x, y, h in
+            let u: Float = (Float(x) + 0.5) / Float(side), v: Float = (Float(y) + 0.5) / Float(side)
+            var tone: SIMD3<Float>
+            if u < 0.25 {
+                let s: Float = 1 - v
+                tone = simd_mix(SIMD3<Float>(0.07, 0.125, 0.03), SIMD3<Float>(0.33, 0.35, 0.095), SIMD3<Float>(repeating: s))
+                tone *= 0.75 + h * 0.5
+                tone = simd_mix(tone, near, SIMD3<Float>(repeating: 0.08))
+            } else if u < 0.3125 {
+                tone = SIMD3<Float>(0.76, 0.62, 0.64) * (0.85 + h * 0.25)
+            } else if u < 0.375 {
+                tone = SIMD3<Float>(0.68, 0.5, 0.07) * (0.85 + h * 0.3)
+            } else if u < 0.5 {
+                tone = SIMD3<Float>(0.15, 0.068, 0.025) * (0.5 + h)
+            } else {
+                let dx: Float = (u - 0.75) / 0.23, dy: Float = (v - 0.25) / 0.23
+                let off: Float = (dx * dx + dy * dy).squareRoot()
+                let around: Float = atan2(dy, dx)
+                let vein: Float = abs(sin(around * 7)) < 0.13 + 0.1 * (1 - min(1, off)) ? 1 : 0
+                let blotch = noise(x, y, side: side, cells: 24, seed: 182)
+                tone = simd_mix(SIMD3<Float>(0.045, 0.14, 0.04), SIMD3<Float>(0.12, 0.24, 0.055), SIMD3<Float>(repeating: blotch))
+                tone *= 1 + vein * 0.55
+                // The rim is browned.
+                let rim: Float = min(1, max(0, (off - 0.82) * 6))
+                tone = simd_mix(tone, SIMD3<Float>(0.19, 0.13, 0.04), SIMD3<Float>(repeating: rim * blotch))
+            }
+            return shown(tone)
+        }, rough: { x, _, h in x < side / 2 ? 0.78 : 0.42 + h * 0.2 })
+        material.isDoubleSided = true
+        return material
+    }
+
+    /// How see-through the sheets on the water are, by the row of the sand picture: nothing at its top, most at the
+    /// water's edge, which lies a little more than a quarter of the way down.
+    private static func lakeRamp() -> CGImage {
+        picture(CGSize(width: 4, height: 256)) { c in
+            let solid: [CGFloat] = [0, 0.3, 0.9, 0.9]
+            let colors = solid.map { CGColor(srgbRed: 1, green: 1, blue: 1, alpha: $0) }
+            let places: [CGFloat] = [0, 0.16, 0.28, 1]
+            if let fall = CGGradient(colorsSpace: CGColorSpaceCreateDeviceRGB(), colors: colors as CFArray, locations: places) {
+                c.drawLinearGradient(fall, start: .zero, end: CGPoint(x: 0, y: 256), options: [])
+            }
+        }
+    }
+
+    /// A see-through sheet over the water, painted like `paint` and faded by `ramp`.
+    private static func lakeVeil(_ mesh: LakeMesh, _ paint: SCNMaterial, ramp: CGImage) -> SCNNode {
+        let thin = SCNMaterial()
+        thin.lightingModel = paint.lightingModel
+        thin.diffuse.contents = paint.diffuse.contents
+        (thin.diffuse.wrapS, thin.diffuse.wrapT) = (.repeat, .clamp)
+        thin.diffuse.mipFilter = .linear
+        if paint.lightingModel == .physicallyBased {
+            thin.metalness.contents = NSNumber(value: 0)
+            thin.roughness.contents = NSNumber(value: 0.35)
+        }
+        thin.transparency = paint.transparency
+        thin.transparent.contents = ramp
+        (thin.transparent.wrapS, thin.transparent.wrapT) = (.clamp, .clamp)
+        thin.writesToDepthBuffer = false
+        let node = mesh.node(thin)
+        node.renderingOrder = 1
+        return node
+    }
+
+    /// Crowded small leaves: each its own shade, dark in the gaps between. Dark at the foot of the picture.
+    private static func lakeFoliage(_ base: SIMD3<Float>, seed: UInt64) -> SCNMaterial {
+        let side = 256
+        let cells = lakeCells(side: side, wide: 16, high: 8, seed: seed)
+        let material = textured(side: side, across: 1, along: 1, relief: 2.4, height: { x, y in
+            let cell = cells[y * side + x]
+            let clump = noise(x, y, side: side, cells: 13, seed: seed &+ 1)
+            let leaf: Float = max(0, 1 - cell.x * cell.x * 1.5)
+            return clump * 0.4 + leaf * 0.6
+        }, color: { x, y, _ in
+            let cell = cells[y * side + x]
+            let s: Float = 1 - (Float(y) + 0.5) / Float(side)
+            let clump = noise(x, y, side: side, cells: 13, seed: seed &+ 1)
+            let gap: Float = min(1, cell.y * 3.5)
+            let own: Float = 0.6 + cell.z * 0.85
+            let light: Float = (0.42 + s * 0.9) * (0.4 + gap * 0.6) * own * (0.6 + clump * 0.8)
+            let warm: Float = max(0, cell.z - 0.72) * 0.14
+            return shown(base * light + SIMD3<Float>(warm, warm * 0.8, 0))
+        }, rough: { _, _, h in 0.95 - h * 0.3 })
+        material.normal.intensity = 0.8
+        material.isDoubleSided = true
+        return material
+    }
+
+    /// Furrowed bark with a little grey lichen.
     private static func lakeBark() -> SCNMaterial {
-        let side = 128
-        return textured(side: side, across: 2, along: 1, relief: 2.5, height: { x, y in
+        let side = 256
+        return textured(side: side, across: 2, along: 1, relief: 2.8, height: { x, y in
             let furrow = noise(x * 3, y, side: side, cells: 6, seed: 131)
             let crack: Float = min(1, abs(furrow - 0.5) * 4)
             let grain = noise(x, y, side: side, cells: 48, seed: 132)
-            return crack * 0.75 + grain * 0.25
-        }, color: { _, _, h in
-            let tone: SIMD3<Float> = SIMD3<Float>(0.15, 0.105, 0.065) * (0.35 + h * 0.95)
+            let plate = noise(x, y * 3, side: side, cells: 9, seed: 133)
+            return crack * 0.6 + grain * 0.2 + plate * 0.2
+        }, color: { x, y, h in
+            var tone: SIMD3<Float> = SIMD3<Float>(0.155, 0.115, 0.075) * (0.25 + h * 1.15)
+            let lichen = noise(x, y, side: side, cells: 14, seed: 134)
+            if lichen > 0.68 && h > 0.5 { tone = simd_mix(tone, SIMD3<Float>(0.2, 0.22, 0.15), SIMD3<Float>(repeating: 0.7)) }
             return shown(tone)
-        }, rough: { _, _, _ in 0.9 })
-    }
-
-    /// Reed and grass blades: deep green at the foot, yellow-green at the tip.
-    private static func lakeBlades(_ p: Palette) -> SCNMaterial {
-        let side = 64
-        let near = p.near
-        let material = textured(side: side, across: 1, along: 1, relief: 0, height: { _, _ in 0 }, color: { _, y, _ in
-            let s: Float = 1 - (Float(y) + 0.5) / Float(side)
-            let blade = simd_mix(SIMD3<Float>(0.12, 0.2, 0.045), SIMD3<Float>(0.4, 0.43, 0.11), SIMD3<Float>(repeating: s))
-            return shown(simd_mix(blade, near, SIMD3<Float>(repeating: 0.08)))
-        }, rough: { _, _, _ in 0.75 })
-        material.isDoubleSided = true
-        return material
-    }
-
-    /// Petals: lily pink on the left half of the picture, meadow yellow on the right.
-    private static func lakePetals() -> SCNMaterial {
-        let side = 16
-        let material = textured(side: side, across: 1, along: 1, relief: 0, height: { _, _ in 0 }, color: { x, _, _ in
-            let pink = SIMD3<Float>(0.78, 0.64, 0.66), yellow = SIMD3<Float>(0.75, 0.55, 0.06)
-            return shown(x < side / 2 ? pink : yellow)
-        }, rough: { _, _, _ in 0.6 })
-        material.isDoubleSided = true
-        return material
+        }, rough: { _, _, _ in 0.92 })
     }
 }

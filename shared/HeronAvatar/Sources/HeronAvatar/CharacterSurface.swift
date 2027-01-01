@@ -192,7 +192,13 @@ enum CharacterSurface {
     private nonisolated static let brightest: Float = 7
 
     /// Lets a scene's characters shine. Only their own surfaces take this light, so a room around them stays as it was.
-    static func light(_ scene: SCNScene) {
+    /// In a 3D place they shine with that place's `light` instead of the studio's.
+    static func light(_ scene: SCNScene, place: PlaceScenery.Light? = nil) {
+        if let place {
+            scene.lightingEnvironment.contents = place.environment
+            scene.lightingEnvironment.intensity = place.environmentStrength
+            return
+        }
         guard room.count == 6 else { return }
         scene.lightingEnvironment.contents = room
         scene.lightingEnvironment.intensity = CGFloat(brightest * 0.62)

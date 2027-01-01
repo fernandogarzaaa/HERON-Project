@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- In a 3D place, on the iPhone's lake and on a Mac [call](docs/features/voice-calls.md), the characters are lit by the place and the hour, so their edges take its sky and ground instead of the same warm studio light everywhere.
 - On iPhone, the lake and the seven other [places](docs/features/phone.md) stand in real 3D around the characters: a town below a roof terrace, hills, trees, dunes, mountains, still water that mirrors them, haze in the distance, and a soft background on calls. A place with your own colours or things keeps its drawn backdrop.
 - On Mac, the character on a [call](docs/features/voice-calls.md) stands by the lake in 3D at the hour it is, with trees, hills and water that mirrors them, darker at night. On iPhone, the row of cards on the lake fades at its ends.
 - On the iPhone's lake, names no longer cover each other or a neighbour's face. Each name sits just above its own character and follows it smoothly.

@@ -56,7 +56,9 @@ final class AvatarStage {
     var onReady: (() -> Void)?
     private let body: AvatarCharacter
     private let lens = SCNCamera()
-    private let key = SCNLight()
+    private let key = SCNLight(), rim = SCNLight()
+    /// The studio's light as it was before a place took over.
+    private var studioLight: (environment: CGFloat, key: Any, keyStrength: CGFloat, rim: Any, rimStrength: CGFloat)?
     private var framing: AvatarFraming
     private var size = CGSize(width: 1, height: 1)
     private var time: Float = 0
@@ -86,7 +88,7 @@ final class AvatarStage {
         key.zFar = 10
         lamp(key, 0xFFEBD0, 2.7, from: v3(2.4, 4.2, 3.4))
         lamp(SCNLight(), 0xD7E6F5, 1.35, from: v3(-2.8, 2.6, 2.4))
-        lamp(SCNLight(), 0xFFD089, 1.85, from: v3(-2.6, 3, -3.4))
+        lamp(rim, 0xFFD089, 1.85, from: v3(-2.6, 3, -3.4))
 
         lens.fieldOfView = CGFloat(Self.angle)
         lens.projectionDirection = .vertical
@@ -122,7 +124,8 @@ final class AvatarStage {
     private static let placeSize: Float = 0.6
     /// How open the lens is in a place: smaller is softer behind the character.
     static var placeStop: CGFloat = 0.45
-    /// How much of the day's light the surroundings keep at each hour. The character's own light stays, so its colours do.
+    /// How much of the day's light the surroundings keep at each hour. The character takes the place's own light (`shine`),
+    /// which dims less, so a face can still be read at night.
     private static let placeLight: [String: CGFloat] = ["dawn": 0.86, "dusk": 0.72, "night": 0.34]
 
     /// Stands the character in a 3D place, or back on nothing. The place is turned to lie behind the character as the camera
@@ -160,7 +163,9 @@ final class AvatarStage {
             lens.fStop = Self.placeStop
             lens.focalBlurSampleCount = 16
             lens.apertureBladeCount = 7
+            shine(PlaceScenery.light(next.scene, hour: next.hour, colors: next.colors))
         } else {
+            shine(nil)
             scene.background.contents = PlatformColor.clear
             scene.fogStartDistance = 0
             scene.fogEndDistance = 0
@@ -169,6 +174,25 @@ final class AvatarStage {
         }
         aim()
         return true
+    }
+
+    /// Lights the character by the place around it, or by the studio again.
+    func shine(_ place: PlaceScenery.Light?) {
+        if let studioLight {
+            AvatarCharacter.light(scene)
+            scene.lightingEnvironment.intensity = studioLight.environment
+            (key.color, key.intensity) = (studioLight.key, studioLight.keyStrength)
+            (rim.color, rim.intensity) = (studioLight.rim, studioLight.rimStrength)
+            self.studioLight = nil
+        }
+        guard let place else { return }
+        studioLight = (scene.lightingEnvironment.intensity, key.color, key.intensity, rim.color, rim.intensity)
+        AvatarCharacter.light(scene, place: place)
+        key.color = place.sun
+        // This stage's own lamp by day, and as much less at other hours as the lake's.
+        key.intensity *= place.sunStrength / PlaceScenery.daySun
+        rim.color = place.rim
+        rim.intensity = place.rimStrength
     }
 
     var isReady: Bool { body.isReady }

@@ -19,6 +19,7 @@ A call looks like a video call. The agent is there as its 3D character: it looks
 talk, thinks, waves when something needs your click, and its beak or mouth follows its voice. Change
 how it looks by describing it ([avatars.md](avatars.md)). With Reduce Motion on, it holds still.
 On the Mac it stands by the lake in 3D, at the hour it is: hills, trees and still water around it, darker at night.
+The character is lit by the place it stands in, so its edges take the sky and ground of that hour.
 
 What was said is in the conversation "Heard at the desk" in the sidebar.
 
