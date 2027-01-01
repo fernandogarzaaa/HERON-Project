@@ -48,19 +48,111 @@ fn risk(args: &Value, ctx: &ToolCtx) -> Effect {
     if asks_outside(args, ctx) && classify_shell(&command) != Effect::Forbidden {
         return Effect::SensitiveWrite;
     }
-    let effect = match classify_shell(&command) {
-        Effect::LocalRead => read_effect(&command, ctx),
-        other => other,
+    let reads = only_reads(args, ctx);
+    let effect = match (classify_shell(&command), reads) {
+        (Effect::Forbidden, _) => Effect::Forbidden,
+        (_, Some(read)) => read,
+        (Effect::LocalRead, None) => read_effect(&command, ctx),
+        (other, None) => other,
     };
     // An install fetches and runs code by a name the model chose, so it asks every time: no standing
     // rule covers it.
-    // Nor does one cover a folder of the owner's that this command is to read: what is approved is this
-    // command with this folder.
-    if installs(&command, ctx).is_empty() && new_folders(args, ctx).is_empty() {
+    if !installs(&command, ctx).is_empty() {
+        return crate::permissions::stricter(effect, Effect::Privileged);
+    }
+    // A folder of the owner's that nothing opened yet: a command that only reads is asked about as
+    // `read_file` is there. With any other, what is approved is this command with this folder.
+    if new_folders(args, ctx).is_empty() {
         effect
     } else {
-        crate::permissions::stricter(effect, Effect::Privileged)
+        crate::permissions::stricter(effect, if reads.is_some() { Effect::OutsideRead } else { Effect::Privileged })
     }
+}
+
+/// What a command proved to only read does read, `cd` and joined commands included. None without that
+/// proof, or when it names something that may hold secrets.
+fn only_reads(args: &Value, ctx: &ToolCtx) -> Option<Effect> {
+    let command = summary(args);
+    if !bash_like(ctx) || ctx.cfg.agent.shell_target() != "host" || crate::permissions::names_secrets(&command) {
+        return None;
+    }
+    // What this command opens is asked about by itself (`new_folders`).
+    let mut open = asked_folders(args, ctx).unwrap_or_default();
+    open.extend(ctx.read_grants().into_iter().filter_map(|g| match g {
+        crate::sandbox::ReadGrant::Folder(folder) => Some(folder),
+        crate::sandbox::ReadGrant::Exact(_) => None,
+    }));
+    let effect = crate::shell_read::line_reads(&command, &open, ctx)?;
+    Some(if crate::sandbox::active(&ctx.cfg) == crate::sandbox::Kind::Seatbelt { Effect::LocalRead } else { effect })
+}
+
+/// Whether commands run in a shell that reads a line as [`crate::shell_read::line_reads`] does.
+fn bash_like(ctx: &ToolCtx) -> bool {
+    let chosen = std::env::var("HERON_SHELL").ok().filter(|s| !s.is_empty()).unwrap_or_else(|| ctx.cfg.agent.shell.clone());
+    let changed = ["CDPATH", "BASH_ENV", "ENV"].iter().any(|name| ctx.cfg.agent.shell_env.iter().any(|e| e.eq_ignore_ascii_case(name)));
+    !cfg!(windows) && !changed && matches!(chosen.rsplit('/').next().unwrap_or(""), "" | "bash" | "sh" | "zsh" | "dash")
+}
+
+/// The folder a command asks to read, or what its folders have in common. None (an empty path) when
+/// it asks for none, and when something else about the command is asked about as well.
+fn asked_target(args: &Value, ctx: &ToolCtx) -> std::path::PathBuf {
+    if asks_outside(args, ctx) || !matches!(risk(args, ctx), Effect::OutsideRead | Effect::Privileged) {
+        return Default::default();
+    }
+    let mut folders = new_folders(args, ctx).into_iter();
+    let first = folders.next().unwrap_or_default();
+    folders.fold(first, |common, folder| common.ancestors().find(|a| folder.starts_with(a)).unwrap_or(std::path::Path::new("/")).to_path_buf())
+}
+
+/// Whether a yes for a whole project folder may cover this command: nothing in it deletes, installs,
+/// publishes or names a secret by a word of its own, and Heron's sandbox holds it to the folders Heron
+/// may work in. What a program or script does by itself is not seen here; the card says so.
+pub(crate) fn ordinary(command: &str, ctx: &ToolCtx) -> bool {
+    static ASKS: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
+    let asks = ASKS.get_or_init(|| regex::Regex::new(concat!(
+            r"(?i)\b(rm|rmdir|unlink|trash|srm|uninstall|install|publish|unpublish|upload|deploy|brew|port|apt|apt-get|npx|bunx|uvx|pipx|twine|gh|glab|open|osascript|vercel|netlify|kubectl|helm|terraform|aws|gcloud|az|heroku)\b",
+            // Also where a `;` in quotes stands between the two words.
+            r"|(?s:\bgit\b.*\b(push|send-pack|send-email)\b)",
+            r"|\bgit\s+(-\S+\s+([^-\s]\S*\s+)?)*(clean|restore|stash\s+(drop|clear)|(checkout|switch)\b[^|;&\n]*\s(--|-f|--force|--discard-changes|\.)(\s|$))",
+            r"|\b(npm|pnpm|yarn|bun)\s+([^|;&\n]*\s)?(ci|i|in|add|update|up|upgrade|remove|exec|dlx|x|create|init|link)\b|\b(yarn|pnpm|bun)\s*($|[|;&\n])",
+            r"|\b(pip3?|uv|poetry|gem|go|cargo|bundle|composer|docker|podman)\s+([^|;&\n]*\s)?(add|sync|get|update|upgrade|download|tool|remove|push|yank)\b",
+            // A program or its first word that a variable fills in.
+            r"|\b(git|npm|pnpm|yarn|bun|pip3?|uv|cargo|gem|docker)\s+[^|;&\n]*\$|(^|[|;&\n])\s*\$",
+        )).unwrap());
+    // As the shell joins a word that was split by quotes or backslashes.
+    let plain: String = command.replace("\\\n", "").chars().filter(|c| !matches!(c, '"' | '\'' | '\\')).collect();
+    bash_like(ctx) && held(ctx) && !crate::shell_read::odd_characters(command) && ![command, &plain].iter().any(|c| asks.is_match(c)) && !crate::permissions::looks_harmful(command) && !crate::permissions::names_secrets(command) && installs(command, ctx).is_empty()
+}
+
+/// Whether the sandbox holds this conversation's commands to the folders Heron may work in and read.
+/// Only the Mac's does: the one for Linux leaves the owner's other folders readable.
+fn held(ctx: &ToolCtx) -> bool {
+    // So that a test means the same on every computer.
+    #[cfg(test)]
+    return HELD.get() && ctx.cfg.agent.shell_target() == "host";
+    #[cfg(not(test))]
+    return ctx.cfg.agent.shell_target() == "host" && crate::sandbox::active(&ctx.cfg) == crate::sandbox::Kind::Seatbelt;
+}
+
+#[cfg(test)]
+thread_local! {
+    /// What [`held`] says in this test.
+    pub(crate) static HELD: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// The folder a command starts in: the working folder, or where a `cd` at its front leads.
+pub(crate) fn starts_in(command: &str, ctx: &ToolCtx) -> Option<std::path::PathBuf> {
+    static CD: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
+    let cd = CD.get_or_init(|| regex::Regex::new(r#"^\s*cd\s+(?:"([^"$`\\~]+)"|'([^'~]+)'|(~?[A-Za-z0-9_./@+,=][A-Za-z0-9_./@+,=-]*|~))[ \t]*(?:2>&1[ \t]*)?(?:&&|;|\n|$)"#).unwrap());
+    if command.split_whitespace().next() != Some("cd") {
+        return Some(crate::permissions::resolve_path(&ctx.workspace, "."));
+    }
+    let found = cd.captures(command)?;
+    let raw = (1..4).find_map(|i| found.get(i))?.as_str();
+    if raw.starts_with('-') || (raw.starts_with('~') && raw != "~" && !raw.starts_with("~/")) {
+        return None;
+    }
+    Some(crate::permissions::resolve_path(&ctx.workspace, raw)).filter(|folder| folder.is_dir())
 }
 
 /// The folders of the owner's a command says it must read (`read_folders`), as they really are. An
@@ -470,7 +562,7 @@ pub(super) async fn start(command: &str, ctx: &ToolCtx, port: Option<u16>, folde
         if let Some(proxy) = &proxy {
             cmd.envs(crate::egress::proxy_env(proxy.port));
         }
-        if classify_shell(command) == Effect::LocalRead {
+        if classify_shell(command) == Effect::LocalRead || crate::shell_read::line_only_reads(command) {
             cmd.envs(crate::shell_read::GIT_SETTINGS);
         }
         if let Some(port) = port {
@@ -663,7 +755,7 @@ pub fn tools() -> Vec<FnTool> {
         risk,
         detail: Some(detail),
         untrusted: false,
-        target: None,
+        target: Some(asked_target),
         run: |a, c| Box::pin(run(a, c)),
     }]
 }
@@ -696,14 +788,15 @@ pub(crate) mod tests {
             return;
         }
         let args = json!({"command": "ls | wc -l", "read_folders": [folder.display().to_string()]});
-        assert_eq!(risk(&args, &ctx), Effect::Privileged);
+        assert_eq!(risk(&args, &ctx), Effect::OutsideRead, "it only reads there");
+        assert_eq!(risk(&json!({"command": "make", "read_folders": args["read_folders"]}), &ctx), Effect::Privileged);
         assert!(detail(&args, &ctx).contains(&format!("May read everything in {}, this once", folder.display())));
         assert_eq!(risk(&json!({"command": "sudo rm -rf /", "read_folders": args["read_folders"]}), &ctx), Effect::Forbidden);
         assert_eq!(blocked_folders(&format!("find {} -type f | wc -l", folder.display()), "0", &[], &ctx), vec![folder.clone()]);
         assert!(blocked_folders(&format!("ls {}", folder.display()), "", std::slice::from_ref(&folder), &ctx).is_empty(), "what was open is not Heron's refusal");
         // A folder the user granted for good asks nothing more.
         ctx.store.kv_set("allow_rules", &json!([format!("read:{}/**", folder.display())]).to_string()).unwrap();
-        assert_ne!(risk(&args, &ctx), Effect::Privileged);
+        assert_eq!(risk(&args, &ctx), Effect::LocalRead);
     }
 
     /// `find … | wc -l` ends with 0 when it was refused, so the refusal is told all the same.

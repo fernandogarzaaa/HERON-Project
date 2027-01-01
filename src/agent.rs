@@ -522,6 +522,10 @@ fn session_grant(ctx: &ToolCtx, tool: &str, summary: &str, target: Option<&Path>
     // The same shape as a standing rule: the tool, or for commands the programs being run.
     let grants = session_grants(ctx);
     if crate::permissions::runs_commands(tool) {
+        // A command that asks for a folder is covered by a grant for that folder, never by its program.
+        if let Some(folder) = target {
+            return grants.iter().any(|g| read_rule_covers(g, folder));
+        }
         return crate::always::command_covered(&grants.iter().map(String::as_str).collect::<Vec<_>>(), tool, summary);
     }
     // A file read is covered by a folder grant that holds the file, or by a single-file grant
@@ -567,6 +571,18 @@ fn note_owner_addresses(seen: &crate::tools::SeenUrls, msg: &Message) {
 
 pub fn may_grant_for_conversation(tool: &str, effect: Effect, tainted: bool) -> bool {
     !effect.high() && (!tainted || tool == "web_search")
+}
+
+/// A command that asked for folders: those, and no more than the card named.
+fn grant_folders_for_session(ctx: &ToolCtx, args: &Value) {
+    let mut all = session_grants(ctx);
+    for folder in crate::tools::shell::asked_folders(args, ctx).unwrap_or_default() {
+        let rule = format!("read:{}/**", folder.display());
+        if !all.contains(&rule) {
+            all.push(rule);
+        }
+    }
+    let _ = ctx.store.kv_set(&format!("grants:{}", ctx.session_id), &serde_json::to_string(&all).unwrap_or_default());
 }
 
 fn grant_for_session(ctx: &ToolCtx, tool: &str, summary: &str, target: Option<&Path>) {
@@ -2233,7 +2249,11 @@ impl Agent {
                 }
             };
             if grant_after_call {
-                grant_for_session(ctx, name, &summary, target.as_deref());
+                if crate::permissions::runs_commands(name) && target.is_some() {
+                    grant_folders_for_session(ctx, &args);
+                } else {
+                    grant_for_session(ctx, name, &summary, target.as_deref());
+                }
             }
             let (ok, raw) = match outcome {
                 Ok(t) => (true, t),

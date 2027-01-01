@@ -169,6 +169,7 @@ pub struct FnTool {
     pub detail: Option<fn(&Value, &ToolCtx) -> String>,
     pub untrusted: bool,
     /// For the file-reading tools: the canonical path the call reads.
+    /// An empty path is none.
     pub target: Option<fn(&Value, &ToolCtx) -> PathBuf>,
     pub run: for<'a> fn(&'a Value, &'a ToolCtx) -> BoxFuture<'a, Result<String>>,
 }
@@ -200,7 +201,7 @@ impl Tool for FnTool {
         self.untrusted
     }
     fn read_target(&self, args: &Value, ctx: &ToolCtx) -> Option<PathBuf> {
-        self.target.map(|f| f(args, ctx))
+        self.target.map(|f| f(args, ctx)).filter(|p| !p.as_os_str().is_empty())
     }
     async fn call(&self, args: &Value, ctx: &ToolCtx) -> Result<String> {
         (self.run)(args, ctx).await

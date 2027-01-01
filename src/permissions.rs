@@ -1084,7 +1084,11 @@ impl Approver for AllowAll {
 /// be granted.
 pub fn always_rule(tool: &str, summary: &str, target: Option<&Path>) -> Option<String> {
     if runs_commands(tool) {
-        Some(crate::always::command_rule(tool, summary))
+        // A command that only reads, and names a folder it must read: that folder, or the project it is in.
+        let Some(target) = target else { return Some(crate::always::command_rule(tool, summary)) };
+        let target = data_volume_normalized(target);
+        let folder = crate::always::project_root(&target).unwrap_or(target);
+        (!too_broad(&folder)).then(|| format!("read:{}/**", folder.display()))
     } else if READ_TOOLS.contains(&tool) {
         let target = data_volume_normalized(target?);
         let folder = if tool == "read_file" { target.parent()? } else { target.as_path() };
@@ -1275,6 +1279,19 @@ fn short_flags(cmd: &str) -> String {
         .join(" ")
 }
 
+/// What a command names that no yes for a whole project covers, and that no proof of only reading excuses.
+pub(crate) fn names_secrets(cmd: &str) -> bool {
+    static C: OnceLock<Regex> = OnceLock::new();
+    let private = C.get_or_init(|| Regex::new(r"(?i)(^|[\s/])\.(ssh|aws|gnupg)\b|\.env\b|id_rsa|id_ed25519|\.netrc|/etc/(shadow|sudoers)|\.heron\b|secrets\.json").unwrap());
+    private.is_match(cmd) || private.is_match(&short_flags(cmd)) || names_sensitive_path(cmd)
+}
+
+/// Whether the words of a command say that it is hard to undo. Its length does not count.
+pub(crate) fn looks_harmful(cmd: &str) -> bool {
+    let short = short_flags(cmd);
+    forbidden_patterns().iter().chain(danger_patterns()).any(|r| r.is_match(cmd) || r.is_match(&short))
+}
+
 pub fn classify_shell(cmd: &str) -> Effect {
     let c = cmd.trim();
     let short = short_flags(c);
@@ -1364,7 +1381,7 @@ pub fn resolve_path(workspace: &Path, raw: &str) -> PathBuf {
 }
 
 /// The path as written, from the working folder, with `~` and `..` worked out and links left alone.
-fn written_from(workspace: &Path, raw: &str) -> PathBuf {
+pub(crate) fn written_from(workspace: &Path, raw: &str) -> PathBuf {
     let raw = raw.trim();
     let expanded = if raw == "~" {
         dirs::home_dir().unwrap_or_default()

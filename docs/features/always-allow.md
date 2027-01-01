@@ -10,14 +10,36 @@ The card says it before you press. Some examples:
 
 | Heron asks to | Always allow covers |
 |---|---|
-| Run `cargo test` | Commands that start with `cargo` |
-| Run `cd app && npm test` | Commands that start with `npm` |
-| Run a script, or a command that writes to a file | Exactly that command |
+| Look through a folder outside its own with a command | Reading in that project folder |
+| Run a command in a project | Reading and ordinary commands in that project folder |
+| Run a command where there is no sandbox, or a risky one | Commands that start with the same programs, or exactly that command |
 | Read a file in another folder | That folder |
 | Read a file that may hold a password | Exactly that file |
 | Click on a website | Clicking on any website, but not paying |
 | Press a button that buys something | Buying or paying on that website, or on any website. You choose |
 | Sign in with a saved login | Your logins for that website, or every login you saved, each on the site it belongs to. You choose |
+
+## A whole project folder
+
+A command that only looks at files, such as `cd docs && grep -n todo *.md | head`, runs without a
+question in the folders Heron may work in. Elsewhere Heron asks once, and your yes opens that
+project for reading.
+
+When you always allow a command in a project, the yes covers the whole project: the folder with
+the repository, or else the folder Heron may work in. Heron then runs ordinary commands there
+without asking, also after it has read a web page or mail, or had a voice call. Know what that
+means: a harmful page could make Heron run code in that project, change or delete files there,
+or send them out. It could also change the download folders your build tools share, such as
+Cargo's, which your own builds use later. The yes is for the bot that asked; another bot, also one
+that gets work handed over, asks for itself. The Mac's sandbox keeps commands to the folders Heron may work in and read, so
+this is offered on a Mac with the sandbox on. On Linux and Windows a yes covers the programs in
+the command, as before.
+
+Heron still asks before a command there that deletes, installs, publishes, pushes with git or
+names a password file, and before one that needs another folder. What a program or script does
+once it runs is not asked about. To let commands change files in a
+project outside Heron's own folder, add it under **Settings › Permissions › Other folders Heron
+may work in**.
 
 It counts in new conversations and in your scheduled jobs. In a joined command, each program
 needs a yes of its own. On Windows, a joined command is allowed only exactly as it stands.
