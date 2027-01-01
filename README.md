@@ -101,7 +101,7 @@ Notes:
 - On Windows and Linux, Heron keeps its earlier behaviour and shows no risk notice. Windows binaries are unsigned and SmartScreen may require More info → Run anyway; Windows also has no command sandbox.
 - The window is the Mac app. Windows and Linux packages are the command-line tool.
 - Your data lives in the `.heron` folder in your home folder. Uninstalling Heron leaves it in place.
-- To remove Heron: drag it out of Applications (macOS), use "Add or remove programs" or delete `%LOCALAPPDATA%\Programs\Heron` (Windows), or run `~/.local/share/heron/install.sh --uninstall` (Linux).
+- To remove Heron: on a Mac, turn off **Launch Heron at login** in Settings › General if you turned it on, then drag it out of Applications. Or use "Add or remove programs" or delete `%LOCALAPPDATA%\Programs\Heron` (Windows), or run `~/.local/share/heron/install.sh --uninstall` (Linux).
 
 ### Build from source
 
