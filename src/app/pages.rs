@@ -47,6 +47,7 @@ impl App {
             idle_ticks = if idle { idle_ticks + 1 } else { 0 };
             crate::idle::sleep_or_wake(&self.idle_wake, crate::idle::page_wait(owns, self.paused(), watches, idle_ticks)).await;
             if owns {
+                let Some(_turn) = self.turns.begin() else { continue };
                 self.check_due_pages().await;
             }
         }

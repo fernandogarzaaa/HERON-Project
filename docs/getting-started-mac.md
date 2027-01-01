@@ -212,7 +212,7 @@ reading outside the working folder.
 | "claude-cli reports version 3.0.0, which Heron has not been tested with…" | The CLI updated to a version Heron hasn't been tested with. Nothing has run through it. | Continue with this version from the prompt, or install a tested version. Heron asks again when the version changes. |
 | "Claude Code (subscription) is not installed…" | Heron can't find the CLI. | Install it (step 1), or set its path in Settings. |
 | "the sandbox is off, so Heron won't run Claude Code (subscription)" | The macOS sandbox is turned off, so Heron refuses to start CLIs and shell commands. | Turn the sandbox back on: remove `HERON_SANDBOX=off`, or set `[agent] sandbox = "auto"`. |
-| "Another Heron is running your schedules and phone connection" | A `heron serve` you started yourself is already running. | Nothing. The app works normally; the other process keeps running your schedules. |
+| "Another Heron is running your schedules and phone connection" | A `heron serve` or `heron daemon` you started yourself is already running. | Nothing. The app works normally; the other process keeps running your schedules. |
 | "the working folder is inside …, which Heron never reads" | The working folder you chose is inside a folder Heron never reads. | Choose another working folder in Settings. |
 | "Waiting for you: … needs the model" in the inbox | A schedule or other unattended job waited instead of using your subscription. | Run it now from its page, or allow unattended use (`allow_unattended_subscription = true` under `[llm]`). See [Subscriptions and cost](cli-providers.md#subscriptions-and-cost). |
 

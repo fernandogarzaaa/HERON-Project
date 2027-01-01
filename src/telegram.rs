@@ -1154,7 +1154,9 @@ fn start_reply(app: &Arc<App>, bot: &Bot, shared: &Arc<Shared>, chat: i64, mut s
     let (session_id, bus_run) = (sid.clone(), run_id.clone());
     let (stopped, done) = oneshot::channel::<()>();
     let answers = accepted.clone();
+    let turn = app.turns.answer();
     let task = tokio::spawn(async move {
+        let _turn = turn;
         // Dropped when this task ends, however it ends: that is what a stop waits for.
         let _stopped = stopped;
         app.reload_rules();
@@ -1305,6 +1307,7 @@ async fn run_held(app: Arc<App>, shared: Arc<Shared>) {
         loop {
             let busy = shared.running.lock().unwrap().is_some() || shared.pending.lock().unwrap().is_some();
             let Some((bot, chat)) = shared.replay.lock().unwrap().clone().filter(|_| !busy) else { break };
+            let Some(_turn) = app.turns.answer() else { return };
             match bot.spool.take_held(&bot.identity(chat)) {
                 Ok(Some((event, forwarded))) => {
                     let accepted = Accepted { spool: bot.spool.clone(), identity: event.identity, provider_message_id: event.provider_message_id, was_held: true };
@@ -1661,6 +1664,8 @@ async fn run_with_generation(app: Arc<App>, api_base: String, token: String, sta
                 continue;
             }
         };
+        // Once this Heron has left, nothing more is taken: Telegram gives these messages to the next one.
+        let Some(_turn) = app.turns.answer() else { return };
         // A long poll can return after the token was replaced: those messages were sent to the old bot.
         if fence.superseded(&app) {
             eprintln!("HERON Telegram: the bot token changed; this gateway stopped.");

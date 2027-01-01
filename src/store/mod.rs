@@ -35,6 +35,7 @@ pub use intelligence::{all_satisfied, Immutable, TaskBusy};
 
 pub use migrations::SCHEMA_VERSION;
 pub use pool::{backup_dir, damaged_database_guidance};
+pub(crate) use pool::{needs_upgrade, working_processes};
 
 /// `PRAGMA user_version` of the database at `path`, read without opening it as Heron does (no
 /// upgrade, nothing written). `None` when there is no database.
