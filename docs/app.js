@@ -151,6 +151,9 @@ async function getRuntime() {
 // No-key path: same grounded actions, deterministic routing, clearly labelled.
 async function noKeyAnswer(text) {
   const url = text.match(/https?:\/\/\S+/)?.[0];
+  if (/\bask\b.*\b(agent customs|factgate)\b/i.test(text)) {
+    return "No partner was contacted. A partner's agents answer on your AI model, so add a key in AI model settings first. Without a key I can still inspect a partner's published files: paste its address above.";
+  }
   if (/pin/i.test(text) && state.lastReport) {
     const ok = await confirmDialog("Pin this trust report?", `Pin ${state.lastTarget} at ${state.lastReport.score}/100 into this browser's trust registry?`);
     if (!ok) return "Pinning cancelled. Nothing was recorded.";

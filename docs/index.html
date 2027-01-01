@@ -60,6 +60,7 @@ footer{background:var(--deep);color:#fff;padding-block:36px}footer a{color:#fff;
 #sigil .msg.user{background:#27587e22;margin-left:15%}#sigil .msg.agent{background:#8882;margin-right:15%}
 #sigil dialog{border-radius:14px;max-width:480px;color:var(--ink);background:var(--bg)}
 #sigil code{word-break:break-all}
+#confirm-body{white-space:pre-line;overflow-wrap:anywhere}
 #sigil h3{margin-top:26px}
 @media(max-width:560px){.does,.need{grid-template-columns:minmax(0,1fr);gap:22px}.hero{min-height:840px}.hero svg{left:auto;right:-190px;width:calc(100% + 190px)}.hero p{font-size:17px}nav .name{flex-basis:100%}}
 </style></head><body>
@@ -156,6 +157,8 @@ footer{background:var(--deep);color:#fff;padding-block:36px}footer a{color:#fff;
 <button type="submit" data-agent-check="send">Send</button>
 </form>
 <p class="hint" id="trace"></p>
+<p>For a second opinion, Agent Sigil can ask two independent sites: <a href="https://montbaga.github.io/agent-customs/">Agent Customs</a>, which looks for hidden or harmful instructions, and <a href="https://factgate.vercel.app/">FactGate</a>, which checks a site or seller before an agent connects or pays. Try &ldquo;Ask FactGate how it decides between ALLOW, CAUTION and BLOCK.&rdquo;</p>
+<p class="hint">Nothing reaches a partner until you approve a card that shows the exact request. Each partner is asked at most once per message. Emails, phone numbers and keys are blocked, and the card lets you check for names. The partner's agents answer on your AI model, so this needs a key and uses your account, but the key is never sent to the partner. Its reply is treated as information, not instructions.</p>
 
 <h3>What gets checked</h3>
 <ul>
