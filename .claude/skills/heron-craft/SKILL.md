@@ -248,6 +248,25 @@ The owner wants Heron "fun, almost like a game" and "powerful to use". Fun serve
 - **Sound and haptics are designed, sparse and off-able.** Heron steps aside from other apps' sound, microphone and camera.
 - **Playtest by filming.** Watch the film without sound and ask: do I know what happened, and did it feel good? Then with a stopwatch: how long until the first answer to a tap?
 
+### The logic of the world
+
+People don't see the code, only the picture of the world it puts in their heads. Something that is true in the data and not readable on screen does nothing, and something on screen that breaks the picture makes the whole world feel false. Settle these before drawing anything. Where a rule answers the question, decide alone.
+
+1. **Start from what the thing is in real life.** Write one line: "a person who sees this expects…". A desk belongs to one agent. Food gets eaten. A mug is for a break, a lamp gives light. Depart from that only for a reason you can say out loud.
+2. **One pose, one meaning,** in every place, on every device, in widgets too. Before giving a pose a new meaning, search for where it is used already.
+3. **The true state decides where someone is.** Working: at their own desk or spot. Waiting for the owner: comes forward and stays noticeable. Free: somewhere restful. Failed: still at the work, visibly stuck. Computer not reachable: asleep or away, never busy.
+4. **Everyone has one home and is in one place at a time.** Nobody vanishes because the view changed. If not everyone fits, those who wait come first, then those at work, and the rest are counted and one tap away.
+5. **One world on all devices.** The same people, states, clothes, rules and rewards on the Mac, the phone and the browser. What only changes the view stays on the device where it was chosen; it never rearranges the other one.
+6. **Cause, action, effect, all visible.** A tap is answered at once, then the thing happens from start to end, then the reaction. A number going up is not an effect. If a place can't show an action, don't offer it there.
+7. **Words match the picture.** Never write that someone sits at the desk while the figure stands. "Favourite" means most often, not last.
+8. **One feature, one rule.** Two timers, two counters or two ways to earn the same thing get joined into one.
+9. **Play never covers the truth.** A treat, a greeting or small talk is short, gives way to work, and returns to the true state as it is then.
+10. **Rewards follow finished work and add up.** Count totals, never days in a row. What was earned stays. Something that is free on one device isn't locked on another. Count what a person would call a job, not every step.
+11. **A symbol explains itself on tap.** Rain that stands for a full day looks like real rain, so one tap says why.
+12. **Test with the awkward cast:** nobody else, two, twelve and thirty agents; one waiting while all others work; a state that changes halfway through a move; the computer going out of reach.
+
+Ask the owner only when a choice removes something people already have or earned, changes what earns a reward, gives the world a new feeling or theme, costs money, or touches permissions and approvals. Everything else: choose by these rules, build it, and say in one line what you chose.
+
 ### Feel, camera, pacing and sound in practice
 
 - **Three sizes of feedback, used in proportion.** Small (a tap, a step, a hover): a tick of sound or a tiny pose change, nothing else. Medium (a job step done, a landing, a pickup): a short squash or pop, a few particles, a sound. Large (a finished job, a level): the full bundle, rarely. Route every effect through one place so the whole app stays in proportion, and start each event with two or three channels, adding one at a time until it reads.
@@ -368,5 +387,7 @@ Most of this skill was learned on Heron itself. The main files of these open ski
 - Swift agent skills by Paul Hudson (MIT), `github.com/twostraws/Swift-Concurrency-Agent-Skill`, `SwiftUI-Agent-Skill` and `Swift-Testing-Agent-Skill`: Swift concurrency, SwiftUI and Swift Testing review points.
 - Skills by Thomas Ricouard (MIT), `github.com/Dimillian/Skills`: the SwiftUI performance audit.
 - powerups by Jacky Liang (MIT per its README), `github.com/jackyliang/powerups`: how objects move and the arrival curve, modelling props from photos and real sizes, and showing options that truly differ.
+
+"The logic of the world" also rests on published work: Tynan Sylvester, "The Simulation Dream" (only what players perceive counts); Chris Butcher and Jaime Griesemer, "The Illusion of Intelligence" (characters must show what they are thinking); Steve Swink, "Principles of Virtual Sensation" (predictable results, immediate feedback); Deci, Koestner and Ryan, 1999 (expected rewards can weaken interest, honest feedback strengthens it).
 
 Looked at and left out because its license does not allow reuse here: `dpearson2699/swift-ios-skills` (PolyForm Perimeter).
