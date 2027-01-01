@@ -37,6 +37,9 @@ enum CallWords {
     /// Without the echo canceller the agent's own voice comes back misheard, so more new words are needed to interrupt it.
     private static let newWordsWithoutEchoCancelling = 3
 
+    /// Heron's voice can still be heard this long after it stopped.
+    static let echoAfterMs: Int64 = 1_000
+
     static func tokens(_ text: String) -> [String] {
         text.lowercased().replacingOccurrences(of: "’", with: "'")
             .components(separatedBy: CharacterSet.alphanumerics.union(CharacterSet(charactersIn: "'")).inverted)
@@ -52,6 +55,19 @@ enum CallWords {
         if echoCancelled { return !new.isEmpty }
         let run = said.flatMap(tokens).joined()
         return new.filter { word in !run.contains(word) && !own.contains { isMisheard(word, as: $0) } }.count >= newWordsWithoutEchoCancelling
+    }
+
+    /// Whether a phrase is most likely the agent's own voice come back: it began before that voice had died away, and every
+    /// word is one the agent just said, also when heard slightly wrong. With the echo canceller only a phrase that began
+    /// while the voice could be heard counts, so an answer that repeats the question ("the second one") gets through.
+    static func isEcho(_ words: String, of said: [String], beganMs: Int64, voiceEndedMs: Int64?, echoCancelled: Bool) -> Bool {
+        guard let ended = voiceEndedMs, beganMs <= ended + (echoCancelled ? 0 : echoAfterMs) else { return false }
+        let heard = tokens(words)
+        let own = Set(said.flatMap(tokens))
+        let run = said.flatMap(tokens).joined()
+        return !heard.isEmpty && heard.allSatisfy { word in
+            own.contains(word) || (word.count >= 5 && run.contains(word)) || own.contains { isMisheard(word, as: $0) }
+        }
     }
 
     /// Whether `heard` is most likely `said` heard back wrong, as "meanings" is for "meetings": long words of about the same

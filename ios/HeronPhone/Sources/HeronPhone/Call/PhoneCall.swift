@@ -63,6 +63,10 @@ final class PhoneCall: AvatarVoice {
     /// The sentence being heard, and when its sound began.
     @ObservationIgnored private var heard: (motion: SpeechMotion, from: CFTimeInterval)?
     @ObservationIgnored private var recentlySaid: [String] = []
+    /// When the voice last went quiet, on the host clock.
+    @ObservationIgnored private var voiceEndedMs: Int64?
+    /// The phrase under way silenced the voice, so it is the owner's.
+    @ObservationIgnored private var isCutting = false
     @ObservationIgnored private var hasAnswered = false
     /// The owner talked over the last answer. It goes with their next phrase.
     @ObservationIgnored private var cutIn = false
@@ -109,6 +113,7 @@ final class PhoneCall: AvatarVoice {
         self.agent = agent
         (isConnecting, isSmall, isMuted, hasAnswered, cutIn) = (true, false, false, false, false)
         isGivenUp = false
+        (voiceEndedMs, isCutting) = (nil, false)
         (note, session, hearing, card) = (nil, nil, "", nil)
         lines = []
     }
@@ -225,11 +230,20 @@ final class PhoneCall: AvatarVoice {
     /// The phrase under way grew. Real words over the agent's voice silence it at once.
     private func hears(_ words: String) {
         guard isOn else { return }
-        if !words.isEmpty { lastSound = .now }
-        hearing = words
-        guard isSpeaking, cuts(words) else { return }
-        cutIn = hasAnswered
-        hush()
+        if words.isEmpty { isCutting = false } else { lastSound = .now }
+        if isSpeaking {
+            // Its own voice and a "yeah" are not shown as something the owner said.
+            guard cuts(words) else {
+                hearing = ""
+                return
+            }
+            (cutIn, isCutting, hearing) = (hasAnswered, true, words)
+            hush()
+            return
+        }
+        // Only the caption, so the full second counts with the echo canceller too.
+        let isEcho = !isCutting && CallWords.isEcho(words, of: recentlySaid, beganMs: HostClock.nowMs(), voiceEndedMs: voiceEndedMs, echoCancelled: false)
+        hearing = isEcho ? "" : words
     }
 
     private func cuts(_ words: String) -> Bool { CallWords.interrupt(words, over: recentlySaid, echoCancelled: sound.cancelsEcho) }
@@ -238,10 +252,14 @@ final class PhoneCall: AvatarVoice {
         guard isOn else { return }
         (lastSound, hearing) = (.now, "")
         let words = phrase.words
+        let didCut = isCutting
+        isCutting = false
         if CallWords.hangsUp(words, agent: name) { return hangUp() }
         if isSpeaking {
             guard cuts(words) else { return }
             hush()
+        } else if !didCut, CallWords.isEcho(words, of: recentlySaid, beganMs: phrase.startMs ?? HostClock.nowMs(), voiceEndedMs: voiceEndedMs, echoCancelled: sound.cancelsEcho) {
+            return
         }
         if CallWords.stops.contains(CallWords.tokens(words).joined(separator: " ")), cutIn || isAsking {
             cutIn = false
@@ -379,6 +397,7 @@ final class PhoneCall: AvatarVoice {
             guard mine == turn else { return }
             heard = nil
         }
+        if isSpeaking { voiceEndedMs = HostClock.nowMs() }
         (isSpeaking, speaking, lastSound) = (false, nil, .now)
     }
 
@@ -387,6 +406,7 @@ final class PhoneCall: AvatarVoice {
         turn += 1
         for piece in queue { piece.sound.cancel() }
         speaking?.cancel()
+        if isSpeaking { voiceEndedMs = HostClock.nowMs() }
         (queue, speaking, isSpeaking, heard) = ([], nil, false, nil)
         sound.silence()
         personal.stop()
