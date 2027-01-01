@@ -142,6 +142,54 @@ Build order for a new place: grey boxes at true scale with the final camera and 
 
 Judge an environment with this test: cover the character with your hand. Is what remains a place you could photograph? Then cover the world: does the character's lighting tell you what kind of place it stands in? Both must be yes.
 
+### Apple's 3D engines: SceneKit and RealityKit
+
+Heron draws with both: the lake, calls and the Mac office in SceneKit, the visit places in RealityKit.
+
+- **SceneKit gets no new features.** Apple marked it as legacy with iOS 26: it still works and still gets critical fixes, and the compiler gives no warning. RealityKit is where new rendering features arrive (level of detail, baked lightmaps, soft spot shadows, decals, bloom and tone mapping came with the 27 releases). So: do not rewrite a working SceneKit scene before a release, keep new SceneKit code thin, and when a place needs something SceneKit lacks, build that place in RealityKit instead of emulating it.
+- **Keep what ports.** Models and scenes as `.usdz`, never `.scn`. Place, light and material values as data. Anything written as a SceneKit shader modifier or around `SCNRenderer` has to be written again in RealityKit, so keep those few, small and listed.
+- **Both engines are right-handed with Y up and metres.** A model that arrives a hundred times too big or small was authored in centimetres: fix the asset's units, not the node's scale.
+- **SceneKit habits.** Physically based lighting model on every material of a realistic place. Only directional and spot lights cast shadows. At most eight lights reach one node, and point and spot lights need an end distance. More than about fifty separate static pieces: flatten them into one node, or the draw calls eat the frame. Turn on the statistics overlay while developing and read draw calls before guessing.
+- **RealityKit habits.** A character or prop is an entity with components, and behaviour lives in systems, not subclasses. Components are values: read, change, write back, or the change is lost. Register custom components and systems before any scene loads; an unregistered system is silently never called. Never keep entity references inside a system between frames; query each frame. Sharing one mesh and material across entities saves memory, not draw calls: for many copies use instancing, and merge neighbours that share a material. Do not replace components every frame.
+- **When something is wrong in RealityKit, check in this order.** Not visible: does it have a model, a scale above zero, and was the async load finished before it was added? Solid black: that is a material fault (base colour, textures, the changed model not written back), not a missing light, because a plain view already has image-based light. Tap ignored: show the collision shapes; no shape, no touch. Slow: read the statistics first and find out whether the CPU or the GPU is the limit. Fine in the Simulator and crashing on a phone: suspect a Metal feature or texture format the phone lacks before blaming the model.
+- **Heat is part of the budget.** Watch the thermal state and Low Power Mode and step quality down in a planned order (shadow quality, then detail distances, then effects), so a warm phone gets the same place, lighter.
+
+### Frame rate and pacing
+
+- **A budget in milliseconds, not a frame counter.** 60 a second is 16.7 ms a frame, 120 is 8.3 ms. Two scenes can both show 60 while one uses 4 ms and the other 15.
+- **An even lower rate beats an uneven higher one.** If a scene cannot hold 8.3 ms, ask for 60 and hold it. Uneven frame times are seen as stutter even when the average is good.
+- **120 Hz on iPhone is opt-in** (`CADisableMinimumFrameDurationOnPhone` in the Info.plist, and a frame rate range on the display link). Low Power Mode, the accessibility setting that limits frame rate, and heat all cap it at 60, and the screen's reported maximum does not tell you: measure when frames were really shown.
+- **Drive drawing from a display link,** never a timer.
+- **Two kinds of hitch.** The app missed its deadline (main thread work: move it off, simplify the view), or the renderer missed its own (too much blur, shadow, overdraw: simplify the effect). Find out which before fixing either.
+- **The method, every time:** a repeatable worst case (same place, same camera path, same state); a release build on the oldest supported phone; find out whether CPU or GPU is the limit; fix the one biggest cost, preferring to do less over doing it faster; run the same path again at least three times; keep the change only if the gain is larger than the spread between runs. Report device, build, scene, typical and slow frames (95th percentile) before and after, and what could not be measured.
+- **First-use hitches** (a shader or effect compiling when it first appears) disappear on the second run and so hide in testing: load a place's effects before it is shown.
+- **A phone that starts smooth and gets worse** is heat or memory: compare minute ten with minute one on the real device. No simulator shows this.
+
+### three.js (the browser office)
+
+Check the version in `assets/office/three.min.js` before following any example: the library changes its lighting and its add-ons between releases.
+
+- Lighting is physically based in current versions, so light strengths from old examples come out far too dark.
+- A mesh that stays black: swap in a normal-colour material first. Still missing means camera, scale or loading, not light.
+- Shadows need three switches (renderer, light, and each mesh's cast and receive), and the light's shadow box must be fitted to the room: too small cuts shadows off, too large makes them blocky. In a room that does not move, render the shadow once and update it only when something moves.
+- Colour textures are tagged sRGB; normal, roughness and metal maps stay linear. Washed-out or over-bright colour is nearly always this.
+- With a post-processing chain, tone mapping and the screen colour conversion happen only in the final output pass; without one the picture goes dark and flat.
+- Environment light is scaled for the whole scene, not per material. One environment map per place, and a soft blob texture under feet is the cheap contact shadow.
+- Newer releases removed the screen-space ambient occlusion passes from the classic pipeline: bake occlusion into a texture instead.
+- Adding or removing a light recompiles every lit material. Dim a light to zero instead of removing it.
+
+### From words about a look to a technique
+
+The owner describes a feeling; choosing the technique is your job, and the check is always in motion at real size.
+
+- "Realistic", "high fidelity": find which cue is missing with the ten-point list above, usually contact, one light, or materials. Never answer with more effects.
+- "Looks like plastic": roughness that does not vary, no environment reflection, a colour texture in the wrong colour space, or a light that is too small.
+- "Flat": no bounce and no depth layers. Add indirect light and near, middle and far before raising exposure.
+- "Make it sparkle", "make it glow": decide whether it belongs to a surface, floats in the air, or marks an event, and keep the brightest accents to a few places. Turn the glow off: the thing must still light its surroundings.
+- "It shimmers when it moves": aliasing. Look at fine normal maps, texture filtering and thin bright edges during a slow pan.
+- "Cinematic": composition, a light with a reason, depth layers, controlled brightness and one clear silhouette, before any lens effect.
+- Anything that looks right until the camera turns is a screen-space effect losing what is off screen: use a probe or a baked map.
+
 ## 4 Visual checking
 
 What counts as seen, strongest first:
@@ -184,6 +232,20 @@ The owner wants Heron "fun, almost like a game" and "powerful to use". Fun serve
 - **Sound and haptics are designed, sparse and off-able.** Heron steps aside from other apps' sound, microphone and camera.
 - **Playtest by filming.** Watch the film without sound and ask: do I know what happened, and did it feel good? Then with a stopwatch: how long until the first answer to a tap?
 
+### Feel, camera, pacing and sound in practice
+
+- **Three sizes of feedback, used in proportion.** Small (a tap, a step, a hover): a tick of sound or a tiny pose change, nothing else. Medium (a job step done, a landing, a pickup): a short squash or pop, a few particles, a sound. Large (a finished job, a level): the full bundle, rarely. Route every effect through one place so the whole app stays in proportion, and start each event with two or three channels, adding one at a time until it reads.
+- **Try the interaction with all effects off first.** If the tap does not register on time or the outcome is unclear, fix that; juice on top of a late response reads as lag.
+- **Everything returns to rest.** Every scale, offset and shake ends exactly at its rest value, also when it is interrupted or the screen changes mid-effect. Fire an event twice in quick succession as a test.
+- **Ease by purpose:** a small overshoot for things that pop in, ease-out for settling, ease-in only for anticipation.
+- **Shake the camera or a visual child, never the thing that is hit-tested,** and shake with smooth noise under a value that decays, not a random offset each frame. Keep freezes under about 0.15 s and never let feedback swallow an input.
+- **Safe for eyes and stomachs.** No more than three bright flashes a second; Reduce Motion replaces shake and zoom with a tint or a still; with sound off and motion reduced the outcome must still be readable.
+- **Cameras follow smoothly at any frame rate:** move by `1 - exp(-rate * dt)` or a critically damped spring, never by a fixed fraction each frame (that is floaty at 30 and snappy at 120). Update the camera after its target has moved. After a jump to a new place, cut and reset the smoothing instead of sweeping across. Keep the face and whatever comes next in view, and clamp what the camera sees, not its centre, so it never shows outside the place.
+- **Pacing rises and rests.** Calm before a highlight; wall-to-wall celebration numbs. A new thing is met first where nothing can go wrong, then used for real.
+- **Guide with light and landmarks,** not walls or arrows: the eye goes to the brightest, sharpest, most contrasted place, so put that where the next action is.
+- **Block out before dressing.** Decide a place with grey shapes at true size, measured against the character, and dress it only after it works. Art on an untested layout is the most expensive work on the part most likely to change.
+- **Sound is a mix, not a pile.** Every sound belongs to a group (voice, effects, ambience, interface, music) with its own volume; nothing plays outside them. Voice always wins: ambience and music dip under speech and come back gently (about a third to half a second). Repeated sounds vary: a few takes, small pitch and level changes, never the same sample twice in a row. Sliders feel even when the 0 to 1 value is squared before it becomes gain. On phones aim near -18 LUFS with peaks under -1 dB, and listen to the busiest moment and the quietest transition on the real speaker.
+
 ## 6 Development
 
 Read `AGENTS.md` in the repository first; this adds what sessions keep relearning.
@@ -218,6 +280,14 @@ Read `AGENTS.md` in the repository first; this adds what sessions keep relearnin
 - Other threads own files. Before editing a shared one, find its owner and send findings instead of a competing edit.
 - Shared machines run one job at a time. Ask for a turn, use a fresh temporary clone, delete it after.
 - Leave a note where the next session will look: what merged, what is unbuilt, what nobody has tried on a real device.
+
+### Swift on Mac and iPhone
+
+- **Concurrency.** Prefer structured tasks (`async let`, task groups) over loose `Task {}`; a loose task needs an owner that cancels it. After every `await` inside an actor or a main-actor type, state may have changed: check again before acting on what you read earlier. Never quiet the compiler with `@unchecked Sendable` or `nonisolated(unsafe)`; use a value type, an actor, or a `sending` parameter. Long loops check for cancellation. Prefer the `async` form of an API over its callback form.
+- **SwiftUI speed.** A view should read only the state it shows: one broad observed object read at the top redraws everything under it. Keep identity stable in lists (real ids, never the index or a fresh UUID). No heavy work in `body`: no sorting, formatting or image decoding there. Decode and resize images off the main thread at the size they appear. `GeometryReader` and preference chains inside scrolling content cause layout storms. Apply an animation to the smallest view that moves.
+- **SwiftUI care.** Every control has a label VoiceOver can read, text scales with Dynamic Type, and layouts survive a resized window. Use current API names, but modernise only what the change touches; suggest the rest separately.
+- **Tests.** New unit tests use Swift Testing where the package already does (`#expect`, and `#require` for preconditions so a test stops instead of crashing); UI tests stay in XCTest. Tests run in parallel, so no shared state between them. Test time-based behaviour with an injected clock, not a sleep.
+- **Profile before judging speed:** a Release build on a real device, with the symptom named first (slow drawing, stutter while scrolling, memory growth, a hang).
 
 ## 7 AI engineering
 
@@ -271,3 +341,15 @@ Heron is an agent that acts on a person's computer. The engineering goal is an a
 - What is untried is listed.
 - Paired files, tests, changelog and docs moved together.
 - Nothing reserved (gold, violet, approvals, permissions) was bent to make it work.
+
+## Where parts of this came from
+
+Most of this skill was learned on Heron itself. The main files of these open skills were read in January 2027 (not every reference file they point to), and their ideas were checked against Heron and rewritten here in our own words; no text, code or script was copied from them, and nothing in them is installed or run.
+
+- Axiom by Charles Wiltgen (MIT), `github.com/CharlesWiltgen/Axiom`: SceneKit's status and upkeep, RealityKit structure and fault-finding, display performance and frame pacing.
+- Awesome Gamedev Agent Skills (Apache 2.0), `github.com/gamedev-skills/awesome-gamedev-agent-skills`: game feel tiers, camera follow, turning words about a look into a technique, the performance method, level pacing and block-outs, the sound mix, three.js materials and lighting.
+- threejs-skills by CloudAI-X (MIT), `github.com/cloudai-x/threejs-skills`: three.js lighting, materials and post-processing.
+- Swift agent skills by Paul Hudson (MIT), `github.com/twostraws/Swift-Concurrency-Agent-Skill`, `SwiftUI-Agent-Skill` and `Swift-Testing-Agent-Skill`: Swift concurrency, SwiftUI and Swift Testing review points.
+- Skills by Thomas Ricouard (MIT), `github.com/Dimillian/Skills`: the SwiftUI performance audit.
+
+Looked at and left out because its license does not allow reuse here: `dpearson2699/swift-ios-skills` (PolyForm Perimeter).
