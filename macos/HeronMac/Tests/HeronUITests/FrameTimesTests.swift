@@ -191,12 +191,26 @@ final class FrameTimesTests: XCTestCase {
 
     private final class Watch: NSObject, SCNSceneRendererDelegate, @unchecked Sendable {
         private let lock = NSLock()
-        private var at: [Double] = []
+        private var at: [Double] = [], moved: [Double] = [], pose = 0
         func renderer(_ renderer: any SCNSceneRenderer, didRenderScene scene: SCNScene, atTime time: TimeInterval) {
             let now = CACurrentMediaTime() * 1000
-            lock.withLock { at.append(now) }
+            // A view may draw the same pose again and again. What the eye follows is when something has moved.
+            var hash = Hasher()
+            scene.rootNode.enumerateHierarchy { node, _ in
+                let m = node.simdTransform
+                hash.combine(m.columns.0)
+                hash.combine(m.columns.1)
+                hash.combine(m.columns.3)
+            }
+            let new = hash.finalize()
+            lock.withLock {
+                at.append(now)
+                if new != pose { moved.append(now) }
+                pose = new
+            }
         }
         var times: [Double] { lock.withLock { at } }
+        var moves: [Double] { lock.withLock { moved } }
     }
 
     /// Lets time pass as in a running app, where the window server's messages are read: a window only learns that it can be
@@ -209,7 +223,14 @@ final class FrameTimesTests: XCTestCase {
         }
     }
 
-    /// How evenly pictures are drawn in a real window, and what that costs, for five seconds each.
+    /// The share of one processor core this process uses for a while.
+    private func busy(_ seconds: Double, _ app: NSApplication) async throws -> Double {
+        let before = Self.processor(), start = Self.clock()
+        try await Self.live(seconds, app)
+        return (Self.processor() - before) / (Self.clock() - start) * 100
+    }
+
+    /// How often a scene is drawn in a real window, how evenly it moves, and what that costs, for ten seconds each.
     func test_evennessOnTheScreen() async throws {
         try optIn()
         try optIn("HERON_FRAME_WINDOW")
@@ -236,19 +257,25 @@ final class FrameTimesTests: XCTestCase {
             panel.contentView = view
             panel.orderFrontRegardless()
             if name == "office" { canvas.show(now, picked: nil, cardWidth: 0, theme: HeronTheme.resolve(theme: .dusk, accent: .system, isDark: false), still: false) }
-            try await Self.live(4, app)
-            let watch = Watch()
+            try await Self.live(2.5, app)
             let picture = try XCTUnwrap(Self.scene(in: view), name)
+            // First as the app runs, with nobody watching the view: a watcher may itself make it draw more often.
+            let alone = try await busy(2.5, app)
+            let watch = Watch()
             picture.delegate = watch
-            let before = Self.processor(), start = Self.clock()
-            try await Self.live(5, app)
-            let used = (Self.processor() - before) / (Self.clock() - start) * 100
+            try await Self.live(2.5, app)
             picture.delegate = nil
+            // And once held to half the screen's pictures, to see what drawing the same pose again costs.
+            let usualPace = picture.preferredFramesPerSecond
+            picture.preferredFramesPerSecond = (panel.screen?.maximumFramesPerSecond ?? 60) / 2
+            try await Self.live(0.5, app)
+            let halved = try await busy(2, app)
+            picture.preferredFramesPerSecond = usualPace
             let times = watch.times, gaps = zip(times.dropFirst(), times).map { $0 - $1 }
-            let usual = Self.at(0.5, of: gaps)
-            let uneven = gaps.filter { abs($0 - usual) > 4 }.count
-            Self.say("screen \(name) hz=\(panel.screen?.maximumFramesPerSecond ?? 0) visible=\(panel.occlusionState.contains(.visible))", gaps)
-            print("FRAMES screen \(name) perSecond=\(String(format: "%.1f", Double(gaps.count) / 5)) uneven=\(uneven * 100 / max(1, gaps.count))% processor=\(String(format: "%.1f", used))%")
+            let moves = watch.moves, steps = zip(moves.dropFirst(), moves).map { $0 - $1 }, step = Self.at(0.5, of: steps)
+            Self.say("drawn \(name) hz=\(panel.screen?.maximumFramesPerSecond ?? 0) visible=\(panel.occlusionState.contains(.visible))", gaps)
+            Self.say("moves \(name) uneven=\(steps.filter { abs($0 - step) > 4 }.count * 100 / max(1, steps.count))%", steps)
+            print("FRAMES busy \(name) alone=\(String(format: "%.1f", alone))% halved=\(String(format: "%.1f", halved))%")
             panel.orderOut(nil)
             panel.contentView = nil
             panel.close()
