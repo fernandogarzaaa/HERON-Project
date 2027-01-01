@@ -56,6 +56,7 @@ mod files;
 mod library;
 mod followups;
 mod habits;
+mod stand_in;
 mod inherit;
 mod money;
 mod providers;
@@ -264,6 +265,7 @@ fn build(app: Arc<App>, token: String, loopback_only: bool, http: crate::oauth::
         .merge(calls::routes())
         .merge(followups::routes())
         .merge(habits::routes())
+        .merge(stand_in::routes())
         .merge(money::routes())
         .merge(looks::routes())
         .merge(visit::routes())

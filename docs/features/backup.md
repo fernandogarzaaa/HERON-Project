@@ -34,7 +34,7 @@ and personality, and the settings that say how Heron works.
   on a computer: it asks again there. "Never" rules from both computers count, and of two spending limits the
   lower one. Schedules and MCP servers wait
   until you turn them on.
-- Permission to read sent mail or bills. You choose that again on the new Mac.
+- Permission to read sent mail or bills, or to guess your answers. You choose that again on the new Mac.
 - Background recording of app use, screen text and typing stays off, even with an older backup.
   See [Apps to leave out](quick-heron.md#apps-to-leave-out) to manage earlier visits on this Mac.
 - Your paired phone and chat apps, webhooks, the other computers you added, your face and voice, and voices copied from people.

@@ -141,6 +141,7 @@ pub mod sources;
 pub mod sources_health;
 pub mod speech;
 pub mod spending;
+pub mod stand_in;
 mod model_policy;
 pub mod spend_guardrails;
 pub mod provider_failover;
