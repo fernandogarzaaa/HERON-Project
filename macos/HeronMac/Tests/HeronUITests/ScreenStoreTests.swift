@@ -1273,7 +1273,14 @@ final class ScreenStoreTests: XCTestCase {
         await model.refreshState()
         XCTAssertEqual(model.footerModelName, "gpt-4o")
         let bare = AppModel(client: client, preferences: DisplayPreferences(defaults: TestDefaults.make()), now: { self.now })
-        XCTAssertEqual(bare.footerModelName, "No model", "before the first state")
+        XCTAssertEqual(bare.footerModelName, "Starting…", "before the first state")
+        XCTAssertEqual(bare.footerLine, "", "no safety setting is stated before it is read")
+        XCTAssertFalse(bare.isModelConnected)
+        client.setModel("", label: nil, servesLabel: false)
+        await model.refreshState()
+        XCTAssertEqual(model.footerModelName, "No model connected")
+        XCTAssertFalse(model.isModelConnected)
+        XCTAssertEqual(model.footerLine, "Sandbox on · Ask first", "what was read is still said")
     }
 
     // MARK: Settings: the Never list (heron-v1.md item 35h)

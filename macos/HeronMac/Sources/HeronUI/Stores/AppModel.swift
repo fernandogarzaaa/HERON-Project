@@ -458,15 +458,25 @@ public final class AppModel {
         }
     }
 
-    /// The sidebar footer's model name: the CLI provider's short name when one is active, else the model.
-    public var footerModelName: String { state?.modelDisplayName ?? "No model" }
+    /// Whether the core has answered and has a model to ask. The footer's dot is green only then.
+    public var isModelConnected: Bool {
+        guard let state else { return false }
+        return state.modelReady != false && !state.modelDisplayName.isEmpty
+    }
 
-    /// "Sandbox on · Ask first", from `/api/state`.
+    /// The sidebar footer's model name: the CLI provider's short name when one is active, else the model.
+    public var footerModelName: String {
+        guard let state else { return "Starting…" }
+        return isModelConnected ? state.modelDisplayName : "No model connected"
+    }
+
+    /// "Sandbox on · Ask first", from `/api/state`. Empty before the core has answered: a safety setting that was
+    /// not read is not stated.
     public var footerLine: String {
-        if state?.unrestricted == true { return "Unrestricted · No sandbox" }
-        let mode = state?.mode.title ?? PermissionMode.ask.title
-        let sandbox = state?.sandboxOn == false ? "Sandbox off" : "Sandbox on"
-        return "\(sandbox) · \(mode)"
+        guard let state else { return "" }
+        if state.unrestricted { return "Unrestricted · No sandbox" }
+        let sandbox = state.sandboxOn ? "Sandbox on" : "Sandbox off"
+        return "\(sandbox) · \(state.mode.title)"
     }
 
     /// "Continue with 3.0.1": accepts that version, then sends the message again. The core is asked what is installed now, because

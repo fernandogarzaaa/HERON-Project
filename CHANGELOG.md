@@ -11,6 +11,7 @@
 - On iPhone, the character's mouth moves while Heron speaks with your Personal Voice.
 - On Mac, after sleep or a restart of Heron's core, the sidebar character shows what is really happening: it no longer stays on working or waiting, and does not miss an approval.
 - On Mac, the sidebar names your open conversation only when that one is working, and says "Working…" for a scheduled job or another bot.
+- On Mac, the bottom of the sidebar says "Starting…" until Heron has answered and "No model connected" when there is none, with a grey dot, and names no safety setting before it is read.
 
 ## 0.4.2 — 2027-01-01
 

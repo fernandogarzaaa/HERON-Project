@@ -115,6 +115,7 @@ pub struct CoreStateWire {
     pub risk_notice_accepted: bool,
     pub sandbox: String,
     pub has_key: bool,
+    pub model_ready: Option<bool>,
 }
 
 #[derive(Serialize, JsonSchema)]
