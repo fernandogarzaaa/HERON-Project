@@ -35,7 +35,7 @@ final class WordsPaceTests: XCTestCase {
         defer { model.stopEvents() }
         let before = text(model)
         for word in ["I will ", "look ", "it up."] { model.route(CoreEvent(sessionID: session, runID: "pace", kind: .text(word))) }
-        model.route(CoreEvent(sessionID: session, runID: "pace", kind: .toolStart(id: "t1", name: "web_search", summary: "Searching", args: nil)))
+        model.route(CoreEvent(sessionID: session, runID: "pace", kind: .toolStart(id: "t1", name: "web_search", summary: "Searching", risk: "low")))
         let message = try XCTUnwrap(model.chat.messages.last { $0.role == .assistant })
         XCTAssertEqual(message.text, before + "I will look it up.")
         XCTAssertEqual(message.settledCharacters, message.text.count, "the words belong before the step")
