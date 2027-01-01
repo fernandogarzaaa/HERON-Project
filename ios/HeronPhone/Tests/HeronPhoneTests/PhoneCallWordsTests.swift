@@ -23,6 +23,16 @@ final class PhoneCallWordsTests: XCTestCase {
         XCTAssertFalse(isEcho("", beganMs: 10_400))
     }
 
+    func testNodsAndThanksAskForNothing() {
+        for words in ["Okay", "Yeah", "Mhm", "Thanks!", "Okay, thank you", "yes"] { XCTAssertTrue(CallWords.isNodOrThanks(words), words) }
+        for words in ["Okay, send it to Ada", "Thanks, and check tomorrow too", "No", "Stop", ""] { XCTAssertFalse(CallWords.isNodOrThanks(words), words) }
+    }
+
+    func testAYesIsStillToldAsAYes() {
+        XCTAssertTrue(CallWords.isAssent("yes"))
+        XCTAssertTrue(CallWords.isAssent("Sure, go ahead"))
+    }
+
     func testARealCutInStillInterrupts() {
         XCTAssertTrue(CallWords.interrupt("move the first one to Friday", over: said, echoCancelled: true))
         XCTAssertTrue(CallWords.interrupt("can you move that to Friday", over: said, echoCancelled: false))

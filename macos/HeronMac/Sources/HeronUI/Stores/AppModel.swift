@@ -417,7 +417,7 @@ public final class AppModel {
                 await self.voice.apply(phrase.words, chat: self.chat, approvalWaiting: !self.approvals.live.isEmpty, startedAtMs: phrase.startMs)
                 return
             }
-            guard self.call.takes(phrase, name: self.callName) else { return }
+            guard self.call.takes(phrase, name: self.callName, waiting: self.waitingForClick) else { return }
             if self.waitingForClick, CallWords.isAssent(phrase.words) {
                 self.audio.enqueue("That one needs a click on your screen.", agent: self.call.agentID)
                 return

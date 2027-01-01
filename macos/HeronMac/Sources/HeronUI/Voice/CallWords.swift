@@ -30,6 +30,8 @@ enum CallWords {
     /// Said while listening. They don't ask the agent to stop.
     private static let nods: Set<String> = ["ah", "aha", "cool", "hm", "hmm", "huh", "mhm", "mm", "nice", "oh", "ok", "okay", "right", "sure",
                                             "uh", "um", "wow", "yeah", "yep", "yes"]
+    /// A thank-you. Like a nod, it asks for nothing.
+    private static let thanks: Set<String> = ["cheers", "thank", "thanks", "you"]
     static let stops: Set<String> = ["be quiet", "hang on", "hold on", "no", "quiet", "stop", "wait"]
     private static let assents: Set<String> = ["absolutely", "ahead", "allow", "always", "approve", "approved", "confirm", "definitely", "do", "fine", "go",
                                                "good", "it", "once", "please", "sounds", "that", "that's"]
@@ -93,6 +95,12 @@ enum CallWords {
     static func isAssent(_ words: String) -> Bool {
         let heard = tokens(words)
         return !heard.isEmpty && heard.allSatisfy { nods.contains($0) || assents.contains($0) }
+    }
+
+    /// "Okay, thanks": nods and thanks and nothing else. Sent on while the agent works, it would end the work.
+    static func isNodOrThanks(_ words: String) -> Bool {
+        let heard = tokens(words)
+        return !heard.isEmpty && heard.allSatisfy { nods.contains($0) || thanks.contains($0) }
     }
 
     /// "Goodbye", "hang up", alone or with the agent's name.

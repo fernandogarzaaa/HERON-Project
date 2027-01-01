@@ -7,6 +7,7 @@
 - Characters no longer jump to the ground in one step when you tap them again mid-hop or when a cheer starts or ends. The movement code can also keep two bots with the same look from moving as one, though the apps do not use that yet.
 - On a call in Mobile Office or an outdoor place, on Mac and iPhone, the character's mouth now opens and closes with the words instead of hanging half open.
 - On an iPhone call, Heron's own voice is not shown or sent as something you said.
+- On a call, saying "okay" or "thanks" while Heron works lets it go on.
 
 ## 0.4.2 — 2027-01-01
 

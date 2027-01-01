@@ -267,6 +267,8 @@ final class PhoneCall: AvatarVoice {
         }
         // A yes can't be given by voice, and sent on it would only end the work that waits.
         if CallWords.isAssent(words), !model.needs(of: agent).isEmpty { return say(isInCar ? "That needs your yes on the iPhone, once you've parked." : "That needs your yes on the screen.") }
+        // A nod or a thank-you asks for nothing, and sent on it would end the work under way or waiting for a yes.
+        if isAsking || !model.needs(of: agent).isEmpty, CallWords.isNodOrThanks(words) { return }
         ask(phrase)
     }
 

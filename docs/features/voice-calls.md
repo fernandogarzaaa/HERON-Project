@@ -8,6 +8,7 @@ out loud in its own voice, and you can cut in at any time.
 - Press **Call** under the message box, next to an agent on the Agents screen, or Shift-Command-C.
 - Just talk. The agent answers when you pause.
 - Talk over it to stop it. A "yeah" or "mhm" does not stop it. "Stop" ends the answer.
+- A nod or a "thanks" while it works or waits for your click does not stop the work either.
 - On iPhone, what the microphone picks up of the agent's own voice is not shown or sent as your words.
 - Say another agent's name first to talk with that one: "Mango, are the beds watered?"
 - **Mute** closes your side. **Voice** changes how the agent sounds and lets you hear it at once.
