@@ -146,12 +146,18 @@ enum LakeProps {
     /// Another scene has three homes of its own, in the same order.
     /// `outdoors` is for a place in real 3D, where a flat colour would look like cut paper.
     static func home(_ kind: Home, in scene: String, night: Bool, outdoors: Bool = false) -> SCNNode {
+        // In 3D the lake's own homes are built from the same list of solids as every other scene's.
+        if outdoors, isBuilt, let names = PlaceBook.shared.scenes[scene]?.homes ?? PlaceBook.shared.scenes[HeronPlace.lake]?.homes,
+           names.indices.contains(kind.rawValue), let shapes = PlaceBook.shared.homes[names[kind.rawValue]] {
+            return node(shapes, night: night, outdoors: true)
+        }
         guard scene != HeronPlace.lake, let names = PlaceBook.shared.scenes[scene]?.homes, names.indices.contains(kind.rawValue), let shapes = PlaceBook.shared.homes[names[kind.rawValue]] else { return home(kind, night: night, outdoors: outdoors) }
         return node(shapes, night: night, outdoors: outdoors)
     }
 
     /// The solids of a thing or a home, as one.
     static func node(_ shapes: [PlaceBook.Shape], night: Bool, outdoors: Bool = false) -> SCNNode {
+        if outdoors, isBuilt { return OfficeModels.home(shapes.map { solid($0) }, night: night) }
         let s = OfficeShape()
         for one in shapes {
             let color = OfficeColor(one.color), at = one.at, size = one.size, turn = one.turn
@@ -163,6 +169,19 @@ enum LakeProps {
             }
         }
         return s.node(clay(night: night, outdoors: outdoors))
+    }
+
+    /// False draws a 3D place's homes with the flat solids, for the pictures that compare the two.
+    static var isBuilt = true
+
+    private static func solid(_ one: PlaceBook.Shape) -> OfficeModels.HomeSolid {
+        let kind: OfficeModels.HomeSolid.Kind = switch one.kind {
+        case .box: .box
+        case .cyl: .cylinder
+        case .ball: .ball
+        case .cone: .cone
+        }
+        return OfficeModels.HomeSolid(kind: kind, color: one.color, at: one.at, size: one.size, turn: one.turn)
     }
 
     /// Homes and things stand at the height of the water, or of the ground that is level with it.

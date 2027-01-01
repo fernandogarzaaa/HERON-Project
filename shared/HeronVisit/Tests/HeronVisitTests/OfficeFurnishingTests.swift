@@ -144,6 +144,9 @@ final class OfficeFurnishingTests: XCTestCase {
 
     @MainActor
     func testWindowHasARecessedViewBetweenThePlannerAndGlassAtDayAndNight() throws {
+        // The cut-out landscape, which a device that can't draw the 3D place still gets.
+        RealityOffice.realLook = false
+        defer { RealityOffice.realLook = true }
         for style in VisitCatalog.officeOrder {
             let room = RealityOffice.room(style: style, night: style != "lakeside")
             let window = try XCTUnwrap(room.findEntity(named: "window:" + style))

@@ -61,12 +61,14 @@ extension RealityOffice {
 @MainActor
 struct OfficeWindow {
     let opening: BoundingBox
+    let style: String
     let view: String
     let night: Bool
 
     func install(in window: Entity) {
         let span = opening.extents.x + 1.10
         let origin = SIMD3(opening.center.x, opening.min.y, opening.min.z - 0.60)
+        if RealityOffice.realLook, photograph(in: window, width: span, at: origin + SIMD3(0, 0.46, 0)) { return }
         var sky = UnlitMaterial()
         if view == "space" {
             sky.color = .init(tint: OfficeColor(0x192B47).platformColor)
@@ -161,6 +163,20 @@ struct OfficeWindow {
         }
     }
 
+    /// The real 3D place on the sheet behind the glass. False when it can't be drawn.
+    private func photograph(in window: Entity, width: Float, at position: SIMD3<Float>) -> Bool {
+        let place = RealityOfficeOutside.place(style: style, view: view)
+        guard let picture = RealityOfficeOutside.picture(place, night: night),
+              let texture = try? TextureResource.generate(from: picture, options: .init(semantic: .color)) else { return false }
+        var seen = UnlitMaterial()
+        seen.color = .init(tint: .white, texture: .init(texture))
+        let sheet = ModelEntity(mesh: panorama(width: width, crop: 0), materials: [seen])
+        sheet.position = position
+        sheet.name = "window-vista"
+        window.addChild(sheet)
+        return true
+    }
+
     private func haze(_ hex: UInt32) -> PhysicallyBasedMaterial {
         var material = PhysicallyBasedMaterial()
         let color = OfficeColor(hex)
@@ -173,14 +189,15 @@ struct OfficeWindow {
         return material
     }
 
-    private func panorama(width: Float) -> MeshResource {
+    /// `crop` leaves out that much of the picture at the top and at the bottom.
+    private func panorama(width: Float, crop: Float = 1.0 / 6) -> MeshResource {
         let w = width / 2, h = width / 6
         var mesh = MeshDescriptor(name: "sky-reflection")
         mesh.positions = MeshBuffers.Positions([SIMD3(-w, -h, 0), SIMD3(w, -h, 0), SIMD3(w, h, 0), SIMD3(-w, h, 0)])
         mesh.normals = MeshBuffers.Normals(Array(repeating: SIMD3<Float>(0, 0, 1), count: 4))
         mesh.textureCoordinates = MeshBuffers.TextureCoordinates([
-            SIMD2<Float>(0, 1.0 / 6), SIMD2<Float>(1, 1.0 / 6),
-            SIMD2<Float>(1, 5.0 / 6), SIMD2<Float>(0, 5.0 / 6),
+            SIMD2<Float>(0, crop), SIMD2<Float>(1, crop),
+            SIMD2<Float>(1, 1 - crop), SIMD2<Float>(0, 1 - crop),
         ])
         mesh.primitives = .triangles([0, 1, 2, 0, 2, 3])
         return (try? MeshResource.generate(from: [mesh])) ?? .generatePlane(width: width, height: width / 3)

@@ -30,7 +30,7 @@ struct OfficeInterior {
         timber = wood
     }
 
-    func furnish(_ pieces: [OfficeBuilt.Piece]) -> Entity {
+    func furnish(_ pieces: [OfficeBuilt.Piece], night: Bool = false) -> Entity {
         let group = Entity()
         group.name = "reading-nook"
         group.addChild(bookcase())
@@ -56,9 +56,14 @@ struct OfficeInterior {
         if let piece = pieces.first(where: { $0.kind == feature }) {
             let prop = Entity()
             prop.name = piece.id
-            for part in piece.parts {
-                if let model = RealityParts.solid(part, boxMesh: { RealityMesh.roundedBox(size: $0, cornerRadius: $1) }) {
-                    prop.addChild(model)
+            if RealityOffice.realLook, let body = OfficeModels.node(for: piece, night: night), let model = RealityModel.entity(body) {
+                model.name = "model." + piece.kind
+                prop.addChild(model)
+            } else {
+                for part in piece.parts {
+                    if let model = RealityParts.solid(part, boxMesh: { RealityMesh.roundedBox(size: $0, cornerRadius: $1) }) {
+                        prop.addChild(model)
+                    }
                 }
             }
             prop.orientation = OfficeShape.rotation(0, -0.28, 0)

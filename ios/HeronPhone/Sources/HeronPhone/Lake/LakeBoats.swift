@@ -21,18 +21,39 @@ final class LakeBoats {
     private static let slots: [(at: SIMD2<Float>, turn: Float)] = [(SIMD2(-0.98, -0.55), 0.35), (SIMD2(1.0, -0.6), -0.5)]
     static var most: Int { slots.count }
 
-    private struct Hull { let node: SCNNode, sail: SCNMaterial, paper: SCNMaterial; var boat: LakeBoat?; var shown: Float = 0 }
+    private struct Hull {
+        /// `flat` is drawn on the painted lake, `folded` in a 3D place.
+        let node: SCNNode, flat: SCNNode, folded: SCNNode
+        let sails: [SCNMaterial], papers: [SCNMaterial]
+        var boat: LakeBoat?
+        var shown: Float = 0
+    }
     private var hulls: [Hull] = []
     private var last: (boats: [LakeBoat], night: Bool)?
 
     init(in scene: SCNScene) {
         for slot in Self.slots {
             let paper = OfficeLight.clay(night: false), sail = OfficeLight.clay(night: false)
-            let node = Self.fold(paper: paper, sail: sail)
+            let flat = Self.fold(paper: paper, sail: sail)
+            let white = OfficeModels.paper(), coloured = OfficeModels.paper()
+            let folded = OfficeModels.paperBoat(paper: white, sail: coloured)
+            (flat.name, folded.name) = ("boat.flat", "boat.folded")
+            folded.isHidden = true
+            let node = SCNNode()
+            node.addChildNode(flat)
+            node.addChildNode(folded)
             node.simdPosition = SIMD3(slot.at.x, -1, slot.at.y)
             node.isHidden = true
             scene.rootNode.addChildNode(node)
-            hulls.append(Hull(node: node, sail: sail, paper: paper))
+            hulls.append(Hull(node: node, flat: flat, folded: folded, sails: [sail, coloured], papers: [paper, white]))
+        }
+    }
+
+    /// Real paper in a 3D place, the flat shape on the painted lake.
+    func dress(outdoors: Bool) {
+        for hull in hulls {
+            hull.flat.isHidden = outdoors
+            hull.folded.isHidden = !outdoors
         }
     }
 
@@ -55,8 +76,8 @@ final class LakeBoats {
             new.append(Self.slots[i].at)
         }
         for hull in hulls {
-            hull.paper.diffuse.contents = OfficeColor(night ? 0xC9D2E6 : 0xFFFDF8).platformColor
-            hull.sail.diffuse.contents = OfficeColor(hull.boat?.isDone == true ? 0x4FA57F : night ? 0xB4826F : 0xE39A7C).platformColor
+            for paper in hull.papers { paper.diffuse.contents = OfficeColor(night ? 0xC9D2E6 : 0xFFFDF8).platformColor }
+            for sail in hull.sails { sail.diffuse.contents = OfficeColor(hull.boat?.isDone == true ? 0x4FA57F : night ? 0xB4826F : 0xE39A7C).platformColor }
         }
         return new
     }
