@@ -416,6 +416,16 @@ AI use runs on your own provider account. No credits are included.
 - A second Mac copy using its own `HERON_HOME` keeps separate preferences and leaves the regular copy running. Only the regular copy can change the login item.
 - The legacy Slint window, `heron-desktop`, is gone. You can still use the command-line tool, background service, native Mac app, and iPhone companion.
 - See the [Heron Companion License](LICENSE) for the terms that apply starting with 0.4.2, the [previous license](LICENSE-APACHE) for earlier versions and the [third-party notices](THIRD_PARTY_NOTICES.md).
+- In the office, characters celebrate only a finished job, not every answer, and in a team only those who had a turn.
+- An agent no longer stays "Speaking" or "Listening to you" when the app that said so quits: the mark ends after about half a minute.
+- Characters no longer jump to the ground in one step when you tap them again mid-hop or when a cheer starts or ends. The movement code can also keep two bots with the same look from moving as one, though the apps do not use that yet.
+- On a call in Mobile Office or an outdoor place, on Mac and iPhone, the character's mouth now opens and closes with the words instead of hanging half open.
+- On an iPhone call, Heron's own voice is not shown or sent as something you said.
+- On a call, saying "okay" or "thanks" while Heron works lets it go on.
+- On iPhone, the character's mouth moves while Heron speaks with your Personal Voice.
+- On Mac, after sleep or a restart of Heron's core, the sidebar character shows what is really happening: it no longer stays on working or waiting, and does not miss an approval.
+- On Mac, the sidebar names your open conversation only when that one is working, and says "Working…" for a scheduled job or another bot.
+- On Mac, the bottom of the sidebar says "Starting…" until Heron has answered and "No model connected" when there is none, with a grey dot, and names no safety setting before it is read.
 
 ## 0.4.1 — 2026-12-18
 

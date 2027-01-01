@@ -14,7 +14,7 @@ the room itself and needs no browser.
 | at the team table | in a team chat |
 | marked "Speaking" or "Listening to you" | talking out loud with you |
 | on the gold mat, waving | waiting for your answer |
-| celebrating with confetti | just finished |
+| celebrating with confetti | just finished a job: work with a tool, not only an answer |
 | slumped, with "Stopped by a problem" | in a run that failed |
 | in the lounge or by the pond | free |
 | facing another one, with a speech bubble | free, and making small talk |

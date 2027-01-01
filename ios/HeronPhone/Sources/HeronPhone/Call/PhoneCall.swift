@@ -66,7 +66,13 @@ final class PhoneCall: AvatarVoice {
     @ObservationIgnored private var asking: Task<Void, Never>?
     /// The sentence being heard, and when its sound began.
     @ObservationIgnored private var heard: (motion: SpeechMotion, from: CFTimeInterval)?
+    /// iOS is saying a sentence in the owner's Personal Voice, whose sound the app never gets.
+    @ObservationIgnored private var isSpeakingUnheard = false
     @ObservationIgnored private var recentlySaid: [String] = []
+    /// When the voice last went quiet, on the host clock.
+    @ObservationIgnored private var voiceEndedMs: Int64?
+    /// The phrase under way silenced the voice, so it is the owner's.
+    @ObservationIgnored private var isCutting = false
     @ObservationIgnored private var hasAnswered = false
     /// The owner talked over the last answer. It goes with their next phrase.
     @ObservationIgnored private var cutIn = false
@@ -93,7 +99,14 @@ final class PhoneCall: AvatarVoice {
 
     // MARK: What the avatar follows
 
-    func mouth(at time: CFTimeInterval) -> AvatarMouth? { heard.map { $0.motion.mouth(at: time - $0.from) } }
+    func mouth(at time: CFTimeInterval) -> AvatarMouth? { isSpeakingUnheard ? Self.talking(at: time) : heard.map { $0.motion.mouth(at: time - $0.from) } }
+
+    /// A mouth that only talks, for a voice it can't follow: the movement `characters.js` makes when it is given none.
+    static func talking(at time: CFTimeInterval) -> AvatarMouth {
+        AvatarMouth(open: Float(0.75 * abs(sin(time * 9) * sin(time * 3.7))), wide: Float(0.4 * sin(time * 5.3)),
+                    stress: Float(pow(max(0, sin(time * 2.6)), 6)))
+    }
+
     var ownerLevel: Float? { isOn ? ears?.level : nil }
 
     // MARK: The call
@@ -118,6 +131,7 @@ final class PhoneCall: AvatarVoice {
         self.agent = agent
         (isConnecting, isSmall, isMuted, hasAnswered, cutIn) = (true, false, false, false, false)
         isGivenUp = false
+        (voiceEndedMs, isCutting) = (nil, false)
         (note, session, hearing, card) = (nil, nil, "", nil)
         lines = []
         forgetOwner()
@@ -254,11 +268,20 @@ final class PhoneCall: AvatarVoice {
     /// The phrase under way grew. Real words over the agent's voice silence it at once.
     private func hears(_ words: String) {
         guard isOn else { return }
-        if !words.isEmpty { lastSound = .now }
-        hearing = words
-        guard isSpeaking, cuts(words) else { return }
-        cutIn = hasAnswered
-        hush()
+        if words.isEmpty { isCutting = false } else { lastSound = .now }
+        if isSpeaking {
+            // Its own voice and a "yeah" are not shown as something the owner said.
+            guard cuts(words) else {
+                hearing = ""
+                return
+            }
+            (cutIn, isCutting, hearing) = (hasAnswered, true, words)
+            hush()
+            return
+        }
+        // Only the caption, so the full second counts with the echo canceller too.
+        let isEcho = !isCutting && CallWords.isEcho(words, of: recentlySaid, beganMs: HostClock.nowMs(), voiceEndedMs: voiceEndedMs, echoCancelled: false)
+        hearing = isEcho ? "" : words
     }
 
     private func cuts(_ words: String) -> Bool { CallWords.interrupt(words, over: recentlySaid, echoCancelled: sound.cancelsEcho) }
@@ -267,10 +290,14 @@ final class PhoneCall: AvatarVoice {
         guard isOn else { return }
         (lastSound, hearing) = (.now, "")
         let words = phrase.words
+        let didCut = isCutting
+        isCutting = false
         if CallWords.hangsUp(words, agent: name) { return hangUp() }
         if isSpeaking {
             guard cuts(words) else { return }
             hush()
+        } else if !didCut, CallWords.isEcho(words, of: recentlySaid, beganMs: phrase.startMs ?? HostClock.nowMs(), voiceEndedMs: voiceEndedMs, echoCancelled: sound.cancelsEcho) {
+            return
         }
         if CallWords.stops.contains(CallWords.tokens(words).joined(separator: " ")), cutIn || isAsking {
             cutIn = false
@@ -278,6 +305,8 @@ final class PhoneCall: AvatarVoice {
         }
         // A yes can't be given by voice, and sent on it would only end the work that waits.
         if CallWords.isAssent(words), !model.needs(of: agent).isEmpty { return say(isInCar ? "That needs your yes on the iPhone, once you've parked." : "That needs your yes on the screen.") }
+        // A nod or a thank-you asks for nothing, and sent on it would end the work under way or waiting for a yes.
+        if isAsking || !model.needs(of: agent).isEmpty, CallWords.isNodOrThanks(words) { return }
         ask(phrase)
     }
 
@@ -402,14 +431,20 @@ final class PhoneCall: AvatarVoice {
             guard spoken != nil || piece.personal != nil else { continue }
             isSpeaking = true
             recentlySaid = recentlySaid.suffix(2) + [piece.text]
-            if let own = piece.personal { await personal.say(piece.text, own) }
-            guard mine == turn else { return }
+            if let own = piece.personal {
+                isSpeakingUnheard = true
+                await personal.say(piece.text, own)
+                // A cut-off sentence was already ended by `hush`, and another may be under way.
+                guard mine == turn else { return }
+                isSpeakingUnheard = false
+            }
             guard let spoken else { continue }
             heard = (spoken.motion, CACurrentMediaTime() + sound.delay)
             await sound.play(spoken.samples)
             guard mine == turn else { return }
             heard = nil
         }
+        if isSpeaking { voiceEndedMs = HostClock.nowMs() }
         (isSpeaking, speaking, lastSound) = (false, nil, .now)
     }
 
@@ -418,7 +453,9 @@ final class PhoneCall: AvatarVoice {
         turn += 1
         for piece in queue { piece.sound.cancel() }
         speaking?.cancel()
+        if isSpeaking { voiceEndedMs = HostClock.nowMs() }
         (queue, speaking, isSpeaking, heard) = ([], nil, false, nil)
+        isSpeakingUnheard = false
         sound.silence()
         personal.stop()
     }

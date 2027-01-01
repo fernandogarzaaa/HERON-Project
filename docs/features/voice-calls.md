@@ -8,6 +8,8 @@ out loud in its own voice, and you can cut in at any time.
 - Press **Call** under the message box, next to an agent on the Agents screen, or Shift-Command-C.
 - Just talk. The agent answers when you pause.
 - Talk over it to stop it. A "yeah" or "mhm" does not stop it. "Stop" ends the answer.
+- A nod or a "thanks" while it works or waits for your click does not stop the work either.
+- On iPhone, what the microphone picks up of the agent's own voice is not shown or sent as your words.
 - Say another agent's name first to talk with that one: "Mango, are the beds watered?"
 - **Mute** closes your side. **Voice** changes how the agent sounds and lets you hear it at once.
 - Escape shrinks the call to a bar, so you can use the rest of Heron. "Goodbye" or **Hang up** ends it.
@@ -75,7 +77,8 @@ is not the same voice.
 - **Delete** removes the recording. Whoever spoke with it gets one of Heron's own voices.
 
 Your iPhone can also make a **Personal Voice** of you (Settings, Accessibility, Personal Voice). Heron speaks
-with it on that iPhone only, and the character's mouth stays still, because iOS gives no app its sound.
+with it on that iPhone only. The character's mouth moves while it speaks, but can't follow the words, because iOS gives no app
+its sound.
 
 ## For developers
 

@@ -2152,15 +2152,16 @@ use super::voice::MAX_SPEAK_CHARS;
         h.json("POST", "/approve", json!({"id": live[0]["id"], "decision": "once"})).await;
         team_run(&h, chat).await;
         // `busy` ends just before the outcome is published.
-        let mut done = Value::Null;
+        let mut office = Value::Null;
         for _ in 0..100 {
-            done = in_office(&h.json("GET", "/office", Value::Null).await, "mango")["state"].clone();
-            if done == "done" {
+            office = h.json("GET", "/office", Value::Null).await;
+            if in_office(&office, &format!("account:{a}"))["state"] == "done" {
                 break;
             }
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
-        assert_eq!(done, "done");
+        assert_eq!(in_office(&office, &format!("account:{a}"))["state"], "done", "it did the work: {office}");
+        assert_eq!(in_office(&office, "mango")["state"], "idle", "it never had a turn: {office}");
     }
 
     #[tokio::test]
@@ -2178,6 +2179,9 @@ use super::voice::MAX_SPEAK_CHARS;
         h.json("POST", "/approve", json!({"id": ask["id"], "decision": "once"})).await;
         chat.all().await;
         assert_eq!(in_office(&h.json("GET", "/office", Value::Null).await, "heron")["state"], "done");
+        let talk = harness(scripted(vec![Message::assistant("Hello.")]), true, |_| {}).await;
+        talk.chat(json!({"message": "Hi"})).await.all().await;
+        assert_eq!(in_office(&talk.json("GET", "/office", Value::Null).await, "heron")["state"], "idle", "an answer is not a finished job");
         let broken = harness(Arc::new(FailingLlm("401: bad key")), true, |_| {}).await;
         broken.chat(json!({"message": "Hi"})).await.all().await;
         assert_eq!(in_office(&broken.json("GET", "/office", Value::Null).await, "heron")["state"], "error");
@@ -2503,6 +2507,24 @@ use super::voice::MAX_SPEAK_CHARS;
         assert_eq!(h.send("POST", "/voice/activity", json!({"state": "singing"})).await.status, 400);
         let seen: Vec<_> = bus_events(&mut events, "agent_voice").await.into_iter().map(|e| (e["type"].clone(), e["agent_id"].clone(), e["state"].clone())).collect();
         assert_eq!(seen, [(json!("agent_voice"), json!("mango"), json!("speaking")), (json!("agent_voice"), json!("heron"), json!("idle"))]);
+    }
+
+    #[tokio::test]
+    async fn a_voice_report_nobody_renews_runs_out() {
+        let h = harness(scripted(vec![]), true, |_| {}).await;
+        let mut events = h.app.events.subscribe(None);
+        let wait = || tokio::time::sleep(Duration::from_millis(1200));
+        let states = |seen: Vec<Value>| seen.into_iter().map(|e| e["state"].as_str().unwrap().to_string()).collect::<Vec<_>>();
+        // The tests' reports hold for two seconds. A second report, and then a sentence played, keep it going.
+        assert_eq!(h.send("POST", "/voice/activity", json!({"state": "speaking"})).await.status, 204);
+        wait().await;
+        assert_eq!(h.send("POST", "/voice/activity", json!({"state": "speaking"})).await.status, 204);
+        wait().await;
+        assert_eq!(h.send("POST", "/voice/played", json!({"text": "Still here.", "start_ms": 1, "end_ms": 2})).await.status, 204);
+        wait().await;
+        assert_eq!(states(bus_events(&mut events, "agent_voice").await), ["speaking", "speaking"]);
+        tokio::time::sleep(Duration::from_millis(1500)).await;
+        assert_eq!(states(bus_events(&mut events, "agent_voice").await), ["idle"], "whoever reported has gone quiet");
     }
 
     #[tokio::test]

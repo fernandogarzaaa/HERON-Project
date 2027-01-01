@@ -267,6 +267,12 @@ impl EventBus {
         last
     }
 
+    /// The team bots that took a turn in a run, by name, of the events kept.
+    pub fn took_turns(&self, run_id: &str) -> HashSet<String> {
+        let ring = self.0.ring.lock().unwrap_or_else(|e| e.into_inner());
+        ring.iter().filter(|e| e.run_id == run_id && e.kind() == "team_turn").filter_map(|e| e.json["bot"].as_str().map(str::to_string)).collect()
+    }
+
     /// The last `seq` issued, or the one before the first when there has been no event.
     pub fn last_seq(&self) -> u64 {
         self.0.next_seq.load(Ordering::SeqCst) - 1

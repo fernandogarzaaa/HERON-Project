@@ -323,6 +323,9 @@ public struct CoreState: Sendable, Equatable {
     /// The core serves the sandbox kind as a name: `seatbelt`, `bubblewrap` or `none`.
     public var sandbox: String
     public var hasKey: Bool
+    /// Whether the core has what it needs to ask a model: a key, a model on this computer, a CLI provider or the demo.
+    /// Nil from a core that does not say.
+    public var modelReady: Bool?
     /// Unrestricted mode: in conversations typed on this Mac nothing asks, and commands run without the sandbox.
     public var unrestricted: Bool = false
     public var unrestrictedMode: UnrestrictedMode?

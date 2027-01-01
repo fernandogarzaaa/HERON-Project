@@ -613,7 +613,8 @@ struct LakeHome: View {
 
     static func visitLevel(agent: String?, phase: PhoneCall.Phase, voice: any AvatarVoice, visit: VisitPlace) -> Float {
         guard agent == "heron", phase == .speaking, visit.usesReality else { return 0 }
-        return voice.mouth(at: CACurrentMediaTime())?.open ?? 0
+        // The picture is seen about a frame from now.
+        return voice.mouth(at: CACurrentMediaTime() + 1 / 60)?.open ?? 0
     }
 
     private func mood(_ worker: Worker?, id: String) -> LakeMood {

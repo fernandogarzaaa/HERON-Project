@@ -233,6 +233,9 @@ public final class AppModel {
     @ObservationIgnored private var replyStreams: [(runID: String, stream: ReplyStream)] = []
     /// The last report of who is talking or listening. The next one waits for it, so they arrive in order.
     @ObservationIgnored private var voiceReport: Task<Void, Never>?
+    /// What each agent is reported to be doing with sound, while it is not idle, and the task that says it again.
+    @ObservationIgnored private var voiceHeld: [String: AgentVoiceState] = [:]
+    @ObservationIgnored private var voiceRenewal: Task<Void, Never>?
     /// Who Talk is listening for. nil while it is closed.
     @ObservationIgnored private var listeningAgent: String?
     /// The runs among `spokenRuns` that a phrase heard at the desk started.
@@ -417,7 +420,7 @@ public final class AppModel {
                 await self.voice.apply(phrase.words, chat: self.chat, approvalWaiting: !self.approvals.live.isEmpty, startedAtMs: phrase.startMs)
                 return
             }
-            guard self.call.takes(phrase, name: self.callName) else { return }
+            guard self.call.takes(phrase, name: self.callName, waiting: self.waitingForClick) else { return }
             if self.waitingForClick, CallWords.isAssent(phrase.words) {
                 self.audio.enqueue("That one needs a click on your screen.", agent: self.call.agentID)
                 return
@@ -451,21 +454,32 @@ public final class AppModel {
     public var statusLine: String {
         switch avatar.state {
         case .thinking, .speaking:
-            let title = chat.title
-            return chat.currentSessionID == nil ? "Working…" : "Working on “\(title)”"
+            // A scheduled job or another bot may be the one at work: the open conversation is named only when it is.
+            guard let id = chat.currentSessionID, avatar.machine.workingSessions.contains(id) else { return "Working…" }
+            return "Working on “\(chat.title)”"
         default: return avatar.state.statusLine
         }
     }
 
-    /// The sidebar footer's model name: the CLI provider's short name when one is active, else the model.
-    public var footerModelName: String { state?.modelDisplayName ?? "No model" }
+    /// Whether the core has answered and has a model to ask. The footer's dot is green only then.
+    public var isModelConnected: Bool {
+        guard let state else { return false }
+        return state.modelReady != false && !state.modelDisplayName.isEmpty
+    }
 
-    /// "Sandbox on · Ask first", from `/api/state`.
+    /// The sidebar footer's model name: the CLI provider's short name when one is active, else the model.
+    public var footerModelName: String {
+        guard let state else { return "Starting…" }
+        return isModelConnected ? state.modelDisplayName : "No model connected"
+    }
+
+    /// "Sandbox on · Ask first", from `/api/state`. Empty before the core has answered: a safety setting that was
+    /// not read is not stated.
     public var footerLine: String {
-        if state?.unrestricted == true { return "Unrestricted · No sandbox" }
-        let mode = state?.mode.title ?? PermissionMode.ask.title
-        let sandbox = state?.sandboxOn == false ? "Sandbox off" : "Sandbox on"
-        return "\(sandbox) · \(mode)"
+        guard let state else { return "" }
+        if state.unrestricted { return "Unrestricted · No sandbox" }
+        let sandbox = state.sandboxOn ? "Sandbox on" : "Sandbox off"
+        return "\(sandbox) · \(state.mode.title)"
     }
 
     /// "Continue with 3.0.1": accepts that version, then sends the message again. The core is asked what is installed now, because
@@ -996,6 +1010,24 @@ public final class AppModel {
 
     /// Tells the core, which tells every window and the office.
     private func report(_ agent: String, _ state: AgentVoiceState) {
+        voiceHeld[agent] = state == .idle ? nil : state
+        tell(agent, state)
+        if voiceHeld.isEmpty {
+            voiceRenewal?.cancel()
+            voiceRenewal = nil
+        } else if voiceRenewal == nil {
+            // The core drops a report after about half a minute, in case this app quit without a word.
+            voiceRenewal = Task { [weak self] in
+                while !Task.isCancelled {
+                    try? await Task.sleep(for: .seconds(10))
+                    guard !Task.isCancelled, let self else { return }
+                    for (agent, state) in self.voiceHeld { self.tell(agent, state) }
+                }
+            }
+        }
+    }
+
+    private func tell(_ agent: String, _ state: AgentVoiceState) {
         let previous = voiceReport
         voiceReport = Task { [client] in
             await previous?.value
@@ -1059,6 +1091,25 @@ public final class AppModel {
         await approvals.load()
         await sortLiveApprovals()
         if quick.chat.currentSessionID != nil { await quick.resynchronize(live: try? await client.liveApprovals()) }
+        await rebuildAvatar()
+    }
+
+    /// The avatar follows events, and a resync skips some: it is set again from what is going on now. The office
+    /// answer names the conversations the core is working in, also scheduled jobs and other bots.
+    private func rebuildAvatar() async {
+        let rebuild = avatar.beginRebuild()
+        let data = try? await client.office(.now)
+        let office = data.flatMap { try? JSONDecoder().decode(OfficeNow.self, from: $0) }
+        let approvals = try? await client.liveApprovals()
+        var running: Set<String>?
+        if let office {
+            let busy: Set<OfficeNow.State> = [.working, .talking, .thinking, .listening]
+            var sessions = Set(office.agents.filter { busy.contains($0.state) }.compactMap(\.sessionID))
+            // The office shows one thing per agent, so the open conversation speaks for itself.
+            if chat.isRunning, let id = chat.currentSessionID { sessions.insert(id) }
+            running = sessions
+        }
+        avatar.finishRebuild(rebuild, running: running, approvals: approvals)
     }
 
     /// Shows what the open conversation waits on as its sheet, and the rest in the feed.
