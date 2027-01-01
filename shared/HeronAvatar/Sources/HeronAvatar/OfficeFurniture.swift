@@ -56,6 +56,18 @@ public final class OfficeFurniture {
         return Array(all.prefix(most))
     }
 
+    /// How wide each board of the room's floor is. nil when the floor is not made of boards.
+    public static func boards(_ room: OfficeBuilt) -> Float? {
+        let wide = room.bounds.x1 - room.bounds.x0
+        // A board is a thin box as long as the room and less than a metre across.
+        let count = room.shell.parts.filter { part in
+            let n = part.numbers
+            guard part.kind == "box", n.count == 10 else { return false }
+            return abs(n[0] - wide) < 0.001 && abs(n[1] - 0.04) < 0.001 && n[2] < 1
+        }.count
+        return count > 0 ? (room.bounds.z1 - room.bounds.z0) / Float(count) : nil
+    }
+
     // MARK: What moves or glows
 
     private func put(_ geometry: SCNGeometry, _ material: SCNMaterial, at: SIMD3<Float>) -> SCNNode {

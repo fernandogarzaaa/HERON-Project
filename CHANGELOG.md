@@ -1,5 +1,17 @@
 # Changelog
 
+## Unreleased
+
+- On Mac, sunlight comes into the [office](docs/features/office.md) through its windows, the view outside is one of the 3D places, and the room casts a soft shadow on the ground.
+- On the iPhone's lake, in a 3D place, the rafts, rugs, desks and other homes have grain, wood streaks and raised wood, fabric and stone that catch the light, and darken where they meet the ground, instead of one flat colour each. The Mac's 3D office has the same relief.
+- In a 3D place, on the iPhone's lake and on a Mac [call](docs/features/voice-calls.md), the characters are lit by the place and the hour, so their edges take its sky and ground instead of the same warm studio light everywhere.
+- On iPhone, the lake and the seven other [places](docs/features/phone.md) stand in real 3D around the characters: a town below a roof terrace, hills, trees, dunes, mountains, still water that mirrors them, haze in the distance, and a soft background on calls. A place with your own colours or things keeps its drawn backdrop.
+- On Mac, the character on a [call](docs/features/voice-calls.md) stands by the lake in 3D at the hour it is, with trees, hills and water that mirrors them, darker at night. On iPhone, the row of cards on the lake fades at its ends.
+- On the iPhone's lake, names no longer cover each other or a neighbour's face. Each name sits just above its own character and follows it smoothly.
+- The [look editor](docs/features/avatars.md) shows a small picture of the character on each choice of character, hair, face, clothes, hat and glasses, on Mac and iPhone.
+- The Mac sidebar groups its 22 pages under four headings: Keeping track, Heron's team, Automation and Tools. Click a heading to fold it. Automation and Tools start folded and still show the page you have open. The Go menu and ⌘1 to ⌘9 reach every page as before.
+- On Mac, the controls over the team room and the lake sit in frosted bars, as rounded buttons with icons.
+
 ## 0.4.2 — 2027-01-01
 
 - Every permission request has an **Always allow** button on your computer, also for commands, risky actions, paying and saved logins. The card says what it covers, and a risky one asks you to confirm. You can take each one back in Settings. Your "never" and "always ask" rules still win. See [Always allow](docs/features/always-allow.md).

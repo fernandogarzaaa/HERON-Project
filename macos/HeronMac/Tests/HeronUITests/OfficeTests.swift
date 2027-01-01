@@ -564,6 +564,17 @@ final class OfficeTests: XCTestCase {
         XCTAssertNotNil(try XCTUnwrap(stage.ground(at: CGPoint(x: 700, y: 120), hanging: true)).wall)
     }
 
+    func test_theSunComesInThroughTheWindowsAndTheRoomStandsOnGround() throws {
+        let stage = OfficeStage(night: false, still: true)
+        // The windows are in the back wall, towards -z.
+        XCTAssertLessThan(OfficeRoom.windowSun.z, 0, "the light through the windows comes from behind them")
+        XCTAssertGreaterThan(OfficeRoom.windowSun.y, 0, "and from above")
+        let shell = try XCTUnwrap(stage.room.node.childNodes.first?.childNodes.first?.geometry?.firstMaterial)
+        XCTAssertTrue(shell.shaderModifiers?[.fragment]?.contains("officeWindowSun") ?? false, "the floor shows the windows' light")
+        let ground = try XCTUnwrap(stage.room.node.childNode(withName: "ground", recursively: false))
+        XCTAssertEqual(ground.geometry?.firstMaterial?.lightingModel, .constant, "a painted shadow only: no shadow of the whole room")
+    }
+
     // MARK: Pictures for a reviewer, when `HERON_PROOF_DIR` names a folder
 
     private func proofDir() throws -> URL {
@@ -673,6 +684,13 @@ final class OfficeTests: XCTestCase {
         let dir = try proofDir()
         let (_, model) = try await makeModel()
         await model.looks.load()
+        // The look editor draws its small pictures in the background. Have them ready, as they are a moment after the page opens.
+        let worn = model.looks.look(of: NamedAgent.defaultID) ?? model.looks.shown.heron
+        for body in AgentLook.bodies {
+            var tried = worn
+            tried.body = body
+            _ = await AvatarPicture.load(look: tried, pixels: 144)
+        }
         for dark in [false, true] {
             let theme = HeronTheme.resolve(theme: .dusk, accent: .system, isDark: dark)
             let sizes: [CGFloat] = [28, 36, 44, 64]

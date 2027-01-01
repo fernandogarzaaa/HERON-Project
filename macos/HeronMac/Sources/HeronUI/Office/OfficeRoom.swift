@@ -1,7 +1,9 @@
+import Metal
 import SceneKit
 import simd
 import HeronAvatar
 import HeronCore
+import HeronPlaces
 
 /// The room as its owner arranged it: a dolls' house with two walls, open towards the viewer. `OfficePlanner` says what stands
 /// where, and here it is drawn.
@@ -16,6 +18,13 @@ final class OfficeRoom {
     }
 
     static let desksInARow = 4
+    /// The way towards the sun or moon that shines in through the windows: behind the back wall, 35 degrees to the left
+    /// of straight out, 40 degrees up.
+    static let windowSun = v3(-0.439, 0.643, -0.628)
+    /// The middle and width of each window in the back wall, as `WINDOWS` in `room.js`.
+    static let windows: [(middle: Float, width: Float)] = [(-2.7, 5.0), (2.05, 1.6)]
+    /// Soft shadows and the ground under the room, which no click should find.
+    static let shadeCategory = 1 << 6
 
     let node = SCNNode()
     let night: Bool
@@ -35,7 +44,8 @@ final class OfficeRoom {
     private let shell: OfficeFurniture
     private var shown: OfficeNow.Board??
 
-    init(_ built: OfficeBuilt, night: Bool) {
+    /// `outside` is the place seen through the windows (`OfficeOutside.place`).
+    init(_ built: OfficeBuilt, night: Bool, outside: String = "lake") {
         self.night = night
         bounds = built.bounds
         standing = built.standing
@@ -49,19 +59,27 @@ final class OfficeRoom {
         paths = OfficePaths(built.grid)
 
         mat = OfficeRoom.disc(inner: 1.42, outer: 1.62, .gold)
-        let clay = OfficeLight.clay(night: night, lamps: night ? OfficeFurniture.lamps(built) : [])
+        let clay = OfficeLight.clay(night: night, lamps: night ? OfficeFurniture.lamps(built) : [], room: true,
+                                    corner: SIMD2<Float>(built.bounds.x0, built.bounds.z0), boards: OfficeFurniture.boards(built))
+        var code = clay.shaderModifiers ?? [:]
+        code[.fragment] = (code[.fragment] ?? "") + Self.windowLight(night: night, bounds: built.bounds)
+        clay.shaderModifiers = code
         shell = OfficeFurniture(built.shell, clay: clay, night: night)
         node.addChildNode(shell.node)
         for piece in built.pieces {
             let made = OfficeFurniture(piece, clay: clay, night: night)
             node.addChildNode(made.node)
             furniture[piece.id] = made
+            if piece.wall == nil, !["rug", "carpet", "stripes", "mat", "pond"].contains(piece.kind) {
+                Self.addShade(under: made.node, scale: piece.scale)
+            }
         }
         mat.simdPosition = v3(built.mat.x, 0.045, built.mat.z)
         mat.opacity = 0
         node.addChildNode(mat)
-        addWindow(built)
+        addWindow(built, outside: outside)
         addBoard(built.board)
+        addGround()
     }
 
     /// A flat ring on the floor.
@@ -78,10 +96,149 @@ final class OfficeRoom {
         return node
     }
 
-    private func addWindow(_ built: OfficeBuilt) {
+    /// The windows are real openings in the back wall. Behind them hangs a picture taken of the 3D place, and not the place
+    /// itself: the camera looks down, so real ground behind the wall would fill each window and hide its sky, and the
+    /// place would spill out around the little room.
+    private func addWindow(_ built: OfficeBuilt, outside: String) {
         let view = OfficeLight.flat(.white)
-        view.diffuse.contents = OfficeSketch.image(built.view, width: 512, height: 128, scale: 2)
+        if let seen = OfficeOutside.picture(outside, night: night) {
+            view.diffuse.contents = seen
+        } else {
+            // Without a graphics chip to take the picture, the flat drawing of the view.
+            view.diffuse.contents = OfficeSketch.image(built.view, width: 512, height: 128, scale: 2)
+        }
+        view.diffuse.mipFilter = .linear
+        // The places are as clear by moonlight as by day. Through a window at night they are dim and blue.
+        if night { view.multiply.contents = OfficeColor(0x5A6C99).platformColor }
         addSheet(built.sky, view, to: SCNNode())
+        // Glass in the openings: it adds a faint slanted reflection and takes nothing from the view.
+        let glass = OfficeLight.flat(.white)
+        glass.diffuse.contents = Self.reflection(strength: night ? 0.05 : 0.11)
+        glass.blendMode = .add
+        glass.writesToDepthBuffer = false
+        let pane = SCNNode()
+        addSheet(built.sky, glass, to: pane)
+        pane.simdPosition.z = bounds.z0 - 0.07
+        pane.renderingOrder = 1
+    }
+
+    /// Sunlight, or moonlight, through the windows, in the shape of their panes. It is worked out in the room's own
+    /// surface: from each point, does the way to the sun leave through a pane? So it lies across floor, rugs and desk
+    /// tops alike, and its edges stay sharp, which a shadow picture of the whole room does not manage.
+    private static func windowLight(night: Bool, bounds: OfficeBuilt.Bounds) -> String {
+        let way = windowSun
+        // Over the sill, and under the rail at the top of the window.
+        let sill: Float = 1.06, top = bounds.h - 0.45
+        let glow = night ? v3(0.11, 0.16, 0.27) : v3(0.68, 0.58, 0.42)
+        var panes = ""
+        for window in windows {
+            let count = max(1, (window.width / 1.35).rounded()), each = window.width / count
+            for i in 0..<Int(count) {
+                // The posts between the panes are 6 cm wide.
+                let left = window.middle - window.width / 2 + each * Float(i) + 0.03, right = left + each - 0.06
+                panes += """
+
+                officePane = max(officePane, smoothstep(\(left) - officeEdge, \(left) + officeEdge, officeHit.x) * (1.0 - smoothstep(\(right) - officeEdge, \(right) + officeEdge, officeHit.x)));
+                """
+            }
+        }
+        return """
+
+        float3 officeLitAt = (scn_frame.inverseViewTransform * float4(_surface.position, 1.0)).xyz;
+        float3 officeLitOut = normalize((scn_frame.inverseViewTransform * float4(_surface.normal, 0.0)).xyz);
+        float3 officeWindowSun = float3(\(way.x), \(way.y), \(way.z));
+        float officeReachBack = (officeLitAt.z - (\(bounds.z0))) / (\(-way.z));
+        float2 officeHit = officeLitAt.xy + officeWindowSun.xy * officeReachBack;
+        float officeEdge = 0.015 + 0.02 * max(officeReachBack, 0.0);
+        float officePane = 0.0;\(panes)
+        officePane *= smoothstep(\(sill) - officeEdge, \(sill) + officeEdge, officeHit.y) * (1.0 - smoothstep(\(top) - officeEdge, \(top) + officeEdge, officeHit.y)) * step(0.0, officeReachBack);
+        _output.color.rgb += _surface.diffuse.rgb * float3(\(glow.x), \(glow.y), \(glow.z)) * saturate(dot(officeLitOut, officeWindowSun)) * officePane * _output.color.a;
+        """
+    }
+
+    /// The room stands on something: the soft shadow where the floor slab touches, and nothing else, so the page keeps
+    /// its own colour. The sun's shadow of the whole room is not drawn there: it looked like a fault.
+    private func addGround() {
+        let middle = v3((bounds.x0 + bounds.x1) / 2, 0, (bounds.z0 + bounds.z1) / 2)
+        // The slab is a quarter metre wider than the floor on every side. The shadow reaches half a metre beyond it.
+        let slab = SIMD2<Float>(bounds.x1 - bounds.x0 + 0.5, bounds.z1 - bounds.z0 + 0.5) / 2, half = slab + SIMD2<Float>(repeating: 0.5)
+        let picture = Self.soft(half: half, inner: slab - SIMD2<Float>(repeating: 0.15), fall: 0.65, strength: night ? 0.35 : 0.22)
+        let ground = Self.lying(half.x * 2, half.y * 2, Self.shade(picture))
+        ground.name = "ground"
+        // A little to the viewer's left, away from the sun.
+        ground.simdPosition = middle + v3(-0.15, -0.37, 0.08)
+        ground.renderingOrder = -1
+        node.addChildNode(ground)
+    }
+
+    /// A soft dark patch where a piece stands, which the sun can't give inside the shade of the walls.
+    private static func addShade(under piece: SCNNode, scale: Float) {
+        guard let shape = piece.childNodes.first?.geometry, scale > 0 else { return }
+        let (low, high) = shape.boundingBox
+        let wide = Float(high.x - low.x), deep = Float(high.z - low.z)
+        guard Float(high.y - low.y) > 0.15, wide > 0, deep > 0, wide < 4, deep < 4 else { return }
+        let half = SIMD2<Float>(wide, deep) / 2 + SIMD2<Float>(repeating: 0.14)
+        let patch = lying(half.x * 2, half.y * 2, shade(soft(half: half, inner: half - SIMD2<Float>(repeating: 0.3), fall: 0.3, strength: 0.26)))
+        patch.simdPosition = v3(Float(low.x + high.x) / 2, 0.047 / scale, Float(low.z + high.z) / 2)
+        piece.addChildNode(patch)
+    }
+
+    /// A flat sheet on the floor that casts no shadow.
+    private static func lying(_ width: Float, _ depth: Float, _ material: SCNMaterial) -> SCNNode {
+        let plane = SCNPlane(width: CGFloat(width), height: CGFloat(depth))
+        plane.materials = [material]
+        let node = SCNNode(geometry: plane)
+        node.simdOrientation = simd_quatf(angle: -.pi / 2, axis: v3(1, 0, 0))
+        node.castsShadow = false
+        node.categoryBitMask = shadeCategory
+        return node
+    }
+
+    private static func shade(_ picture: CGImage?) -> SCNMaterial {
+        let material = SCNMaterial()
+        material.lightingModel = .constant
+        material.diffuse.contents = picture
+        material.writesToDepthBuffer = false
+        return material
+    }
+
+    /// Black that is strongest inside a rounded rectangle of half size `inner` and gone `fall` metres outside it, on a
+    /// sheet of half size `half`.
+    private static func soft(half: SIMD2<Float>, inner: SIMD2<Float>, fall: Float, strength: Float) -> CGImage? {
+        image(width: 128, height: 128) { u, v in
+            let at = SIMD2<Float>(abs(u * 2 - 1), abs(v * 2 - 1)) * half
+            let out = simd_length(simd_max(at - inner, SIMD2<Float>(repeating: 0)))
+            let t = max(0, 1 - out / fall)
+            return SIMD4<Float>(0, 0, 0, strength * t * t * (3 - 2 * t))
+        }
+    }
+
+    /// Two slanted streaks of light on black, to be added onto what is behind.
+    private static func reflection(strength: Float) -> CGImage? {
+        image(width: 512, height: 128) { u, v in
+            // Measured in window heights along a slant.
+            let along = (u * 9.4 + v * 1.9 * 0.7) / 1.9
+            let turn = along - (along / 1.7).rounded(.down) * 1.7
+            let streak = max(0, 1 - abs(turn - 0.5) / 0.22) + max(0, 1 - abs(turn - 0.9) / 0.07) * 0.6
+            let light = strength * min(1, streak) * (1 - v * 0.5)
+            return SIMD4<Float>(light, light, light, 1)
+        }
+    }
+
+    /// A picture from a colour at each point, from 0 to 1 across and down. The colour's parts are already multiplied by how solid it is.
+    private static func image(width: Int, height: Int, _ color: (Float, Float) -> SIMD4<Float>) -> CGImage? {
+        var bytes: [UInt8] = []
+        bytes.reserveCapacity(width * height * 4)
+        for y in 0..<height {
+            for x in 0..<width {
+                let c = color((Float(x) + 0.5) / Float(width), (Float(y) + 0.5) / Float(height))
+                for i in 0..<4 { bytes.append(UInt8(max(0, min(255, (c[i] * 255).rounded())))) }
+            }
+        }
+        guard let space = CGColorSpace(name: CGColorSpace.sRGB), let data = CGDataProvider(data: Data(bytes) as CFData) else { return nil }
+        return CGImage(width: width, height: height, bitsPerComponent: 8, bitsPerPixel: 32, bytesPerRow: width * 4, space: space,
+                       bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.premultipliedLast.rawValue), provider: data,
+                       decode: nil, shouldInterpolate: true, intent: .defaultIntent)
     }
 
     private func addBoard(_ place: OfficeBuilt.Sheet) {
@@ -120,6 +277,68 @@ final class OfficeRoom {
         mat.opacity = waiting ? CGFloat(still ? 0.8 : 0.62 + sin(t * 3) * 0.25) : 0
         shell.step(time: t, still: still, date: date)
         for piece in furniture.values { piece.step(time: t, still: still, date: date) }
+    }
+}
+
+/// What is outside the windows: one of the app's 3D places, photographed once and kept.
+@MainActor
+enum OfficeOutside {
+    private static var taken: [String: NSImage] = [:]
+
+    /// The place that shows what the owner chose to see. Hills are the lake's, or the garden's in the garden room.
+    static func place(style: String, view: String) -> String {
+        switch view {
+        case "sea": "beach"
+        case "city", "forest", "snow", "space": view
+        default: style == "garden" ? "garden" : "lake"
+        }
+    }
+
+    /// The place as seen from a window, by day or at night. nil when there is no graphics chip or no such place.
+    static func picture(_ place: String, night: Bool) -> NSImage? {
+        let hour = night ? "night" : "day", key = place + " " + hour
+        if let known = taken[key] { return known }
+        guard let device = MTLCreateSystemDefaultDevice(), let all = PlaceBook.shared.scenes[place]?.colors,
+              let colors = all[hour] ?? all["day"], let built = PlaceScenery.build(place, hour: hour, colors: colors) else { return nil }
+        let scene = SCNScene()
+        built.node.simdPosition.y = -PlaceScenery.waterLevel
+        scene.rootNode.addChildNode(built.node)
+        scene.background.contents = built.sky
+        scene.fogColor = built.air
+        scene.fogStartDistance = built.airFrom
+        scene.fogEndDistance = built.airTo
+        scene.fogDensityExponent = 1.4
+        let light = PlaceScenery.light(place, hour: hour, colors: colors)
+        AvatarCharacter.light(scene, place: light)
+        let sun = SCNNode(), lamp = SCNLight()
+        lamp.type = .directional
+        if let light {
+            lamp.color = light.sun
+            lamp.intensity = light.sunStrength
+        }
+        sun.light = lamp
+        // From the left, as in the room, and enough in front to light what faces the window.
+        sun.simdPosition = v3(-5, 7, 4)
+        sun.simdLook(at: v3(0, 0, 0))
+        scene.rootNode.addChildNode(sun)
+        let lens = SCNCamera()
+        lens.projectionDirection = .horizontal
+        lens.fieldOfView = 74
+        lens.zNear = 0.5
+        lens.zFar = 6000
+        let eye = SCNNode()
+        eye.camera = lens
+        // Standing height, looking a little up: the far shore low in the window and the sky above it.
+        eye.simdPosition = v3(0, 1.8, 6)
+        eye.simdEulerAngles = SIMD3<Float>(3 * Float.pi / 180, 0, 0)
+        scene.rootNode.addChildNode(eye)
+        let renderer = SCNRenderer(device: device, options: nil)
+        renderer.scene = scene
+        renderer.pointOfView = eye
+        // The shape of the sheet behind the windows, 9.4 by 1.9 metres.
+        let picture = renderer.snapshot(atTime: 0, with: CGSize(width: 1504, height: 304), antialiasingMode: .multisampling4X)
+        taken[key] = picture
+        return picture
     }
 }
 

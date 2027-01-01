@@ -145,6 +145,71 @@ public struct HButtonStyle: ButtonStyle {
     }
 }
 
+// MARK: Controls over a 3D scene
+
+/// A rounded button for the bars that float over the office, the lake and a visit. The scene shows through its bar, so
+/// the button is a pill and not a bordered box, as on the iPhone.
+public struct ScenePillStyle: ButtonStyle {
+    /// True while what the button opens is open.
+    let isOn: Bool
+    let strong: Bool
+    public init(isOn: Bool = false, strong: Bool = false) {
+        self.isOn = isOn
+        self.strong = strong
+    }
+
+    public func makeBody(configuration: Configuration) -> some View {
+        Pill(configuration: configuration, isOn: isOn, strong: strong)
+    }
+
+    private struct Pill: View {
+        let configuration: ButtonStyle.Configuration
+        let isOn: Bool, strong: Bool
+        @Environment(\.heronTheme) private var theme
+        @Environment(\.isEnabled) private var enabled
+        @Environment(\.accessibilityReduceMotion) private var reduceMotion
+        @State private var hovering = false
+
+        var body: some View {
+            let filled = isOn || strong
+            configuration.label
+                .labelStyle(.titleAndIcon)
+                .font(.body.weight(.medium))
+                .foregroundStyle(filled ? theme.onAccent : theme.ink)
+                .padding(.horizontal, Spacing.s3).padding(.vertical, 6)
+                .background(Capsule().fill(filled ? theme.accent : theme.ink.opacity(hovering && enabled ? 0.12 : 0.06)))
+                .brightness(filled && hovering && enabled ? 0.05 : 0)
+                .opacity(enabled ? 1 : 0.45)
+                .scaleEffect(configuration.isPressed && !reduceMotion ? 0.96 : 1)
+                .animation(Motion.fast, value: configuration.isPressed)
+                .animation(Motion.fast, value: hovering)
+                .contentShape(Capsule())
+                .onHover { hovering = $0 }
+        }
+    }
+}
+
+extension View {
+    /// The frosted, rounded bar that holds controls over a 3D scene.
+    public func sceneBar() -> some View { modifier(SceneBar()) }
+}
+
+private struct SceneBar: ViewModifier {
+    @Environment(\.heronTheme) private var theme
+    @Environment(\.accessibilityReduceTransparency) private var solid
+
+    func body(content: Content) -> some View {
+        let shape = RoundedRectangle(cornerRadius: Radius.sheet, style: .continuous)
+        content
+            .padding(Spacing.s3)
+            .background {
+                if solid { shape.fill(theme.raised) } else { shape.fill(.regularMaterial) }
+            }
+            .overlay(shape.stroke(theme.hairline, lineWidth: 1))
+            .shadow(color: .black.opacity(theme.isDark ? 0.35 : 0.12), radius: 12, y: 4)
+    }
+}
+
 // MARK: Tags, labels
 
 public enum HTagTone: Sendable { case neutral, ok, danger, waiting, outside, accent }

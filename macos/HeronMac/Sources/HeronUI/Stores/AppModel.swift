@@ -47,6 +47,49 @@ public enum Destination: String, CaseIterable, Sendable, Identifiable, Hashable 
     /// The sidebar's two groups, in the order of `allCases`, so the ⌘ digits still count down the sidebar.
     public static let everyday: [Destination] = [.today, .chat, .artifacts, .inbox, .memory, .tasks, .schedules, .followUps, .bills]
     public static let behindTheScenes: [Destination] = allCases.filter { !everyday.contains($0) }
+    /// The sidebar's headings. Together they hold every page once, in the order of `allCases`.
+    public enum Group: String, CaseIterable, Identifiable, Sendable {
+        case main, track, team, automation, tools
+        public var id: String { rawValue }
+        public var pages: [Destination] {
+            switch self {
+            case .main: [.today, .chat, .artifacts, .inbox, .memory]
+            case .track: [.tasks, .schedules, .followUps, .bills]
+            case .team: [.activity, .agents, .office, .sessions, .shown]
+            case .automation: [.jobs, .runs, .evolution, .debugger]
+            case .tools: [.calls, .practice, .plugins, .passwords]
+            }
+        }
+        /// The first group has no heading and never folds.
+        public func title(agent: String) -> String? {
+            switch self {
+            case .main: nil
+            case .track: "Keeping track"
+            case .team: "\(agent)'s team"
+            case .automation: "Automation"
+            case .tools: "Tools"
+            }
+        }
+        /// Folded until the owner opens it: the pages most people open least.
+        public var startsFolded: Bool { self == .automation || self == .tools }
+        /// What `folded` holds before the owner has folded or opened anything.
+        public static let foldedAtFirst = allCases.filter(\.startsFolded).map(\.rawValue).joined(separator: ",")
+
+        /// The rows to show. A folded group still shows the page that is open, so the sidebar always says where you are.
+        public func rows(folded: String, selection: Destination) -> [Destination] {
+            guard title(agent: "") != nil, Self.isFolded(self, in: folded) else { return pages }
+            return pages.filter { $0 == selection }
+        }
+        public static func isFolded(_ group: Group, in folded: String) -> Bool {
+            folded.split(separator: ",").contains(Substring(group.rawValue))
+        }
+        /// `folded` with this group folded or opened.
+        public static func toggled(_ group: Group, in folded: String) -> String {
+            var names = folded.split(separator: ",").map(String.init)
+            if let at = names.firstIndex(of: group.rawValue) { names.remove(at: at) } else { names.append(group.rawValue) }
+            return names.joined(separator: ",")
+        }
+    }
     /// Pages reached from the sidebar and the Go menu only.
     private static let unnumbered: Set<Destination> = [.artifacts, .followUps, .bills, .office, .sessions, .shown, .jobs, .evolution, .debugger, .calls, .practice, .plugins, .passwords]
     /// ⌘1 to ⌘9 for nine of the pages.

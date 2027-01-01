@@ -89,8 +89,9 @@ public final class AvatarCharacter {
         }
     }
 
-    /// The light that shines in eyes, beaks and shells. Characters are dull without it.
-    public static func light(_ scene: SCNScene) { CharacterSurface.light(scene) }
+    /// The light that shines in eyes, beaks and shells. Characters are dull without it. With `place`, it is that of the
+    /// 3D place they stand in.
+    public static func light(_ scene: SCNScene, place: PlaceScenery.Light? = nil) { CharacterSurface.light(scene, place: place) }
 
     private func dress() {
         if let model = CompanionLibrary.ready(look, light: light) { return put(model) }

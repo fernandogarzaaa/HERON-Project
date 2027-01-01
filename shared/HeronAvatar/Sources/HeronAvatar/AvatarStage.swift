@@ -30,7 +30,20 @@ public enum AvatarFraming: String, Sendable, CaseIterable {
     case full
 }
 
-/// One character, two lamps and a camera, on nothing: the background stays clear.
+/// A place to stand a single character in: which one, at which hour, in the place's eight colours for that hour.
+public struct AvatarScenery: Equatable, Sendable {
+    public var scene: String
+    public var hour: String
+    public var colors: [String]
+
+    public init(scene: String, hour: String, colors: [String]) {
+        self.scene = scene
+        self.hour = hour
+        self.colors = colors
+    }
+}
+
+/// One character, two lamps and a camera, on nothing: the background stays clear unless the character is given a place.
 @MainActor
 final class AvatarStage {
     let scene = SCNScene()
@@ -43,7 +56,9 @@ final class AvatarStage {
     var onReady: (() -> Void)?
     private let body: AvatarCharacter
     private let lens = SCNCamera()
-    private let key = SCNLight()
+    private let key = SCNLight(), rim = SCNLight()
+    /// The studio's light as it was before a place took over.
+    private var studioLight: (environment: CGFloat, key: Any, keyStrength: CGFloat, rim: Any, rimStrength: CGFloat)?
     private var framing: AvatarFraming
     private var size = CGSize(width: 1, height: 1)
     private var time: Float = 0
@@ -73,7 +88,7 @@ final class AvatarStage {
         key.zFar = 10
         lamp(key, 0xFFEBD0, 2.7, from: v3(2.4, 4.2, 3.4))
         lamp(SCNLight(), 0xD7E6F5, 1.35, from: v3(-2.8, 2.6, 2.4))
-        lamp(SCNLight(), 0xFFD089, 1.85, from: v3(-2.6, 3, -3.4))
+        lamp(rim, 0xFFD089, 1.85, from: v3(-2.6, 3, -3.4))
 
         lens.fieldOfView = CGFloat(Self.angle)
         lens.projectionDirection = .vertical
@@ -101,6 +116,83 @@ final class AvatarStage {
         node.simdPosition = place
         node.simdLook(at: v3(0, 0.6, 0))
         scene.rootNode.addChildNode(node)
+    }
+
+    private var place: AvatarScenery?
+    private var surroundings: SCNNode?
+    /// The places are built for the lake's larger characters.
+    private static let placeSize: Float = 0.6
+    /// How open the lens is in a place: smaller is softer behind the character.
+    static var placeStop: CGFloat = 0.45
+    /// How much of the day's light the surroundings keep at each hour. The character takes the place's own light (`shine`),
+    /// which dims less, so a face can still be read at night.
+    private static let placeLight: [String: CGFloat] = ["dawn": 0.86, "dusk": 0.72, "night": 0.34]
+
+    /// Stands the character in a 3D place, or back on nothing. The place is turned to lie behind the character as the camera
+    /// sees it, fades into its air with distance, and is out of focus, as behind someone on a video call. True when it changed.
+    @discardableResult
+    func surround(_ next: AvatarScenery?) -> Bool {
+        guard next != place else { return false }
+        place = next
+        surroundings?.removeFromParentNode()
+        surroundings = nil
+        if let next, let built = PlaceScenery.build(next.scene, hour: next.hour, colors: next.colors) {
+            let size = Self.placeSize
+            built.node.simdScale = SIMD3<Float>(repeating: size)
+            built.node.simdEulerAngles.y = Self.turn
+            // The water of a place stays just under the character's feet.
+            built.node.simdPosition.y = -PlaceScenery.waterLevel * size - 0.01
+            if let keep = Self.placeLight[next.hour] {
+                let shade = PlatformColor(white: keep, alpha: 1)
+                var seen = Set<ObjectIdentifier>()
+                built.node.enumerateHierarchy { node, _ in
+                    for material in node.geometry?.materials ?? [] where seen.insert(ObjectIdentifier(material)).inserted {
+                        material.multiply.contents = shade
+                    }
+                }
+            }
+            scene.rootNode.addChildNode(built.node)
+            surroundings = built.node
+            scene.background.contents = built.sky
+            scene.fogColor = built.air
+            scene.fogStartDistance = built.airFrom * CGFloat(size)
+            scene.fogEndDistance = built.airTo * CGFloat(size)
+            scene.fogDensityExponent = 1.4
+            lens.zFar = 460 * Double(size)
+            lens.wantsDepthOfField = true
+            lens.fStop = Self.placeStop
+            lens.focalBlurSampleCount = 16
+            lens.apertureBladeCount = 7
+            shine(PlaceScenery.light(next.scene, hour: next.hour, colors: next.colors))
+        } else {
+            shine(nil)
+            scene.background.contents = PlatformColor.clear
+            scene.fogStartDistance = 0
+            scene.fogEndDistance = 0
+            lens.zFar = 30
+            lens.wantsDepthOfField = false
+        }
+        aim()
+        return true
+    }
+
+    /// Lights the character by the place around it, or by the studio again.
+    func shine(_ place: PlaceScenery.Light?) {
+        if let studioLight {
+            AvatarCharacter.light(scene)
+            scene.lightingEnvironment.intensity = studioLight.environment
+            (key.color, key.intensity) = (studioLight.key, studioLight.keyStrength)
+            (rim.color, rim.intensity) = (studioLight.rim, studioLight.rimStrength)
+            self.studioLight = nil
+        }
+        guard let place else { return }
+        studioLight = (scene.lightingEnvironment.intensity, key.color, key.intensity, rim.color, rim.intensity)
+        AvatarCharacter.light(scene, place: place)
+        key.color = place.sun
+        // This stage's own lamp by day, and as much less at other hours as the lake's.
+        key.intensity *= place.sunStrength / PlaceScenery.daySun
+        rim.color = place.rim
+        rim.intensity = place.rimStrength
     }
 
     var isReady: Bool { body.isReady }
@@ -167,6 +259,7 @@ final class AvatarStage {
         let far: Float = max(f.height, f.width / shape) / 2 / tan(Self.angle * Float.pi / 360) + 0.35 * AvatarCharacter.tall
         camera.simdPosition = v3(sin(Self.turn) * cos(lift) * far, f.middle + sin(lift) * far, cos(Self.turn) * cos(lift) * far)
         camera.simdLook(at: v3(0, f.middle, 0))
+        lens.focusDistance = CGFloat(far)
     }
 
     /// True when something changed.

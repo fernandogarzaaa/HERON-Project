@@ -27,6 +27,17 @@ enum CreatorPart: String, CaseIterable {
     case skin = "Skin", hair = "Hair", face = "Face", wear = "Wear"
     case hat = "Hat", glasses = "Glasses", mark = "Chest badge", desk = "Desk"
 
+    /// Whether each choice shows a small picture of the character with it. Colours have swatches, and a build, a
+    /// badge and a desk can't be seen in a picture of head and shoulders.
+    var showsPictures: Bool { [.body, .hair, .face, .wear, .hat, .glasses].contains(self) }
+
+    /// The look with this one choice made.
+    func trying(_ value: String, on look: AgentLook) -> AgentLook {
+        var next = look
+        next[keyPath: field] = value
+        return next
+    }
+
     var field: WritableKeyPath<AgentLook, String> {
         switch self {
         case .body: \.body

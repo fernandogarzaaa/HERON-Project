@@ -13,18 +13,20 @@ public struct AvatarFigure: View {
     let mood: AvatarMood
     let framing: AvatarFraming
     let voice: (any AvatarVoice)?
+    let scenery: AvatarScenery?
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
-    /// With a `voice`, the mouth follows the sound it plays.
-    public init(look: AgentLook, mood: AvatarMood = .idle, framing: AvatarFraming = .portrait, voice: (any AvatarVoice)? = nil) {
+    /// With a `voice`, the mouth follows the sound it plays. With `scenery`, the character stands in that place, which fills the view.
+    public init(look: AgentLook, mood: AvatarMood = .idle, framing: AvatarFraming = .portrait, voice: (any AvatarVoice)? = nil, scenery: AvatarScenery? = nil) {
         self.look = look
         self.mood = mood
         self.framing = framing
         self.voice = voice
+        self.scenery = scenery
     }
 
     public var body: some View {
-        FigureHost(look: look, mood: mood, framing: framing, voice: voice, still: reduceMotion)
+        FigureHost(look: look, mood: mood, framing: framing, voice: voice, scenery: scenery, still: reduceMotion)
             .accessibilityHidden(true)
     }
 }
@@ -34,10 +36,18 @@ private struct FigureHost {
     let mood: AvatarMood
     let framing: AvatarFraming
     let voice: (any AvatarVoice)?
+    let scenery: AvatarScenery?
     let still: Bool
 
-    @MainActor func make() -> FigureCanvas { FigureCanvas(look: look, mood: mood, framing: framing, voice: voice, still: still) }
-    @MainActor func apply(to view: FigureCanvas) { view.show(look: look, mood: mood, framing: framing, voice: voice, still: still) }
+    @MainActor func make() -> FigureCanvas {
+        let canvas = FigureCanvas(look: look, mood: mood, framing: framing, voice: voice, still: still)
+        canvas.surround(scenery)
+        return canvas
+    }
+    @MainActor func apply(to view: FigureCanvas) {
+        view.show(look: look, mood: mood, framing: framing, voice: voice, still: still)
+        view.surround(scenery)
+    }
 }
 
 #if canImport(AppKit)
@@ -102,6 +112,9 @@ final class FigureCanvas: PlatformView {
         }
     }
 
+    func surround(_ scenery: AvatarScenery?) {
+        if stage.surround(scenery) { stale = true }
+    }
 
     func displayStudio(_ next: AvatarStage, angle: Float, detail: Bool, still: Bool) {
         if stage !== next {

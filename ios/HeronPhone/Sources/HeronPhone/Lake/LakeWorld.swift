@@ -89,6 +89,14 @@ final class LakeWorld {
     /// The pool of a place without a lake, and its edge. Kept, and always hidden: scenes no longer stand on it.
     private let pool = SCNNode(), edge = SCNNode()
     private let waterPlane = SCNNode(), shadePlane = SCNNode(), dryPlane = SCNNode()
+    /// The place in real 3D, where `PlaceScenery` has one, and which place and hour it was built for.
+    private var scenery: SCNNode?
+    private var sceneryOf = ""
+    /// How that scenery lights the characters. nil keeps the studio's light.
+    private var sceneryLight: PlaceScenery.Light?
+    private var isLitByPlace = false
+    /// A soft dark patch under everyone's feet, which ties them to the floor. Only shown on a 3D place.
+    private var grounding: [SCNNode] = []
     private struct Prop { let node: SCNNode; let size: Float; let height: Float; let floats: Bool; let since: Float }
     private var props: [Prop] = []
     let heron: LakeCharacter
@@ -269,10 +277,12 @@ final class LakeWorld {
 
     /// Water scenes keep the lake. Every other ground is a dry floor, never the circular pool.
     private func applyGround() {
+        surround()
         let water = isLake
-        waterPlane.isHidden = !water
-        shadePlane.isHidden = !water
-        dryPlane.isHidden = water
+        // Water in 3D mirrors, takes shadows and hides the legs by itself.
+        waterPlane.isHidden = !water || scenery != nil
+        shadePlane.isHidden = !water || scenery != nil
+        dryPlane.isHidden = water || scenery != nil
         (pool.isHidden, edge.isHidden) = (true, true)
         guard !water else { return }
         fish.isHidden = true
@@ -288,6 +298,61 @@ final class LakeWorld {
         }
     }
 
+    /// Builds the 3D surroundings of this place at this hour, or takes them away where the place is painted.
+    private func surround() {
+        let wanted = LakeScenery.fits(place) ? place.scene + "/" + sky.rawValue : ""
+        guard wanted != sceneryOf else { return }
+        sceneryOf = wanted
+        scenery?.removeFromParentNode()
+        scenery = nil
+        sceneryLight = nil
+        let lens = camera.camera
+        if !wanted.isEmpty, let built = LakeScenery.build(place, hour: sky.rawValue) {
+            scenery = built.node
+            sceneryLight = LakeScenery.light(place, hour: sky.rawValue)
+            scene.rootNode.addChildNode(built.node)
+            scene.background.contents = built.sky
+            (scene.fogColor, scene.fogStartDistance, scene.fogEndDistance, scene.fogDensityExponent) = (built.air, built.airFrom, built.airTo, 1.4)
+            lens?.zFar = 460
+            // The camera focuses on whoever it looks at. What is far behind them goes soft.
+            lens?.wantsDepthOfField = true
+            lens?.fStop = 1.1
+            lens?.focalBlurSampleCount = 16
+            lens?.apertureBladeCount = 7
+            // The town is too far to need a place in the shadow picture, which stays sharp for the characters.
+            key.maximumShadowDistance = 34
+            warm?(built.node)
+        } else {
+            scene.background.contents = UIColor.clear
+            (scene.fogStartDistance, scene.fogEndDistance) = (0, 0)
+            lens?.zFar = 80
+            lens?.wantsDepthOfField = false
+            key.maximumShadowDistance = 100
+        }
+        for patch in grounding { patch.isHidden = scenery == nil }
+        isStale = true
+    }
+
+    /// Whether this place stands in 3D, so nothing needs to be painted behind it.
+    var hasScenery: Bool { scenery != nil }
+
+    /// A dark soft patch under someone's feet.
+    private func ground(_ one: LakeCharacter) {
+        let fade = UIGraphicsImageRenderer(size: CGSize(width: 64, height: 64)).image { context in
+            let colors = [UIColor(white: 0, alpha: 0.5), UIColor(white: 0, alpha: 0.22), UIColor(white: 0, alpha: 0)].map(\.cgColor)
+            guard let shade = CGGradient(colorsSpace: CGColorSpaceCreateDeviceRGB(), colors: colors as CFArray, locations: [0, 0.5, 1]) else { return }
+            context.cgContext.drawRadialGradient(shade, startCenter: CGPoint(x: 32, y: 32), startRadius: 0, endCenter: CGPoint(x: 32, y: 32), endRadius: 32, options: [])
+        }
+        let paint = SCNMaterial()
+        paint.lightingModel = .constant
+        paint.diffuse.contents = fade
+        paint.writesToDepthBuffer = false
+        let patch = flat(paint, 1.1, 0.9, SIMD3(0, 0.006, 0.02), order: 0, opacity: 1)
+        patch.isHidden = scenery == nil
+        one.root.addChildNode(patch)
+        grounding.append(patch)
+    }
+
     private func placeHeron() {
         heron.root.simdScale = SIMD3(repeating: Self.heronSize)
         heron.onSplash = { [weak self] in
@@ -296,6 +361,7 @@ final class LakeWorld {
             self.onSplash?()
         }
         ready(heron)
+        ground(heron)
         scene.rootNode.addChildNode(heron.root)
     }
 
@@ -316,7 +382,21 @@ final class LakeWorld {
         if pace.arrived != there { pace.arrived = there }
     }
 
-    private func light() {
+    /// The lamps and what shines in the characters: the place's own where it stands in 3D, else the studio's by the hour.
+    private func lamps() {
+        if let place = sceneryLight {
+            AvatarCharacter.light(scene, place: place)
+            // The lake shows its characters a little brighter than a single stage does, by day 0.76 of the room against 0.62.
+            scene.lightingEnvironment.intensity = place.environmentStrength * (0.76 / 0.62)
+            (key.color, key.intensity) = (place.sun, place.sunStrength)
+            (back.color, back.intensity) = (place.rim, place.rimStrength)
+            isLitByPlace = true
+            return
+        }
+        if isLitByPlace {
+            AvatarCharacter.light(scene)
+            isLitByPlace = false
+        }
         let (color, strength, behind, room): (UInt32, Float, UInt32, CGFloat) = switch sky {
         case .dawn: (0xFFD9C2, 2.4, 0xFFD089, 0.64)
         case .day: (0xFFF3E0, 2.8, 0xFFE0A8, 0.76)
@@ -328,12 +408,17 @@ final class LakeWorld {
         back.color = OfficeColor(behind).platformColor
         back.intensity = CGFloat(2 / Float.pi * 1000)
         scene.lightingEnvironment.intensity = shine * room / 0.62
+    }
+
+    private func light() {
         // As the painted water is about where Heron stands.
         if place.isPlainLake {
             let a = OfficeColor(sky.colors[5]).rgb, b = OfficeColor(sky.colors[6]).rgb
             surface.diffuse.contents = OfficeColor(rgb: (a + b) / 2).platformColor
         } else { surface.diffuse.contents = OfficeColor(PlaceBook.shared.water(place, sky.rawValue).hex).platformColor }
         applyGround()
+        // After the ground: that is where the scenery, and with it its light, comes and goes.
+        lamps()
         guard !isLake else { return }
         let hour = sky.rawValue
         if let hex = PlaceBook.shared.scenes[place.scene]?.colors[hour]?[6] ?? PlaceBook.shared.scenes[place.scene]?.colors["day"]?[6] {
@@ -345,12 +430,15 @@ final class LakeWorld {
 
     func show(sky: LakeSky, place: HeronPlace, heron look: AgentLook, mood: LakeMood, bots: [LakeBot], gathered: Bool = false) {
         let night = sky == .night, moved = place.scene != self.place.scene, turned = moved || night != (self.sky == .night)
-        let rearranged = turned || place.things != self.place.things
+        let rearranged = place.things != self.place.things
+        let was3D = hasScenery
         if sky != self.sky || place != self.place {
             (self.sky, self.place) = (sky, place)
             light()
         }
-        if rearranged { furnish(night: night, anew: moved) }
+        // Homes and things are drawn differently in a 3D place, so they are made again when it comes or goes.
+        let redrawn = turned || was3D != hasScenery
+        if rearranged || redrawn { furnish(night: night, anew: moved) }
         heronMood = mood
         if look != heron.look {
             heron.look = look
@@ -371,7 +459,7 @@ final class LakeWorld {
                     sprinkle(slots[mates[i].slot].at)
                 }
                 mates[i].bot = bot
-                if turned || regrouped {
+                if redrawn || regrouped {
                     mates[i].home.removeFromParentNode()
                     mates[i].home = home(mates[i].slot, night: night)
                     stand(&mates[i])
@@ -379,6 +467,7 @@ final class LakeWorld {
             } else if let slot = slots.indices.first(where: { n in !mates.contains { $0.slot == n } }) {
                 var mate = Mate(bot: bot, slot: slot, home: home(slot, night: night), body: LakeCharacter(bot.look, rich: false), since: time)
                 ready(mate.body)
+                ground(mate.body)
                 stand(&mate)
                 mates.append(mate)
                 warm?(mate.home)
@@ -401,7 +490,7 @@ final class LakeWorld {
     var afloat: [String] { pace.afloat }
 
     private func home(_ slot: Int, night: Bool) -> SCNNode {
-        let spot = slots[slot], home = LakeProps.home(spot.home, in: place.scene, night: night)
+        let spot = slots[slot], home = LakeProps.home(spot.home, in: place.scene, night: night, outdoors: hasScenery)
         home.simdPosition = SIMD3(spot.at.x, Self.water, spot.at.y)
         scene.rootNode.addChildNode(home)
         return home
@@ -425,7 +514,7 @@ final class LakeWorld {
             guard let thing = PlaceBook.shared.things[id] else { return nil }
             let floats = thing.spot == "sky"
             guard let at = floats ? free.air.popFirst() : free.ground.popFirst() else { return nil }
-            let node = LakeProps.node(thing.shapes, night: night)
+            let node = LakeProps.node(thing.shapes, night: night, outdoors: hasScenery)
             node.name = id
             node.simdPosition = SIMD3(at.x, at.y, at.z)
             scene.rootNode.addChildNode(node)
@@ -571,6 +660,7 @@ final class LakeWorld {
         up = simd_cross(right, forward)
         camera.simdPosition = eye
         camera.simdLook(at: target)
+        if scenery != nil { camera.camera?.focusDistance = CGFloat(simd_distance(eye, target)) }
     }
 
     /// What `clearance` asks where the camera is now.

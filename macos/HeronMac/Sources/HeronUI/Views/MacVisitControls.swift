@@ -13,12 +13,12 @@ struct MacVisitControls: View {
     var body: some View {
         VStack(alignment: .leading, spacing: Spacing.s3) {
             HStack(spacing: Spacing.s2) {
-                Button("Take it somewhere") { panel = panel == .travel ? nil : .travel }
-                    .buttonStyle(HButtonStyle(.secondary))
-                Button("Dress it up") { panel = panel == .dress ? nil : .dress }
-                    .buttonStyle(HButtonStyle(.secondary))
-                Button("Feed treat") { panel = panel == .feed ? nil : .feed }
-                    .buttonStyle(HButtonStyle(.secondary))
+                Button { panel = panel == .travel ? nil : .travel } label: { Label("Take it somewhere", systemImage: "airplane") }
+                    .buttonStyle(ScenePillStyle(isOn: panel == .travel))
+                Button { panel = panel == .dress ? nil : .dress } label: { Label("Dress it up", systemImage: "tshirt") }
+                    .buttonStyle(ScenePillStyle(isOn: panel == .dress))
+                Button { panel = panel == .feed ? nil : .feed } label: { Label("Feed treat", systemImage: "fork.knife") }
+                    .buttonStyle(ScenePillStyle(isOn: panel == .feed))
                 Text(store.record.visit.title).font(HeronFont.callout).foregroundStyle(theme.ink2)
                 if store.record.fedCount > 0 {
                     Text("Fed \(store.record.fedCount)×").font(HeronFont.callout).foregroundStyle(theme.ink2)
@@ -32,8 +32,7 @@ struct MacVisitControls: View {
             if panel == .feed { feed }
         }
         .disabled(store.isSaving)
-        .padding(Spacing.s3)
-        .background(RoundedRectangle(cornerRadius: Radius.card, style: .continuous).fill(theme.raised))
+        .sceneBar()
     }
 
     private var travel: some View {
