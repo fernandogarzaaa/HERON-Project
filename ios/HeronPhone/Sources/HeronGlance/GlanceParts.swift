@@ -81,8 +81,10 @@ public struct GlanceScene: View {
     public init?(_ figure: String?, at date: Date, in store: GlanceStore?, side: CGFloat? = nil) {
         let sky = LakeSky.at(hour: Calendar.current.component(.hour, from: date))
         guard let figure, let file = store?.picture(Glance.scenic(figure, sky)) else { return nil }
-        let written = (try? FileManager.default.attributesOfItem(atPath: file.path))?[.modificationDate] as? Date
-        let key = "\(file.path)|\(written?.timeIntervalSince1970 ?? 0)|\(side ?? 0)" as NSString
+        // The file's length tells a redrawn picture from the old one. Its date would too, but reading dates needs a
+        // declared reason in the App Store privacy file, and the length needs none.
+        let length = (try? FileManager.default.attributesOfItem(atPath: file.path))?[.size] as? Int
+        let key = "\(file.path)|\(length ?? 0)|\(side ?? 0)" as NSString
         if let known = Self.kept.object(forKey: key) {
             picture = known
             return
