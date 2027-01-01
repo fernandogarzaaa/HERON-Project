@@ -7,6 +7,44 @@ import unittest
 from metrics import audio_seconds, median, real_time_factor, times_realtime
 
 
+class HarnessTest(unittest.TestCase):
+    def test_empty_measurements_are_not_a_pass(self):
+        from unittest import mock
+        import harness
+        with mock.patch.object(harness, "spawn", side_effect=AssertionError("unexpected worker")), \
+                mock.patch.object(harness, "machine", return_value={}), mock.patch("builtins.print"):
+            for args in (["--engines", ""], ["--thread-list", ""], ["--thread-list", "0"], ["--runs", "0"]):
+                with self.subTest(args=args):
+                    self.assertEqual(harness.main(args), 2)
+
+    def test_a_run_without_words_is_refused_before_any_model_loads(self):
+        import json
+        import tempfile
+        from pathlib import Path
+        from unittest import mock
+        import harness
+        with tempfile.TemporaryDirectory() as folder:
+            texts = Path(folder) / "texts.json"
+            for payload in ({"texts": []}, {"texts": [{"id": "a", "text": "Hi."}, {"id": "b", "text": " "}]}, {}):
+                texts.write_text(json.dumps(payload), encoding="utf-8")
+                measured = {"measured": True}
+                with self.subTest(payload=payload), mock.patch.object(harness, "spawn", return_value=measured) as spawn, \
+                        mock.patch.object(harness, "machine", return_value={}), mock.patch("builtins.print"):
+                    self.assertEqual(harness.main(["--texts", str(texts)]), 2)
+                    spawn.assert_not_called()
+                    # The language model alone speaks no text.
+                    self.assertEqual(harness.main(["--texts", str(texts), "--engines", "zonos-lm"]), 0)
+
+    def test_unsupported_memory_counters_are_explicitly_missing(self):
+        from unittest import mock
+        import harness
+        with mock.patch.object(harness, "read_vm_kib", return_value=None):
+            with harness.PeakRss() as peak:
+                self.assertIsNone(peak.peak_kib)
+        with mock.patch.object(harness, "read_vm_kib", return_value=72):
+            with harness.PeakRss() as peak:
+                self.assertEqual(peak.peak_kib, 72)
+
 class RealTimeFactorTest(unittest.TestCase):
     def test_faster_than_realtime_is_below_one(self) -> None:
         # 0.5 s of compute for 2 s of audio.

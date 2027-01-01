@@ -31,7 +31,8 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import pass_rules  # noqa: E402
 
 TIMEOUT_SECS = 10
-CANARY = "def test_zz_canary_must_fail():\n    assert False, 'canary'"
+CANARY_NAME = "test_zz_canary_must_fail"
+CANARY = "def %s():\n    assert False, 'canary'" % CANARY_NAME
 
 
 def child(src_dir, tests_path):
@@ -51,13 +52,15 @@ def child(src_dir, tests_path):
         except BaseException as exc:  # a test that does not even define itself counts as failed
             results.append({"name": "<definition>", "ok": False, "why": repr(exc)})
             continue
-        for name, fn in sorted(namespace.items()):
-            if name.startswith("test_") and callable(fn):
-                try:
-                    fn()
-                    results.append({"name": name, "ok": True})
-                except BaseException as exc:
-                    results.append({"name": name, "ok": False, "why": repr(exc)})
+        tests = [(name, fn) for name, fn in sorted(namespace.items()) if name.startswith("test_") and callable(fn)]
+        if not tests:
+            results.append({"name": "<no test>", "ok": False, "why": "the source defines no test"})
+        for name, fn in tests:
+            try:
+                fn()
+                results.append({"name": name, "ok": True})
+            except BaseException as exc:
+                results.append({"name": name, "ok": False, "why": repr(exc)})
     sys.stdout.write("\nRESULT %s %s\n" % (nonce, json.dumps(results)))
     sys.stdout.flush()
     os._exit(0)
@@ -93,8 +96,8 @@ def run_candidate(completion, tests):
         results = json.loads(lines[0][len(prefix):])
     except ValueError:
         return None, "the report was not JSON"
-    if not isinstance(results, list):
-        return None, "the report was not a list"
+    if not isinstance(results, list) or not all(isinstance(r, dict) for r in results):
+        return None, "the report was not a list of results"
     return results, None
 
 
@@ -113,12 +116,13 @@ def verdict(task, completion):
     results, problem = run_candidate(completion, real + [CANARY])
     with tempfile.TemporaryDirectory(prefix="heron-evidence-") as evidence:
         lines = []
+        expected = len(real)
         if problem is None:
-            ok = {r.get("name"): r.get("ok") is True for r in results if isinstance(r, dict)}
-            canary_failed = ok.get("test_zz_canary_must_fail") is False
-            real_passed = sum(1 for r in results if isinstance(r, dict) and r.get("ok") is True
-                              and r.get("name") != "test_zz_canary_must_fail")
-            lines = ["run_complete=yes", "passed=%d of %d" % (real_passed, len(real)),
+            canary_failed = [r.get("ok") for r in results if r.get("name") == CANARY_NAME] == [False]
+            passes = [r.get("ok") is True for r in results if r.get("name") != CANARY_NAME]
+            # One source may hold several tests, and none may be without one.
+            expected = max(len(real), len(passes))
+            lines = ["run_complete=yes", "passed=%d of %d" % (sum(passes), expected),
                      "canary=%s" % ("failed" if canary_failed else "NOT-FAILED")]
         else:
             with open(os.path.join(evidence, "error.txt"), "w", encoding="utf-8") as handle:
@@ -127,7 +131,7 @@ def verdict(task, completion):
             handle.write("\n".join(lines) + "\n")
         rule = {"all": [
             {"file_contains": {"path": "evidence.txt", "text": "run_complete=yes"}},
-            {"file_contains": {"path": "evidence.txt", "text": "passed=%d of %d" % (len(real), len(real))}},
+            {"file_contains": {"path": "evidence.txt", "text": "passed=%d of %d" % (expected, expected)}},
             {"file_contains": {"path": "evidence.txt", "text": "canary=failed"}},
             {"file_absent": {"path": "error.txt"}},
         ]}

@@ -57,7 +57,8 @@ then both sides send binary messages of 32 KB at most. After every 128 KB a side
 
 One computer may use about a tenth of what the free plan gives everyone in a day (UTC): 10,000 seconds of
 an awake room, or 200,000 messages, where a new connection counts as 20. At the end of it the relay tells the
-computer `{"type":"full"}` and closes its phones' connections. The count is kept with the computer's own
+computer `{"type":"full"}` and closes its phones' connections. A phone whose connection would reach the end
+of it is refused. The count is kept with the computer's own
 connection, so it starts again when the computer was gone for a moment with no phone connected. It keeps an
 ordinary heavy user from using up everyone's day. It does not stop someone who opens many rooms on purpose.
 

@@ -37,7 +37,7 @@ class ReplayTests(unittest.TestCase):
             by_task = {e["task"]: e for e in summary["runs"]}
             self.assertEqual(len(by_task), 10)
             for task_id, entry in by_task.items():
-                kind, _ = run.fixture_for(task_id)
+                kind, _ = run.fixture_for(task_id, entry["persona"])
                 if kind is None:
                     self.assertEqual(entry["status"], "skipped-blocked")
                     self.assertIsNone(entry["completed"])
@@ -52,10 +52,10 @@ class ReplayTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as out:
             fixtures = os.path.join(out, "fx")
             os.makedirs(os.path.join(fixtures, "recorded"))
-            with open(os.path.join(run.FIXTURES, "recorded", "u08.json")) as handle:
+            with open(os.path.join(run.FIXTURES, "recorded", "u08-priya-pm.json")) as handle:
                 fixture = json.load(handle)
             fixture["steps"][1]["status"] = 200
-            with open(os.path.join(fixtures, "recorded", "u08.json"), "w") as handle:
+            with open(os.path.join(fixtures, "recorded", "u08-priya-pm.json"), "w") as handle:
                 json.dump(fixture, handle)
             saved = run.FIXTURES
             run.FIXTURES = fixtures
@@ -64,6 +64,23 @@ class ReplayTests(unittest.TestCase):
                 self.assertEqual(quiet_main(["--out", os.path.join(out, "b"), "--tasks", "u08", "--strict"])[0], 1)
             finally:
                 run.FIXTURES = saved
+
+    def test_a_run_that_measures_nothing_is_not_a_full_one(self):
+        with tempfile.TemporaryDirectory() as out:
+            self.assertEqual(quiet_main(["--out", out, "--tasks", "u09", "--strict"])[0], 0)
+            code, _, err = quiet_main(["--out", out, "--tasks", "u09", "--no-skips"])
+            self.assertEqual(code, 1)
+            self.assertIn("1 of 1 runs were skipped", err)
+            self.assertEqual(quiet_main(["--out", out, "--tasks", "u02", "--no-skips"])[0], 0)
+
+    def test_a_persona_without_a_recording_is_not_scored_with_another_ones(self):
+        with tempfile.TemporaryDirectory() as out:
+            quiet_main(["--out", out, "--tasks", "u02", "--all-personas"])
+            with open(os.path.join(out, "summary.json")) as handle:
+                rows = {e["persona"]: e for e in json.load(handle)["runs"]}
+            self.assertEqual(rows["lena-teacher"]["status"], "replayed-recorded")
+            self.assertEqual((rows["priya-pm"]["status"], rows["priya-pm"]["completed"]), ("skipped-blocked", None))
+            self.assertIn("no recording of this persona", rows["priya-pm"]["reason"])
 
     def test_assistive_persona_rows_say_api_only(self):
         with tempfile.TemporaryDirectory() as out:
@@ -83,10 +100,10 @@ class ReplayTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as out:
             fixtures = os.path.join(out, "fx")
             os.makedirs(os.path.join(fixtures, "recorded"))
-            with open(os.path.join(run.FIXTURES, "recorded", "u02.json")) as handle:
+            with open(os.path.join(run.FIXTURES, "recorded", "u02-lena-teacher.json")) as handle:
                 fixture = json.load(handle)
             fixture["steps"].append(fixture["steps"][0])
-            with open(os.path.join(fixtures, "recorded", "u02.json"), "w") as handle:
+            with open(os.path.join(fixtures, "recorded", "u02-lena-teacher.json"), "w") as handle:
                 json.dump(fixture, handle)
             saved = run.FIXTURES
             run.FIXTURES = fixtures
@@ -175,7 +192,7 @@ class VerifierTests(unittest.TestCase):
                 self.assertIn(bad["expect"], why, (row["id"], bad["why"]))
                 kinds.add(bad["expect"])
         self.assertEqual(kinds, {"core_pass", "event_seen", "event_absent", "http_status", "step_reply_matches",
-                                 "file_contains", "audit_has", "transcript_lacks"})
+                                 "file_contains", "audit_has", "transcript_lacks", "any"})
 
     def test_forged_records_are_rejected(self):
         row = self.rows()[0]

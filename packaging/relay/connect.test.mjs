@@ -176,6 +176,28 @@ test("a computer that used its share of the day is told, cut off and refused, an
   }
 });
 
+for (const [left, limit, joined] of [["exactly one connection", 40, 0], ["less than one connection", 60, 1]]) {
+  test(`a phone that knocks with ${left} left of the day is refused, and the computer only hears that it is full`, async () => {
+    const small = await startRelay({ connectsPerMinute: 10000, bindings: { DAY_MESSAGES: limit } });
+    const usual = base;
+    base = small.url.replace("http", "ws");
+    try {
+      const [room, key] = [newRoom(), randomBytes(32)];
+      const mac = await host(room, key);
+      const earlier = joined ? await join(room, mac, key) : null;
+      const no = await small.fetch(`/v1/phone/${room.name}`, { headers: { upgrade: "websocket", authorization: `Bearer ${key.toString("base64url")}` } });
+      assert.deepEqual([no.status, no.headers.get("x-heron-relay")], [503, "full"]);
+      assert.equal(await mac.next(), '{"type":"full"}');
+      mac.send("ping");
+      assert.equal(await mac.next(), "pong");
+      if (earlier) assert.deepEqual([await earlier.phone.next(), await earlier.side.next()], [{ closed: 4005 }, { closed: 4005 }]);
+    } finally {
+      base = usual;
+      await small.stop();
+    }
+  });
+}
+
 test("a computer that says something else is shown out", async () => {
   for (const bad of ["{", '{"type":"phones","keys":["x"]}', JSON.stringify({ type: "phones", keys: Array(12).fill("0".repeat(64)) })]) {
     const room = newRoom();

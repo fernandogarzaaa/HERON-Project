@@ -39,15 +39,21 @@ def number(value, pattern=",.0f"):
     return "–" if value is None else format(value, pattern)
 
 
+def count(n, thing):
+    return "%d %s%s" % (n, thing, "" if n == 1 else "s")
+
+
 def score_rows(results, stats):
     rows = []
     for result in results:
         low, mid, high = stats.score(result)
         runs = [r for t in result["tasks"] for r in stats.runs_of(t)]
+        points = "<span class=big>%.0f</span><br><small>%.0f to %.0f</small>" % (mid, low, high) if runs else "No score"
         cost = "$%.2f" % result["spent_usd"] if result["kind"] == "paid" else "–"
-        rows.append("<tr><td>%s</td><td>%s</td><td>%s</td><td class=number><span class=big>%.0f</span><br><small>%.0f to %.0f</small></td>"
-                    "<td>%s%s</td><td class=number>%s</td><td class=number>%s s</td><td class=number>%s</td></tr>" % (
-                        text(result["started"][:10]), name_of(result), model_of(result), mid, low, high, bar(low, mid, high),
+        rows.append("<tr><td>%s</td><td>%s</td><td>%s</td><td class=number>%s</td>"
+                    "<td>%s<small>%s</small> %s</td><td class=number>%s</td><td class=number>%s s</td><td class=number>%s</td></tr>" % (
+                        text(result["started"][:10]), name_of(result), model_of(result), points, bar(low, mid, high) if runs else "",
+                        "%s, %s" % (count(len(result["tasks"]), "task"), count(len(runs), "run")),
                         "" if result["complete"] else "<span class=bad>Not complete</span>",
                         number(stats.median([r["all_tokens"] for r in runs])), number(stats.median([r["seconds"] for r in runs])), cost))
     return rows
@@ -65,19 +71,18 @@ def grid(results, stats, heads, cells):
 
 
 def page(results, stats):
-    """The page as HTML. Rounds of different editions stand in tables of their own: they don't compare."""
+    """The page as HTML. Rounds with other tasks stand in tables of their own: they don't compare."""
     parts = ["<!doctype html><html lang=en><meta charset=utf-8><meta name=viewport content='width=device-width'><title>Heron's score</title>",
              "<style>%s</style><h1>Heron's score</h1>" % STYLE,
              "<p>The score is the share of runs, out of 100, in which Heron did the task right. The smaller numbers are the range that "
              "chance alone explains: two scores whose ranges overlap widely may be the same.</p>"]
-    editions = []
+    groups = {}
     for result in results:
-        if result["edition"] not in editions:
-            editions.append(result["edition"])
-    for edition in editions:
-        same = sorted((r for r in results if r["edition"] == edition), key=lambda r: r["started"])
-        if len(editions) > 1:
-            parts.append("<h2>Tasks, edition %s</h2><p>Scores of different editions don't compare.</p>" % text(edition))
+        groups.setdefault((result["edition"], tuple(t["id"] for t in result["tasks"])), []).append(result)
+    for (edition, ids), rounds in groups.items():
+        same = sorted(rounds, key=lambda r: r["started"])
+        if len(groups) > 1:
+            parts.append("<h2>%s, edition %s</h2><p>Scores of other tasks or editions don't compare with these.</p>" % (count(len(ids), "task"), text(edition)))
         parts.append("<div class=wide><table><tr><th>Date</th><th>Heron</th><th>AI model</th><th class=number>Score</th><th></th>"
                      "<th class=number>Tokens a task</th><th class=number>Time a task</th><th class=number>Cost</th></tr>%s</table></div>"
                      % "\n".join(score_rows(same, stats)))

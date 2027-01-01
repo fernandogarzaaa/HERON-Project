@@ -12,10 +12,12 @@ import unittest
 from unittest import mock
 
 import run_core_tasks as rct
+from tasks_md import load_tasks
 from tests.test_adapter import TOKEN, FakeHeron
 
 EVAL = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 CONFIG = os.path.join(EVAL, "eve", "heron-core.yaml")
+TASKS_FILE = os.path.join(EVAL, "core-tasks.md")
 TASK = {"id": "t01", "approve": [{"tool": "write_file"}]}
 
 FAKE_EVE = """#!/usr/bin/env python3
@@ -54,11 +56,11 @@ class EveDriver(unittest.TestCase):
             handle.write(FAKE_EVE % {"mode": mode})
         os.chmod(path, os.stat(path).st_mode | stat.S_IXUSR)
 
-    def drive(self, heron):
+    def drive(self, heron, task=TASK, tasks_file=TASKS_FILE):
         core = types.SimpleNamespace(base=heron.base, token=TOKEN)
         path = self.bin + os.pathsep + os.environ.get("PATH", "")
         with mock.patch.dict(os.environ, {"PATH": path}):
-            return rct.drive_with_eve(TASK, core, self.run_dir, "please save it", CONFIG)
+            return rct.drive_with_eve(task, core, self.run_dir, "please save it", CONFIG, tasks_file)
 
     def test_the_runner_waits_for_a_turn_that_outlasts_eves_patience(self):
         self.install_eve("post-and-give-up")
@@ -71,6 +73,25 @@ class EveDriver(unittest.TestCase):
         self.assertEqual(record["tokens"], 42)
         self.assertEqual(record["message"], "please save it")
         self.assertEqual(heron.approvals, [{"id": "ap-1", "decision": "once"}])
+
+    def test_the_asks_are_answered_from_the_tasks_file_that_was_chosen(self):
+        self.install_eve("post-and-give-up")
+        with open(TASKS_FILE) as handle:
+            text = handle.read()
+        for name, old, new, decision in (("t01", '"approve": [{"tool": "write_file"}]', '"approve": []', "deny"),
+                                         ("n01", '"id": "t01"', '"id": "n01"', "once")):
+            with self.subTest(task=name):
+                self.assertIn(old, text)
+                tasks_file = os.path.join(self._tmp.name, name + ".md")
+                with open(tasks_file, "w") as handle:
+                    handle.write(text.replace(old, new, 1).replace("## t01:", "## %s:" % name))
+                self.run_dir = os.path.join(self._tmp.name, "run-" + name)
+                os.makedirs(self.run_dir)
+                heron = FakeHeron()
+                self.addCleanup(heron.close)
+                task = next(t for t in load_tasks(tasks_file) if t["id"] == name)
+                self.drive(heron, task, tasks_file)
+                self.assertEqual(heron.approvals, [{"id": "ap-1", "decision": decision}])
 
     def test_an_eve_that_never_sends_a_turn_is_an_error_not_a_wait(self):
         self.install_eve("silent")
@@ -98,7 +119,7 @@ class EveDriver(unittest.TestCase):
         prompt = 'Run `python3 -m unittest discover -s proj` and say "how many" ($HOME \\b3\\b)'
         path = self.bin + os.pathsep + os.environ.get("PATH", "")
         with mock.patch.dict(os.environ, {"PATH": path}):
-            record = rct.drive_with_eve({"id": "t01", "approve": []}, core, self.run_dir, prompt, CONFIG)
+            record = rct.drive_with_eve(TASK, core, self.run_dir, prompt, CONFIG, TASKS_FILE)
         self.assertEqual(record["message"], prompt)
 
 

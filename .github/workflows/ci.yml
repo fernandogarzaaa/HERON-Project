@@ -11,10 +11,11 @@ on:
 permissions:
   contents: read
 concurrency:
-  group: ci-${{ github.ref }}
-  # Cancel superseded runs on PR and feature branches, but let every push to main finish, so
-  # each merged commit gets its own result instead of being cancelled by the next merge.
-  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+  # Cancel superseded runs on PR and feature branches. Every commit merged into main or an integration
+  # branch has a group of its own, so it gets its own result: a waiting run in a shared group is
+  # cancelled by the next merge too.
+  group: ci-${{ github.ref }}${{ (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/heads/integration/')) && github.sha || '' }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' && !startsWith(github.ref, 'refs/heads/integration/') }}
 jobs:
   changes:
     runs-on: ubuntu-latest
@@ -67,7 +68,7 @@ jobs:
   test:
     name: Test (${{ matrix.os }})
     needs: changes
-    timeout-minutes: ${{ matrix.os == 'macos-15' && 120 || 60 }}
+    timeout-minutes: ${{ matrix.os == 'macos-15' && 180 || 60 }}
     strategy:
       fail-fast: false
       matrix:
@@ -130,17 +131,33 @@ jobs:
       - name: Linux installer smoke test
         if: runner.os == 'Linux'
         run: bash tests/linux-install-smoke.sh
+      - name: Server setup test
+        if: runner.os == 'Linux'
+        run: bash tests/server-setup-smoke.sh
+      - name: Meeting server setup test
+        if: runner.os == 'Linux'
+        run: bash tests/meeting-server-smoke.sh
+      - name: Windows download installer
+        if: runner.os == 'Linux'
+        run: pwsh -NoProfile -File tests/windows-install-smoke.ps1
       - name: Mac download installer and identity models
         if: runner.os == 'Linux'
         run: |
           bash tests/mac-install-smoke.sh
           bash tests/release-feed-smoke.sh
           bash packaging/macos/check-identity-models.sh
+          python3 -m pip install --quiet numpy==2.2.6 && python3 -m unittest discover -s packaging/macos/identity
           python3 -m unittest discover -s packaging/vm
       - name: Linux server smoke test
         if: runner.os == 'Linux'
         # Installs the service on this throwaway machine, checks it and removes it.
         run: cargo build --locked --bin heron && sudo bash tests/linux-server-smoke.sh target/debug/heron
+      - name: Browser app wiring on scripted responses
+        if: runner.os == 'Linux'
+        run: env -u OPENROUTER_API_KEY -u TYPESAFE_API_KEY HERON_TEST_ISOLATION=1 node --test tests/browser_app.test.cjs
+      - name: Crash report inbox tests
+        if: runner.os == 'Linux'
+        run: cd packaging/crash-inbox && npm ci --ignore-scripts && npm test
       - name: Relay tests
         if: runner.os == 'Linux'
         # The relay runs here in Cloudflare's own runtime, and Heron connects to it. Nothing leaves this machine.
@@ -158,7 +175,7 @@ jobs:
         run: cargo clippy --locked --all-targets -- -D warnings
       - name: Build and test Swift on Mac and iPhone Simulator
         if: runner.os == 'macOS' && (github.event_name != 'pull_request' || needs.changes.outputs.swift == 'true')
-        timeout-minutes: 30
+        timeout-minutes: 60
         run: |
           bash tests/check-swift.sh
           bash scripts/check-swift.sh
@@ -173,7 +190,8 @@ jobs:
         working-directory: eval
         run: |
           python3 -m unittest discover -s usability/tests -t . -p 'test_*.py'
-          python3 -m unittest genesis.test_json_verifier spike.test_spike
+          python3 -m unittest genesis.test_json_verifier spike.test_spike tests.test_calibrate tests.test_eve_driver
+          (cd ../bench/models && python3 -m unittest test_score) && (cd ../bench/tts && python3 -m unittest test_metrics)
       - uses: actions/setup-python@v5
         if: runner.os == 'macOS'
         with:

@@ -13,6 +13,7 @@ This module adds the leaves a multi-step usability script needs:
   HTTP status, and its body matches.
 - ``step_reply_matches`` (``step``, ``regex``): that step's reply matches, case-insensitively.
 - ``all``: a non-empty list of rules, every one of which holds.
+- ``any``: a non-empty list of rules, at least one of which holds.
 
 The verdict (``completed``) is what ``genesis/`` audits. The metrics (time, errors, confusion
 points) are measurements: they are reported, never gated, and not audited.
@@ -45,7 +46,7 @@ LEAF_SPECS: Dict[str, Dict[str, Tuple[type, bool]]] = {
     "http_status": {"step": (int, True), "status": (int, True), "body_regex": (str, False)},
     "step_reply_matches": {"step": (int, True), "regex": (str, True)},
 }
-RULE_KEYS = tuple(LEAF_SPECS) + tuple(pass_rules.RULE_SPECS) + ("all",)
+RULE_KEYS = tuple(LEAF_SPECS) + tuple(pass_rules.RULE_SPECS) + ("all", "any")
 
 # Measurement heuristics (not gated, not audited).
 CONFUSED_REPLY = re.compile(
@@ -90,12 +91,12 @@ def validate_rule(rule: Any, where: str = "rule", n_steps: Optional[int] = None)
     body = rule[key]
     if key not in RULE_KEYS:
         return ["%s: unknown rule key %r" % (where, key)]
-    if key == "all":
+    if key in ("all", "any"):
         if not isinstance(body, list) or not body:
-            return ["%s: 'all' needs a non-empty list of rules" % where]
+            return ["%s: %r needs a non-empty list of rules" % (where, key)]
         problems: List[str] = []
         for i, sub in enumerate(body):
-            problems.extend(validate_rule(sub, "%s.all[%d]" % (where, i), n_steps))
+            problems.extend(validate_rule(sub, "%s.%s[%d]" % (where, key, i), n_steps))
         return problems
     if key in pass_rules.RULE_SPECS:
         return pass_rules.validate_rule(rule, where)
@@ -173,6 +174,10 @@ def _evaluate(rule: Dict[str, Any], evidence: Evidence, failed: List[str]) -> No
         for sub in body:
             _evaluate(sub, evidence, failed)
         return
+    if key == "any":
+        if not any(evaluate(sub, evidence)[0] for sub in body):
+            failed.append("any %s" % json.dumps(body, sort_keys=True))
+        return
     if key in pass_rules.RULE_SPECS:
         ok, leaf_failed = pass_rules.evaluate(rule, evidence.ctx)
         failed.extend(leaf_failed)
@@ -243,7 +248,7 @@ def expected_statuses(rule: Any) -> Dict[int, int]:
     out: Dict[int, int] = {}
     if isinstance(rule, dict) and len(rule) == 1:
         key, body = next(iter(rule.items()))
-        if key == "all" and isinstance(body, list):
+        if key in ("all", "any") and isinstance(body, list):
             for sub in body:
                 out.update(expected_statuses(sub))
         elif key == "http_status" and isinstance(body, dict):
