@@ -4,7 +4,9 @@ The office is a small 3D room where your agents are characters. The loft lights 
 what that agent is really doing, and you can change how each one looks.
 
 Open **Office** in the sidebar, in the Mac app or the browser. The Mac app draws
-the room itself and needs no browser.
+the room itself and needs no browser. There the sun (the moon at night) comes in
+through the windows, and the view outside them is a picture of one of the app's
+3D places.
 
 ## What you see
 

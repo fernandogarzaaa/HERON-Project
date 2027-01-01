@@ -564,6 +564,15 @@ final class OfficeTests: XCTestCase {
         XCTAssertNotNil(try XCTUnwrap(stage.ground(at: CGPoint(x: 700, y: 120), hanging: true)).wall)
     }
 
+    func test_theSunComesInThroughTheWindowsAndTheRoomStandsOnGround() throws {
+        let stage = OfficeStage(night: false, still: true)
+        // The windows are in the back wall, towards -z.
+        XCTAssertLessThan(stage.towardsSun.z, 0, "the sun stands behind the windows")
+        XCTAssertGreaterThan(stage.towardsSun.y, 0, "and above the floor")
+        let ground = try XCTUnwrap(stage.room.node.childNode(withName: "ground", recursively: false))
+        XCTAssertEqual(ground.geometry?.firstMaterial?.lightingModel, .shadowOnly, "it shows the room's shadow and nothing else")
+    }
+
     // MARK: Pictures for a reviewer, when `HERON_PROOF_DIR` names a folder
 
     private func proofDir() throws -> URL {

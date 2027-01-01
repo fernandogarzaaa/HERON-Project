@@ -130,13 +130,14 @@ final class OfficeStage {
         light.type = .directional
         light.castsShadow = true
         light.shadowMode = .forward
-        light.shadowMapSize = CGSize(width: 2048, height: 2048)
-        light.shadowRadius = 3
-        light.shadowSampleCount = 16
+        light.shadowMapSize = CGSize(width: 4096, height: 4096)
+        // Soft at the edge, like daylight through a window, and cool in the shade rather than black.
+        light.shadowRadius = 8
+        light.shadowSampleCount = 24
         light.shadowBias = 2
-        light.shadowColor = NSColor.black
+        light.shadowColor = NSColor(calibratedRed: 0.07, green: 0.1, blue: 0.2, alpha: 0.9)
         light.automaticallyAdjustsShadowProjection = false
-        light.orthographicScale = 12
+        light.orthographicScale = 12.5
         light.zNear = 1
         light.zFar = 40
         sun.light = light
@@ -162,20 +163,26 @@ final class OfficeStage {
     // MARK: The room
 
     private static func made(_ plan: OfficePlan, rows: Int, night: Bool) -> OfficeRoom {
-        if let built = OfficePlanner.shared.build(plan, rows: rows, night: night) { return OfficeRoom(built, night: night) }
+        if let built = OfficePlanner.shared.build(plan, rows: rows, night: night) {
+            return OfficeRoom(built, night: night, outside: OfficeOutside.place(style: plan.style, view: plan.view))
+        }
         // The first room can always be built: the script is part of the app.
         let first = OfficePlanner.shared.first
         guard let built = OfficePlanner.shared.build(first, rows: rows, night: night) else { fatalError("the office's own script does not run") }
-        return OfficeRoom(built, night: night)
+        return OfficeRoom(built, night: night, outside: OfficeOutside.place(style: first.style, view: first.view))
     }
 
     private func settle() {
         scene.rootNode.addChildNode(room.node)
         applyAtmosphere(PlaceAtmosphere.live())
         let middle = v3(0, 0, (room.bounds.z0 + room.bounds.z1) / 2)
-        sun.simdPosition = v3(5.5, 12, room.bounds.z1 + 3)
+        // The windows are in the back wall, so the sun (the moon at night) stands behind it and to the left, and comes in
+        // through them. The same direction as the shine on the floor boards (`OfficeLight`).
+        sun.simdPosition = middle + simd_normalize(v3(-0.35, 0.6, -0.72)) * 18
         sun.simdLook(at: middle)
-        fill.simdPosition = v3(-6.2, 5.4, room.bounds.z0 + 1.5)
+        // By day the fill is the light the sky gives from the open side: low, so it reaches the walls and fronts that the
+        // sun leaves in shade and adds little to the floor.
+        fill.simdPosition = night ? v3(-6.2, 5.4, room.bounds.z0 + 1.5) : middle + simd_normalize(v3(0.45, 0.35, 0.82)) * 12
         fill.simdLook(at: middle)
         rim.simdPosition = v3(-4.4, 6.2, room.bounds.z1 + 4.5)
         rim.simdLook(at: middle)
@@ -226,18 +233,28 @@ final class OfficeStage {
     /// Live time of day and weather on the SceneKit office sun. Dark mode still decides night furniture.
     func applyAtmosphere(_ air: PlaceAtmosphere) {
         let warmth = air.key
-        sun.light?.color = NSColor(calibratedRed: warmth.r, green: warmth.g, blue: warmth.b, alpha: 1)
-        let scale = air.isNight || night ? 0.9 : 1.75
-        let sunlight = scale * (air.keyIntensity / 3800) / Double.pi * 1000
+        sun.light?.color = night ? NSColor(calibratedRed: 0.62, green: 0.73, blue: 1, alpha: 1)
+            : NSColor(calibratedRed: warmth.r, green: warmth.g, blue: warmth.b, alpha: 1)
+        // At night it is a faint moon, whatever the clock says: the room's own lamps do the lighting.
+        let sunlight: Double = night ? 140 : (air.isNight ? 0.9 : 2.3) * (air.keyIntensity / 3800) / Double.pi * 1000
         sun.light?.intensity = CGFloat(sunlight)
-        portrait.light?.intensity = CGFloat(max(0, 1000 - sunlight) * (night ? 0.7 : 1))
-        fill.light?.color = NSColor(calibratedRed: air.fill.r, green: air.fill.g, blue: air.fill.b, alpha: 1)
-        fill.light?.intensity = CGFloat((air.fillIntensity / 3800) / Double.pi * 1000)
+        // Cooler and quieter than the sun, so the patches from the windows read as sunlight.
+        let cool: Double = night ? 0 : 0.6
+        fill.light?.color = NSColor(calibratedRed: air.fill.r * (1 - cool) + 0.78 * cool, green: air.fill.g * (1 - cool) + 0.86 * cool,
+                                    blue: air.fill.b * (1 - cool) + 1 * cool, alpha: 1)
+        let filled: Double = (night ? 1 : 1.5) * (air.fillIntensity / 3800) / Double.pi * 1000
+        fill.light?.intensity = CGFloat(filled)
+        // The sun is behind the characters now, so their faces get the light from the camera's lamp instead.
+        portrait.light?.intensity = CGFloat(max(0, 1000 - sunlight * 0.4 - filled * 0.8) * (night ? 0.7 : 1))
         rim.light?.color = NSColor(calibratedRed: air.rim.r, green: air.rim.g, blue: air.rim.b, alpha: 1)
-        rim.light?.intensity = CGFloat((air.rimIntensity / 3800) / Double.pi * 1000)
+        // By day the sun already draws their edges; a second strong edge light would glare on fur and felt.
+        rim.light?.intensity = CGFloat((night ? 1 : 0.4) * (air.rimIntensity / 3800) / Double.pi * 1000)
         scene.lightingEnvironment.intensity = CGFloat(4.34 * air.iblIntensity)
         stale = true
     }
+
+    /// Tests: the way from the room towards the sun or moon.
+    var towardsSun: SIMD3<Float> { -sun.simdWorldFront }
 
     private static func softLamp() -> SCNLight {
         let light = SCNLight()
@@ -587,7 +604,9 @@ final class OfficeStage {
     func piece(at point: CGPoint) -> String? {
         let (eye, way) = ray(through: point), end = eye + way * 80
         let hits = room.node.hitTestWithSegment(from: SCNVector3(eye.x, eye.y, eye.z), to: SCNVector3(end.x, end.y, end.z),
-                                                options: [SCNHitTestOption.searchMode.rawValue: SCNHitTestSearchMode.closest.rawValue])
+                                                options: [SCNHitTestOption.searchMode.rawValue: SCNHitTestSearchMode.closest.rawValue,
+                                                          // Soft shadows and the ground are no furniture.
+                                                          SCNHitTestOption.categoryBitMask.rawValue: ~OfficeRoom.shadeCategory])
         var node = hits.first?.node
         while let here = node {
             if let name = here.name, name.hasPrefix("piece:") { return String(name.dropFirst(6)) }
