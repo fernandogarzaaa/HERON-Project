@@ -21,6 +21,35 @@ final class LipSyncSmootherTests: XCTestCase {
         XCTAssertLessThan(smoother.open, 0.15)
     }
 
+    func testFourSyllablesASecondStillMoveTheMouth() {
+        var smoother = LipSyncSmoother()
+        var lowest: Float = 1, highest: Float = 0
+        // Four syllables a second at 60 frames: eight open, seven closed. The first second settles it.
+        for frame in 0..<180 {
+            smoother.step(level: frame % 15 < 8 ? 1 : 0, dt: 1 / 60)
+            if frame >= 60 {
+                lowest = min(lowest, smoother.open)
+                highest = max(highest, smoother.open)
+            }
+        }
+        XCTAssertGreaterThanOrEqual(highest - lowest, 0.7)
+    }
+
+    func testClosesQuicklyAndStaysInRangeOnSlowFrames() {
+        var smoother = LipSyncSmoother()
+        for _ in 0..<20 {
+            smoother.step(level: 1, dt: 0.05)
+            XCTAssertLessThanOrEqual(smoother.open, 1)
+        }
+        XCTAssertGreaterThan(smoother.open, 0.99)
+        // A fifth of a second of silence.
+        for _ in 0..<4 {
+            smoother.step(level: 0, dt: 0.05)
+            XCTAssertGreaterThanOrEqual(smoother.open, 0)
+        }
+        XCTAssertLessThan(smoother.open, 0.1)
+    }
+
     func testLevelIsClampedAndResetClearsMotion() {
         var smoother = LipSyncSmoother()
         smoother.step(level: 4, dt: 1 / 60)

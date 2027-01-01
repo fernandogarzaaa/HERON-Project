@@ -1273,7 +1273,14 @@ final class ScreenStoreTests: XCTestCase {
         await model.refreshState()
         XCTAssertEqual(model.footerModelName, "gpt-4o")
         let bare = AppModel(client: client, preferences: DisplayPreferences(defaults: TestDefaults.make()), now: { self.now })
-        XCTAssertEqual(bare.footerModelName, "No model", "before the first state")
+        XCTAssertEqual(bare.footerModelName, "Starting…", "before the first state")
+        XCTAssertEqual(bare.footerLine, "", "no safety setting is stated before it is read")
+        XCTAssertFalse(bare.isModelConnected)
+        client.setModel("", label: nil, servesLabel: false)
+        await model.refreshState()
+        XCTAssertEqual(model.footerModelName, "No model connected")
+        XCTAssertFalse(model.isModelConnected)
+        XCTAssertEqual(model.footerLine, "Sandbox on · Ask first", "what was read is still said")
     }
 
     // MARK: Settings: the Never list (heron-v1.md item 35h)
@@ -1617,6 +1624,19 @@ final class ScreenStoreTests: XCTestCase {
         XCTAssertEqual(model.avatar.state, .awaitingApproval)
         model.route(CoreEvent(sessionID: "other", runID: "r", kind: .approvalResolved(id: "z1", decision: "once")))
         XCTAssertTrue(model.approvals.live.isEmpty)
+    }
+
+    func testTheStatusLineNamesTheOpenConversationOnlyWhenItWorks() async throws {
+        let client = try await makeClient()
+        let model = AppModel(client: client, preferences: DisplayPreferences(defaults: TestDefaults.make()),
+                             userFirstName: "Sam", now: { self.now })
+        let sessions = try await client.sessions()
+        let open = try XCTUnwrap(sessions.first)
+        await model.chat.open(id: open.id)
+        model.route(CoreEvent(sessionID: "a-job", runID: "j", kind: .session(id: "a-job", runID: "j")))
+        XCTAssertEqual(model.statusLine, "Working…")
+        model.route(CoreEvent(sessionID: open.id, runID: "r", kind: .session(id: open.id, runID: "r")))
+        XCTAssertEqual(model.statusLine, "Working on “\(model.chat.title)”")
     }
 
     func testPrepMyDayStartsAConversationWithTheApprovedPrompt() async throws {

@@ -636,10 +636,12 @@ struct SidebarView: View {
     private var footer: some View {
         VStack(alignment: .leading, spacing: 2) {
             HStack(spacing: Spacing.s2) {
-                Circle().fill(theme.ok).frame(width: 7, height: 7).accessibilityHidden(true)
+                Circle().fill(model.isModelConnected ? theme.ok : theme.ink3).frame(width: 7, height: 7).accessibilityHidden(true)
                 Text(model.footerModelName).font(HeronFont.sub).foregroundStyle(theme.ink)
             }
-            Text(model.footerLine).font(HeronFont.sub).foregroundStyle(theme.ink3)
+            if !model.footerLine.isEmpty {
+                Text(model.footerLine).font(HeronFont.sub).foregroundStyle(theme.ink3)
+            }
         }
         .padding(Spacing.s4).frame(maxWidth: .infinity, alignment: .leading)
         .overlay(alignment: .top) { Rectangle().fill(theme.hairline).frame(height: 1) }

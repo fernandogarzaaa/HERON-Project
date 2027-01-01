@@ -172,6 +172,22 @@ final class CallTests: XCTestCase {
         XCTAssertTrue(phone.model.call.takes(HeardPhrase(words: "Yes"), name: "Heron"))
     }
 
+    func test_aNodOrThanksWhileItWorksIsNotSentAndARequestIs() async throws {
+        let phone = try await phone()
+        let call = phone.model.call
+        await phone.model.startCall()
+        await waitUntil("the hello") { phone.preview.speakRequests.count == 2 && !phone.model.audio.isSpeaking }
+        call.answering(run: "r1", session: "talk", agent: nil)
+        XCTAssertFalse(call.takes(HeardPhrase(words: "Okay"), name: "Heron"))
+        XCTAssertFalse(call.takes(HeardPhrase(words: "Thanks"), name: "Heron"))
+        XCTAssertFalse(call.takes(HeardPhrase(words: "Yes"), name: "Heron"))
+        XCTAssertTrue(call.takes(HeardPhrase(words: "Okay, and move the first one"), name: "Heron"))
+        call.ended(run: "r1")
+        XCTAssertTrue(call.takes(HeardPhrase(words: "Thanks"), name: "Heron"))
+        XCTAssertFalse(call.takes(HeardPhrase(words: "Thanks"), name: "Heron", waiting: true))
+        XCTAssertTrue(call.takes(HeardPhrase(words: "Yes"), name: "Heron", waiting: true), "it is then told to click")
+    }
+
     func test_anAnswerThatEndedBeforeItWasKnownIsNotWaitedFor() async throws {
         let phone = try await phone()
         await phone.model.startCall()

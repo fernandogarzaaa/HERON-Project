@@ -201,6 +201,13 @@ fn how_a_claude_session_ended() {
 }
 
 #[test]
+fn a_claude_limit_that_names_its_reset_as_a_number_is_read_as_a_time() {
+    let (dir, cfg) = setup();
+    write_claude(&dir, "-w/c1.jsonl", &[claude_user("Go"), claude_error("Claude AI usage limit reached|1798207902", json!({"isApiErrorMessage": true, "error": "rate_limit"}))]);
+    assert_eq!(only(&cfg).stop, Stop::Limited { resets_at: Some(1_798_207_902), detail: "Claude AI usage limit reached".into() });
+}
+
+#[test]
 fn nothing_is_read_while_inheritance_is_off() {
     let (dir, mut cfg) = setup();
     write_codex(&dir, ID, &[meta(ID, json!("cli")), started(), said(true, "Go"), limit_error()]);

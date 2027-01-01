@@ -30,7 +30,7 @@ const SCENE_JS: &str = concat!(
 /// Longer than any model should take over a sofa.
 const PATIENCE: Duration = Duration::from_secs(120);
 
-/// How long a finished run shows as done, and a failed one as failed.
+/// How long a finished job shows as done, and a failed one as failed.
 const DONE: Duration = Duration::from_secs(20);
 const FAILED: Duration = Duration::from_secs(10 * 60);
 /// A run nothing holds (a phone or Shortcuts turn) counts as going this long after its last event.
@@ -82,7 +82,7 @@ impl Activity {
 }
 
 /// What a conversation is doing, from the last thing it published. None: nothing worth showing.
-fn activity(session: &str, last: Option<&BusEvent>, going: bool, asks: Option<&Value>) -> Option<Activity> {
+fn activity(store: &crate::store::Store, session: &str, last: Option<&BusEvent>, going: bool, asks: Option<&Value>) -> Option<Activity> {
     let act = |doing| Activity::new(doing, session);
     if let Some(ask) = asks {
         return Some(act(Doing::Waiting).using(ask["tool"].as_str(), ask["summary"].as_str()));
@@ -90,7 +90,8 @@ fn activity(session: &str, last: Option<&BusEvent>, going: bool, asks: Option<&V
     let Some(last) = last else { return going.then(|| act(Doing::Thinking)) };
     let age = last.at.elapsed();
     match last.kind() {
-        "done" if !going => (age < DONE).then(|| act(Doing::Done)),
+        // Only a finished job is worth celebrating, not an answer to "hi".
+        "done" if !going => (age < DONE && store.is_finished_job(&last.run_id)).then(|| act(Doing::Done)),
         "error" if !going => (age < FAILED).then(|| act(Doing::Error)),
         "cancelled" if !going => None,
         _ if !going && age > QUIET => None,
@@ -110,7 +111,8 @@ pub(super) fn character(member: &crate::team::Member) -> String {
 }
 
 /// The states of a team's members. The one whose turn it is does what the chat does; the rest listen.
-fn team_states(team: &Team, now: Option<Activity>, busy: bool) -> Vec<Activity> {
+/// A finished job is celebrated by those in `took`, who had a turn in it.
+fn team_states(team: &Team, now: Option<Activity>, busy: bool, took: &HashSet<String>) -> Vec<Activity> {
     let quiet = |doing| Activity::new(doing, &team.session);
     let turn = team.turn.min(team.members.len().saturating_sub(1));
     (0..team.members.len())
@@ -120,7 +122,8 @@ fn team_states(team: &Team, now: Option<Activity>, busy: bool) -> Vec<Activity> 
                 (_, true) => quiet(Doing::Listening),
                 // It asked something, or reached a limit, and goes on when the owner writes.
                 (_, false) if team.status == Status::Waiting => quiet(if i == turn { Doing::Waiting } else { Doing::Idle }),
-                (Some(now), false) if now.doing == Doing::Done || i == turn => now.clone(),
+                (Some(now), false) if now.doing == Doing::Done && took.contains(&team.members[i].name) => now.clone(),
+                (Some(now), false) if now.doing != Doing::Done && i == turn => now.clone(),
                 _ => quiet(Doing::Idle),
             };
             a.team = busy;
@@ -180,8 +183,10 @@ fn office(st: &super::ServerState) -> Result<Value> {
         if board.is_null() && (busy || !team.tasks.is_empty()) {
             board = json!({"session_id": sid, "title": title, "busy": busy, "tasks": team.tasks.iter().map(|t| json!({"title": t.title, "owner": t.owner, "state": t.state})).collect::<Vec<_>>()});
         }
-        let now = activity(sid, last.get(sid).map(|e| &**e), busy, asks.get(sid));
-        for (member, mut state) in team.members.iter().zip(team_states(&team, now, busy)) {
+        let end = last.get(sid);
+        let now = activity(store, sid, end.map(|e| &**e), busy, asks.get(sid));
+        let took = end.map(|e| st.app.events.took_turns(&e.run_id)).unwrap_or_default();
+        for (member, mut state) in team.members.iter().zip(team_states(&team, now, busy, &took)) {
             state.outside = seen;
             let id = character(member);
             if member.agent.is_none() && id != "heron" && state.doing != Doing::Idle && !guests.iter().any(|(g, _)| *g == id) {
@@ -194,7 +199,7 @@ fn office(st: &super::ServerState) -> Result<Value> {
         if crate::team::is_member(store, &sid) || crate::team::is_team(store, &sid) {
             continue;
         }
-        if let Some(mut a) = activity(&sid, last.get(&sid).map(|e| &**e), going(&sid), asks.get(&sid)) {
+        if let Some(mut a) = activity(store, &sid, last.get(&sid).map(|e| &**e), going(&sid), asks.get(&sid)) {
             a.outside = outside(&sid);
             found.entry(crate::agents::session_agent(store, &sid)).or_default().push(a);
         }

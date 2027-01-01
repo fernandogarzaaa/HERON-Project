@@ -534,19 +534,20 @@ private struct PermissionsTab: View {
             VStack(alignment: .leading, spacing: Spacing.s2) {
                 SectionLabel("What you've allowed")
                 if store.grants.isEmpty {
-                    Text("Nothing yet. When Heron asks, you can allow something for a folder or a conversation.").foregroundStyle(theme.ink2)
+                    Text("Nothing yet. When Heron asks, press “Always allow” and it stops asking for that kind of action.").foregroundStyle(theme.ink2)
                 } else {
                     RowGroup {
                         ForEach(Array(store.grants.enumerated()), id: \.element.id) { i, g in
                             if i > 0 { RowDivider() }
                             HStack {
                                 VStack(alignment: .leading, spacing: 1) {
-                                    Text(g.kind == "read" ? "Read files in" : "Allowed").font(HeronFont.callout).foregroundStyle(theme.ink2)
-                                    Text(g.rule).font(HeronFont.mono).foregroundStyle(theme.ink)
+                                    Text(g.text.isEmpty ? (g.kind == "read" ? "Read files in" : "Allowed") : g.text).foregroundStyle(theme.ink)
+                                        .fixedSize(horizontal: false, vertical: true)
+                                    Text(g.rule).font(HeronFont.mono).foregroundStyle(theme.ink2)
                                 }
                                 Spacer()
                                 Button("Remove") { Task { await store.revoke(g) } }.buttonStyle(HButtonStyle(.secondary))
-                                    .accessibilityLabel("Remove \(g.rule)")
+                                    .accessibilityLabel("Remove \(g.text.isEmpty ? g.rule : g.text)")
                             }.padding(.horizontal, Spacing.s4).padding(.vertical, 10)
                         }
                     }

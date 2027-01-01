@@ -106,6 +106,10 @@ pub(super) async fn get_session(State(st): super::S, Path(id): Path<String>) -> 
         .iter()
         .map(|m| {
             let mut shown = m.client_json();
+            // What was said on a call reads as it was said.
+            if let Some(said) = Some(m).filter(|m| m.role == "user").and_then(|m| m.text().strip_prefix(crate::link::SPOKEN_MARK)) {
+                shown["content"] = json!(said.trim_start());
+            }
             // The model's marks become the sources the owner can open.
             if let Some((text, sources)) = Some(m).filter(|m| m.role == "assistant").and_then(|m| crate::my_files::cite::saved(&cfg, &id, m.text())) {
                 shown["content"] = json!(text);
@@ -156,7 +160,7 @@ impl WebApprover {
         let app = &self.state.app;
         let (tx, mut rx) = oneshot::channel();
         let event = json!({"type": "approval", "id": id, "tool": req.tool, "summary": req.summary, "risk": req.risk.label(), "detail": req.detail,
-            "always_rule": req.always_rule, "can_always": req.can_always(), "can_session": req.can_session(), "tainted": req.tainted, "bot": self.bot});
+            "always_rule": req.always_rule, "can_always": req.can_always(), "always_text": req.always_text(), "always_serious": req.always_serious(), "can_session": req.can_session(), "tainted": req.tainted, "bot": self.bot});
         self.state.approvals.lock().unwrap().insert(id.to_string(), super::PendingApproval { session_id: self.session_id.clone(), run_id: self.run_id.clone(), event: event.clone(), call: super::approvals::AskedCall::of(req), tx });
         // The approval waits on the bus, not on one connection: any client can answer it.
         app.events.publish(&self.session_id, &self.run_id, event);
@@ -431,7 +435,7 @@ pub(super) fn begin(st: &Arc<super::ServerState>, running: &mut HashMap<String, 
         st.app.events.publish(&sid, &run_id, first);
     }
     st.app.publish_run_start(&sid, &run_id);
-    if turn == Turn::Spoken {
+    if matches!(turn, Turn::Spoken | Turn::PhoneCall | Turn::KnownCall) {
         st.spoken.lock().unwrap().insert(run_id.clone());
     }
     // Boxed, because a run can start the one after it.
@@ -510,6 +514,9 @@ pub(super) enum Turn {
     Spoken,
     /// Said on a paired phone's call: the `room` policy, held at the phone's ceiling as well.
     PhoneCall,
+    /// Said on a paired phone's call after its owner proved they are there (`signed.rs`): the phone's
+    /// policy, held at ask.
+    KnownCall,
     /// Heron, looking after the conversation's pull request (`look_after.rs`).
     PullRequest,
     /// Heron started it by itself: `App::self_started_policy` and a token allowance apply.
@@ -582,6 +589,9 @@ pub(super) async fn run_chat_turn(st: Arc<super::ServerState>, mut session: Sess
     if turn == Turn::PhoneCall {
         agent.policy = st.app.phone_call_policy();
     }
+    if turn == Turn::KnownCall {
+        agent.policy = st.app.known_call_policy();
+    }
     if turn == Turn::Phone {
         st.phones.note_run(&run_id);
         agent.policy = st.app.channel_policy(crate::permissions::PHONE_CALL);
@@ -604,7 +614,7 @@ pub(super) async fn run_chat_turn(st: Arc<super::ServerState>, mut session: Sess
     let sink = st.app.sink_for(&sid, &run_id);
     let frame = crate::agent::RunFrame::new(crate::agent::turn_run_id(&run_id), st.app.folder_for(&sid).unwrap_or_else(|_| st.app.workspace.clone()), st.app.store.clone(), sink.clone());
     st.app.snapshot_run(&run_id).await;
-    let attended = matches!(turn, Turn::Typed | Turn::Borrowed | Turn::Phone | Turn::Spoken | Turn::PhoneCall | Turn::Piece);
+    let attended = matches!(turn, Turn::Typed | Turn::Borrowed | Turn::Phone | Turn::Spoken | Turn::PhoneCall | Turn::KnownCall | Turn::Piece);
     let outcome = crate::agent::in_run(frame, async {
         let result = super::inherit::run_turn(&st, &agent, &mut session, &message, &sink, &run_id, attended).await;
         if result.is_err() {
@@ -620,6 +630,10 @@ pub(super) async fn run_chat_turn(st: Arc<super::ServerState>, mut session: Sess
     if turn == Turn::Piece {
         super::pieces::ended(&st, &sid, outcome.as_ref().map(|_| ()).map_err(|e| format!("{e:#}")));
     }
+    // Before the conversation is free, so the next message is read after it.
+    if outcome.is_err() && !crate::team::is_team(&st.app.store, &sid) {
+        keep_unfinished(&st, &sid, &run_id, "\n\n(This reply was cut off before it finished.)");
+    }
     // Free the conversation before the (slower) background learning step.
     if !st.finish(&sid, &run_id) {
         return;
@@ -633,7 +647,7 @@ pub(super) async fn run_chat_turn(st: Arc<super::ServerState>, mut session: Sess
     }
     // On a phone's call the reply is heard, so a model that could not be used is said in one sentence.
     let on_call = match (&outcome, turn) {
-        (Err(e), Turn::PhoneCall) => crate::events::call_failure_json(e, st.app.events.has_said(&run_id)),
+        (Err(e), Turn::PhoneCall | Turn::KnownCall) => crate::events::call_failure_json(e, st.app.events.has_said(&run_id)),
         _ => None,
     };
     match on_call {
@@ -803,19 +817,24 @@ pub(super) async fn stop_run(st: &Arc<super::ServerState>, sid: &str, for_a_call
         }
         // A team's chat holds whole posts only.
         if for_a_call || !crate::team::is_team(&st.app.store, &sid) {
-            let said = st.app.events.unfinished_text(&run_id);
-            let saved = said.trim().is_empty() || st.app.store.load_messages(&sid).is_ok_and(|m| m.last().is_some_and(|m| m.role == "assistant" && m.text() == said));
-            if !saved {
-                if let Err(e) = st.app.store.append_message(&sid, &crate::llm::Message::assistant(said)) {
-                    eprintln!("the start of a stopped answer was not saved: {e:#}");
-                }
-            }
+            keep_unfinished(&st, &sid, &run_id, "");
         }
         st.app.events.publish(&sid, &run_id, json!({"type": "cancelled"}));
         st.app.publish_run_end(&sid, &run_id);
     });
     let _ = ended.await;
     true
+}
+
+/// Save what a run had streamed of a reply it never finished, with `note` after it.
+fn keep_unfinished(st: &super::ServerState, sid: &str, run_id: &str, note: &str) {
+    let said = st.app.events.unfinished_text(run_id);
+    if said.trim().is_empty() || st.app.store.load_messages(sid).is_ok_and(|m| m.last().is_some_and(|m| m.role == "assistant" && m.text().starts_with(&said))) {
+        return;
+    }
+    if let Err(e) = st.app.store.append_message(sid, &crate::llm::Message::assistant(format!("{said}{note}"))) {
+        eprintln!("the start of an unfinished answer was not saved: {e:#}");
+    }
 }
 
 // ---------- the event bus, the risk notice, providers and grants ----------

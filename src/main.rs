@@ -529,6 +529,9 @@ impl Approver for TerminalApprover {
                 eprintln!("  {}", st.yellow(&format!("That was {} in {lines} lines. Scroll up to read all of it before you answer.", req.tool)));
             }
             let can_always = req.can_always();
+            if let Some(text) = req.always_text() {
+                eprintln!("  Always: {}", if req.always_serious() { st.yellow(&text) } else { text });
+            }
             loop {
                 eprint!("{}", if can_always { "Allow? [y]es / [a]lways / [n]o: " } else { "Allow? [y]es / [n]o: " });
                 let _ = std::io::stderr().flush();
@@ -1080,7 +1083,11 @@ fn inherit_cmd(app: &App, action: InheritCmd) -> Result<()> {
             println!("{}", if on_limit == OnLimit::Auto { "At a usage limit, Heron goes on with another model account by itself." } else { "At a usage limit, Heron asks before it goes on with another model account." });
         }
         InheritCmd::Tools => {
-            for t in inherit::tools(&cfg.home)?.iter().filter(|t| t.present) {
+            let found: Vec<_> = inherit::tools(&cfg.home)?.into_iter().filter(|t| t.present).collect();
+            if found.is_empty() {
+                println!("no other AI tools found on this computer");
+            }
+            for t in &found {
                 println!("{:<20} {}", t.name, if t.readable { "sessions can be continued" } else { "found; Heron can't read its sessions yet" });
             }
         }
@@ -1111,7 +1118,11 @@ fn inherit_cmd(app: &App, action: InheritCmd) -> Result<()> {
 }
 
 fn list_sessions(app: &App) -> Result<()> {
-    for s in app.store.list_sessions(20, true)?.iter().filter(|s| s.messages > 0) {
+    let sessions: Vec<_> = app.store.list_sessions(20, true)?.into_iter().filter(|s| s.messages > 0).collect();
+    if sessions.is_empty() {
+        println!("no conversations yet");
+    }
+    for s in &sessions {
         println!("{}  {}  {:>3} msgs  {}", s.id, fmt_ts(s.updated_at), s.messages, s.title);
     }
     Ok(())
@@ -1157,7 +1168,11 @@ async fn memory_cmd(app: &App, cmd: MemoryCmd) -> Result<()> {
             }
         }
         MemoryCmd::Add { content } => {
-            let out = app.memory.save(&content.join(" "), "fact", "", 0.7, "user").await?;
+            let content = content.join(" ");
+            if content.trim().is_empty() {
+                anyhow::bail!("Write what Heron should remember, like: heron memory add \"I drink tea\"");
+            }
+            let out = app.memory.save(content.trim(), "fact", "", 0.7, "user").await?;
             println!("saved as #{}", out.id());
         }
         MemoryCmd::Forget { id } => println!("{}", if app.store.delete_memory(id)? { "forgotten" } else { "no such memory" }),
@@ -1362,11 +1377,12 @@ async fn doctor(cfg: &Config) -> Result<()> {
             None => "login status not probed for this provider".to_string(),
         };
         println!(
-            "{} cli         {} — {} — version {}, {}",
+            "{} cli         {} — {} — version {}{}{}",
             ok(st.installed),
             spec.binary,
             login,
             st.version.as_deref().unwrap_or("unknown"),
+            if st.hint.is_empty() { "" } else { ", " },
             st.hint
         );
     }
@@ -2149,7 +2165,11 @@ async fn real_main() -> Result<()> {
             Ok(())
         }
         Cmd::Egress => {
-            for row in app.store.egress_log(50)?.iter().rev() {
+            let rows = app.store.egress_log(50)?;
+            if rows.is_empty() {
+                println!("no network connections logged yet");
+            }
+            for row in rows.iter().rev() {
                 println!("{}  {:<8} {:<40} {:>10} bytes  {:<10} {}", fmt_ts(row.ts), row.decision, row.host, row.bytes, row.surface, row.agent);
             }
             Ok(())

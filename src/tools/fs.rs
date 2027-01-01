@@ -685,6 +685,14 @@ async fn read_file(args: &Value, ctx: &ToolCtx) -> Result<String> {
     let path = resolve_path(&ctx.workspace, arg_str(args, "path")?);
     let bytes = read_regular_file(&path).await?;
     if bytes.iter().take(8192).any(|b| *b == 0) {
+        let kind = path.extension().and_then(|e| e.to_str()).unwrap_or_default().to_ascii_lowercase();
+        // Only PDF and Word files can be attached to a chat.
+        if matches!(kind.as_str(), "pdf" | "doc" | "docx") {
+            bail!("{} cannot be read here. Attach it to the chat, or add it to My files.", path.display());
+        }
+        if matches!(kind.as_str(), "xls" | "xlsx") {
+            bail!("{} cannot be read here. Add it to My files, or save it as a CSV file.", path.display());
+        }
         bail!("{} appears to be a binary file ({} bytes)", path.display(), bytes.len());
     }
     if crate::login_import::looks_like_export(&path.to_string_lossy(), &bytes) {
@@ -730,6 +738,11 @@ async fn edit_file(args: &Value, ctx: &ToolCtx) -> Result<String> {
     }
     let read = read_regular_file(&path).await?;
     let text = String::from_utf8(read.clone()).map_err(|_| anyhow::anyhow!("cannot read {}: it is not text", path.display()))?;
+    // Reading hides Windows line endings, so the text asked for is given the file's own.
+    let crlf = |s: &str| s.replace("\r\n", "\n").replace('\n', "\r\n");
+    let windows = text.contains("\r\n") && (!text.contains(old) || text.matches('\n').count() == text.matches("\r\n").count());
+    let (old, new) = if windows { (crlf(old), crlf(new)) } else { (old.to_string(), new.to_string()) };
+    let (old, new) = (old.as_str(), new.as_str());
     let count = text.matches(old).count();
     if count == 0 {
         bail!("old_string was not found in {}. Read the file again and copy the exact text, including whitespace.", path.display());
@@ -1145,6 +1158,37 @@ mod undo_tests {
     fn ctx(ws: &Path) -> ToolCtx {
         let store = Store::in_memory().unwrap();
         ToolCtx { workspace: dunce::canonicalize(ws).unwrap(), memory: Memory::new(store.clone(), None), store, session_id: "s".into(), cfg: Arc::new(Config::default()), tainted: Default::default(), seen_urls: Default::default(), from_phone: false }
+    }
+
+    #[tokio::test]
+    async fn a_file_with_windows_line_endings_is_edited_and_keeps_them() {
+        let dir = tempfile::tempdir().unwrap();
+        let c = ctx(dir.path());
+        let file = c.workspace.join("win.txt");
+        std::fs::write(&file, "one\r\ntwo\r\nthree\r\n").unwrap();
+        edit_file(&json!({"path": "win.txt", "old_string": "one\ntwo", "new_string": "1\n2"}), &c).await.unwrap();
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "1\r\n2\r\nthree\r\n");
+        edit_file(&json!({"path": "win.txt", "old_string": "three", "new_string": "3\nfour"}), &c).await.unwrap();
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "1\r\n2\r\n3\r\nfour\r\n");
+        // A file that already has both kinds is left as it is where the text matches.
+        std::fs::write(&file, "a\r\nb\nc\n").unwrap();
+        edit_file(&json!({"path": "win.txt", "old_string": "b\nc", "new_string": "B\nC"}), &c).await.unwrap();
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "a\r\nB\nC\n");
+    }
+
+    #[tokio::test]
+    async fn a_document_that_cannot_be_read_says_what_to_do() {
+        let dir = tempfile::tempdir().unwrap();
+        let c = ctx(dir.path());
+        for name in ["a.pdf", "b.DOCX", "c.xlsx"] {
+            std::fs::write(c.workspace.join(name), b"PK\0\0binary").unwrap();
+            let said = super::read_file(&json!({"path": name}), &c).await.unwrap_err().to_string();
+            let advice = if name.ends_with("xlsx") { "Add it to My files, or save it as a CSV file" } else { "Attach it to the chat, or add it to My files" };
+            assert!(said.contains(advice), "{said}");
+        }
+        std::fs::write(c.workspace.join("d.bin"), b"\0\0").unwrap();
+        let said = super::read_file(&json!({"path": "d.bin"}), &c).await.unwrap_err().to_string();
+        assert!(said.contains("appears to be a binary file") && !said.contains("My files"), "{said}");
     }
 
     #[cfg(unix)]

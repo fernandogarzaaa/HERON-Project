@@ -3771,6 +3771,45 @@ test('an answer to a request that is gone says so', async () => {
   assert.match(get('thread').textContent, /no longer waiting/);
 });
 
+test('Always allow says what it covers, and a serious one is given only after a second, later press', async t => {
+  const ask = { session_id: 'A', tool: 'shell', detail: 'x', can_always: true, can_session: false };
+  let now = 1e12; t.mock.method(Date, 'now', () => now);
+  const { asks, sent } = await openAsked({
+    'GET /approvals/live': [{ ...ask, id: 'plain', always_text: 'Commands that start with cargo.', always_serious: false }, { ...ask, id: 'pays', always_text: 'It can spend your money.', always_serious: true }],
+    'POST /approve': {},
+  });
+  const [plain, pays] = asks();
+  assert.match(plain.textContent, /Commands that start with cargo\./);
+  plain.button('Always allow').onclick();
+  await settle();
+  assert.deepEqual(sent('POST /approve'), [{ id: 'plain', decision: 'always' }]);
+
+  pays.button('Always allow…').onclick();
+  assert.match(pays.textContent, /Always allow this\? It can spend your money\./);
+  pays.button('Yes, always allow').onclick();
+  await settle();
+  assert.equal(sent('POST /approve').length, 1, 'a second click in the same moment gives nothing');
+  pays.button('Go back').onclick();
+  assert.doesNotMatch(pays.textContent, /spend your money/);
+  pays.button('Always allow…').onclick();
+  now += 1500;
+  pays.button('Yes, always allow').onclick();
+  await settle();
+  assert.deepEqual(sent('POST /approve')[1], { id: 'pays', decision: 'always' });
+});
+
+test('what is always allowed is listed in Settings and can be taken back', async () => {
+  let grants = [{ kind: 'tool', rule: 'shell:git *', text: 'Commands that start with git.', last_used: null }];
+  const { get, show, sent } = await openApp({ 'GET /settings': { mcp: [], daemon_mode: 'ask' }, 'GET /grants': () => grants, 'DELETE /grants': () => { grants = []; return {}; } });
+  await show('settings');
+  await settle();
+  assert.match(get('s-grants').textContent, /Commands that start with git\./);
+  await get('s-grants').button('Take back').onclick();
+  await settle();
+  assert.deepEqual(sent('DELETE /grants'), [{ rule: 'shell:git *' }]);
+  assert.match(get('s-grants').textContent, /Nothing yet/);
+});
+
 async function lookedAtPage(routes) {
   const app = await openApp({ 'GET /habits': { open: [] }, 'POST /page-watches/look': { title: 'Shop', prices: [] }, ...routes });
   app.get('pw-url').value = 'https://shop.example/a';
@@ -4152,4 +4191,65 @@ test('a streaming reply is drawn once a frame and is whole at the end', async ()
   push('data: {"type":"text","text":" four"}\n\ndata: {"type":"done"}\n\n');
   await settle();
   assert.match(prose.innerHTML, /One two three four/);
+});
+
+// A character's movement, stepped at 60 frames a second: how high it is and which way its body faces.
+function character() {
+  const context = vm.createContext({});
+  vm.runInContext(readFileSync(join(__dirname, '..', 'shared/HeronAvatar/Characters/characters.js'), 'utf8'), context);
+  const script = context.HeronCharacters, model = script.build({}), at = model.bones.findIndex(bone => bone.name === 'root'), rest = model.bones[at].rest[1];
+  const place = out => {
+    const [x, y, z, w] = out.slice(at * 11 + 3, at * 11 + 7);
+    return { height: out[at * 11 + 1] - rest, facing: Math.atan2(2 * (x * z + y * w), 1 - 2 * (x * x + y * y)) };
+  };
+  return { make: id => script.actor(model, id), place };
+}
+
+// The largest change between two frames. `pose(frame)` names the state, `reactions[frame]` what starts just before that frame.
+function largestStep({ make, place }, frames, pose = () => 'stand', reactions = {}) {
+  const actor = make();
+  let last, height = 0, facing = 0;
+  for (let i = 1; i <= frames; i++) {
+    if (reactions[i]) actor.react(reactions[i], (i - 1) / 60);
+    const now = place(actor.frame({ pose: pose(i), time: i / 60, dt: 1 / 60 }));
+    if (last) {
+      height = Math.max(height, Math.abs(now.height - last.height));
+      facing = Math.max(facing, Math.abs(Math.atan2(Math.sin(now.facing - last.facing), Math.cos(now.facing - last.facing))));
+    }
+    last = now;
+  }
+  return { height, facing, end: last.height };
+}
+
+test('a reaction that cuts in on a hop does not drop the character or spin it round at once', () => {
+  const figure = character(), normal = largestStep(figure, 300, undefined, { 30: 'party' });
+  for (const reactions of [{ 30: 'tap', 54: 'tap' }, { 30: 'party', 110: 'tap' }, { 30: 'tap', 66: 'hello' }]) {
+    const cut = largestStep(figure, 300, undefined, reactions);
+    assert.ok(cut.height <= normal.height * 1.1, `height ${cut.height}`);
+    assert.ok(cut.facing <= normal.facing * 1.1, `facing ${cut.facing}`);
+  }
+});
+
+test('a cheer starts on the ground and lands, however long it lasts', () => {
+  const figure = character();
+  for (let length = 6; length <= 240; length += 9) {
+    const cheer = largestStep(figure, length + 120, frame => frame >= 37 && frame < 37 + length ? 'cheer' : 'stand');
+    assert.ok(cheer.height <= .03, `${length} frames: ${cheer.height}`);
+    assert.ok(Math.abs(cheer.end) < .001, `${length} frames: left at ${cheer.end}`);
+  }
+});
+
+test('two characters with the same look move apart once each is told whose it is', () => {
+  const figure = character(), alike = (first, second) => {
+    const a = figure.make(first), b = figure.make(second);
+    let same = 0;
+    for (let i = 1; i <= 600; i++) {
+      const now = { time: i / 60, dt: 1 / 60 };
+      if (a.frame(now).join() === b.frame(now).join()) same++;
+    }
+    return same;
+  };
+  assert.equal(alike(), 600);
+  assert.equal(alike(undefined, ''), 600);
+  assert.ok(alike('planner', 'reviewer') < 60);
 });

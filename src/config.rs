@@ -633,7 +633,8 @@ pub struct McpServerConfig {
     /// Scopes to request. Empty uses the scopes the server advertises.
     pub oauth_scopes: Vec<String>,
     /// How many times each of this server's tools may run. A number set here is a stop until
-    /// Heron restarts. 0 uses the built-in cap (32), which starts again every hour.
+    /// Heron restarts. 0 uses the built-in cap (32) for a server elsewhere, which starts again every
+    /// hour, and no cap for a server on this computer. The same goes for the three below.
     pub max_calls: u32,
     /// How many of those calls may happen inside one rate window. 0 uses the built-in cap.
     pub max_calls_per_window: u32,

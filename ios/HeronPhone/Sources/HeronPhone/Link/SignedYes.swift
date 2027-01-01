@@ -77,6 +77,26 @@ public struct ApprovalCard: Equatable, Sendable {
     var reason: String { title }
 }
 
+/// What is signed when a call begins, so the computer knows that the owner holds it. It allows nothing.
+public struct CallProof: Equatable, Sendable {
+    private struct Text: Decodable { var v: Int, kind: String, computer: String, phone: String, nonce: String }
+
+    public let bytes: Data
+    public let nonce: String
+
+    /// Throws for one that is not about a call from this phone to this computer.
+    init(_ bytes: Data, computer: String, phone: String) throws {
+        let card = try JSONDecoder().decode(Text.self, from: bytes)
+        guard card.v == 1, card.kind == "call", card.computer == computer.uppercased(), card.phone == phone else {
+            throw LinkError.refused("Your computer sent a question this app doesn't understand.")
+        }
+        (self.bytes, nonce) = (bytes, card.nonce)
+    }
+
+    /// What is signed. The start differs from a yes, so one never passes for the other.
+    var message: Data { Data("heron-call-v1\0".utf8) + bytes }
+}
+
 /// Holds the keys, one for each computer, so one computer can't pass on another's question.
 public protocol Signer: Sendable {
     var isAvailable: Bool { get }

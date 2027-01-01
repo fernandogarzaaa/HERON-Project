@@ -10,6 +10,7 @@ final class SidebarLayoutTests: XCTestCase {
         let client = PreviewCoreClient(endpoint: CoreEndpoint(port: 1, token: "t", backgroundOwner: true, version: "test"),
                                        now: Date(timeIntervalSince1970: 1_795_003_200))
         let model = AppModel(client: client, preferences: DisplayPreferences(defaults: TestDefaults.make()), userFirstName: "Sam")
+        await model.refreshState()
         // Shorter than the list of pages, like a small window.
         let size = CGSize(width: 260, height: 600)
         let theme = HeronTheme.resolve(theme: .dusk, accent: .system, isDark: false)

@@ -323,6 +323,9 @@ public struct CoreState: Sendable, Equatable {
     /// The core serves the sandbox kind as a name: `seatbelt`, `bubblewrap` or `none`.
     public var sandbox: String
     public var hasKey: Bool
+    /// Whether the core has what it needs to ask a model: a key, a model on this computer, a CLI provider or the demo.
+    /// Nil from a core that does not say.
+    public var modelReady: Bool?
     /// Unrestricted mode: in conversations typed on this Mac nothing asks, and commands run without the sandbox.
     public var unrestricted: Bool = false
     public var unrestrictedMode: UnrestrictedMode?
@@ -569,6 +572,10 @@ public struct ApprovalRequest: Sendable, Equatable, Identifiable {
     public var detail: String
     public var alwaysRule: String?
     public var canAlways: Bool
+    /// What "Always allow" covers, in the core's words.
+    public var alwaysText: String?
+    /// It also covers risky actions, or ones after outside content, so it takes a second press.
+    public var alwaysSerious: Bool
     public var canSession: Bool
     /// Not in the §4 event table: whether the conversation had read outside content, and what.
     /// The client derives them (see DESIGN-CHOICES.md); the stub sets them directly.
@@ -583,7 +590,8 @@ public struct ApprovalRequest: Sendable, Equatable, Identifiable {
         ["sensitive", "sensitive-write", "DANGEROUS", "refused", "forbidden", "external", "egress"].contains(risk)
     }
 
-    public init(id: String, tool: String, summary: String, risk: String, detail: String, alwaysRule: String?, canAlways: Bool, canSession: Bool, tainted: Bool, outsideSource: String?, reason: String?, sessionID: String?) {
+    public init(id: String, tool: String, summary: String, risk: String, detail: String, alwaysRule: String?, canAlways: Bool, canSession: Bool, tainted: Bool, outsideSource: String?, reason: String?, sessionID: String?,
+                alwaysText: String? = nil, alwaysSerious: Bool = false) {
         self.id = id
         self.tool = tool
         self.summary = summary
@@ -591,6 +599,8 @@ public struct ApprovalRequest: Sendable, Equatable, Identifiable {
         self.detail = detail
         self.alwaysRule = alwaysRule
         self.canAlways = canAlways
+        self.alwaysText = alwaysText
+        self.alwaysSerious = alwaysSerious
         self.canSession = canSession
         self.tainted = tainted
         self.outsideSource = outsideSource
@@ -618,12 +628,14 @@ public struct ParkedApproval: Sendable, Equatable, Identifiable {
     public var status: String
     /// The core's name for what this card says. A yes sends it back, so it counts for this card only.
     public var card: String
+    /// What "Always allow" covers, in the core's words. Nil where it isn't offered.
+    public var alwaysText: String?
 
     public var isHighRisk: Bool {
         ["sensitive", "sensitive-write", "DANGEROUS", "refused", "forbidden", "external", "egress"].contains(risk)
     }
 
-    public init(id: Int, timestamp: Date, sessionID: String, tool: String, summary: String, detail: String, risk: String, tainted: Bool, origin: String, status: String, card: String = "") {
+    public init(id: Int, timestamp: Date, sessionID: String, tool: String, summary: String, detail: String, risk: String, tainted: Bool, origin: String, status: String, card: String = "", alwaysText: String? = nil) {
         self.id = id
         self.timestamp = timestamp
         self.sessionID = sessionID
@@ -635,10 +647,12 @@ public struct ParkedApproval: Sendable, Equatable, Identifiable {
         self.origin = origin
         self.status = status
         self.card = card
+        self.alwaysText = alwaysText
     }
 }
 
-public enum ParkedAction: String, Sendable, Equatable { case approve, dismiss }
+/// `always` is yes, and yes to every later one like it.
+public enum ParkedAction: String, Sendable, Equatable { case approve, always, dismiss }
 
 // MARK: Today, inbox, memory, tasks, schedules, activity
 
@@ -1198,11 +1212,14 @@ public struct Grant: Sendable, Equatable, Identifiable {
     public var rule: String
     /// `read` for `read:` rules, `tool` for the rest.
     public var kind: String
+    /// What the rule covers, in the core's words. Empty from an older core.
+    public var text: String
     public var id: String { rule }
 
-    public init(rule: String, kind: String) {
+    public init(rule: String, kind: String, text: String = "") {
         self.rule = rule
         self.kind = kind
+        self.text = text
     }
 }
 

@@ -536,12 +536,12 @@ const HeronCharacters = (() => {
   // ---------- movement ----------
   // States last until changed. Reactions pass by themselves.
   const STATES = ['stand', 'walk', 'sit', 'type', 'think', 'talk', 'listen', 'wave', 'cheer', 'slump', 'sip', 'sleep', 'work', 'fish', 'away'], LASTS = { tap: 1.15, hello: 2.6, party: 3.4, stop: .7, plunge: 3.2, pop: .45 };
-  /** Moves a model. `frame` returns 11 numbers for each bone (place, turn, size, seen), then the four that bend the neck: turn, nod, tilt and breath. */
-  function actor(model) {
-    const { bones, rig } = model, N = bones.length, idx = {}, out = new Float32Array(N * 11 + 4), off = (hash(rig.key) % 1000) / 100, w = {}, f = { open: 0, wide: 0, beat: 0, side: 1, from: 0, to: 0, went: -9, next: 3, quiet: 0, nod: -9, drop: 0 }; bones.forEach((b, i) => { idx[b.name] = i; }); for (const s of STATES) w[s] = 0; w.stand = 1; w.seat = 0;
-    let react = null, began = -9, events = []; const wing = rig.arms === 'wing', low = rig.low, high = rig.high, C = low + (high - low) * .35;
+  /** Moves a model. `id`, when given, is whose character it is, so two with the same look don't move as one. `frame` returns 11 numbers for each bone (place, turn, size, seen), then the four that bend the neck: turn, nod, tilt and breath. */
+  function actor(model, id) {
+    const { bones, rig } = model, own = id ? rig.key + '\n' + id : rig.key, N = bones.length, idx = {}, out = new Float32Array(N * 11 + 4), off = (hash(own) % 1000) / 100, w = {}, f = { open: 0, wide: 0, beat: 0, side: 1, from: 0, to: 0, went: -9, next: 3, quiet: 0, nod: -9, drop: 0 }; bones.forEach((b, i) => { idx[b.name] = i; }); for (const s of STATES) w[s] = 0; w.stand = 1; w.seat = 0;
+    let react = null, began = -9, events = []; const hopped = { at: -99, y: 0, squash: 0, spin: 0 }, from = { y: 0, squash: 0, spin: 0 }, cheered = { from: null, lap: 0, high: 0, flat: false, soft: 1 }; const wing = rig.arms === 'wing', low = rig.low, high = rig.high, C = low + (high - low) * .35;
     // What makes a body feel alive, kept between frames: springs, where the eyes are, and when it next blinks, glances, shifts its weight or fidgets.
-    const rnd = dice(hash(rig.key) ^ 0x5BD1E995), between = (a, b) => a + (b - a) * rnd(), springs = {}, L = { pose: null, at: -99, blink: 0, twice: false, glance: 0, gaze: [0, 0], eye: [0, 0], dart: [0, 0], darts: 0, side: 0, shift: 0, bit: null, began: 0, idle: 0, way: 1, air: false, y: 0 };
+    const rnd = dice(hash(own) ^ 0x5BD1E995), between = (a, b) => a + (b - a) * rnd(), springs = {}, L = { pose: null, at: -99, blink: 0, twice: false, glance: 0, gaze: [0, 0], eye: [0, 0], dart: [0, 0], darts: 0, side: 0, shift: 0, bit: null, began: 0, idle: 0, way: 1, air: false, y: 0 };
     /** A value that follows `to` like a weight on a spring. `hz` is how fast; a `damp` below 1 lets it swing past and settle. */
     const spring = (key, to, hz, damp, dt, still) => { const s = springs[key] || (springs[key] = { x: to, v: 0 }); if (still) { s.x = to; s.v = 0; return to; } const n = max(1, Math.ceil(dt * 90)), h = dt / n, q = TAU * hz; for (let i = 0; i < n; i++) { s.v += (q * q * (to - s.x) - 2 * damp * q * s.v) * h; s.x += s.v * h; } return s.x; };
     const push = (key, v) => { const s = springs[key]; if (s) s.v += v; };
@@ -550,7 +550,8 @@ const HeronCharacters = (() => {
     return {
       bend, bones: out,
       /** A reaction: tap, hello, party, stop, plunge or pop. */
-      react(name, time) { if (!LASTS[name] || (react === name && name === 'tap' && time - began < .35)) return; react = name; began = time; f.met = false; },
+      react(name, time) { if (!LASTS[name] || (react === name && name === 'tap' && time - began < .35)) return; // A reaction that cuts in on another takes over where that one was, so a body in the air does not drop or spin round in one frame.
+        const on = abs(time - hopped.at) < .1 ? 1 : 0; from.y = hopped.y * on; from.squash = hopped.squash * on; from.spin = (hopped.spin - TAU * Math.round(hopped.spin / TAU)) * on; react = name; began = time; f.met = false; },
       /** What happened since the last call: 'splash' when the beak meets the water, 'rise' when it comes up. */
       events() { const e = events; events = []; return e; },
       /**
@@ -590,8 +591,17 @@ const HeronCharacters = (() => {
         const lean = spring('lean', L.side * max(calm, .5 * listen) * (1 - w.seat), .9, .75, dt, still);
 
         // The whole body: hops, a lean, a crouch.
-        let y = 0, squash = 0, spin = 0; const hop = (q, h) => { if (q <= 0 || q >= 1) return; if (q < .22) squash -= .075 * sin(q / .22 * Math.PI); else if (q < .78) { const z = (q - .22) / .56; y = h * 4 * z * (1 - z); squash += .05 * (1 - abs(z * 2 - 1)); } else squash -= .065 * sin((q - .78) / .22 * Math.PI); };
-        if (m === 'tap') hop(u / .8, .16); if (m === 'party') { hop(u / .85, .20); hop((u - .85) / .95, .34); hop((u - 1.85) / .8, .20); const wind = smooth(0, .18, u) * (1 - smooth(.7, 1.06, u)), settle = clamp((u - 1.6) / .6); spin = -.38 * wind + (TAU + .34) * smooth(1.06, 1.60, u) - .34 * settle * settle * (3 - 2 * settle); squash -= .07 * wind; } if (w.cheer > .5 && !still) hop((T * 1.05) % 1, .2 * w.cheer); if (stop) squash -= .03 * sin(clamp(u / .3) * Math.PI); squash -= .09 * tuck; y += .035 * buoy; if (m === 'pop') { const q = sin(u / .45 * Math.PI); squash += .07 * q; }
+        let y = 0, squash = 0, spin = 0; const hop = (q, h, give = 1) => { if (q <= 0 || q >= 1) return; if (q < .22) squash -= .075 * give * sin(q / .22 * Math.PI); else if (q < .78) { const z = (q - .22) / .56; y += h * 4 * z * (1 - z); squash += .05 * give * (1 - abs(z * 2 - 1)); } else squash -= .065 * give * sin((q - .78) / .22 * Math.PI); };
+        if (m === 'tap') hop(u / .8, .16); if (m === 'party') { hop(u / .85, .20); hop((u - .85) / .95, .34); hop((u - 1.85) / .8, .20); const wind = smooth(0, .18, u) * (1 - smooth(.7, 1.06, u)), settle = clamp((u - 1.6) / .6); spin = -.38 * wind + (TAU + .34) * smooth(1.06, 1.60, u) - .34 * settle * settle * (3 - 2 * settle); squash -= .07 * wind; } if (stop) squash -= .03 * sin(clamp(u / .3) * Math.PI); squash -= .09 * tuck; y += .035 * buoy; if (m === 'pop') { const q = sin(u / .45 * Math.PI); squash += .07 * q; }
+        if (m) { const e = 1 - smooth(0, .25, u); y += from.y * e; squash += from.squash * e; spin += from.spin * e; } hopped.at = t; hopped.y = y; hopped.squash = squash; hopped.spin = spin;
+        // Cheering hops count from the moment it begins. When it ends, a hop in the air is finished and one not yet begun stays on the ground.
+        const cheering = !still && !full && pose === 'cheer';
+        if (still) cheered.from = null; else if (cheering && cheered.from === null) { cheered.from = t; cheered.lap = -1; }
+        if (cheered.from !== null) {
+          const q = (t - cheered.from) * 1.05, lap = floor(q);
+          if (lap !== cheered.lap) { if (cheering) { cheered.lap = lap; cheered.high = 0; cheered.flat = false; cheered.soft = 1; } else cheered.from = null; }
+          if (cheered.from !== null) { if (!cheering && q - lap < .22) cheered.flat = true; if (cheered.flat) { cheered.high = 0; cheered.soft *= 1 - k(6); } else if (cheering) cheered.high = max(cheered.high, w.cheer); hop(q - lap, .2 * cheered.high, cheered.soft); }
+        }
         if (y > .004) L.air = true; else if (L.air) { L.air = false; push('squash', -.8); } squash += spring('squash', 0, 2.8, .32, dt, still) + .05 * stretch;
         const pop = m === 'pop' ? 1 + .06 * sin(u / .45 * Math.PI) : 1, stride = S(9.5), bob = walk * abs(still ? 0 : cos(T * 9.5)) * (rig.companion ? .010 : .05) + (moving ? .012 * abs(sin(go * TAU)) : 0), down = -w.seat * rig.sit;
         // What hangs from the body follows it late: `drag` is how fast the body rises or falls, as a spring.

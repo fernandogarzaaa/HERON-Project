@@ -41,27 +41,32 @@ pub fn preview(s: &str, max_chars: usize) -> String {
     }
 }
 
-fn secret_patterns() -> &'static Vec<Regex> {
-    static P: OnceLock<Vec<Regex>> = OnceLock::new();
+/// Each pattern with what takes its place. Without one of its own, the last keeps the name and the delimiters.
+fn secret_patterns() -> &'static Vec<(Regex, Option<&'static str>)> {
+    static P: OnceLock<Vec<(Regex, Option<&'static str>)>> = OnceLock::new();
     P.get_or_init(|| {
+        const HIDDEN: Option<&str> = Some("[REDACTED]");
         [
-            r"sk-[A-Za-z0-9_\-]{20,}",
-            r"gh[pousr]_[A-Za-z0-9]{30,}",
-            r"github_pat_[A-Za-z0-9_]{30,}",
-            r"AKIA[0-9A-Z]{16}",
-            r"xox[baprs]-[A-Za-z0-9\-]{10,}",
-            r"AIza[0-9A-Za-z_\-]{35}",
-            r"(?i)bearer\s+[A-Za-z0-9_\-\.=]{20,}",
-            r"-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z ]*PRIVATE KEY-----",
-            // A quoted value to its closing quote, also with spaces or escaped quotes in it, and the same one level down
-            // in JSON that is itself a string.
-            r#"(?i)\b([a-z0-9_-]*(?:password|passwd|secret|(?:api|access|private|secret)[_-]?key|token))\b(\\"\s*:\s*\\")(?:[^"\\\n]|\\\\(?:\\"|[^"])){8,}\\""#,
-            r#"(?i)\b([a-z0-9_-]*(?:password|passwd|secret|(?:api|access|private|secret)[_-]?key|token))\b(["']?\s*[:=]\s*")(?:[^"\\\n]|\\[^\n]){8,}""#,
+            (r"sk-[A-Za-z0-9_\-]{20,}", HIDDEN),
+            (r"gh[pousr]_[A-Za-z0-9]{30,}", HIDDEN),
+            (r"github_pat_[A-Za-z0-9_]{30,}", HIDDEN),
+            (r"AKIA[0-9A-Z]{16}", HIDDEN),
+            (r"xox[baprs]-[A-Za-z0-9\-]{10,}", HIDDEN),
+            (r"AIza[0-9A-Za-z_\-]{35}", HIDDEN),
+            (r"(?i)bearer\s+[A-Za-z0-9_\-\.=]{20,}", HIDDEN),
+            (r"-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z ]*PRIVATE KEY-----", HIDDEN),
+            // A quoted value to its closing quote, also with spaces or escaped quotes in it, and the same one and two
+            // levels down in JSON that is itself a string.
+            (r#"(?i)\b([a-z0-9_-]*(?:password|passwd|secret|(?:api|access|private|secret)[_-]?key|token))\b(\\{3}"\s*:\s*\\{3}")(?:[^"\\\n]|\\{8}|\\{7}"|\\{4}[^"\\\n]){8,}\\{3}""#, Some(r#"$1$2[REDACTED]\\\""#)),
+            (r#"(?i)\b([a-z0-9_-]*(?:password|passwd|secret|(?:api|access|private|secret)[_-]?key|token))\b(\\"\s*:\s*\\")(?:[^"\\\n]|\\\\(?:\\"|[^"])){8,}\\""#, Some(r#"$1$2[REDACTED]\""#)),
+            (r#"(?i)\b([a-z0-9_-]*(?:password|passwd|secret|(?:api|access|private|secret)[_-]?key|token))\b(["']?\s*[:=]\s*")(?:[^"\\\n]|\\[^\n]){8,}""#, Some(r#"$1$2[REDACTED]""#)),
+            // A closing quote is not followed by a letter, which an apostrophe in a sentence is.
+            (r#"(?i)\b([a-z0-9_-]*(?:password|passwd|secret|(?:api|access|private|secret)[_-]?key|token))\b(["']?\s*[:=]\s*')(?:[^'\\\n]|\\[^\n]){8,}'\B"#, Some("$1$2[REDACTED]'")),
             // Also the end of a longer name (DB_PASSWORD, clientSecret), and a name and value in quotes, as in JSON.
-            r#"(?i)\b([a-z0-9_-]*(?:password|passwd|secret|(?:api|access|private|secret)[_-]?key|token))\b(\\?["']?\s*[:=]\s*\\?["']?)(?:[^\s"'\\]|\\[^\s"']){8,}"#,
+            (r#"(?i)\b([a-z0-9_-]*(?:password|passwd|secret|(?:api|access|private|secret)[_-]?key|token))\b((?:\\{3}|\\)?["']?\s*[:=]\s*(?:\\{3}|\\)?["']?)(?:[^\s"'\\]|\\[^\s"']){8,}"#, None),
         ]
-        .iter()
-        .map(|p| Regex::new(p).unwrap())
+        .into_iter()
+        .map(|(p, with)| (Regex::new(p).unwrap(), with))
         .collect()
     })
 }
@@ -70,22 +75,20 @@ fn secret_patterns() -> &'static Vec<Regex> {
 /// Applied before anything is persisted to long-term memory or the audit log.
 pub fn redact_secrets(s: &str) -> String {
     let mut out = s.to_string();
-    for (i, re) in secret_patterns().iter().enumerate() {
-        out = if i == secret_patterns().len() - 3 {
-            re.replace_all(&out, "$1$2[REDACTED]\\\"").into_owned()
-        } else if i == secret_patterns().len() - 2 {
-            re.replace_all(&out, "$1$2[REDACTED]\"").into_owned()
-        } else if i == secret_patterns().len() - 1 {
-            re.replace_all(&out, |found: &regex::Captures| {
+    for (re, with) in secret_patterns() {
+        out = match with {
+            Some(with) => re.replace_all(&out, *with).into_owned(),
+            None => re.replace_all(&out, |found: &regex::Captures| {
+                // Backslashes at the end belong to the quote that follows.
+                let whole = found[0].trim_end_matches('\\');
+                let slashes = &found[0][whole.len()..];
                 // A bare number in JSON is followed by the rest of the object, which stays JSON.
-                let whole = &found[0];
                 let end = whole.trim_end_matches([',', '}', ']']);
                 let bare = found[2].starts_with(['"', '\\']) && !found[2].ends_with(['"', '\'']) && end[found[1].len() + found[2].len()..].bytes().all(|b| b.is_ascii_digit());
-                let quote = if found[2].starts_with('\\') { "\\\"" } else { "\"" };
-                if bare { format!("{}{}{quote}[REDACTED]{quote}{}", &found[1], &found[2], &whole[end.len()..]) } else { format!("{}{}[REDACTED]", &found[1], &found[2]) }
-            }).into_owned()
-        } else {
-            re.replace_all(&out, "[REDACTED]").into_owned()
+                // The quote as it is written at this depth: the one that closed the name.
+                let quote = &found[2][..found[2].find('"').map_or(0, |at| at + 1)];
+                if bare { format!("{}{}{quote}[REDACTED]{quote}{}{slashes}", &found[1], &found[2], &whole[end.len()..]) } else { format!("{}{}[REDACTED]{slashes}", &found[1], &found[2]) }
+            }).into_owned(),
         };
     }
     out
@@ -312,7 +315,21 @@ mod tests {
             let hidden = redact_secrets(text);
             assert!(!hidden.contains("spaces") && !hidden.contains("battery") && hidden.ends_with(['"', '}']), "{hidden}");
         }
-        for text in ["max_tokens: 100000000", "the secret to good bread: patience and time", "password reset: see the help page"] {
+        for text in ["password='two words here'", "export DB_PASSWORD='two words here' && ls", "{'client_secret': 'two words here'}"] {
+            let hidden = redact_secrets(text);
+            assert!(!hidden.contains("words") && hidden.contains("[REDACTED]'"), "{text} -> {hidden}");
+        }
+        for inner in [r#"{"password":"two words here","a":1}"#, r#"{"password":"tea\"4two words","a":1}"#, r#"{"password":"tea4two-now-and-more","a":1}"#, r#"{"token":12345678,"a":1}"#] {
+            let middle = serde_json::json!({ "args": inner }).to_string();
+            let outer = serde_json::json!({ "call": middle }).to_string();
+            let hidden = redact_secrets(&outer);
+            assert!(!hidden.contains("words") && !hidden.contains("tea4two") && !hidden.contains("12345678"), "{outer} -> {hidden}");
+            let read: serde_json::Value = serde_json::from_str(&hidden).expect("still JSON");
+            let read: serde_json::Value = serde_json::from_str(read["call"].as_str().unwrap()).expect("still JSON one level down");
+            let read: serde_json::Value = serde_json::from_str(read["args"].as_str().unwrap()).expect("still JSON two levels down");
+            assert_eq!((&read["a"], read.as_object().unwrap().values().any(|v| v == "[REDACTED]")), (&1.into(), true), "{outer}");
+        }
+        for text in ["The secret: 'twas the cook's idea all along", "Her password: 'o clock sharp, as the baker's note says", "token = ' ' and that's all", "max_tokens: 100000000", "the secret to good bread: patience and time", "password reset: see the help page"] {
             assert_eq!(redact_secrets(text), text);
         }
     }

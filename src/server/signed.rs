@@ -20,6 +20,7 @@ use std::collections::VecDeque;
 
 const ENROL: &[u8] = b"heron-enrol-v1\0";
 const APPROVE: &[u8] = b"heron-approve-v1\0";
+const CALL: &[u8] = b"heron-call-v1\0";
 /// How long a card may be answered.
 const CARD_SECS: i64 = 120;
 /// More than this is not read on a phone, so it is answered at the Mac.
@@ -29,6 +30,12 @@ const MAX_SAYS_CHARS: usize = 2 * MAX_TEXT_CHARS;
 const MAX_AN_HOUR: usize = 20;
 /// Bad signatures until the phone's right is switched off.
 const MAX_BAD: u8 = 5;
+/// How long the phone has to look at its owner's face when a call starts.
+const CALL_ASK_SECS: i64 = 60;
+/// How long one look counts. A longer call goes on without it.
+const KNOWN_CALL_SECS: i64 = 60 * 60;
+/// How long after picking up a call from Heron the phone's own call may begin.
+const PICKED_UP_SECS: i64 = 120;
 
 /// What the phone shows and signs. The phone gets these bytes and never makes them itself.
 #[derive(Serialize, Deserialize)]
@@ -83,6 +90,33 @@ pub(super) struct Cards {
     open: HashMap<String, Open>,
     yeses: HashMap<String, VecDeque<i64>>,
     bad: HashMap<String, u8>,
+    /// Per phone: the question about the call it wants to start, the call its owner is known to hold,
+    /// and the call from Heron it picked up last (the agent, the conversation, when).
+    call_asked: HashMap<String, (CallCard, Vec<u8>)>,
+    calls: HashMap<String, KnownCall>,
+    picked_up: HashMap<String, (String, String, i64)>,
+}
+
+/// What a phone signs when a call starts. It says nothing but which call at which computer.
+#[derive(Clone, Serialize, Deserialize)]
+struct CallCard {
+    v: u8,
+    kind: String,
+    computer: String,
+    phone: String,
+    nonce: String,
+    until: i64,
+}
+
+/// A call whose phone signed for it after Face ID.
+struct KnownCall {
+    /// SHA-256 of what the phone sends with each phrase. None once the call can't show any more who speaks.
+    pass: Option<String>,
+    /// The key that signed. Another key, or none, ends it.
+    key: String,
+    until: i64,
+    /// Its conversations, by agent.
+    sessions: HashMap<String, String>,
 }
 
 impl Cards {
@@ -90,6 +124,9 @@ impl Cards {
         self.open.retain(|_, c| c.phone != phone);
         self.yeses.remove(phone);
         self.bad.remove(phone);
+        self.call_asked.remove(phone);
+        self.calls.remove(phone);
+        self.picked_up.remove(phone);
     }
 
     /// Count a yes, unless this hour's are used up.
@@ -504,7 +541,9 @@ fn command_warnings(command: &str, folder: &std::path::Path, out: &mut Vec<Strin
         }
     }
     let lower = command.to_lowercase();
-    if (lower.contains("curl") || lower.contains("wget")) && command.split('|').skip(1).any(|p| matches!(p.split_whitespace().find(|w| *w != "sudo").unwrap_or_default().rsplit('/').next(), Some("sh" | "bash" | "zsh" | "python" | "python3" | "node"))) {
+    let shell = |w: &str| matches!(w.rsplit('/').next(), Some("sh" | "bash" | "zsh" | "python" | "python3" | "node"));
+    // The word after a pipe, also with `;`, `&` or `)` written right behind it.
+    if (lower.contains("curl") || lower.contains("wget")) && command.split('|').skip(1).filter_map(|p| p.split_whitespace().find(|w| *w != "sudo")).any(|w| shell(w) || w.split([';', '&', ')']).next().is_some_and(shell)) {
         add("This runs a program straight from the internet", command);
     }
 }
@@ -593,17 +632,7 @@ pub(super) async fn yes(State(st): super::S, axum::Extension(phone): axum::Exten
     let phone = find(&st, &phone.id).ok_or_else(off)?;
     let key = phone.signing_key(now).ok_or_else(off)?;
     if !signature_holds(key, APPROVE, &card.bytes, &b.signature) {
-        let bad = {
-            let mut cards = cards(&st);
-            let bad = cards.bad.entry(phone.id.clone()).or_default();
-            *bad += 1;
-            *bad
-        };
-        st.app.store.audit("", "phone.approve", &phone.name, "bad-signature", &phone.id);
-        if bad >= MAX_BAD {
-            switch_off(&st, &phone, "auto")?;
-            notice(&st, "A phone may no longer allow risky work", &format!("{} sent {MAX_BAD} answers that its key did not sign. To use it for this again, set it up again on the iPhone.", phone.name));
-        }
+        count_bad(&st, &phone, "phone.approve")?;
         return Err(super::ApiError(StatusCode::FORBIDDEN, "This yes was not signed by the key of this phone.".into()));
     }
     let drawn = draw(&st, &card.about)?;
@@ -630,6 +659,108 @@ pub(super) async fn yes(State(st): super::S, axum::Extension(phone): axum::Exten
             super::approvals::answer(&st, super::approvals::From::Signed(card.now), id, &json!({"action": "approve", "card": card.row})).await
         }
     }
+}
+
+/// Count a wrong signature. Too many switch the phone's right off.
+fn count_bad(st: &super::ServerState, phone: &Phone, what: &str) -> Result<()> {
+    let bad = {
+        let mut cards = cards(st);
+        let bad = cards.bad.entry(phone.id.clone()).or_default();
+        *bad += 1;
+        *bad
+    };
+    st.app.store.audit("", what, &phone.name, "bad-signature", &phone.id);
+    if bad >= MAX_BAD {
+        switch_off(st, phone, "auto")?;
+        notice(st, "A phone may no longer allow risky work", &format!("{} sent {MAX_BAD} answers that its key did not sign. To use it for this again, set it up again on the iPhone.", phone.name));
+    }
+    Ok(())
+}
+
+// ---------- a call the owner is known to hold ----------
+
+fn random() -> Result<String> {
+    let mut bytes = [0u8; 32];
+    ring::rand::SecureRandom::fill(&ring::rand::SystemRandom::new(), &mut bytes).map_err(|_| anyhow::anyhow!("this computer gave no random numbers"))?;
+    Ok(BASE64.encode(bytes))
+}
+
+/// The phone wants to start a call and to show that its owner is there. Only its newest question counts.
+pub(super) async fn ask_call(State(st): super::S, axum::Extension(phone): axum::Extension<Phone>) -> super::ApiResult {
+    let now = crate::util::now_ts();
+    phone.signing_key(now).ok_or_else(off)?;
+    let computer = super::phones::fingerprint(&st).await.ok_or_else(changed)?;
+    let card = CallCard { v: 1, kind: "call".into(), computer, phone: phone.id.clone(), nonce: random()?, until: now + CALL_ASK_SECS };
+    let bytes = serde_json::to_vec(&card)?;
+    let answer = json!({"card": BASE64.encode(&bytes)});
+    cards(&st).call_asked.insert(phone.id, (card, bytes));
+    Ok(Json(answer))
+}
+
+/// The phone's key signed for this call, which it does only after Face ID. `pass` goes with each phrase of
+/// it from then on. A call before this one is over. It approves nothing: every yes has a card and a look of its own.
+pub(super) async fn begin_call(State(st): super::S, axum::Extension(phone): axum::Extension<Phone>, Json(b): Json<Yes>) -> super::ApiResult {
+    let now = crate::util::now_ts();
+    let (_, bytes) = cards(&st).call_asked.remove(&phone.id).filter(|(c, _)| c.nonce == b.nonce && now < c.until).ok_or_else(changed)?;
+    let phone = find(&st, &phone.id).ok_or_else(off)?;
+    let key = phone.signing_key(now).ok_or_else(off)?;
+    if !signature_holds(key, CALL, &bytes, &b.signature) {
+        count_bad(&st, &phone, "phone.call")?;
+        return Err(super::ApiError(StatusCode::FORBIDDEN, "This call was not signed by the key of this phone.".into()));
+    }
+    let pass = random()?;
+    {
+        let mut cards = cards(&st);
+        cards.bad.remove(&phone.id);
+        let picked_up = cards.picked_up.remove(&phone.id).filter(|(_, _, at)| now - at < PICKED_UP_SECS);
+        let sessions = picked_up.into_iter().map(|(agent, session, _)| (agent, session)).collect();
+        let call = KnownCall { pass: Some(crate::util::sha256_hex(pass.as_bytes())), key: key.to_string(), until: now + KNOWN_CALL_SECS, sessions };
+        cards.calls.insert(phone.id.clone(), call);
+    }
+    st.app.store.audit("", "phone.call", &phone.name, "known", &phone.id);
+    Ok(Json(json!({"pass": pass})))
+}
+
+#[derive(Deserialize)]
+pub(super) struct Pass {
+    pass: String,
+}
+
+/// The call is over, or the phone was locked: what is said from here on is heard as before.
+pub(super) async fn end_call(State(st): super::S, axum::Extension(phone): axum::Extension<Phone>, Json(b): Json<Pass>) -> super::ApiResult {
+    let pass = crate::util::sha256_hex(b.pass.as_bytes());
+    // The next call may have begun before this arrived.
+    if let Some(call) = cards(&st).calls.get_mut(&phone.id).filter(|call| call.pass.as_ref() == Some(&pass)) {
+        call.pass = None;
+    }
+    Ok(Json(json!({"ok": true})))
+}
+
+/// A phone picked up a call from Heron, and what the agent says first is in `session`.
+pub(super) fn picked_up(st: &super::ServerState, phone: &str, agent: &str, session: &str) {
+    cards(st).picked_up.insert(phone.into(), (agent.into(), session.into(), crate::util::now_ts()));
+}
+
+/// The conversations of the call this phone's owner is known to hold, by agent. None when `pass` is not
+/// that call's, its time is up, or the key that signed for it is no longer the phone's.
+pub(super) fn known_call(st: &super::ServerState, phone: &str, pass: Option<&str>) -> Option<HashMap<String, String>> {
+    let (pass, now) = (crate::util::sha256_hex(pass?.as_bytes()), crate::util::now_ts());
+    let phone = find(st, phone)?;
+    let cards = cards(st);
+    let call = cards.calls.get(&phone.id)?;
+    (call.pass.as_ref() == Some(&pass) && now < call.until && phone.signing_key(now) == Some(call.key.as_str())).then(|| call.sessions.clone())
+}
+
+/// This conversation is the known call's with that agent.
+pub(super) fn hold(st: &super::ServerState, phone: &str, agent: &str, session: &str) {
+    if let Some(call) = cards(st).calls.get_mut(phone) {
+        call.sessions.insert(agent.into(), session.into());
+    }
+}
+
+/// Whether this conversation is one of this phone's last known call.
+pub(super) fn was_held(st: &super::ServerState, phone: &str, session: &str) -> bool {
+    cards(st).calls.get(phone).is_some_and(|call| call.sessions.values().any(|s| s == session))
 }
 
 /// Keep who said yes to what, with the proof, and show it at the Mac.

@@ -529,3 +529,24 @@ async fn a_finished_call_can_be_deleted_with_its_transcript() {
     assert!(crate::meeting::get(&s.app.store, &meeting).unwrap().is_none());
     assert!(s.calls.delete(&s.app, &call.id).await.is_err());
 }
+
+#[test]
+fn the_newest_hundred_calls_are_kept_and_an_older_one_goes_with_all_that_was_saved() {
+    let store = Store::in_memory().unwrap();
+    let call = |n: usize, meeting: Option<String>| -> Call {
+        serde_json::from_value(json!({"id": format!("c{n}"), "agent_id": "", "agent_name": "Heron", "shown_name": "Heron", "place": "meet", "link": "", "brief": "", "bot": "", "phase": "done", "note": "", "started_at": n, "ended_at": null, "lines": [], "considered": 0, "answered_at": [], "meeting_id": meeting, "notes": "", "suggestions": [], "forgotten": true, "beat": 0})).unwrap()
+    };
+    let meeting = crate::meeting::save(&store, "First", "Sam: hello").unwrap().id;
+    crate::followups::add(&store, vec![serde_json::from_value(json!({"id": "f", "side": "theirs", "kind": "promise", "who": "Sam", "address": "", "what": "send it", "quote": "I will send it", "due": null, "origin": "call:c0", "reference": "", "thread": "", "place": "call", "at": 1, "state": "open", "quiet_until": null, "told": false, "offered": false, "draft": "", "session": ""})).unwrap()]).unwrap();
+    super::add(&store, &call(0, Some(meeting.clone()))).unwrap();
+    for n in 1..100 {
+        super::add(&store, &call(n, None)).unwrap();
+    }
+    assert_eq!(list(&store).len(), 100);
+    assert!(crate::meeting::get(&store, &meeting).unwrap().is_some());
+    super::add(&store, &call(100, None)).unwrap();
+    assert_eq!(list(&store).len(), 100);
+    assert!(super::get(&store, "c0").is_err());
+    assert!(crate::meeting::get(&store, &meeting).unwrap().is_none(), "what was said goes with the call");
+    assert!(crate::followups::list(&store).is_empty(), "and what was promised");
+}

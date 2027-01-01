@@ -334,10 +334,13 @@ fn router(st: Arc<super::ServerState>) -> Router {
         .merge(super::voice::pack_routes())
         .merge(super::practice::routes())
         .route("/voice/utterance", post(utterance))
+        .route("/voice/call/ask", post(super::signed::ask_call))
+        .route("/voice/call", post(super::signed::begin_call))
+        .route("/voice/call/end", post(super::signed::end_call))
         .route("/ring", get(super::owner_call::ringing))
         .route("/ring/{id}", post(super::owner_call::end_at_phone))
         .route("/sessions", get(super::chat::list_sessions))
-        .route("/sessions/{id}", get(super::chat::get_session))
+        .route("/sessions/{id}", get(phone_session))
         .merge(super::files::citation_routes())
         .merge(super::debug::phone_routes())
         .route("/events", get(events))
@@ -380,8 +383,8 @@ async fn no_web_pages(req: Request, next: Next) -> Response {
 /// What a phone may still send when it may only look: how it is reached, questions and answers to the
 /// assistant, which has the same limit, a no or a yes with their own checks, a rule that only makes
 /// Heron ask more, and two that change nothing.
-const LOOKING: [&str; 15] = [
-    "/phone/push", "/phone/card", "/phone/approve-key", "/phone/answer", "/chat", "/cancel", "/voice/utterance", "/ring/{id}",
+const LOOKING: [&str; 18] = [
+    "/phone/push", "/phone/card", "/phone/approve-key", "/phone/answer", "/chat", "/cancel", "/voice/utterance", "/voice/call/ask", "/voice/call", "/voice/call/end", "/ring/{id}",
     "/approve", "/approvals/{id}", "/approvals/ask-yes", "/approvals/yes", "/ask-rules", "/files/citation", "/evals/calibrate",
 ];
 
@@ -558,6 +561,19 @@ struct Since {
 
 /// What went wrong in a team's run, for a phone. The computer's own words can name an account or a server.
 pub(super) const TEAM_FAILED: &str = "The team had to stop. Your computer shows why. Write here to let it go on.";
+
+/// A conversation as a phone gets it: why a team stopped stays on the computer.
+async fn phone_session(state: super::S, id: axum::extract::Path<String>) -> super::ApiResult {
+    let Json(mut session) = super::chat::get_session(state, id).await?;
+    if session["team"] == true {
+        for message in session["messages"].as_array_mut().into_iter().flatten() {
+            if message["content"].as_str().is_some_and(|text| text.starts_with(super::team::STOPPED_POST)) {
+                message["content"] = json!(format!("**Heron**\n\n{TEAM_FAILED}"));
+            }
+        }
+    }
+    Ok(Json(session))
+}
 
 /// An event as a phone gets it.
 pub(super) fn told(st: &super::ServerState, item: &Item) -> axum::response::sse::Event {
@@ -1454,6 +1470,12 @@ pub(super) mod tests {
         assert!(error.get("code").is_none());
         let turn = events.iter().find(|e| e["type"] == "team_turn").unwrap();
         assert!(!turn["bot"].as_str().unwrap().contains('@'), "{turn}");
+        // The computer keeps the reason in the chat. The phone reads the same chat without it.
+        let kept = store.load_messages(&team.session).unwrap().pop().unwrap();
+        assert!(kept.text().contains("model account was removed"), "{}", kept.text());
+        let read = phone.json("GET", &format!("/sessions/{}", team.session), Value::Null).await;
+        let last = read["messages"].as_array().unwrap().last().unwrap();
+        assert_eq!(last["content"], format!("**Heron**\n\n{TEAM_FAILED}"));
     }
 
     #[tokio::test]

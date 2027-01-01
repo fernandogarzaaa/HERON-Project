@@ -14,6 +14,7 @@ struct CallView: View {
             VStack(spacing: 2) {
                 Text(call.name).font(.title2.weight(.bold))
                 if call.isOn { Text(call.startedAt, style: .timer).monospacedDigit() }
+                if call.isOn, call.knowsOwner { Label("Knows it's you", systemImage: "checkmark.seal.fill").font(.footnote.weight(.medium)) }
             }
             .shadow(color: .black.opacity(0.5), radius: 4, y: 1)
             .padding(.top, 8)

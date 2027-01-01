@@ -413,6 +413,10 @@ td select{padding:4px 8px;border:1px solid var(--line);border-radius:6px;backgro
 .ask h3{font:600 17px/1.3 var(--sans)}
 .ask .why{margin:4px 0 0;color:var(--ink2);font-size:14px}
 .ask .outside{margin:10px 0 0;padding:8px 11px;border-radius:6px;background:var(--outside-soft);color:var(--outside);font-size:14px}
+.grant{display:flex;gap:12px;align-items:center;justify-content:space-between;padding:10px 0;border-bottom:1px solid var(--line);font-size:14px}.grant span{overflow-wrap:anywhere}.grant .btn{flex:none}
+.sure{margin-top:12px;padding:12px 14px;border:1px solid var(--danger);border-radius:10px}
+.ask .sure .warn,.sure .warn{color:var(--ink);font-weight:400;font-size:14px;margin:0 0 12px}
+.ask .why+.row{margin-top:12px}
 .ask .warn{color:var(--danger);font-weight:600;font-size:14px;margin:4px 0 0}
 .ask pre{margin:12px 0 14px;padding:10px 12px;background:var(--raised);color:var(--ink);border-radius:6px;font:13px/1.5 var(--mono);white-space:pre-wrap;overflow-wrap:anywhere;max-height:260px;overflow:auto}
 .ask .row{display:flex;gap:8px;flex-wrap:wrap}
@@ -1155,6 +1159,7 @@ td,.meta,.note,#hint,.usage{font-variant-numeric:tabular-nums}
       <h3>Each ability, one by one</h3>
       <p class="note">“Ask as usual” follows the choice above. “Never ask” lets Heron use it freely, though risky uses still ask. “Never allow” switches it off.</p>
       <details><summary>Show every ability</summary><div id="s-tools"></div></details>
+      <h4>What you always allow</h4><div id="s-grants"></div>
       </section>
       <section class="sec" id="set-apps">
       <h3>Connected apps</h3>
@@ -1678,15 +1683,30 @@ function newTurn(into = thread) {
       row.append(yes);
       // A middle choice between "every single time" and "forever": for the rest of this conversation.
       if (ev.can_session ?? ev.can_always) { const here = el('button', 'link', ev.tool === 'web_search' ? 'Allow searches for this conversation' : 'Allow for this conversation'); here.onclick = () => answer('session', ev.tool === 'shell' ? 'You allowed this, and the same command for the rest of this conversation.' : 'You allowed this, and the same kind of action for the rest of this conversation.'); wider.append(here); }
-      if (ev.can_always) { const al = el('button', 'link', ev.tool === 'shell' ? `Always allow “${ev.always_rule.replace(/^shell:/, '').replace(/ \*$/, '')}” commands` : 'Always allow this kind of action'); al.onclick = () => answer('always', 'You allowed this, and similar actions from now on.'); wider.append(al); }
       const no = el('button', 'btn quiet', "Don't allow"); no.onclick = () => answer('deny', "You didn't allow this.");
+      if (ev.can_always) box.append(alwaysAllow(row, ev.always_text, ev.always_serious, () => answer('always', 'You allowed this, and similar actions from now on.')));
       row.append(no); box.append(row); if (wider.childElementCount) box.append(wider); box.append(problem); track().append(box);
       // The keyboard never lands on a button, and stays where someone is writing. The question is read out there instead.
       const at = document.activeElement; if (at?.matches('input, textarea, select, [contenteditable]')) h.setAttribute('role', 'alert'); else { box.tabIndex = -1; box.focus(); }
     },
-    fail(msg) { const f = el('div', 'fail'); f.append(el('b', '', `${team ? 'The team' : assistantName()} could not finish. `), document.createTextNode(msg)); if (/key|401|403/i.test(msg)) { const b = el('button', 'btn quiet', 'Open settings'); b.style.marginLeft = '10px'; b.onclick = () => show('settings'); f.append(b); } turn.append(f); },
+    fail(msg, ev) { const f = el('div', 'fail'); f.append(el('b', '', `${team ? 'The team' : assistantName()} could not finish. `), document.createTextNode(msg)); if (ev?.code === 'cli_version_untested' && ev.version) { const b = el('button', 'btn quiet', 'Use this version anyway'); b.type = 'button'; b.style.marginLeft = '10px'; b.onclick = async () => { b.disabled = true; try { await api(`/providers/${encodeURIComponent(ev.provider)}/accept-version`, { method: 'POST', body: { version: ev.version } }); b.replaceWith(document.createTextNode(' Saved. Send your message again.')); } catch (e) { b.disabled = false; b.textContent = 'That was not saved. Try again'; } }; f.append(b); } if (/key|401|403/i.test(msg)) { const b = el('button', 'btn quiet', 'Open settings'); b.style.marginLeft = '10px'; b.onclick = () => show('settings'); f.append(b); } turn.append(f); },
   };
   return T;
+}
+// The "Always allow" button of a card. What it covers stands on the card. For something serious a second
+// press gives it, after a warning; that button is somewhere else, and answers nothing for a moment.
+function alwaysAllow(row, text, serious, give) {
+  const says = [text || 'Heron stops asking before this kind of action.', el('br'), 'You can take this back in Settings.'], caption = el('p', 'why');
+  const always = el('button', 'btn quiet', serious ? 'Always allow…' : 'Always allow'); row.append(always);
+  if (!serious) { always.onclick = give; caption.append(el('b', '', 'Always allow: '), ...says); return caption; }
+  always.onclick = () => {
+    row.hidden = true;
+    const sure = el('div', 'sure'), p = el('p', 'warn'), buttons = el('div', 'row'), back = el('button', 'btn quiet', 'Go back'), yes = el('button', 'btn', 'Yes, always allow');
+    sure.setAttribute('role', 'alert'); p.append(el('b', '', 'Always allow this? '), ...says); const shown = Date.now();
+    back.onclick = () => { sure.remove(); row.hidden = false; }; yes.onclick = () => { if (Date.now() - shown > 1000) { sure.remove(); row.hidden = false; give(); } };
+    buttons.append(back, yes); sure.append(p, buttons); row.after(sure);
+  };
+  return caption;
 }
 const argSummary = a => { try { const o = JSON.parse(a); return String(o.command ?? o.path ?? (o.file && /^\[?f\d+\]?$/i.test(o.file) ? 'the passage it found' : o.file) ?? o.url ?? o.query ?? o.pattern ?? o.glob ?? o.task ?? o.title ?? o.content ?? o.name ?? (o.when ? `${o.when} — ${o.prompt}` : null) ?? (o.id != null ? '#' + o.id : '')).slice(0, 160); } catch (e) { return ''; } };
 function renderHistory(messages) {
@@ -2157,7 +2177,7 @@ async function watch(open, only, next, joined) {
         else if (ev.type === 'notice') turn.note(ev.text);
         else if (ev.type === 'model') turn.note(`Using ${ev.name || 'another model'}: ${ev.why}.`);
         else if (ev.type === 'learned') turn.note('Saved to memory: ' + ev.items.join(' / '));
-        else if (ev.type === 'error') { turn.done(); turn.fail(ev.message); mood('error'); finished = stopped = true; if (abortCtl === requestCtl) setBusy(false); }
+        else if (ev.type === 'error') { turn.done(); turn.fail(ev.message, ev); mood('error'); finished = stopped = true; if (abortCtl === requestCtl) setBusy(false); }
         else if (ev.type === 'cancelled') { turn.done(); turn.note('Stopped.'); finished = stopped = true; if (abortCtl === requestCtl) setBusy(false); }
         else if (ev.type === 'done') { turn.done(ev); mood('done'); finished = answered = true; if (abortCtl === requestCtl) { setBusy(false); if (ev.title) setTitle(ev.title); refreshSessions(); refreshState(); } }
         if (ev.type !== 'text' && !finished) mood();
@@ -3292,9 +3312,10 @@ async function renderWaiting(box) {
     c.append(el('p', 'why', `While working on “${a.origin}”, ${fmtTime(a.ts)}. It has not been done.${a.tainted ? ' Heron had read outside content (such as an email) at the time, so check this is something you want.' : ''}`));
     c.append(el('pre', '', a.detail || a.summary));
     const row = el('div', 'row'); const msg = el('p', 'why');
-    const yes = el('button', 'btn', 'Do it now'); yes.onclick = async () => { yes.disabled = true; yes.textContent = 'Working…'; try { await api('/approvals/' + a.id, { method: 'POST', body: { action: 'approve', card: a.card } }); renderWaiting(box); refreshState(); } catch (e) { await renderWaiting(box); box.prepend(el('p', 'fail', e.message)); } };
+    const yes = el('button', 'btn', 'Do it now'); const carryOut = async action => { row.querySelectorAll('button').forEach(b => b.disabled = true); yes.textContent = 'Working…'; try { await api('/approvals/' + a.id, { method: 'POST', body: { action, card: a.card } }); renderWaiting(box); refreshState(); } catch (e) { await renderWaiting(box); box.prepend(el('p', 'fail', e.message)); } };
+    yes.onclick = () => carryOut('approve');
     const no = el('button', 'btn quiet', "Don't do it"); no.onclick = async () => { no.disabled = true; try { await api('/approvals/' + a.id, { method: 'POST', body: { action: 'dismiss' } }); renderWaiting(box); refreshState(); } catch (e) { await renderWaiting(box); box.prepend(el('p', 'fail', e.message)); } };
-    row.append(yes, no); c.append(row, msg); box.append(c);
+    row.append(yes); if (a.always_text) alwaysAllow(row, a.always_text, true, () => carryOut('always')); row.append(no); c.append(row, msg); box.append(c);
   }
 }
 // What deserves attention today. Put together on this computer, no AI model involved.
@@ -4889,7 +4910,7 @@ async function loadActivity() {
   const seal = el('p', 'note', log.intact ? `The log is intact: ${log.checked.toLocaleString()} entries checked, none altered or removed.` : 'Warning: this log has been altered outside Heron. Entries may have been changed or removed.'); if (!log.intact) seal.style.color = 'var(--danger)'; box.append(seal);
   const t = el('table'); t.innerHTML = '<thead><tr><th>When</th><th>Action</th><th>Details</th><th>Decision</th></tr></thead>'; const tb = el('tbody');
   for (const a of items) { const tr = el('tr'); tr.append(el('td', '', fmtTime(a.ts)), el('td', '', label(a.tool)), details(a.args));
-    const d = el('td', a.decision.startsWith('denied') ? 'd-denied' : '', { allowed: 'Allowed', approved: 'You allowed', 'approved-always': 'You allowed (always)', 'approved-for-conversation': 'You allowed (this conversation)', 'approved-later': 'You allowed (later)', 'approved-via-phone': 'You allowed (on your phone)', 'approved-at-mac': 'You allowed (on the Mac)', 'approved-credential': 'You allowed', 'allowed-credential': 'Allowed', 'allowed-mcp': 'Allowed', 'denied-credential': "You didn't allow", 'denied-by-user': "You didn't allow", 'denied-by-policy': 'Blocked' }[a.decision] || a.decision); tr.append(d); tb.append(tr); }
+    const d = el('td', a.decision.startsWith('denied') ? 'd-denied' : '', { allowed: 'Allowed', 'allowed-always': 'Allowed (always)', approved: 'You allowed', 'approved-always': 'You allowed (always)', 'approved-for-conversation': 'You allowed (this conversation)', 'approved-later': 'You allowed (later)', 'approved-via-phone': 'You allowed (on your phone)', 'approved-at-mac': 'You allowed (on the Mac)', 'approved-credential': 'You allowed', 'allowed-credential': 'Allowed', 'allowed-mcp': 'Allowed', 'denied-credential': "You didn't allow", 'denied-by-user': "You didn't allow", 'denied-by-policy': 'Blocked' }[a.decision] || a.decision); tr.append(d); tb.append(tr); }
   t.append(tb); const wide = el('div', 'scroll'); wide.tabIndex = 0; wide.setAttribute('role', 'region'); wide.setAttribute('aria-label', 'Activity'); wide.append(t); box.append(wide);
 }
 
@@ -4905,6 +4926,19 @@ $('#s-base').oninput = $('#s-key').oninput = resetModelMenus;
 $('#s-provider').onchange = () => { providerFields(); resetModelMenus(); };
 let settingsRequest = 0;
 const toolWrites = new Set();
+// Every "Always allow", with a way to take it back.
+async function loadGrants(problem) {
+  const box = $('#s-grants'); let grants;
+  try { grants = await api('/grants'); } catch (e) { return box.replaceChildren(el('p', 'err', 'Couldn’t load what you allowed. ' + e.message)); }
+  box.replaceChildren();
+  if (problem) box.append(el('p', 'err', problem));
+  if (!grants.length) return box.append(el('p', 'note', 'Nothing yet. Press “Always allow” when Heron asks, and it is listed here.'));
+  for (const g of grants) {
+    const row = el('div', 'grant'), back = el('button', 'btn quiet', 'Take back'); back.type = 'button'; back.setAttribute('aria-label', 'Take back: ' + g.text);
+    back.onclick = async () => { back.disabled = true; let problem; try { await api('/grants', { method: 'DELETE', body: { rule: g.rule } }); } catch (e) { problem = 'It was not taken back. ' + e.message; } loadGrants(problem); };
+    row.append(el('span', '', g.text), back); box.append(row);
+  }
+}
 async function loadToolSettings() {
   const panel = el('div');
   $('#s-tools').replaceChildren(panel);
@@ -4987,7 +5021,7 @@ async function loadSettings() {
   savedMode = s.mode; savedFolder = s.workspace; modeRadios().forEach(r => r.checked = r.value === s.mode); daemonMode(s.daemon_mode);
   $('#s-sandbox').textContent = state.unrestricted ? 'Unrestricted mode is on: commands in conversations you type on this computer run without the sandbox. Choosing a different mode above ends it, and so does Turn off at the top.' : state.sandbox && state.sandbox !== 'none' ? 'Commands run inside a sandbox on this computer: they can change files only in your working folder, and cannot read Heron\'s own data or your key folders, whatever the command says.' : (state.os === 'windows' ? 'Commands are not sandboxed on Windows yet, so the approval settings above are the safeguard.' : 'No sandbox is available on this computer (on Linux, install bubblewrap), so the approval settings above are the safeguard.');
   loadPhone().catch(() => {});
-  loadToolSettings();
+  loadToolSettings(); loadGrants();
   const apps = $('#s-apps'); apps.replaceChildren();
   if (!s.mcp.length) apps.append(el('p', 'note', 'No apps connected through MCP.'));
   for (const line of s.mcp) { const name = line.split(':')[0]; const p = el('p', 'note', line); if (s.mcp_changed.includes(name)) { p.style.color = 'var(--danger)'; const b = el('button', 'btn quiet', 'Accept the changed tools'); b.type = 'button'; b.style.marginLeft = '10px'; const failed = el('span', 'fail'); failed.hidden = true; failed.setAttribute('role', 'alert'); b.onclick = async () => { if (!confirm(`Only accept if you expected ${name} to change (for example after updating it). Accept?`)) return; try { const r = await api(`/mcp/${encodeURIComponent(name)}/accept`, { method: 'POST' }); p.textContent = `${name}: accepted. ${r.note}`; p.style.color = ''; } catch (e) { say(failed, e.message); } }; p.append(b, failed); } apps.append(p); }

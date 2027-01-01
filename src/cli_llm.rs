@@ -205,7 +205,7 @@ pub struct CliVersionUntested {
 
 impl std::fmt::Display for CliVersionUntested {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "{} reports version {}, which Heron has not been tested with. Continue with this version (POST /api/providers/{}/accept-version), or install a tested one.", self.id, if self.found.is_empty() { "(none)" } else { &self.found }, self.id)
+        write!(f, "{} reports version {}, which Heron has not been tested with. To use it anyway, choose that in the Heron app or browser page, or install a tested version.", self.id, if self.found.is_empty() { "(none)" } else { &self.found })
     }
 }
 
@@ -786,14 +786,6 @@ fn says_logged_out(spec_id: &str, out: &str) -> bool {
 /// is the configured provider. Every probe runs the way a turn does (see [`run_capture`]).
 pub async fn probe_status(cfg: &Config, spec: &CliSpec) -> ProviderStatus {
     let command_override = override_for_provider(spec.id, cfg.llm.provider.trim(), &cfg.llm.cli_command);
-    let hint = if spec.experimental {
-        format!(
-            "Experimental: verify the flags with `{}` --help before relying on it. {}",
-            spec.binary, crate::install::install_text(spec)
-        )
-    } else {
-        crate::install::install_text(spec)
-    };
     let Some(path) = resolve_binary(spec.binary, command_override) else {
         let hint = if spec.binary.is_empty() {
             format!(
@@ -853,8 +845,10 @@ pub async fn probe_status(cfg: &Config, spec: &CliSpec) -> ProviderStatus {
         plan,
         hint: if logged_in == Some(false) {
             format!("Installed but not logged in. Run `{}`.", spec.login_command)
+        } else if spec.experimental {
+            format!("Experimental: verify the flags with `{}` --help before relying on it.", spec.binary)
         } else {
-            hint
+            String::new()
         },
     }
 }
@@ -4118,6 +4112,7 @@ mod tests {
         assert_eq!(probed.version.as_deref(), Some("1.2.3"));
         assert_eq!(probed.logged_in, Some(true));
         assert_eq!(probed.plan.as_deref(), Some("Claude pro"));
+        assert_eq!(probed.hint, "", "a program that is ready needs no instruction");
         let unprobed = probe_status(&probe_cfg(dir.path(), "claude-cli", &bin, "").unwrap(), &spec).await;
         assert_eq!(unprobed.logged_in, Some(false));
         // The account folder belongs to the configured provider only: probing another one with the
@@ -5092,6 +5087,8 @@ mod tests {
             let err = ensure().await.unwrap_err();
             let untested = err.downcast_ref::<CliVersionUntested>().expect("a typed error the surfaces can show");
             assert_eq!(untested.found, "3.0.1");
+            let said = untested.to_string();
+            assert!(said.contains("3.0.1") && !said.contains("/api/") && !said.contains("POST"), "{said}");
             store.kv_set(&version_ok_key("codex-cli"), "3.0.1").unwrap();
             ensure().await.unwrap();
             // A new version is asked about again, once the cached one is forgotten (as after a failed turn).

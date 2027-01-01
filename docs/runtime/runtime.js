@@ -2,9 +2,10 @@
 // BYOK: the visitor key is sent only to the router the visitor selected.
 // Internal agents and website actions are exposed to the model as tools.
 // Writes and third-party contact are confirmed by this runtime, not the model.
+import { callPartner, isPartnerRef, partnerOf } from "./partner.js";
 
 export class AgentRuntime {
-  constructor({ manifest, network, actions, confirm, onEvent }) {
+  constructor({ manifest, network, actions, confirm, onEvent, partnerMode = false }) {
     this.manifest = manifest;
     this.network = network;
     this.actions = new Map(actions.map((a) => [a.name, a]));
@@ -12,6 +13,15 @@ export class AgentRuntime {
     this.onEvent = onEvent || (() => {});
     this.agents = new Map((network.tools || []).map((a) => [a.name, a]));
     this.frontMan = manifest.networks?.[0]?.front_man;
+    // A partner's own network runs with partnerMode on: it gets only the actions that
+    // partner shares, and it cannot call further sites.
+    this.partnerMode = partnerMode;
+    this.partners = new Map();
+    for (const ref of partnerMode ? [] : (network.tools || []).flatMap((a) => a.tools || []).filter(isPartnerRef)) {
+      const partner = partnerOf(ref, network);
+      this.partners.set(partner.tool, partner);
+    }
+    this.asked = new Set();
     this.maxSteps = Math.min(network.max_steps || 8, 12);
   }
 
@@ -19,9 +29,14 @@ export class AgentRuntime {
     const schemas = [];
     for (const name of agent.tools || []) {
       const sub = this.agents.get(name);
-      if (sub) schemas.push({ type: "function", function: { name: `agent_${name}`, description: sub.function?.description || name, parameters: sub.function?.parameters || { type: "object", properties: { request: { type: "string" } }, required: ["request"] } } });
+      const partner = isPartnerRef(name) && [...this.partners.values()].find((p) => p.ref === name);
+      if (partner) schemas.push({ type: "function", function: { name: partner.tool, description: `Ask ${partner.label}, another site's agent. The visitor approves the exact request first. At most once per message.`, parameters: { type: "object", properties: { request: { type: "string", description: "One short question. Public web addresses only: no person's name, email, phone number or key." } }, required: ["request"], additionalProperties: false } } });
+      if (sub && !sub.toolbox) schemas.push({ type: "function", function: { name: `agent_${name}`, description: sub.function?.description || name, parameters: sub.function?.parameters || { type: "object", properties: { request: { type: "string" } }, required: ["request"] } } });
     }
+    // Networks with toolbox entries say which agent gets which action.
+    const listed = this.partnerMode && [...this.agents.values()].some((a) => a.toolbox);
     for (const action of this.actions.values()) {
+      if (listed && !agent.tools?.includes(`website_${action.name}`)) continue;
       schemas.push({ type: "function", effect: action.effect, function: { name: `website_${action.name}`, description: action.description, parameters: action.parameters, effect: action.effect } });
     }
     return schemas;
@@ -29,6 +44,7 @@ export class AgentRuntime {
 
   async run(request, settings, depth = 0) {
     if (depth > 3) throw new Error("Agent composition depth limit reached.");
+    if (depth === 0) this.asked = new Set();
     return this.runAgent(this.frontMan, request, settings, depth);
   }
 
@@ -59,6 +75,16 @@ export class AgentRuntime {
     try { args = JSON.parse(call.function.arguments || "{}"); } catch { return { error: "Tool arguments were not valid JSON." }; }
     this.onEvent({ type: "tool", name, args });
     try {
+      const partner = this.partners.get(name);
+      if (partner) {
+        return await callPartner(partner, args.request, {
+          manifest: this.manifest, asked: this.asked, confirm: this.confirm, settings,
+          runNetwork: ({ entry, network }, actions, request) => new AgentRuntime({
+            manifest: { networks: [entry] }, network, actions, confirm: this.confirm, partnerMode: true,
+            onEvent: (e) => this.onEvent({ ...e, name: `${partner.label}: ${e.name}` }),
+          }).run(request, settings, depth + 1),
+        });
+      }
       if (name.startsWith("agent_")) {
         return { answer: await this.runAgent(name.slice(6), args.request || JSON.stringify(args), settings, depth + 1) };
       }

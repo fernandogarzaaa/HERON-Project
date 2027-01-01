@@ -504,7 +504,13 @@ fn claude_stop(r: &Value, text: &str) -> Option<Stop> {
     let passing = lower.contains("not your usage limit");
     let limited = s(r, "error") == "rate_limit" || s(info, "status") == "rejected" || lower.contains("you've hit your") || lower.contains("usage limit reached") || lower.contains("out of usage credits");
     if limited && !passing {
-        return Some(Stop::Limited { resets_at: info["resetsAt"].as_i64(), detail });
+        // Some versions give the reset as a number after a bar, in place of the field.
+        let (said, at) = detail.split_once("limit reached|").map_or((None, None), |(head, at)| (Some(format!("{head}limit reached")), at.trim().parse().ok()));
+        let detail = match (said, at) {
+            (Some(said), Some(_)) => said,
+            _ => detail,
+        };
+        return Some(Stop::Limited { resets_at: info["resetsAt"].as_i64().or(at), detail });
     }
     if lower.contains("usage policy") || lower.contains("safeguards flagged") {
         return Some(Stop::Refused);

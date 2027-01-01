@@ -31,10 +31,12 @@ final class PhoneCall: AvatarVoice {
     private(set) var hearing = ""
     private(set) var lines: [Line] = []
     private(set) var isMuted = false
+    /// The computer takes what is said here as the owner's words.
+    private(set) var knowsOwner = false
     /// What the agent shows now. The conversation keeps it.
     var card: CallCard?
     /// The app is on a car's screen, so the owner is taken to be driving: nothing asks them to look at the phone.
-    var isInCar = false
+    var isInCar = false { didSet { if isInCar { forgetOwner() } } }
     /// Why the call doesn't go as it should, or why it ended by itself.
     var note: String?
     /// The agent waits for a yes, which only the screen can give.
@@ -52,6 +54,8 @@ final class PhoneCall: AvatarVoice {
     @ObservationIgnored private let personal = PersonalVoice()
     @ObservationIgnored private var ears: CallEars?
     @ObservationIgnored private var session: String?
+    /// Goes with each phrase while the call can show that its owner holds it.
+    @ObservationIgnored private var pass: (word: String, line: any HeronLink)?
     @ObservationIgnored private var nextLine = 0
     /// Bumped when what is being said is cut off.
     @ObservationIgnored private var turn = 0
@@ -62,7 +66,13 @@ final class PhoneCall: AvatarVoice {
     @ObservationIgnored private var asking: Task<Void, Never>?
     /// The sentence being heard, and when its sound began.
     @ObservationIgnored private var heard: (motion: SpeechMotion, from: CFTimeInterval)?
+    /// iOS is saying a sentence in the owner's Personal Voice, whose sound the app never gets.
+    @ObservationIgnored private var isSpeakingUnheard = false
     @ObservationIgnored private var recentlySaid: [String] = []
+    /// When the voice last went quiet, on the host clock.
+    @ObservationIgnored private var voiceEndedMs: Int64?
+    /// The phrase under way silenced the voice, so it is the owner's.
+    @ObservationIgnored private var isCutting = false
     @ObservationIgnored private var hasAnswered = false
     /// The owner talked over the last answer. It goes with their next phrase.
     @ObservationIgnored private var cutIn = false
@@ -89,7 +99,14 @@ final class PhoneCall: AvatarVoice {
 
     // MARK: What the avatar follows
 
-    func mouth(at time: CFTimeInterval) -> AvatarMouth? { heard.map { $0.motion.mouth(at: time - $0.from) } }
+    func mouth(at time: CFTimeInterval) -> AvatarMouth? { isSpeakingUnheard ? Self.talking(at: time) : heard.map { $0.motion.mouth(at: time - $0.from) } }
+
+    /// A mouth that only talks, for a voice it can't follow: the movement `characters.js` makes when it is given none.
+    static func talking(at time: CFTimeInterval) -> AvatarMouth {
+        AvatarMouth(open: Float(0.75 * abs(sin(time * 9) * sin(time * 3.7))), wide: Float(0.4 * sin(time * 5.3)),
+                    stress: Float(pow(max(0, sin(time * 2.6)), 6)))
+    }
+
     var ownerLevel: Float? { isOn ? ears?.level : nil }
 
     // MARK: The call
@@ -100,6 +117,11 @@ final class PhoneCall: AvatarVoice {
         guard !model.isPracticing else { return note = "End practice first, then start a call." }
         guard !isOn, !isConnecting, model.mayTalk() else { return }
         clear(for: agent)
+        await know()
+        // No call came of it, such as when the microphone is off.
+        defer { if !isOn { forgetOwner() } }
+        // Hung up, or practice began, while Face ID was on the screen.
+        guard !isGivenUp, !model.isPracticing else { return isConnecting = false }
         let isOpen = await openSound()
         isConnecting = false
         if isOpen, isGivenUp || model.isPracticing { closeSound() } else if isOpen { begin(opening) }
@@ -109,8 +131,28 @@ final class PhoneCall: AvatarVoice {
         self.agent = agent
         (isConnecting, isSmall, isMuted, hasAnswered, cutIn) = (true, false, false, false, false)
         isGivenUp = false
+        (voiceEndedMs, isCutting) = (nil, false)
         (note, session, hearing, card) = (nil, nil, "", nil)
         lines = []
+        forgetOwner()
+    }
+
+    // MARK: Who speaks
+
+    /// One look at the phone before the call begins. Without it the computer hears a voice it can't place.
+    private func know() async {
+        guard !isInCar, let line = model.line, let given = await model.proveCall() else { return }
+        pass = (given, line)
+        // A call given up meanwhile, or taken into the car, has no use for it.
+        if isGivenUp || isInCar { forgetOwner() } else { knowsOwner = true }
+    }
+
+    /// From here on the call can't show who speaks: it ended, it went on out of sight or with the phone locked, or in the car.
+    func forgetOwner() {
+        knowsOwner = false
+        guard let old = pass else { return }
+        pass = nil
+        Task { try? await old.line.endCall(old.word) }
     }
 
     /// False when there will be no call. `note` then says why.
@@ -173,6 +215,7 @@ final class PhoneCall: AvatarVoice {
 
     func end(_ why: String?) {
         if isConnecting { (isGivenUp, note) = (true, why) }
+        forgetOwner()
         guard isOn else { return }
         (isOn, isSmall, note, hearing) = (false, false, why, "")
         watch?.cancel()
@@ -225,11 +268,20 @@ final class PhoneCall: AvatarVoice {
     /// The phrase under way grew. Real words over the agent's voice silence it at once.
     private func hears(_ words: String) {
         guard isOn else { return }
-        if !words.isEmpty { lastSound = .now }
-        hearing = words
-        guard isSpeaking, cuts(words) else { return }
-        cutIn = hasAnswered
-        hush()
+        if words.isEmpty { isCutting = false } else { lastSound = .now }
+        if isSpeaking {
+            // Its own voice and a "yeah" are not shown as something the owner said.
+            guard cuts(words) else {
+                hearing = ""
+                return
+            }
+            (cutIn, isCutting, hearing) = (hasAnswered, true, words)
+            hush()
+            return
+        }
+        // Only the caption, so the full second counts with the echo canceller too.
+        let isEcho = !isCutting && CallWords.isEcho(words, of: recentlySaid, beganMs: HostClock.nowMs(), voiceEndedMs: voiceEndedMs, echoCancelled: false)
+        hearing = isEcho ? "" : words
     }
 
     private func cuts(_ words: String) -> Bool { CallWords.interrupt(words, over: recentlySaid, echoCancelled: sound.cancelsEcho) }
@@ -238,10 +290,14 @@ final class PhoneCall: AvatarVoice {
         guard isOn else { return }
         (lastSound, hearing) = (.now, "")
         let words = phrase.words
+        let didCut = isCutting
+        isCutting = false
         if CallWords.hangsUp(words, agent: name) { return hangUp() }
         if isSpeaking {
             guard cuts(words) else { return }
             hush()
+        } else if !didCut, CallWords.isEcho(words, of: recentlySaid, beganMs: phrase.startMs ?? HostClock.nowMs(), voiceEndedMs: voiceEndedMs, echoCancelled: sound.cancelsEcho) {
+            return
         }
         if CallWords.stops.contains(CallWords.tokens(words).joined(separator: " ")), cutIn || isAsking {
             cutIn = false
@@ -249,6 +305,8 @@ final class PhoneCall: AvatarVoice {
         }
         // A yes can't be given by voice, and sent on it would only end the work that waits.
         if CallWords.isAssent(words), !model.needs(of: agent).isEmpty { return say(isInCar ? "That needs your yes on the iPhone, once you've parked." : "That needs your yes on the screen.") }
+        // A nod or a thank-you asks for nothing, and sent on it would end the work under way or waiting for a yes.
+        if isAsking || !model.needs(of: agent).isEmpty, CallWords.isNodOrThanks(words) { return }
         ask(phrase)
     }
 
@@ -271,7 +329,7 @@ final class PhoneCall: AvatarVoice {
         guard let line = model.line, model.mayTalk() else { return }
         _ = add(phrase.words, mine: true)
         let now = HostClock.nowMs()
-        let said = Said(text: phrase.words, agent: agent, session: session, start: phrase.startMs ?? now, end: now, interrupted: cutIn, inCar: isInCar)
+        let said = Said(text: phrase.words, agent: agent, session: session, start: phrase.startMs ?? now, end: now, interrupted: cutIn, inCar: isInCar, pass: pass?.word)
         (cutIn, note, isAsking) = (false, nil, true)
         // The computer ends the answer before this one by itself.
         asking?.cancel()
@@ -293,6 +351,8 @@ final class PhoneCall: AvatarVoice {
         case "verdict":
             session = event.sessionId ?? session
             if let id = event.agentId { agent = id }
+            // The computer has the last word, such as after an hour.
+            if event.verdict != "owner" { forgetOwner() }
         case "text": write(event.text ?? "")
         case "done":
             if !reply.hasText { write(event.text ?? "") }
@@ -371,14 +431,20 @@ final class PhoneCall: AvatarVoice {
             guard spoken != nil || piece.personal != nil else { continue }
             isSpeaking = true
             recentlySaid = recentlySaid.suffix(2) + [piece.text]
-            if let own = piece.personal { await personal.say(piece.text, own) }
-            guard mine == turn else { return }
+            if let own = piece.personal {
+                isSpeakingUnheard = true
+                await personal.say(piece.text, own)
+                // A cut-off sentence was already ended by `hush`, and another may be under way.
+                guard mine == turn else { return }
+                isSpeakingUnheard = false
+            }
             guard let spoken else { continue }
             heard = (spoken.motion, CACurrentMediaTime() + sound.delay)
             await sound.play(spoken.samples)
             guard mine == turn else { return }
             heard = nil
         }
+        if isSpeaking { voiceEndedMs = HostClock.nowMs() }
         (isSpeaking, speaking, lastSound) = (false, nil, .now)
     }
 
@@ -387,7 +453,9 @@ final class PhoneCall: AvatarVoice {
         turn += 1
         for piece in queue { piece.sound.cancel() }
         speaking?.cancel()
+        if isSpeaking { voiceEndedMs = HostClock.nowMs() }
         (queue, speaking, isSpeaking, heard) = ([], nil, false, nil)
+        isSpeakingUnheard = false
         sound.silence()
         personal.stop()
     }

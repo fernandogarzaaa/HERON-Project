@@ -6,7 +6,8 @@ name: Release
 # key are never on GitHub. Without that draft the release stops at once: no unsigned Mac app is published.
 on:
   push:
-    tags: ["v*"]
+    # Signing checks (signing-check.yml) are v* tags too, so that they may use the release environment.
+    tags: ["v*", "!v0.0.0-signing-check.*"]
 permissions:
   contents: read
 

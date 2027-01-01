@@ -168,6 +168,8 @@ public struct Said: Equatable, Sendable {
     public var interrupted: Bool
     /// The owner is driving, and sees nothing of the conversation.
     public var inCar = false
+    /// Shows the computer that the owner looked at this phone when the call began.
+    public var pass: String?
 }
 
 public struct Today: Decodable, Equatable, Sendable {
@@ -404,6 +406,8 @@ public struct HeronEvent: Decodable, Equatable, Sendable {
     public var agent: Agent?
     /// On a call, who took what was said.
     public var agentId: String?
+    /// Whose words the computer took it for: `owner` or `outside`.
+    public var verdict: String?
     public var ok: Bool?
     /// In a team's chat, the name of the bot whose turn it is or that said `text`.
     public var bot: String?

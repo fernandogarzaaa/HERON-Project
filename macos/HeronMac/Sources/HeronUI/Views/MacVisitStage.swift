@@ -44,7 +44,6 @@ final class MacVisitCanvas: NSView {
     private var visit = VisitPlace.lake
     private var wardrobe = StageWardrobe()
     private var still = false
-    private var smoother = LipSyncSmoother()
     var onProp: (OfficePropAction) -> Void = { _ in }
     var speechLevel: () -> Float = { 0 }
     private let root = AnchorEntity(world: .zero)
@@ -146,8 +145,7 @@ final class MacVisitCanvas: NSView {
 
     func tick(_ deltaTime: Float) {
         let dt = props.advance(deltaTime, still: still)
-        smoother.step(level: speechLevel(), dt: dt)
-        acting.tick(dt: dt, voice: smoother.open)
+        acting.tick(dt: dt, voice: speechLevel())
         if !still { driftMotes(dt) }
     }
 
