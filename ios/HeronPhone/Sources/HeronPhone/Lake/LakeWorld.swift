@@ -297,7 +297,7 @@ final class LakeWorld {
 
     /// Builds the 3D surroundings of this place at this hour, or takes them away where the place is painted.
     private func surround() {
-        let wanted = LakeScenery.has(place.scene) ? place.scene + "/" + sky.rawValue : ""
+        let wanted = LakeScenery.fits(place) ? place.scene + "/" + sky.rawValue : ""
         guard wanted != sceneryOf else { return }
         sceneryOf = wanted
         scenery?.removeFromParentNode()

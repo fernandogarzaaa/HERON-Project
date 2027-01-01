@@ -1,0 +1,76 @@
+import HeronPlaces
+#if os(iOS)
+import SceneKit
+#endif
+import XCTest
+@testable import HeronPhone
+
+final class LakeSceneryTests: XCTestCase {
+    #if os(iOS)
+    private static let hours = ["dawn", "day", "dusk", "night"]
+
+    private func triangles(in root: SCNNode) -> Int {
+        var count = 0
+        root.enumerateHierarchy { node, _ in
+            for element in node.geometry?.elements ?? [] where element.primitiveType == .triangles { count += element.primitiveCount }
+        }
+        return count
+    }
+
+    @MainActor
+    func testEveryPlaceStandsInThreeDimensionsAtEveryHour() throws {
+        for scene in PlaceBook.sceneOrder {
+            XCTAssertTrue(LakeScenery.has(scene), "\(scene) has no 3D surroundings")
+            for hour in Self.hours {
+                let built = try XCTUnwrap(LakeScenery.build(scene, hour: hour), "\(scene) at \(hour)")
+                XCTAssertFalse(built.node.childNodes.isEmpty, "\(scene) at \(hour) is empty")
+                XCTAssertGreaterThan(built.sky.size.width, 0, "\(scene) at \(hour) has no sky")
+                XCTAssertGreaterThan(built.airTo, built.airFrom, "\(scene) at \(hour): the air must thicken with distance")
+            }
+        }
+    }
+
+    /// The surroundings are drawn every frame behind the characters, and twice where water mirrors them.
+    @MainActor
+    func testAPlaceStaysLightEnoughForAnOlderPhone() throws {
+        for scene in PlaceBook.sceneOrder {
+            let built = try XCTUnwrap(LakeScenery.build(scene, hour: "day"))
+            let count = triangles(in: built.node)
+            XCTAssertGreaterThan(count, 500, "\(scene) is hardly there")
+            XCTAssertLessThan(count, 75_000, "\(scene) has \(count) triangles")
+        }
+    }
+
+    /// Only the characters throw shadows, and a tap must pass through the scenery to them.
+    @MainActor
+    func testSceneryCastsNoShadowAndIsNotACharacter() throws {
+        for scene in PlaceBook.sceneOrder {
+            let built = try XCTUnwrap(LakeScenery.build(scene, hour: "night"))
+            built.node.enumerateHierarchy { node, _ in
+                XCTAssertFalse(node.castsShadow, "\(scene): \(node.name ?? "a node") casts a shadow")
+                XCTAssertEqual(node.categoryBitMask, 1, "\(scene): \(node.name ?? "a node")")
+            }
+        }
+    }
+
+    @MainActor
+    func testAPlaceWithTheOwnersColoursOrThingsKeepsItsPaintedBackdrop() {
+        var place = HeronPlace()
+        XCTAssertTrue(LakeScenery.fits(place))
+        place.water = "#e58fb0"
+        XCTAssertFalse(LakeScenery.fits(place))
+        place = HeronPlace()
+        place.land = "#cc7650"
+        XCTAssertFalse(LakeScenery.fits(place))
+        place = HeronPlace()
+        place.things = [PlaceBook.thingOrder[0]]
+        XCTAssertFalse(LakeScenery.fits(place))
+    }
+
+    @MainActor
+    func testAnUnknownPlaceKeepsItsPaintedBackdrop() {
+        XCTAssertFalse(LakeScenery.has("nowhere"))
+        XCTAssertNil(LakeScenery.build("nowhere", hour: "day"))
+    }
+    #endif
+}

@@ -81,6 +81,10 @@ the weather, the colours and up to three things to put there, or describe a plac
 place is put together from drawn parts, so once made it works without a connection. The place is kept at your
 computer. A model is asked only when you describe something.
 
+The lake and the seven ready-made places are built in 3D around the characters, lit by the same light: what is
+far fades into haze, water mirrors what stands in it, and on a call the background is soft. A place you gave your own
+colours or things, or described yourself, is drawn as a backdrop instead, so that it shows them.
+
 A place whose floor is not water stands on a dry floor. Heron is no longer kept on a circular pool.
 
 ## Take it somewhere

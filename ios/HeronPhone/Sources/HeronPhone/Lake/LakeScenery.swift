@@ -39,6 +39,9 @@ enum LakeScenery {
 
     static func has(_ scene: String) -> Bool { builders[scene] != nil }
 
+    /// A place with colours or things of the owner's own keeps its painted backdrop, which shows them.
+    static func fits(_ place: HeronPlace) -> Bool { has(place.scene) && place.land == nil && place.water == nil && place.things.isEmpty }
+
     static func build(_ scene: String, hour: String) -> Built? {
         guard let builder = builders[scene] else { return nil }
         let colors = PlaceBook.shared.scenes[scene]?.colors[hour] ?? PlaceBook.shared.scenes[scene]?.colors["day"] ?? []
