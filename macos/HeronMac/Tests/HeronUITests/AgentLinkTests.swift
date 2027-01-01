@@ -2095,6 +2095,10 @@ final class FakeDeskCapture: DeskCapture, @unchecked Sendable {
         }
     }
 
+    private var names: [String] = []
+    var expected: [String] { lock.withLock { names } }
+    func expect(names: [String]) { lock.withLock { self.names = names } }
+
     func hear(_ phrase: HeardPhrase) { lock.withLock { handler }?(phrase) }
 
     /// A phrase the recognizer finished after the microphone had closed.

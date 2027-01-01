@@ -105,6 +105,12 @@ The core takes these steps, in order:
     never stored, logged as text or sent to a model.
     Any agent can be called, whichever one the app has chosen: see
     [Talk to an agent by name](talk-and-share.md#talk-to-an-agent-by-name).
+    **A misheard name.** Speech recognition often writes "Karen", "Aaron", "Erin" or "Helen" for
+    "Heron". Such a word counts as "Heron" only when it starts the phrase the way one calls someone
+    ("Karen, ..." or "Hey Karen ...", not "Karen said ..."), the camera sees exactly one person, and
+    no other app plays sound. Other agents get the same for names of five letters or more that are
+    one letter off and start with the same letter. An agent's real name always wins. So "Karen, ..."
+    said to a real Karen who is out of view, while you are alone in view, also reaches Heron.
 5.  **Risk notice.** Until the owner has accepted it, the turn answers 428
     `risk_notice_not_accepted`. Stop commands come first, so they always work.
 6.  **Verdict.** In Phases 1 and 2 it is always outside content, except on an iPhone call that
@@ -160,6 +166,7 @@ Talk turns skip steps 3 and 4: pressing Talk is deliberate. Talk in a team chat 
 
 *   Speech gate: the built-in sound classifier must rate speech at 0.6 or more.
 *   Recognition runs on the Mac (`requiresOnDeviceRecognition`). Audio lives only in the request.
+    It is given the names and call names of your agents, and adds punctuation.
 *   Calls: listening pauses while any other process is capturing audio, or a known call app
     (FaceTime, Zoom, Teams, Webex, Slack, Discord, WhatsApp, Skype) is playing audio. If macOS
     cannot list audio processes, hands-free listening stays off and Settings says why.
