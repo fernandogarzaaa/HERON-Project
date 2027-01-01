@@ -828,6 +828,12 @@ pub(crate) fn forget_app(cfg: &crate::config::Config, token_name: &str) -> Resul
 /// An app's saved sign-in or key, to put back when a new one is refused.
 pub(crate) struct Saved(Option<oauth::TokenSet>);
 
+impl Saved {
+    pub(crate) fn is_empty(&self) -> bool {
+        self.0.is_none()
+    }
+}
+
 fn origin_of(endpoint: &str) -> Result<String> {
     Ok(http::endpoint_ok(endpoint)?.origin().ascii_serialization())
 }
