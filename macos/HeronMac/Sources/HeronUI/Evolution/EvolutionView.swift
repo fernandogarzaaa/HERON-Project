@@ -1,13 +1,15 @@
 import SwiftUI
 import HeronCore
 
-/// Sensed limitations, the candidates Heron drafted from them, and the upgrades that landed or rolled back.
-/// Also the Memory & Evolution studio: timelines, proposals, revisions, scorecards, and desktop passes.
+/// Heron's own code and what it is changing about itself, then what waits for the owner. Everything
+/// else is under Details: the timeline, revisions, scorecards, sensed limitations and manual passes.
 struct EvolutionView: View {
     @Bindable var model: AppModel
     @Environment(\.heronTheme) private var theme
     @State private var rollback: SkillEvolutionRevision?
     @State private var keepChoices: [String: Int64] = [:]
+
+    @State private var showsDetails = false
 
     private var store: EvolutionStore { model.evolution }
 
@@ -15,6 +17,7 @@ struct EvolutionView: View {
         let loading = store.loadState == .idle || store.loadState.isLoading
         ScreenScaffold(loading: loading, failure: nil, isEmpty: loading, empty: EmptyView()) {
             VStack(alignment: .leading, spacing: Spacing.s5) {
+                OwnCodeView(store: model.ownCode) { id in Task { await model.openTeam(id) } }
                 if let failure = store.loadState.failureText {
                     Text("Couldn’t load Memory & Evolution. \(failure)")
                         .foregroundStyle(theme.danger).fixedSize(horizontal: false, vertical: true)
@@ -26,13 +29,22 @@ struct EvolutionView: View {
                         Text("Some sections couldn’t load. Refresh to try again.")
                             .font(HeronFont.callout).foregroundStyle(theme.danger)
                     }
-                    studioControls
-                    timeline
-                    proposals
-                    revisionsAndScorecards
-                    section("Sensed limitations", source: .signals) { signals }
-                    section("Evolution candidates", source: .candidates) { candidates }
-                    section("History", source: .history) { history }
+                    if store.pendingProposalCount > 0 || store.loadErrors[.proposals] != nil { proposals }
+                    if store.readyCount > 0 { section("Changes ready for you", source: .candidates) { candidates(store.candidates.filter(\.isReady)) } }
+                    DisclosureGroup(isExpanded: $showsDetails) {
+                        VStack(alignment: .leading, spacing: Spacing.s5) {
+                            studioControls
+                            timeline
+                            decidedProposals
+                            revisionsAndScorecards
+                            section("Sensed limitations", source: .signals) { signals }
+                            section("Evolution candidates", source: .candidates) { candidates(store.candidates.filter { !$0.isReady }) }
+                            section("History", source: .history) { history }
+                        }
+                        .padding(.top, Spacing.s4)
+                    } label: {
+                        Text("Details").font(HeronFont.title3).foregroundStyle(theme.ink)
+                    }
                 }
             }
         }
@@ -57,7 +69,10 @@ struct EvolutionView: View {
                     .background(theme.surface)
             }
         }
-        .task { await store.load() }
+        .task {
+            await model.ownCode.load()
+            await store.load()
+        }
         .confirmationDialog("Roll back this skill revision?", isPresented: Binding(get: { rollback != nil }, set: { if !$0 { rollback = nil } }), titleVisibility: .visible) {
             Button("Roll back", role: .destructive) {
                 if let revision = rollback { Task { await store.rollback(revision) } }
@@ -148,14 +163,25 @@ struct EvolutionView: View {
     }
 
     private var proposals: some View {
-        section("Proposals", source: .proposals) {
-            if store.memoryProposals.isEmpty && store.skillProposals.isEmpty {
-                Text("No proposals waiting.").foregroundStyle(theme.ink3)
-            }
-            ForEach(store.memoryProposals) { proposal in
+        section("Waiting for you", source: .proposals) {
+            proposalCards(memory: store.memoryProposals.filter(\.isPending), skills: store.skillProposals.filter(\.isPending))
+        }
+    }
+
+    private var decidedProposals: some View {
+        section("Answered proposals", source: .proposals) {
+            let (memory, skills) = (store.memoryProposals.filter { !$0.isPending }, store.skillProposals.filter { !$0.isPending })
+            if memory.isEmpty && skills.isEmpty { Text("None yet.").foregroundStyle(theme.ink3) }
+            proposalCards(memory: memory, skills: skills)
+        }
+    }
+
+    private func proposalCards(memory: [MemoryEvolutionProposal], skills: [SkillEvolutionProposal]) -> some View {
+        Group {
+            ForEach(memory) { proposal in
                 memoryProposalCard(proposal)
             }
-            ForEach(store.skillProposals) { proposal in
+            ForEach(skills) { proposal in
                 proposalCard(title: proposal.title.isEmpty ? proposal.name : proposal.title, meta: "\(proposal.kind) · \(proposal.status)", diff: proposal.diff, rationale: proposal.body, pending: proposal.isPending, tainted: proposal.originTainted, id: proposal.id) {
                     Task { await store.approveSkill(proposal) }
                 } reject: {
@@ -337,12 +363,12 @@ struct EvolutionView: View {
         }
     }
 
-    private var candidates: some View {
+    private func candidates(_ shown: [EvolutionCandidate]) -> some View {
         VStack(alignment: .leading, spacing: Spacing.s4) {
-            if store.candidates.isEmpty {
+            if shown.isEmpty {
                 Text("No candidates yet.").foregroundStyle(theme.ink3)
             }
-            ForEach(store.candidates) { candidate in
+            ForEach(shown) { candidate in
                 candidateCard(candidate)
             }
         }

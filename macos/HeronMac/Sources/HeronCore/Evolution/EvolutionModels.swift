@@ -125,6 +125,10 @@ public enum EvolutionRequest: Sendable {
     case organismRuns
     /// Only a fixed, local check of supplied text can be started in the studio.
     case createOrganismRun(EvolutionTextCheck)
+    /// `GET /api/evolution/code` → `OwnCode`
+    case ownCode
+    /// `POST /api/evolution/code`. What is nil stays as it is, and an empty folder takes it away.
+    case setOwnCode(folder: String?, openPullRequest: Bool?)
 
     public var wire: (method: String, path: String, body: Data?) {
         func segment(_ value: String) -> String {
@@ -157,6 +161,12 @@ public enum EvolutionRequest: Sendable {
         case .consolidate: return ("POST", "/evolution/consolidate", Data("{}".utf8))
         case .distill: return ("POST", "/evolution/distill", Data("{}".utf8))
         case .organismRuns: return ("GET", "/organism/runs", nil)
+        case .ownCode: return ("GET", "/evolution/code", nil)
+        case .setOwnCode(let folder, let opens):
+            var json: [String: Any] = [:]
+            if let folder { json["folder"] = folder }
+            if let opens { json["open_pull_request"] = opens }
+            return ("POST", "/evolution/code", try? JSONSerialization.data(withJSONObject: json))
         case .createOrganismRun(let plan):
             let step: [String: Any] = [
                 "id": "sample", "tool": "check_text", "effect": "local_read",

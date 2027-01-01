@@ -8,6 +8,8 @@
     #[cfg(unix)]
     mod look_after;
     #[cfg(unix)]
+    mod own_code;
+    #[cfg(unix)]
     mod share;
     #[cfg(unix)]
     mod show;
@@ -4962,7 +4964,7 @@ use super::voice::MAX_SPEAK_CHARS;
     async fn an_approved_change_to_herons_code_works_in_its_own_copy() {
         let dir = tempfile::tempdir().unwrap();
         let repo = dir.path().join("heron-code");
-        crate::proactive::code::tests::checkout(&repo, crate::util::now_ts());
+        crate::evolution::own_change::tests::heron_checkout(&repo);
         let write = ScriptedLlm::tool_call("write_file", json!({"path": "ics.txt", "content": "new"}));
         let h = harness(scripted(vec![write, Message::assistant("Done.")]), true, |c| {
             c.evolution.repo_path = repo.display().to_string();
@@ -4977,6 +4979,10 @@ use super::voice::MAX_SPEAK_CHARS;
         let ask = next_of(&mut events, "approval").await;
         assert_eq!(ask["tool"], "write_file", "work there still asks");
         h.json("POST", "/approve", json!({"id": ask["id"], "decision": "once"})).await;
+        // The check that ends the work is set by itself, and asks like any command.
+        let check = next_of(&mut events, "approval").await;
+        assert!(check["detail"].as_str().unwrap().contains(crate::evolution::own_change::CHECK), "{check}");
+        h.json("POST", "/approve", json!({"id": check["id"], "decision": "deny"})).await;
         next_of(&mut events, "done").await;
         assert!(copy.path.join("ics.txt").exists() && !repo.join("ics.txt").exists());
         let first = h.app.store.load_messages(sid).unwrap().into_iter().find(|m| m.role == "user").unwrap();

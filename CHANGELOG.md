@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+- Heron can read its own code. Ask how it works inside, what is new, or how it is built, published and updated, and it answers from the version you are running. See [Heron knows itself](docs/features/self-knowledge.md).
+- Heron can change its own code when you ask for something it can't do. The Evolution page on the Mac has a place to choose the folder with its code. Each change starts from the newest published code, in a separate copy, and has to pass Heron's security tests. You see every line before it goes anywhere. See [Heron changes its own code](docs/features/own-code.md).
+- Heron refuses a change to itself that touches its permissions, its sandbox, its security tests or how it is released.
+- The Evolution page is shorter: what Heron is changing, what it couldn't do, and what waits for you. Everything else is under Details.
+
 ## 0.4.2 — 2027-01-01
 
 - Every permission request has an **Always allow** button on your computer, also for commands, risky actions, paying and saved logins. The card says what it covers, and a risky one asks you to confirm. You can take each one back in Settings. Your "never" and "always ask" rules still win. See [Always allow](docs/features/always-allow.md).

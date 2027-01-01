@@ -51,6 +51,8 @@ const FAMILIES: &[&str] = &["browser_", "computer_", "vm_", "schedule_", "work_"
 const HINTS: &[(&str, &[&str])] = &[
     ("browser_", &["browse", "website", "webpage", "site", "login", "log", "sign", "click", "form", "book", "order", "buy", "checkout", "account"]),
     ("computer_", &["screen", "click", "app", "apps", "application", "window", "desktop"]),
+    ("my_code", &["yourself", "heron", "changelog"]),
+    ("prepare_release", &["release", "publish"]),
     ("vm_", &["linux", "sandbox", "virtual", "machine"]),
     ("schedule_", &["remind", "reminder", "cancel", "alarm", "recurring", "every", "daily", "weekly"]),
     ("create_slides", &["slide", "deck", "presentation", "powerpoint", "pptx", "pitch"]),
