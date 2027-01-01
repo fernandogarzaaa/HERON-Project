@@ -2240,6 +2240,10 @@ impl App {
         .await;
         if !sid.is_empty() {
             self.publish_outcome(&sid, &run_id, outcome.as_deref());
+            // A job whose only step waits for the owner did no work yet, and is still news.
+            if outcome.is_ok() && !self.events.did_work(&run_id) && self.store.waits_for_approval(&sid).unwrap_or(false) {
+                crate::recap::note(&self.store, &sid, &run_id, self.events.time_worked(&run_id), true);
+            }
             self.publish_run_end(&sid, &run_id);
         }
         let used = spent.lock().unwrap().clone();
@@ -2283,6 +2287,8 @@ impl App {
         let spent = agent.usage.clone();
         let held = std::sync::atomic::AtomicBool::new(false);
         let refused = std::sync::atomic::AtomicBool::new(false);
+        let used_tools = std::sync::atomic::AtomicBool::new(false);
+        let (started, clock) = (crate::util::now_ts(), std::time::Instant::now());
         let session_id = std::sync::Mutex::new(String::new());
         let outcome: Result<crate::workflow::RunRecord> = async {
             let raw: serde_json::Value = serde_json::from_str(&job.workflow)?;
@@ -2311,7 +2317,7 @@ impl App {
             if let Some(hub) = self.tools.apps() {
                 hub.open_for(|tool| job.workflow.contains(&format!("\"{tool}\""))).await;
             }
-            let host = JobHost { app: self, agent: &agent, ctx, session: tokio::sync::Mutex::new(session), extra_tokens: Default::default(), attended, held: &held, refused: &refused };
+            let host = JobHost { app: self, agent: &agent, ctx, session: tokio::sync::Mutex::new(session), extra_tokens: Default::default(), attended, held: &held, refused: &refused, used_tools: &used_tools };
             let record = crate::workflow::run(&host, &workflow, event.as_deref()).await;
             let extra = *host.extra_tokens.lock().unwrap();
             spent.lock().unwrap().completion_tokens += extra;
@@ -2351,6 +2357,11 @@ impl App {
             self.notify_other(&cfg, title, text);
         }
         let _ = self.store.add_run(job.id, &record.status, tokens, &record_json(&record, &session_id));
+        let sid = session_id.lock().unwrap().clone();
+        if !sid.is_empty() && (used_tools.load(std::sync::atomic::Ordering::SeqCst) || record.status == RunStatus::Failed.as_str()) {
+            let ok = matches!(record.status.as_str(), "ok" | "stopped" | "waiting");
+            crate::recap::note(&self.store, &sid, &crate::events::new_run_id(), Some((started, clock.elapsed().as_secs())), ok);
+        }
         let summary = match record.status.as_str() {
             "ok" | "stopped" => format!("Ran {} step{}.", record.steps.len(), if record.steps.len() == 1 { "" } else { "s" }),
             "waiting" => {
@@ -3529,6 +3540,8 @@ struct JobHost<'a> {
     held: &'a std::sync::atomic::AtomicBool,
     /// Set when a model step was refused because the risk notice is not accepted.
     refused: &'a std::sync::atomic::AtomicBool,
+    /// Set when a step called a tool, so the recap tells of the run.
+    used_tools: &'a std::sync::atomic::AtomicBool,
 }
 
 /// A model step of unattended work was held: the provider is a subscription login and the user has
@@ -3660,6 +3673,7 @@ impl crate::workflow::Host for JobHost<'_> {
         if name == "delegate" {
             self.hold().map_err(|e| e.to_string())?;
         }
+        self.used_tools.store(true, std::sync::atomic::Ordering::SeqCst);
         self.agent.call_tool(&self.ctx, name, args).await
     }
 
@@ -5621,7 +5635,7 @@ mod tests {
         let session = Session::create_with_origin(&app.store, "⚙ test", crate::agent::Origin::Automation).unwrap();
         let agent = app.agent(Arc::new(DenyAll));
         let (held, refused) = (std::sync::atomic::AtomicBool::new(false), std::sync::atomic::AtomicBool::new(false));
-        let host = JobHost { app: &app, agent: &agent, ctx: agent.tool_ctx(&session.id), session: tokio::sync::Mutex::new(session), extra_tokens: Default::default(), attended: true, held: &held, refused: &refused };
+        let host = JobHost { app: &app, agent: &agent, ctx: agent.tool_ctx(&session.id), session: tokio::sync::Mutex::new(session), extra_tokens: Default::default(), attended: true, held: &held, refused: &refused, used_tools: &Default::default() };
 
         let asked = crate::workflow::Host::ask(&host, "Summarize the notes").await;
         let reflected = app.reflect_if_due().await;
@@ -5941,6 +5955,23 @@ mod tests {
         assert_eq!(record["status"], "ok", "the old fields stay: {record}");
         let run: i64 = app.store.with_conn(|c| Ok(c.query_row("SELECT id FROM job_runs", [], |r| r.get(0))?)).unwrap();
         assert_eq!(job_run_session(&app, run).as_deref(), Some(sid), "the job run row links the same conversation");
+    }
+
+    #[tokio::test]
+    async fn the_recap_tells_of_automations_and_of_jobs_that_only_wait() {
+        let dir = tempfile::tempdir().unwrap();
+        let ask = ScriptedLlm::tool_call("shell", json!({"command": "touch x"}));
+        let app = plain_app(dir.path(), vec![ask, Message::assistant("It waits for you.")]).await;
+        app.store.kv_set("recap:seen", &(crate::util::now_ts() - 3600).to_string()).unwrap();
+        let auto = app.store.add_schedule("digest", "", "automation", 1, "").unwrap();
+        app.store.set_schedule_workflow(auto, &json!([{"id": "todo", "do": "tool", "tool": "task_add", "args": {"title": "Read the digest"}}]).to_string()).unwrap();
+        app.store.add_schedule("tidy", "", "tidy up", 1, "").unwrap();
+        assert_eq!(app.run_due_schedules().await, 2);
+        assert_eq!(app.store.pending_approvals().unwrap().len(), 1, "the job's only step waits");
+        let recap = crate::recap::since_seen(&app.store).unwrap();
+        let mut titles: Vec<&str> = recap["items"].as_array().unwrap().iter().map(|i| i["title"].as_str().unwrap()).collect();
+        titles.sort();
+        assert_eq!(titles, ["digest", "tidy"]);
     }
 
     const DAY: i64 = 86_400;
