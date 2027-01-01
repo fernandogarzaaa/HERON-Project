@@ -10,6 +10,8 @@
 - Enrolling your voice stops when the microphone picks up no sound. Before, silence could be saved as your voice.
 - On Mac, Settings › General shows your version, a **Check for Updates…** button, when Heron last looked, and a switch for the daily check.
 - With **Launch Heron at login** on, the Mac app no longer says that another Heron runs your schedules after you quit and open it again. The login item finishes the job it is in, steps back while Heron is open, and takes over when you quit. So split-up jobs, looking after pull requests and refreshing your file search go on while it is open.
+- Fewer questions while Heron works in a project. Commands that only look at files, also several joined in one line, run without a question in the folders Heron may work in. In another folder Heron asks once, says that it only reads, and "Always allow" opens that project for reading.
+- On a Mac, "Always allow" for a command in a project now covers ordinary commands in that whole project folder, not only the same programs. Heron still asks before a command that deletes, installs, publishes, pushes with git or names a password file. See [Always allow](docs/features/always-allow.md).
 
 ## 0.4.2 — 2027-01-01
 

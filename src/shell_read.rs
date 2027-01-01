@@ -21,12 +21,20 @@ pub(crate) struct Word {
     pub(crate) text: String,
     /// It has a `*`, `?` or `[` that the shell replaces with file names.
     glob: bool,
+    /// Part of it stood in quotes.
+    quoted: bool,
+}
+
+/// White space that a shell takes for a letter, and control characters. Where the words end is not
+/// what it seems then.
+pub(crate) fn odd_characters(cmd: &str) -> bool {
+    cmd.chars().any(|c| (c.is_whitespace() || c.is_control()) && !matches!(c, ' ' | '\t' | '\n'))
 }
 
 /// The commands of a pipeline, each as its words. None when it cannot be read with certainty: a
 /// backslash, an open quote, or quotes on Windows, where each shell has its own rules for them.
 pub(crate) fn pipeline(cmd: &str) -> Option<Vec<Vec<Word>>> {
-    if cmd.contains('\\') || (cfg!(windows) && cmd.contains(['"', '\'', '^', ','])) {
+    if odd_characters(cmd) || cmd.contains('\\') || (cfg!(windows) && cmd.contains(['"', '\'', '^', ','])) {
         return None;
     }
     let mut commands = vec![vec![]];
@@ -36,6 +44,7 @@ pub(crate) fn pipeline(cmd: &str) -> Option<Vec<Vec<Word>>> {
         match c {
             '\'' | '"' => {
                 let word = word.get_or_insert_with(Word::default);
+                word.quoted = true;
                 loop {
                     match chars.next()? {
                         end if end == c => break,
@@ -206,9 +215,9 @@ fn open_glob(word: &Word) -> bool {
     word.glob && word.text.starts_with(['*', '?', '['])
 }
 
-/// Whether the folder commands start in holds a name that begins with `-`. True when that cannot be told.
-fn has_option_like_names(ctx: &ToolCtx) -> bool {
-    let Ok(entries) = std::fs::read_dir(resolve_path(&ctx.workspace, ".")) else { return true };
+/// Whether the folder a command runs in holds a name that begins with `-`. True when that cannot be told.
+fn has_option_like_names(folder: &Path) -> bool {
+    let Ok(entries) = std::fs::read_dir(resolve_path(folder, ".")) else { return true };
     for (n, entry) in entries.enumerate() {
         match entry {
             Ok(entry) if n < MAX_ENTRIES && !entry.file_name().to_string_lossy().starts_with('-') => {}
@@ -267,6 +276,52 @@ impl<'a> Reader<'a> {
         }
         let reader = Reader { name, sub, operands, options, values, open_pattern, rules };
         reader.writes_nothing().then_some(reader)
+    }
+
+    /// Programs whose words are not read by [`Rules`]: `find`, `sed -n` that prints lines by number, and
+    /// `echo` of text that looks like an option. Only for [`line_reads`].
+    fn in_a_line(words: &'a [Word]) -> Option<Reader<'a>> {
+        use Operands::*;
+        let (first, args) = words.split_first()?;
+        if first.glob {
+            return None;
+        }
+        let (operands, kind): (Vec<&Word>, Operands) = match first.text.as_str() {
+            "echo" => (args.iter().all(|w| !w.glob).then(|| args.iter().collect())?, Text),
+            "sed" => {
+                let [n, script, files @ ..] = args else { return None };
+                let by_number = |part: &str| {
+                    let Some(lines) = part.trim().strip_suffix('p') else { return false };
+                    let line = |l: &str| l == "$" || (!l.is_empty() && l.bytes().all(|b| b.is_ascii_digit()));
+                    lines.split_once(',').map_or_else(|| line(lines), |(from, to)| line(from) && line(to))
+                };
+                if n.text != "-n" || script.glob || !script.text.split(';').all(by_number) || files.iter().any(|w| w.text.starts_with('-')) {
+                    return None;
+                }
+                (files.iter().collect(), Files)
+            }
+            "find" => {
+                let at = args.iter().position(|w| w.text.starts_with('-') || w.text == "!").unwrap_or(args.len());
+                let (folders, tests) = args.split_at(at);
+                let mut tests = tests.iter();
+                while let Some(test) = tests.next() {
+                    match test.text.as_str() {
+                        "-o" | "-or" | "-a" | "-and" | "-not" | "!" | "-print" | "-empty" | "-prune" => {}
+                        "-name" | "-iname" | "-path" | "-ipath" | "-type" | "-maxdepth" | "-mindepth" | "-size" | "-mtime" | "-mmin" => {
+                            tests.next().filter(|value| !value.glob)?;
+                        }
+                        _ => return None,
+                    }
+                    if test.glob {
+                        return None;
+                    }
+                }
+                (folders.iter().collect(), Names)
+            }
+            _ => return None,
+        };
+        let open_pattern = operands.iter().any(|w| open_glob(w));
+        Some(Reader { name: &first.text, sub: "", operands, options: vec![], values: vec![], open_pattern, rules: rules("", "", &[], kind)? })
     }
 
     /// What an operand can do besides being read.
@@ -350,26 +405,96 @@ pub(crate) fn only_reads(commands: &[Vec<Word>]) -> bool {
     commands.iter().all(|c| Reader::of(c).is_some())
 }
 
+/// Where a command runs, and the folders outside the working folder that are open to it.
+struct Place<'a> {
+    folder: PathBuf,
+    open: &'a [PathBuf],
+    ctx: &'a ToolCtx,
+}
+
+impl Place<'_> {
+    fn classify(&self, path: &Path) -> Effect {
+        let effect = classify_path(path, &self.ctx.workspace, &self.ctx.cfg, false);
+        if effect == Effect::OutsideRead && self.open.iter().any(|open| path.starts_with(open)) {
+            return Effect::LocalRead;
+        }
+        effect
+    }
+
+    /// Whether the file a word names may be another than the one [`resolve_path`] finds. The system
+    /// follows a link before it takes a `..`, a pattern may match a link, and the shell knows patterns
+    /// (`[[:alpha:]]`) that are not looked up here.
+    fn leads_elsewhere(&self, word: &Word) -> bool {
+        let raw = word.text.as_str();
+        // What stands in quotes is no pattern to the shell, and is one to the look-up here.
+        if word.glob && word.quoted {
+            return true;
+        }
+        if word.glob && ["[:", "[.", "[="].iter().any(|class| raw.rfind(class) > raw.find('[')) {
+            return true;
+        }
+        let parts: Vec<&str> = raw.split('/').collect();
+        let Some(up) = parts.iter().rposition(|part| *part == "..") else { return false };
+        if word.glob && parts[..up].iter().any(|part| part.contains(['*', '?', '['])) {
+            return true;
+        }
+        let whole = resolve_path(&self.folder, raw);
+        let (mut at, rest) = match raw.strip_prefix("~/") {
+            Some(rest) => (dirs::home_dir().unwrap_or_default(), rest),
+            None if raw.starts_with('/') => (PathBuf::from("/"), raw),
+            None => (self.folder.clone(), raw),
+        };
+        for part in rest.split('/').filter(|part| !matches!(*part, "" | ".")) {
+            if part == ".." {
+                at = resolve_path(&at, ".");
+                at.pop();
+            } else {
+                at.push(part);
+            }
+        }
+        resolve_path(&at, ".") != whole
+    }
+
+    fn read_of(&self, raw: &str) -> Effect {
+        // `~name` is another user's home folder.
+        if raw.starts_with('~') && raw != "~" && !raw.starts_with("~/") {
+            return Effect::SensitiveRead;
+        }
+        self.classify(&resolve_path(&self.folder, raw))
+    }
+}
+
 /// The strictest effect of what a command proved to only read does read, given where its files are.
 /// `cmd` is one that [`crate::permissions::classify_shell`] calls a local read.
 pub(crate) fn reach(cmd: &str, ctx: &ToolCtx) -> Effect {
-    let unsure = Effect::SensitiveRead;
     let Some(commands) = pipeline(cmd) else { return Effect::ProcessExec };
+    reach_from(&commands, &Place { folder: ctx.workspace.clone(), open: &[], ctx })
+}
+
+fn reach_from(commands: &[Vec<Word>], place: &Place) -> Effect {
+    let unsure = Effect::SensitiveRead;
     let mut effect = Effect::LocalRead;
-    for words in &commands {
-        let Some(reader) = Reader::of(words) else { return Effect::ProcessExec };
+    for words in commands {
+        let Some(reader) = Reader::of(words).or_else(|| Reader::in_a_line(words)) else { return Effect::ProcessExec };
         // Such a name would arrive as an option that nothing here looked at.
-        if reader.open_pattern && has_option_like_names(ctx) {
+        if reader.open_pattern && has_option_like_names(&place.folder) {
+            return Effect::ProcessExec;
+        }
+        // A name with a space at its end is looked up without it.
+        let named = if reader.name == "git" { reader.operands.as_slice() } else { reader.files() };
+        if reader.operands.iter().chain(&reader.values).any(|word| place.leads_elsewhere(word)) || named.iter().any(|word| word.text.trim() != word.text) {
             return Effect::ProcessExec;
         }
         if reader.name == "git" {
-            if repository_runs_programs(&ctx.workspace) {
+            if repository_runs_programs(&place.folder) {
                 return Effect::ProcessExec;
             }
             // Two paths outside a repository make `git diff` an ordinary comparison.
             for word in &reader.operands {
-                if word.text.starts_with(['/', '~']) || word.text.split('/').any(|part| part == "..") {
-                    effect = stricter(effect, read_of(&word.text, ctx));
+                if word.glob {
+                    effect = stricter(effect, matches_of(&word.text, false, place).unwrap_or(unsure));
+                } else if word.text.starts_with(['/', '~']) || word.text.split('/').any(|part| part == "..") || place.folder.join(&word.text).symlink_metadata().is_ok() {
+                    effect = stricter(effect, place.read_of(&word.text));
                 }
             }
             continue;
@@ -377,28 +502,195 @@ pub(crate) fn reach(cmd: &str, ctx: &ToolCtx) -> Effect {
         let names_only = reader.rules.operands == Operands::Names;
         let files = reader.files();
         for word in files.iter().chain(&reader.values).filter(|w| w.text != "-") {
-            effect = stricter(effect, if word.glob { matches_of(&word.text, names_only, ctx).unwrap_or(unsure) } else { read_of(&word.text, ctx) });
+            effect = stricter(effect, if word.glob { matches_of(&word.text, names_only, place).unwrap_or(unsure) } else { place.read_of(&word.text) });
         }
         if reader.walks() {
             let hidden = reader.name != "rg" || reader.has(&['u', '.', 'g'], &["hidden", "no-ignore", "no-ignore-vcs", "unrestricted", "glob", "iglob"]) || reader.options.iter().any(|o| o.starts_with("-g"));
-            let here = Word { text: ".".into(), glob: false };
+            let here = Word { text: ".".into(), ..Default::default() };
             let folders = if files.is_empty() { vec![&here] } else { files.to_vec() };
             for word in folders {
                 // A pattern's matches can be folders too, so its whole folder counts.
                 let folder = if word.glob { before_glob(&word.text) } else { &word.text };
-                effect = stricter(effect, tree_of(&resolve_path(&ctx.workspace, folder), hidden, ctx).unwrap_or(unsure));
+                effect = stricter(effect, tree_of(&resolve_path(&place.folder, folder), hidden, place).unwrap_or(unsure));
             }
         }
     }
     effect
 }
 
-fn read_of(raw: &str, ctx: &ToolCtx) -> Effect {
-    // `~name` is another user's home folder.
-    if raw.starts_with('~') && raw != "~" && !raw.starts_with("~/") {
-        return Effect::SensitiveRead;
+// ---------- several commands on one line ----------
+
+/// What joins a command to the one before it.
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum Link {
+    /// `;` or a new line: it runs in any case.
+    Then,
+    /// `&&`
+    And,
+    /// `||`
+    Or,
+}
+
+struct Step {
+    link: Link,
+    /// A pipeline.
+    commands: Vec<Vec<Word>>,
+}
+
+impl Step {
+    fn is_empty(&self) -> bool {
+        self.commands.iter().all(Vec::is_empty)
     }
-    classify_path(&resolve_path(&ctx.workspace, raw), &ctx.workspace, &ctx.cfg, false)
+}
+
+/// The pipelines of a line joined by `;`, `&&`, `||` and new lines, as bash and its relatives read it.
+/// None when it holds anything that could run, write or hide something else: a substitution, a
+/// variable, a subshell, a file it writes to or reads from, a background job, a comment, or a
+/// backslash outside single quotes.
+fn steps(cmd: &str) -> Option<Vec<Step>> {
+    if odd_characters(cmd) {
+        return None;
+    }
+    let chars: Vec<char> = cmd.trim().chars().collect();
+    let mut steps = vec![Step { link: Link::Then, commands: vec![vec![]] }];
+    let mut word: Option<Word> = None;
+    let mut i = 0;
+    while i < chars.len() {
+        let (c, next) = (chars[i], chars.get(i + 1).copied());
+        i += 1;
+        let ends = c.is_whitespace() || matches!(c, ';' | '&' | '|');
+        if ends {
+            if let Some(word) = word.take() {
+                // In quotes the shell leaves `~` alone.
+                if word.quoted && word.text.starts_with('~') {
+                    return None;
+                }
+                steps.last_mut()?.commands.last_mut()?.push(word);
+            }
+        }
+        match c {
+            '\'' | '"' => {
+                let word = word.get_or_insert_with(Word::default);
+                word.quoted = true;
+                loop {
+                    let inner = *chars.get(i)?;
+                    i += 1;
+                    match inner {
+                        end if end == c => break,
+                        '$' | '`' | '\\' if c == '"' => return None,
+                        inner => word.text.push(inner),
+                    }
+                }
+            }
+            '\n' if steps.last()?.is_empty() => {}
+            '\n' | ';' => {
+                if steps.last()?.is_empty() {
+                    return None;
+                }
+                steps.push(Step { link: Link::Then, commands: vec![vec![]] });
+            }
+            '&' | '|' if next == Some(c) => {
+                if steps.last()?.is_empty() {
+                    return None;
+                }
+                i += 1;
+                steps.push(Step { link: if c == '&' { Link::And } else { Link::Or }, commands: vec![vec![]] });
+            }
+            '|' if next != Some('&') => steps.last_mut()?.commands.push(vec![]),
+            '>' => {
+                // Only `2>&1` and a throw-away to /dev/null write nothing.
+                if word.take().is_some_and(|w| w.quoted || !matches!(w.text.as_str(), "1" | "2")) {
+                    return None;
+                }
+                let rest = &chars[i..];
+                let target = ["&1", "&2", "/dev/null", " /dev/null"].into_iter().map(|t| t.chars().collect::<Vec<_>>()).find(|t| rest.starts_with(t) && rest.get(t.len()).is_none_or(|n| n.is_whitespace() || matches!(n, ';' | '|' | '&')))?;
+                i += target.len();
+            }
+            '&' | '|' | '\\' | '$' | '`' | '(' | ')' | '{' | '}' | '<' | '#' | '\r' => return None,
+            c if c.is_whitespace() => {}
+            c => {
+                let word = word.get_or_insert_with(Word::default);
+                word.glob |= matches!(c, '*' | '?' | '[');
+                word.text.push(c);
+            }
+        }
+    }
+    if let Some(word) = word {
+        if word.quoted && word.text.starts_with('~') {
+            return None;
+        }
+        steps.last_mut()?.commands.last_mut()?.push(word);
+    }
+    // `a;` is `a`.
+    if steps.len() > 1 && steps.last().is_some_and(|s| s.link == Link::Then && s.is_empty() && s.commands.len() == 1) {
+        steps.pop();
+    }
+    steps.iter().all(|s| s.commands.iter().all(|c| !c.is_empty())).then_some(steps)
+}
+
+fn is_cd(step: &Step) -> bool {
+    matches!(step.commands.as_slice(), [words] if words[0].text == "cd")
+}
+
+/// Whether a line of commands can only read, print and change folder. Where its files are is not
+/// looked at.
+pub(crate) fn line_only_reads(cmd: &str) -> bool {
+    !cfg!(windows) && steps(cmd).is_some_and(|steps| steps.iter().all(|s| is_cd(s) || s.commands.iter().all(|c| Reader::of(c).or_else(|| Reader::in_a_line(c)).is_some())))
+}
+
+/// The strictest effect of a line of commands that can only read, by what it reads. Each `cd` counts:
+/// what follows is looked at from the folder it leads to, and that folder is read too. `open` are
+/// folders outside the working folder that this command may read. None when the line is not proved to
+/// only read.
+pub(crate) fn line_reads(cmd: &str, open: &[PathBuf], ctx: &ToolCtx) -> Option<Effect> {
+    if !line_only_reads(cmd) {
+        return None;
+    }
+    let mut place = Place { folder: dunce::canonicalize(&ctx.workspace).unwrap_or_else(|_| ctx.workspace.clone()), open, ctx };
+    let mut effect = Effect::LocalRead;
+    // Whether the last `cd` ran for certain, and whether the next one may be skipped because a command
+    // before it failed or did not.
+    let (mut sure, mut may_skip) = (true, false);
+    let mut through_a_link = false;
+    // After `a || cd b` the rest runs in one folder or the other, whatever joins it.
+    let mut lost = false;
+    for step in steps(cmd)? {
+        if lost || (step.link != Link::And && !sure) {
+            return None;
+        }
+        may_skip = match step.link {
+            Link::Then => false,
+            Link::And => may_skip,
+            Link::Or => true,
+        };
+        if !is_cd(&step) {
+            may_skip = true;
+            match reach_from(&step.commands, &place) {
+                Effect::ProcessExec => return None,
+                read => effect = stricter(effect, read),
+            }
+            continue;
+        }
+        let [_, to] = step.commands[0].as_slice() else { return None };
+        let raw = to.text.as_str();
+        if to.glob || raw.is_empty() || raw.trim() != raw || raw.starts_with('-') || (raw.starts_with('~') && raw != "~" && !raw.starts_with("~/")) {
+            return None;
+        }
+        // The shell takes `..` from the name it went in by, which is not where a link leads.
+        if through_a_link && !raw.starts_with(['/', '~']) && raw.split('/').any(|part| part == "..") {
+            return None;
+        }
+        let to = resolve_path(&place.folder, raw);
+        if !to.is_dir() {
+            return None;
+        }
+        through_a_link |= to != crate::permissions::written_from(&place.folder, raw);
+        place.folder = to;
+        effect = stricter(effect, place.read_of("."));
+        sure &= !may_skip;
+        lost = step.link == Link::Or;
+    }
+    Some(effect)
 }
 
 /// The folder in front of the first part that has a pattern.
@@ -412,16 +704,18 @@ fn before_glob(raw: &str) -> &str {
 }
 
 /// The strictest read among the files a pattern stands for. None when that cannot be told.
-fn matches_of(raw: &str, names_only: bool, ctx: &ToolCtx) -> Option<Effect> {
+fn matches_of(raw: &str, names_only: bool, place: &Place) -> Option<Effect> {
     let folder = before_glob(raw);
-    let effect = read_of(folder, ctx);
+    let effect = place.read_of(folder);
     if names_only || effect == Effect::Refused {
         return Some(effect);
     }
-    let dir = resolve_path(&ctx.workspace, folder);
+    let dir = resolve_path(&place.folder, folder);
     let pattern = raw.rsplit('/').next().unwrap_or(raw);
     if raw[..raw.len() - pattern.len()].contains(['*', '?', '[']) {
-        return tree_of(&dir, true, ctx).map(|tree| stricter(effect, tree));
+        // The pattern may go through a link, which a walk does not.
+        let links = ignore::WalkBuilder::new(&dir).standard_filters(false).follow_links(false).build().take(MAX_ENTRIES).flatten().any(|e| e.path_is_symlink());
+        return if links { None } else { tree_of(&dir, true, place).map(|tree| stricter(effect, tree)) };
     }
     let glob = globset::GlobBuilder::new(pattern).literal_separator(true).backslash_escape(false).build().ok()?.compile_matcher();
     let mut strictest = effect;
@@ -434,7 +728,7 @@ fn matches_of(raw: &str, names_only: bool, ctx: &ToolCtx) -> Option<Effect> {
         // The shell leaves hidden files out of a pattern that does not start with a dot.
         let hidden = name.to_string_lossy().starts_with('.') && !pattern.starts_with(['.', '[']);
         if !hidden && glob.is_match(&name) {
-            strictest = stricter(strictest, classify_path(&resolve_path(&dir, &name.to_string_lossy()), &ctx.workspace, &ctx.cfg, false));
+            strictest = stricter(strictest, place.classify(&resolve_path(&dir, &name.to_string_lossy())));
         }
     }
     Some(strictest)
@@ -442,7 +736,7 @@ fn matches_of(raw: &str, names_only: bool, ctx: &ToolCtx) -> Option<Effect> {
 
 /// The strictest read of a search through a folder. `all` counts the hidden and ignored files, which
 /// `rg` skips by itself. None when the folder is too large to look through.
-fn tree_of(folder: &Path, all: bool, ctx: &ToolCtx) -> Option<Effect> {
+fn tree_of(folder: &Path, all: bool, place: &Place) -> Option<Effect> {
     if !folder.is_dir() {
         return Some(Effect::LocalRead);
     }
@@ -454,7 +748,7 @@ fn tree_of(folder: &Path, all: bool, ctx: &ToolCtx) -> Option<Effect> {
         }
         let Ok(entry) = entry else { continue };
         if is_secret_path(entry.path()) {
-            effect = stricter(effect, classify_path(entry.path(), &ctx.workspace, &ctx.cfg, false));
+            effect = stricter(effect, place.classify(entry.path()));
         }
     }
     Some(effect)
@@ -467,24 +761,48 @@ const RUNNING_SETTINGS: &[&str] = &["fsmonitor", "external", "textconv", "clean"
 /// Whether the repository around `workspace` has a setting of its own that starts a program. The
 /// owner's settings, in the home folder, are the owner's choice; these come with the folder.
 fn repository_runs_programs(workspace: &Path) -> bool {
-    let Some(dot_git) = workspace.ancestors().map(|dir| dir.join(".git")).find(|p| p.exists()) else {
-        // A folder can itself be a bare repository.
-        return workspace.join("config").is_file() && workspace.join("objects").is_dir();
-    };
-    let git_dir = if dot_git.is_dir() {
+    let mut dot_git = None;
+    for dir in workspace.ancestors() {
+        let found = dir.join(".git");
+        if found.symlink_metadata().is_ok() {
+            dot_git = Some(found);
+            break;
+        }
+        // A folder can itself be a bare repository, also one inside another repository.
+        let has = |name: &str| dir.join(name).symlink_metadata().is_ok();
+        if (has("objects") && has("config")) || (has("HEAD") && (has("objects") || has("commondir"))) {
+            return true;
+        }
+    }
+    let Some(dot_git) = dot_git else { return false };
+    let by_name = !dot_git.is_dir();
+    let git_dir = if !by_name {
+        // Git passes over a `.git` that is no repository, and takes one further up.
+        if !dot_git.join("objects").is_dir() || !dot_git.join("refs").is_dir() || !std::fs::read_to_string(dot_git.join("HEAD")).is_ok_and(|head| names_a_commit(&head)) {
+            return true;
+        }
         dot_git
     } else {
         // A worktree's `.git` file names its folder, which names the shared one.
-        let named = std::fs::read_to_string(&dot_git).ok().and_then(|t| t.trim().strip_prefix("gitdir:").map(|p| p.trim().to_string()));
+        let named = std::fs::read_to_string(&dot_git).ok().and_then(|t| t.trim_end_matches(['\n', '\r']).strip_prefix("gitdir: ").map(str::to_string));
         let Some(named) = named else { return true };
         dot_git.parent().unwrap_or(workspace).join(named)
     };
-    let shared = std::fs::read_to_string(git_dir.join("commondir")).map_or_else(|_| git_dir.clone(), |p| git_dir.join(p.trim()));
+    // Git takes both names as they stand, but for the end of the line.
+    let shared = std::fs::read_to_string(git_dir.join("commondir")).map_or_else(|_| git_dir.clone(), |p| git_dir.join(p.trim_end_matches(['\n', '\r'])));
+    if by_name && !(git_dir.is_dir() && shared.join("config").is_file()) {
+        return true;
+    }
     let files: [PathBuf; 3] = [shared.join("config"), git_dir.join("config"), git_dir.join("config.worktree")];
     files.iter().any(|file| match std::fs::read(file) {
         Ok(text) => sets_a_program(&String::from_utf8_lossy(&text)),
         Err(e) => e.kind() != std::io::ErrorKind::NotFound,
     })
+}
+
+fn names_a_commit(head: &str) -> bool {
+    let head = head.trim();
+    head.strip_prefix("ref:").is_some_and(|name| name.trim().starts_with("refs/")) || (matches!(head.len(), 40 | 64) && head.bytes().all(|b| b.is_ascii_hexdigit()))
 }
 
 fn sets_a_program(config: &str) -> bool {
@@ -493,7 +811,8 @@ fn sets_a_program(config: &str) -> bool {
         if line.starts_with(['#', ';']) {
             return false;
         }
-        if line.strip_prefix('[').is_some_and(|section| section.trim_start().starts_with("include")) {
+        // Several sections may stand on one line.
+        if line.split('[').skip(1).any(|section| section.trim_start().starts_with("include")) {
             return true;
         }
         // A setting may stand on its section's line, and the section's own name may hold a bracket.
@@ -502,9 +821,12 @@ fn sets_a_program(config: &str) -> bool {
 }
 
 /// Settings for a git that only reads: it starts no monitor and no hook, and does not look into the
-/// submodules, which have settings of their own.
-pub(crate) const GIT_SETTINGS: [(&str, &str); 7] = [
-    ("GIT_CONFIG_COUNT", "3"),
+/// submodules, which have settings of their own. Nor does it take a folder without a `.git` for a
+/// repository, since such a one can come inside another.
+pub(crate) const GIT_SETTINGS: [(&str, &str); 9] = [
+    ("GIT_CONFIG_COUNT", "4"),
+    ("GIT_CONFIG_KEY_3", "safe.bareRepository"),
+    ("GIT_CONFIG_VALUE_3", "explicit"),
     ("GIT_CONFIG_KEY_0", "core.fsmonitor"),
     ("GIT_CONFIG_VALUE_0", "false"),
     ("GIT_CONFIG_KEY_1", "core.hooksPath"),
@@ -627,7 +949,7 @@ mod tests {
     fn a_repository_that_names_programs_is_not_only_read() {
         for config in [
             "[core]\n\tfsmonitor = ./f.sh\n", "[core] fsMonitor=./f.sh", "[diff \"a]b\"] command = x", "[diff \"x\"]\ntextconv=./t", "[filter \"x\"]\n clean = ./c", "[include]\npath = other",
-            "[ includeIf \"gitdir:x\"]\npath=o", "[diff]\nexternal=./d",
+            "[core][include]\npath=o", "[ includeIf \"gitdir:x\"]\npath=o", "[diff]\nexternal=./d",
         ] {
             assert!(sets_a_program(config), "{config}");
         }
@@ -636,7 +958,10 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let ctx = ctx(dir.path());
         assert_eq!(reach("git status", &ctx), Effect::LocalRead);
-        std::fs::create_dir(dir.path().join(".git")).unwrap();
+        for dir_in in ["objects", "refs"] {
+            std::fs::create_dir_all(dir.path().join(".git").join(dir_in)).unwrap();
+        }
+        std::fs::write(dir.path().join(".git/HEAD"), "ref: refs/heads/main").unwrap();
         std::fs::write(dir.path().join(".git/config"), "[core]\nbare = false\n").unwrap();
         assert_eq!(reach("git status", &ctx), Effect::LocalRead);
         std::fs::write(dir.path().join(".git/config"), "[core]\nfsmonitor = ./f.sh\n").unwrap();
@@ -648,5 +973,85 @@ mod tests {
         std::fs::write(dir.path().join(".git/worktrees/tree/commondir"), "../..\n").unwrap();
         std::fs::write(tree.join(".git"), format!("gitdir: {}\n", dir.path().join(".git/worktrees/tree").display())).unwrap();
         assert!(repository_runs_programs(&tree));
+        // A bare repository inside a clean one, and a `.git` that git passes over.
+        std::fs::write(dir.path().join(".git/config"), "[core]\nbare = false\n").unwrap();
+        for folder in ["lib/objects", "lib/refs", "lib/src", "odd/.git", "fine"] {
+            std::fs::create_dir_all(dir.path().join(folder)).unwrap();
+        }
+        std::fs::write(dir.path().join("lib/HEAD"), "ref: refs/heads/main").unwrap();
+        for folder in ["thin", " ", "junk/.git/objects", "junk/.git/refs"] {
+            std::fs::create_dir_all(dir.path().join(folder)).unwrap();
+        }
+        for (file, text) in [("thin/HEAD", "ref: refs/heads/main"), ("thin/commondir", "../lib"), ("junk/.git/HEAD", "junk")] {
+            std::fs::write(dir.path().join(file), text).unwrap();
+        }
+        assert!(repository_runs_programs(&dir.path().join("thin")) && repository_runs_programs(&dir.path().join("junk")));
+        assert_eq!(line_reads("cd ' ' && git diff", &[], &ctx), None);
+        // A name with a space at its end is another folder, and one that is not there is not known.
+        for (folder, text) in [("spaced", "gitdir: real \n"), ("lost", "gitdir: gone\n")] {
+            std::fs::create_dir_all(dir.path().join(folder).join("real")).unwrap();
+            std::fs::write(dir.path().join(folder).join(".git"), text).unwrap();
+            assert!(repository_runs_programs(&dir.path().join(folder)), "{folder}");
+        }
+        for (folder, runs) in [("lib", true), ("lib/src", true), ("odd", true), ("fine", false)] {
+            assert_eq!(repository_runs_programs(&dir.path().join(folder)), runs, "{folder}");
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_line_only_reads_when_each_part_does() {
+        for c in [
+            "cat a; cat b", "cd src && ls\ngit log -3", "ls && echo '---' && wc -l a 2>/dev/null", "grep 'x\\|$y' a || echo no", "sed -n '1,20p;30p' a", "sed -n '5,$p' a b", "find . -name '*.rs' ! -path './target/*' -type f | head", "cat a;", "ls 2>&1 | tail -3",
+        ] {
+            assert!(line_only_reads(c), "{c}");
+        }
+        for c in [
+            "cat a > b", "cat a >b", "cat a 2>err", "cat a >/dev/nullx", "cat a & rm b", "ls; rm a", "ls && touch x", "echo $(rm a)", "echo \"$(rm a)\"", "echo `rm a`", "echo \"`rm a`\"", "cat <(rm a)", "cat < a", "(ls)", "{ ls; }", "ls # x", "ls \\; rm a", "echo \"a\\\"; rm b; \"",
+            "ls |& cat", "ls ;; ls", "; ls", "ls && ", "ls | ", "ls || && ls", "x=1; ls", "for f in a; do ls; done", "cat 'a", "cat \"~/x\"", "{rm,-rf,x}", "sed -i 's/a/b/' a", "sed -n '1w x' a", "sed -n '1p' a -i", "sed -n '1e rm' a", "sed '1,2p' a", "sed -n 1,2p -i a",
+            "find . -delete", "find . -exec rm x", "find . -execdir rm x", "find . -ok rm x", "find . -fprint x", "find . -fls x", "find -L . -name x", "find . -name *.rs", "find . -name x -delete", "ls | cd x", "echo a >& b", "ls &> x", "cat a 12>/dev/null x>b",
+            "echo x >&1\u{a0}y", "echo\u{a0}/e.sh", "cat\u{b}a", "cat a\rb", "ls\u{2003}&& ls",
+        ] {
+            assert!(!line_only_reads(c), "{c}");
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_line_reads_from_the_folder_each_cd_leads_to() {
+        let dir = tempfile::tempdir().unwrap();
+        let ws = dunce::canonicalize(dir.path()).unwrap();
+        for folder in ["in/deep", "app", "repo/.git"] {
+            std::fs::create_dir_all(ws.join(folder)).unwrap();
+        }
+        std::fs::write(ws.join("app/.env"), "K=1").unwrap();
+        std::fs::write(ws.join("repo/.git/config"), "[core]\nfsmonitor = ./f.sh\n").unwrap();
+        std::os::unix::fs::symlink(ws.join("in/deep"), ws.join("link")).unwrap();
+        let ctx = ctx(&ws);
+        let read = |c: &str| line_reads(c, &[], &ctx);
+        for c in ["cd in && cat a", "cd in/deep && cat ../a; ls", "cd in && cd deep && cat ../../b", "cd link && cat a", "ls && cd in && cat a", "true; cd in; ls"] {
+            assert_eq!(read(c), Some(Effect::LocalRead), "{c}");
+        }
+        // Not where one may think, or not certain to have happened.
+        for c in ["cd gone; cat a", "cd link && cd .. && cat a", "ls && cd in; cat ../a", "ls || cd in && cat ../a; ls", "ls || cd in; cat a", "ls || cd in && cat ../a", "echo x || cd in && git diff", "cat i*/../../a", "cat link/../../../b", "cat app/.en[[:alpha:]]", "cat app/.en['!'a-z]", "cat 'a '", "cd -", "cd", "cd in deep", "cd i*", "cd ~root && ls", "cd repo && git status"] {
+            assert_eq!(read(c), None, "{c}");
+        }
+        assert_eq!(read("cd app && grep -r K ."), Some(Effect::SensitiveRead));
+        assert_eq!(read("cd app && cat .e*"), Some(Effect::SensitiveRead));
+        assert_eq!(read("git diff a app/.en?"), Some(Effect::SensitiveRead));
+        assert_eq!(read("git diff a app/.env"), Some(Effect::SensitiveRead));
+        assert_eq!(read("cat l*/a"), Some(Effect::SensitiveRead), "there is a link the pattern may go through");
+        // The owner's own folders are asked about by where the files are, and open when this command may read them.
+        let Some(home) = dirs::home_dir() else { return };
+        let Ok(theirs) = tempfile::Builder::new().prefix("heron-line-").tempdir_in(&home) else { return };
+        let theirs = dunce::canonicalize(theirs.path()).unwrap();
+        if classify_path(&theirs, &ws, &ctx.cfg, false) != Effect::OutsideRead {
+            return;
+        }
+        for c in [format!("cat {}/a", theirs.display()), format!("cd {} && ls", theirs.display()), format!("cd {} && cat /etc/hosts", theirs.display())] {
+            assert_eq!(read(&c), Some(Effect::OutsideRead), "{c}");
+            assert_eq!(line_reads(&c, std::slice::from_ref(&theirs), &ctx), Some(Effect::LocalRead), "{c}");
+        }
+        assert_eq!(line_reads(&format!("cd {} && cat ../b", theirs.display()), std::slice::from_ref(&theirs), &ctx), Some(Effect::OutsideRead));
     }
 }
