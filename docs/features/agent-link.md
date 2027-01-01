@@ -26,7 +26,7 @@ This page describes what Phases 1 and 2 shipped, and Phase 3's identity and "loo
 ## Identity and enrollment
 
 *   **Enroll.** Settings › Agent Link › "Enroll my face and voice": about 10 seconds looking at the
-    camera, then three sentences read aloud. The app averages the embeddings (SFace for the face,
+    camera, then three sentences read aloud (a sentence with no sound in it is refused). The app averages the embeddings (SFace for the face,
     WeSpeaker ResNet34 for the voice, both as Core ML models in the app) and posts the two
     templates once to `POST /api/link/enrollment`. Nothing else is kept: no frame, no audio.
 *   **Scores, not pictures.** For each phrase the app sends `evidence`: the face count range, the
@@ -105,6 +105,12 @@ The core takes these steps, in order:
     never stored, logged as text or sent to a model.
     Any agent can be called, whichever one the app has chosen: see
     [Talk to an agent by name](talk-and-share.md#talk-to-an-agent-by-name).
+    **A misheard name.** Speech recognition often writes "Karen", "Aaron", "Erin" or "Helen" for
+    "Heron". Such a word counts as "Heron" only when it starts the phrase the way one calls someone
+    ("Karen, ..." or "Hey Karen ...", not "Karen said ..."), the camera sees exactly one person, and
+    no other app plays sound. Other agents get the same for names of five letters or more that are
+    one letter off and start with the same letter. An agent's real name always wins. So "Karen, ..."
+    said to a real Karen who is out of view, while you are alone in view, also reaches Heron.
 5.  **Risk notice.** Until the owner has accepted it, the turn answers 428
     `risk_notice_not_accepted`. Stop commands come first, so they always work.
 6.  **Verdict.** In Phases 1 and 2 it is always outside content, except on an iPhone call that
@@ -160,6 +166,7 @@ Talk turns skip steps 3 and 4: pressing Talk is deliberate. Talk in a team chat 
 
 *   Speech gate: the built-in sound classifier must rate speech at 0.6 or more.
 *   Recognition runs on the Mac (`requiresOnDeviceRecognition`). Audio lives only in the request.
+    It is given the names and call names of your agents, and adds punctuation.
 *   Calls: listening pauses while any other process is capturing audio, or a known call app
     (FaceTime, Zoom, Teams, Webex, Slack, Discord, WhatsApp, Skype) is playing audio. If macOS
     cannot list audio processes, hands-free listening stays off and Settings says why.
@@ -178,9 +185,14 @@ camera, and gives way. It takes each back by itself.
     for every app. Hands-free listening uses the Mac's own microphone instead, and stays off, saying
     why, when there is none (a shut lid turns it off). Talk does the same while another app plays
     sound, and says so; with nothing playing, or no other microphone, it uses the headset's.
-*   **Microphone.** Listening pauses while another app captures audio (see Calls above).
+*   **Microphone.** Listening pauses while another app captures audio (see Calls above). The part of
+    macOS that draws the moving bars beside a playing song (`com.apple.MediaRemoteUIService`) doesn't
+    count: it reads what plays, not the microphone.
+*   **A shut lid.** It turns a MacBook's own microphone off. While that one is the chosen microphone,
+    hands-free listening and Talk stay off and say so, instead of listening to silence.
 *   **Camera.** While another app uses the camera, or during a call, the camera closes, and with it
     hands-free listening. The menu says "Waiting for another app".
+*   **In words.** Settings › Agent Link says whether Heron can see and hear you now, and if not, why.
 *   **Speaking first.** While another app plays sound, or during a call, an alert is shown as a
     notification without names or details, and not said. Answers to what was asked aloud are still said.
 *   **Follow-ups.** While another app plays sound, a phrase must start with an agent's name, so a

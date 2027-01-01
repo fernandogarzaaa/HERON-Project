@@ -186,6 +186,23 @@ extension AgentLinkTests {
         XCTAssertEqual(scorer.voiceCalls, 3, "one voice embedding per sentence")
     }
 
+    func test_silenceIsNotSavedAsTheOwnersVoice() async throws {
+        let preview = try await identityClient()
+        let clock = ManualClock(100_000)
+        let scorer = FakeIdentityScorer()
+        let (identity, voices) = identityRig(preview, scorer: scorer, clock: clock)
+        identity.beginEnrollment()
+        readFaces(identity, clock: clock)
+        clock.now += 3_000
+        voices.append([Float](repeating: 0.0001, count: 48_000), sampleRate: 16_000, atMs: clock.now)
+        await identity.finishSentence()
+        guard case .failed(let reason) = identity.step else { return XCTFail("a switched-off microphone must not pass") }
+        XCTAssertTrue(reason.contains("no sound"))
+        XCTAssertEqual(scorer.voiceCalls, 0)
+        XCTAssertFalse(identity.isEnrolled)
+        XCTAssertFalse(VoiceRing.isSilent([Float](repeating: 0, count: 16_000) + [Float](repeating: 0.01, count: 1_600)), "a quiet voice after a pause counts")
+    }
+
     func test_aSentenceScoredAfterCancelChangesNothing() async throws {
         let preview = try await identityClient()
         let clock = ManualClock(100_000)

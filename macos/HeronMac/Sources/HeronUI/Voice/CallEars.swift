@@ -79,7 +79,7 @@ final class CallEars: @unchecked Sendable {
     /// From the audio thread.
     func hear(_ buffer: AVAudioPCMBuffer) {
         let feed = lock.withLock { muted ? nil : request.map { ($0, audioStart) } }
-        guard let (request, start) = feed else { return }
+        guard let (request, start) = feed, let buffer = OneChannel.of(buffer) else { return }
         start.mark(buffer)
         measure(buffer)
         request.append(buffer)
@@ -195,6 +195,24 @@ final class CallEars: @unchecked Sendable {
         letGo()
         listen()
         onUtterance(done)
+    }
+}
+
+/// The microphone's sound as one channel. With the echo canceller on, macOS delivers the voice on as many channels as the
+/// microphone and the speakers have together, 8 on a MacBook Pro. Speech recognition and `AVAudioConverter` turn more than
+/// two channels into silence, without an error, so the first channel is taken out before either gets the sound.
+enum OneChannel {
+    /// The buffer itself when it has one channel already, and nil when its sound can't be read.
+    static func of(_ buffer: AVAudioPCMBuffer) -> AVAudioPCMBuffer? {
+        guard buffer.format.channelCount > 1 else { return buffer }
+        guard let from = buffer.floatChannelData?[0],
+              let format = AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: buffer.format.sampleRate, channels: 1, interleaved: false),
+              let one = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: max(buffer.frameLength, 1)), let to = one.floatChannelData?[0] else { return nil }
+        // Interleaved channels lie one after the other, `stride` apart.
+        let step = buffer.stride
+        for i in 0..<Int(buffer.frameLength) { to[i] = from[i * step] }
+        one.frameLength = buffer.frameLength
+        return one
     }
 }
 

@@ -1,5 +1,14 @@
 # Changelog
 
+## Unreleased
+
+- On Mac, Agent Link uses the camera and listens again after music or a video has played. Heron took the moving bars macOS shows beside a playing song for a call, and kept both off.
+- Settings › Agent Link says whether Heron can see and hear you, and if not, why. It also says why macOS may not ask for the camera and microphone again.
+- With a MacBook's lid closed, Talk, calls and hands-free listening say that its microphone is off, instead of hearing nothing.
+- Talk, calls and live practice on Mac understand you again. The echo canceller delivers the microphone's sound on several channels, and speech recognition heard only silence in it.
+- Hands-free listening on Mac knows the names of your agents, so it mishears them less. When you are alone in view of the camera, Heron also answers to what its name is often taken for, such as "Karen, what time is it?". See [Agent Link](docs/features/agent-link.md).
+- Enrolling your voice stops when the microphone picks up no sound. Before, silence could be saved as your voice.
+
 ## 0.4.2 — 2027-01-01
 
 - Every permission request has an **Always allow** button on your computer, also for commands, risky actions, paying and saved logins. The card says what it covers, and a risky one asks you to confirm. You can take each one back in Settings. Your "never" and "always ask" rules still win. See [Always allow](docs/features/always-allow.md).

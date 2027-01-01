@@ -18,6 +18,10 @@ struct AgentLinkTab: View {
                 .foregroundStyle(theme.ink2)
                 .fixedSize(horizontal: false, vertical: true)
             switchRow
+            if !link.isOn {
+                Text(AgentLinkStore.permissionLine).font(HeronFont.callout).foregroundStyle(theme.ink2)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
             if link.isOn {
                 stateRow
                 identityRow
@@ -56,10 +60,11 @@ struct AgentLinkTab: View {
         VStack(alignment: .leading, spacing: Spacing.s2) {
             Label(link.statusText, systemImage: link.status == .listening ? "ear" : link.status == .speaking ? "speaker.wave.2" : "eye")
                 .foregroundStyle(theme.ink)
-            if link.status == .steppingAside {
-                Text(AgentLinkStore.steppingAsideLine).font(HeronFont.callout).foregroundStyle(theme.ink2)
+            if let line = link.sensesLine {
+                Text(line).font(HeronFont.callout).foregroundStyle(theme.ink2)
                     .fixedSize(horizontal: false, vertical: true)
-            } else if let seen = link.deskPresence {
+            }
+            if link.status != .steppingAside, link.observer.problem == nil, let seen = link.deskPresence {
                 Text(seen.faces == 0 ? "Nobody is at the desk." : seen.faces == 1 ? "Someone is at the desk." : "\(seen.faces) people are at the desk.")
                     .font(HeronFont.callout).foregroundStyle(theme.ink2)
             }

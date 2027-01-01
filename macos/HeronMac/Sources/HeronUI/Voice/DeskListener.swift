@@ -114,6 +114,14 @@ public enum CallDetection {
         "com.skype.skype",
     ]
 
+    /// Parts of macOS that read what other apps play, never a microphone. Core Audio lists that as capturing too, and it can
+    /// stay so for hours: the moving bars beside a playing song come from here.
+    private static let soundMeters: Set<String> = ["com.apple.mediaremoteuiservice"]
+
+    public static func isSoundMeter(bundleID: String?) -> Bool {
+        bundleID.map { soundMeters.contains($0.lowercased()) } ?? false
+    }
+
     public static func isCallApp(bundleID: String?) -> Bool {
         guard let id = bundleID?.lowercased(), !id.isEmpty else { return false }
         return callApps.contains { id == $0 || id.hasPrefix($0 + ".") }
@@ -174,7 +182,7 @@ public enum CallDetection {
     public static func inCall(_ processes: [AudioProcess], ownPID: Int32, windowTitles: (any WindowTitleSource)? = nil) -> Bool {
         processes.contains { process in
             guard process.pid != ownPID else { return false }
-            if process.runningInput { return true }
+            if process.runningInput, !isSoundMeter(bundleID: process.bundleID) { return true }
             guard process.runningOutput else { return false }
             if isCallApp(bundleID: process.bundleID) { return true }
             // Titles are asked for only while a browser plays audio, and all that is kept of them is "Meet or not".
@@ -215,14 +223,17 @@ public struct CoreAudioProcessList: AudioProcessListing {
     func microphoneIsExclusive(to ownPID: Int32) -> Bool {
         Self.microphoneIsExclusive(to: ownPID, objects: processObjects,
                                    input: { number($0, kAudioProcessPropertyIsRunningInput) },
-                                   pid: { number($0, kAudioProcessPropertyPID) })
+                                   pid: { number($0, kAudioProcessPropertyPID) }, bundleID: bundleID)
     }
 
     static func microphoneIsExclusive(to ownPID: Int32, objects: () -> [AudioObjectID]?,
-                                      input: (AudioObjectID) -> UInt32?, pid: (AudioObjectID) -> Int32?) -> Bool {
+                                      input: (AudioObjectID) -> UInt32?, pid: (AudioObjectID) -> Int32?,
+                                      bundleID: (AudioObjectID) -> String? = { _ in nil }) -> Bool {
         guard let listed = objects() else { return false }
         return listed.allSatisfy { object in
-            if let running = input(object) { return running == 0 || pid(object) == ownPID }
+            if let running = input(object) {
+                return running == 0 || pid(object) == ownPID || CallDetection.isSoundMeter(bundleID: bundleID(object))
+            }
             // An app that just quit can't be read, and is no longer in the list.
             return objects()?.contains(object) == false
         }
@@ -302,12 +313,15 @@ public protocol DeskCapture: Sendable {
     func start(onPhrase: @escaping @Sendable (HeardPhrase) -> Void, onProblem: @escaping @Sendable (String) -> Void) throws
     /// Closes the microphone. Phrases that were still being recognized are dropped.
     func stop()
+    /// The names a phrase may begin with, so recognition knows how they are spelled.
+    func expect(names: [String])
     /// The Mac's microphones changed (a headset came or went), so the open one should be closed and chosen again.
     var needsReopening: Bool { get }
 }
 
 public extension DeskCapture {
     var needsReopening: Bool { false }
+    func expect(names: [String]) {}
     func start(onPhrase: @escaping @Sendable (HeardPhrase) -> Void, onProblem: @escaping @Sendable (String) -> Void) throws { try start(onPhrase: onPhrase) }
 }
 
@@ -526,6 +540,10 @@ public final class DeskListener {
             isCapturing = true
             heardUntilMs = now
             state = .listening
+            Task { [client, capture] in
+                guard let agents = try? await client.agents() else { return }
+                capture.expect(names: agents.flatMap { [$0.name] + $0.callNames })
+            }
         } catch let error as DeskCaptureError {
             state = .unavailable(error.message)
         } catch {
@@ -592,6 +610,19 @@ public final class DeskListener {
     }
 }
 
+/// What hands-free recognition is told to expect. Without it "Heron" is often written as "Karen".
+enum DeskNames {
+    /// Apple advises at most 100 phrases.
+    private static let most = 100
+
+    static func hints(_ names: [String]) -> [String] {
+        var seen = Set<String>()
+        let clean = (["Heron"] + names).map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty && seen.insert($0.lowercased()).inserted }
+        return Array(clean.flatMap { [$0, "Hey \($0)"] }.prefix(most))
+    }
+}
+
 // MARK: The real microphone
 
 /// `DeskCapture` on a microphone read beside the app's audio engine, without voice processing, because that would lower
@@ -626,6 +657,7 @@ public final class SystemDeskCapture: DeskCapture, @unchecked Sendable {
     /// Recognitions in a row that failed. A single one is a cough or a passing hiccup.
     private var failures = 0
     private static let maxFailures = 5
+    private var names = DeskNames.hints([])
 
     public init(shared: SharedAudioEngine) { self.shared = shared }
 
@@ -675,6 +707,8 @@ public final class SystemDeskCapture: DeskCapture, @unchecked Sendable {
     }
 
     public var needsReopening: Bool { shared.deskMicrophoneIsStale }
+
+    public func expect(names: [String]) { queue.async { self.names = DeskNames.hints(names) } }
 
     // MARK: On the queue
 
@@ -766,6 +800,9 @@ public final class SystemDeskCapture: DeskCapture, @unchecked Sendable {
         let next = SFSpeechAudioBufferRecognitionRequest()
         next.requiresOnDeviceRecognition = true
         next.shouldReportPartialResults = false
+        // The core looks for a name at the start, and for the pause after it: "Karen said" is not "Karen, ...".
+        next.addsPunctuation = true
+        next.contextualStrings = names
         let rate = preroll.first?.format.sampleRate ?? 48_000
         let startMs = HostClock.nowMs() - Int64(Double(prerollFrames) / max(rate, 1) * 1_000)
         for buffer in preroll { next.append(buffer) }
