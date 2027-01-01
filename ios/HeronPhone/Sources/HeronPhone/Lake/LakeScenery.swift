@@ -135,7 +135,7 @@ enum LakeScenery {
 
         settle(root)
         let air = simd_mix(low, far, SIMD3(repeating: 0.45))
-        return Built(node: root, sky: sky(top: top, low: low, air: air, night: night, clouds: hour == "night" ? 0 : 9),
+        return Built(node: root, sky: sky(top: shown(top), low: shown(low), air: shown(air), night: night, clouds: hour == "night" ? 0 : 9),
                      air: OfficeColor(rgb: air).platformColor, airFrom: 30, airTo: night ? 330 : 260)
     }
 
@@ -228,7 +228,14 @@ enum LakeScenery {
         return material
     }
 
+    /// A colour of the palette, which is in linear light, as the screen shows it. Pictures are drawn in screen colours.
+    static func shown(_ linear: SIMD3<Float>) -> SIMD3<Float> {
+        func one(_ v: Float) -> Float { v <= 0.0031308 ? v * 12.92 : 1.055 * pow(max(v, 0), 1 / 2.4) - 0.055 }
+        return SIMD3(one(linear.x), one(linear.y), one(linear.z))
+    }
+
     /// The sky all around: deep above, pale at the horizon, with soft clouds low down. Below the horizon it is air.
+    /// Its colours are screen colours: pass palette colours through `shown` first, or the sky is darker than the haze.
     static func sky(top: SIMD3<Float>, low: SIMD3<Float>, air: SIMD3<Float>, night: Bool, clouds: Int) -> UIImage {
         let size = CGSize(width: 1024, height: 512)
         let format = UIGraphicsImageRendererFormat()
