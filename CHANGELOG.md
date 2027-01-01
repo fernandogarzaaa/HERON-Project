@@ -7,6 +7,8 @@
 - With a MacBook's lid closed, Talk, calls and hands-free listening say that its microphone is off, instead of hearing nothing.
 - Talk, calls and live practice on Mac understand you again. The echo canceller delivers the microphone's sound on several channels, and speech recognition heard only silence in it.
 - Hands-free listening on Mac knows the names of your agents, so it mishears them less. When you are alone in view of the camera, Heron also answers to what its name is often taken for, such as "Karen, what time is it?". See [Agent Link](docs/features/agent-link.md).
+- The sentences you read aloud to enroll your voice are no longer taken as requests. Settings offers enrolling only while Heron can see and hear you.
+- Live practice says that the MacBook's lid is closed before the paid part begins.
 - Enrolling your voice stops when the microphone picks up no sound. Before, silence could be saved as your voice.
 - Gmail and Google Calendar sign-in works with a Google app of your own. Settings › Connections › **Set up Google sign-in…** takes its client ID and secret, and only your password store keeps them. Google Drive file search asks for its secret too. See [Connecting accounts](docs/oauth-integrations.md).
 - On Mac, Settings › General shows your version, a **Check for Updates…** button, when Heron last looked, and a switch for the daily check.

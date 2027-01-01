@@ -30,11 +30,20 @@ public final class IdentityStore {
         case sentence(index: Int, text: String)
         case saving
         case failed(String)
+
+        var isUnderWay: Bool {
+            switch self {
+            case .face, .sentence, .saving: true
+            case .idle, .failed: false
+            }
+        }
     }
 
     public private(set) var enrollment: LinkEnrollment?
     public private(set) var trustVerifiedVoice = false
-    public private(set) var step: EnrollStep = .idle
+    public private(set) var step: EnrollStep = .idle {
+        didSet { if oldValue.isUnderWay, !step.isUnderWay { enrolledUntilMs = clock() } }
+    }
     /// Why identity can't run on this Mac (no models), in words. Nil when it can.
     public private(set) var unavailable: String?
     public private(set) var error: String?
@@ -53,6 +62,8 @@ public final class IdentityStore {
     @ObservationIgnored private let shutter: @MainActor () -> Void
     @ObservationIgnored private var session: EnrollmentSession?
     @ObservationIgnored private var sentenceStartMs: Int64 = 0
+    /// When the last enrollment ended, one way or another.
+    @ObservationIgnored private var enrolledUntilMs: Int64?
     /// Look ids already handled, so one is never posted twice.
     @ObservationIgnored private var looked: Set<String> = []
 
@@ -177,6 +188,22 @@ public final class IdentityStore {
         step = .idle
     }
 
+    /// Heron stopped seeing or hearing the owner, so the enrollment can't go on.
+    public func interruptEnrollment(_ reason: String) {
+        switch step {
+        case .face, .sentence:
+            cancelEnrollment()
+            step = .failed(reason)
+        case .idle, .saving, .failed: break
+        }
+    }
+
+    /// A phrase that began at `startMs` may be a sentence read for enrollment: it is not said to an agent. The last one
+    /// is often recognized after the enrollment has ended.
+    public func isReadingAloud(startMs: Int64) -> Bool {
+        step.isUnderWay || enrolledUntilMs.map { startMs < $0 } == true
+    }
+
     private func beginSentence(_ index: Int) {
         sentenceStartMs = clock()
         step = .sentence(index: index, text: EnrollmentSession.sentences[index])
@@ -188,6 +215,11 @@ public final class IdentityStore {
         let mine = attempt
         isScoring = true
         let audio = voices.slice(startMs: sentenceStartMs, endMs: clock())
+        guard !audio.isEmpty else {
+            isScoring = false
+            step = .failed("Heron’s microphone was not on while you read. Stay in view of the camera and enroll again.")
+            return
+        }
         // The model makes a voice out of silence too, and that would be saved as the owner's.
         guard !VoiceRing.isSilent(audio) else {
             isScoring = false

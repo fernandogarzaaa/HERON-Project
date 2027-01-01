@@ -136,6 +136,8 @@ final class LiveRehearsal {
             end(detail)
         } catch LiveAudioError.microphone {
             end("Microphone permission is required. You can still practice by typing.")
+        } catch LiveAudioError.lidShut {
+            end(VoiceSessionError.lidShut.message)
         } catch is LiveAudioError {
             end("The microphone or call state changed. Live rehearsal stopped.")
         } catch {

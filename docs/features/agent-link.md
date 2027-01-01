@@ -33,6 +33,9 @@ This page describes what Phases 1 and 2 shipped, and Phase 3's identity and "loo
     one-face span around the phrase, the lowest face score over that span, one voice score, and the
     enrollment version. Presence reports carry the latest one-face score. The core applies the
     thresholds (face 0.45, voice 0.55, both estimates until measured).
+*   **While enrolling.** What you read aloud is not sent to an agent. Enrolling uses the camera and
+    microphone Agent Link has open, so Settings offers it only while both can be used, and it stops
+    with the reason when one goes away.
 *   **Re-enroll and Delete.** A changed model, model pin or threshold makes the enrollment stale;
     Settings says "Heron was updated: re-enroll…" and nothing is scored until then. "Delete my face
     and voice data" removes the templates, and so does turning Agent Link off.

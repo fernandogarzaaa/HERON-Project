@@ -186,6 +186,82 @@ extension AgentLinkTests {
         XCTAssertEqual(scorer.voiceCalls, 3, "one voice embedding per sentence")
     }
 
+    /// Agent Link on and someone in view, with an enrollment store on the same clock.
+    private func enrollingRig(_ preview: PreviewCoreClient) async -> (LinkRig, VoiceRing) {
+        let clock = ManualClock(100_000)
+        let (identity, voices) = identityRig(preview, clock: clock)
+        let rig = LinkRig(preview: preview, now: identityNow, clock: clock, identity: identity)
+        await rig.turnLinkOn()
+        rig.listener.setPresent(true)
+        return (rig, voices)
+    }
+
+    func test_sentencesReadForEnrollmentAreNotSentToAnAgent() async throws {
+        let preview = try await identityClient(linkOn: false)
+        let (rig, voices) = await enrollingRig(preview)
+        let identity = rig.store.identity
+        XCTAssertNil(rig.store.enrollBlock)
+        rig.store.beginEnrollment()
+        readFaces(identity, clock: rig.clock)
+        var lastBegan: Int64 = 0
+        for (index, sentence) in EnrollmentSession.sentences.enumerated() {
+            lastBegan = rig.clock.now + 500
+            speak(voices, clock: rig.clock)
+            if index < EnrollmentSession.sentences.count - 1 { rig.capture.hear(HeardPhrase(words: sentence, startMs: lastBegan)) }
+            try await Task.sleep(for: .milliseconds(20))
+            XCTAssertTrue(rig.capture.isRunning, "the microphone records what is read")
+            await identity.finishSentence()
+        }
+        XCTAssertTrue(identity.isEnrolled)
+        // The last sentence is recognized only now.
+        rig.capture.hear(HeardPhrase(words: EnrollmentSession.sentences[2], startMs: lastBegan))
+        try await Task.sleep(for: .milliseconds(50))
+        XCTAssertTrue(preview.sentUtterances.isEmpty)
+
+        rig.clock.now += 2_000
+        rig.capture.hear(HeardPhrase(words: "Heron, what's next?", startMs: rig.clock.now - 1_000))
+        for _ in 0..<200 where preview.sentUtterances.isEmpty { try await Task.sleep(for: .milliseconds(5)) }
+        XCTAssertEqual(preview.sentUtterances.map(\.utterance.text), ["Heron, what's next?"], "afterwards Heron listens again")
+    }
+
+    func test_enrollingNeedsAHeronThatSeesAndHears() async throws {
+        let preview = try await identityClient(linkOn: false)
+        let (rig, _) = await enrollingRig(preview)
+        let identity = rig.store.identity
+        rig.store.beginEnrollment()
+        XCTAssertEqual(identity.step, .face(collected: 0))
+        await rig.store.setPaused(true)
+        XCTAssertEqual(rig.store.enrollBlock, "Resume Agent Link to enroll.")
+        rig.store.tick()
+        XCTAssertEqual(identity.step, .failed("Enrolling stopped, because Heron could no longer see and hear you."))
+        identity.cancelEnrollment()
+        rig.store.beginEnrollment()
+        XCTAssertEqual(identity.step, .idle, "not offered while paused")
+
+        await rig.store.setPaused(false)
+        XCTAssertNil(rig.store.enrollBlock)
+        rig.listener.setTalkOpen(true)
+        XCTAssertEqual(rig.store.enrollBlock, "End Talk or the call to enroll.")
+        rig.listener.setTalkOpen(false)
+        rig.calls.inCall = true
+        rig.store.tick()
+        XCTAssertEqual(rig.store.enrollBlock, "You can enroll when Heron can see and hear you.")
+        await rig.store.turnOff()
+        XCTAssertNotNil(rig.store.enrollBlock)
+    }
+
+    func test_aMicrophoneThatWasOffIsNotCalledSilent() async throws {
+        let preview = try await identityClient()
+        let clock = ManualClock(100_000)
+        let (identity, _) = identityRig(preview, clock: clock)
+        identity.beginEnrollment()
+        readFaces(identity, clock: clock)
+        clock.now += 3_000
+        await identity.finishSentence()
+        guard case .failed(let reason) = identity.step else { return XCTFail("nothing was recorded") }
+        XCTAssertTrue(reason.contains("was not on"), reason)
+    }
+
     func test_silenceIsNotSavedAsTheOwnersVoice() async throws {
         let preview = try await identityClient()
         let clock = ManualClock(100_000)

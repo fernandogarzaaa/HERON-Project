@@ -1936,9 +1936,9 @@ final class LinkRig {
     /// - Parameters:
     ///   - detector: stands in for `calls` when a test wants the real call rules over fake processes and window titles.
     ///   - permissions: the fake macOS prompts, when the detector needs the same one for its Screen Recording check.
-    init(preview: PreviewCoreClient, now: Date, detector: (any CallDetecting)? = nil, permissions: FakePermissions = FakePermissions()) {
+    init(preview: PreviewCoreClient, now: Date, detector: (any CallDetecting)? = nil, permissions: FakePermissions = FakePermissions(),
+         clock: ManualClock = ManualClock(1_000), identity: IdentityStore? = nil) {
         let engine = FakePlaybackEngine()
-        let clock = ManualClock(1_000)
         let idle = ManualClock(0)
         let source = FakePresenceSource()
         let capture = FakeDeskCapture()
@@ -1964,7 +1964,7 @@ final class LinkRig {
         self.listener = listener
         self.defaults = defaults
         store = AgentLinkStore(client: preview, observer: observer, listener: listener, audio: audio, permissions: permissions,
-                               watcher: watcher, mac: mac, defaults: defaults, now: { now }, tickEvery: nil)
+                               watcher: watcher, mac: mac, identity: identity, defaults: defaults, now: { now }, tickEvery: nil)
     }
 
     /// The switch on, through the consent sheet and macOS's (fake) prompts, as the owner does it.
