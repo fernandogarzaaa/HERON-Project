@@ -39,6 +39,40 @@ final class PlaceSceneryTests: XCTestCase {
         XCTAssertEqual(stage.scene.rootNode.childNodes.count, nodes)
     }
 
+    @MainActor
+    func testAPlaceIsBuiltWhileTheMainThreadGoesOn() async throws {
+        let stage = AvatarStage(look: AgentLook(), mood: .idle, framing: .call, light: true)
+        let nodes = stage.scene.rootNode.childNodes.count
+        let arrived = expectation(description: "the place has come")
+        stage.onReady = { if !stage.awaitsPlace, stage.scene.rootNode.childNodes.count == nodes + 1 { arrived.fulfill() } }
+        arrived.assertForOverFulfill = false
+        XCTAssertTrue(stage.surround(AvatarScenery(scene: "lake", hour: "dusk", colors: Self.colors), soon: true))
+        XCTAssertTrue(stage.awaitsPlace, "it returned before the place was built")
+        XCTAssertEqual(stage.scene.rootNode.childNodes.count, nodes)
+        await fulfillment(of: [arrived], timeout: 60)
+        let now = AvatarStage(look: AgentLook(), mood: .idle, framing: .call, light: true)
+        now.surround(AvatarScenery(scene: "lake", hour: "dusk", colors: Self.colors))
+        XCTAssertEqual(stage.scene.fogEndDistance, now.scene.fogEndDistance)
+        func pieces(_ stage: AvatarStage) -> Int {
+            var count = 0
+            stage.scene.rootNode.enumerateHierarchy { node, _ in if node.geometry != nil { count += 1 } }
+            return count
+        }
+        XCTAssertEqual(pieces(stage), pieces(now), "both ways make the same place")
+    }
+
+    @MainActor
+    func testAPlaceNoLongerWantedNeverArrives() async throws {
+        let stage = AvatarStage(look: AgentLook(), mood: .idle, framing: .call, light: true)
+        let nodes = stage.scene.rootNode.childNodes.count
+        stage.surround(AvatarScenery(scene: "lake", hour: "day", colors: Self.colors), soon: true)
+        stage.surround(nil)
+        XCTAssertFalse(stage.awaitsPlace)
+        _ = await PlaceScenery.made("lake", hour: "day", colors: Self.colors)
+        try await Task.sleep(nanoseconds: 300_000_000)
+        XCTAssertEqual(stage.scene.rootNode.childNodes.count, nodes)
+    }
+
     func testEveryPlaceLightsWhoStandsInItByItsHour() throws {
         for scene in Self.scenes {
             var rims: [String: CGFloat] = [:]

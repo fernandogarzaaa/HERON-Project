@@ -269,15 +269,17 @@ final class LakeStage3D {
             put(make(wanted, sky: sky, colors: colors), sky: sky, colors: colors)
             return
         }
-        // `PlaceScenery` runs on the main actor only, so each of its two steps still holds the main thread while it runs.
-        // The waits let the painted lake, or the place before, reach the screen first and drop work no longer wanted.
+        // Away from the main thread, so the page opens and everything on it moves on meanwhile.
         building = Task { [weak self] in
-            try? await Task.sleep(nanoseconds: 50_000_000)
+            let start = Date()
+            // Once for each built place: its shapes and surfaces are shared with every copy.
+            let made = await PlaceScenery.made(HeronPlace.lake, hour: sky.rawValue, colors: colors) { Self.darken($0, sky: sky) }
+            let fresh = made.map { Place(built: $0.built, light: $0.light) }
+            // Kept even when it is no longer wanted here: the next page that shows this hour has it at once.
+            if let fresh { Self.keep(fresh, as: wanted) }
             guard !Task.isCancelled, let self else { return }
-            let made = Self.cached(wanted) ?? self.make(wanted, sky: sky, colors: colors)
-            await Task.yield()
-            guard !Task.isCancelled else { return }
-            self.put(made, sky: sky, colors: colors)
+            self.buildMilliseconds = Date().timeIntervalSince(start) * 1000
+            self.put(fresh, sky: sky, colors: colors)
             self.building = nil
             self.onChange?()
         }
@@ -317,7 +319,7 @@ final class LakeStage3D {
 
     /// Leaves, grass and water have colours of their own that a dim lamp alone leaves looking like day. They keep this
     /// much of it, as behind the character on a call.
-    private static func darken(_ root: SCNNode, sky: LakeSky) {
+    nonisolated private static func darken(_ root: SCNNode, sky: LakeSky) {
         let keep: CGFloat
         switch sky {
         case .dawn: keep = 0.86
@@ -865,7 +867,7 @@ private struct LakeStageHost: NSViewRepresentable {
     static func dismantleNSView(_ canvas: LakeCanvas, coordinator: ()) { canvas.stop() }
 }
 
-/// Holds the SceneKit view and moves the stage on about 30 times a second while it can be seen.
+/// Holds the SceneKit view and moves the stage on while it can be seen, in even steps (`ScenePace`).
 @MainActor
 final class LakeCanvas: NSView {
     private(set) var stage: LakeStage3D
@@ -942,7 +944,7 @@ final class LakeCanvas: NSView {
 
     @objc private func tick(_ link: CADisplayLink) {
         let passed: CFTimeInterval = last == 0 ? 1.0 / 30 : link.timestamp - last
-        if still || paused ? !stale : passed < 0.03 { return }
+        if still || paused ? !stale : !ScenePace.smooth.isDue(passed: passed, refresh: link.refresh, sparing: ScenePace.isSparing) { return }
         guard !visibleRect.isEmpty else { return }
         last = link.timestamp
         stage.step(Float(min(0.1, passed)), still: still)

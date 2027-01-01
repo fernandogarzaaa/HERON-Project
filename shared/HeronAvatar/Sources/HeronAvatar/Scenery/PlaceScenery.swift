@@ -1,12 +1,14 @@
 import CoreGraphics
 import Foundation
 import SceneKit
+import os
 import simd
 
 /// The surroundings of a place as real 3D: a floor with a surface, things that stand at their true distance, a sky, and air
 /// that gets thicker with distance. The camera focuses on whoever it looks at, so what is far is soft, as behind someone on a
 /// video call. A place without an entry here keeps its painted backdrop.
-@MainActor
+///
+/// Building one takes a tenth to half a second, so it belongs to no thread: `made` builds it away from the main one.
 public enum PlaceScenery {
     public struct Built {
         /// Everything that stands there. Nothing in it can be tapped; only things near the characters cast shadows.
@@ -32,7 +34,7 @@ public enum PlaceScenery {
     }
 
     /// The places that stand in 3D, each built in a file of its own.
-    private static let builders: [String: @MainActor (Palette) -> Built] = [
+    private static let builders: [String: @Sendable (Palette) -> Built] = [
         "city": city, "snow": snow, "desert": desert, "space": moon, "lake": lake, "beach": beach, "forest": forest, "garden": garden,
     ]
 
@@ -43,6 +45,26 @@ public enum PlaceScenery {
         guard let builder = builders[scene] else { return nil }
         guard colors.count >= 8 else { return nil }
         return builder(Palette(hour: hour, colors: colors.map { OfficeColor(css: $0).rgb }))
+    }
+
+    /// A place with its light, ready to be put into a scene. `@unchecked`: whoever built it lets go of it here.
+    public struct Made: @unchecked Sendable {
+        public let built: Built
+        public let light: Light?
+    }
+
+    /// The same as `build` and `light`, without holding up whoever asks. `finish` is the last touch to the place, such as
+    /// darkening it, and runs there too. nil where there is no such place.
+    public static func made(_ scene: String, hour: String, colors: [String], finish: (@Sendable (SCNNode) -> Void)? = nil) async -> Made? {
+        guard has(scene), colors.count >= 8 else { return nil }
+        return await Task.detached(priority: .userInitiated) { () -> Made? in
+            guard let built = build(scene, hour: hour, colors: colors) else { return nil }
+            finish?(built.node)
+            let made = Made(built: built, light: light(scene, hour: hour, colors: colors))
+            // SceneKit keeps the changes of each thread apart until they are handed over.
+            SCNTransaction.flush()
+            return made
+        }.value
     }
 
     // MARK: The light of a place
@@ -67,7 +89,11 @@ public enum PlaceScenery {
     }
 
     /// False draws every place in the studio's light, as before, so a test can put the two side by side.
-    public static var matchesPlace = true
+    public static var matchesPlace: Bool {
+        get { matching.withLock { $0 } }
+        set { matching.withLock { $0 = newValue } }
+    }
+    private static let matching = OSAllocatedUnfairLock(initialState: true)
 
     /// The lamp that casts the shadows by day.
     static let daySun = CGFloat(2.8 / Float.pi * 1000)

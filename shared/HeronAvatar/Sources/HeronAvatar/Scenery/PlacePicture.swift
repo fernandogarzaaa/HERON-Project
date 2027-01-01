@@ -131,13 +131,44 @@ public enum PlacePicture {
     /// with `keptOnly` also where it hasn't been drawn yet, so a view can ask without drawing.
     public static func backdrop(of place: AvatarScenery, width: Int, height: Int, horizon: CGFloat, feet: CGFloat, tall: CGFloat, keptOnly: Bool = false) -> CGImage? {
         guard canDraw, width > 0, height > 0, tall > 0 else { return nil }
-        let colors: String = place.colors.joined()
-        let parts: [String] = [place.scene, place.hour, colors, "\(width)", "\(height)", "\(horizon)", "\(feet)", "\(tall)"]
-        let key = parts.joined(separator: "|") as NSString
+        let key = backdropKey(place, width, height, horizon, feet, tall)
         if let known = kept.object(forKey: key) { return known }
         if keptOnly { return nil }
         guard let built = PlaceScenery.build(place.scene, hour: place.hour, colors: place.colors),
               let light = PlaceScenery.light(place.scene, hour: place.hour, colors: place.colors) else { return nil }
+        let (scene, eye) = staged(built, light, width: width, height: height, horizon: horizon, feet: feet, tall: tall)
+        let picture = draw(scene, from: eye, width: width, height: height, larger: 1, opaque: true)
+        if let picture { kept.setObject(picture, forKey: key) }
+        return picture
+    }
+
+    /// The same as `backdrop`, built and drawn away from the main thread, for a page that is already moving.
+    public static func backdropSoon(of place: AvatarScenery, width: Int, height: Int, horizon: CGFloat, feet: CGFloat, tall: CGFloat) async -> CGImage? {
+        guard canDraw, width > 0, height > 0, tall > 0 else { return nil }
+        let key = backdropKey(place, width, height, horizon, feet, tall)
+        if let known = kept.object(forKey: key) { return known }
+        guard let made = await PlaceScenery.made(place.scene, hour: place.hour, colors: place.colors), let light = made.light else { return nil }
+        let (scene, eye) = staged(made.built, light, width: width, height: height, horizon: horizon, feet: feet, tall: tall)
+        // Hand the finished scene over before another thread reads it.
+        SCNTransaction.flush()
+        let shoot = Shoot(scene: scene, eye: eye)
+        let picture = await Task.detached(priority: .userInitiated) {
+            shot(SCNRenderer(device: MTLCreateSystemDefaultDevice(), options: nil), shoot.scene, from: shoot.eye, width: width, height: height, larger: 1, opaque: true)
+        }.value
+        if let picture { kept.setObject(picture, forKey: key) }
+        return picture
+    }
+
+    /// A scene ready to be photographed. `@unchecked`: it is handed to one background task and not touched again.
+    private struct Shoot: @unchecked Sendable { let scene: SCNScene, eye: SCNNode }
+
+    private static func backdropKey(_ place: AvatarScenery, _ width: Int, _ height: Int, _ horizon: CGFloat, _ feet: CGFloat, _ tall: CGFloat) -> NSString {
+        let colors: String = place.colors.joined()
+        let parts: [String] = [place.scene, place.hour, colors, "\(width)", "\(height)", "\(horizon)", "\(feet)", "\(tall)"]
+        return parts.joined(separator: "|") as NSString
+    }
+
+    private static func staged(_ built: PlaceScenery.Built, _ light: PlaceScenery.Light, width: Int, height: Int, horizon: CGFloat, feet: CGFloat, tall: CGFloat) -> (SCNScene, SCNNode) {
         let scene = SCNScene()
         scene.rootNode.addChildNode(built.node)
         scene.background.contents = built.sky
@@ -194,12 +225,14 @@ public enum PlacePicture {
         eye.simdPosition = v3(0, eyeHeight, far)
         eye.simdEulerAngles = SIMD3<Float>(-pitch, 0, 0)
         scene.rootNode.addChildNode(eye)
-        let picture = draw(scene, from: eye, width: width, height: height, larger: 1, opaque: true)
-        if let picture { kept.setObject(picture, forKey: key) }
-        return picture
+        return (scene, eye)
     }
 
     private static func draw(_ scene: SCNScene, from camera: SCNNode, width: Int, height: Int, larger: Int, opaque: Bool) -> CGImage? {
+        shot(renderer, scene, from: camera, width: width, height: height, larger: larger, opaque: opaque)
+    }
+
+    nonisolated private static func shot(_ renderer: SCNRenderer, _ scene: SCNScene, from camera: SCNNode, width: Int, height: Int, larger: Int, opaque: Bool) -> CGImage? {
         renderer.scene = scene
         renderer.pointOfView = camera
         renderer.autoenablesDefaultLighting = false

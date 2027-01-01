@@ -118,7 +118,7 @@ final class OfficeStage {
         self.still = still
         let plan = plan ?? OfficePlanner.shared.first
         self.plan = plan
-        room = Self.made(plan, rows: 2, night: night)
+        room = Self.made(plan, rows: 2, night: night, now: drawsAtOnce)
         let lens = SCNCamera()
         lens.projectionDirection = .vertical
         lens.fieldOfView = 26
@@ -162,18 +162,19 @@ final class OfficeStage {
 
     // MARK: The room
 
-    private static func made(_ plan: OfficePlan, rows: Int, night: Bool) -> OfficeRoom {
+    private static func made(_ plan: OfficePlan, rows: Int, night: Bool, now: Bool) -> OfficeRoom {
         if let built = OfficePlanner.shared.build(plan, rows: rows, night: night) {
-            return OfficeRoom(built, night: night, outside: OfficeOutside.place(style: plan.style, view: plan.view))
+            return OfficeRoom(built, night: night, outside: OfficeOutside.place(style: plan.style, view: plan.view), now: now)
         }
         // The first room can always be built: the script is part of the app.
         let first = OfficePlanner.shared.first
         guard let built = OfficePlanner.shared.build(first, rows: rows, night: night) else { fatalError("the office's own script does not run") }
-        return OfficeRoom(built, night: night, outside: OfficeOutside.place(style: first.style, view: first.view))
+        return OfficeRoom(built, night: night, outside: OfficeOutside.place(style: first.style, view: first.view), now: now)
     }
 
     private func settle() {
         scene.rootNode.addChildNode(room.node)
+        room.onView = { [weak self] in self?.stale = true }
         applyAtmosphere(PlaceAtmosphere.live())
         let middle = v3(0, 0, (room.bounds.z0 + room.bounds.z1) / 2)
         // The sun stands on the viewer's side, so the shadows of the furniture fall away from the viewer. The light through
@@ -190,7 +191,7 @@ final class OfficeStage {
 
     private func rebuild() {
         room.node.removeFromParentNode()
-        room = Self.made(plan, rows: rows, night: night)
+        room = Self.made(plan, rows: rows, night: night, now: drawsAtOnce)
         settle()
         // The places to chat may have moved or gone.
         chat = nil
