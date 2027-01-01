@@ -371,6 +371,7 @@ fn tool_names(events: &[Event]) -> Vec<String> {
             Event::Text(_)
             | Event::ToolEnd { .. }
             | Event::Notice(_)
+            | Event::Allowed { .. }
             | Event::MessageTaken { .. }
             | Event::Usage(_)
             | Event::Card(_)
