@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- Command all your agents from one chat. Every agent now knows who else is on the team. In a chat with your main agent, say "ask everyone to…", or start with `@Name`, and it hands out the work and gives you each answer there. Each agent works on its own model and within its own limits, and a permission card names the one who asks.
+
 ## 0.4.2 — 2027-01-01
 
 - Every permission request has an **Always allow** button on your computer, also for commands, risky actions, paying and saved logins. The card says what it covers, and a risky one asks you to confirm. You can take each one back in Settings. Your "never" and "always ask" rules still win. See [Always allow](docs/features/always-allow.md).

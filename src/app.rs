@@ -1602,6 +1602,9 @@ impl App {
             model_pin: None,
             takes_messages: false,
             seat: None,
+            handed_to: vec![],
+            own_grants: None,
+            settings: None,
         }
     }
 

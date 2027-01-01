@@ -123,7 +123,7 @@ mod tests {
 
     fn ctx(dir: &std::path::Path) -> ToolCtx {
         let store = crate::store::Store::in_memory().unwrap();
-        ToolCtx { workspace: dunce::canonicalize(dir).unwrap(), memory: crate::memory::Memory::new(store.clone(), None), store, session_id: "t".into(), cfg: Default::default(), tainted: Default::default(), seen_urls: Default::default(), from_phone: true }
+        ToolCtx { workspace: dunce::canonicalize(dir).unwrap(), memory: crate::memory::Memory::new(store.clone(), None), store, session_id: "t".into(), cfg: Default::default(), tainted: Default::default(), seen_urls: Default::default(), from_phone: true, own_grants: None }
     }
 
     #[test]

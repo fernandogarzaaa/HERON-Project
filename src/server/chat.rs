@@ -196,6 +196,9 @@ impl Approver for WebApprover {
     fn live(&self) -> bool {
         true
     }
+    fn for_bot(&self, name: &str) -> Option<Arc<dyn Approver>> {
+        Some(Arc::new(WebApprover { state: self.state.clone(), session_id: self.session_id.clone(), run_id: self.run_id.clone(), bot: Some(name.into()), allowed_at: Default::default(), own_work: self.own_work }))
+    }
     fn approval_surface(&self) -> Option<&'static str> {
         // What was allowed for the conversation was allowed at the Mac.
         Some(self.allowed_at.lock().unwrap_or_else(|e| e.into_inner()).take().unwrap_or(crate::capability_gate::DESKTOP))

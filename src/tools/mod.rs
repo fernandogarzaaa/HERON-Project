@@ -37,6 +37,9 @@ pub struct ToolCtx {
     /// The owner asked for this from a phone, so what was granted at the computer for the rest of a
     /// conversation opens nothing here.
     pub from_phone: bool,
+    /// What the owner allowed for the rest of the work one named agent was handed. It stands in for the
+    /// conversation's own grants, so a yes to one agent opens nothing for another. None outside such work.
+    pub own_grants: Option<Arc<std::sync::Mutex<Vec<String>>>>,
 }
 
 impl ToolCtx {
@@ -56,6 +59,12 @@ impl ToolCtx {
         if let Some(policy) = self.store.live_policy() {
             let live = policy.allow_rules();
             standing.retain(|r| live.contains(r));
+        }
+        if let Some(own) = &self.own_grants {
+            if session.is_some() {
+                standing.extend(own.lock().unwrap_or_else(|e| e.into_inner()).iter().cloned());
+            }
+            return crate::sandbox::read_grants_from(standing, &self.store, None);
         }
         crate::sandbox::read_grants_from(standing, &self.store, session)
     }

@@ -399,6 +399,14 @@ impl Narrowing {
     pub fn read_only() -> Self {
         Narrowing { ceiling: Mode::ReadOnly, deny: vec![], ask: vec![] }
     }
+
+    /// Both at once: the lower ceiling, and the rules of each.
+    pub fn and(mut self, other: Narrowing) -> Self {
+        self.ceiling = cap_mode(self.ceiling, other.ceiling);
+        self.deny.extend(other.deny);
+        self.ask.extend(other.ask);
+        self
+    }
 }
 
 impl Policy {
@@ -1026,6 +1034,10 @@ pub trait Approver: Send + Sync {
     fn approval_surface(&self) -> Option<&'static str> {
         None
     }
+    /// The same approver with `name` on what it asks, for work handed to a named agent. None: it names nobody.
+    fn for_bot(&self, _name: &str) -> Option<std::sync::Arc<dyn Approver>> {
+        None
+    }
 }
 
 /// Non-interactive contexts (scheduled jobs): anything that would need a human is declined.
@@ -1168,6 +1180,7 @@ pub(crate) fn test_ctx(tainted: bool) -> ToolCtx {
         tainted: Arc::new(std::sync::atomic::AtomicBool::new(tainted)),
         seen_urls: Default::default(),
         from_phone: false,
+        own_grants: None,
     }
 }
 

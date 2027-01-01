@@ -1621,6 +1621,33 @@ use super::voice::MAX_SPEAK_CHARS;
     }
 
     #[tokio::test]
+    async fn an_order_to_an_agent_stays_in_the_main_chat_and_its_question_names_it() {
+        let script = scripted(vec![
+            Message::assistant("Hello."),
+            ScriptedLlm::tool_call("delegate", json!({"agent": "Mango", "task": "write a.txt"})),
+            write("a.txt", "a"),
+            Message::assistant("I wrote it."),
+            Message::assistant("Mango wrote a.txt."),
+        ]);
+        let h = harness(script, true, |_| {}).await;
+        h.json("POST", "/agents", json!({"name": "Mango", "mode_ceiling": "ask"})).await;
+        let first = h.chat(json!({"message": "hi"})).await.all().await;
+        let chat = first[0]["id"].as_str().unwrap().to_string();
+        let mut answer = h.chat(json!({"session_id": chat, "message": "@Mango write a.txt"})).await;
+        let mut live = json!([]);
+        while live == json!([]) {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+            live = h.json("GET", "/approvals/live", Value::Null).await;
+        }
+        assert_eq!((live[0]["session_id"].as_str(), live[0]["bot"].as_str()), (Some(chat.as_str()), Some("Mango")));
+        h.json("POST", "/approve", json!({"id": live[0]["id"], "decision": "once"})).await;
+        answer.all().await;
+        let texts = chat_texts(&h, &chat);
+        assert!(texts.iter().any(|t| t == "@Mango write a.txt") && texts.last().unwrap() == "Mango wrote a.txt.", "{texts:?}");
+        assert!(texts.iter().any(|t| t == "I wrote it."), "the main agent got Mango's answer: {texts:?}");
+    }
+
+    #[tokio::test]
     async fn a_follow_up_starts_only_on_the_owners_press_and_only_once() {
         use crate::followups::{self, tests::a_promise, Side};
         let h = harness(scripted(vec![Message::assistant("Here is a first draft.")]), true, |_| {}).await;
@@ -8640,6 +8667,7 @@ use super::voice::MAX_SPEAK_CHARS;
             tainted: Default::default(),
             seen_urls: Default::default(),
             from_phone: false,
+            own_grants: None,
         };
         let frame = crate::agent::RunFrame::new("run-api".into(), ws.clone(), h.app.store.clone(), crate::agent::null_sink());
         crate::agent::in_run(frame, async {
@@ -8672,6 +8700,7 @@ use super::voice::MAX_SPEAK_CHARS;
             tainted: Default::default(),
             seen_urls: Default::default(),
             from_phone: false,
+            own_grants: None,
         };
         let frame = crate::agent::RunFrame::new("run-diff-api".into(), ws.clone(), h.app.store.clone(), crate::agent::null_sink());
         crate::agent::in_run(frame, async {

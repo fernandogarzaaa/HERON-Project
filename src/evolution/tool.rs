@@ -250,6 +250,7 @@ mod tests {
             tainted: Arc::new(AtomicBool::new(tainted)),
             seen_urls: Default::default(),
             from_phone: false,
+            own_grants: None,
         }
     }
 
