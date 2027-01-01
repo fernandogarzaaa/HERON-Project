@@ -59,7 +59,6 @@ final class RealityVisitCanvas: UIView {
     var tapped: () -> Void
     var onProp: (OfficePropAction) -> Void = { _ in }
     var speechLevel: () -> Float = { 0 }
-    private var smoother = LipSyncSmoother()
     private var air = PlaceAtmosphere.goldenFallback
     private let root = AnchorEntity(world: .zero)
     private var figure = Entity()
@@ -203,9 +202,7 @@ final class RealityVisitCanvas: UIView {
 
     func tick(_ deltaTime: Float) {
         let dt = props.advance(deltaTime, still: still)
-        let level = speechLevel()
-        smoother.step(level: level, dt: dt)
-        acting.tick(dt: dt, voice: smoother.open)
+        acting.tick(dt: dt, voice: speechLevel())
         let target = VisitLighting.camera(visit: visit, typing: typing, sheet: sheet, closeUp: closeUp, call: inCall)
         let k = min(1, dt * 4.2)
         let nextEye = still ? target.eye : eye + (target.eye - eye) * k
