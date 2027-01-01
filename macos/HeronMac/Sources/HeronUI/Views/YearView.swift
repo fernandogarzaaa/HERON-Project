@@ -23,8 +23,11 @@ struct YearView: View {
     @State private var picture: YearPicture?
     @State private var estimates: [String: String] = [:]
     @State private var saveError: String?
+    @State private var lake: CGImage?
+    /// The night lake is drawn, or can't be. The picture to share waits for this.
+    @State private var lakeReady = false
 
-    private struct Wish: Equatable { let year: RecapYear?, choices: YearChoices, faces: Set<String> }
+    private struct Wish: Equatable { let year: RecapYear?, choices: YearChoices, faces: Set<String>, lakeReady: Bool }
 
     private var store: RecapStore { model.recap }
 
@@ -45,8 +48,14 @@ struct YearView: View {
         .frame(width: 820, height: 620)
         .background(theme.surface)
         .task { await store.loadYear() }
+        .task {
+            // The painted lake gets onto the screen first.
+            await Task.yield()
+            lake = RecapLake.behindYear
+            lakeReady = true
+        }
         .task(id: store.year?.agents.map(\.id)) { await loadFaces() }
-        .onChange(of: Wish(year: store.year, choices: choices, faces: Set(faces.keys)), initial: true) { draw() }
+        .onChange(of: Wish(year: store.year, choices: choices, faces: Set(faces.keys), lakeReady: lakeReady), initial: true) { draw() }
     }
 
     @ViewBuilder private var content: some View {
@@ -58,7 +67,7 @@ struct YearView: View {
                                text: "Heron counts a job when an agent finishes work for you. An answer alone doesn't count.")
             } else {
                 HStack(alignment: .top, spacing: Spacing.s6) {
-                    YearPoster(year: year, choices: choices, faces: faces)
+                    YearPoster(year: year, choices: choices, faces: faces, shown: lake, waits: true)
                         .scaleEffect(0.66, anchor: .topLeading)
                         .frame(width: YearPoster.size.width * 0.66, height: YearPoster.size.height * 0.66, alignment: .topLeading)
                         .clipShape(RoundedRectangle(cornerRadius: Radius.sheet, style: .continuous))
@@ -156,7 +165,7 @@ struct YearView: View {
     }
 
     private func draw() {
-        guard let year = store.year, year.jobs > 0 else { picture = nil; return }
+        guard lakeReady, let year = store.year, year.jobs > 0 else { picture = nil; return }
         picture = YearPicture(YearPoster(year: year, choices: choices, faces: faces))
     }
 
@@ -201,6 +210,11 @@ struct YearPoster: View {
     let choices: YearChoices
     /// Drawn characters by agent.
     let faces: [String: CGImage]
+    /// The night lake, when the screen has it already.
+    var shown: CGImage? = nil
+    /// On screen the body never draws the lake: the flat one shows until it is there. The shared picture has one look
+    /// only, so it draws at once.
+    var waits = false
 
     /// More night sky for a tall picture, kept clear of the words.
     private static let stars: [(x: Double, y: Double, r: Double)] = [
@@ -242,7 +256,7 @@ struct YearPoster: View {
     /// A still of the 3D lake by night, or the flat one where that can't be drawn. It is part of the view, so the
     /// shared picture has it too.
     @ViewBuilder private var backdrop: some View {
-        if let lake = RecapLake.behindYear {
+        if let lake = shown ?? (waits ? RecapLake.keptYear : RecapLake.behindYear) {
             Image(decorative: lake, scale: 2).resizable().interpolation(.high)
                 .frame(width: Self.size.width, height: Self.size.height)
                 // The words are white: the sky behind them stays dark, moon or not.

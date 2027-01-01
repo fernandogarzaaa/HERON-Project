@@ -61,8 +61,16 @@ extension OfficeModels {
             let way = simd_normalize(out)
             let middle: SIMD3<Float> = (a + b + c) / 3 - way * 0.007
             for skin: Float in [-1, 1] {
-                let lift = way * (skin * 0.0025)
-                for (from, to) in [(a, b), (b, c), (c, a)] { mesh.leaf(from + lift, to + lift, middle + lift, out: way * skin) }
+                let offset: Float = skin * Float(0.0025)
+                let lift: SIMD3<Float> = way * offset
+                let facing: SIMD3<Float> = way * skin
+                let heart: SIMD3<Float> = middle + lift
+                let edges: [(SIMD3<Float>, SIMD3<Float>)] = [(a, b), (b, c), (c, a)]
+                for (from, to) in edges {
+                    let start: SIMD3<Float> = from + lift
+                    let end: SIMD3<Float> = to + lift
+                    mesh.leaf(start, end, heart, out: facing)
+                }
             }
         }
         for z: Float in [-1, 1] {
@@ -227,9 +235,19 @@ private struct HomeMesh {
         let seed = at.x * 7.3 + at.z * 3.1
         sheet(rows + 1, sides + 1, tint: tint) { r, c in
             let down = Float(r) / Float(rows) * Float.pi, around = Float(c % sides) / Float(sides) * 2 * Float.pi
-            let wobble: Float = 1 + rough * (sin(3 * around + seed) * 0.65 + sin(7 * around + seed * 2) * 0.35) * sin(down)
+            let slowAngle: Float = Float(3) * around + seed
+            let seedTwice: Float = seed * Float(2)
+            let quickAngle: Float = Float(7) * around + seedTwice
+            let slow: Float = sin(slowAngle) * Float(0.65)
+            let quick: Float = sin(quickAngle) * Float(0.35)
+            let ripple: Float = slow + quick
+            let swell: Float = rough * ripple
+            let bulge: Float = swell * sin(down)
+            let wobble: Float = Float(1) + bulge
             let n = SIMD3<Float>(sin(down) * cos(around), cos(down), sin(down) * sin(around))
-            let p = n * radii * SIMD3<Float>(wobble, 1, wobble)
+            let scaled: SIMD3<Float> = n * radii
+            let stretch = SIMD3<Float>(wobble, 1, wobble)
+            let p: SIMD3<Float> = scaled * stretch
             return (at + turn.act(p), turn.act(simd_normalize(n / radii)))
         }
     }
@@ -389,8 +407,13 @@ private struct HomeBuild {
             for x: Float in [low, high] {
                 for z: Float in [-deep * 0.32, deep * 0.32] {
                     for lean: Float in [-1, 1] {
-                        m.tube([SIMD3(x - 0.07, top - 0.012, z - 0.06 * lean), SIMD3(x, top + 0.006, z),
-                                SIMD3(x + 0.07, top - 0.012, z + 0.06 * lean)], 0.011, tint: tint)
+                        let slant: Float = Float(0.06) * lean
+                        let sunk: Float = top - Float(0.012)
+                        let head = SIMD3<Float>(x - Float(0.07), sunk, z - slant)
+                        let middle = SIMD3<Float>(x, top + Float(0.006), z)
+                        let tail = SIMD3<Float>(x + Float(0.07), sunk, z + slant)
+                        let path: [SIMD3<Float>] = [head, middle, tail]
+                        m.tube(path, 0.011, tint: tint)
                     }
                 }
             }
@@ -482,13 +505,28 @@ private struct HomeBuild {
         func point(_ u: Float, _ v: Float) -> SIMD3<Float> {
             // u runs from the ground to the ridge, v along the tent.
             let belly: Float = sin(u * Float.pi) * sin(v * Float.pi)
-            let folds: Float = sin(v * Float.pi * 5 + u * 2) * 0.012 * (1 - u) * sin(u * Float.pi)
-            return at + q.act(v3(-out * belly * 0.045 + folds, (u - 0.5) * h, (v - 0.5) * d))
+            let across: Float = v * Float.pi * Float(5)
+            let phase: Float = across + u * Float(2)
+            var folds: Float = sin(phase) * Float(0.012)
+            folds = folds * (Float(1) - u)
+            folds = folds * sin(u * Float.pi)
+            let sag: Float = -out * belly * Float(0.045)
+            let sideways: Float = sag + folds
+            let rise: Float = (u - Float(0.5)) * h
+            let along: Float = (v - Float(0.5)) * d
+            let local: SIMD3<Float> = v3(sideways, rise, along)
+            return at + q.act(local)
         }
         custom(OfficeModels.fabric(Self.rgb(one.color))) { m in
             for side: Float in [-1, 1] {
                 let face = q.act(v3(side, 0, 0))
-                m.sheet(8, 11) { r, c in (point(Float(r) / 7, Float(c) / 10) + face * 0.006, face) }
+                m.sheet(8, 11) { (r: Int, c: Int) -> (SIMD3<Float>, SIMD3<Float>) in
+                    let u: Float = Float(r) / Float(7)
+                    let v: Float = Float(c) / Float(10)
+                    let lifted: SIMD3<Float> = face * Float(0.006)
+                    let place: SIMD3<Float> = point(u, v) + lifted
+                    return (place, face)
+                }
             }
         }
         custom(OfficeModels.coat) { m in
@@ -505,7 +543,10 @@ private struct HomeBuild {
                 let ridge = point(1, v)
                 let peg = SIMD3<Float>(point(0, v).x + out * 0.06, 0.08, point(0, v).z + (v - 0.5) * 0.16)
                 m.tube([ridge, peg], 0.004, sides: 3, tint: Self.rgb(Self.rope))
-                m.tube([peg + v3(out * 0.02, 0.04, 0), peg - v3(out * 0.012, 0.025, 0)], 0.01, tint: Self.rgb(0x8F6A48))
+                let above: SIMD3<Float> = v3(out * Float(0.02), 0.04, 0)
+                let below: SIMD3<Float> = v3(out * Float(0.012), 0.025, 0)
+                let stake: [SIMD3<Float>] = [peg + above, peg - below]
+                m.tube(stake, 0.01, tint: Self.rgb(0x8F6A48))
             }
         }
     }
@@ -598,7 +639,11 @@ private struct HomeBuild {
                 let a = Float(column % 14) / 14 * 2 * Float.pi, y: Float = (Float(row) / 4 - 0.5) * long
                 let knot: Float = 1 + 0.06 * sin(Float(column % 14) * 2.3 + Float(row) * 1.7) - 0.03
                 let out = v3(sin(a), 0, cos(a))
-                return (at + q.act(out * (r * knot) + v3(0, y, 0)), q.act(out))
+                let reach: Float = r * knot
+                let flank: SIMD3<Float> = out * reach
+                let local: SIMD3<Float> = flank + v3(0, y, 0)
+                let place: SIMD3<Float> = at + q.act(local)
+                return (place, q.act(out))
             }
         }
         kit.draw(OfficeModels.coat) { m in
@@ -628,7 +673,10 @@ private struct HomeBuild {
         let notch: Float = 3.9 + at.x
         let green = Self.rgb(one.color)
         func edge(_ a: Float) -> Float {
-            let gap = max(0, 1 - abs(atan2(sin(a - notch), cos(a - notch))) / 0.2)
+            let away: Float = a - notch
+            let wrapped: Float = atan2(sin(away), cos(away))
+            let closeness: Float = abs(wrapped) / Float(0.2)
+            let gap: Float = max(Float(0), Float(1) - closeness)
             return r * (1 - 0.5 * gap) * (1 + 0.018 * sin(a * 9))
         }
         let rings: [(out: Float, y: Float, tone: Float)] = [
@@ -648,15 +696,29 @@ private struct HomeBuild {
             m.sheet(2, sides + 1, tint: green * 0.6) { row, column in
                 let a = Float(column % sides) / Float(sides) * 2 * Float.pi
                 let reach = edge(a) * (row == 0 ? 1 : 0.9)
-                return (v3(at.x + cos(a) * reach, row == 0 ? top + 0.034 : foot, at.z + sin(a) * reach), v3(cos(a), -0.2, sin(a)))
+                let x: Float = at.x + cos(a) * reach
+                let y: Float = row == 0 ? top + Float(0.034) : foot
+                let z: Float = at.z + sin(a) * reach
+                let place: SIMD3<Float> = v3(x, y, z)
+                let facing: SIMD3<Float> = v3(cos(a), -0.2, sin(a))
+                return (place, facing)
             }
             for i in 0..<11 {
                 let a: Float = notch + (Float(i) + 0.5) / 11 * 2 * Float.pi
                 let way = v3(cos(a), 0, sin(a)), reach = edge(a) * 0.86
-                let bend = v3(-sin(a), 0, cos(a)) * (r * 0.035)
+                let sway: Float = r * Float(0.035)
+                let square: SIMD3<Float> = v3(-sin(a), 0, cos(a))
+                let bend: SIMD3<Float> = square * sway
                 let start = v3(at.x, top + 0.002, at.z)
-                m.tube([start, start + way * (reach * 0.5) + bend, start + way * reach], min(0.008, r * 0.012), sides: 3,
-                       tint: green * 1.5)
+                let halfway: Float = reach * Float(0.5)
+                let toMiddle: SIMD3<Float> = way * halfway
+                let middle: SIMD3<Float> = start + toMiddle + bend
+                let toEnd: SIMD3<Float> = way * reach
+                let end: SIMD3<Float> = start + toEnd
+                let vein: [SIMD3<Float>] = [start, middle, end]
+                let thick: Float = min(Float(0.008), r * Float(0.012))
+                let pale: SIMD3<Float> = green * Float(1.5)
+                m.tube(vein, thick, sides: 3, tint: pale)
             }
         }
     }
@@ -743,11 +805,24 @@ private struct HomeBuild {
             func point(_ u: Float, _ side: Float) -> SIMD3<Float> {
                 let tooth: Float = Int((u * 8).rounded()) % 2 == 0 ? 1 : 0.6
                 let reach: Float = sin((u * 0.9 + 0.05) * Float.pi) * tooth
-                return at + q.act(v3((u * 2 - 1) * r.x * 1.12, abs(side) * 0.022 - u * u * 0.016, side * r.z * reach * 1.25))
+                let centred: Float = u * Float(2) - Float(1)
+                let x: Float = centred * r.x * Float(1.12)
+                let fold: Float = abs(side) * Float(0.022)
+                let droop: Float = u * u * Float(0.016)
+                let y: Float = fold - droop
+                let z: Float = side * r.z * reach * Float(1.25)
+                let local: SIMD3<Float> = v3(x, y, z)
+                return at + q.act(local)
             }
             for side: Float in [-1, 1] {
-                m.sheet(2, 9, tint: green * (side < 0 ? 0.9 : 1.08)) { row, column in
-                    (point(Float(column) / 8, Float(row) * side), q.act(v3(0, 1, 0)))
+                let tone: Float = side < 0 ? 0.9 : 1.08
+                let shade: SIMD3<Float> = green * tone
+                m.sheet(2, 9, tint: shade) { (row: Int, column: Int) -> (SIMD3<Float>, SIMD3<Float>) in
+                    let u: Float = Float(column) / Float(8)
+                    let across: Float = Float(row) * side
+                    let place: SIMD3<Float> = point(u, across)
+                    let up: SIMD3<Float> = q.act(v3(0, 1, 0))
+                    return (place, up)
                 }
             }
             m.tube((0...2).map { point(Float($0) / 2, 0) }, 0.006, sides: 3, tint: green * 1.5)
@@ -766,9 +841,20 @@ private struct HomeBuild {
                 let a: Float = Float(i) * 2.39996 + at.x * 10
                 let flat = (1 - y * y).squareRoot()
                 let n = v3(flat * cos(a), y, flat * sin(a))
-                let centre = at + n * r * (0.86 + 0.14 * sin(Float(i) * 7.1))
-                let side = simd_normalize(simd_cross(n, v3(0.3, 1, 0.2))) * (r.x * 0.22)
-                let along = simd_normalize(simd_cross(n, side)) * (r.x * 0.42) + n * (r.x * 0.08)
+                let phase: Float = Float(i) * Float(7.1)
+                let wave: Float = Float(0.14) * sin(phase)
+                let depth: Float = Float(0.86) + wave
+                let surface: SIMD3<Float> = n * r
+                let centre: SIMD3<Float> = at + surface * depth
+                let crossed: SIMD3<Float> = simd_cross(n, v3(0.3, 1, 0.2))
+                let broad: Float = r.x * Float(0.22)
+                let side: SIMD3<Float> = simd_normalize(crossed) * broad
+                let lengthwise: SIMD3<Float> = simd_normalize(simd_cross(n, side))
+                let reachOut: Float = r.x * Float(0.42)
+                let raise: Float = r.x * Float(0.08)
+                let leafRun: SIMD3<Float> = lengthwise * reachOut
+                let leafLift: SIMD3<Float> = n * raise
+                let along: SIMD3<Float> = leafRun + leafLift
                 let tone: Float = 0.9 + 0.28 * sin(Float(i) * 3.7)
                 m.leaf(centre - along, centre + side, centre + along, out: n, tint: green * tone)
                 m.leaf(centre - along, centre + along, centre - side, out: n, tint: green * tone)
@@ -788,7 +874,14 @@ private struct HomeBuild {
             }
             m.sheet(2, 19, tint: Self.rgb(0xE8D6C4)) { row, column in
                 let a = Float(column % 18) / 18 * 2 * Float.pi, reach: Float = row == 0 ? 0.99 : 0.25
-                return (at + v3(cos(a) * r.x * reach, row == 0 ? -r.y * 0.06 : r.y * 0.1, sin(a) * r.z * reach), v3(0, -1, 0))
+                let x: Float = cos(a) * r.x * reach
+                let under: Float = -r.y * Float(0.06)
+                let inner: Float = r.y * Float(0.1)
+                let y: Float = row == 0 ? under : inner
+                let z: Float = sin(a) * r.z * reach
+                let local: SIMD3<Float> = v3(x, y, z)
+                let down: SIMD3<Float> = v3(0, -1, 0)
+                return (at + local, down)
             }
         }
     }
@@ -831,10 +924,23 @@ private struct HomeBuild {
                 for side: Float in [-1, 1] {
                     m.sheet(5, 5) { row, column in
                         let u = Float(row) / 4, v = Float(column) / 4, a = from + v * wide
-                        let reach: Float = 0.66 * u * (1 - 0.05 * sin(v * Float.pi) * u)
-                        let height: Float = y + 0.16 - 0.24 * u * u - 0.02 * sin(v * Float.pi) * u
-                        return (v3(centre.x + cos(a) * reach, height + side * 0.003, centre.z + sin(a) * reach),
-                                v3(cos(a) * u * 0.5, side, sin(a) * u * 0.5))
+                        let arch: Float = sin(v * Float.pi)
+                        let spread: Float = Float(0.66) * u
+                        let scallop: Float = Float(0.05) * arch * u
+                        let reach: Float = spread * (Float(1) - scallop)
+                        let peak: Float = y + Float(0.16)
+                        let fall: Float = Float(0.24) * u * u
+                        let dip: Float = Float(0.02) * arch * u
+                        let lowered: Float = peak - fall
+                        let height: Float = lowered - dip
+                        let x: Float = centre.x + cos(a) * reach
+                        let lifted: Float = height + side * Float(0.003)
+                        let z: Float = centre.z + sin(a) * reach
+                        let place: SIMD3<Float> = v3(x, lifted, z)
+                        let faceX: Float = cos(a) * u * Float(0.5)
+                        let faceZ: Float = sin(a) * u * Float(0.5)
+                        let facing: SIMD3<Float> = v3(faceX, side, faceZ)
+                        return (place, facing)
                     }
                 }
             }
@@ -862,8 +968,14 @@ private struct HomeBuild {
                 m.sheet(5, 11, tint: Self.rgb(one.color)) { row, column in
                     let a: Float = one.a - wide / 2 + Float(row) / 4 * wide, around = Float(column) / 10 * 2 * Float.pi
                     let out = v3(cos(a), 0, sin(a))
-                    let p = out * (radius + cos(around) * 0.2) + v3(0, y + sin(around) * 0.14, 0)
-                    return (p, simd_normalize(out * cos(around) + v3(0, sin(around), 0)))
+                    let reach: Float = radius + cos(around) * Float(0.2)
+                    let lift: Float = y + sin(around) * Float(0.14)
+                    let flat: SIMD3<Float> = out * reach
+                    let p: SIMD3<Float> = flat + v3(0, lift, 0)
+                    let sideways: SIMD3<Float> = out * cos(around)
+                    let upward: SIMD3<Float> = v3(0, sin(around), 0)
+                    let facing: SIMD3<Float> = sideways + upward
+                    return (p, simd_normalize(facing))
                 }
             }
         }

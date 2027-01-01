@@ -37,8 +37,13 @@ extension AvatarStage {
         let front: Float = 12, bend: Float = -0.9, radius: Float = 1.4, top: Float = 9, half: Float = 9
         var profile: [SIMD2<Float>] = [SIMD2(front, 0), SIMD2(bend, 0)]  // (z, y)
         for i in 1...16 {
-            let a = Float(i) / 16 * Float.pi / 2
-            profile.append(SIMD2(bend - radius * sin(a), radius * (1 - cos(a))))
+            let turn: Float = Float(i) / Float(16) * Float.pi
+            let a: Float = turn / Float(2)
+            let across: Float = radius * sin(a)
+            let drop: Float = Float(1) - cos(a)
+            let z: Float = bend - across
+            let y: Float = radius * drop
+            profile.append(SIMD2<Float>(z, y))
         }
         profile.append(SIMD2(bend - radius, top))
         var along: [Float] = [0]

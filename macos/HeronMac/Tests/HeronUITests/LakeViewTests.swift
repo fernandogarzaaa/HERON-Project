@@ -121,7 +121,7 @@ final class LakeViewTests: XCTestCase {
     }
 
     func test_the3DLakeShowsTheDayAndWhoWaits() throws {
-        let stage = LakeStage3D(framing: .banner, shown: .init(look: AgentLook(), hour: 13, day: lake(), waiting: true))
+        let stage = LakeStage3D(framing: .banner, shown: .init(look: AgentLook(), hour: 13, day: lake(), waiting: true), now: true)
         stage.fit(CGSize(width: 900, height: 205))
         XCTAssertGreaterThan(stage.scene.fogEndDistance, 0, "the place stands around, with its air")
         XCTAssertEqual(stage.camera.camera?.wantsDepthOfField, true)
@@ -138,7 +138,7 @@ final class LakeViewTests: XCTestCase {
 
     func test_the3DLakeIsDarkAtNight() throws {
         let grown = LakeDay(season: "summer", weather: "clear", focus: .init(grown: [.init(id: "lantern"), .init(id: "hut")]))
-        func stage(_ hour: Int) -> LakeStage3D { LakeStage3D(framing: .banner, shown: .init(look: AgentLook(), hour: hour, day: grown)) }
+        func stage(_ hour: Int) -> LakeStage3D { LakeStage3D(framing: .banner, shown: .init(look: AgentLook(), hour: hour, day: grown), now: true) }
         func lamps(_ stage: LakeStage3D) -> CGFloat {
             stage.scene.rootNode.childNodes.compactMap(\.light).filter { $0.type == .directional }.reduce(0) { $0 + $1.intensity }
         }
@@ -173,6 +173,7 @@ final class LakeViewTests: XCTestCase {
             ("visitors", 13, full, CGSize(width: 900, height: 205)), ("wide", 13, full, CGSize(width: 1600, height: 300)),
             ("narrow", 13, full, CGSize(width: 500, height: 180)),
         ]
+        var timed: Set<Int> = []
         for (name, hour, day, size) in strips {
             LakeStage3D.isOn = false
             let old = LakeView(scene: LakeScene(), hour: hour, waiting: true, day: day)
@@ -181,7 +182,10 @@ final class LakeViewTests: XCTestCase {
             try Snapshot.pngData(Snapshot.render(old, width: size.width, height: size.height))
                 .write(to: dir.appendingPathComponent("lake-\(name)-before.png"))
             LakeStage3D.isOn = true
+            let first = timed.insert(hour).inserted
+            if first { LakeStage3D.forgetPlaces() }
             let stage = LakeStage3D(framing: .banner, shown: .init(look: AgentLook(), hour: hour, day: day, waiting: true), now: true)
+            if first, let ms = stage.buildMilliseconds { print("TIMING lake \(hour) \(Int(ms.rounded()))") }
             try write(stage.picture(CGSize(width: size.width * 2, height: size.height * 2)), "lake-\(name)-after.png")
         }
         let window = CGSize(width: 1180, height: 820), covered: CGFloat = 488

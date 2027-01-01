@@ -195,7 +195,7 @@
   const LIGHT = { day: { hemi: ['#F2F6FF', '#D9C6AE', 1.65], sun: ['#FFEFD6', 1.9], seen: 0.72 }, night: { hemi: ['#C3D0E6', '#5A4E4C', 1.7], sun: ['#B9CCF2', 0.95], seen: 0.32 } }, SIZE = 1.22, LAMPS = 6;
   const flagShape = (w, h) => { const g = new T.BufferGeometry(); g.setAttribute('position', new T.BufferAttribute(new Float32Array([-w / 2, 0, 0, 0, -h, 0, w / 2, 0, 0, w / 2, 0, 0, 0, -h, 0, -w / 2, 0, 0]), 3)); g.computeVertexNormals(); return g; };
   /** Which of the room's colours mean wood, cloth and metal, read off a desk as room.js gives it. */
-  function materialsOf(plan, night) { const d = R3.piece(plan, { kind: 'desk', turn: 0 }, night).parts; return { wood: d[0][4], woodD: d[1][4], metal: d[2][4], cloth: d[4][4] }; }
+  function materialsOf(plan, night) { const d = R3.piece(plan, { kind: 'desk', turn: 0 }, night).parts; if (d.length < 5) return null; return { wood: d[0][4], woodD: d[1][4], metal: d[2][4], cloth: d[4][4] }; }
   const SOFT = ['sofa', 'armchair', 'beanbag', 'rug', 'carpet', 'stripes', 'mat'], colorOf = (kind, v) => kind === 'box' || kind === 'cyl' ? v[3] : kind === 'ball' || kind === 'egg' || kind === 'dome' ? v[1] : v[2];
   /** What one part of a piece of furniture, or of the room itself, is made of. */
   function madeOf(piece, part, M) {
@@ -614,7 +614,7 @@
     const size = new ResizeObserver(() => { if (R && host.clientWidth) fit(); wake(); }); size.observe(host); off.push(() => size.disconnect());
 
     figures.ready.then(() => { dirty = true; }); update({ agents: [], board: null }); Object.assign(view, aim, still ? {} : { zoom: 0.72, yaw: 0.95 }); wake();
-    return { update, select: choose, cheer, ready, frame, resize: fit, edit, setPlan, pick, get plan() { return layoutOf; }, get layout() { return R.layout; }, get alive() { return !!raf; }, destroy() { alive = false; cancelAnimationFrame(raf); off.forEach(f => f()); [...people.values()].forEach(drop); dispose(scene); grain?.dispose(); patch?.dispose(); env.dispose(); renderer.dispose(); renderer.forceContextLoss(); canvas.remove(); tags.remove(); } };
+    return { update, select: choose, cheer, ready, frame, resize: fit, edit, setPlan, pick, get plan() { return layoutOf; }, get layout() { return R.layout; }, get alive() { return !!raf; }, destroy() { alive = false; cancelAnimationFrame(raf); off.forEach(f => f()); [...people.values()].forEach(drop); dispose(scene); grain?.dispose(); patch?.dispose(); grain = patch = null; env.dispose(); renderer.dispose(); renderer.forceContextLoss(); canvas.remove(); tags.remove(); } };
   }
 
   /** One character on a turntable, for choosing a look. Returns { set(look), destroy() }. */
@@ -629,7 +629,7 @@
     function loop(now) { raf = 0; if (!alive) return; const dt = Math.min(0.1, Math.max(0, now - last) / 1000); if (still ? dirty : dt >= 0.015) { last = now; if (!document.hidden && host.offsetParent) frame(dt); } raf = requestAnimationFrame(loop); }
     canvas.addEventListener('pointerdown', e => { canvas.setPointerCapture(e.pointerId); drag = { x: e.clientX, w: want }; }); canvas.addEventListener('pointermove', e => { if (drag) { want = drag.w + (e.clientX - drag.x) * 0.012; dirty = true; } }); canvas.addEventListener('pointerup', () => { drag = null; }); canvas.addEventListener('pointercancel', () => { drag = null; });
     calm.addEventListener('change', calmer); const size = new ResizeObserver(fit); size.observe(host); set(look); hello = 0; fit(); figures.ready.then(() => { dirty = true; }); if (!manual) raf = requestAnimationFrame(loop);
-    return { set, frame, destroy() { alive = false; cancelAnimationFrame(raf); calm.removeEventListener('change', calmer); size.disconnect(); dispose(scene); grain?.dispose(); env.dispose(); renderer.dispose(); renderer.forceContextLoss(); canvas.remove(); } };
+    return { set, frame, destroy() { alive = false; cancelAnimationFrame(raf); calm.removeEventListener('change', calmer); size.disconnect(); dispose(scene); grain?.dispose(); grain = null; env.dispose(); renderer.dispose(); renderer.forceContextLoss(); canvas.remove(); } };
   }
 
   // ---------- faces: an agent's avatar outside the office ----------

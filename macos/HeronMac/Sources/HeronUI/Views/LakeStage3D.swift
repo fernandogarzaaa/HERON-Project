@@ -29,10 +29,17 @@ final class LakeStage3D {
                 return (CGPoint(x: size.width * 0.61, y: size.height * 0.86), size.height * 0.69, size.height * 0.45)
             case .guide(let covered):
                 // The same spot as the flat heron stood on, so what it says stays over its head.
-                let free = max(220, size.width - covered)
-                let side = min(free * 1.05, size.height * 0.62)
-                let waterline = size.height * GuideLakePainter.waterline
-                return (CGPoint(x: free / 2, y: min(size.height * 0.86, waterline + side * 0.42)), side * 0.8, size.height * 0.46)
+                let free: CGFloat = max(CGFloat(220), size.width - covered)
+                let widest: CGFloat = free * CGFloat(1.05)
+                let highest: CGFloat = size.height * CGFloat(0.62)
+                let side: CGFloat = min(widest, highest)
+                let waterline: CGFloat = size.height * CGFloat(GuideLakePainter.waterline)
+                let lowest: CGFloat = size.height * CGFloat(0.86)
+                let wading: CGFloat = waterline + side * CGFloat(0.42)
+                let feet = CGPoint(x: free / CGFloat(2), y: min(lowest, wading))
+                let tall: CGFloat = side * CGFloat(0.8)
+                let horizon: CGFloat = size.height * CGFloat(0.46)
+                return (feet, tall, horizon)
             }
         }
     }
@@ -50,7 +57,7 @@ final class LakeStage3D {
 
     let scene = SCNScene()
     let camera = SCNNode()
-    /// Called when Heron's shapes have arrived, so a still picture is drawn again.
+    /// Called when Heron's shapes or a new place have arrived, so a still picture is drawn again.
     var onChange: (() -> Void)?
     var framing: Framing
     private let lens = SCNCamera()
@@ -60,6 +67,14 @@ final class LakeStage3D {
     private var shown: Shown?
     private var place: SCNNode?
     private var placeKey = ""
+    /// The place being built, until it stands.
+    private var building: Task<Void, Never>?
+    /// False until a first place and its lamps are up. The painted lake stands in until then.
+    private(set) var isReady = false
+    /// How long this stage took to build its last place, for the proof test. nil when it was built already.
+    private(set) var buildMilliseconds: Double?
+    /// Builds everything before returning, for a picture drawn at once.
+    private let now: Bool
     private var guests: SCNNode?
     private var guestKey = ""
     /// What of the day stands on the water, by the names the core gives.
@@ -80,15 +95,16 @@ final class LakeStage3D {
     /// Points of the picture to one metre at one metre from the camera.
     private var focal: Float = 560
 
-    private static let water = PlaceScenery.waterLevel
+    private static let water: Float = PlaceScenery.waterLevel
     /// The camera's distance to Heron, as the places are composed for.
     private static let far: Float = 7
     /// Heron as large as on the iPhone's lake, and about how tall that stands above the water.
     private static let heronScale: Float = 1.35, heronTall: Float = 1.8
 
-    /// `now` builds Heron at once, for a still picture.
+    /// `now` builds Heron and the place at once, for a still picture. Without it a new place arrives a moment later.
     init(framing: Framing, shown: Shown, now: Bool = false) {
         self.framing = framing
+        self.now = now
         body = AvatarCharacter(look: shown.look, light: false, now: now)
         gold = Self.ring(shown.gold, inner: 0.93)
         AvatarCharacter.light(scene)
@@ -118,14 +134,22 @@ final class LakeStage3D {
         heron.addChildNode(body.node)
         // Darker where its legs meet the water.
         let touch = Self.patch()
-        touch.simdPosition = SIMD3(0, 0.075 / Self.heronScale, 0)
+        let touchHeight: Float = 0.075 / Self.heronScale
+        touch.simdPosition = SIMD3<Float>(0, touchHeight, 0)
         heron.addChildNode(touch)
         scene.rootNode.addChildNode(heron)
         body.whenReady = { [weak self] in self?.onChange?() }
         body.onMoment = { [weak self] moment in
             guard let self, moment == .splash else { return }
             let at = self.heron.simdPosition
-            for i in 0..<3 { self.ripple(x: at.x - 0.5, z: at.z + 0.5, size: 0.7 + Float(i) * 0.35, life: 1.6 + Float(i) * 0.3) }
+            let splashX: Float = at.x - 0.5
+            let splashZ: Float = at.z + 0.5
+            for i in 0..<3 {
+                let order: Float = Float(i)
+                let wide: Float = 0.7 + order * 0.35
+                let lasts: Float = 1.6 + order * 0.3
+                self.ripple(x: splashX, z: splashZ, size: wide, life: lasts)
+            }
             self.leap = 0
         }
 
@@ -196,24 +220,84 @@ final class LakeStage3D {
         }
     }
 
-    /// Places already built, since building one takes a moment and Today is opened often.
-    private static var built: [String: PlaceScenery.Built] = [:]
+    /// A place as it is kept: darkened for its hour, with its light.
+    private struct Place {
+        let built: PlaceScenery.Built
+        let light: PlaceScenery.Light?
+    }
 
+    /// Places already built, since building one takes a moment and Today is opened often. The one used longest ago is
+    /// last in `recent` and goes first. There is room for dawn, day, dusk and night with the weather changing between.
+    private static var built: [String: Place] = [:]
+    private static var recent: [String] = []
+    private static let kept = 12
+
+    /// For a test that times a first build.
+    static func forgetPlaces() {
+        built = [:]
+        recent = []
+    }
+
+    private static func cached(_ key: String) -> Place? {
+        guard let place = built[key] else { return nil }
+        recent.removeAll { $0 == key }
+        recent.insert(key, at: 0)
+        return place
+    }
+
+    private static func keep(_ place: Place, as key: String) {
+        built[key] = place
+        recent.removeAll { $0 == key }
+        recent.insert(key, at: 0)
+        while recent.count > kept { built[recent.removeLast()] = nil }
+    }
+
+    /// Until the new place is ready, the one before stays up with its own sky, air and lamps.
     private func surround(_ next: Shown) {
         let sky = LakeSky.at(hour: next.hour), colors = Self.colors(sky: sky, day: next.day)
-        let wanted = sky.rawValue + " " + colors.joined()
+        // The colours are part of the key: a day's weather changes the pictures themselves, not only their shade.
+        let wanted: String = sky.rawValue + " " + colors.joined()
         guard wanted != placeKey else { return }
         placeKey = wanted
+        building?.cancel()
+        building = nil
+        if let ready = Self.cached(wanted) {
+            put(ready, sky: sky, colors: colors)
+            return
+        }
+        if now {
+            put(make(wanted, sky: sky, colors: colors), sky: sky, colors: colors)
+            return
+        }
+        // `PlaceScenery` runs on the main actor only, so each of its two steps still holds the main thread while it runs.
+        // The waits let the painted lake, or the place before, reach the screen first and drop work no longer wanted.
+        building = Task { [weak self] in
+            try? await Task.sleep(nanoseconds: 50_000_000)
+            guard !Task.isCancelled, let self else { return }
+            let made = Self.cached(wanted) ?? self.make(wanted, sky: sky, colors: colors)
+            await Task.yield()
+            guard !Task.isCancelled else { return }
+            self.put(made, sky: sky, colors: colors)
+            self.building = nil
+            self.onChange?()
+        }
+    }
+
+    private func make(_ key: String, sky: LakeSky, colors: [String]) -> Place? {
+        let start = Date()
+        guard let fresh = PlaceScenery.build(HeronPlace.lake, hour: sky.rawValue, colors: colors) else { return nil }
+        // Once for each built place: its shapes and surfaces are shared with every copy.
+        Self.darken(fresh.node, sky: sky)
+        let place = Place(built: fresh, light: PlaceScenery.light(HeronPlace.lake, hour: sky.rawValue, colors: colors))
+        buildMilliseconds = Date().timeIntervalSince(start) * 1000
+        Self.keep(place, as: key)
+        return place
+    }
+
+    private func put(_ next: Place?, sky: LakeSky, colors: [String]) {
         place?.removeFromParentNode()
         place = nil
-        let made = Self.built[wanted] ?? PlaceScenery.build(HeronPlace.lake, hour: sky.rawValue, colors: colors).map { fresh in
-            // Once for each built place: its shapes and surfaces are shared with every copy.
-            Self.darken(fresh.node, sky: sky)
-            return fresh
-        }
-        if let made {
-            if Self.built.count > 5 { Self.built.removeAll() }
-            Self.built[wanted] = made
+        if let made = next?.built {
             // A node stands in one scene only, and Today and the guide may both be up. The shapes are shared.
             let node = made.node.clone()
             scene.rootNode.addChildNode(node)
@@ -224,7 +308,11 @@ final class LakeStage3D {
             scene.fogEndDistance = made.airTo
             scene.fogDensityExponent = 1.4
         }
-        lamps(sky, light: PlaceScenery.light(HeronPlace.lake, hour: sky.rawValue, colors: colors))
+        let light: PlaceScenery.Light? = PlaceScenery.matchesPlace
+            ? next?.light ?? PlaceScenery.light(HeronPlace.lake, hour: sky.rawValue, colors: colors)
+            : nil
+        lamps(sky, light: light)
+        isReady = true
     }
 
     /// Leaves, grass and water have colours of their own that a dim lamp alone leaves looking like day. They keep this
@@ -266,9 +354,11 @@ final class LakeStage3D {
         case .night: (0xC9D6F2, 1.5)
         }
         key.color = OfficeColor(color).platformColor
-        key.intensity = CGFloat(strength / .pi * 1000)
+        let front: Float = strength / Float.pi * 1000
+        key.intensity = CGFloat(front)
         back.color = OfficeColor(0xFFE0A8).platformColor
-        back.intensity = CGFloat(2 / Float.pi * 1000)
+        let behind: Float = Float(2) / Float.pi * 1000
+        back.intensity = CGFloat(behind)
     }
 
     // MARK: The day
@@ -306,7 +396,11 @@ final class LakeStage3D {
             case "ducks":
                 add("ducks", x: -2.2, z: -1, size: 1) { Self.duck($0, OfficeColor(0x8A6B4E), head: OfficeColor(0x3E6B52)) }
                 for i in 0..<max(0, min(8, visitor.count)) {
-                    add("ducks", x: -1.8 + Float(i) * 0.24, z: -1.05 - Float(i % 2) * 0.12, size: 0.5) { Self.duck($0, OfficeColor(0xE8CF7A), head: OfficeColor(0xE8CF7A)) }
+                    let along: Float = Float(i) * 0.24
+                    let beside: Float = Float(i % 2) * 0.12
+                    let duckX: Float = -1.8 + along
+                    let duckZ: Float = -1.05 - beside
+                    add("ducks", x: duckX, z: duckZ, size: 0.5) { Self.duck($0, OfficeColor(0xE8CF7A), head: OfficeColor(0xE8CF7A)) }
                 }
             case "otter":
                 add("otter", x: 2.8, z: -0.7) { s in
@@ -360,8 +454,12 @@ final class LakeStage3D {
                 for (x, z) in [(0, 0), (0.42, -0.22), (-0.36, -0.3)] as [(Float, Float)] {
                     s.cylinder(0.17, 0.15, 0.02, .reed, x, 0.008, z, sides: 24)
                     for i in 0..<6 {
-                        let a = Float(i) * 1.047
-                        s.ball(0.035, OfficeColor(0xF3B9C8), x + cos(a) * 0.045, 0.045, z + sin(a) * 0.045, scale: SIMD3<Float>(0.8, 1.3, 0.8))
+                        let a: Float = Float(i) * 1.047
+                        let across: Float = cos(a) * 0.045
+                        let along: Float = sin(a) * 0.045
+                        let petalX: Float = x + across
+                        let petalZ: Float = z + along
+                        s.ball(0.035, OfficeColor(0xF3B9C8), petalX, 0.045, petalZ, scale: SIMD3<Float>(0.8, 1.3, 0.8))
                     }
                     s.ball(0.022, .white, x, 0.07, z)
                 }
@@ -480,27 +578,49 @@ final class LakeStage3D {
         focal = Float(at.tall) * Self.far / Self.heronTall
         let half = Float(size.height) / 2
         pitch = atan((half - Float(at.horizon)) / focal)
-        eye = SIMD3(0, Self.water + Float(at.feet.y - at.horizon) / focal * Self.far, Self.far)
+        let below: Float = Float(at.feet.y - at.horizon)
+        let rise: Float = below / focal * Self.far
+        let eyeHeight: Float = Self.water + rise
+        eye = SIMD3<Float>(0, eyeHeight, Self.far)
         camera.simdPosition = eye
         camera.simdEulerAngles = SIMD3(-pitch, 0, 0)
-        lens.fieldOfView = CGFloat(2 * atan(half / focal) * 180 / .pi)
+        let halfAngle: Float = atan(half / focal)
+        let degrees: Float = Float(2) * halfAngle * 180 / Float.pi
+        lens.fieldOfView = CGFloat(degrees)
         lens.focusDistance = CGFloat(Self.far)
         // A longer lens blurs more: as soft behind Heron as through the iPhone's, whose half angle is 18 degrees.
-        let ratio = tan(Float(18) * .pi / 180) * focal / half
-        lens.fStop = CGFloat(1.1 * ratio * ratio)
-        let x = Float(at.feet.x - size.width / 2) / focal * Self.far
-        heron.simdPosition = SIMD3(x, Self.water - 0.07, 0)
-        heron.simdEulerAngles = SIMD3(0, atan2(-x, Self.far), 0)
-        gold.simdPosition = SIMD3(x, Self.water + 0.006, 0)
+        let phoneAngle: Float = Float(18) * Float.pi / 180
+        let ratio: Float = tan(phoneAngle) * focal / half
+        let stop: Float = Float(1.1) * ratio * ratio
+        lens.fStop = CGFloat(stop)
+        let offCentre: Float = Float(at.feet.x - size.width / 2)
+        let x: Float = offCentre / focal * Self.far
+        let wading: Float = Self.water - 0.07
+        heron.simdPosition = SIMD3<Float>(x, wading, 0)
+        let turn: Float = atan2(-x, Self.far)
+        heron.simdEulerAngles = SIMD3<Float>(0, turn, 0)
+        let floating: Float = Self.water + 0.006
+        gold.simdPosition = SIMD3<Float>(x, floating, 0)
     }
 
     /// The point of the water under a point of the picture. nil over the sky.
     func water(at point: CGPoint) -> SIMD3<Float>? {
-        let forward = SIMD3<Float>(0, -sin(pitch), -cos(pitch)), up = SIMD3<Float>(0, cos(pitch), -sin(pitch))
-        let across = Float(point.x - size.width / 2), high = Float(size.height / 2 - point.y)
-        let ray = forward * focal + SIMD3<Float>(across, 0, 0) + up * high
+        let sine: Float = sin(pitch)
+        let cosine: Float = cos(pitch)
+        let forward: SIMD3<Float> = SIMD3<Float>(0, -sine, -cosine)
+        let up: SIMD3<Float> = SIMD3<Float>(0, cosine, -sine)
+        let across: Float = Float(point.x - size.width / 2)
+        let high: Float = Float(size.height / 2 - point.y)
+        let ahead: SIMD3<Float> = forward * focal
+        let sideways: SIMD3<Float> = SIMD3<Float>(across, 0, 0)
+        let upward: SIMD3<Float> = up * high
+        let level: SIMD3<Float> = ahead + sideways
+        let ray: SIMD3<Float> = level + upward
         guard ray.y < -0.001 else { return nil }
-        let hit = eye + ray * ((Self.water - eye.y) / ray.y)
+        let drop: Float = Self.water - eye.y
+        let reach: Float = drop / ray.y
+        let along: SIMD3<Float> = ray * reach
+        let hit: SIMD3<Float> = eye + along
         return hit.z > -30 ? hit : nil
     }
 
@@ -524,8 +644,14 @@ final class LakeStage3D {
     var ringsOnWater: Int { rings.filter { $0.age < $0.life }.count }
 
     private func ripple(x: Float, z: Float, size: Float, life: Float) {
-        guard let i = rings.indices.max(by: { rings[$0].age / rings[$0].life < rings[$1].age / rings[$1].life }) else { return }
-        rings[i].node.simdPosition = SIMD3(x, Self.water + 0.004, z)
+        let oldest: Int? = rings.indices.max(by: { (a: Int, b: Int) -> Bool in
+            let first: Float = rings[a].age / rings[a].life
+            let second: Float = rings[b].age / rings[b].life
+            return first < second
+        })
+        guard let i = oldest else { return }
+        let surface: Float = Self.water + 0.004
+        rings[i].node.simdPosition = SIMD3<Float>(x, surface, z)
         (rings[i].age, rings[i].life, rings[i].size) = (0, life, size)
     }
 
@@ -539,36 +665,58 @@ final class LakeStage3D {
         body.state = pose
         let at = framing.places(in: size)
         if let pointer, !still {
-            body.eye = Float(max(-1, min(1, (pointer.x - at.feet.x) / max(60, size.width * 0.35)))) * 0.9
+            let off: CGFloat = pointer.x - at.feet.x
+            let span: CGFloat = max(CGFloat(60), size.width * CGFloat(0.35))
+            let lean: CGFloat = max(CGFloat(-1), min(CGFloat(1), off / span))
+            body.eye = Float(lean) * Float(0.9)
         } else {
             body.eye = 0
         }
         body.step(dt, still: still)
-        gold.opacity = isWaiting ? CGFloat(still ? 0.9 : 0.7 + 0.25 * sin(time * 3)) : 0
+        let wave: Float = sin(time * 3)
+        let pulse: Float = 0.7 + 0.25 * wave
+        let shine: Float = still ? 0.9 : pulse
+        gold.opacity = isWaiting ? CGFloat(shine) : CGFloat(0)
         gold.simdScale = SIMD3(repeating: 0.75)
         // Rings spread from Heron's legs now and then.
-        if !still, !isWaiting, Int(time / 2.6) != Int((time - dt) / 2.6) { ripple(x: heron.simdPosition.x, z: 0, size: 0.85, life: 2.6) }
+        let earlier: Float = time - dt
+        let beat: Int = Int(time / 2.6)
+        let lastBeat: Int = Int(earlier / 2.6)
+        if !still, !isWaiting, beat != lastBeat { ripple(x: heron.simdPosition.x, z: 0, size: 0.85, life: 2.6) }
         for i in rings.indices {
             if !still { rings[i].age += dt }
-            let f = rings[i].age / rings[i].life
+            let f: Float = rings[i].age / rings[i].life
             guard f < 1, !still else {
                 rings[i].node.opacity = 0
                 continue
             }
-            let eased = 1 - (1 - f) * (1 - f)
-            rings[i].node.simdScale = SIMD3(repeating: max(0.01, rings[i].size * (0.12 + 0.88 * eased)))
-            rings[i].node.opacity = CGFloat(0.75 * (1 - eased))
+            let left: Float = 1 - f
+            let eased: Float = 1 - left * left
+            let grown: Float = 0.12 + 0.88 * eased
+            let wide: Float = rings[i].size * grown
+            rings[i].node.simdScale = SIMD3<Float>(repeating: max(Float(0.01), wide))
+            let fading: Float = 1 - eased
+            let seen: Float = 0.75 * fading
+            rings[i].node.opacity = CGFloat(seen)
         }
         for one in bobbing where !still {
-            one.node.simdPosition.y = one.height + 0.012 * sin(time * 1.2 + one.offset * 3)
+            let drift: Float = time * 1.2
+            let phase: Float = drift + one.offset * 3
+            let lift: Float = 0.012 * sin(phase)
+            one.node.simdPosition.y = one.height + lift
         }
         if var flying = leap, !still {
             flying += dt / 0.9
             leap = flying < 1 ? flying : nil
             fish.isHidden = flying >= 1
-            let x = heron.simdPosition.x - 0.9 + flying * 0.6
-            fish.simdPosition = SIMD3(x, Self.water + sin(flying * .pi) * 0.8, 0.5)
-            fish.simdEulerAngles = SIMD3((flying - 0.5) * 2, .pi / 2, 0)
+            let from: Float = heron.simdPosition.x - 0.9
+            let x: Float = from + flying * 0.6
+            let arc: Float = sin(flying * Float.pi) * 0.8
+            let height: Float = Self.water + arc
+            fish.simdPosition = SIMD3<Float>(x, height, 0.5)
+            let tipped: Float = (flying - 0.5) * 2
+            let sideOn: Float = Float.pi / 2
+            fish.simdEulerAngles = SIMD3<Float>(tipped, sideOn, 0)
         }
         SCNTransaction.commit()
     }
@@ -630,8 +778,9 @@ final class LakeTouch {
     weak var stage: LakeStage3D?
 }
 
-/// The 3D lake in a SwiftUI page. Clicks go through to the page, which says what they mean.
-struct LakeStageView: NSViewRepresentable {
+/// The 3D lake in a SwiftUI page, with the painted lake under it until the first place stands. Clicks go through to
+/// the page, which says what they mean.
+struct LakeStageView: View {
     let framing: LakeStage3D.Framing
     let shown: LakeStage3D.Shown
     /// Reduce Motion: drawn only when something changed.
@@ -640,12 +789,66 @@ struct LakeStageView: NSViewRepresentable {
     let paused: Bool
     var caughtAt: Date?
     var touch: LakeTouch?
+    @State private var ready = false
+
+    var body: some View {
+        ZStack {
+            if !ready { painted.allowsHitTesting(false) }
+            LakeStageHost(framing: framing, shown: shown, still: still, paused: paused, caughtAt: caughtAt, touch: touch,
+                          onReady: { if !ready { ready = true } })
+        }
+    }
+
+    /// The same hour and day as a still painting.
+    @ViewBuilder private var painted: some View {
+        let sky = LakeSky.at(hour: shown.hour)
+        let ring: Color = shown.waiting ? Color(nsColor: shown.gold) : Color.white
+        switch framing {
+        case .banner:
+            let painter = TodayLakePainter(palette: sky.palette(on: shown.day), day: shown.day, hour: shown.hour, now: Date(), still: true,
+                                           rings: [], lookedAt: nil, caughtAt: nil, legRing: ring)
+            Canvas { ctx, size in painter.draw(ctx, size) }
+        case .guide:
+            GeometryReader { geo in
+                let at = framing.places(in: geo.size)
+                let side: CGFloat = at.tall / CGFloat(0.8)
+                let middle: CGFloat = at.feet.y - side * CGFloat(0.44)
+                ZStack(alignment: .topLeading) {
+                    Canvas { ctx, size in
+                        let night = sky == .night
+                        let sun: Double = shown.hour == 7 || shown.hour == 19 ? 0 : 1
+                        GuideLakePainter.drawLand(ctx, size, palette: sky.palette, sun: sun, night: night)
+                        GuideLakePainter.drawWater(ctx, size, t: 0, still: true, feet: at.feet, ring: ring)
+                    }
+                    GuideHeron(look: shown.look, mood: shown.mood)
+                        .frame(width: side, height: side)
+                        .position(x: at.feet.x, y: middle)
+                }
+            }
+        }
+    }
+}
+
+private struct LakeStageHost: NSViewRepresentable {
+    let framing: LakeStage3D.Framing
+    let shown: LakeStage3D.Shown
+    let still: Bool
+    let paused: Bool
+    let caughtAt: Date?
+    let touch: LakeTouch?
+    let onReady: @MainActor () -> Void
 
     func makeNSView(context: Context) -> LakeCanvas {
         let canvas = LakeCanvas(stage: LakeStage3D(framing: framing, shown: shown), framing: framing)
         touch?.stage = canvas.stage
         canvas.caughtAt = caughtAt
         canvas.set(still: still, paused: paused)
+        canvas.onReady = onReady
+        // A place built before is up already. SwiftUI takes no change of state while it is making the view.
+        if canvas.stage.isReady {
+            let report = onReady
+            Task { @MainActor in report() }
+        }
         return canvas
     }
 
@@ -669,6 +872,7 @@ final class LakeCanvas: NSView {
     private var framing: LakeStage3D.Framing
     private let picture = SCNView(frame: .zero, options: nil)
     var caughtAt: Date?
+    var onReady: (@MainActor () -> Void)?
     private var still = false, paused = false, stale = true
     private var link: CADisplayLink?
     private var last: CFTimeInterval = 0
@@ -695,9 +899,16 @@ final class LakeCanvas: NSView {
         stage = next
         picture.scene = next.scene
         picture.pointOfView = next.camera
-        next.onChange = { [weak self] in self?.stale = true }
+        next.onChange = { [weak self] in self?.changed() }
         next.fit(bounds.size)
+        changed()
+    }
+
+    /// Unseen until there is a place to show, so the painted lake under it stays in view.
+    private func changed() {
         stale = true
+        alphaValue = stage.isReady ? 1 : 0
+        if stage.isReady { onReady?() }
     }
 
     func show(_ shown: LakeStage3D.Shown, framing: LakeStage3D.Framing) {
@@ -708,7 +919,7 @@ final class LakeCanvas: NSView {
             stage.fit(bounds.size)
             stale = true
         }
-        if stage.show(shown) { stale = true }
+        if stage.show(shown) { changed() }
     }
 
     func set(still: Bool, paused: Bool) {

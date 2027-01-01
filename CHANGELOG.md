@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- The Mac lake, outdoor visits, the recap and your year's picture keep showing what was there while a 3D place is prepared, instead of holding the window still, and the iPhone finishes the widget's lake pictures even when the lake keeps changing; the widget's picture is sharper.
 - In a 3D place on the iPhone's [lake](docs/features/phone.md), the homes are built as real things (rafts of lashed planks, canvas tents, crates, camp desks, woven rugs, lily pads and folded paper boats), and in the iPhone and Mac visit rooms of [Mobile Office](docs/features/phone.md) the window shows one of the 3D places, sunlight lies on the floor and the room's feature piece is the Mac office's furniture model.
 - The lake widget, the Lock Screen cards and the [Watch](docs/features/phone.md) show your character standing by the 3D lake of the hour, and on Mac the [recap and your year's picture](docs/features/while-away.md) use that lake too, with the characters in its light.
 - In the browser, the [office](docs/features/office.md) has wood grain, plaster and woven fabric, cushions and feet on the seats, soft shadows, sunlight through the windows and a painted view with depth, by day and by night.

@@ -10,7 +10,14 @@ final class RecapLakeTests: XCTestCase {
         XCTAssertEqual([13, 23].map { RecapLake.place(hour: $0).hour }, ["day", "night"])
         XCTAssertEqual(RecapLake.night.scene, "lake")
         guard AvatarPicture.canDraw else { throw XCTSkip("no graphics chip to draw with") }
+        var clock = Date()
+        let recap = try XCTUnwrap(RecapLake.behindRecap(RecapLake.place(hour: 13)))
+        print("TIMING recap \(Int(-clock.timeIntervalSinceNow * 1000))")
+        XCTAssertTrue(RecapLake.behindRecap(RecapLake.place(hour: 13), keptOnly: true) === recap, "a view finds it without drawing")
+        clock = Date()
         let poster = try XCTUnwrap(RecapLake.behindYear)
+        print("TIMING year \(Int(-clock.timeIntervalSinceNow * 1000))")
+        XCTAssertTrue(RecapLake.keptYear === poster)
         XCTAssertEqual([poster.width, poster.height], [1080, 1350], "the size the picture is shared at")
         PlacePicture.isOn = false
         defer { PlacePicture.isOn = true }

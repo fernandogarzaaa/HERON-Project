@@ -38,6 +38,11 @@ public final class GlanceKeeper: NSObject, WCSessionDelegate {
     @ObservationIgnored private var last: Glance?
     @ObservationIgnored private var reloadedAt = Date.distantPast
     @ObservationIgnored private var drawing: Task<Void, Never>?
+    /// What the pictures are for, by their names, as last said.
+    @ObservationIgnored private var sketches: [String: Sketch] = [:]
+    @ObservationIgnored private var toDraw: Glance?
+    /// Pictures that could not be drawn. A name changes with the look, which is then tried afresh.
+    @ObservationIgnored private var failed: Set<String> = []
     /// Pictures the Watch asked for before they were drawn.
     @ObservationIgnored private var wanted: Set<String> = []
     private nonisolated let store = GlanceStore()
@@ -60,6 +65,7 @@ public final class GlanceKeeper: NSObject, WCSessionDelegate {
         onlyComputer = paired.count == 1 ? paired.first : nil
         guard store?.follow(chosen: chosen, paired: paired) == true else { return }
         drawing?.cancel()
+        (drawing, toDraw) = (nil, nil)
         last = nil
         reload()
         send(news: true)
@@ -120,39 +126,59 @@ public final class GlanceKeeper: NSObject, WCSessionDelegate {
         }
     }
 
+    /// Starts drawing what is missing, or tells the drawing already under way what is wanted now. What is finished stays.
     private func draw(_ sketches: [String: Sketch], for glance: Glance) {
-        guard let store, !store.missing(glance).isEmpty else { return }
-        drawing?.cancel()
-        drawing = Task {
-            // The lake is on screen and goes first.
-            try? await Task.sleep(for: .seconds(2))
-            defer { PlacePicture.rest() }
-            let now = LakeSky.now
-            // The cut-outs first, then the lake at this hour, then the other hours. One hour and look after another, so
-            // the place is built once for them.
-            func turn(_ name: String) -> (Int, String, String) {
-                guard let sketch = sketches[name], let sky = sketch.sky else { return (0, "", name) }
-                return (sky == now ? 1 : 2, sky.rawValue, "\(sketch.look)")
-            }
-            for name in store.missing(glance).sorted(by: { turn($0) < turn($1) }) {
-                // iOS lets no app draw in 3D out of sight. The next time it opens will do.
-                guard !Task.isCancelled, UIApplication.running?.applicationState == .active, let sketch = sketches[name] else { return }
-                let drawn: CGImage?
-                if let sky = sketch.sky {
-                    // Each takes a moment on the main thread; the screen gets a turn between two.
-                    try? await Task.sleep(for: .milliseconds(200))
-                    drawn = await PlacePicture.standing(look: sketch.look, mood: sketch.mood, in: Self.lake(sky), pixels: 360)
-                } else {
-                    drawn = await AvatarPicture.load(look: sketch.look, mood: sketch.mood, framing: sketch.framing, pixels: sketch.framing == .portrait ? 160 : 360)
-                }
-                guard let picture = drawn, let data = UIImage(cgImage: picture).pngData(), !Task.isCancelled else { continue }
-                store.add(data, named: name)
-                sendWanted()
+        (self.sketches, toDraw) = (sketches, glance)
+        guard let store, drawing == nil, nextPicture(in: store) != nil else { return }
+        drawing = Task { await drawMissing(into: store) }
+    }
+
+    /// The cut-outs first, then the lake at this hour, beginning with who the widget shows now, then the other hours. One
+    /// hour and look after another, so the place is built once for them.
+    private func nextPicture(in store: GlanceStore) -> String? {
+        guard let glance = toDraw else { return nil }
+        let now = LakeSky.now
+        let shown: String? = glance.figure().map { Glance.scenic($0, now) }
+        func turn(_ name: String) -> (Int, String, String) {
+            guard let sketch = sketches[name], let sky = sketch.sky else { return (0, "", name) }
+            let rank: Int = sky != now ? 3 : name == shown ? 1 : 2
+            return (rank, sky.rawValue, "\(sketch.look)")
+        }
+        let left: [String] = store.missing(glance).filter { sketches[$0] != nil && !failed.contains($0) }
+        return left.min { turn($0) < turn($1) }
+    }
+
+    private func drawMissing(into store: GlanceStore) async {
+        // A drawing that was called off has already been cleared away, and another may have taken its place.
+        defer {
+            if !Task.isCancelled { drawing = nil }
+            PlacePicture.rest()
+        }
+        // The lake is on screen and goes first.
+        try? await Task.sleep(for: .seconds(2))
+        while !Task.isCancelled, let name = nextPicture(in: store), let sketch = sketches[name] {
+            // Each takes a moment on the main thread; the screen gets a turn between two.
+            if sketch.sky == nil { await Task.yield() } else { try? await Task.sleep(for: .milliseconds(200)) }
+            // iOS lets no app draw in 3D out of sight. The next time it opens will do.
+            guard !Task.isCancelled, UIApplication.running?.applicationState == .active else { return }
+            let drawn: CGImage?
+            if let sky = sketch.sky {
+                drawn = await PlacePicture.standing(look: sketch.look, mood: sketch.mood, in: Self.lake(sky), pixels: 512)
+            } else {
+                drawn = await AvatarPicture.load(look: sketch.look, mood: sketch.mood, framing: sketch.framing, pixels: sketch.framing == .portrait ? 160 : 360)
             }
             guard !Task.isCancelled else { return }
-            store.tidy(glance)
-            reload()
+            if let drawn, let data = UIImage(cgImage: drawn).pngData(), store.add(data, named: name) {
+                sendWanted()
+            } else {
+                // Leaving the screen in the middle is no fault of the picture.
+                guard UIApplication.running?.applicationState == .active else { return }
+                failed.insert(name)
+            }
         }
+        guard !Task.isCancelled, let glance = toDraw else { return }
+        store.tidy(glance)
+        reload()
     }
 
     /// The lake the widgets show, in its own colours for that hour.

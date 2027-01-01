@@ -287,6 +287,8 @@ private struct RecapStage: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.heronSnapshotMode) private var snapshotMode
     @State private var landed = false
+    /// The 3D lake once it is drawn. The last one stays while another hour's is on its way.
+    @State private var drawn: CGImage?
 
     private var still: Bool { reduceMotion || snapshotMode }
     private var isHerons: Bool { item?.agent.id == NamedAgent.defaultID }
@@ -294,7 +296,8 @@ private struct RecapStage: View {
     var body: some View {
         GeometryReader { geo in
             let height = min(geo.size.height * 0.5, 340)
-            let lake = RecapLake.behindRecap(place)
+            // A snapshot has no second look, so it draws at once. On screen the body never draws the place.
+            let lake = snapshotMode ? RecapLake.behindRecap(place) : RecapLake.behindRecap(place, keptOnly: true) ?? drawn
             ZStack(alignment: .bottom) {
                 if let lake {
                     Color.clear.overlay { Image(decorative: lake, scale: 2).resizable().scaledToFill() }.clipped()
@@ -326,6 +329,12 @@ private struct RecapStage: View {
         }
         .clipped()
         .onAppear { withAnimation(.easeOut(duration: Self.flight)) { landed = true } }
+        .task(id: place.hour + place.colors.joined()) {
+            guard !snapshotMode else { return }
+            // The painted lake gets onto the screen first.
+            await Task.yield()
+            drawn = RecapLake.behindRecap(place)
+        }
         // The list beside it says all of this.
         .accessibilityHidden(true)
     }
@@ -375,12 +384,17 @@ enum RecapLake {
     static var night: AvatarScenery { place(hour: 23) }
 
     /// Horizon and water lie where the characters' own cameras put them. A view narrower than the picture loses the sides.
-    static func behindRecap(_ place: AvatarScenery) -> CGImage? {
-        PlacePicture.backdrop(of: place, width: 1400, height: 1200, horizon: 0.53, feet: 0.88, tall: 0.42)
+    static func behindRecap(_ place: AvatarScenery, keptOnly: Bool = false) -> CGImage? {
+        PlacePicture.backdrop(of: place, width: 1400, height: 1200, horizon: 0.53, feet: 0.88, tall: 0.42, keptOnly: keptOnly)
     }
 
     /// The size the year's picture is shared at.
-    static var behindYear: CGImage? {
-        PlacePicture.backdrop(of: night, width: 1080, height: 1350, horizon: 0.74, feet: 0.95, tall: 0.22)
+    static var behindYear: CGImage? { year(keptOnly: false) }
+
+    /// `behindYear` if it is already drawn.
+    static var keptYear: CGImage? { year(keptOnly: true) }
+
+    private static func year(keptOnly: Bool) -> CGImage? {
+        PlacePicture.backdrop(of: night, width: 1080, height: 1350, horizon: 0.74, feet: 0.95, tall: 0.22, keptOnly: keptOnly)
     }
 }

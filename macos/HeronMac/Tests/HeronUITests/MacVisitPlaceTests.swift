@@ -1,5 +1,6 @@
 #if os(macOS) && canImport(RealityKit)
 import AppKit
+import HeronPlaces
 import HeronVisit
 import ImageIO
 import Metal
@@ -34,19 +35,43 @@ final class MacVisitPlaceTests: XCTestCase {
     }
 
     @MainActor
-    func testAVisitShowsTheRealPlaceAndLeavesItBehind() throws {
+    func testAVisitShowsTheRealPlaceAndLeavesItBehind() async throws {
         try XCTSkipUnless(MTLCreateSystemDefaultDevice() != nil, "RealityKit needs a Metal device")
         _ = NSApplication.shared
         let canvas = MacVisitCanvas(visit: VisitPlace(kind: .outdoor, id: "sand"), wardrobe: StageWardrobe(), still: true)
         let view = try XCTUnwrap(canvas.subviews.compactMap { $0 as? ARView }.first)
         let root = try XCTUnwrap(view.scene.anchors.first)
+        await canvas.placeShown()
         XCTAssertNotNil(root.findEntity(named: "place:desert"))
 
         canvas.show(visit: VisitPlace(kind: .outdoor, id: "deck"), wardrobe: StageWardrobe(), still: true)
         XCTAssertNil(root.findEntity(named: "place:desert"))
+        await canvas.placeShown()
         XCTAssertNotNil(root.findEntity(named: "place:lake"))
         XCTAssertNil(root.findEntity(named: "ground"), "the old flat deck is gone; its boards are in the picture")
         XCTAssertNil(root.findEntity(named: "lake"), "and so is its strip of water")
+    }
+
+    /// How long the first picture of each outdoor floor takes, from nothing kept.
+    @MainActor
+    func testTimingOfTheFirstPictureForEachOutdoorFloor() async throws {
+        try XCTSkipUnless(MTLCreateSystemDefaultDevice() != nil, "SceneKit needs a Metal device")
+        _ = NSApplication.shared
+        let hour = MacVisitPlace.hour(PlaceAtmosphere.live(weather: nil))
+        for floor in VisitCatalog.outdoors {
+            let match = try XCTUnwrap(MacVisitPlace.match(floor.id))
+            let shot = VisitLighting.camera(visit: VisitPlace(kind: .outdoor, id: floor.id), typing: false, sheet: false, closeUp: false)
+            MacVisitPlace.forget()
+            let clock = ContinuousClock()
+            let start = clock.now
+            let made = await MacVisitPlace.make(match, hour: hour, eye: shot.eye, aim: shot.aim, fov: shot.fov)
+            let took = clock.now - start
+            let ms: Int64 = took.components.seconds * 1000 + took.components.attoseconds / 1_000_000_000_000_000
+            print("TIMING visit \(floor.id) \(ms)")
+            let first = try XCTUnwrap(made, floor.id)
+            let again = MacVisitPlace.picture(match, hour: hour, eye: shot.eye, aim: shot.aim, fov: shot.fov)
+            XCTAssertTrue(again === first, "\(floor.id) was drawn twice")
+        }
     }
 
     /// Every outdoor floor on the stage as it was (a flat sky and painted hills) and with its real place, Heron and all,
@@ -71,6 +96,7 @@ final class MacVisitPlaceTests: XCTestCase {
                 panel.orderBack(nil)
                 canvas.layoutSubtreeIfNeeded()
                 let view = try XCTUnwrap(canvas.subviews.compactMap { $0 as? ARView }.first)
+                await canvas.placeShown()
                 // Long enough for the figure, its textures and the room's light to arrive.
                 try await Task.sleep(for: .seconds(3))
                 let shot: NSImage? = await withCheckedContinuation { done in

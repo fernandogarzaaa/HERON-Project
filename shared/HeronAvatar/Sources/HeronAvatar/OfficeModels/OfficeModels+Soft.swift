@@ -193,8 +193,14 @@ private struct SoftMesh {
                 for k in 0...sides {
                     let t: Float = Float(k) / Float(sides) * 2 * Float.pi
                     let w = SIMD3<Float>(sin(t), 0, cos(t))
-                    places.append(at + w * p.x + SIMD3<Float>(0, p.y, 0))
-                    outs.append(simd_normalize(w * slope.x + SIMD3<Float>(0, slope.y + 1e-5, 0)))
+                    let flank: SIMD3<Float> = w * p.x
+                    let height = SIMD3<Float>(0, p.y, 0)
+                    let place: SIMD3<Float> = at + flank + height
+                    places.append(place)
+                    let sideways: SIMD3<Float> = w * slope.x
+                    let rise: Float = slope.y + Float(1e-5)
+                    let facing: SIMD3<Float> = sideways + SIMD3<Float>(0, rise, 0)
+                    outs.append(simd_normalize(facing))
                 }
             }
             sheet(2, sides + 1, places, outs, Array(repeating: color, count: places.count))
@@ -439,9 +445,13 @@ extension OfficeModels {
         for c in colors.dropFirst() {
             if softShade(c, of: main) { back = c } else { others.append(c) }
         }
-        let cream: SIMD3<Float> = others.count >= 2 ? others[0] : softPaint(0xEFE4D2) * (night ? 0.68 : 1)
-        let accent: SIMD3<Float> = others.last ?? softPaint(0xCC7650) * (night ? 0.68 : 1)
-        let wood = softPaint(0x8A5F43) * (night ? 0.6 : 1)
+        let dim: Float = night ? 0.68 : 1
+        let paleCream: SIMD3<Float> = softPaint(0xEFE4D2) * dim
+        let paleClay: SIMD3<Float> = softPaint(0xCC7650) * dim
+        let cream: SIMD3<Float> = others.count >= 2 ? others[0] : paleCream
+        let accent: SIMD3<Float> = others.last ?? paleClay
+        let woodShade: Float = night ? 0.6 : 1
+        let wood: SIMD3<Float> = softPaint(0x8A5F43) * woodShade
         var cloth = kit[.fabric] ?? SoftMesh()
         var feet = kit[.wood] ?? SoftMesh()
 
@@ -478,7 +488,8 @@ extension OfficeModels {
     private static func softArmchair(_ kit: inout SoftKit, _ colors: [SIMD3<Float>], _ night: Bool) {
         let main = softColor(colors, 0, 0x3F7CAC, night)
         var back: SIMD3<Float> = main * 0.83
-        var wood = softPaint(0x8A5F43) * (night ? 0.6 : 1)
+        let woodShade: Float = night ? 0.6 : 1
+        var wood: SIMD3<Float> = softPaint(0x8A5F43) * woodShade
         for c in colors.dropFirst() {
             if softShade(c, of: main) { back = c } else { wood = c }
         }
@@ -525,7 +536,13 @@ extension OfficeModels {
         cloth.ball(v3(0, 0.23, 0), v3(0.435, 0.27, 0.43), main, rows: 18, sides: 30, shape: slump)
         cloth.ball(v3(0, 0.43, -0.23), v3(0.34, 0.29, 0.18), back, rows: 12, sides: 24,
                    turn: simd_quatf(angle: -0.42, axis: v3(1, 0, 0)),
-                   shape: { way, p in p * (1 + 0.035 * sin(way.x * 9) * sin(way.y * 7)) })
+                   shape: { (way: SIMD3<Float>, p: SIMD3<Float>) -> SIMD3<Float> in
+                       let waveX: Float = sin(way.x * Float(9))
+                       let waveY: Float = sin(way.y * Float(7))
+                       let ripple: Float = Float(0.035) * waveX * waveY
+                       let swell: Float = Float(1) + ripple
+                       return p * swell
+                   })
         // The seams between its panels.
         for i in 0..<6 {
             let around: Float = (Float(i) + 0.5) / 6 * 2 * Float.pi
@@ -846,8 +863,13 @@ extension OfficeModels {
                 let out = v3(sin(a), 0, cos(a))
                 places.append(v3(x, y, 0) + out * r)
                 let rise: Float = (radius - left) / radius
-                outs.append(out * (1 - rise * 0.8) + v3(0, rise, 0))
-                tones.append(color * (0.92 + 0.22 * rib))
+                let flatten: Float = Float(1) - rise * Float(0.8)
+                let flank: SIMD3<Float> = out * flatten
+                let facing: SIMD3<Float> = flank + v3(0, rise, 0)
+                outs.append(facing)
+                let tone: Float = Float(0.92) + Float(0.22) * rib
+                let shaded: SIMD3<Float> = color * tone
+                tones.append(shaded)
             }
         }
         mesh.sheet(rows + 1, sides + 1, places, outs, tones)
@@ -976,7 +998,8 @@ extension OfficeModels {
             let (x, z, radius) = pad
             let sides = 22
             var places: [SIMD3<Float>] = [], outs: [SIMD3<Float>] = [], tones: [SIMD3<Float>] = []
-            let green3 = softPaint(0x79B268) * (1 - Float(n) * 0.1)
+            let darken: Float = Float(1) - Float(n) * Float(0.1)
+            let green3: SIMD3<Float> = softPaint(0x79B268) * darken
             let rings: [(Float, Float, Float)] = [(0, 0.088, 1.25), (0.55, 0.087, 0.95), (0.93, 0.089, 0.85), (1, 0.096, 1.05)]
             for (reach, y, shade) in rings {
                 for k in 0...sides {
@@ -984,7 +1007,10 @@ extension OfficeModels {
                     places.append(v3(x + cos(a) * radius * reach, y, z + sin(a) * radius * reach))
                     outs.append(v3(0, 1, 0))
                     // Veins: every other spoke a little paler.
-                    tones.append(green3 * (shade * (k % 3 == 0 ? 1.12 : 1)))
+                    let vein: Float = k % 3 == 0 ? 1.12 : 1
+                    let paleness: Float = shade * vein
+                    let toned: SIMD3<Float> = green3 * paleness
+                    tones.append(toned)
                 }
             }
             green.sheet(rings.count, sides + 1, places, outs, tones)

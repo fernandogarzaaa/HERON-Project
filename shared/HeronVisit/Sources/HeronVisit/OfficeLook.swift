@@ -173,13 +173,24 @@ enum RealityModel {
 
     private static func parts(of geometry: SCNGeometry, on node: SCNNode, in root: SCNNode, material: SCNMaterial) -> [ModelEntity] {
         guard let vertex = geometry.sources(for: .vertex).first, let normal = geometry.sources(for: .normal).first else { return [] }
-        let points = vectors(vertex).map { node.simdConvertPosition(SIMD3($0[0], $0[1], $0[2]), to: root) }
-        let normals = vectors(normal).map { simd_normalize(node.simdConvertVector(SIMD3($0[0], $0[1], $0[2]), to: root)) }
+        let points: [SIMD3<Float>] = vectors(vertex).map { (v: [Float]) -> SIMD3<Float> in
+            let local = SIMD3<Float>(v[0], v[1], v[2])
+            return node.simdConvertPosition(local, to: root)
+        }
+        let normals: [SIMD3<Float>] = vectors(normal).map { (v: [Float]) -> SIMD3<Float> in
+            let local = SIMD3<Float>(v[0], v[1], v[2])
+            let turned: SIMD3<Float> = node.simdConvertVector(local, to: root)
+            return simd_normalize(turned)
+        }
         guard normals.count == points.count else { return [] }
         let stretch = material.diffuse.contentsTransform
         let scale = SIMD2<Float>(Float(stretch.m11), Float(stretch.m22))
-        var spots = geometry.sources(for: .texcoord).first.map { source in
-            vectors(source).map { SIMD2($0[0] * scale.x, 1 - $0[1] * scale.y) }
+        var spots: [SIMD2<Float>] = geometry.sources(for: .texcoord).first.map { (source: SCNGeometrySource) -> [SIMD2<Float>] in
+            return vectors(source).map { (v: [Float]) -> SIMD2<Float> in
+                let across: Float = v[0] * scale.x
+                let up: Float = v[1] * scale.y
+                return SIMD2<Float>(across, Float(1) - up)
+            }
         } ?? []
         if spots.count != points.count { spots = Array(repeating: SIMD2<Float>(0, 0), count: points.count) }
         let tints = geometry.sources(for: .color).first.map { vectors($0) } ?? []
