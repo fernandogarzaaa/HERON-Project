@@ -181,12 +181,12 @@ public final class PracticeStore {
 
     // MARK: Requests
 
-    /// Cancelling a task marks its response stale even if the transport goes on to deliver it.
-    @discardableResult
     public nonisolated static func nanoseconds(_ seconds: Double) -> UInt64 {
         seconds > 0 ? UInt64(seconds * 1_000_000_000) : 0
     }
 
+    /// Cancelling a task marks its response stale even if the transport goes on to deliver it.
+    @discardableResult
     private func launch(_ job: Job, _ work: @escaping @MainActor (PracticeStore) async -> Void) -> Task<Void, Never> {
         cancel(job)
         let task = Task { [weak self] in
