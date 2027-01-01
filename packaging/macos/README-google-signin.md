@@ -12,8 +12,8 @@ Nothing in this guide is secret. Never paste a client secret, password or token 
 2. Enable the Gmail API and the Google Calendar API.
 3. On the Google Auth Platform, create an OAuth client of type **Desktop**. Heron sends the browser back to `http://127.0.0.1` with a port it chooses and the path `/oauth/callback/google`.
 4. Copy the client ID and the client secret. In Heron, open **Settings › Connections › Set up Google sign-in…**, paste both and choose **Save**. Heron keeps them in the Keychain. That is all the downloaded app needs; skip step 5.
-5. Only if you build Heron yourself and want them built in: when you build Heron on your Mac, put it in `HERON_GOOGLE_OAUTH_CLIENT_ID` before running `packaging/macos/build-local-with-oauth.sh`. The client ID is public. Do not commit it, and do not put it in CI.
-   Google's token endpoint asks a desktop client for its client secret too. Put that secret in the macOS Keychain as a generic password, service `heron-google-oauth-client-secret`, account `heron`, or in `HERON_GOOGLE_OAUTH_CLIENT_SECRET` for that one build. The build script reads it and does not print it. Never commit it, never paste it into this file, and never put it in CI.
+5. Only if you build Heron yourself and want them built in: put the client ID in `HERON_GOOGLE_OAUTH_CLIENT_ID` before running `packaging/macos/build-local-with-oauth.sh`. The client ID is public. Do not commit it, and do not put it in CI.
+   Put the client secret in the macOS Keychain as a generic password, service `heron-google-oauth-client-secret`, account `heron`, or in `HERON_GOOGLE_OAUTH_CLIENT_SECRET` for that one build. The build script reads it and does not print it. Never commit it, never paste it into this file, and never put it in CI.
 
 Until you publish the client, Google keeps it in **Testing** mode. The steps below are for that client.
 
