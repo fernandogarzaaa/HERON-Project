@@ -6,6 +6,7 @@
 - Settings › Agent Link says whether Heron can see and hear you, and if not, why. It also says why macOS may not ask for the camera and microphone again.
 - With a MacBook's lid closed, Talk, calls and hands-free listening say that its microphone is off, instead of hearing nothing.
 - Talk, calls and live practice on Mac understand you again. The echo canceller delivers the microphone's sound on several channels, and speech recognition heard only silence in it.
+- Hands-free listening on Mac is told to expect the name "Heron", so it is less often taken for another word.
 - Enrolling your voice stops when the microphone picks up no sound. Before, silence could be saved as your voice.
 
 ## 0.4.2 — 2027-01-01

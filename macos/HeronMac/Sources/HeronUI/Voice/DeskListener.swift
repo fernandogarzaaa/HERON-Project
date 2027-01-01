@@ -777,6 +777,8 @@ public final class SystemDeskCapture: DeskCapture, @unchecked Sendable {
         let next = SFSpeechAudioBufferRecognitionRequest()
         next.requiresOnDeviceRecognition = true
         next.shouldReportPartialResults = false
+        // A phrase counts only when it begins with the name as it is spelled, and "Heron" is easily taken for "Karen".
+        next.contextualStrings = ["Heron", "Hey Heron"]
         let rate = preroll.first?.format.sampleRate ?? 48_000
         let startMs = HostClock.nowMs() - Int64(Double(prerollFrames) / max(rate, 1) * 1_000)
         for buffer in preroll { next.append(buffer) }
