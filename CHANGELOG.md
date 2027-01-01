@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased
+
+- Connect Telegram in the Mac app: paste your bot's token in Settings › Phone, scan one code and press Start. See [Telegram, models on your Mac, and heads-ups](docs/features/easy-setup.md).
+- Use a model that runs on your Mac. Heron finds Ollama and LM Studio by itself, in Settings › Model and when you first set it up, and gives the model enough room for its instructions.
+- Settings › General has switches for the morning brief, meetings, urgent email and quiet hours. Turning on Agent Link for the first time turns the first three on, as its page says.
+- The "Phone connection" line in Settings is gone. It only ever meant Telegram, and said "Not connected" with an iPhone paired.
+- The button about schedules under "Keep working while I'm away" opens the page that has the switch.
+
 ## 0.4.2 — 2027-01-01
 
 - Every permission request has an **Always allow** button on your computer, also for commands, risky actions, paying and saved logins. The card says what it covers, and a risky one asks you to confirm. You can take each one back in Settings. Your "never" and "always ask" rules still win. See [Always allow](docs/features/always-allow.md).

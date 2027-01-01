@@ -1736,6 +1736,7 @@ final class AgentLinkTests: XCTestCase {
         XCTAssertTrue(rig.store.isOn)
         XCTAssertTrue(rig.defaults.bool(forKey: AgentLinkStore.consentKey))
         XCTAssertEqual(AgentLinkStore.consentKey, "observe_consent:agent_link:1")
+        XCTAssertTrue(rig.defaults.bool(forKey: AgentLinkStore.headsUpsKey), "what the sheet says Heron tells is turned on, once")
         let core = try await preview.settings()
         XCTAssertTrue(core.agentLink)
         XCTAssertTrue(rig.source.isOpen)

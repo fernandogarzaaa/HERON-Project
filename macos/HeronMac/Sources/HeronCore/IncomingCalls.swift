@@ -49,6 +49,46 @@ public struct IncomingCallChoices: Decodable, Equatable, Sendable {
     }
 }
 
+/// What Heron tells the owner without being asked, and when it keeps quiet. All of it is off until the owner turns it on.
+public struct HeadsUpChoices: Decodable, Equatable, Sendable {
+    public enum Change: Sendable, Equatable {
+        case brief(Bool), briefAt(String), meetings(Bool), mail(Bool)
+        /// `HH:MM-HH:MM`, or empty for none.
+        case quiet(String)
+
+        var body: [String: PhoneAnswer] {
+            switch self {
+            case .brief(let on): ["morning_brief": .flag(on)]
+            case .briefAt(let time): ["morning_brief_at": .text(time)]
+            case .meetings(let on): ["watch_next_meeting": .flag(on), "watch_calendar_conflicts": .flag(on)]
+            case .mail(let on): ["watch_urgent_mail": .flag(on)]
+            case .quiet(let hours): ["quiet_hours": .text(hours)]
+            }
+        }
+    }
+
+    public var brief = false
+    /// `HH:MM`, 24 hours.
+    public var briefAt = "08:00"
+    var nextMeeting = false
+    var conflicts = false
+    public var mail = false
+    public var quiet = ""
+
+    public init() {}
+
+    /// One switch for both notices about meetings.
+    public var meetings: Bool {
+        get { nextMeeting || conflicts }
+        set { (nextMeeting, conflicts) = (newValue, newValue) }
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case brief = "morningBrief", briefAt = "morningBriefAt", nextMeeting = "watchNextMeeting", conflicts = "watchCalendarConflicts"
+        case mail = "watchUrgentMail", quiet = "quietHours"
+    }
+}
+
 /// The routes under `/api/ring`, and the settings about them.
 public enum IncomingCallRequest: Sendable, Equatable {
     public enum Change: Sendable, Equatable {
@@ -67,6 +107,7 @@ public enum IncomingCallRequest: Sendable, Equatable {
 
     case settings
     case change(Change)
+    case headsUp(HeadsUpChoices.Change)
     /// The call that rings now, or null.
     case ringing
     /// "Call me now".
@@ -79,6 +120,7 @@ public enum IncomingCallRequest: Sendable, Equatable {
         switch self {
         case .settings: ("GET", "/settings", nil)
         case .change(let change): ("POST", "/settings", [change.wire.key: change.wire.value])
+        case .headsUp(let change): ("POST", "/settings", change.body)
         case .ringing: ("GET", "/ring", nil)
         case .now: ("POST", "/ring/now", [:])
         case .end(let id, let how): ("POST", Self.path(id), ["how": .text(how.rawValue)])
@@ -91,6 +133,7 @@ public enum IncomingCallRequest: Sendable, Equatable {
 
 public extension CoreClientProtocol {
     func incomingCallChoices() async throws -> IncomingCallChoices { try CoreWire.decode(IncomingCallChoices.self, try await incomingCalls(.settings)) }
+    func headsUpChoices() async throws -> HeadsUpChoices { try CoreWire.decode(HeadsUpChoices.self, try await incomingCalls(.settings)) }
     func ringingCall() async throws -> IncomingCall? { try CoreWire.decode(IncomingCall?.self, try await incomingCalls(.ringing)) }
     func answerCall(id: String) async throws -> AnsweredCall { try CoreWire.decode(AnsweredCall.self, try await incomingCalls(.end(id: id, how: .answered))) }
 }

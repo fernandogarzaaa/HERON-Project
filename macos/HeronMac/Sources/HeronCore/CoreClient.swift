@@ -50,7 +50,7 @@ public final class CoreClient: CoreClientProtocol, Sendable {
     public func teams(_ request: TeamRequest) async throws -> Data {
         let wire = request.wire
         let body = try wire.body.map { try JSONSerialization.jsonObject(with: JSONEncoder().encode($0)) as? [String: Any] } ?? nil
-        return try await send(wire.method, wire.path, body: body)
+        return try await send(wire.method, wire.path, body: body, timeout: request.timeout)
     }
 
     /// The Keychain may ask the owner first, so an answer can take a while.

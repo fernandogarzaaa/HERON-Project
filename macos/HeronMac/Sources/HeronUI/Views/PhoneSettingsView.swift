@@ -3,9 +3,11 @@ import CoreImage.CIFilterBuiltins
 import HeronCore
 import SwiftUI
 
-/// Settings › Phone: pair an iPhone with a code, and remove one that is lost or no longer used.
+/// Settings › Phone: pair an iPhone with a code, remove one that is lost or no longer used, and connect Telegram.
 struct PhoneTab: View {
     let store: PhonesStore
+    /// Left out of the first-run guide, which pairs an iPhone.
+    var telegram: TelegramStore?
     @State private var removing: PairedPhone?
     @Environment(\.heronTheme) private var theme
 
@@ -27,6 +29,7 @@ struct PhoneTab: View {
             if let note = store.listing?.awayNote {
                 Text(note).font(HeronFont.callout).foregroundStyle(theme.ink2).fixedSize(horizontal: false, vertical: true)
             }
+            if let telegram { TelegramSection(store: telegram).padding(.top, Spacing.s2) }
         }
         .task { await store.watch() }
         .confirmationDialog("Remove \(removing?.name ?? "this phone")?", isPresented: Binding(get: { removing != nil }, set: { if !$0 { removing = nil } }), presenting: removing) { phone in

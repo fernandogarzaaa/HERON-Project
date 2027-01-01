@@ -89,6 +89,28 @@ async fn add_key(State(st): super::S, headers: HeaderMap, Json(b): Json<KeyBody>
     Ok(Json(json!({"account": account_json(&st, &a), "provider": preset.id, "models": made.models, "main": main})))
 }
 
+#[derive(Deserialize)]
+struct LocalBody {
+    /// `ollama` or `lmstudio`.
+    id: String,
+    model: String,
+}
+
+/// The apps for local models that run on this computer, and what they have.
+async fn local(State(st): super::S, headers: HeaderMap) -> super::ApiResult {
+    super::connectors::local_connector_admin(&st, &headers)?;
+    Ok(Json(json!({"servers": crate::local_models::look(&st.app.cfg()).await})))
+}
+
+/// Heron itself uses a model on this computer from now on, once it has answered.
+async fn use_local(State(st): super::S, headers: HeaderMap, Json(b): Json<LocalBody>) -> super::ApiResult {
+    super::connectors::local_connector_admin(&st, &headers)?;
+    let a = crate::local_models::connect(&st.app.cfg(), &st.app.store, b.id.trim(), &b.model).await.map_err(failed)?;
+    st.app.store.audit("accounts", "account.local", &a.id, "user-local", &format!("{} ({})", a.name, a.provider));
+    super::settings::save_settings(&st.app, &json!({"provider": a.provider, "base_url": a.base_url, "model": a.model, "fast_model": "", "deep_model": "", "fallback_models": ""}))?;
+    Ok(Json(json!({"account": account_json(&st, &a), "note": crate::local_models::short_of_room(&st.app.store, &a)})))
+}
+
 /// The models to choose from, for the address and key being typed or the model in Settings. Asked anew every time.
 async fn menu(State(st): super::S, headers: HeaderMap, Json(ask): Json<crate::accounts::Menu>) -> super::ApiResult {
     super::connectors::local_connector_admin(&st, &headers)?;
@@ -176,6 +198,7 @@ pub(super) fn routes() -> Router<Arc<super::ServerState>> {
         .route("/accounts", get(list_accounts).post(add))
         .route("/accounts/key", post(add_key))
         .route("/accounts/models", post(menu))
+        .route("/accounts/local", get(local).post(use_local))
         .route("/accounts/{id}", post(edit).delete(drop_account))
         .route("/accounts/{id}/check", post(check))
         .route("/accounts/{id}/login", post(start_login).get(login_status).delete(cancel_login))

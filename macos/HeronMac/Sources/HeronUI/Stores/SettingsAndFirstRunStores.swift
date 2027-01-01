@@ -1519,7 +1519,12 @@ public final class FirstRunStore {
     public var accepted = false
     /// "The risk notice was updated. Please read the new version." after a 409.
     public private(set) var noticeUpdated = false
-    public var selectedProviderID: String?
+    public var selectedProviderID: String? {
+        didSet { if selectedProviderID != nil { usesModelOnThisMac = false } }
+    }
+    /// Heron already uses a model in Ollama or LM Studio, chosen in this guide, so none of the apps is picked.
+    public private(set) var usesModelOnThisMac = false
+    public var canContinueFromModel: Bool { usesModelOnThisMac || selectedProviderID != nil }
     public private(set) var loadState: LoadState = .idle
     public private(set) var isFinished = false
     public private(set) var error: String?
@@ -1610,6 +1615,7 @@ public final class FirstRunStore {
         isFinished = false
         error = nil
         selectedProviderID = nil
+        usesModelOnThisMac = false
     }
 
     public var canAccept: Bool { accepted && notice != nil }
@@ -1662,7 +1668,7 @@ public final class FirstRunStore {
     public func loadProviders() async {
         do {
             providers = try await client.providers()
-            if selectedProviderID == nil || providers.first(where: { $0.id == selectedProviderID })?.isSelectable != true {
+            if !usesModelOnThisMac, selectedProviderID == nil || providers.first(where: { $0.id == selectedProviderID })?.isSelectable != true {
                 selectedProviderID = recommendedID
             }
         } catch { self.error = describe(error) }
@@ -1671,7 +1677,16 @@ public final class FirstRunStore {
     /// "Check again" re-reads `/api/providers`.
     public func checkAgain() async { await loadProviders() }
 
+    public func useModelOnThisMac() {
+        selectedProviderID = nil
+        usesModelOnThisMac = true
+    }
+
     public func continueFromModel() async {
+        if usesModelOnThisMac {
+            (error, step) = (nil, .job)
+            return
+        }
         guard let id = selectedProviderID else { return }
         do {
             try await client.selectProvider(id: id)
