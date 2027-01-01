@@ -8,22 +8,33 @@ import simd
 import SwiftUI
 import UIKit
 
-/// Where the heads of everyone in a visit are on the screen, for the names above them. It changes only while the camera moves.
+/// Where the heads of everyone in a visit are on the screen, for the names above them. It changes only while somebody or the camera moves.
 @MainActor @Observable
 final class VisitMarks {
-    struct Head: Equatable { var crown: CGPoint, chin: CGPoint }
-    fileprivate(set) var heads: [String: Head] = [:]
+    struct Head: Equatable {
+        var crown: CGPoint, chin: CGPoint
+        /// Out of sight. The name then is at the edge, where the way to them begins.
+        var away: OfficeStage.Head.Side? = nil
+    }
+    private(set) var heads: [String: Head] = [:]
+    /// What one agent says to another in the office right now.
+    private(set) var speech: (id: String, says: String)?
+
+    func hear(_ next: (id: String, says: String)?) {
+        if next?.id != speech?.id || next?.says != speech?.says { speech = next }
+    }
 
     func show(_ next: [String: Head]) {
         let moved = next.count != heads.count || next.contains { id, head in
             guard let old = heads[id] else { return true }
-            return abs(old.crown.x - head.crown.x) > 0.5 || abs(old.crown.y - head.crown.y) > 0.5
+            return old.away != head.away || abs(old.crown.x - head.crown.x) > 0.5 || abs(old.crown.y - head.crown.y) > 0.5
         }
         if moved { heads = next }
     }
 }
 
-/// The RealityKit stage for Mobile Office rooms and outdoor floors. The lake keeps its SceneKit world.
+/// The RealityKit stage for outdoor floors, and for the main agent seen close up in a Mobile Office room. The lake keeps its
+/// SceneKit world, and the office with everyone in it is `TeamRoomStage`.
 struct RealityVisitStage: UIViewRepresentable {
     let visit: VisitPlace
     let wardrobe: StageWardrobe
@@ -102,17 +113,13 @@ final class RealityVisitCanvas: UIView {
     private var aim = SIMD3<Float>(0.12, 0.74, 1.40)
     private var closeUp = false
     /// A full-screen call. The shot changes with it; under Reduce Motion at once.
-    var inCall = false { didSet { for mate in mates.values { mate.figure.isEnabled = !inCall } } }
+    var inCall = false { didSet { mates.isHidden = inCall } }
     /// Whom the panel is about.
     var subject: String?
     var marks: VisitMarks?
     var tappedGuest: (String) -> Void = { _ in }
 
-    private struct Mate { let guest: VisitGuest, acting: VisitActing, figure: Entity, top: Float }
-    private var guests: [VisitGuest] = []
-    private var mates: [String: Mate] = [:]
-    private var seats: [String: Int] = [:]
-    private var arriving: Task<Void, Never>?
+    private let mates = VisitMates()
     private var top: Float = 1.3
     private var motes: [ModelEntity] = []
     private var fedTick = 0
@@ -168,7 +175,7 @@ final class RealityVisitCanvas: UIView {
         (self.visit, self.wardrobe, self.night, self.still, self.typing, self.sheet) = (visit, wardrobe, night, still, typing, sheet)
         acting.typing = typing
         acting.reduceMotion(still)
-        for mate in mates.values { mate.acting.reduceMotion(still) }
+        mates.reduceMotion(still)
         if sceneChanged {
             rebuild()
         } else if dressed {
@@ -200,65 +207,12 @@ final class RealityVisitCanvas: UIView {
         acting.lookCurious()
     }
 
-    /// The other agents come in one after another, so the room itself is there at once.
-    func seat(_ next: [VisitGuest]) {
-        let next = Array(next.prefix(VisitCrowd.most))
-        guard next != guests else { return }
-        guests = next
-        seats = VisitCrowd.seats(next.map(\.id), kept: seats)
-        for (id, mate) in mates {
-            guard let guest = next.first(where: { $0.id == id }), guest.wardrobe == mate.guest.wardrobe else {
-                mate.figure.removeFromParent()
-                mates[id] = nil
-                continue
-            }
-            mate.acting.typing = guest.isBusy
-        }
-        guard arriving == nil, absent != nil else { return }
-        arriving = Task { [weak self] in
-            while let guest = self?.absent {
-                await VisitActing.prepare(guest.wardrobe)
-                await Task.yield()
-                // Whoever was sent away meanwhile does not come in.
-                guard self?.absent == guest else { continue }
-                self?.welcome(guest)
-            }
-            self?.arriving = nil
-        }
-    }
-
-    private var absent: VisitGuest? { guests.first { mates[$0.id] == nil } }
-
-    private func welcome(_ guest: VisitGuest) {
-        let acting = VisitActing(), figure = acting.makeFigure(guest.wardrobe)
-        figure.name = "guest:" + guest.id
-        figure.isEnabled = !inCall
-        let mate = Mate(guest: guest, acting: acting, figure: figure, top: Self.height(of: figure))
-        mates[guest.id] = mate
-        stand(mate)
-    }
-
-    private func stand(_ mate: Mate) {
-        let spots = VisitCrowd.spots(visit.kind)
-        guard let seat = seats[mate.guest.id], spots.indices.contains(seat) else { return }
-        root.addChild(mate.figure)
-        mate.acting.place(mate.figure, at: spots[seat], from: Float(seat + 1) * 1.7)
-        mate.acting.typing = guests.first { $0.id == mate.guest.id }?.isBusy ?? false
-        mate.acting.reduceMotion(still)
-    }
-
-    /// Hat and ears included.
-    private static func height(of figure: Entity) -> Float {
-        let top = figure.visualBounds(relativeTo: figure).max.y * figure.scale.y
-        return top.isFinite ? min(max(top, 0.8), 2) : 1.3
-    }
+    func seat(_ next: [VisitGuest]) { mates.seat(next) }
 
     private var shot: VisitShot {
-        guard !guests.isEmpty, !inCall else { return .alone }
+        guard !mates.guests.isEmpty, !inCall else { return .alone }
         guard sheet, let subject else { return .everyone }
-        let spots = VisitCrowd.spots(visit.kind)
-        guard let seat = seats[subject], spots.indices.contains(seat) else { return .alone }
-        return .guest(spots[seat])
+        return mates.spot(of: subject).map { .guest($0) } ?? .alone
     }
 
     private func target() -> (eye: SIMD3<Float>, aim: SIMD3<Float>, fov: Float) {
@@ -275,7 +229,7 @@ final class RealityVisitCanvas: UIView {
             heads[id] = .init(crown: crown, chin: chin)
         }
         add("heron", figure, top)
-        for (id, mate) in mates { add(id, mate.figure, mate.top) }
+        for (id, mate) in mates.all { add(id, mate.figure, mate.top) }
         marks.show(heads)
     }
 
@@ -287,7 +241,7 @@ final class RealityVisitCanvas: UIView {
             previous.removeFromParent()
         }
         root.addChild(figure)
-        top = Self.height(of: figure)
+        top = VisitMates.height(of: figure)
         acting.place(figure, in: visit)
         acting.typing = typing
         acting.reduceMotion(still)
@@ -317,7 +271,7 @@ final class RealityVisitCanvas: UIView {
         }
         props = VisitProps(in: root)
         replaceFigure()
-        for mate in mates.values { stand(mate) }
+        mates.move(to: root, kind: visit.kind, still: still)
         camera = PerspectiveCamera()
         root.addChild(camera)
         addMotes()
@@ -326,7 +280,7 @@ final class RealityVisitCanvas: UIView {
 
     func tick(_ deltaTime: Float) {
         let dt = props.advance(deltaTime, still: still)
-        if !inCall { for mate in mates.values { mate.acting.tick(dt: dt, voice: 0) } }
+        mates.tick(dt)
         acting.tick(dt: dt, voice: speechLevel())
         let target = target()
         let k = min(1, dt * 4.2)
@@ -383,9 +337,9 @@ final class RealityVisitCanvas: UIView {
         let ny = Float(1 - point.y / max(view.bounds.height, 1) * 2)
         acting.lookToward(SIMD2(nx, ny))
         let hit = view.entity(at: point)
-        if let mate = mates.values.first(where: { $0.acting.isFigure(hit) }) {
+        if let guest = mates.who(hit) {
             closeUp = false
-            tappedGuest(mate.guest.id)
+            tappedGuest(guest)
             return
         }
         if visit.kind == .office, let action = RealityOffice.propAction(in: view.scene, along: view.ray(through: point)) {

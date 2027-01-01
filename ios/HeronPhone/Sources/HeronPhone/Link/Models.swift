@@ -2,6 +2,7 @@ import Foundation
 #if !HERON_SHARE_EXTENSION
 import HeronAvatar
 import HeronInspector
+import HeronVisit
 #endif
 
 // What the computer sends. Every type reads only what the phone shows and forgives anything new.
@@ -230,7 +231,15 @@ public struct Worker: Decodable, Equatable, Identifiable, Sendable {
     public var isBusy: Bool { state != .idle && state != .done }
 }
 
-struct Office: Decodable { var agents: [Worker] }
+/// Who is in the office. `now` is the same answer as the Mac app reads it, with the board and the small talk.
+public struct Office: Decodable, Sendable {
+    public var agents: [Worker]
+    public var now: OfficeNow?
+
+    private enum CodingKeys: String, CodingKey { case agents }
+
+    public init(agents: [Worker], now: OfficeNow? = nil) { (self.agents, self.now) = (agents, now) }
+}
 
 public struct Conversation: Decodable, Equatable, Identifiable, Sendable {
     public var id: String

@@ -13,6 +13,10 @@ public protocol HeronLink: Sendable {
     #if !HERON_SHARE_EXTENSION
     func today() async throws -> Today
     func workers() async throws -> [Worker]
+    /// The same agents, with what the Mac's office shows besides.
+    func office() async throws -> Office
+    /// How the owner arranged the office, as JSON for `OfficePlanner`. Nil from a computer that doesn't tell a phone.
+    func officeRoom() async throws -> Data?
     func conversations() async throws -> [Conversation]
     func transcript(_ id: String) async throws -> Transcript
     func citation(_ source: FileCitation, in session: String) async throws -> Data
@@ -151,6 +155,8 @@ public protocol HeronLink: Sendable {
 public extension HeronLink {
     func rest() async {}
     #if !HERON_SHARE_EXTENSION
+    func office() async throws -> Office { Office(agents: try await workers()) }
+    func officeRoom() async throws -> Data? { nil }
     func wearCreator(_ look: AgentLook, agent: String, expected: AgentLook) async throws -> AgentLook { throw LinkError.tooOld }
 
     func citation(_ source: FileCitation, in session: String) async throws -> Data { throw LinkError.tooOld }
@@ -457,7 +463,19 @@ public actor ComputerLink: HeronLink {
     public func hello() async throws -> Hello { try await get(Hello.self, "/phone") }
     #if !HERON_SHARE_EXTENSION
     public func today() async throws -> Today { try await get(Today.self, "/today") }
-    public func workers() async throws -> [Worker] { try await get(Office.self, "/office").agents }
+    public func workers() async throws -> [Worker] { try await office().agents }
+
+    public func office() async throws -> Office {
+        let data = try await call("/office")
+        var office = try Wire.decode(Office.self, data)
+        office.now = try? JSONDecoder().decode(OfficeNow.self, from: data)
+        return office
+    }
+
+    public func officeRoom() async throws -> Data? {
+        let answer = try JSONSerialization.jsonObject(with: try await call("/office/room")) as? [String: Any]
+        return try answer?["plan"].map { try JSONSerialization.data(withJSONObject: $0, options: .fragmentsAllowed) }
+    }
     public func conversations() async throws -> [Conversation] { try await get([Conversation].self, "/sessions") }
     public func transcript(_ id: String) async throws -> Transcript { try await get(Transcript.self, "/sessions/\(id)") }
 

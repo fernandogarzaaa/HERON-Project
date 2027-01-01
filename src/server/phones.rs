@@ -306,6 +306,8 @@ fn router(st: Arc<super::ServerState>) -> Router {
         .route("/phone/answer", post(answer_ask).layer(axum::extract::DefaultBodyLimit::max(256 * 1024)))
         .route("/today", get(phone_today))
         .route("/office", get(super::office::get_office))
+        // To look at only. The room is arranged at the computer.
+        .route("/office/room", get(super::office::get_room))
         .route("/jobs/finished", get(super::office::finished))
         .route("/jobs", get(super::phone_jobs::list_jobs))
         .route("/jobs/{id}", post(super::phone_jobs::switch_job))
@@ -820,13 +822,13 @@ pub(super) mod tests {
     async fn the_door_serves_a_paired_phone_and_only_what_is_meant_for_one() {
         let mac = mac(vec![], |_| {}).await;
         let phone = mac.pair().await;
-        for path in ["/phone", "/teams", "/today", "/office", "/jobs/finished", "/jobs", "/quiet-hours", "/ask-rules", "/looks", "/place", "/visit", "/team/starters", "/team/models", "/voices", "/voices/packs", "/voices/chosen", "/voices/clones", "/sessions", "/approvals", "/approvals/live", "/artifacts", "/evolution/timeline", "/memory/timeline", "/evolution/proposals", "/evolution/scorecards", "/inherit"] {
+        for path in ["/phone", "/teams", "/today", "/office", "/office/room", "/jobs/finished", "/jobs", "/quiet-hours", "/ask-rules", "/looks", "/place", "/visit", "/team/starters", "/team/models", "/voices", "/voices/packs", "/voices/chosen", "/voices/clones", "/sessions", "/approvals", "/approvals/live", "/artifacts", "/evolution/timeline", "/memory/timeline", "/evolution/proposals", "/evolution/scorecards", "/inherit"] {
             assert_eq!(phone.send("GET", path, Value::Null).await.status(), 200, "{path}");
             for key in ["", "mac-token", "x"] {
                 assert_eq!(mac.call("GET", path, key, Value::Null).await.status(), 401, "{path} with {key:?}");
             }
         }
-        for (method, path) in [("GET", "/settings"), ("POST", "/settings"), ("POST", "/mode"), ("GET", "/grants"), ("GET", "/phones"), ("POST", "/phones/pair"), ("DELETE", "/phones/x"), ("GET", "/agents"), ("POST", "/agents"), ("POST", "/agents/x"), ("DELETE", "/agents/x"), ("DELETE", "/team/bots/x"), ("POST", "/team/bots/x"), ("POST", "/team/models"), ("POST", "/team/models/x"), ("DELETE", "/team/models/x"), ("GET", "/accounts"), ("POST", "/accounts"), ("POST", "/accounts/x"), ("POST", "/accounts/x/login"), ("POST", "/tasks"), ("POST", "/schedules"), ("GET", "/logins"), ("POST", "/sessions/x"), ("DELETE", "/sessions/x"), ("POST", "/undo"), ("GET", "/audit"), ("DELETE", "/ask-rules"), ("DELETE", "/jobs/1"), ("GET", "/jobs/1"), ("GET", "/nevers"), ("POST", "/unrestricted"), ("DELETE", "/artifacts/1"), ("POST", "/artifacts/1/restore"), ("GET", "/artifacts/1/export"), ("POST", "/evolution/proposals/x/approve"), ("POST", "/evolution/idle-pass"), ("POST", "/organism/runs"), ("POST", "/organism/runs/x/tick"), ("POST", "/organism/runs/x/drive")] {
+        for (method, path) in [("GET", "/settings"), ("POST", "/settings"), ("POST", "/mode"), ("GET", "/grants"), ("GET", "/phones"), ("POST", "/phones/pair"), ("DELETE", "/phones/x"), ("GET", "/agents"), ("POST", "/agents"), ("POST", "/agents/x"), ("DELETE", "/agents/x"), ("DELETE", "/team/bots/x"), ("POST", "/team/bots/x"), ("POST", "/team/models"), ("POST", "/team/models/x"), ("DELETE", "/team/models/x"), ("GET", "/accounts"), ("POST", "/accounts"), ("POST", "/accounts/x"), ("POST", "/accounts/x/login"), ("POST", "/tasks"), ("POST", "/office/room"), ("POST", "/office/room/describe"), ("POST", "/schedules"), ("GET", "/logins"), ("POST", "/sessions/x"), ("DELETE", "/sessions/x"), ("POST", "/undo"), ("GET", "/audit"), ("DELETE", "/ask-rules"), ("DELETE", "/jobs/1"), ("GET", "/jobs/1"), ("GET", "/nevers"), ("POST", "/unrestricted"), ("DELETE", "/artifacts/1"), ("POST", "/artifacts/1/restore"), ("GET", "/artifacts/1/export"), ("POST", "/evolution/proposals/x/approve"), ("POST", "/evolution/idle-pass"), ("POST", "/organism/runs"), ("POST", "/organism/runs/x/tick"), ("POST", "/organism/runs/x/drive")] {
             let status = phone.send(method, path, if method == "GET" { Value::Null } else { json!({}) }).await.status().as_u16();
             assert!(status == 404 || status == 405, "{method} {path} answered {status}");
         }

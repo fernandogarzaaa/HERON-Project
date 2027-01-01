@@ -78,6 +78,10 @@ public final class PhoneModel {
 
     public private(set) var today = Today()
     public private(set) var workers: [Worker] = []
+    /// What the Mac's office shows besides who works: the board, small talk and titles.
+    public private(set) var office: OfficeNow?
+    /// How the owner arranged the office. Nil until this computer has said it once.
+    var officePlan: OfficePlan?
     public private(set) var conversations: [Conversation] = []
     public private(set) var needs: [Need] = [] {
         didSet {
@@ -361,6 +365,7 @@ public final class PhoneModel {
         link = id == Self.demoID ? DemoLink(visit: visitRecord, look: outfit) : computers.first { $0.id == id }.map(connect)
         (status, today, workers, conversations, needs, answering) = (.connecting, Today(), [], [], [], [])
         lakeWeather = nil
+        (office, officePlan) = (nil, TeamRoom.load(computer: id, settings: settings))
         pendingSend = nil
         (openID, transcript, sending, live, lastSeq, pushRelay) = (nil, nil, nil, [:], nil, nil)
         (finished, knowsFinished, looks, steps, catches, reply, given) = (Finished(), false, [:], [:], [], nil, [:])
@@ -406,6 +411,7 @@ public final class PhoneModel {
         }
         PracticeShortcut(settings: settings, owner: id).forget()
         VisitStore.forget(computer: id, settings: settings)
+        TeamRoom.forget(computer: id, settings: settings)
         settings.removeObject(forKey: VisitRetry.key(id))
         guard chosen == id else { return }
         if let next = left.first { choose(next.id); resume() } else {
@@ -416,6 +422,7 @@ public final class PhoneModel {
             (visitSession, visitRecord, looks) = (VisitSession(), VisitRecord(), [:])
             (visitRetry, visitsLocalOnly) = (VisitRetry(), false)
             (workers, computerSettings, computerSettingsProblem, startersProblem) = ([], nil, nil, nil)
+            (office, officePlan) = (nil, nil)
             clearEvolutionStudio()
             (unrestricted, unrestrictedUntil, noticeUnavailable) = (false, nil, false)
             (approving, digits, needs) = (.off, nil, [])
@@ -668,7 +675,7 @@ public final class PhoneModel {
         let session = reads.session, needsRequest = UUID()
         reads.needs = needsRequest
         async let today = try? link.today()
-        async let workers = try? link.workers()
+        async let workers = try? link.office()
         providerCheck = UUID()
         async let conversations = try? link.conversations()
         async let needs = try? link.needs()
@@ -812,9 +819,16 @@ public final class PhoneModel {
     private func loadWorkers() async {
         officeRequest += 1
         let request = officeRequest, nameAtStart = mainName
-        guard let link, let now = try? await link.workers(), isCurrent(link), request == officeRequest, !Task.isCancelled else { return }
+        guard let link, let now = try? await link.office(), isCurrent(link), request == officeRequest, !Task.isCancelled else { return }
         meet(now, nameAtStart: nameAtStart)
         heardAt = .now
+    }
+
+    /// Small talk and the board change without an event of their own, and the owner may move furniture on the Mac.
+    func refreshOffice() async {
+        guard status == .awake else { return }
+        await loadWorkers()
+        await loadOfficePlan()
     }
 
     /// The main bot before the computer has said its name. "Heron" is the name it starts with.
@@ -824,7 +838,9 @@ public final class PhoneModel {
     private static let onlyHeron = defaultCallable()
     private static func namesKey(_ computer: String) -> String { "names-\(computer)" }
 
-    private func meet(_ now: [Worker], nameAtStart: String) {
+    private func meet(_ answer: Office, nameAtStart: String) {
+        office = answer.now
+        let now = answer.agents
         workers = now
         guard !now.isEmpty else { return }
         let teammates = now.filter { $0.saved && $0.id != "heron" }

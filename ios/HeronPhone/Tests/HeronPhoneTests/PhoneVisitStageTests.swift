@@ -100,14 +100,14 @@ final class PhoneVisitStageTests: XCTestCase {
     }
 
     @MainActor
-    func testTheOtherAgentsStandInTheRoomWithNamesAboveThem() async throws {
+    func testTheOtherAgentsStandOnTheFloorWithNamesAboveThem() async throws {
         try XCTSkipUnless(MTLCreateSystemDefaultDevice() != nil, "RealityKit needs a Metal device")
         func guest(_ id: String, _ body: String) -> VisitGuest {
             var look = AgentLook()
             look.body = body
             return VisitGuest(id: id, wardrobe: StageWardrobe(look: look))
         }
-        let canvas = RealityVisitCanvas(visit: VisitPlace(kind: .office, id: "loft"), wardrobe: StageWardrobe(), night: false, still: true,
+        let canvas = RealityVisitCanvas(visit: VisitPlace(kind: .outdoor, id: "deck"), wardrobe: StageWardrobe(), night: false, still: true,
                                         typing: false, sheet: false, tapped: {})
         canvas.frame = CGRect(x: 0, y: 0, width: 393, height: 852)
         canvas.layoutIfNeeded()
@@ -127,8 +127,8 @@ final class PhoneVisitStageTests: XCTestCase {
         let cloudy = try XCTUnwrap(root.findEntity(named: "guest:cloudy"))
         let spot = cloudy.position
 
-        // Another room keeps them. One who leaves makes room, and the other stays put.
-        canvas.show(visit: VisitPlace(kind: .office, id: "cabin"), wardrobe: StageWardrobe(), night: false, still: true, typing: false, sheet: false)
+        // Another floor keeps them. One who leaves makes room, and the other stays put.
+        canvas.show(visit: VisitPlace(kind: .outdoor, id: "lawn"), wardrobe: StageWardrobe(), night: false, still: true, typing: false, sheet: false)
         XCTAssertEqual(names(), ["guest:cloudy", "guest:reed"])
         canvas.seat([guest("cloudy", "robot")])
         XCTAssertEqual(names(), ["guest:cloudy"])
