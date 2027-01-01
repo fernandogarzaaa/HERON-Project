@@ -135,6 +135,19 @@ final class AvatarStateMachineTests: XCTestCase {
         XCTAssertEqual(m, before)
     }
 
+    func testKnowsWhichConversationsAreWorking() {
+        var m = AvatarStateMachine()
+        m.handle(started(run: "r1"), at: t0)
+        m.handle(event(.toolStart(id: "t", name: "x", summary: "", risk: "safe"), run: "r2", session: "job"), at: t0)
+        XCTAssertEqual(m.workingSessions, ["s1", "job"])
+        m.handle(event(.done(text: "", title: nil), run: "r1"), at: t0)
+        XCTAssertEqual(m.workingSessions, ["job"])
+        m.handle(event(.runEnd, run: "r2", session: "job"), at: t0)
+        XCTAssertTrue(m.workingSessions.isEmpty)
+        m.rebuild(running: ["job"], approvals: [])
+        XCTAssertEqual(m.workingSessions, ["job"])
+    }
+
     // MARK: After a resync
 
     func testResyncAloneChangesNothing() {

@@ -43,6 +43,10 @@ public struct AvatarStateMachine: Equatable, Sendable {
     /// Runs that started and haven't ended, by run id (or session id when an event has no run id, and after a
     /// `rebuild`, as the core's answers name conversations and not runs).
     public private(set) var activeRuns: Set<String> = []
+    /// The conversation of each run seen at work, under the same keys as `activeRuns`.
+    public private(set) var runSessions: [String: String] = [:]
+    /// The conversations that are working, which may not be the one on screen.
+    public var workingSessions: Set<String> { Set(runSessions.values) }
     /// Live approvals not yet resolved or parked, with the run each belongs to.
     public private(set) var pendingApprovals: [String: String] = [:]
 
@@ -56,13 +60,16 @@ public struct AvatarStateMachine: Equatable, Sendable {
         switch event.kind {
         case .session(_, let runID):
             activeRuns.insert(runID)
+            runSessions[runID] = event.sessionID
             errorSince = nil
             state = pendingApprovals.isEmpty ? .thinking : .awaitingApproval
         case .text:
             // The first text of a run starts the reply. Later text stays `speaking`; after a tool call
             // (`thinking`) the next text starts it again (DESIGN-CHOICES.md).
+            if state != .error { runSessions[run] = event.sessionID }
             if state != .error && pendingApprovals.isEmpty { state = .speaking }
         case .toolStart:
+            if state != .error { runSessions[run] = event.sessionID }
             if state != .error && pendingApprovals.isEmpty { state = .thinking }
         case .approval(let request):
             pendingApprovals[request.id] = run
@@ -95,6 +102,7 @@ public struct AvatarStateMachine: Equatable, Sendable {
     public mutating func rebuild(running sessions: Set<String>, approvals: [ApprovalRequest]) {
         // A run that waits for an answer is still going.
         activeRuns = sessions.union(approvals.compactMap(\.sessionID))
+        runSessions = Dictionary(activeRuns.map { ($0, $0) }, uniquingKeysWith: { _, last in last })
         pendingApprovals = Dictionary(approvals.map { ($0.id, $0.sessionID ?? "-") }, uniquingKeysWith: { _, last in last })
         errorSince = nil
         state = settled()
@@ -114,6 +122,7 @@ public struct AvatarStateMachine: Equatable, Sendable {
     private mutating func forget(_ run: String, session: String?) {
         let keys: Set<String> = [run, session ?? run]
         activeRuns.subtract(keys)
+        for key in keys { runSessions[key] = nil }
         pendingApprovals = pendingApprovals.filter { !keys.contains($0.value) }
     }
 

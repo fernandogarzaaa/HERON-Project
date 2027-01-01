@@ -451,8 +451,9 @@ public final class AppModel {
     public var statusLine: String {
         switch avatar.state {
         case .thinking, .speaking:
-            let title = chat.title
-            return chat.currentSessionID == nil ? "Working…" : "Working on “\(title)”"
+            // A scheduled job or another bot may be the one at work: the open conversation is named only when it is.
+            guard let id = chat.currentSessionID, avatar.machine.workingSessions.contains(id) else { return "Working…" }
+            return "Working on “\(chat.title)”"
         default: return avatar.state.statusLine
         }
     }

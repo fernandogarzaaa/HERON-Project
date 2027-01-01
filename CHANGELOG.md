@@ -10,6 +10,7 @@
 - On a call, saying "okay" or "thanks" while Heron works lets it go on.
 - On iPhone, the character's mouth moves while Heron speaks with your Personal Voice.
 - On Mac, after sleep or a restart of Heron's core, the sidebar character shows what is really happening: it no longer stays on working or waiting, and does not miss an approval.
+- On Mac, the sidebar names your open conversation only when that one is working, and says "Working…" for a scheduled job or another bot.
 
 ## 0.4.2 — 2027-01-01
 
