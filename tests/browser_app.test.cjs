@@ -4199,3 +4199,18 @@ test('a cheer starts on the ground and lands, however long it lasts', () => {
     assert.ok(Math.abs(cheer.end) < .001, `${length} frames: left at ${cheer.end}`);
   }
 });
+
+test('two characters with the same look move apart once each is told whose it is', () => {
+  const figure = character(), alike = (first, second) => {
+    const a = figure.make(first), b = figure.make(second);
+    let same = 0;
+    for (let i = 1; i <= 600; i++) {
+      const now = { time: i / 60, dt: 1 / 60 };
+      if (a.frame(now).join() === b.frame(now).join()) same++;
+    }
+    return same;
+  };
+  assert.equal(alike(), 600);
+  assert.equal(alike(undefined, ''), 600);
+  assert.ok(alike('planner', 'reviewer') < 60);
+});

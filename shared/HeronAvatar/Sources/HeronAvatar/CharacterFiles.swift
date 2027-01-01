@@ -536,12 +536,12 @@ const HeronCharacters = (() => {
   // ---------- movement ----------
   // States last until changed. Reactions pass by themselves.
   const STATES = ['stand', 'walk', 'sit', 'type', 'think', 'talk', 'listen', 'wave', 'cheer', 'slump', 'sip', 'sleep', 'work', 'fish', 'away'], LASTS = { tap: 1.15, hello: 2.6, party: 3.4, stop: .7, plunge: 3.2, pop: .45 };
-  /** Moves a model. `frame` returns 11 numbers for each bone (place, turn, size, seen), then the four that bend the neck: turn, nod, tilt and breath. */
-  function actor(model) {
-    const { bones, rig } = model, N = bones.length, idx = {}, out = new Float32Array(N * 11 + 4), off = (hash(rig.key) % 1000) / 100, w = {}, f = { open: 0, wide: 0, beat: 0, side: 1, from: 0, to: 0, went: -9, next: 3, quiet: 0, nod: -9, drop: 0 }; bones.forEach((b, i) => { idx[b.name] = i; }); for (const s of STATES) w[s] = 0; w.stand = 1; w.seat = 0;
+  /** Moves a model. `id`, when given, is whose character it is, so two with the same look don't move as one. `frame` returns 11 numbers for each bone (place, turn, size, seen), then the four that bend the neck: turn, nod, tilt and breath. */
+  function actor(model, id) {
+    const { bones, rig } = model, own = id ? rig.key + '\n' + id : rig.key, N = bones.length, idx = {}, out = new Float32Array(N * 11 + 4), off = (hash(own) % 1000) / 100, w = {}, f = { open: 0, wide: 0, beat: 0, side: 1, from: 0, to: 0, went: -9, next: 3, quiet: 0, nod: -9, drop: 0 }; bones.forEach((b, i) => { idx[b.name] = i; }); for (const s of STATES) w[s] = 0; w.stand = 1; w.seat = 0;
     let react = null, began = -9, events = []; const hopped = { at: -99, y: 0, squash: 0, spin: 0 }, from = { y: 0, squash: 0, spin: 0 }, cheered = { from: null, lap: 0, high: 0, flat: false, soft: 1 }; const wing = rig.arms === 'wing', low = rig.low, high = rig.high, C = low + (high - low) * .35;
     // What makes a body feel alive, kept between frames: springs, where the eyes are, and when it next blinks, glances, shifts its weight or fidgets.
-    const rnd = dice(hash(rig.key) ^ 0x5BD1E995), between = (a, b) => a + (b - a) * rnd(), springs = {}, L = { pose: null, at: -99, blink: 0, twice: false, glance: 0, gaze: [0, 0], eye: [0, 0], dart: [0, 0], darts: 0, side: 0, shift: 0, bit: null, began: 0, idle: 0, way: 1, air: false, y: 0 };
+    const rnd = dice(hash(own) ^ 0x5BD1E995), between = (a, b) => a + (b - a) * rnd(), springs = {}, L = { pose: null, at: -99, blink: 0, twice: false, glance: 0, gaze: [0, 0], eye: [0, 0], dart: [0, 0], darts: 0, side: 0, shift: 0, bit: null, began: 0, idle: 0, way: 1, air: false, y: 0 };
     /** A value that follows `to` like a weight on a spring. `hz` is how fast; a `damp` below 1 lets it swing past and settle. */
     const spring = (key, to, hz, damp, dt, still) => { const s = springs[key] || (springs[key] = { x: to, v: 0 }); if (still) { s.x = to; s.v = 0; return to; } const n = max(1, Math.ceil(dt * 90)), h = dt / n, q = TAU * hz; for (let i = 0; i < n; i++) { s.v += (q * q * (to - s.x) - 2 * damp * q * s.v) * h; s.x += s.v * h; } return s.x; };
     const push = (key, v) => { const s = springs[key]; if (s) s.v += v; };

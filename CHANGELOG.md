@@ -4,6 +4,7 @@
 
 - In the office, characters celebrate only a finished job, not every answer, and in a team only those who had a turn.
 - An agent no longer stays "Speaking" or "Listening to you" when the app that said so quits: the mark ends after about half a minute.
+- Characters no longer jump to the ground in one step when you tap them again mid-hop or when a cheer starts or ends. The movement code can also keep two bots with the same look from moving as one, though the apps do not use that yet.
 
 ## 0.4.2 — 2027-01-01
 
