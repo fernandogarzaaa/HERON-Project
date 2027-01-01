@@ -32,8 +32,9 @@ extension LakeScenery {
         materials.append(citySwatches())
         materials.append(cityLamps(on: p.hour == "dusk" || p.night))
         materials.append(cityPavers())
-        let glass = finish(SIMD3<Float>(0.45, 0.72, 0.62), rough: 0.04)
-        glass.transparency = 0.25
+        // Nearly clear: a stronger tint read as a painted wall in front of the town.
+        let glass = finish(SIMD3<Float>(0.62, 0.74, 0.72), rough: 0.04)
+        glass.transparency = 0.1
         glass.writesToDepthBuffer = false
         materials.append(glass)
 
