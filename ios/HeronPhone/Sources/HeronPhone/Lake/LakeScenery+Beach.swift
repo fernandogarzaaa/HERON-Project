@@ -13,7 +13,8 @@ extension LakeScenery {
         let root = SCNNode()
 
         // Between the deep and the shallow colour of the place, so the lagoon stays clear at every hour.
-        let lagoon = simd_mix(p.colors[6], p.colors[5], SIMD3<Float>(repeating: 0.35))
+        // Deeper and bluer than the place's own colours, which read as mint paint over a whole sea.
+        let lagoon = simd_mix(p.colors[6], p.colors[5], SIMD3<Float>(repeating: 0.35)) * SIMD3<Float>(0.42, 0.62, 0.72)
         root.addChildNode(water(lagoon, mirror: 0.28))
 
         // One mesh for each material, so hundreds of things cost only a few draws.
