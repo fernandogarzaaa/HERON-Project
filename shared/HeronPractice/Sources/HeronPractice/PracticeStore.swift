@@ -101,7 +101,8 @@ public final class PracticeStore {
     private let voice: (any PracticeVoice)?
     private let now: () -> Date
     /// Waits in seconds, not in `Duration`: with that type in this class, a debug build stops on macOS 15 ("freed pointer was
-    /// not the last allocation").
+    /// not the last allocation"). A generic call such as `max` inside the default closure of `init` does the same, so the sum is
+    /// worked out in `nanoseconds`.
     private let sleep: @Sendable (Double) async throws -> Void
     private let fetch: @Sendable (PracticeRequest) async throws -> Data
 
@@ -119,7 +120,7 @@ public final class PracticeStore {
     public private(set) var feedbackProblem: String?
 
     public init(voice: (any PracticeVoice)? = nil, now: @escaping () -> Date = Date.init,
-                sleep: @escaping @Sendable (Double) async throws -> Void = { try await Task.sleep(nanoseconds: UInt64(max(0, $0) * 1_000_000_000)) },
+                sleep: @escaping @Sendable (Double) async throws -> Void = { try await Task.sleep(nanoseconds: PracticeStore.nanoseconds($0)) },
                 paired: Bool = false,
                 availability: @escaping @MainActor () -> String? = { nil },
                 activityChanged: @escaping @MainActor (PracticeStore) -> Void = { _ in },
@@ -182,6 +183,10 @@ public final class PracticeStore {
 
     /// Cancelling a task marks its response stale even if the transport goes on to deliver it.
     @discardableResult
+    public nonisolated static func nanoseconds(_ seconds: Double) -> UInt64 {
+        seconds > 0 ? UInt64(seconds * 1_000_000_000) : 0
+    }
+
     private func launch(_ job: Job, _ work: @escaping @MainActor (PracticeStore) async -> Void) -> Task<Void, Never> {
         cancel(job)
         let task = Task { [weak self] in
