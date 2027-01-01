@@ -27,7 +27,10 @@
     "protocol": "nsdeploy-agent-mcp/v1",
     "reason": "This is a static bundle; a public MCP facade requires an application host."
   },
-  "allowed_peers": [],
+  "allowed_peers": [
+    "https://montbaga.github.io",
+    "https://factgate.vercel.app"
+  ],
   "brand": "Heron",
   "deployment": {
     "browser_mock": false,
@@ -49,7 +52,18 @@
         "url": "agent_sigil"
       }
     ],
-    "imports": [],
+    "imports": [
+      {
+        "network": "agent_customs",
+        "label": "Agent Customs",
+        "url": "https://montbaga.github.io/agent-customs/agent_customs"
+      },
+      {
+        "network": "factgate",
+        "label": "FactGate",
+        "url": "https://factgate.vercel.app/factgate"
+      }
+    ],
     "link_updates": {
       "mode": "browser-local"
     },
@@ -70,7 +84,9 @@
         "Inspect this site itself and explain the score.",
         "What does Heron check before trusting another agent site?",
         "Pin the current inspection report.",
-        "Show my pinned trust reports."
+        "Show my pinned trust reports.",
+        "Ask Agent Customs to inspect https://agent-customs-range.github.io/shady_pizza/shady_pizza.",
+        "Ask FactGate how it decides between ALLOW, CAUTION and BLOCK."
       ],
       "tags": [
         "agent-discovery",
@@ -83,7 +99,7 @@
   "peer_policy": {
     "deny_origins": [],
     "mode": "closed",
-    "note": "Inspection fetches only the exact origin the visitor approves. No peer network runs without consent, and the visitor key goes only to the chosen LLM router."
+    "note": "Inspection fetches only the exact origin the visitor approves. The agents call only the partner sites in allowed_peers, each at most once per message, and only after the visitor approves a card that shows the exact request. The visitor key goes only to the chosen LLM router."
   },
   "theme": {
     "primary": "#27587e"
