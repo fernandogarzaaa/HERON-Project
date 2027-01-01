@@ -59,7 +59,7 @@ public enum SceneLighting {
             let back: Float = visit.kind == .office ? 0 : -0.70
             return CameraPreset(
                 eye: SIMD3(0.22, 3.10, 7.60 + back),
-                aim: SIMD3(0.02, sheet ? -0.52 : 0.42, 0.50 + back),
+                aim: SIMD3(0.02, sheet ? -0.52 : 0.74, 0.50 + back),
                 fov: 46
             )
         default: break

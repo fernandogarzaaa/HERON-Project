@@ -362,7 +362,8 @@ struct LakeHome: View {
             if panel == nil, !call.isConnecting, LakeKeyboard.showsMarks(typing: typing) {
                 marks
                 let floating = model.pages.floating
-                if !floating.isEmpty { sails(floating) }
+                // The boats stay on the lake.
+                if !floating.isEmpty, !shownVisit.usesReality { sails(floating) }
             } else if let circle { tags(circle) }
             bubble
             foot
