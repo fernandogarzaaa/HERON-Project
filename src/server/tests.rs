@@ -5618,6 +5618,72 @@ use super::voice::MAX_SPEAK_CHARS;
     }
 
     #[tokio::test]
+    async fn a_task_keeps_only_a_date_status_and_priority_the_list_understands() {
+        let h = harness(scripted(vec![]), true, |_| {}).await;
+        assert_eq!(h.send("POST", "/tasks", json!({"title": "Buy tea", "due": "soonish"})).await.status, 400);
+        let id = h.json("POST", "/tasks", json!({"title": "Buy tea", "due": "tomorrow"})).await["id"].as_i64().unwrap();
+        let path = format!("/tasks/{id}");
+        let due = h.json("GET", "/tasks", Value::Null).await[0]["due"].as_str().unwrap().to_string();
+        assert!(chrono::NaiveDate::parse_from_str(&due, "%Y-%m-%d").is_ok(), "{due}");
+        for bad in [json!({"due": "soonish"}), json!({"status": "banana"})] {
+            assert_eq!(h.send("POST", &path, bad.clone()).await.status, 400, "{bad}");
+        }
+        h.json("POST", &path, json!({"priority": 99, "due": ""})).await;
+        let task = h.json("GET", "/tasks", Value::Null).await[0].clone();
+        assert_eq!((task["priority"].as_i64(), task["status"].as_str(), task["due"].as_str()), (Some(3), Some("open"), None));
+        h.json("POST", &path, json!({"status": "done"})).await;
+    }
+
+    #[tokio::test]
+    async fn a_plan_that_could_not_be_proposed_says_why_in_plain_words() {
+        let raw = "[gpt-5] 401 Unauthorized from https://api.openai.com/v1: {}";
+        let h = harness(Arc::new(FailingLlm(raw)), true, |_| {}).await;
+        let task = h.json("POST", "/tasks", json!({"title": "Tidy"})).await["id"].as_i64().unwrap();
+        let reply = h.send("POST", &format!("/tasks/{task}/plan"), json!({"instruction": "tidy up"})).await;
+        let said = reply.json().await["error"].as_str().unwrap().to_string();
+        let plain = crate::llm::explain::plain(raw).unwrap();
+        assert!(said.starts_with(&plain), "{said}");
+    }
+
+    #[tokio::test]
+    async fn resuming_a_plan_that_stopped_at_a_step_names_it_and_says_to_retry() {
+        let h = harness(scripted(vec![]), true, |_| {}).await;
+        let task = h.json("POST", "/tasks", json!({"title": "Read"})).await["id"].as_i64().unwrap();
+        let plan = json!({"steps": [{"id": "read_notes", "do": "tool", "tool": "read_file", "args": {"path": "missing.txt"}}]});
+        let id = h.json("POST", &format!("/tasks/{task}/plan"), json!({"workflow": plan})).await["id"].as_str().unwrap().to_string();
+        h.json("POST", &format!("/executions/{id}/start"), Value::Null).await;
+        for _ in 0..500 {
+            if h.json("GET", &format!("/executions/{id}"), Value::Null).await["execution"]["phase"] != "running" {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        let reply = h.send("POST", &format!("/executions/{id}/resume"), Value::Null).await;
+        assert_eq!(reply.status, 409);
+        assert_eq!(reply.json().await["error"], "The step \"read_notes\" failed. Retry that step to go on.");
+    }
+
+    #[tokio::test]
+    async fn run_now_on_a_watch_that_is_off_says_so() {
+        let h = harness(scripted(vec![]), true, |_| {}).await;
+        let watch = crate::page_watch::Watch::of(&crate::schedule::parse_trigger("when https://example.com/a changes").unwrap()).unwrap();
+        let id = h.app.store.add_trigger("w", &watch.trigger().unwrap(), "", "").unwrap();
+        h.app.store.set_schedule_enabled(id, false).unwrap();
+        let reply = h.send("POST", &format!("/schedules/{id}/run"), Value::Null).await;
+        assert_eq!(reply.status, 409);
+        assert_eq!(reply.json().await["error"], "This watch is off. Turn it on first.");
+    }
+
+    #[tokio::test]
+    async fn the_memory_list_holds_every_memory() {
+        let h = harness(scripted(vec![]), true, |_| {}).await;
+        for i in 0..502 {
+            h.app.store.insert_memory("fact", &format!("note number {i}"), "", 0.5, "user", None, true, "").unwrap();
+        }
+        assert_eq!(h.json("GET", "/memories", Value::Null).await.as_array().unwrap().len(), 502);
+    }
+
+    #[tokio::test]
     async fn undoing_a_forget_brings_back_the_same_memory() {
         let h = harness(scripted(vec![]), true, |_| {}).await;
         let id = h.json("POST", "/memories", json!({"content": "I drink tea", "kind": "fact"})).await["id"].as_i64().unwrap();

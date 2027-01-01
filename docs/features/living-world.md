@@ -33,6 +33,9 @@ active computer clears that session.
 
 ## Shortcuts and the morning briefing
 
+With the morning brief on, it comes at the time you set. If Heron can first send it only late in
+the day (after noon, and more than four hours past that time), it waits for the next day.
+
 Ask Heron opens a place to type. On the phone, choose Call Heron for a
 voice call. The Shortcuts app also offers Start Focus Session, Morning
 Briefing and Check Inbox. The Mac Quick Ask hotkey is in Settings under

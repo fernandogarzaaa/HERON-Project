@@ -342,9 +342,13 @@ fn news_on(store: &Store, bot: &str, today: NaiveDate) -> Vec<String> {
         if g.limit <= 0.0 || g.spent < g.limit * WARN_AT || store.kv_get(&key).is_some() {
             continue;
         }
-        let text = format!("{} of {} spending limit of {} for {} is used. Heron stops when it is all used.", dollars(g.spent), g.whose, dollars(g.limit), g.period);
+        let (title, text) = if g.spent >= g.limit {
+            ("Spending limit reached", format!("{} spent, which reaches {} spending limit of {} for {}. Raise the limit to go on.", dollars(g.spent), g.whose, dollars(g.limit), g.period))
+        } else {
+            ("Spending limit nearly used", format!("{} of {} spending limit of {} for {} is used. Heron stops when it is all used.", dollars(g.spent), g.whose, dollars(g.limit), g.period))
+        };
         if store.kv_set(&key, "1").is_ok() {
-            let _ = store.add_inbox("Spending limit nearly used", &text);
+            let _ = store.add_inbox(title, &text);
             out.push(text);
         }
     }
@@ -608,6 +612,17 @@ mod tests {
         assert!(stopped(HERON, "2026-12-01") && !allows_background(&store));
         set(&store, serde_json::json!({"day": null}));
         assert_eq!(limits(&store).unwrap(), Limits::default());
+    }
+
+    #[test]
+    fn a_limit_already_passed_is_not_called_nearly_used() {
+        let store = Store::in_memory().unwrap();
+        set(&store, serde_json::json!({"month": 0.5}));
+        store.record_spending("2026-11-10", HERON, Some(600_000)).unwrap();
+        let said = news_on(&store, HERON, NaiveDate::from_ymd_opt(2026, 11, 10).unwrap());
+        assert_eq!(said.len(), 1, "{said:?}");
+        assert!(said[0].starts_with("$0.60 spent") && said[0].ends_with("Raise the limit to go on."), "{said:?}");
+        assert_eq!(store.inbox(false, 10).unwrap()[0].title, "Spending limit reached");
     }
 
     #[test]
