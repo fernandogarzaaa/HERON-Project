@@ -1674,6 +1674,30 @@ use super::voice::MAX_SPEAK_CHARS;
         assert_eq!(h.send("GET", "/calls/none", Value::Null).await.status, 404);
     }
 
+    /// Says the start of an answer and then the connection is lost.
+    struct CutOff;
+
+    #[async_trait]
+    impl Llm for CutOff {
+        async fn chat(&self, _: crate::llm::ChatRequest, on_delta: crate::llm::DeltaFn<'_>) -> anyhow::Result<crate::llm::ChatResponse> {
+            on_delta("The beds are dry, ");
+            on_delta("and also ");
+            anyhow::bail!("the model's reply was cut off before it finished")
+        }
+        fn audit_identity(&self) -> (String, String) {
+            ("test".into(), String::new())
+        }
+    }
+
+    #[tokio::test]
+    async fn the_text_of_a_cut_off_reply_stays_in_the_chat() {
+        let h = harness(Arc::new(CutOff), true, |_| {}).await;
+        let events = h.chat(json!({"message": "How is the garden?"})).await.all().await;
+        let sid = events[0]["session_id"].as_str().unwrap().to_string();
+        assert!(events.iter().any(|e| e["type"] == "error"), "{events:?}");
+        assert_eq!(chat_texts(&h, &sid), ["How is the garden?", "The beds are dry, and also \n\n(This reply was cut off before it finished.)"]);
+    }
+
     #[tokio::test]
     async fn a_bot_at_its_limit_carries_on_with_another_account() {
         let h = harness(scripted(vec![Message::assistant("Done here.\n```team\n{\"finish\": true}\n```")]), true, |_| {}).await;

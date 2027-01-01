@@ -620,6 +620,10 @@ pub(super) async fn run_chat_turn(st: Arc<super::ServerState>, mut session: Sess
     if turn == Turn::Piece {
         super::pieces::ended(&st, &sid, outcome.as_ref().map(|_| ()).map_err(|e| format!("{e:#}")));
     }
+    // Before the conversation is free, so the next message is read after it.
+    if outcome.is_err() && !crate::team::is_team(&st.app.store, &sid) {
+        keep_unfinished(&st, &sid, &run_id, "\n\n(This reply was cut off before it finished.)");
+    }
     // Free the conversation before the (slower) background learning step.
     if !st.finish(&sid, &run_id) {
         return;
@@ -803,19 +807,24 @@ pub(super) async fn stop_run(st: &Arc<super::ServerState>, sid: &str, for_a_call
         }
         // A team's chat holds whole posts only.
         if for_a_call || !crate::team::is_team(&st.app.store, &sid) {
-            let said = st.app.events.unfinished_text(&run_id);
-            let saved = said.trim().is_empty() || st.app.store.load_messages(&sid).is_ok_and(|m| m.last().is_some_and(|m| m.role == "assistant" && m.text() == said));
-            if !saved {
-                if let Err(e) = st.app.store.append_message(&sid, &crate::llm::Message::assistant(said)) {
-                    eprintln!("the start of a stopped answer was not saved: {e:#}");
-                }
-            }
+            keep_unfinished(&st, &sid, &run_id, "");
         }
         st.app.events.publish(&sid, &run_id, json!({"type": "cancelled"}));
         st.app.publish_run_end(&sid, &run_id);
     });
     let _ = ended.await;
     true
+}
+
+/// Save what a run had streamed of a reply it never finished, with `note` after it.
+fn keep_unfinished(st: &super::ServerState, sid: &str, run_id: &str, note: &str) {
+    let said = st.app.events.unfinished_text(run_id);
+    if said.trim().is_empty() || st.app.store.load_messages(sid).is_ok_and(|m| m.last().is_some_and(|m| m.role == "assistant" && m.text().starts_with(&said))) {
+        return;
+    }
+    if let Err(e) = st.app.store.append_message(sid, &crate::llm::Message::assistant(format!("{said}{note}"))) {
+        eprintln!("the start of an unfinished answer was not saved: {e:#}");
+    }
 }
 
 // ---------- the event bus, the risk notice, providers and grants ----------
