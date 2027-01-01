@@ -191,7 +191,7 @@ async fn approvals(h: &Harness, phone: &Paired<'_>, hand: &Hand) {
         assert_eq!(crate::capability_gate::requires_mac_desktop_approval(&tool), desktop_only);
         let ask = ApprovalRequest {
             summary: tool.clone(), tool, args, session_id: sid.clone(), risk, detail: String::new(),
-            tainted: false, always_rule: None, once_only: true,
+            tainted: false, always_rule: None, always_site: None, once_only: true,
         };
         let mut bus = h.app.events.subscribe(None);
         let respond = async {

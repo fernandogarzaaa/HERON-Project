@@ -765,6 +765,38 @@ final class ModelDecodingTests: XCTestCase {
         XCTAssertFalse(r.canAlways)
     }
 
+    func testApprovalsCarryTheChoiceOfOneSite() throws {
+        let json = #"{"seq":3,"session_id":"s","run_id":"r","type":"approval","id":"a1","tool":"browser_click","summary":"Pay","risk":"sensitive-write","detail":"d","can_always":true,"always_site":"shop.example","always_site_text":"On shop.example only."}"#
+        guard case .approval(let r) = try XCTUnwrap(CoreWire.envelope(Data(json.utf8)).event).kind else { return XCTFail() }
+        XCTAssertEqual(r.alwaysSite, "shop.example")
+        XCTAssertEqual(r.alwaysSiteText, "On shop.example only.")
+        XCTAssertEqual(r.siteChoice, AlwaysSiteChoice(site: "shop.example", text: "On shop.example only."))
+
+        let older = #"{"seq":4,"session_id":"s","run_id":"r","type":"approval","id":"a2","tool":"browser_click","summary":"Pay","risk":"sensitive-write","detail":"d","can_always":true,"always_site":null}"#
+        guard case .approval(let o) = try XCTUnwrap(CoreWire.envelope(Data(older.utf8)).event).kind else { return XCTFail() }
+        XCTAssertNil(o.alwaysSite)
+        XCTAssertNil(o.alwaysSiteText)
+        XCTAssertNil(o.siteChoice)
+
+        let parked = #"[{"id":1,"ts":1795000000,"session_id":"s","tool":"browser_click","summary":"Pay","detail":"d","risk":"sensitive-write","tainted":false,"origin":"Job","status":"new","card":"c1","always_text":"Anywhere.","always_site":"shop.example","always_site_text":"On shop.example only."},{"id":2,"ts":1795000000,"session_id":"s","tool":"browser_click","summary":"Pay","detail":"d","risk":"sensitive-write","tainted":false,"origin":"Job","status":"new","card":"c2","always_text":"Anywhere."}]"#
+        let list = try CoreWire.parkedApprovals(Data(parked.utf8))
+        XCTAssertEqual(list[0].siteChoice, AlwaysSiteChoice(site: "shop.example", text: "On shop.example only."))
+        XCTAssertNil(list[1].alwaysSite)
+        XCTAssertNil(list[1].alwaysSiteText)
+        XCTAssertNil(list[1].siteChoice)
+    }
+
+    func testGrantsSayWhenTheyWereGivenAndUsed() throws {
+        let json = #"[{"kind":"tool","rule":"a","text":"A","given":"2027-01-03T12:00:00Z","last_used":"2027-01-05T12:00:00Z"},{"kind":"tool","rule":"b","text":"B","given":null,"last_used":null},{"kind":"tool","rule":"c"}]"#
+        let grants = try CoreWire.grants(Data(json.utf8))
+        XCTAssertEqual(grants[0].given, Date(timeIntervalSince1970: 1_798_977_600))
+        XCTAssertEqual(grants[0].lastUsed, Date(timeIntervalSince1970: 1_799_150_400))
+        XCTAssertNil(grants[1].given)
+        XCTAssertNil(grants[1].lastUsed)
+        XCTAssertNil(grants[2].given)
+        XCTAssertNil(grants[2].lastUsed)
+    }
+
     func testMemoriesTasksInboxAndSuggestions() throws {
         let memories = try CoreWire.memories(Data(#"[{"id":3,"kind":"fact","content":"Likes tea","tags":"","importance":0.7,"created_at":1795000000,"updated_at":1795000001,"uses":2,"source":"user","confirmed":true}]"#.utf8))
         XCTAssertEqual(memories, [Memory(id: 3, kind: "fact", content: "Likes tea", source: "user", confirmed: true, uses: 2, createdAt: Date(timeIntervalSince1970: 1_795_000_000))])

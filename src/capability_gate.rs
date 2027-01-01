@@ -265,6 +265,7 @@ pub fn target_of(name: &str, args: &Value) -> String {
         "web_search" => text(args, "query"),
         "request_evolution" => text(args, "capability"),
         name if crate::login_broker::TOOLS.contains(&name) => crate::login_broker::login_target(args),
+        "browser_click" => format!("{name}\n{}\n{}", crate::journal::args_hash(args), crate::browser::click_target(args)),
         _ => format!("{name}\n{}", crate::journal::args_hash(args)),
     }
 }

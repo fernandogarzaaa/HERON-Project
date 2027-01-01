@@ -243,6 +243,8 @@ struct Element {
     href: String,
     /// The field's autocomplete token, such as `current-password` or `cc-number`. Not shown to the model.
     auto: String,
+    /// The origin of the page it was on, such as `https://shop.example`. Empty when that is no web page.
+    page: String,
 }
 
 /// One conversation's page.
@@ -390,6 +392,26 @@ fn forget_numbers(numbers: i64) {
 fn element(args: &Value) -> Option<Element> {
     let id = args.get("id").and_then(|i| i.as_i64())?;
     last_seen().lock().unwrap().iter().find(|e| e.id == id).cloned()
+}
+
+/// The https website a click happens on: the page's. `None` for a link that leads to another one.
+pub(crate) fn site_of_click(args: &Value) -> Option<crate::login_broker::Origin> {
+    let parse = |address: &str| crate::login_broker::Origin::parse(address).ok();
+    let site = parse(&element(args)?.page)?;
+    match link_target(args) {
+        Some(href) if parse(&href).as_ref() != Some(&site) => None,
+        _ => Some(site),
+    }
+}
+
+/// What a click was decided on, so that one on something else since then is refused.
+pub(crate) fn click_target(args: &Value) -> String {
+    element(args).map(|e| format!("{}\n{}\n{}\n{}", e.page, e.kind, e.label, e.href)).unwrap_or_default()
+}
+
+/// The origin of a web page's address. Empty for anything else.
+fn page_origin(address: &str) -> String {
+    url::Url::parse(address).ok().filter(|u| matches!(u.scheme(), "http" | "https")).map(|u| u.origin().ascii_serialization()).unwrap_or_default()
 }
 
 /// If this click is on a plain link, the address it leads to. Following a link is reading a page.
@@ -864,8 +886,9 @@ async fn look(b: &mut Live, max_chars: usize) -> Result<String> {
     let mut seen = vec![];
     let mut lines = vec![];
     let mut login_fields = false;
+    let here = page_origin(page["url"].as_str().unwrap_or(""));
     for e in page["elements"].as_array().cloned().unwrap_or_default() {
-        let el = Element { id: e["id"].as_i64().unwrap_or(0), kind: e["kind"].as_str().unwrap_or("").to_string(), label: scrub_short(e["label"].as_str().unwrap_or(""), 80), href: link_shown(e["href"].as_str().unwrap_or("")), auto: e["auto"].as_str().unwrap_or("").to_string() };
+        let el = Element { id: e["id"].as_i64().unwrap_or(0), kind: e["kind"].as_str().unwrap_or("").to_string(), label: scrub_short(e["label"].as_str().unwrap_or(""), 80), href: link_shown(e["href"].as_str().unwrap_or("")), auto: e["auto"].as_str().unwrap_or("").to_string(), page: here.clone() };
         login_fields |= el.kind == "password field";
         login_fields |= matches!(el.auto.to_ascii_lowercase().split_whitespace().next(), Some("username"));
         let mut line = format!("[{}] {} \"{}\"", el.id, el.kind, el.label);
@@ -975,6 +998,7 @@ async fn click(args: &Value, ctx: &ToolCtx) -> Result<String> {
         Some(href) => Some(check_url(&href).await?),
         None => None,
     };
+    let page = element(args).map(|e| e.page).unwrap_or_default();
     let permit = crate::capability_gate::take(crate::capability_gate::ActionKind::Browser, &crate::capability_gate::target_of("browser_click", args), ctx)?;
     with_browser(ctx, |b| {
         Box::pin(async move {
@@ -986,7 +1010,9 @@ async fn click(args: &Value, ctx: &ToolCtx) -> Result<String> {
                 return look(b, limit).await;
             }
             permit.ensure(crate::capability_gate::ActionKind::Browser)?;
-            let at = b.conn.eval(&find_script(id, "el.scrollIntoView({block: 'center', inline: 'center'}); const r = el.getBoundingClientRect(); return JSON.stringify({x: r.left + r.width / 2, y: r.top + r.height / 2});")).await?;
+            // A page on another site can number an item of its own the same.
+            let same_site = if page.is_empty() { String::new() } else { format!("if (location.origin !== {}) return 'gone'; ", serde_json::to_string(&page)?) };
+            let at = b.conn.eval(&find_script(id, &format!("{same_site}el.scrollIntoView({{block: 'center', inline: 'center'}}); const r = el.getBoundingClientRect(); return JSON.stringify({{x: r.left + r.width / 2, y: r.top + r.height / 2}});"))).await?;
             let at = at.as_str().unwrap_or("gone");
             if at == "gone" {
                 bail!("{GONE}");
@@ -1099,7 +1125,10 @@ pub fn tools() -> Vec<FnTool> {
             },
             detail: Some(|a, _| match link_target(a) {
                 Some(href) => format!("Follow the link {} to {href}", describe(a)),
-                None => format!("Click the {} on the page open in the browser", describe(a)),
+                None => match element(a).map(|e| e.page).filter(|page| !page.is_empty()) {
+                    Some(page) => format!("Click the {} on {page}, the page open in the browser", describe(a)),
+                    None => format!("Click the {} on the page open in the browser", describe(a)),
+                },
             }),
             untrusted: true,
             target: None,
@@ -1455,7 +1484,7 @@ mod tests {
     fn a_click_after_outside_content_asks_even_for_a_known_link() {
         use crate::permissions::{Call, Effect, Mode, Policy, Verdict};
         let _page = hold_page();
-        *super::last_seen().lock().unwrap() = vec![super::Element { id: 3, kind: "link".into(), label: "Docs".into(), href: "https://example.com/docs".into(), auto: String::new() }];
+        *super::last_seen().lock().unwrap() = vec![super::Element { id: 3, kind: "link".into(), label: "Docs".into(), href: "https://example.com/docs".into(), auto: String::new(), page: String::new() }];
         let click = super::tools().into_iter().find(|t| t.name == "browser_click").unwrap();
         let typed = super::tools().into_iter().find(|t| t.name == "browser_type").unwrap();
         let args = serde_json::json!({"id": 3, "text": "hello"});
@@ -1497,7 +1526,7 @@ mod tests {
         let _page = hold_page();
         let dir = tempfile::tempdir().unwrap();
         let ctx = login_ctx(dir.path());
-        *super::last_seen().lock().unwrap() = vec![super::Element { id: 4, kind: "password field".into(), label: "Password".into(), href: String::new(), auto: "current-password".into() }];
+        *super::last_seen().lock().unwrap() = vec![super::Element { id: 4, kind: "password field".into(), label: "Password".into(), href: String::new(), auto: "current-password".into(), page: String::new() }];
         let typed = super::tools().into_iter().find(|t| t.name == "browser_type").unwrap();
         let fill = super::tools().into_iter().find(|t| t.name == "browser_fill_login").unwrap();
         let typed_args = serde_json::json!({"id": 4, "text": CANARY});
@@ -1622,7 +1651,7 @@ mod tests {
     fn a_purchase_click_asks_even_when_unrestricted() {
         use crate::permissions::{Call, Effect, Mode, Policy, Verdict};
         let _page = hold_page();
-        *super::last_seen().lock().unwrap() = vec![super::Element { id: 8, kind: "button".into(), label: "Buy now".into(), href: String::new(), auto: String::new() }];
+        *super::last_seen().lock().unwrap() = vec![super::Element { id: 8, kind: "button".into(), label: "Buy now".into(), href: String::new(), auto: String::new(), page: String::new() }];
         let click = super::tools().into_iter().find(|t| t.name == "browser_click").unwrap();
         let args = serde_json::json!({"id": 8});
         let ctx = crate::permissions::test_ctx(false);
@@ -1630,6 +1659,27 @@ mod tests {
         let policy = Policy::new(Mode::Yolo, &["*".into(), "browser_click:*".into()], &[]);
         let verdict = policy.decide(&Call { tool: "browser_click", summary: "click button \"Buy now\"", effect: Effect::SensitiveWrite, read_target: None }, &ctx);
         assert_eq!(verdict, Verdict::Ask);
+    }
+
+    #[test]
+    fn a_click_belongs_to_the_site_of_the_page_it_was_seen_on() {
+        let _page = hold_page();
+        let args = serde_json::json!({"id": 9});
+        let show = |page: &str, kind: &str, href: &str| {
+            *super::last_seen().lock().unwrap() = vec![super::Element { id: 9, kind: kind.into(), label: "Buy now".into(), href: href.into(), auto: String::new(), page: super::page_origin(page) }];
+            crate::always::site_of("browser_click", &args)
+        };
+        assert_eq!(show("https://Shop.example/cart?x=1", "button", "").as_deref(), Some("shop.example"));
+        let on_shop = crate::capability_gate::target_of("browser_click", &args);
+        assert_eq!(show("https://shop.example:8443/", "button", "").as_deref(), Some("shop.example:8443"));
+        assert_ne!(crate::capability_gate::target_of("browser_click", &args), on_shop, "a yes for the button on one site is not one for another's");
+        assert_eq!(show("https://shop.example/", "link", "https://shop.example/pay").as_deref(), Some("shop.example"));
+        assert_eq!(show("https://shop.example/", "link", "https://pay.example/"), None, "a link that leads elsewhere");
+        for page in ["http://shop.example/", "about:blank", "file:///a.html", ""] {
+            assert_eq!(show(page, "button", ""), None, "{page}");
+        }
+        super::last_seen().lock().unwrap().clear();
+        assert_eq!(crate::always::site_of("browser_click", &args), None, "nothing known about the number");
     }
 
     #[test]

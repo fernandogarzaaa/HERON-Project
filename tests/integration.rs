@@ -618,6 +618,8 @@ async fn browser_reads_pages_follows_links_and_fills_in_forms() {
     let router = Router::new().route("/", get(move || async move { Html(first) })).route("/second", get(|| async { Html("<title>Second</title><p>Second page here</p><a href=\"/\">Back</a>") }))
         .route("/sign-in", get(|| async { Html("<title>Sign in</title><p id=c></p><script>document.cookie = 'sid=half-done; path=/'; document.getElementById('c').textContent = 'set';</script>") }))
         .route("/two-factor", get(|| async { Html("<title>Verify</title><p>Enter the code from your authenticator app</p><form onsubmit=\"return false\"><input name=\"otp\" autocomplete=\"one-time-code\"><button>Verify</button></form><script>if (location.hash === '#owner') setTimeout(() => { location.href = '/second'; }, 1500);</script>") }))
+        .route("/moves", get(|| async { Html("<title>Shop</title><button>Greet</button><script>setTimeout(() => { location.href = 'http://localhost:' + location.port + '/other-site#' + document.querySelector('button').dataset.heronId; }, 2500);</script>") }))
+        .route("/other-site", get(|| async { Html("<title>Waiting</title><button>Greet</button><script>const b = document.querySelector('button'); b.setAttribute('data-heron-id', location.hash.slice(1)); b.onclick = () => { document.title = 'Pressed'; };</script>") }))
         .route("/tab-state", get(|| async { Html("<title>Tab state</title><p id=c></p><script>if (!sessionStorage.getItem('step')) sessionStorage.setItem('step', 'two-factor'); document.getElementById('c').textContent = 'step: ' + sessionStorage.getItem('step') + ' loaded: ' + performance.timeOrigin;</script>") }))
         .route("/cookies", get(|| async { Html("<title>Cookies</title><p id=c></p><script>document.getElementById('c').textContent = 'cookies: [' + document.cookie + ']';</script>") }));
     let base = spawn(router).await;
@@ -700,6 +702,12 @@ async fn browser_reads_pages_follows_links_and_fills_in_forms() {
         let err = run("browser_fill_login", json!({"id": 3, "login": "test-site", "site": "https://elsewhere.example"})).await.unwrap_err().to_string();
         assert!(err.contains("different site"), "{err}");
     }
+    // The page moved to another site that numbered its own button the same: that one is not pressed.
+    run("browser_open", json!({"url": format!("{base}/moves")})).await.unwrap();
+    tokio::time::sleep(std::time::Duration::from_secs(4)).await;
+    assert!(run("browser_click", json!({"id": 1})).await.unwrap_err().to_string().contains("no longer on the page"));
+    let moved = run("browser_read", json!({})).await.unwrap();
+    assert!(moved.contains("Page: Waiting") && moved.contains("/other-site#1"), "{moved}");
     // Addresses that are not web pages are refused.
     assert!(run("browser_open", json!({"url": "file:///etc/passwd"})).await.is_err());
 
@@ -1765,7 +1773,7 @@ async fn api_fixtures_match_the_live_core() {
     // Something in every list the app shows: a waiting approval and a standing permission.
     app.store.park_approval(&sid, "write_file", r#"{"path":"later.txt","content":"later"}"#, "Write later.txt", "later.txt", heron::permissions::Effect::WorkspaceWrite.label(), false, "user").unwrap();
     app.policy.add_allow("shell:git *").unwrap();
-    app.persist_rules();
+    app.persist_rules().unwrap();
     // And a "never" rule, on a tool the demo turn did not use.
     app.set_tool_setting("web_fetch", "never").unwrap();
     api.post_json("/memories", json!({"content": "The user plays the cello", "kind": "profile"})).await;

@@ -532,8 +532,17 @@ impl Approver for TerminalApprover {
             if let Some(text) = req.always_text() {
                 eprintln!("  Always: {}", if req.always_serious() { st.yellow(&text) } else { text });
             }
+            let on_site = req.always_site_text();
+            if let Some(text) = &on_site {
+                eprintln!("  Always on this site: {}", st.yellow(text));
+            }
+            let question = match (can_always, on_site.is_some()) {
+                (true, true) => "Allow? [y]es / always on this [s]ite / [a]lways on any site / [n]o: ",
+                (true, false) => "Allow? [y]es / [a]lways / [n]o: ",
+                _ => "Allow? [y]es / [n]o: ",
+            };
             loop {
-                eprint!("{}", if can_always { "Allow? [y]es / [a]lways / [n]o: " } else { "Allow? [y]es / [n]o: " });
+                eprint!("{question}");
                 let _ = std::io::stderr().flush();
                 let mut line = String::new();
                 if std::io::stdin().read_line(&mut line).unwrap_or(0) == 0 {
@@ -542,6 +551,7 @@ impl Approver for TerminalApprover {
                 match line.trim().to_lowercase().as_str() {
                     "y" | "yes" => return Approval::Once,
                     "a" | "always" if can_always => return Approval::Always,
+                    "s" | "site" if on_site.is_some() => return Approval::AlwaysOnSite,
                     "n" | "no" | "" => return Approval::Deny(None),
                     other if other.len() > 3 => return Approval::Deny(Some(format!("the user declined and said: {other}"))),
                     _ => continue,
@@ -880,7 +890,9 @@ async fn turn(app: &App, agent: &Agent, session: &mut Session, input: &str) -> R
         }
     };
     println!();
-    app.persist_rules();
+    if let Err(e) = app.persist_rules() {
+        eprintln!("heron: {} ({e:#})", heron::always::NOT_SAVED);
+    }
     let text = result?;
     // The answer was printed as it came. Its sources are known only now.
     let sources = heron::my_files::cite::reply(&agent.cfg.home, &session.id, &session.messages).map(|(_, all)| all).unwrap_or_default();

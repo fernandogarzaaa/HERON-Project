@@ -948,6 +948,9 @@ pub struct ApprovalRequest {
     /// The rule an "always" answer would add, computed once by the caller (`Policy::always_offer`).
     /// `None` when no yes for good may cover this request.
     pub always_rule: Option<String>,
+    /// The website an "always on this site" answer is held to, where paying or a saved login can be
+    /// allowed on one site alone (`always::on_site`).
+    pub always_site: Option<String>,
     /// An ask rule or a spoken turn's change asked for this (steps 4b and 4c): it is answered for
     /// this one call, never for the conversation.
     pub once_only: bool,
@@ -970,6 +973,17 @@ impl ApprovalRequest {
         self.always_rule.as_deref().filter(|_| self.can_always()).map(crate::always::describe)
     }
 
+    /// The rule an "always on this site" answer would add. `None` where the card does not offer one.
+    pub fn always_site_rule(&self) -> Option<String> {
+        let site = self.always_site.as_deref().filter(|_| self.can_always())?;
+        crate::always::on_site(self.always_rule.as_deref()?, site)
+    }
+
+    /// What an "always on this site" answer covers, in a sentence.
+    pub fn always_site_text(&self) -> Option<String> {
+        self.always_site_rule().as_deref().map(crate::always::describe)
+    }
+
     /// Whether that needs a second look before it is given.
     pub fn always_serious(&self) -> bool {
         self.always_rule.as_deref().is_some_and(crate::always::is_strong)
@@ -981,6 +995,8 @@ pub enum Approval {
     Once,
     /// Approve and remember a rule for this kind of action.
     Always,
+    /// The same, on the website the card names and no other.
+    AlwaysOnSite,
     /// Approve this kind of action for the rest of this conversation only.
     Session,
     Deny(Option<String>),
