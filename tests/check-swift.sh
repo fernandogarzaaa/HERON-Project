@@ -39,7 +39,24 @@ case " $* " in
   *" -showdestinations "*)
     echo '{ platform:iOS Simulator, id:placeholder, name:Any iOS Simulator Device }' ;;
   *" test "*) [[ $CASE != simulator-failure ]] ;;
-  *" build "*) [[ $CASE != app-failure ]] ;;
+  *" build "*)
+    [[ $CASE != app-failure ]] || exit 1
+    while [[ $# -gt 1 && $1 != -derivedDataPath ]]; do shift; done
+    [[ $1 == -derivedDataPath && -n $2 ]] || exit 2
+    app="$2/Build/Products/Debug-iphonesimulator/Heron.app"
+    share="$app/PlugIns/HeronShare.appex"
+    visit=HeronVisit_HeronVisit.bundle
+    mkdir -p "$app"
+    if [[ $CASE != missing-share ]]; then
+      mkdir -p "$share"
+      printf 'extension' > "$share/HeronShare"
+    fi
+    if [[ $CASE != missing-visit ]]; then
+      mkdir -p "$app/$visit/Assets3D"
+      [[ $CASE == empty-visit ]] || printf 'scene' > "$app/$visit/Assets3D/room.usdz"
+    fi
+    if [[ $CASE == duplicate-visit ]]; then mkdir -p "$share/$visit/Assets3D"; fi
+    ;;
   *) exit 2 ;;
 esac
 SH
@@ -81,6 +98,15 @@ for method in testAPhraseIsHeardAndAnsweredOutLoud testAYesOnTheWatchAllowsNothi
   [[ $CASE != missing-watch || $method != testAYesOnTheWatchAllowsNothing ]] || continue
   printf '{"nodeType":"Test Case","nodeIdentifier":"WatchTalkTests/%s()","result":"Passed"},' "$method"
 done
+for method in testOnlyTheOwnersWordsAreTheMessage \
+    testTheComputerGetsWhatItReads \
+    testNothingLeavesBeforeTheOwnerAllowedTheAI \
+    testShareConsentTracksTheSelectedComputerAndAppRevocation \
+    testASecondTryIsTheSameMessageUntilTheWordsChange \
+    testWhatWaitsGoesOutOnceWhenTheAppReachesTheComputer; do
+  [[ $CASE != missing-consent || $method != testShareConsentTracksTheSelectedComputerAndAppRevocation ]] || continue
+  printf '{"nodeType":"Test Case","nodeIdentifier":"ShareTests/%s()","result":"Passed"},' "$method"
+done
 result=Passed
 [[ $CASE != skipped-car ]] || result=Skipped
 echo '{"nodeType":"Test Case","nodeIdentifier":"PhoneModelTests/testTheCarStartsNoCallThatIsNotSetUp()","result":"'"$result"'"},
@@ -93,11 +119,12 @@ grep -F "platform=iOS Simulator,id=$PHONE" "$LOG" | grep -F HeronPhone-Package |
   { echo "HeronPhone-Package did not run on the eligible iPhone simulator"; exit 1; }
 grep -Fq 'build --package-path macos/HeronMac --product Heron' "$LOG"
 grep -F -- '-project ios/Heron/Heron.xcodeproj -scheme Heron' "$LOG" | grep -Fq 'CODE_SIGNING_ALLOWED=NO build'
-for package in shared/HeronAvatar shared/HeronLake shared/HeronPlaces shared/HeronVisit macos/HeronMac ios/HeronPhone; do
+for package in shared/HeronAvatar shared/HeronLake shared/HeronPlaces shared/HeronVisit shared/HeronPractice macos/HeronMac ios/HeronPhone; do
   [[ $(grep -Fxc "test --package-path $package" "$LOG") == 1 ]]
 done
 
-for problem in mac-failure no-phone missing-watch skipped-car missing-ui mac-build host-failure simulator-failure app-failure; do
+for problem in mac-failure no-phone missing-watch skipped-car missing-ui mac-build host-failure simulator-failure app-failure \
+    missing-consent missing-share missing-visit empty-visit duplicate-visit; do
   : > "$LOG"
   if CASE=$problem bash scripts/check-swift.sh > "$tmp/out" 2>&1; then
     echo "Swift checks passed despite $problem"
@@ -110,6 +137,10 @@ for problem in mac-failure no-phone missing-watch skipped-car missing-ui mac-bui
     no-phone) grep -qi 'iPhone simulator' "$tmp/out" ;;
     missing-watch) grep -q 'testAYesOnTheWatchAllowsNothing' "$tmp/out" ;;
     skipped-car) grep -q 'testTheCarStartsNoCallThatIsNotSetUp' "$tmp/out" ;;
+    missing-consent) grep -q 'testShareConsentTracksTheSelectedComputerAndAppRevocation' "$tmp/out" ;;
+    missing-share) grep -q 'missing its share extension' "$tmp/out" ;;
+    missing-visit|empty-visit) grep -q 'missing its 3D assets' "$tmp/out" ;;
+    duplicate-visit) grep -q 'Only the iPhone app' "$tmp/out" ;;
     missing-ui) grep -q 'HeronUITests' "$tmp/out" ;;
   esac
 done

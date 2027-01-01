@@ -296,8 +296,6 @@ class Api:
                 elif kind in ("done", "cancelled", "error"):
                     if kind == "done":
                         done_text = event.get("text", "")
-                    if kind == "error":
-                        error = event.get("message", "")
                     end = kind
                     if not until_run_end:
                         break

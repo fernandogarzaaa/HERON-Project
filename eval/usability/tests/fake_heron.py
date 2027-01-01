@@ -10,7 +10,8 @@ It serves the routes the usability tasks use, in two shapes chosen by ``FAKE_HER
   that ends with its ``/api/chat`` stream);
 - ``1``: the U3 contract as ``docs/designs/heron-v1.md`` section 3 describes it (the endpoint JSON
   line with ``--print-endpoint``, ``seq`` and ``run_id`` on every event, ``run_end``, runs that outlive
-  their stream, ``/api/events?since=``, the risk notice and 428 until it is accepted).
+  their stream, ``/api/events?since=``, the risk notice and 428 until it is accepted). With
+  ``FAKE_HERON_NOTICE=optional`` the notice is served and no chat waits for it, as away from a Mac.
 
 Chat behaves like Heron's demo model for the messages the tasks send: a message that mentions
 "save" writes ``plan.md`` in the working folder (asking first in ``ask`` mode, blocked in
@@ -29,6 +30,8 @@ import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 U3 = os.environ.get("FAKE_HERON_U3") == "1"
+NOTICE_REQUIRED = os.environ.get("FAKE_HERON_NOTICE") != "optional"
+NOTICE = 2
 HOME = os.environ.get("HERON_HOME", ".")
 TOKEN = secrets.token_hex(16)
 LOCK = threading.Condition()
@@ -160,12 +163,13 @@ class Handler(BaseHTTPRequestHandler):
             return
         path, _, query = self.path.partition("?")
         if path == "/api/state":
-            return self._json(200, {"onboarded": False, "sandbox": True, "risk_notice_accepted": STATE["accepted"] == 1})
+            return self._json(200, {"onboarded": False, "sandbox": True, "risk_notice_accepted": STATE["accepted"] == NOTICE,
+                                    "risk_notice_required": NOTICE_REQUIRED})
         if path == "/api/telegram":
             return self._json(200, {"configured": False, "paired": False, "code": None})
         if U3 and path == "/api/risk-notice":
-            return self._json(200, {"version": 1, "text": "Version: 1\n\n## C35-8\n\n## R-1\n",
-                                    "accepted_version": STATE["accepted"]})
+            return self._json(200, {"version": NOTICE, "text": "Version: %d\n\n## R-1: A risk\n" % NOTICE,
+                                    "required": NOTICE_REQUIRED, "accepted_version": STATE["accepted"]})
         if U3 and path == "/api/events":
             since = int(dict(p.split("=") for p in query.split("&") if "=" in p).get("since", "0"))
             self._sse_start()
@@ -192,12 +196,12 @@ class Handler(BaseHTTPRequestHandler):
                 waiter[0].set()
             return self._json(200, {"ok": True})
         if U3 and self.path == "/api/risk-notice":
-            if body.get("version") != 1:
+            if body.get("version") != NOTICE:
                 return self._json(409, {"error": "stale"})
-            STATE["accepted"] = 1
+            STATE["accepted"] = NOTICE
             return self._json(204)
         if self.path == "/api/chat":
-            if U3 and STATE["accepted"] != 1:
+            if U3 and NOTICE_REQUIRED and STATE["accepted"] != NOTICE:
                 return self._json(428, {"error": "risk_notice_not_accepted"})
             STATE["session"] += 1
             session = body.get("session_id") or "s%d" % STATE["session"]
@@ -228,6 +232,10 @@ def main(argv):
     if argv[:2] == ["serve", "--help"]:
         print("Usage: heron serve [--no-open] [--port N]%s" % (" [--print-endpoint]" if U3 else ""))
         return 0
+    conn = sqlite3.connect(os.path.join(HOME, "heron.db"))
+    conn.executescript("CREATE TABLE IF NOT EXISTS knowledge(source, ref, title, body, ts);"
+                       "CREATE TABLE IF NOT EXISTS tasks(title, due, created_at);")
+    conn.close()
     server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
     server.daemon_threads = True
     port = server.server_address[1]

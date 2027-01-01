@@ -24,6 +24,8 @@ ID_RE = re.compile(r"[A-Za-z0-9_-]{1,64}")
 MAX_FRAME = 8_000_000
 # Kept of each of stdout and stderr. The host refuses a reply over 8 MB, and JSON can make a byte six.
 MAX_OUTPUT = 500_000
+# A screenshot, before base64 adds a third.
+MAX_PICTURE = 5_900_000
 
 
 def send(sock: socket.socket, payload: dict) -> None:
@@ -130,6 +132,18 @@ def gui_error(sock: socket.socket, ident: str, message: str) -> None:
     send(sock, {"v": 1, "id": ident, "stream": "exit", "code": 1})
 
 
+def run_tool(command: list[str]) -> str:
+    """Run a screenshot or pointer tool. Returns why it failed, or nothing."""
+    try:
+        done = subprocess.run(command, check=False, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
+    except OSError as exc:
+        return str(exc)
+    if done.returncode == 0:
+        return ""
+    said = done.stderr.decode("utf-8", "replace").strip()[:500]
+    return said or f"{os.path.basename(command[0])} failed with code {done.returncode}"
+
+
 def run_gui(sock: socket.socket, req: dict) -> None:
     ident = str(req.get("id") or "")
     action = str(req.get("action") or "")
@@ -138,20 +152,25 @@ def run_gui(sock: socket.socket, req: dict) -> None:
         gui_error(sock, ident, "no display in the guest")
         return
     if action == "screenshot":
-        path = "/tmp/heron-shot.png"
         tool = shutil.which("scrot") or shutil.which("import")
         if not tool:
             gui_error(sock, ident, "screenshot tool is not installed")
             return
-        if os.path.basename(tool) == "scrot":
-            subprocess.run([tool, "-o", path], check=False)
-        else:
-            subprocess.run([tool, "-window", "root", path], check=False)
-        if not os.path.exists(path):
-            gui_error(sock, ident, "screenshot failed")
+        options = ["-o"] if os.path.basename(tool) == "scrot" else ["-window", "root"]
+        # A new folder each time, so an earlier picture is never sent as this one.
+        with tempfile.TemporaryDirectory() as folder:
+            path = os.path.join(folder, "shot.png")
+            problem = run_tool([tool, *options, path])
+            raw = b""
+            if not problem and os.path.exists(path):
+                with open(path, "rb") as handle:
+                    raw = handle.read(MAX_PICTURE + 1)
+        if problem or not raw:
+            gui_error(sock, ident, f"screenshot failed: {problem or 'no picture was made'}")
             return
-        with open(path, "rb") as handle:
-            raw = handle.read(1_500_000)
+        if len(raw) > MAX_PICTURE:
+            gui_error(sock, ident, "the screenshot is too large to send")
+            return
         encoded = base64.b64encode(raw).decode("ascii")
         send(sock, {"v": 1, "id": ident, "stream": "gui", "ok": True, "png_base64": encoded, "width": 1280, "height": 800})
         send(sock, {"v": 1, "id": ident, "stream": "exit", "code": 0})
@@ -159,14 +178,15 @@ def run_gui(sock: socket.socket, req: dict) -> None:
     if action != "launch_browser" and not shutil.which("xdotool"):
         gui_error(sock, ident, "xdotool is not installed")
         return
+    problem = ""
     if action == "click":
-        subprocess.run(["xdotool", "mousemove", str(int(req.get("x") or 0)), str(int(req.get("y") or 0)), "click", "1"], check=False)
+        problem = run_tool(["xdotool", "mousemove", str(int(req.get("x") or 0)), str(int(req.get("y") or 0)), "click", "1"])
     elif action == "double_click":
-        subprocess.run(["xdotool", "mousemove", str(int(req.get("x") or 0)), str(int(req.get("y") or 0)), "click", "--repeat", "2", "1"], check=False)
+        problem = run_tool(["xdotool", "mousemove", str(int(req.get("x") or 0)), str(int(req.get("y") or 0)), "click", "--repeat", "2", "1"])
     elif action == "type_text":
-        subprocess.run(["xdotool", "type", "--delay", "12", "--", str(req.get("text") or "")], check=False)
+        problem = run_tool(["xdotool", "type", "--delay", "12", "--", str(req.get("text") or "")])
     elif action == "key_press":
-        subprocess.run(["xdotool", "key", "--", str(req.get("key") or "")], check=False)
+        problem = run_tool(["xdotool", "key", "--", str(req.get("key") or "")])
     elif action == "scroll":
         dy = int(req.get("dy") or 0)
         dx = int(req.get("dx") or 0)
@@ -175,7 +195,9 @@ def run_gui(sock: socket.socket, req: dict) -> None:
             button = "7" if dx > 0 else "6"
         times = min(20, abs(dy) or abs(dx) or 1)
         for _ in range(times):
-            subprocess.run(["xdotool", "click", button], check=False)
+            problem = run_tool(["xdotool", "click", button])
+            if problem:
+                break
     elif action == "launch_browser":
         url = str(req.get("url") or "")
         if not (url.startswith("https://") or url.startswith("http://")):
@@ -203,6 +225,9 @@ def run_gui(sock: socket.socket, req: dict) -> None:
         )
     else:
         gui_error(sock, ident, "unknown gui action")
+        return
+    if problem:
+        gui_error(sock, ident, f"{action} failed: {problem}")
         return
     send(sock, {"v": 1, "id": ident, "stream": "gui", "ok": True})
     send(sock, {"v": 1, "id": ident, "stream": "exit", "code": 0})

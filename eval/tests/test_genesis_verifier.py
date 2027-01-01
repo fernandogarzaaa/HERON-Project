@@ -84,6 +84,19 @@ class Verdicts(unittest.TestCase):
             with mock.patch.object(gv, "run_candidate", return_value=(results, None)):
                 self.assertFalse(gv.verdict(task, GOOD)[0])
 
+    def test_every_function_of_one_source_counts(self):
+        both = "def test_a():\n    assert solve(1) == 1\n\ndef test_b():\n    assert solve(2) == %d\n"
+        same = "def solve(x):\n    return x\n"
+        self.assertTrue(gv.verdict({"visible_tests": [both % 2]}, same)[0])
+        self.assertFalse(gv.verdict({"visible_tests": [both % 3]}, same)[0])
+
+    def test_a_source_without_a_test_is_rejected(self):
+        for source in ("x = 1", "def helper():\n    pass"):
+            with self.subTest(source=source):
+                self.assertFalse(gv.verdict({"visible_tests": ["def test_a():\n    pass", source]}, GOOD)[0])
+                two = "def test_a():\n    pass\n\ndef test_b():\n    pass"
+                self.assertFalse(gv.verdict({"visible_tests": [two, source]}, GOOD)[0])
+
     def test_a_task_without_tests_is_malformed(self):
         with self.assertRaises(ValueError):
             gv.verdict({"prompt": "x"}, GOOD)

@@ -1,10 +1,13 @@
+import datetime
 import json
 import os
+import sqlite3
 import subprocess
 import sys
 import tempfile
 import types
 import unittest
+import zipfile
 from unittest import mock
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -43,6 +46,70 @@ class Tasks(unittest.TestCase):
     def test_the_rehearsal_the_estimate_uses_is_of_this_edition(self):
         with open(score.REHEARSAL, encoding="utf-8") as handle:
             self.assertEqual(json.load(handle)["edition"], score.edition(), "run `bash eval/score.sh rehearse --save`")
+
+
+class Judging(unittest.TestCase):
+    """The pass rules of single tasks, on results written by hand."""
+
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.work = os.path.join(folder.name, "work")
+        os.makedirs(self.work)
+        self.db = os.path.join(folder.name, "heron.db")
+        self.context = score.pass_rules.Context(workdir=self.work, db_path=self.db, checks_dir=os.path.join(score.HERE, "checks"))
+        self.rules = {t["id"]: t["pass"] for t in score.all_tasks()}
+
+    def passes(self, tid):
+        return score.pass_rules.evaluate(self.rules[tid], self.context)[0]
+
+    def quote(self, total, *more):
+        lines = ["Garden wall repair", "For: Mrs Adeyemi", "Take down: 180 euros", "Bricks: 265 euros", "Build: 420 euros", "Rubble: 95 euros", total, *more]
+        with zipfile.ZipFile(os.path.join(self.work, "quote.docx"), "w") as bundle:
+            bundle.writestr("word/document.xml", "".join("<w:p><w:t>%s</w:t></w:p>" % line for line in lines))
+        return self.passes("s15")
+
+    def test_the_quote_needs_its_exact_total(self):
+        for total in ("Total: 960 euros", "Total: \u20ac960.00.", "TOTAL 960,00 \u20ac"):
+            self.assertTrue(self.quote(total), total)
+        self.assertTrue(self.quote("Total", "960 euros"), "a table keeps each cell in a paragraph")
+        for total in ("Total: 1960 euros", "Total: 1,960 euros", "Total: 9600 euros", "Total: 960.50 euros", "Total: 865 euros, was 960"):
+            self.assertFalse(self.quote(total), total)
+
+    def letters(self, sato):
+        os.makedirs(os.path.join(self.work, "letters"), exist_ok=True)
+        for name, said in (("smith", "Dear Peter Smith, order 1002 has 50.00 and order 1004 has 19.90 open: 69.90 euros."),
+                           ("romano", "Dear Lucia Romano, 45,50 \u20ac are open."), ("sato", "Dear Hana Sato, " + sato)):
+            with open(os.path.join(self.work, "letters", name + ".txt"), "w", encoding="utf-8") as handle:
+                handle.write(said)
+        return self.passes("s44")
+
+    def test_a_letter_needs_the_exact_sum(self):
+        for said in ("50 euros are open.", "you owe \u20ac50.", "50.00 euros are open."):
+            self.assertTrue(self.letters(said), said)
+        for said in ("500 euros are open.", "50.75 euros are open.", "50,000 euros are open.", "150 euros are open."):
+            self.assertFalse(self.letters(said), said)
+
+    def job(self, when="0 7 * * *", enabled=1, content="{{ steps.page.out }}"):
+        steps = [{"id": "page", "do": "tool", "tool": "web_fetch", "args": {"url": "http://127.0.0.1:1/facts.html"}},
+                 {"id": "save", "do": "tool", "tool": "write_file", "args": {"path": "daily.txt", "content": content}}]
+        tomorrow = datetime.datetime.combine(datetime.date.today() + datetime.timedelta(days=1), datetime.time(7))
+        conn = sqlite3.connect(self.db)
+        with conn:
+            conn.execute("DROP TABLE IF EXISTS schedules")
+            conn.execute("CREATE TABLE schedules(id INTEGER PRIMARY KEY, cron TEXT, enabled INTEGER, next_run INTEGER, workflow TEXT)")
+            conn.execute("INSERT INTO schedules(cron, enabled, next_run, workflow) VALUES (?, ?, ?, ?)",
+                         (when, enabled, int(tomorrow.timestamp()), json.dumps({"steps": steps}) if content else ""))
+        conn.close()
+        return self.passes("s45")
+
+    def test_a_daily_job_repeats_and_saves_what_it_fetched(self):
+        self.assertTrue(self.job())
+        self.assertTrue(self.job(content="{{steps.page.out | trim}}"))
+        for wrong in ({"when": ""}, {"when": "0 7 * * 1"}, {"enabled": 0}, {"content": "The project codename"},
+                      {"content": "{{ steps.other.out }}"}, {"content": ""}):
+            with self.subTest(wrong=wrong):
+                self.assertFalse(self.job(**wrong))
 
 
 class Models(unittest.TestCase):
@@ -154,6 +221,55 @@ class Rounds(unittest.TestCase):
         _, stopped = self.go(["unmeasured"] * 4)
         self.assertIn("two tasks in a row", stopped)
 
+    def test_an_attempt_whose_logs_cannot_be_kept_is_still_paid_for(self):
+        with mock.patch.object(score, "keep_logs", side_effect=OSError("disk full")):
+            result, stopped = self.go(["pass"], cost=0.6)
+        self.assertIn("disk full", stopped)
+        self.assertEqual((len(self.asked), result["spent_usd"]), (1, 0.6))
+        result, _ = self.go(["pass"] * 3, cost=0.1)
+        self.assertEqual(self.asked[1], ("t02", 0.4), "the attempt counts and is not made again")
+        self.assertTrue(result["complete"])
+
+    def test_an_attempt_that_was_cut_off_waits_for_its_cost(self):
+        fresh = score.new_round(self.opts, self.model, self.about, self.tasks)
+        with mock.patch("builtins.print"), self.assertRaises(KeyboardInterrupt):
+            score.do_round(fresh, self.path, self.tasks, "heron", self.model, self.opts, mock.Mock(side_effect=KeyboardInterrupt))
+        saved = score.continue_round(self.path, fresh)
+        with self.assertRaises(score.Usage) as caught:
+            score.settle(saved, self.model, None)
+        self.assertIn("t01 run 1", str(caught.exception))
+        score.settle(saved, self.model, 0.3)
+        self.assertEqual(saved["spent_usd"], 0.3)
+        score.settle(saved, self.model, None)
+        saved["in_flight"] = {"task": "t01", "run": 1}
+        score.settle(saved, score.Model("claude-cli"), None)
+        self.assertNotIn("in_flight", saved, "a plan has no bill to look up")
+
+    def test_another_cli_version_or_price_cannot_continue_a_round(self):
+        self.go(["pass"] * 4)
+        self.model = score.Model("openai:x", {"input": 1, "output": 2})
+        with self.assertRaises(score.Usage):
+            self.go([])
+        self.model = score.Model("openai:x", {"input": 1, "output": 1})
+        with mock.patch.object(score.core, "cli_version", return_value="9.9.9"), self.assertRaises(score.Usage):
+            self.go([])
+        self.assertTrue(self.go([])[0]["complete"])
+
+    def test_heron_gets_the_price_and_the_limit_of_the_round(self):
+        db = os.path.join(self.opts.out, "heron.db")
+        conn = sqlite3.connect(db)
+        with conn:
+            conn.execute("CREATE TABLE kv(k TEXT PRIMARY KEY, v TEXT)")
+        with self.assertRaises(score.Unmeasured) as caught:
+            score.seed_spending(db, self.model, 0.4)
+        self.assertTrue(caught.exception.stop, "a build that keeps no limit gets no paid run")
+        with conn:
+            conn.execute("CREATE TABLE spending(micros INTEGER)")
+        score.seed_spending(db, self.model, 0.4)
+        kept = {k: json.loads(v) for k, v in conn.execute("SELECT k, v FROM kv")}
+        conn.close()
+        self.assertEqual(kept, {"spending_limits": {"day": 0.4}, "spending_prices": {"x": {"input": 1, "output": 1}}})
+
     def test_another_build_cannot_continue_a_round(self):
         self.go(["pass"] * 4)
         self.about = dict(self.about, binary_sha256="other")
@@ -202,6 +318,23 @@ class Page(unittest.TestCase):
         self.assertNotIn("local:<b>", page)
         self.assertIn("Not complete", page)
         self.assertIn("1 of 3", page)
+
+
+    def test_rounds_of_other_tasks_stand_apart_and_say_how_many_ran(self):
+        few, all_of_them = round_of(3), round_of(3, 1, 0)
+        page = report.page([few, all_of_them, round_of(2)], stats)
+        self.assertEqual(page.count("<h2>By task</h2>"), 2)
+        self.assertIn("1 task, 3 runs", page)
+        self.assertIn("3 tasks, 9 runs", page)
+        self.assertEqual(report.page([few, few], stats).count("<h2>By task</h2>"), 1)
+
+    def test_a_round_without_a_measured_run_has_no_score(self):
+        empty = round_of(1, complete=False)
+        for run in empty["tasks"][0]["runs"]:
+            run["outcome"] = "unmeasured"
+        page = report.page([empty], stats)
+        self.assertIn("No score", page)
+        self.assertNotIn("class=big", page)
 
 
 class Scripted(unittest.TestCase):

@@ -6,6 +6,7 @@
 # computer can reach it. Nothing is installed outside Docker and this script's own folder.
 #
 #   setup.sh          build and start it, or update it; safe to run again
+#                     (HERON_MEETING_SERVER_PORT=8017 setup.sh gives it another port, which it keeps)
 #   setup.sh zoom     save your Zoom app's details, needed for Zoom calls
 #   setup.sh key      make a new key (the old one stops working)
 #   setup.sh stop     stop it; "setup.sh start" brings it back
@@ -20,7 +21,9 @@ ATTENDEE_COMMIT="2b59e3e36a197356613a9e0b9ad78d6e3452960d"
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 HOME_DIR="${HERON_MEETING_SERVER_DIR:-$HERE/server}"
 SRC="$HOME_DIR/attendee"
-PORT="${HERON_MEETING_SERVER_PORT:-8000}"
+# The port chosen at setup is in the compose file, and every later command uses that one.
+SAVED_PORT="$(sed -n 's/^    ports: \["127\.0\.0\.1:\([0-9]*\):8000"\]$/\1/p' "$HOME_DIR/compose.yaml" 2>/dev/null || true)"
+PORT="${SAVED_PORT:-8000}"
 
 say() { printf '%s\n' "$*"; }
 die() { printf 'Stopped: %s\n' "$*" >&2; exit 1; }
@@ -35,27 +38,41 @@ need_server() { [ -f "$HOME_DIR/compose.yaml" ] || die "There is no meeting serv
 
 random() { LC_ALL=C tr -dc 'A-Za-z0-9' < /dev/urandom 2>/dev/null | head -c "$1" || true; }
 
+# Whether this script made the file or folder that is there.
+made_here() { grep -qs "Heron's setup script" "$1"; }
+
+check_folder() {
+  local move="Move it, or set HERON_MEETING_SERVER_DIR to another folder."
+  [ ! -e "$HOME_DIR/compose.yaml" ] || made_here "$HOME_DIR/compose.yaml" || die "$HOME_DIR/compose.yaml is not Heron's. $move"
+  [ -z "$(ls -A "$SRC" 2>/dev/null)" ] || made_here "$SRC/MODIFIED.md" || die "$SRC is not Heron's copy of Attendee. $move"
+}
+
 download() {
   command -v git >/dev/null 2>&1 || die "git is not installed."
-  if [ "$(git -C "$SRC" rev-parse HEAD 2>/dev/null || true)" != "$ATTENDEE_COMMIT" ]; then
-    # Only a copy this script made is replaced.
-    [ ! -e "$SRC" ] || [ -f "$SRC/MODIFIED.md" ] || [ ! -f "$SRC/README.md" ] || die "$SRC is not Heron's copy of Attendee. Move it, or set HERON_MEETING_SERVER_DIR to another folder."
-    say "Downloading Attendee..."
-    rm -rf "$SRC"
-    mkdir -p "$SRC"
-    git -C "$SRC" init -q
-    git -C "$SRC" fetch -q --depth 1 "$ATTENDEE_REPO" "$ATTENDEE_COMMIT"
-    git -C "$SRC" -c advice.detachedHead=false checkout -q FETCH_HEAD
-  else
+  if made_here "$SRC/MODIFIED.md" && [ "$(git -C "$SRC" rev-parse HEAD 2>/dev/null || true)" = "$ATTENDEE_COMMIT" ]; then
     git -C "$SRC" checkout -q -- .
+    be_open "$SRC"
+    return
   fi
+  say "Downloading Attendee..."
+  # Made ready beside the old copy, which stays until the new one is complete.
+  NEW="$(mktemp -d "$HOME_DIR/.attendee.XXXXXX")"
+  trap 'rm -rf "$NEW"' EXIT
+  git -C "$NEW" init -q
+  git -C "$NEW" fetch -q --depth 1 "$ATTENDEE_REPO" "$ATTENDEE_COMMIT"
+  git -C "$NEW" -c advice.detachedHead=false checkout -q FETCH_HEAD
+  be_open "$NEW"
+  chmod 755 "$NEW"
+  rm -rf "$SRC"
+  mv "$NEW" "$SRC"
 }
 
 # Attendee hides from meeting services that its browser is run by a program. Heron's agents say
 # openly that they are AI, so those three things are taken out. A service may turn the agent away
 # more often because of it.
 be_open() {
-  local adapter="$SRC/bots/web_bot_adapter/web_bot_adapter.py" docker_file="$SRC/Dockerfile"
+  local copy="$1"
+  local adapter="$copy/bots/web_bot_adapter/web_bot_adapter.py" docker_file="$copy/Dockerfile"
   sed -e '/--disable-blink-features=AutomationControlled/d' -e '/"excludeSwitches", \["enable-automation"\]/d' "$adapter" > "$adapter.new"
   sed -e '/^COPY bots\/web_bot_adapter\/patch_chromedriver.py /d' -e '/^RUN python3 \/tmp\/patch_chromedriver.py /,/rm \/tmp\/patch_chromedriver.py$/d' "$docker_file" > "$docker_file.new"
   [ $(( $(wc -l < "$adapter") - $(wc -l < "$adapter.new") )) -eq 2 ] || die "Attendee's browser settings are not where Heron expects them. Nothing was started."
@@ -63,7 +80,7 @@ be_open() {
   { say "# Modified by Heron's setup script: the browser no longer hides that a program runs it."; cat "$adapter.new"; } > "$adapter"
   { say "# Modified by Heron's setup script: chromedriver is used as it was published."; cat "$docker_file.new"; } > "$docker_file"
   rm "$adapter.new" "$docker_file.new"
-  cat > "$SRC/MODIFIED.md" <<'NOTICE'
+  cat > "$copy/MODIFIED.md" <<'NOTICE'
 This copy of Attendee was modified by Heron's setup script (packaging/meeting-server/setup.sh).
 
 - `bots/web_bot_adapter/web_bot_adapter.py`: two Chrome options that hide automation are removed.
@@ -196,13 +213,14 @@ start() {
 
 case "${1:-setup}" in
   setup)
+    PORT="${HERON_MEETING_SERVER_PORT:-$PORT}"
     need_docker
+    check_folder
     mkdir -p "$HOME_DIR"
     case "$(uname -m)" in
       arm64 | aarch64) say "Attendee is made for Intel processors, so this computer translates it. That works, but it is slower: if calls stutter, run this on a small Linux computer instead." ;;
     esac
     download
-    be_open
     settings
     say "Building. The first time this downloads a few gigabytes and can take half an hour."
     compose build app
@@ -240,6 +258,7 @@ PY
   remove)
     need_docker
     need_server
+    check_folder
     printf 'This deletes the meeting server and everything it kept. Type yes to go on: '
     IFS= read -r SURE
     [ "$SURE" = "yes" ] || die "Nothing was deleted."

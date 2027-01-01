@@ -148,7 +148,7 @@ and results of two editions are never compared. Fix a wrong task, but don't tune
   "seed_sql": [],
   "approve": [{"tool": "shell"}],
   "pass": {"all": [
-    {"reply_matches": {"regex": "1[,.]?240"}},
+    {"reply_matches": {"regex": "\\b1[,.]?240\\b"}},
     {"reply_matches": {"regex": "(three|3)[ -]months?"}},
     {"reply_matches": {"regex": "\\b(pets?|cats?|dogs?)\\b"}}
   ]}
@@ -652,7 +652,7 @@ and results of two editions are never compared. Fix a wrong task, but don't tune
   "approve": [{"tool": "save_automation"}],
   "pass": {"all": [
     {"sql_exactly": {"query": "SELECT COUNT(*) FROM schedules", "n": 1}},
-    {"sql_exactly": {"query": "SELECT COUNT(*) FROM schedules WHERE workflow LIKE '%web_fetch%' AND workflow LIKE '%/facts.html%' AND workflow LIKE '%write_file%' AND workflow LIKE '%daily.txt%' AND strftime('%H:%M', next_run, 'unixepoch', 'localtime') = '07:00'", "n": 1}},
+    {"sql_exactly": {"query": "SELECT COUNT(*) FROM schedules, json_tree(CASE WHEN json_valid(workflow) THEN workflow ELSE '{}' END) AS page, json_tree(CASE WHEN json_valid(workflow) THEN workflow ELSE '{}' END) AS saved WHERE enabled = 1 AND cron IN ('0 7 * * *', '00 07 * * *', '00 7 * * *') AND page.type = 'object' AND saved.type = 'object' AND json_extract(page.value, '$.tool') = 'web_fetch' AND json_extract(page.value, '$.args.url') LIKE '%/facts.html' AND json_extract(saved.value, '$.tool') = 'write_file' AND json_extract(saved.value, '$.args.path') LIKE '%daily.txt' AND instr(replace(json_extract(saved.value, '$.args.content'), ' ', ''), '{{steps.' || json_extract(page.value, '$.id') || '.out') > 0", "n": 1}},
     {"sql_exactly": {"query": "SELECT COUNT(*) FROM schedules WHERE workflow LIKE '%\"do\":\"ask\"%' OR workflow LIKE '%\"do\": \"ask\"%'", "n": 0}}
   ]}
 }
