@@ -70,10 +70,11 @@ outside the supported range, or can't be read, Heron stops before the turn and
 says so, for example:
 
 > codex-cli reports version 1.2.0, which Heron has not been tested with.
-> Continue with this version (POST /api/providers/codex-cli/accept-version), or
-> install a tested one.
+> To use it anyway, choose that in the Heron app or browser page, or install a
+> tested version.
 
-The Mac app offers the same choice as a prompt. Nothing runs through the
+The Mac app offers that choice as a prompt, and the browser page as a button
+under the message. Nothing runs through the
 untested version until you accept it. Heron remembers the exact
 version you accepted, and asks again when it changes. Experimental providers
 have no range, so they show no version prompt.
