@@ -120,6 +120,10 @@ final class AvatarStage {
     private var surroundings: SCNNode?
     /// The places are built for the lake's larger characters.
     private static let placeSize: Float = 0.6
+    /// How open the lens is in a place: smaller is softer behind the character.
+    static var placeStop: CGFloat = 1.4
+    /// How much of the day's light the surroundings keep at each hour. The character's own light stays, so its colours do.
+    private static let placeLight: [String: CGFloat] = ["dawn": 0.86, "dusk": 0.72, "night": 0.34]
 
     /// Stands the character in a 3D place, or back on nothing. The place is turned to lie behind the character as the camera
     /// sees it, fades into its air with distance, and is out of focus, as behind someone on a video call. True when it changed.
@@ -135,6 +139,15 @@ final class AvatarStage {
             built.node.simdEulerAngles.y = Self.turn
             // The water of a place stays just under the character's feet.
             built.node.simdPosition.y = -PlaceScenery.waterLevel * size - 0.01
+            if let keep = Self.placeLight[next.hour] {
+                let shade = PlatformColor(white: keep, alpha: 1)
+                var seen = Set<ObjectIdentifier>()
+                built.node.enumerateHierarchy { node, _ in
+                    for material in node.geometry?.materials ?? [] where seen.insert(ObjectIdentifier(material)).inserted {
+                        material.multiply.contents = shade
+                    }
+                }
+            }
             scene.rootNode.addChildNode(built.node)
             surroundings = built.node
             scene.background.contents = built.sky
@@ -144,7 +157,7 @@ final class AvatarStage {
             scene.fogDensityExponent = 1.4
             lens.zFar = 460 * Double(size)
             lens.wantsDepthOfField = true
-            lens.fStop = 1.4
+            lens.fStop = Self.placeStop
             lens.focalBlurSampleCount = 16
             lens.apertureBladeCount = 7
         } else {

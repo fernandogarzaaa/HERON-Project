@@ -49,8 +49,13 @@ final class PlaceSceneryTests: XCTestCase {
         let renderer = SCNRenderer(device: device, options: nil)
         renderer.autoenablesDefaultLighting = false
         let size = CGSize(width: 1280, height: 800)
-        for scene in Self.scenes {
-            for hour in scene == "lake" ? ["dawn", "day", "dusk", "night"] : ["day"] {
+        // The same call with the lens wide open, to see how soft the place can get.
+        AvatarStage.placeStop = 0.3
+        defer { AvatarStage.placeStop = 1.4 }
+        for pass in ["soft", ""] {
+        if pass.isEmpty { AvatarStage.placeStop = 1.4 }
+        for scene in (pass.isEmpty ? Self.scenes : ["lake"]) {
+            for hour in scene == "lake" && pass.isEmpty ? ["dawn", "day", "dusk", "night"] : ["day"] {
                 let stage = AvatarStage(look: AgentLook(), mood: .speaking, framing: .call, light: false, now: true)
                 stage.surround(AvatarScenery(scene: scene, hour: hour, colors: Self.colors))
                 stage.fit(size)
@@ -59,11 +64,12 @@ final class PlaceSceneryTests: XCTestCase {
                 renderer.pointOfView = stage.camera
                 let drawn = renderer.snapshot(atTime: 0, with: size, antialiasingMode: .multisampling4X)
                 let picture = try XCTUnwrap(drawn.cgImage(forProposedRect: nil, context: nil, hints: nil))
-                let url = dir.appendingPathComponent("call-\(scene)-\(hour).png") as CFURL
+                let url = dir.appendingPathComponent("call-\(scene)-\(hour)\(pass).png") as CFURL
                 let file = try XCTUnwrap(CGImageDestinationCreateWithURL(url, UTType.png.identifier as CFString, 1, nil))
                 CGImageDestinationAddImage(file, picture, nil)
                 XCTAssertTrue(CGImageDestinationFinalize(file))
             }
+        }
         }
     }
 }

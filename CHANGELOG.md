@@ -3,7 +3,7 @@
 ## Unreleased
 
 - On iPhone, the lake and the seven other [places](docs/features/phone.md) stand in real 3D around the characters: a town below a roof terrace, hills, trees, dunes, mountains, still water that mirrors them, haze in the distance, and a soft background on calls. A place with your own colours or things keeps its drawn backdrop.
-- On Mac, the backdrop of a call has a sun glow, haze and light on the water. On iPhone, the row of cards on the lake fades at its ends.
+- On Mac, the character on a [call](docs/features/voice-calls.md) stands by the lake in 3D at the hour it is, with trees, hills and water that mirrors them, darker at night. On iPhone, the row of cards on the lake fades at its ends.
 - On the iPhone's lake, names no longer cover each other or a neighbour's face. Each name sits just above its own character and follows it smoothly.
 - The [look editor](docs/features/avatars.md) shows a small picture of the character on each choice of character, hair, face, clothes, hat and glasses, on Mac and iPhone.
 - The Mac sidebar groups its 22 pages under four headings: Keeping track, Heron's team, Automation and Tools. Click a heading to fold it. Automation and Tools start folded and still show the page you have open. The Go menu and ⌘1 to ⌘9 reach every page as before.
