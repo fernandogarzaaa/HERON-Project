@@ -11,6 +11,10 @@
 - When Heron can't take a camera look, it now says what to do: type the request if you spoke it, or enroll your face and voice in Settings › Agent Link if you haven't.
 - On Mac, the sidebar can show all your conversations, not only the 8 newest: press **Show all**.
 - On Mac, opening a conversation picks the agent it belongs to, so your reply stays in it. In a new conversation, "@Name" talks to that agent.
+- Your Mac tells you when Heron needs your answer and you are in another app. The menu bar panel lists the open conversation's question too.
+- A step that waited from a chat now says which chat, not a job named “user”.
+- Settings > General no longer says "Phone connection: Not connected" when your iPhone is paired. It shows Telegram, only when Telegram is paired.
+- The note about subscription logins under **Keep working while I'm away** now opens Settings > Model, where that switch is.
 
 ## 0.4.2 — 2027-01-01
 
