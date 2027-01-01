@@ -49,14 +49,12 @@ fn client_id(cfg: &Config, provider: Provider, supplied: &str) -> Result<String,
     let valid = match provider {
         Provider::Microsoft => uuid::Uuid::parse_str(id)
             .is_ok_and(|value| !value.is_nil() && value.hyphenated().to_string().eq_ignore_ascii_case(id)),
-        Provider::Google => id.strip_suffix(".apps.googleusercontent.com").is_some_and(|prefix| {
-            prefix.split_once('-').is_some_and(|(number, name)| {
-                !number.is_empty() && number.bytes().all(|b| b.is_ascii_digit())
-                    && !name.is_empty() && name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
-            })
-        }),
+        Provider::Google => super::own_client::is_google_client_id(id),
     };
     if id.len() > 256 || !valid {
+        return Err(Failure::Registration);
+    }
+    if super::own_client::read(cfg, provider).map_err(|_| Failure::Registration)?.is_some_and(|own| own.client_id.eq_ignore_ascii_case(id)) {
         return Err(Failure::Registration);
     }
     if super::bundled_client_id(cfg, provider).is_some_and(|v| v.trim().eq_ignore_ascii_case(id)) {

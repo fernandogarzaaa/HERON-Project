@@ -14,9 +14,9 @@ The local API implements OAuth 2.0 authorization-code flow with PKCE (S256) for 
 client**. System-browser consent returns to a **loopback callback**. The callback accepts only
 a one-time, ten-minute state created by the authenticated local API. The OAuth code, verifier,
 access token and refresh token are never included in model tool schemas, UI JSON, or query-string
-launch URLs. No user-entered client secret is accepted; a Google build may bundle Google's
-non-confidential desktop client secret, sent only to Google's token endpoint with the bundled client ID
-(see "Provider registration" below). A refresh token is kept through HERON's credential vault
+launch URLs. Google's token endpoint refuses a desktop client without its client secret, even with PKCE,
+so the secret comes either from the build or from the owner's own Google app (see "Provider registration"
+below). Either way it is sent only to Google's token endpoint, with the client ID it belongs to. A refresh token is kept through HERON's credential vault
 (macOS Keychain / Windows Credential Manager; Linux sign-in is disabled). Disconnect first
 deletes that provider's locally indexed records and associated source memories, then the token, so
 a failed disconnect leaves the account listed and can be retried. Facts the user also stated are
@@ -54,8 +54,7 @@ Do not distribute production credentials in this repo.
 ## Provider registration (required before a live test)
 
 Google: register an **OAuth desktop application** in Google Cloud, configure the consent
-screen/scopes, enable the Gmail and Google Calendar APIs, and use its *client ID* (not a client
-secret). Google may require independent verification for distributing an app that requests
+screen/scopes, enable the Gmail and Google Calendar APIs, and use its *client ID* and *client secret*. Google may require independent verification for distributing an app that requests
 Gmail read-only scopes to general users.
 
 Microsoft: register a **public desktop** application in Microsoft Entra, add the
@@ -73,14 +72,21 @@ Consult:
 The owner supplies their own **public** Google and Microsoft desktop client IDs at compile time
 using `HERON_GOOGLE_OAUTH_CLIENT_ID` and `HERON_MICROSOFT_OAUTH_CLIENT_ID`.
 Heron does not ship a client ID. These values are not secrets, and they are not committed.
-Without a compiled-in ID, the user can enter a public desktop
-client ID in the native Settings screen and that ID is remembered on successful consent.
-Microsoft public clients use no secret. Google's token endpoint can still ask a Desktop-app client
-for its `client_secret` even with PKCE, so the distributor may also bundle
+The public release has neither ID.
+For Google, the owner enters their own client ID and client secret in the Mac app under Settings ›
+Connections › Set up Google sign-in (`PUT /api/oauth/google/client`). Both are kept only in the
+credential vault; the API shows the ID and never the secret, and only Heron's own window on this
+computer may change them. Until one is set up, the sign-in button stays off (`client_ready` is false).
+Microsoft public clients use no secret. Google answers a Desktop-app client that leaves out
+its `client_secret` with `invalid_request`, "client_secret is missing.", for a sign-in and for a
+refresh alike, so a distributor who bundles an ID must also bundle
 `HERON_GOOGLE_OAUTH_CLIENT_SECRET`. Google documents that secret as not confidential for installed apps
 (its native-app guide: "the client cannot keep the client_secret confidential"), and lists it as optional
-in the token and refresh requests. Heron sends it only to Google's token endpoint, only with the bundled
-client ID, and never accepts one from a user.
+in the token and refresh requests, which its token endpoint does not follow. Heron sends the bundled secret only
+to Google's token endpoint and only with the bundled client ID.
+
+A refresh token belongs to the client it was issued to. After the owner switches to another Google app,
+accounts from the old one show Signed out, and Sign in again renews them under the new app with their data kept.
 
 ## Local API handshake (developer/QA)
 

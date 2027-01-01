@@ -1425,7 +1425,7 @@ public struct OAuthAccount: Sendable, Equatable, Identifiable {
 /// One provider in `GET /api/oauth`, with every account Heron holds for it.
 public struct OAuthProviderStatus: Sendable, Equatable, Identifiable {
     public var provider: OAuthProviderID
-    /// False when this build has no OAuth client for the provider: the sign-in button stays off.
+    /// False when a sign-in could not finish: no client ID, or for Google no client secret. The sign-in button stays off.
     public var clientConfigured: Bool
     public var readOnly: Bool
     /// True when any account is connected.
@@ -1434,10 +1434,12 @@ public struct OAuthProviderStatus: Sendable, Equatable, Identifiable {
     /// The account from before several accounts per provider hasn't finished moving yet.
     public var upgradePending: Bool
     public var accounts: [OAuthAccount]
+    /// The client ID of the owner's own Google app, when one is set up. Its secret never leaves the core.
+    public var ownClientID: String?
     public var id: String { provider.rawValue }
 
     public init(provider: OAuthProviderID, clientConfigured: Bool = true, readOnly: Bool = true, connected: Bool? = nil,
-                maxAccounts: Int = defaultMaxOAuthAccounts, upgradePending: Bool = false, accounts: [OAuthAccount] = []) {
+                maxAccounts: Int = defaultMaxOAuthAccounts, upgradePending: Bool = false, accounts: [OAuthAccount] = [], ownClientID: String? = nil) {
         self.provider = provider
         self.clientConfigured = clientConfigured
         self.readOnly = readOnly
@@ -1445,6 +1447,7 @@ public struct OAuthProviderStatus: Sendable, Equatable, Identifiable {
         self.maxAccounts = maxAccounts
         self.upgradePending = upgradePending
         self.accounts = accounts
+        self.ownClientID = ownClientID
     }
 }
 

@@ -824,13 +824,16 @@ public enum CoreWire {
         struct Entry: Decodable {
             var provider: String; var clientConfigured: Bool; var readOnly: Bool; var connected: Bool
             var maxAccounts: Int; var upgradePending: Bool; var accounts: [Account]
+            // Absent from a core older than these fields.
+            var clientReady: Bool?; var ownClientId: String?
         }
         struct DTO: Decodable { var providers: [Entry] }
         return try decode(DTO.self, data).providers.compactMap { e in
             guard let provider = OAuthProviderID(rawValue: e.provider) else { return nil }
-            return OAuthProviderStatus(provider: provider, clientConfigured: e.clientConfigured, readOnly: e.readOnly, connected: e.connected,
+            return OAuthProviderStatus(provider: provider, clientConfigured: e.clientReady ?? e.clientConfigured, readOnly: e.readOnly, connected: e.connected,
                                        maxAccounts: e.maxAccounts, upgradePending: e.upgradePending,
-                                       accounts: e.accounts.map { OAuthAccount(id: $0.id, label: $0.label, connected: $0.connected, needsSignIn: $0.needsSignIn, mailProgress: $0.mailProgress) })
+                                       accounts: e.accounts.map { OAuthAccount(id: $0.id, label: $0.label, connected: $0.connected, needsSignIn: $0.needsSignIn, mailProgress: $0.mailProgress) },
+                                       ownClientID: e.ownClientId)
         }
     }
 

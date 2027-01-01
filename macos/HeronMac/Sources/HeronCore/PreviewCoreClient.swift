@@ -1755,6 +1755,15 @@ public final class PreviewCoreClient: CoreClientProtocol, @unchecked Sendable {
 
     public func oauthProviders() async throws -> [OAuthProviderStatus] { with { $0.oauth } }
 
+    public func saveGoogleApp(clientID: String, clientSecret: String) async throws {
+        guard clientID.hasSuffix(".apps.googleusercontent.com") else {
+            throw CoreError.failed("That isn't a Google client ID. It ends in .apps.googleusercontent.com.")
+        }
+        updateOAuth(.google) { $0.clientConfigured = true; $0.ownClientID = clientID }
+    }
+
+    public func removeGoogleApp() async throws { updateOAuth(.google) { $0.clientConfigured = false; $0.ownClientID = nil } }
+
     public func startOAuth(provider: OAuthProviderID, accountID: String?) async throws -> SignInStart {
         try with { d in
             if let failure = d.oauthStartFailure { d.oauthStartFailure = nil; throw failure }

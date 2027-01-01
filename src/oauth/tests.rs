@@ -537,6 +537,27 @@ async fn an_expired_grant_signs_the_account_out() {
 }
 
 #[tokio::test]
+async fn saving_the_secret_of_the_same_google_app_revives_its_accounts() {
+    const ID: &str = "123-heron.apps.googleusercontent.com";
+    let t = test_app().await;
+    let (app, a) = (&t.app, acct(SUB_A));
+    sign_in(app, SUB_A, "refresh-a", Some("a@example.com"), None).unwrap();
+    let mut rec = record(app, &a).unwrap();
+    rec.client_id = Some(ID.into());
+    write_record(&app.cfg(), &a, &rec).unwrap();
+    let fake = FakeProvider::new();
+    let http = ProviderHttp::Fake(fake.clone());
+    fake.token("refresh-a", 400, json!({"error": "invalid_request", "error_description": "client_secret is missing."}));
+    let err = sync_with(app, &http, &a).await.unwrap_err().to_string();
+    assert!(err.contains("client secret"), "{err}");
+    assert!(record(app, &a).unwrap().connected(), "with no app set up, the account stays as it is");
+    own_client::save(&app.cfg(), ID, "made-up-secret").unwrap();
+    script(&fake, "refresh-a", "access-a", None, "A");
+    sync_with(app, &http, &a).await.unwrap();
+    assert_eq!(fake.token_requests.lock().unwrap().last().unwrap()["client_secret"], "made-up-secret");
+}
+
+#[tokio::test]
 async fn a_stale_invalid_grant_never_signs_out_a_renewed_account() {
     // While a refresh with the old token is on its way, the account changes: renewed with a new
     // token, renewed with the same token (a new epoch), or its token rotated under the same epoch.
@@ -958,7 +979,7 @@ fn failure_codes_map_to_fixed_messages() {
             assert!(!got.contains(text), "provider text was shown: {got}");
         }
     }
-    assert!(SignInError::TokenRejected(400).message().contains("(HTTP 400)"));
+    assert!(SignInError::TokenRejected(TokenError { status: 400, error: None }).message().contains("(HTTP 400)"));
     assert_eq!(SignInError::Other.message(), GENERIC_FAILURE);
     assert_eq!(SignInError::Cap(ms).message(), "Heron can connect up to five Microsoft accounts. Disconnect one to add another.");
     assert!(SignInError::NoAccount.message().contains("which account signed in"));

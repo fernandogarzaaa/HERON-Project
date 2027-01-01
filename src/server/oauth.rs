@@ -98,7 +98,8 @@ pub(super) async fn get_oauth_status(State(st): super::S) -> super::ApiResult {
     let mut providers = vec![];
     for p in crate::oauth::Provider::ALL {
         let accounts = crate::oauth::source_accounts(&st.app, p).map_err(vault_aware)?;
-        let client_configured = crate::oauth::bundled_client_id(&cfg, p).is_some() || crate::oauth::stored_client_id(&cfg, p).map_err(vault_aware)?.is_some();
+        let client = crate::oauth::own_client::choose(&cfg, p, None).map_err(vault_aware)?;
+        let own = crate::oauth::own_client::read(&cfg, p).map_err(vault_aware)?;
         let summaries: Vec<_> = accounts.iter().map(|entry| {
             let mut summary = json!(entry);
             if let Some((_, progress)) = crate::oauth::mail_sync::progress(&st.app.store, &entry.account) {
@@ -107,7 +108,9 @@ pub(super) async fn get_oauth_status(State(st): super::S) -> super::ApiResult {
             summary
         }).collect();
         providers.push(json!({
-            "provider": p.name(), "client_configured": client_configured, "read_only": true,
+            "provider": p.name(), "client_configured": client.is_some(),
+            // Google's sign-in can't finish without the app's client secret. The secret itself is never returned.
+            "client_ready": client.is_some_and(|(_, ready)| ready), "own_client_id": own.map(|o| o.client_id), "read_only": true,
             "connected": accounts.iter().any(|a| a.connected),
             "max_accounts": crate::oauth::MAX_ACCOUNTS_PER_PROVIDER,
             "upgrade_pending": crate::oauth::upgrade_pending(&cfg, p).map_err(vault_aware)?,
@@ -141,19 +144,14 @@ pub(super) async fn start_oauth(State(st): super::S, Path(provider): Path<String
         Some(account) => crate::oauth::read_record(&cfg, account).map_err(vault_aware)?,
         None => None,
     };
-    // Public desktop client IDs may be bundled by the HERON distributor (no secret). Sign in again
-    // uses the account's own client ID; otherwise the body's, then the newest listed account's,
-    // then the bundled one.
-    let client_id = match record.as_ref().and_then(|r| r.client_id.clone()).filter(|c| !c.is_empty()) {
-        Some(own) => own,
-        None => match body.get("client_id").and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty()) {
-            Some(given) => given.to_string(),
-            None => match crate::oauth::stored_client_id(&cfg, provider).map_err(vault_aware)? {
-                Some(stored) => stored,
-                None => crate::oauth::bundled_client_id(&cfg, provider)
-                    .ok_or_else(|| super::bad("This build has no public desktop OAuth client ID. Add your own client ID or ask the HERON distributor to register an app."))?,
-            },
-        },
+    // Sign in again uses the account's own client ID when it has one; otherwise the body's comes
+    // first. `choose` has the rest of the order.
+    let given = body.get("client_id").and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty())
+        .filter(|_| record.as_ref().and_then(|r| r.client_id.as_deref()).is_none_or(str::is_empty));
+    let client_id = match given {
+        Some(given) => given.to_string(),
+        None => crate::oauth::own_client::choose(&cfg, provider, record.as_ref()).map_err(vault_aware)?
+            .ok_or_else(|| super::bad("This build has no public desktop OAuth client ID. Add your own client ID or ask the HERON distributor to register an app."))?.0,
     };
     let hint = record.and_then(|r| r.label);
     let host = headers.get(header::HOST).and_then(|v| v.to_str().ok()).unwrap_or_default();
@@ -176,6 +174,22 @@ pub(super) async fn start_oauth(State(st): super::S, Path(provider): Path<String
         sign_ins.insert(attempt.clone(), SignIn { provider, started: std::time::Instant::now(), finished: None, requested, phase: SignInPhase::Waiting { state, pending: Some(pending) } });
     }
     Ok(Json(json!({"provider": provider.name(), "authorization_url": url.as_str(), "attempt": attempt, "expires_in_seconds": 600})))
+}
+
+type Peer = Option<axum::Extension<ConnectInfo<std::net::SocketAddr>>>;
+
+/// Save the owner's own Google app. The secret goes to the vault and is never sent back.
+async fn save_google_client(State(st): super::S, peer: Peer, headers: HeaderMap, Json(body): Json<Value>) -> super::ApiResult {
+    super::auth::owner_at_the_computer(&st, peer.map(|p| p.0), &headers)?;
+    let text = |key: &str| body.get(key).and_then(Value::as_str).unwrap_or_default();
+    crate::oauth::own_client::save(&st.app.cfg(), text("client_id"), text("client_secret"))?;
+    Ok(Json(json!({"saved": true})))
+}
+
+async fn remove_google_client(State(st): super::S, peer: Peer, headers: HeaderMap) -> super::ApiResult {
+    super::auth::owner_at_the_computer(&st, peer.map(|p| p.0), &headers)?;
+    crate::oauth::own_client::remove(&st.app.cfg())?;
+    Ok(Json(json!({"removed": true})))
 }
 
 /// Poll a sign-in. Takes only the records' own mutex, never the transition lock.
@@ -580,6 +594,7 @@ pub(super) fn routes() -> Router<Arc<super::ServerState>> {
         .route("/sources", get(get_sources))
         .route("/oauth", get(get_oauth_status))
         .route("/oauth/sign-ins/{attempt}", get(get_sign_in))
+        .route("/oauth/google/client", axum::routing::put(save_google_client).delete(remove_google_client))
         .route("/oauth/{provider}/start", post(start_oauth))
         .route("/oauth/{provider}/sync", post(sync_oauth))
         .route("/oauth/{provider}/accounts/{id}", delete(disconnect_account))

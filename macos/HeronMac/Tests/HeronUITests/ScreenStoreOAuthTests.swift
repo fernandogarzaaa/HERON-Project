@@ -604,9 +604,27 @@ extension ScreenStoreTests {
         let opened = Opened()
         await store.beginSignIn(.google) { opened.urls.append($0); return true }.value
         XCTAssertTrue(opened.urls.isEmpty, "nothing opens")
-        XCTAssertEqual(store.sourceErrors["google"], "Google sign-in isn't set up in this build yet.")
+        XCTAssertEqual(store.sourceErrors["google"], SourceCopy.signInNotSetUp(.google))
         XCTAssertNil(store.signingIn)
         XCTAssertTrue(client.oauthStartRequests.isEmpty)
+    }
+
+    func testSettingUpAGoogleAppTurnsTheSignInOn() async throws {
+        let client = try await makeClient()
+        client.setOAuthConfigured(.google, false)
+        let store = await signInStore(client)
+        let refused = await store.setGoogleApp(("me@example.com", "made-up"))
+        XCTAssertFalse(refused)
+        XCTAssertNotNil(store.sourceErrors[SettingsStore.googleAppKey])
+        XCTAssertFalse(store.provider(.google).clientConfigured)
+        let saved = await store.setGoogleApp(("1-heron.apps.googleusercontent.com", "made-up"))
+        XCTAssertTrue(saved)
+        XCTAssertNil(store.sourceErrors[SettingsStore.googleAppKey])
+        XCTAssertTrue(store.provider(.google).clientConfigured)
+        XCTAssertEqual(store.provider(.google).ownClientID, "1-heron.apps.googleusercontent.com")
+        let removed = await store.setGoogleApp(nil)
+        XCTAssertTrue(removed)
+        XCTAssertFalse(store.provider(.google).clientConfigured)
     }
 
     func testAProviderTheCoreDidNotListFallsBackToTryingIt() async throws {
