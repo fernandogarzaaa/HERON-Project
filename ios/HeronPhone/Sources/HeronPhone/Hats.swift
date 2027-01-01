@@ -17,5 +17,16 @@ public enum Hats {
         zip(sets[OfficeHash.of(agent) % sets.count], steps).map { Hat(id: $0, name: names[$0] ?? $0, jobs: $1) }
     }
 
+    static func choices(for agent: String, jobs: Int, saved: String) -> [CreatorHat] {
+        let rewards = of(agent)
+        return AgentLook.hats.map { id in
+            if id == "none" || id == saved { return CreatorHat(id) }
+            guard let hat = rewards.first(where: { $0.id == id }) else {
+                return CreatorHat(id, requirement: "Choose on Mac")
+            }
+            return CreatorHat(id, requirement: jobs < hat.jobs ? "At \(hat.jobs) jobs" : nil)
+        }
+    }
+
     public static func next(_ agent: String, after jobs: Int) -> Hat? { of(agent).first { $0.jobs > jobs } }
 }

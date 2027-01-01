@@ -83,6 +83,7 @@ struct GatherPanel: View {
     let show: (String) -> Void
     @State private var job = ""
     @State private var starts = false
+    @State private var life = PanelLife()
     @FocusState private var writes: Bool
 
     static let sizes = 2...4
@@ -147,12 +148,14 @@ struct GatherPanel: View {
                 }
             }
         }
+        .onDisappear { life.end() }
     }
 
     private func start() {
         (starts, writes) = (true, false)
         Task {
-            if let id = await model.startTeam(words, bots: picked) { show(id) }
+            // The owner may have gone on to something else meanwhile.
+            if let id = await model.startTeam(words, bots: picked), !life.isOver { show(id) }
             starts = false
         }
     }

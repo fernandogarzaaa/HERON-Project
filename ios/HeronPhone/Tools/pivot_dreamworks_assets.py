@@ -90,11 +90,6 @@ def warm_maps() -> None:
     base.save_rgb(OUT / "floor_flagstone_albedo.jpg", salbedo)
     base.save_rgb(OUT / "floor_flagstone_normal.jpg", base.normal_from_height(stone, 4.0))
     base.save_gray(OUT / "floor_flagstone_roughness.jpg", 120 + 40 * stone)
-    limestone = base.noise(base.TEX, base.TEX, 10, 112)
-    lalbedo = np.stack([168 + 16 * limestone, 164 + 14 * limestone, 154 + 12 * limestone], axis=-1)
-    base.save_rgb(OUT / "limestone_albedo.jpg", lalbedo)
-    base.save_rgb(OUT / "limestone_normal.jpg", base.normal_from_height(limestone, 3.4))
-    base.save_gray(OUT / "limestone_roughness.jpg", 130 + 30 * limestone)
     timber = np.zeros((base.TEX, base.TEX, 3), np.float32)
     grain = base.noise(base.TEX, base.TEX, 7, 113)
     plank_h = 64
@@ -112,25 +107,6 @@ def warm_maps() -> None:
             height[y, :] = 0.05
     base.save_rgb(OUT / "wall_timber_normal.jpg", base.normal_from_height(height, 5.5))
     base.save_gray(OUT / "wall_timber_roughness.jpg", 90 + 40 * grain)
-    sky_h, sky_w = 1024, 2048
-    sky = np.zeros((sky_h, sky_w, 3), np.float32)
-    for y in range(sky_h):
-        t = y / sky_h
-        if t < 0.55:
-            u = t / 0.55
-            sky[y, :, 0] = 92 + 70 * u
-            sky[y, :, 1] = 148 + 40 * u
-            sky[y, :, 2] = 214 - 30 * u
-        else:
-            u = (t - 0.55) / 0.45
-            sky[y, :, 0] = 162 + 80 * u
-            sky[y, :, 1] = 188 - 20 * u
-            sky[y, :, 2] = 184 - 90 * u
-    sun = ((np.arange(sky_w)[None, :] - 1500) ** 2 + (np.arange(sky_h)[:, None] - 620) ** 2) < 54 ** 2
-    sky[sun] = (255, 226, 150)
-    glow = np.clip(1 - np.sqrt((np.arange(sky_w)[None, :] - 1500) ** 2 + (np.arange(sky_h)[:, None] - 620) ** 2) / 260, 0, 1)
-    sky = sky * (1 - glow[..., None] * 0.4) + np.array([255, 206, 120]) * (glow[..., None] * 0.4)
-    Image.fromarray(np.clip(sky, 0, 255).astype(np.uint8), "RGB").save(OUT / "golden_hour_sky.jpg", quality=84, optimize=True)
     weave = base.noise(base.TEX, base.TEX, 6, 103)
     walbedo = np.stack([168 + 20 * weave, 92 + 12 * weave, 72 + 8 * weave], axis=-1)
     base.save_rgb(OUT / "rug_weave_albedo.jpg", walbedo)
@@ -230,7 +206,7 @@ def heron_pattern(kind: str, color: tuple[int, int, int], seed: int):
 
 
 def scarf_torus(major_x, major_z, minor_xz, minor_y, center, slices=48, sides=20):
-    """Chunky knit collar: circular in Y as well as XZ, unlike the flat tube() ring."""
+    """Chunky knit collar: an oval cross-section, taller than it is deep."""
     verts, norms, uvs, faces = [], [], [], []
     for i in range(slices):
         u = i / slices * math.tau
@@ -299,26 +275,37 @@ def build_heron() -> None:
     head = base.UsdGeom.Xform.Define(stage, "/Root/head")
     head.AddTranslateOp().Set(base.Gf.Vec3d(0, 1.04, 0.04))
     base.write_mesh(stage, "/Root/head/mesh", *base.sphere(0.195, 48, 64, (1.04, 0.98, 0.90), (0, 0, 0)), looks["body"])
-    # Head front is about z=0.216 in head space. Eyes and beak sit fully in front of that surface.
-    base.write_mesh(stage, "/Root/head/blushL", *base.sphere(0.038, 16, 20, (1.15, 0.72, 0.28), (-0.12, -0.05, 0.155)), looks["blush"])
-    base.write_mesh(stage, "/Root/head/blushR", *base.sphere(0.038, 16, 20, (1.15, 0.72, 0.28), (0.12, -0.05, 0.155)), looks["blush"])
+    # The head is 0.195 * 0.90 deep: its front is z=0.175 on the middle line, 0.163 at the eyes and 0.134 at the
+    # cheeks. Every face part is seated in that surface, so nothing floats in front of it from the side.
+    base.write_mesh(stage, "/Root/head/blushL", *base.sphere(0.038, 16, 20, (1.15, 0.72, 0.28), (-0.12, -0.05, 0.136)), looks["blush"])
+    base.write_mesh(stage, "/Root/head/blushR", *base.sphere(0.038, 16, 20, (1.15, 0.72, 0.28), (0.12, -0.05, 0.136)), looks["blush"])
     base.write_mesh(stage, "/Root/head/browL", *base.sphere(0.028, 12, 16, (1.5, 0.26, 0.32), (-0.068, 0.088, 0.142)), looks["brow"])
     base.write_mesh(stage, "/Root/head/browR", *base.sphere(0.028, 12, 16, (1.5, 0.26, 0.32), (0.068, 0.088, 0.142)), looks["brow"])
     for side, tag in ((-1, "L"), (1, "R")):
         eye = base.UsdGeom.Xform.Define(stage, f"/Root/head/eye{tag}")
-        eye.AddTranslateOp().Set(base.Gf.Vec3d(side * 0.072, 0.02, 0.255))
+        eye.AddTranslateOp().Set(base.Gf.Vec3d(side * 0.072, 0.02, 0.150))
         base.write_mesh(stage, f"/Root/head/eye{tag}/eyeWhite", *base.sphere(0.058, 28, 36, (1, 1.08, 0.72), (0, 0, 0)), looks["eyeWhite"])
         base.write_mesh(stage, f"/Root/head/eye{tag}/iris", *base.sphere(0.034, 22, 28, (1, 1.05, 0.45), (0, 0, 0.028)), looks["iris"])
         base.write_mesh(stage, f"/Root/head/eye{tag}/pupil", *base.sphere(0.018, 16, 20, (1, 1.05, 0.4), (0, 0, 0.040)), looks["pupil"])
         base.write_mesh(stage, f"/Root/head/eye{tag}/catchlight", *base.sphere(0.012, 12, 14, center=(-side * 0.012, 0.016, 0.050)), looks["glint"])
         base.write_mesh(stage, f"/Root/head/eye{tag}/catchlightB", *base.sphere(0.006, 10, 12, center=(side * 0.010, -0.008, 0.048)), looks["glint"])
         base.write_mesh(stage, f"/Root/head/eye{tag}/lid", *base.sphere(0.060, 16, 20, (1.02, 0.28, 0.55), (0, 0.042, 0.01)), looks["lid"])
-    upper = [(0, -0.02, 0.20 + t * 0.13) for t in np.linspace(0, 1, 16)]
-    lower = [(0, -0.055, 0.20 + t * 0.11) for t in np.linspace(0, 1, 16)]
-    base.write_mesh(stage, "/Root/head/beakUpper", *base.tube(upper, [0.042 * (1 - t * 0.42) for t in np.linspace(0, 1, 16)], 22), looks["beak"])
-    base.write_mesh(stage, "/Root/head/beakLower", *base.tube(lower, [0.034 * (1 - t * 0.38) for t in np.linspace(0, 1, 16)], 22), looks["beak"])
-    smile = [(-0.028 + t * 0.056, -0.048 - 0.010 * math.sin(t * math.pi), 0.30) for t in np.linspace(0, 1, 12)]
-    base.write_mesh(stage, "/Root/head/smile", *base.tube(smile, [0.005] * 12, 8), looks["beak"])
+    # A short round beak. Each half starts inside the head and closes to a point, so it has no open end.
+    def beak_half(y, start, tip, radius):
+        steps = np.linspace(0, 1, 18)
+        path = [(0, y - 0.012 * t * t, start + (tip - start) * t) for t in steps]
+        radii = [max(radius * math.sqrt(1 - t ** 2.4), 0.0004) for t in steps]
+        verts, norms, uvs, faces = base.tube(path, radii, 24)
+        # tube() gives normals straight out from the path. Where the beak narrows they lean to the tip,
+        # so the rounded end takes the light as a round end does.
+        lean = -np.gradient(np.array(radii)) / np.gradient(np.linalg.norm(np.array(path) - np.array(path[0]), axis=1))
+        norms = np.array(norms, np.float32).reshape(len(steps), -1, 3)
+        norms[:, :, 2] += np.clip(lean, 0, 6)[:, None]
+        norms /= np.linalg.norm(norms, axis=2, keepdims=True)
+        return verts, norms.reshape(-1, 3), uvs, faces
+
+    base.write_mesh(stage, "/Root/head/beakUpper", *beak_half(-0.028, 0.10, 0.266, 0.046), looks["beak"])
+    base.write_mesh(stage, "/Root/head/beakLower", *beak_half(-0.060, 0.10, 0.246, 0.034), looks["beak"])
     crest = base.UsdGeom.Xform.Define(stage, "/Root/head/crest")
     crest.AddTranslateOp().Set(base.Gf.Vec3d(0, 0.16, -0.02))
     for i, x in enumerate((-0.046, -0.014, 0.018, 0.050)):
@@ -363,7 +350,7 @@ def build_heron() -> None:
         base.write_mesh(stage, f"/Root/foot{tag}", *base.sphere(0.048, 12, 16, (1.15, 0.28, 1.15), (side * 0.10, 0.022, 0.05)), looks["leg"])
         for toe, dx in enumerate((-0.028, 0.0, 0.028)):
             base.write_mesh(stage, f"/Root/toe{tag}{toe}", *base.sphere(0.016, 8, 10, (1.0, 0.45, 1.6), (side * 0.10 + dx, 0.016, 0.11)), looks["leg"])
-    # tube() offsets only in XZ, so a neck ring became a flat saucer. A torus keeps a tall knit cross-section.
+    # tube() is round across. This ring is taller than it is deep, as a thick knit is.
     base.write_mesh(stage, "/Root/scarf", *scarf_torus(0.143, 0.118, 0.058, 0.095, (0, 0.80, 0.03)), looks["scarf"])
     scarf_tail = base.UsdGeom.Xform.Define(stage, "/Root/scarfTail")
     scarf_tail.AddTranslateOp().Set(base.Gf.Vec3d(-0.06, 0.76, 0.52))
@@ -379,12 +366,6 @@ def build_heron() -> None:
     base.package_usdz(work / "heron_dreamworks.usda", OUT / "heron_dreamworks.usdz")
 
 
-def rug_builder(work: Path):
-    maps = {"weave": base.solid_maps(work / "weave", (168, 92, 72), 190, 2, seed=81)}
-    meshes = [("rug", base.sphere(0.9, 8, 28, (1.4, 0.03, 1.0), (0, 0.02, 0)), "weave")]
-    return {"maps": maps, "meshes": meshes}
-
-
 def mug_builder(work: Path):
     maps = {"ceramic": base.solid_maps(work / "ceramic", (232, 214, 196), 48, 2, seed=82)}
     path = [(0, 0.02 + t * 0.11, 0) for t in np.linspace(0, 1, 12)]
@@ -392,15 +373,6 @@ def mug_builder(work: Path):
     meshes = [
         ("mug", base.tube(path, [0.048] * 12, 22), "ceramic"),
         ("handle", base.tube(handle, [0.01] * 10, 10), "ceramic"),
-    ]
-    return {"maps": maps, "meshes": meshes}
-
-
-def airplane_builder(work: Path):
-    maps = {"gold": base.solid_maps(work / "gold", (236, 196, 84), 36, 40, emit=(80, 50, 10), seed=83)}
-    meshes = [
-        ("body", base.sphere(0.055, 10, 14, (0.5, 0.35, 2.4), (0, 0, 0)), "gold"),
-        ("wing", base.sphere(0.04, 8, 12, (3.6, 0.12, 0.9), (0, 0, 0)), "gold"),
     ]
     return {"maps": maps, "meshes": meshes}
 
@@ -459,30 +431,15 @@ def build_macbook() -> None:
     base.package_usdz(work / "macbook.usda", OUT / "macbook.usdz")
 
 
-def pillow_builder(work: Path):
-    maps = {"teal": base.solid_maps(work / "teal", (46, 132, 128), 170, 2, seed=84)}
-    meshes = [("pillow", base.sphere(0.16, 16, 22, (1.3, 0.7, 0.9), (0, 0, 0)), "teal")]
-    return {"maps": maps, "meshes": meshes}
-
-
 def main() -> None:
     OUT.mkdir(parents=True, exist_ok=True)
     WORK.mkdir(parents=True, exist_ok=True)
-    base.convert_gltf("SchoolDesk_01", "walnut_desk")
     base.convert_gltf("modern_arm_chair_01", "oak_chair")
     build_macbook()
     base.convert_gltf("desk_lamp_arm_01", "desk_lamp", emissive_mesh="light")
     base.convert_gltf("potted_plant_04", "indoor_plant")
     build_heron()
-    base.build_simple("linen_sofa", base.sofa_builder)
-    base.build_simple("oak_shelf", base.shelf_builder)
-    base.build_simple("woven_rug", rug_builder)
     base.build_simple("coffee_mug", mug_builder)
-    base.build_simple("paper_airplane", airplane_builder)
-    base.build_simple("teal_pillow", pillow_builder)
-    base.build_simple("wear_hat", base.hat_builder)
-    base.build_simple("wear_glasses", base.glasses_builder)
-    base.build_simple("wear_cape", base.wear_builder)
     lakeside_window()
     warm_maps()
     tonemap("kloofendal_48d_partly_cloudy_puresky_1k.hdr", "kloofendal_48d_partly_cloudy_puresky_1k.png")

@@ -118,29 +118,66 @@ final class CardKeeper {
     /// Apple gave the card its address.
     var onToken: () -> Void = {}
 
+    struct Registration: Equatable {
+        let activity: String?
+        let token: String?
+        let computer: String?
+        /// Whether the computer may put names on it.
+        var names = false
+    }
+
+    static func register(_ request: Registration, after leave: @MainActor () async -> Void,
+                         current: () -> Registration, send: @MainActor () async -> (any HeronLink)?) async -> (any HeronLink)? {
+        await leave()
+        guard current() == request else { return nil }
+        return await send()
+    }
+
+    /// Says it until what was said is still so. `current` is nil when there is no card to follow. A card that is gone is taken
+    /// off again before the next one is said, because the computer keeps one for this phone.
+    static func follow(current: @MainActor () -> Registration?, after leave: @MainActor () async -> Void,
+                       send: @MainActor (Registration) async -> (any HeronLink)?, retire: @MainActor (any HeronLink) async -> Void) async -> (follower: (any HeronLink)?, isLatest: Bool) {
+        var follower: (any HeronLink)?
+        while let request = current() {
+            let link = await register(request, after: leave, current: { current() ?? Registration(activity: nil, token: nil, computer: nil) }, send: { await send(request) })
+            if let link { follower = link }
+            let now = current()
+            if now == request { return (follower, link != nil) }
+            if let old = follower, now?.activity != request.activity || now?.computer != request.computer {
+                follower = nil
+                await retire(old)
+            }
+        }
+        return (nil, false)
+    }
+
+    static func endWork(_ id: String, current: () -> String?, end: @MainActor () async -> Void, forget: () -> Void) async {
+        await end()
+        guard current() == id else { return }
+        forget()
+    }
+
     /// Give the computer the card's address.
     func tell(_ model: PhoneModel) {
-        guard let work, let token, !isFollowed, !isTelling, work.attributes.computer == model.chosen else { return }
+        guard work != nil, token != nil, !isFollowed, !isTelling, work?.attributes.computer == model.chosen else { return }
         isTelling = true
         // The owner often locks the phone right after giving a job. iOS lets this be finished first.
         let time = UIApplication.running?.beginBackgroundTask() ?? .invalid
         Task {
-            await leaving?.value
-            let link = await model.followCard(token: token, key: work.attributes.key, names: names)
-            if self.work?.id == work.id {
-                if let link { follower = link }
-                if self.token == token {
-                    isFollowed = link != nil
-                    if isFollowed, let card = work.attributes.card(work.content.state) { await work.update(content(card, for: work.attributes)) }
-                }
-            } else {
-                // The card went away meanwhile.
-                try? await link?.follow(card: nil)
+            let told = await Self.follow(current: {
+                guard let work = self.work, let token = self.token, work.attributes.computer == model.chosen else { return nil }
+                return Registration(activity: work.id, token: token, computer: work.attributes.computer, names: self.names)
+            }, after: { await self.leaving?.value }, send: { request in
+                guard let work = self.work, work.id == request.activity, let token = request.token else { return nil }
+                return await model.followCard(token: token, key: work.attributes.key, names: request.names)
+            }, retire: { link in try? await link.follow(card: nil) })
+            if let link = told.follower { follower = link }
+            if told.isLatest, let work {
+                isFollowed = true
+                if let card = work.attributes.card(work.content.state) { await work.update(content(card, for: work.attributes)) }
             }
             isTelling = false
             UIApplication.running?.endBackgroundTask(time)
-            // Apple gave the card another address meanwhile.
-            if self.token != token || self.work?.id != work.id { tell(model) }
         }
     }
 
@@ -151,8 +188,9 @@ final class CardKeeper {
             try? await Task.sleep(for: .seconds(12))
             guard !Task.isCancelled, let self, self.work?.id == work.id else { return }
             self.ending = nil
-            await work.end(ActivityContent(state: work.attributes.state(card), staleDate: nil), dismissalPolicy: .after(.now.addingTimeInterval(600)))
-            self.forget()
+            await Self.endWork(work.id, current: { self.work?.id }, end: {
+                await work.end(ActivityContent(state: work.attributes.state(card), staleDate: nil), dismissalPolicy: .after(.now.addingTimeInterval(600)))
+            }, forget: { self.forget() })
         }
     }
 
@@ -171,7 +209,7 @@ final class CardKeeper {
         if let link { leaving = Task { try? await link.follow(card: nil) } }
     }
 
-    private static func finish<A: ActivityAttributes>(_ card: Activity<A>) { Task { await card.end(nil, dismissalPolicy: .immediate) } }
+    private static func finish<A: ActivityAttributes & Sendable>(_ card: Activity<A>) { Task { await card.end(nil, dismissalPolicy: .immediate) } }
 
     // MARK: A call
 

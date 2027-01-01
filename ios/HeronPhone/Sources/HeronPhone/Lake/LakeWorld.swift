@@ -40,13 +40,19 @@ final class LakeWorld {
 
     /// Says when the camera is on its way, for the views that must keep up with it. It changes only at both ends of a move.
     @Observable
-    final class Pace { fileprivate(set) var isMoving = false }
+    final class Pace {
+        fileprivate(set) var isMoving = false
+        fileprivate(set) var here: [String] = []
+        fileprivate(set) var afloat: [String] = []
+        fileprivate(set) var arrived: Set<String> = []
+    }
 
     private struct Mate {
         var bot: LakeBot
         var slot: Int
         var home: SCNNode
         let body: LakeCharacter
+        let since: Float
         /// Which way it faces now.
         var turn: Float = 0
     }
@@ -83,6 +89,14 @@ final class LakeWorld {
     /// The pool of a place without a lake, and its edge. Kept, and always hidden: scenes no longer stand on it.
     private let pool = SCNNode(), edge = SCNNode()
     private let waterPlane = SCNNode(), shadePlane = SCNNode(), dryPlane = SCNNode()
+    /// The place in real 3D, where `PlaceScenery` has one, and which place and hour it was built for.
+    private var scenery: SCNNode?
+    private var sceneryOf = ""
+    /// How that scenery lights the characters. nil keeps the studio's light.
+    private var sceneryLight: PlaceScenery.Light?
+    private var isLitByPlace = false
+    /// A soft dark patch under everyone's feet, which ties them to the floor. Only shown on a 3D place.
+    private var grounding: [SCNNode] = []
     private struct Prop { let node: SCNNode; let size: Float; let height: Float; let floats: Bool; let since: Float }
     private var props: [Prop] = []
     let heron: LakeCharacter
@@ -94,11 +108,13 @@ final class LakeWorld {
     private var aim = Aim() { didSet { isStale = true } }
     private var now = Aim()
     private var nowFree: Float = 0
+    /// From 1 on the way past Heron to 0 where the camera comes to rest near it.
+    private var passing: Float = 1
     /// How fast each number of the camera changes, in the order of `moveCamera`.
     private var speed = SIMD8<Float>.zero
     let pace = Pace()
     private var size = CGSize(width: 390, height: 844)
-    private var eye = SIMD3<Float>(0, 3, 10), forward = SIMD3<Float>(0, 0, -1), right = SIMD3<Float>(1, 0, 0), up = SIMD3<Float>(0, 1, 0)
+    private(set) var eye = SIMD3<Float>(0, 3, 10), forward = SIMD3<Float>(0, 0, -1), right = SIMD3<Float>(1, 0, 0), up = SIMD3<Float>(0, 1, 0)
 
     private let surface = SCNMaterial(), gold: SCNNode
     private struct Ring { let node: SCNNode; var age: Float = 9, life: Float = 1, size: Float = 1 }
@@ -106,7 +122,7 @@ final class LakeWorld {
     private struct Drop { let node: SCNNode; var at = SIMD3<Float>(0, -9, 0), speed = SIMD3<Float>.zero }
     private var drops: [Drop] = []
     private var nextDrop = 0
-    private var later: [(at: Float, what: () -> Void)] = []
+    private var later: [(at: Float, water: Bool, what: () -> Void)] = []
     private let fish = LakeProps.fish()
     private var leap: (at: Float, x: Float, z: Float, way: Float)?
 
@@ -126,6 +142,10 @@ final class LakeWorld {
     var talker: String?
     /// Something touched the water, for the buzz in the hand.
     var onSplash: (() -> Void)?
+
+    var showsWaterEffects: Bool {
+        !fish.isHidden || rings.contains { $0.node.opacity > 0 } || drops.contains { !$0.node.isHidden }
+    }
 
     init(heron look: AgentLook, sky: LakeSky) {
         self.sky = sky
@@ -257,26 +277,92 @@ final class LakeWorld {
 
     /// Water scenes keep the lake. Every other ground is a dry floor, never the circular pool.
     private func applyGround() {
-        let water = stageGround.usesWater
-        waterPlane.isHidden = !water
-        shadePlane.isHidden = !water
-        dryPlane.isHidden = water
+        surround()
+        let water = isLake
+        // Water in 3D mirrors, takes shadows and hides the legs by itself.
+        waterPlane.isHidden = !water || scenery != nil
+        shadePlane.isHidden = !water || scenery != nil
+        dryPlane.isHidden = water || scenery != nil
         (pool.isHidden, edge.isHidden) = (true, true)
-        fish.isHidden = !water
-        if !water {
-            for ring in rings { ring.node.opacity = 0 }
-            for drop in drops { drop.node.isHidden = true }
+        guard !water else { return }
+        fish.isHidden = true
+        leap = nil
+        later.removeAll { $0.water }
+        for i in rings.indices {
+            rings[i].node.opacity = 0
+            rings[i].age = rings[i].life
         }
+        for i in drops.indices {
+            drops[i].node.isHidden = true
+            drops[i].at.y = -9
+        }
+    }
+
+    /// Builds the 3D surroundings of this place at this hour, or takes them away where the place is painted.
+    private func surround() {
+        let wanted = LakeScenery.fits(place) ? place.scene + "/" + sky.rawValue : ""
+        guard wanted != sceneryOf else { return }
+        sceneryOf = wanted
+        scenery?.removeFromParentNode()
+        scenery = nil
+        sceneryLight = nil
+        let lens = camera.camera
+        if !wanted.isEmpty, let built = LakeScenery.build(place, hour: sky.rawValue) {
+            scenery = built.node
+            sceneryLight = LakeScenery.light(place, hour: sky.rawValue)
+            scene.rootNode.addChildNode(built.node)
+            scene.background.contents = built.sky
+            (scene.fogColor, scene.fogStartDistance, scene.fogEndDistance, scene.fogDensityExponent) = (built.air, built.airFrom, built.airTo, 1.4)
+            lens?.zFar = 460
+            // The camera focuses on whoever it looks at. What is far behind them goes soft.
+            lens?.wantsDepthOfField = true
+            lens?.fStop = 1.1
+            lens?.focalBlurSampleCount = 16
+            lens?.apertureBladeCount = 7
+            // The town is too far to need a place in the shadow picture, which stays sharp for the characters.
+            key.maximumShadowDistance = 34
+            warm?(built.node)
+        } else {
+            scene.background.contents = UIColor.clear
+            (scene.fogStartDistance, scene.fogEndDistance) = (0, 0)
+            lens?.zFar = 80
+            lens?.wantsDepthOfField = false
+            key.maximumShadowDistance = 100
+        }
+        for patch in grounding { patch.isHidden = scenery == nil }
+        boats.dress(outdoors: scenery != nil && LakeProps.isBuilt)
+        isStale = true
+    }
+
+    /// Whether this place stands in 3D, so nothing needs to be painted behind it.
+    var hasScenery: Bool { scenery != nil }
+
+    /// A dark soft patch under someone's feet.
+    private func ground(_ one: LakeCharacter) {
+        let fade = UIGraphicsImageRenderer(size: CGSize(width: 64, height: 64)).image { context in
+            let colors = [UIColor(white: 0, alpha: 0.5), UIColor(white: 0, alpha: 0.22), UIColor(white: 0, alpha: 0)].map(\.cgColor)
+            guard let shade = CGGradient(colorsSpace: CGColorSpaceCreateDeviceRGB(), colors: colors as CFArray, locations: [0, 0.5, 1]) else { return }
+            context.cgContext.drawRadialGradient(shade, startCenter: CGPoint(x: 32, y: 32), startRadius: 0, endCenter: CGPoint(x: 32, y: 32), endRadius: 32, options: [])
+        }
+        let paint = SCNMaterial()
+        paint.lightingModel = .constant
+        paint.diffuse.contents = fade
+        paint.writesToDepthBuffer = false
+        let patch = flat(paint, 1.1, 0.9, SIMD3(0, 0.006, 0.02), order: 0, opacity: 1)
+        patch.isHidden = scenery == nil
+        one.root.addChildNode(patch)
+        grounding.append(patch)
     }
 
     private func placeHeron() {
         heron.root.simdScale = SIMD3(repeating: Self.heronSize)
         heron.onSplash = { [weak self] in
-            guard let self else { return }
+            guard let self, self.isLake else { return }
             self.splash(-0.6, 0.5, 30, 1.15)
             self.onSplash?()
         }
         ready(heron)
+        ground(heron)
         scene.rootNode.addChildNode(heron.root)
     }
 
@@ -285,27 +371,55 @@ final class LakeWorld {
             guard let self, let one else { return }
             self.isStale = true
             self.warm?(one.root)
+            self.welcome()
         }
     }
 
-    private func light() {
+    /// Whose shapes are there. A name above empty water says nothing, so it waits for them, but not for ever.
+    func hasArrived(_ id: String) -> Bool { pace.arrived.contains(id) || time - (mates.first { $0.bot.id == id }?.since ?? 0) > 5 }
+
+    private func welcome() {
+        let there = Set(mates.filter { $0.body.isReady }.map(\.bot.id) + (heron.isReady ? ["heron"] : []))
+        if pace.arrived != there { pace.arrived = there }
+    }
+
+    /// The lamps and what shines in the characters: the place's own where it stands in 3D, else the studio's by the hour.
+    private func lamps() {
+        if let place = sceneryLight {
+            AvatarCharacter.light(scene, place: place)
+            // The lake shows its characters a little brighter than a single stage does, by day 0.76 of the room against 0.62.
+            scene.lightingEnvironment.intensity = place.environmentStrength * (0.76 / 0.62)
+            (key.color, key.intensity) = (place.sun, place.sunStrength)
+            (back.color, back.intensity) = (place.rim, place.rimStrength)
+            isLitByPlace = true
+            return
+        }
+        if isLitByPlace {
+            AvatarCharacter.light(scene)
+            isLitByPlace = false
+        }
         let (color, strength, behind, room): (UInt32, Float, UInt32, CGFloat) = switch sky {
-        case .dawn: (0xFFD9C2, 2.4, 0xA9CCFF, 0.60)
-        case .day: (0xFFF3E0, 2.8, 0xBFE0FF, 0.72)
-        case .dusk: (0xFFB48A, 2.5, 0x8FA8E8, 0.50)
-        case .night: (0xBFD6FF, 1.5, 0x7FB0FF, 0.34)
+        case .dawn: (0xFFD9C2, 2.4, 0xFFD089, 0.64)
+        case .day: (0xFFF3E0, 2.8, 0xFFE0A8, 0.76)
+        case .dusk: (0xFFB48A, 2.5, 0xFFC078, 0.54)
+        case .night: (0xC9D6F2, 1.5, 0xFFD089, 0.38)
         }
         key.color = OfficeColor(color).platformColor
         key.intensity = CGFloat(strength / .pi * 1000)
         back.color = OfficeColor(behind).platformColor
         back.intensity = CGFloat(2 / Float.pi * 1000)
         scene.lightingEnvironment.intensity = shine * room / 0.62
+    }
+
+    private func light() {
         // As the painted water is about where Heron stands.
         if place.isPlainLake {
             let a = OfficeColor(sky.colors[5]).rgb, b = OfficeColor(sky.colors[6]).rgb
             surface.diffuse.contents = OfficeColor(rgb: (a + b) / 2).platformColor
         } else { surface.diffuse.contents = OfficeColor(PlaceBook.shared.water(place, sky.rawValue).hex).platformColor }
         applyGround()
+        // After the ground: that is where the scenery, and with it its light, comes and goes.
+        lamps()
         guard !isLake else { return }
         let hour = sky.rawValue
         if let hex = PlaceBook.shared.scenes[place.scene]?.colors[hour]?[6] ?? PlaceBook.shared.scenes[place.scene]?.colors["day"]?[6] {
@@ -317,12 +431,15 @@ final class LakeWorld {
 
     func show(sky: LakeSky, place: HeronPlace, heron look: AgentLook, mood: LakeMood, bots: [LakeBot], gathered: Bool = false) {
         let night = sky == .night, moved = place.scene != self.place.scene, turned = moved || night != (self.sky == .night)
-        let rearranged = turned || place.things != self.place.things
+        let rearranged = place.things != self.place.things
+        let was3D = hasScenery
         if sky != self.sky || place != self.place {
             (self.sky, self.place) = (sky, place)
             light()
         }
-        if rearranged { furnish(night: night, anew: moved) }
+        // Homes and things are drawn differently in a 3D place, so they are made again when it comes or goes.
+        let redrawn = turned || was3D != hasScenery
+        if rearranged || redrawn { furnish(night: night, anew: moved) }
         heronMood = mood
         if look != heron.look {
             heron.look = look
@@ -343,32 +460,38 @@ final class LakeWorld {
                     sprinkle(slots[mates[i].slot].at)
                 }
                 mates[i].bot = bot
-                if turned || regrouped {
+                if redrawn || regrouped {
                     mates[i].home.removeFromParentNode()
                     mates[i].home = home(mates[i].slot, night: night)
                     stand(&mates[i])
                 }
             } else if let slot = slots.indices.first(where: { n in !mates.contains { $0.slot == n } }) {
-                var mate = Mate(bot: bot, slot: slot, home: home(slot, night: night), body: LakeCharacter(bot.look, rich: false))
+                var mate = Mate(bot: bot, slot: slot, home: home(slot, night: night), body: LakeCharacter(bot.look, rich: false), since: time)
                 ready(mate.body)
+                ground(mate.body)
                 stand(&mate)
                 mates.append(mate)
                 warm?(mate.home)
             }
         }
+        let ids = mates.map(\.bot.id)
+        if pace.here != ids { pace.here = ids }
+        welcome()
     }
 
     /// The pages the owner keeps, as paper boats.
     func float(_ pages: [LakeBoat]) {
         for at in boats.show(pages, night: sky == .night) { ring(at.x, at.y, 0.7, life: 1.6) }
+        let names = boats.here.map(\.name)
+        if pace.afloat != names { pace.afloat = names }
         isStale = true
     }
 
     /// The boats on the water, by name.
-    var afloat: [String] { boats.here.map(\.name) }
+    var afloat: [String] { pace.afloat }
 
     private func home(_ slot: Int, night: Bool) -> SCNNode {
-        let spot = slots[slot], home = LakeProps.home(spot.home, in: place.scene, night: night)
+        let spot = slots[slot], home = LakeProps.home(spot.home, in: place.scene, night: night, outdoors: hasScenery)
         home.simdPosition = SIMD3(spot.at.x, Self.water, spot.at.y)
         scene.rootNode.addChildNode(home)
         return home
@@ -392,7 +515,7 @@ final class LakeWorld {
             guard let thing = PlaceBook.shared.things[id] else { return nil }
             let floats = thing.spot == "sky"
             guard let at = floats ? free.air.popFirst() : free.ground.popFirst() else { return nil }
-            let node = LakeProps.node(thing.shapes, night: night)
+            let node = LakeProps.node(thing.shapes, night: night, outdoors: hasScenery)
             node.name = id
             node.simdPosition = SIMD3(at.x, at.y, at.z)
             scene.rootNode.addChildNode(node)
@@ -424,7 +547,7 @@ final class LakeWorld {
     }
 
     /// Who stands on the lake.
-    var here: [String] { mates.map(\.bot.id) }
+    var here: [String] { pace.here }
 
     private func body(_ id: String) -> LakeCharacter { mates.first { $0.bot.id == id }?.body ?? heron }
 
@@ -433,7 +556,7 @@ final class LakeWorld {
         // A tap pokes first and greets right after. The wave waits until the hop is seen.
         if let at = pokedAt[id], time - at < Self.hopSeen {
             pokedAt[id] = nil
-            later.append((at + Self.hopSeen, { [weak self] in self?.body(id).greet() }))
+            later.append((at: at + Self.hopSeen, water: false, what: { [weak self] in self?.body(id).greet() }))
         } else { body(id).greet() }
     }
     func celebrate(_ id: String) { if !still { body(id).celebrate() } }
@@ -530,7 +653,7 @@ final class LakeWorld {
         let tall = max(now.tall * h / free, now.wide * h / w)
         let far = tall / 2 / tan(LakeLens.half), y = now.y - (h - free) / 2 / h * tall
         let level = cos(LakeLens.lift) * far
-        let over = clearance(x: now.x + sin(now.turn) * level, y: y + sin(LakeLens.lift) * far, z: now.z + cos(now.turn) * level)
+        let over = passing * height()
         let target = SIMD3<Float>(now.x, y + over, now.z)
         eye = target + SIMD3<Float>(sin(now.turn) * level, sin(LakeLens.lift) * far, cos(now.turn) * level)
         forward = simd_normalize(target - eye)
@@ -538,14 +661,37 @@ final class LakeWorld {
         up = simd_cross(right, forward)
         camera.simdPosition = eye
         camera.simdLook(at: target)
+        if scenery != nil { camera.camera?.focusDistance = CGFloat(simd_distance(eye, target)) }
+    }
+
+    /// What `clearance` asks where the camera is now.
+    private func height() -> Float { height(base(now, free: nowFree)) }
+
+    private func height(_ at: SIMD3<Float>) -> Float { clearance(x: at.x, y: at.y, z: at.z) }
+
+    /// Where the camera is for an aim, when nothing is in its way.
+    private func base(_ aim: Aim, free: Float) -> SIMD3<Float> {
+        let h = max(1, Float(size.height)), w = max(1, Float(size.width)), free = max(80, free)
+        let tall = max(aim.tall * h / free, aim.wide * h / w), far = tall / 2 / tan(LakeLens.half), level = cos(LakeLens.lift) * far
+        return SIMD3(aim.x + sin(aim.turn) * level, aim.y - (h - free) / 2 / h * tall + sin(LakeLens.lift) * far, aim.z + cos(aim.turn) * level)
+    }
+
+    /// Whether Heron stands on the way from here to where the camera goes.
+    private var meetsHeron: Bool {
+        let from = base(now, free: nowFree), to = base(aim, free: aim.free ?? Float(size.height))
+        let a = SIMD2(from.x, from.z), way = SIMD2(to.x, to.z) - a, long = simd_length_squared(way)
+        let part = long == 0 ? 0 : min(1, max(0, -simd_dot(a, way) / long))
+        return simd_length(a + way * part) < 1.2
     }
 
     /// How much higher the camera flies on its way past Heron, who stands between it and the far lily pads. It keeps its angle,
-    /// so the painted hills stay where they are. Nothing at any place where the camera rests.
+    /// so the painted hills stay where they are.
     private func clearance(x: Float, y: Float, z: Float) -> Float {
         let ahead = z > 0 ? simd_smoothstep(3.6, 1.4, z) : simd_smoothstep(-1.1, -0.3, z)
         return max(0, 3.1 - y) * ahead * simd_smoothstep(1.9, 1.1, abs(x))
     }
+
+    private var restsBesideHeron: Bool { height(base(aim, free: aim.free ?? Float(size.height))) > 0 }
 
     /// Where a point of the world is on the screen.
     private func project(_ p: SIMD3<Float>) -> CGPoint {
@@ -569,13 +715,21 @@ final class LakeWorld {
         return project(feet(mate) + SIMD3(0, up, 0))
     }
 
+    /// How far above its feet a name sits: just over the character's own highest point. A frog is shorter than a fox,
+    /// and a name at one height for all hung a head above the short ones.
+    func crown(_ id: String) -> Float {
+        if id == "heron" { return heron.height.map { $0 * Self.heronSize + Self.headroom } ?? 1.98 }
+        return mates.first { $0.bot.id == id }?.body.height.map { $0 * Self.botSize + Self.headroom } ?? 1.55
+    }
+    private static let headroom: Float = 0.1
+
     /// Who is under a finger, or which boat.
     func who(at point: CGPoint) -> String? {
         for name in afloat {
             let boat = spot(name, up: 0.16)
             if hypot(boat.x - point.x, boat.y - point.y) < max(30, abs(spot(name, up: 0.42).y - boat.y)) { return name }
         }
-        let everyone = mates.map(\.bot.id) + ["heron"]
+        let everyone = mates.map(\.bot.id) + (heronBlocks ? [] : ["heron"])
         let near = everyone.map { id -> (String, CGFloat) in
             let middle = spot(id, up: id == "heron" ? 1 : 0.8), top = spot(id, up: 1.4)
             let reach = max(34, abs(top.y - spot(id, up: 0.8).y) * 2.2)
@@ -600,13 +754,13 @@ final class LakeWorld {
     // MARK: Water
 
     private func ring(_ x: Float, _ z: Float, _ size: Float = 1, life: Float = 2.4) {
-        guard !still, let i = rings.indices.max(by: { rings[$0].age / rings[$0].life < rings[$1].age / rings[$1].life }) else { return }
+        guard isLake, !still, let i = rings.indices.max(by: { rings[$0].age / rings[$0].life < rings[$1].age / rings[$1].life }) else { return }
         rings[i].node.simdPosition = SIMD3(x, Self.water + 0.004, z)
         (rings[i].age, rings[i].life, rings[i].size) = (0, life, size)
     }
 
     private func splash(_ x: Float, _ z: Float, _ count: Int = 22, _ power: Float = 1) {
-        guard !still else { return }
+        guard isLake, !still else { return }
         for _ in 0..<count {
             let a = Float.random(in: 0..<(2 * .pi)), out = Float.random(in: 0.25...1) * power
             drops[nextDrop].at = SIMD3(x + cos(a) * 0.06, Self.water + 0.02, z + sin(a) * 0.06)
@@ -614,20 +768,24 @@ final class LakeWorld {
             drops[nextDrop].node.simdScale = SIMD3(repeating: Float.random(in: 0.5...1.6))
             nextDrop = (nextDrop + 1) % drops.count
         }
-        for i in 0..<3 { later.append((time + Float(i) * 0.17, { [weak self] in self?.ring(x, z, 1 + Float(i) * 0.3, life: 1.6) })) }
+        for i in 0..<3 {
+            later.append((at: time + Float(i) * 0.17, water: true, what: { [weak self] in
+                self?.ring(x, z, 1 + Float(i) * 0.3, life: 1.6)
+            }))
+        }
     }
 
     private func sprinkle(_ at: SIMD2<Float>) {
-        guard isLake || at == .zero else { return }
+        guard isLake else { return }
         ring(at.x, at.y, 1.9, life: 1.6)
         for side: Float in [-0.8, 0.8] { splash(at.x + side, at.y + 0.7, 9, 0.7) }
     }
 
     private func jump(_ at: SIMD2<Float>? = nil) {
-        guard !still, leap == nil else { return }
+        guard isLake, !still, leap == nil else { return }
         let way: Float = Bool.random() ? 1 : -1
-        let x = at.map { $0.x - way * 0.35 } ?? -way * (isLake ? 0.1 : 0.35) + Float.random(in: isLake ? -0.6...0.6 : -0.15...0.15)
-        let z = at?.y ?? (isLake ? Float.random(in: -4.6 ... -1.6) : 0.8)
+        let x = at.map { $0.x - way * 0.35 } ?? -way * 0.1 + Float.random(in: -0.6...0.6)
+        let z = at?.y ?? Float.random(in: -4.6 ... -1.6)
         leap = (time, x, z, way)
         splash(x, z, 6, 0.45)
     }
@@ -646,7 +804,7 @@ final class LakeWorld {
         moveCharacters(dt, clock)
         boats.step(dt, time: time, water: Self.water, still: still)
         moveProps()
-        if !still {
+        if !still, isLake {
             moveWater(dt)
             moveFish(dt)
         }
@@ -673,7 +831,29 @@ final class LakeWorld {
         off[5] /= max(1, whole)
         let moves = (off * off).sum() > 0.0001
         if pace.isMoving != moves { pace.isMoving = moves }
+        // Where the camera rests beside Heron, it looks straight at whoever it is about.
+        let left = simd_distance(SIMD2(now.x, now.z), SIMD2(aim.x, aim.z))
+        if restsBesideHeron { passing += (simd_smoothstep(0, 1.5, left) - passing) * toward(18, dt) } else if height() == 0 || meetsHeron {
+            // Going away from beside Heron, there is nothing to pass.
+            passing += (1 - passing) * toward(18, dt)
+        }
         point()
+        // A Heron that stepped aside comes back once the camera has left its place.
+        let seen: CGFloat = heronBlocks || !heron.isReady || (simd_length(SIMD2(eye.x, eye.z)) < 1 && eye.y < 2.4) ? 0 : 1, shown = heron.root.opacity
+        if shown != seen { heron.root.opacity = abs(seen - shown) < 0.01 ? seen : shown + (seen - shown) * CGFloat(toward(9, dt)) }
+    }
+
+    /// Whether Heron would stand between the resting camera and the one it looks at. That happens when a tall panel leaves so
+    /// little of the lake free that the camera has to stay far back.
+    var heronBlocks: Bool {
+        guard aim.z < -1, let free = aim.free, size.height > 0, size.width > 0 else { return false }
+        let h = Float(size.height), tall = max(aim.tall * h / max(80, free), aim.wide * h / Float(size.width))
+        let level = cos(LakeLens.lift) * tall / 2 / tan(LakeLens.half)
+        let from = SIMD2(aim.x + sin(aim.turn) * level, aim.z + cos(aim.turn) * level)
+        // It may also rest where Heron stands.
+        if simd_length(from) < 1 { return true }
+        guard from.y > 0 else { return false }
+        return abs(from.x + (aim.x - from.x) * from.y / (from.y - aim.z)) < 1.3
     }
 
     private func moveCharacters(_ dt: Float, _ clock: CFTimeInterval) {
@@ -688,6 +868,9 @@ final class LakeWorld {
             let from = SIMD2(eye.x - place.at.x, eye.z - place.at.y)
             mates[i].turn += (facing(mates[i], place) - mates[i].turn) * toward(4, dt)
             body.root.simdEulerAngles = SIMD3(0, mates[i].turn, 0)
+            // Whoever comes fades in, as Heron does.
+            let shown = body.root.opacity
+            if !body.isReady { body.root.opacity = 0 } else if shown < 1 { body.root.opacity = shown > 0.99 ? 1 : shown + (1 - shown) * CGFloat(toward(9, dt)) }
             body.show(mates[i].bot.mood)
             body.step(dt, still: still, voice: speaker == mates[i].bot.id ? voice : nil, eye: atan2(from.x, from.y) - mates[i].turn, at: clock)
         }

@@ -1,9 +1,41 @@
 import XCTest
 @testable import HeronPhone
 
+private actor RulesLink: HeronLink {
+    private var answers = false
+    func answer() { answers = true }
+    func askRules() throws -> AskRules {
+        guard answers else { throw LinkError.unreachable }
+        return AskRules(rules: ["Before paying"], offers: [])
+    }
+    func hello() -> Hello { Hello(computer: "one", hosts: [], ready: true) }
+    func today() -> Today { Today() }
+    func workers() -> [Worker] { [] }
+    func conversations() -> [Conversation] { [] }
+    func transcript(_ id: String) throws -> Transcript { throw LinkError.unreachable }
+    func needs() -> [Need] { [] }
+    func answer(_ need: Need, allow: Bool) {}
+    func send(_ message: Outgoing) throws -> String { throw LinkError.unreachable }
+    func stop(_ session: String) {}
+    func notify(at address: PushAddress?) {}
+    nonisolated func events(since: Int?) -> AsyncThrowingStream<HeronEvent, Error> { AsyncThrowingStream { $0.finish() } }
+}
+
 @MainActor
 final class JobsTests: XCTestCase {
     /// As `list_jobs` in src/server/phone_jobs.rs answers.
+    func testModelPolicyDistinguishesOldAndUnknownJobs() throws {
+        let jobs = try Wire.decode(Jobs.self, Data(#"""
+        {"paused":false,"now":[],"jobs":[
+          {"id":1,"name":"Receipts","kind":"repeats","when":"Daily","on":true,"may_resume":false,"running":false,"needs_face":false,"model_policy":"local_only"},
+          {"id":2,"name":"Draft","kind":"once","when":"Once","on":false,"may_resume":false,"running":false,"needs_face":false,"model_policy":"future_policy"},
+          {"id":3,"name":"Older","kind":"event","when":"Mail arrives","on":true,"may_resume":false,"running":false,"needs_face":false}]}
+        """#.utf8))
+        XCTAssertEqual(jobs.jobs[0].modelPolicy?.title, "This Mac only")
+        XCTAssertEqual(jobs.jobs[1].modelPolicy, .unavailable)
+        XCTAssertNil(jobs.jobs[2].modelPolicy)
+    }
+
     func testJobsAreReadAndPutInOrder() throws {
         let jobs = try Wire.decode(Jobs.self, Data(#"""
         {"paused":false,"now":[{"session_id":"s","title":"Fix the menu","agent":"willow","job":null},{"session_id":"t","title":"News","agent":"heron","job":1}],
@@ -16,6 +48,18 @@ final class JobsTests: XCTestCase {
         XCTAssertEqual([jobs.next.map(\.id), jobs.onEvents.map(\.id), jobs.off.map(\.id)], [[2, 1], [3], [4]])
         XCTAssertTrue(jobs.off[0].mayResume)
         XCTAssertEqual(jobs.next.map(\.needsFace), [false, true])
+    }
+
+    func testRulesThatCouldNotBeReadSaySoAndCanBeReadAgain() async {
+        let link = RulesLink(), mac = Computer(id: "one", name: "one", hosts: ["one.local"], port: 7879, fingerprint: "A", key: "k")
+        let model = PhoneModel(vault: MemoryVault([mac]), signer: OpenSigner(), settings: UserDefaults(suiteName: "heron-tests-\(UUID().uuidString)")!, connect: { _ in link })
+        await model.loadRules()
+        XCTAssertNil(model.askRules)
+        XCTAssertEqual(model.rulesProblem, LinkError.unreachable.errorDescription)
+        await link.answer()
+        await model.loadRules()
+        XCTAssertEqual(model.askRules?.rules, ["Before paying"])
+        XCTAssertNil(model.rulesProblem)
     }
 
     func testANeedMayBringARule() throws {
@@ -65,6 +109,41 @@ final class JobsTests: XCTestCase {
     }
 
     private func fresh() -> UserDefaults { UserDefaults(suiteName: "heron-tests-\(UUID().uuidString)")! }
+
+    func testReadOnlyJobsCanBeReadWithoutAskingForAnAction() async throws {
+        let model = await demo(fresh())
+        let ordinary = try XCTUnwrap(model.jobs)
+        let job = try XCTUnwrap(ordinary.next.first)
+        var snapshot = try Wire.decode(Jobs.self, Data(#"{"paused":false,"read_only":true,"now":[],"jobs":[]}"#.utf8))
+        snapshot.jobs = ordinary.jobs
+        model.jobs = snapshot
+        await model.turn(job, on: false)
+        XCTAssertEqual(model.jobs, snapshot)
+        var asks = 0
+        let ran = await model.run(job) {
+            asks += 1
+            return true
+        }
+        XCTAssertFalse(ran)
+        XCTAssertEqual(asks, 0)
+        XCTAssertEqual(model.jobs, snapshot)
+        await model.loadJobs()
+        XCTAssertEqual(model.jobs?.next.first?.id, job.id)
+    }
+
+    func testReadOnlyQuietHoursRemainVisibleAfterAnAttemptedChange() async throws {
+        let model = await demo(fresh())
+        let saved = try Wire.decode(QuietHours.self, Data(#"{"from":"22:30","to":"07:00","read_only":true}"#.utf8))
+        model.quietHours = saved
+        let cleared = await model.setQuiet(nil)
+        let changed = await model.setQuiet(.usual)
+        XCTAssertFalse(cleared)
+        XCTAssertFalse(changed)
+        XCTAssertEqual(model.quietHours, saved)
+        await model.loadQuietHours()
+        XCTAssertEqual(model.quietHours?.from, saved.from)
+        XCTAssertEqual(model.quietHours?.to, saved.to)
+    }
 
     func testAJobIsPausedAndRunOnlyWhenTheOwnerSaysSo() async throws {
         let model = await demo(fresh())

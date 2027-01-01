@@ -2,35 +2,85 @@ import Foundation
 
 /// Jobs, quiet hours and "ask me first" rules at the chosen computer.
 extension PhoneModel {
+    struct JobQuestion: Equatable {
+        let computerSession: UUID
+        let agent: String
+        let need: Need
+    }
+
+    func jobQuestion(_ need: Need) -> JobQuestion {
+        JobQuestion(computerSession: visitSelection, agent: asker(need)?.id ?? "heron", need: need)
+    }
+
+    func checkJobQuestion(_ question: JobQuestion) async -> Bool {
+        guard question.computerSession == visitSelection, !Task.isCancelled else { return false }
+        let loaded = await loadNeeds()
+        guard question.computerSession == visitSelection, !Task.isCancelled else { return false }
+        guard loaded, status == .awake else {
+            problem = "Couldn’t check this question. Try again."
+            return false
+        }
+        guard questions(of: question.agent, first: question.need) != nil else {
+            problem = "That question changed or was answered. Check the current list."
+            return false
+        }
+        return true
+    }
+
+    func questions(of agent: String, first selected: Need?) -> [Need]? {
+        var items = needs(of: agent)
+        guard let selected else { return items }
+        guard let index = items.firstIndex(of: selected) else { return nil }
+        let current = items.remove(at: index)
+        items.insert(current, at: 0)
+        return items
+    }
     // MARK: Jobs
 
     /// A computer that is too old for this has no list, and nothing is said about it.
     func loadJobs() async {
-        guard let link = line, let now = try? await link.jobs(), isCurrent(link) else { return }
+        guard let link = line, !Task.isCancelled else { return }
+        if case .notPaired = status { return }
+        jobsRequest += 1
+        let request = jobsRequest
+        guard let now = try? await link.jobs(), isCurrent(link), request == jobsRequest, !Task.isCancelled else { return }
         jobs = now
+    }
+
+    private func canChangeJob(_ job: Jobs.Job) -> Bool {
+        guard let jobs, jobs.readOnly != true, !Task.isCancelled else { return false }
+        return jobs.jobs.contains { $0.id == job.id }
     }
 
     /// Pause a job, or go on with it.
     func turn(_ job: Jobs.Job, on: Bool) async {
-        guard let link = line else { return }
+        guard canChangeJob(job), let link = line else { return }
+        jobsRequest += 1
+        let request = jobsRequest
         do {
             let now = try await link.turn(job: job.id, on: on)
-            if isCurrent(link) { jobs = now }
+            guard isCurrent(link), request == jobsRequest, !Task.isCancelled else { return }
+            jobs = now
         } catch {
-            if isCurrent(link) { problem = Self.describe(error) }
+            guard isCurrent(link), request == jobsRequest, !Task.isCancelled else { return }
+            problem = Self.describe(error)
             await loadJobs()
         }
     }
 
     /// Run a job once now, after `confirm` had the owner say so. True when it began.
     func run(_ job: Jobs.Job, confirm: () async -> Bool) async -> Bool {
-        guard let link = line, await confirm(), isCurrent(link) else { return false }
+        let selection = linkSelection
+        guard canChangeJob(job), let link = line, await confirm(),
+              selection == linkSelection, isCurrent(link), canChangeJob(job) else { return false }
         do {
             try await link.run(job: job.id)
-            if isCurrent(link) { began(job) }
+            guard selection == linkSelection, isCurrent(link) else { return false }
+            began(job)
             return true
         } catch {
-            if isCurrent(link) { problem = Self.describe(error) }
+            guard selection == linkSelection, isCurrent(link), !Task.isCancelled else { return false }
+            problem = Self.describe(error)
             await loadJobs()
             return false
         }
@@ -43,24 +93,51 @@ extension PhoneModel {
 
     // MARK: Quiet hours
 
+    enum QuietPhase: Equatable {
+        case idle, checking(UUID), ready, saving, failed(String)
+    }
+
+    var canEditQuietHours: Bool {
+        guard quietPhase == .ready, let quietHours else { return false }
+        return quietHours.readOnly != true
+    }
+
     func loadQuietHours() async {
-        guard let link = line else { return }
+        guard let link = line, quietPhase != .saving, !Task.isCancelled else { return }
+        let request = QuietPhase.checking(UUID())
+        quietPhase = request
         do {
-            let now = try await link.quietHours()
-            if isCurrent(link) { quietHours = now }
-        } catch { if isCurrent(link) { problem = Self.describe(error) } }
+            let hours = try await link.quietHours()
+            guard quietPhase == request else { return }
+            try Task.checkCancellation()
+            quietHours = hours
+            quietPhase = .ready
+        } catch {
+            guard quietPhase == request else { return }
+            quietPhase = Task.isCancelled ? .idle : .failed("Couldn’t refresh quiet hours. \(Self.describe(error))")
+        }
     }
 
     /// Nil for none. False when the computer didn't take them.
     @discardableResult
     func setQuiet(_ day: QuietDay?) async -> Bool {
-        guard let link = line else { return false }
+        guard canEditQuietHours, let link = line, !Task.isCancelled else { return false }
+        let selection = linkSelection
+        quietPhase = .saving
         do {
             let now = try await link.setQuietHours(from: day?.from, to: day?.to)
-            if isCurrent(link) { quietHours = now }
+            guard selection == linkSelection else { return false }
+            quietHours = now
+            guard now.from == day?.from, now.to == day?.to else {
+                quietPhase = .failed("The Mac returned different quiet hours. Check the schedule before trying again.")
+                return false
+            }
+            quietPhase = .ready
             return true
         } catch {
-            if isCurrent(link) { problem = Self.describe(error) }
+            if selection == linkSelection {
+                quietPhase = .failed("Couldn’t confirm this change. Refresh before trying again. \(Self.describe(error))")
+            }
             return false
         }
     }
@@ -69,10 +146,14 @@ extension PhoneModel {
 
     func loadRules() async {
         guard let link = line else { return }
+        rulesProblem = nil
         do {
             let now = try await link.askRules()
-            if isCurrent(link) { askRules = now }
-        } catch { if isCurrent(link) { problem = Self.describe(error) } }
+            if isCurrent(link) { (askRules, rulesProblem) = (now, nil) }
+        } catch {
+            guard isCurrent(link), !Task.isCancelled else { return }
+            if askRules == nil { rulesProblem = Self.describe(error) } else { problem = Self.describe(error) }
+        }
     }
 
     /// True when the computer has it.
@@ -108,30 +189,34 @@ extension PhoneModel {
     // MARK: Safe Mac settings mirror
 
     func loadComputerSettings() async {
-        guard let link = line else { return }
-        do {
-            let now = try await link.computerSettings()
-            if isCurrent(link) {
-                computerSettings = now
-                rememberMainBot(now.persona.name)
-            }
-        } catch {
-            if isCurrent(link) { problem = Self.describe(error) }
-        }
+        _ = await updateComputerSettings(nil)
     }
 
     @discardableResult
     func saveComputerSettings(_ patch: ComputerSettingsPatch) async -> Bool {
-        guard let link = line else { return false }
+        await updateComputerSettings(patch)
+    }
+
+    private func updateComputerSettings(_ patch: ComputerSettingsPatch?) async -> Bool {
+        settingsRequest += 1
+        let request = settingsRequest
+        computerSettingsProblem = nil
+        guard let link = line else {
+            computerSettingsProblem = "Pair this phone with a computer first."
+            return false
+        }
+        let previousName = mainName
         do {
-            let now = try await link.saveComputerSettings(patch)
-            if isCurrent(link) {
-                computerSettings = now
-                rememberMainBot(now.persona.name)
-            }
+            var now: ComputerSettings
+            if let patch { now = try await link.saveComputerSettings(patch) }
+            else { now = try await link.computerSettings() }
+            guard isCurrent(link), request == settingsRequest, !Task.isCancelled else { return false }
+            if patch?.name == nil, previousName != mainName { now.persona.name = mainName }
+            computerSettings = now
+            rememberMainBot(now.persona.name)
             return true
         } catch {
-            if isCurrent(link) { problem = Self.describe(error) }
+            if isCurrent(link), request == settingsRequest, !Task.isCancelled { computerSettingsProblem = Self.describe(error) }
             return false
         }
     }

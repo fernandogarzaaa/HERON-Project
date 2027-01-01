@@ -1,5 +1,7 @@
 #if os(iOS)
+#if !HERON_SHARE_EXTENSION
 import HeronAvatar
+#endif
 import SwiftUI
 
 /// Heron's colours, copied by hand from docs/designs/heron-mac-visual/tokens.json (Dusk). Gold is only for
@@ -38,10 +40,11 @@ extension Color {
 
 /// The app's name as the owner sees it. It is set once, in Signing.xcconfig.
 enum AppName {
-    static let text = Bundle.main.object(forInfoDictionaryKey: "CFBundleDisplayName") as? String ?? "Heron Pro"
+    static let text = Bundle.main.object(forInfoDictionaryKey: "CFBundleDisplayName") as? String ?? "Heron"
 }
 
 /// The pages Apple wants within reach in the app.
+#if !HERON_SHARE_EXTENSION
 enum Web {
     static let privacy = URL(string: "https://fernandogarzaaa.github.io/HERON-Project/privacy.html")!
     static let help = URL(string: "https://fernandogarzaaa.github.io/HERON-Project/support.html")!
@@ -62,6 +65,7 @@ struct Face: View {
 }
 
 /// The main button, and the quiet one beside it.
+#endif
 struct WideButton: ButtonStyle {
     var quiet = false
     @Environment(\.isEnabled) private var enabled
@@ -79,6 +83,7 @@ struct WideButton: ButtonStyle {
 }
 
 /// Text with the simple marks a reply uses. Blocks of code stand apart.
+#if !HERON_SHARE_EXTENSION
 struct ReplyText: View {
     let text: String
     @State private var link: URL?
@@ -135,4 +140,5 @@ struct CodeBox: View {
 
     private var words: some View { Text(text.trimmingCharacters(in: .newlines)).font(.footnote.monospaced()).padding(12) }
 }
+#endif
 #endif

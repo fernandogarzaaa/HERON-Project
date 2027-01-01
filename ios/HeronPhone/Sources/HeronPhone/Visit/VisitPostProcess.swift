@@ -5,14 +5,9 @@ import RealityKit
 /// Bloom, ACES, and a cinematic grade on the RealityKit frame. Falls back to a blit if the compute pass cannot run.
 final class VisitPostProcess {
     private var pipeline: MTLComputePipelineState?
-    private var device: MTLDevice?
 
     func prepare(_ device: MTLDevice) {
-        self.device = device
-        VisitShaders.prepare()
-        guard let library = try? device.makeLibrary(source: VisitMetal.source, options: nil),
-              let function = library.makeFunction(name: VisitMetal.postName) else { return }
-        pipeline = try? device.makeComputePipelineState(function: function)
+        pipeline = VisitShaders.postPipeline(for: device)
     }
 
     func render(_ context: ARView.PostProcessContext) {
@@ -25,12 +20,11 @@ final class VisitPostProcess {
         encoder.setComputePipelineState(pipeline)
         encoder.setTexture(context.sourceColorTexture, index: 0)
         encoder.setTexture(context.targetColorTexture, index: 1)
-        let w = pipeline.threadExecutionWidth
-        let h = max(1, pipeline.maxTotalThreadsPerThreadgroup / w)
-        let threads = MTLSize(width: w, height: h, depth: 1)
+        let side = VisitMetal.postThreadgroupSide(maxThreads: pipeline.maxTotalThreadsPerThreadgroup)
+        let threads = MTLSize(width: side, height: side, depth: 1)
         let groups = MTLSize(
-            width: (context.targetColorTexture.width + w - 1) / w,
-            height: (context.targetColorTexture.height + h - 1) / h,
+            width: (context.targetColorTexture.width + side - 1) / side,
+            height: (context.targetColorTexture.height + side - 1) / side,
             depth: 1
         )
         encoder.dispatchThreadgroups(groups, threadsPerThreadgroup: threads)

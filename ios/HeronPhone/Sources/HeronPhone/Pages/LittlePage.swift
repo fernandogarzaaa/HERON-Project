@@ -3,10 +3,10 @@ import Foundation
 // The documents, trackers and pages Heron's bots make and the owner keeps ("artifacts" at the computer).
 // What they say was written by a model: show it, never act on it.
 
-public struct LittlePage: Decodable, Equatable, Identifiable, Sendable {
+public struct LittlePage: Codable, Equatable, Identifiable, Sendable {
     public enum Kind: String, Sendable { case document, tracker, page, other }
     /// How many things on it can be ticked off, and how many are.
-    public struct Ticks: Decodable, Equatable, Sendable {
+    public struct Ticks: Codable, Equatable, Sendable {
         public var done: Int
         public var of: Int
         public init(done: Int, of: Int) { (self.done, self.of) = (done, of) }
@@ -42,7 +42,7 @@ public struct LittlePage: Decodable, Equatable, Identifiable, Sendable {
 }
 
 /// One page as it is read.
-public struct PageReading: Decodable, Equatable, Sendable {
+public struct PageReading: Codable, Equatable, Sendable {
     /// What the list says about it.
     public var artifact: LittlePage
     /// Markdown for a document, a table for a tracker, and for a page the whole document, made safe by the computer.
@@ -91,63 +91,135 @@ public struct PageTable: Codable, Equatable, Sendable {
         return LittlePage.Ticks(done: rows.filter { $0[check] == "true" }.count, of: rows.count)
     }
 
-    /// Finds a row again after Heron changed the table meanwhile: by what it says, and which of its equals it is.
-    public struct Key: Equatable, Sendable {
+    /// Finds a row again after Heron changed the table meanwhile. Rows that say the same are told apart by what was picked and ticked on them.
+    public struct Key: Codable, Equatable, Sendable {
+        /// What names the row.
         var words: [String: String]
+        var picks: [String: String]
+        var checks: [String: String]
+        /// How many rows had these words, and how many of them the same picks too.
+        var of: Int
+        var alike: Int
+        /// Which one it was of the rows that were the same in every cell.
         var nth: Int
-
-        /// The same row after one of its cells was changed. Of its new equals it is taken for the first.
-        func saying(_ column: String, _ value: String) -> Key {
-            var words = self.words
-            words[column] = value
-            return Key(words: words, nth: 0)
-        }
     }
 
-    private func words(_ row: [String]) -> [String: String] {
-        Dictionary(zip(columns, row).filter { !$0.0.isState }.map { ($0.0.name, $0.1) }) { first, _ in first }
+    enum Place: Equatable { case row(Int), gone, unclear }
+
+    private func cells(_ row: [String], _ kind: (Column) -> Bool) -> [String: String] {
+        Dictionary(zip(columns, row).filter { kind($0.0) }.map { ($0.0.name, $0.1) }) { first, _ in first }
     }
+    private func words(_ row: [String]) -> [String: String] { cells(row) { !$0.isState } }
+    private func picks(_ row: [String]) -> [String: String] { cells(row) { $0.type == "choice" } }
+    private func checks(_ row: [String]) -> [String: String] { cells(row) { $0.type == "check" } }
 
     public func key(_ row: Int) -> Key {
-        let said = words(rows[row])
-        return Key(words: said, nth: rows[..<row].filter { words($0) == said }.count)
+        let mine = rows[row], same = rows.indices.filter { words(rows[$0]) == words(mine) }, alike = same.filter { picks(rows[$0]) == picks(mine) }
+        return Key(words: words(mine), picks: picks(mine), checks: checks(mine), of: same.count, alike: alike.count, nth: alike.filter { $0 < row && checks(rows[$0]) == checks(mine) }.count)
     }
 
-    func find(_ key: Key) -> Int? {
-        let same = rows.indices.filter { words(rows[$0]) == key.words }
-        return same.indices.contains(key.nth) ? same[key.nth] : nil
+    /// Where the row is now. It is unclear when more than one could be meant.
+    func place(_ key: Key) -> Place {
+        /// Whether a row still says it. A column that Heron added or took away says nothing about which row it is.
+        func says(_ now: [String: String], _ then: [String: String]) -> Bool { then.allSatisfy { name, cell in now[name].map { $0 == cell } ?? true } }
+        guard rows.isEmpty || columns.contains(where: { key.words[$0.name] != nil }) else { return .unclear }
+        let same = rows.indices.filter { says(words(rows[$0]), key.words) }
+        guard let only = same.first else { return .gone }
+        if key.of == 1, same.count == 1 { return .row(only) }
+        let picked = same.filter { says(picks(rows[$0]), key.picks) }, whole = picked.filter { says(checks(rows[$0]), key.checks) }
+        if !whole.isEmpty { return .row(whole[min(key.nth, whole.count - 1)]) }
+        if key.alike == 1, picked.count == 1 { return .row(picked[0]) }
+        // Rows that are the same in every cell stand for one another.
+        let left = picked.isEmpty ? same : picked
+        guard left.count > 1 || !picked.isEmpty, picked.isEmpty ? left.count == key.of : true, left.allSatisfy({ rows[$0] == rows[left[0]] }) else { return .unclear }
+        return .row(left[min(key.nth, left.count - 1)])
+    }
+
+    /// How many rows are this line, whatever is ticked on them.
+    func count(_ line: [String: String]) -> Int {
+        rows.filter { row in zip(columns, row).allSatisfy { $0.type == "check" || (line[$0.name] ?? "") == $1 } }.count
     }
 }
 
 /// One thing the owner did on a page. It is kept as what was meant and not as a new text, so it still fits when Heron changed the page meanwhile.
-public enum PageEdit: Equatable, Sendable {
-    /// A cell of a tracker, by its row and the column's name.
-    case set(PageTable.Key, column: String, String)
+public enum PageEdit: Codable, Equatable, Sendable {
+    /// Cells of one row of a tracker, by the columns' names. They change together, so the row is looked for once.
+    case change(PageTable.Key, [String: String])
     case add([String: String])
+    /// A line whose answer was lost, when the page doesn't show whether it arrived. Only the owner knows whether to add it again.
+    case addAgain([String: String])
     case remove(PageTable.Key)
     /// A box in a document, by its words and which of its equals it is.
     case tick(String, nth: Int, Bool)
+
+    public static func set(_ key: PageTable.Key, column: String, _ value: String) -> PageEdit { .change(key, [column: value]) }
+
+    /// The first edits up to one that only the owner can place, in the content, and how many they are.
+    static func fitting(_ edits: [PageEdit], to content: String, _ kind: LittlePage.Kind) -> (content: String, count: Int) {
+        guard kind == .tracker else { return (apply(edits, to: content, kind), edits.count) }
+        guard var table = PageTable(content) else { return (content, 0) }
+        for (i, edit) in edits.enumerated() where !edit.change(&table) { return (table.json, i) }
+        return (table.json, edits.count)
+    }
 
     /// The content with the edits in it. One whose place is gone is left out.
     static func apply(_ edits: [PageEdit], to content: String, _ kind: LittlePage.Kind) -> String {
         switch kind {
         case .tracker:
             guard var table = PageTable(content) else { return content }
-            for edit in edits { edit.change(&table) }
+            for edit in edits { _ = edit.change(&table) }
             return table.json
         case .document: return edits.reduce(content) { text, edit in edit.ticked(text) ?? text }
         case .page, .other: return content
         }
     }
 
-    private func change(_ table: inout PageTable) {
+    /// False when nobody but the owner can say where it goes.
+    private func change(_ table: inout PageTable) -> Bool {
         switch self {
-        case .set(let key, let column, let value):
-            guard let row = table.find(key), let at = table.columns.firstIndex(where: { $0.name == column }) else { return }
-            table.rows[row][at] = value
+        case .change(let key, let cells):
+            let at = table.columns.indices.filter { i in cells[table.columns[i].name] != nil && table.columns.firstIndex { $0.name == table.columns[i].name } == i }
+            guard case .row(let row) = table.place(key), !at.isEmpty else { return false }
+            for i in at { table.rows[row][i] = cells[table.columns[i].name] ?? "" }
         case .add(let cells): table.rows.append(table.columns.map { cells[$0.name] ?? ($0.type == "check" ? "false" : "") })
-        case .remove(let key): if let row = table.find(key) { table.rows.remove(at: row) }
+        case .addAgain: return false
+        case .remove(let key):
+            switch table.place(key) {
+            case .row(let row): table.rows.remove(at: row)
+            case .gone: break
+            case .unclear: return false
+            }
         case .tick: break
+        }
+        return true
+    }
+
+    /// What is left to do of `edits` when nobody can say whether they arrived. `before` is the page they were made on, `now` the page after other changes.
+    static func left(of edits: [PageEdit], before: String, now: String) -> [PageEdit] {
+        guard let old = PageTable(before), let new = PageTable(now) else { return edits }
+        var added: [[String: String]] = []
+        return edits.compactMap { edit in
+            switch edit {
+            case .add(let cells):
+                added.append(cells)
+                return new.count(cells) - old.count(cells) >= added.filter { $0 == cells }.count ? nil : .addAgain(cells)
+            case .remove(let key):
+                let line = key.words.merging(key.picks) { word, _ in word }
+                return new.count(line) < old.count(line) ? nil : edit
+            case .change(let key, let cells):
+                let line = key.words.merging(key.picks) { word, _ in word }.merging(cells) { _, new in new }
+                return new.place(key) == .gone && new.count(line) > old.count(line) ? nil : edit
+            case .addAgain, .tick: return edit
+            }
+        }
+    }
+
+    /// The same change on a row the owner pointed at.
+    func moved(to key: PageTable.Key) -> PageEdit {
+        switch self {
+        case .change(_, let cells): .change(key, cells)
+        case .remove: .remove(key)
+        case .add, .addAgain, .tick: self
         }
     }
 

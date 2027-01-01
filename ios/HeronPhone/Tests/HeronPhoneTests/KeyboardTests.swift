@@ -18,8 +18,8 @@ final class KeyboardTests: XCTestCase {
         XCTAssertFalse(LakeKeyboard.framesHeron(typing: false, panelOpen: false, inCall: false))
         XCTAssertFalse(LakeKeyboard.framesHeron(typing: true, panelOpen: true, inCall: false))
         XCTAssertFalse(LakeKeyboard.framesHeron(typing: true, panelOpen: false, inCall: true))
-        XCTAssertEqual(LakeKeyboard.free(screen: 844, foothold: 420), 434)
-        XCTAssertEqual(LakeKeyboard.free(screen: 844, foothold: 80), 140)
+        XCTAssertEqual(LakeKeyboard.free(foothold: 420), 434)
+        XCTAssertEqual(LakeKeyboard.free(foothold: 80), 140)
     }
 
     func testMarksHideWhileTyping() {

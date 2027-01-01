@@ -23,7 +23,7 @@ enum HandedOver {
                 case .things(let things): all.things += things
                 }
             } catch {
-                let why = PhoneModel.describe(error)
+                let why = LinkError.describe(error)
                 if !all.left.contains(why) { all.left.append(why) }
             }
         }

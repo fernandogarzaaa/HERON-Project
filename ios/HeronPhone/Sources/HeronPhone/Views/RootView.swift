@@ -1,6 +1,7 @@
 #if os(iOS)
 import HeronAvatar
 import HeronGlance
+import HeronPractice
 import HeronPush
 import LocalAuthentication
 import SwiftUI
@@ -19,12 +20,22 @@ public struct RootView: View {
 
     public init(stage: Stage, notifier: Notifier, keeper: GlanceKeeper) { (self.stage, self.notifier, self.keeper) = (stage, notifier, keeper) }
 
+    static func keepsScreenAwake(call: PhoneCall, practice: PracticeStore?) -> Bool {
+        !call.isInCar && (call.isOn || practice?.isVoice == true)
+    }
+
     private var model: PhoneModel { stage.model }
     private var call: PhoneCall { stage.call }
 
     public var body: some View {
         Group {
-            if model.chosen == nil { if let why = model.unread { UnreadView(model: model, why: why) } else { PairView(model: model) } } else { LakeHome(model: model, call: call, cards: stage.cards, page: $page, showsNeeds: $showsNeeds).modifier(Around(model: model)) }
+            if model.chosen == nil {
+                if let why = model.unread { UnreadView(model: model, why: why) } else { PairView(model: model) }
+            } else {
+                LakeHome(model: model, call: call, cards: stage.cards, page: $page,
+                         showsNeeds: $showsNeeds, idleAllowed: isClear && canOpenQuickAsk)
+                    .modifier(Around(model: model))
+            }
         }
         .modifier(Rings(model: model, notifier: notifier, isClear: isClear, shows: showsRinging, pickUp: pickUp))
         .tint(Look.accent)
@@ -34,23 +45,27 @@ public struct RootView: View {
                 keeper.plan(model)
             }
             notifier.onScreen = now == .active ? model.chosen : nil
-            if now == .active { showAsked() }
+            if now == .active {
+                showAsked()
+                openPracticeIfRequested()
+            }
         }
-        // Nobody touches the screen on a call, and the agent should stay in sight. In the car nobody should look.
-        .onChange(of: call.isOn) { _, on in UIApplication.running?.isIdleTimerDisabled = on && !call.isInCar }
+        .onChange(of: Self.keepsScreenAwake(call: call, practice: model.practice), initial: true) { _, awake in
+            UIApplication.running?.isIdleTimerDisabled = awake
+        }
         // Asked once there is a computer that has something to say.
         .task(id: model.pushRelay) { if model.pushRelay != nil { await notifier.turnOn() } }
         .onChange(of: notifier.token, initial: true) { _, token in model.pushToken = token }
         .onChange(of: notifier.tapped, initial: true) { _, target in
             guard let target else { return }
             notifier.tapped = nil
+            guard !model.isPracticing else { return model.problem = "End practice first, then open the notification again." }
             Task {
-                guard await model.open(target) else { return }
+                guard !model.isPracticing, await model.open(target), !model.isPracticing else { return }
                 if target.kind == .needs {
-                    await model.refresh()
-                    showsNeeds = true
+                    showNeeds()
                 } else if target.kind == .call || target.kind == .missed {
-                    pickUp(await model.answer(target))
+                    await pickUp(await model.answer(target))
                 } else if target.session != nil { page = .conversation }
             }
         }
@@ -58,11 +73,16 @@ public struct RootView: View {
         .onChange(of: stage.wanted, initial: true) { _, agent in
             guard let agent else { return }
             stage.wanted = nil
+            guard !model.isPracticing else { return model.problem = "End practice first, then start a call." }
             // Without a computer the pairing screen is up, which is what is needed first.
             guard model.chosen != nil else { return }
             (page, showsNeeds, offersFace) = (nil, false, false)
             stage.show(.phone)
             stage.ring(agent)
+        }
+        .onChange(of: stage.wantedPractice, initial: true) { _, _ in openPracticeIfRequested() }
+        .onChange(of: stage.wantsChat, initial: true) { _, requested in
+            if requested { openQuickAsk() }
         }
         .onChange(of: model.chosen) {
             stage.switched()
@@ -74,6 +94,7 @@ public struct RootView: View {
         .onChange(of: model.glance) { keeper.keep(model) }
         .onChange(of: keeper.asked) { showAsked() }
         .onOpenURL { url in
+            guard !model.isPracticing else { return model.problem = "End practice first, then open this link again." }
             page = nil
             // A widget. Every other link is for pairing, which asks first.
             if GlanceLink.isNeeds(url) { return showNeeds() }
@@ -83,19 +104,57 @@ public struct RootView: View {
         .sheet(isPresented: $offersFace) { ApproveSetup(model: model) }
     }
 
+    private func showNeeds(first request: GlanceWire.Question) {
+        Task {
+            guard await model.selectWatchQuestion(request) else { return }
+            page = nil
+            showsNeeds = true
+        }
+    }
+
+    private func openPracticeIfRequested() {
+        guard phase == .active, stage.wantedPractice != nil else { return }
+        let clear = (page == nil || page == .practice) && !showsNeeds && !offersFace && offered == nil
+        if stage.takePracticeShortcut(canPresent: clear) { page = .practice }
+    }
+
+    private var canOpenQuickAsk: Bool {
+        !model.usesVoices && !call.isOn && !call.isConnecting && !stage.isRinging
+    }
+
+    private func openQuickAsk() {
+        stage.wantsChat = false
+        guard model.chosen != nil else { return }
+        guard canOpenQuickAsk else {
+            model.problem = "End the call or voice preview before starting a chat."
+            return
+        }
+        let selected = model.visitSelection
+        Task {
+            guard selected == model.visitSelection, canOpenQuickAsk else { return }
+            let result = await PhoneOffice.run(.quickAsk, model: model, focus: .shared)
+            guard selected == model.visitSelection, canOpenQuickAsk else { return }
+            switch result {
+            case .conversation: (page, showsNeeds, offersFace) = (.conversation, false, false)
+            case .note(let reason): model.problem = reason
+            default: break
+            }
+        }
+    }
+
     /// Nothing covers the lake, and nobody listens to voices or records one.
     private var isClear: Bool { !model.usesVoices && page == nil && !showsNeeds && !offersFace && offered == nil }
 
     /// Under a sheet the ringing could not be seen, so the notification does it there. Without notifications it waits behind.
-    private var showsRinging: Bool { !call.isOn && !call.isConnecting && !stage.isRinging && !model.asksAI && (isClear || notifier.token == nil) }
+    private var showsRinging: Bool { model.canPickUp && !model.asksAI && (isClear || notifier.token == nil) }
 
     /// The owner took a call: whoever called speaks first.
-    private func pickUp(_ opening: Opening?) {
-        guard let opening else { return }
+    private func pickUp(_ opening: Opening?) async {
+        guard let opening, model.chosen != nil, model.canPickUp, !Task.isCancelled else { return }
         (page, showsNeeds, offersFace) = (nil, false, false)
         // A tapped notification can be faster than the screen, and a call that nobody sees is ended.
         stage.show(.phone)
-        Task { await call.start(opening.agent, opening: opening.text) }
+        await call.start(opening.agent, opening: opening.text)
     }
 
     private struct Paired: Equatable {
@@ -105,9 +164,16 @@ public struct RootView: View {
 
     private func showNeeds(first need: String? = nil) {
         guard model.chosen != nil else { return }
-        model.askedFor = need
+        let selected = model.notificationSession
         Task {
+            guard selected == model.notificationSession, !Task.isCancelled else { return }
             await model.refresh()
+            guard selected == model.notificationSession, !model.usesVoices, !Task.isCancelled else { return }
+            if let need, !model.needs.contains(where: { $0.id == need }) {
+                model.problem = "That question is no longer in this computer’s list."
+                return
+            }
+            model.askedFor = need
             page = nil
             showsNeeds = true
         }
@@ -115,7 +181,7 @@ public struct RootView: View {
 
     /// What the owner chose to answer here, on the Watch.
     private func showAsked() {
-        if phase == .active, let need = keeper.takeAsked() { showNeeds(first: need) }
+        if phase == .active, !model.isPracticing, let need = keeper.takeAsked() { showNeeds(first: need) }
     }
 
     /// Once for each computer, when nothing else is on screen.
@@ -134,11 +200,11 @@ private struct Rings: ViewModifier {
     let notifier: Notifier
     let isClear: Bool
     let shows: Bool
-    let pickUp: (Opening?) -> Void
+    let pickUp: @MainActor (Opening?) async -> Void
 
     func body(content: Content) -> some View {
         content
-            .overlay { if let ringing = model.ringing, shows { RingingView(model: model, ringing: ringing) { pickUp(await model.answerRing()) } } }
+            .overlay { if let ringing = model.ringing, shows { RingingView(model: model, ringing: ringing) { await pickUp(await model.answerRing(ringing.id)) } } }
             .onChange(of: isClear, initial: true) { _, clear in notifier.ringsInApp = clear }
             .onChange(of: notifier.rang) { _, target in
                 guard target != nil else { return }
@@ -180,6 +246,10 @@ enum Owner {
 /// Whether the computer answers, in a word.
 struct StatusPill: View {
     let model: PhoneModel
+    /// The widest the pill gets when the row has room. It still shrinks first when the row is full.
+    static let widest: CGFloat = 200
+    /// The dot, the gap after it and the padding on both sides.
+    static let around: CGFloat = 9 + 7 + 20
 
     private var words: (String, Color) {
         switch model.status {
@@ -196,7 +266,7 @@ struct StatusPill: View {
             Text(words.0).lineLimit(1).truncationMode(.tail)
         }
         .font(.subheadline.weight(.semibold))
-        .padding(.horizontal, 10).frame(minHeight: 36).frame(maxWidth: 132)
+        .padding(.horizontal, 10).frame(minHeight: 36).frame(maxWidth: Self.widest)
         .foregroundStyle(Look.ink)
         .background(Look.window.opacity(0.92), in: .capsule)
     }

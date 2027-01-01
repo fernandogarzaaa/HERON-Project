@@ -30,7 +30,7 @@ struct TalkView: View {
             buttons
         }
         .containerBackground(GlanceLook.deep, for: .navigation)
-        .navigationTitle(who?.name ?? "Heron")
+        .navigationTitle(who?.name ?? "Talk")
         // Only its buttons leave a talk, so it never goes on unseen.
         .navigationBarBackButtonHidden(!isOver)
         .task { await talk.begin() }

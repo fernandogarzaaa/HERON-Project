@@ -18,6 +18,24 @@ final class InheritTests: XCTestCase {
         XCTAssertEqual(switched, InheritSwitch(enabled: true, onLimit: .auto))
     }
 
+    func testAReviewedContinuationIncludesOnlyTheSelectedRevisionAndOptions() throws {
+        let current = try ComputerLink.continueBody(key: "work:1", account: "other", copy: true, sessionRef: "picked")
+        let fields = try XCTUnwrap(JSONSerialization.jsonObject(with: current) as? NSDictionary)
+        XCTAssertEqual(fields, ["key": "work:1", "session_ref": "picked", "account": "other", "copy": true] as NSDictionary)
+        let legacy = try ComputerLink.continueBody(key: "work:1", account: nil, copy: false, sessionRef: nil)
+        XCTAssertEqual(try JSONDecoder().decode([String: String].self, from: legacy), ["key": "work:1"])
+    }
+
+    func testAnOlderLinkCannotSilentlyDropAReviewedSessionReference() async throws {
+        let old: any HeronLink = FailImportLink()
+        do {
+            _ = try await old.continueInherited(key: "work:1", account: nil, copy: false, sessionRef: "picked")
+            XCTFail("A reviewed session cannot fall back to its key alone.")
+        } catch let failure as LinkError {
+            XCTAssertEqual(failure, .tooOld)
+        }
+    }
+
     func testDemoLinkDiscoversAndContinuesSessions() async throws {
         let demo = DemoLink()
         var found = try await demo.inheritedSessions(all: true)

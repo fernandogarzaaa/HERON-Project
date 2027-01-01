@@ -24,7 +24,12 @@ public final class ShareModel {
     public private(set) var left: [String] = []
     /// What went wrong the last time, when it can be tried again.
     public private(set) var problem: String?
-    public var note = ""
+    /// It stays as it is while it is on its way, so the sheet never shows other words than went out.
+    public var note: String {
+        get { words }
+        set { if phase != .sending { words = newValue } }
+    }
+    private var words = ""
 
     /// The computer it goes to: the one the app shows.
     public let computer: Computer?
@@ -39,7 +44,7 @@ public final class ShareModel {
         let first = (try? paired.get()) ?? nil
         (self.outbox, self.settings, computer, link) = (outbox, settings, first, first.map(connect))
         switch paired {
-        case .failure(let why): phase = .stuck(PhoneModel.describe(why))
+        case .failure(let why): phase = .stuck(LinkError.describe(why))
         case .success(nil): phase = .stuck("Pair this phone with your computer first. Open the app to do that.")
         case .success: break
         }
@@ -62,16 +67,17 @@ public final class ShareModel {
         let message = outgoing()
         do {
             let hello = try await link.hello()
-            let new = PhoneModel.newAI(hello, computer: computer.id, settings)
+            let new = AIConsent.newAI(hello, computer: computer.id, settings)
             guard new.isEmpty else { return phase = .asks(new) }
             _ = try await link.send(message)
             phase = .sent
-        } catch LinkError.unreachable {
-            phase = .away
+        } catch let away as LinkError where away == .unreachable || away == .anotherComputer {
+            // Another computer may be here only for now. If Heron was set up again, waiting alone never helps.
+            (phase, problem) = (.away, away == .anotherComputer ? LinkError.describe(away) : nil)
         } catch LinkError.notPaired(let why) {
             phase = .stuck(why)
         } catch {
-            (phase, problem) = (.ready, PhoneModel.describe(error))
+            (phase, problem) = (.ready, LinkError.describe(error))
         }
         await link.rest()
     }
@@ -79,7 +85,7 @@ public final class ShareModel {
     /// The owner said yes to the companies just named.
     public func allowAI() async {
         guard case .asks(let names) = phase, let computer else { return }
-        PhoneModel.allowAI(names, computer: computer.id, settings)
+        AIConsent.allowAI(names, computer: computer.id, settings)
         phase = .ready
         await send()
     }
@@ -98,7 +104,7 @@ public final class ShareModel {
         do {
             try outbox.keep(outgoing(), for: computer.id)
             phase = .kept
-        } catch { (phase, problem) = (.ready, PhoneModel.describe(error)) }
+        } catch { (phase, problem) = (.ready, LinkError.describe(error)) }
     }
 
     /// Changed words make it another message.

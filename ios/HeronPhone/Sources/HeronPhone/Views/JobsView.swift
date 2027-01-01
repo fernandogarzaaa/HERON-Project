@@ -6,8 +6,10 @@ struct JobsView: View {
     let model: PhoneModel
     let read: (String) -> Void
     /// Shows an agent's question on the lake.
-    let ask: (String) -> Void
+    let ask: (PhoneModel.JobQuestion) -> Void
     @Environment(\.dismiss) private var dismiss
+    @State private var loading = true
+    @State private var opening: PhoneModel.JobQuestion?
 
     var body: some View {
         NavigationStack {
@@ -16,31 +18,58 @@ struct JobsView: View {
                 if model.jobs?.paused == true {
                     Section { Label("\(AppName.text) is paused at your computer, so no job starts by itself. Switch it on there.", systemImage: "pause.circle").font(.subheadline) }
                 }
-                if let jobs = model.jobs { lists(jobs) } else if model.status == .awake {
-                    HStack(spacing: 10) { ProgressView(); Text("Asking your computer").foregroundStyle(Look.ink2) }
+                if model.status == .awake, !model.needs.isEmpty {
+                    Section("Waits for you") {
+                        ForEach(model.needs) { need in
+                            let question = model.jobQuestion(need)
+                            Button { opening = question } label: {
+                                row(need.title(who: model.who(need)), need.summary) {
+                                    if opening == question { ProgressView() }
+                                    else { Image(systemName: "exclamationmark.circle.fill").foregroundStyle(Look.waitingMark) }
+                                }
+                            }
+                        }
+                    }
                 }
+                if let jobs = model.jobs { lists(jobs) } else if model.status == .awake, loading {
+                    HStack(spacing: 10) { ProgressView(); Text("Asking your computer").foregroundStyle(Look.ink2) }
+                } else if model.status == .awake {
+                    Button("Couldn't load jobs. Try again") { Task { await load() } }
+                }
+            }
+            .disabled(opening != nil)
+            .task(id: opening) {
+                guard let question = opening else { return }
+                let current = await model.checkJobQuestion(question)
+                guard !Task.isCancelled, opening == question else { return }
+                opening = nil
+                if current, model.visitSelection == question.computerSession { ask(question) }
             }
             .navigationTitle("Your jobs").navigationBarTitleDisplayMode(.inline)
             .navigationDestination(for: Int.self) { JobView(model: model, id: $0, read: read) }
             .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } } }
-            .refreshable { await model.loadJobs() }
+            .refreshable {
+                _ = await model.loadNeeds()
+                await load()
+            }
         }
         .modifier(Around(model: model))
-        .task { await model.loadJobs() }
+        .task { await load() }
+    }
+
+    private func load() async {
+        loading = true
+        await model.loadJobs()
+        loading = false
     }
 
     @ViewBuilder
     private func lists(_ jobs: Jobs) -> some View {
         // What waits is not at work, although its conversation is open.
         let waiting = Set(model.needs.map(\.sessionId)), now = jobs.now.filter { !waiting.contains($0.sessionId) }
-        if !model.needs.isEmpty {
-            Section("Waits for you") {
-                ForEach(model.needs) { need in
-                    Button { ask(model.asker(need)?.id ?? "heron") } label: {
-                        row(need.title(who: model.who(need)), need.summary) { Image(systemName: "exclamationmark.circle.fill").foregroundStyle(Look.waitingMark) }
-                    }
-                }
-            }
+        if jobs.readOnly == true {
+            Label("You can view jobs here. Make changes on your Mac.", systemImage: "eye")
+                .font(.subheadline).foregroundStyle(Look.ink2)
         }
         if !now.isEmpty {
             Section("Being worked on") {
@@ -56,7 +85,8 @@ struct JobsView: View {
         if !jobs.off.isEmpty { Section("Paused") { ForEach(jobs.off, content: link) } }
         if jobs.jobs.isEmpty {
             Section {
-                Text(now.isEmpty && model.needs.isEmpty ? "Nothing is going on. Ask Heron for something that repeats, such as \u{201C}Tell me the news every morning at eight\u{201D}." : "No job is planned. Ask Heron for something that repeats, such as \u{201C}Tell me the news every morning at eight\u{201D}.")
+                let status = now.isEmpty && model.needs.isEmpty ? "Nothing is going on." : "No job is planned."
+                Text("\(status) Ask \(model.mainName) for something that repeats, such as \u{201C}Tell me the news every morning at eight\u{201D}.")
                     .foregroundStyle(Look.ink2)
             }
         }
@@ -69,7 +99,13 @@ struct JobsView: View {
             }
         }
         .swipeActions {
-            if job.on { Button("Pause") { Task { await model.turn(job, on: false) } } } else if job.mayResume { Button("Go on") { Task { await model.turn(job, on: true) } } }
+            if model.jobs?.readOnly != true {
+                if job.on {
+                    Button("Pause") { Task { await model.turn(job, on: false) } }
+                } else if job.mayResume {
+                    Button("Go on") { Task { await model.turn(job, on: true) } }
+                }
+            }
         }
     }
 
@@ -129,10 +165,19 @@ private struct JobView: View {
     private func show(_ job: Jobs.Job) -> some View {
         Text(job.name).font(Look.panelTitle).accessibilityAddTraits(.isHeader)
         Text(job.running ? "Running now" : job.on ? JobWords.when(job) : "Paused. \(job.when).").foregroundStyle(Look.ink2)
+        if let policy = job.modelPolicy {
+            Label("AI privacy · \(policy.title)", systemImage: "lock.shield")
+                .font(.subheadline.weight(.semibold)).foregroundStyle(Look.ink2)
+            Text("Applies to AI requests and fallback models. Change this setting on your Mac.")
+                .font(.footnote).foregroundStyle(Look.ink2)
+        }
         if job.running, let session = model.jobs?.now.first(where: { $0.job == id })?.sessionId {
             Button("Read along") { read(session) }.fontWeight(.semibold).frame(minHeight: 44)
         }
-        if job.on {
+        if model.jobs?.readOnly == true {
+            Label("You can view this job here. Make changes on your Mac.", systemImage: "eye")
+                .font(.subheadline).foregroundStyle(Look.ink2)
+        } else if job.on {
             if asks {
                 NeedCard(model: model, need: Need(kind: .job(id), tool: "run_job", summary: job.name, phoneMayAllow: false, phoneMaySign: true)) { yes in
                     asks = false

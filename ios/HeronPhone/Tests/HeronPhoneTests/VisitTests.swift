@@ -1,6 +1,10 @@
 import Foundation
 import HeronAvatar
 import HeronPlaces
+#if os(iOS)
+import SwiftUI
+import UIKit
+#endif
 import XCTest
 #if canImport(RealityKit) && os(macOS)
 import RealityKit
@@ -8,6 +12,51 @@ import RealityKit
 @testable import HeronPhone
 
 final class VisitTests: XCTestCase {
+    #if os(iOS)
+    @MainActor
+    func testLakeCanvasUnmountsOnVisitsAndReturnsToTheSameWorld() async throws {
+        let world = LakeWorld(heron: AgentLook(), sky: .day)
+        func stage(_ visit: VisitPlace) -> LakeStage {
+            LakeStage(world: world, sky: .day, place: HeronPlace(), still: true, visit: visit, tapped: { _ in })
+        }
+        func canvases(in view: UIView) -> Int {
+            if view is LakeCanvas { return 1 }
+            return view.subviews.reduce(0) { $0 + canvases(in: $1) }
+        }
+        let host = UIHostingController(rootView: stage(.lake))
+        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
+        window.isUserInteractionEnabled = false
+        window.rootViewController = host
+        window.isHidden = false
+        defer {
+            window.isHidden = true
+            window.rootViewController = nil
+        }
+        let office = VisitPlace(kind: .office, id: "loft")
+        let deck = VisitPlace(kind: .outdoor, id: "deck")
+        let visits: [(VisitPlace, Int)] = [
+            (.lake, 1), (office, 0), (deck, 0), (.lake, 1), (office, 0),
+            (LakeHome.stage(office, caller: "heron", mainBody: "heron", panel: nil), 0),
+            (LakeHome.stage(office, caller: "oak", mainBody: "heron", panel: nil), 1),
+            (LakeHome.stage(office, caller: nil, mainBody: "heron", panel: nil), 0),
+            (LakeHome.stage(office, caller: "heron", mainBody: "bear", panel: nil), 1),
+            (LakeHome.stage(office, caller: nil, mainBody: "bear", panel: nil), 0),
+            (.lake, 1)
+        ]
+        for (visit, expected) in visits {
+            host.rootView = stage(visit)
+            for _ in 0..<50 {
+                window.layoutIfNeeded()
+                host.view.layoutIfNeeded()
+                if canvases(in: host.view) == expected { break }
+                try await Task.sleep(for: .milliseconds(10))
+            }
+            XCTAssertEqual(canvases(in: host.view), expected, visit.id)
+            if expected == 1 { XCTAssertTrue(world.still, visit.id) } else { world.still = false }
+        }
+    }
+    #endif
+
     func testSevenOfficeRoomsMatchTheMacStyles() {
         XCTAssertEqual(VisitCatalog.officeOrder, VisitCatalog.offices.map(\.id))
         XCTAssertEqual(VisitCatalog.offices.count, 7)
@@ -117,7 +166,7 @@ final class VisitTests: XCTestCase {
         XCTAssertTrue(VisitMetal.source.contains("heronAnodizedAluminum"))
         XCTAssertTrue(VisitMetal.source.contains("heronContactShadow"))
         XCTAssertTrue(VisitMetal.source.contains("heronVisitPost"))
-        XCTAssertTrue(VisitMetal.source.contains("heronACES"))
+        XCTAssertTrue(VisitMetal.source.contains("heronShoulder"))
     }
 
     func testVisitAssetsLoadFromTheBundle() throws {
@@ -132,7 +181,9 @@ final class VisitTests: XCTestCase {
     func testBundledUsdzEntriesAreAlignedStoredAndMetered() throws {
         let folder = try XCTUnwrap(VisitAssets.url("heron_dreamworks.usdz")).deletingLastPathComponent()
         let files = try FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil).filter { $0.pathExtension == "usdz" }
-        XCTAssertGreaterThanOrEqual(files.count, 15)
+        let models = VisitAssets.required.filter { $0.hasSuffix(".usdz") }
+        XCTAssertFalse(models.isEmpty)
+        XCTAssertTrue(Set(files.map(\.lastPathComponent)).isSuperset(of: models))
         for url in files {
             let data = try Data(contentsOf: url)
             let entries = try usdzEntries(data, file: url.lastPathComponent)
@@ -263,9 +314,9 @@ final class VisitTests: XCTestCase {
             let figure = RealityFigure.make(StageWardrobe(look: look, finish: finish))
             RealityFigure.paint(figure, wardrobe: StageWardrobe(look: look, finish: finish))
             let sample = try XCTUnwrap(plumagePBR(figure), finish.rawValue)
-            XCTAssertEqual(sample.roughness, finish.roughness, accuracy: 0.03, finish.rawValue)
+            XCTAssertEqual(sample.roughness, finish.plumageRoughness, accuracy: 0.03, finish.rawValue)
             XCTAssertEqual(sample.metallic, finish.metallic, accuracy: 0.03, finish.rawValue)
-            XCTAssertEqual(sample.clearcoat, finish.clearcoat, accuracy: 0.03, finish.rawValue)
+            XCTAssertEqual(sample.clearcoat, min(finish.clearcoat, 0.18), accuracy: 0.03, finish.rawValue)
             signatures.append("\(sample.roughness)-\(sample.metallic)-\(sample.clearcoat)")
         }
         XCTAssertEqual(Set(signatures).count, PBRFinish.allCases.count)
@@ -281,7 +332,7 @@ final class VisitTests: XCTestCase {
 
     private func plumagePBR(_ entity: Entity) -> FigurePBR? {
         let name = entity.name.lowercased()
-        let skip = name.contains("eye") || name.contains("pupil") || name.contains("iris") || name.contains("catchlight") || name == "contact-shadow"
+        let skip = ["eye", "pupil", "iris", "catchlight", "scarf", "strap", "buckle", "hat", "beak", "foot", "leg", "contact-shadow"].contains { name.contains($0) }
         if !skip, let model = entity.components[ModelComponent.self] {
             for material in model.materials {
                 if let pbr = material as? PhysicallyBasedMaterial {

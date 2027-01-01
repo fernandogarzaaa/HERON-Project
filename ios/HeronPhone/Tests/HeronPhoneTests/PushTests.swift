@@ -8,6 +8,28 @@ private final class Kept: PushKeys, @unchecked Sendable {
     private let lock = NSLock()
     private var keys: [String: Data] = [:]
     private var said: [PushAddress?] = []
+    private var connection: AsyncThrowingStream<HeronEvent, Error>.Continuation?
+    private var count = 0
+    private var attempts = 0
+    var connections: Int { lock.withLock { count } }
+    var registrations: Int { lock.withLock { attempts } }
+    func startRegistration() -> Int {
+        lock.withLock {
+            attempts += 1
+            return attempts
+        }
+    }
+    func listen() -> AsyncThrowingStream<HeronEvent, Error> {
+        AsyncThrowingStream { channel in
+            let number = lock.withLock {
+                connection = channel
+                count += 1
+                return count
+            }
+            channel.yield(HeronEvent("text", session: "connection-\(number)", text: "ready"))
+        }
+    }
+    func disconnect() { lock.withLock { connection }?.finish() }
     var told: [PushAddress?] { lock.withLock { said } }
     func hear(_ address: PushAddress?) { lock.withLock { said.append(address) } }
     func key(for computer: String) -> Data { lock.withLock { keys[computer, default: Data(repeating: UInt8(keys.count + 1), count: 32)] } }
@@ -17,7 +39,8 @@ private final class Kept: PushKeys, @unchecked Sendable {
 /// The demo, but it sends notifications.
 private actor NotifyingLink: HeronLink {
     let demo = DemoLink(), kept: Kept
-    init(_ kept: Kept) { self.kept = kept }
+    private let controlled: Bool
+    init(_ kept: Kept, controlled: Bool = false) { self.kept = kept; self.controlled = controlled }
     func hello() -> Hello { Hello(computer: "Mac", hosts: [], ready: true, pushRelay: URL(string: "https://push.example.com")) }
     func today() async -> Today { await demo.today() }
     func workers() async -> [Worker] { await demo.workers() }
@@ -28,7 +51,9 @@ private actor NotifyingLink: HeronLink {
     func send(_ message: Outgoing) async -> String { await demo.send(message) }
     func stop(_ session: String) async { await demo.stop(session) }
     func notify(at address: PushAddress?) { kept.hear(address) }
-    nonisolated func events(since: Int?) -> AsyncThrowingStream<HeronEvent, Error> { demo.events(since: since) }
+    nonisolated func events(since: Int?) -> AsyncThrowingStream<HeronEvent, Error> {
+        controlled ? kept.listen() : demo.events(since: since)
+    }
 }
 
 @MainActor
@@ -66,6 +91,83 @@ final class PushTests: XCTestCase {
         let target = try XCTUnwrap(PushTarget(["heron-note": note.payload]))
         XCTAssertEqual([target.computer, target.session, target.kind.rawValue], ["mac-1", "s1", "needs"])
         XCTAssertNil(PushTarget(["heron": ["box": box]]))
+    }
+
+    private func paired(_ kept: Kept, register: @escaping @Sendable (URL, String) async throws -> String) -> PhoneModel {
+        let suite = "heron-notifications-\(UUID().uuidString)"
+        let settings = UserDefaults(suiteName: suite)!
+        addTeardownBlock { UserDefaults(suiteName: suite)?.removePersistentDomain(forName: suite) }
+        let reach = PhoneReach(data: NoPhoneData(), places: PlaceJobs(), settings: settings)
+        let queue = Outbox(folder: FileManager.default.temporaryDirectory.appending(path: suite))
+        let mac = Computer(id: "one", name: "Mac", hosts: ["one.local"], port: 7879, fingerprint: "A", key: "k")
+        return PhoneModel(vault: MemoryVault([mac]), pushKeys: kept, signer: OpenSigner(), settings: settings,
+                          outbox: queue, reach: reach, register: register, connect: { _ in NotifyingLink(kept, controlled: true) })
+    }
+
+    func testReplacementTokenReachesAPairedComputerAcrossAutomaticReconnect() async throws {
+        let kept = Kept()
+        let model = paired(kept) { _, token in "route-\(token)" }
+        defer { model.pause() }
+        model.pushToken = "ab12"
+        model.resume()
+        for _ in 0..<500 where kept.told.isEmpty || model.address == nil { try await Task.sleep(for: .milliseconds(10)) }
+        XCTAssertEqual(kept.told.compactMap { $0?.address }, ["route-ab12"])
+        model.pushToken = "ab12"
+        kept.disconnect()
+        model.pushToken = "cd34"
+        for _ in 0..<500 where kept.connections < 2 || kept.told.count < 2 || model.address == nil { try await Task.sleep(for: .milliseconds(10)) }
+        XCTAssertGreaterThanOrEqual(kept.connections, 2)
+        XCTAssertEqual(kept.told.compactMap { $0?.address }, ["route-ab12", "route-cd34"])
+        XCTAssertEqual(model.address, "route-cd34")
+    }
+
+    func testReconnectRetriesAnOverlappingRegistrationFailureOnce() async throws {
+        let kept = Kept(), started = expectation(description: "Registration pending")
+        let (wait, release) = AsyncStream<Void>.makeStream()
+        let model = paired(kept) { _, token in
+            if kept.startRegistration() == 1 {
+                started.fulfill()
+                for await _ in wait {}
+                throw LinkError.unreachable
+            }
+            return "route-\(token)"
+        }
+        defer { release.finish(); model.pause() }
+        model.pushToken = "ab12"
+        model.resume()
+        await fulfillment(of: [started], timeout: 5)
+        kept.disconnect()
+        for _ in 0..<500 where model.live["connection-2"] == nil { try await Task.sleep(for: .milliseconds(10)) }
+        XCTAssertEqual(model.live["connection-2"]?.text, "ready")
+        release.finish()
+        for _ in 0..<500 where model.address == nil { try await Task.sleep(for: .milliseconds(10)) }
+        XCTAssertEqual(model.address, "route-ab12")
+        kept.disconnect()
+        for _ in 0..<500 where model.live["connection-3"] == nil { try await Task.sleep(for: .milliseconds(10)) }
+        XCTAssertEqual(model.live["connection-3"]?.text, "ready")
+        XCTAssertEqual(kept.registrations, 2)
+        XCTAssertEqual(kept.told.compactMap { $0?.address }, ["route-ab12"])
+    }
+
+    func testLateRegistrationCannotPublishAReplacedToken() async throws {
+        let kept = Kept(), started = expectation(description: "First registration started")
+        let (wait, release) = AsyncStream<Void>.makeStream()
+        let model = paired(kept) { _, token in
+            if token == "ab12" {
+                started.fulfill()
+                for await _ in wait {}
+            }
+            return "route-\(token)"
+        }
+        defer { release.finish(); model.pause() }
+        model.pushToken = "ab12"
+        model.resume()
+        await fulfillment(of: [started], timeout: 5)
+        model.pushToken = "cd34"
+        release.finish()
+        for _ in 0..<500 where kept.told.isEmpty || model.address == nil { try await Task.sleep(for: .milliseconds(10)) }
+        XCTAssertEqual(kept.told.compactMap { $0?.address }, ["route-cd34"])
+        XCTAssertEqual(model.address, "route-cd34")
     }
 
     func testTheComputerLearnsHowToNotifyThisPhoneAndIsToldToStop() async throws {

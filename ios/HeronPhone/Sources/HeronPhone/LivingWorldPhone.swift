@@ -2,6 +2,7 @@ import AVFoundation
 import Foundation
 import HeronGlance
 import HeronPlaces
+import Observation
 
 #if canImport(AppIntents)
 import AppIntents
@@ -10,89 +11,169 @@ import AppIntents
 import WidgetKit
 #endif
 
+extension PhoneFocus {
+    func clearContext() { publish(briefing: "", waiting: 0) }
+
+    /// A computer switch clears its inbox and briefing before the idle snapshot is sent.
+    func clear() {
+        briefing = ""
+        waiting = 0
+        reset()
+    }
+}
+
 /// Local focus session on the phone, with a snapshot the widgets read. Demo and offline stay on this phone.
 @MainActor
+@Observable
 final class PhoneFocus {
-    static let shared = PhoneFocus()
-    private(set) var session = FocusSession()
+    static let shared = PhoneFocus(automatic: true, widgetStore: { LivingWorldStore() }, activity: { snapshot in
+        #if os(iOS) && canImport(ActivityKit)
+        try await LivingWorldCards.apply(snapshot)
+        #endif
+    }, reloadWidget: {
+        #if canImport(WidgetKit) && os(iOS)
+        WidgetCenter.shared.reloadTimelines(ofKind: "heron.living")
+        #endif
+    })
+    private let timer: FocusClock
+    private let now: () -> Date
+    private let sink: (LivingWorldSnapshot) -> Void
+    private let reloadWidget: () -> Void
+    private let widgetStore: (() -> LivingWorldStore?)?
+    private let activity: (@MainActor (LivingWorldSnapshot) async throws -> Void)?
+    private(set) var widgetNeedsRetry = false
+    private var activityNeedsRetry = false
+    @ObservationIgnored private var pendingActivity: LivingWorldSnapshot?
+    @ObservationIgnored private var sendingActivity = false
+
+    var deliveryProblem: String? {
+        switch (widgetNeedsRetry, activityNeedsRetry) {
+        case (true, true): "The focus widget and Live Activity couldn't update. Reopen the app to retry."
+        case (true, false): "The focus widget couldn't update. Reopen the app to retry."
+        case (false, true): "The focus Live Activity couldn't start. Reopen the app to retry."
+        case (false, false): nil
+        }
+    }
     private(set) var lastSnapshot = LivingWorldSnapshot.quiet
-    private var briefing = ""
-    private var waiting = 0
-    private var ticking: Task<Void, Never>?
-    var onChange: () -> Void = {}
-    var store: LivingWorldStore? = LivingWorldStore()
+    @ObservationIgnored private var briefing = ""
+    @ObservationIgnored private var waiting = 0
+    @ObservationIgnored var onChange: () -> Void = {}
+    @ObservationIgnored var store: LivingWorldStore?
 
-    init() {
-        if let kept = store?.read() {
+    init(now: @escaping () -> Date = { .now }, store: LivingWorldStore? = nil, automatic: Bool = false,
+         widgetStore: (() -> LivingWorldStore?)? = nil,
+         activity: (@MainActor (LivingWorldSnapshot) async throws -> Void)? = nil,
+         reloadWidget: @escaping () -> Void = {}, sink: @escaping (LivingWorldSnapshot) -> Void = { _ in }) {
+        self.now = now
+        self.widgetStore = widgetStore
+        self.activity = activity
+        self.store = store ?? widgetStore?()
+        self.reloadWidget = reloadWidget
+        self.sink = sink
+        timer = FocusClock(now: now, automatic: automatic)
+        if let kept = self.store?.read() {
+            let phase = FocusPhase(rawValue: kept.phase) ?? .idle
+            let defaults = FocusDuration.pomodoro
+            let wire = FocusWire(phase: phase, remaining: kept.remaining,
+                                 workSeconds: kept.workSeconds ?? defaults.workSeconds,
+                                 breakSeconds: kept.breakSeconds ?? defaults.breakSeconds,
+                                 pausedFrom: kept.pausedFrom.flatMap(FocusPhase.init(rawValue:)),
+                                 deadline: kept.deadline ?? kept.at.addingTimeInterval(Double(kept.remaining)))
+            timer.hear(wire)
             lastSnapshot = kept
-            briefing = kept.briefing
-            waiting = kept.waiting
-            session.apply(FocusWire(phase: FocusPhase(rawValue: kept.phase) ?? .idle, remaining: kept.remaining,
-                                    workSeconds: FocusDuration.pomodoro.workSeconds, breakSeconds: FocusDuration.pomodoro.breakSeconds))
-            if session.phase == .focusing || session.phase == .breakTime { run() }
+            write(at: now())
         }
+        timer.onChange = { [weak self] _, time in self?.write(at: time) }
     }
 
-    func start() {
-        session.start()
-        run()
-        publish()
+    var session: FocusSession { timer.session }
+    var wire: FocusWire { session.wire }
+
+    func start(duration: FocusDuration = .pomodoro) { timer.start(duration: duration) }
+    func pause() { timer.pause() }
+    func resume() { timer.resume() }
+    func reset() {
+        timer.reset()
+        write(at: now())
+    }
+    func takeBreak() { timer.takeBreak() }
+    func hear(_ wire: FocusWire?) { timer.hear(wire) }
+    func step() { timer.step() }
+    func refresh() { timer.refresh() }
+
+    func becameActive() {
+        if widgetNeedsRetry { publish() } else { refresh() }
+        if activityNeedsRetry, !sendingActivity { sendActivity(lastSnapshot) }
     }
 
-    func pause() { session.pause(); publish() }
-    func resume() { session.resume(); run(); publish() }
-    func reset() { ticking?.cancel(); session.reset(); publish() }
-
-    func takeBreak() {
-        if session.phase == .idle { session.start() }
-        if session.phase == .focusing {
-            session.remaining = 0
-            session.tick()
-        }
-        run()
-        publish()
-    }
-
-    func hear(_ wire: FocusWire) {
-        session.apply(wire)
-        if session.phase == .focusing || session.phase == .breakTime { run() }
-        publish()
-    }
-
-    /// One clock step, used by the timer and by tests.
-    func step() {
-        session.tick()
-        publish()
-    }
-
-    private func run() {
-        ticking?.cancel()
-        ticking = Task { [weak self] in
-            while let self, !Task.isCancelled {
-                try? await Task.sleep(for: .seconds(1))
-                guard !Task.isCancelled else { return }
-                self.step()
-                if self.session.phase == .idle || self.session.phase == .paused || self.session.phase == .finished { return }
-            }
-        }
-    }
-
-    /// `briefing` and `waiting` stay until a caller passes new values. A tick never clears them.
-    /// The App Group snapshot keeps a generic briefing line, never calendar or task titles.
     func publish(briefing: String? = nil, waiting: Int? = nil) {
         if let briefing { self.briefing = briefing.isEmpty ? "" : "Morning briefing" }
         if let waiting { self.waiting = waiting }
-        let snapshot = LivingWorldSnapshot(phase: session.phase.rawValue, remaining: session.remaining, clock: session.clock,
-                                           mood: session.cue.mood, briefing: self.briefing, waiting: self.waiting)
+        let retry = widgetNeedsRetry && briefing == nil && waiting == nil
+        let previous = lastSnapshot.checkpoint
+        refresh()
+        write(at: now())
+        if retry, previous == lastSnapshot.checkpoint { saveWidget(lastSnapshot) }
+    }
+
+    private func saveWidget(_ snapshot: LivingWorldSnapshot) {
+        if store == nil { store = widgetStore?() }
+        guard store?.write(snapshot) ?? (widgetStore == nil) else {
+            widgetNeedsRetry = true
+            return
+        }
+        widgetNeedsRetry = false
+        reloadWidget()
+    }
+
+    private func write(at time: Date) {
+        let previous = lastSnapshot
+        var snapshot = LivingWorldSnapshot(
+            phase: session.phase.rawValue, remaining: session.remaining, clock: session.clock,
+            mood: session.cue.mood, briefing: briefing, waiting: waiting, at: previous.at,
+            workSeconds: session.duration.workSeconds, breakSeconds: session.duration.breakSeconds,
+            pausedFrom: session.pausedFrom?.rawValue, deadline: session.deadline
+        )
+        guard snapshot != previous else { return }
+        let checkpoint = snapshot.checkpoint != previous.checkpoint
+        snapshot.at = time
         lastSnapshot = snapshot
-        _ = store?.write(snapshot)
+        if checkpoint {
+            saveWidget(snapshot)
+            sink(snapshot)
+            sendActivity(snapshot)
+        }
         onChange()
-        #if os(iOS)
-        LivingWorldCards.keep(snapshot)
-        #endif
-        #if canImport(WidgetKit) && os(iOS)
-        WidgetCenter.shared.reloadAllTimelines()
-        #endif
+    }
+
+    private func sendActivity(_ snapshot: LivingWorldSnapshot) {
+        guard let activity else { return }
+        pendingActivity = snapshot
+        guard !sendingActivity else { return }
+        sendingActivity = true
+        Task {
+            while let latest = pendingActivity {
+                pendingActivity = nil
+                do {
+                    try await activity(latest)
+                    activityNeedsRetry = false
+                } catch {
+                    if pendingActivity == nil { activityNeedsRetry = true }
+                }
+            }
+            sendingActivity = false
+        }
+    }
+}
+
+private extension LivingWorldSnapshot {
+    var checkpoint: Self {
+        guard deadline != nil else { return self }
+        var copy = self
+        copy.at = .distantPast
+        copy.remaining = 0
+        copy.clock = ""
+        return copy
     }
 }
 
@@ -101,20 +182,21 @@ import ActivityKit
 
 @MainActor
 enum LivingWorldCards {
-    static func keep(_ snapshot: LivingWorldSnapshot) {
-        let state = HeronLiveActivityAttributes.ContentState(HeronLiveActivityState(snapshot))
+    static func apply(_ snapshot: LivingWorldSnapshot) async throws {
+        let state = HeronLiveActivityState(snapshot)
+        let content = ActivityContent(state: state, staleDate: state.endDate)
         if snapshot.phase == "idle" || snapshot.phase == "finished" {
             for activity in Activity<HeronLiveActivityAttributes>.activities {
-                Task { await activity.end(ActivityContent(state: state, staleDate: nil), dismissalPolicy: .immediate) }
+                await activity.end(content, dismissalPolicy: .immediate)
             }
             return
         }
         if let current = Activity<HeronLiveActivityAttributes>.activities.first {
-            Task { await current.update(ActivityContent(state: state, staleDate: Date().addingTimeInterval(60))) }
+            await current.update(content)
             return
         }
         guard ActivityAuthorizationInfo().areActivitiesEnabled else { return }
-        _ = try? Activity.request(attributes: HeronLiveActivityAttributes(), content: ActivityContent(state: state, staleDate: Date().addingTimeInterval(60)))
+        _ = try Activity.request(attributes: HeronLiveActivityAttributes(), content: content)
     }
 }
 #endif
@@ -143,7 +225,15 @@ public struct PhoneMorningBriefingIntent: AppIntent {
     public init() {}
     @MainActor
     public func perform() async throws -> some IntentResult & ProvidesDialog {
-        let words = PhoneBriefing.compose(model: Stage.shared.model)
+        let model = Stage.shared.model
+        let selected = model.visitSelection
+        let words: String
+        if await model.wakes(within: 5), selected == model.visitSelection, let briefing = await model.freshBriefing() {
+            model.focus?.publish(briefing: "Morning briefing", waiting: model.focusWaiting)
+            words = briefing
+        } else {
+            words = "I couldn’t load your briefing. Check your connection to the computer and try again."
+        }
         return .result(dialog: IntentDialog(stringLiteral: words))
     }
 }
@@ -157,8 +247,15 @@ public struct PhoneCheckInboxIntent: AppIntent {
     public init() {}
     @MainActor
     public func perform() async throws -> some IntentResult & ProvidesDialog {
-        let waiting = Stage.shared.model.needs.count
-        let words = waiting == 0 ? "Nothing needs your answer." : waiting == 1 ? "One thing needs your answer." : "\(waiting) things need your answer."
+        let model = Stage.shared.model
+        let selected = model.visitSelection
+        let words: String
+        if await model.wakes(within: 5), selected == model.visitSelection, await model.loadNeeds(), model.status == .awake {
+            let waiting = model.focusWaiting
+            words = waiting == 0 ? "Nothing needs your answer." : waiting == 1 ? "One thing needs your answer." : "\(waiting) things need your answer."
+        } else {
+            words = "I couldn’t check your inbox. Check your connection to the computer and try again."
+        }
         return .result(dialog: IntentDialog(stringLiteral: words))
     }
 }
@@ -172,7 +269,7 @@ public struct PhoneAskHeronIntent: AppIntent {
     public init() {}
     @MainActor
     public func perform() async throws -> some IntentResult {
-        Stage.shared.wanted = "heron"
+        Stage.shared.wantsChat = true
         return .result()
     }
 }
@@ -182,6 +279,12 @@ enum PhoneSpeech {
     #if os(iOS)
     private static let speaker = AVSpeechSynthesizer()
     #endif
+
+    static func stop() {
+        #if os(iOS)
+        speaker.stopSpeaking(at: .immediate)
+        #endif
+    }
 
     static func say(_ words: String) {
         #if os(iOS)
@@ -196,11 +299,11 @@ enum PhoneSpeech {
 enum PhoneBriefing {
     @MainActor
     static func compose(model: PhoneModel) -> String {
-        MorningBriefing.compose(
-            events: model.today.events.map(\.title),
-            tasks: model.today.dueTasks.map(\.title),
-            mail: model.today.newMail,
-            waiting: model.needs.count
-        ).spoken
+        compose(today: model.today, waiting: model.needs.count)
+    }
+
+    static func compose(today: Today, waiting: Int) -> String {
+        MorningBriefing.compose(events: today.events.map(\.title), tasks: today.dueTasks.map(\.title),
+                                mail: today.newMail, mailPending: today.mailProgress?.isEmpty == false, waiting: waiting).spoken
     }
 }
