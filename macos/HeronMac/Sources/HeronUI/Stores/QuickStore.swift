@@ -120,6 +120,11 @@ public final class QuickStore {
     public var shortcut: QuickShortcut { preferences.quickShortcut }
     public var hotKeyEnabled: Bool { preferences.quickAskEnabled }
 
+    var shortcutStatus: String {
+        guard hotKeyEnabled, shortcut != .off else { return "Off" }
+        return shortcutError == nil ? "On" : "Not working"
+    }
+
     /// Registers the keys the owner chose. Called at launch and after each change.
     public func installShortcut() {
         let config = QuickAskHotKeyConfig(isEnabled: preferences.quickAskEnabled, shortcut: shortcut)
@@ -175,6 +180,8 @@ public final class QuickStore {
     public func startOver() {
         guard !isSending else { return }
         chat.startNewConversation()
+        chat.composer = ""
+        chat.share([])
         chat.clearRiskNoticeRequest()
         reading = .nothing
         selection = nil

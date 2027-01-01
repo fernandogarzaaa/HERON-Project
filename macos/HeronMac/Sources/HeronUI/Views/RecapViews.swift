@@ -2,6 +2,8 @@ import SwiftUI
 import AppKit
 import HeronAvatar
 import HeronCore
+import HeronLake
+import HeronPlaces
 
 /// Tells the core when the owner is really using Heron, and shows the year's sheet.
 struct RecapPresence: ViewModifier {
@@ -132,7 +134,7 @@ struct RecapView: View {
                     Text("And \(recap.more) before these. Activity has all of them.").font(HeronFont.callout).foregroundStyle(theme.ink2)
                 }
                 if items.isEmpty {
-                    Text("Your agents had nothing to do. Give Heron a job before you go, and you'll find it here.").foregroundStyle(theme.ink2)
+                    Text("Your agents had nothing to do. Give \(model.agentName) a job before you go, and you'll find it here.").foregroundStyle(theme.ink2)
                 }
             }
         }
@@ -152,6 +154,9 @@ struct RecapView: View {
                 }
             } else {
                 Text("That's everything. Nothing is waiting for you.").foregroundStyle(theme.ink2)
+            }
+            if let notice = model.approvals.notice {
+                Text(verbatim: notice).font(HeronFont.callout).foregroundStyle(theme.danger).fixedSize(horizontal: false, vertical: true)
             }
             if let error = model.approvals.error, store.answering == .reading {
                 Text(verbatim: error).font(HeronFont.callout).foregroundStyle(theme.danger).fixedSize(horizontal: false, vertical: true)
@@ -282,6 +287,8 @@ private struct RecapStage: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.heronSnapshotMode) private var snapshotMode
     @State private var landed = false
+    /// The 3D lake once it is drawn. The last one stays while another hour's is on its way.
+    @State private var drawn: CGImage?
 
     private var still: Bool { reduceMotion || snapshotMode }
     private var isHerons: Bool { item?.agent.id == NamedAgent.defaultID }
@@ -289,13 +296,19 @@ private struct RecapStage: View {
     var body: some View {
         GeometryReader { geo in
             let height = min(geo.size.height * 0.5, 340)
+            // A snapshot has no second look, so it draws at once. On screen the body never draws the place.
+            let lake = snapshotMode ? RecapLake.behindRecap(place) : RecapLake.behindRecap(place, keptOnly: true) ?? drawn
             ZStack(alignment: .bottom) {
-                backdrop
+                if let lake {
+                    Color.clear.overlay { Image(decorative: lake, scale: 2).resizable().scaledToFill() }.clipped()
+                } else {
+                    painted
+                }
                 HStack(alignment: .bottom, spacing: 0) {
-                    figure(model.looks.shown.heron, heronsMood)
+                    figure(model.looks.shown.heron, heronsMood, lit: lake != nil)
                         .offset(x: landed || still ? 0 : geo.size.width * 0.7, y: landed || still ? 0 : -geo.size.height * 0.7)
                     if let item, !answering, !isHerons {
-                        figure(model.looks.shown.look(id: item.agent.id) ?? AgentLook(), item.ok ? .done : .error)
+                        figure(model.looks.shown.look(id: item.agent.id) ?? AgentLook(), item.ok ? .done : .error, lit: lake != nil)
                             .id(item.id)
                             .transition(reduceMotion ? .opacity : .move(edge: .trailing).combined(with: .opacity))
                     }
@@ -316,6 +329,12 @@ private struct RecapStage: View {
         }
         .clipped()
         .onAppear { withAnimation(.easeOut(duration: Self.flight)) { landed = true } }
+        .task(id: place.hour + place.colors.joined()) {
+            guard !snapshotMode else { return }
+            // The painted lake gets onto the screen first.
+            await Task.yield()
+            drawn = RecapLake.behindRecap(place)
+        }
         // The list beside it says all of this.
         .accessibilityHidden(true)
     }
@@ -326,22 +345,56 @@ private struct RecapStage: View {
         return .idle
     }
 
-    private var backdrop: some View {
-        let hour = snapshotMode ? 13 : Calendar.current.component(.hour, from: .now)
-        return TimelineView(.animation(minimumInterval: 1.0 / 30, paused: still)) { context in
+    private var hour: Int { snapshotMode ? 13 : Calendar.current.component(.hour, from: .now) }
+    private var place: AvatarScenery { RecapLake.place(hour: hour) }
+
+    /// The flat lake, where the 3D one can't be drawn.
+    private var painted: some View {
+        TimelineView(.animation(minimumInterval: 1.0 / 30, paused: still)) { context in
             let painter = TodayLakePainter(palette: LakeSky.at(hour: hour).palette, hour: hour, now: context.date, still: still, rings: [],
                                       lookedAt: nil, caughtAt: nil, legRing: .white, showsHeron: false)
             Canvas { ctx, size in painter.draw(ctx, size) }
         }
     }
 
-    @ViewBuilder private func figure(_ look: AgentLook, _ mood: AvatarMood) -> some View {
+    /// `lit`: by the lake behind, so the two are one picture.
+    @ViewBuilder private func figure(_ look: AgentLook, _ mood: AvatarMood, lit: Bool) -> some View {
         if snapshotMode {
-            if let picture = AvatarPicture.image(look: look, mood: mood, framing: .full, pixels: 512) {
+            if let picture = lit ? PlacePicture.figureNow(look: look, mood: mood, in: place, pixels: 512)
+                : AvatarPicture.image(look: look, mood: mood, framing: .full, pixels: 512) {
                 Image(decorative: picture, scale: 2).resizable().scaledToFit()
             }
+        } else if lit {
+            PlaceLitFigure(look: look, mood: mood, in: place)
         } else {
             AvatarFigure(look: look, mood: mood, framing: .full)
         }
+    }
+}
+
+/// The 3D lake as a still picture behind the recap and on the year's picture. Each is drawn once and kept.
+@MainActor
+enum RecapLake {
+    static func place(hour: Int) -> AvatarScenery {
+        let sky = LakeSky.at(hour: hour)
+        return AvatarScenery(scene: HeronPlace.lake, hour: sky.rawValue, colors: LakeStage3D.colors(sky: sky, day: nil))
+    }
+
+    /// The year's picture is always by night.
+    static var night: AvatarScenery { place(hour: 23) }
+
+    /// Horizon and water lie where the characters' own cameras put them. A view narrower than the picture loses the sides.
+    static func behindRecap(_ place: AvatarScenery, keptOnly: Bool = false) -> CGImage? {
+        PlacePicture.backdrop(of: place, width: 1400, height: 1200, horizon: 0.53, feet: 0.88, tall: 0.42, keptOnly: keptOnly)
+    }
+
+    /// The size the year's picture is shared at.
+    static var behindYear: CGImage? { year(keptOnly: false) }
+
+    /// `behindYear` if it is already drawn.
+    static var keptYear: CGImage? { year(keptOnly: true) }
+
+    private static func year(keptOnly: Bool) -> CGImage? {
+        PlacePicture.backdrop(of: night, width: 1080, height: 1350, horizon: 0.74, feet: 0.95, tall: 0.22, keptOnly: keptOnly)
     }
 }

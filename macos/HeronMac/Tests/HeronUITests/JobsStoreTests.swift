@@ -10,9 +10,11 @@ final class JobsStoreTests: XCTestCase {
         private var seen: [SharedRequest] = []
         private var takesMore = false
         private var takenName = false
+        private var failsToAdd = false
 
         var requests: [SharedRequest] { lock.withLock { seen } }
         func takeMoreOut() { lock.withLock { takesMore = true } }
+        func failToAdd(_ on: Bool) { lock.withLock { failsToAdd = on } }
         func refuseTheName() { lock.withLock { takenName = true } }
 
         static let job = #"{"name":"Pay the bill","about":"","steps":[{"text":"Find [[bill]]","how":"files","asks":false}],"inputs":[{"name":"bill","value":"","changes":true}],"rules":""}"#
@@ -26,7 +28,8 @@ final class JobsStoreTests: XCTestCase {
                 case .list, .remove:
                     let files = request == .list ? #"{"key":"file:1","job":\#(Self.job),"at":1,"bot":null}"# : ""
                     return Data(#"{"ready":[{"key":"ready:a","job":\#(Self.job)}],"files":[\#(files)],"shown":[]}"#.utf8)
-                case .run: return Data(#"{"session_id":"s1","run_id":"r","said":"Do it"}"#.utf8)
+                case .modelReview, .setModelPolicy: throw CoreError.failed("Missing privacy response.")
+                case .run, .policyRun: return Data(#"{"session_id":"s1","run_id":"r","said":"Do it"}"#.utf8)
                 case .draftJob: return Data(#"{"file":\#(aJob),"removed":[{"what":"email address","count":2}],"look_at":["Jansen"]}"#.utf8)
                 case .draftBot: return Data(#"{"file":\#(aBot),"removed":[],"look_at":[]}"#.utf8)
                 case let .pack(thing):
@@ -35,7 +38,8 @@ final class JobsStoreTests: XCTestCase {
                     return Data(#"{"name":"x.heron","text":"{}","file":\#(thing.isBot ? aBot : aJob),"removed":[],"changed":\#(changed)}"#.utf8)
                 case .read: return Data(#"{"file":\#(aBot),"check":"c1","addresses":[],"hidden":0}"#.utf8)
                 case let .add(_, _, name):
-                    if takenName, name == nil { throw CoreError.failed("You already have a bot with that name.") }
+                    if failsToAdd { throw CoreError.failed("Heron's core did not answer.") }
+                    if takenName, name == nil { throw CoreError.nameTaken("You already have a bot with that name.") }
                     return Data(#"{"bot":{"name":"Mango"}}"#.utf8)
                 }
             }
@@ -46,6 +50,14 @@ final class JobsStoreTests: XCTestCase {
         let core = FakeCore(), client = PreviewCoreClient()
         client.interceptShared { try core.answer($0) }
         return (JobsStore(client: client), core)
+    }
+
+    func testRestrictedJobAttachesThePolicyToTheRun() async {
+        let (store, core) = makeStore()
+        await store.load()
+        let id = await store.run(store.all[1], values: ["bill": "May"], policy: .zeroRetention)
+        XCTAssertEqual(id, "s1")
+        XCTAssertEqual(core.requests.last, .policyRun(key: "ready:a", values: ["bill": "May"], policy: .zeroRetention))
     }
 
     func test_aJobStartsInItsOwnConversation() async {
@@ -106,6 +118,11 @@ final class JobsStoreTests: XCTestCase {
         await store.open(url)
         XCTAssertEqual(store.incoming?.arrival.file.name, "Mango")
         XCTAssertEqual(core.requests, [.read(text: "{}")])
+        core.failToAdd(true)
+        let unreachable = await store.add()
+        XCTAssertFalse(unreachable)
+        XCTAssertEqual(store.incoming?.needsName, false, "another name does not help when the core does not answer")
+        core.failToAdd(false)
         core.refuseTheName()
         let first = await store.add()
         XCTAssertFalse(first)

@@ -23,8 +23,11 @@ struct YearView: View {
     @State private var picture: YearPicture?
     @State private var estimates: [String: String] = [:]
     @State private var saveError: String?
+    @State private var lake: CGImage?
+    /// The night lake is drawn, or can't be. The picture to share waits for this.
+    @State private var lakeReady = false
 
-    private struct Wish: Equatable { let year: RecapYear?, choices: YearChoices, faces: Set<String> }
+    private struct Wish: Equatable { let year: RecapYear?, choices: YearChoices, faces: Set<String>, lakeReady: Bool }
 
     private var store: RecapStore { model.recap }
 
@@ -45,8 +48,14 @@ struct YearView: View {
         .frame(width: 820, height: 620)
         .background(theme.surface)
         .task { await store.loadYear() }
+        .task {
+            // The painted lake gets onto the screen first.
+            await Task.yield()
+            lake = RecapLake.behindYear
+            lakeReady = true
+        }
         .task(id: store.year?.agents.map(\.id)) { await loadFaces() }
-        .onChange(of: Wish(year: store.year, choices: choices, faces: Set(faces.keys)), initial: true) { draw() }
+        .onChange(of: Wish(year: store.year, choices: choices, faces: Set(faces.keys), lakeReady: lakeReady), initial: true) { draw() }
     }
 
     @ViewBuilder private var content: some View {
@@ -58,7 +67,7 @@ struct YearView: View {
                                text: "Heron counts a job when an agent finishes work for you. An answer alone doesn't count.")
             } else {
                 HStack(alignment: .top, spacing: Spacing.s6) {
-                    YearPoster(year: year, choices: choices, faces: faces)
+                    YearPoster(year: year, choices: choices, faces: faces, shown: lake, waits: true)
                         .scaleEffect(0.66, anchor: .topLeading)
                         .frame(width: YearPoster.size.width * 0.66, height: YearPoster.size.height * 0.66, alignment: .topLeading)
                         .clipShape(RoundedRectangle(cornerRadius: Radius.sheet, style: .continuous))
@@ -130,7 +139,7 @@ struct YearView: View {
             Spacer()
             if let picture {
                 Button("Save…") { save(picture) }.buttonStyle(HButtonStyle(.secondary))
-                ShareLink(item: picture, preview: SharePreview("My year with Heron Pro", image: picture.preview)) { Text("Share…") }
+                ShareLink(item: picture, preview: SharePreview("My year with Heron Companion", image: picture.preview)) { Text("Share…") }
                     .buttonStyle(HButtonStyle(.secondary))
             }
             Button("Done") { dismiss() }.buttonStyle(HButtonStyle(.primary)).keyboardShortcut(.cancelAction)
@@ -141,21 +150,29 @@ struct YearView: View {
 
     private func loadFaces() async {
         guard let year = store.year else { return }
+        // Lit by the night lake they stand in on the picture, where that can be drawn.
+        let onLake = RecapLake.behindYear != nil
         for id in YearPoster.cast(year) {
-            let look = id == NamedAgent.defaultID ? model.looks.shown.heron : model.looks.shown.look(id: id)
-            if let look, let face = await AvatarPicture.load(look: look, mood: .done, framing: .full, pixels: 512) { faces[id] = face }
+            guard let look = id == NamedAgent.defaultID ? model.looks.shown.heron : model.looks.shown.look(id: id) else { continue }
+            let face: CGImage?
+            if onLake {
+                face = await PlacePicture.figure(look: look, mood: .done, in: RecapLake.night, pixels: 512)
+            } else {
+                face = await AvatarPicture.load(look: look, mood: .done, framing: .full, pixels: 512)
+            }
+            if let face { faces[id] = face }
         }
     }
 
     private func draw() {
-        guard let year = store.year, year.jobs > 0 else { picture = nil; return }
+        guard lakeReady, let year = store.year, year.jobs > 0 else { picture = nil; return }
         picture = YearPicture(YearPoster(year: year, choices: choices, faces: faces))
     }
 
     private func save(_ picture: YearPicture) {
         let panel = NSSavePanel()
         panel.allowedContentTypes = [.png]
-        panel.nameFieldStringValue = "My year with Heron Pro.png"
+        panel.nameFieldStringValue = "My year with Heron Companion.png"
         guard panel.runModal() == .OK, let url = panel.url else { return }
         do {
             try picture.png.write(to: url)
@@ -180,7 +197,7 @@ struct YearPicture: Transferable {
     var preview: Image { Image(nsImage: NSImage(data: png) ?? NSImage()) }
 
     static var transferRepresentation: some TransferRepresentation {
-        DataRepresentation(exportedContentType: .png) { $0.png }.suggestedFileName("My year with Heron Pro.png")
+        DataRepresentation(exportedContentType: .png) { $0.png }.suggestedFileName("My year with Heron Companion.png")
     }
 }
 
@@ -193,6 +210,11 @@ struct YearPoster: View {
     let choices: YearChoices
     /// Drawn characters by agent.
     let faces: [String: CGImage]
+    /// The night lake, when the screen has it already.
+    var shown: CGImage? = nil
+    /// On screen the body never draws the lake: the flat one shows until it is there. The shared picture has one look
+    /// only, so it draws at once.
+    var waits = false
 
     /// More night sky for a tall picture, kept clear of the words.
     private static let stars: [(x: Double, y: Double, r: Double)] = [
@@ -208,16 +230,9 @@ struct YearPoster: View {
 
     var body: some View {
         ZStack(alignment: .top) {
-            Canvas { ctx, size in
-                TodayLakePainter(palette: LakeSky.night.palette, hour: 23, now: Date(timeIntervalSinceReferenceDate: 0), still: true, rings: [],
-                            lookedAt: nil, caughtAt: nil, legRing: .white, showsHeron: false, showsReeds: false).draw(ctx, size)
-                for star in Self.stars {
-                    ctx.fill(Path(ellipseIn: CGRect(x: star.x - star.r, y: star.y - star.r, width: star.r * 2, height: star.r * 2)),
-                             with: .color(.white.opacity(star.r > 1 ? 0.9 : 0.6)))
-                }
-            }
+            backdrop
             VStack(alignment: .leading, spacing: 0) {
-                Text(verbatim: "My \(year.year) with Heron Pro").font(.system(size: 22, weight: .semibold, design: .serif))
+                Text(verbatim: "My \(year.year) with Heron Companion").font(.system(size: 22, weight: .semibold, design: .serif))
                 Text(year.jobs.formatted()).font(.system(size: 112, weight: .semibold, design: .serif)).minimumScaleFactor(0.5).lineLimit(1)
                 Text(year.jobs == 1 ? "job finished" : "jobs finished").font(.system(size: 22, weight: .medium))
                 if let since = RecapWords.countingSince(year) {
@@ -236,6 +251,26 @@ struct YearPoster: View {
         .environment(\.colorScheme, .dark)
         .accessibilityElement(children: .ignore)
         .accessibilityLabel("Picture: \(year.jobs) jobs finished in \(String(year.year))")
+    }
+
+    /// A still of the 3D lake by night, or the flat one where that can't be drawn. It is part of the view, so the
+    /// shared picture has it too.
+    @ViewBuilder private var backdrop: some View {
+        if let lake = shown ?? (waits ? RecapLake.keptYear : RecapLake.behindYear) {
+            Image(decorative: lake, scale: 2).resizable().interpolation(.high)
+                .frame(width: Self.size.width, height: Self.size.height)
+                // The words are white: the sky behind them stays dark, moon or not.
+                .overlay { LinearGradient(colors: [.black.opacity(0.38), .black.opacity(0)], startPoint: .top, endPoint: UnitPoint(x: 0.5, y: 0.75)) }
+        } else {
+            Canvas { ctx, size in
+                TodayLakePainter(palette: LakeSky.night.palette, hour: 23, now: Date(timeIntervalSinceReferenceDate: 0), still: true, rings: [],
+                            lookedAt: nil, caughtAt: nil, legRing: .white, showsHeron: false, showsReeds: false).draw(ctx, size)
+                for star in Self.stars {
+                    ctx.fill(Path(ellipseIn: CGRect(x: star.x - star.r, y: star.y - star.r, width: star.r * 2, height: star.r * 2)),
+                             with: .color(.white.opacity(star.r > 1 ? 0.9 : 0.6)))
+                }
+            }
+        }
     }
 
     @ViewBuilder private var facts: some View {

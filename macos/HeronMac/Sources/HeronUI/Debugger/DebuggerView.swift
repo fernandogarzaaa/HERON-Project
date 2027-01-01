@@ -6,6 +6,9 @@ import HeronCore
 /// Local agent-run debugger: recorded runs, step timeline, span waterfall, replay, OTLP export, and eval inspection.
 struct DebuggerView: View {
     @Bindable var model: AppModel
+    @State private var comparingModels = false
+    @State private var caseRun: DebuggerRunTrace?
+    @State private var handoffRun: DebuggerRunTrace?
     @Environment(\.heronTheme) private var theme
 
     private var store: DebuggerStore { model.debugger }
@@ -66,6 +69,17 @@ struct DebuggerView: View {
         if let run = store.selectedRun {
             VStack(alignment: .leading, spacing: Spacing.s4) {
                 DebuggerRunHeader(run: run)
+                ModelBillView(run: run)
+                HStack {
+                    Button("Regression cases…") { caseRun = run }
+                    Button("Prepare handoff…") { handoffRun = run }
+                }
+                .sheet(item: $caseRun) { selected in
+                    RegressionCaseSheet(store: store, runID: selected.id)
+                }
+                .sheet(item: $handoffRun) { selected in
+                    RunHandoffSheet(run: selected, client: model.client).id(selected.id)
+                }
                 DebuggerExportBar(store: store)
                 DebuggerComparisonView(store: store)
                 Picker("Inspector", selection: Bindable(store).inspectorPane) {
@@ -98,6 +112,8 @@ struct DebuggerView: View {
         }
         HSplit(leading: { evalList }, trailing: {
             VStack(alignment: .leading, spacing: Spacing.s4) {
+                Button("Compare models…") { comparingModels = true }
+                    .sheet(isPresented: $comparingModels) { ModelTrialSheet(client: model.client) }
                 DebuggerCalibrationView(store: store)
                 evalInspector
             }
@@ -108,7 +124,7 @@ struct DebuggerView: View {
         VStack(alignment: .leading, spacing: Spacing.s3) {
             Text("Evals").font(HeronFont.title3).foregroundStyle(theme.ink)
             ForEach(store.filteredEvals) { eval in
-                DebuggerEvalRow(eval: eval, selected: store.selectedEvalId == eval.id) {
+                DebuggerEvalRow(eval: eval, label: eval.comparisonLabel(in: store.evals), selected: store.selectedEvalId == eval.id) {
                     Task { await store.selectEval(eval.id) }
                 }
             }
@@ -233,6 +249,7 @@ struct DebuggerRunRow: View {
 
 struct DebuggerEvalRow: View {
     let eval: DebuggerEvalSummary
+    let label: String
     let selected: Bool
     let action: () -> Void
     @Environment(\.heronTheme) private var theme
@@ -240,7 +257,8 @@ struct DebuggerEvalRow: View {
     var body: some View {
         Button(action: action) {
             VStack(alignment: .leading, spacing: Spacing.s1) {
-                Text(eval.name.isEmpty ? eval.id : eval.name).foregroundStyle(theme.ink)
+                Text(verbatim: label).foregroundStyle(theme.ink)
+                    .accessibilityLabel(Text(verbatim: eval.comparisonAccessibilityLabel))
                 Text("passed \(eval.passed) · failed \(eval.failed) · errors \(eval.errors) · \(eval.items) items")
                     .font(HeronFont.sub).foregroundStyle(theme.ink3)
             }
@@ -435,8 +453,9 @@ struct DebuggerSpanWaterfall: View {
             if store.spanNodes.isEmpty {
                 Text("No spans recorded for this run.").font(HeronFont.callout).foregroundStyle(theme.ink3)
             }
+            let slowest = store.spans.max { ($0.latencyMs ?? 0) < ($1.latencyMs ?? 0) }.map { [$0] } ?? []
             ForEach(store.spanNodes) { node in
-                DebuggerSpanRow(node: node, fraction: DebuggerSpanTree.latencyFraction(node.span, among: store.spans))
+                DebuggerSpanRow(node: node, fraction: DebuggerSpanTree.latencyFraction(node.span, among: slowest))
             }
         }
     }
@@ -552,6 +571,9 @@ struct DebuggerEvalInspector: View {
     var body: some View {
         VStack(alignment: .leading, spacing: Spacing.s4) {
             Text(eval.name.isEmpty ? eval.id : eval.name).font(HeronFont.title3).foregroundStyle(theme.ink)
+            if !eval.name.isEmpty {
+                Text(verbatim: eval.id).font(HeronFont.foot.monospaced()).foregroundStyle(theme.ink3).textSelection(.enabled)
+            }
             Text("passed \(eval.passed) · failed \(eval.failed) · errors \(eval.errors)")
                 .font(HeronFont.sub).foregroundStyle(theme.ink3)
             DebuggerEvalReplayView(store: store)
@@ -572,7 +594,9 @@ struct DebuggerEvalInspector: View {
             Picker("Baseline", selection: $store.baselineEvalId) {
                 Text("Choose a baseline").tag("")
                 ForEach(store.evals.filter { $0.id != eval.id }) { other in
-                    Text(other.name.isEmpty ? other.id : other.name).tag(other.id)
+                    Text(verbatim: other.comparisonLabel(in: store.evals))
+                        .accessibilityLabel(Text(verbatim: other.comparisonAccessibilityLabel))
+                        .tag(other.id)
                 }
             }
             Button("Diff") { Task { await store.loadEvalDiff() } }
@@ -591,9 +615,10 @@ struct DebuggerEvalItemRow: View {
             HStack {
                 Text(item.itemId).foregroundStyle(theme.ink)
                 Spacer()
-                Text(item.passed ? "Passed" : "Failed").foregroundStyle(item.passed ? theme.ok : theme.danger)
+                Text(item.error != nil ? "Error" : item.passed ? "Passed" : "Failed")
+                    .foregroundStyle(item.error == nil && item.passed ? theme.ok : theme.danger)
             }
-            Text("\(item.latencyMs) ms").font(HeronFont.sub).foregroundStyle(theme.ink3)
+            Text(verbatim: item.latencyText).font(HeronFont.sub).foregroundStyle(theme.ink3)
             ForEach(Array(item.scores.enumerated()), id: \.offset) { _, score in
                 Text("\(score.name): \(score.reason)").font(HeronFont.sub).foregroundStyle(theme.ink3)
             }
@@ -614,6 +639,9 @@ struct DebuggerEvalDiffView: View {
         VStack(alignment: .leading, spacing: Spacing.s2) {
             Text("Regressions \(diff.regressions.count) · improvements \(diff.improvements.count) · unchanged \(diff.unchanged)")
                 .font(HeronFont.callout).foregroundStyle(theme.ink)
+            ForEach(diff.coverageNotes, id: \.self) { note in
+                Text(verbatim: note).font(HeronFont.sub).foregroundStyle(theme.ink3)
+            }
             ForEach(Array(diff.regressions.enumerated()), id: \.offset) { _, item in
                 Text("Regression \(item.itemId)").foregroundStyle(theme.danger)
             }
@@ -639,7 +667,8 @@ struct DebuggerStatusBadge: View {
         switch status {
         case "error", "cancelled": theme.danger
         case "running": theme.waiting
-        default: theme.ok
+        case "ok", "done": theme.ok
+        default: theme.ink2
         }
     }
 
@@ -647,7 +676,8 @@ struct DebuggerStatusBadge: View {
         switch status {
         case "error", "cancelled": theme.dangerSoft
         case "running": theme.waitingSoft
-        default: theme.okSoft
+        case "ok", "done": theme.okSoft
+        default: theme.raised
         }
     }
 }

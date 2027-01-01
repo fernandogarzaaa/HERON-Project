@@ -10,6 +10,7 @@ public enum CopyRequest: Sendable, Equatable {
     /// The project's branches, the one it is on first.
     case branches(folder: String?)
     case changes(id: String)
+    case evidence(id: String)
     case save(id: String, tree: String, message: String)
     case update(id: String)
     case bringIn(id: String, tree: String, message: String)
@@ -33,6 +34,7 @@ public enum CopyRequest: Sendable, Equatable {
             var body: [String: Any] = ["on": care.on, "push": care.push]
             if let merge = care.merge { body["merge"] = merge }
             return ("POST", at(id, "/look-after"), [], body)
+        case .evidence(let id): return ("GET", at(id, "/evidence"), [], nil)
         case .changes(let id): return ("GET", at(id), [], nil)
         case let .save(id, tree, message): return ("POST", at(id, "/save"), [], ["tree": tree, "message": message])
         case .update(let id): return ("POST", at(id, "/update"), [], nil)

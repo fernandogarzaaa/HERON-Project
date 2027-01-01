@@ -49,6 +49,11 @@ public struct SystemCalendarAccess: LocalCalendarAccess {
         }
     }
 
+    static func occurrenceID(calendar: String, item: String, original: Date?) -> String {
+        let occurrence = original.map { String(Int($0.timeIntervalSince1970)) } ?? "single"
+        return "\(occurrence):\(calendar.utf8.count):\(calendar):\(item)"
+    }
+
     public func authorization() -> CalendarAuthorization { Self.map(EKEventStore.authorizationStatus(for: .event)) }
 
     public func requestAccess() async -> CalendarAuthorization {
@@ -69,7 +74,9 @@ public struct SystemCalendarAccess: LocalCalendarAccess {
                 .prefix(Self.maxEvents)
                 .map { e in
                     let title = e.title ?? ""
-                    return LocalCalendarEvent(uid: e.calendarItemExternalIdentifier ?? e.eventIdentifier ?? UUID().uuidString,
+                    let item = e.calendarItemExternalIdentifier ?? e.eventIdentifier ?? e.calendarItemIdentifier
+                    let uid = Self.occurrenceID(calendar: e.calendar?.calendarIdentifier ?? "", item: item, original: e.occurrenceDate)
+                    return LocalCalendarEvent(uid: uid,
                                        title: title.isEmpty ? "(No title)" : title,
                                        start: Int(e.startDate.timeIntervalSince1970),
                                        end: e.endDate.map { Int($0.timeIntervalSince1970) },

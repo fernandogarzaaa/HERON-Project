@@ -1,7 +1,7 @@
 import Foundation
 
-/// One of the app's own prompts: the permit sheet, a step card or a pause. The first button is
-/// the default.
+/// One of the app's own prompts: the permit sheet, a step card or a pause. The last button
+/// refuses, and Return and Escape press it.
 public struct CardPrompt: Sendable, Equatable {
     public var title: String
     public var detail: String
@@ -28,12 +28,16 @@ public protocol CardSurface: AnyObject, Sendable {
 public final class CardPresenter: DriverPresenter, @unchecked Sendable {
     private let surface: CardSurface
 
-    public init(surface: CardSurface) {
+    private let stopKey: @MainActor @Sendable () -> Bool
+
+    /// `stopKey`: whether the stop shortcut works, asked before each permit sheet names it.
+    public init(surface: CardSurface, stopKey: @escaping @MainActor @Sendable () -> Bool = { true }) {
         self.surface = surface
+        self.stopKey = stopKey
     }
 
     public func askPermit(_ p: PermitProposal) async -> PermitProposal? {
-        await ask(Self.prompt(p)) == 0 ? p : nil
+        await ask(Self.prompt(p, stopKeyWorks: await stopKey())) == 0 ? p : nil
     }
 
     public func askStep(_ card: StepCard) async -> StepChoice {
@@ -63,10 +67,10 @@ public final class CardPresenter: DriverPresenter, @unchecked Sendable {
         }
     }
 
-    public static func prompt(_ p: PermitProposal) -> CardPrompt {
+    public static func prompt(_ p: PermitProposal, stopKeyWorks: Bool = true) -> CardPrompt {
         var text = ""
         if p.tainted { text += "Proposed after Heron read outside content.\n\n" }
-        text += "Goal (model text): \(p.goal)\n\nTyping: \(p.allowTyping ? "allowed" : "not allowed") · Up to \(p.maxSteps) steps · \(p.minutes) minutes.\n\nHeron acts without moving your pointer. Press ⌃⌥⌘. to stop."
+        text += "Goal (model text): \(p.goal)\n\nTyping: \(p.allowTyping ? "allowed" : "not allowed") · Up to \(p.maxSteps) steps · \(p.minutes) minutes.\n\nHeron acts without moving your pointer. " + (stopKeyWorks ? "Press ⌃⌥⌘. to stop." : "The ⌃⌥⌘. keys aren't available. Use the Stop button at the top of the screen.")
         return CardPrompt(title: "Let Heron drive \(p.apps.joined(separator: ", "))?", detail: text, buttons: ["Start driving", "Cancel"])
     }
 
@@ -89,7 +93,8 @@ public final class CardPresenter: DriverPresenter, @unchecked Sendable {
         switch reason {
         case .ownerInput: title = "Paused, you took over"
         case .systemPrompt(let app): title = "Paused while \(app) is asking for something"
-        case .windowLeftDisplay: title = "Heron's window left its display"
+        case .windowLeftDisplay:
+            return CardPrompt(title: "Heron's window isn't on its display", detail: "Move back puts it on the display you gave Heron.", buttons: ["Move back", "Stop"])
         }
         return CardPrompt(title: title, detail: "", buttons: ["Resume", "Stop"])
     }

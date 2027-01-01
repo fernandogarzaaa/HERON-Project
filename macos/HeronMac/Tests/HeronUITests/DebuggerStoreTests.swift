@@ -1,11 +1,12 @@
+import os
 import XCTest
-import HeronInspector
+@testable import HeronInspector
 @testable import HeronCore
 @testable import HeronUI
 
 @MainActor
 final class DebuggerStoreTests: XCTestCase {
-    func testEmptyListsKeepToolbarVisible() async {
+    func testEmptyListsAreSaid() async {
         let store = DebuggerStore(fetch: { @Sendable request in
             switch request {
             case .listRuns: return Data(#"{"runs":[]}"#.utf8)
@@ -16,10 +17,8 @@ final class DebuggerStoreTests: XCTestCase {
         await store.load()
         XCTAssertEqual(store.loadState, .loaded)
         XCTAssertNil(store.loadError)
-        XCTAssertTrue(store.toolbarVisible)
         XCTAssertTrue(store.showsEmptyRuns)
         store.tab = .evals
-        XCTAssertTrue(store.toolbarVisible)
         XCTAssertTrue(store.showsEmptyEvals)
         XCTAssertTrue(store.filteredRuns.isEmpty)
         XCTAssertTrue(store.filteredEvals.isEmpty)
@@ -34,7 +33,6 @@ final class DebuggerStoreTests: XCTestCase {
         XCTAssertEqual(store.loadState, .failed("debug runs unavailable"))
         XCTAssertTrue(store.runs.isEmpty)
         XCTAssertFalse(store.showsEmptyRuns)
-        XCTAssertTrue(store.toolbarVisible)
     }
 
     func testDecodeFailureSurfacesLoadError() async {
@@ -49,7 +47,6 @@ final class DebuggerStoreTests: XCTestCase {
         XCTAssertNotNil(store.loadError)
         XCTAssertTrue(store.runs.isEmpty)
         XCTAssertFalse(store.showsEmptyRuns)
-        XCTAssertTrue(store.toolbarVisible)
     }
 
     func testSelectingARunLoadsStepsSpansAndStepDetail() async throws {
@@ -87,7 +84,6 @@ final class DebuggerStoreTests: XCTestCase {
         await store.selectRun("turn:dbg")
         XCTAssertEqual(store.detailError, "no trace for that run")
         XCTAssertNil(store.selectedRun)
-        XCTAssertTrue(store.toolbarVisible)
     }
 
     func testEvalInspectAndDiff() async {
@@ -101,6 +97,179 @@ final class DebuggerStoreTests: XCTestCase {
         await store.loadEvalDiff()
         XCTAssertEqual(store.evalDiff?.regressions.map(\.itemId), ["a"])
         XCTAssertEqual(store.evalDiff?.improvements.map(\.itemId), ["b"])
+    }
+
+    func testSameNameEvalBaselinesStayDistinctAndCompareTheChosenID() async throws {
+        let ids = ["eval-aaa01234567", "eval-bbb01234567", "eval-ccc01234567"]
+        let store = DebuggerStore { request in
+            switch request {
+            case .listRuns: return Data(#"{"runs":[]}"#.utf8)
+            case .listEvals:
+                let rows = ids.map { id in
+                    #"{"id":"\#(id)","name":"Nightly","started":1,"ended":2,"passed":1,"failed":0,"errors":0,"items":1}"#
+                }
+                return Data(#"{"evals":[\#(rows.joined(separator: ","))]}"#.utf8)
+            case .eval(let id) where id == ids[2]:
+                return Data(#"{"id":"\#(ids[2])","name":"Nightly","started":1,"ended":2,"passed":1,"failed":0,"errors":0,"results":[]}"#.utf8)
+            case .evalDiff(let id, let baseline) where id == ids[2] && baseline == ids[1]:
+                return Data(#"{"baseline_id":"\#(ids[1])","candidate_id":"\#(ids[2])","regressions":[],"improvements":[],"unchanged":1}"#.utf8)
+            default: throw CoreError.notFound
+            }
+        }
+        await store.load()
+        await store.selectEval(ids[2])
+        let labels = store.evals.map { $0.comparisonLabel(in: store.evals) }
+        XCTAssertEqual(Set(labels).count, ids.count)
+        XCTAssertTrue(labels.allSatisfy { $0.contains("Nightly") })
+        let chosen = try XCTUnwrap(store.evals.first { $0.comparisonLabel(in: store.evals).contains("b01234567") })
+        XCTAssertTrue(chosen.comparisonAccessibilityLabel.contains(ids[1]))
+        store.baselineEvalId = chosen.id
+        await store.loadEvalDiff()
+        XCTAssertEqual(store.evalDiff?.baselineId, ids[1])
+        XCTAssertEqual(store.evalDiff?.candidateId, ids[2])
+    }
+
+    func testRefreshKeepsTheSameLabelEditorMountedUntilItsReply() async throws {
+        let held = PendingDebugger()
+        let store = DebuggerStore { request in
+            if case .eval = request { return try await held.fetch(request) }
+            return try FakeDebugger.handle(request)
+        }
+        let open = Task { await store.selectEval("eval-cand") }
+        let first = await held.next()
+        first.succeed()
+        await open.value
+        let before = try XCTUnwrap(store.selectedEval)
+        XCTAssertEqual(before.results.first?.itemId, "a")
+
+        let refresh = Task { await store.refresh() }
+        let reply = await held.next()
+        XCTAssertEqual(store.evalState, .loading)
+        XCTAssertEqual(store.selectedEval, before, "Removing the selected eval discards the unsaved label editor.")
+        reply.succeed()
+        await refresh.value
+        XCTAssertEqual(store.selectedEval, before)
+
+        let retry = Task { await store.refresh() }
+        let error = await held.next()
+        error.reply.resume(throwing: CoreError.notFound)
+        await retry.value
+        XCTAssertNil(store.selectedEval)
+        XCTAssertNotNil(store.evalState.error)
+    }
+
+    func testRefreshKeepsWhatIsOpenInTheRun() async throws {
+        let recorded = OSAllocatedUnfairLock<String?>(initialState: FakeDebugger.runJSON)
+        let store = DebuggerStore { request in
+            switch request {
+            case .listRuns:
+                let rows = String(decoding: try FakeDebugger.handle(request), as: UTF8.self)
+                let old = #"{"id":"turn:old","session_id":"sess","title":"Before","status":"done","started_ms":1,"ended_ms":2,"input_tokens":0,"output_tokens":0,"span_count":0,"step_count":0,"otel_trace_id":"o"},"#
+                return Data(rows.replacingOccurrences(of: #"{"runs":["#, with: #"{"runs":["# + old).utf8)
+            case .run:
+                guard let json = recorded.withLock({ $0 }) else { throw CoreError.failed("Offline") }
+                return Data(json.utf8)
+            default: return try FakeDebugger.handle(request)
+            }
+        }
+        await store.load()
+        await store.selectRun("turn:dbg")
+        await store.selectStep("turn:dbg:step:1")
+        store.baselineRunId = "turn:old"
+        await store.loadRunDiff()
+        await store.loadReplay()
+        _ = try await store.loadSnapshot()
+        let revision = store.recordingRevision
+
+        await store.refresh()
+        XCTAssertEqual(store.selectedStepId, "turn:dbg:step:1")
+        XCTAssertEqual(store.selectedStep?.decision, "allowed")
+        XCTAssertEqual(store.runDiff?.baseline.id, "turn:old")
+        XCTAssertEqual(store.replay?.replayed, true)
+        XCTAssertEqual(store.inspectorPane, .replay)
+        XCTAssertNotNil(store.snapshotJSON)
+        XCTAssertEqual(store.recordingRevision, revision, "an open sheet starts over only when the recording changed")
+
+        recorded.withLock { $0 = nil }
+        await store.refresh()
+        XCTAssertEqual(store.detailError, "Offline")
+        XCTAssertEqual(store.selectedRun?.title, "Read the note")
+        XCTAssertEqual(store.selectedStepId, "turn:dbg:step:1")
+        XCTAssertEqual(store.runDiff?.baseline.id, "turn:old")
+
+        recorded.withLock { $0 = FakeDebugger.runJSON.replacingOccurrences(of: "Read the note", with: "Read it again") }
+        await store.refresh()
+        XCTAssertNil(store.detailError)
+        XCTAssertEqual(store.selectedRun?.title, "Read it again")
+        XCTAssertEqual(store.selectedStep?.decision, "allowed")
+        XCTAssertEqual(store.inspectorPane, .replay)
+        XCTAssertEqual(store.baselineRunId, "turn:old")
+        XCTAssertNil(store.runDiff, "it compared the earlier recording")
+        XCTAssertNil(store.replay)
+        XCTAssertNil(store.snapshotJSON)
+        XCTAssertNotEqual(store.recordingRevision, revision)
+
+        recorded.withLock { $0 = FakeDebugger.runJSON.replacingOccurrences(of: "turn:dbg:step:1", with: "turn:dbg:step:9") }
+        await store.refresh()
+        XCTAssertNil(store.selectedStepId)
+        XCTAssertNil(store.selectedStep)
+    }
+
+    func testAnIDOfDotsNeverLeavesItsPath() {
+        for id in [".", ".."] {
+            XCTAssertFalse(DebuggerRequest.run(id).wire.path.hasSuffix("/" + id))
+            XCTAssertFalse(DebuggerRequest.step(runId: id, stepId: "s").wire.path.contains("/" + id + "/"))
+        }
+    }
+
+    func testSuccessfulRefreshDropsOnlyAMissingStatusAndPreservesSearch() async throws {
+        let held = PendingDebugger()
+        let store = DebuggerStore { request in
+            if case .listRuns = request { return try await held.fetch(request) }
+            return try FakeDebugger.handle(request)
+        }
+        let initial = Task { await store.load() }
+        let first = await held.next()
+        first.succeed()
+        await initial.value
+        store.statusFilter = "done"
+        store.search = "absent"
+
+        let same = Task { await store.refresh() }
+        let unchanged = await held.next()
+        unchanged.succeed()
+        await same.value
+        XCTAssertTrue(store.filteredRuns.isEmpty)
+        XCTAssertEqual(store.statusFilter, "done")
+
+        let failure = Task { await store.refresh() }
+        let failed = await held.next()
+        failed.reply.resume(throwing: CoreError.notFound)
+        await failure.value
+        XCTAssertEqual(store.statusFilter, "done")
+        XCTAssertEqual(store.search, "absent")
+
+        let old = Task { await store.refresh() }
+        let stale = await held.next()
+        let latest = Task { await store.refresh() }
+        let current = await held.next()
+        current.succeed()
+        await latest.value
+        stale.reply.resume(returning: Data(#"{"runs":[]}"#.utf8))
+        await old.value
+        XCTAssertEqual(store.statusFilter, "done")
+
+        store.search = "note"
+        let original = try FakeDebugger.handle(.listRuns)
+        let changed = String(decoding: original, as: UTF8.self).replacingOccurrences(of: "done", with: "error")
+        let reload = Task { await store.refresh() }
+        let changedReply = await held.next()
+        changedReply.reply.resume(returning: Data(changed.utf8))
+        await reload.value
+        XCTAssertEqual(store.runStatuses, ["error"])
+        XCTAssertEqual(store.statusFilter, "")
+        XCTAssertEqual(store.search, "note")
+        XCTAssertEqual(store.filteredRuns.map(\.id), ["turn:dbg"])
     }
 
     func testSearchAndStatusFilterKeepUnmatchedRunsOut() async {
@@ -133,6 +302,115 @@ final class DebuggerStoreTests: XCTestCase {
         await store.selectEval("eval-base")
         XCTAssertNil(store.evalReplay)
         XCTAssertNil(store.evalDiff)
+    }
+
+    func testPendingLabelsFollowOnlyUnchangedItemsInTheSameEval() async throws {
+        let held = PendingDebugger()
+        let store = DebuggerStore { request in
+            if case .eval = request { return try await held.fetch(request) }
+            return try FakeDebugger.handle(request)
+        }
+        func reload(_ run: DebuggerEvalRun) async throws {
+            let bytes = try JSONEncoder().encode(run)
+            let task = Task { await store.selectEval(run.id) }
+            let reply = await held.next()
+            reply.reply.resume(returning: bytes)
+            await task.value
+            XCTAssertEqual(store.selectedEval, run)
+        }
+        var run = try DebuggerWire.eval(FakeDebugger.handle(.eval("eval-cand")))
+        let a = try XCTUnwrap(run.results.first)
+        var b = a
+        b.itemId = "b"
+        var skipped = a
+        skipped.itemId = "unscored"
+        skipped.error = "No score"
+        run.results = [a, b, skipped]
+        try await reload(run)
+        store.setSavedLabel(true, at: 0, in: run)
+        store.setSavedLabel(false, at: 1, in: run)
+        store.setSavedLabel(true, at: 2, in: run)
+        XCTAssertEqual(store.savedLabels(for: run), [0: true, 1: false])
+        XCTAssertTrue(store.calibrationInput.isEmpty)
+
+        let same = Task { await store.refresh() }
+        let pending = await held.next()
+        XCTAssertEqual(store.savedLabels(for: run), [0: true, 1: false])
+        pending.reply.resume(returning: try JSONEncoder().encode(run))
+        await same.value
+        XCTAssertEqual(store.savedLabels(for: run), [0: true, 1: false])
+
+        let stale = run
+        run.results = [b, a, skipped]
+        try await reload(run)
+        store.setSavedLabel(false, at: 1, in: stale)
+        XCTAssertEqual(store.savedLabels(for: run), [0: false, 1: true])
+        run.results[0].passed.toggle()
+        try await reload(run)
+        XCTAssertEqual(store.savedLabels(for: run), [1: true])
+        run.results[1].scores[0].reason = "Another result"
+        try await reload(run)
+        XCTAssertTrue(store.savedLabels(for: run).isEmpty)
+
+        store.setSavedLabel(false, at: 0, in: run)
+        store.setSavedLabel(nil, at: 0, in: run)
+        XCTAssertTrue(store.savedLabels(for: run).isEmpty)
+        store.setSavedLabel(true, at: 0, in: run)
+        run.results.append(run.results[0])
+        try await reload(run)
+        XCTAssertTrue(store.savedLabels(for: run).isEmpty)
+        store.setSavedLabel(true, at: 1, in: run)
+        run.started += 10
+        run.ended += 10
+        try await reload(run)
+        XCTAssertTrue(store.savedLabels(for: run).isEmpty)
+    }
+
+    func testPendingLabelsCannotReturnAfterChangingEvalOrComputer() async throws {
+        let held = PendingDebugger()
+        let old = DebuggerStore { request in
+            if case .eval("eval-cand") = request { return try await held.fetch(request) }
+            return try FakeDebugger.handle(request)
+        }
+        func open() async {
+            let task = Task { await old.selectEval("eval-cand") }
+            let reply = await held.next()
+            reply.succeed()
+            await task.value
+        }
+        await open()
+        let run = try XCTUnwrap(old.selectedEval)
+        old.setSavedLabel(false, at: 0, in: run)
+        let refresh = Task { await old.refresh() }
+        let beforeSwitch = await held.next()
+        await old.selectEval("eval-base")
+        old.setSavedLabel(true, at: 0, in: run)
+        beforeSwitch.succeed()
+        await refresh.value
+        await open()
+        XCTAssertTrue(old.savedLabels(for: run).isEmpty)
+
+        old.setSavedLabel(true, at: 0, in: run)
+        let failed = Task { await old.refresh() }
+        let failure = await held.next()
+        failure.reply.resume(throwing: CoreError.notFound)
+        await failed.value
+        XCTAssertNil(old.selectedEval)
+        XCTAssertTrue(old.savedLabels(for: run).isEmpty)
+        await open()
+        XCTAssertEqual(old.savedLabels(for: run), [0: true])
+
+        let pending = Task { await old.refresh() }
+        let late = await held.next()
+        old.invalidate()
+        let current = DebuggerStore { try FakeDebugger.handle($0) }
+        await current.selectEval("eval-cand")
+        XCTAssertEqual(current.selectedEval, run)
+        late.succeed()
+        await pending.value
+        old.setSavedLabel(true, at: 0, in: run)
+        XCTAssertTrue(old.savedLabels(for: run).isEmpty)
+        XCTAssertTrue(current.savedLabels(for: run).isEmpty)
     }
 
     func testCalibrationAcceptsAnArrayOrEnvelopeAndExportsOnlyReportFields() async throws {
@@ -428,6 +706,48 @@ final class DebuggerStoreTests: XCTestCase {
         XCTAssertNil(previous.exportError)
     }
 
+    func testRegressionRecordingRejectsLateSameRunChangedComputerAndMismatchedReplies() async throws {
+        let pending = PendingDebugger()
+        let store = DebuggerStore { request in try await pending.fetch(request) }
+        func next() async throws -> PendingDebugger.Pending {
+            for _ in 0..<100 {
+                if let request = await pending.nextIfAvailable() { return request }
+                try await Task.sleep(for: .milliseconds(20))
+            }
+            throw URLError(.timedOut)
+        }
+        func select() async throws {
+            let selection = Task { await store.selectRun("turn:dbg") }
+            defer { selection.cancel() }
+            let response = try await next()
+            response.succeed()
+            await selection.value
+        }
+        try await select()
+        for change in ["refresh", "different reply", "disconnect"] {
+            let check = Task { try await store.regressionRecording(for: "turn:dbg") }
+            defer { check.cancel() }
+            let request = try await next()
+            XCTAssertEqual(request.request, .run("turn:dbg"))
+            switch change {
+            case "refresh":
+                try await select()
+                request.succeed()
+            case "different reply":
+                request.reply.resume(returning: Data(FakeDebugger.runJSON.replacingOccurrences(of: "turn:dbg", with: "other").utf8))
+            default:
+                store.invalidate()
+                request.succeed()
+            }
+            do {
+                _ = try await check.value
+                XCTFail("Accepted obsolete recording after \(change)")
+            } catch {
+                XCTAssertEqual(store.selectedRun?.id, change == "disconnect" ? nil : "turn:dbg")
+            }
+        }
+    }
+
     func testUnexpectedResponseIDsNeverReplaceSelectedDataOrReachExports() async {
         let store = DebuggerStore(fetch: { request in
             switch request {
@@ -500,6 +820,10 @@ private actor PendingDebugger {
         }
     }
 
+    func nextIfAvailable() -> Pending? {
+        pending.isEmpty ? nil : pending.removeFirst()
+    }
+
     func next() async -> Pending {
         if !pending.isEmpty { return pending.removeFirst() }
         return await withCheckedContinuation { waiting = $0 }
@@ -524,9 +848,6 @@ private enum FakeDebugger {
             """#.utf8)
         case .run:
             return Data(runJSON.utf8)
-        case .spans, .steps:
-            XCTFail("Steps and spans come from the selected run.")
-            throw CoreError.notFound
         case .step:
             return Data(policyStep.utf8)
         case .snapshot:
@@ -547,6 +868,7 @@ private enum FakeDebugger {
             """#.utf8)
         case .evalReplay(let id):
             return Data(#"{"id":"\#(id)","replayed":true,"results":[{"item_id":"a","passed":false,"scores":[],"latency_ms":4}]}"#.utf8)
+        case .sharedTrial: throw CoreError.notFound
         case .calibrate:
             return Data(#"""
             {"n":1,"agreement":0,"recall":0,"precision":null,"true_positive_rate":0,"true_negative_rate":null,

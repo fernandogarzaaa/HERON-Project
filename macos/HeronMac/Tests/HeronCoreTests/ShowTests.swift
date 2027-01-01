@@ -139,6 +139,16 @@ final class ShowTests: XCTestCase {
         ]))
     }
 
+    func test_aDecisionNamesTheRecordingThatWasShown() async throws {
+        XCTAssertEqual(ShowRequest.steps(keep: [1], revision: "r1").wire.body, .object(["keep": .array([.number(1)]), "revision": .string("r1")]))
+        XCTAssertEqual(ShowRequest.save(revision: "r1").wire.body, .object(["revision": .string("r1")]))
+        XCTAssertEqual(ShowRequest.practise(ShownPlan(steps: []), revision: "r1").wire.body,
+                       .object(["steps": .array([]), "inputs": .array([]), "rules": .string(""), "revision": .string("r1")]))
+        XCTAssertEqual(ShowRequest.discard(revision: "r1").query, [URLQueryItem(name: "revision", value: "r1")])
+        XCTAssertEqual(ShowRequest.discard().query, [])
+        XCTAssertEqual(ShowRequest.state.query, [])
+    }
+
     /// The core sends a whole number back as one, so line numbers must not arrive as 1.0.
     func test_lineNumbersAreSentWhole() throws {
         let body = try XCTUnwrap(ShowRequest.steps(keep: [3]).wire.body)
@@ -150,11 +160,12 @@ final class ShowTests: XCTestCase {
         let client = PreviewCoreClient()
         client.interceptShow { request in
             if case .run = request { return Data(#"{"session_id":"s9","run_id":null}"#.utf8) }
-            return Data(#"{"recording":{"id":"r","name":"Bill","at":1795000000,"until":1795086400,"lines":[{"n":2,"app":"","window":"","text":"You typed something private. I didn't keep it.","private":true}],"plan":{"steps":[{"text":"Save [[file]]","how":"files","asks":false}],"inputs":[{"name":"file","value":"bill.pdf","changes":true}],"rules":""},"practice":"done","practice_session":"s1"},"learned":[{"skill":"bill","name":"Bill","at":1795000000,"steps":3,"changes":["month"]}],"max_minutes":10}"#.utf8)
+            return Data(#"{"recording":{"id":"r","revision":"abc","name":"Bill","at":1795000000,"until":1795086400,"lines":[{"n":2,"app":"","window":"","text":"You typed something private. I didn't keep it.","private":true}],"plan":{"steps":[{"text":"Save [[file]]","how":"files","asks":false}],"inputs":[{"name":"file","value":"bill.pdf","changes":true}],"rules":""},"practice":"done","practice_session":"s1"},"learned":[{"skill":"bill","name":"Bill","at":1795000000,"steps":3,"changes":["month"]}],"max_minutes":10}"#.utf8)
         }
         let state = try await client.showing()
         let recording = try XCTUnwrap(state.recording)
         XCTAssertEqual(recording.practice, .done)
+        XCTAssertEqual(recording.revision, "abc")
         XCTAssertEqual(recording.practiceSession, "s1")
         XCTAssertTrue(recording.lines[0].isPrivate)
         XCTAssertEqual(recording.plan, ShownPlan(steps: [ShownStep(text: "Save [[file]]", how: .files)], inputs: [ShownInput(name: "file", value: "bill.pdf", changes: true)]))

@@ -22,6 +22,7 @@ struct GuideLakeView: View {
     let look: AgentLook
     /// How much of the right side the panel covers.
     let covered: CGFloat
+    var agentName = "Heron"
     @Environment(\.heronTheme) private var theme
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.heronSnapshotMode) private var snapshotMode
@@ -37,23 +38,30 @@ struct GuideLakeView: View {
             let waterline = geo.size.height * GuideLakePainter.waterline
             let feet = CGPoint(x: free / 2, y: min(geo.size.height * 0.86, waterline + side * 0.42))
             ZStack(alignment: .topLeading) {
-                sky(theme.isDark ? .dusk : .dawn)
-                sky(theme.isDark ? .night : .day).opacity(scene.progress)
-                TimelineView(.animation(minimumInterval: 1.0 / 30.0, paused: still || controlActive == .inactive)) { context in
-                    Canvas { ctx, size in
-                        GuideLakePainter.drawWater(ctx, size, t: still ? 0 : context.date.timeIntervalSinceReferenceDate, still: still, feet: feet,
-                                                   ring: scene.waiting ? theme.waitingMark : .white)
+                if !snapshotMode, LakeStage3D.canShow {
+                    // The 3D lake holds Heron itself, on the same spot.
+                    LakeStageView(framing: .guide(covered: covered),
+                                  shown: LakeStage3D.Shown(look: look, mood: scene.mood, hour: hour, waiting: scene.waiting, gold: NSColor(theme.waitingMark)),
+                                  still: reduceMotion, paused: controlActive == .inactive)
+                } else {
+                    sky(theme.isDark ? .dusk : .dawn)
+                    sky(theme.isDark ? .night : .day).opacity(scene.progress)
+                    TimelineView(.animation(minimumInterval: 1.0 / 30.0, paused: still || controlActive == .inactive)) { context in
+                        Canvas { ctx, size in
+                            GuideLakePainter.drawWater(ctx, size, t: still ? 0 : context.date.timeIntervalSinceReferenceDate, still: still, feet: feet,
+                                                       ring: scene.waiting ? theme.waitingMark : .white)
+                        }
                     }
+                    GuideHeron(look: look, mood: scene.mood)
+                        .frame(width: side, height: side)
+                        .position(x: feet.x, y: feet.y - side * 0.44)
                 }
-                GuideHeron(look: look, mood: scene.mood)
-                    .frame(width: side, height: side)
-                    .position(x: feet.x, y: feet.y - side * 0.44)
                 if scene.hasCatch {
                     CaughtPage(still: still)
                         .position(x: min(feet.x + side * 0.36, free - 34), y: feet.y - side * 0.4)
                 }
                 if !scene.line.isEmpty {
-                    SpeechBubble(text: scene.line)
+                    SpeechBubble(text: scene.line, agentName: agentName)
                         .frame(maxWidth: min(300, free - 24))
                         .position(x: feet.x, y: max(44, feet.y - side * 1.0))
                         .id(scene.line)
@@ -65,6 +73,11 @@ struct GuideLakeView: View {
         }
         .clipped()
         .onChange(of: scene.hasCatch) { _, has in caughtAt = has ? Date() : nil }
+    }
+
+    /// The 3D lake stands at one hour at a time: dawn turns to day as the steps go, or in dark mode dusk to night.
+    private var hour: Int {
+        theme.isDark ? (scene.progress < 0.5 ? 19 : 23) : (scene.progress < 0.34 ? 7 : 13)
     }
 
     private func sky(_ sky: LakeSky) -> some View {
@@ -96,6 +109,7 @@ struct GuideHeron: View {
 /// What Heron says, over its head.
 private struct SpeechBubble: View {
     let text: String
+    let agentName: String
     @Environment(\.heronTheme) private var theme
 
     var body: some View {
@@ -104,7 +118,7 @@ private struct SpeechBubble: View {
             .multilineTextAlignment(.center).fixedSize(horizontal: false, vertical: true)
             .padding(.horizontal, Spacing.s4).padding(.vertical, 10)
             .background(RoundedRectangle(cornerRadius: 18, style: .continuous).fill(theme.window))
-            .accessibilityLabel("Heron says: \(text)")
+            .accessibilityLabel("\(agentName) says: \(text)")
     }
 }
 

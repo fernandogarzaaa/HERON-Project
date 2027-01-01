@@ -83,7 +83,7 @@ public enum ApprovalCopy {
         }
         if let asked = PasswordsCopy.signIn(r) {
             return [Impact(symbol: "key", text: "Types your saved login on \(asked.site) and signs in. The AI model doesn't see the password."),
-                    Impact(symbol: "1.circle", text: "Covers this sign-in only. Heron asks again next time.")]
+                    Impact(symbol: "1.circle", text: r.canAlways ? "Covers this sign-in only, unless you choose “Always allow”." : "Covers this sign-in only. Heron asks again next time.")]
         }
         if r.tool == "create_artifact" || r.tool == "update_artifact" {
             return [Impact(symbol: "square.on.square", text: "Heron keeps it under Artifacts. No file is changed."),
@@ -158,21 +158,21 @@ public enum ApprovalCopy {
         return "This conversation has read outside content\(what). Check that this is what you asked for."
     }
 
-    /// "Always in ~/Work/drafts", from the rule the core offers.
-    public static func alwaysTitle(_ r: ApprovalRequest) -> String {
-        guard let rule = r.alwaysRule, let colon = rule.firstIndex(of: ":") else { return "Always allow this" }
-        var target = String(rule[rule.index(after: colon)...])
-        for suffix in ["/**", "/*", "**", "*"] where target.hasSuffix(suffix) { target = String(target.dropLast(suffix.count)); break }
-        return target.isEmpty ? "Always allow this" : "Always in \(target)"
-    }
+    /// What "Always allow" covers, in the core's words.
+    public static func always(_ r: ApprovalRequest) -> String { r.alwaysText ?? "Heron stops asking before this kind of action." }
+    public static let alwaysTakeBack = "You can take this back in Settings › Permissions."
+    public static func alwaysOnSite(_ site: String) -> String { "Always allow on \(site)" }
+    public static let alwaysOnAnySite = "Always allow on any site"
+    /// A serious permission, or a choice of where it holds, is given on a second question.
+    public static func asksAgain(_ r: ApprovalRequest) -> Bool { r.alwaysSerious || r.siteChoice != nil }
 
-    public static let untaintedNoScope = "Because this conversation has read outside content, Heron asks every time. This permission can't be saved."
+    public static let untaintedNoScope = "Heron asks about this every time. This permission can't be saved."
 }
 
 /// The window-modal sheet for a live approval: what will happen, what it changes, whether outside content
 /// is involved, and how long the permission lasts. 520 pt wide.
 public struct ApprovalSheetView: View {
-    public enum Scope: Hashable, Sendable { case once, session, always }
+    public enum Scope: Hashable, Sendable { case once, session }
 
     let request: ApprovalRequest
     let avatarStyle: AvatarStyle
@@ -187,17 +187,20 @@ public struct ApprovalSheetView: View {
     @Environment(\.heronTheme) private var theme
     @State private var scope: Scope = .once
     @State private var showDetails: Bool
-    /// The request that has been on screen for a moment. Before that a key, meant for the message box, answers nothing.
-    @State private var settledID: ApprovalRequest.ID?
+    /// "Always allow" was pressed for something serious: the sheet says what that opens, and asks again.
+    @State private var confirming: Bool
+    /// The question that has been on screen for a moment. Before that a key, meant for the message box, answers nothing.
+    @State private var settledStep: Step?
     @State private var detailHeight: CGFloat = 0
 
     /// The tallest the action text and "Show details" get before they scroll. Short ones get no scroll view.
     static let detailMaxHeight: CGFloat = 160
 
     /// - Parameter showDetails: whether "Show details" starts open.
+    /// - Parameter confirming: whether it starts at the second question of "Always allow".
     /// - Parameter problem: why the last answer did not arrive.
     public init(request: ApprovalRequest, avatarStyle: AvatarStyle = .ripple, agentName: String = "Heron",
-                showDetails: Bool = false, answersKeys: Bool = true, passwords: PasswordsStore? = nil, problem: String? = nil,
+                showDetails: Bool = false, confirming: Bool = false, answersKeys: Bool = true, passwords: PasswordsStore? = nil, problem: String? = nil,
                 onAnswer: @escaping (ApprovalDecision) -> Void) {
         self.request = request
         self.avatarStyle = avatarStyle
@@ -206,12 +209,13 @@ public struct ApprovalSheetView: View {
         self.passwords = passwords
         self.problem = problem
         self._showDetails = State(initialValue: showDetails)
+        self._confirming = State(initialValue: confirming)
         self.onAnswer = onAnswer
     }
 
-    private var settled: Bool { settledID == request.id }
-
-    private var offersScope: Bool { request.canSession || request.canAlways }
+    private struct Step: Hashable { var id: ApprovalRequest.ID; var confirming: Bool }
+    private var step: Step { Step(id: request.id, confirming: confirming) }
+    private var settled: Bool { settledStep == step }
 
     public var body: some View {
         VStack(alignment: .leading, spacing: Spacing.s4) {
@@ -247,10 +251,11 @@ public struct ApprovalSheetView: View {
         .accessibilityLabel(ApprovalCopy.title(request))
         .task(id: request.id) { if PasswordsCopy.signIn(request) != nil { await passwords?.load() } }
         // The Inbox shows one request after another in the same view.
-        .task(id: request.id) {
-            scope = .once
+        .onChange(of: request.id) { scope = .once; confirming = false }
+        .task(id: step) {
+            let shown = step
             try? await Task.sleep(for: .seconds(1))
-            if !Task.isCancelled { settledID = request.id }
+            if !Task.isCancelled { settledStep = shown }
         }
     }
 
@@ -315,20 +320,28 @@ public struct ApprovalSheetView: View {
     }
 
     @ViewBuilder private var scopeSection: some View {
-        if offersScope {
+        if request.canSession, !confirming {
             VStack(alignment: .leading, spacing: Spacing.s2) {
                 SectionLabel("How long")
                 HRadioRow(value: Scope.once, selection: $scope, title: "Only this time")
-                if request.canSession {
-                    HRadioRow(value: Scope.session, selection: $scope, title: "For the rest of this conversation")
-                }
-                if request.canAlways {
-                    HRadioRow(value: Scope.always, selection: $scope, title: ApprovalCopy.alwaysTitle(request),
-                              subtitle: "You can remove this in Settings › Permissions.")
-                }
+                HRadioRow(value: Scope.session, selection: $scope, title: "For the rest of this conversation")
             }
             .accessibilityElement(children: .contain)
             .accessibilityLabel("How long to allow it")
+        }
+        if request.canAlways {
+            if confirming {
+                if let choice = request.siteChoice {
+                    AlwaysSiteWarning(choice: choice, anyText: ApprovalCopy.always(request),
+                                      onSite: { if settled { onAnswer(.alwaysSite) } },
+                                      onAny: { if settled { onAnswer(.always) } })
+                } else {
+                    AlwaysWarning(text: ApprovalCopy.always(request))
+                }
+            } else if !ApprovalCopy.asksAgain(request) {
+                Text("Always allow: \(ApprovalCopy.always(request)) \(ApprovalCopy.alwaysTakeBack)")
+                    .font(HeronFont.callout).foregroundStyle(theme.ink2).fixedSize(horizontal: false, vertical: true)
+            }
         } else if request.tainted {
             Text(ApprovalCopy.untaintedNoScope).font(HeronFont.callout).foregroundStyle(theme.ink2)
                 .fixedSize(horizontal: false, vertical: true)
@@ -350,23 +363,96 @@ public struct ApprovalSheetView: View {
             Button(showDetails ? "Hide details" : "Show details") { withAnimation(Motion.fast) { showDetails.toggle() } }
                 .buttonStyle(HButtonStyle(.link))
             Spacer()
-            // No button is the default one: Return answers nothing, Esc is "Don't allow".
-            Button("Don't allow") { onAnswer(.deny) }
-                .buttonStyle(HButtonStyle(.secondary))
-                .keyboardShortcut(settled && answersKeys ? .cancelAction : nil)
-            Button(ApprovalCopy.primaryTitle(request)) {
-                // One request can follow another in the same place, so a second click must not answer the next one.
-                if settled { onAnswer(decision) }
+            // No button is the default one: Return answers nothing, Esc is "Don't allow" or "Go back".
+            // One request can follow another in the same place, so a second click must not answer the next one.
+            if confirming {
+                Button("Go back") { confirming = false }
+                    .buttonStyle(HButtonStyle(.secondary))
+                    .keyboardShortcut(settled && answersKeys ? .cancelAction : nil)
+                // With a choice of site, the two answers sit with their sentences above.
+                if request.siteChoice == nil {
+                    Button("Yes, always allow") { if settled { onAnswer(.always) } }
+                        .buttonStyle(HButtonStyle(.danger))
+                }
+            } else {
+                Button("Don't allow") { onAnswer(.deny) }
+                    .buttonStyle(HButtonStyle(.secondary))
+                    .keyboardShortcut(settled && answersKeys ? .cancelAction : nil)
+                if request.canAlways {
+                    Button(ApprovalCopy.asksAgain(request) ? "Always allow…" : "Always allow") {
+                        guard settled else { return }
+                        if ApprovalCopy.asksAgain(request) { confirming = true } else { onAnswer(.always) }
+                    }
+                    .buttonStyle(HButtonStyle(.secondary))
+                }
+                Button(ApprovalCopy.primaryTitle(request)) { if settled { onAnswer(decision) } }
+                    .buttonStyle(HButtonStyle(request.isHighRisk ? .danger : .primary))
             }
-                .buttonStyle(HButtonStyle(request.isHighRisk ? .danger : .primary))
         }
     }
 
     private var decision: ApprovalDecision {
-        switch scope {
-        case .once: .once
-        case .session: request.canSession ? .session : .once
-        case .always: request.canAlways ? .always : .once
+        scope == .session && request.canSession ? .session : .once
+    }
+}
+
+/// What "Always allow" opens, said before the second press that gives it.
+struct AlwaysWarning: View {
+    let text: String
+    @Environment(\.heronTheme) private var theme
+
+    var body: some View {
+        HStack(alignment: .firstTextBaseline, spacing: Spacing.s2) {
+            Image(systemName: "exclamationmark.triangle").foregroundStyle(theme.danger).frame(width: 18)
+            VStack(alignment: .leading, spacing: Spacing.s1) {
+                Text("Always allow this?").font(HeronFont.callout.weight(.semibold)).foregroundStyle(theme.ink)
+                Text(text).foregroundStyle(theme.ink)
+                Text(ApprovalCopy.alwaysTakeBack).font(HeronFont.callout).foregroundStyle(theme.ink2)
+            }
+            .fixedSize(horizontal: false, vertical: true)
+        }
+        .padding(Spacing.s3)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .overlay(RoundedRectangle(cornerRadius: Radius.control, style: .continuous).stroke(theme.danger, lineWidth: 1))
+        .accessibilityElement(children: .combine)
+    }
+}
+
+/// The second question where one website can be chosen: the narrower answer first, then any site,
+/// each under the core's sentence for it.
+struct AlwaysSiteWarning: View {
+    let choice: AlwaysSiteChoice
+    let anyText: String
+    let onSite: () -> Void
+    let onAny: () -> Void
+    @Environment(\.heronTheme) private var theme
+
+    var body: some View {
+        HStack(alignment: .firstTextBaseline, spacing: Spacing.s2) {
+            Image(systemName: "exclamationmark.triangle").foregroundStyle(theme.danger).frame(width: 18)
+            VStack(alignment: .leading, spacing: Spacing.s3) {
+                Text("Always allow this?").font(HeronFont.callout.weight(.semibold)).foregroundStyle(theme.ink)
+                answer(ApprovalCopy.alwaysOnSite(choice.site), choice.text, onSite)
+                Rectangle().fill(theme.hairline).frame(height: 1)
+                answer(ApprovalCopy.alwaysOnAnySite, anyText, onAny)
+                Text(ApprovalCopy.alwaysTakeBack).font(HeronFont.callout).foregroundStyle(theme.ink2)
+            }
+            .fixedSize(horizontal: false, vertical: true)
+        }
+        .padding(Spacing.s3)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .overlay(RoundedRectangle(cornerRadius: Radius.control, style: .continuous).stroke(theme.danger, lineWidth: 1))
+        .accessibilityElement(children: .contain)
+    }
+
+    private func answer(_ title: String, _ text: String, _ action: @escaping () -> Void) -> some View {
+        VStack(alignment: .leading, spacing: Spacing.s1) {
+            Text(text).foregroundStyle(theme.ink)
+            // A very long site keeps its start and its end.
+            Button(action: action) { Text(verbatim: title).lineLimit(1).truncationMode(.middle) }
+                .buttonStyle(HButtonStyle(.danger))
+                .accessibilityLabel(title)
+                .accessibilityHint(text)
         }
     }
 }

@@ -85,19 +85,30 @@ public final class TodayStore {
 public final class InboxStore {
     public enum Filter: String, CaseIterable, Sendable { case all = "All", waiting = "Waiting", delivered = "Delivered" }
     public enum Selection: Hashable, Sendable {
-        case parked(Int), suggestion(Int), delivered(Int), live(String)
+        case parked(Int), suggestion(Int), delivered(Int), live(String), followUp(String), habit(String)
     }
 
     public let client: any CoreClientProtocol
     public let approvals: ApprovalsStore
     public private(set) var items: [InboxItem] = []
     public private(set) var suggestions: [Suggestion] = []
+    private(set) var habits: [HabitProposal] = []
+    private var habitReadFailed = false
+    var habitError: String? {
+        if case .uncertain = habitResult { return "Couldn’t verify your choice. Check Schedules before trying again." }
+        return habitReadFailed ? "Couldn’t refresh schedule suggestions." : nil
+    }
+    private(set) var answeringHabit: String?
+    private var habitRead: UUID?
+    private enum HabitResult { case saved(Int, String), dismissed, uncertain }
+    private var habitResult: HabitResult?
     /// Why the last answer to a suggestion did not go through.
     public private(set) var answerError: String?
     /// Why "Mark all as read" did not go through.
     public private(set) var readError: String?
     public var filter: Filter = .all
     public var selection: Selection?
+    public var byDecision = false
     public private(set) var loadState: LoadState = .idle
 
     public init(client: any CoreClientProtocol, approvals: ApprovalsStore) {
@@ -106,18 +117,88 @@ public final class InboxStore {
     }
 
     public var unreadCount: Int { items.filter { !$0.read }.count + suggestions.filter { $0.status == "new" }.count }
+    private static func isOpen(_ s: Suggestion) -> Bool { ["new", "prepared", "waiting"].contains(s.status) }
+    /// What Heron can still do. The rest of `suggestions` was started and waits for an approval.
+    public var offers: [Suggestion] { suggestions.filter { !$0.isWaiting } }
+    public var waitingWork: [Suggestion] { suggestions.filter(\.isWaiting) }
     public var showsWaiting: Bool { filter != .delivered }
     public var showsDelivered: Bool { filter != .waiting }
-    public var isEmpty: Bool { approvals.waitingCount == 0 && suggestions.isEmpty && items.isEmpty }
+    public var isEmpty: Bool { approvals.waitingCount == 0 && suggestions.isEmpty && habits.isEmpty && items.isEmpty }
+
+    /// Everything was read, and there is nothing in it.
+    public var hasNothing: Bool { isEmpty && !loadState.isLoading && loadState.failureText == nil }
 
     public func load() async {
         loadState = .loading
+        async let suggestionsFromHabits: Void = loadHabits()
         await approvals.load()
         do {
             items = try await client.inbox()
-            suggestions = try await client.suggestions().filter { $0.status == "new" || $0.status == "prepared" }
+            suggestions = try await client.suggestions().filter(Self.isOpen)
             loadState = .loaded
         } catch { loadState = .failed(describe(error)) }
+        await suggestionsFromHabits
+    }
+
+    var habitBusy: Bool { habitRead != nil || answeringHabit != nil }
+    var savedHabitScheduleID: Int? {
+        if case .saved(let id, _) = habitResult { return id }
+        return nil
+    }
+
+    var habitDismissed: Bool {
+        if case .dismissed = habitResult { return true }
+        return false
+    }
+
+    func isSavedHabit(_ job: ScheduleItem) -> Bool {
+        guard case .saved(let id, let prompt) = habitResult else { return false }
+        return !job.enabled && job.page == nil && job.id == id && job.prompt == prompt
+    }
+
+    func loadHabits() async {
+        guard answeringHabit == nil else { return }
+        habitResult = nil
+        habitReadFailed = false
+        await refreshHabits()
+    }
+
+    func refreshHabits(removing answered: String? = nil) async {
+        let request = UUID()
+        habitRead = request
+        do {
+            let open = try await client.habits()
+            guard request == habitRead else { return }
+            habitReadFailed = false
+            habits = open.filter { $0.id != answered }
+        } catch {
+            guard request == habitRead else { return }
+            habits = []
+            habitReadFailed = true
+        }
+        habitRead = nil
+        if case .habit(let id) = selection, !habits.contains(where: { $0.id == id }) { selection = nil }
+    }
+
+    func answerHabit(_ proposal: HabitProposal, _ answer: HabitAnswer) async {
+        guard !habitBusy, showsDelivered, selection == .habit(proposal.id), habits.contains(proposal) else { return }
+        answeringHabit = proposal.id
+        defer { answeringHabit = nil }
+        habitReadFailed = false
+        habitResult = nil
+        do {
+            if let id = try await client.answerHabit(proposal, answer) {
+                habitResult = .saved(id, proposal.prompt)
+            } else {
+                habitResult = .dismissed
+            }
+            habits.removeAll { $0.id == proposal.id }
+            if selection == .habit(proposal.id) { selection = nil }
+            await refreshHabits(removing: proposal.id)
+        } catch {
+            habitResult = .uncertain
+            await refreshHabits()
+        }
     }
 
     public func markAllRead() async {
@@ -149,7 +230,7 @@ public final class InboxStore {
     /// The suggestions alone: a new one was announced, or an answer changed more than one.
     public func loadSuggestions() async {
         guard let all = try? await client.suggestions() else { return }
-        suggestions = all.filter { $0.status == "new" || $0.status == "prepared" }
+        suggestions = all.filter(Self.isOpen)
     }
 }
 
@@ -169,6 +250,7 @@ public final class MemoryStore {
     public private(set) var loadState: LoadState = .idle
     /// The memory just forgotten, so the view can offer Undo for 5 seconds.
     public private(set) var lastForgotten: Memory?
+    @ObservationIgnored private var memoryLoad = 0
     /// Counts failed Undos, so each one gives the owner another few seconds to press it again.
     public private(set) var failedUndos = 0
     /// Why the last change failed, shown on the Memory screen until the next one succeeds.
@@ -178,12 +260,24 @@ public final class MemoryStore {
 
     public func load() async {
         loadState = .loading
-        do { memories = try await client.memories(query: query.isEmpty ? nil : query); loadState = .loaded } catch { loadState = .failed(describe(error)) }
+        memoryLoad += 1
+        let generation = memoryLoad
+        memories.removeAll { $0.hasExpired }
+        do {
+            let rows = try await client.memories(query: query.isEmpty ? nil : query)
+            guard generation == memoryLoad else { return }
+            memories = rows.filter { !$0.hasExpired }
+            loadState = .loaded
+        } catch {
+            guard generation == memoryLoad else { return }
+            loadState = .failed(describe(error))
+        }
     }
 
     public var visible: [Memory] {
         memories.filter { m in
-            switch filter {
+            guard !m.hasExpired else { return false }
+            return switch filter {
             case .all: true
             case .toCheck: !m.confirmed
             case .aboutMe: m.kind == "fact"
@@ -201,8 +295,8 @@ public final class MemoryStore {
 
     public func confirm(_ m: Memory) async {
         do {
-            try await client.confirmMemory(id: m.id)
-            if let i = memories.firstIndex(where: { $0.id == m.id }) { memories[i].confirmed = true }
+            try await client.confirmMemory(id: m.id, content: m.content)
+            await load()
             actionError = nil
         } catch { actionError = "That memory isn't confirmed yet. \(describe(error))" }
     }
@@ -213,46 +307,66 @@ public final class MemoryStore {
             memories.removeAll { $0.id == m.id }
             lastForgotten = m
             actionError = nil
-        } catch { actionError = "Heron still remembers that. \(describe(error))" }
+            await load()
+        } catch { actionError = "That memory is still saved. \(describe(error))" }
+    }
+
+    public func applied(_ action: MemoryChange, to memory: Memory) async {
+        if action == .forget {
+            memories.removeAll { $0.id == memory.id }
+            lastForgotten = memory
+        }
+        actionError = nil
+        await load()
     }
 
     public func undoForget() async {
         guard let m = lastForgotten else { return }
         do {
-            try await restore(m)
+            try await client.restoreMemory(id: m.id)
             if lastForgotten?.id == m.id { lastForgotten = nil }
             actionError = nil
         } catch {
             failedUndos += 1
-            actionError = "Heron couldn't bring that memory back. \(describe(error))"
+            actionError = "Couldn't restore that memory. \(describe(error))"
         }
         await load()
     }
 
     public func clearUndo() { lastForgotten = nil }
 
+    func canSaveEdit(_ original: Memory) -> Bool {
+        loadState == .loaded && visible.contains { $0.canApplyEdit(from: original) }
+    }
+
     /// New wording through `POST /api/memories/{id}/revise`: the old wording is kept as history, and a memory
     /// still waiting for the owner keeps waiting, with its source. A failure is kept in `actionError`.
-    public func edit(_ m: Memory, content: String) async {
+    @discardableResult
+    public func edit(_ m: Memory, content: String) async -> Bool {
+        guard canSaveEdit(m) else {
+            actionError = "This memory changed. Review it before saving."
+            return false
+        }
         let text = content.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard text.count >= 3, text != m.content else { return }
+        guard text.count >= 3 else {
+            actionError = "Enter at least three characters."
+            return false
+        }
+        actionError = nil
+        guard text != m.content else { return true }
         do {
             _ = try await client.reviseMemory(id: m.id, content: text)
-            actionError = nil
+            await load()
+            return true
         } catch {
-            actionError = describe(error)
+            actionError = "Couldn't save the edit. \(describe(error))"
+            return false
         }
-        await load()
     }
 
     /// The core puts back the row it just deleted, with its dates, uses and history. One it no longer has (the core
     /// restarted) is saved again with its source and standing, so a fact still waiting for the owner keeps waiting.
-    private func restore(_ m: Memory) async throws {
-        do { try await client.restoreMemory(id: m.id) } catch CoreError.notFound {
-            let id = try await client.addMemory(content: m.content, kind: m.kind, source: m.source, confirmed: m.confirmed)
-            if m.confirmed { try await client.confirmMemory(id: id) }
-        }
-    }
+
 
     public func add(_ content: String, kind: String = "fact") async {
         let text = content.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -260,7 +374,7 @@ public final class MemoryStore {
         do {
             _ = try await client.addMemory(content: text, kind: kind)
             actionError = nil
-        } catch { actionError = "Heron didn't save that. \(describe(error))" }
+        } catch { actionError = "Couldn't save that memory. \(describe(error))" }
         await load()
     }
 
@@ -329,9 +443,13 @@ public final class TasksStore {
         do { tasks = try await client.tasks(); loadState = .loaded } catch { loadState = .failed(describe(error)) }
     }
 
+    /// Titles on their way to the core, so a second Return doesn't add the same task again.
+    @ObservationIgnored private var adding: Set<String> = []
+
     public func add(due: String? = nil) async {
         let title = newTitle.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !title.isEmpty else { return }
+        guard !title.isEmpty, adding.insert(title).inserted else { return }
+        defer { adding.remove(title) }
         do {
             _ = try await client.addTask(title: title, due: due)
             // Something typed meanwhile stays.
@@ -341,12 +459,16 @@ public final class TasksStore {
         await load()
     }
 
-    public func toggle(_ task: TaskItem) async {
+    /// False when the core did not save the change.
+    @discardableResult
+    public func toggle(_ task: TaskItem) async -> Bool {
         do {
             try await client.setTaskDone(id: task.id, done: task.status != "done")
             actionError = nil
         } catch { actionError = "“\(task.title)” didn't change. \(describe(error))" }
+        let saved = actionError == nil
         await load()
+        return saved
     }
 }
 
@@ -375,8 +497,11 @@ public final class SchedulesStore {
 
     /// Recent runs per schedule, newest first, for Schedules › History.
     private var runs: [Int: [ScheduleRun]] = [:]
-    public private(set) var historyError: String?
-    public private(set) var historyLoading: Int?
+    private var historyErrors: [Int: String] = [:]
+    /// The latest read of each schedule's runs that has not been answered yet.
+    private var historyReads: [Int: UUID] = [:]
+    public func historyError(for scheduleID: Int) -> String? { historyErrors[scheduleID] }
+    public func isLoadingHistory(_ scheduleID: Int) -> Bool { historyReads[scheduleID] != nil }
     /// The schedule whose History is open.
     public var historyOpenID: Int?
     public static let historyLimit = 10
@@ -384,15 +509,19 @@ public final class SchedulesStore {
     public func history(for scheduleID: Int) -> [ScheduleRun] { runs[scheduleID] ?? [] }
 
     public func loadHistory(scheduleID: Int) async {
-        historyLoading = scheduleID
-        defer { historyLoading = nil }
+        let read = UUID()
+        historyReads[scheduleID] = read
         do {
-            runs[scheduleID] = try await client.scheduleRuns(id: scheduleID, limit: Self.historyLimit)
-            historyError = nil
+            let found = try await client.scheduleRuns(id: scheduleID, limit: Self.historyLimit)
+            guard historyReads[scheduleID] == read else { return }
+            runs[scheduleID] = found
+            historyErrors[scheduleID] = nil
         } catch {
+            guard historyReads[scheduleID] == read else { return }
             runs[scheduleID] = []
-            historyError = describe(error)
+            historyErrors[scheduleID] = describe(error)
         }
+        historyReads[scheduleID] = nil
     }
 
     public func toggleHistory(_ s: ScheduleItem) async {
@@ -465,9 +594,12 @@ public final class RunsStore {
     public private(set) var runs: [RunSummary] = []
     public var selectedID: String?
     public private(set) var loadState: LoadState = .idle
-    public private(set) var undoMessage: String?
+    private struct UndoAnswer { var message: String; var confirm: String? }
+    /// What the last undo of each run came to. An answer is only ever shown with its own run.
+    private var undoAnswers: [String: UndoAnswer] = [:]
+    public var undoMessage: String? { selectedID.flatMap { undoAnswers[$0]?.message } }
     /// The confirmation a conflict returned, quoted back to restore that one file anyway.
-    public private(set) var undoConfirm: String?
+    public var undoConfirm: String? { selectedID.flatMap { undoAnswers[$0]?.confirm } }
     /// What the selected run did to each file, from `GET /api/runs/{id}/diff`.
     public private(set) var diffs: [RunFileDiff] = []
     /// The run `diffs` belongs to, so a slow answer for an earlier selection is never shown.
@@ -521,16 +653,14 @@ public final class RunsStore {
         do {
             let result = try await client.undoRunFiles(id: id, restoreAnyway: restoreAnyway ? undoConfirm : nil)
             if let why = result.conflict {
-                undoMessage = why
-                undoConfirm = result.confirm
+                undoAnswers[id] = UndoAnswer(message: why, confirm: result.confirm)
             } else {
-                undoConfirm = nil
-                undoMessage = result.undone.isEmpty ? "Nothing to put back." : "Restored \(result.undone.count) file\(result.undone.count == 1 ? "" : "s")."
+                undoAnswers[id] = UndoAnswer(message: result.undone.isEmpty ? "Nothing to put back." : "Restored \(result.undone.count) file\(result.undone.count == 1 ? "" : "s").")
             }
             await load()
             await loadDiff()
         } catch {
-            undoMessage = describe(error)
+            undoAnswers[id] = UndoAnswer(message: describe(error), confirm: undoAnswers[id]?.confirm)
         }
     }
 }
@@ -540,10 +670,12 @@ public final class RunsStore {
 @MainActor
 @Observable
 public final class ActivityStore {
-    public enum Filter: String, CaseIterable, Sendable { case all = "All", runs = "Heron's runs", changes = "Changes", refused = "Refused", network = "Network" }
+    public enum Filter: String, CaseIterable, Sendable { case all = "All", runs = "Runs", changes = "Changes", refused = "Refused", network = "Network" }
 
     public let client: any CoreClientProtocol
     public private(set) var log = AuditLog(entries: [], intact: true)
+    /// Whether the log was found unchanged. Nil until it has been read, and after a read that failed.
+    public private(set) var logIntact: Bool?
     /// Every outbound connection the core recorded, newest first. Empty on a core that doesn't serve `/api/egress`.
     public private(set) var egress: [EgressEntry] = []
     private var egressError: String?
@@ -570,7 +702,7 @@ public final class ActivityStore {
         let reloads: Bool = switch event.kind {
         case .toolEnd, .approval, .approvalResolved, .approvalParked, .done, .cancelled, .runEnd, .resync:
             true
-        case .session, .text, .toolStart, .usage, .model, .notice, .notification, .presence, .speak, .ringAsk, .ring, .ringEnd, .lookRequest, .agentVoice, .teamSaid, .learned, .verdict, .error, .feedbackTick, .contextPressure, .sessionHandoff, .teamTurn, .teamMessage, .teamTasks, .artifactChanged, .visitChanged, .browserWaiting, .waiting, .messageTaken:
+        case .session, .text, .toolStart, .usage, .model, .notice, .allowed, .notification, .presence, .speak, .ringAsk, .ring, .ringEnd, .lookRequest, .agentVoice, .teamSaid, .learned, .verdict, .error, .feedbackTick, .contextPressure, .sessionHandoff, .teamTurn, .teamMessage, .teamTasks, .artifactChanged, .officeChanged, .memoryChanged, .visitChanged, .unrestrictedChanged, .browserWaiting, .waiting, .messageTaken:
             false
         }
         if reloads { generation += 1 }
@@ -587,7 +719,7 @@ public final class ActivityStore {
         }
     }
 
-    /// The runs above the timeline: the newest few under All, every one under Heron's runs.
+    /// The runs above the timeline: the newest few under All, every one under Runs.
     public var visibleRuns: [SessionSummary] {
         switch filter {
         case .all: Array(runs.prefix(5))
@@ -596,7 +728,7 @@ public final class ActivityStore {
         }
     }
 
-    /// The Network filter shows connections instead of actions, and Heron's runs shows conversations.
+    /// The Network filter shows connections instead of actions, and Runs shows conversations.
     public var isEmpty: Bool {
         switch filter {
         case .network: egress.isEmpty
@@ -606,12 +738,11 @@ public final class ActivityStore {
         }
     }
 
-    /// "Scheduled", "Automation" or "Started by Heron".
-    public static func runKind(_ s: SessionSummary) -> String {
+    public static func runKind(_ s: SessionSummary, agentName: String) -> String {
         switch s.origin {
         case "schedule": "Scheduled"
         case "automation": "Automation"
-        default: "Started by Heron"
+        default: "Started by \(agentName)"
         }
     }
 
@@ -623,7 +754,7 @@ public final class ActivityStore {
 
     public func load() async {
         loadState = .loading
-        do { log = try await client.audit(); loadState = .loaded } catch { loadState = .failed(describe(error)) }
+        do { log = try await client.audit(); logIntact = log.intact; loadState = .loaded } catch { logIntact = nil; loadState = .failed(describe(error)) }
         // The network list is extra: an older core without the route still shows the timeline.
         do {
             egress = try await client.egress()
@@ -682,6 +813,7 @@ public final class ActivityStore {
         switch e.decision {
         case "allowed": "Allowed by mode"
         case "approved-always": "Allowed by grant"
+        case "allowed-always": "Always allowed"
         case "approved", "approved-once", "approved-later": "Approved"
         case "approved-for-conversation": "Approved for the conversation"
         case "refused", "denied": "Refused"

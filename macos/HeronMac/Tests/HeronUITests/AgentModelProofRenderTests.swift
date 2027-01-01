@@ -45,5 +45,20 @@ final class AgentModelProofRenderTests: XCTestCase {
         model.agents.draftOwnModel = true
         model.agents.draftModel = "claude-haiku"
         try write(AgentsView(model: model), "3-editor-specific-model", size: CGSize(width: 720, height: 900), to: dir)
+
+        await model.settings.load()
+        let keyed = APIKeyModelStore(settings: model.settings)
+        keyed.keyDraft = "sk-openai"
+        await keyed.use()
+        try write(APIKeyModelSection(model: model).padding(24), "4-settings-api-key-menu", size: CGSize(width: 720, height: 340), to: dir)
+        client.interceptTeams { request in
+            guard case .accounts = request else { return nil }
+            return Data(#"{"accounts":[],"presets":[{"id":"openai","name":"ChatGPT models (OpenAI API key)","provider":"http","base_url":"https://api.openai.com/v1","key_page":"https://platform.openai.com/api-keys","key_starts":[]}],"clis":[{"id":"claude-cli","name":"Claude Code (subscription)","installed":true,"separate_login":true,"sign_in":[],"models":["claude-opus-5-6"]}]}"#.utf8)
+        }
+        await model.teams.load()
+        try write(ModelAccountsSection(store: model.teams, mainModelChanged: {}).padding(24), "5-accounts-with-model-menus", size: CGSize(width: 720, height: 620), to: dir)
+        let menu = ModelMenuStore(client: client)
+        await menu.follow(.key(provider: "http", baseURL: "https://api.openai.com/v1", key: ""))
+        try write(ModelMenuChoices(selection: .constant("gpt-5.5"), store: menu, emptyTitle: "gpt-5.5 (default)", done: {}), "6-open-menu", size: CGSize(width: 340, height: 220), to: dir)
     }
 }

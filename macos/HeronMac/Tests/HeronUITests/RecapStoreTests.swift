@@ -154,4 +154,16 @@ final class RecapStoreTests: XCTestCase {
             try picture.png.write(to: dir.appendingPathComponent("year.png"))
         }
     }
+
+    func test_theYearIsTheCalendarYearInEveryCalendar() {
+        let september = Date(timeIntervalSince1970: 1_790_000_000)
+        for id in [Calendar.Identifier.hebrew, .buddhist, .islamicUmmAlQura] {
+            var calendar = Calendar(identifier: id)
+            calendar.timeZone = .gmt
+            let store = RecapStore(client: PreviewCoreClient(), now: { september }, calendar: calendar)
+            XCTAssertEqual(store.thisYear, 2026)
+            XCTAssertEqual(store.latestYear, 2026)
+            XCTAssertEqual(RecapWords.countingSince(RecapYear(year: 2026, jobs: 1, since: 1_790_000_000), calendar: calendar), "Counted since September")
+        }
+    }
 }

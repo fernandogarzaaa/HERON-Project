@@ -34,7 +34,9 @@ public final class AskRulesStore {
     /// The draft, trimmed. Nothing is sent for an empty one.
     public var trimmedDraft: String { draft.trimmingCharacters(in: .whitespacesAndNewlines) }
 
+    /// One change at a time: Return in the field does nothing until the last one is answered.
     public func add() async {
+        guard !isSaving else { return }
         let rule = trimmedDraft
         guard !rule.isEmpty else {
             error = "Type a rule, such as shell:*git push*."
@@ -44,7 +46,8 @@ public final class AskRulesStore {
         defer { isSaving = false }
         do {
             rules = try await client.addAskRule(rule: rule)
-            draft = ""
+            // A rule typed meanwhile stays.
+            if trimmedDraft == rule { draft = "" }
             error = nil
         } catch {
             self.error = describe(error)

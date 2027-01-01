@@ -1,5 +1,6 @@
 import HeronInspector
 import Foundation
+import HeronPractice
 
 /// The runtime client: a `CoreClientProtocol` that follows the core process.
 ///
@@ -123,6 +124,7 @@ public final class ManagedCoreClient: CoreClientProtocol, @unchecked Sendable {
     public func intelligence(_ request: IntelligenceRequest) async throws -> Data { try await current().intelligence(request) }
 
     public func evolution(_ request: EvolutionRequest) async throws -> Data { try await current().evolution(request) }
+    public func modelTrial(_ request: ModelTrialRequest) async throws -> Data { try await current().modelTrial(request) }
     public func debugger(_ request: DebuggerRequest) async throws -> Data { try await current().debugger(request) }
     public func office(_ request: OfficeRequest) async throws -> Data { try await current().office(request) }
     public func lake(_ request: LakeRequest) async throws -> LakeDay { try await current().lake(request) }
@@ -130,6 +132,8 @@ public final class ManagedCoreClient: CoreClientProtocol, @unchecked Sendable {
     public func teams(_ request: TeamRequest) async throws -> Data { try await current().teams(request) }
     public func passwords(_ request: PasswordRequest) async throws -> Data { try await current().passwords(request) }
     public func artifacts(_ request: ArtifactRequest) async throws -> Data { try await current().artifacts(request) }
+    public func practice(_ request: PracticeRequest) async throws -> Data { try await current().practice(request) }
+    public func livePracticeChannel() async throws -> LivePracticeChannel { try await current().livePracticeChannel() }
     public func calls(_ request: CallRequest) async throws -> Data { try await current().calls(request) }
     public func followUps(_ request: FollowUpRequest) async throws -> Data { try await current().followUps(request) }
     public func bills(_ request: BillRequest) async throws -> Data { try await current().bills(request) }
@@ -163,6 +167,8 @@ public final class ManagedCoreClient: CoreClientProtocol, @unchecked Sendable {
     public func updateSession(id: String, title: String?, pinned: Bool?, archived: Bool?) async throws {
         try await current().updateSession(id: id, title: title, pinned: pinned, archived: archived)
     }
+    public func paidText(_ request: PaidTextRequest) async throws -> Data { try await current().paidText(request) }
+
     public func sendMessage(sessionID: String?, message: String, title: String?, agent: String?, attachments: [SharedItem]) async throws -> ChatStart {
         try await currentStartingIfStopped().sendMessage(sessionID: sessionID, message: message, title: title, agent: agent, attachments: attachments)
     }
@@ -173,26 +179,37 @@ public final class ManagedCoreClient: CoreClientProtocol, @unchecked Sendable {
     public func approve(id: String, decision: ApprovalDecision) async throws { try await current().approve(id: id, decision: decision) }
     public func approvals() async throws -> [ParkedApproval] { try await current().approvals() }
     public func liveApprovals() async throws -> [ApprovalRequest] { try await current().liveApprovals() }
-    public func answerParked(id: Int, card: String, action: ParkedAction) async throws { try await current().answerParked(id: id, card: card, action: action) }
+    @discardableResult
+    public func answerParked(id: Int, card: String, action: ParkedAction) async throws -> String? { try await current().answerParked(id: id, card: card, action: action) }
     public func setMode(_ mode: PermissionMode) async throws { try await current().setMode(mode) }
     public func setUnrestricted(_ on: Bool) async throws { try await current().setUnrestricted(on) }
     public func setPaused(_ paused: Bool) async throws { try await current().setPaused(paused) }
+    public func resumeBackgroundWork(expectedRevision: String, endpoint: CoreEndpoint) async throws {
+        try await current().resumeBackgroundWork(expectedRevision: expectedRevision, endpoint: endpoint)
+    }
     public func setOrganismPaused(_ id: String, _ paused: Bool) async throws { try await current().setOrganismPaused(id, paused) }
     public func today() async throws -> TodaySummary { try await current().today() }
     public func inbox() async throws -> [InboxItem] { try await current().inbox() }
+    public func habits() async throws -> [HabitProposal] { try await current().habits() }
+    public func answerHabit(_ proposal: HabitProposal, _ answer: HabitAnswer) async throws -> Int? {
+        try await current().answerHabit(proposal, answer)
+    }
     public func markInboxRead() async throws { try await current().markInboxRead() }
     public func suggestions() async throws -> [Suggestion] { try await current().suggestions() }
     @discardableResult
     public func answerSuggestion(id: Int, answer: SuggestionAnswer) async throws -> String? { try await current().answerSuggestion(id: id, answer: answer) }
+    public func memoryRequest(_ request: MemoryRequest) async throws -> Data { try await current().memoryRequest(request) }
     public func memories(query: String?) async throws -> [Memory] { try await current().memories(query: query) }
     public func addMemory(content: String, kind: String, source: String, confirmed: Bool) async throws -> Int {
         try await current().addMemory(content: content, kind: kind, source: source, confirmed: confirmed)
     }
-    public func confirmMemory(id: Int) async throws { try await current().confirmMemory(id: id) }
+    public func confirmMemory(id: Int, content: String) async throws { try await current().confirmMemory(id: id, content: content) }
     public func deleteMemory(id: Int) async throws { try await current().deleteMemory(id: id) }
     public func restoreMemory(id: Int) async throws { try await current().restoreMemory(id: id) }
     public func reviseMemory(id: Int, content: String) async throws -> Int { try await current().reviseMemory(id: id, content: content) }
     public func memoryHistory(id: Int) async throws -> [String] { try await current().memoryHistory(id: id) }
+    public func addSlackTask(title: String, permalink: String) async throws -> Int { try await current().addSlackTask(title: title, permalink: permalink) }
+    public func slackTaskLink(id: Int) async throws -> URL { try await current().slackTaskLink(id: id) }
     public func tasks() async throws -> [TaskItem] { try await current().tasks() }
     public func addTask(title: String, due: String?) async throws -> Int { try await current().addTask(title: title, due: due) }
     public func setTaskDone(id: Int, done: Bool) async throws { try await current().setTaskDone(id: id, done: done) }
@@ -215,8 +232,8 @@ public final class ManagedCoreClient: CoreClientProtocol, @unchecked Sendable {
     public func agents() async throws -> [NamedAgent] { try await current().agents() }
     public func agentStarters() async throws -> [AgentStarter] { try await current().agentStarters() }
     public func addAgent(name: String) async throws -> NamedAgent { try await current().addAgent(name: name) }
-    public func addAgent(name: String, instructions: String?, modeCeiling: PermissionMode?, identity: AgentIdentity?, look: AgentLook?) async throws -> NamedAgent {
-        try await current().addAgent(name: name, instructions: instructions, modeCeiling: modeCeiling, identity: identity, look: look)
+    public func addAgent(name: String, instructions: String?, modeCeiling: PermissionMode?, identity: AgentIdentity?, look: AgentLook?, starter: String?) async throws -> NamedAgent {
+        try await current().addAgent(name: name, instructions: instructions, modeCeiling: modeCeiling, identity: identity, look: look, starter: starter)
     }
     public func editAgent(id: String, instructions: String, ceiling: PermissionMode, voice: AgentVoice?, model: String?, account: String?, identity: AgentIdentity?) async throws -> NamedAgent {
         try await current().editAgent(id: id, instructions: instructions, ceiling: ceiling, voice: voice, model: model, account: account, identity: identity)
@@ -241,14 +258,21 @@ public final class ManagedCoreClient: CoreClientProtocol, @unchecked Sendable {
         try await current().saveAPIKeyModel(baseURL: baseURL, model: model, apiKey: apiKey, use: use, resetEndpointModels: resetEndpointModels)
     }
     public func removeAPIKey() async throws { try await current().removeAPIKey() }
-    public func setAwareness(_ enabled: Bool) async throws { try await current().setAwareness(enabled) }
+    public func awarenessStatus() async throws -> AwarenessStatus { try await current().awarenessStatus() }
+    public func clearAwareness() async throws { try await current().clearAwareness() }
+    public func setAwareness(_ enabled: Bool, expectedRevision: String? = nil) async throws {
+        try await current().setAwareness(enabled, expectedRevision: expectedRevision)
+    }
+    public func setReflection(_ enabled: Bool, expectedRevision: String) async throws {
+        try await current().setReflection(enabled, expectedRevision: expectedRevision)
+    }
     public func watching() async throws -> WatchSettings { try await current().watching() }
     public func setWatching(_ change: WatchChange) async throws -> WatchSettings { try await current().setWatching(change) }
     public func forgetWatched() async throws -> WatchSettings { try await current().forgetWatched() }
     public func sendVisits(_ visits: [WatchVisit]) async throws { try await current().sendVisits(visits) }
     public func proactivity() async throws -> ProactivitySettings { try await current().proactivity() }
-    public func setProactivity(level: String, sources: [OfferSource]) async throws -> ProactivitySettings {
-        try await current().setProactivity(level: level, sources: sources)
+    public func setProactivity(level: String, sources: [OfferSource], expectedRevision: String? = nil) async throws -> ProactivitySettings {
+        try await current().setProactivity(level: level, sources: sources, expectedRevision: expectedRevision)
     }
     public func browserWaiting() async throws -> BrowserWaiting? { try await current().browserWaiting() }
     public func handBrowserBack() async throws { try await current().handBrowserBack() }
@@ -278,6 +302,9 @@ public final class ManagedCoreClient: CoreClientProtocol, @unchecked Sendable {
         try await current().startOAuth(provider: provider, accountID: accountID)
     }
     public func signInStatus(attempt: String) async throws -> SignInStatus { try await current().signInStatus(attempt: attempt) }
+    public func refreshOAuth(provider: OAuthProviderID, accountID: String) async throws {
+        try await current().refreshOAuth(provider: provider, accountID: accountID)
+    }
     public func disconnectOAuth(provider: OAuthProviderID, accountID: String) async throws -> DisconnectResult {
         try await current().disconnectOAuth(provider: provider, accountID: accountID)
     }
@@ -286,6 +313,7 @@ public final class ManagedCoreClient: CoreClientProtocol, @unchecked Sendable {
     public func setSpending(_ change: SpendingChange) async throws -> UsageReport { try await current().setSpending(change) }
     public func toolchain() async throws -> ToolchainStatus { try await current().toolchain() }
     public func trustToolchain(since: Int?) async throws -> ToolchainStatus { try await current().trustToolchain(since: since) }
+    public func setWorkspace(_ path: String) async throws { try await current().setWorkspace(path) }
     public func setWorkFolders(_ folders: [String]) async throws { try await current().setWorkFolders(folders) }
     public func setAskOutsideSandbox(_ on: Bool) async throws { try await current().setAskOutsideSandbox(on) }
     public func setSandbox(egress: String, hosts: [String], denyPorts: [Int], maxRepeats: Int) async throws {
@@ -306,6 +334,7 @@ public final class ManagedCoreClient: CoreClientProtocol, @unchecked Sendable {
     public func setVoice(_ voice: AgentVoice) async throws { try await current().setVoice(voice) }
     public func dryRunSchedule(id: Int) async throws -> ScheduleDryRun { try await current().dryRunSchedule(id: id) }
     public func scheduleRuns(id: Int, limit: Int) async throws -> [ScheduleRun] { try await current().scheduleRuns(id: id, limit: limit) }
+    public func setAutomaticMemory(_ on: Bool) async throws { try await current().setAutomaticMemory(on) }
     public func setKeepWorking(_ on: Bool) async throws { try await current().setKeepWorking(on) }
     public func setConversationsExpireAfterDays(_ days: Int) async throws { try await current().setConversationsExpireAfterDays(days) }
     public func setReadRepliesAloud(_ on: Bool) async throws { try await current().setReadRepliesAloud(on) }

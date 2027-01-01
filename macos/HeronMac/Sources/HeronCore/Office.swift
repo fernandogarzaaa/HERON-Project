@@ -1,4 +1,5 @@
 import Foundation
+import HeronVisit
 // The looks and the characters. Whoever imports HeronCore has them too.
 @_exported import HeronAvatar
 
@@ -11,6 +12,7 @@ public enum OfficeRequest: Sendable, Equatable {
     case describe(agent: String, words: String, from: AgentLook? = nil)
     /// Saves a look. nil puts back the agent's first one.
     case wear(agent: String, AgentLook?)
+    case replaceLook(agent: String, expected: AgentLook, next: AgentLook?)
     /// How an agent makes small talk. It changes nothing about its work.
     case manner(agent: String, String)
     /// The office as its owner arranged it.
@@ -21,8 +23,9 @@ public enum OfficeRequest: Sendable, Equatable {
     case redecorate(words: String, plan: Data)
     /// Travel, Dress-Up finish, and feeding (`GET /api/visit`).
     case visit
-    /// Saves Travel, finish, and feeding.
-    case keepVisit(Data)
+    /// Select a field to update it alone. Omit the selection to save both room and finish.
+    case keepVisit(Data, change: VisitChange? = nil)
+    case replaceFinish(expected: PBRFinish, next: PBRFinish)
     /// Gives Heron a treat.
     case feed(treat: String, at: Double)
 
@@ -35,12 +38,21 @@ public enum OfficeRequest: Sendable, Equatable {
             if let base { body["look"] = base.json }
             return ("POST", Self.path(agent) + "/describe", .object(body))
         case let .wear(agent, look): return ("POST", Self.path(agent), .object(["look": look?.json ?? .null]))
+        case let .replaceLook(agent, expected, next):
+            return ("POST", Self.path(agent), .object(["expected": expected.json, "next": next?.json ?? .null]))
         case let .manner(agent, manner): return ("POST", "/office/manner/" + Self.segment(agent), .object(["manner": .string(manner)]))
         case .room: return ("GET", "/office/room", nil)
         case let .arrange(plan): return ("POST", "/office/room", .object(["plan": Self.json(plan)]))
         case let .redecorate(words, plan): return ("POST", "/office/room/describe", .object(["words": .string(words), "plan": Self.json(plan)]))
         case .visit: return ("GET", "/visit", nil)
-        case let .keepVisit(data): return ("POST", "/visit", .object(["visit": Self.json(data)]))
+        case let .replaceFinish(expected, next):
+            return ("POST", "/visit", .object(["replaceFinish": .object([
+                "expected": .string(expected.rawValue), "next": .string(next.rawValue)
+            ])]))
+        case let .keepVisit(data, change):
+            var body = ["visit": Self.json(data)]
+            if let change { body["change"] = .string(change.rawValue) }
+            return ("POST", "/visit", .object(body))
         case let .feed(treat, at): return ("POST", "/visit/feed", .object(["treat": .string(treat), "at": .number(at)]))
         }
     }

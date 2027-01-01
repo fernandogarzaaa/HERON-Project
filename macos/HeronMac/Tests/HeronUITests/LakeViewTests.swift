@@ -1,5 +1,7 @@
 import XCTest
 import SwiftUI
+import Metal
+import HeronAvatar
 import HeronCore
 @testable import HeronUI
 
@@ -111,10 +113,91 @@ final class LakeViewTests: XCTestCase {
     }
 
     func test_focusIsSaidInWords() {
-        XCTAssertEqual(FocusWords.left(until: now.timeIntervalSince1970 + 61, now: now), "Heron is fishing while you work. 2 minutes left.")
-        XCTAssertEqual(FocusWords.left(until: now.timeIntervalSince1970 + 5, now: now), "Heron is fishing while you work. Less than a minute left.")
-        XCTAssertEqual(FocusWords.resting(lake(streak: 1).focus), "Done for today: one day. “Water lilies” comes after 2 days in a row. Weekends off are fine.")
-        XCTAssertEqual(FocusWords.resting(.init(streak: 21)), "So far: 21 days in a row.")
+        XCTAssertEqual(FocusWords.left(until: now.timeIntervalSince1970 + 61, now: now, agentName: "Pip"), "Pip is fishing while you work. 2 minutes left.")
+        XCTAssertEqual(FocusWords.left(until: now.timeIntervalSince1970 + 5, now: now, agentName: "Heron"), "Heron is fishing while you work. Less than a minute left.")
+        XCTAssertEqual(FocusWords.resting(.init(), agentName: "Pip"), "Pip fishes quietly while you work.")
+        XCTAssertEqual(FocusWords.resting(lake(streak: 1).focus, agentName: "Pip"), "Done for today: one day. “Water lilies” comes after 2 days in a row. Weekends off are fine.")
+        XCTAssertEqual(FocusWords.resting(.init(streak: 21), agentName: "Pip"), "So far: 21 days in a row.")
+    }
+
+    func test_the3DLakeShowsTheDayAndWhoWaits() throws {
+        let stage = LakeStage3D(framing: .banner, shown: .init(look: AgentLook(), hour: 13, day: lake(), waiting: true), now: true)
+        stage.fit(CGSize(width: 900, height: 205))
+        XCTAssertGreaterThan(stage.scene.fogEndDistance, 0, "the place stands around, with its air")
+        XCTAssertEqual(stage.camera.camera?.wantsDepthOfField, true)
+        XCTAssertEqual(stage.guestNames, ["ducks"])
+        XCTAssertTrue(stage.isWaiting)
+        XCTAssertNil(stage.water(at: CGPoint(x: 450, y: 20)), "the sky does not ripple")
+        stage.tap(at: CGPoint(x: 300, y: 190))
+        XCTAssertEqual(stage.ringsOnWater, 2)
+        XCTAssertTrue(stage.show(.init(look: AgentLook(), hour: 13, day: lake(until: 1))))
+        XCTAssertEqual(stage.pose, .fishing)
+        XCTAssertFalse(stage.isWaiting)
+        XCTAssertNotEqual(LakeStage3D.colors(sky: .day, day: lake()), LakeStage3D.colors(sky: .day, day: nil), "rain greys the place")
+    }
+
+    func test_the3DLakeIsDarkAtNight() throws {
+        let grown = LakeDay(season: "summer", weather: "clear", focus: .init(grown: [.init(id: "lantern"), .init(id: "hut")]))
+        func stage(_ hour: Int) -> LakeStage3D { LakeStage3D(framing: .banner, shown: .init(look: AgentLook(), hour: hour, day: grown), now: true) }
+        func lamps(_ stage: LakeStage3D) -> CGFloat {
+            stage.scene.rootNode.childNodes.compactMap(\.light).filter { $0.type == .directional }.reduce(0) { $0 + $1.intensity }
+        }
+        func glows(_ stage: LakeStage3D) -> Int { stage.scene.rootNode.childNodes { node, _ in node.name == "glow" }.count }
+        let day = stage(13), night = stage(23)
+        let water = try XCTUnwrap(night.scene.rootNode.childNode(withName: "water", recursively: true)?.geometry?.firstMaterial)
+        let kept = try XCTUnwrap((water.multiply.contents as? NSColor)?.usingColorSpace(.sRGB))
+        XCTAssertLessThan(kept.redComponent, 0.5, "the place itself is darker, not only its sky")
+        XCTAssertLessThan(lamps(night), lamps(day) * 0.7)
+        XCTAssertEqual(glows(day), 0)
+        XCTAssertEqual(glows(night), 2, "the lantern and the window are lit")
+    }
+
+    /// The Today strip and the guide, painted as before and in 3D. Only when `HERON_PROOF_DIR` names a folder.
+    func test_proofPicturesOfThe3DLake() throws {
+        guard let path = ProcessInfo.processInfo.environment["HERON_PROOF_DIR"], !path.isEmpty else { throw XCTSkip("HERON_PROOF_DIR is not set") }
+        guard MTLCreateSystemDefaultDevice() != nil else { throw XCTSkip("no graphics chip to draw with") }
+        let dir = URL(fileURLWithPath: path, isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { LakeStage3D.isOn = true }
+        func write(_ image: NSImage?, _ name: String) throws {
+            let cg = try XCTUnwrap(image?.cgImage(forProposedRect: nil, context: nil, hints: nil), name)
+            try Snapshot.pngData(cg).write(to: dir.appendingPathComponent(name))
+        }
+        let guests = [LakeDay.Visitor(id: "ducks", count: 3), .init(id: "otter"), .init(id: "turtle"), .init(id: "deer"), .init(id: "owl")]
+        let grown = ["lilies", "lantern", "boat", "hut", "balloon"].map { LakeDay.Focus.Grown(id: $0) }
+        let full = LakeDay(season: "summer", weather: "rainbow", visitors: guests, focus: .init(grown: grown))
+        let strips: [(String, Int, LakeDay?, CGSize)] = [
+            ("dawn", 7, nil, CGSize(width: 900, height: 205)), ("day", 13, nil, CGSize(width: 900, height: 205)),
+            ("dusk", 19, nil, CGSize(width: 900, height: 205)), ("night", 23, nil, CGSize(width: 900, height: 205)),
+            ("night-lit", 23, full, CGSize(width: 900, height: 205)),
+            ("visitors", 13, full, CGSize(width: 900, height: 205)), ("wide", 13, full, CGSize(width: 1600, height: 300)),
+            ("narrow", 13, full, CGSize(width: 500, height: 180)),
+        ]
+        var timed: Set<Int> = []
+        for (name, hour, day, size) in strips {
+            LakeStage3D.isOn = false
+            let old = LakeView(scene: LakeScene(), hour: hour, waiting: true, day: day)
+                .environment(\.heronSnapshotMode, true)
+                .frame(width: size.width, height: size.height)
+            try Snapshot.pngData(Snapshot.render(old, width: size.width, height: size.height))
+                .write(to: dir.appendingPathComponent("lake-\(name)-before.png"))
+            LakeStage3D.isOn = true
+            let first = timed.insert(hour).inserted
+            if first { LakeStage3D.forgetPlaces() }
+            let stage = LakeStage3D(framing: .banner, shown: .init(look: AgentLook(), hour: hour, day: day, waiting: true), now: true)
+            if first, let ms = stage.buildMilliseconds { print("TIMING lake \(hour) \(Int(ms.rounded()))") }
+            try write(stage.picture(CGSize(width: size.width * 2, height: size.height * 2)), "lake-\(name)-after.png")
+        }
+        let window = CGSize(width: 1180, height: 820), covered: CGFloat = 488
+        LakeStage3D.isOn = false
+        let old = GuideLakeView(scene: GuideScene(mood: .idle, line: "", progress: 1), look: AgentLook(), covered: covered)
+            .environment(\.heronSnapshotMode, true)
+            .frame(width: window.width, height: window.height)
+        try Snapshot.pngData(Snapshot.render(old, width: window.width, height: window.height))
+            .write(to: dir.appendingPathComponent("lake-guide-before.png"))
+        LakeStage3D.isOn = true
+        let guide = LakeStage3D(framing: .guide(covered: covered), shown: .init(look: AgentLook(), hour: 13), now: true)
+        try write(guide.picture(window), "lake-guide-after.png")
     }
 
     /// The seasons, weather and visitors on the Mac's lake. Pictures when `HERON_PROOF_DIR` names a folder.
@@ -159,5 +242,21 @@ final class LakeViewTests: XCTestCase {
             if let dir { try png.write(to: dir.appendingPathComponent("lake-\(hour).png")) }
         }
         XCTAssertEqual(Set(pictures).count, 4, "each sky looks different")
+    }
+
+    func test_aTaskThatCouldNotBeFinishedSaysWhy() async throws {
+        let client = PreviewCoreClient(endpoint: CoreEndpoint(port: 1, token: "t", backgroundOwner: true, version: "test"), now: now)
+        let model = AppModel(client: client, preferences: DisplayPreferences(defaults: TestDefaults.make()), userFirstName: "Sam")
+        await model.today.load()
+        let due = try XCTUnwrap(model.today.summary?.dueTasks.first)
+        client.failWrites(with: .failed("disk full"))
+        let finished = await model.finishDueTask(due.id)
+        XCTAssertFalse(finished)
+        XCTAssertEqual(model.dueProblem?.task, due.id)
+        XCTAssertEqual(model.dueProblem?.text.contains("disk full"), true)
+        client.failWrites(with: nil)
+        let again = await model.finishDueTask(due.id)
+        XCTAssertTrue(again)
+        XCTAssertNil(model.dueProblem)
     }
 }

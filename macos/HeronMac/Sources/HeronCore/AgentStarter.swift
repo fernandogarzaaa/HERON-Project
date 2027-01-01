@@ -80,10 +80,17 @@ public struct AgentStarter: Sendable, Equatable, Identifiable {
     }
 
     /// The name to put in the field. A name the owner already typed is left alone.
-    public static func prefilledName(current: String, userEdited: Bool, defaultName: String?) -> String {
+    public static func prefilledName(current: String, userEdited: Bool, defaultName: String?, among agents: [NamedAgent] = []) -> String {
         if userEdited { return current }
         let suggested = defaultName?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        return suggested.isEmpty ? current : suggested
+        guard !suggested.isEmpty else { return current }
+        for n in 1...99 {
+            let name = n == 1 ? suggested : "\(suggested) \(n)"
+            if !NamedAgent.isReservedName(name), !agents.contains(where: { $0.matchesName(name) }) {
+                return name
+            }
+        }
+        return ""
     }
 }
 

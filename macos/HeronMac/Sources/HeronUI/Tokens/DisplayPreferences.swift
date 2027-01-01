@@ -1,4 +1,4 @@
-import Foundation
+import AppKit
 import Observation
 import HeronCore
 
@@ -87,8 +87,19 @@ public final class DisplayPreferences {
     }
 
     /// `~/Library/Application Support/Heron/avatar.png`, the picture for the `image` avatar style.
-    public static var avatarImageURL: URL {
+    public nonisolated static var avatarImageURL: URL {
         FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
             .appendingPathComponent("Heron", isDirectory: true).appendingPathComponent("avatar.png")
+    }
+
+    private static var picture: (file: URL, changed: Date, image: NSImage?)?
+
+    /// The picture, read again only when its file changed: Chat asks for it with every row it draws.
+    public static func avatarImage(at file: URL = avatarImageURL) -> NSImage? {
+        guard let changed = (try? FileManager.default.attributesOfItem(atPath: file.path))?[.modificationDate] as? Date else { return nil }
+        if let picture, picture.file == file, picture.changed == changed { return picture.image }
+        let image = NSImage(contentsOf: file)
+        picture = (file, changed, image)
+        return image
     }
 }

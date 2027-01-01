@@ -12,6 +12,7 @@ public enum StepState: Equatable, Sendable {
         case "running": .running
         case "error", "failed": .failed
         case "cancelled": .stopped
+        case "waiting": .waiting
         default: .done
         }
     }

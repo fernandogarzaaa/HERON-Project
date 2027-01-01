@@ -59,6 +59,12 @@ public struct OrganismContinuity: Equatable, Sendable {
 
     public var isVisible: Bool { runID != nil }
 
+    public func isVisible(in sessionID: String?) -> Bool {
+        isVisible && sessionID != nil && sessionID == currentSessionID
+    }
+
+    public var canChangeStatus: Bool { status == "active" || isPaused }
+
     public var isPaused: Bool { status == "paused" }
 
     /// `Session 1 → Session 2 → Session 3`, from the handoff generations.
@@ -85,22 +91,28 @@ public struct OrganismContinuity: Equatable, Sendable {
     /// Applies one bus event. The returned session id is the one the open conversation should switch to.
     @discardableResult
     public mutating func apply(_ event: CoreEvent) -> String? {
-        if runID == nil, let runID = event.runID, !runID.isEmpty {
-            self.runID = runID
+        switch event.kind {
+        case .feedbackTick, .contextPressure, .sessionHandoff:
+            guard let id = event.runID, !id.isEmpty else { return nil }
+            if runID != id {
+                self = Self(runID: id, currentSessionID: event.sessionID, openSessionID: openSessionID)
+            } else if currentSessionID == nil {
+                currentSessionID = event.sessionID
+            }
+        default:
+            return nil
         }
         switch event.kind {
         case .feedbackTick(let iteration, let verdict, let status):
             self.iteration = iteration
             self.verdict = verdict
             self.status = status
-            if let runID = event.runID { self.runID = runID }
             return nil
         case .contextPressure(let utilization, let threshold, let estimated, let limit):
             self.utilization = utilization
             self.threshold = threshold
             self.estimatedTokens = estimated
             self.contextLimit = limit
-            if let runID = event.runID { self.runID = runID }
             return nil
         case .sessionHandoff(let from, let to, let generation, let reason, let tainted):
             if !handoffs.contains(where: { $0.generation == generation && $0.toSession == to }) {
@@ -110,7 +122,6 @@ public struct OrganismContinuity: Equatable, Sendable {
             currentSessionID = to
             lastReason = reason
             expanded = false
-            if let runID = event.runID { self.runID = runID }
             return Self.shouldFollow(openSession: openSessionID, from: from) ? to : nil
         default:
             return nil

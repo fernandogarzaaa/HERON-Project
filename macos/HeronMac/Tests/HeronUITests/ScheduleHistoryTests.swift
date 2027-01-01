@@ -54,10 +54,16 @@ final class ScheduleHistoryTests: XCTestCase {
         XCTAssertNotEqual(model.selection, .chat, "there is nothing to open")
     }
 
+    func test_aRunThatNeedsAnApprovalSaysSo() {
+        let label = { ScheduleRun(source: .automation, startedAt: self.now, finishedAt: self.now, status: $0, note: "", tokens: 0, sessionID: nil).statusLabel }
+        XCTAssertEqual(label("waiting"), "Waiting for you")
+        XCTAssertEqual(label("ok"), "Ok")
+    }
+
     func test_historyReportsAFailedLoad() async throws {
         let model = AppModel(client: makeClient(), preferences: DisplayPreferences(defaults: TestDefaults.make()), userFirstName: "Sam")
         await model.schedules.loadHistory(scheduleID: 999)
-        XCTAssertNotNil(model.schedules.historyError)
+        XCTAssertNotNil(model.schedules.historyError(for: 999))
         XCTAssertTrue(model.schedules.history(for: 999).isEmpty)
     }
 
@@ -81,7 +87,9 @@ final class ScheduleHistoryTests: XCTestCase {
         XCTAssertFalse(model.activity.isEmpty)
         let sched = try XCTUnwrap(model.activity.visibleRuns.first { $0.id == "s-sched" })
         XCTAssertEqual(ActivityStore.runTitle(sched), "Morning briefing")
-        XCTAssertEqual(ActivityStore.runKind(sched), "Scheduled")
+        XCTAssertEqual(ActivityStore.runKind(sched, agentName: "Pip"), "Scheduled")
+        let started = try XCTUnwrap(model.activity.visibleRuns.first { $0.id == "s-self" })
+        XCTAssertEqual(ActivityStore.runKind(started, agentName: "Pip"), "Started by Pip")
 
         await model.openConversation("s-sched")
         XCTAssertEqual(model.selection, .chat)
@@ -102,6 +110,27 @@ final class ScheduleHistoryTests: XCTestCase {
         XCTAssertEqual(SettingsStore.expiryChoices.map(\.label), ["Never", "After 7 days", "After 30 days", "After 90 days"])
     }
 
+    func test_deletingMoreConversationsWaitsForTheOwnersYes() async {
+        let client = makeClient()
+        let store = SettingsStore(client: client)
+        await store.load()
+        await store.chooseConversationExpiry(days: 30)
+        XCTAssertEqual(store.expiryAsk, 30)
+        XCTAssertEqual(store.conversationExpiryDays, 0)
+        await store.setConversationExpiry(days: 30)
+        store.expiryAsk = nil
+        await store.chooseConversationExpiry(days: 7)
+        XCTAssertEqual(store.expiryAsk, 7)
+        XCTAssertEqual(store.conversationExpiryDays, 30)
+        store.expiryAsk = nil
+        await store.chooseConversationExpiry(days: 90)
+        XCTAssertNil(store.expiryAsk)
+        XCTAssertEqual(store.conversationExpiryDays, 90)
+        await store.chooseConversationExpiry(days: 0)
+        XCTAssertNil(store.expiryAsk)
+        XCTAssertEqual(store.conversationExpiryDays, 0)
+    }
+
     func test_expirySettingRefusesAnOddValueAndKeepsTheOldOne() async throws {
         let client = makeClient()
         let store = SettingsStore(client: client)
@@ -110,5 +139,22 @@ final class ScheduleHistoryTests: XCTestCase {
         await store.setConversationExpiry(days: 12)
         XCTAssertEqual(store.conversationExpiryDays, 7)
         XCTAssertNotNil(store.expiryError)
+    }
+
+    func test_oneSchedulesFailureIsNotShownUnderAnother() async throws {
+        let client = makeClient()
+        let gate = Gate()
+        client.beforeCalls { if $0 == "scheduleRuns 1" { await gate.wait(); throw CoreError.failed("offline") } }
+        let store = SchedulesStore(client: client)
+        let slow = Task { await store.loadHistory(scheduleID: 1) }
+        await gate.reached()
+        await store.loadHistory(scheduleID: 2)
+        XCTAssertTrue(store.isLoadingHistory(1), "the first one is still being read")
+        XCTAssertFalse(store.isLoadingHistory(2))
+        await gate.open()
+        await slow.value
+        XCTAssertNil(store.historyError(for: 2))
+        XCTAssertEqual(store.historyError(for: 1), "offline")
+        XCTAssertFalse(store.isLoadingHistory(1))
     }
 }

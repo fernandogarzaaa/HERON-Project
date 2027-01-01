@@ -13,12 +13,12 @@ struct MacVisitControls: View {
     var body: some View {
         VStack(alignment: .leading, spacing: Spacing.s3) {
             HStack(spacing: Spacing.s2) {
-                Button("Take it somewhere") { panel = panel == .travel ? nil : .travel }
-                    .buttonStyle(HButtonStyle(.secondary))
-                Button("Dress it up") { panel = panel == .dress ? nil : .dress }
-                    .buttonStyle(HButtonStyle(.secondary))
-                Button("Feed treat") { panel = panel == .feed ? nil : .feed }
-                    .buttonStyle(HButtonStyle(.secondary))
+                Button { panel = panel == .travel ? nil : .travel } label: { Label("Take it somewhere", systemImage: "airplane") }
+                    .buttonStyle(ScenePillStyle(isOn: panel == .travel))
+                Button { panel = panel == .dress ? nil : .dress } label: { Label("Dress it up", systemImage: "tshirt") }
+                    .buttonStyle(ScenePillStyle(isOn: panel == .dress))
+                Button { panel = panel == .feed ? nil : .feed } label: { Label("Feed treat", systemImage: "fork.knife") }
+                    .buttonStyle(ScenePillStyle(isOn: panel == .feed))
                 Text(store.record.visit.title).font(HeronFont.callout).foregroundStyle(theme.ink2)
                 if store.record.fedCount > 0 {
                     Text("Fed \(store.record.fedCount)×").font(HeronFont.callout).foregroundStyle(theme.ink2)
@@ -31,8 +31,8 @@ struct MacVisitControls: View {
             if panel == .dress { dress }
             if panel == .feed { feed }
         }
-        .padding(Spacing.s3)
-        .background(RoundedRectangle(cornerRadius: Radius.card, style: .continuous).fill(theme.raised))
+        .disabled(store.isSaving)
+        .sceneBar()
     }
 
     private var travel: some View {
@@ -54,29 +54,29 @@ struct MacVisitControls: View {
             labeled("Hat", AgentLook.hats, store.wardrobe.look.hat) { value in
                 var next = store.wardrobe
                 next.look.hat = value
-                Task { await store.dress(next) }
+                Task { [original = store.wardrobe] in await store.dress(next, from: original) }
             }
             labeled("Glasses", AgentLook.glassesKinds, store.wardrobe.look.glasses) { value in
                 var next = store.wardrobe
                 next.look.glasses = value
-                Task { await store.dress(next) }
+                Task { [original = store.wardrobe] in await store.dress(next, from: original) }
             }
             labeled("Wear", AgentLook.wears, store.wardrobe.look.wear) { value in
                 var next = store.wardrobe
                 next.look.wear = value
-                Task { await store.dress(next) }
+                Task { [original = store.wardrobe] in await store.dress(next, from: original) }
             }
             labeled("Colour", AgentLook.colors, store.wardrobe.look.color) { value in
                 var next = store.wardrobe
                 next.look.color = value
-                Task { await store.dress(next) }
+                Task { [original = store.wardrobe] in await store.dress(next, from: original) }
             }
             HStack {
                 ForEach(PBRFinish.allCases, id: \.self) { finish in
                     Button(finish.title) {
                         var next = store.wardrobe
                         next.finish = finish
-                        Task { await store.dress(next) }
+                        Task { [original = store.wardrobe] in await store.dress(next, from: original) }
                     }
                     .buttonStyle(HButtonStyle(store.wardrobe.finish == finish ? .primary : .secondary))
                 }

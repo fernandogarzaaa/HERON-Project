@@ -105,19 +105,16 @@ public enum EvolutionRequest: Sendable {
     case memoryTimeline
     /// `GET /api/evolution/proposals` → `{ "memory": [...], "skills": [...] }`
     case proposals
-    case proposal(String)
     /// `POST /api/evolution/proposals/{id}/approve`. `keepId` is `keep_id` for a memory proposal.
     case approveProposal(id: String, keepId: Int64?)
     /// `POST /api/evolution/proposals/{id}/reject`
     case rejectProposal(String)
     /// `GET /api/evolution/revisions` → `{ "revisions": [...] }`
     case revisions
-    case revision(String)
     /// `POST /api/evolution/revisions/{id}/rollback`
     case rollbackRevision(String)
     /// `GET /api/evolution/scorecards` → `{ "scorecards": [...] }`
     case scorecards
-    case scorecard(String)
     /// `POST /api/evolution/idle-pass`
     case idlePass
     /// `POST /api/evolution/consolidate` → `{ "proposals": [MemoryProposal] }`
@@ -126,8 +123,8 @@ public enum EvolutionRequest: Sendable {
     case distill
     /// `GET /api/organism/runs` → `{ "runs": [...] }`
     case organismRuns
-    /// `POST /api/organism/runs` with `{ "goal": ... }`
-    case createOrganismRun(goal: String)
+    /// Only a fixed, local check of supplied text can be started in the studio.
+    case createOrganismRun(EvolutionTextCheck)
 
     public var wire: (method: String, path: String, body: Data?) {
         func segment(_ value: String) -> String {
@@ -146,7 +143,6 @@ public enum EvolutionRequest: Sendable {
         case .timeline: return ("GET", "/evolution/timeline", nil)
         case .memoryTimeline: return ("GET", "/memory/timeline", nil)
         case .proposals: return ("GET", "/evolution/proposals", nil)
-        case .proposal(let id): return ("GET", "/evolution/proposals/\(segment(id))", nil)
         case .approveProposal(let id, let keepId):
             var json: [String: Any] = [:]
             if let keepId { json["keep_id"] = keepId }
@@ -154,17 +150,27 @@ public enum EvolutionRequest: Sendable {
         case .rejectProposal(let id):
             return ("POST", "/evolution/proposals/\(segment(id))/reject", Data("{}".utf8))
         case .revisions: return ("GET", "/evolution/revisions", nil)
-        case .revision(let id): return ("GET", "/evolution/revisions/\(segment(id))", nil)
         case .rollbackRevision(let id):
             return ("POST", "/evolution/revisions/\(segment(id))/rollback", Data("{}".utf8))
         case .scorecards: return ("GET", "/evolution/scorecards", nil)
-        case .scorecard(let name): return ("GET", "/evolution/scorecards/\(segment(name))", nil)
         case .idlePass: return ("POST", "/evolution/idle-pass", Data("{}".utf8))
         case .consolidate: return ("POST", "/evolution/consolidate", Data("{}".utf8))
         case .distill: return ("POST", "/evolution/distill", Data("{}".utf8))
         case .organismRuns: return ("GET", "/organism/runs", nil)
-        case .createOrganismRun(let goal):
-            return ("POST", "/organism/runs", try? JSONSerialization.data(withJSONObject: ["goal": goal]))
+        case .createOrganismRun(let plan):
+            let step: [String: Any] = [
+                "id": "sample", "tool": "check_text", "effect": "local_read",
+                "summary": "Check supplied text", "output": plan.sample, "max_attempts": 1,
+            ]
+            let criterion: [String: Any] = [
+                "id": "phrase", "description": "Sample contains the expected phrase",
+                "check": ["kind": "output_contains", "step": "sample", "text": plan.phrase],
+            ]
+            let body: [String: Any] = [
+                "goal": plan.goal, "tainted": true, "taint_sources": ["sample_text"],
+                "steps": [step], "acceptance": [criterion],
+            ]
+            return ("POST", "/organism/runs", try? JSONSerialization.data(withJSONObject: body))
         }
     }
 }
@@ -184,10 +190,6 @@ public enum EvolutionWire {
         try decoder().decode(List<EvolutionCandidate>.self, from: data).candidates ?? []
     }
 
-    public static func candidate(_ data: Data) throws -> EvolutionCandidate {
-        try decoder().decode(One.self, from: data).candidate
-    }
-
     public static func history(_ data: Data) throws -> [EvolutionCandidate] {
         try decoder().decode(History.self, from: data).history
     }
@@ -197,6 +199,5 @@ public enum EvolutionWire {
         var candidates: [T]?
     }
 
-    private struct One: Decodable { var candidate: EvolutionCandidate }
     private struct History: Decodable { var history: [EvolutionCandidate] }
 }

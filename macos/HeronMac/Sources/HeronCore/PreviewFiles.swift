@@ -4,6 +4,7 @@ import Foundation
 final class PreviewFiles: @unchecked Sendable {
     private let lock = NSLock()
     private var state = FileFolders(folders: [], model: "claude-sonnet")
+    private var library = PreviewLibrary()
     private var seen: [FilesRequest] = []
 
     /// Every request so far, in order (test hook).
@@ -11,11 +12,14 @@ final class PreviewFiles: @unchecked Sendable {
 
     func answer(_ request: FilesRequest) throws -> Data {
         try lock.withLock {
+            if case .cloud = request { throw CloudFilesIssue.registration }
             seen.append(request)
             var folders = state.folders
             // A reading is over by the time anyone asks again.
             var reading: ReadingProgress?
             switch request {
+            case let .library(operation): return try library.answer(operation, folders: state)
+            case .cloud: throw CloudFilesIssue.registration
             case .list, .refresh: break
             case .add(let path):
                 guard path != "/" else { throw CoreError.failed("That is too much at once. Pick a folder inside it, such as Documents.") }
@@ -26,6 +30,7 @@ final class PreviewFiles: @unchecked Sendable {
             case .remove(let path):
                 guard folders.contains(where: { $0.path == path }) else { throw CoreError.failed("Heron isn't using that folder.") }
                 folders.removeAll { $0.path == path }
+            case .citation: return Data(#"{"status":"unavailable"}"#.utf8)
             case let .reveal(_, mark):
                 guard mark > 0 else { throw CoreError.failed("That file has moved or is no longer one Heron uses.") }
                 return Data("{}".utf8)

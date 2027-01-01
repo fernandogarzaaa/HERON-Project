@@ -79,6 +79,8 @@ public struct WorkSettings: Sendable, Equatable, Decodable {
     /// For a conversation: what its bot does.
     public var agentHarness: String?
     public var harnesses: [Harness]
+    /// A named agent cannot use Auto by default. Its next conversation can.
+    public var sessionAuto: Harness?
     public var check: WorkCheck?
     public var agentCheck: WorkCheck?
     public var lastCheck: Receipt?

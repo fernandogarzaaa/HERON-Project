@@ -20,6 +20,16 @@ import HeronCore
         do { _ = try await store.newConversation(project: id); XCTFail("Archived project cannot admit a conversation") }
         catch { }
     }
+    func testANewConversationJoinsItsProjectInOneRequest() async throws {
+        actor Seen { var requests: [IntelligenceRequest] = []; func add(_ r: IntelligenceRequest) { requests.append(r) } }
+        let client = client(), seen = Seen()
+        client.interceptIntelligence { await seen.add($0); return Data(#"{"id":"made"}"#.utf8) }
+        let id = try await IntelligenceStore(client: client).newConversation(project: 7)
+        XCTAssertEqual(id, "made")
+        let requests = await seen.requests
+        XCTAssertEqual(requests.count, 1)
+        guard case .newSession(7) = requests.first else { return XCTFail("\(requests)") }
+    }
     func testFailedRequestIsVisibleAndDoesNotPretendWorkStarted() async {
         let store = IntelligenceStore(client: client())
         await store.executionAction(.start("missing"))
@@ -195,7 +205,7 @@ import HeronCore
         await store.propose(task: 4, instruction: "Tidy the inbox")
         XCTAssertNil(store.error)
         XCTAssertEqual(store.drafting?.task, 4)
-        XCTAssertEqual(store.drafting?.message, "Heron is still drafting the plan\u{2026}")
+        XCTAssertEqual(store.drafting?.message, "Still drafting the plan…")
         XCTAssertNil(store.detail)
     }
     func test_draftAppearsAfterPollingAndTheDraftingStateClears() async throws {
@@ -236,5 +246,41 @@ import HeronCore
         XCTAssertNil(store.drafting)
         XCTAssertNotNil(store.error)
         XCTAssertNil(store.detail)
+    }
+
+    func testContextIsNotAddedWhileSomethingElseIsReadAndSaysSo() async throws {
+        let client = client()
+        let store = IntelligenceStore(client: client)
+        let saved = await store.saveProject(name: "Launch", summary: "")
+        let id = try XCTUnwrap(saved)
+        let gate = HeronUITests.Gate()
+        client.interceptIntelligence { request in
+            if case .context = request { await gate.wait() }
+            return nil
+        }
+        let slow = Task { await store.loadContext(project: id) }
+        await gate.reached()
+        let added = await store.addContext(project: id, kind: .decision, content: "Ship on Friday", source: nil)
+        XCTAssertFalse(added, "nothing was sent, so the words must stay in the box")
+        await gate.open()
+        await slow.value
+        client.interceptIntelligence(nil)
+        let again = await store.addContext(project: id, kind: .decision, content: "Ship on Friday", source: nil)
+        XCTAssertTrue(again)
+        XCTAssertEqual(store.context.map(\.content), ["Ship on Friday"])
+    }
+
+    func testAManualPlanNamesWhatTheOwnerWillConfirm() {
+        var plan = ManualPlan(output: "Done", ownerCheck: true, criterion: "  ")
+        XCTAssertNotNil(plan.problem)
+        plan.criterion = "The invoice is right"
+        XCTAssertNil(plan.problem)
+        let criteria = plan.body(project: nil)["criteria"].values
+        XCTAssertEqual(criteria.count, 1)
+        XCTAssertEqual(criteria.first?["check"]["kind"].text, "owner_confirmation")
+        plan.ownerCheck = false
+        plan.criterion = " "
+        XCTAssertNil(plan.problem, "the check on the output is optional")
+        XCTAssertTrue(plan.body(project: nil)["criteria"].values.isEmpty)
     }
 }

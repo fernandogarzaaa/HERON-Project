@@ -61,10 +61,8 @@ public struct AvatarView: View {
     @ViewBuilder private var avatar: some View {
         if style == .figure, AvatarPicture.canDraw {
             figure
-        } else if look.animates {
-            TimelineView(.animation) { context in
-                canvas(t: context.date.timeIntervalSinceReferenceDate)
-            }
+        } else if look.animates, style != .image || image == nil {
+            AvatarTimeline { canvas(t: $0) }
         } else {
             canvas(t: 0)
         }

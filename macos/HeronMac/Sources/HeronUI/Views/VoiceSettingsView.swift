@@ -184,17 +184,17 @@ struct VoiceTab: View {
                     .foregroundStyle(theme.ink2)
                     .fixedSize(horizontal: false, vertical: true)
             }
-            Text("This is Heron's voice. A named agent's voice is chosen on the Agents screen. The Talk button and \(TalkHotKey.label) start and end listening. Pressing either also stops Heron talking.")
+            Text("This is \(model.agentName)'s voice. A named agent's voice is chosen on the Agents screen. The Talk button and \(TalkHotKey.label) start and end listening. Pressing either also stops speech.")
                 .font(HeronFont.callout)
                 .foregroundStyle(theme.ink3)
                 .fixedSize(horizontal: false, vertical: true)
             VoicePackList(store: store.voicePacks)
             Toggle("Read replies aloud", isOn: Binding(get: { store.readRepliesAloud }, set: { on in Task { await store.setReadRepliesAloud(on) } }))
-            Text("Heron always speaks its answer to something you said. With this on, it also reads the replies of the conversation you have open.")
+            Text("Agents always answer you aloud when you speak. Turn this on to hear replies in the open conversation too.")
                 .font(HeronFont.callout)
                 .foregroundStyle(theme.ink3)
                 .fixedSize(horizontal: false, vertical: true)
-            IncomingCallSettings(store: model.incoming)
+            IncomingCallSettings(store: model.incoming, agentName: model.agentName)
             pronunciation
             if let error = store.voiceError {
                 Text(error).font(HeronFont.callout).foregroundStyle(theme.danger).fixedSize(horizontal: false, vertical: true)
