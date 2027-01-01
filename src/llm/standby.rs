@@ -155,6 +155,15 @@ pub fn shared(now: &[Share], earlier: &[Share]) {
     let _ = RUN.try_with(|r| *r.shared.lock().unwrap_or_else(|e| e.into_inner()) = Shared { now: now.to_vec(), earlier: earlier.to_vec() });
 }
 
+/// Everything the owner shared with this turn, for an agent that is handed part of it.
+pub fn handed_on() -> Vec<Share> {
+    RUN.try_with(|r| {
+        let shared = r.shared.lock().unwrap_or_else(|e| e.into_inner());
+        [shared.earlier.clone(), shared.now.clone()].concat()
+    })
+    .unwrap_or_default()
+}
+
 /// `req`, written for the model in `from`, with the shared things in the form the one in `to` takes.
 fn fitted(req: &ChatRequest, from: &Config, to: &Config) -> ChatRequest {
     // The model that was asked for is a name on the chosen account.

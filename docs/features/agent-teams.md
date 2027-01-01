@@ -118,7 +118,9 @@ iPhone and in the browser:
 
 Your main agent gives each one its part, one after another, and tells you what each answered.
 An agent works as itself, on its own account and model, and its use counts against its own
-spending limit. It sees the part it was given, not the whole chat.
+spending limit. It sees the part it was given and what you shared with that message (pictures,
+recordings, documents), not the whole chat. It keeps no memory of the job for a chat of its own
+later, unless it saved a note: the answer stays in the chat you asked in.
 
 - Nothing gets looser. An agent is held to its own ceiling and rules, and to those of the
   agent that asked it. In a chat with a read-only agent, the ones it asks can only read.
