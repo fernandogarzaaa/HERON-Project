@@ -1,7 +1,7 @@
 # Pinned for packaging/macos/convert-identity-models.sh (Apple Silicon, Python 3.12).
 # torch is newer than coremltools 9.0 is tested with, so the parity check in convert.py decides whether a
-# change here is good. torchaudio has no 2.13; 2.11.0 is its newest and does not pin a torch version.
-torch==2.13.0
+# change here is good. Keep torch and torchaudio the same (tests/release_versions.rs); torchaudio ends at 2.11.0.
+torch==2.11.0
 torchaudio==2.11.0
 coremltools==9.0
 onnx==1.22.0
