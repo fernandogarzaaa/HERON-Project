@@ -421,7 +421,9 @@ fn spoken(raw: &str) -> String {
 }
 
 fn push_brief(out: &mut Vec<Notice>, store: &Store, agent: &AgentConfig, clock: &Clock) {
-    if clock.minutes < brief_minutes(&agent.morning_brief_at) {
+    // A morning brief turned on, or first seen, late in the day waits for tomorrow.
+    let at = brief_minutes(&agent.morning_brief_at);
+    if clock.minutes < at || clock.minutes >= SPOKEN_BRIEF_UNTIL.max(at + 4 * 60) {
         return;
     }
     let key = day_key(&clock.day);
@@ -804,6 +806,16 @@ mod tests {
 
     fn store() -> Store {
         Store::in_memory().unwrap()
+    }
+
+    #[test]
+    fn a_brief_turned_on_late_in_the_day_waits_for_tomorrow() {
+        let store = Store::in_memory().unwrap();
+        let cfg = AgentConfig { morning_brief: true, morning_brief_at: "08:00".into(), ..Default::default() };
+        assert!(due_notices(&store, &cfg, &clock(20 * 60), false).is_empty());
+        assert_eq!(due_notices(&store, &cfg, &clock(11 * 60 + 59), false).len(), 1, "later in the morning still counts");
+        let evening = AgentConfig { morning_brief_at: "18:00".into(), ..cfg };
+        assert_eq!(due_notices(&Store::in_memory().unwrap(), &evening, &clock(19 * 60), false).len(), 1, "a brief set for the evening still comes");
     }
 
     #[test]
