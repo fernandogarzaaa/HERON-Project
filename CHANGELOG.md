@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.4.3 — 2027-01-02
 
 - On Mac, Agent Link uses the camera and listens again after music or a video has played. Heron took the moving bars macOS shows beside a playing song for a call, and kept both off.
 - Settings › Agent Link says whether Heron can see and hear you, and if not, why. It also says why macOS may not ask for the camera and microphone again.
@@ -8,6 +8,7 @@
 - Talk, calls and live practice on Mac understand you again. The echo canceller delivers the microphone's sound on several channels, and speech recognition heard only silence in it.
 - Hands-free listening on Mac knows the names of your agents, so it mishears them less. When you are alone in view of the camera, Heron also answers to what its name is often taken for, such as "Karen, what time is it?". See [Agent Link](docs/features/agent-link.md).
 - Enrolling your voice stops when the microphone picks up no sound. Before, silence could be saved as your voice.
+- Gmail and Google Calendar sign-in works with a Google app of your own. Settings › Connections › **Set up Google sign-in…** takes its client ID and secret, and only your password store keeps them. Google Drive file search asks for its secret too. See [Connecting accounts](docs/oauth-integrations.md).
 - On Mac, Settings › General shows your version, a **Check for Updates…** button, when Heron last looked, and a switch for the daily check.
 - With **Launch Heron at login** on, the Mac app no longer says that another Heron runs your schedules after you quit and open it again. The login item finishes the job it is in, steps back while Heron is open, and takes over when you quit. So split-up jobs, looking after pull requests and refreshing your file search go on while it is open.
 - Fewer questions while Heron works in a project. Commands that only look at files, also several joined in one line, run without a question in the folders Heron may work in. In another folder Heron asks once, says that it only reads, and "Always allow" opens that project for reading.

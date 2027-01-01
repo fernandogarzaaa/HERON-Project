@@ -67,32 +67,32 @@ To build it yourself (needs Rust and Xcode 15.3 or later), run this from the rep
 
 That build has an ad-hoc signature, not a notarized one, so macOS may ask you to allow it the first time, under System Settings › Privacy & Security. The `Heron-macos-universal.dmg` on the release page is signed and notarized and opens with a normal double-click.
 
-The v0.4.2 files, named as the release workflow publishes them:
+The v0.4.3 files, named as the release workflow publishes them:
 
-- [Heron-macos-universal.dmg](https://github.com/fernandogarzaaa/HERON-Project/releases/download/v0.4.2/Heron-macos-universal.dmg)
-- [Heron-Setup-windows-x64.exe](https://github.com/fernandogarzaaa/HERON-Project/releases/download/v0.4.2/Heron-Setup-windows-x64.exe)
-- [Heron-windows-x64.zip](https://github.com/fernandogarzaaa/HERON-Project/releases/download/v0.4.2/Heron-windows-x64.zip)
-- [Heron-linux-x64.tar.gz](https://github.com/fernandogarzaaa/HERON-Project/releases/download/v0.4.2/Heron-linux-x64.tar.gz)
-- [SHA256SUMS.txt](https://github.com/fernandogarzaaa/HERON-Project/releases/download/v0.4.2/SHA256SUMS.txt)
+- [Heron-macos-universal.dmg](https://github.com/fernandogarzaaa/HERON-Project/releases/download/v0.4.3/Heron-macos-universal.dmg)
+- [Heron-Setup-windows-x64.exe](https://github.com/fernandogarzaaa/HERON-Project/releases/download/v0.4.3/Heron-Setup-windows-x64.exe)
+- [Heron-windows-x64.zip](https://github.com/fernandogarzaaa/HERON-Project/releases/download/v0.4.3/Heron-windows-x64.zip)
+- [Heron-linux-x64.tar.gz](https://github.com/fernandogarzaaa/HERON-Project/releases/download/v0.4.3/Heron-linux-x64.tar.gz)
+- [SHA256SUMS.txt](https://github.com/fernandogarzaaa/HERON-Project/releases/download/v0.4.3/SHA256SUMS.txt)
 
-The v0.4.2 one-line installer downloads the macOS or Linux asset above and checks it:
+The v0.4.3 one-line installer downloads the macOS or Linux asset above and checks it:
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/fernandogarzaaa/HERON-Project/v0.4.2/scripts/install.sh | sh
+curl -fsSL https://raw.githubusercontent.com/fernandogarzaaa/HERON-Project/v0.4.3/scripts/install.sh | sh
 ```
 
 **Windows** (10 or 11, 64-bit; unqualified)
 
 ```powershell
-irm https://raw.githubusercontent.com/fernandogarzaaa/HERON-Project/v0.4.2/scripts/install.ps1 | iex
+irm https://raw.githubusercontent.com/fernandogarzaaa/HERON-Project/v0.4.3/scripts/install.ps1 | iex
 ```
 
-Or download [Heron-Setup-windows-x64.exe](https://github.com/fernandogarzaaa/HERON-Project/releases/download/v0.4.2/Heron-Setup-windows-x64.exe) and run it (no administrator rights needed), or unzip [Heron-windows-x64.zip](https://github.com/fernandogarzaaa/HERON-Project/releases/download/v0.4.2/Heron-windows-x64.zip) anywhere and open `Heron.exe`.
+Or download [Heron-Setup-windows-x64.exe](https://github.com/fernandogarzaaa/HERON-Project/releases/download/v0.4.3/Heron-Setup-windows-x64.exe) and run it (no administrator rights needed), or unzip [Heron-windows-x64.zip](https://github.com/fernandogarzaaa/HERON-Project/releases/download/v0.4.3/Heron-windows-x64.zip) anywhere and open `Heron.exe`.
 
 **Linux** (x86_64; unqualified)
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/fernandogarzaaa/HERON-Project/v0.4.2/scripts/install.sh | sh
+curl -fsSL https://raw.githubusercontent.com/fernandogarzaaa/HERON-Project/v0.4.3/scripts/install.sh | sh
 ```
 
 Then connect a model. The main path is a CLI you already use: install Claude Code or Codex, log in inside the CLI itself (for example `claude auth login`), then open Heron, which looks for it (or pick it as the provider in Settings). The Tier 1 CLIs and their login commands are in [docs/cli-providers.md](docs/cli-providers.md#tier-1-clis). On first launch Heron shows the risk notice, then walks you through the rest: tell Heron about yourself, and connect what you like. An API key, or the built-in demo, which needs no key, also works.
