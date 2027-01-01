@@ -5627,6 +5627,15 @@ use super::voice::MAX_SPEAK_CHARS;
     }
 
     #[tokio::test]
+    async fn the_memory_list_holds_every_memory() {
+        let h = harness(scripted(vec![]), true, |_| {}).await;
+        for i in 0..502 {
+            h.app.store.insert_memory("fact", &format!("note number {i}"), "", 0.5, "user", None, true, "").unwrap();
+        }
+        assert_eq!(h.json("GET", "/memories", Value::Null).await.as_array().unwrap().len(), 502);
+    }
+
+    #[tokio::test]
     async fn undoing_a_forget_brings_back_the_same_memory() {
         let h = harness(scripted(vec![]), true, |_| {}).await;
         let id = h.json("POST", "/memories", json!({"content": "I drink tea", "kind": "fact"})).await["id"].as_i64().unwrap();
