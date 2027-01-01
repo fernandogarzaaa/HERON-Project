@@ -5,7 +5,7 @@
 //! phone has, so neither the relay nor Apple can read what it says.
 
 use super::*;
-use crate::alerts::{self, Priority};
+use crate::alerts::Priority;
 use crate::http_client::LazyClient;
 use crate::phones::{self, Phone, PushTo};
 use base64::Engine;
@@ -33,6 +33,9 @@ struct Note {
     /// The call it is about.
     #[serde(skip_serializing_if = "String::is_empty")]
     ring: String,
+    /// The question it is about, by the name the phone knows it by.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    need: String,
     /// When it is no longer worth showing, in seconds. 0: after a day.
     #[serde(skip)]
     until: i64,
@@ -59,9 +62,6 @@ fn level(priority: Priority, quiet: bool) -> &'static str {
     }
 }
 
-fn is_quiet(st: &super::ServerState) -> bool {
-    alerts::parse_quiet(&st.app.cfg().agent.quiet_hours).is_some_and(|window| alerts::in_quiet(alerts::local_minutes(), window))
-}
 
 /// Nonce, ciphertext and tag in base64. `aad` keeps one kind of message from passing for another.
 pub(super) fn seal_json(plain: &Value, key: &[u8], aad: &[u8]) -> Result<String> {
@@ -213,7 +213,7 @@ fn text(event: &Value, field: &str) -> String {
 }
 
 /// "Willow", "Your team", or "Heron" for a conversation with no agent of its own.
-fn who(st: &super::ServerState, sid: &str) -> String {
+pub(super) fn who(st: &super::ServerState, sid: &str) -> String {
     if crate::team::is_team(&st.app.store, sid) {
         return "Your team".into();
     }
@@ -222,12 +222,18 @@ fn who(st: &super::ServerState, sid: &str) -> String {
 
 fn needs(st: &super::ServerState, sid: &str, event: &Value) -> Note {
     let who = event["bot"].as_str().map_or_else(|| who(st, sid), String::from);
-    Note::new("needs", format!("{who} needs your answer"), text(event, "summary"), sid, level(Priority::High, false))
+    // A reply that is stopped at its question goes on without the step after some minutes, so it is heard in quiet
+    // hours too. A step that was put aside can wait until the morning.
+    let (need, level) = match event["parked_id"].as_i64() {
+        Some(id) => (format!("parked-{id}"), if st.app.cfg().quiet_now() { "passive" } else { level(Priority::High, false) }),
+        None => (text(event, "id"), level(Priority::High, false)),
+    };
+    Note { need, ..Note::new("needs", format!("{who} needs your answer"), text(event, "summary"), sid, level) }
 }
 
 /// What an event is worth telling a phone about, right away.
 fn note_for(st: &super::ServerState, e: &crate::events::BusEvent) -> Option<Note> {
-    let quiet = is_quiet(st);
+    let quiet = st.app.cfg().quiet_now();
     match e.kind() {
         // A live one that nobody answered in time was told about when it was asked.
         "approval_parked" if !st.phones.was_told(e.json["id"].as_str().unwrap_or_default()) => Some(needs(st, &e.session_id, &e.json)),

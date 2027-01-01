@@ -1056,6 +1056,8 @@ pub(super) mod tests {
             let note = super::super::phone_push::tests::open(sent[i]["box"].as_str().unwrap(), &[7; 32]).unwrap();
             (note["working"].as_u64(), note["waiting"].as_u64())
         };
+        let asked = super::super::phone_push::tests::open(sent[0]["box"].as_str().unwrap(), &[7; 32]).unwrap();
+        assert_eq!(asked["need"], id, "a tap opens that question");
         assert_eq!([counts(0), counts(1)], [(Some(0), Some(1)), (Some(0), Some(0))], "for the widgets: first a question, then nothing");
         assert_eq!((sent[0]["address"].as_str(), sent[0]["urgent"].as_bool()), (Some("phone-at-relay"), Some(true)));
 
@@ -1063,6 +1065,24 @@ pub(super) mod tests {
         mac.st.app.events.publish("", "", json!({"type": "notification", "title": "t", "body": "b", "priority": "normal"}));
         tokio::time::sleep(Duration::from_millis(500)).await;
         assert_eq!(got.lock().unwrap().len(), 2, "a phone that said no is left alone");
+    }
+
+    /// A step that was put aside waits as long as it takes, so at night it lights no phone up.
+    #[tokio::test]
+    async fn a_step_put_aside_names_itself_and_is_silent_in_quiet_hours() {
+        let now = crate::alerts::local_minutes();
+        let at = |m: u16| format!("{:02}:{:02}", m % 1440 / 60, m % 60);
+        for (quiet, level) in [(String::new(), "time-sensitive"), (format!("{}-{}", at(now + 1380), at(now + 60)), "passive")] {
+            let (url, got) = relay(200).await;
+            let mac = mac(vec![], |c| (c.server.push_relay, c.agent.quiet_hours) = (Some(url), quiet)).await;
+            let phone = mac.pair().await;
+            super::super::phone_push::start(&mac.st).unwrap();
+            phone.json("POST", "/phone/push", push_to()).await;
+            mac.st.app.events.publish("s", "", json!({"type": "approval_parked", "id": "x", "parked_id": 7, "summary": "Send it"}));
+            wait_for("told", || got.lock().unwrap().len() == 1).await;
+            let note = super::super::phone_push::tests::open(got.lock().unwrap()[0]["box"].as_str().unwrap(), &[7; 32]).unwrap();
+            assert_eq!((note["need"].as_str(), note["level"].as_str()), (Some("parked-7"), Some(level)));
+        }
     }
 
     /// A relay that keeps the kinds of the notes it gets, turns the first away and takes `slow` over each.

@@ -84,6 +84,13 @@ final class PhonesTests: XCTestCase {
         XCTAssertEqual(PhoneRequest.stopApproving(id: "a").wire.body, ["on": .flag(false)])
     }
 
+    func test_aPhoneThatTakesNoNotificationsIsKnown() throws {
+        func phone(_ rest: String) throws -> PairedPhone { try CoreWire.decode(PairedPhone.self, Data(#"{"id":"a","name":"a","added":1,"last_seen":2\#(rest)}"#.utf8)) }
+        XCTAssertEqual(try phone(#","notified":false"#).notified, false)
+        XCTAssertEqual(try phone(#","notified":true"#).notified, true)
+        XCTAssertNil(try phone("").notified)
+    }
+
     func test_theWayInFromAwayIsSaidOnlyWhenSomethingIsWrongWithIt() throws {
         func note(_ relay: String) throws -> String? {
             try CoreWire.decode(PhoneListing.self, Data(#"{"phones":[],"problem":null,"hosts":["mac.local"],"relay":\#(relay)}"#.utf8)).awayNote

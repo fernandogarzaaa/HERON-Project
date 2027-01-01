@@ -5523,7 +5523,7 @@ use super::voice::MAX_SPEAK_CHARS;
         let mut chat = h.chat(json!({"message": "first"})).await;
         let sid = chat.next().await.unwrap()["id"].as_str().unwrap().to_string();
         let approval = chat.until("approval").await.pop().unwrap();
-        assert_eq!(approval["tool"], "write_file");
+        assert_eq!((&approval["tool"], &approval["asker"], &approval["quiet"]), (&json!("write_file"), &json!("Heron"), &json!(false)));
         h.json("POST", "/approve", json!({"id": approval["id"], "decision": "once"})).await;
         let rest = chat.all().await;
         let resolved = find(&rest, "approval_resolved");
@@ -5547,6 +5547,11 @@ use super::voice::MAX_SPEAK_CHARS;
         let waiting = h.app.store.pending_approvals().unwrap();
         assert_eq!(waiting.len(), 1);
         assert_eq!((waiting[0].id, waiting[0].tool.as_str(), waiting[0].origin.as_str()), (parked_id, "write_file", "user"));
+        // The card names the conversation; a job's question has none to name.
+        h.app.store.park_approval(&h.app.store.create_session("⏰ digest", "schedule").unwrap(), "write_file", "{}", "s", "d", "write", false, "digest").unwrap();
+        let listed = h.json("GET", "/approvals", Value::Null).await;
+        let chat = |id: i64| listed.as_array().unwrap().iter().find(|a| a["id"] == id).unwrap()["chat"].clone();
+        assert_eq!((chat(parked_id), chat(parked_id + 1)), (json!(h.app.store.session_title(&sid)), Value::Null));
         // The live id is never reused; the parked request is answered on its own route.
         assert_eq!(h.send("POST", "/approve", json!({"id": live["id"], "decision": "once"})).await.status, 404);
         h.json("POST", &format!("/approvals/{parked_id}"), h.yes(parked_id)).await;

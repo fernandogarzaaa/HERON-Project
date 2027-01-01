@@ -162,7 +162,8 @@ impl WebApprover {
         let app = &self.state.app;
         let (tx, mut rx) = oneshot::channel();
         let event = json!({"type": "approval", "id": id, "tool": req.tool, "summary": req.summary, "risk": req.risk.label(), "detail": req.detail,
-            "always_rule": req.always_rule, "can_always": req.can_always(), "always_text": req.always_text(), "always_serious": req.always_serious(), "always_site": req.always_site.as_ref().filter(|_| req.always_site_rule().is_some()), "always_site_text": req.always_site_text(), "can_session": req.can_session(), "tainted": req.tainted, "bot": self.bot});
+            "always_rule": req.always_rule, "can_always": req.can_always(), "always_text": req.always_text(), "always_serious": req.always_serious(), "always_site": req.always_site.as_ref().filter(|_| req.always_site_rule().is_some()), "always_site_text": req.always_site_text(), "can_session": req.can_session(), "tainted": req.tainted, "bot": self.bot,
+            "asker": self.bot.clone().unwrap_or_else(|| super::phone_push::who(&self.state, &self.session_id)), "quiet": app.cfg().quiet_now()});
         self.state.approvals.lock().unwrap().insert(id.to_string(), super::PendingApproval { session_id: self.session_id.clone(), run_id: self.run_id.clone(), event: event.clone(), call: super::approvals::AskedCall::of(req), tx });
         // The approval waits on the bus, not on one connection: any client can answer it.
         app.events.publish(&self.session_id, &self.run_id, event);

@@ -66,6 +66,10 @@ struct PhoneTab: View {
             VStack(alignment: .leading) {
                 Text(phone.name).foregroundStyle(theme.ink)
                 if phone.approving == .on { Text("Can allow everything with Face ID").font(HeronFont.callout).foregroundStyle(theme.ink2) }
+                if phone.notified == false {
+                    Text("Gets no notifications. On the iPhone, open Heron › Settings › Notifications.").font(HeronFont.callout).foregroundStyle(theme.ink2)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
                 Text("Last here \(Date(timeIntervalSince1970: phone.lastSeen).formatted(.relative(presentation: .named)))").font(HeronFont.callout).foregroundStyle(theme.ink2)
             }
             Spacer()

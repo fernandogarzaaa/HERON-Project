@@ -136,6 +136,9 @@ pub(super) async fn list_approvals(State(st): super::S) -> super::ApiResult {
         .iter()
         .map(|p| {
             let mut shown = json!(p);
+            // For a question from a conversation `origin` is only a word for its kind, so the title comes along.
+            let asked_in_chat = p.origin == crate::agent::Origin::Proactive.as_str() || st.app.store.session_origin(&p.session_id).as_deref() == Some(p.origin.as_str());
+            shown["chat"] = json!(asked_in_chat.then(|| st.app.store.session_title(&p.session_id)));
             let rule = st.app.always_for_parked(p);
             shown["card"] = json!(crate::app::App::card_with_offer(p, rule.as_deref()));
             shown["always_text"] = json!(rule.as_deref().map(crate::always::describe));

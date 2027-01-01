@@ -587,6 +587,10 @@ public struct ApprovalRequest: Sendable, Equatable, Identifiable {
     /// One line of why, from the run ("Heron wants to save the reply draft for Northwind.").
     public var reason: String?
     public var sessionID: String?
+    /// The name of who asks. Nil from an older core.
+    public var asker: String?
+    /// It was asked in quiet hours, so it is told without a sound.
+    public var quiet: Bool
 
     /// Sends, deletes, spends and other actions that can't be undone.
     public var isHighRisk: Bool {
@@ -594,7 +598,10 @@ public struct ApprovalRequest: Sendable, Equatable, Identifiable {
     }
 
     public init(id: String, tool: String, summary: String, risk: String, detail: String, alwaysRule: String?, canAlways: Bool, canSession: Bool, tainted: Bool, outsideSource: String?, reason: String?, sessionID: String?,
-                alwaysText: String? = nil, alwaysSerious: Bool = false, alwaysSite: String? = nil, alwaysSiteText: String? = nil) {
+                alwaysText: String? = nil, alwaysSerious: Bool = false, alwaysSite: String? = nil, alwaysSiteText: String? = nil,
+                asker: String? = nil, quiet: Bool = false) {
+        self.asker = asker
+        self.quiet = quiet
         self.id = id
         self.tool = tool
         self.summary = summary
@@ -648,6 +655,8 @@ public struct ParkedApproval: Sendable, Equatable, Identifiable {
     public var tainted: Bool
     /// What Heron was doing at the time (the job or suggestion title).
     public var origin: String
+    /// The title of the conversation that asked. Nil when a job did, and then `origin` is its name.
+    public var chat: String?
     public var status: String
     /// The core's name for what this card says. A yes sends it back, so it counts for this card only.
     public var card: String
@@ -664,7 +673,8 @@ public struct ParkedApproval: Sendable, Equatable, Identifiable {
         ["sensitive", "sensitive-write", "DANGEROUS", "refused", "forbidden", "external", "egress"].contains(risk)
     }
 
-    public init(id: Int, timestamp: Date, sessionID: String, tool: String, summary: String, detail: String, risk: String, tainted: Bool, origin: String, status: String, card: String = "", alwaysText: String? = nil, alwaysSite: String? = nil, alwaysSiteText: String? = nil) {
+    public init(id: Int, timestamp: Date, sessionID: String, tool: String, summary: String, detail: String, risk: String, tainted: Bool, origin: String, status: String, card: String = "", alwaysText: String? = nil, alwaysSite: String? = nil, alwaysSiteText: String? = nil, chat: String? = nil) {
+        self.chat = chat
         self.id = id
         self.timestamp = timestamp
         self.sessionID = sessionID

@@ -37,7 +37,8 @@ final class EvolutionFlowTests: XCTestCase {
 
 private final class Recorder: NotificationPosting {
     var titles: [String] = []
-    func post(title: String, body: String, identifier: String, suggestion: Int?) { titles.append(title) }
+    func post(_ note: OwnerNote) { titles.append(note.title) }
+    func withdraw(_ identifier: String) {}
 }
 
 private final class State: @unchecked Sendable {

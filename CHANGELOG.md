@@ -1,5 +1,15 @@
 # Changelog
 
+## Unreleased
+
+- On Mac, a notification tells you when Heron stops to ask something while you look at something else. It says who asks, not what about. Click it to open that question. It goes away when you answer, also on another device. See [When Heron needs you](docs/features/needs-you.md).
+- The menu bar panel also lists the question of the open chat.
+- On iPhone, a tapped question opens that question. Settings says when notifications are off or could not be set up, and Settings › Phone on the Mac names a phone that gets none.
+- In quiet hours, notifications on the Mac arrive without a sound, except urgent ones. On iPhone, a step that was put aside for you is silent then too.
+- A job that keeps failing tells you the first time and then once a day, not at every run.
+- A step from a chat that waits in the Inbox names the chat, not a job called “user”.
+- **Launch Heron at login** is now called **Keep schedules running after I quit**, which is what it does. Its text no longer contradicts the one above it.
+
 ## 0.4.2 — 2027-01-01
 
 - Every permission request has an **Always allow** button on your computer, also for commands, risky actions, paying and saved logins. The card says what it covers, and a risky one asks you to confirm. You can take each one back in Settings. Your "never" and "always ask" rules still win. See [Always allow](docs/features/always-allow.md).

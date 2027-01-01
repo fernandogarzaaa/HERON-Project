@@ -45,6 +45,8 @@ public struct PairedPhone: Decodable, Equatable, Identifiable, Sendable {
     public var added: Double
     public var lastSeen: Double
     public var approving: Approving?
+    /// Whether the phone told this Mac where to send notifications. Nil from an older core.
+    public var notified: Bool?
 }
 
 public struct PhoneListing: Decodable, Equatable, Sendable {

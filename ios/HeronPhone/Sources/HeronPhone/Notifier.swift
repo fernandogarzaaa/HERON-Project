@@ -10,6 +10,10 @@ import UserNotifications
 public final class Notifier: NSObject, UIApplicationDelegate, UNUserNotificationCenterDelegate {
     /// This phone's push token in hex, once Apple gave one.
     public private(set) var token: String?
+    /// Whether iOS lets this app notify. Nil until the owner was asked.
+    public private(set) var allowed: Bool?
+    /// Apple gave no token, so nothing can be sent here for now.
+    public private(set) var unregistered = false
     /// Where a tapped notification leads, until the screens have gone there.
     var tapped: PushTarget?
     /// The computer on screen. What it has to say shows there already.
@@ -35,11 +39,24 @@ public final class Notifier: NSObject, UIApplicationDelegate, UNUserNotification
 
     /// Asks the owner once; later calls only renew the token.
     func turnOn() async {
-        guard (try? await UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound])) == true else { return }
-        app?.registerForRemoteNotifications()
+        let yes = (try? await UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound])) == true
+        allowed = yes
+        if yes { app?.registerForRemoteNotifications() }
     }
 
+    /// The owner may have changed it in the iPhone's Settings. Never asks.
+    func look() async {
+        let status = await UNUserNotificationCenter.current().notificationSettings().authorizationStatus
+        guard status != .notDetermined else { return }
+        let yes = status != .denied
+        if yes, allowed == false || unregistered { app?.registerForRemoteNotifications() }
+        allowed = yes
+    }
+
+    public func application(_ application: UIApplication, didFailToRegisterForRemoteNotificationsWithError error: Error) { unregistered = true }
+
     public func application(_ application: UIApplication, didRegisterForRemoteNotificationsWithDeviceToken token: Data) {
+        unregistered = false
         self.token = token.map { String(format: "%02x", $0) }.joined()
     }
 

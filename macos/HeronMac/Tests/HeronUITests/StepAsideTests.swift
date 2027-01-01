@@ -28,7 +28,8 @@ final class StepAsideTests: XCTestCase {
 
     private final class Poster: NotificationPosting {
         var bodies: [String] = []
-        func post(title: String, body: String, identifier: String, suggestion: Int?) { bodies.append(body) }
+        func post(_ note: OwnerNote) { bodies.append(note.body) }
+        func withdraw(_ identifier: String) {}
     }
 
     // MARK: Showing things by itself

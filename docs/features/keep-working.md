@@ -17,7 +17,9 @@ While it is on:
 
 - Power, and an open lid on a MacBook. A closed MacBook sleeps, unless it is plugged in and uses an external
   display.
-- Heron open. Quitting it stops everything until you open it again.
+- Heron open. Quitting it stops agents and teams until you open it again. Schedules go on after you quit if
+  **Settings › General › Keep schedules running after I quit** is on: a small helper without a window runs them. It
+  can't show notifications or reach your iPhone, so look in the Inbox for what it did.
 - Someone signed in. After a restart, a Mac waits at the sign-in screen, and Heron cannot start before that.
 - For schedules, and for teams after a restart, on a Claude, ChatGPT or other subscription: "Let schedules use a
   subscription login" in Settings › Permissions. Without it they wait for you. An API key needs nothing more.

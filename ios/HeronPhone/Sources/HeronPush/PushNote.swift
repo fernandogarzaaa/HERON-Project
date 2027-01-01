@@ -26,6 +26,8 @@ public struct PushNote: Codable, Equatable, Sendable {
     public var at: Double?
     /// The call it is about.
     public var ring: String?
+    /// The question it is about. Nil from a computer too old to say.
+    public var need: String?
     /// How many agents work and how many questions wait. Nil when the computer didn't count, which is not zero.
     public var working: Int?
     public var waiting: Int?
@@ -59,7 +61,7 @@ public struct PushNote: Codable, Equatable, Sendable {
     public static func box(in payload: [AnyHashable: Any]) -> String? { (payload["heron"] as? [String: Any])?["box"] as? String }
 
     /// The note as part of a notification, for the app to find when it is tapped.
-    public var payload: [String: String] { ["kind": kind.rawValue, "session": session ?? "", "computer": computer, "ring": ring ?? ""] }
+    public var payload: [String: String] { ["kind": kind.rawValue, "session": session ?? "", "computer": computer, "ring": ring ?? "", "need": need ?? ""] }
 }
 
 /// Where a tapped notification leads.
@@ -68,12 +70,14 @@ public struct PushTarget: Equatable, Sendable {
     public var session: String?
     public var computer: String
     public var ring: String?
+    public var need: String?
 
     public init?(_ payload: [AnyHashable: Any]) {
         guard let note = payload["heron-note"] as? [String: String], let kind = note["kind"].flatMap(PushNote.Kind.init), let computer = note["computer"] else { return nil }
         (self.kind, self.computer) = (kind, computer)
         session = note["session"].flatMap { $0.isEmpty ? nil : $0 }
         ring = note["ring"].flatMap { $0.isEmpty ? nil : $0 }
+        need = note["need"].flatMap { $0.isEmpty ? nil : $0 }
     }
 }
 
