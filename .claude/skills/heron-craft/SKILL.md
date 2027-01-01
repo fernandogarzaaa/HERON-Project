@@ -344,7 +344,7 @@ Heron is an agent that acts on a person's computer. The engineering goal is an a
 
 ## Where parts of this came from
 
-Most of this skill was learned on Heron itself. These open skills were read in full in January 2027 and their ideas were checked against Heron and rewritten here in our own words; no text, code or script was copied from them, and nothing in them is installed or run.
+Most of this skill was learned on Heron itself. The main files of these open skills were read in January 2027 (not every reference file they point to), and their ideas were checked against Heron and rewritten here in our own words; no text, code or script was copied from them, and nothing in them is installed or run.
 
 - Axiom by Charles Wiltgen (MIT), `github.com/CharlesWiltgen/Axiom`: SceneKit's status and upkeep, RealityKit structure and fault-finding, display performance and frame pacing.
 - Awesome Gamedev Agent Skills (Apache 2.0), `github.com/gamedev-skills/awesome-gamedev-agent-skills`: game feel tiers, camera follow, turning words about a look into a technique, the performance method, level pacing and block-outs, the sound mix, three.js materials and lighting.
