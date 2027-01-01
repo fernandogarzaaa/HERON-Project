@@ -322,12 +322,14 @@ final class HeronAvatarTests: XCTestCase {
             for source in [unchanged, surface, fragment] {
                 for wrong in ["nan", "inf", "e-0", "Optional"] { XCTAssertFalse(source.contains(wrong), wrong) }
             }
-            for helper in ["officeHash", "officeNoise"] {
+            for helper in ["officeHash", "officeNoise", "officeHeight"] {
                 let declared = try XCTUnwrap(surface.range(of: "float \(helper)(float2"), helper)
                 let body = try XCTUnwrap(surface.range(of: "#pragma body"))
                 XCTAssertLessThan(declared.lowerBound, body.lowerBound, helper)
-                XCTAssertTrue(surface[body.upperBound...].contains(helper == "officeHash" ? "officeHash(" : "officeNoise("), helper)
+                XCTAssertTrue(surface[body.upperBound...].contains("\(helper)("), helper)
             }
+            XCTAssertTrue(surface.contains("_surface.normal = "), "the relief is lit")
+            XCTAssertFalse(fragment.contains("officeNoise"), "the glint needs no helper")
         }
     }
 
@@ -346,14 +348,19 @@ final class HeronAvatarTests: XCTestCase {
 
             let props = try XCTUnwrap(OfficeLight.clay(night: night, props: true, ground: 0.17).shaderModifiers)
             let surface = try XCTUnwrap(props[.surface])
-            XCTAssertEqual(props[.fragment], plain[.fragment], "the light stays as it was")
-            for wrong in ["nan", "inf", "e-0", "Optional"] { XCTAssertFalse(surface.contains(wrong), wrong) }
+            let fragment = try XCTUnwrap(props[.fragment])
+            XCTAssertTrue(fragment.hasPrefix(try XCTUnwrap(plain[.fragment])), "the light stays as it was")
+            for source in [surface, fragment] {
+                for wrong in ["nan", "inf", "e-0", "Optional"] { XCTAssertFalse(source.contains(wrong), wrong) }
+            }
             let body = try XCTUnwrap(surface.range(of: "#pragma body"))
-            for helper in ["officeHash", "officeNoise"] {
+            for helper in ["officeHash", "officeNoise", "officeHeight"] {
                 let declared = try XCTUnwrap(surface.range(of: "float \(helper)(float2"), helper)
                 XCTAssertLessThan(declared.lowerBound, body.lowerBound, helper)
-                XCTAssertTrue(surface[body.upperBound...].contains("officeNoise("), helper)
+                // The hash is called by the noise alone.
+                if helper != "officeHash" { XCTAssertTrue(surface[body.upperBound...].contains("\(helper)("), helper) }
             }
+            XCTAssertTrue(surface.contains("_surface.normal = "), "the relief is lit")
             XCTAssertTrue(surface[..<body.lowerBound].contains("officeHash(officeCell)"))
         }
     }

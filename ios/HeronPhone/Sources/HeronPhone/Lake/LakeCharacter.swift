@@ -167,7 +167,8 @@ enum LakeProps {
 
     /// Homes and things stand at the height of the water, or of the ground that is level with it.
     private static func clay(night: Bool, outdoors: Bool) -> SCNMaterial {
-        OfficeLight.clay(night: night, props: outdoors, ground: LakeWorld.water)
+        // `sun` is from where `LakeWorld`'s key light looks to where it stands.
+        OfficeLight.clay(night: night, props: outdoors, ground: LakeWorld.water, sun: SIMD3<Float>(5, 8, 11))
     }
 
     private static func home(_ kind: Home, night: Bool, outdoors: Bool) -> SCNNode {
