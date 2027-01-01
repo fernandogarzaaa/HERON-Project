@@ -212,7 +212,7 @@ async fn turn(dir: &Path, harness: Harness, cli: &Path, own: &Path, approver: Ar
         takes_messages: false,
         seat: None,
         handed_to: vec![],
-        own_grants: None,
+        handed: None,
         settings: None,
     };
     let mut session = Session::create(&store, "").unwrap();

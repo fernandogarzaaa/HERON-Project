@@ -37,12 +37,25 @@ pub struct ToolCtx {
     /// The owner asked for this from a phone, so what was granted at the computer for the rest of a
     /// conversation opens nothing here.
     pub from_phone: bool,
-    /// What the owner allowed for the rest of the work one named agent was handed. It stands in for the
-    /// conversation's own grants, so a yes to one agent opens nothing for another. None outside such work.
-    pub own_grants: Option<Arc<std::sync::Mutex<Vec<String>>>>,
+    /// Set while a named agent does work it was handed in another agent's conversation.
+    pub handed: Option<Handed>,
+}
+
+/// Work handed to a named agent: who does it, and what the owner allowed for the rest of it. That stands in
+/// for the conversation's own grants, so a yes to one agent opens nothing for another.
+#[derive(Clone, Default)]
+pub struct Handed {
+    pub agent: String,
+    pub grants: Arc<std::sync::Mutex<Vec<String>>>,
 }
 
 impl ToolCtx {
+    /// The id of the agent doing this work, `heron` for the main one. Whoever keeps a yes for one agent asks
+    /// this, not whose conversation it is.
+    pub fn doer(&self) -> String {
+        self.handed.as_ref().map_or_else(|| crate::agents::session_agent(&self.store, &self.session_id), |h| h.agent.clone())
+    }
+
     /// What the user granted for reading, for this call: the standing `read:` rules, and this
     /// conversation's grants while no outside content is present, as for a read. A phone's turn has
     /// the standing rules only.
@@ -60,9 +73,9 @@ impl ToolCtx {
             let live = policy.allow_rules();
             standing.retain(|r| live.contains(r));
         }
-        if let Some(own) = &self.own_grants {
+        if let Some(own) = &self.handed {
             if session.is_some() {
-                standing.extend(own.lock().unwrap_or_else(|e| e.into_inner()).iter().cloned());
+                standing.extend(own.grants.lock().unwrap_or_else(|e| e.into_inner()).iter().cloned());
             }
             return crate::sandbox::read_grants_from(standing, &self.store, None);
         }

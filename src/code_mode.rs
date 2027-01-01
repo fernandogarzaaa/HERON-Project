@@ -589,7 +589,7 @@ mod tests {
             takes_messages: false,
             seat: None,
             handed_to: vec![],
-            own_grants: None,
+            handed: None,
             settings: None,
         };
         Rig { agent, llm, counted, outside, _ws: ws }

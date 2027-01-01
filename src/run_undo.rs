@@ -419,7 +419,7 @@ mod tests {
             tainted: Default::default(),
             seen_urls: Default::default(),
             from_phone: false,
-            own_grants: None,
+            handed: None,
         }
     }
 

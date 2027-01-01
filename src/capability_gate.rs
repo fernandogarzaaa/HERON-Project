@@ -339,7 +339,7 @@ pub(crate) fn admit_owner_undo(store: &crate::store::Store, session_id: &str, pa
         tainted: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(store.kv_get(&format!("tainted:{session_id}")).is_some())),
         seen_urls: Default::default(),
         from_phone: false,
-        own_grants: None,
+        handed: None,
     };
     let args = serde_json::json!({ "path": path });
     let policy = Policy::new(crate::permissions::Mode::Yolo, &[], &[]);
@@ -365,7 +365,7 @@ pub(crate) fn admit_owner_restore(store: &crate::store::Store, session_id: &str,
         tainted: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(store.kv_get(&format!("tainted:{session_id}")).is_some())),
         seen_urls: Default::default(),
         from_phone: false,
-        own_grants: None,
+        handed: None,
     };
     let args = serde_json::json!({ "path": path });
     let policy = Policy::new(crate::permissions::Mode::Yolo, &[], &[]);

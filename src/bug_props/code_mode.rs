@@ -98,7 +98,7 @@ async fn prop_text_a_tool_returns_never_settles_a_program_as_refused_or_failed()
             takes_messages: false,
             seat: None,
             handed_to: vec![],
-            own_grants: None,
+            handed: None,
             settings: None,
         };
         let mut session = crate::agent::Session::create(&store, "").unwrap();

@@ -354,7 +354,7 @@ fn harness(ws: &Path, home: &Path, mode: Mode, tools: ToolRegistry, steps: Vec<S
         takes_messages: false,
         seat: None,
         handed_to: vec![],
-        own_grants: None,
+        handed: None,
         settings: None,
     };
     Harness {

@@ -188,7 +188,7 @@ mod tests {
         std::fs::create_dir_all(&ws).unwrap();
         std::fs::create_dir_all(&cfg.home).unwrap();
         let store = crate::store::Store::in_memory().unwrap();
-        ToolCtx { workspace: dunce::canonicalize(&ws).unwrap(), memory: crate::memory::Memory::new(store.clone(), None), store, session_id: "s".into(), cfg: std::sync::Arc::new(cfg), tainted: Default::default(), seen_urls: Default::default(), from_phone: false, own_grants: None }
+        ToolCtx { workspace: dunce::canonicalize(&ws).unwrap(), memory: crate::memory::Memory::new(store.clone(), None), store, session_id: "s".into(), cfg: std::sync::Arc::new(cfg), tainted: Default::default(), seen_urls: Default::default(), from_phone: false, handed: None }
     }
 
     #[tokio::test]

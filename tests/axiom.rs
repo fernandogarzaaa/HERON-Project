@@ -87,7 +87,7 @@ async fn run(dir: &Path, axiom: AxiomConfig, turns: &[(&str, Vec<Step>)]) -> Run
         takes_messages: false,
         seat: None,
         handed_to: vec![],
-        own_grants: None,
+        handed: None,
         settings: None,
     };
     let mut session = Session::create(&agent.store, "").unwrap();

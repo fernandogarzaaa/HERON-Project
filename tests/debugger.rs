@@ -52,7 +52,7 @@ async fn a_scripted_turn_leaves_a_redacted_trace() {
         takes_messages: false,
         seat: None,
         handed_to: vec![],
-        own_grants: None,
+        handed: None,
         settings: None,
     };
     let mut session = Session::create(&store, "debug").unwrap();
@@ -94,7 +94,7 @@ fn agent_for(store: Store, ws: std::path::PathBuf, cfg: Config, llm: Arc<dyn her
         takes_messages: false,
         seat: None,
         handed_to: vec![],
-        own_grants: None,
+        handed: None,
         settings: None,
     }
 }

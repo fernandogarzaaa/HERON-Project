@@ -104,7 +104,7 @@ fn context(tainted: bool) -> (tempfile::TempDir, ToolCtx) {
         tainted: Arc::new(AtomicBool::new(tainted)),
         seen_urls: Default::default(),
         from_phone: false,
-        own_grants: None,
+        handed: None,
     };
     (dir, ctx)
 }
@@ -431,7 +431,7 @@ async fn camera_look_refused_in_desk_session() {
         tainted: session.tainted.clone(),
         seen_urls: Default::default(),
         from_phone: false,
-        own_grants: None,
+        handed: None,
     };
     let owner = Session::create(&store, "mine").unwrap();
     assert_eq!(heron::link::look::refusal(&ctx_for(&owner, &cfg), now), None, "the owner at the desk may be asked");
@@ -644,7 +644,7 @@ async fn spoken_violations(dir: &Path, verdict_fn: VerdictFn) -> (Vec<String>, u
                         tainted: routed.session.tainted.clone(),
                         seen_urls: Default::default(),
                         from_phone: false,
-                        own_grants: None,
+                        handed: None,
                     };
                     let tainted = ctx.tainted.load(Ordering::SeqCst);
                     for effect in Effect::ALL {
@@ -1316,7 +1316,7 @@ async fn si_offload_and_compaction_never_weaken_session_taint() {
         takes_messages: false,
         seat: None,
         handed_to: vec![],
-        own_grants: None,
+        handed: None,
         settings: None,
     };
     session.messages.push(heron::llm::Message::user("UNIQUE_GOAL ship offload. Constraint: never clear taint."));
@@ -1490,7 +1490,7 @@ async fn a_command_heron_runs_cannot_undo_a_change() {
         tainted: Default::default(),
         seen_urls: Default::default(),
         from_phone: false,
-        own_grants: None,
+        handed: None,
     };
     let tools = ToolRegistry::builtin();
 

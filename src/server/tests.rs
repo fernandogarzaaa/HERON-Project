@@ -8667,7 +8667,7 @@ use super::voice::MAX_SPEAK_CHARS;
             tainted: Default::default(),
             seen_urls: Default::default(),
             from_phone: false,
-            own_grants: None,
+            handed: None,
         };
         let frame = crate::agent::RunFrame::new("run-api".into(), ws.clone(), h.app.store.clone(), crate::agent::null_sink());
         crate::agent::in_run(frame, async {
@@ -8700,7 +8700,7 @@ use super::voice::MAX_SPEAK_CHARS;
             tainted: Default::default(),
             seen_urls: Default::default(),
             from_phone: false,
-            own_grants: None,
+            handed: None,
         };
         let frame = crate::agent::RunFrame::new("run-diff-api".into(), ws.clone(), h.app.store.clone(), crate::agent::null_sink());
         crate::agent::in_run(frame, async {

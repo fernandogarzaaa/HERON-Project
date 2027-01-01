@@ -1180,7 +1180,7 @@ pub(crate) fn test_ctx(tainted: bool) -> ToolCtx {
         tainted: Arc::new(std::sync::atomic::AtomicBool::new(tainted)),
         seen_urls: Default::default(),
         from_phone: false,
-        own_grants: None,
+        handed: None,
     }
 }
 

@@ -412,7 +412,7 @@ fn tool_ctx(org: &Organism, run: &PersistentRun) -> ToolCtx {
         tainted: Arc::new(AtomicBool::new(run.tainted)),
         seen_urls: crate::tools::SeenUrls::default(),
         from_phone: false,
-        own_grants: None,
+        handed: None,
     }
 }
 

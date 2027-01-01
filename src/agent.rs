@@ -461,8 +461,8 @@ pub struct Agent {
     /// The named agents this work was handed to, the one doing it last. Empty: whoever the conversation
     /// runs as does it.
     pub handed_to: Vec<crate::agents::NamedAgent>,
-    /// See [`ToolCtx::own_grants`].
-    pub own_grants: Option<Arc<Mutex<Vec<String>>>>,
+    /// See [`ToolCtx::handed`].
+    pub handed: Option<crate::tools::Handed>,
     /// The owner's own settings and model, from before this turn moved to an agent's account.
     pub settings: Option<(Arc<Config>, Arc<dyn Llm>)>,
 }
@@ -522,8 +522,8 @@ fn note_no_run_frame(agent: &Agent, session_id: &str) {
 
 /// Kinds of action the user allowed for one conversation, kept with the conversation so they end with it.
 fn session_grants(ctx: &ToolCtx) -> Vec<String> {
-    if let Some(own) = &ctx.own_grants {
-        return own.lock().unwrap_or_else(|e| e.into_inner()).clone();
+    if let Some(own) = &ctx.handed {
+        return own.grants.lock().unwrap_or_else(|e| e.into_inner()).clone();
     }
     ctx.store.kv_get(&format!("grants:{}", ctx.session_id)).and_then(|v| serde_json::from_str(&v).ok()).unwrap_or_default()
 }
@@ -589,8 +589,8 @@ fn grant_for_session(ctx: &ToolCtx, tool: &str, summary: &str, target: Option<&P
     };
     if !all.contains(&rule) {
         all.push(rule);
-        if let Some(own) = &ctx.own_grants {
-            *own.lock().unwrap_or_else(|e| e.into_inner()) = all;
+        if let Some(own) = &ctx.handed {
+            *own.grants.lock().unwrap_or_else(|e| e.into_inner()) = all;
             return;
         }
         let _ = ctx.store.kv_set(&format!("grants:{}", ctx.session_id), &serde_json::to_string(&all).unwrap_or_default());
@@ -798,7 +798,7 @@ impl Agent {
         if !cfg.agent.work_folders.is_empty() && crate::show::borrowed(&self.store, session_id) {
             Arc::make_mut(&mut cfg).agent.work_folders.clear();
         }
-        ToolCtx { workspace: self.workspace.clone(), store: self.store.clone(), memory: self.memory.clone(), session_id: session_id.to_string(), cfg, tainted: Default::default(), seen_urls: Default::default(), from_phone: self.policy.is_for_phone(), own_grants: self.own_grants.clone() }
+        ToolCtx { workspace: self.workspace.clone(), store: self.store.clone(), memory: self.memory.clone(), session_id: session_id.to_string(), cfg, tainted: Default::default(), seen_urls: Default::default(), from_phone: self.policy.is_for_phone(), handed: self.handed.clone() }
     }
 
     pub fn tool_ctx(&self, session_id: &str) -> ToolCtx {
@@ -2435,7 +2435,7 @@ impl Agent {
         let (cfg, llm) = self.settings.clone().unwrap_or_else(|| (self.cfg.clone(), self.llm.clone()));
         let mut next = Agent { cfg: cfg.clone(), llm: llm.clone(), seat: None, ..self.clone() };
         next.handed_to.push(named.clone());
-        next.own_grants = Some(Default::default());
+        next.handed = Some(crate::tools::Handed { agent: named.id.clone(), ..Default::default() });
         if named.account.is_some() || named.model.is_some() {
             next.model_pin = None;
         }
@@ -2764,7 +2764,7 @@ pub(crate) mod tests {
             takes_messages: false,
             seat: None,
             handed_to: vec![],
-            own_grants: None,
+            handed: None,
             settings: None,
         };
         (agent, llm)
@@ -3236,7 +3236,7 @@ pub(crate) mod tests {
             tainted: session.tainted.clone(),
             seen_urls: Default::default(),
             from_phone: false,
-            own_grants: None,
+            handed: None,
         };
         let verdict = Policy::new(Mode::Auto, &["*".into()], &[]).decide(&Call { tool: "remember", summary: "save a fact", effect: Effect::LocalStateWrite, read_target: None }, &ctx);
         assert!(matches!(verdict, Verdict::Ask), "{verdict:?}");
@@ -5494,6 +5494,7 @@ pub(crate) mod tests {
         let named = agent.colleague("Mango", &s.id).unwrap();
         let child = agent.as_colleague(&named, &null_sink()).unwrap();
         assert_eq!(child.policy.mode_narrowed(child.narrowing(&s.id).as_ref()), Mode::Yolo);
+        assert_eq!((agent.tool_ctx(&s.id).doer(), child.tool_ctx(&s.id).doer()), ("heron".to_string(), "mango".to_string()));
         agent.store.kv_set("named_agents", "[]").unwrap();
         assert_eq!(child.policy.mode_narrowed(child.narrowing(&s.id).as_ref()), Mode::ReadOnly);
     }
