@@ -76,7 +76,7 @@ struct TodayView: View {
             let now = Date()
             VStack(alignment: .leading, spacing: Spacing.s5) {
                 LakeView(scene: lake, hour: snapshotMode ? 13 : Calendar.current.component(.hour, from: now), waiting: model.waitingCount > 0,
-                         day: model.lake.day)
+                         day: model.lake.day, look: model.looks.shown.heron)
                 VStack(alignment: .leading, spacing: Spacing.s1) {
                     Text(today.greeting(now: now)).font(HeronFont.large).foregroundStyle(theme.ink).accessibilityAddTraits(.isHeader)
                     Text(today.subtitle(now: now)).foregroundStyle(theme.ink2)
