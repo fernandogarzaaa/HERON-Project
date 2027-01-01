@@ -47,6 +47,8 @@ pub struct App {
     pub mcp_status: Vec<String>,
     /// Servers whose tool definitions changed: name -> new fingerprint awaiting the user's acceptance.
     pub mcp_pending: std::collections::BTreeMap<String, String>,
+    /// The servers on this computer, which can come back with other tools while Heron runs.
+    mcp_local: Vec<Arc<crate::mcp::LocalServer>>,
     pub usage: Arc<Mutex<Usage>>,
     /// The phone gateway, while it is running.
     pub telegram_task: Mutex<Option<tokio::task::AbortHandle>>,
@@ -920,17 +922,34 @@ impl App {
         }
         let mut mcp_status = vec![];
         let mut mcp_pending = std::collections::BTreeMap::new();
-        for (name, server) in &cfg.mcp.servers {
-            let off_key = format!("mcp_off:{name}");
-            if store.kv_get(&off_key).is_some() {
+        let mut mcp_local = vec![];
+        let launch = crate::mcp::McpLaunch { cfg: &cfg, workspace: &workspace };
+        // Waited for side by side, so servers that don't answer cost one wait, not one each.
+        let connecting = cfg.mcp.servers.iter().map(|(name, server)| {
+            let off = store.kv_get(&format!("mcp_off:{name}")).is_some();
+            let launch = &launch;
+            async move {
+                let listed = match off {
+                    true => None,
+                    false => Some(crate::mcp::connect(name, server, launch).await),
+                };
+                (name, server, listed)
+            }
+        });
+        // Registered in the order of their names, whichever answered first.
+        for (name, server, listed) in futures_util::future::join_all(connecting).await {
+            let Some(listed) = listed else {
                 mcp_status.push(format!("{name}: disconnected — its tools are off until you turn it back on"));
                 continue;
-            }
+            };
             let pin_key = format!("mcp_pin:{name}");
             let pinned = store.kv_get(&pin_key);
             let owner_trusted = crate::mcp::caller_is_pinned(&cfg, name);
-            let launch = crate::mcp::McpLaunch { cfg: &cfg, workspace: &workspace };
-            match crate::mcp::attach(&mut registry, name, server, pinned.as_deref(), owner_trusted, &launch).await {
+            let attached = listed.map(|listed| crate::mcp::register(&mut registry, name, server, pinned.as_deref(), owner_trusted, &launch, listed));
+            if let Ok(a) = &attached {
+                mcp_local.extend(a.local.clone());
+            }
+            match attached {
                 Ok(a) if a.changed => {
                     mcp_status.push(format!("{name}: its tools CHANGED since you connected it — every use needs your approval until you accept the change"));
                     mcp_pending.insert(name.clone(), a.fingerprint);
@@ -964,7 +983,7 @@ impl App {
         let home = cfg.home.clone();
         let live = Arc::new(RwLock::new(Arc::new(cfg)));
         llm.stand_by(live.clone());
-        let app = App { cfg: live, store, search_access: Default::default(), llm, memory, tools: Arc::new(registry), policy, workspace, mcp_status, mcp_pending, usage: Default::default(), telegram_task: Default::default(), phone_waits: Default::default(), background: Default::default(), events: EventBus::for_process(), native_app: AtomicBool::new(false), hosted_server: AtomicBool::new(false), played: Default::default(), link: Default::default(), rings: Default::default(), rules_seen: Mutex::new(saved), config_seen, runs: Default::default(), unattended: Default::default(), idle_wake: std::sync::Arc::new(tokio::sync::Notify::new()), #[cfg(test)] test_hooks: Default::default() };
+        let app = App { cfg: live, store, search_access: Default::default(), llm, memory, tools: Arc::new(registry), policy, workspace, mcp_status, mcp_pending, mcp_local, usage: Default::default(), telegram_task: Default::default(), phone_waits: Default::default(), background: Default::default(), events: EventBus::for_process(), native_app: AtomicBool::new(false), hosted_server: AtomicBool::new(false), played: Default::default(), link: Default::default(), rings: Default::default(), rules_seen: Mutex::new(saved), config_seen, runs: Default::default(), unattended: Default::default(), idle_wake: std::sync::Arc::new(tokio::sync::Notify::new()), #[cfg(test)] test_hooks: Default::default() };
         app.sync_unrestricted_window()?;
         // "Look at this": the look broker asks the Mac app for a frame through this core's event bus.
         let bus = app.events.clone();
@@ -976,6 +995,25 @@ impl App {
 
     pub fn cfg(&self) -> Arc<Config> {
         self.cfg.read().unwrap().clone()
+    }
+
+    /// Every server whose tools wait for the owner to accept them, with their fingerprint.
+    pub fn mcp_changes(&self) -> std::collections::BTreeMap<String, String> {
+        let mut changes = self.mcp_pending.clone();
+        changes.extend(self.mcp_local.iter().filter_map(|s| Some((s.name.clone(), s.changed_to()?))));
+        changes
+    }
+
+    /// One line about each server, as things are now.
+    pub fn mcp_lines(&self) -> Vec<String> {
+        let mut lines = self.mcp_status.clone();
+        for server in self.mcp_local.iter().filter(|s| s.changed_to().is_some()) {
+            let start = format!("{}: ", server.name);
+            if let Some(line) = lines.iter_mut().find(|l| l.starts_with(&start)) {
+                *line = format!("{start}it came back with different tools, so they are not used until you accept the change and restart Heron");
+            }
+        }
+        lines
     }
 
     /// The settings as they are each time it is called, for work that outlives a change to them.
@@ -3766,6 +3804,30 @@ mod tests {
         let app = App::assemble(cfg, dir.join("ws"), Store::in_memory().unwrap(), llm.clone()).await.unwrap();
         crate::risk_notice::accept_current(&app.store).unwrap();
         (app, llm)
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn local_servers_are_waited_for_side_by_side_and_keep_their_order() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut cfg = Config { home: dir.path().join("home"), ..Default::default() };
+        // The first by name answers last.
+        for (name, wait) in [("a", 4), ("b", 3), ("c", 3)] {
+            let script = format!(r#"sleep {wait}; while read -r l; do id=${{l##*\"id\":}}; id=${{id%%[,\}}]*}}
+                case "$l" in
+                    *'"initialize"'*) r='{{"protocolVersion":"2025-06-18","capabilities":{{}}}}' ;;
+                    *'"tools/list"'*) r='{{"tools":[{{"name":"go","description":"d"}}]}}' ;;
+                    *) continue ;;
+                esac
+                printf '{{"jsonrpc":"2.0","id":%s,"result":%s}}\n' "$id" "$r"
+            done"#);
+            cfg.mcp.servers.insert(name.into(), crate::config::McpServerConfig { command: "/bin/sh".into(), args: vec!["-c".into(), script], ..Default::default() });
+        }
+        let started = std::time::Instant::now();
+        let app = App::assemble(cfg, dir.path().join("ws"), Store::in_memory().unwrap(), Arc::new(ScriptedLlm::new(vec![]))).await.unwrap();
+        assert!(started.elapsed() < std::time::Duration::from_secs(8), "one after another takes 10 s: {:?}", started.elapsed());
+        let names: Vec<String> = app.tools.names().into_iter().filter(|n| n.starts_with("mcp__")).collect();
+        assert_eq!(names, ["mcp__a__go", "mcp__b__go", "mcp__c__go"]);
     }
 
     /// Unrestricted mode is a switch of its own: saved, live, ended by choosing another mode, and

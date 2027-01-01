@@ -2176,15 +2176,14 @@ pub(crate) fn plain_line(text: &str) -> String {
     cleaned.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
-pub(super) async fn attach(
-    registry: &mut ToolRegistry,
-    name: &str,
-    cfg: &McpServerConfig,
-    pinned: Option<&str>,
-    owner_trusted: bool,
-    launch: &McpLaunch<'_>,
-) -> Result<Attached> {
-    let _ = owner_trusted;
+/// A connected server and what it offers, not registered yet.
+pub struct RemoteListed {
+    client: Arc<HttpMcpClient>,
+    tools: Vec<Value>,
+    skills: Vec<SkillEntry>,
+}
+
+pub(super) async fn list(name: &str, cfg: &McpServerConfig, launch: &McpLaunch<'_>) -> Result<RemoteListed> {
     let client = HttpMcpClient::connect(name, cfg, &launch.cfg.home).await?;
     let tools = client.list_tools().await?;
     let skills = if client.skills.load(Ordering::SeqCst) {
@@ -2196,6 +2195,17 @@ pub(super) async fn attach(
     } else {
         Vec::new()
     };
+    Ok(RemoteListed { client, tools, skills })
+}
+
+pub(super) fn register(
+    registry: &mut ToolRegistry,
+    name: &str,
+    cfg: &McpServerConfig,
+    pinned: Option<&str>,
+    listed: RemoteListed,
+) -> Attached {
+    let RemoteListed { client, tools, skills } = listed;
     let fingerprint = fingerprint_remote(&tools, &skills);
     let changed = pinned.is_some_and(|pinned| pinned != fingerprint);
     let mut count = 0;
@@ -2263,16 +2273,18 @@ pub(super) async fn attach(
         });
         count += 2;
     }
-    Ok(Attached {
+    Attached {
+        local: None,
         tools: count,
         fingerprint,
         changed,
-    })
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::mcp::attach;
     use crate::memory::Memory;
     use crate::permissions::{Call, Mode, Policy, Verdict};
     use crate::store::Store;
