@@ -67,7 +67,8 @@ final class OfficeRoom {
         shell = OfficeFurniture(built.shell, clay: clay, night: night)
         node.addChildNode(shell.node)
         for piece in built.pieces {
-            let made = OfficeFurniture(piece, clay: clay, night: night)
+            // A modelled body where there is one; otherwise the plain shapes. What moves is the same either way.
+            let made = OfficeFurniture(piece, clay: clay, night: night, body: OfficeModels.node(for: piece, night: night))
             node.addChildNode(made.node)
             furniture[piece.id] = made
             if piece.wall == nil, !["rug", "carpet", "stripes", "mat", "pond"].contains(piece.kind) {
@@ -173,13 +174,21 @@ final class OfficeRoom {
 
     /// A soft dark patch where a piece stands, which the sun can't give inside the shade of the walls.
     private static func addShade(under piece: SCNNode, scale: Float) {
-        guard let shape = piece.childNodes.first?.geometry, scale > 0 else { return }
-        let (low, high) = shape.boundingBox
-        let wide = Float(high.x - low.x), deep = Float(high.z - low.z)
-        guard Float(high.y - low.y) > 0.15, wide > 0, deep > 0, wide < 4, deep < 4 else { return }
+        guard let body = piece.childNodes.first, scale > 0 else { return }
+        let low: SIMD3<Float>, high: SIMD3<Float>
+        if let shape = body.geometry {
+            let (a, b) = shape.boundingBox
+            (low, high) = (v3(Float(a.x), Float(a.y), Float(a.z)), v3(Float(b.x), Float(b.y), Float(b.z)))
+        } else if body.name?.hasPrefix("model.") == true, let around = OfficeModels.bounds(of: body) {
+            (low, high) = around
+        } else {
+            return
+        }
+        let wide = high.x - low.x, deep = high.z - low.z
+        guard high.y - low.y > 0.15, wide > 0, deep > 0, wide < 4, deep < 4 else { return }
         let half = SIMD2<Float>(wide, deep) / 2 + SIMD2<Float>(repeating: 0.14)
         let patch = lying(half.x * 2, half.y * 2, shade(soft(half: half, inner: half - SIMD2<Float>(repeating: 0.3), fall: 0.3, strength: 0.26)))
-        patch.simdPosition = v3(Float(low.x + high.x) / 2, 0.047 / scale, Float(low.z + high.z) / 2)
+        patch.simdPosition = v3((low.x + high.x) / 2, 0.047 / scale, (low.z + high.z) / 2)
         piece.addChildNode(patch)
     }
 

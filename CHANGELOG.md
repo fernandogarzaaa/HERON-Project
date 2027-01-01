@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- On Mac, the [office](docs/features/office.md)'s furniture looks like real miniature furniture, with legs, rounded edges, wood grain, woven fabric and metal, in the same colours as before.
 - On Mac, sunlight comes into the [office](docs/features/office.md) through its windows, the view outside is one of the 3D places, and the room casts a soft shadow on the ground.
 - On the iPhone's lake, in a 3D place, the rafts, rugs, desks and other homes have grain, wood streaks and raised wood, fabric and stone that catch the light, and darken where they meet the ground, instead of one flat colour each. The Mac's 3D office has the same relief.
 - In a 3D place, on the iPhone's lake and on a Mac [call](docs/features/voice-calls.md), the characters are lit by the place and the hour, so their edges take its sky and ground instead of the same warm studio light everywhere.

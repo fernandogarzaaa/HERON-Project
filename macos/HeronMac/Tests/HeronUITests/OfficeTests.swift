@@ -1,5 +1,6 @@
 import XCTest
 import SwiftUI
+import SceneKit
 import simd
 import HeronAvatar
 import HeronCore
@@ -573,6 +574,31 @@ final class OfficeTests: XCTestCase {
         XCTAssertTrue(shell.shaderModifiers?[.fragment]?.contains("officeWindowSun") ?? false, "the floor shows the windows' light")
         let ground = try XCTUnwrap(stage.room.node.childNode(withName: "ground", recursively: false))
         XCTAssertEqual(ground.geometry?.firstMaterial?.lightingModel, .constant, "a painted shadow only: no shadow of the whole room")
+    }
+
+    private func everyNode(_ node: SCNNode) -> [SCNNode] { [node] + node.childNodes(passingTest: { _, _ in true }) }
+
+    func test_theModelledFurnitureKeepsEveryPieceAndStaysLight() throws {
+        let planner = OfficePlanner.shared
+        let built = try XCTUnwrap(planner.build(planner.first, rows: 2, night: false))
+        let was = OfficeModels.isOn
+        defer { OfficeModels.isOn = was }
+
+        OfficeModels.isOn = true
+        let room = OfficeRoom(built, night: false)
+        for piece in built.pieces {
+            XCTAssertNotNil(room.node.childNode(withName: "piece:" + piece.id, recursively: false), piece.kind)
+        }
+        XCTAssertNotNil(room.node.childNode(withName: "model.desk", recursively: true))
+        var triangles = 0
+        for node in everyNode(room.node) {
+            for element in node.geometry?.elements ?? [] where element.primitiveType == .triangles { triangles += element.primitiveCount }
+        }
+        XCTAssertLessThan(triangles, 160_000)
+
+        OfficeModels.isOn = false
+        let plain = OfficeRoom(built, night: false)
+        XCTAssertFalse(everyNode(plain.node).contains { $0.name?.hasPrefix("model.") == true }, "switched off, the room is as it was")
     }
 
     // MARK: Pictures for a reviewer, when `HERON_PROOF_DIR` names a folder

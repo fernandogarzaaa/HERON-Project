@@ -7,6 +7,8 @@ Open **Office** in the sidebar, in the Mac app or the browser. The Mac app draws
 the room itself and needs no browser. There the sun (the moon at night) comes in
 through the windows, and the view outside them is a picture of one of the app's
 3D places.
+On the Mac the furniture is modelled with wood grain, woven fabric, metal and
+leaves; the browser draws it in plainer shapes, in the same places and colours.
 
 ## What you see
 
