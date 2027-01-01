@@ -606,6 +606,18 @@ final class LakeWorld {
     /// Heron catches a finished job.
     func dive() { heron.dive(still: still) }
 
+    /// Heron eats. The camera comes closer for it when nothing else holds its attention.
+    func feed(_ treat: AvatarTreat) {
+        heron.feed(treat)
+        if heron.isEating, aim == Aim() { aim = Self.meal }
+        isStale = true
+    }
+
+    private static let meal = Aim(y: 1.45, tall: 3.5, wide: 2.1)
+
+    /// Something changes also when everything else stands still.
+    var isServing: Bool { heron.isEating }
+
     // MARK: Looking
 
     func lookAtAll() { aim = Aim() }
@@ -800,6 +812,7 @@ final class LakeWorld {
         let due = later.filter { $0.at <= time }
         later.removeAll { $0.at <= time }
         for one in due { one.what() }
+        if aim == Self.meal, !heron.isEating { aim = Aim() }
         moveCamera(dt)
         moveCharacters(dt, clock)
         boats.step(dt, time: time, water: Self.water, still: still)

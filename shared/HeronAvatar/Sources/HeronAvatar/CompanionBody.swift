@@ -80,7 +80,7 @@ public enum CompanionBody: String, Sendable, CaseIterable {
         sculptedGlasses == nil || wearsSculptedGlasses(look) ? nil : "BurnishedBrass"
     }
 
-    public var url: URL? { resource(model) }
+    public var url: URL? { Self.resource(model) }
 
     /// The hair this character wears for a look, as a file of its own. Tall hair lies flat under a closed hat.
     public func hair(_ look: AgentLook) -> String? {
@@ -89,15 +89,15 @@ public enum CompanionBody: String, Sendable, CaseIterable {
         return Self.closedHats.contains(look.hat) && ["curly", "bun", "spiky"].contains(style) ? "short" : style
     }
 
-    public func hairURL(_ look: AgentLook) -> URL? { hair(look).flatMap { resource(model + $0.capitalized) } }
+    public func hairURL(_ look: AgentLook) -> URL? { hair(look).flatMap { Self.resource(model + $0.capitalized) } }
 
     public static let closedHats: Set = ["cap", "beanie", "tophat", "wizard", "cowboy", "hardhat", "chef", "graduate", "santa"]
 
     public func url(for accessory: CompanionAccessory) -> URL? {
         if sculptedGlasses == accessory.rawValue { return nil }
-        if ownsArt(accessory) { return resource(model + accessory.rawValue.capitalized) }
-        if accessory == .tie { return resource("FoxTie") }
-        return traits == nil ? nil : resource("Cocoa" + accessory.rawValue.capitalized)
+        if ownsArt(accessory) { return Self.resource(model + accessory.rawValue.capitalized) }
+        if accessory == .tie { return Self.resource("FoxTie") }
+        return traits == nil ? nil : Self.resource("Cocoa" + accessory.rawValue.capitalized)
     }
 
     /// Whether the piece was made for this character. Otherwise it borrows Cocoa's, or the fox's tie, moved by `placement`.
@@ -143,8 +143,8 @@ public enum CompanionBody: String, Sendable, CaseIterable {
         }
     }
 
-    private func resource(_ name: String) -> URL? {
-        Self.files.url(forResource: name, withExtension: "usdz", subdirectory: "Companions")
+    static func resource(_ name: String) -> URL? {
+        files.url(forResource: name, withExtension: "usdz", subdirectory: "Companions")
     }
 
     private static let files = home(of: .main) { .module }

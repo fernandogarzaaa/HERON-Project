@@ -102,7 +102,9 @@ When the phone is paired, Travel, the Dress-Up finish, and feeding are kept at t
 ## Feed treat
 
 The fork button opens a compact treat picker: Golden Fish, Espresso Bean, Berry Tart, or Warm Croissant.
-A treat appears in front of Heron. Heron pecks, hops, and sparkles, unless Reduce Motion is on. The phone keeps when Heron was last fed, the favourite treat, and how many treats.
+The treat comes to Heron's mouth, on the lake as well as in the rooms and outdoors. Heron looks at it, leans in and eats it in three bites:
+each bite leaves a mark and a few crumbs, Heron chews, and after the last one it hops. Then it goes on with what it was doing. All eleven characters eat this way.
+With Reduce Motion, Heron stays still and the treat beside its mouth gets smaller with each bite. The phone keeps when Heron was last fed, the last treat, and how many treats.
 
 ## Dress it up
 

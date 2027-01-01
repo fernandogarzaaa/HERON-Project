@@ -172,7 +172,7 @@ final class LakeCanvas: UIView {
         if ProcessInfo.processInfo.isLowPowerModeEnabled, last != 0, passed < 0.03 { return }
         last = link.timestamp
         world.step(Float(max(0, min(0.05, passed))), at: link.targetTimestamp)
-        world.isStale = false
+        world.isStale = world.still && world.isServing
         screen.draw(at: link.targetTimestamp, meter: meter)
     }
 

@@ -24,13 +24,8 @@ final class MacVisitStageTests: XCTestCase {
         let eye = camera.position
         XCTAssertNil(root.findEntity(named: "hat:crown"))
 
-        let beforeFeed = Set(root.children.map { ObjectIdentifier($0) })
         canvas.serve(treat: .berryTart, tick: 1)
-        let snack = try XCTUnwrap(root.children.first {
-            !beforeFeed.contains(ObjectIdentifier($0)) && $0.name != "sparkle"
-        })
-        let sparkles = root.children.filter { $0.name == "sparkle" }
-        XCTAssertFalse(sparkles.isEmpty)
+        let snack = try XCTUnwrap(root.findEntity(named: "treat:berry-tart"))
 
         canvas.show(visit: office, wardrobe: crowned, still: false)
         canvas.serve(treat: .berryTart, tick: 1)
@@ -39,7 +34,6 @@ final class MacVisitStageTests: XCTestCase {
         XCTAssertTrue(camera.parent === root)
         XCTAssertEqual(camera.position, eye)
         XCTAssertTrue(snack.parent === root)
-        XCTAssertTrue(sparkles.allSatisfy { $0.parent === root })
         let figures = root.children.filter { $0.name == "heron" }
         XCTAssertEqual(figures.count, 1)
         let figure = try XCTUnwrap(figures.first)
@@ -155,28 +149,32 @@ final class MacVisitStageTests: XCTestCase {
         refresh(still: false)
         let name = "treat:" + VisitTreat.berryTart.rawValue
         let snack = try XCTUnwrap(root.findEntity(named: name))
-        XCTAssertNotNil(root.findEntity(named: "sparkle"))
         let dt: Float = 1 / 60
         for _ in 0..<24 { canvas.tick(dt) }
-        let paused = snack.position
+        let coming = snack.position
         refresh(still: true)
+        canvas.tick(dt)
+        let resting = snack.position
+        XCTAssertNotEqual(resting, coming)
         XCTAssertTrue(root.findEntity(named: name) === snack)
         XCTAssertTrue(root.findEntity(named: "paper_airplane") === plane)
         XCTAssertTrue(lens.parent === root)
         XCTAssertTrue(lights.parent === root)
-        XCTAssertNil(root.findEntity(named: "sparkle"))
         XCTAssertNil(root.findEntity(named: "rain"))
         for _ in 0..<30 { canvas.tick(dt) }
-        XCTAssertEqual(snack.position, paused)
+        XCTAssertEqual(snack.position, resting)
         refresh(still: false)
         refresh(still: false)
         XCTAssertEqual(root.children.filter { $0.name == "rain" }.count, rain)
-        XCTAssertNil(root.findEntity(named: "sparkle"))
-        for _ in 0..<24 { canvas.tick(dt) }
+        // Pausing neither stops nor restarts the meal.
+        for _ in 0..<180 { canvas.tick(dt) }
         XCTAssertTrue(root.findEntity(named: name) === snack)
-        XCTAssertGreaterThan(snack.position.y, paused.y)
-        for _ in 0..<12 { canvas.tick(dt) }
+        XCTAssertNil(root.findEntity(named: "sparkle"))
+        for _ in 0..<10 { canvas.tick(dt) }
+        XCTAssertNotNil(root.findEntity(named: "sparkle"))
+        for _ in 0..<40 { canvas.tick(dt) }
         XCTAssertNil(root.findEntity(named: name))
+        XCTAssertNil(root.findEntity(named: "crumb"))
     }
 
     @MainActor
@@ -204,14 +202,11 @@ final class MacVisitStageTests: XCTestCase {
         canvas.tick(10)
         XCTAssertEqual(Set(steam.map { $0.position.y }).count, 3)
 
-        let previous = Set(root.children.map { ObjectIdentifier($0) })
         canvas.serve(treat: .berryTart, tick: 1)
-        let snack = try XCTUnwrap(root.children.first {
-            !previous.contains(ObjectIdentifier($0)) && $0.name != "sparkle"
-        })
-        for _ in 0..<60 { canvas.tick(dt) }
+        let snack = try XCTUnwrap(root.findEntity(named: "treat:berry-tart"))
+        for _ in 0..<270 { canvas.tick(dt) }
         XCTAssertTrue(snack.parent === root)
-        for _ in 0..<36 { canvas.tick(dt) }
+        for _ in 0..<70 { canvas.tick(dt) }
         XCTAssertNil(snack.parent)
         XCTAssertEqual(Set(steam.map { $0.position.y }).count, 3)
 
@@ -220,9 +215,8 @@ final class MacVisitStageTests: XCTestCase {
         let restingSteam = try XCTUnwrap(root.findEntity(named: "steam"))
         let pose = resting.position
         let mist = restingSteam.position
-        let existing = Set(root.children.map { ObjectIdentifier($0) })
         canvas.serve(treat: .espressoBean, tick: 3)
-        let bean = try XCTUnwrap(root.children.first { !existing.contains(ObjectIdentifier($0)) })
+        let bean = try XCTUnwrap(root.findEntity(named: "treat:espresso-bean"))
         let position = bean.position
         for _ in 0..<60 { canvas.tick(dt) }
         canvas.serve(treat: .goldenFish, tick: 2)
@@ -230,7 +224,7 @@ final class MacVisitStageTests: XCTestCase {
         XCTAssertTrue(bean.parent === root)
         XCTAssertEqual(bean.position, position)
         XCTAssertNil(root.findEntity(named: "sparkle"))
-        for _ in 0..<36 { canvas.tick(dt) }
+        for _ in 0..<220 { canvas.tick(dt) }
         XCTAssertNil(bean.parent)
         XCTAssertEqual(resting.position, pose)
         XCTAssertEqual(restingSteam.position, mist)

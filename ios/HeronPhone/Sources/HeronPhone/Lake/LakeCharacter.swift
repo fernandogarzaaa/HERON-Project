@@ -82,6 +82,8 @@ final class LakeCharacter {
         }
     }
 
+    func feed(_ treat: AvatarTreat) { body.feed(treat) }
+    var isEating: Bool { body.isEating }
     func celebrate() { body.react(.celebrate) }
     func greet() { body.react(.wave) }
     /// Poked: a small hop.

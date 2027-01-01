@@ -15,6 +15,8 @@ struct OfficeSceneView: NSViewRepresentable {
     /// Set while the owner changes the room: then a click chooses a piece of furniture, and a drag moves it.
     var hands: OfficeHands?
     var weather: String? = nil
+    var feedTick = 0
+    var treat: AvatarTreat?
     let onPick: (String?) -> Void
     var onProp: (OfficePropAction) -> Void = { _ in }
     @Environment(\.heronTheme) private var theme
@@ -24,10 +26,14 @@ struct OfficeSceneView: NSViewRepresentable {
     func makeNSView(context: Context) -> OfficeCanvas {
         let view = OfficeCanvas(night: theme.isDark, still: reduceMotion, plan: plan, drawsAtOnce: snapshotMode)
         apply(to: view)
+        view.fedTick = feedTick
         return view
     }
 
-    func updateNSView(_ view: OfficeCanvas, context: Context) { apply(to: view) }
+    func updateNSView(_ view: OfficeCanvas, context: Context) {
+        apply(to: view)
+        view.serve(treat, tick: feedTick)
+    }
 
     static func dismantleNSView(_ view: OfficeCanvas, coordinator: ()) { view.stop() }
 
@@ -60,6 +66,8 @@ final class OfficeCanvas: NSView {
     var onPick: (String?) -> Void = { _ in }
     var onProp: (OfficePropAction) -> Void = { _ in }
     var weather: String?
+    /// The last treat that was given before or since this office was shown.
+    var fedTick = 0
     private let picture = SCNView()
     private var tags: [String: OfficeTagView] = [:]
     private let bubble = OfficeBubbleView()
@@ -118,6 +126,13 @@ final class OfficeCanvas: NSView {
             self.cardWidth = cardWidth
             stage.select(picked, card: bounds.width > 0 ? cardWidth / bounds.width : 0)
         }
+    }
+
+    /// A treat is for Heron, who takes care of the visits.
+    func serve(_ treat: AvatarTreat?, tick: Int) {
+        guard tick > fedTick, let treat else { return }
+        fedTick = tick
+        stage.feed("heron", treat)
     }
 
     func arrange(_ plan: OfficePlan?, hands: OfficeHands?) {

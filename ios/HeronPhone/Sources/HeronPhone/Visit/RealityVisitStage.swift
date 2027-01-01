@@ -151,10 +151,7 @@ final class RealityVisitCanvas: UIView {
     func serve(treat: VisitTreat?, tick: Int) {
         guard tick > fedTick, let treat else { return }
         fedTick = tick
-        props.serve(treat, at: figure.position, in: root, still: still)
-        guard !still else { return }
-        acting.eatTreat()
-        acting.lookCurious()
+        acting.eat(treat, in: root)
     }
 
     private func replaceFigure() {
@@ -202,7 +199,7 @@ final class RealityVisitCanvas: UIView {
 
     func tick(_ deltaTime: Float) {
         let dt = props.advance(deltaTime, still: still)
-        acting.tick(dt: dt, voice: speechLevel())
+        if acting.tick(dt: dt, voice: speechLevel()) { props.relish(at: figure.position, in: root) }
         let target = VisitLighting.camera(visit: visit, typing: typing, sheet: sheet, closeUp: closeUp, call: inCall)
         let k = min(1, dt * 4.2)
         let nextEye = still ? target.eye : eye + (target.eye - eye) * k
