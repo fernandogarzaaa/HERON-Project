@@ -331,6 +331,33 @@ final class HeronAvatarTests: XCTestCase {
         }
     }
 
+    func test_theClayOfOutdoorPropsChangesNoOther() throws {
+        let corner = SIMD2<Float>(-3, -2)
+        for night in [false, true] {
+            let plain = try XCTUnwrap(OfficeLight.clay(night: night).shaderModifiers)
+            let off = try XCTUnwrap(OfficeLight.clay(night: night, props: false, ground: 0.17).shaderModifiers)
+            XCTAssertEqual(Array(off.keys), [.fragment])
+            XCTAssertEqual(off[.fragment], plain[.fragment])
+            let room = try XCTUnwrap(OfficeLight.clay(night: night, room: true, corner: corner, boards: 0.5).shaderModifiers)
+            let both = try XCTUnwrap(OfficeLight.clay(night: night, room: true, corner: corner, boards: 0.5, props: true, ground: 0.17).shaderModifiers)
+            XCTAssertEqual(Set(both.keys), Set(room.keys))
+            XCTAssertEqual(both[.surface], room[.surface])
+            XCTAssertEqual(both[.fragment], room[.fragment])
+
+            let props = try XCTUnwrap(OfficeLight.clay(night: night, props: true, ground: 0.17).shaderModifiers)
+            let surface = try XCTUnwrap(props[.surface])
+            XCTAssertEqual(props[.fragment], plain[.fragment], "the light stays as it was")
+            for wrong in ["nan", "inf", "e-0", "Optional"] { XCTAssertFalse(surface.contains(wrong), wrong) }
+            let body = try XCTUnwrap(surface.range(of: "#pragma body"))
+            for helper in ["officeHash", "officeNoise"] {
+                let declared = try XCTUnwrap(surface.range(of: "float \(helper)(float2"), helper)
+                XCTAssertLessThan(declared.lowerBound, body.lowerBound, helper)
+                XCTAssertTrue(surface[body.upperBound...].contains("officeNoise("), helper)
+            }
+            XCTAssertTrue(surface[..<body.lowerBound].contains("officeHash(officeCell)"))
+        }
+    }
+
     func test_anUnknownChoiceIsLeftOutAndTheCharacterStillAppears() async throws {
         let plain = try XCTUnwrap(CharacterWorkshop.shared.model(AgentLook(), light: true))
         // The second is a name every object of the script has.

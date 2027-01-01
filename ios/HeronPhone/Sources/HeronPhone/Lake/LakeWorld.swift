@@ -430,12 +430,15 @@ final class LakeWorld {
 
     func show(sky: LakeSky, place: HeronPlace, heron look: AgentLook, mood: LakeMood, bots: [LakeBot], gathered: Bool = false) {
         let night = sky == .night, moved = place.scene != self.place.scene, turned = moved || night != (self.sky == .night)
-        let rearranged = turned || place.things != self.place.things
+        let rearranged = place.things != self.place.things
+        let was3D = hasScenery
         if sky != self.sky || place != self.place {
             (self.sky, self.place) = (sky, place)
             light()
         }
-        if rearranged { furnish(night: night, anew: moved) }
+        // Homes and things are drawn differently in a 3D place, so they are made again when it comes or goes.
+        let redrawn = turned || was3D != hasScenery
+        if rearranged || redrawn { furnish(night: night, anew: moved) }
         heronMood = mood
         if look != heron.look {
             heron.look = look
@@ -456,7 +459,7 @@ final class LakeWorld {
                     sprinkle(slots[mates[i].slot].at)
                 }
                 mates[i].bot = bot
-                if turned || regrouped {
+                if redrawn || regrouped {
                     mates[i].home.removeFromParentNode()
                     mates[i].home = home(mates[i].slot, night: night)
                     stand(&mates[i])
@@ -487,7 +490,7 @@ final class LakeWorld {
     var afloat: [String] { pace.afloat }
 
     private func home(_ slot: Int, night: Bool) -> SCNNode {
-        let spot = slots[slot], home = LakeProps.home(spot.home, in: place.scene, night: night)
+        let spot = slots[slot], home = LakeProps.home(spot.home, in: place.scene, night: night, outdoors: hasScenery)
         home.simdPosition = SIMD3(spot.at.x, Self.water, spot.at.y)
         scene.rootNode.addChildNode(home)
         return home
@@ -511,7 +514,7 @@ final class LakeWorld {
             guard let thing = PlaceBook.shared.things[id] else { return nil }
             let floats = thing.spot == "sky"
             guard let at = floats ? free.air.popFirst() : free.ground.popFirst() else { return nil }
-            let node = LakeProps.node(thing.shapes, night: night)
+            let node = LakeProps.node(thing.shapes, night: night, outdoors: hasScenery)
             node.name = id
             node.simdPosition = SIMD3(at.x, at.y, at.z)
             scene.rootNode.addChildNode(node)

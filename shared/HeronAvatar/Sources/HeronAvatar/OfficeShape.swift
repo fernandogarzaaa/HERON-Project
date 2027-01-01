@@ -401,8 +401,11 @@ public enum OfficeLight {
     ///
     /// `room` adds the grain and the soft shade of a real room, for shapes that stand in one. `corner` is the x of its left
     /// wall and the z of its back wall, and `boards` how wide each board of a wooden floor is, nil when it is not one.
+    ///
+    /// `props` is for shapes that stand outdoors: grain, weave, wood and a darker foot over `ground`, the height they stand on.
+    /// `room` goes before it.
     public static func clay(night: Bool, lamps: [OfficeLamp] = [], room: Bool = false,
-                            corner: SIMD2<Float>? = nil, boards: Float? = nil) -> SCNMaterial {
+                            corner: SIMD2<Float>? = nil, boards: Float? = nil, props: Bool = false, ground: Float = 0) -> SCNMaterial {
         let material = SCNMaterial()
         material.lightingModel = .lambert
         material.diffuse.contents = PlatformColor.white
@@ -419,6 +422,8 @@ public enum OfficeLight {
             var shine = ""
             if let corner, boards != nil { shine = sheen(night: night, corner: corner) }
             material.shaderModifiers = [.surface: detail(corner: corner, boards: boards), .fragment: light + shine]
+        } else if props {
+            material.shaderModifiers = [.surface: weathered(ground: ground), .fragment: light]
         } else {
             material.shaderModifiers = [.fragment: light]
         }
@@ -443,6 +448,23 @@ public enum OfficeLight {
         """
     }
 
+    /// The noise behind every grain, as Metal declares it before a modifier's body.
+    private static let noise = """
+        float officeHash(float2 officeIn) {
+            float3 officeMix = fract(float3(officeIn.x, officeIn.y, officeIn.x) * 0.1031);
+            officeMix += dot(officeMix, float3(officeMix.y, officeMix.z, officeMix.x) + 33.33);
+            return fract((officeMix.x + officeMix.y) * officeMix.z);
+        }
+        float officeNoise(float2 officeIn) {
+            float2 officeCell = floor(officeIn);
+            float2 officePart = fract(officeIn);
+            float2 officeEase = officePart * officePart * (3.0 - 2.0 * officePart);
+            float officeLow = mix(officeHash(officeCell), officeHash(officeCell + float2(1.0, 0.0)), officeEase.x);
+            float officeHigh = mix(officeHash(officeCell + float2(0.0, 1.0)), officeHash(officeCell + float2(1.0, 1.0)), officeEase.x);
+            return mix(officeLow, officeHigh, officeEase.y) * 2.0 - 1.0;
+        }
+        """
+
     /// What makes the room's surfaces look like something. It only makes the colour lighter or darker, so every hue stays,
     /// and it does so before the light, so the sun, the sky and the lamps all see it.
     private static func detail(corner: SIMD2<Float>?, boards: Float?) -> String {
@@ -463,19 +485,7 @@ public enum OfficeLight {
             """
         }
         return """
-        float officeHash(float2 officeIn) {
-            float3 officeMix = fract(float3(officeIn.x, officeIn.y, officeIn.x) * 0.1031);
-            officeMix += dot(officeMix, float3(officeMix.y, officeMix.z, officeMix.x) + 33.33);
-            return fract((officeMix.x + officeMix.y) * officeMix.z);
-        }
-        float officeNoise(float2 officeIn) {
-            float2 officeCell = floor(officeIn);
-            float2 officePart = fract(officeIn);
-            float2 officeEase = officePart * officePart * (3.0 - 2.0 * officePart);
-            float officeLow = mix(officeHash(officeCell), officeHash(officeCell + float2(1.0, 0.0)), officeEase.x);
-            float officeHigh = mix(officeHash(officeCell + float2(0.0, 1.0)), officeHash(officeCell + float2(1.0, 1.0)), officeEase.x);
-            return mix(officeLow, officeHigh, officeEase.y) * 2.0 - 1.0;
-        }
+        \(noise)
         #pragma body
         float3 officeP = (scn_frame.inverseViewTransform * float4(_surface.position, 1.0)).xyz;
         float3 officeN = normalize((scn_frame.inverseViewTransform * float4(_surface.normal, 0.0)).xyz);
@@ -493,6 +503,40 @@ public enum OfficeLight {
         float officeLying = smoothstep(0.3, 0.7, officeN.y) * step(-0.01, officeP.y) * (1.0 - smoothstep(0.05, 0.08, officeP.y));
         float officeCrease = officeLying * (1.0 - smoothstep(0.0, 0.15, officeWallGap));
         _surface.diffuse.rgb *= officeTone * (1.0 - 0.18 * officeFoot) * (1.0 - 0.16 * officeCrease);
+        """
+    }
+
+    /// The same for what stands outdoors. Wood is told by its brown, and its grain runs front to back on a low deck, from side
+    /// to side higher up, and level on a standing face. The weave fades out far away, where it would only flicker.
+    private static func weathered(ground: Float) -> String {
+        return """
+        \(noise)
+        #pragma body
+        float3 officeP = (scn_frame.inverseViewTransform * float4(_surface.position, 1.0)).xyz;
+        float3 officeN = normalize((scn_frame.inverseViewTransform * float4(_surface.normal, 0.0)).xyz);
+        float3 officeAbs = abs(officeN);
+        float2 officeUV = officeAbs.y >= max(officeAbs.x, officeAbs.z) ? officeP.xz : (officeAbs.x >= officeAbs.z ? officeP.zy : officeP.xy);
+        float officeOver = officeP.y - (\(ground));
+        float officeUpright = 1.0 - smoothstep(0.3, 0.7, officeAbs.y);
+        float officeGrain = officeNoise(officeUV * 19.0) * 0.65 + officeNoise(officeUV * 47.0 + 11.0) * 0.35;
+        float officeTone = 1.0 + officeGrain * 0.07 + officeNoise(officeUV * 1.7 + 5.0) * 0.035;
+        float officeRed = max(_surface.diffuse.r, 0.001);
+        float officeGreen = _surface.diffuse.g / officeRed;
+        float officeBlue = _surface.diffuse.b / officeRed;
+        float officeWood = step(0.43, officeGreen) * step(officeGreen, 0.575) * step(0.19, officeBlue) * step(officeBlue, 0.285) * step(officeRed, 0.65);
+        float officeLevel = smoothstep(0.7, 0.9, officeN.y);
+        float officeClose = 1.0 - smoothstep(14.0, 24.0, length(_surface.position));
+        float officeWeave = officeNoise(officeP.xz * float2(85.0, 28.0) + 41.0) + officeNoise(officeP.xz * float2(28.0, 85.0) + 53.0);
+        officeTone += officeLevel * (1.0 - officeWood) * officeClose * officeWeave * 0.025;
+        bool officeDeep = officeUpright > 0.5 ? officeAbs.x >= officeAbs.z : officeOver < 0.1;
+        float officeAlong = officeDeep ? officeP.z : officeP.x;
+        float officeAcross = officeUpright > 0.5 ? officeP.y : (officeDeep ? officeP.x : officeP.z);
+        float2 officeRun = float2(officeAlong * 2.4, officeAcross * 48.0);
+        float officeStreak = officeNoise(officeRun) * 0.65 + officeNoise(officeRun * float2(2.1, 1.9) + 17.0) * 0.35;
+        officeTone += officeWood * officeStreak * 0.07;
+        officeTone = max(0.9, min(1.1, officeTone));
+        float officeFoot = (1.0 - smoothstep(0.3, 0.7, officeN.y)) * (1.0 - smoothstep(0.01, 0.12, officeOver));
+        _surface.diffuse.rgb *= officeTone * (1.0 - 0.18 * officeFoot);
         """
     }
 
