@@ -3,6 +3,7 @@
 ## Unreleased
 
 - In the office, characters celebrate only a finished job, not every answer, and in a team only those who had a turn.
+- An agent no longer stays "Speaking" or "Listening to you" when the app that said so quits: the mark ends after about half a minute.
 
 ## 0.4.2 — 2027-01-01
 

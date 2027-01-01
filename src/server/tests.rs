@@ -2449,6 +2449,24 @@ use super::voice::MAX_SPEAK_CHARS;
     }
 
     #[tokio::test]
+    async fn a_voice_report_nobody_renews_runs_out() {
+        let h = harness(scripted(vec![]), true, |_| {}).await;
+        let mut events = h.app.events.subscribe(None);
+        let wait = || tokio::time::sleep(Duration::from_millis(1200));
+        let states = |seen: Vec<Value>| seen.into_iter().map(|e| e["state"].as_str().unwrap().to_string()).collect::<Vec<_>>();
+        // The tests' reports hold for two seconds. A second report, and then a sentence played, keep it going.
+        assert_eq!(h.send("POST", "/voice/activity", json!({"state": "speaking"})).await.status, 204);
+        wait().await;
+        assert_eq!(h.send("POST", "/voice/activity", json!({"state": "speaking"})).await.status, 204);
+        wait().await;
+        assert_eq!(h.send("POST", "/voice/played", json!({"text": "Still here.", "start_ms": 1, "end_ms": 2})).await.status, 204);
+        wait().await;
+        assert_eq!(states(bus_events(&mut events, "agent_voice").await), ["speaking", "speaking"]);
+        tokio::time::sleep(Duration::from_millis(1500)).await;
+        assert_eq!(states(bus_events(&mut events, "agent_voice").await), ["idle"], "whoever reported has gone quiet");
+    }
+
+    #[tokio::test]
     async fn each_agent_sounds_different_and_lists_its_senses() {
         let h = harness(scripted(vec![]), true, seeing).await;
         for name in ["Ada", "Bo", "Cy"] {
