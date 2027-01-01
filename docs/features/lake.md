@@ -3,7 +3,8 @@
 The lake at the top of the home page shows what your day is like. It is there in
 the Mac app and the browser. The iPhone has [places of its own](phone.md), which
 do not follow your day. Open the line under it to read why it looks the way
-it does.
+it does. In the Mac app it is a 3D place, the same as on iPhone, where your own
+Heron wades; the browser, and a Mac that cannot draw in 3D, show it painted.
 
 ## What you see
 
@@ -12,7 +13,7 @@ it does.
 | clear, clouds or rain | the day is light, busy or very full. Snow falls instead of rain in winter |
 | a rainbow | everything for today is done |
 | fog | Heron can't read your calendar |
-| a duck with ducklings | one duckling for each meeting left today |
+| a duck with ducklings | one duckling for each meeting left today, eight at most. Its card says how many meetings are left |
 | a turtle | a job has been running for over an hour |
 | an otter | five jobs were finished today |
 | a deer | nothing is planned today |

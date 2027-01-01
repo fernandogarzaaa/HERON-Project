@@ -33,7 +33,7 @@ The recording is encrypted on your Mac. It is deleted when you save the task, wh
 
 Saving a task gives Heron no permission. A repeat asks each time before it runs a command, sends or submits something, sets up work for later, or does anything hard to undo, whatever your permission mode and standing rules say. The one exception is [unrestricted mode](unrestricted.md): while it is on, repeats and practice runs ask only before paying and before using a saved login, and where your own “ask me first” rules say so. Changes to files in the working folder follow your usual settings and can be undone. A practice run asks before every change. You sign in yourself. If something looks different from what the steps expect, Heron is told to stop and ask.
 
-A learned task is a skill in `~/.heron/skills`. Values that change each time are not kept in it.
+A learned task is a skill in `~/.heron/skills`. Values that change each time are not kept in it. If you delete the skill, the task goes with it. A new skill of the same name is a skill of its own.
 
 ## Limits
 

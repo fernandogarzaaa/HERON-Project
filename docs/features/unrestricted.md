@@ -9,7 +9,7 @@ loosest:
 | Ask first | Asks before it writes, sends or runs anything. |
 | Auto | Works in its folder on its own and asks before anything risky. |
 | Don't ask | Rarely asks: for secrets, and after it has read outside content such as a web page or an email. Commands stay in the sandbox. |
-| **Unrestricted mode** | Asks only before paying, signing in with a saved login and the few things listed below. Commands run without the sandbox. |
+| **Unrestricted mode** | Keeps the approval checks listed below. Commands run without the sandbox. |
 
 ## Giving Heron more room, without unrestricted mode
 
@@ -20,7 +20,8 @@ loosest:
   apps, scheduled jobs and bots. A conversation that works in its own copy of a
   project (a git worktree) has none of these folders, so it can't change the original.
 - **Let Heron ask to run a command outside the sandbox.** Some builds and tools
-  can't run inside it. Heron asks every time, in every mode, and shows the command.
+  can't run inside it. Heron asks in every mode, and shows the command, until you press
+  “Always allow” for that program on such a card.
   Once you say yes, nothing holds that command back: it can read your keys and
   passwords, and change Heron's own data and settings, even turn on unrestricted
   mode. What it prints counts as outside content. Off until you switch it on.
@@ -50,12 +51,19 @@ reading keys and passwords in files.
   have changed Heron's own rules and settings, or added a program that starts by
   itself.
 
+By default the mode ends after four hours. The Mac and browser show the end time
+reported by the computer. The mode you had selected takes over again when time is
+up. Unrestricted mode is unavailable when Heron runs as a server.
+
 Keep a backup of what matters, and turn the mode off when you're done.
 
 **Turning it on.** In the Mac app, Settings › Permissions › Unrestricted mode. You
 read what changes, tick a box and confirm with Touch ID or your Mac's password.
 Without the Mac app, set `unrestricted = true` under `[permissions]` in `config.toml`
-and start Heron again. A red line stays at the top of the Mac window while it is on, and a paired iPhone shows the same notice, including how long it has left. The phone cannot turn the mode off.
+and start Heron again. A red line stays at the top of the Mac window
+while the mode is on. A paired iPhone shows the time left. It checks again when the mode
+changes and when the scheduled time arrives. If it cannot confirm the change,
+retry the check or look at the Mac. The phone cannot turn this mode on or off.
 
 **Turning it off.** Press **Turn off** in that line, or choose any permission mode.
 Heron in a terminal that is already open follows with your next message.
@@ -72,6 +80,9 @@ files, and so could switch this on.
 - Commands that would wipe a disk or your whole home folder are blocked when Heron
   recognizes them.
 - Your "never" rules refuse and your "ask me first" rules ask.
+- A bot’s proposal to add a teammate needs your approval on the Mac. So do
+  connected financial tools that place orders, transfer money or withdraw
+  funds. A paired iPhone cannot approve these requests.
 - Heron asks before it presses a button it recognizes as buying or paying, and before
   each use of a login you saved. This holds for its browser and for working in your
   apps, not for what a command does.
@@ -87,3 +98,5 @@ files, and so could switch this on.
   wrote](share.md), other programs that use Heron, and bots with limits of their own
   keep the rules of the mode you chose before. Connected tool servers and AI programs
   Heron starts keep their own sandbox.
+
+AI use runs on your own provider account. No credits are included.

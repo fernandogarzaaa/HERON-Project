@@ -4,6 +4,23 @@ The Plugins page, in the Mac app and in the browser app, does two things. It con
 use, and it adds plugins: written ways of working for a kind of task, with the apps that suit them.
 Every agent and team can use both.
 
+On Mac, go to **Settings › Connections › Apps and services › Browse apps…**.
+Browsing the catalog leaves accounts disconnected. Pick a service to review its
+address and the steps to connect it. Check the region on the card before signing in.
+
+| What you want to do | New choices |
+|---|---|
+| Plan work and review documents | Basecamp, Coda, Craft, Smartsheet (US), Lucid (read-only) |
+| Find files | Egnyte, pCloud |
+| Explore feedback, contacts and product data | Jotform, Dovetail, Brevo Contacts, Amplitude (US), Mixpanel (US) |
+| Review development work | GitLab |
+| Look up documentation | Amplitude Docs, Astro Docs, DigitalOcean Docs, Svelte Docs, Twilio Docs |
+
+The five documentation services use public endpoints. They can receive the
+question you send, even without a sign-in. Keep personal details out of
+documentation searches. Smartsheet and Dovetail use keys. The other new account
+connections start in your browser. Your provider can limit which tools you can use.
+
 ## Connecting an app
 
 Pick an app and press Connect. Most open the service's own sign-in in your browser and come back by
@@ -22,6 +39,8 @@ offers a remote MCP address over HTTPS, and Find an app also searches the public
 *   **Nothing loads until it is needed.** An agent sees one short tool, `open_connector`, that names
     your apps. An app's tools join the conversation only when an agent opens it.
     From then on they are described in full, and AXIOM does not leave them out.
+*   **Names that look the same.** When two of an app's tools would get the same name, the second gets a
+    few extra characters. A rule you set for one never covers the other.
 *   **Everything asks first.** The question names the app, its address and the tool, and shows all that
     would be sent, short values first. You can also set any tool to Never.
 *   **Look-ups without asking.** Apps in HERON's list where a look-up stays in your own account have a
@@ -39,6 +58,12 @@ offers a remote MCP address over HTTPS, and Find an app also searches the public
 
 Disconnect removes the app and its sign-in from HERON. To end HERON's access on the service's side as
 well, remove it in the service's own settings.
+
+## Checking a report in the browser
+
+If a report needs a month, choose it in Plugins on your Mac. While the lookup resumes,
+use **Refresh status** in the browser. This checks the existing report. Use **Check progress**
+when it appears.
 
 ## Plugins
 

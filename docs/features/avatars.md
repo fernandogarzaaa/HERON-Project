@@ -27,14 +27,20 @@ character's name and its look now, and nothing else about the agent.
 
 **Or choose.** There are eleven characters, any colour for the character and its
 outfit, and hair, hats, glasses, faces, clothes, chest signs, body shapes and
-something for the desk.
+something for the desk. The preview stands the character on a curved paper
+backdrop with a soft shadow under its feet, light or dark as your computer or phone is.
 
-A description can only become something from those lists. When there is nothing
-like what you asked for, Heron takes the nearest and says so.
+A description can use only the shapes in those lists. If a part is unavailable,
+the preview tells you which choice to change. If the description fails, try
+again or choose the parts yourself.
 
 Gold and violet have a meaning in Heron ("waiting for you" and "outside
 content"), so a colour very close to one of them becomes the nearest yellow or
 plum.
+
+If another device changes the same character while you save, review the newer look
+before saving again. Your edits stay in the preview. If the saved look changes while
+**Restore original** is open, review it and choose **Restore original** again.
 
 ## Cost
 
@@ -58,6 +64,8 @@ avatar takes its pose and stands still.
 - `shared/HeronAvatar` is a Swift package for macOS and iOS with the SceneKit
   character. `AvatarFigure` is the moving view, `AvatarPicture` and `AvatarStill`
   draw a still, and `AvatarCharacter` is a character for a scene of your own.
+  The portrait, call, and look stages use a warm key, a cool fill, a golden rim,
+  and the shared lighting environment so feathers, fur, and eyes keep catchlights.
 - All apps use one description of the shapes and the movement,
   `shared/HeronAvatar/Characters/characters.js`. It is plain JavaScript that works
   out numbers and draws nothing: `assets/office/figure.js` draws them with
@@ -67,3 +75,5 @@ avatar takes its pose and stands still.
   forgotten.
 - `pictures.json` holds the small pictures of feathers, fur, wool and eyes.
   `scripts/build-character-pictures.cjs` draws them from code.
+
+AI use runs on your own provider account. No credits are included.

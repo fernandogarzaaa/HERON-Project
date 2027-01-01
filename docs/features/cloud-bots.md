@@ -24,7 +24,7 @@ your data first.
 
 | Command | What it does |
 | --- | --- |
-| `sudo setup.sh link` | Prints the private link again |
+| `sudo setup.sh link` | Prints the private link again, with the port the server last opened |
 | `sudo setup.sh signin` | Signs in to Claude on the server |
 | `sudo setup.sh phone` | Shows the code that pairs your iPhone |
 | `sudo setup.sh backup` | Saves a copy of Heron's data |
