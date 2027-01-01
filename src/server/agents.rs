@@ -181,20 +181,130 @@ pub(super) async fn edit_named_agent(State(st): super::S, Path(id): Path<String>
     Ok(Json(agent_json(&st, &saved)))
 }
 
+/// The names a new or renamed agent can't have.
+fn taken_names(st: &super::ServerState, but: &str) -> Result<Vec<String>, ApiError> {
+    let mut taken = vec![crate::agents::main_agent_name(&st.app.store)];
+    for agent in crate::agents::list(&st.app.store)?.into_iter().filter(|a| a.id != but) {
+        taken.push(agent.name);
+        taken.extend(agent.call_names);
+    }
+    Ok(taken)
+}
+
+/// Fill in a new agent from the owner's words. Plain code finds the ready-made helper that fits, which brings
+/// the instructions and the limits. The model makes the character. Nothing is saved.
+async fn draft_agent(State(st): super::S, Json(b): Json<Value>) -> super::ApiResult {
+    let words = looks::words(&b)?;
+    let model = looks::describer(&st)?;
+    let (starter, taken) = (crate::agent_setup::starter_for(words), taken_names(&st, "")?);
+    let made = looks::answered(crate::new_bot::describe(&*st.app.llm, &model, None, words, &taken)).await;
+    let (draft, note) = match (made, starter) {
+        (Ok(made), _) => {
+            looks::count(&st, &made.usage);
+            (made.draft, made.note)
+        }
+        // A model that is away is no reason to stop when a ready-made helper fits.
+        (Err(_), Some(s)) => {
+            let identity = crate::agents::Identity { title: s.title.into(), personality: s.personality.into(), expertise: s.expertise.iter().map(|e| (*e).into()).collect() };
+            let look = s.look.map_or_else(|| crate::looks::Look::from_seed(words), crate::agents::StarterLook::to_look);
+            let name = crate::new_bot::free_name(s.default_name.unwrap_or(s.title), &taken);
+            (crate::new_bot::Draft { name, identity, look }, "Your AI model didn't answer, so this is a ready-made helper. You can change it.".into())
+        }
+        (Err(e), None) => return Err(e),
+    };
+    let desktop = st.app.policy.mode();
+    let ceiling = match starter {
+        Some(s) => s.capped_mode(desktop.name())?,
+        None => crate::permissions::cap_mode(desktop, crate::permissions::Mode::Ask).name().into(),
+    };
+    let asked = format!("What the user wants from you: {words}");
+    let instructions = starter.map_or_else(|| asked.clone(), |s| format!("{}\n\n{asked}", s.instructions_with_skills()));
+    Ok(Json(json!({"name": draft.name, "identity": draft.identity, "look": draft.look, "instructions": instructions, "mode_ceiling": ceiling, "starter": starter.map(|s| s.id), "note": note})))
+}
+
+/// What the owner's words would change about an agent, to look at first. Nothing is saved.
+async fn suggest_change(State(st): super::S, Path(id): Path<String>, Json(b): Json<Value>) -> super::ApiResult {
+    let words = looks::words(&b)?;
+    let agent = crate::agents::list(&st.app.store)?.into_iter().find(|a| a.id == id).ok_or_else(|| voice_error("unknown_agent"))?;
+    let model = looks::describer(&st)?;
+    let made = looks::answered(crate::agent_setup::suggest(&*st.app.llm, &model, &agent, words, &taken_names(&st, &id)?)).await?;
+    looks::count(&st, &made.usage);
+    let note = if made.note.is_empty() && made.change.is_empty() { "Nothing would change. Say it another way.".into() } else { made.note };
+    Ok(Json(json!({"change": made.change, "note": note})))
+}
+
+/// Who Heron would give a piece of work to: the main agent, one agent, or a team. Plain code; nothing starts.
+async fn pick_for(State(st): super::S, Json(b): Json<Value>) -> super::ApiResult {
+    use crate::team::{assign, candidate, Pick};
+    let goal = b["goal"].as_str().unwrap_or("").trim();
+    let (cfg, store) = (st.app.cfg(), &st.app.store);
+    let pick = |a: &crate::agents::NamedAgent| Pick { agent: Some(a.id.clone()), account: None };
+    // An agent whose account can't work now is passed over.
+    let able: Vec<_> = crate::agents::list(store)?.into_iter().filter(|a| candidate(&cfg, store, &pick(a)).is_ok()).collect();
+    let chosen = crate::agent_setup::who_fits(goal, &able);
+    let members: Vec<Pick> = chosen.iter().map(|a| pick(a)).collect();
+    let names: Vec<String> = chosen.iter().map(|a| a.name.clone()).collect();
+    let (kind, roles, line) = match &chosen[..] {
+        [] => ("main", None, format!("{} does it, and asks your other agents when that helps.", crate::agents::main_agent_name(store))),
+        [one] => ("agent", None, format!("{} does it.", one.name)),
+        _ => {
+            let bots = members.iter().map(|p| candidate(&cfg, store, p)).collect::<Result<Vec<_>>>()?;
+            let roles = assign(&bots)?;
+            let [lead, builder, reviewer, researcher] = roles;
+            ("team", Some(json!({"lead": lead, "builder": builder, "reviewer": reviewer, "researcher": researcher})), crate::agent_setup::who_does_what(&names, roles))
+        }
+    };
+    Ok(Json(json!({"kind": kind, "members": members, "names": names, "roles": roles, "line": line})))
+}
+
+/// Put an agent away. It can come back ([`restore_agent`]).
 pub(super) async fn archive_named_agent(State(st): super::S, Path(id): Path<String>) -> super::ApiResult {
-    match crate::agents::remove(&st.app.store, &id) {
+    match crate::agents::archive(&st.app.store, &id) {
         Ok(true) => {
             office_changed(&st);
-            Ok(Json(json!({"deleted": true})))
+            Ok(Json(json!({"archived": true})))
         }
         Ok(false) => Err(super::ApiError(StatusCode::NOT_FOUND, "That agent is not on this computer.".into())),
-        Err(_) => Err(super::ApiError(StatusCode::CONFLICT, "The main bot cannot be removed.".into())),
+        Err(_) if id == "heron" => Err(super::ApiError(StatusCode::CONFLICT, "The main bot cannot be archived.".into())),
+        Err(e) => Err(e.into()),
     }
+}
+
+async fn list_archived(State(st): super::S) -> super::ApiResult {
+    let rows: Vec<Value> = crate::agents::archived(&st.app.store)?.iter().map(|a| json!({"id": a.agent.id, "name": a.agent.name, "title": a.agent.identity.title, "look": a.agent.look(), "at": a.at})).collect();
+    Ok(Json(json!({"agents": rows})))
+}
+
+fn not_archived() -> ApiError {
+    ApiError(StatusCode::NOT_FOUND, "That agent is not in the archive.".into())
+}
+
+async fn restore_agent(State(st): super::S, Path(id): Path<String>) -> super::ApiResult {
+    let agent = crate::agents::restore(&st.app.store, &id).map_err(|e| match e.to_string().as_str() {
+        "unknown_agent" => not_archived(),
+        "name_taken" => ApiError(StatusCode::CONFLICT, "Another agent uses this name now. Rename that one first.".into()),
+        _ => e.into(),
+    })?;
+    office_changed(&st);
+    Ok(Json(agent_json(&st, &agent)))
+}
+
+async fn delete_archived(State(st): super::S, Path(id): Path<String>) -> super::ApiResult {
+    if !crate::agents::delete_archived(&st.app.store, &id)? {
+        return Err(not_archived());
+    }
+    Ok(Json(json!({"deleted": true})))
 }
 
 pub(super) fn routes() -> Router<Arc<super::ServerState>> {
     Router::new()
         .route("/agents", get(list_named_agents).post(add_named_agent))
         .route("/agent-starters", get(list_starters))
+        .route("/agent-drafts", post(draft_agent))
+        .route("/agent-picks", post(pick_for))
         .route("/agents/{id}", post(edit_named_agent).delete(archive_named_agent))
+        .route("/agents/{id}/suggest", post(suggest_change))
+        .route("/archived-agents", get(list_archived))
+        .route("/archived-agents/{id}", delete(delete_archived))
+        .route("/archived-agents/{id}/restore", post(restore_agent))
 }

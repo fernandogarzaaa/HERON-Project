@@ -705,8 +705,11 @@ pub(crate) fn update_fields(store: &Store, id: &str, fields: AgentEdit<'_>) -> R
         write_roster(store, |agents| {
             let Some(i) = agents.iter().position(|a| a.id == id) else { bail!("unknown_agent") };
             let agent = &mut agents[i];
-            if !fields.name.trim().is_empty() {
-                agent.name = fields.name.trim().into();
+            let name = fields.name.trim();
+            if !name.is_empty() {
+                // It is called by its new name from now on, unless the owner also says what to call it.
+                let (old, calls) = (std::mem::replace(&mut agent.name, name.into()), &mut agent.call_names);
+                calls.iter_mut().filter(|c| same_name(c, &old)).for_each(|c| *c = name.into());
             }
             if let Some(names) = fields.call_names {
                 agent.call_names = names;
@@ -945,18 +948,24 @@ pub(crate) fn save_with(store: &Store, agent: &NamedAgent, also: Option<(&str, S
     }))
 }
 
-/// Remove one agent. False when it was not saved. The default agent cannot be removed.
+/// Its id is never given to another agent: conversations and jobs still name it. Kept before the agent goes,
+/// because an id that is still there and also on this list does no harm.
+fn retire(store: &Store, id: &str) -> Result<()> {
+    store.kv_update(RETIRED, |old| {
+        let mut all: HashSet<String> = old.and_then(|v| serde_json::from_str(&v).ok()).unwrap_or_default();
+        all.insert(id.to_string());
+        serde_json::to_string(&all).unwrap_or_default()
+    })?;
+    Ok(())
+}
+
+/// Remove one agent for good. False when it was not saved. The default agent cannot be removed.
 pub fn remove(store: &Store, id: &str) -> Result<bool> {
     if id == "heron" {
         bail!("heron is the default agent");
     }
     if list(store)?.iter().any(|a| a.id == id) {
-        // Kept first: an id that is still there and also on this list does no harm.
-        store.kv_update(RETIRED, |old| {
-            let mut all: HashSet<String> = old.and_then(|v| serde_json::from_str(&v).ok()).unwrap_or_default();
-            all.insert(id.to_string());
-            serde_json::to_string(&all).unwrap_or_default()
-        })?;
+        retire(store, id)?;
     }
     let removed = edit_roster(store, |agents, _| {
         let before = agents.len();
@@ -966,10 +975,109 @@ pub fn remove(store: &Store, id: &str) -> Result<bool> {
     if !removed {
         return Ok(false);
     }
-    crate::levels::forget(store, id)?;
-    crate::small_talk::forget(store, id)?;
+    forget(store, id)?;
     crate::done_check::set_agent(store, id, None)?;
     Ok(true)
+}
+
+fn forget(store: &Store, id: &str) -> Result<()> {
+    crate::levels::forget(store, id)?;
+    crate::small_talk::forget(store, id)
+}
+
+/// Agents the owner put away. They work nowhere, and come back as they were.
+const ARCHIVED: &str = "archived_agents";
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Archived {
+    pub agent: NamedAgent,
+    /// The check that says when its work is done.
+    #[serde(default)]
+    pub check: Option<crate::done_check::Check>,
+    pub at: i64,
+}
+
+fn read_archived(raw: Option<String>) -> Result<Vec<Archived>> {
+    raw.map_or(Ok(vec![]), |raw| serde_json::from_str(&raw).context("archived agents could not be read"))
+}
+
+/// The archived agents, the last one put away first.
+pub fn archived(store: &Store) -> Result<Vec<Archived>> {
+    let mut all = read_archived(store.kv_read(ARCHIVED)?)?;
+    all.reverse();
+    Ok(all)
+}
+
+/// Change the roster and the archive together, or neither.
+fn with_archive<T>(store: &Store, edit: impl FnOnce(&mut Vec<NamedAgent>, &mut Vec<Archived>, &str) -> Result<T>) -> Result<T> {
+    use rusqlite::OptionalExtension;
+    with_roster_settings(store, |main, _| store.with_conn(|db| {
+        let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        let read = |key: &str| tx.query_row("SELECT v FROM kv WHERE k=?", [key], |row| row.get::<_, String>(0)).optional();
+        let (mut agents, mut away) = (read_roster(read(KEY)?)?, read_archived(read(ARCHIVED)?)?);
+        let done = edit(&mut agents, &mut away, main)?;
+        Store::kv_set_in(&tx, KEY, &serde_json::to_string(&agents)?)?;
+        Store::kv_set_in(&tx, ARCHIVED, &serde_json::to_string(&away)?)?;
+        tx.commit()?;
+        Ok(done)
+    }))
+}
+
+/// Put one agent away. False when it was not saved. Its conversations stay and go on with the main agent.
+pub fn archive(store: &Store, id: &str) -> Result<bool> {
+    if id == "heron" {
+        bail!("heron is the default agent");
+    }
+    if !list(store)?.iter().any(|a| a.id == id) {
+        return Ok(false);
+    }
+    retire(store, id)?;
+    let check = crate::done_check::of_agent(store, id);
+    let archived = with_archive(store, |agents, away, _| {
+        let Some(at) = agents.iter().position(|a| a.id == id) else { return Ok(false) };
+        away.push(Archived { agent: agents.remove(at), check, at: crate::util::now_ts() });
+        Ok(true)
+    })?;
+    if archived {
+        crate::done_check::set_agent(store, id, None)?;
+    }
+    Ok(archived)
+}
+
+/// Bring an archived agent back with its own id, limits and rules. Its conversations are its own again. An
+/// account or a copied voice that is gone by now is not missed: it uses the usual one.
+pub fn restore(store: &Store, id: &str) -> Result<NamedAgent> {
+    let Some(was) = archived(store)?.into_iter().find(|a| a.agent.id == id) else { bail!("unknown_agent") };
+    let account_gone = was.agent.account.as_deref().is_some_and(|a| crate::accounts::get(store, a).is_err());
+    let voice_gone = crate::voice_clones::check(store, &was.agent.voice).is_err();
+    let (agent, check) = with_archive(store, |agents, away, main| {
+        let Some(at) = away.iter().position(|a| a.agent.id == id) else { bail!("unknown_agent") };
+        let Archived { mut agent, check, .. } = away.remove(at);
+        if account_gone {
+            (agent.account, agent.model) = (None, None);
+        }
+        if voice_gone {
+            agent.voice = Default::default();
+        }
+        check_names(&agent, agents, main)?;
+        agents.push(agent.clone());
+        Ok((agent, check))
+    })?;
+    crate::done_check::set_agent(store, id, check.as_ref())?;
+    Ok(agent)
+}
+
+/// Delete an archived agent for good. False when it is not in the archive.
+pub fn delete_archived(store: &Store, id: &str) -> Result<bool> {
+    let gone = with_archive(store, |_, away, _| {
+        let before = away.len();
+        away.retain(|a| a.agent.id != id);
+        Ok(away.len() != before)
+    })?;
+    if gone {
+        forget(store, id)?;
+    }
+    Ok(gone)
 }
 
 pub(crate) fn reserved(word: &str) -> bool {
@@ -1366,6 +1474,65 @@ mod tests {
         let store = Store::in_memory().unwrap();
         assert!(remove(&store, "heron").unwrap_err().to_string().contains("default agent"));
         assert!(!remove(&store, "mango").unwrap());
+    }
+
+    #[test]
+    fn a_renamed_agent_answers_to_its_new_name_and_keeps_the_others() {
+        let store = Store::in_memory().unwrap();
+        create(&store, "Mango", "", "ask", vec!["mango".into(), "Boss".into()]).unwrap();
+        create(&store, "Lux", "", "ask", vec!["Lux".into()]).unwrap();
+        let renamed = update(&store, "mango", " Papaya ", None, None, vec![]).unwrap();
+        assert_eq!((renamed.id.as_str(), renamed.name.as_str()), ("mango", "Papaya"));
+        assert_eq!(renamed.call_names, ["Papaya", "Boss"]);
+        assert!(update(&store, "mango", "Lux", None, None, vec![]).unwrap_err().to_string().contains("name_taken"));
+        assert_eq!(list(&store).unwrap()[0], renamed);
+        assert!(find_named(&store, "@mango").unwrap().is_some_and(|a| a.name == "Papaya"), "its id still finds it");
+    }
+
+    #[test]
+    fn an_archived_agent_is_gone_until_it_comes_back_as_it_was() {
+        let store = Store::in_memory().unwrap();
+        let chat = store.create_session("Notes", "user").unwrap();
+        let mut agent = mango();
+        agent.rules = vec![AgentRule { pattern: "shell:*".into(), verdict: "never".into() }];
+        agent.mode_ceiling = "readonly".into();
+        save(&store, &agent).unwrap();
+        store.kv_set(&format!("session_agent:{chat}"), "mango").unwrap();
+        let check = crate::done_check::Check::new("make test", None).unwrap();
+        crate::done_check::set_agent(&store, "mango", Some(&check)).unwrap();
+
+        assert!(archive(&store, "heron").is_err() && !archive(&store, "nobody").unwrap());
+        assert!(archive(&store, "mango").unwrap() && !archive(&store, "mango").unwrap());
+        assert!(list(&store).unwrap().is_empty() && bound_agent(&store, &chat).unwrap().is_none());
+        assert_eq!(crate::done_check::of_agent(&store, "mango"), None);
+        assert_eq!(archived(&store).unwrap()[0].agent, agent);
+
+        // A new agent may take the name, never the id. The old one then waits until the name is free.
+        let other = create(&store, "Mango", "", "ask", vec!["Mango".into()]).unwrap();
+        assert_ne!(other.id, "mango");
+        assert!(restore(&store, "mango").unwrap_err().to_string().contains("name_taken"));
+        assert_eq!(archived(&store).unwrap().len(), 1, "a refused return loses nothing");
+        remove(&store, &other.id).unwrap();
+        assert_eq!(restore(&store, "mango").unwrap(), agent, "no limit or rule is loosened");
+        assert_eq!(bound_agent(&store, &chat).unwrap(), Some(agent));
+        assert_eq!(crate::done_check::of_agent(&store, "mango"), Some(check));
+        assert!(archived(&store).unwrap().is_empty() && restore(&store, "mango").is_err());
+
+        archive(&store, "mango").unwrap();
+        assert!(delete_archived(&store, "mango").unwrap() && !delete_archived(&store, "mango").unwrap());
+        assert!(restore(&store, "mango").is_err());
+        assert_ne!(create(&store, "Mango", "", "ask", vec![]).unwrap().id, "mango");
+    }
+
+    #[test]
+    fn a_returning_agent_does_without_an_account_that_is_gone() {
+        let store = Store::in_memory().unwrap();
+        let mut agent = mango();
+        (agent.account, agent.model) = (Some("acct-gone".into()), Some("claude-haiku".into()));
+        save(&store, &agent).unwrap();
+        archive(&store, "mango").unwrap();
+        let back = restore(&store, "mango").unwrap();
+        assert_eq!((back.account, back.model), (None, None));
     }
 
     #[test]

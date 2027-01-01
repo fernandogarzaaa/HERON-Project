@@ -9,6 +9,7 @@ pub mod audit_head;
 pub mod axiom;
 pub mod backup_file;
 pub mod agents;
+mod agent_setup;
 pub mod ambient;
 pub mod app;
 pub mod bot_channel;
