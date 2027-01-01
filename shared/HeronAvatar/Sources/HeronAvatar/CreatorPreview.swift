@@ -7,6 +7,7 @@ struct CreatorPreview: View {
     let detail: Bool
     let desk: Bool
     @Environment(\.accessibilityReduceMotion) private var still
+    @Environment(\.colorScheme) private var scheme
     @State private var stage: AvatarStage?
     @State private var failed: AgentLook?
     @State private var retry = 0
@@ -19,25 +20,30 @@ struct CreatorPreview: View {
 
     var body: some View {
         let target = character
+        let dark = scheme == .dark && AvatarStage.studioSet
         ZStack {
-            LinearGradient(colors: [Color(red: 0.97, green: 0.91, blue: 0.81),
-                                    Color(red: 0.69, green: 0.78, blue: 0.77)],
+            // Shows until the 3D set is ready, in colours close to its own.
+            LinearGradient(colors: dark ? [Color(red: 0.09, green: 0.09, blue: 0.10),
+                                           Color(red: 0.20, green: 0.17, blue: 0.16)]
+                                        : [Color(red: 0.97, green: 0.91, blue: 0.81),
+                                           Color(red: 0.69, green: 0.78, blue: 0.77)],
                            startPoint: .topLeading, endPoint: .bottomTrailing)
             if let stage {
-                if !detail && stage.look == target {
+                // The 3D set draws its own shadow.
+                if !AvatarStage.studioSet && !detail && stage.look == target {
                     GeometryReader { area in
                         Ellipse().fill(.black.opacity(0.17)).frame(width: 116, height: 13)
                             .blur(radius: 7).position(x: area.size.width / 2, y: area.size.height * 0.92)
                     }
                 }
-                StudioCanvas(stage: stage, angle: Float(angle * .pi / 180), detail: detail, still: still)
+                StudioCanvas(stage: stage, angle: Float(angle * .pi / 180), detail: detail, still: still, dark: dark)
                     .opacity(stage.look == target ? 1 : 0)
                     .accessibilityHidden(true)
             }
             if failed == target {
                 Button("Retry 3D preview") { failed = nil; retry += 1 }.buttonStyle(.borderedProminent)
             } else if stage?.look != target {
-                ProgressView("Preparing preview").foregroundStyle(.black)
+                ProgressView("Preparing preview").foregroundStyle(dark ? Color.white : Color.black)
             }
         }
         .overlay(alignment: .bottomTrailing) {
@@ -106,6 +112,7 @@ private struct StudioCanvas {
     let angle: Float
     let detail: Bool
     let still: Bool
+    let dark: Bool
 
     func make() -> FigureCanvas {
         let canvas = FigureCanvas(look: stage.look, mood: .idle, framing: .full, voice: nil, still: still, prepared: stage)
@@ -114,6 +121,7 @@ private struct StudioCanvas {
     }
 
     func apply(_ canvas: FigureCanvas) {
+        stage.studioBackdrop(dark: dark)
         canvas.displayStudio(stage, angle: angle, detail: detail, still: still)
     }
 }

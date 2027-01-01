@@ -84,7 +84,9 @@ computer. A model is asked only when you describe something.
 The lake and the seven ready-made places are built in 3D around the characters, lit by the same light: what is
 far fades into haze, water mirrors what stands in it, and on a call the background is soft. A place you gave your own
 colours or things, or described yourself, is drawn as a backdrop instead, so that it shows them. In a 3D place the
-characters are lit by the place they stand in, so their edges take its sky and ground at that hour.
+characters are lit by the place they stand in, so their edges take its sky and ground at that hour. The homes
+there are built as real things: planks lashed over logs, canvas tents, crates, woven rugs, lily pads and paper
+boats of folded paper.
 
 A place whose floor is not water stands on a dry floor. Heron is no longer kept on a circular pool.
 
@@ -93,7 +95,7 @@ A place whose floor is not water stands on a dry floor. Heron is no longer kept 
 The airplane button takes Heron to one of seven Mobile Office rooms, the same styles as the Mac office
 (Lakeside, Cabin, City loft, Garden room, Beach house, Space station, Snow day), or to a dry outdoor floor:
 stone terrace, oak deck, ceramic plaza, lawn, sand court or snow field. The lake stays one choice away.
-The room is drawn with RealityKit from bundled sculpted USDZ models and PBR maps, lit by a sunlit daylight HDRI and one warm key / cool fill / golden rim rig, with warm bloom and ACES tone mapping. The HDRI lights the materials; the backdrop stays the hour's sky. The USDZ files are meter-scaled and 64-byte aligned so RealityKit can draw them, and a native heron stands in if a file cannot load. Heron keeps separate cream, slate, teal, and gold materials, and the camera pulls back so the desk, mug, and paper airplane stay in frame. Heron breathes, blinks, and looks toward taps.
+The room is drawn with RealityKit from bundled sculpted USDZ models and PBR maps, lit by a sunlit daylight HDRI and one warm key / cool fill / golden rim rig, with warm bloom and ACES tone mapping. The HDRI lights the materials; the backdrop stays the hour's sky. The window looks out on one of the 3D places, sunlight lies on the floor below it by day, and the room's feature piece is the same model as in the Mac office. The USDZ files are meter-scaled and 64-byte aligned so RealityKit can draw them, and a native heron stands in if a file cannot load. Heron keeps separate cream, slate, teal, and gold materials, and the camera pulls back so the desk, mug, and paper airplane stay in frame. Heron breathes, blinks, and looks toward taps.
 Stay here keeps the room or floor and closes the panel. Closing Travel keeps the place that was showing.
 When the phone is paired, Travel, the Dress-Up finish, and feeding are kept at the computer as well as on the phone. The Mac office shows the same companion, and a change on either app appears on the other. Offline, in the demo, or with an older computer, the phone keeps its own copy.
 
@@ -246,6 +248,8 @@ be allowed from a card; tapping one that needs you opens the question.
 - **Your team** (medium): up to three agents, and whether each needs you, works or rests.
 - **What needs you**: numbers only, for the Lock Screen and the watch face.
 - **The Watch app**: the lake, your team, what kind of question waits, and a talk with any agent.
+
+On the lake widget, the Lock Screen card and the Watch, the character stands by the 3D lake in the light of the hour. The iPhone app draws these pictures while it is open; until then, and where iOS tints a widget, the flat lake shows.
 
 They never hold job titles, commands or file names. "Your team" has your agents' names; whether iOS covers those
 while the phone is locked is up to Settings, Face ID & Passcode. Nothing can be allowed from a widget or the Watch: a

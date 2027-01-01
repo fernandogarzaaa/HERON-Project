@@ -11,6 +11,9 @@ import AppKit
 /// Mobile Office: planner layout, warm USDZ furniture, honey-oak floors, and a sunlit lakeside window.
 @MainActor
 public enum RealityOffice {
+    /// False draws the room with its cut-out landscape and plain feature prop, for the pictures that compare the two.
+    public static var realLook = true
+
     public static func room(style: String, night: Bool) -> Entity {
         let planner = OfficePlanner.shared
         let plan = planner.style(planner.first, VisitCatalog.office(style) == nil ? "lakeside" : style, furniture: true)
@@ -19,11 +22,12 @@ public enum RealityOffice {
         guard let built = planner.build(plan, rows: 2, night: night) else { return fallback(plan, night: night) }
         let opening = windowOpening(in: built.shell.parts, inFrontOf: built.bounds.z0)
         root.addChild(shell(built.shell))
-        root.addChild(OfficeInterior(plan).furnish(built.pieces))
+        root.addChild(OfficeInterior(plan).furnish(built.pieces, night: night))
         root.addChild(styleWalls(plan, opening: opening))
         root.addChild(window(plan, opening: opening, night: night))
         root.addChild(heroDesk())
         root.addChild(dressing(around: opening))
+        if realLook, !night, plan.view != "space", let sun = RealityOfficeSun.patches(below: opening) { root.addChild(sun) }
         if let dome = skyDome(night: night, style: plan.style) { root.addChild(dome) }
         return root
     }
@@ -356,7 +360,7 @@ public enum RealityOffice {
         group.name = "window:" + plan.style
         let center = opening.center, size = opening.extents
             // Fit the panorama behind the wall. The opening crops the sky and water.
-        OfficeWindow(opening: opening, view: plan.view, night: night).install(in: group)
+        OfficeWindow(opening: opening, style: plan.style, view: plan.view, night: night).install(in: group)
         var glass = PhysicallyBasedMaterial()
         glass.baseColor = .init(tint: VisitPaint.rgb( 0.96,  0.98,  1,  0.05))
         glass.roughness = 0.02

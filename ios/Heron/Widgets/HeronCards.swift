@@ -205,7 +205,10 @@ private struct Figure: View {
     private let store = GlanceStore()
 
     var body: some View {
-        if let name, store?.picture(name) != nil { GlancePicture(name, in: store) } else { HeronGlyph().foregroundStyle(GlanceLook.ink2).padding(6).accessibilityHidden(true) }
+        if let scene = GlanceScene(name, at: .now, in: store) {
+            // A small window onto the lake, closer in than the widget's so the character still reads.
+            scene.scaleEffect(1.4, anchor: UnitPoint(x: 0.5, y: 0.36)).clipShape(.rect(cornerRadius: 12))
+        } else if let name, store?.picture(name) != nil { GlancePicture(name, in: store) } else { HeronGlyph().foregroundStyle(GlanceLook.ink2).padding(6).accessibilityHidden(true) }
     }
 }
 

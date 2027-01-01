@@ -3,7 +3,8 @@
 The lake at the top of the home page shows what your day is like. It is there in
 the Mac app and the browser. The iPhone has [places of its own](phone.md), which
 do not follow your day. Open the line under it to read why it looks the way
-it does.
+it does. In the Mac app it is a 3D place, the same as on iPhone, where your own
+Heron wades; the browser, and a Mac that cannot draw in 3D, show it painted.
 
 ## What you see
 

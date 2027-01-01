@@ -33,8 +33,14 @@ struct HomeView: View {
         // What it shows gets old by itself, and the sky changes.
         TimelineView(.everyMinute) { context in
             let glance = model.glance, news = glance?.news(at: context.date) ?? .old
+            // Read so that a picture that arrives is looked for again.
+            let _ = model.pictures
+            let scene = dim ? nil : GlanceScene(glance?.figure(at: context.date), at: context.date, in: model.store)
             VStack(spacing: 4) {
-                if dim { HeronGlyph().foregroundStyle(GlanceLook.ink2).frame(width: 64, height: 68).frame(maxHeight: .infinity) } else {
+                if dim { HeronGlyph().foregroundStyle(GlanceLook.ink2).frame(width: 64, height: 68).frame(maxHeight: .infinity) } else if scene != nil {
+                    // The character is part of the picture behind.
+                    Color.clear.frame(maxHeight: .infinity)
+                } else {
                     GlancePicture(glance?.figure(at: context.date), in: model.store).id(model.pictures)
                         .opacity(news == .old ? 0.5 : 1)
                         .frame(maxHeight: .infinity)
@@ -45,7 +51,9 @@ struct HomeView: View {
             // The corners below are empty, and the character needs the room.
             .ignoresSafeArea(edges: .bottom)
             .containerBackground(for: .navigation) {
-                if dim { Color.black } else {
+                if dim { Color.black } else if let scene {
+                    WatchLake(scene: scene, isOld: news == .old)
+                } else {
                     GlanceLake(date: context.date)
                         // Behind the clock and the name, which are white by day too.
                         .overlay(alignment: .top) { LinearGradient(colors: [GlanceLook.deep.opacity(0.6), GlanceLook.deep.opacity(0)], startPoint: .top, endPoint: .bottom).frame(height: 90) }
@@ -86,6 +94,30 @@ struct HomeView: View {
             Text("Open \(GlanceLook.app) on your iPhone").font(.headline).multilineTextAlignment(.center)
             if let glance { Text("Last heard \(glance.at.formatted(date: .omitted, time: .shortened))").font(.footnote).foregroundStyle(GlanceLook.ink2) }
         }
+    }
+}
+
+/// The 3D lake with its character in the upper part of the screen, fading into deep water where the words are.
+private struct WatchLake: View {
+    let scene: GlanceScene
+    let isOld: Bool
+
+    var body: some View {
+        GeometryReader { box in
+            ZStack(alignment: .top) {
+                GlanceLook.deep
+                scene.frame(width: box.size.width, height: box.size.width).clipped()
+                    .overlay(GlanceLook.deep.opacity(isOld ? 0.45 : 0))
+                    .overlay {
+                        // Dark at the top for the clock and the name, and into the water at the foot.
+                        LinearGradient(stops: [.init(color: GlanceLook.deep, location: 0), .init(color: GlanceLook.deep.opacity(0.35), location: 0.08),
+                                               .init(color: GlanceLook.deep.opacity(0), location: 0.2), .init(color: GlanceLook.deep.opacity(0), location: 0.62),
+                                               .init(color: GlanceLook.deep, location: 1)], startPoint: .top, endPoint: .bottom)
+                    }
+                    .offset(y: box.size.height * 0.04)
+            }
+        }
+        .ignoresSafeArea()
     }
 }
 

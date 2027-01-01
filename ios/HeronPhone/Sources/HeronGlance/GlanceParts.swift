@@ -61,9 +61,23 @@ public struct GlancePicture: View {
 
     /// On a tinted Home Screen or watch face it keeps its own colours.
     @ViewBuilder
-    private static func plain(_ image: Image) -> some View {
+    fileprivate static func plain(_ image: Image) -> some View {
         if #available(iOS 18, watchOS 11, *) { image.widgetAccentedRenderingMode(.fullColor) } else { image }
     }
+}
+
+/// A character standing by the lake in 3D, as the iPhone app drew it for the hour.
+public struct GlanceScene: View {
+    private let picture: UIImage
+
+    /// nil until the app has drawn it; the flat lake and the cut-out picture stand in until then.
+    public init?(_ figure: String?, at date: Date, in store: GlanceStore?) {
+        let sky = LakeSky.at(hour: Calendar.current.component(.hour, from: date))
+        guard let figure, let file = store?.picture(Glance.scenic(figure, sky)), let picture = UIImage(contentsOfFile: file.path) else { return nil }
+        self.picture = picture
+    }
+
+    public var body: some View { GlancePicture.plain(Image(uiImage: picture).resizable()).scaledToFill().accessibilityHidden(true) }
 }
 
 /// An agent's face, with a gold ring while it waits.

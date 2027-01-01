@@ -56,6 +56,8 @@ final class MacVisitCanvas: NSView {
     private var props = VisitProps()
     private var motes: [ModelEntity] = []
     private var air = PlaceAtmosphere.goldenFallback
+    /// The outdoor floor's node and the real place behind it, where there is one.
+    private var outside: (holder: Entity, match: MacVisitPlace.Match)?
 
     init(visit: VisitPlace, wardrobe: StageWardrobe, still: Bool, weather: String? = nil, initialFeed: Int = 0) {
         super.init(frame: .zero)
@@ -165,14 +167,16 @@ final class MacVisitCanvas: NSView {
         motes.removeAll()
         root.children.removeAll()
         VisitLighting.present(view, air: air)
-        root.addChild(VisitLighting.rig(air))
+        outside = nil
+        let rig = VisitLighting.rig(air)
+        root.addChild(rig)
         switch visit.kind {
         case .lake:
             break
         case .office:
             root.addChild(RealityOffice.interactiveRoom(style: visit.id, night: air.isNight))
         case .outdoor:
-            if let floor = VisitCatalog.outdoor(visit.id) { root.addChild(RealityOutdoors.floor(floor, night: air.isNight)) }
+            if let floor = VisitCatalog.outdoor(visit.id) { goOutside(floor, rig: rig) }
         }
         props = VisitProps(in: root)
         replaceFigure()
@@ -187,6 +191,40 @@ final class MacVisitCanvas: NSView {
         let shot = VisitLighting.camera(visit: visit.usesReality ? visit : VisitPlace(kind: .office, id: "lakeside"), typing: false, sheet: false, closeUp: closeUp)
         if let lens = camera as? PerspectiveCamera { lens.camera.fieldOfViewInDegrees = shot.fov }
         camera.look(at: shot.aim, from: shot.eye, relativeTo: nil)
+        showPlace(eye: shot.eye, aim: shot.aim, fov: shot.fov)
+    }
+
+    /// A real 3D place for the floor. Where it can't be drawn, the floor is as it was.
+    private func goOutside(_ floor: OutdoorFloor, rig: Entity) {
+        let shot = VisitLighting.camera(visit: visit, typing: false, sheet: false, closeUp: false)
+        let hour = MacVisitPlace.hour(air)
+        guard let match = MacVisitPlace.match(floor.id),
+              MacVisitPlace.picture(match, hour: hour, eye: shot.eye, aim: shot.aim, fov: shot.fov) != nil else {
+            root.addChild(RealityOutdoors.floor(floor, night: air.isNight))
+            return
+        }
+        let holder = Entity()
+        holder.name = "outdoor:" + floor.id
+        root.addChild(holder)
+        outside = (holder, match)
+        // Heron takes the colour of the place's sun and sky, so the two are one picture.
+        if let light = PlaceScenery.light(match.scene, hour: hour, colors: MacVisitPlace.colors(match.scene, hour: hour)) {
+            let lamps = rig.children.compactMap { $0 as? DirectionalLight }
+            lamps.first?.light.color = light.sun
+            lamps.last?.light.color = light.rim
+        }
+    }
+
+    /// The picture belongs to one shot, so the close-up gets its own.
+    private func showPlace(eye: SIMD3<Float>, aim: SIMD3<Float>, fov: Float) {
+        guard let outside,
+              let image = MacVisitPlace.picture(outside.match, hour: MacVisitPlace.hour(air), eye: eye, aim: aim, fov: fov),
+              let plate = MacVisitPlace.plate(image, eye: eye, aim: aim, fov: fov,
+                                              dull: air.weather == .overcast || air.weather == .rain) else { return }
+        let name = "place:" + outside.match.scene
+        outside.holder.findEntity(named: name)?.removeFromParent()
+        plate.name = name
+        outside.holder.addChild(plate)
     }
 
     private func addMotes() {

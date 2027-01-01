@@ -330,6 +330,7 @@ final class LakeWorld {
             key.maximumShadowDistance = 100
         }
         for patch in grounding { patch.isHidden = scenery == nil }
+        boats.dress(outdoors: scenery != nil && LakeProps.isBuilt)
         isStale = true
     }
 

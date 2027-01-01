@@ -19,6 +19,7 @@ extension PhoneModel {
 #if os(iOS)
 import BackgroundTasks
 import HeronAvatar
+import HeronPlaces
 import Observation
 import UIKit
 import WatchConnectivity
@@ -79,6 +80,16 @@ public final class GlanceKeeper: NSObject, WCSessionDelegate {
         let heron = model.look(of: "heron")
         glance.heron = .init(waving: name(Sketch(look: heron, mood: .waiting, framing: .full)), fishing: name(Sketch(look: heron, mood: .fishing, framing: .full)),
                              sleeping: name(Sketch(look: heron, mood: .sleeping, framing: .full)))
+        // Who the lake widget and the Watch show is also drawn standing by the water, once for each hour, because they
+        // change their sky while the app sleeps.
+        for figure in glance.scenicFigures {
+            guard let plain = sketches[figure] else { continue }
+            for sky in LakeSky.allCases {
+                var one = plain
+                one.sky = sky
+                sketches[Glance.scenic(figure, sky)] = one
+            }
+        }
         // A notification may have changed it since.
         let before = store.read(), news = before.map { !$0.says(glance) } ?? true
         // While a job runs the same is said many times a minute.
@@ -99,6 +110,8 @@ public final class GlanceKeeper: NSObject, WCSessionDelegate {
     /// One picture to draw. Its name changes with the look.
     private struct Sketch {
         let look: AgentLook, mood: AvatarMood, framing: AvatarFraming
+        /// Set when it is drawn standing by the lake at this hour.
+        var sky: LakeSky?
 
         @MainActor var name: String {
             var look = look
@@ -113,11 +126,26 @@ public final class GlanceKeeper: NSObject, WCSessionDelegate {
         drawing = Task {
             // The lake is on screen and goes first.
             try? await Task.sleep(for: .seconds(2))
-            for name in store.missing(glance) {
+            defer { PlacePicture.rest() }
+            let now = LakeSky.now
+            // The cut-outs first, then the lake at this hour, then the other hours. One hour and look after another, so
+            // the place is built once for them.
+            func turn(_ name: String) -> (Int, String, String) {
+                guard let sketch = sketches[name], let sky = sketch.sky else { return (0, "", name) }
+                return (sky == now ? 1 : 2, sky.rawValue, "\(sketch.look)")
+            }
+            for name in store.missing(glance).sorted(by: { turn($0) < turn($1) }) {
                 // iOS lets no app draw in 3D out of sight. The next time it opens will do.
                 guard !Task.isCancelled, UIApplication.running?.applicationState == .active, let sketch = sketches[name] else { return }
-                guard let picture = await AvatarPicture.load(look: sketch.look, mood: sketch.mood, framing: sketch.framing, pixels: sketch.framing == .portrait ? 160 : 360),
-                      let data = UIImage(cgImage: picture).pngData(), !Task.isCancelled else { continue }
+                let drawn: CGImage?
+                if let sky = sketch.sky {
+                    // Each takes a moment on the main thread; the screen gets a turn between two.
+                    try? await Task.sleep(for: .milliseconds(200))
+                    drawn = await PlacePicture.standing(look: sketch.look, mood: sketch.mood, in: Self.lake(sky), pixels: 360)
+                } else {
+                    drawn = await AvatarPicture.load(look: sketch.look, mood: sketch.mood, framing: sketch.framing, pixels: sketch.framing == .portrait ? 160 : 360)
+                }
+                guard let picture = drawn, let data = UIImage(cgImage: picture).pngData(), !Task.isCancelled else { continue }
                 store.add(data, named: name)
                 sendWanted()
             }
@@ -125,6 +153,12 @@ public final class GlanceKeeper: NSObject, WCSessionDelegate {
             store.tidy(glance)
             reload()
         }
+    }
+
+    /// The lake the widgets show, in its own colours for that hour.
+    private static func lake(_ sky: LakeSky) -> AvatarScenery {
+        let all = PlaceBook.shared.scenes[HeronPlace.lake]?.colors
+        return AvatarScenery(scene: HeronPlace.lake, hour: sky.rawValue, colors: all?[sky.rawValue] ?? all?["day"] ?? [])
     }
 
     // MARK: Out of sight
