@@ -114,6 +114,14 @@ public enum CallDetection {
         "com.skype.skype",
     ]
 
+    /// Parts of macOS that read what other apps play, never a microphone. Core Audio lists that as capturing too, and it can
+    /// stay so for hours: the moving bars beside a playing song come from here.
+    private static let soundMeters: Set<String> = ["com.apple.mediaremoteuiservice"]
+
+    public static func isSoundMeter(bundleID: String?) -> Bool {
+        bundleID.map { soundMeters.contains($0.lowercased()) } ?? false
+    }
+
     public static func isCallApp(bundleID: String?) -> Bool {
         guard let id = bundleID?.lowercased(), !id.isEmpty else { return false }
         return callApps.contains { id == $0 || id.hasPrefix($0 + ".") }
@@ -174,7 +182,7 @@ public enum CallDetection {
     public static func inCall(_ processes: [AudioProcess], ownPID: Int32, windowTitles: (any WindowTitleSource)? = nil) -> Bool {
         processes.contains { process in
             guard process.pid != ownPID else { return false }
-            if process.runningInput { return true }
+            if process.runningInput, !isSoundMeter(bundleID: process.bundleID) { return true }
             guard process.runningOutput else { return false }
             if isCallApp(bundleID: process.bundleID) { return true }
             // Titles are asked for only while a browser plays audio, and all that is kept of them is "Meet or not".
@@ -215,14 +223,17 @@ public struct CoreAudioProcessList: AudioProcessListing {
     func microphoneIsExclusive(to ownPID: Int32) -> Bool {
         Self.microphoneIsExclusive(to: ownPID, objects: processObjects,
                                    input: { number($0, kAudioProcessPropertyIsRunningInput) },
-                                   pid: { number($0, kAudioProcessPropertyPID) })
+                                   pid: { number($0, kAudioProcessPropertyPID) }, bundleID: bundleID)
     }
 
     static func microphoneIsExclusive(to ownPID: Int32, objects: () -> [AudioObjectID]?,
-                                      input: (AudioObjectID) -> UInt32?, pid: (AudioObjectID) -> Int32?) -> Bool {
+                                      input: (AudioObjectID) -> UInt32?, pid: (AudioObjectID) -> Int32?,
+                                      bundleID: (AudioObjectID) -> String? = { _ in nil }) -> Bool {
         guard let listed = objects() else { return false }
         return listed.allSatisfy { object in
-            if let running = input(object) { return running == 0 || pid(object) == ownPID }
+            if let running = input(object) {
+                return running == 0 || pid(object) == ownPID || CallDetection.isSoundMeter(bundleID: bundleID(object))
+            }
             // An app that just quit can't be read, and is no longer in the list.
             return objects()?.contains(object) == false
         }

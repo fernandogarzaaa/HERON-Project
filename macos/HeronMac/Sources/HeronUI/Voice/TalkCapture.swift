@@ -9,6 +9,7 @@ public enum TalkBlock: Equatable, Sendable {
     case speechDenied
     case speechUnavailable
     case noMicrophone
+    case lidShut
     case stopped
 
     public var message: String {
@@ -21,6 +22,8 @@ public enum TalkBlock: Equatable, Sendable {
             "Speech recognition on this Mac isn't available, so Talk stays off. Nothing was recorded."
         case .noMicrophone:
             "This Mac has no microphone connected. Connect one, then turn Talk on again."
+        case .lidShut:
+            VoiceSessionError.lidShut.message
         case .stopped:
             "Heron stopped hearing you, so Talk is off. Check your microphone, then turn Talk on again."
         }
@@ -32,6 +35,8 @@ public enum TalkBlock: Equatable, Sendable {
             URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Microphone")
         case .speechDenied:
             URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_SpeechRecognition")
+        case .lidShut:
+            URL(string: "x-apple.systempreferences:com.apple.Sound-Settings.extension")
         case .speechUnavailable, .noMicrophone, .stopped:
             nil
         }
@@ -39,7 +44,7 @@ public enum TalkBlock: Equatable, Sendable {
 
     public var actionTitle: String? {
         switch self {
-        case .microphoneDenied, .speechDenied: "System Settings"
+        case .microphoneDenied, .speechDenied, .lidShut: "System Settings"
         case .speechUnavailable, .noMicrophone, .stopped: nil
         }
     }
@@ -291,7 +296,11 @@ public final class VoiceStore {
                 block = nil
             } catch {
                 end()
-                block = error as? VoiceSessionError == .noMicrophone ? .noMicrophone : .speechUnavailable
+                block = switch error as? VoiceSessionError {
+                case .noMicrophone: .noMicrophone
+                case .lidShut: .lidShut
+                default: .speechUnavailable
+                }
             }
         case .microphoneDenied:
             end()

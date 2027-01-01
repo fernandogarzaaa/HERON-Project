@@ -178,9 +178,14 @@ camera, and gives way. It takes each back by itself.
     for every app. Hands-free listening uses the Mac's own microphone instead, and stays off, saying
     why, when there is none (a shut lid turns it off). Talk does the same while another app plays
     sound, and says so; with nothing playing, or no other microphone, it uses the headset's.
-*   **Microphone.** Listening pauses while another app captures audio (see Calls above).
+*   **Microphone.** Listening pauses while another app captures audio (see Calls above). The part of
+    macOS that draws the moving bars beside a playing song (`com.apple.MediaRemoteUIService`) doesn't
+    count: it reads what plays, not the microphone.
+*   **A shut lid.** It turns a MacBook's own microphone off. While that one is the chosen microphone,
+    hands-free listening and Talk stay off and say so, instead of listening to silence.
 *   **Camera.** While another app uses the camera, or during a call, the camera closes, and with it
     hands-free listening. The menu says "Waiting for another app".
+*   **In words.** Settings › Agent Link says whether Heron can see and hear you now, and if not, why.
 *   **Speaking first.** While another app plays sound, or during a call, an alert is shown as a
     notification without names or details, and not said. Answers to what was asked aloud are still said.
 *   **Follow-ups.** While another app plays sound, a phrase must start with an agent's name, so a

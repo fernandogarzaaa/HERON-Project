@@ -291,6 +291,11 @@ final class LiveRehearsalTests: XCTestCase {
         XCTAssertFalse(exclusive([10, 20], otherPID: nil))
         XCTAssertFalse(exclusive([10, 20], otherInput: nil))
         XCTAssertFalse(exclusive(nil))
+        func meter(_ bundleID: String?) -> Bool {
+            CoreAudioProcessList.microphoneIsExclusive(to: 1, objects: { [20] }, input: { _ in 1 }, pid: { _ in 2 }, bundleID: { _ in bundleID })
+        }
+        XCTAssertTrue(meter("com.apple.MediaRemoteUIService"), "it reads what plays, not the microphone")
+        XCTAssertFalse(meter("com.example.recorder"))
     }
 
     func testAnAppThatQuitsDuringTheCheckIsNotTakenForTheMicrophone() {
