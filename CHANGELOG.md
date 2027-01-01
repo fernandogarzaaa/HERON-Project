@@ -6,6 +6,7 @@
 - Gmail and Google Calendar under Apps and services no longer say "Connected" when you never signed in. Heron points you to Settings › Connections › Google, which works. Other apps that sign in through the browser now always ask you to sign in.
 - A schedule or reminder that has to wait (for example on a subscription login) now sends you a notification, once, and says where to allow it. A one-time reminder stays in the list so you can press "Run now". When you ask for a reminder in chat, Heron says right away if it will have to wait.
 - A scheduled job or automation that needs your yes now says so: its notification reads "… is waiting for your yes", the Mac's Inbox number goes up and your iPhone is asked.
+- After you approve a step that was waiting, its conversation now says what happened, so you see the result and Heron no longer thinks the step was not done.
 
 ## 0.4.2 — 2027-01-01
 

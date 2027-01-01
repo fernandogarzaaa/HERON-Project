@@ -34,6 +34,17 @@ impl Drop for BackgroundLock {
     }
 }
 
+/// How the note about a step approved later begins.
+const APPROVED_LATER: &str = "You approved this later: ";
+
+/// That note as the owner reads it: without the marks around a result that came from outside.
+pub(crate) fn shown_approved_later(text: &str) -> Option<String> {
+    let (head, block) = text.split_once("\n<untrusted_content")?;
+    let head_ok = head.trim_start_matches("**Heron**\n\n").starts_with(APPROVED_LATER);
+    let block = format!("<untrusted_content{block}");
+    head_ok.then(|| format!("{head}\n{}", crate::util::unwrap_untrusted(&block)))
+}
+
 pub struct App {
     cfg: Arc<RwLock<Arc<Config>>>,
     pub store: Store,
@@ -1758,6 +1769,9 @@ impl App {
 
     /// Publish the last event of a run.
     pub fn publish_run_end(&self, session_id: &str, run_id: &str) {
+        for note in self.store.take_queued_messages(session_id) {
+            let _ = self.store.append_message(session_id, &note);
+        }
         self.events.publish(session_id, run_id, serde_json::json!({"type": "run_end"}));
     }
 
@@ -2775,7 +2789,12 @@ impl App {
             if by != By::Mac {
                 return changed();
             }
-            return Ok(CarriedOut { text: self.resume_parked(&parked, handler).await?, notice: None });
+            let done = self.resume_parked(&parked, handler).await;
+            match &done {
+                Ok(text) => self.note_approved_later(&parked.session_id, &parked.summary, true, text, false),
+                Err(e) => self.note_approved_later(&parked.session_id, &parked.summary, false, &format!("{e:#}"), false),
+            }
+            return Ok(CarriedOut { text: done?, notice: None });
         }
         // Run again on an interrupted call, or a read-only mode: a block is not final, so the user can
         // fix its cause.
@@ -2912,12 +2931,18 @@ impl App {
                 crate::journal::Guarded::Ran(r) => r,
                 crate::journal::Guarded::NotRun(text) => {
                     self.store.resolve_approval(id, "failed", Some(&text))?;
+                    self.note_approved_later(&parked.session_id, &summary, false, &text, false);
                     anyhow::bail!("It did not work: {text}{}", unkept.map(|u| format!("\n\n{u}")).unwrap_or_default());
                 }
             }
         } else {
             tokio::time::timeout(limit, work).await.unwrap_or_else(|_| Err(anyhow::anyhow!("it took too long and was stopped")))
         };
+        // The result counts for the conversation as a tool result would.
+        let outside = crate::agent::outside_output(tool.as_ref(), outcome.is_ok(), outcome.as_deref().unwrap_or_default(), &args, &ctx);
+        if (outside || ctx.tainted.load(Ordering::SeqCst)) && !self.session_tainted(&parked.session_id) {
+            let _ = self.store.kv_set(&format!("tainted:{}", parked.session_id), "1");
+        }
         let (status, text) = match outcome {
             // A command that ran and ended with an error has not done what was approved.
             Ok(t) => (if exit_ok { "approved" } else { "failed" }, crate::util::truncate_middle(&t, 4000)),
@@ -2925,10 +2950,40 @@ impl App {
         };
         self.store.audit_row(&crate::store::AuditRow { session_id: &parked.session_id, tool: &parked.tool, args: &crate::util::clean_preview(&parked.args, 600), decision: "approved-later", result: &crate::util::clean_preview(&text, 300), tainted: parked.tainted, ..Default::default() });
         self.store.resolve_approval(id, status, Some(&text))?;
+        // What a stored credential returned is not copied anywhere.
+        let result = if risk == crate::permissions::Effect::SensitiveRead { "(not copied here)" } else { &text };
+        self.note_approved_later(&parked.session_id, &summary, status == "approved", result, outside);
         if status == "failed" {
             anyhow::bail!("It did not work: {text}{}", unkept.map(|u| format!("\n\n{u}")).unwrap_or_default());
         }
         Ok(CarriedOut { text, notice: unkept })
+    }
+
+    /// Tell the conversation a step came from what became of it after the owner approved it: they
+    /// read it there, and the model at its next turn.
+    fn note_approved_later(&self, session_id: &str, summary: &str, ran: bool, result: &str, outside: bool) {
+        if !self.store.has_session(session_id) {
+            return;
+        }
+        let head = format!("{APPROVED_LATER}{}. {}", crate::util::clean_preview(summary, 200), if ran { "It ran:" } else { "It did not work:" });
+        let result = crate::util::truncate_middle(&crate::util::redact_secrets(result), 1500);
+        let result = if outside { crate::util::wrap_untrusted("approved-step", &result) } else { result };
+        let mut note = format!("{head}\n{result}");
+        if crate::team::is_team(&self.store, session_id) {
+            note = format!("**Heron**\n\n{note}");
+        }
+        let note = crate::llm::Message::assistant(note);
+        // Only after a finished reply can a message be added; anything else waits for the next turn.
+        let finished = !self.runs.contains(session_id)
+            && self.store.load_messages(session_id).is_ok_and(|m| m.last().is_none_or(|m| m.role == "assistant" && m.tool_calls.is_empty()));
+        let kept = if finished { self.store.append_message(session_id, &note) } else { self.store.queue_message(session_id, &note) };
+        match kept {
+            // The clients add such a line to the reply on screen.
+            Ok(()) => {
+                self.events.publish(session_id, "", crate::always::notice(&head.replace("It ran:", "It ran.").replace("It did not work:", "It did not work."), true));
+            }
+            Err(e) => eprintln!("heron: the result of an approved step was not added to its conversation: {e:#}"),
+        }
     }
 
     /// Whether a parked call counts as made after outside content, as it stands now.
@@ -6191,6 +6246,49 @@ mod tests {
         let events = drain(&mut bus).await;
         assert!(events.iter().any(|e| e.kind() == "approval_parked"));
         assert!(events.iter().any(|e| e.kind() == "notification" && e.json["title"] == "digest is waiting for your yes"));
+    }
+
+    #[tokio::test]
+    async fn a_step_approved_later_is_noted_in_its_conversation() {
+        let dir = tempfile::tempdir().unwrap();
+        let app = plain_app(dir.path(), vec![Message::assistant("It ran.")]).await;
+        let mut session = Session::create(&app.store, "").unwrap();
+        app.store.append_message(&session.id, &Message::user("write a")).unwrap();
+        app.store.append_message(&session.id, &Message::assistant("It waits for you.")).unwrap();
+        let park = |name: &str| {
+            let args = json!({"path": name, "content": "x"});
+            app.store.park_approval(&session.id, "write_file", &args.to_string(), &format!("write {name}"), "", "write", false, "user").unwrap()
+        };
+        let last = || app.store.load_messages(&session.id).unwrap().pop().unwrap();
+        let id = park("a.txt");
+        // A card that reads differently now waits once more, with the new words.
+        if app.run_parked(id).await.is_err() {
+            app.run_parked(id).await.unwrap();
+        }
+        assert_eq!(last().role, "assistant");
+        assert!(last().text().starts_with("You approved this later: ") && last().text().contains("It ran:"), "{}", last().text());
+        // While a reply is under way the note waits, and goes in after it.
+        let held = app.runs.hold(&session.id);
+        let before = app.store.load_messages(&session.id).unwrap().len();
+        let id = park("b.txt");
+        if app.run_parked(id).await.is_err() {
+            app.run_parked(id).await.unwrap();
+        }
+        assert_eq!(app.store.load_messages(&session.id).unwrap().len(), before);
+        drop(held);
+        app.publish_run_end(&session.id, "r");
+        assert!(last().text().contains("b.txt"), "{}", last().text());
+        // The model reads them at its next turn.
+        session = Session::load(&app.store, &session.id).unwrap();
+        app.agent(Arc::new(DenyAll)).run_turn(&mut session, "did it run?", &crate::agent::null_sink()).await.unwrap();
+        assert!(session.messages.iter().any(|m| m.role == "assistant" && m.text().starts_with("You approved this later: ") && m.text().contains("a.txt")));
+    }
+
+    #[test]
+    fn an_outside_result_reads_without_its_marks_in_the_transcript() {
+        let note = format!("{APPROVED_LATER}fetch. It ran:\n{}", crate::util::wrap_untrusted("approved-step", "page words"));
+        assert_eq!(shown_approved_later(&note).unwrap(), "You approved this later: fetch. It ran:\npage words");
+        assert!(shown_approved_later(&crate::util::wrap_untrusted("x", "y")).is_none());
     }
 
     #[tokio::test]

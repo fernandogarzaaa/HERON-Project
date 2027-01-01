@@ -110,6 +110,9 @@ pub(super) async fn get_session(State(st): super::S, Path(id): Path<String>) -> 
             if let Some(said) = Some(m).filter(|m| m.role == "user").and_then(|m| m.text().strip_prefix(crate::link::SPOKEN_MARK)) {
                 shown["content"] = json!(said.trim_start());
             }
+            if let Some(said) = Some(m).filter(|m| m.role == "assistant").and_then(|m| crate::app::shown_approved_later(m.text())) {
+                shown["content"] = json!(said);
+            }
             // The model's marks become the sources the owner can open.
             if let Some((text, sources)) = Some(m).filter(|m| m.role == "assistant").and_then(|m| crate::my_files::cite::saved(&cfg, &id, m.text())) {
                 shown["content"] = json!(text);

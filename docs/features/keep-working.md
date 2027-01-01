@@ -26,7 +26,8 @@ While it is on:
 ## What does not change
 
 - Steps that need your OK still wait for it. A job that stops at one notifies you that it is waiting for your yes,
-  and your iPhone is asked. A team that goes on by itself follows the mode for background work in
+  and your iPhone is asked. Once you approve a step later, what came of it is written into its conversation, where
+  you and Heron both see it. A team that goes on by itself follows the mode for background work in
   Settings › Permissions, even if you left Heron in a freer one, until you write in its chat.
 - "Pause Heron" still holds everything that Heron would start by itself, teams after a restart included.
 - A team goes on by itself after a restart at most three times a day. After that it waits for you, so that work which brings
