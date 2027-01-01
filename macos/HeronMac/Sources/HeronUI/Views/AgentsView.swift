@@ -95,7 +95,7 @@ struct AgentsView: View {
             SectionLabel("Your agents")
             problems
             LazyVGrid(columns: [GridItem(.adaptive(minimum: 240), spacing: Spacing.s3, alignment: .top)], spacing: Spacing.s3) {
-                ForEach(store.agents) { card($0) }
+                ForEach(byUrgency) { card($0) }
                 addTile
             }
             if !desk.archived.isEmpty || desk.archiveError != nil { archivedList }
@@ -110,6 +110,11 @@ struct AgentsView: View {
         if let error = store.saveError, desk.sheet == nil { problem(error) }
         if let error = model.jobs.error, model.jobs.outgoing == nil { problem(error) }
         if let note = model.jobs.note { Text(note).foregroundStyle(theme.ink).fixedSize(horizontal: false, vertical: true) }
+    }
+
+    private var byUrgency: [NamedAgent] {
+        let ranked = store.agents.enumerated().map { (place: $0.offset, rank: status($0.element).kind.rawValue, agent: $0.element) }
+        return ranked.sorted { ($0.rank, $0.place) < ($1.rank, $1.place) }.map(\.agent)
     }
 
     private func status(_ agent: NamedAgent) -> AgentDeskStore.Status {
@@ -303,7 +308,7 @@ struct AgentStatusLine: View {
         HStack(alignment: .firstTextBaseline, spacing: Spacing.s2) {
             Circle().fill(mark).frame(width: 7, height: 7).accessibilityHidden(true)
             Text(status.words)
-                .font(status.kind == .ready ? HeronFont.callout : HeronFont.callout.weight(.semibold))
+                .font(status.kind == .ready || status.kind == .unknown ? HeronFont.callout : HeronFont.callout.weight(.semibold))
                 .foregroundStyle(words)
                 .lineLimit(2)
         }
@@ -312,7 +317,8 @@ struct AgentStatusLine: View {
 
     private var mark: Color {
         switch status.kind {
-        case .ready: theme.ok
+        case .ready, .finished: theme.ok
+        case .unknown: theme.ink3
         case .working: theme.accent
         case .waiting: theme.waitingMark
         case .stopped: theme.danger
@@ -321,7 +327,7 @@ struct AgentStatusLine: View {
 
     private var words: Color {
         switch status.kind {
-        case .ready: theme.ink2
+        case .ready, .finished, .unknown: theme.ink2
         case .working: theme.ink
         case .waiting: theme.waiting
         case .stopped: theme.danger

@@ -25,7 +25,8 @@ public final class AgentDeskStore {
 
     /// One agent's state as its card and profile say it.
     public struct Status: Equatable, Sendable {
-        public enum Kind: Equatable, Sendable { case ready, working, waiting, stopped }
+        /// In the order the page lists them: who needs the owner, what just ended, who is working, who is free.
+        public enum Kind: Int, Equatable, Sendable { case waiting, stopped, finished, working, ready, unknown }
         public var kind: Kind
         public var words: String
         public var session: String?
@@ -352,12 +353,17 @@ public final class AgentDeskStore {
             return Status(kind: .working, words: title.map { "Working on “\($0)”" } ?? "Working", session: now?.sessionID)
         case .error?:
             return Status(kind: .stopped, words: "Stopped on a problem", session: now?.sessionID)
+        case .done?:
+            let title = sessions.first { $0.id == now?.sessionID }?.title
+            return Status(kind: .finished, words: title.map { "Finished “\($0)”" } ?? "Finished", session: now?.sessionID)
         default:
             break
         }
         if accounts.first(where: { $0.id == agent.account })?.blocked != nil {
             return Status(kind: .stopped, words: "Its AI account needs attention", session: nil)
         }
+        // Never "Ready" before the core has said so.
+        guard now != nil else { return Status(kind: .unknown, words: "Not known yet", session: nil) }
         return Status(kind: .ready, words: "Ready", session: nil)
     }
 

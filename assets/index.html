@@ -2685,12 +2685,16 @@ async function loadStatus() {
   if (!$('#v-agents').hidden && !document.hidden) agentsTimer = setTimeout(() => { if (!$('#v-agents').hidden) loadStatus(); }, 10000);
 }
 document.addEventListener('visibilitychange', () => { if (!document.hidden && !$('#v-agents').hidden) loadStatus(); });
+// Who needs the owner comes first, then what just ended, then who is working, then who is free.
+const URGENCY = ['waiting', 'stopped', 'finished', 'working', 'ready'];
+const urgency = id => { const i = URGENCY.indexOf(statusOf(id)?.kind); return i < 0 ? URGENCY.length : i; };
 // The state of one agent in words, or null when it is not known.
 function statusOf(id) {
   const now = ag.office?.find(a => a.id === id); if (!now) return null;
   if (now.state === 'waiting') return { kind: 'waiting', words: 'Waiting for your yes', session: now.session_id };
   if (['working', 'thinking', 'talking', 'listening'].includes(now.state)) { const title = ag.times[now.session_id]?.title; return { kind: 'working', words: title ? `Working on “${title}”` : 'Working' }; }
   if (now.state === 'error') return { kind: 'stopped', words: 'Stopped on a problem' };
+  if (now.state === 'done') { const title = ag.times[now.session_id]?.title; return { kind: 'finished', words: title ? `Finished “${title}”` : 'Finished' }; }
   const account = ag.accounts.find(a => a.id === ag.agents.find(x => x.id === id)?.account);
   return account?.blocked ? { kind: 'stopped', words: 'Its AI account needs attention' } : { kind: 'ready', words: 'Ready' };
 }
@@ -2726,7 +2730,7 @@ async function archiveAgent(a) {
 const shareAgent = a => { $('#sheet').close(); shareThing({ bot: a.id }); };
 function renderCards() {
   const box = $('#a-list'), had = document.activeElement?.dataset?.card; box.replaceChildren();
-  const cards = [{ id: 'heron' }, ...ag.agents].map(a => {
+  const cards = [{ id: 'heron' }, ...ag.agents].sort((a, b) => urgency(a.id) - urgency(b.id)).map(a => {
     const main = a.id === 'heron', name = main ? assistantName() : a.name, now = statusOf(a.id);
     const card = el('div', 'acard' + (now?.kind === 'waiting' ? ' wait' : '')), open = el('button', 'open'), words = el('span', 'words'); open.type = 'button'; open.dataset.card = a.id; open.onclick = () => openProfile(a.id);
     words.append(main ? nameLabel('b') : el('b', '', name), el('span', '', main ? 'Your main agent' : a.identity?.title || 'No job title yet'));

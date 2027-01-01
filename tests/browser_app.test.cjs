@@ -4570,10 +4570,11 @@ test('cards tell who waits or works, group work is one list, and accounts are on
   }));
   await show('agents');
   const cards = get('a-list').querySelectorAll('.acard');
-  assert.match(cards[0].textContent, /PipYour main agentReady/);
+  // Who needs the owner comes first, then who works, then who is free.
+  assert.match(cards[0].textContent, /Waiting for your yes.*Review/);
+  assert.ok(cards[0].classList.contains('wait'));
   assert.match(cards[1].textContent, /Working on “Sign-in page”/);
-  assert.match(cards[2].textContent, /Waiting for your yes.*Review/);
-  assert.ok(cards[2].classList.contains('wait'));
+  assert.match(cards[2].textContent, /PipYour main agentReady/);
   assert.deepEqual(get('g-list').querySelectorAll('b').map(b => b.textContent), ['Move office?', 'Dark mode']);
   assert.match(get('acc-line').textContent, /2 AI accounts connected\. Both work\.Manage/);
 });
