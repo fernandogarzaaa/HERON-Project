@@ -131,13 +131,13 @@ final class OfficeStage {
         light.castsShadow = true
         light.shadowMode = .forward
         light.shadowMapSize = CGSize(width: 4096, height: 4096)
-        // Soft at the edge, like daylight through a window, and cool in the shade rather than black.
+        // Soft at the edge, and cool and light in the shade rather than black.
         light.shadowRadius = 8
         light.shadowSampleCount = 24
         light.shadowBias = 2
-        light.shadowColor = NSColor(calibratedRed: 0.07, green: 0.1, blue: 0.2, alpha: 0.9)
+        light.shadowColor = NSColor(calibratedRed: 0.07, green: 0.1, blue: 0.2, alpha: 0.7)
         light.automaticallyAdjustsShadowProjection = false
-        light.orthographicScale = 12.5
+        light.orthographicScale = 12
         light.zNear = 1
         light.zFar = 40
         sun.light = light
@@ -176,13 +176,11 @@ final class OfficeStage {
         scene.rootNode.addChildNode(room.node)
         applyAtmosphere(PlaceAtmosphere.live())
         let middle = v3(0, 0, (room.bounds.z0 + room.bounds.z1) / 2)
-        // The windows are in the back wall, so the sun (the moon at night) stands behind it and to the left, and comes in
-        // through them. The same direction as the shine on the floor boards (`OfficeLight`).
-        sun.simdPosition = middle + simd_normalize(v3(-0.35, 0.6, -0.72)) * 18
+        // The sun stands on the viewer's side, so the shadows of the furniture fall away from the viewer. The light through
+        // the windows behind is drawn on the room itself (`OfficeRoom.windowLight`): the shadow picture shows none.
+        sun.simdPosition = v3(5.5, 12, room.bounds.z1 + 3)
         sun.simdLook(at: middle)
-        // By day the fill is the light the sky gives from the open side: low, so it reaches the walls and fronts that the
-        // sun leaves in shade and adds little to the floor.
-        fill.simdPosition = night ? v3(-6.2, 5.4, room.bounds.z0 + 1.5) : middle + simd_normalize(v3(0.45, 0.35, 0.82)) * 12
+        fill.simdPosition = v3(-6.2, 5.4, room.bounds.z0 + 1.5)
         fill.simdLook(at: middle)
         rim.simdPosition = v3(-4.4, 6.2, room.bounds.z1 + 4.5)
         rim.simdLook(at: middle)
@@ -235,26 +233,17 @@ final class OfficeStage {
         let warmth = air.key
         sun.light?.color = night ? NSColor(calibratedRed: 0.62, green: 0.73, blue: 1, alpha: 1)
             : NSColor(calibratedRed: warmth.r, green: warmth.g, blue: warmth.b, alpha: 1)
-        // At night it is a faint moon, whatever the clock says: the room's own lamps do the lighting.
-        let sunlight: Double = night ? 140 : (air.isNight ? 0.9 : 2.3) * (air.keyIntensity / 3800) / Double.pi * 1000
+        // Gentle by day, so the patches from the windows stand out. At night the room's own lamps do the lighting.
+        let sunlight: Double = night ? 140 : (air.isNight ? 0.9 : 1.1) * (air.keyIntensity / 3800) / Double.pi * 1000
         sun.light?.intensity = CGFloat(sunlight)
-        // Cooler and quieter than the sun, so the patches from the windows read as sunlight.
-        let cool: Double = night ? 0 : 0.6
-        fill.light?.color = NSColor(calibratedRed: air.fill.r * (1 - cool) + 0.78 * cool, green: air.fill.g * (1 - cool) + 0.86 * cool,
-                                    blue: air.fill.b * (1 - cool) + 1 * cool, alpha: 1)
-        let filled: Double = (night ? 1 : 1.5) * (air.fillIntensity / 3800) / Double.pi * 1000
-        fill.light?.intensity = CGFloat(filled)
-        // The sun is behind the characters now, so their faces get the light from the camera's lamp instead.
-        portrait.light?.intensity = CGFloat(max(0, 1000 - sunlight * 0.4 - filled * 0.8) * (night ? 0.7 : 1))
+        portrait.light?.intensity = CGFloat(max(0, night ? (1000 - sunlight) * 0.7 : 900 - sunlight))
+        fill.light?.color = NSColor(calibratedRed: air.fill.r, green: air.fill.g, blue: air.fill.b, alpha: 1)
+        fill.light?.intensity = CGFloat((night ? 1 : 1.2) * (air.fillIntensity / 3800) / Double.pi * 1000)
         rim.light?.color = NSColor(calibratedRed: air.rim.r, green: air.rim.g, blue: air.rim.b, alpha: 1)
-        // By day the sun already draws their edges; a second strong edge light would glare on fur and felt.
-        rim.light?.intensity = CGFloat((night ? 1 : 0.4) * (air.rimIntensity / 3800) / Double.pi * 1000)
+        rim.light?.intensity = CGFloat((air.rimIntensity / 3800) / Double.pi * 1000)
         scene.lightingEnvironment.intensity = CGFloat(4.34 * air.iblIntensity)
         stale = true
     }
-
-    /// Tests: the way from the room towards the sun or moon.
-    var towardsSun: SIMD3<Float> { -sun.simdWorldFront }
 
     private static func softLamp() -> SCNLight {
         let light = SCNLight()

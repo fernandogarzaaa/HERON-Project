@@ -567,10 +567,12 @@ final class OfficeTests: XCTestCase {
     func test_theSunComesInThroughTheWindowsAndTheRoomStandsOnGround() throws {
         let stage = OfficeStage(night: false, still: true)
         // The windows are in the back wall, towards -z.
-        XCTAssertLessThan(stage.towardsSun.z, 0, "the sun stands behind the windows")
-        XCTAssertGreaterThan(stage.towardsSun.y, 0, "and above the floor")
+        XCTAssertLessThan(OfficeRoom.windowSun.z, 0, "the light through the windows comes from behind them")
+        XCTAssertGreaterThan(OfficeRoom.windowSun.y, 0, "and from above")
+        let shell = try XCTUnwrap(stage.room.node.childNodes.first?.childNodes.first?.geometry?.firstMaterial)
+        XCTAssertTrue(shell.shaderModifiers?[.fragment]?.contains("officeWindowSun") ?? false, "the floor shows the windows' light")
         let ground = try XCTUnwrap(stage.room.node.childNode(withName: "ground", recursively: false))
-        XCTAssertEqual(ground.geometry?.firstMaterial?.lightingModel, .shadowOnly, "it shows the room's shadow and nothing else")
+        XCTAssertEqual(ground.geometry?.firstMaterial?.lightingModel, .constant, "a painted shadow only: no shadow of the whole room")
     }
 
     // MARK: Pictures for a reviewer, when `HERON_PROOF_DIR` names a folder

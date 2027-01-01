@@ -18,6 +18,11 @@ final class OfficeRoom {
     }
 
     static let desksInARow = 4
+    /// The way towards the sun or moon that shines in through the windows: behind the back wall, 35 degrees to the left
+    /// of straight out, 40 degrees up.
+    static let windowSun = v3(-0.439, 0.643, -0.628)
+    /// The middle and width of each window in the back wall, as `WINDOWS` in `room.js`.
+    static let windows: [(middle: Float, width: Float)] = [(-2.7, 5.0), (2.05, 1.6)]
     /// Soft shadows and the ground under the room, which no click should find.
     static let shadeCategory = 1 << 6
 
@@ -56,6 +61,9 @@ final class OfficeRoom {
         mat = OfficeRoom.disc(inner: 1.42, outer: 1.62, .gold)
         let clay = OfficeLight.clay(night: night, lamps: night ? OfficeFurniture.lamps(built) : [], room: true,
                                     corner: SIMD2<Float>(built.bounds.x0, built.bounds.z0), boards: OfficeFurniture.boards(built))
+        var code = clay.shaderModifiers ?? [:]
+        code[.fragment] = (code[.fragment] ?? "") + Self.windowLight(night: night, bounds: built.bounds)
+        clay.shaderModifiers = code
         shell = OfficeFurniture(built.shell, clay: clay, night: night)
         node.addChildNode(shell.node)
         for piece in built.pieces {
@@ -100,6 +108,8 @@ final class OfficeRoom {
             view.diffuse.contents = OfficeSketch.image(built.view, width: 512, height: 128, scale: 2)
         }
         view.diffuse.mipFilter = .linear
+        // The places are as clear by moonlight as by day. Through a window at night they are dim and blue.
+        if night { view.multiply.contents = OfficeColor(0x5A6C99).platformColor }
         addSheet(built.sky, view, to: SCNNode())
         // Glass in the openings: it adds a faint slanted reflection and takes nothing from the view.
         let glass = OfficeLight.flat(.white)
@@ -112,24 +122,53 @@ final class OfficeRoom {
         pane.renderingOrder = 1
     }
 
-    /// The room stands on something: a surface that shows nothing but the sun's shadow, so the page keeps its own colour
-    /// in light and dark, and on it the soft shadow where the floor slab touches.
+    /// Sunlight, or moonlight, through the windows, in the shape of their panes. It is worked out in the room's own
+    /// surface: from each point, does the way to the sun leave through a pane? So it lies across floor, rugs and desk
+    /// tops alike, and its edges stay sharp, which a shadow picture of the whole room does not manage.
+    private static func windowLight(night: Bool, bounds: OfficeBuilt.Bounds) -> String {
+        let way = windowSun
+        // Over the sill, and under the rail at the top of the window.
+        let sill: Float = 1.06, top = bounds.h - 0.45
+        let glow = night ? v3(0.11, 0.16, 0.27) : v3(0.68, 0.58, 0.42)
+        var panes = ""
+        for window in windows {
+            let count = max(1, (window.width / 1.35).rounded()), each = window.width / count
+            for i in 0..<Int(count) {
+                // The posts between the panes are 6 cm wide.
+                let left = window.middle - window.width / 2 + each * Float(i) + 0.03, right = left + each - 0.06
+                panes += """
+
+                officePane = max(officePane, smoothstep(\(left) - officeEdge, \(left) + officeEdge, officeHit.x) * (1.0 - smoothstep(\(right) - officeEdge, \(right) + officeEdge, officeHit.x)));
+                """
+            }
+        }
+        return """
+
+        float3 officeLitAt = (scn_frame.inverseViewTransform * float4(_surface.position, 1.0)).xyz;
+        float3 officeLitOut = normalize((scn_frame.inverseViewTransform * float4(_surface.normal, 0.0)).xyz);
+        float3 officeWindowSun = float3(\(way.x), \(way.y), \(way.z));
+        float officeReachBack = (officeLitAt.z - (\(bounds.z0))) / (\(-way.z));
+        float2 officeHit = officeLitAt.xy + officeWindowSun.xy * officeReachBack;
+        float officeEdge = 0.015 + 0.02 * max(officeReachBack, 0.0);
+        float officePane = 0.0;\(panes)
+        officePane *= smoothstep(\(sill) - officeEdge, \(sill) + officeEdge, officeHit.y) * (1.0 - smoothstep(\(top) - officeEdge, \(top) + officeEdge, officeHit.y)) * step(0.0, officeReachBack);
+        _output.color.rgb += _surface.diffuse.rgb * float3(\(glow.x), \(glow.y), \(glow.z)) * saturate(dot(officeLitOut, officeWindowSun)) * officePane * _output.color.a;
+        """
+    }
+
+    /// The room stands on something: the soft shadow where the floor slab touches, and nothing else, so the page keeps
+    /// its own colour. The sun's shadow of the whole room is not drawn there: it looked like a fault.
     private func addGround() {
-        let wide = bounds.x1 - bounds.x0, deep = bounds.z1 - bounds.z0, middle = v3((bounds.x0 + bounds.x1) / 2, 0, (bounds.z0 + bounds.z1) / 2)
-        let catcher = SCNMaterial()
-        catcher.lightingModel = .shadowOnly
-        let ground = Self.lying(wide + 10, deep + 10, catcher)
+        let middle = v3((bounds.x0 + bounds.x1) / 2, 0, (bounds.z0 + bounds.z1) / 2)
+        // The slab is a quarter metre wider than the floor on every side. The shadow reaches half a metre beyond it.
+        let slab = SIMD2<Float>(bounds.x1 - bounds.x0 + 0.5, bounds.z1 - bounds.z0 + 0.5) / 2, half = slab + SIMD2<Float>(repeating: 0.5)
+        let picture = Self.soft(half: half, inner: slab - SIMD2<Float>(repeating: 0.15), fall: 0.65, strength: night ? 0.35 : 0.22)
+        let ground = Self.lying(half.x * 2, half.y * 2, Self.shade(picture))
         ground.name = "ground"
-        ground.simdPosition = middle + v3(0, -0.375, 0)
-        ground.renderingOrder = -2
+        // A little to the viewer's left, away from the sun.
+        ground.simdPosition = middle + v3(-0.15, -0.37, 0.08)
+        ground.renderingOrder = -1
         node.addChildNode(ground)
-        // The slab is a quarter metre wider than the floor on every side.
-        let slab = SIMD2<Float>(wide + 0.5, deep + 0.5) / 2, plane = slab + SIMD2<Float>(repeating: 1.4)
-        let contact = Self.lying(plane.x * 2, plane.y * 2, Self.shade(Self.soft(half: plane, inner: slab - SIMD2<Float>(repeating: 0.2), fall: 1.3, strength: 0.3)))
-        // A little away from the sun.
-        contact.simdPosition = middle + v3(0.15, -0.37, 0.25)
-        contact.renderingOrder = -1
-        node.addChildNode(contact)
     }
 
     /// A soft dark patch where a piece stands, which the sun can't give inside the shade of the walls.
