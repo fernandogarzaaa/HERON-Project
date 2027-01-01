@@ -60,8 +60,26 @@ pub fn list(store: &Store) -> Vec<VoiceClone> {
     store.kv_get(KEY).and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default()
 }
 
-fn save(store: &Store, all: &[VoiceClone]) -> Result<()> {
-    store.kv_set(KEY, &serde_json::to_string(all)?)
+/// Every file of one copy: the recording, its checksum and what the closer engine made of it.
+fn files_of(home: &Path, is: impl Fn(&str) -> bool) -> Result<Vec<PathBuf>> {
+    let all = match std::fs::read_dir(folder(home)) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(vec![]),
+        all => all?,
+    };
+    let of = |path: &Path| path.file_name().and_then(|n| n.to_str()).and_then(|n| n.split('.').next()).is_some_and(|id| id.starts_with(CLONE) && is(id));
+    Ok(all.flatten().map(|f| f.path()).filter(|path| path.is_file() && of(path)).collect())
+}
+
+/// Delete recordings that never became a copy, such as when Heron stopped while it saved one. Only
+/// after an hour: another Heron may be saving one now.
+pub fn sweep(store: &Store, home: &Path, older: Duration) -> Result<()> {
+    let known: Vec<VoiceClone> = store.kv_read(KEY)?.map(|s| serde_json::from_str(&s)).transpose()?.unwrap_or_default();
+    for path in files_of(home, |id| !known.iter().any(|c| c.id == id))? {
+        if std::fs::metadata(&path)?.modified()?.elapsed().is_ok_and(|age| age >= older) {
+            std::fs::remove_file(path)?;
+        }
+    }
+    Ok(())
 }
 
 /// Refuses a copy that is not here (any more). Other voices pass.
@@ -79,24 +97,30 @@ pub fn folder(home: &Path) -> PathBuf {
 
 /// Delete a copy and its recording. False when there is none. The caller gives its agents another voice first.
 pub fn remove(store: &Store, home: &Path, id: &str) -> Result<bool> {
-    let mut all = list(store);
-    let before = all.len();
-    all.retain(|c| c.id != id);
-    if all.len() == before {
-        return Ok(false);
-    }
-    // `id` is one Heron made, since it was on the list.
-    let clip = folder(home).join(format!("{id}.wav"));
-    for file in [clip.with_extension("sha256"), clip.clone()] {
-        match std::fs::remove_file(file) {
-            Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e).context("The recording could not be deleted"),
-            _ => {}
+    let mut found = false;
+    // The list stays locked until the files are gone, so a copy saved meanwhile is kept.
+    store.try_kv_update(KEY, |saved| {
+        let mut all: Vec<VoiceClone> = saved.map(|s| serde_json::from_str(&s)).transpose()?.unwrap_or_default();
+        found = all.iter().any(|c| c.id == id);
+        if found {
+            all.retain(|c| c.id != id);
+            // `id` is one Heron made, since it was on the list.
+            let clip = folder(home).join(format!("{id}.wav"));
+            for file in [clip.with_extension("sha256"), clip.clone()] {
+                match std::fs::remove_file(file) {
+                    Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e).context("The recording could not be deleted"),
+                    _ => {}
+                }
+            }
+            crate::qwen::forget(&clip).context("The recording could not be deleted")?;
         }
+        Ok(serde_json::to_string(&all)?)
+    })?;
+    if found {
+        // Afterwards: it waits for a voice that is being loaded, and nothing else may be saved until the list is.
+        crate::pocket::forget();
     }
-    crate::qwen::forget(&clip).context("The recording could not be deleted")?;
-    crate::pocket::forget();
-    save(store, &all)?;
-    Ok(true)
+    Ok(found)
 }
 
 // ---------- reading aloud ----------
@@ -112,6 +136,7 @@ pub const PAGES: usize = 3;
 #[derive(Debug, Clone, PartialEq)]
 struct Page {
     text: String,
+    statement: Option<&'static str>,
     words: Vec<&'static str>,
 }
 
@@ -121,13 +146,20 @@ fn pages(name: &str, mine: bool) -> Vec<Page> {
         .map(|n| {
             let words: Vec<&str> = (0..PER_PAGE).map(|_| left.swap_remove(uuid::Uuid::new_v4().as_u128() as usize % left.len())).collect();
             let [a, b, c, d] = [words[0], words[1], words[2], words[3]];
-            let text = match (n, mine) {
-                (0, true) => format!("This is my own voice, and I agree that Heron may copy it. My words for today are {a}, {b}, {c} and {d}."),
-                (0, false) => format!("My name is {name}. I agree that Heron may copy my voice. My words for today are {a}, {b}, {c} and {d}."),
+            let statement = match (n, mine) {
+                (0, true) => Some("This is my own voice, and I agree that Heron may copy it."),
+                (0, false) => Some("I agree that Heron may copy my voice."),
+                _ => None,
+            };
+            let text = match (n, statement) {
+                (0, Some(consent)) => {
+                    let intro = if mine { String::new() } else { format!("My name is {name}. ") };
+                    format!("{intro}{consent} My words for today are {a}, {b}, {c} and {d}.")
+                }
                 (1, _) => format!("Yesterday I found a {a} right beside the {b}. I put it down near the {c}, and then I went home to look for the {d}."),
                 _ => format!("Can you see the {a} from here? I would like a {b}, a {c} and a {d}, please, and after that we can all sit down for a while."),
             };
-            Page { text, words }
+            Page { text, words, statement }
         })
         .collect()
 }
@@ -150,8 +182,24 @@ fn close(a: &str, b: &str) -> bool {
 /// Whether `heard` is this page read aloud: most of it in order, and the random words, give or take a letter.
 /// One of those may be misheard. `name` is left out, since names are spelled many ways.
 fn was_read(page: &Page, name: &str, heard: &str) -> bool {
-    let (name, heard) = (tokens(name), tokens(heard));
-    let wanted: Vec<String> = tokens(&page.text).into_iter().filter(|w| !name.contains(w)).collect();
+    let mut heard = tokens(heard);
+    let mut wanted = tokens(&page.text);
+    if let Some(statement) = page.statement {
+        if page.text.starts_with("My name is ") {
+            let name = tokens(name);
+            let end = 3 + name.len();
+            let Some(spoken) = heard.get(3..end) else { return false };
+            if wanted.get(3..end) != Some(name.as_slice()) || heard[..3] != ["my", "name", "is"]
+                || (spoken != name && spoken.iter().any(|s| NO.contains(&s.as_str()))) {
+                return false;
+            }
+            heard.drain(..end);
+            wanted.drain(..end);
+        }
+        if !heard.starts_with(&tokens(statement)) || heard.iter().any(|s| NO.contains(&s.as_str())) {
+            return false;
+        }
+    }
     // The longest common subsequence.
     let mut row = vec![0usize; heard.len() + 1];
     for w in &wanted {
@@ -162,10 +210,8 @@ fn was_read(page: &Page, name: &str, heard: &str) -> bool {
             corner = above;
         }
     }
-    let has = |w: &str| heard.iter().any(|h| h == w);
-    let agreed = !page.text.contains("agree") || (has("agree") && has("copy") && !NO.iter().any(|w| has(w) && !name.iter().any(|n| n == w)));
     let read = page.words.iter().filter(|w| heard.iter().any(|h| close(w, h))).count();
-    agreed && row[heard.len()] * 10 >= wanted.len() * 7 && read + 1 >= page.words.len()
+    row[heard.len()] * 10 >= wanted.len() * 7 && read + 1 >= page.words.len()
 }
 
 /// What is wrong with a recording as sound, in words for the person who made it.
@@ -286,10 +332,21 @@ impl Studio {
             return Ok(None);
         }
         let made = VoiceClone { id: session.id.clone(), name: session.name.clone(), mine: session.mine, made_at: crate::util::now_ts(), agreed: session.pages[0].text.clone() };
-        keep(home, &made.id, &session.takes)?;
-        let mut all = list(store);
-        all.push(made.clone());
-        save(store, &all)?;
+        let kept = keep(home, &made.id, &session.takes).and_then(|()| {
+            store.try_kv_update(KEY, |saved| {
+                let mut all: Vec<VoiceClone> = saved.map(|s| serde_json::from_str(&s)).transpose()?.unwrap_or_default();
+                all.push(made.clone());
+                Ok(serde_json::to_string(&all)?)
+            })
+        });
+        if let Err(e) = kept {
+            // No recording stays without its place on the list, where it could be deleted. The page can be read again.
+            session.takes.pop();
+            for file in files_of(home, |id| id == made.id).unwrap_or_default() {
+                let _ = std::fs::remove_file(file);
+            }
+            return Err(e);
+        }
         *slot = None;
         crate::qwen::prepare_all(home);
         Ok(Some(made))
@@ -428,6 +485,10 @@ pub(crate) mod tests {
         result.unwrap_err().downcast_ref::<Refused>().expect("a refusal in words").0.clone()
     }
 
+    fn save(store: &Store, all: &[VoiceClone]) -> Result<()> {
+        store.kv_set(KEY, &serde_json::to_string(all)?)
+    }
+
     #[test]
     fn a_person_who_reads_every_text_gets_a_copy_that_can_be_deleted() {
         let (home, store, studio) = (tempfile::tempdir().unwrap(), Store::in_memory().unwrap(), Studio::default());
@@ -453,6 +514,63 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn deleting_a_copy_keeps_one_that_is_saved_meanwhile() {
+        let (home, store) = (tempfile::tempdir().unwrap(), Store::in_memory().unwrap());
+        let copy = |id: &str| VoiceClone { id: format!("{CLONE}{id}"), name: id.into(), mine: true, made_at: 0, agreed: String::new() };
+        for round in 0..300 {
+            save(&store, &[copy("old")]).unwrap();
+            let start = std::sync::Barrier::new(2);
+            std::thread::scope(|s| {
+                s.spawn(|| {
+                    start.wait();
+                    store.try_kv_update(KEY, |saved| {
+                        let mut all: Vec<VoiceClone> = serde_json::from_str(&saved.unwrap())?;
+                        all.push(copy("new"));
+                        Ok(serde_json::to_string(&all)?)
+                    }).unwrap();
+                });
+                start.wait();
+                assert!(remove(&store, home.path(), &copy("old").id).unwrap());
+            });
+            assert_eq!(list(&store).iter().map(|c| c.name.as_str()).collect::<Vec<_>>(), ["new"], "round {round}");
+        }
+    }
+
+    #[test]
+    fn a_recording_that_cannot_be_kept_whole_leaves_nothing_and_the_page_can_be_read_again() {
+        let (home, store, studio) = (tempfile::tempdir().unwrap(), Store::in_memory().unwrap(), Studio::default());
+        let started = studio.start(&store, "Ana", false).unwrap();
+        let (id, texts) = (started["id"].as_str().unwrap().to_string(), texts(&started));
+        for (page, text) in texts.iter().take(2).enumerate() {
+            studio.take(&store, home.path(), &id, page, said(text, 120.0)).unwrap();
+        }
+        let files = || std::fs::read_dir(folder(home.path())).map(|all| all.flatten().map(|f| f.file_name().to_string_lossy().into_owned()).collect::<Vec<_>>()).unwrap_or_default();
+        let last = || studio.take(&store, home.path(), &id, 2, said(&texts[2], 120.0));
+        // The checksum beside the recording cannot be written.
+        let taken = folder(home.path()).join(format!("{id}.sha256"));
+        std::fs::create_dir_all(&taken).unwrap();
+        assert!(last().is_err());
+        assert_eq!(files(), [format!("{id}.sha256")]);
+        std::fs::remove_dir(&taken).unwrap();
+        // The list cannot be saved.
+        store.execute_batch_for_test("CREATE TEMP TRIGGER stuck BEFORE INSERT ON kv WHEN new.k='voice_clones' BEGIN SELECT RAISE(ABORT, 'disk full'); END;");
+        assert!(last().is_err());
+        assert_eq!(files(), Vec::<String>::new());
+        store.execute_batch_for_test("DROP TRIGGER stuck;");
+        assert!(last().unwrap().is_some());
+        assert_eq!(list(&store).len(), 1);
+        // One that was left when Heron stopped goes later. What is on the list, and the engine's own files, stay.
+        std::fs::write(folder(home.path()).join("clone-lost.wav"), "x").unwrap();
+        std::fs::write(folder(home.path()).join("engine.onnx"), "x").unwrap();
+        sweep(&store, home.path(), Duration::from_secs(3600)).unwrap();
+        assert_eq!(files().len(), 4);
+        sweep(&store, home.path(), Duration::ZERO).unwrap();
+        let mut left = files();
+        left.sort();
+        assert_eq!(left, [format!("{id}.sha256"), format!("{id}.wav"), "engine.onnx".into()]);
+    }
+
+    #[test]
     fn another_voice_other_words_and_old_words_are_refused() {
         let (home, store, studio) = (tempfile::tempdir().unwrap(), Store::in_memory().unwrap(), Studio::default());
         let started = studio.start(&store, "Ana", false).unwrap();
@@ -472,6 +590,22 @@ pub(crate) mod tests {
         studio.start(&store, "Ana", false).unwrap();
         assert!(why(take(2, said(&texts[2], 120.0))).contains("Start again"));
         assert!(list(&store).is_empty() && !folder(home.path()).exists());
+    }
+
+    #[test]
+    fn only_the_scripted_name_can_be_heard_differently_on_the_consent_page() {
+        for name in ["Don", "Don West", "No", "Not", "Never", "Agree", "Copy"] {
+            let page = &pages(name, false)[0];
+            assert!(was_read(page, name, &page.text));
+            for refusal in ["don't agree", "don’t agree", "do not agree", "never agree", "disagree"] {
+                assert!(!was_read(page, name, &page.text.replace("I agree", &format!("I {refusal}"))), "{name}");
+            }
+            assert!(!was_read(page, name, &format!("{} No.", page.text)));
+            assert!(!was_read(page, name, &page.text.replace("may copy", "may not copy")));
+        }
+        let mine = &pages("Don", true)[0];
+        assert!(!was_read(mine, "Don", &mine.text.replace("I agree", "I don't agree")));
+        assert!(!was_read(mine, "Don", &mine.text.replace("my own voice", "someone else's voice")));
     }
 
     #[test]

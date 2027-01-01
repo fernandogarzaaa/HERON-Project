@@ -275,6 +275,7 @@ impl HarnessLlm {
 impl Llm for HarnessLlm {
     async fn chat(&self, req: ChatRequest, on_delta: DeltaFn<'_>) -> Result<ChatResponse> {
         // A summary, or the last word of a turn that ran out of steps: one answer, no work to lead.
+        crate::model_policy::check_client(self)?;
         if req.tools.is_empty() {
             self.live.lock().await.take();
             return self.plain.chat(req, on_delta).await;

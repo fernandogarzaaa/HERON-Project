@@ -7,7 +7,6 @@
 
 use super::*;
 use crate::accounts::shown;
-use crate::app::ConfigChange;
 use crate::phones::Phone;
 
 /// Only these safe fields may be updated from a paired phone.
@@ -15,7 +14,7 @@ use crate::phones::Phone;
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct PhoneSettingsPatch {
-    #[serde(default)]
+    #[serde(default, deserialize_with = "supplied_name")]
     name: Option<String>,
     #[serde(default)]
     personality: Option<String>,
@@ -29,10 +28,20 @@ pub(super) struct PhoneSettingsPatch {
     auto_memory: Option<bool>,
 }
 
+// Leaving the name out keeps it. Sending null with a personality edit is an invalid rename.
+fn supplied_name<'de, D: serde::Deserializer<'de>>(value: D) -> Result<Option<String>, D::Error> {
+    String::deserialize(value).map(Some)
+}
+
 fn snapshot(st: &ServerState) -> std::result::Result<Value, ApiError> {
     let cfg = st.app.cfg();
     let usage = crate::usage::report(&st.app.store, &cfg, st.app.background_budget().0);
-    let spending = crate::spending::report(&st.app.store, &cfg)?;
+    let mut spending = crate::spending::report(&st.app.store, &cfg)?;
+    for change in &mut spending.model_changes {
+        change.requested = shown(&change.requested).to_owned();
+        change.reported = change.reported.as_deref().map(shown).map(str::to_owned);
+        change.billable = change.billable.as_deref().map(shown).map(str::to_owned);
+    }
     let days: Vec<Value> = usage
         .days
         .iter()
@@ -67,9 +76,12 @@ fn snapshot(st: &ServerState) -> std::result::Result<Value, ApiError> {
             "models": models,
             "spending": {
                 "today": spending.today,
+                "today_unpriced_calls": spending.today_unpriced_calls,
                 "month": spending.month,
+                "unpriced_calls": spending.unpriced_calls,
                 "day_limit": spending.day_limit,
                 "month_limit": spending.month_limit,
+                "model_changes": spending.model_changes,
             },
         },
     }))
@@ -87,17 +99,6 @@ pub(super) async fn update(
     let mut changed: Vec<&'static str> = vec![];
 
     // Validate every field before mutating anything.
-    let new_name = match patch.name {
-        Some(raw) => {
-            let trimmed = raw.trim().to_string();
-            if trimmed.is_empty() || trimmed.chars().count() > 40 {
-                return Err(bad("Heron's name must be 1 to 40 characters."));
-            }
-            Some(trimmed)
-        }
-        None => None,
-    };
-
     if let Some(days) = patch.conversations_expire_after_days {
         if !matches!(days, 0 | 7 | 30 | 90) {
             return Err(bad("conversations_expire_after_days must be 0 (never), 7, 30 or 90."));
@@ -110,54 +111,45 @@ pub(super) async fn update(
         }
     }
 
-    // Apply persona updates first.
-    if patch.reset_personality == Some(true) {
-        crate::persona::reset_to_default(&st.app.cfg(), &st.app.store, crate::persona::Requester::settings())?;
-        changed.push("personality.reset");
-    } else if let Some(text) = patch.personality {
-        let change = crate::persona::Change {
-            text: Some(text),
-            note: "edited from phone".into(),
-            ..Default::default()
-        };
-        crate::persona::apply(&st.app.cfg(), &st.app.store, &change, crate::persona::Cause::Edit, crate::persona::Requester::settings())?;
-        changed.push("personality");
+    if patch.name.is_some() {
+        changed.push("name");
     }
-
-    // Apply safe config fields atomically.
-    let has_cfg = new_name.is_some()
-        || patch.conversations_expire_after_days.is_some()
-        || patch.read_replies_aloud.is_some()
-        || patch.auto_memory.is_some();
-
-    if has_cfg {
-        if new_name.is_some() {
-            changed.push("name");
-        }
-        if patch.conversations_expire_after_days.is_some() {
-            changed.push("conversations_expire_after_days");
-        }
-        if patch.read_replies_aloud.is_some() {
-            changed.push("read_replies_aloud");
-        }
-        if patch.auto_memory.is_some() {
-            changed.push("auto_memory");
-        }
-        st.app.update_config(ConfigChange::edit(move |c| {
-            if let Some(ref name) = new_name {
-                c.agent.name = name.clone();
-            }
-            if let Some(days) = patch.conversations_expire_after_days {
-                c.conversations.expire_after_days = days;
-            }
-            if let Some(aloud) = patch.read_replies_aloud {
-                c.agent.read_replies_aloud = aloud;
-            }
-            if let Some(auto_mem) = patch.auto_memory {
-                c.agent.auto_memory = auto_mem;
-            }
-        }))?;
+    if patch.conversations_expire_after_days.is_some() {
+        changed.push("conversations_expire_after_days");
     }
+    if patch.read_replies_aloud.is_some() {
+        changed.push("read_replies_aloud");
+    }
+    if patch.auto_memory.is_some() {
+        changed.push("auto_memory");
+    }
+    let general = |c: &mut Config| {
+        if let Some(days) = patch.conversations_expire_after_days {
+            c.conversations.expire_after_days = days;
+        }
+        if let Some(aloud) = patch.read_replies_aloud {
+            c.agent.read_replies_aloud = aloud;
+        }
+        if let Some(auto_mem) = patch.auto_memory {
+            c.agent.auto_memory = auto_mem;
+        }
+    };
+    let settings = (!changed.is_empty()).then_some(&general as &dyn Fn(&mut Config));
+    super::settings::save_persona(&st.app, patch.name.as_deref(), settings, |cfg| {
+        if patch.reset_personality == Some(true) {
+            crate::persona::reset_to_default(cfg, &st.app.store, crate::persona::Requester::settings())?;
+            changed.push("personality.reset");
+        } else if let Some(text) = patch.personality {
+            let change = crate::persona::Change {
+                text: Some(text),
+                note: "edited from phone".into(),
+                ..Default::default()
+            };
+            crate::persona::apply(cfg, &st.app.store, &change, crate::persona::Cause::Edit, crate::persona::Requester::settings())?;
+            changed.push("personality");
+        }
+        Ok(())
+    })?;
 
     if !changed.is_empty() {
         st.app.store.audit("", "phone.settings", &changed.join(", "), "phone", &phone.name);
@@ -177,15 +169,18 @@ mod tests {
             cfg.agent.name = "Heron".into();
             let _ = cfg.store_api_key("sk-super-secret-key");
             cfg.llm.base_url = "https://private.internal.example/v1".into();
+            cfg.llm.model = "vendor/custom-model".into();
             cfg.conversations.expire_after_days = 30;
             cfg.agent.read_replies_aloud = true;
             cfg.agent.auto_memory = false;
         })
         .await;
         let phone = mac.pair().await;
+        crate::spending::routes::observe(&mac.st.app.store, "http:private.internal.example", "vendor/custom-model", "vendor/other-model").unwrap();
 
         let got = phone.json("GET", "/computer-settings", Value::Null).await;
         assert_eq!(got["persona"]["name"], "Heron");
+        assert_eq!(got["usage"]["spending"]["model_changes"][0]["reported"], crate::accounts::shown("vendor/other-model"));
         assert!(got["persona"]["max"].as_u64().unwrap_or(0) >= 500);
         assert_eq!(got["general"]["conversations_expire_after_days"], 30);
         assert_eq!(got["general"]["read_replies_aloud"], true);
@@ -208,6 +203,20 @@ mod tests {
         ] {
             assert!(!raw.contains(forbidden), "phone settings leaked {forbidden}: {raw}");
         }
+    }
+
+    #[tokio::test]
+    async fn phone_receives_unpriced_counts_without_bot_details() {
+        let mac = mac(vec![], |_| {}).await;
+        let phone = mac.pair().await;
+        let day = crate::usage::day_key(chrono::Local::now().date_naive());
+        mac.st.app.store.record_spending(&day, "private-bot", None).unwrap();
+        let got = phone.json("GET", "/computer-settings", Value::Null).await;
+        let amounts = &got["usage"]["spending"];
+        assert_eq!(amounts["today_unpriced_calls"], 1);
+        assert_eq!(amounts["unpriced_calls"], 1);
+        assert!(amounts.get("bots").is_none());
+        assert!(!got.to_string().contains("private-bot"));
     }
 
     #[tokio::test]

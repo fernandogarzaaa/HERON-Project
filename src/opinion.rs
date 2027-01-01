@@ -233,7 +233,7 @@ pub(crate) fn last_answer(cfg: &Config, store: &Store, session: &str) -> Result<
     let text = crate::my_files::cited(&cfg.home, &session, text).map_or_else(|| text.to_string(), |(shown, _)| shown);
     let account = crate::accounts::session_account(store, &session)?.or_else(|| agent.as_ref().and_then(|a| a.account.clone())).unwrap_or_else(|| SETTINGS.into());
     let voice = Voice {
-        name: agent.as_ref().map_or_else(|| "Heron".into(), |a| a.name.clone()),
+        name: agent.as_ref().map_or_else(|| cfg.agent.name.clone(), |a| a.name.clone()),
         model: crate::team::model_on(cfg, store, agent.as_ref(), &account),
         agent: agent.map(|a| a.id),
         account,
@@ -378,10 +378,11 @@ fn calls_left(o: &Opinion, rounds: u8) -> Vec<(usize, u64, u64)> {
 /// What is still to be paid, held against every spending limit it counts towards.
 pub fn forecast(cfg: &Config, store: &Store, o: &Opinion, rounds: u8) -> Result<Forecast> {
     let calls = calls_left(o, rounds);
-    let last = calls.len().saturating_sub(1);
     let mut out = Forecast { calls: calls.len(), ..Default::default() };
     let mut by_bot: Vec<(String, f64)> = vec![];
-    for (at, (i, usual, longest)) in calls.into_iter().enumerate() {
+    // The comparison, when it is still to be written: whoever writes it reads the same.
+    let comparison = judge(o).and(calls.last().copied());
+    for (i, usual, longest) in calls {
         let v = &o.voices[i];
         let Ok(cfg) = config_of(cfg, store, v) else { continue };
         let of = |prompt, reply| crate::spending::cost(store, &cfg, &Usage { prompt_tokens: prompt, completion_tokens: reply, ..Default::default() });
@@ -395,8 +396,7 @@ pub fn forecast(cfg: &Config, store: &Store, o: &Opinion, rounds: u8) -> Result<
             Cost::Dollars(likely) => {
                 out.likely += likely;
                 if let Cost::Dollars(most) = of(longest, MAX_REPLY.into())? {
-                    // Another voice may have to write the comparison again.
-                    out.most += if at == last { 2.0 * most } else { most };
+                    out.most += most;
                 }
                 match by_bot.iter_mut().find(|(b, _)| *b == v.bot()) {
                     Some((_, sum)) => *sum += likely,
@@ -408,6 +408,30 @@ pub fn forecast(cfg: &Config, store: &Store, o: &Opinion, rounds: u8) -> Result<
         if out.blocked.is_none() {
             out.blocked = crate::spending::refusal(store, &v.bot(), &cfg)?;
         }
+    }
+    // Another voice writes the comparison again when the first can't, and any of them can be the two that
+    // write it: the most is what the two dearest cost. The first one's own price is in the sum already.
+    if let Some((first, _, longest)) = comparison {
+        let (mut own, mut most_said) = (0.0, vec![]);
+        for i in (0..o.voices.len()).filter(|i| o.voices[*i].left.is_none()) {
+            let Ok(cfg) = config_of(cfg, store, &o.voices[i]) else { continue };
+            let price = match crate::spending::cost(store, &cfg, &Usage { prompt_tokens: longest, completion_tokens: MAX_REPLY.into(), ..Default::default() })? {
+                Cost::Dollars(price) => price,
+                Cost::Unknown(model) => {
+                    if !out.unpriced.contains(&model) {
+                        out.unpriced.push(model);
+                    }
+                    0.0
+                }
+                Cost::Nothing => 0.0,
+            };
+            if i == first {
+                own = price;
+            }
+            most_said.push(price);
+        }
+        most_said.sort_by(|a, b| b.total_cmp(a));
+        out.most += (most_said.iter().take(2).sum::<f64>() - own).max(0.0);
     }
     if out.blocked.is_none() {
         out.blocked = crate::spending::too_much(store, &by_bot)?;
@@ -558,6 +582,13 @@ pub struct Runner<'a> {
     pub main: Arc<dyn Llm>,
 }
 
+/// Why a voice could not answer, without the provider's own text.
+fn reason(e: &anyhow::Error) -> String {
+    let raw = format!("{e:#}");
+    // The note about saying "continue" is about a conversation, and this is not one.
+    crate::llm::explain::plain(&raw).map_or(raw, |said| said.split(" Nothing is lost:").next().unwrap_or_default().to_string())
+}
+
 impl Runner<'_> {
     /// One call as this voice: what it wrote, and what it cost in dollars where that is known.
     async fn say(&self, v: &Voice, messages: Vec<Message>) -> Result<(String, f64)> {
@@ -603,7 +634,7 @@ impl Runner<'_> {
                     open |= position.disagree;
                     o.voices[i].said.push(Said { text, changed: position.changed.trim().to_string() });
                 }
-                Err(e) => o.voices[i].left = Some(format!("{e:#}")),
+                Err(e) => o.voices[i].left = Some(reason(&e)),
             }
             o.save(self.store)?;
         }
@@ -653,7 +684,7 @@ impl Runner<'_> {
                     }
                     why = format!("{} did not write it in a form Heron can read.", o.voices[i].name);
                 }
-                Err(e) => why = format!("{}: {e:#}", o.voices[i].name),
+                Err(e) => why = format!("{}: {}", o.voices[i].name, reason(&e)),
             }
         }
         o.stage = Stage::Done;
@@ -728,6 +759,27 @@ mod tests {
         let ask = Ask { question: "Tea?".into(), members: vec![Pick { agent: None, account: Some(SETTINGS.into()) }], session_id: None, rounds: None };
         let refused = prepare(&cfg, &Store::in_memory().unwrap(), &ask, false).unwrap_err();
         assert!(format!("{refused:#}").contains("tools of its own"));
+    }
+
+    #[test]
+    fn the_most_it_can_cost_includes_the_comparison_another_voice_writes_again() {
+        let store = Store::in_memory().unwrap();
+        let mut cfg = Config::default();
+        cfg.llm.base_url = "https://api.anthropic.com".into();
+        cfg.llm.provider = "anthropic".into();
+        let most = |first: &str, second: &str| {
+            let mut o = opinion(&["A", "B"]);
+            for (v, model) in o.voices.iter_mut().zip([first, second]) {
+                v.model = model.into();
+                v.said.push(Said { text: "Tea.".into(), changed: String::new() });
+            }
+            forecast(&cfg, &store, &o, 0).unwrap()
+        };
+        let (dear, cheap, mixed) = (most("claude-opus-5-6", "claude-opus-5-6"), most("claude-haiku-4-5", "claude-haiku-4-5"), most("claude-haiku-4-5", "claude-opus-5-6"));
+        assert_eq!((mixed.calls, mixed.likely), (1, cheap.likely));
+        assert!(dear.most > cheap.most && (mixed.most - (dear.most + cheap.most) / 2.0).abs() < 1e-9, "{mixed:?} {dear:?} {cheap:?}");
+        // The price of the one that may have to write it again can be unknown too.
+        assert_eq!(most("claude-opus-5-6", "my-model").unpriced, ["my-model"]);
     }
 
     #[test]

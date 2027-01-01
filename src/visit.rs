@@ -13,7 +13,7 @@ const OFFICES: &[&str] = &[
     "lakeside", "cabin", "loft", "garden", "seaside", "space", "snowday",
 ];
 const OUTDOORS: &[&str] = &["terrace", "deck", "plaza", "lawn", "sand", "snowfield"];
-const FINISHES: &[&str] = &["matte", "satin", "wood", "ceramic", "anodized", "glass"];
+pub(crate) const FINISHES: &[&str] = &["matte", "satin", "wood", "ceramic", "anodized", "glass"];
 pub const TREATS: &[&str] = &[
     "golden-fish",
     "espresso-bean",
@@ -87,8 +87,7 @@ impl VisitStage {
         Ok(self)
     }
 
-    /// Record one treat. The favourite is whichever treat has been given most recently when counts tie,
-    /// and the latest treat otherwise — the phone only needs a name to show.
+    /// The phone shows the last treat given.
     pub fn feed(mut self, treat: &str, at: f64) -> Result<VisitStage> {
         if !TREATS.contains(&treat) {
             bail!("bad_visit treat");
@@ -103,25 +102,68 @@ impl VisitStage {
     }
 }
 
-/// The saved visit, or the lake when none is saved or an older Heron cannot draw it.
-pub fn saved(store: &Store) -> VisitStage {
-    store
-        .kv_get(KEY)
-        .and_then(|raw| serde_json::from_str::<VisitStage>(&raw).ok())
-        .and_then(|v| v.checked().ok())
-        .unwrap_or_default()
+pub fn saved(store: &Store) -> Result<VisitStage> {
+    decode(store.kv_read(KEY)?)
 }
 
-/// Save the visit. Unknown rooms and finishes are refused.
-pub fn save(store: &Store, stage: VisitStage) -> Result<VisitStage> {
-    let stage = stage.checked()?;
-    store.kv_set(KEY, &serde_json::to_string(&stage)?)?;
-    Ok(stage)
+fn decode(raw: Option<String>) -> Result<VisitStage> {
+    match raw {
+        None => Ok(VisitStage::default()),
+        Some(text) => serde_json::from_str::<VisitStage>(&text)?.checked(),
+    }
 }
 
-/// Give Heron a treat and keep the new count.
+fn update(store: &Store, change: impl FnOnce(VisitStage) -> Result<VisitStage>) -> Result<VisitStage> {
+    let saved = store.try_kv_update(KEY, |raw| {
+        let next = change(decode(raw)?)?;
+        Ok(serde_json::to_string(&next)?)
+    })?;
+    Ok(serde_json::from_str(&saved)?)
+}
+
+#[derive(Clone, Copy, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Change {
+    Travel,
+    Finish,
+}
+
+/// Older clients send both the room and finish. Neither may change the number of treats.
+pub fn save(store: &Store, stage: VisitStage, change: Option<Change>) -> Result<VisitStage> {
+    update(store, |mut current| {
+        if !matches!(change, Some(Change::Finish)) {
+            current.visit = stage.visit;
+        }
+        if !matches!(change, Some(Change::Travel)) {
+            current.finish = stage.finish;
+        }
+        current.checked()
+    })
+}
+
+#[derive(Debug)]
+pub(crate) struct FinishChanged;
+
+impl std::fmt::Display for FinishChanged {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("The finish changed. Review it before saving again.")
+    }
+}
+
+impl std::error::Error for FinishChanged {}
+
+pub(crate) fn replace_finish(store: &Store, expected: &str, next: String) -> Result<VisitStage> {
+    update(store, |mut current| {
+        if current.finish != expected {
+            return Err(FinishChanged.into());
+        }
+        current.finish = next;
+        current.checked()
+    })
+}
+
 pub fn feed(store: &Store, treat: &str, at: f64) -> Result<VisitStage> {
-    save(store, saved(store).feed(treat, at)?)
+    update(store, |current| current.feed(treat, at))
 }
 
 #[cfg(test)]
@@ -158,5 +200,32 @@ mod tests {
             .id,
             "loft"
         );
+    }
+
+    #[test]
+    fn simultaneous_treats_are_all_counted() {
+        let store = Store::in_memory().unwrap();
+        let start = std::sync::Barrier::new(3);
+        std::thread::scope(|scope| {
+            for _ in 0..2 {
+                scope.spawn(|| {
+                    start.wait();
+                    for tick in 1..=20 {
+                        feed(&store, "golden-fish", f64::from(tick)).unwrap();
+                    }
+                });
+            }
+            start.wait();
+        });
+        assert_eq!(saved(&store).unwrap().fed_count, 40);
+    }
+
+    #[test]
+    fn damaged_visit_data_is_not_replaced_by_a_single_treat() {
+        let store = Store::in_memory().unwrap();
+        store.kv_set(KEY, "damaged").unwrap();
+        assert!(saved(&store).is_err());
+        assert!(feed(&store, "golden-fish", 11.0).is_err());
+        assert_eq!(store.kv_get(KEY).as_deref(), Some("damaged"));
     }
 }

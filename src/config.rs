@@ -416,7 +416,7 @@ pub struct AgentConfig {
     /// Do not come up with suggestions while the user is in the middle of something: wait until the
     /// folder has been quiet for this many seconds.
     pub proactive_quiet_secs: u64,
-    /// What suggestion cards may be made from: `mail`, `calendar`, `tasks`, `code` and `activity` (docs/designs/heron-proactive-onboarding.md).
+    /// What suggestion cards may be made from: `mail`, `calendar`, `tasks`, `code` and `sessions` (docs/designs/heron-proactive-onboarding.md).
     /// Empty (the default) makes no cards. Cards are only ever offered; none starts without a click.
     pub proactive_sources: Vec<String>,
     /// The most suggestion cards made in any 24 hours.
@@ -633,7 +633,8 @@ pub struct McpServerConfig {
     /// Scopes to request. Empty uses the scopes the server advertises.
     pub oauth_scopes: Vec<String>,
     /// How many times each of this server's tools may run. A number set here is a stop until
-    /// Heron restarts. 0 uses the built-in cap (32), which starts again every hour.
+    /// Heron restarts. 0 uses the built-in cap (32) for a server elsewhere, which starts again every
+    /// hour, and no cap for a server on this computer. The same goes for the three below.
     pub max_calls: u32,
     /// How many of those calls may happen inside one rate window. 0 uses the built-in cap.
     pub max_calls_per_window: u32,
@@ -694,6 +695,14 @@ pub enum KeyFrom {
 const PROVIDER_KEY_VARS: [(&str, &str); 3] = [("openrouter.ai", "OPENROUTER_API_KEY"), ("api.openai.com", "OPENAI_API_KEY"), ("api.anthropic.com", "ANTHROPIC_API_KEY")];
 
 impl LlmConfig {
+    /// The provider to start with when there is no config file yet: the one whose key is set.
+    fn found(is_set: impl Fn(&str) -> bool) -> LlmConfig {
+        if is_set("OPENROUTER_API_KEY") || !is_set("OPENAI_API_KEY") {
+            return LlmConfig::default();
+        }
+        LlmConfig { base_url: "https://api.openai.com/v1".into(), api_key_env: "OPENAI_API_KEY".into(), model: "gpt-5.5".into(), ..Default::default() }
+    }
+
     /// Keep the key variable from belonging to a different host than the endpoint. An environment key
     /// wins over the saved one, so a known provider's variable left behind after the endpoint changed
     /// would send that provider's key to the new host: a 401 at another known provider, a leaked key at
@@ -1177,14 +1186,7 @@ impl Config {
             cfg.loaded_rules = Some(SavedRules { allow: cfg.permissions.allow.clone(), deny: cfg.permissions.deny.clone() });
             cfg
         } else {
-            let mut c = Config::default();
-            // Sensible auto-detection when there is no config file yet.
-            if std::env::var("OPENROUTER_API_KEY").is_err() && std::env::var("OPENAI_API_KEY").is_ok() {
-                c.llm.base_url = "https://api.openai.com/v1".into();
-                c.llm.api_key_env = "OPENAI_API_KEY".into();
-                c.llm.model = "gpt-5.5".into();
-            }
-            c
+            Config { llm: LlmConfig::found(|name| std::env::var(name).is_ok()), ..Default::default() }
         };
         cfg.llm.align_key_env();
         cfg.home = home;
@@ -1820,10 +1822,19 @@ impl Config {
         self.ensure_home()?;
         let path = self.home.join("config.toml");
         if !path.exists() {
-            std::fs::write(&path, DEFAULT_CONFIG)?;
+            std::fs::write(&path, starter_file(&LlmConfig::found(|name| std::env::var(name).is_ok())))?;
         }
         Ok(path)
     }
+}
+
+/// The commented defaults, with the provider that was found in place of the usual one.
+fn starter_file(found: &LlmConfig) -> String {
+    let usual = LlmConfig::default();
+    let line = |key: &str, value: &str| format!("\n{key} = \"{value}\"");
+    [("base_url", &usual.base_url, &found.base_url), ("api_key_env", &usual.api_key_env, &found.api_key_env), ("model", &usual.model, &found.model)]
+        .into_iter()
+        .fold(DEFAULT_CONFIG.to_string(), |text, (key, old, new)| text.replacen(&line(key, old), &line(key, new), 1))
 }
 
 struct NativeCredential<'a> {
@@ -2529,6 +2540,21 @@ mod tests {
         assert!(cfg.fallback_file_secret("email_password").is_err(), "a damaged file is an error, not absent");
         cfg.delete_vault_only_secret(&name).unwrap();
         assert_eq!(cfg.vault_only_secret_checked(&name).unwrap(), None);
+    }
+
+    #[test]
+    fn the_first_file_keeps_the_provider_that_was_found() {
+        for (set, url, var) in [
+            (&["OPENAI_API_KEY"][..], "https://api.openai.com/v1", "OPENAI_API_KEY"),
+            (&["OPENAI_API_KEY", "OPENROUTER_API_KEY"], "https://openrouter.ai/api/v1", "OPENROUTER_API_KEY"),
+            (&["OPENROUTER_API_KEY"], "https://openrouter.ai/api/v1", "OPENROUTER_API_KEY"),
+            (&[], "https://openrouter.ai/api/v1", "OPENROUTER_API_KEY"),
+        ] {
+            let found = LlmConfig::found(|name| set.contains(&name));
+            let written: Config = toml::from_str(&starter_file(&found)).unwrap();
+            assert_eq!((written.llm.base_url.as_str(), written.llm.api_key_env.as_str()), (url, var), "{set:?}");
+            assert_eq!(written.llm.model, found.model, "{set:?}");
+        }
     }
 
     #[test]

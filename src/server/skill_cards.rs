@@ -27,7 +27,7 @@ fn failed(e: anyhow::Error) -> ApiError {
 }
 
 pub(super) async fn list_cards(State(st): S) -> ApiResult {
-    let cards = skill_export::list_cards(&st.app.store).map_err(failed)?;
+    let cards = skill_export::current_cards(&st.app.store, &st.app.cfg()).map_err(failed)?;
     Ok(Json(json!({ "cards": cards })))
 }
 

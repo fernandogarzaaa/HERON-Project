@@ -227,7 +227,7 @@ pub fn lake(facts: &Facts, season: Season, cheerful: bool) -> Lake {
     let load = left + facts.due;
     let busy = [(left, "meeting", "left"), (facts.due, "thing", "due")].iter().filter(|(n, ..)| *n > 0).map(|(n, what, how)| format!("{} {how}", many(*n, what))).collect::<Vec<_>>().join(" and ");
     let (mut weather, mut why) = if facts.calendar == Seen::Unreadable {
-        (Weather::Fog, "Heron can't read your calendar right now, so it won't guess about your day.".to_string())
+        (Weather::Fog, "Your calendar is unavailable right now. The lake can't show how busy your day is.".to_string())
     } else if load == 0 && facts.finished > 0 {
         (Weather::Rainbow, format!("Nothing is left for today, and {} got finished.", many(facts.finished, "job")))
     } else if load == 0 {
@@ -257,7 +257,8 @@ pub fn lake(facts: &Facts, season: Season, cheerful: bool) -> Lake {
     if left > 0 {
         let n = left.min(MAX_DUCKLINGS);
         let home = if facts.over > 0 { format!("{} already swam home.", capital(&many(facts.over, "duckling"))) } else { "Each swims home when its meeting ends.".into() };
-        visit("ducks", n, format!("A duck and {}", if n == 1 { "a duckling".into() } else { many(n, "duckling") }), format!("One duckling for each meeting left today. {home}"));
+        let each = if left > n { format!("{} are left today. The lake shows {} at most.", capital(&many(left, "meeting")), many(n, "duckling")) } else { "One duckling for each meeting left today.".into() };
+        visit("ducks", n, format!("A duck and {}", if n == 1 { "a duckling".into() } else { many(n, "duckling") }), format!("{each} {home}"));
     }
     if facts.calendar == Seen::Yes && facts.meetings == 0 && facts.due == 0 {
         visit("deer", 1, "A deer on the island".into(), "It only comes on a day with nothing planned.".into());
@@ -267,7 +268,7 @@ pub fn lake(facts: &Facts, season: Season, cheerful: bool) -> Lake {
         visit("turtle", 1, "A turtle".into(), format!("A job has been running for {long}. Slow and steady."));
     }
     if facts.finished >= 5 {
-        visit("otter", 1, "An otter on its back".into(), format!("Heron and your agents finished {} today. It comes at five.", many(facts.finished, "job")));
+        visit("otter", 1, "An otter on its back".into(), format!("{} finished today. The otter visits after the fifth.", capital(&many(facts.finished, "job"))));
     }
     if facts.tonight > 0 {
         visit("owl", 1, "An owl".into(), format!("{} will run tonight while you sleep.", capital(&many(facts.tonight, "job"))));
@@ -354,6 +355,7 @@ mod tests {
         let hidden = Facts { calendar: Seen::Unreadable, due: 9, ..Default::default() };
         let fog = lake(&hidden, Season::Spring, false);
         assert_eq!((fog.weather, fog.visitors.len()), (Weather::Fog, 0));
+        assert_eq!(fog.why, "Your calendar is unavailable right now. The lake can't show how busy your day is.");
         let none = lake(&Facts { calendar: Seen::NoCalendar, ..Default::default() }, Season::Spring, false);
         assert_eq!((none.weather, none.why.as_str(), none.visitors.len()), (Weather::Clear, "Nothing is due today. No calendar is counted yet.", 0));
     }
@@ -373,8 +375,11 @@ mod tests {
         let busy = Facts { meetings: 12, over: 2, finished: 5, longest: 130, tonight: 1, running: 9, ..Default::default() };
         let seen = lake(&busy, Season::Spring, false);
         assert_eq!(seen.visitors.iter().map(|v| (v.id, v.count)).collect::<Vec<_>>(), [("ducks", 8), ("turtle", 1), ("otter", 1), ("owl", 1)]);
-        assert_eq!(seen.visitors[0].why, "One duckling for each meeting left today. Two ducklings already swam home.");
+        assert_eq!(seen.visitors[0].why, "Ten meetings are left today. The lake shows eight ducklings at most. Two ducklings already swam home.");
+        let eight = lake(&Facts { meetings: 8, ..Default::default() }, Season::Spring, false);
+        assert_eq!(eight.visitors[0].why, "One duckling for each meeting left today. Each swims home when its meeting ends.");
         assert_eq!(seen.visitors[1].why, "A job has been running for two hours. Slow and steady.");
+        assert_eq!(seen.visitors[2].why, "Five jobs finished today. The otter visits after the fifth.");
         assert_eq!(seen.visitors[3].why, "One job will run tonight while you sleep.");
         assert_eq!(seen.wind, 1.0);
     }

@@ -5,8 +5,12 @@ use super::*;
 use axum::{extract::Path, Extension};
 use crate::trace::redact;
 
+mod model_trial;
+pub(super) use model_trial::TrialShare;
+
 pub(super) fn routes() -> Router<Arc<ServerState>> {
     inspection_routes()
+        .merge(model_trial::routes())
         .route("/traces", get(list_runs))
         .route("/traces/{id}", get(get_run))
         .route("/evals/run", post(run_eval))
@@ -17,7 +21,9 @@ pub(super) fn routes() -> Router<Arc<ServerState>> {
 /// The paired listener permits inspection and a bounded, stateless comparison of labels.
 /// Scoring and storing a new eval remain local to the computer.
 pub(super) fn phone_routes() -> Router<Arc<ServerState>> {
-    inspection_routes().layer(Extension(Viewer::Phone))
+    inspection_routes()
+        .route("/evals/model-trial/latest", get(model_trial::shared_report))
+        .layer(Extension(Viewer::Phone))
 }
 
 #[derive(Clone, Copy)]
@@ -78,6 +84,12 @@ fn phone_details(trace: &mut crate::trace::RunTrace) {
     fn error(_: &str) -> String {
         "See the error details on your Mac.".into()
     }
+    for attempt in &mut trace.model_attempts {
+        attempt.provider = maker(&attempt.provider);
+        attempt.requested = attempt.requested.as_deref().map(model);
+        attempt.reported = attempt.reported.as_deref().map(model);
+        attempt.billable = attempt.billable.as_deref().map(model);
+    }
     for span in &mut trace.spans {
         span.model = span.model.as_deref().map(model);
         span.provider = span.provider.as_deref().map(maker);
@@ -100,7 +112,11 @@ fn phone_details(trace: &mut crate::trace::RunTrace) {
 
 async fn get_run(State(st): S, Extension(viewer): Extension<Viewer>, Path(id): Path<String>) -> ApiResult {
     let rec = viewer.trace(&st, &id)?;
-    Ok(Json(redact::value(&serde_json::to_value(rec)?)))
+    let mut detail = serde_json::to_value(&rec)?;
+    if matches!(viewer, Viewer::Mac) && rec.id == id {
+        detail["approval_session_id"] = json!(crate::runs::approval_session(&st.app.store, &id, &rec.session_id));
+    }
+    Ok(Json(redact::value(&detail)))
 }
 
 async fn get_spans(State(st): S, Extension(viewer): Extension<Viewer>, Path(id): Path<String>) -> ApiResult {

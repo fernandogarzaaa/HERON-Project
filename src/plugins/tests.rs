@@ -73,6 +73,15 @@ async fn a_collection_is_a_list_to_choose_from() {
     let added = install(&home, &source, "sales", one["check"].as_str().unwrap()).await.unwrap();
     assert_eq!((added.name.as_str(), added.about.as_str()), ("sales", "Sell."));
     assert!(inspect(&home, &source, "npm").await.is_err());
+
+    let again = inspect(&home, &added.source, "").await.unwrap();
+    assert_eq!((again["id"].as_str(), again["about"].as_str(), again["same"].as_bool()), (Some("sales"), Some("Sell."), Some(true)));
+    write(&at, &[("sales/commands/pitch.md", "Pitch it well.")]);
+    let newer = inspect(&home, &added.source, "").await.unwrap();
+    install(&home, &added.source, "", newer["check"].as_str().unwrap()).await.unwrap();
+    assert!(read_skill(&home, "sales/pitch", None).unwrap().contains("Pitch it well."));
+    write(&at, &[("other/commands/x.md", "Not listed.")]);
+    assert!(inspect(&home, &at.join("other").display().to_string(), "").await.is_err());
 }
 
 #[tokio::test]
@@ -104,6 +113,22 @@ async fn herons_own_plugins_come_from_the_program_and_no_file_can_pass_for_one()
     forged.id = "stranger".into();
     save(&home, &forged).unwrap();
     assert!(!has(&home, "stranger"));
+}
+
+// Windows can neither save nor load a skill file yet.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_skill_that_is_not_there_is_not_counted_as_used() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut ctx = crate::permissions::test_ctx(false);
+    let cfg = crate::config::Config { home: dir.path().join("home"), ..Default::default() };
+    crate::skills::write(&cfg, "weekly", "Write the note.").unwrap();
+    ctx.cfg = std::sync::Arc::new(cfg);
+    let tool = crate::tools::ToolRegistry::builtin().get("use_skill").unwrap();
+    assert!(tool.call(&json!({"name": "zz-absent"}), &ctx).await.is_err());
+    tool.call(&json!({"name": "weekly"}), &ctx).await.unwrap();
+    let names: Vec<String> = crate::self_evolution::persist::list_scorecards(&ctx.store).unwrap().into_iter().map(|c| c.name).collect();
+    assert_eq!(names, ["weekly"]);
 }
 
 #[tokio::test]

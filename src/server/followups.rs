@@ -51,15 +51,15 @@ async fn set(State(st): super::S, Json(b): Json<Change>) -> super::ApiResult {
     let store = &st.app.store;
     let was = followups::settings(store);
     let now = Settings { mail: b.mail.unwrap_or(was.mail), wait_days: b.wait_days.unwrap_or(was.wait_days) };
+    if b.forget_mail && now.mail {
+        return Err(super::bad("Turn off the mail switch first."));
+    }
     followups::save_settings(store, &now).map_err(failed)?;
     if now.mail != was.mail {
         store.audit("follow_ups", "follow_ups.mail", if now.mail { "on" } else { "off" }, "user-local", "");
         followups::run::look_soon(store)?;
     }
     if b.forget_mail {
-        if now.mail {
-            return Err(super::bad("Turn off the mail switch first."));
-        }
         followups::forget_mail(store)?;
         store.audit("follow_ups", "follow_ups.forget_mail", "", "user-local", "");
     }

@@ -17,8 +17,8 @@ use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::sync::OnceLock;
 
-const CONFIG: &str = "spend_guardrails";
-const PRICES: &str = "spend_price_overrides";
+pub(crate) const CONFIG: &str = "spend_guardrails";
+pub(crate) const PRICES: &str = "spend_price_overrides";
 const DEFAULT_WARN: f64 = 80.0;
 const MOST_USD: f64 = 1_000_000.0;
 const MOST_TOKENS: u64 = 1_000_000_000_000;
@@ -99,6 +99,8 @@ pub struct DayRollup {
     pub usd: f64,
     pub tokens: u64,
     pub calls: u64,
+    #[serde(default)]
+    pub unpriced_calls: u64,
 }
 
 /// One cap, today's use of it, and the state that follows.
@@ -108,6 +110,8 @@ pub struct CapStatus {
     pub id: String,
     pub usd: f64,
     pub tokens: u64,
+    #[serde(default)]
+    pub unpriced_calls: u64,
     pub usd_cap: Option<f64>,
     pub token_cap: Option<u64>,
     pub state: GuardrailState,
@@ -122,6 +126,8 @@ pub struct SpendReport {
     pub local: DayRollup,
     pub state: GuardrailState,
     pub warn_percent: f64,
+    #[serde(default)]
+    pub usd_cap_incomplete: bool,
     pub caps: Vec<CapStatus>,
     pub by_bot: Vec<DayRollupNamed>,
     pub by_routine: Vec<DayRollupNamed>,
@@ -133,6 +139,8 @@ pub struct DayRollupNamed {
     pub usd: f64,
     pub tokens: u64,
     pub calls: u64,
+    #[serde(default)]
+    pub unpriced_calls: u64,
 }
 
 /// US dollars for a million tokens.
@@ -152,23 +160,27 @@ fn published() -> &'static Published {
     P.get_or_init(|| serde_json::from_str(include_str!("prices.json")).expect("a fixed file"))
 }
 
-fn host_is_loopback(host: &str) -> bool {
-    let host = host.trim().trim_matches(['[', ']']).trim_end_matches('.').to_ascii_lowercase();
-    matches!(host.as_str(), "localhost" | "127.0.0.1" | "::1")
-}
+
 
 /// True when this provider or model runs on this computer and is not billed per token.
 /// A hop identity such as `http:remote.example` is remote even when the hop was named ollama or mlx.
 pub fn is_local_model(provider: &str, model: &str) -> bool {
     let p = provider.trim().to_ascii_lowercase();
-    if let Some(host) = p.strip_prefix("http:").or_else(|| p.strip_prefix("anthropic:")) {
-        return host_is_loopback(host);
+    if p.contains("://") {
+        return crate::llm::endpoint_is_local(&p);
     }
-    if host_is_loopback(&p) || crate::llm::endpoint_is_local(provider) {
+    if let Some(host) = p.strip_prefix("http:").or_else(|| p.strip_prefix("anthropic:")) {
+        return crate::llm::host_is_loopback(host);
+    }
+    if crate::llm::host_is_loopback(&p) {
         return true;
     }
     let m = model.trim().to_ascii_lowercase();
     matches!(p.as_str(), "ollama" | "mlx" | "local") || m.starts_with("ollama/") || m.starts_with("mlx/")
+}
+
+pub(crate) fn bills_dollars(provider: &str, model: &str) -> bool {
+    !is_local_model(provider, model) && !crate::cli_llm::is_cli_provider(provider.trim())
 }
 
 fn published_price(model: &str) -> Option<TokenPrice> {
@@ -187,17 +199,47 @@ fn published_price(model: &str) -> Option<TokenPrice> {
     models.get(&dated.captures(&name)?[1]).cloned()
 }
 
+fn parsed_prices(raw: Option<String>) -> Result<BTreeMap<String, TokenPrice>> {
+    Ok(raw.map(|raw| serde_json::from_str(&raw)).transpose()?.unwrap_or_default())
+}
+
 fn own_prices(store: &Store) -> Result<BTreeMap<String, TokenPrice>> {
-    Ok(store.kv_read(PRICES)?.map(|raw| serde_json::from_str(&raw)).transpose()?.unwrap_or_default())
+    parsed_prices(store.kv_read(PRICES)?)
 }
 
 /// Estimated dollars for `input` and `output` tokens. Local models are zero. Unknown models are
 /// also recorded as zero; the event status then says `unpriced`.
+pub(crate) fn daily_override(store: &Store, provider: &str, model: &str) -> Result<Option<TokenPrice>> {
+    if !bills_dollars(provider, model) {
+        return Ok(None);
+    }
+    Ok(own_prices(store)?.remove(model.trim()))
+}
+
 pub fn estimate_cost(store: &Store, provider: &str, model: &str, input: u64, output: u64) -> Result<(f64, bool)> {
-    if is_local_model(provider, model) {
+    estimate(store, provider, model, input, output, None)
+}
+
+struct Charge<'a> {
+    billable: &'a str,
+    micros: Option<u64>,
+}
+
+fn estimate(store: &Store, provider: &str, model: &str, input: u64, output: u64, charge: Option<Charge<'_>>) -> Result<(f64, bool)> {
+    if !bills_dollars(provider, model) {
         return Ok((0.0, true));
     }
-    let price = own_prices(store)?.remove(model.trim()).or_else(|| published_price(model));
+    let mut prices = own_prices(store)?;
+    let price = match charge {
+        Some(charge) => {
+            let price = prices.remove(charge.billable.trim());
+            if price.is_none() {
+                return Ok((charge.micros.unwrap_or_default() as f64 / 1_000_000.0, charge.micros.is_some()));
+            }
+            price
+        }
+        None => prices.remove(model.trim()).or_else(|| published_price(model)),
+    };
     Ok(match price {
         Some(p) => ((input as f64 * p.input + output as f64 * p.output) / 1_000_000.0, true),
         None => (0.0, false),
@@ -271,16 +313,16 @@ pub fn save_price(store: &Store, model: &str, price: Option<TokenPrice>) -> Resu
     if model.is_empty() || model.len() > 200 {
         bail!("Name the model this price is for.");
     }
-    let mut prices = own_prices(store)?;
-    match price {
-        Some(p) => {
-            prices.insert(model.to_string(), TokenPrice { input: amount_usd(p.input)?, output: amount_usd(p.output)? });
-        }
-        None => {
-            prices.remove(model);
-        }
-    }
-    store.kv_set(PRICES, &serde_json::to_string(&prices)?)
+    let price = price.map(|p| anyhow::Ok(TokenPrice { input: amount_usd(p.input)?, output: amount_usd(p.output)? })).transpose()?;
+    store.try_kv_update(PRICES, |saved| {
+        let mut prices = parsed_prices(saved)?;
+        match price {
+            Some(p) => prices.insert(model.to_string(), p),
+            None => prices.remove(model),
+        };
+        Ok(serde_json::to_string(&prices)?)
+    })?;
+    Ok(())
 }
 
 fn clean_token(value: &str, what: &str) -> Result<String> {
@@ -293,7 +335,11 @@ fn clean_token(value: &str, what: &str) -> Result<String> {
 
 /// Persist one usage event. Cost is filled in from the pricing table when the caller left it at 0
 /// and the model is priced.
-pub fn record(store: &Store, mut event: UsageEvent) -> Result<UsageEvent> {
+pub fn record(store: &Store, event: UsageEvent) -> Result<UsageEvent> {
+    record_with_charge(store, event, None)
+}
+
+fn record_with_charge(store: &Store, mut event: UsageEvent, charge: Option<Charge<'_>>) -> Result<UsageEvent> {
     event.bot_id = clean_token(&event.bot_id, "bot")?;
     event.provider = clean_token(&event.provider, "provider")?;
     event.model = clean_token(&event.model, "model")?;
@@ -306,8 +352,8 @@ pub fn record(store: &Store, mut event: UsageEvent) -> Result<UsageEvent> {
     if event.status.trim().is_empty() {
         event.status = "ok".into();
     }
-    if event.estimated_cost_usd == 0.0 {
-        let (cost, priced) = estimate_cost(store, &event.provider, &event.model, event.input_tokens, event.output_tokens)?;
+    if event.estimated_cost_usd == 0.0 && event.status != "unpriced" {
+        let (cost, priced) = estimate(store, &event.provider, &event.model, event.input_tokens, event.output_tokens, charge)?;
         event.estimated_cost_usd = cost;
         if !priced && event.status == "ok" {
             event.status = "unpriced".into();
@@ -339,7 +385,44 @@ pub fn record(store: &Store, mut event: UsageEvent) -> Result<UsageEvent> {
 
 /// Record a finished model call from the live client. Failures here never fail the call.
 pub fn note_call(store: &Store, provider: &str, model: &str, input: u64, output: u64, status: &str) {
-    let event = UsageEvent {
+    let _ = record(store, call_event(provider, model, input, output, status));
+}
+
+fn reply_charge<'a>(store: &Store, provider: &str, asked: &'a str, reply: &'a crate::llm::ChatResponse) -> Result<Charge<'a>> {
+    let billable = crate::spending::routes::destination(provider, asked, &reply.model);
+    let asked = crate::spending::routes::destination(provider, asked, asked);
+    let micros = crate::spending::charge(store, asked, billable, &reply.usage)?;
+    Ok(Charge { billable, micros })
+}
+
+pub(crate) fn note_reply(store: &Store, provider: &str, asked: Option<&str>, reply: &crate::llm::ChatResponse) {
+    let usage = &reply.usage;
+    let charge = asked.and_then(|model| reply_charge(store, provider, model, reply).ok());
+    let event = call_event(provider, &reply.model, usage.prompt_tokens, usage.completion_tokens, "ok");
+    let _ = record_with_charge(store, event, charge);
+}
+
+pub(crate) fn note_unanswered(
+    store: &Store, provider: &str, asked: &str, reply: &crate::llm::ChatResponse, complete: bool,
+) -> Result<Option<u64>> {
+    let usage = &reply.usage;
+    let day = crate::usage::day_key(Local::now().date_naive());
+    let mut event = call_event(provider, &reply.model, usage.prompt_tokens, usage.completion_tokens, "ok");
+    let charge = if complete {
+        Some(reply_charge(store, provider, asked, reply)?)
+    } else {
+        event.status = "unpriced".into();
+        store.record_spending(&day, &event.bot_id, None)?;
+        None
+    };
+    let micros = charge.as_ref().and_then(|c| c.micros);
+    record_with_charge(store, event, charge)?;
+    store.record_usage(&day, &reply.model, usage.prompt_tokens, usage.completion_tokens)?;
+    Ok(micros)
+}
+
+fn call_event(provider: &str, model: &str, input: u64, output: u64, status: &str) -> UsageEvent {
+    UsageEvent {
         bot_id: crate::spending::current_bot(),
         routine_id: current_routine(),
         provider: provider.to_string(),
@@ -349,8 +432,7 @@ pub fn note_call(store: &Store, provider: &str, model: &str, input: u64, output:
         estimated_cost_usd: 0.0,
         status: status.to_string(),
         ts: crate::util::now_ts(),
-    };
-    let _ = record(store, event);
+    }
 }
 
 fn day_bounds_utc(day: &str) -> Result<(i64, i64)> {
@@ -371,7 +453,8 @@ fn day_bounds_local(day: &str) -> Result<(i64, i64)> {
 fn rollup_between(store: &Store, start: i64, end: i64, day: &str) -> Result<DayRollup> {
     store.with_conn(|conn| {
         conn.query_row(
-            "SELECT COALESCE(SUM(estimated_cost_usd), 0), COALESCE(SUM(input_tokens + output_tokens), 0), COUNT(*)
+            "SELECT COALESCE(SUM(estimated_cost_usd), 0), COALESCE(SUM(input_tokens + output_tokens), 0), COUNT(*),
+                    COUNT(CASE WHEN status = 'unpriced' THEN 1 END)
              FROM spend_events WHERE ts>=?1 AND ts<?2",
             params![start, end],
             |r| {
@@ -380,6 +463,7 @@ fn rollup_between(store: &Store, start: i64, end: i64, day: &str) -> Result<DayR
                     usd: r.get(0)?,
                     tokens: r.get::<_, i64>(1)? as u64,
                     calls: r.get::<_, i64>(2)? as u64,
+                    unpriced_calls: r.get::<_, i64>(3)? as u64,
                 })
             },
         )
@@ -389,14 +473,21 @@ fn rollup_between(store: &Store, start: i64, end: i64, day: &str) -> Result<DayR
 
 fn named_between(store: &Store, start: i64, end: i64, column: &str) -> Result<Vec<DayRollupNamed>> {
     let sql = format!(
-        "SELECT {column}, COALESCE(SUM(estimated_cost_usd), 0), COALESCE(SUM(input_tokens + output_tokens), 0), COUNT(*)
+        "SELECT {column}, COALESCE(SUM(estimated_cost_usd), 0), COALESCE(SUM(input_tokens + output_tokens), 0), COUNT(*),
+                COUNT(CASE WHEN status = 'unpriced' THEN 1 END)
          FROM spend_events WHERE ts>=?1 AND ts<?2 AND {column} IS NOT NULL AND {column} <> ''
          GROUP BY {column} ORDER BY SUM(estimated_cost_usd) DESC, {column}"
     );
     store.with_conn(|conn| {
         let mut st = conn.prepare(&sql)?;
         let rows = st.query_map(params![start, end], |r| {
-            Ok(DayRollupNamed { id: r.get(0)?, usd: r.get(1)?, tokens: r.get::<_, i64>(2)? as u64, calls: r.get::<_, i64>(3)? as u64 })
+            Ok(DayRollupNamed {
+                id: r.get(0)?,
+                usd: r.get(1)?,
+                tokens: r.get::<_, i64>(2)? as u64,
+                calls: r.get::<_, i64>(3)? as u64,
+                unpriced_calls: r.get::<_, i64>(4)? as u64,
+            })
         })?;
         rows.collect::<rusqlite::Result<Vec<_>>>().map_err(Into::into)
     })
@@ -444,12 +535,13 @@ pub fn state_for(usd: f64, tokens: u64, cap: &SoftCap, warn_percent: f64) -> Gua
     state
 }
 
-fn cap_status(scope: &str, id: &str, usd: f64, tokens: u64, cap: &SoftCap, warn_percent: f64) -> CapStatus {
+fn cap_status(scope: &str, id: &str, usd: f64, tokens: u64, unpriced_calls: u64, cap: &SoftCap, warn_percent: f64) -> CapStatus {
     CapStatus {
         scope: scope.into(),
         id: id.into(),
         usd,
         tokens,
+        unpriced_calls,
         usd_cap: cap.usd,
         token_cap: cap.tokens,
         state: state_for(usd, tokens, cap, warn_percent),
@@ -473,33 +565,42 @@ pub fn report_on(store: &Store, now: i64) -> Result<SpendReport> {
     let by_routine = named_between(store, utc_start, utc_end, "routine_id")?;
     let mut caps = Vec::new();
     if !cfg.global.is_empty() {
-        caps.push(cap_status("global", "all", utc.usd, utc.tokens, &cfg.global, cfg.warn_percent));
+        caps.push(cap_status("global", "all", utc.usd, utc.tokens, utc.unpriced_calls, &cfg.global, cfg.warn_percent));
     }
     for (id, cap) in &cfg.bots {
         let row = by_bot.iter().find(|r| r.id == *id);
-        caps.push(cap_status("bot", id, row.map(|r| r.usd).unwrap_or(0.0), row.map(|r| r.tokens).unwrap_or(0), cap, cfg.warn_percent));
+        caps.push(cap_status(
+            "bot", id, row.map_or(0.0, |r| r.usd), row.map_or(0, |r| r.tokens), row.map_or(0, |r| r.unpriced_calls), cap, cfg.warn_percent,
+        ));
     }
     for (id, cap) in &cfg.routines {
         let row = by_routine.iter().find(|r| r.id == *id);
-        caps.push(cap_status("routine", id, row.map(|r| r.usd).unwrap_or(0.0), row.map(|r| r.tokens).unwrap_or(0), cap, cfg.warn_percent));
+        caps.push(cap_status(
+            "routine", id, row.map_or(0.0, |r| r.usd), row.map_or(0, |r| r.tokens), row.map_or(0, |r| r.unpriced_calls), cap, cfg.warn_percent,
+        ));
     }
-    let state = caps.iter().fold(GuardrailState::Ok, |acc, c| worse(acc, c.state));
-    Ok(SpendReport { day_utc: utc_day, day_local: local_day, utc, local, state, warn_percent: cfg.warn_percent, caps, by_bot, by_routine })
+    let (state, usd_cap_incomplete) = cap_summary(caps.iter());
+    Ok(SpendReport { day_utc: utc_day, day_local: local_day, utc, local, state, warn_percent: cfg.warn_percent, usd_cap_incomplete, caps, by_bot, by_routine })
+}
+
+fn cap_summary<'a>(caps: impl Iterator<Item = &'a CapStatus>) -> (GuardrailState, bool) {
+    caps.fold((GuardrailState::Ok, false), |(state, incomplete), cap| {
+        (worse(state, cap.state), incomplete || (cap.usd_cap.is_some() && cap.unpriced_calls > 0))
+    })
+}
+
+pub(crate) fn evaluate_with_coverage(store: &Store, bot_id: &str, routine_id: Option<&str>) -> Result<(GuardrailState, bool)> {
+    let report = report(store)?;
+    Ok(cap_summary(report.caps.iter().filter(|cap| {
+        cap.scope == "global"
+            || (cap.scope == "bot" && cap.id == bot_id)
+            || (cap.scope == "routine" && Some(cap.id.as_str()) == routine_id)
+    })))
 }
 
 /// Soft-cap state for one bot and optional routine. Owner-authorized work still proceeds.
 pub fn evaluate(store: &Store, bot_id: &str, routine_id: Option<&str>) -> Result<GuardrailState> {
-    let report = report(store)?;
-    let mut state = report.caps.iter().find(|c| c.scope == "global").map(|c| c.state).unwrap_or(GuardrailState::Ok);
-    if let Some(cap) = report.caps.iter().find(|c| c.scope == "bot" && c.id == bot_id) {
-        state = worse(state, cap.state);
-    }
-    if let Some(routine) = routine_id {
-        if let Some(cap) = report.caps.iter().find(|c| c.scope == "routine" && c.id == routine) {
-            state = worse(state, cap.state);
-        }
-    }
-    Ok(state)
+    Ok(evaluate_with_coverage(store, bot_id, routine_id)?.0)
 }
 
 /// Soft caps never refuse a call. The return is always true; the state is for the screens.
@@ -552,6 +653,22 @@ mod tests {
     }
 
     #[test]
+    fn prices_saved_at_the_same_time_all_stay() {
+        let s = store();
+        let start = std::sync::Barrier::new(2);
+        std::thread::scope(|all| {
+            for who in ["a", "b"] {
+                let (s, start) = (&s, &start);
+                all.spawn(move || {
+                    start.wait();
+                    (0..200).for_each(|n| save_price(s, &format!("{who}{n}"), Some(TokenPrice { input: 1.0, output: 2.0 })).unwrap());
+                });
+            }
+        });
+        assert_eq!(own_prices(&s).unwrap().len(), 400);
+    }
+
+    #[test]
     fn per_bot_and_per_routine_events_roll_up_by_utc_day() {
         let s = store();
         let day = "2026-12-27";
@@ -568,6 +685,44 @@ mod tests {
         assert_eq!(report.by_bot.iter().find(|b| b.id == "scout").unwrap().calls, 2);
         assert_eq!(report.by_routine.iter().find(|b| b.id == "digest").unwrap().tokens, 2_000_000);
         assert!(report.by_bot.iter().all(|b| b.id != "other"));
+    }
+
+    #[test]
+    fn unpriced_calls_follow_their_day_bot_routine_and_cap() {
+        let s = store();
+        let (start, end) = day_bounds_utc("2026-12-27").unwrap();
+        let now = start + 43_200;
+        let usd = SoftCap { usd: Some(3.0), tokens: None };
+        save_config(&s, GuardrailConfig {
+            global: usd.clone(),
+            bots: BTreeMap::from([("local".into(), usd.clone()), ("remote".into(), usd.clone())]),
+            routines: BTreeMap::from([("digest".into(), usd)]),
+            ..Default::default()
+        }).unwrap();
+        save_price(&s, "metered", Some(TokenPrice { input: 1.0, output: 2.0 })).unwrap();
+        record(&s, event("remote", Some("digest"), "http:provider.example", "missing-rate", 20, 5, now)).unwrap();
+        record(&s, event("remote", None, "http:provider.example", "missing-rate", 3, 2, now)).unwrap();
+        record(&s, event("remote", Some("digest"), "openai", "metered", 1_000_000, 0, now)).unwrap();
+        record(&s, event("local", None, "ollama", "missing-rate", 10, 0, now)).unwrap();
+        record(&s, event("local", None, "openrouter", "example/model:free", 10, 0, now)).unwrap();
+        record(&s, event("remote", Some("digest"), "openai", "missing-rate", 1, 0, end + 86_400)).unwrap();
+
+        let r = serde_json::to_value(report_on(&s, now).unwrap()).unwrap();
+        for day in ["utc", "local"] {
+            assert_eq!(r[day]["calls"], 5);
+            assert_eq!(r[day]["tokens"], 1_000_050);
+            assert_eq!(r[day]["usd"], 1.0);
+            assert_eq!(r[day]["unpriced_calls"], 2);
+        }
+        let find = |key: &str, id: &str| r[key].as_array().unwrap().iter().find(|row| row["id"] == id).unwrap();
+        assert_eq!(find("by_bot", "remote")["unpriced_calls"], 2);
+        assert_eq!(find("by_bot", "local")["unpriced_calls"], 0);
+        assert_eq!(find("by_routine", "digest")["unpriced_calls"], 1);
+        for (id, count) in [("all", 2), ("local", 0), ("remote", 2), ("digest", 1)] {
+            assert_eq!(find("caps", id)["unpriced_calls"], count);
+        }
+        assert_eq!(r["usd_cap_incomplete"], true);
+        assert_eq!(r["state"], "Ok");
     }
 
     #[test]

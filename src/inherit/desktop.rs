@@ -29,7 +29,7 @@ pub fn read(path: &Path) -> Result<Option<Parsed>> {
         out.push(TurnText { user: true, text: first.into(), at: String::new() });
     }
     for item in doc["messages"].as_array().into_iter().flatten() {
-        let user = matches!(s(item, "role"), "user" | "human");
+        let Some(user) = read::speaker(s(item, "role")) else { continue };
         let text = s(item, "text");
         let text = if text.is_empty() { s(item, "content") } else { text };
         if text.trim().is_empty() {

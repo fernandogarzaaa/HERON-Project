@@ -101,7 +101,7 @@ fn heard_from(d: &Value, bot_id: &str) -> Option<Heard> {
     let direct = d["guild_id"].is_null();
     let mentioned = d["mentions"].as_array().is_some_and(|m| m.iter().any(|u| u["id"].as_str() == Some(bot_id)));
     let from_bot = author["bot"].as_bool() == Some(true) || !d["webhook_id"].is_null() || sender == bot_id;
-    let text = d["content"].as_str().unwrap_or("").replace(&format!("<@{bot_id}>"), " ").replace(&format!("<@!{bot_id}>"), " ");
+    let text = [format!("<@{bot_id}>"), format!("<@!{bot_id}>")].iter().fold(d["content"].as_str().unwrap_or("").to_string(), |text, own| bot_channel::without_mention(&text, own));
     let name = author["global_name"].as_str().or(author["username"].as_str()).unwrap_or("").to_string();
     Some(Heard {
         surface: Surface::Discord,
@@ -112,7 +112,7 @@ fn heard_from(d: &Value, bot_id: &str) -> Option<Heard> {
         message_id: id.clone(),
         // In a server Heron replies to the mention; in a DM it just answers.
         thread_id: if direct { None } else { Some(id) },
-        text: text.split_whitespace().collect::<Vec<_>>().join(" "),
+        text: text.trim().to_string(),
         direct,
         mentioned,
         from_bot,
@@ -345,6 +345,12 @@ fn reconnect_wait(short_in_a_row: u32) -> Duration {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_message_keeps_its_lines_and_indentation() {
+        let m = message("m1", "U1", "C1", "<@BOT> fix this:\n```\nif a:\n    b()\n```", true);
+        assert_eq!(heard_from(&m["d"], "BOT").unwrap().text, "fix this:\n```\nif a:\n    b()\n```");
+    }
 
     #[test]
     fn reconnecting_slows_down_while_connections_keep_closing_early() {

@@ -33,6 +33,22 @@ pub struct Limits {
 }
 
 impl Limits {
+    /// For a server on this computer: only the limits the owner wrote. The built-in caps are for
+    /// servers elsewhere.
+    pub fn set_by_owner(cfg: &McpServerConfig) -> Self {
+        let mut limits = Self::from_server(cfg);
+        if cfg.max_calls == 0 {
+            limits.max_calls = u32::MAX;
+        }
+        if cfg.max_calls_per_window == 0 {
+            limits.max_per_window = u32::MAX;
+        }
+        if cfg.max_output_bytes == 0 {
+            limits.max_output_bytes = usize::MAX;
+        }
+        limits
+    }
+
     pub fn from_server(cfg: &McpServerConfig) -> Self {
         Self {
             max_calls: nonzero(cfg.max_calls, DEFAULT_MAX_CALLS),

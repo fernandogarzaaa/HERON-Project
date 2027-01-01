@@ -205,7 +205,7 @@ pub struct CliVersionUntested {
 
 impl std::fmt::Display for CliVersionUntested {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "{} reports version {}, which Heron has not been tested with. Continue with this version (POST /api/providers/{}/accept-version), or install a tested one.", self.id, if self.found.is_empty() { "(none)" } else { &self.found }, self.id)
+        write!(f, "{} reports version {}, which Heron has not been tested with. To use it anyway, choose that in the Heron app or browser page, or install a tested version.", self.id, if self.found.is_empty() { "(none)" } else { &self.found })
     }
 }
 
@@ -786,14 +786,6 @@ fn says_logged_out(spec_id: &str, out: &str) -> bool {
 /// is the configured provider. Every probe runs the way a turn does (see [`run_capture`]).
 pub async fn probe_status(cfg: &Config, spec: &CliSpec) -> ProviderStatus {
     let command_override = override_for_provider(spec.id, cfg.llm.provider.trim(), &cfg.llm.cli_command);
-    let hint = if spec.experimental {
-        format!(
-            "Experimental: verify the flags with `{}` --help before relying on it. {}",
-            spec.binary, crate::install::install_text(spec)
-        )
-    } else {
-        crate::install::install_text(spec)
-    };
     let Some(path) = resolve_binary(spec.binary, command_override) else {
         let hint = if spec.binary.is_empty() {
             format!(
@@ -853,8 +845,10 @@ pub async fn probe_status(cfg: &Config, spec: &CliSpec) -> ProviderStatus {
         plan,
         hint: if logged_in == Some(false) {
             format!("Installed but not logged in. Run `{}`.", spec.login_command)
+        } else if spec.experimental {
+            format!("Experimental: verify the flags with `{}` --help before relying on it.", spec.binary)
         } else {
-            hint
+            String::new()
         },
     }
 }
@@ -1981,6 +1975,17 @@ struct Accumulator {
     json_buf: String,
     /// The last provider error event opencode printed on stdout (it exits 1 with an empty stderr).
     provider_error: Option<ProviderError>,
+    /// The CLI said that the turn ended because it reached its limit of turns.
+    out_of_turns: bool,
+    /// What the CLI said when it called the turn failed.
+    failure: String,
+}
+
+/// Whether `text` is the whole JSON envelope and not a part of one, or plain words.
+fn whole_envelope(text: &str) -> bool {
+    let text = text.trim();
+    let inner = text.strip_prefix("```json").or_else(|| text.strip_prefix("```")).and_then(|t| t.strip_suffix("```")).unwrap_or(text);
+    serde_json::from_str::<Value>(inner.trim()).is_ok_and(|v| v["text"].is_string() || v["tool_calls"].is_array())
 }
 
 impl Accumulator {
@@ -1995,6 +2000,8 @@ impl Accumulator {
             emitted: 0,
             json_buf: String::new(),
             provider_error: None,
+            out_of_turns: false,
+            failure: String::new(),
         }
     }
 
@@ -2172,6 +2179,10 @@ impl Accumulator {
                 None
             }
             Some("result") => {
+                self.out_of_turns |= v["subtype"] == "error_max_turns";
+                if v["is_error"] == true {
+                    self.failure = v["result"].as_str().unwrap_or_default().trim().to_string();
+                }
                 if let Some(t) = v.get("result").and_then(|t| t.as_str()) {
                     if !self.streamed || self.text.is_empty() {
                         self.text = t.to_string();
@@ -2228,8 +2239,10 @@ impl Accumulator {
                 self.push_text(&t, on_delta);
                 return Some(t);
             }
-            // A text fragment inside a larger event: keep it, stream it once.
-            if !t.is_empty() && !self.text.ends_with(&t) {
+            // A piece of the stream is always new text, also when it says the same as the one before.
+            // Any other event may repeat what the pieces said: that is kept once.
+            let piece = v.get("delta").is_some() || v.get("event").is_some_and(|e| e.get("delta").is_some());
+            if !t.is_empty() && (piece || !self.text.ends_with(&t)) {
                 self.push_text(&t, on_delta);
                 return Some(t);
             }
@@ -2397,6 +2410,7 @@ pub fn override_for_provider<'a>(spec_id: &str, selected: &str, cli_command: &'a
 #[async_trait]
 impl Llm for CliLlm {
     async fn chat(&self, req: ChatRequest, on_delta: DeltaFn<'_>) -> Result<ChatResponse> {
+        crate::model_policy::check_client(self)?;
         refuses_images(self.spec.id, &req)?;
         let result = self.turn(req, on_delta).await;
         if result.is_err() {
@@ -2612,11 +2626,12 @@ impl CliLlm {
         let text_len = acc.text.trim().len();
         if !status.success() {
             let err = stderr.trim();
-            // opencode prints provider errors on stdout and leaves stderr empty.
+            // opencode and claude print provider errors on stdout and leave stderr empty.
             let err = match (&acc.provider_error, err.is_empty()) {
                 (Some(e), true) => e.summary(),
                 (Some(e), false) => format!("{} ({err})", e.summary()),
-                (None, _) => err.to_string(),
+                (None, true) => acc.failure.clone(),
+                (None, false) => err.to_string(),
             };
             let preview = if err.len() > 600 {
                 format!("{}...", truncate_str(&err, 600))
@@ -2624,12 +2639,11 @@ impl CliLlm {
                 err
             };
             // Hermes accepts error_max_turns with a complete batch; the same
-            // applies here: a finished answer survives a non-zero exit.
-            let recoverable = text_len > 0
-                && acc.provider_error.is_none()
-                && (preview.contains("max_turns")
-                    || preview.contains("max turns")
-                    || status.code() == Some(1))
+            // applies here: a finished answer survives that exit. No other failed
+            // exit says that the answer is whole, whatever text arrived before it.
+            let recoverable = acc.provider_error.is_none()
+                && (acc.out_of_turns || preview.contains("max_turns") || preview.contains("max turns"))
+                && (whole_envelope(&acc.text) || (text_len == 0 && !acc.tool_calls.is_empty()))
                 && !preview.to_lowercase().contains("auth")
                 && !preview.to_lowercase().contains("login");
             if !recoverable {
@@ -3905,6 +3919,51 @@ mod tests {
     }
 
     #[test]
+    fn a_piece_of_text_that_repeats_the_last_one_is_kept() {
+        let spec = spec_for("codex-cli").unwrap();
+        let mut acc = Accumulator::new();
+        for part in ["1", "0", "0", "0", " ha", " ha"] {
+            acc.line(&serde_json::json!({"type": "assistant.delta", "delta": part}).to_string(), &spec, &|_| {});
+        }
+        assert_eq!(acc.text, "1000 ha ha");
+        // A larger event that says all of it once more adds nothing.
+        acc.line(&serde_json::json!({"type": "summary", "result": "1000 ha ha"}).to_string(), &spec, &|_| {});
+        assert_eq!(acc.text, "1000 ha ha");
+    }
+
+    /// Exit 1 is how a CLI ends for any reason. Only a whole reply that ran out of turns is an answer.
+    #[tokio::test]
+    #[cfg(not(windows))]
+    async fn a_reply_that_ends_with_exit_1_is_an_answer_only_when_it_is_whole() {
+        let dir = tempfile::tempdir().unwrap();
+        let whole = r#"{\"text\":\"done\",\"tool_calls\":[]}"#;
+        let codex = |text: &str| format!(r#"{{"type":"item.completed","item":{{"type":"agent_message","text":"{text}"}}}}"#);
+        let claude = |text: &str| format!(r#"{{"type":"assistant","message":{{"role":"assistant","content":[{{"type":"text","text":"{text}"}}]}}}}"#);
+        let ended = |kind: &str, error: bool, said: &str| format!(r#"{{"type":"result","subtype":"{kind}","is_error":{error}{said}}}"#);
+        for (cli, lines, stderr, good) in [
+            ("codex", vec![codex(whole)], "stream interrupted", None),
+            ("codex", vec![codex(whole)], "", None),
+            ("codex", vec![codex("I will now")], "max turns reached", None),
+            ("codex", vec![codex(whole)], "max turns reached", Some("done")),
+            ("claude", vec![claude(whole), ended("error_max_turns", true, "")], "", Some("done")),
+            ("claude", vec![claude("I will now"), ended("error_max_turns", true, "")], "", None),
+            ("claude", vec![claude(whole), ended("success", true, r#","result":"You have hit your session limit""#)], "", None),
+        ] {
+            let script = format!("#!/bin/sh\ncat > /dev/null\nprintf '%s\\n' {}\necho '{stderr}' >&2\nexit 1\n", lines.iter().map(|l| format!("'{l}'")).collect::<Vec<_>>().join(" "));
+            let bin = fake_bin(dir.path(), cli, &script);
+            let mut cfg = test_cfg(dir.path(), &format!("{cli}-cli"));
+            cfg.llm.cli_command = bin.to_string_lossy().to_string();
+            let llm = CliLlm::from_config(std::sync::Arc::new(cfg.clone()), None).unwrap();
+            let got = llm.chat(ChatRequest { messages: vec![Message::user("hi")], ..Default::default() }, &|_| {}).await;
+            match (good, got) {
+                (Some(text), Ok(r)) => assert_eq!(r.message.text(), text),
+                (None, Err(e)) => assert!(!lines.last().unwrap().contains("session limit") || e.to_string().contains("session limit"), "the reason is said: {e}"),
+                (_, got) => panic!("{cli} {lines:?} {stderr:?}: {:?}", got.map(|r| r.message)),
+            }
+        }
+    }
+
+    #[test]
     #[cfg(not(windows))]
     fn arg_prompt_over_the_size_cap_is_refused_early() {
         let dir = tempfile::tempdir().unwrap();
@@ -4053,6 +4112,7 @@ mod tests {
         assert_eq!(probed.version.as_deref(), Some("1.2.3"));
         assert_eq!(probed.logged_in, Some(true));
         assert_eq!(probed.plan.as_deref(), Some("Claude pro"));
+        assert_eq!(probed.hint, "", "a program that is ready needs no instruction");
         let unprobed = probe_status(&probe_cfg(dir.path(), "claude-cli", &bin, "").unwrap(), &spec).await;
         assert_eq!(unprobed.logged_in, Some(false));
         // The account folder belongs to the configured provider only: probing another one with the
@@ -5027,6 +5087,8 @@ mod tests {
             let err = ensure().await.unwrap_err();
             let untested = err.downcast_ref::<CliVersionUntested>().expect("a typed error the surfaces can show");
             assert_eq!(untested.found, "3.0.1");
+            let said = untested.to_string();
+            assert!(said.contains("3.0.1") && !said.contains("/api/") && !said.contains("POST"), "{said}");
             store.kv_set(&version_ok_key("codex-cli"), "3.0.1").unwrap();
             ensure().await.unwrap();
             // A new version is asked about again, once the cached one is forgotten (as after a failed turn).

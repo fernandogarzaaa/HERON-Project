@@ -290,17 +290,63 @@ pub(super) async fn cancel_voices(State(st): super::S) -> std::result::Result<St
 pub(super) async fn voice_played(State(st): super::S, Json(body): Json<Value>) -> std::result::Result<StatusCode, super::ApiError> {
     let played = crate::link::addressing::PlayedStore::parse(&body).map_err(|e| super::bad(&e))?;
     st.app.played.record(played);
+    // A long reply is one report of "speaking"; each sentence of it shows that it is still true.
+    let until = tokio::time::Instant::now() + HOLDS;
+    st.sounding.lock().values_mut().filter(|(state, _)| *state == "speaking").for_each(|held| held.1 = until);
     Ok(StatusCode::NO_CONTENT)
 }
 
+/// How long a report of speaking or listening holds. The one who reported may quit without a word.
+const HOLDS: Duration = Duration::from_secs(if cfg!(test) { 2 } else { 30 });
+
+/// What each agent was last reported to be doing with sound, and until when that holds.
+#[derive(Default)]
+pub(super) struct Sounding(Mutex<HashMap<String, (&'static str, tokio::time::Instant)>>);
+
+impl Sounding {
+    fn lock(&self) -> std::sync::MutexGuard<'_, HashMap<String, (&'static str, tokio::time::Instant)>> {
+        self.0.lock().unwrap_or_else(|e| e.into_inner())
+    }
+}
+
+fn tell_voice(st: &super::ServerState, agent: &str, state: &str) {
+    st.app.events.publish("", "", json!({"type": "agent_voice", "agent_id": agent, "state": state}));
+}
+
+/// Tell every client `idle` once `agent`'s report has run out without a newer one.
+async fn run_out(st: Arc<super::ServerState>, agent: String, mut until: tokio::time::Instant) {
+    loop {
+        tokio::time::sleep_until(until).await;
+        let mut held = st.sounding.lock();
+        match held.get(&agent) {
+            Some((_, later)) if *later > tokio::time::Instant::now() => until = *later,
+            Some(_) => {
+                held.remove(&agent);
+                return tell_voice(&st, &agent, "idle");
+            }
+            None => return,
+        }
+    }
+}
+
 /// Whoever plays or hears sound says which agent it is for, and every client shows it: `agent_voice`
-/// events, each holding until that agent's next one.
+/// events. "Speaking" and "listening" hold for [`HOLDS`] unless reported again.
 pub(super) async fn voice_activity(State(st): super::S, Json(body): Json<Value>) -> std::result::Result<StatusCode, super::ApiError> {
-    let state = body.get("state").and_then(Value::as_str).filter(|s| matches!(*s, "speaking" | "listening" | "idle")).ok_or_else(|| super::bad("state must be speaking, listening or idle."))?;
+    let state = body.get("state").and_then(Value::as_str).and_then(|s| ["speaking", "listening", "idle"].into_iter().find(|k| *k == s)).ok_or_else(|| super::bad("state must be speaking, listening or idle."))?;
     let agent = body.get("agent_id").and_then(Value::as_str).map(str::trim).filter(|a| !a.is_empty()).unwrap_or("heron");
     // Also checks that there is such an agent.
     voice_for(&st.app, &st.app.cfg(), Some(agent))?;
-    st.app.events.publish("", "", json!({"type": "agent_voice", "agent_id": agent, "state": state}));
+    // Told while the map is held, so a report that runs out now cannot be told after a newer one.
+    let mut held = st.sounding.lock();
+    if state == "idle" {
+        held.remove(agent);
+    } else {
+        let until = tokio::time::Instant::now() + HOLDS;
+        if held.insert(agent.to_string(), (state, until)).is_none() {
+            tokio::spawn(run_out(st.clone(), agent.to_string(), until));
+        }
+    }
+    tell_voice(&st, agent, state);
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -348,7 +394,7 @@ pub(super) async fn voice_utterance(State(st): super::S, Json(body): Json<Value>
 }
 
 /// [`voice_utterance`], for the kind of turn it is.
-pub(super) async fn take_utterance(st: Arc<super::ServerState>, body: Value, turn: super::chat::Turn) -> std::result::Result<Response, super::ApiError> {
+pub(super) async fn take_utterance(st: Arc<super::ServerState>, body: Value, mut turn: super::chat::Turn) -> std::result::Result<Response, super::ApiError> {
     let input = crate::link::parse_utterance(&body).map_err(|e| super::bad(&e))?;
     let link = crate::link::LinkConfig::from_agent(&st.app.cfg().agent);
     if !link.admits(input.source) {
@@ -368,7 +414,7 @@ pub(super) async fn take_utterance(st: Arc<super::ServerState>, body: Value, tur
     let attachments = body.get("attachments").and_then(Value::as_array).filter(|_| input.source == crate::link::Source::Talk);
     let shared = crate::senses::parse(attachments.map_or(&[], Vec::as_slice)).map_err(|e| super::bad(&e))?;
     let team = input.session_id.as_deref().filter(|id| input.source == crate::link::Source::Talk && crate::team::is_team(&st.app.store, id)).is_some();
-    let input = if team { input } else { st.app.link.direct(&st.app.store, &st.app.cfg().agent, input).map_err(utterance_error)? };
+    let input = if team { input } else { st.app.link.direct(&st.app.store, &st.app.cfg().agent, &st.app.played, input).map_err(utterance_error)? };
     let screened = crate::link::screen_utterance(&st.app.store, &st.app.cfg().agent, &st.app.played, &input).map_err(utterance_error)?;
     let input = match screened {
         // Only quieter, so no verdict and no risk notice stand in front of it.
@@ -395,7 +441,26 @@ pub(super) async fn take_utterance(st: Arc<super::ServerState>, body: Value, tur
     }
     let now = crate::link::clock::now_ms();
     let enrollment = crate::link::current_enrollment(&st.app.store, &st.app.cfg().home);
-    let mut routed = crate::link::route_utterance(&st.app.store, &input, enrollment.as_ref(), now, link, crate::link::verdict::verdict).map_err(utterance_error)?;
+    let phone = body["phone"].as_str().filter(|_| turn == super::chat::Turn::PhoneCall);
+    // The owner showed their face to the phone this call is held on, and the phone's key signed for it
+    // (`signed::begin_call`). A car's call never counts: others ride along, and nobody looks at the phone.
+    let pass = body["known_call"].as_str().filter(|_| input.manner.call && input.manner.screen == crate::link::Screen::Phone);
+    let known = phone.and_then(|phone| Some((phone, super::signed::known_call(&st, phone, pass)?)));
+    let after = match (phone, input.session_id.as_deref()) {
+        (Some(phone), Some(id)) if known.is_none() && super::signed::was_held(&st, phone, id) => crate::link::route_after_known_call(&st.app.store, &input, id).map_err(utterance_error)?,
+        _ => None,
+    };
+    let goes_on = after.is_some();
+    let mut routed = match (&known, after) {
+        (Some((phone, held)), _) => {
+            turn = super::chat::Turn::KnownCall;
+            let routed = crate::link::route_known_call(&st.app.store, &input, held).map_err(utterance_error)?;
+            super::signed::hold(&st, phone, &routed.agent_id, &routed.session.id)?;
+            routed
+        }
+        (None, Some(routed)) => routed,
+        (None, None) => crate::link::route_utterance(&st.app.store, &input, enrollment.as_ref(), now, link, crate::link::verdict::verdict).map_err(utterance_error)?,
+    };
     st.app.link.talked(now);
     if input.manner.call {
         st.app.rings.on_call(crate::util::now_ts());
@@ -405,16 +470,17 @@ pub(super) async fn take_utterance(st: Arc<super::ServerState>, body: Value, tur
     if input.manner.call && super::chat::stop_run(&st, &routed.session.id, true).await {
         routed.session = crate::agent::Session::load(&st.app.store, &routed.session.id)?;
     }
-    // A call held on a paired phone comes over that phone's authenticated channel, and its
+    // Without a look at its owner's face, a call held on a paired phone comes over that phone's authenticated channel, and its
     // microphone is the phone's, not the Mac's. Words there that are not verified as the owner's
     // stay outside content: the conversation is the tainted Talk one, the verdict stays `outside`,
     // and the phone-call policy holds every change at ask. Only the label changes, so the model
     // does not take the person on the call for someone speaking at the desk. The Mac's own Talk
     // and desk turns keep the "heard at the desk" wrapper.
     if turn == super::chat::Turn::PhoneCall && matches!(routed.verdict, crate::link::Verdict::Outside(_)) {
-        routed.message = crate::hidden_text::strip(&input.text).0.into_owned();
+        let said = crate::hidden_text::strip(&input.text).0;
+        // In a conversation the call had before, the mark tells it from what was typed there.
+        routed.message = if goes_on { format!("{} {said}", crate::link::SPOKEN_MARK) } else { said.into_owned() };
     }
-    let phone = body["phone"].as_str().filter(|_| turn == super::chat::Turn::PhoneCall);
     crate::reach::for_home(&st.app.cfg().home).message_from(&routed.session.id, phone);
     routed.session.shared = shared;
     routed.session.manner = input.manner;

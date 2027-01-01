@@ -49,3 +49,37 @@ fn a_file_that_needs_too_much_memory_ends_only_its_own_reading() {
     assert!(!large.status.success() && large.stdout.is_empty(), "{:?}", large.status);
     assert!(String::from_utf8_lossy(&large.stderr).contains("memory allocation"), "{}", String::from_utf8_lossy(&large.stderr));
 }
+
+#[test]
+fn document_reader_separates_searchable_text_from_scans_and_locked_files() {
+    use heron::my_files::extract::{Document, Unread};
+
+    let sample = |name: &str| {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/documents").join(name);
+        let ext = path.extension().unwrap().to_str().unwrap();
+        let reply = read(ext, &std::fs::read(&path).unwrap());
+        assert!(reply.status.success(), "{name}: {}", reply.status);
+        serde_json::from_slice::<Result<Document, Unread>>(&reply.stdout).unwrap()
+    };
+    for (file, phrase) in [
+        ("manual.pdf", "eight seconds"),
+        ("lease.docx", "two months"),
+        ("lease.odt", "two months"),
+        ("plan.pptx", "40 euros"),
+        ("budget.xls", "Boiler service"),
+        ("budget.xlsx", "Boiler service"),
+        ("budget.ods", "Boiler service"),
+    ] {
+        let whole = sample(file).unwrap();
+        assert!(whole.blocks.iter().any(|block| block.text.contains(phrase)), "{file}");
+        assert!(!whole.cut, "{file}");
+    }
+    let rows: String = (1..=4_000).map(|n| format!(r#"<row r="{n}"><c r="A{n}" t="inlineStr"><is><t>{}</t></is></c></row>"#, "word ".repeat(180))).collect();
+    let long = read("xlsx", &workbook(&format!(
+        r#"<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData>{rows}</sheetData></worksheet>"#
+    )));
+    let part = serde_json::from_slice::<Result<Document, Unread>>(&long.stdout).unwrap().unwrap();
+    assert!(part.cut && !part.blocks.is_empty(), "a file that is too long to read whole says so");
+    assert_eq!(sample("scan.pdf"), Err(Unread::NoText));
+    assert_eq!(sample("locked.pdf"), Err(Unread::Locked));
+}

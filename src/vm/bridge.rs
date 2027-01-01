@@ -307,7 +307,7 @@ impl VmBridge {
     }
 
     fn remember_response(&self, request: &VmRequest, response: &VmResponse) {
-        if request.op == "teardown_ephemeral" {
+        if response.ok && request.op == "teardown_ephemeral" {
             self.inner
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())

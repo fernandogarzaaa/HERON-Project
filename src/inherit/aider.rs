@@ -2,7 +2,7 @@
 //! project. Heron looks only in the folders the directive names, never across the rest of the disk.
 
 use super::read::{safe_id, End, Parsed};
-use super::{SessionFile, Stop, TurnText, MAX_ENTRIES, MAX_FILES};
+use super::{registry::Scan, SessionFile, Stop, TurnText};
 use anyhow::Result;
 use sha2::{Digest, Sha256};
 use std::path::Path;
@@ -10,53 +10,33 @@ use std::path::Path;
 const NAME: &str = ".aider.chat.history.md";
 const START: &str = "# aider chat started at ";
 
-pub fn sessions(root: &Path, since: i64) -> Vec<SessionFile> {
-    let mut files = vec![];
-    if super::guard::regular_file(root) && root.file_name().is_some_and(|n| n == NAME) {
-        files.push(root.to_path_buf());
-    } else if let Ok(entries) = std::fs::read_dir(root) {
-        let mut left = MAX_ENTRIES;
-        for entry in entries.flatten() {
-            if left == 0 {
-                break;
-            }
-            left -= 1;
-            let Ok(kind) = entry.file_type() else { continue };
-            if kind.is_file() && entry.file_name() == NAME {
-                files.push(entry.path());
-            }
-        }
-        let nested = root.join(NAME);
-        if super::guard::regular_file(&nested) {
-            files.push(nested);
-        }
-    }
-    let mut out = vec![];
-    for path in files {
-        let Some((changed, size)) = super::guard::stamp(&path) else { continue };
-        if changed < since {
-            continue;
-        }
-        let Ok(text) = super::read::text_file(&path) else { continue };
-        for (i, _) in starts(&text) {
-            out.push(SessionFile { path: path.clone(), session: id_of(&path, i), changed, size });
-        }
-    }
-    out.sort_by_key(|f| std::cmp::Reverse(f.changed));
-    if since > 0 {
-        out.truncate(MAX_FILES);
-    }
-    out
+pub(super) struct Chat {
+    id: String,
+    started: i64,
+    body: String,
 }
 
-pub fn read(path: &Path, session: &str) -> Result<Option<Parsed>> {
-    let text = super::read::text_file(path)?;
-    let blocks = starts(&text);
-    let Some((_, body)) = blocks.iter().find(|(i, _)| id_of(path, *i) == session) else { return Ok(None) };
+pub(super) fn sessions(root: &Path, since: i64, scan: &mut Scan) -> Result<Vec<SessionFile>> {
+    let path = if root.file_name().is_some_and(|n| n == NAME) { root.to_path_buf() } else { root.join(NAME) };
+    let Some((_, size)) = super::guard::stamp(&path) else { return Ok(vec![]) };
+    let mut chats: Vec<_> = scan.aider(&path, size)?.iter().rev()
+        .filter(|chat| chat.started == 0 || chat.started >= since)
+        .collect();
+    if since > 0 {
+        chats.sort_by_key(|chat| std::cmp::Reverse(chat.started));
+        chats.truncate(super::registry::PROBE_FILES);
+    }
+    Ok(chats.into_iter().map(|chat| SessionFile {
+        path: path.clone(), session: chat.id.clone(), changed: chat.started, size,
+    }).collect())
+}
+
+pub(super) fn read(path: &Path, session: &str, blocks: &[Chat]) -> Result<Option<Parsed>> {
+    let Some(chat) = blocks.iter().rev().find(|chat| chat.id == session) else { return Ok(None) };
     let mut out = Parsed { id: session.into(), cwd: path.parent().map(|p| p.to_string_lossy().into_owned()).unwrap_or_default(), ..Default::default() };
     let mut user = false;
     let mut buf = String::new();
-    for line in body.lines() {
+    for line in chat.body.lines() {
         if let Some(rest) = line.strip_prefix("#### ") {
             flush(&mut out, user, &mut buf);
             user = true;
@@ -83,24 +63,21 @@ pub fn read(path: &Path, session: &str) -> Result<Option<Parsed>> {
     Ok(Some(out))
 }
 
-fn starts(text: &str) -> Vec<(usize, String)> {
+pub(super) fn blocks(path: &Path) -> Result<Vec<Chat>> {
+    let text = super::read::text_file(path)?;
     let mut out = vec![];
-    let mut current: Option<(usize, String)> = None;
     for (i, line) in text.lines().enumerate() {
-        if line.starts_with(START) {
-            if let Some(prev) = current.take() {
-                out.push(prev);
-            }
-            current = Some((i, String::new()));
-        } else if let Some((_, body)) = current.as_mut() {
-            body.push_str(line);
-            body.push('\n');
+        if let Some(raw) = line.strip_prefix(START) {
+            let started = chrono::NaiveDateTime::parse_from_str(raw.trim(), "%Y-%m-%d %H:%M:%S%.f")
+                .ok().and_then(|t| t.and_local_timezone(chrono::Local).earliest())
+                .map(|t| t.timestamp()).or_else(|| super::read::timestamp(raw)).unwrap_or(0);
+            out.push(Chat { id: id_of(path, i), started, body: String::new() });
+        } else if let Some(chat) = out.last_mut() {
+            chat.body.push_str(line);
+            chat.body.push('\n');
         }
     }
-    if let Some(prev) = current {
-        out.push(prev);
-    }
-    out
+    Ok(out)
 }
 
 fn id_of(path: &Path, line: usize) -> String {

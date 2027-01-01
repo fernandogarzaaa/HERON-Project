@@ -23,7 +23,11 @@ use std::sync::Arc;
 
 /// Saves each cursor to the execution store under the owning process.
 struct StoreSink<'a> {
-    store: &'a Store,
+    app: &'a App,
+    /// The title of a notice that has none of its own.
+    untitled: String,
+    /// How many of the cursor's notices were told before.
+    told: std::sync::atomic::AtomicUsize,
     id: &'a str,
     owner: &'a str,
     hash: &'a str,
@@ -31,7 +35,14 @@ struct StoreSink<'a> {
 
 impl CheckpointSink for StoreSink<'_> {
     fn save(&self, cursor: &Cursor, step: Option<&super::Checkpoint>) -> Result<()> {
-        self.store.save_execution_cursor(self.id, self.owner, self.hash, &serde_json::to_value(cursor)?, step)
+        self.app.store.save_execution_cursor(self.id, self.owner, self.hash, &serde_json::to_value(cursor)?, step, &self.untitled)?;
+        // They are in the inbox now. This only points the owner to them.
+        let notices = &cursor.record().notices;
+        let told = self.told.swap(notices.len(), std::sync::atomic::Ordering::SeqCst);
+        for (title, text) in notices.iter().skip(told) {
+            self.app.notify_other(&self.app.cfg(), title.as_deref().unwrap_or(&self.untitled), text);
+        }
+        Ok(())
     }
 }
 
@@ -170,13 +181,17 @@ fn agent_for(app: &App, execution: &Execution) -> Agent {
 
 /// Carry an execution the caller has already claimed through to its next resting phase.
 pub async fn drive(app: &App, id: &str, attended: bool) -> Result<ExecutionPhase> {
-    let frame = crate::agent::RunFrame::new(id.to_string(), app.workspace.clone(), app.store.clone(), crate::agent::null_sink());
-    crate::agent::in_run(frame, drive_owned(app, id, attended)).await
-}
-
-async fn drive_owned(app: &App, id: &str, attended: bool) -> Result<ExecutionPhase> {
     let owner = crate::journal::proc_id();
-    let result = run_claimed(app, id, attended, owner).await;
+    let result = async {
+        let execution = app.store.execution(id)?.ok_or_else(|| anyhow!("execution not found"))?;
+        let original = crate::model_policy::ModelPolicy::session(&app.store, &execution.session_id);
+        let privacy = execution.schedule_id.map(|job| crate::model_policy::ModelPolicy::schedule(&app.store, job)).unwrap_or_default().max(original);
+        if privacy != original {
+            privacy.attach(&app.store, &execution.session_id)?;
+        }
+        let frame = crate::agent::RunFrame::new(id.to_string(), app.workspace.clone(), app.store.clone(), crate::agent::null_sink());
+        privacy.scope(crate::agent::in_run(frame, run_claimed(app, id, attended, owner, execution))).await
+    }.await;
     if result.is_err() {
         // This process is alive, so nothing else would ever recover an execution left Running.
         let _ = app.store.finish_execution(id, owner, ExecutionPhase::Failed, &[]);
@@ -191,8 +206,7 @@ async fn cancel_requested(app: &App, id: &str) {
     }
 }
 
-async fn run_claimed(app: &App, id: &str, attended: bool, owner: &str) -> Result<ExecutionPhase> {
-    let execution = app.store.execution(id)?.ok_or_else(|| anyhow!("execution not found"))?;
+async fn run_claimed(app: &App, id: &str, attended: bool, owner: &str, execution: Execution) -> Result<ExecutionPhase> {
     let cursor: Cursor = match app.store.execution_checkpoint(id)? {
         Some(state) => serde_json::from_value(state)?,
         None => crate::workflow::prepare(&execution.workflow, crate::workflow::initial_context(&execution.inputs, execution.inputs.get("event").and_then(Value::as_str))),
@@ -206,7 +220,9 @@ async fn run_claimed(app: &App, id: &str, attended: bool, owner: &str) -> Result
     session.seen_urls.note(&serde_json::to_string(&execution.workflow)?);
     ctx.seen_urls = session.seen_urls.clone();
     let host = ExecutionHost { app, agent: &agent, ctx: ctx.clone(), session: tokio::sync::Mutex::new(session), attended };
-    let sink = StoreSink { store: &app.store, id, owner, hash: &execution.definition_hash };
+    let untitled = app.store.task_title(execution.task_id).map(|title| format!("Work plan: {}", crate::util::preview(&title, 80))).unwrap_or_else(|| "Work plan".into());
+    let told = std::sync::atomic::AtomicUsize::new(cursor.record().notices.len());
+    let sink = StoreSink { app, untitled, told, id, owner, hash: &execution.definition_hash };
     let outcome = tokio::select! {
         outcome = crate::workflow::resume(&host, cursor, &sink) => outcome,
         // Dropping the step's future stops it; whether its effect landed is no longer known.
@@ -317,6 +333,9 @@ pub fn validate_criteria(workflow: &Workflow, criteria: &[Criterion]) -> Result<
         if c.id.trim().is_empty() || !ids.insert(c.id.clone()) {
             bail!("each criterion needs its own id");
         }
+        if c.check.is_blank() {
+            bail!("criterion \"{}\" has nothing to look for. Write what the result must say.", c.id);
+        }
         match &c.check {
             Check::OutputContains { step, .. } | Check::OutputEquals { step, .. } if !steps.contains(step) => bail!("criterion \"{}\" checks a step the plan does not have: {step}", c.id),
             _ => {}
@@ -325,22 +344,33 @@ pub fn validate_criteria(workflow: &Workflow, criteria: &[Criterion]) -> Result<
     Ok(())
 }
 
-fn step_ids(workflow: &Workflow) -> Vec<String> {
-    fn walk(steps: &[crate::workflow::Step], out: &mut Vec<String>) {
-        for s in steps {
-            out.push(s.id.clone());
-            match &s.kind {
-                crate::workflow::StepKind::If { then, otherwise, .. } => {
-                    walk(then, out);
-                    walk(otherwise, out);
-                }
-                crate::workflow::StepKind::ForEach { steps, .. } => walk(steps, out),
-                _ => {}
+/// A plan stops at a step that failed until the owner says what to do, so it can't also try again alone.
+pub fn validate_plan(workflow: &Workflow) -> Result<()> {
+    let mut found = None;
+    each_step(&workflow.steps, &mut |s| if s.retry > 0 { found.get_or_insert(s.id.clone()); });
+    if let Some(id) = found {
+        bail!("step \"{id}\" has a retry, and a plan does not try a failed step again by itself: it stops and asks you. Take the retry out, or save this as an automation instead.");
+    }
+    Ok(())
+}
+
+fn each_step(steps: &[crate::workflow::Step], look: &mut dyn FnMut(&crate::workflow::Step)) {
+    for s in steps {
+        look(s);
+        match &s.kind {
+            crate::workflow::StepKind::If { then, otherwise, .. } => {
+                each_step(then, look);
+                each_step(otherwise, look);
             }
+            crate::workflow::StepKind::ForEach { steps, .. } => each_step(steps, look),
+            _ => {}
         }
     }
+}
+
+fn step_ids(workflow: &Workflow) -> Vec<String> {
     let mut out = vec![];
-    walk(&workflow.steps, &mut out);
+    each_step(&workflow.steps, &mut |s| out.push(s.id.clone()));
     out
 }
 
@@ -351,7 +381,7 @@ pub async fn propose(app: &App, instruction: &str, project_id: Option<i64>) -> R
     let tools = app.tools.names().join(", ");
     let prompt = format!(
         "Propose a plan for the owner to review. Reply with one JSON object only: {{\"steps\":[...],\"criteria\":[...]}}.\n\
-         Steps use Heron's automation format (each has an id and a \"do\": tool, ask, agent, if, for_each, set, notify, stop).\n\
+         Steps use Heron's automation format (each has an id and a \"do\": tool, ask, agent, if, for_each, set, notify, stop). A plan has no \"retry\".\n\
          Criteria are acceptance checks: {{\"id\",\"description\",\"check\":{{\"kind\":\"output_contains\",\"step\",\"text\"}}}} or output_equals, artifact_digest, owner_confirmation.\n\
          Available tools: {tools}\n{context}\nThe owner's goal (their words):\n{instruction}"
     );
@@ -364,6 +394,7 @@ pub async fn propose(app: &App, instruction: &str, project_id: Option<i64>) -> R
     let value: Value = serde_json::from_str(plan).map_err(|e| anyhow!("the proposal is not valid JSON: {e}"))?;
     let workflow = Workflow::parse(&value)?;
     workflow.validate(&app.tools.names())?;
+    validate_plan(&workflow)?;
     let criteria: Vec<Criterion> = serde_json::from_value(value.get("criteria").cloned().unwrap_or(json!([]))).map_err(|e| anyhow!("the proposed criteria are not valid: {e}"))?;
     validate_criteria(&workflow, &criteria)?;
     Ok((workflow, criteria))
@@ -459,9 +490,9 @@ pub(crate) const MESSAGE_SOURCES: [&str; 6] = ["message", "telegram", "imessage"
 pub async fn run_trigger(app: &App, job: &crate::store::Schedule) -> usize {
     let Some(task_id) = trigger_task(job) else { return 0 };
     let Some((kind, pattern)) = job.cron.split_once(':') else { return 0 };
-    let pattern = pattern.to_lowercase();
     // v2: the first cursor was an exact-source id, stale against the real `<base>:<account>` rows.
-    let key = format!("trigger_cursor_v2:{}", job.id);
+    let old_key = format!("trigger_cursor_v2:{}", job.id);
+    let key = if kind == "@file" { crate::store::awareness::file_trigger_key(job.id) } else { old_key.clone() };
     let Ok(raw) = serde_json::from_str::<Value>(&job.workflow) else { return 0 };
     let Ok(workflow) = Workflow::parse(&raw) else { return 0 };
     let criteria: Vec<Criterion> = serde_json::from_value(raw.get("criteria").cloned().unwrap_or(json!([]))).unwrap_or_default();
@@ -473,31 +504,42 @@ pub async fn run_trigger(app: &App, job: &crate::store::Schedule) -> usize {
         "@file" => &[],
         _ => return 0,
     };
-    let Some(cursor) = app.store.kv_get(&key).and_then(|v| v.parse::<i64>().ok()) else {
+    let mut saved = app.store.kv_get(&key).and_then(|v| v.parse::<i64>().ok());
+    if saved.is_none() && kind == "@file" {
+        saved = app.store.start_file_trigger(job.id, &old_key).ok().flatten();
+        if saved.is_none() {
+            return 0;
+        }
+    }
+    let Some(cursor) = saved else {
         // First sight: start from now, never for what happened before the trigger was enabled.
-        let start = if kind == "@file" { crate::util::now_ts() } else { sources.iter().map(|s| app.store.max_knowledge_id_family(s)).max().unwrap_or(0) };
+        let start = sources.iter().map(|s| app.store.max_knowledge_id_family(s)).max().unwrap_or(0);
         let _ = app.store.kv_set(&key, &start.to_string());
         return 0;
     };
     let mut events: Vec<(i64, String, String)> = vec![];
     if kind == "@file" {
-        let Ok(glob) = globset::Glob::new(&pattern).map(|g| g.compile_matcher()) else { return 0 };
-        let mut seen = app.store.observations_since(cursor + 1, 500).unwrap_or_default();
-        seen.sort();
-        for (ts, k, subject) in seen {
-            if k == "file" {
-                let matched = glob.is_match(&subject);
-                events.push((ts, if matched { format!("file:{subject}:{}", ts / 1800) } else { String::new() }, format!("This file changed: {subject}")));
-            }
+        if pattern.trim().is_empty() {
+            return 0;
+        }
+        let Ok(glob) = globset::Glob::new(pattern).map(|g| g.compile_matcher()) else { return 0 };
+        for (position, ts, subject) in app.store.file_trigger_page(job.id, cursor, 500).unwrap_or_default() {
+            let matched = !subject.is_empty() && glob.is_match(&subject);
+            events.push((position, if matched { format!("file:{subject}:{}", ts / 1800) } else { String::new() }, format!("This file changed: {subject}")));
         }
     } else {
+        let pattern = pattern.to_lowercase();
         const PAGE: usize = 50;
         let mut rows = vec![];
         // A source that filled its page may have more behind it: nothing past its last row is taken
         // this time, or the cursor would move beyond rows that were never read.
         let mut horizon = i64::MAX;
         for s in sources {
-            let page = app.store.knowledge_after_family(s, cursor, PAGE).unwrap_or_default();
+            // One that cannot be read now holds the cursor for all of them: it is shared.
+            let Ok(page) = app.store.knowledge_after_family(s, cursor, PAGE) else {
+                horizon = cursor;
+                continue;
+            };
             if page.len() == PAGE {
                 horizon = horizon.min(page[PAGE - 1].id);
             }
@@ -579,6 +621,123 @@ mod tests {
             self.0.notify_one();
             std::future::pending().await
         }
+    }
+
+    #[tokio::test]
+    async fn file_events_keep_legacy_blanks_inert_and_preserve_exact_path_case() {
+        let (_dir, app) = app_with(Arc::new(crate::llm::ScriptedLlm::new(vec![]))).await;
+        let blank = trigger(&app, "file", "");
+        let invalid = trigger(&app, "file", "Reports/[");
+        let all = trigger(&app, "file", "**");
+        let reports = trigger(&app, "file", "Reports/*.PDF");
+        for job in [&all, &reports, &blank, &invalid] {
+            assert_eq!(run_trigger(&app, job).await, 0);
+        }
+        let now = crate::util::now_ts();
+        assert!(app.store.observe("file", "Reports/June.PDF", now + 1));
+        assert!(app.store.observe("file", "Notes/today.md", now + 2));
+        assert_eq!(run_trigger(&app, &blank).await, 0);
+        assert_eq!(run_trigger(&app, &invalid).await, 0);
+        assert_eq!(run_trigger(&app, &all).await, 2);
+        assert_eq!(run_trigger(&app, &reports).await, 1);
+        for job in [&all, &reports, &blank, &invalid] {
+            assert_eq!(run_trigger(&app, job).await, 0);
+        }
+    }
+
+    #[tokio::test]
+    async fn file_events_past_a_full_page_or_in_the_second_already_seen_still_arrive() {
+        let (_dir, app) = app_with(Arc::new(crate::llm::ScriptedLlm::new(vec![]))).await;
+        let job = trigger(&app, "file", "book/*.md");
+        assert_eq!(run_trigger(&app, &job).await, 0);
+        let now = crate::util::now_ts();
+        assert!(app.store.observe("file", "book/first.md", now + 1));
+        for i in 0..600 {
+            assert!(app.store.observe("file", &format!("other/{i}"), now + 2));
+        }
+        app.store.execute_batch_for_test("ALTER TABLE observations RENAME TO observations_away");
+        assert_eq!(run_trigger(&app, &job).await, 0);
+        app.store.execute_batch_for_test("ALTER TABLE observations_away RENAME TO observations");
+        assert_eq!(run_trigger(&app, &job).await + run_trigger(&app, &job).await, 1);
+        assert!(app.store.observe("file", "book/second.md", now + 2));
+        assert_eq!(run_trigger(&app, &job).await, 1);
+        assert_eq!(run_trigger(&app, &job).await, 0);
+    }
+
+    #[tokio::test]
+    async fn a_source_that_cannot_be_read_holds_the_cursor_for_all_of_them() {
+        let (_dir, app) = app_with(Arc::new(crate::llm::ScriptedLlm::new(vec![]))).await;
+        let job = trigger(&app, "email", "invoice");
+        assert_eq!(run_trigger(&app, &job).await, 0);
+        let now = crate::util::now_ts();
+        app.store.upsert_knowledge("google_email:abc", "a", "invoice one", "", now).unwrap();
+        app.store.upsert_knowledge("microsoft_email:xyz", "b", "invoice two", "", now).unwrap();
+        // One account's rows cannot be read this time.
+        app.store.execute_batch_for_test("UPDATE knowledge SET ts='unreadable' WHERE source='google_email:abc'");
+        run_trigger(&app, &job).await;
+        app.store.execute_batch_for_test("UPDATE knowledge SET ts=1 WHERE source='google_email:abc'");
+        run_trigger(&app, &job).await;
+        run_trigger(&app, &job).await;
+        assert_eq!(app.store.trigger_receipt_count(job.id).unwrap(), 2);
+    }
+
+    async fn run_plan(app: &App, workflow: Value, criteria: Vec<Criterion>) -> ExecutionDetail {
+        let task = app.store.add_task("Tickets", "", 1, None).unwrap();
+        let execution = app.store.create_execution(task, None, Workflow::parse(&workflow).unwrap(), json!({}), criteria).unwrap();
+        claim(app, &execution.id).unwrap();
+        let _ = drive(app, &execution.id, true).await;
+        app.store.execution_detail(&execution.id).unwrap().unwrap()
+    }
+
+    #[tokio::test]
+    async fn a_plan_that_notifies_leaves_each_notice_in_the_inbox_once() {
+        let (_dir, app) = app_with(Arc::new(crate::llm::ScriptedLlm::new(vec![]))).await;
+        let told = || app.store.inbox(false, 50).unwrap().into_iter().map(|m| (m.title, m.body)).collect::<Vec<_>>();
+        let sold_out = criterion("told", Check::OutputContains { step: "tell".into(), text: "sold out".into() });
+        let plan = json!([{"id": "tell", "do": "notify", "title": "Tickets", "text": "Still sold out."}, {"id": "again", "do": "notify", "text": "No title."}, {"id": "after", "do": "set", "value": 1}]);
+        let done = run_plan(&app, plan.clone(), vec![sold_out.clone()]).await;
+        assert_eq!(done.execution.phase, ExecutionPhase::Verified);
+        assert_eq!(told(), [("Work plan: Tickets".to_string(), "No title.".to_string()), ("Tickets".to_string(), "Still sold out.".to_string())]);
+
+        // A notice that could not be kept is not a finished step, and is told once the run goes on.
+        app.store.mark_inbox_read().unwrap();
+        app.store.execute_batch_for_test("ALTER TABLE inbox RENAME TO inbox_away");
+        let failed = run_plan(&app, plan, vec![sold_out]).await;
+        app.store.execute_batch_for_test("ALTER TABLE inbox_away RENAME TO inbox");
+        assert_eq!(failed.execution.phase, ExecutionPhase::Failed, "{:?}", failed.steps);
+        assert_eq!(told().len(), 2);
+        retry_pending(&app, &failed.execution.id, &failed.steps[0].address, true).unwrap();
+        claim(&app, &failed.execution.id).unwrap();
+        assert_eq!(drive(&app, &failed.execution.id, true).await.unwrap(), ExecutionPhase::Verified);
+        assert_eq!(told().len(), 4);
+    }
+
+    #[tokio::test]
+    async fn a_plan_that_stops_early_says_why() {
+        let (_dir, app) = app_with(Arc::new(crate::llm::ScriptedLlm::new(vec![]))).await;
+        let done = run_plan(&app, json!([{"id": "none", "do": "stop", "reason": "No records matched."}, {"id": "rest", "do": "set", "value": 1}]), vec![]).await;
+        assert_eq!(done.execution.phase, ExecutionPhase::Completed);
+        assert_eq!(done.steps.iter().map(|s| s.output.as_str()).collect::<Vec<_>>(), ["Stopped early: No records matched."]);
+    }
+
+    #[tokio::test]
+    async fn a_blank_check_proves_nothing() {
+        let plan = json!([{"id": "status", "do": "set", "value": "unfinished"}]);
+        let w = Workflow::parse(&plan).unwrap();
+        let (_dir, app) = app_with(Arc::new(crate::llm::ScriptedLlm::new(vec![]))).await;
+        for blank in ["", "  \n\t"] {
+            let check = criterion("sent", Check::OutputContains { step: "status".into(), text: blank.into() });
+            assert!(validate_criteria(&w, std::slice::from_ref(&check)).is_err(), "{blank:?}");
+            // One that was saved before.
+            let done = run_plan(&app, plan.clone(), vec![check.clone()]).await;
+            assert_eq!(done.execution.phase, ExecutionPhase::NeedsAttention, "{blank:?}");
+            assert_eq!(done.checks[0].outcome, CheckOutcome::Unverified);
+            assert_eq!(verdict(&[check], &[result("sent", CheckOutcome::Passed)]), ExecutionPhase::NeedsAttention);
+            assert!(validate_criteria(&w, &[criterion("sent", Check::OutputEquals { step: "status".into(), value: json!(blank) })]).is_err());
+        }
+        let real = criterion("sent", Check::OutputContains { step: "status".into(), text: "finished".into() });
+        assert!(validate_criteria(&w, std::slice::from_ref(&real)).is_ok());
+        assert_eq!(run_plan(&app, plan, vec![real]).await.execution.phase, ExecutionPhase::Verified);
     }
 
     #[tokio::test]
@@ -696,6 +855,17 @@ mod tests {
         assert!(validate_criteria(&w, &[ok.clone(), ok.clone()]).is_err());
         assert!(validate_criteria(&w, &[criterion(" ", Check::OwnerConfirmation)]).is_err());
         assert!(validate_criteria(&w, &[criterion("c", Check::OutputContains { step: "nope".into(), text: "x".into() })]).is_err());
+    }
+
+    #[test]
+    fn every_saved_entry_of_a_project_is_listed_and_used() {
+        let store = Store::in_memory().unwrap();
+        let p = store.create_project("Alpha", "").unwrap();
+        for n in 1..=101 {
+            store.add_project_context(p.id, ContextKind::Decision, &format!("entry-{n}."), None, super::super::Provenance::Owner).unwrap();
+        }
+        assert_eq!(store.project_context(p.id).unwrap().last().unwrap().content, "entry-101.");
+        assert!(render_project(&store, p.id).contains("entry-101."));
     }
 
     #[test]

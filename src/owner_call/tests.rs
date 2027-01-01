@@ -111,6 +111,34 @@ async fn quiet_hours_a_meeting_not_now_pause_and_a_busy_mac_hold_it_back() {
     assert!(look(&app, &after).await.is_some(), "and it rings when they are free");
 }
 
+#[tokio::test]
+async fn what_changes_while_the_mac_app_is_asked_still_holds_the_call_back() {
+    let now = clock(480);
+    let edit = |app: &App, change: fn(&mut AgentConfig)| app.update_config(crate::app::ConfigChange::edit(move |c| change(&mut c.agent))).unwrap();
+    type Change = (&'static str, fn(&App));
+    let changes: [Change; 4] = [
+        ("turned off", |app| app.update_config(crate::app::ConfigChange::edit(|c| c.agent.call_morning = false)).unwrap()),
+        ("quiet hours", |app| app.update_config(crate::app::ConfigChange::edit(|c| c.agent.quiet_hours = "07:00-09:00".into())).unwrap()),
+        ("not now", |app| speak_first::set_mute(&app.store, 5, clock(480).now * 1_000).map(|_| ()).unwrap()),
+        ("a call with Heron", |app| app.rings.on_call(clock(480).now)),
+    ];
+    for (what, change) in changes {
+        let (_dir, app) = heron(vec![], |a| a.call_morning = true).await;
+        app.ring_tick(&now).await;
+        assert!(app.rings.lock().asking.is_some(), "{what}");
+        change(&app);
+        tokio::time::sleep(ASK_MAC * 4).await;
+        let state = app.rings.lock();
+        assert!(state.ring.is_none() && state.asking.is_none(), "{what}");
+    }
+    // The owner asked for this one.
+    let (_dir, app) = heron(vec![], |a| a.quiet_hours = "00:00-23:59".into()).await;
+    edit(&app, |a| a.call_morning = false);
+    assert!(app.ring_now());
+    tokio::time::sleep(ASK_MAC * 4).await;
+    assert!(app.rings.lock().ring.is_some());
+}
+
 #[test]
 fn turning_it_on_never_rings_at_once_and_weekends_are_a_choice() {
     let store = Store::in_memory().unwrap();
@@ -170,6 +198,33 @@ async fn an_urgent_call_put_off_rings_again_unless_it_is_settled() {
     assert!(app.store.claim_approval(id).unwrap());
     assert_eq!(look(&app, &clock(620)).await, None);
     assert_eq!(Log::read(&app.store).again, None);
+}
+
+#[tokio::test]
+async fn a_call_put_off_and_settled_makes_no_room_for_another() {
+    let (_dir, app) = heron(vec![], |a| a.call_waiting = true).await;
+    let session = app.store.create_session("Tidy", "user").unwrap();
+    let first = ask(&app, &session, clock(590).now);
+    let second = ask(&app, &session, clock(599).now);
+    let ring = look(&app, &clock(600)).await.unwrap();
+    assert_eq!(ring.keys, [waiting_key(first)]);
+    app.end_ring(&ring.id, End::Later, "", &clock(600)).unwrap();
+    assert!(app.store.claim_approval(first).unwrap());
+    assert_eq!(look(&app, &clock(610)).await, None, "ten minutes after the last one");
+    assert_eq!(look(&app, &clock(630)).await.unwrap().keys, [waiting_key(second)]);
+}
+
+#[tokio::test]
+async fn turning_mail_calls_off_leaves_what_waits_as_it_was() {
+    let (_dir, app) = heron(vec![], |a| (a.call_waiting, a.call_mail) = (true, true)).await;
+    let session = app.store.create_session("Tidy", "user").unwrap();
+    let id = ask(&app, &session, clock(590).now);
+    let before = app.cfg().agent.clone();
+    let after = AgentConfig { call_mail: false, ..before.clone() };
+    settings_changed(&app.store, &before, &after, &clock(599)).unwrap();
+    assert_eq!(look(&app, &clock(600)).await.unwrap().keys, [waiting_key(id)]);
+    let log = Log::read(&app.store);
+    assert_eq!((log.since, log.mail_since), (0, Some(clock(599).now)));
 }
 
 #[test]

@@ -9,6 +9,25 @@ use serde_json::{json, Value};
 use std::process::Stdio;
 use std::time::Duration;
 
+tokio::task_local! {
+    static EXIT_OK: std::cell::Cell<bool>;
+}
+
+pub(crate) fn note_exit(ok: bool) {
+    let _ = EXIT_OK.try_with(|exit| exit.set(ok));
+}
+
+pub(crate) async fn track_exit<F: std::future::Future>(name: &str, call: F, ok: &mut bool) -> F::Output {
+    if !matches!(name, "shell" | "vm_exec") {
+        return call.await;
+    }
+    EXIT_OK.scope(std::cell::Cell::new(true), async {
+        let result = call.await;
+        *ok = EXIT_OK.with(std::cell::Cell::get);
+        result
+    }).await
+}
+
 fn summary(args: &Value) -> String {
     args.get("command").and_then(|c| c.as_str()).unwrap_or("").to_string()
 }
@@ -291,6 +310,7 @@ async fn run(args: &Value, ctx: &ToolCtx) -> Result<String> {
             push_note(&mut text, sandbox_note(proxy.as_ref(), scan_cut));
             push_note(&mut text, package_note);
             note_outside();
+            note_exit(false);
             return Ok(text);
         }
     };
@@ -308,6 +328,7 @@ async fn run(args: &Value, ctx: &ToolCtx) -> Result<String> {
         text.push_str("[stderr]\n");
         text.push_str(stderr.trim_end());
     }
+    note_exit(status.success());
     let code = status.code().unwrap_or(-1);
     if code != 0 {
         text.push_str(&format!("\n[exit code {code}]"));

@@ -4,7 +4,7 @@
 //! as notifications, sealed the same way, and ends it when nothing runs any more. Names and titles go in only when
 //! the owner allowed that on the phone; what is asked, commands and file names never do.
 
-use super::phone_push::{post, relay, seal_json, Sent};
+use super::phone_push::{post, relay, seal_json, PushClient, Sent};
 use super::*;
 use crate::phones::{self, PushTo};
 use base64::Engine;
@@ -155,8 +155,8 @@ fn news(st: &super::ServerState, now: Instant) -> Result<(Vec<Push>, Duration)> 
     Ok((out, next))
 }
 
-async fn send(st: Arc<super::ServerState>, web: reqwest::Client, relay: url::Url, push: Push) {
-    let sent = post(&web, &relay, &push.body).await;
+async fn send(st: Arc<super::ServerState>, web: &PushClient, relay: url::Url, push: Push) {
+    let sent = post(web, &relay, &push.body).await;
     let bytes = push.body["box"].as_str().map_or(0, str::len) as i64;
     crate::egress::record(&st.app.store, crate::egress::Note { host: relay.host_str().unwrap_or_default(), surface: "phone", agent: "heron", session_id: "", bytes, allowed: true, approval_id: "" });
     let mut all = st.phones.follows.lock();
@@ -185,7 +185,7 @@ pub(super) fn note(st: &super::ServerState, kind: &str) {
 }
 
 /// Keep the cards up to date for as long as Heron runs.
-pub(super) fn start(st: &Arc<super::ServerState>, web: reqwest::Client) {
+pub(super) fn start(st: &Arc<super::ServerState>, web: PushClient) {
     let (watched, changed) = (Arc::downgrade(st), st.phones.follows.changed.clone());
     tokio::spawn(async move {
         let mut wait = AGAIN;
@@ -205,7 +205,7 @@ pub(super) fn start(st: &Arc<super::ServerState>, web: reqwest::Client) {
             wait = next;
             for push in pushes {
                 // One after another, so an older one can't arrive last.
-                send(st.clone(), web.clone(), relay.clone(), push).await;
+                send(st.clone(), &web, relay.clone(), push).await;
             }
         }
     });

@@ -107,6 +107,18 @@ async fn start(State(st): super::S, Json(b): Json<Start>) -> Response {
     .await
 }
 
+async fn evidence(
+    State(st): super::S,
+    peer: Option<axum::Extension<ConnectInfo<std::net::SocketAddr>>>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+) -> Response {
+    if let Err(error) = super::auth::owner_at_the_computer(&st, peer.map(|p| p.0), &headers) {
+        return error.into_response();
+    }
+    git(st, move |st| crate::pull_request::evidence::for_session(&st.app.store, &id)).await
+}
+
 /// The changes, with each file's own lines of the patch.
 async fn changes(State(st): super::S, Path(id): Path<String>) -> Response {
     git(st, move |st| {
@@ -175,10 +187,36 @@ pub(super) fn routes() -> Router<Arc<super::ServerState>> {
         .route("/copies", get(list).post(start))
         .route("/copies/branches", get(branches))
         .route("/copies/{id}", get(changes).delete(discard))
+        .route("/copies/{id}/evidence", get(evidence))
         .route("/copies/{id}/save", post(save))
         .route("/copies/{id}/update", post(update))
         .route("/copies/{id}/bring-in", post(bring_in))
         .route("/copies/{id}/publish", post(publish))
         .route("/copies/{id}/look-after", post(super::look_after::set))
         .route("/copies/{id}/look-now", post(super::look_after::look_now))
+}
+
+#[cfg(test)]
+mod evidence_tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn pull_evidence_requires_the_native_local_owner() {
+        use crate::llm::ScriptedLlm;
+        use crate::store::Store;
+        let dir = tempfile::tempdir().unwrap();
+        let mut cfg = Config { home: dir.path().join("home"), ..Default::default() };
+        cfg.agent.auto_memory = false;
+        cfg.ensure_home().unwrap();
+        cfg.enroll_test_vault();
+        let app = App::assemble(cfg, dir.path().join("ws"), Store::in_memory().unwrap(), Arc::new(ScriptedLlm::new(vec![]))).await.unwrap();
+        let st = ServerState::new(Arc::new(app), "test".into(), false, crate::oauth::ProviderHttp::Live);
+        let peer = |ip: [u8; 4]| Some(axum::Extension(ConnectInfo(std::net::SocketAddr::from((ip, 1234)))));
+        let mut browser = HeaderMap::new();
+        browser.insert(header::ORIGIN, "http://localhost".parse().unwrap());
+        let request = |peer, headers| evidence(State(st.clone()), peer, headers, Path("missing".into()));
+        assert_eq!(request(peer([192, 0, 2, 10]), HeaderMap::new()).await.status(), StatusCode::FORBIDDEN);
+        assert_eq!(request(peer([127, 0, 0, 1]), browser).await.status(), StatusCode::FORBIDDEN);
+        assert_eq!(request(peer([127, 0, 0, 1]), HeaderMap::new()).await.status(), StatusCode::BAD_REQUEST);
+    }
 }

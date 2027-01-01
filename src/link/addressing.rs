@@ -169,6 +169,12 @@ fn could_be_echo(heard: &super::verdict::Span, sentence: &Played) -> bool {
     heard.end >= sentence.start_ms && heard.start <= sentence.end_ms.saturating_add(ECHO_TAIL_MS)
 }
 
+/// Whether the microphone heard Heron itself: words over its voice, or the sentences it just said.
+pub fn is_own_voice(input: &UtteranceInput, played: &[Played]) -> bool {
+    let played: Vec<Played> = played.iter().filter(|sentence| could_be_echo(&input.utterance, sentence)).cloned().collect();
+    input.overlaps_playback || is_echo(&input.text, &played)
+}
+
 /// Screen one spoken transcript. `names` are what may start it to address the agent (its name, its
 /// call names, the configured wake phrase) and `played` is what Heron last said.
 ///
@@ -192,8 +198,7 @@ pub fn screen(input: &UtteranceInput, names: &[String], played: &[Played]) -> Sc
     if wake::words(&input.text).is_empty() {
         return Screened::Dropped(Dropped::Unaddressed);
     }
-    let played: Vec<Played> = played.iter().filter(|sentence| could_be_echo(&input.utterance, sentence)).cloned().collect();
-    if input.overlaps_playback || is_echo(&input.text, &played) {
+    if is_own_voice(input, played) {
         return Screened::Dropped(Dropped::Echo);
     }
     // Of the names that start it, the longest: "Heron two, hi" is for "Heron two", not "Heron".

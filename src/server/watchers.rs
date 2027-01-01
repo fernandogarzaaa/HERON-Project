@@ -2,20 +2,36 @@
 
 use super::*;
 
-pub(super) async fn get_awareness(State(st): super::S) -> super::ApiResult {
+pub(super) async fn get_awareness(State(st): super::S, Query(q): Query<HashMap<String, String>>) -> super::ApiResult {
     let cfg = st.app.cfg();
-    let (store, ws) = (st.app.store.clone(), st.app.workspace.clone());
-    let seen = tokio::task::spawn_blocking(move || crate::ambient::awareness(&store, &ws)).await?;
-    let journal: Vec<Value> = st.app.store.observations_since(0, 60)?.into_iter().filter(|(_, k, _)| k == "file").map(|(ts, _, subject)| json!({"ts": ts, "path": subject})).collect();
+    let enabled = cfg.agent.ambient_context;
+    let reflection = cfg.agent.reflect;
+    let owner = st.app.holds_background_work();
+    let store = st.app.store.clone();
+    let evidence = tokio::task::spawn_blocking(move || store.awareness_evidence(enabled, reflection, owner)).await?;
+    if q.get("evidence").is_some_and(|value| value == "true") {
+        let evidence = evidence.map_err(|_| super::bad("Awareness activity is unavailable."))?;
+        return Ok(Json(json!({"enabled": enabled, "settings_revision": App::awareness_revision(&cfg), "evidence": evidence})));
+    }
+    let seen = if enabled && !st.app.paused() {
+        let (store, ws) = (st.app.store.clone(), st.app.workspace.clone());
+        tokio::task::spawn_blocking(move || crate::ambient::awareness(&store, &ws)).await?
+    } else {
+        crate::ambient::Awareness::default()
+    };
+    let (cards_last_pass, sessions_last_pass) = st.app.suggestion_passes(&cfg);
+    let journal: Vec<Value> = st.app.store.file_observations_since(0, 60)?.into_iter().map(|(ts, subject)| json!({"ts": ts, "path": subject})).collect();
     Ok(Json(json!({
-        "enabled": cfg.agent.ambient_context, "reflect": cfg.agent.reflect, "proactive": cfg.agent.proactive,
+        "enabled": enabled, "reflect": reflection, "settings_revision": App::awareness_revision(&cfg), "evidence": evidence.ok(), "proactive": cfg.agent.proactive,
         "budget_used": st.app.background_budget().0, "budget_limit": st.app.background_budget().1, "demo": crate::llm::is_demo(&cfg),
         "focus": seen.focus, "active_hours": seen.active_hours, "branch": seen.branch, "journal": journal,
         "insights": st.app.store.memories_by_source("observed", 20)?, "workspace": st.app.workspace.display().to_string(),
         "proactive_status": st.app.store.kv_get("proactive_last_status").unwrap_or_else(|| "not_checked".to_string()),
         "proactive_status_at": st.app.store.kv_get("proactive_last_status_at").and_then(|v| v.parse::<i64>().ok()).unwrap_or(0),
-        "sources": cfg.agent.proactive_sources,
-        "cards_last_pass": st.app.store.kv_get("proactive_cards_last_pass").and_then(|v| serde_json::from_str::<Value>(&v).ok()),
+        "legacy_work": crate::proactive::Scope::of(&cfg.agent) == crate::proactive::Scope::LegacyWork,
+        "sessions_enabled": cfg.inherit.enabled,
+        "sources": cfg.agent.proactive_sources.iter().filter(|s| crate::proactive::evidence::Source::SETTINGS.contains(&s.as_str())).collect::<Vec<_>>(),
+        "cards_last_pass": cards_last_pass, "sessions_last_pass": sessions_last_pass,
     })))
 }
 
@@ -32,27 +48,50 @@ pub(super) fn apply_awareness(b: &Value, cfg: &mut Config) {
     }
 }
 
-pub(super) async fn set_awareness(State(st): super::S, Json(b): Json<Value>) -> super::ApiResult {
+pub(super) async fn set_awareness(State(st): super::S, query: Query<HashMap<String, String>>, Json(b): Json<Value>) -> super::ApiResult {
     let proactive = b.get("proactive").and_then(|v| v.as_str());
     if proactive.is_some_and(|v| !["off", "suggest", "prepare", "takeover"].contains(&v)) {
         return Err(super::bad("Unknown proactivity level."));
     }
     let sources = b.get("sources").map(cards::parse_sources).transpose()?;
-    st.app.update_config(ConfigChange::edit(|cfg| {
+    let mut stale = false;
+    let saved = st.app.update_config(ConfigChange::try_edit(|cfg| {
+        if let Some(expected) = b.get("expected_revision") {
+            if expected.as_str() != Some(App::awareness_revision(cfg).as_str()) {
+                stale = true;
+                anyhow::bail!("Suggestion settings changed.");
+            }
+        }
+        let resume_legacy = !cfg.agent.ambient_context
+            && b["enabled"] == true
+            && crate::proactive::Scope::of(&cfg.agent) == crate::proactive::Scope::LegacyWork;
         apply_awareness(&b, cfg);
+        if resume_legacy && proactive.is_none() {
+            cfg.agent.proactive = "off".into();
+        }
         if let Some(v) = &sources {
+            if v.is_empty() {
+                cfg.agent.proactive = "off".into();
+            }
             cfg.agent.proactive_sources = v.clone();
         }
-    }))?;
-    get_awareness(State(st)).await
+        Ok(())
+    }));
+    if stale {
+        return Err(ApiError(StatusCode::CONFLICT, "Settings changed. Reload to review the current choices.".into()));
+    }
+    saved?;
+    get_awareness(State(st), query).await
 }
 
 pub(super) async fn clear_awareness(State(st): super::S) -> super::ApiResult {
-    let removed = st.app.store.clear_observations()?;
-    for m in st.app.store.memories_by_source("observed", 500)? {
-        st.app.store.delete_memory(m.id)?;
+    let store = st.app.store.clone();
+    let (removed, memories_removed) = tokio::task::spawn_blocking(move || store.clear_awareness()).await?
+        .map_err(|_| super::bad("Awareness activity could not be cleared."))?;
+    if memories_removed > 0 {
+        super::memory::memory_changed(&st);
     }
-    Ok(Json(json!({"removed": removed})))
+    Ok(Json(json!({"removed": removed, "memories_removed": memories_removed})))
 }
 
 /// The owner takes the browser window. Heron stops driving it; nothing else is paused.
@@ -68,7 +107,7 @@ pub(super) async fn browser_release(State(st): super::S) -> super::ApiResult {
     crate::browser::return_from_owner().await;
     // A pause set by an older Heron's handoff is lifted, as it was before.
     if st.app.store.kv_get("browser_handoff_paused").as_deref() == Some("1") {
-        st.app.set_paused(false);
+        st.app.try_set_paused(false).map_err(|_| super::bad("Heron could not resume."))?;
         let _ = st.app.store.kv_set("browser_handoff_paused", "0");
     }
     st.app.store.audit("", "browser_release", "", "allowed", "Heron may drive the window again");
@@ -99,16 +138,25 @@ pub(super) async fn get_today(State(st): super::S) -> super::ApiResult {
     let due: Vec<&crate::store::Task> = tasks.iter().filter(|t| t.due.as_deref().map(|d| d.get(..10).unwrap_or(d) <= today.as_str()).unwrap_or(false)).collect();
     let due = due.into_iter().take(6).map(|t| json!({"id": t.id, "title": t.title, "due": t.due, "overdue": t.due.as_deref().map(|d| d.get(..10).unwrap_or(d) < today.as_str()).unwrap_or(false), "outside": t.outside})).collect::<Vec<_>>();
     let now = crate::util::now_ts();
-    let new_mail = store.knowledge_between("email", now - 86_400, now + 3600, 200)?.len();
+    let mail_progress = crate::oauth::mail_sync::pending(store);
+    let new_mail = if mail_progress.is_empty() {
+        crate::sources::mail_count_between(store, now - 86_400, now + 3600)?
+    } else {
+        0
+    };
     Ok(Json(json!({
         "events": crate::sources::upcoming(store, 24, 6),
+        "calendar_changes": if st.app.cfg().agent.morning_brief {
+            crate::brief::calendar_changes::lines(store, &crate::brief::Clock::local_now())
+        } else { Vec::new() },
         "due_tasks": due,
         "open_tasks": tasks.iter().filter(|t| t.owner != "heron").count(),
         "heron_tasks": tasks.iter().filter(|t| t.owner == "heron").count(),
         "waiting": store.pending_approvals()?.len(),
         "unconfirmed": store.unconfirmed_memory_count(),
         "new_mail": new_mail,
-        "unread": store.inbox(true, 100)?.len(),
+        "mail_progress": mail_progress,
+        "unread": store.unread_count()?,
         "paused": st.app.paused(),
     })))
 }
@@ -175,21 +223,26 @@ pub(super) async fn get_audit(State(st): super::S) -> super::ApiResult {
 }
 
 pub(super) async fn export_audit_head(State(st): super::S) -> super::ApiResult {
+    // The export is an entry too. It is written first, so that what is signed is the log with it.
+    if st.app.store.audit_chain()?.broken_at.is_none() {
+        st.app.store.audit("", "audit_head", "", "allowed", "exported the signed head");
+    }
     let chain = st.app.store.audit_chain()?;
     if chain.broken_at.is_some() {
         return Err(super::bad("the activity log does not check out, so it was not signed"));
     }
     let signed = crate::audit_head::export(&st.app.cfg().home, chain.entries, &chain.hash).map_err(|e| super::bad(&e.to_string()))?;
-    st.app.store.audit("", "audit_head", "", "allowed", "exported the signed head");
     Ok(Json(json!(signed)))
 }
 
 pub(super) async fn check_audit_head(State(st): super::S, Json(b): Json<Value>) -> super::ApiResult {
     let signed: crate::audit_head::SignedHead = serde_json::from_value(b).map_err(|_| super::bad("the export needs entries, hash, and signature"))?;
     let ok = crate::audit_head::signature_ok(&st.app.cfg().home, &signed).unwrap_or(false);
-    let chain = st.app.store.audit_chain()?;
-    let matches_live = ok && chain.broken_at.is_none() && chain.entries == signed.entries && chain.hash == signed.hash;
-    Ok(Json(json!({"signature_ok": ok, "matches_live": matches_live})))
+    // Entries written since then are not a change to the ones that were signed.
+    let (chain, then) = st.app.store.audit_chain_at(signed.entries)?;
+    let matches_live = ok && chain.broken_at.is_none() && then.as_deref() == Some(signed.hash.as_str());
+    let newer = if matches_live { chain.entries - signed.entries } else { 0 };
+    Ok(Json(json!({"signature_ok": ok, "matches_live": matches_live, "newer_entries": newer})))
 }
 
 pub(super) fn routes() -> Router<Arc<super::ServerState>> {

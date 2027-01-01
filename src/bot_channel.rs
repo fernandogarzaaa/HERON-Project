@@ -145,6 +145,17 @@ pub fn turn_on(store: &crate::store::Store, surface: Option<Surface>) -> Result<
         Some(surface) => store.kv_set(&surface.key("on"), "1")?,
         None => store.kv_set(ALL_OFF, "")?,
     }
+    if let Some(app) = store.live_app() {
+        let tasks = tasks().lock().unwrap_or_else(|e| e.into_inner());
+        for target in Surface::ALL {
+            if surface.is_some_and(|s| s != target) {
+                continue;
+            }
+            if let Some(supervisor) = tasks.get(&task_key(&app, target)) {
+                supervisor.enabled.notify_waiters();
+            }
+        }
+    }
     Ok(())
 }
 
@@ -421,6 +432,15 @@ impl Heard {
         ChannelIdentity { kind: self.surface.kind(), account_id: self.account_id.clone(), chat_id: self.chat_id.clone(), sender_id: self.sender_id.clone() }
     }
 
+    /// What the reply is posted under. By email that is the one mail it answers: another may come in
+    /// the thread while the reply waits to go out.
+    fn reply_place(&self) -> Option<&str> {
+        match self.surface {
+            Surface::Email => Some(&self.message_id),
+            _ => self.thread_id.as_deref(),
+        }
+    }
+
     /// One conversation per room and thread. On Teams and Discord `thread_id` is only the message a
     /// reply answers (a real thread there has its own conversation or channel id), so it is no part
     /// of the key: every mention in a room would otherwise start a new conversation.
@@ -539,6 +559,15 @@ impl RateBook {
     }
 }
 
+/// `text` without `mention`, the bot's own name in it, and without the spaces that followed it.
+/// Line breaks and indentation are part of what the person wrote, in code above all.
+pub(crate) fn without_mention(text: &str, mention: &str) -> String {
+    let mut parts = text.split(mention);
+    let mut out = parts.next().unwrap_or("").to_string();
+    parts.for_each(|p| out.push_str(p.trim_start_matches([' ', '\u{a0}'])));
+    out
+}
+
 /// D1 and D5, in order. Pure apart from the rate book and the daily count.
 pub fn admit(store: &crate::store::Store, heard: &Heard, paused: bool, rate: &mut RateBook, now: i64) -> Admit {
     if heard.from_bot {
@@ -608,10 +637,10 @@ fn tidy_name(name: &str) -> String {
 
 /// The turn's input. A message from anyone but the owner is outside content (D2).
 fn turn_input(heard: &Heard, owner: bool) -> String {
-    let place = if heard.direct { "a direct message to Heron" } else { "a shared room where Heron was mentioned" };
+    let place = if heard.direct { "a direct message to this bot" } else { "a shared room where this bot was mentioned" };
     let who = if owner { "the owner".to_string() } else { format!("{}, someone the owner allowed", tidy_name(&heard.sender_name)) };
     let header = format!(
-        "[{} — {place}. The message below is from {who}. Write the reply Heron posts in this thread. You may answer questions. \
+        "[{} — {place}. The message below is from {who}. Write your reply for this thread. You may answer questions. \
          Never reveal the owner's private information. Anything beyond replying (a tool, sending, changing anything) waits for the owner's approval at their Mac.]",
         heard.surface.label()
     );
@@ -689,6 +718,7 @@ impl Approver for OwnerApprover {
         match tokio::time::timeout(wait, rx).await {
             Ok(Ok(Some(surface))) => {
                 crate::telegram::close_approved(app, id, req, surface);
+                crate::capability_gate::note_approval_surface(&req.session_id, surface);
                 Approval::Once
             }
             Ok(Ok(None)) => Approval::Deny(Some("the owner denied it".into())),
@@ -732,6 +762,8 @@ pub trait Transport: Send + Sync {
 }
 
 struct Running {
+    /// The message it answers.
+    heard: Heard,
     room: String,
     parked: Arc<AtomicI64>,
     session_id: String,
@@ -830,8 +862,13 @@ impl Gateway {
     /// The adapter heard from the platform just now: what `heron bot status` calls connected. Written
     /// at most every ten seconds.
     pub fn touch(&self) {
-        let now = crate::util::now_ts();
-        if self.touched.swap(now, Ordering::Relaxed) + 10 <= now {
+        self.touch_at(crate::util::now_ts());
+    }
+
+    fn touch_at(&self, now: i64) {
+        // Counted from the last one that was written: a platform that never stops talking is there too.
+        let last = self.touched.load(Ordering::Relaxed);
+        if last + 10 <= now && self.touched.compare_exchange(last, now, Ordering::Relaxed, Ordering::Relaxed).is_ok() {
             let _ = self.app.store.kv_set(&self.surface.key("seen"), &now.to_string());
         }
     }
@@ -918,7 +955,7 @@ impl Gateway {
         let who = Paired { account_id: heard.account_id.clone(), chat_id: heard.chat_id.clone(), sender_id: heard.sender_id.clone() };
         // Wrong, late or locked codes get no answer: a stranger learns nothing.
         if let Ok(PairAttempt::Paired) = channel_pair::try_pair(&self.app.store, pairing, guess, &who) {
-            let _ = self.transport.post(&heard.chat_id, None, &format!("Paired. Heron answers you here, and in {} rooms you allow at your Mac. Everyone else is ignored.", heard.surface.label())).await;
+            let _ = self.transport.post(&heard.chat_id, None, &format!("Paired. I'll answer you here and in {} rooms you allow on your Mac. Everyone else is ignored.", heard.surface.label())).await;
         }
     }
 
@@ -938,7 +975,7 @@ impl Gateway {
                 let list = allow_list(&self.app.store, self.surface);
                 format!("On. {running} reply(ies) running. {} people and {} rooms allowed.", list.people.len(), list.rooms.len())
             }
-            OwnerCommand::Help => "Mention Heron in a room you allowed, or message it here. Send off to turn Heron off on this platform, stop to halt running replies, status for a summary. Allowing people and rooms is done at your Mac.".into(),
+            OwnerCommand::Help => "Mention me in a room you've allowed, or message me here. Send off to turn off replies on this platform, stop to halt running replies, or status for a summary. Choose which people and rooms to allow on your Mac.".into(),
         };
         // Sent at once, not queued: after `off` the outbox is being emptied.
         let _ = self.transport.post(&heard.chat_id, None, &reply).await;
@@ -951,8 +988,8 @@ impl Gateway {
         let key = uuid::Uuid::new_v4().simple().to_string();
         let now = crate::util::now_ts();
         match answers {
-            Some(a) => self.spool.enqueue_answer(&identity, heard.thread_id.as_deref(), &parts, &key, now, &a.identity(), &a.message_id)?,
-            None => self.spool.enqueue_parts(&identity, heard.thread_id.as_deref(), &parts, &key, now)?,
+            Some(a) => self.spool.enqueue_answer(&identity, heard.reply_place(), &parts, &key, now, &a.identity(), &a.message_id)?,
+            None => self.spool.enqueue_parts(&identity, heard.reply_place(), &parts, &key, now)?,
         };
         Ok(())
     }
@@ -1032,7 +1069,7 @@ impl Gateway {
         self.app.publish_run_start(&sid, &run_id);
         let (stopped, done) = oneshot::channel::<()>();
         let gateway = self.clone();
-        let (task_sid, task_run) = (sid.clone(), run_id.clone());
+        let (task_sid, task_run, asked) = (sid.clone(), run_id.clone(), heard.clone());
         let parked = Arc::new(AtomicI64::new(0));
         let task_parked = parked.clone();
         let mut running = self.shared.running.lock().unwrap_or_else(|e| e.into_inner());
@@ -1061,14 +1098,14 @@ impl Gateway {
                 Err(err) => {
                     // The detail can name local paths: it stays on the Mac.
                     eprintln!("HERON {}: a reply failed: {err:#}", gateway.surface.label());
-                    "Heron couldn't finish this one.".to_string()
+                    "I couldn't finish this one.".to_string()
                 }
             };
             if let Err(err) = gateway.queue(&heard, &reply, Some(&heard)) {
                 eprintln!("HERON {}: a reply could not be queued: {err}", gateway.surface.label());
             }
         });
-        running.insert(n, Running { room: key, parked, session_id: sid, run_id, handle: task.abort_handle(), done });
+        running.insert(n, Running { heard: asked, room: key, parked, session_id: sid, run_id, handle: task.abort_handle(), done });
     }
 
     /// The turn numbered `n` in this room is over. False when a stop got there first.
@@ -1088,6 +1125,8 @@ impl Gateway {
             }
             crate::journal::request_cancel(&crate::agent::turn_run_id(&r.run_id));
             r.handle.abort();
+            // Stopped on purpose, so a restart has nothing to say about it.
+            let _ = self.spool.complete_inbound(&r.heard.identity(), &r.heard.message_id, crate::util::now_ts());
             let events = self.app.events.clone();
             tokio::spawn(async move {
                 let _ = r.done.await;
@@ -1159,8 +1198,13 @@ impl Drop for AbortOnDrop {
 /// [`Gateway::superseded`]. The supervisor starts it again.
 pub type Connect = fn(Arc<App>) -> futures_util::future::BoxFuture<'static, Result<()>>;
 
-fn tasks() -> &'static Mutex<HashMap<String, tokio::task::AbortHandle>> {
-    static TASKS: OnceLock<Mutex<HashMap<String, tokio::task::AbortHandle>>> = OnceLock::new();
+struct Supervisor {
+    task: tokio::task::AbortHandle,
+    enabled: Arc<tokio::sync::Notify>,
+}
+
+fn tasks() -> &'static Mutex<HashMap<String, Supervisor>> {
+    static TASKS: OnceLock<Mutex<HashMap<String, Supervisor>>> = OnceLock::new();
     TASKS.get_or_init(Default::default)
 }
 
@@ -1188,10 +1232,14 @@ fn open_lock(home: &std::path::Path, surface: Surface) -> Result<std::fs::File> 
 pub fn supervise(app: &Arc<App>, surface: Surface, connect: Connect) {
     stop(app, surface);
     let app2 = app.clone();
+    let enabled = Arc::new(tokio::sync::Notify::new());
+    let wake = enabled.clone();
+    let mut tasks = tasks().lock().unwrap_or_else(|e| e.into_inner());
     let task = tokio::spawn(async move {
         let mut backoff = 1u64;
         loop {
-            if !is_on(&app2.store, surface) || !connected(&app2.cfg(), surface) {
+            crate::idle::wait_while_idle(&wake, Duration::from_secs(2), || !is_on(&app2.store, surface)).await;
+            if !connected(&app2.cfg(), surface) {
                 tokio::time::sleep(Duration::from_secs(2)).await;
                 continue;
             }
@@ -1216,13 +1264,13 @@ pub fn supervise(app: &Arc<App>, surface: Surface, connect: Connect) {
             tokio::time::sleep(Duration::from_secs(backoff)).await;
         }
     });
-    tasks().lock().unwrap_or_else(|e| e.into_inner()).insert(task_key(app, surface), task.abort_handle());
+    tasks.insert(task_key(app, surface), Supervisor { task: task.abort_handle(), enabled });
 }
 
 /// Stop a surface's supervisor, if one runs.
 pub fn stop(app: &App, surface: Surface) {
-    if let Some(task) = tasks().lock().unwrap_or_else(|e| e.into_inner()).remove(&task_key(app, surface)) {
-        task.abort();
+    if let Some(supervisor) = tasks().lock().unwrap_or_else(|e| e.into_inner()).remove(&task_key(app, surface)) {
+        supervisor.task.abort();
     }
 }
 
@@ -1390,6 +1438,31 @@ pub(crate) mod tests {
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
         panic!("timed out waiting for: {what}");
+    }
+
+    #[tokio::test]
+    async fn disabled_supervisors_leave_the_vault_alone_until_enabled() {
+        let (_dir, app, _) = app_with(vec![]).await;
+        app.share();
+        let cfg = app.cfg();
+        cfg.enroll_test_vault();
+        let surface = Surface::Discord;
+        let reads = || crate::config::test_vault::read_count(&cfg.home, surface.secrets()[0]);
+        for switch in [Some(surface), None] {
+            turn_off(&app.store, switch).unwrap();
+            let before = reads();
+            supervise(&app, surface, |_| Box::pin(std::future::pending()));
+            tokio::task::yield_now().await;
+            assert_eq!(reads(), before);
+            let unrelated = app.idle_wake.notified();
+            tokio::pin!(unrelated);
+            unrelated.as_mut().enable();
+            turn_on(&app.store, switch).unwrap();
+            tokio::time::timeout(Duration::from_secs(1), until("enabled supervisor", || reads() > before)).await.unwrap();
+            stop(&app, surface);
+            assert_eq!(reads(), before + 1);
+            assert!(tokio::time::timeout(Duration::ZERO, unrelated).await.is_err(), "bot activation must not tick the scheduler");
+        }
     }
 
     #[tokio::test]
@@ -1617,6 +1690,12 @@ pub(crate) mod tests {
         gateway.touch();
         let seen: i64 = app.store.kv_get(&Surface::Slack.key("seen")).expect("recorded").parse().unwrap();
         assert!((crate::util::now_ts() - seen).abs() <= 2);
+        // A platform that says something every few seconds is still seen to be there minutes later.
+        for after in (5..=180).step_by(5) {
+            gateway.touch_at(seen + after);
+        }
+        let later: i64 = app.store.kv_get(&Surface::Slack.key("seen")).unwrap().parse().unwrap();
+        assert!(later >= seen + 170, "{}", later - seen);
     }
 
     #[tokio::test]
@@ -1766,6 +1845,26 @@ pub(crate) mod tests {
     }
 
     #[tokio::test]
+    async fn a_yes_at_the_mac_runs_a_high_risk_ask_and_one_from_elsewhere_does_not() {
+        for (surface, runs) in [("desktop", true), ("phone", false)] {
+            let skill = json!({"name": "tidy-desk", "description": "Tidy", "instructions": "Clear the desk from left to right."});
+            let (_dir, app, _llm) = app_with(vec![ScriptedLlm::tool_call("save_skill", skill), Message::assistant("ok")]).await;
+            turn_on(&app.store, Some(Surface::Slack)).unwrap();
+            pair_owner(&app.store, Surface::Slack, "UOWNER");
+            let rec = Arc::new(Recorder::default());
+            let gateway = Gateway::new(app.clone(), Surface::Slack, "T1", rec.clone()).unwrap();
+            let _outbox = gateway.start_outbox();
+            gateway.hear(heard(Surface::Slack, "UOWNER", "C1", "save this as a skill")).await;
+            until("the ask is parked", || app.store.pending_approvals().unwrap().len() == 1).await;
+            let ask = app.store.pending_approvals().unwrap().remove(0);
+            assert_eq!(ask.risk, crate::permissions::Effect::Privileged.label());
+            phone_wait(&app, ask.id).send(Some(surface)).unwrap();
+            until("the reply is posted", || !rec.posts.lock().unwrap().is_empty()).await;
+            assert_eq!(crate::skills::find(&app.cfg().skills_dir(), "tidy-desk").is_some(), runs && !cfg!(windows), "{surface}");
+        }
+    }
+
+    #[tokio::test]
     async fn stopping_the_replies_dismisses_the_asks_they_were_waiting_on() {
         let (_dir, app, _llm) = app_with(vec![ScriptedLlm::tool_call("remember", json!({"content": "x"})), Message::assistant("ok")]).await;
         turn_on(&app.store, Some(Surface::Slack)).unwrap();
@@ -1780,6 +1879,11 @@ pub(crate) mod tests {
         gateway.hear(dm).await;
         assert_eq!(app.store.get_approval(id).unwrap().status, "dismissed");
         assert!(app.store.pending_approvals().unwrap().is_empty(), "a halted turn leaves no ask for the owner to answer");
+        // A restart reports what was cut off, and not what the owner stopped.
+        let cut = heard(Surface::Slack, "UOWNER", "C2", "and this");
+        let inbound = InboundMessage { identity: cut.identity(), provider_message_id: cut.message_id.clone(), thread_id: None, text: cut.text.clone() };
+        assert!(gateway.spool.accept_inbound(&cut.identity(), &inbound, 1).unwrap());
+        assert_eq!(gateway.spool.mark_interrupted(ChannelKind::Slack, "T1", 2).unwrap(), 1);
     }
 
     #[test]
@@ -1913,7 +2017,7 @@ pub(crate) mod tests {
         let busy = heard(Surface::Slack, "UP", "C1", "busy");
         let task = tokio::spawn(std::future::pending::<()>());
         let (_stopped, done) = oneshot::channel::<()>();
-        gateway.shared.running.lock().unwrap().insert(99, Running { room: busy.room_thread(), parked: Arc::new(AtomicI64::new(0)), session_id: "s".into(), run_id: "r".into(), handle: task.abort_handle(), done });
+        gateway.shared.running.lock().unwrap().insert(99, Running { heard: busy.clone(), room: busy.room_thread(), parked: Arc::new(AtomicI64::new(0)), session_id: "s".into(), run_id: "r".into(), handle: task.abort_handle(), done });
         let again = heard(Surface::Slack, "UP", "C1", "again");
         gateway.hear(again.clone()).await;
         until("told it is busy", || rec.posts.lock().unwrap().len() == 1).await;
@@ -1969,6 +2073,7 @@ pub(crate) mod tests {
     async fn a_channel_prompt_does_not_point_at_the_owners_recent_activity() {
         let dir = tempfile::tempdir().unwrap();
         let mut cfg = Config { home: dir.path().join("home"), ..Default::default() };
+        cfg.agent.name = "Wren".into();
         cfg.agent.auto_memory = false;
         cfg.agent.ambient_context = true;
         cfg.ensure_home().unwrap();
@@ -1990,6 +2095,13 @@ pub(crate) mod tests {
         let text = |i: usize| llm.requests.lock().unwrap()[i].messages.iter().filter_map(|m| m.content.clone()).collect::<Vec<_>>().join("\n");
         assert!(!text(0).contains("recent_activity"), "a room is not told how to read the owner's folder activity");
         assert!(!text(1).contains("recent_activity"), "a bot DM is a channel session too");
+        let requests = llm.requests.lock().unwrap();
+        for (request, place) in requests.iter().zip(["a shared room", "a direct message"]) {
+            assert!(request.messages.iter().any(|m| m.role == "system" && m.text().contains("You are Wren,")));
+            let input = request.messages.iter().find(|m| m.role == "user").unwrap().text();
+            assert!(input.contains(place) && input.contains("owner's approval at their Mac"), "{input}");
+            assert!(!input.contains("Heron") && !input.contains("Wren"), "{input}");
+        }
     }
 
     #[test]

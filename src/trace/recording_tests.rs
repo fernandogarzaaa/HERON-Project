@@ -17,15 +17,64 @@ fn earlier_traces_have_no_verification_result() {
 }
 
 #[tokio::test]
+async fn project_copy_commit_is_recorded_once_and_never_backfilled() {
+    use crate::proactive::code::tests::{checkout, run};
+    let dir = tempfile::tempdir().unwrap();
+    let project = dir.path().join("project");
+    let now = crate::util::now_ts();
+    checkout(&project, now - 60);
+    let model = ScriptedLlm::new(vec![Message::assistant("Done."); 7]);
+    let (mut agent, _) = agent_with(model, Mode::Ask, Arc::new(DenyAll), dir.path());
+    Arc::make_mut(&mut agent.cfg).agent.copies_dir = dir.path().join("copies").display().to_string();
+    let mut session = Session::create(&agent.store, "review").unwrap();
+    let (copy, _) = crate::project_copy::create(&agent.store, &agent.cfg, &session.id, &project, "review").unwrap();
+    let original = copy.head().unwrap();
+    let frame = |id: &str| RunFrame::new(id.into(), copy.path.clone(), agent.store.clone(), null_sink());
+    let recorded = |id: &str| get(&agent.store, id).unwrap().unwrap().snapshot()["steps"][0]["input"].clone();
+    in_run(frame("job:copy"), agent.run_turn(&mut session, "Review", &null_sink())).await.unwrap();
+    assert_eq!(recorded("job:copy"), json!({"original_commit": original}));
+    run(&copy.path, &["commit", "-q", "--allow-empty", "-m", "later"], now);
+    let later = copy.head().unwrap();
+    assert_ne!(later, original);
+    in_run(frame("job:copy"), agent.run_turn(&mut session, "Continue", &null_sink())).await.unwrap();
+    assert_eq!(recorded("job:copy"), json!({"original_commit": original}));
+    agent.run_turn(&mut session, "New run", &null_sink()).await.unwrap();
+    assert_eq!(recorded(&latest(&agent).id), json!({"original_commit": later}));
+
+    let legacy = RunTrace::fresh("job:old");
+    agent.store.kv_set("trace:job:old", &serde_json::to_string(&legacy).unwrap()).unwrap();
+    in_run(frame("job:old"), agent.run_turn(&mut session, "Resume old work", &null_sink())).await.unwrap();
+    assert_eq!(recorded("job:old"), Value::Null);
+    crate::runs::begin(&agent.store, "job:without-trace").unwrap();
+    in_run(frame("job:without-trace"), agent.run_turn(&mut session, "Missing history", &null_sink())).await.unwrap();
+    assert_eq!(recorded("job:without-trace"), Value::Null);
+    let other = RunFrame::new("job:other".into(), agent.workspace.clone(), agent.store.clone(), null_sink());
+    in_run(other, agent.run_turn(&mut session, "Other folder", &null_sink())).await.unwrap();
+    assert_eq!(recorded("job:other"), Value::Null);
+
+    run(&copy.path, &["checkout", "-q", "--detach", &original], now);
+    agent.run_turn(&mut session, "Detached copy", &null_sink()).await.unwrap();
+    assert_eq!(recorded(&latest(&agent).id), json!({"original_commit": original}));
+    assert_eq!(copy.head().unwrap(), later);
+    let evidence = crate::pull_request::evidence::for_session(&agent.store, &session.id).unwrap();
+    assert_eq!(evidence["local_head"], original);
+}
+
+#[tokio::test]
 async fn verification_belongs_to_the_turn_and_omits_the_command() {
     let dir = tempfile::tempdir().unwrap();
-    let model = ScriptedLlm::new(vec![Message::assistant("Finished."), Message::assistant("Hello.")]);
-    let (agent, _) = agent_with(model, Mode::Ask, Arc::new(DenyAll), dir.path());
+    let model = ScriptedLlm::new(vec![
+        ScriptedLlm::tool_call("write_file", json!({"path": "note.txt", "content": "draft"})),
+        Message::assistant("Finished."),
+        Message::assistant("Hello."),
+    ]);
+    let (mut agent, _) = agent_with(model, Mode::Auto, Arc::new(DenyAll), dir.path());
+    Arc::make_mut(&mut agent.cfg).agent.max_steps = 1;
     let mut session = Session::create(&agent.store, "checks").unwrap();
     let check = crate::done_check::Check::new("private-check-command", None).unwrap();
     crate::done_check::set_session(&agent.store, &session.id, Some(&check)).unwrap();
-    agent.store.kv_set(&format!("verify_work:{}", session.id), "1").unwrap();
-    agent.run_turn(&mut session, "go", &null_sink()).await.unwrap();
+    agent.run_turn(&mut session, "Write a draft.", &null_sink()).await.unwrap();
+    assert_eq!(std::fs::read_to_string(dir.path().join("note.txt")).unwrap(), "draft");
     let first = latest(&agent);
     assert_eq!(first.verification.as_deref(), Some("unverified"));
     assert_eq!(first.snapshot()["verification"], "unverified");
@@ -37,6 +86,118 @@ async fn verification_belongs_to_the_turn_and_omits_the_command() {
     assert_eq!(second.id, "turn:next");
     assert_eq!(second.summary()["verification"], "ok");
     assert_eq!(get(&agent.store, &first.id).unwrap().unwrap().verification.as_deref(), Some("unverified"));
+}
+
+#[tokio::test]
+async fn cancelled_work_does_not_turn_a_later_answer_into_a_failed_check() {
+    pause_after_write(true).await;
+}
+
+#[tokio::test]
+async fn a_simultaneous_answer_cannot_take_the_writers_verification() {
+    pause_after_write(false).await;
+}
+
+async fn pause_after_write(cancel: bool) {
+    use tokio::sync::Notify;
+
+    struct Writer {
+        model: ScriptedLlm,
+        waiting: Notify,
+        resume: Notify,
+    }
+
+    #[async_trait::async_trait]
+    impl Llm for Writer {
+        async fn chat(&self, request: ChatRequest, on_delta: DeltaFn<'_>) -> anyhow::Result<ChatResponse> {
+            if self.model.requests.lock().unwrap().len() == 1 {
+                self.waiting.notify_one();
+                self.resume.notified().await;
+            }
+            self.model.chat(request, on_delta).await
+        }
+    }
+
+    let dir = tempfile::tempdir().unwrap();
+    let (mut agent, _) = agent_with(ScriptedLlm::new(vec![Message::assistant("Four.")]), Mode::Auto, Arc::new(DenyAll), dir.path());
+    Arc::make_mut(&mut agent.cfg).agent.max_steps = 1;
+    let mut session = Session::create(&agent.store, "checks").unwrap();
+    let sid = session.id.clone();
+    let check = crate::done_check::Check::new("private-check-command", None).unwrap();
+    crate::done_check::set_session(&agent.store, &sid, Some(&check)).unwrap();
+    let model = Arc::new(Writer {
+        model: ScriptedLlm::new(vec![
+            ScriptedLlm::tool_call("write_file", json!({"path": "sample.txt", "content": "written"})),
+            Message::assistant("Finished."),
+        ]),
+        waiting: Notify::new(),
+        resume: Notify::new(),
+    });
+    let writer = Agent { llm: model.clone(), ..agent.clone() };
+    let sink = null_sink();
+    let mut writing = Box::pin(writer.run_turn(&mut session, "Write a sample.", &sink));
+    tokio::select! {
+        result = &mut writing => panic!("the writer finished before the pause: {result:?}"),
+        ready = tokio::time::timeout(std::time::Duration::from_secs(10), model.waiting.notified()) => ready.unwrap(),
+    }
+    assert_eq!(std::fs::read_to_string(dir.path().join("sample.txt")).unwrap(), "written");
+    let writer_id = latest(&agent).id;
+    let writing = (!cancel).then_some(writing);
+    let mut other = Session::load(&agent.store, &sid).unwrap();
+    let reply = agent.run_turn(&mut other, "Two plus two?", &sink).await.unwrap();
+    let ordinary = latest(&agent);
+    assert_ne!(ordinary.id, writer_id);
+    if let Some(writing) = writing {
+        model.resume.notify_one();
+        let written = writing.await.unwrap();
+        assert_eq!(written.matches("Not verified").count(), 1);
+    }
+    let trace = get(&agent.store, &writer_id).unwrap().unwrap();
+    if cancel {
+        assert_eq!(trace.status, "cancelled");
+        assert_eq!(trace.verification, None);
+    } else {
+        assert_eq!(trace.status, "done");
+        assert_eq!(trace.verification.as_deref(), Some("unverified"));
+    }
+    assert_eq!(reply, "Four.");
+    assert_eq!(ordinary.verification.as_deref(), Some("ok"));
+}
+
+#[tokio::test]
+async fn an_invalid_direct_tool_call_counts_before_policy_even_without_a_model_request() {
+    let dir = tempfile::tempdir().unwrap();
+    let (agent, _) = agent_with(ScriptedLlm::new(vec![]), Mode::Auto, Arc::new(DenyAll), dir.path());
+    let session = Session::create(&agent.store, "checks").unwrap();
+    let ctx = agent.tool_ctx(&session.id);
+    let frame = RunFrame::new("turn:direct".into(), dir.path().into(), agent.store.clone(), null_sink());
+    let message = ScriptedLlm::tool_call("edit_file", Value::Null);
+    let result = in_run(frame, agent.execute_typed(&message.tool_calls[0], &ctx, &null_sink())).await;
+    assert!(matches!(result.settled, crate::agent::Settled::Failed));
+    let trace = latest(&agent);
+    assert_eq!(trace.steps.len(), 2);
+    assert_eq!(trace.snapshot()["steps"][1]["actions"], json!({"attempted":["edit_file"],"replies":0,"answered":false}));
+}
+
+#[tokio::test]
+async fn requests_in_the_closing_reply_are_attempts_even_without_dispatch() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut closing = ScriptedLlm::tool_call("write_file", json!({"path":"no-file", "content":"unwritten"}));
+    closing.content = Some("I will do that.".into());
+    let model = ScriptedLlm::new(vec![
+        ScriptedLlm::tool_call("list_dir", json!({"path":"."})),
+        closing,
+    ]);
+    let (mut agent, _) = agent_with(model, Mode::Auto, Arc::new(DenyAll), dir.path());
+    Arc::make_mut(&mut agent.cfg).agent.max_steps = 1;
+    let mut session = Session::create(&agent.store, "checks").unwrap();
+    agent.run_turn(&mut session, "Review this folder.", &null_sink()).await.unwrap();
+    let trace = latest(&agent);
+    assert_eq!(trace.status, "done");
+    assert!(!dir.path().join("no-file").exists());
+    assert!(!trace.steps.iter().any(|step| step.name == "write_file"));
+    let end = serde_json::to_value(trace.steps.last().unwrap()).unwrap();
+    assert_eq!(end["actions"], json!({"attempted":["list_dir","write_file"],"replies":2,"answered":false}));
 }
 
 #[tokio::test]
@@ -129,6 +290,43 @@ async fn a_second_call_requests_the_configured_account_even_after_a_stand_in() {
         assert_eq!(call.input.as_ref().unwrap()["provider"], "http:openrouter.ai");
         assert_eq!(call.provider.as_deref(), Some("demo"));
     }
+}
+
+#[tokio::test]
+async fn a_parent_tool_keeps_its_provider_after_a_delegated_turn() {
+    struct Versions(ScriptedLlm);
+
+    #[async_trait::async_trait]
+    impl Llm for Versions {
+        async fn chat(&self, request: ChatRequest, on_delta: DeltaFn<'_>) -> anyhow::Result<ChatResponse> {
+            self.0.chat(request, on_delta).await
+        }
+        fn audit_identity(&self) -> (String, String) {
+            match self.0.requests.lock().unwrap().len() {
+                2 => ("child".into(), "child-2".into()),
+                _ => ("parent".into(), "parent-1".into()),
+            }
+        }
+    }
+
+    let dir = tempfile::tempdir().unwrap();
+    let (mut agent, _) = agent_with(ScriptedLlm::new(vec![]), Mode::Auto, Arc::new(DenyAll), dir.path());
+    agent.cfg.ensure_home().unwrap();
+    let mut calls = ScriptedLlm::tool_call("delegate", json!({"task": "Reply briefly"}));
+    calls.tool_calls.extend(ScriptedLlm::tool_call("task_list", json!({})).tool_calls);
+    let scripted = ScriptedLlm::new(vec![calls, Message::assistant("Child reply."), Message::assistant("Parent reply.")]);
+    let live = crate::llm::SwappableLlm::new(Arc::new(Versions(scripted)));
+    live.meter_and_stand_by(agent.store.clone(), (*agent.cfg).clone());
+    agent.llm = Arc::new(live);
+    let mut session = Session::create(&agent.store, "nested").unwrap();
+    let reply = agent.run_turn(&mut session, "Check the current list.", &null_sink()).await.unwrap();
+    assert!(reply.contains("Parent reply."));
+    let trace = latest(&agent);
+    let models: Vec<_> = trace.steps.iter().filter(|step| step.kind == "llm_response").map(|step| step.provider.as_deref()).collect();
+    assert_eq!(models, [Some("parent"), Some("child"), Some("parent")]);
+    let rows = agent.store.audit_log(30).unwrap();
+    let task = rows.iter().find(|row| row.session_id == session.id && row.tool == "task_list").unwrap();
+    assert_eq!((task.provider.as_str(), task.cli_version.as_str()), ("parent", "parent-1"));
 }
 
 #[tokio::test]

@@ -3,7 +3,7 @@
 
 use super::read::{self, s, End, Parsed};
 use super::sqlite::{self, open};
-use super::{SessionFile, Stop, TurnText, MAX_FILES};
+use super::{SessionFile, Stop, TurnText};
 use anyhow::Result;
 use rusqlite::OptionalExtension;
 use std::path::Path;
@@ -20,18 +20,14 @@ fn from_db(path: &Path, since: i64) -> Result<Vec<SessionFile>> {
     if !sqlite::has_table(&db, "sessions") {
         return Ok(vec![]);
     }
-    let mut rows = db.prepare("SELECT id, updated_at FROM sessions")?;
+    let mut rows = db.prepare("SELECT id, CAST(updated_at AS TEXT) FROM sessions")?;
     let mut out = vec![];
     let found = rows.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, Option<String>>(1).ok().flatten().unwrap_or_default())))?;
     for row in found.flatten() {
-        let changed = parse_time(&row.1).unwrap_or_else(|| sqlite::stamp(path).map(|s| s.0).unwrap_or(0));
-        if changed >= since {
+        let changed = read::timestamp(&row.1).unwrap_or(0);
+        if changed == 0 || changed >= since {
             out.push(SessionFile { path: path.to_path_buf(), session: row.0, changed, size: changed.max(0) as u64 });
         }
-    }
-    out.sort_by_key(|f| std::cmp::Reverse(f.changed));
-    if since > 0 {
-        out.truncate(MAX_FILES);
     }
     Ok(out)
 }
@@ -98,7 +94,9 @@ fn jsonl(path: &Path) -> Result<Option<Parsed>> {
                 out.end = End::Open;
                 out.push(TurnText { user: true, text, at: String::new() });
             }
-            let reply = req["response"].as_array().into_iter().flatten().filter_map(|p| p.get("value").and_then(|v| v.as_str()).or_else(|| p.as_str())).collect::<Vec<_>>().join("\n");
+            let reply = req["response"].as_array().into_iter().flatten()
+                .filter(|p| ["kind", "type"].iter().all(|key| matches!(s(p, key), "" | "text" | "markdownContent" | "markdown")))
+                .filter_map(|p| p.get("value").and_then(|v| v.as_str()).or_else(|| p.as_str())).collect::<Vec<_>>().join("\n");
             if !reply.trim().is_empty() {
                 out.end = End::Ended(Stop::Finished);
                 out.push(TurnText { user: false, text: reply.trim().into(), at: String::new() });
@@ -115,9 +113,6 @@ fn jsonl(path: &Path) -> Result<Option<Parsed>> {
             out.push(TurnText { user, text: text.into(), at: s(&r, "timestamp").into() });
         }
     }
+    out.partial |= lines.partial;
     Ok(Some(out))
-}
-
-fn parse_time(raw: &str) -> Option<i64> {
-    chrono::DateTime::parse_from_rfc3339(raw).ok().map(|t| t.timestamp()).or_else(|| raw.parse().ok())
 }

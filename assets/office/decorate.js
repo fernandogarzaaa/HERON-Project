@@ -64,7 +64,7 @@
    */
   function decorator(host, bar, office, { onChange = () => {}, describe = null, tip = '', examples = '' } = {}) {
     if (!document.getElementById('o-room-css')) { const s = el('style'); s.id = 'o-room-css'; s.textContent = CSS; document.head.append(s); }
-    const box = el('div', 'o-room'), syncs = [], back = [], ahead = [], told = el('p', 'told'), rows = () => office.layout.rows; told.setAttribute('role', 'status'); let picked = null; host.append(box);
+    const box = el('div', 'o-room'), syncs = [], back = [], ahead = [], told = el('p', 'told'), rows = () => office.layout.rows; told.setAttribute('role', 'status'); let picked = null, closed = false; host.append(box);
     const plan = () => office.plan, tell = text => { told.textContent = text; }, sync = () => syncs.forEach(f => f());
     /** Every change goes through here, so each one can be undone. */
     function change(next, note = '') { back.push(plan()); if (back.length > 60) back.shift(); ahead.length = 0; office.setPlan(next); onChange(plan()); tell(note); sync(); }
@@ -75,7 +75,25 @@
     const top = el('div', 'line'), undo = button('chip', 'Undo', () => step(back, ahead)), redo = button('chip', 'Redo', () => step(ahead, back)); top.append(undo, redo, button('chip', 'Start again', () => { choose(null); change(R.clean(null), 'Back to the first room. Undo brings yours back.'); })); syncs.push(() => { undo.disabled = !back.length; redo.disabled = !ahead.length; });
     if (describe) {
       const f = el('form', 'say'), l = el('label', '', 'Say what you want'), i = el('input'), line = el('div', 'line'), go = el('button', 'chip go', 'Change it'); i.type = 'text'; i.id = 'o-room-say'; i.placeholder = examples; i.maxLength = 400; i.autocomplete = 'off'; l.htmlFor = i.id; line.append(i, go); f.append(l, line, told);
-      f.onsubmit = async e => { e.preventDefault(); const words = i.value.trim(); if (!words) return i.focus(); go.disabled = true; tell('Changing it…'); try { const { change: ask, note = '' } = await describe(words, plan()), got = ask && R.apply(plan(), rows(), ask), full = got?.missing.length ? ` No free place for: ${got.missing.map(k => R.KINDS[k].name.toLowerCase()).join(', ')}.` : ''; if (got && JSON.stringify(got.plan) !== JSON.stringify(plan())) { choose(null); change(got.plan, (note || 'Done.') + full); i.value = ''; } else tell((note || 'Nothing to change.') + full); } catch (err) { tell(String(err?.message || err)); } go.disabled = false; }; box.append(f);
+      f.onsubmit = async e => {
+        e.preventDefault();
+        if (closed || go.disabled) return;
+        const words = i.value.trim(), base = plan();
+        if (!words) return i.focus();
+        go.disabled = true;
+        tell('Changing it…');
+        try {
+          const { change: ask, note = '' } = await describe(words, base);
+          if (closed) return;
+          if (plan() !== base) return tell('The room changed. Send your request again to use the new layout.');
+          const got = ask && R.apply(base, rows(), ask), full = got?.missing.length ? ` No free place for: ${got.missing.map(k => R.KINDS[k].name.toLowerCase()).join(', ')}.` : ''; if (got && JSON.stringify(got.plan) !== JSON.stringify(plan())) { choose(null); change(got.plan, (note || 'Done.') + full); if (i.value.trim() === words) i.value = ''; } else tell((note || 'Nothing to change.') + full);
+        } catch (err) {
+          if (!closed && plan() === base) tell(String(err?.message || err));
+        } finally {
+          go.disabled = false;
+        }
+      };
+      box.append(f);
     }
     box.append(top); if (!describe) box.append(told);
 
@@ -104,7 +122,7 @@
     function choose(id) { picked = id; office.pick(id); draw(); found.value = id || ''; }
     function nudge(dx, dz) { const o = office.layout.pieces.find(p => p.id === picked), to = !o.wall ? { x: o.x + dx, z: o.z + dz } : o.wall === 'back' ? { x: o.x + dx, y: o.y - dz } : { z: o.z - dx, y: o.y - dz }; did(R.move(plan(), rows(), picked, to)); }
     function draw() {
-      const o = picked && office.layout.pieces.find(p => p.id === picked), focus = piece.contains(document.activeElement) ? document.activeElement.dataset.k : null; piece.hidden = !o; if (!o) return; const K = R.KINDS[o.kind], line = el('div', 'line'), topline = el('div', 'top'), t = plan().things.find(x => x.id === picked); piece.setAttribute('aria-label', K.name); topline.append(el('b', '', K.name), button('chip', 'Done', () => choose(null)));
+      const o = picked && office.layout.pieces.find(p => p.id === picked), focus = piece.contains(document.activeElement) ? document.activeElement.dataset.k : null; piece.hidden = !o; if (!o) { if (picked) office.pick(null); picked = null; piece.replaceChildren(); return; } const K = R.KINDS[o.kind], line = el('div', 'line'), topline = el('div', 'top'), t = plan().things.find(x => x.id === picked); piece.setAttribute('aria-label', K.name); topline.append(el('b', '', K.name), button('chip', 'Done', () => choose(null)));
       const act = (text, run, label, cls = '') => { const b = button('chip ' + cls, text, run, label); b.dataset.k = label || text; line.append(b); };
       if (!o.wall) act('Turn', () => did(R.rotate(plan(), rows(), picked))); if (K.sizes) act('Size', () => did(R.restyle(plan(), rows(), picked, { size: R.SIZES[(R.SIZES.indexOf(o.size || 1) + 1) % R.SIZES.length] }))); if (K.arts) act('Picture', () => { const a = Object.keys(R.ARTS); did(R.restyle(plan(), rows(), picked, { art: a[(a.indexOf(o.art || 'heron') + 1) % a.length] })); });
       act('←', () => nudge(-0.25, 0), 'Move left'); act('→', () => nudge(0.25, 0), 'Move right'); act('↑', () => nudge(0, -0.25), o.wall ? 'Move up' : 'Move back'); act('↓', () => nudge(0, 0.25), o.wall ? 'Move down' : 'Move forward');
@@ -115,7 +133,7 @@
     syncs.push(draw);
     const keys = e => { if (!picked || /^(INPUT|SELECT|TEXTAREA)$/.test(e.target.tagName)) return; const by = { ArrowLeft: [-0.25, 0], ArrowRight: [0.25, 0], ArrowUp: [0, -0.25], ArrowDown: [0, 0.25] }[e.key]; if (by && !e.target.closest?.('[role=tablist]')) { e.preventDefault(); nudge(...by); } else if (e.key === 'Escape') choose(null); else if (e.key === 'Delete' || e.key === 'Backspace') piece.querySelector('.out')?.click(); else if (e.key.toLowerCase() === 'r' && !e.metaKey && !e.ctrlKey) did(R.rotate(plan(), rows(), picked)); }; document.addEventListener('keydown', keys);
     let before = plan(); office.edit({ onPick: id => { picked = id; before = plan(); draw(); found.value = id || ''; tell(''); }, onChange: () => { const now = plan(); back.push(before); before = now; ahead.length = 0; onChange(now); tell(''); sync(); }, onRefuse: tell });
-    show('style'); sync(); return { refresh: sync, choose, destroy() { document.removeEventListener('keydown', keys); office.edit(null); box.remove(); piece.remove(); } };
+    show('style'); sync(); return { refresh: sync, choose, destroy() { closed = true; document.removeEventListener('keydown', keys); office.edit(null); box.remove(); piece.remove(); } };
   }
   globalThis.HeronOffice.decorator = decorator;
 })();

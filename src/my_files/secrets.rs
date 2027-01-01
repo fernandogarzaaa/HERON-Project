@@ -30,7 +30,7 @@ pub fn in_text(text: &str) -> bool {
     crate::util::redact_secrets(text) != text
         || matches(&KEYS, r"-----BEGIN [A-Z ]*PRIVATE KEY|\b(sk|rk)_live_[A-Za-z0-9]{16,}|\bglpat-[A-Za-z0-9_-]{16,}|\bnpm_[A-Za-z0-9]{30,}|\beyJ[A-Za-z0-9_-]{15,}\.eyJ[A-Za-z0-9_-]{15,}\.|\botpauth://|://[^\s/:@]+:[^\s/:@]+@", text)
         // "Password: hunter2", "PIN = 4821", "wifi password is Heron-2026".
-        || matches(&SAID, r#"(?im)\b(password|passwd|pwd|passcode|passphrase|pin)( code)?\s*(:|=|\||\bis\b)\s*["'`]?[^\s"'`|]*[0-9!@#$%^&*][^\s"'`|]*"#, text)
+        || matches(&SAID, r#"(?im)(?:\b|_)(password|passwd|pwd|passcode|passphrase|pin)( code)?["']?\s*(:|=|\||\bis\b)\s*["'`]?[^\s"'`|]*[0-9!@#$%^&*][^\s"'`|]*"#, text)
         || text.lines().any(is_password_table)
         || matches(&PHRASE, r"(?i)\b(seed|recovery|secret|mnemonic)( recovery)? phrase\b[^a-z]{1,20}([a-z]{3,8}[\s,]+(\d+[.)]?\s*)?){11}[a-z]{3,8}\b", text)
         || matches(&CARD, r"(?i)\b(cvv|cvc|security code)2?\s*[:=|]?\s*\d{3,4}\b", text)
@@ -68,6 +68,7 @@ mod tests {
             "Recovery phrase: apple river stone cloud table green house light paper music ocean tiger",
             "key eyJhbGciOiJIUzI1NiIsInR5.eyJzdWIiOiIxMjM0NTY3ODkw.abc",
             "postgres://ana:tea@db.example/shop",
+            "DB_PASSWORD='two words here'",
             "4111 1111 1111 1111 exp 04/29 CVV 123",
             "-----BEGIN OPENSSH PRIVATE KEY-----\nabc",
         ] {
@@ -79,6 +80,7 @@ mod tests {
             "The recovery phrase in physiotherapy lasts several weeks and needs patience, regular rest and careful daily movement",
             "Contact: ana@example.com, https://example.com/plan",
             "Invoice 2026-114, total 312.40, due 15 January",
+            "The secret: 'twas the cook's idea all along",
         ] {
             assert!(!in_text(text), "{text}");
         }

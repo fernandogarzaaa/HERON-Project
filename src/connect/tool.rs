@@ -30,7 +30,21 @@ pub fn opened(hub: &Hub, messages: &[Message]) -> BTreeMap<String, HashSet<Strin
     for call in messages.iter().flat_map(|m| &m.tool_calls).filter(|c| c.function.name == NAME) {
         let args: Value = serde_json::from_str(&call.function.arguments).unwrap_or(Value::Null);
         if let Some(app) = args.get("app").and_then(Value::as_str).and_then(|name| hub.named(name)).filter(|app| app.enabled) {
-            out.entry(app.id).or_default().extend(picked(&args));
+            let (asked, tools) = (picked(&args), hub.notes_of(&app.id).unwrap_or_default());
+            // Before the app is open there is nothing to check the names against, and nothing to offer.
+            let known: HashSet<String> = if tools.is_empty() { asked.clone() } else { asked.iter().filter(|a| tools.iter().any(|t| t.name == **a || t.full_name == **a)).cloned().collect() };
+            if known.is_empty() && !asked.is_empty() {
+                continue; // it was told that there are no such tools
+            }
+            // An app that was opened whole keeps all its tools when some are named later.
+            if tools.len() <= ALL_AT_ONCE && out.get(&app.id).is_some_and(HashSet::is_empty) {
+                continue;
+            }
+            let chosen = out.entry(app.id).or_default();
+            if asked.is_empty() && tools.len() <= ALL_AT_ONCE {
+                chosen.clear(); // opened whole, as the answer said
+            }
+            chosen.extend(known);
         }
     }
     out
@@ -91,12 +105,18 @@ impl Tool for OpenConnector {
             // Only HERON's own words here: the service's would arrive as if they were ours.
             Err(_) if !app.enabled => bail!("{} is switched off. The user can switch it on under Plugins.", app.name),
             Err(_) if self.0.is_signed_out(&app.id) => bail!("{} needs the user to sign in again, under Plugins.", app.name),
-            Err(_) => bail!("{} could not be opened just now. Its page under Plugins says why.", app.name),
+            Err(_) => bail!("{} could not be opened just now. Try again later.", app.name),
         };
         let (surface, agent) = crate::egress::context(&ctx.store, &ctx.session_id);
         let host = crate::egress::host_from_target(&app.endpoint);
         crate::egress::record(&ctx.store, crate::egress::Note { host: &host, surface: &surface, agent: &agent, session_id: &ctx.session_id, bytes: 0, allowed: true, approval_id: "" });
+        if self.0.changed(&app.id).is_some() {
+            bail!("Review the changed tools for {} under Plugins before using this app.", app.name);
+        }
         let notes = self.0.notes_of(&app.id).unwrap_or_default();
+        if notes.is_empty() {
+            bail!("{} offered no supported tools. Check the connection under Plugins.", app.name);
+        }
         let only = picked(args);
         if only.is_empty() && notes.len() > ALL_AT_ONCE {
             let list: Vec<String> = notes.iter().map(|n| format!("- {}: {}", n.name, crate::util::preview(&n.about, 90))).collect();

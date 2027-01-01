@@ -121,6 +121,34 @@ fn said<T: std::fmt::Debug>(result: Result<T>) -> String {
 }
 
 #[test]
+fn practice_history_and_feedback_are_resealed_under_the_restoring_computers_key() {
+    use crate::practice::{self, Feedback, Line};
+
+    let old = home("");
+    let mut p = practice::set_up("pitch", "quill", "A ticket service", 10, 1234).unwrap();
+    p.lines = vec![
+        Line { you: false, text: "What do you offer?".into(), cut_in: false },
+        Line { you: true, text: "We help theatres sell tickets.".into(), cut_in: false },
+    ];
+    p.ended_at = Some(1260);
+    p.feedback = Some(Feedback { summary: "You gave a use case.".into(), good: vec![], better: vec![], next: "Name a result.".into() });
+    old.store().add_practice(&p).unwrap();
+    let file = backup(&old);
+    let new = home("");
+    let old_key = Config::database_key(&old.cfg.home).unwrap();
+    let new_key = Config::database_key(&new.cfg.home).unwrap();
+    assert_ne!(old_key, new_key);
+    prepare(&new.cfg, &file, PASSWORD).unwrap();
+    assert!(apply_pending(&new.cfg).unwrap().ok);
+    let restored = new.store();
+    assert_eq!(restored.practice(&p.id).unwrap(), Some(p.clone()));
+    let value = restored.kv_get(&format!("practice:{}", p.id)).unwrap();
+    assert!(!value.contains("theatres"));
+    assert!(crate::fieldcrypt::try_open(&new_key, &value).is_ok());
+    assert!(crate::fieldcrypt::try_open(&old_key, &value).is_err());
+}
+
+#[test]
 fn a_backup_moves_to_a_computer_with_another_key() {
     let (old, id) = old_computer();
     let file = backup(&old);
@@ -567,6 +595,22 @@ fn only_a_backup_file_is_replaced() {
 }
 
 #[test]
+fn a_backup_that_could_not_be_restored_is_not_made() {
+    let (old, _) = old_computer();
+    let store = old.store();
+    let mine = backup(&old);
+    let (before, made) = (std::fs::read(&mine).unwrap(), last_made(&store));
+    store.kv_set(LAST, "7").unwrap();
+    assert!(made.is_some());
+    old.write("persona.md", &"#".repeat(MOST_BYTES as usize + 1));
+    let why = said(create(&old.cfg, &store, &mine, PASSWORD));
+    assert!(why.contains("persona.md"), "{why}");
+    old.write("persona.md", "Kind and brief.");
+    assert_eq!((std::fs::read(&mine).unwrap() == before, last_made(&store)), (true, Some(7)), "the backup from before stays, and so does its date");
+    assert_eq!(std::fs::read_dir(old.dir.path()).unwrap().filter(|e| e.as_ref().unwrap().file_name().to_string_lossy().contains(".part-")).count(), 0);
+}
+
+#[test]
 fn a_voice_made_from_a_recording_does_not_move() {
     let old = home("[agent]\nvoice_engine = \"pocket\"\nvoice_id = \"clone-1\"\n");
     let store = old.store();
@@ -649,13 +693,14 @@ fn a_team_at_work_does_not_go_on_by_itself_on_the_other_computer() {
 /// Entries of the database that go along to another computer, by their name up to the first `:`.
 const MOVES: &[&str] = &[
     // About conversations and the work in them.
-    "archived:", "pinned:", "calendar_link:", "tainted:", "opinion:", "words_outside:", "script_only:", "egress-gate:", "session_account:", "session_agent:", "session_covering:", "session_from:", "harness:", "check_result:", "verify:", "verify_pass:", "verify_work:", "habit_job:",
+    "archived:", "pinned:", "files_marks", "calendar_link:", "tainted:", "opinion:", "words_outside:", "heron_rang:", "script_only:", "egress-gate:", "session_account:", "session_agent:", "session_covering:", "session_from:", "harness:", "check_result:", "verify:", "verify_pass:", "verify_work:", "habit_job:",
     "team:", "team_member:", "team_phone:", "team_resumes:", "waiting:", "run:", "runs:", "call:", "calls:", "meeting:", "meetings:", "conversations_expired_at",
+    "practice:", "model_answer:", "session_model_policy:", "job_model_policy:", "result_model_policy:", "memory_until:", "memory_revision:", "answer_context:", "memory_summary:", "summarized:",
     // What the owner made or chose.
-    "followups:", "money:", "deny_rules", "deny_rules_last_good", "deny_rules_damaged", "paused", "onboarded", "named_agents", "model_accounts", "heron_look", "harness_heron", "office_room", "place", "visit", "lake_choices", "focus", "manner:", "show_learned", "asks_first:", "shared_jobs", "shared_job_values", "watch:", "spending_", "spend_guardrails", "spend_price_overrides", "provider_failover", "skill_card:", "corrects:", "habits",
+    "followups:", "money:", "deny_rules", "deny_rules_last_good", "deny_rules_damaged", "paused", "onboarded", "named_agents", "retired_agents", "model_accounts", "heron_look", "harness_heron", "office_room", "place", "visit", "lake_choices", "focus", "manner:", "show_learned", "asks_first:", "shared_jobs", "shared_job_values", "watch:", "spending_", "spend_guardrails", "spend_price_overrides", "provider_failover", "skill_card:", "corrects:", "habits",
     // How far a job has read, and what was already said or counted.
-    "account_limit:", "account_trouble:", "alert:", "axiom:", "bg_tokens:", "daemon:", "evolution-memory:", "gap:", "hermes_proposals", "work_kinds:", "observer_last", "page_watch:", "proactive_", "reflect_last",
-    "recap:", "skill_check:", "skill_used:", "self_evolution:", "sources_last", "trigger_cursor:", "trigger_cursor_v2:",
+    "account_limit:", "account_trouble:", "alert:", "axiom:", "bg_tokens:", "daemon:", "evolution-memory:", "gap:", "hermes_proposals", "knowledge_last_id", "work_kinds:", "tasks_max_deleted_id", "observer_last", "page_watch:", "proactive_", "reflect_last",
+    "awareness:", "recap:", "skill_check:", "skill_used:", "self_evolution:", "sources_last", "trigger_cursor:", "trigger_cursor_v2:",
 ];
 /// Names that only tests use.
 const MADE_UP: &[&str] = &["", "first", "kept", "mcpXpin:", "not_a_switch", "reject", "xyzzy"];
@@ -677,4 +722,26 @@ pub(crate) fn has_a_place(k: &str) {
     }
     drop(known);
     panic!("Does `{k}` go along to another computer? Add it to THIS_COMPUTER in src/backup_file/mod.rs if it lets Heron do, read or reach something, or names something on this computer. Otherwise add it to MOVES in src/backup_file/tests.rs.");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_file_whose_name_a_backup_cannot_hold_is_named_and_not_left_out() {
+    let (old, _) = old_computer();
+    let to = old.dir.path().join("mine.heronbackup");
+    for name in ["skills/weekly/a:b.md", "plugins/back\\slash.json"] {
+        old.write(name, "x");
+        let why = said(create(&old.cfg, &old.store(), &to, PASSWORD));
+        assert!(why.contains(name) && why.contains("Rename"), "{why}");
+        std::fs::remove_file(old.cfg.home.join(name)).unwrap();
+    }
+    #[cfg(target_os = "linux")]
+    {
+        use std::os::unix::ffi::OsStrExt;
+        let odd = old.cfg.home.join("skills").join(std::ffi::OsStr::from_bytes(b"caf\xe9.md"));
+        std::fs::write(&odd, "x").unwrap();
+        assert!(said(create(&old.cfg, &old.store(), &to, PASSWORD)).contains("Rename"));
+        std::fs::remove_file(odd).unwrap();
+    }
+    create(&old.cfg, &old.store(), &to, PASSWORD).unwrap();
 }

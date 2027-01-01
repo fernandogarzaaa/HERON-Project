@@ -252,6 +252,8 @@ const MAX_WAKES: u32 = 20;
 async fn turns_through_sleep(st: &Arc<super::ServerState>, chat: &str, run_id: &str, sink: &EventSink, mut away: Option<usize>) -> Result<String> {
     if let (None, Some(mut team)) = (away, crate::team::load(&st.app.store, chat)?) {
         // The owner's messages from here on are this run's to answer, however often it is interrupted.
+        // So are those of a turn that was cut off.
+        team.take_back_turn(&st.app.store)?;
         team.began = team.answered;
         crate::team::save(&st.app.store, &team)?;
     }
@@ -276,6 +278,9 @@ async fn turns_through_sleep(st: &Arc<super::ServerState>, chat: &str, run_id: &
     }
 }
 
+/// How the post that says why a team stopped begins. A phone is not shown the rest of it.
+pub(super) const STOPPED_POST: &str = "**Heron**\n\nThe team stopped.";
+
 async fn run(st: Arc<super::ServerState>, chat: String, run_id: String, away: Option<usize>) {
     use futures_util::FutureExt;
     let _running = st.app.runs.hold(&chat);
@@ -287,19 +292,26 @@ async fn run(st: Arc<super::ServerState>, chat: String, run_id: String, away: Op
     let frame = crate::agent::RunFrame::new(crate::agent::turn_run_id(&run_id), folder, st.app.store.clone(), sink.clone());
     st.app.snapshot_run(&run_id).await;
     // The whole team's work is one run, filed under the chat the owner sees.
-    let _ = crate::runs::identify(&st.app.store, &crate::agent::turn_run_id(&run_id), &chat);
-    let turns = crate::agent::in_run(frame, turns_through_sleep(&st, &chat, &run_id, &sink, away));
+    let turns = crate::agent::in_run(frame, async {
+        let _ = crate::runs::identify(&st.app.store, &crate::agent::turn_run_id(&run_id), &chat);
+        turns_through_sleep(&st, &chat, &run_id, &sink, away).await
+    });
     let outcome = std::panic::AssertUnwindSafe(turns).catch_unwind().await.unwrap_or_else(|_| Err(anyhow::anyhow!("Heron hit an internal error while the team was working. Write a message to let it go on.")));
     // On success the run is already freed, under the lock that owner messages take.
-    if outcome.is_err() {
+    if let Err(e) = &outcome {
         if !st.finish(&chat, &run_id) {
             return;
         }
+        // Saved, so it is still there when the live view is gone.
+        let why = crate::util::clean_preview(&format!("{e:#}"), 400);
+        let next = if why.contains("Start a new team") { "" } else { "\n\nWrite a message to let it go on." };
+        if let Err(e) = save_post(&st, &chat, &format!("{STOPPED_POST} {why}{next}")) {
+            eprintln!("heron: why a team stopped was not saved: {e:#}");
+        }
         set_status(&st, &chat, Status::Stopped);
     }
-    if outcome.is_ok() {
-        st.app.persist_rules();
-    }
+    // Also after a team that broke: an answer given for good is kept.
+    st.app.persist_rules_after(&chat, &run_id);
     st.app.publish_outcome(&chat, &run_id, outcome.as_ref().map(String::as_str));
     st.app.publish_run_end(&chat, &run_id);
 }
@@ -359,6 +371,7 @@ async fn turns(st: &Arc<super::ServerState>, chat: &str, run_id: &str, sink: &Ev
     let cfg = st.app.cfg();
     let mut team = crate::team::load(store, chat)?.ok_or_else(|| anyhow::anyhow!("This team is gone."))?;
     team.status = Status::Working;
+    team.take_back_turn(store)?;
     let usage: Arc<Mutex<crate::llm::Usage>> = Default::default();
     let mut limits = crate::team::Limits::default();
     let mut refused: Vec<Vec<String>> = vec![vec![]; team.members.len()];
@@ -393,6 +406,7 @@ async fn turns(st: &Arc<super::ServerState>, chat: &str, run_id: &str, sink: &Ev
             }
         }
         let (who, step) = team.next(said.as_deref());
+        team.open_turn(store, who)?;
         if said.is_some() {
             team.answered = talk.messages.len();
         }
@@ -403,6 +417,7 @@ async fn turns(st: &Arc<super::ServerState>, chat: &str, run_id: &str, sink: &Ev
         let reply = take_turn(st, &mut team, who, &step, brief, run_id, sink, &usage, &tainted, &talk.seen_urls, away.is_some()).await;
         mark(&tainted)?;
         let reply = reply?;
+        team.open_turn = None;
 
         let (text, report) = crate::team::split_reply(&reply);
         let model = crate::team::model_of(&cfg, store, &team.members[who]);
@@ -502,7 +517,11 @@ async fn take_turn(
             _ => None,
         };
         st.app.events.publish(&chat, run_id, json!({"type": "team_turn", "bot": me.name, "roles": me.roles, "model": model, "account": me.current_account(), "task": task, "reviewing": matches!(step, Step::Review(_))}));
-        let mut agent = st.app.agent(Arc::new(super::chat::WebApprover { state: st.clone(), session_id: chat.clone(), run_id: run_id.to_string(), bot: Some(me.name.clone()), allowed_at: Default::default() }));
+        let account = me.current_account();
+        if account != crate::accounts::SETTINGS && !crate::accounts::list(store)?.iter().any(|a| a.id == account) {
+            anyhow::bail!("{}'s model account was removed, so it cannot go on. Start a new team with another account.", me.name);
+        }
+        let mut agent = st.app.agent(Arc::new(super::chat::WebApprover { state: st.clone(), session_id: chat.clone(), run_id: run_id.to_string(), bot: Some(me.name.clone()), allowed_at: Default::default(), own_work: false }));
         if away {
             agent.policy = st.app.away_policy();
         }
@@ -708,7 +727,7 @@ fn team_of(st: &super::ServerState, id: &str) -> std::result::Result<Team, super
 
 /// Every team, the one that changed last first.
 fn all_teams(st: &super::ServerState) -> Result<Vec<Team>> {
-    Ok(st.app.store.list_sessions(500, false)?.iter().filter_map(|s| crate::team::load(&st.app.store, &s.id).ok().flatten()).collect())
+    Ok(crate::team::sessions(&st.app.store)?.iter().filter_map(|id| crate::team::load(&st.app.store, id).ok().flatten()).collect())
 }
 
 async fn get_team(State(st): super::S, Path(id): Path<String>) -> super::ApiResult {
@@ -736,7 +755,7 @@ fn check_target(st: &super::ServerState, account: &str, model: &str) -> Result<(
     let cfg = st.app.cfg();
     let model = model.trim();
     if account == SETTINGS {
-        return Ok((if model.is_empty() { cfg.llm.model.clone() } else { model.into() }, st.app.llm.clone()));
+        return Ok((if model.is_empty() { crate::accounts::settings_model(&cfg).to_string() } else { model.into() }, st.app.llm.clone()));
     }
     let found = crate::accounts::get(&st.app.store, account)?;
     if let Some(why) = crate::accounts::blocker(&found) {

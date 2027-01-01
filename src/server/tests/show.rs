@@ -13,6 +13,30 @@ fn actions() -> Value {
     ])
 }
 
+#[tokio::test]
+async fn a_choice_made_for_one_recording_is_never_used_for_another() {
+    let model = Arc::new(ScriptedLlm::new(vec![Message::assistant(STEPS)]));
+    let h = harness(model.clone(), true, |_| {}).await;
+    let shown = |name: &'static str| json!({"name": name, "actions": actions()});
+    let first = h.json("POST", "/show", shown("File the bill")).await["recording"]["revision"].clone();
+    let second = h.json("POST", "/show", shown("Something else")).await["recording"].clone();
+    let refused = h.send("POST", "/show/steps", json!({"keep": [1], "revision": first})).await;
+    assert_eq!(refused.status, 409);
+    assert_eq!(h.send("DELETE", &format!("/show?revision={}", first.as_str().unwrap_or("x")), Value::Null).await.status, 409);
+    assert!(model.requests.lock().unwrap().is_empty(), "nothing was sent");
+    assert_eq!(h.json("GET", "/show", Value::Null).await["recording"], second, "and nothing was changed");
+
+    let written = h.json("POST", "/show/steps", json!({"keep": [3], "revision": second["revision"]})).await["recording"].clone();
+    assert_ne!(written["revision"], second["revision"], "the lines and steps are part of what was checked");
+    let mut plan = written["plan"].clone();
+    plan["revision"] = second["revision"].clone();
+    assert_eq!(h.send("POST", "/show/practice", plan.clone()).await.status, 409);
+    assert_eq!(h.send("POST", "/show/save", json!({"revision": second["revision"]})).await.status, 409);
+    plan["revision"] = written["revision"].clone();
+    let run = h.json("POST", "/show/practice", plan).await;
+    assert_eq!(run["revision"], h.json("GET", "/show", Value::Null).await["recording"]["revision"]);
+}
+
 async fn live(h: &Harness) -> Value {
     for _ in 0..500 {
         let live = h.json("GET", "/approvals/live", Value::Null).await;
@@ -77,10 +101,10 @@ async fn a_shown_task_is_checked_practised_saved_repeated_and_forgotten() {
     let ask = live(&h).await;
     assert_eq!((ask["session_id"].as_str(), ask["tool"].as_str()), (Some(sid), Some("shell")));
     h.json("POST", "/approve", json!({"id": ask["id"], "decision": "deny"})).await;
-    // Work set up for later asks too, once only.
+    // Work set up for later asks too. Only a yes for good, given on such a card, ends that.
     let ask = live(&h).await;
     assert_eq!((ask["session_id"].as_str(), ask["tool"].as_str()), (Some(sid), Some("schedule_add")), "{ask}");
-    assert!(ask["always_rule"].is_null(), "{ask}");
+    assert_eq!((&ask["always_serious"], &ask["can_session"]), (&json!(true), &json!(false)), "{ask}");
     h.json("POST", "/approve", json!({"id": ask["id"], "decision": "deny"})).await;
     idle(&h, sid).await;
     assert!(said(&h, sid)[0].contains("- amount: 91.10"));

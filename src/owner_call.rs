@@ -73,6 +73,16 @@ impl Kind {
         }
     }
 
+    /// Whether the owner has such calls turned on.
+    fn is_on(self, agent: &AgentConfig) -> bool {
+        match self {
+            Kind::Morning => agent.call_morning,
+            Kind::Waiting => agent.call_waiting,
+            Kind::Mail => agent.call_mail,
+            Kind::Test => true,
+        }
+    }
+
     fn urgent(self) -> bool {
         matches!(self, Kind::Waiting | Kind::Mail)
     }
@@ -117,6 +127,9 @@ impl End {
 pub struct Opening {
     pub agent: String,
     pub text: String,
+    /// The conversation that holds it.
+    #[serde(skip)]
+    pub session: Option<String>,
 }
 
 /// Which calls rang, kept across restarts.
@@ -133,8 +146,10 @@ struct Log {
     rang: Vec<(i64, String)>,
     /// "In 10 minutes" for an urgent call: when, and about what.
     again: Option<(i64, Vec<String>)>,
-    /// Urgent calls were turned on here. What came before does not ring.
+    /// Calls about what waits were turned on here. What came before does not ring.
     since: i64,
+    /// The same for urgent mail. None counts from `since`, as both did once.
+    mail_since: Option<i64>,
 }
 
 impl Log {
@@ -178,6 +193,12 @@ struct State {
     last_phrase: i64,
 }
 
+impl State {
+    fn on_call(&self, now: i64) -> bool {
+        (0..ON_CALL_SECS).contains(&(now - self.last_phrase))
+    }
+}
+
 impl Desk {
     fn lock(&self) -> std::sync::MutexGuard<'_, State> {
         self.now.lock().unwrap_or_else(|e| e.into_inner())
@@ -199,6 +220,13 @@ impl Desk {
             None => false,
         }
     }
+}
+
+/// `clock` after `passed`. The day stays the one the call is about.
+fn later(clock: &Clock, passed: Duration) -> Clock {
+    let secs = passed.as_secs() as i64;
+    let minutes = (i64::from(clock.minutes) + (clock.now.rem_euclid(60) + secs) / 60) % 1_440;
+    Clock { now: clock.now + secs, minutes: minutes as u16, ..clock.clone() }
 }
 
 /// Weekdays, for the morning call: `YYYY-MM-DD` that can't be read counts as one.
@@ -227,9 +255,9 @@ fn room_for_urgent(log: &Log, clock: &Clock) -> bool {
     calls.len() < PER_DAY && calls.last().is_none_or(|last| clock.now - last >= APART_SECS)
 }
 
-/// Whether a call about `keys`, that came at `ts`, is still wanted and has not rung.
-fn is_news(log: &Log, key: &str, ts: i64, now: i64) -> bool {
-    ts >= log.since && now - ts < NEWS_SECS && !log.has_rung(key)
+/// Whether a call about `key`, that came at `ts` after such calls were turned on, is still wanted and has not rung.
+fn is_news(log: &Log, since: i64, key: &str, ts: i64, now: i64) -> bool {
+    ts >= since && now - ts < NEWS_SECS && !log.has_rung(key)
 }
 
 fn waiting_key(id: i64) -> String {
@@ -244,9 +272,8 @@ fn mail_key(item: &KnowledgeItem) -> String {
 /// tomorrow, and only what comes from now on is urgent, so that turning it on never rings at once.
 pub fn settings_changed(store: &Store, before: &AgentConfig, now: &AgentConfig, clock: &Clock) -> Result<()> {
     let morning = |a: &AgentConfig| (a.call_morning, a.call_morning_at.clone(), a.call_weekends);
-    let urgent = |a: &AgentConfig| (a.call_waiting, a.call_mail);
-    let (m, u) = (morning(before) != morning(now), urgent(before) != urgent(now));
-    if !m && !u {
+    let (m, waiting, mail) = (morning(before) != morning(now), before.call_waiting != now.call_waiting, before.call_mail != now.call_mail);
+    if !m && !waiting && !mail {
         return Ok(());
     }
     Log::change(store, |log| {
@@ -254,7 +281,9 @@ pub fn settings_changed(store: &Store, before: &AgentConfig, now: &AgentConfig, 
             let passed = clock.minutes >= crate::brief::brief_minutes(&now.call_morning_at);
             (log.day, log.tries, log.morning_done, log.morning_next) = (clock.day.clone(), 0, passed, 0);
         }
-        if u {
+        let mail_since = log.mail_since.unwrap_or(log.since);
+        log.mail_since = Some(if mail { clock.now } else { mail_since });
+        if waiting {
             log.since = clock.now;
         }
     })
@@ -267,26 +296,30 @@ impl App {
         if !(cfg.agent.call_morning || cfg.agent.call_waiting || cfg.agent.call_mail) || self.held(&cfg.agent, clock) {
             return;
         }
+        let began = tokio::time::Instant::now();
         if let Some(ring) = self.due(&cfg.agent, clock).await {
-            self.ring(ring, clock.clone());
+            self.ring(ring, later(clock, began.elapsed()));
         }
     }
 
     /// Whether anything keeps Heron from calling now.
     fn held(&self, agent: &AgentConfig, clock: &Clock) -> bool {
+        self.kept_quiet(agent, clock) || self.on_the_line(clock.now)
+    }
+
+    fn kept_quiet(&self, agent: &AgentConfig, clock: &Clock) -> bool {
         self.paused()
             || crate::risk_notice::blocks(&self.store)
             || alerts::parse_quiet(&agent.quiet_hours).is_some_and(|window| alerts::in_quiet(clock.minutes, window))
             || speak_first::muted_until(&self.store, clock.now.saturating_mul(1_000)).is_some()
             || crate::brief::in_meeting(&self.store, clock)
-            || self.on_the_line(clock.now)
             || !self.can_ring()
     }
 
     /// A call rings, or the owner is on one with Heron.
     fn on_the_line(&self, now: i64) -> bool {
         let state = self.rings.lock();
-        state.ring.is_some() || state.asking.is_some() || (0..ON_CALL_SECS).contains(&(now - state.last_phrase))
+        state.ring.is_some() || state.asking.is_some() || state.on_call(now)
     }
 
     /// Someone has to be there to ring at: the Mac app, or a phone that takes notifications.
@@ -303,12 +336,18 @@ impl App {
             return None;
         }
         let again = log.again.clone().map(|(_, keys)| keys).unwrap_or_default();
-        if again.is_empty() && !room_for_urgent(&log, clock) {
+        let room = room_for_urgent(&log, clock);
+        if again.is_empty() && !room {
             return None;
         }
-        let wanted = |key: &str, ts: i64| again.iter().any(|k| k == key) || is_news(&log, key, ts, clock.now);
+        // "In 10 minutes" makes room only for what was put off.
+        let put_off = |key: &str| again.iter().any(|k| k == key);
+        let wanted = |since: i64, key: &str, ts: i64| put_off(key) || is_news(&log, since, key, ts, clock.now);
         if agent.call_waiting {
-            let waiting: Vec<_> = self.store.pending_approvals().unwrap_or_default().into_iter().filter(|p| clock.now - p.ts >= WAITED_SECS && wanted(&waiting_key(p.id), p.ts)).collect();
+            let mut waiting: Vec<_> = self.store.pending_approvals().unwrap_or_default().into_iter().filter(|p| clock.now - p.ts >= WAITED_SECS && wanted(log.since, &waiting_key(p.id), p.ts)).collect();
+            if !room && !waiting.iter().any(|p| put_off(&waiting_key(p.id))) {
+                waiting.clear();
+            }
             if let Some(first) = waiting.last() {
                 let who = crate::agents::session_agent(&self.store, &first.session_id);
                 let same = waiting.iter().all(|p| crate::agents::session_agent(&self.store, &p.session_id) == who);
@@ -316,7 +355,10 @@ impl App {
             }
         }
         if agent.call_mail {
-            let mail: Vec<_> = crate::brief::recent_mail(&self.store, clock).into_iter().filter(|m| wanted(&mail_key(m), m.ts)).collect();
+            let mail: Vec<_> = crate::brief::recent_mail(&self.store, clock).into_iter().filter(|m| {
+                let key = mail_key(m);
+                (room || put_off(&key)) && wanted(log.mail_since.unwrap_or(log.since), &key, m.ts)
+            }).collect();
             if let Some(item) = self.first_urgent(mail, clock.now).await {
                 return Some(self.make(Kind::Mail, vec![mail_key(&item)], "heron", clock.now));
             }
@@ -354,13 +396,19 @@ impl App {
         self.events.publish("", "", json!({"type": "ring_ask", "id": ring.id}));
         let app = self.clone();
         tokio::spawn(async move {
+            let asked = tokio::time::Instant::now();
             tokio::time::sleep(ASK_MAC).await;
+            let clock = later(&clock, asked.elapsed());
             {
-                let mut state = app.rings.lock();
                 // The owner clicked "Call me now", so nothing they have open stands in the way.
-                let busy = state.asking.take().is_some_and(|(_, busy)| busy) && ring.kind != Kind::Test;
+                let test = ring.kind == Kind::Test;
+                // The settings, or what the owner is doing, may have changed meanwhile.
+                let agent = &app.cfg().agent;
+                let unwanted = !test && (!ring.kind.is_on(agent) || app.kept_quiet(agent, &clock));
+                let mut state = app.rings.lock();
+                let busy = state.asking.take().is_some_and(|(_, busy)| busy) || state.on_call(clock.now);
                 // The next tick tries again.
-                if busy || (app.paused() && ring.kind != Kind::Test) {
+                if unwanted || (busy && !test) {
                     return;
                 }
                 state.ring = Some(ring.clone());
@@ -434,13 +482,15 @@ impl App {
             self.events.publish("", "", json!({"type": "ring_end", "id": ring.id, "how": end.as_str(), "name": ring.name, "by": by}));
         }
         let opening = if end == End::Answered { self.opening(&ring, clock) } else { String::new().into() };
+        let mut session = None;
         if end == End::Answered {
             self.rings.on_call(clock.now);
-            if let Err(e) = self.remember_opening(&ring, &opening, clock.now) {
-                eprintln!("heron: what a call began with could not be kept: {e:#}");
+            match self.remember_opening(&ring, &opening, clock.now) {
+                Ok(id) => session = Some(id),
+                Err(e) => eprintln!("heron: what a call began with could not be kept: {e:#}"),
             }
         }
-        Some(Opening { agent: ring.agent, text: opening.text })
+        Some(Opening { agent: ring.agent, text: opening.text, session })
     }
 
     /// The call that rings now, for an app that was not listening when it began.
@@ -474,7 +524,7 @@ impl App {
 
     /// Put the opening into the conversation a call goes on in, so the agent knows what it just said.
     /// Titles that others wrote stay out of the agent's own words: they come before them, marked as outside content.
-    fn remember_opening(&self, ring: &Ring, opening: &crate::brief::Opening, now: i64) -> Result<()> {
+    fn remember_opening(&self, ring: &Ring, opening: &crate::brief::Opening, now: i64) -> Result<String> {
         use crate::agent::{Origin, Session};
         use crate::llm::Message;
         let open = crate::link::open_heard_session(&self.store, Origin::Talk, &ring.agent, now)?.filter(|id| !self.runs.contains(id));
@@ -496,7 +546,7 @@ impl App {
         self.store.append_message(&id, &Message::user(note))?;
         self.store.append_message(&id, &Message::assistant(&opening.fixed))?;
         self.store.touch_session(&id)?;
-        Ok(())
+        Ok(id)
     }
 }
 

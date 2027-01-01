@@ -44,8 +44,6 @@ const CLIENT_ONLY: &[(&str, &str)] = &[
     ("CoreSettings", "connections"),
     ("CoreSettings", "awareness"),
     ("CoreSettings", "phoneConnected"),
-    // Filled from `unrestricted_mode.expires_at` or `remaining_secs`, not a CoreState JSON field of its own.
-    ("CoreState", "unrestrictedUntil"),
 ];
 
 /// Public structs in Models.swift that are not one JSON object.
@@ -58,6 +56,8 @@ const NOT_A_DIRECT_WIRE_OBJECT: &[&str] = &[
     "CalendarEvent",
     // `conflict` is `{why, confirm}` on the wire and two strings on the model.
     "RunUndoResult",
+    // Two fields of an approval, shown as one choice.
+    "AlwaysSiteChoice",
     // Built by reading several keys of `GET /api/sources`, not one object.
     "ConnectionInfo",
     // Reshaped from the usage tuple `["model", prompt, completion, calls]`.
@@ -116,7 +116,11 @@ fn swift_structs(source: &str) -> BTreeMap<String, BTreeSet<String>> {
             depth -= raw.matches('}').count() as i32;
             let trimmed = raw.trim();
             if let Some(decl) = trimmed.strip_prefix("public var ").or_else(|| trimmed.strip_prefix("public let ")) {
-                if !trimmed.contains('{') {
+                let observed = trimmed.split_once('{').is_some_and(|(_, rest)| {
+                    let body = std::iter::once(rest).chain(lines[i + 1..].iter().copied()).map(str::trim).find(|s| !s.is_empty());
+                    matches!(body.and_then(|s| s.split([' ', '{', '(']).next()), Some("willSet" | "didSet"))
+                });
+                if !trimmed.contains('{') || observed {
                     if let Some(name) = decl.split(':').next() {
                         let name = name.trim();
                         if !name.is_empty() && !name.contains(' ') {
@@ -130,6 +134,23 @@ fn swift_structs(source: &str) -> BTreeMap<String, BTreeSet<String>> {
         structs.insert(name, fields);
     }
     structs
+}
+
+#[test]
+fn observed_swift_properties_remain_part_of_the_wire_contract() {
+    let fields = swift_structs(
+        r#"public struct Example {
+    public var off: Bool {
+        didSet { update() }
+    }
+    public var count: Int = 0 { willSet { check(newValue) } }
+    public var display: String { "Name" }
+    public var empty: Bool {
+        count == 0
+    }
+}"#,
+    );
+    assert_eq!(fields["Example"], BTreeSet::from(["off".to_owned(), "count".to_owned()]));
 }
 
 #[test]

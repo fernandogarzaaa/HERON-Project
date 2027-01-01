@@ -15,7 +15,7 @@ pub fn search(store: &Store, query: &str, limit: usize) -> Result<Vec<Hit>, anyh
     if query.is_empty() {
         return Ok(Vec::new());
     }
-    let rows = store.search_session_summaries(query, limit.clamp(1, 20))?;
+    let rows = store.search_session_summaries(query, limit.clamp(1, 41))?;
     Ok(rows
         .into_iter()
         .map(|(_id, title, summary, tainted)| Hit { title, summary, tainted })

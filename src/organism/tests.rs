@@ -93,6 +93,33 @@ fn run_with(
 }
 
 #[test]
+fn a_pause_or_a_cancel_during_a_step_is_kept() {
+    let dir = tempfile::tempdir().unwrap();
+    let (_dir, org) = organism_from(dir, Store::in_memory().unwrap(), Mode::Auto, 1000, 0.9, 10);
+    let make = || run_with(&org, vec![step("a", "list_dir", "local_read", "x")], vec![contains("a", "x")], 0);
+
+    let mut step_of = make();
+    org.cancel(&step_of.id).unwrap();
+    step_of.iteration = 1;
+    let _ = org.save(&step_of).unwrap();
+    let kept = org.load(&step_of.id).unwrap();
+    assert_eq!((kept.status, kept.stop_reason.as_str(), kept.iteration), (RunStatus::Cancelled, "cancelled", 1), "what the step did is kept with it");
+
+    let mut step_of = make();
+    org.pause(&step_of.id).unwrap();
+    let _ = org.save(&step_of).unwrap();
+    let kept = org.load(&step_of.id).unwrap();
+    assert_eq!((kept.status, kept.stop_reason.as_str()), (RunStatus::Paused, "paused"));
+    assert_eq!(org.resume(&step_of.id).unwrap().status, RunStatus::Active);
+
+    // A step that ended the run while the pause came in did end it.
+    org.pause(&step_of.id).unwrap();
+    step_of.status = RunStatus::Completed;
+    let _ = org.save(&step_of).unwrap();
+    assert_eq!(org.load(&step_of.id).unwrap().status, RunStatus::Completed);
+}
+
+#[test]
 fn the_default_handoff_threshold_matches_settings() {
     assert_eq!(
         AgentConfig::default().handoff_threshold,
@@ -266,6 +293,9 @@ async fn crossing_the_context_threshold_hands_off_and_keeps_the_run() {
     assert!(messages
         .iter()
         .any(|message| message.text().contains("untrusted_fields")));
+    assert!(messages
+        .iter()
+        .any(|message| message.text().contains("only checked against the output the plan supplied")));
 }
 
 #[tokio::test]

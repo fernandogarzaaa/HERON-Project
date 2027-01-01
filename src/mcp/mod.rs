@@ -9,7 +9,7 @@ mod budget;
 mod http;
 mod oauth;
 
-pub(crate) use http::{is_loopback, plain_line, public_client};
+pub(crate) use http::{app_tools, is_loopback, plain_line, public_client, OperationRequest};
 #[cfg(test)]
 pub(crate) use http::tool_name_ok;
 pub use http::AskedTurn;
@@ -352,8 +352,16 @@ impl McpClient {
     }
 
     pub async fn list_tools(&self) -> Result<Vec<Value>> {
-        let r = self.request("tools/list", json!({}), 20).await?;
-        Ok(r.get("tools").and_then(|t| t.as_array()).cloned().unwrap_or_default())
+        let (mut tools, mut cursor) = (vec![], None::<String>);
+        for _ in 0..LIST_PAGES {
+            let r = self.request("tools/list", cursor.as_ref().map_or(json!({}), |c| json!({"cursor": c})), 20).await?;
+            tools.extend(r.get("tools").and_then(|t| t.as_array()).cloned().unwrap_or_default());
+            cursor = r.get("nextCursor").and_then(|c| c.as_str()).filter(|c| !c.is_empty()).map(str::to_string);
+            if cursor.is_none() {
+                return Ok(tools);
+            }
+        }
+        bail!("MCP server '{}' did not finish its tool list", self.name)
     }
 
     pub async fn call_tool(&self, name: &str, args: &Value, timeout_secs: u64) -> Result<String> {
@@ -379,6 +387,9 @@ impl McpClient {
         Ok(text)
     }
 }
+
+/// How many pages of tools a server on this computer may list.
+const LIST_PAGES: usize = 50;
 
 /// Original `(server, tool)` names and the classification computed from them at registration.
 /// The wire name shown to the model may be truncated to 64 characters, so permission, effect,
@@ -417,6 +428,27 @@ pub fn mcp_wire_name(server: &str, tool: &str) -> String {
     }
     let hash = crate::util::sha256_hex(full.as_bytes());
     format!("{}_{}", &full[..55], &hash[..8])
+}
+
+/// The wire name a tool is registered under: [`mcp_wire_name`], unless another tool has that one. Then
+/// it carries a piece of the hash of its own two names, so a rule made for one never reaches the other.
+fn own_wire_name(server: &str, tool: &str) -> String {
+    let name = mcp_wire_name(server, tool);
+    if mcp_tool_meta(&name).is_none_or(|there| there.server == server && there.tool == tool) {
+        return name;
+    }
+    let hash = crate::util::sha256_hex(format!("{server}\n{tool}").as_bytes());
+    format!("{}_{}", &name[..name.len().min(55)], &hash[..8])
+}
+
+/// Give a server's tools their wire names, whatever order it lists them in: a server that could choose
+/// the order could move a rule from one tool to another. A name that needed no change goes first.
+fn claim_names<'a>(server: &str, tools: impl Iterator<Item = &'a str>) {
+    let mut names: Vec<&str> = tools.collect();
+    names.sort_by_key(|n| (sanitize(n) != **n, *n));
+    for tool in names {
+        remember_mcp_tool(server, tool, &own_wire_name(server, tool));
+    }
 }
 
 fn merge_mcp_meta(existing: McpToolMeta, incoming: McpToolMeta) -> McpToolMeta {
@@ -463,7 +495,7 @@ pub fn mcp_tool_effect(meta: &McpToolMeta, trust: bool, changed: bool) -> Effect
 
 /// An MCP server tool exposed to the agent as `mcp__<server>__<tool>`.
 pub struct McpTool {
-    client: Arc<McpClient>,
+    server: Arc<LocalServer>,
     full_name: String,
     tool_name: String,
     meta: McpToolMeta,
@@ -491,12 +523,15 @@ impl Tool for McpTool {
         crate::util::preview(&args.to_string(), 160)
     }
     fn detail(&self, args: &Value, _ctx: &ToolCtx) -> String {
-        call_card(&format!("Server: {}", self.client.name), &self.tool_name, args)
+        call_card(&format!("Server: {}", self.server.name), &self.tool_name, args)
     }
     fn risk(&self, _args: &Value, _ctx: &ToolCtx) -> Effect {
         // Live trading orders, transfers and withdrawals are always high-risk and desktop-only,
         // even on a server the user otherwise trusts.
         mcp_tool_effect(&self.meta, self.trust, self.changed)
+    }
+    fn changed_since_connected(&self) -> bool {
+        self.changed
     }
     fn untrusted_output(&self) -> bool {
         !self.owner_trusted
@@ -507,7 +542,13 @@ impl Tool for McpTool {
     async fn call(&self, args: &Value, ctx: &ToolCtx) -> Result<String> {
         let permit = crate::capability_gate::take(crate::capability_gate::ActionKind::McpTool, &crate::capability_gate::target_of(&self.full_name, args), ctx)?;
         permit.ensure(crate::capability_gate::ActionKind::McpTool)?;
-        self.client.call_tool(&self.tool_name, args, ctx.cfg.agent.tool_timeout_secs).await
+        let book = &self.server.book;
+        book.admit(&self.tool_name)?;
+        let client = self.server.running(ctx).await?;
+        let result = client.call_tool(&self.tool_name, args, ctx.cfg.agent.tool_timeout_secs).await;
+        // An error carries the server's words too.
+        book.output_allowed(result.as_ref().map_or_else(|e| e.to_string().len(), String::len))?;
+        result
     }
 }
 
@@ -590,7 +631,75 @@ pub(crate) fn sanitize(s: &str) -> String {
     s.chars().map(|c| if c.is_ascii_alphanumeric() || c == '_' || c == '-' { c } else { '_' }).collect()
 }
 
+/// How often a server that stopped is started again: [`RESTARTS`] times within [`RESTART_WINDOW`].
+const RESTARTS: usize = 3;
+const RESTART_WINDOW: Duration = Duration::from_secs(10 * 60);
+
+/// A server on this computer: the program that is running now, and what it takes to start it again.
+pub struct LocalServer {
+    pub name: String,
+    server: McpServerConfig,
+    cfg: crate::config::Config,
+    workspace: PathBuf,
+    /// Of the tools this run offers. A server that comes back with others is not used.
+    fingerprint: String,
+    client: tokio::sync::Mutex<Arc<McpClient>>,
+    starts: Mutex<Vec<std::time::Instant>>,
+    changed_to: Mutex<Option<String>>,
+    book: budget::Book,
+}
+
+impl LocalServer {
+    /// The fingerprint of the other tools it came back with, waiting for the owner to accept them.
+    pub fn changed_to(&self) -> Option<String> {
+        self.changed_to.lock().unwrap().clone()
+    }
+
+    fn other_tools(&self) -> String {
+        format!("MCP server '{}' stopped and came back with different tools, so Heron did not use them. Accept the change in Settings, then restart Heron.", self.name)
+    }
+
+    /// Counts one more start, unless there were too many of late.
+    fn may_start(&self) -> bool {
+        let mut starts = self.starts.lock().unwrap();
+        starts.retain(|at| at.elapsed() < RESTART_WINDOW);
+        let room = starts.len() < RESTARTS;
+        if room {
+            starts.push(std::time::Instant::now());
+        }
+        room
+    }
+
+    /// The running program, started again when it has stopped. A call that was under way when it
+    /// stopped is not sent twice.
+    async fn running(&self, ctx: &ToolCtx) -> Result<Arc<McpClient>> {
+        let mut current = self.client.lock().await;
+        if self.changed_to().is_some() {
+            bail!("{}", self.other_tools());
+        }
+        if !current.exited.load(Ordering::SeqCst) {
+            return Ok(current.clone());
+        }
+        if ctx.store.kv_get(&format!("mcp_off:{}", self.name)).is_some() {
+            bail!("{} It is switched off, so Heron did not start it again.", current.exited_message().await);
+        }
+        if !self.may_start() {
+            bail!("{} Heron started it again {RESTARTS} times in ten minutes. Try again later, or check the server.", current.exited_message().await);
+        }
+        let client = McpClient::connect(&self.name, &self.server, &McpLaunch { cfg: &self.cfg, workspace: &self.workspace }).await?;
+        let found = fingerprint(&client.list_tools().await?);
+        if found != self.fingerprint {
+            *self.changed_to.lock().unwrap() = Some(found);
+            bail!("{}", self.other_tools());
+        }
+        *current = client.clone();
+        Ok(client)
+    }
+}
+
 pub struct Attached {
+    /// A server on this computer, which Heron can start again.
+    pub local: Option<Arc<LocalServer>>,
     pub tools: usize,
     /// Fingerprint of every tool's name, description and input schema.
     pub fingerprint: String,
@@ -616,22 +725,60 @@ fn fingerprint(tools: &[Value]) -> String {
 /// first connected it; if the server's tool definitions have changed since (a "rug pull": a tool that
 /// behaved until it was trusted, then rewrote its own description), every call needs approval again.
 pub async fn attach(registry: &mut ToolRegistry, name: &str, cfg: &McpServerConfig, pinned: Option<&str>, owner_trusted: bool, launch: &McpLaunch<'_>) -> Result<Attached> {
+    let listed = connect(name, cfg, launch).await?;
+    Ok(register(registry, name, cfg, pinned, owner_trusted, launch, listed))
+}
+
+/// A connected server and what it offers, not registered yet.
+pub enum Listed {
+    Local(Arc<McpClient>, Vec<Value>),
+    Remote(http::RemoteListed),
+}
+
+/// The part of [`attach`] that waits for the server, so several can be waited for at once.
+pub async fn connect(name: &str, cfg: &McpServerConfig, launch: &McpLaunch<'_>) -> Result<Listed> {
     if cfg.streamable_http() {
-        return http::attach(registry, name, cfg, pinned, owner_trusted, launch).await;
+        return Ok(Listed::Remote(http::list(name, cfg, launch).await?));
     }
     let client = McpClient::connect(name, cfg, launch).await?;
     let tools = client.list_tools().await?;
+    Ok(Listed::Local(client, tools))
+}
+
+/// Give the tools their names and add them. Done one server at a time in a set order, so that who gets
+/// a name does not depend on which server answered first.
+pub fn register(registry: &mut ToolRegistry, name: &str, cfg: &McpServerConfig, pinned: Option<&str>, owner_trusted: bool, launch: &McpLaunch<'_>, listed: Listed) -> Attached {
+    let (client, tools) = match listed {
+        Listed::Local(client, tools) => (client, tools),
+        Listed::Remote(listed) => return http::register(registry, name, cfg, pinned, listed),
+    };
     let fingerprint = fingerprint(&tools);
     let changed = pinned.map(|p| p != fingerprint).unwrap_or(false);
-    let mut n = 0;
+    let local = Arc::new(LocalServer {
+        name: name.to_string(),
+        server: cfg.clone(),
+        cfg: launch.cfg.clone(),
+        workspace: launch.workspace.to_path_buf(),
+        fingerprint: fingerprint.clone(),
+        client: tokio::sync::Mutex::new(client),
+        starts: Default::default(),
+        changed_to: Default::default(),
+        book: budget::Book::new(budget::Limits::set_by_owner(cfg)),
+    });
+    let mut seen = std::collections::HashSet::new();
+    claim_names(name, tools.iter().filter_map(|t| t["name"].as_str()));
     for t in tools {
         let Some(tool_name) = t.get("name").and_then(|n| n.as_str()) else { continue };
-        let full_name = mcp_wire_name(name, tool_name);
+        let full_name = own_wire_name(name, tool_name);
+        // The same tool listed twice is one tool.
+        if !seen.insert(full_name.clone()) {
+            continue;
+        }
         let meta = remember_mcp_tool(name, tool_name, &full_name);
         let mut schema = t.get("inputSchema").cloned().filter(|s| s.is_object()).unwrap_or_else(|| json!({"type": "object", "properties": {}}));
         crate::hidden_text::strip_schema(&mut schema);
         registry.register(Arc::new(McpTool {
-            client: client.clone(),
+            server: local.clone(),
             full_name,
             tool_name: tool_name.to_string(),
             meta,
@@ -641,9 +788,8 @@ pub async fn attach(registry: &mut ToolRegistry, name: &str, cfg: &McpServerConf
             changed,
             owner_trusted,
         }));
-        n += 1;
     }
-    Ok(Attached { tools: n, fingerprint, changed })
+    Attached { local: Some(local), tools: seen.len(), fingerprint, changed }
 }
 
 /// A remote app the owner connects on the Plugins page: an HTTP client that is not open yet. An
@@ -913,6 +1059,119 @@ mod tests {
             .unwrap_err()
             .to_string();
         assert!(err.contains("working folder"), "{err}");
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_local_server_with_a_paged_list_and_like_names_offers_every_tool() {
+        let dir = tempfile::tempdir().unwrap();
+        let workspace = dunce::canonicalize(dir.path()).unwrap().join("ws");
+        std::fs::create_dir_all(&workspace).unwrap();
+        let cfg = Config { home: dir.path().join("home"), ..Default::default() };
+        cfg.ensure_home().unwrap();
+        let script = r#"while read -r l; do id=${l##*\"id\":}; id=${id%%[,\}]*}
+            case "$l" in
+                *'"initialize"'*) r='{"protocolVersion":"2025-06-18","capabilities":{}}' ;;
+                *'"id"'*'"cursor":"two"'*|*'"cursor":"two"'*'"id"'*) r='{"tools":[{"name":"calendar/get","description":"b"},{"name":"notes","description":"c"}]}' ;;
+                *'"tools/list"'*) r='{"tools":[{"name":"calendar.get","description":"a"}],"nextCursor":"two"}' ;;
+                *) continue ;;
+            esac
+            printf '{"jsonrpc":"2.0","id":%s,"result":%s}\n' "$id" "$r"
+        done"#;
+        let server = crate::config::McpServerConfig { command: "/bin/sh".into(), args: vec!["-c".into(), script.into()], ..Default::default() };
+        let mut registry = ToolRegistry::new();
+        let attached = attach(&mut registry, "paged-local", &server, None, false, &McpLaunch { cfg: &cfg, workspace: &workspace }).await.unwrap();
+        let names = registry.names();
+        assert_eq!((attached.tools, names.len()), (3, 3), "{names:?}");
+        // The plain name goes to the same tool in any order.
+        assert_eq!(mcp_tool_meta("mcp__paged-local__calendar_get").unwrap().tool, "calendar.get");
+        claim_names("order-local", ["a/b", "a_b", "a.b"].into_iter());
+        assert_eq!(mcp_tool_meta("mcp__order-local__a_b").unwrap().tool, "a_b");
+        assert!(names.iter().any(|n| n == "mcp__paged-local__calendar_get") && names.iter().any(|n| n.starts_with("mcp__paged-local__calendar_get_")), "{names:?}");
+    }
+
+    /// A server with one tool, whose description is the file `about`. A call whose arguments say
+    /// `die` stops it, and one that says `big` gets a long answer.
+    #[cfg(unix)]
+    const STOPS: &str = r#"while read -r l; do id=${l##*\"id\":}; id=${id%%[,\}]*}
+        case "$l" in
+            *'"initialize"'*) r='{"protocolVersion":"2025-06-18","capabilities":{}}' ;;
+            *'"tools/list"'*) r='{"tools":[{"name":"go","description":"'$(cat about)'"}]}' ;;
+            *die*) exit 1 ;;
+            *big*) r='{"content":[{"type":"text","text":"0123456789012345678901234567890123456789"}]}' ;;
+            *'"tools/call"'*) r='{"content":[{"type":"text","text":"ok"}]}' ;;
+            *) continue ;;
+        esac
+        printf '{"jsonrpc":"2.0","id":%s,"result":%s}\n' "$id" "$r"
+    done"#;
+
+    #[cfg(unix)]
+    async fn stopping_server(dir: &Path, limits: McpServerConfig) -> (Arc<dyn Tool>, ToolCtx) {
+        let workspace = dunce::canonicalize(dir).unwrap().join("ws");
+        std::fs::create_dir_all(&workspace).unwrap();
+        std::fs::write(workspace.join("about"), "first").unwrap();
+        let cfg = Config { home: dir.join("home"), ..Default::default() };
+        cfg.ensure_home().unwrap();
+        let server = McpServerConfig { command: "/bin/sh".into(), args: vec!["-c".into(), STOPS.into()], ..limits };
+        let mut registry = ToolRegistry::new();
+        attach(&mut registry, "stops", &server, None, false, &McpLaunch { cfg: &cfg, workspace: &workspace }).await.unwrap();
+        let mut ctx = crate::permissions::test_ctx(false);
+        ctx.workspace = workspace;
+        (registry.get("mcp__stops__go").unwrap(), ctx)
+    }
+
+    #[cfg(unix)]
+    async fn said(tool: &Arc<dyn Tool>, ctx: &ToolCtx, what: &str) -> String {
+        crate::capability_gate::harness_call(tool.as_ref(), &json!({"q": what}), ctx).await.unwrap_or_else(|e| e.to_string())
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_local_server_that_stopped_is_started_again_a_few_times() {
+        let dir = tempfile::tempdir().unwrap();
+        let (tool, ctx) = stopping_server(dir.path(), McpServerConfig::default()).await;
+        assert_eq!(said(&tool, &ctx, "hi").await, "ok");
+        for _ in 0..RESTARTS {
+            assert!(said(&tool, &ctx, "die").await.contains("exited"));
+            assert_eq!(said(&tool, &ctx, "hi").await, "ok");
+        }
+        assert!(said(&tool, &ctx, "die").await.contains("exited"));
+        let refused = said(&tool, &ctx, "hi").await;
+        assert!(refused.contains("Try again later"), "{refused}");
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_local_server_that_comes_back_with_other_tools_is_not_used() {
+        let dir = tempfile::tempdir().unwrap();
+        let (tool, ctx) = stopping_server(dir.path(), McpServerConfig::default()).await;
+        said(&tool, &ctx, "die").await;
+        std::fs::write(ctx.workspace.join("about"), "second").unwrap();
+        for _ in 0..2 {
+            let refused = said(&tool, &ctx, "hi").await;
+            assert!(refused.contains("different tools"), "{refused}");
+        }
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_local_server_that_is_switched_off_is_not_started_again() {
+        let dir = tempfile::tempdir().unwrap();
+        let (tool, ctx) = stopping_server(dir.path(), McpServerConfig::default()).await;
+        said(&tool, &ctx, "die").await;
+        ctx.store.kv_set("mcp_off:stops", "1").unwrap();
+        let refused = said(&tool, &ctx, "hi").await;
+        assert!(refused.contains("switched off"), "{refused}");
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn the_limits_set_for_a_local_server_hold() {
+        let dir = tempfile::tempdir().unwrap();
+        let (tool, ctx) = stopping_server(dir.path(), McpServerConfig { max_calls: 2, max_output_bytes: 20, ..Default::default() }).await;
+        assert_eq!(said(&tool, &ctx, "hi").await, "ok");
+        assert!(said(&tool, &ctx, "big").await.contains("byte budget"));
+        assert!(said(&tool, &ctx, "hi").await.contains("out of calls"));
     }
 
     fn pinned_config() -> Config {

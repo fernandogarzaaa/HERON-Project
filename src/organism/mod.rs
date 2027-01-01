@@ -326,6 +326,27 @@ pub struct Organism {
     pub digests: BTreeMap<String, String>,
 }
 
+fn cancelled(run: &mut PersistentRun) {
+    run.status = RunStatus::Cancelled;
+    run.stop_reason = "cancelled".into();
+    run.hold.clear();
+}
+
+fn read_run(
+    conn: &rusqlite::Connection,
+    id: &str,
+) -> anyhow::Result<Result<PersistentRun, OrganismError>> {
+    let mut statement = conn.prepare("SELECT body FROM persistent_runs WHERE id=?")?;
+    let mut rows = statement.query([id])?;
+    let Some(row) = rows.next()? else {
+        return Ok(Err(OrganismError::NotFound));
+    };
+    let body: String = row.get(0)?;
+    Ok(serde_json::from_str(&body).map_err(|error| {
+        OrganismError::Invalid(format!("persistent run {id} is damaged: {error}"))
+    }))
+}
+
 impl Organism {
     pub fn from_app(app: &App) -> Self {
         let cfg = app.cfg();
@@ -509,18 +530,16 @@ impl Organism {
     }
 
     pub fn cancel(&self, id: &str) -> Result<PersistentRun, OrganismError> {
-        let mut run = self.load(id)?;
-        if matches!(run.status, RunStatus::Completed | RunStatus::Cancelled) {
-            return Err(OrganismError::Conflict(format!(
-                "a {} run cannot be cancelled",
-                run.status.as_str()
-            )));
-        }
-        run.status = RunStatus::Cancelled;
-        run.stop_reason = "cancelled".into();
-        run.hold.clear();
-        self.save(&run)?;
-        Ok(run)
+        self.change(id, |mut run| {
+            if matches!(run.status, RunStatus::Completed | RunStatus::Cancelled) {
+                return Err(OrganismError::Conflict(format!(
+                    "a {} run cannot be cancelled",
+                    run.status.as_str()
+                )));
+            }
+            cancelled(&mut run);
+            Ok(run)
+        })
     }
 
     pub async fn tick(&self, id: &str) -> Result<PersistentRun, OrganismError> {
@@ -577,8 +596,7 @@ impl Organism {
                 handoff::perform(self, &mut run, &HandoffTrigger::pressure()).await?;
                 Ok(run)
             } else {
-                self.save(&run)?;
-                Ok(run)
+                self.save(&run)
             }
         }
         .await;
@@ -593,21 +611,21 @@ impl Organism {
         from: RunStatus,
         verb: &str,
     ) -> Result<PersistentRun, OrganismError> {
-        let mut run = self.load(id)?;
-        if run.status != from {
-            return Err(OrganismError::Conflict(format!(
-                "cannot {verb} a {} run",
-                run.status.as_str()
-            )));
-        }
-        run.status = next;
-        if next == RunStatus::Paused {
-            run.stop_reason = "paused".into();
-        } else if next == RunStatus::Active {
-            run.stop_reason.clear();
-        }
-        self.save(&run)?;
-        Ok(run)
+        self.change(id, |mut run| {
+            if run.status != from {
+                return Err(OrganismError::Conflict(format!(
+                    "cannot {verb} a {} run",
+                    run.status.as_str()
+                )));
+            }
+            run.status = next;
+            if next == RunStatus::Paused {
+                run.stop_reason = "paused".into();
+            } else if next == RunStatus::Active {
+                run.stop_reason.clear();
+            }
+            Ok(run)
+        })
     }
 
     fn try_lock(&self, id: &str) -> Result<bool, OrganismError> {
@@ -647,44 +665,54 @@ impl Organism {
             .map_err(store_err)
     }
 
-    pub(crate) fn save(&self, run: &PersistentRun) -> Result<(), OrganismError> {
-        let mut run = run.clone();
-        run.updated_at = now_ts();
-        let body = serde_json::to_string(&run)
-            .map_err(|error| OrganismError::Invalid(error.to_string()))?;
-        let changed = self
-            .store
+    /// Keep what a step did, and return the run as it is kept. A step can take minutes: a cancel or a
+    /// pause that came in meanwhile stands.
+    pub(crate) fn save(&self, run: &PersistentRun) -> Result<PersistentRun, OrganismError> {
+        self.change(&run.id, |stored| {
+            let mut run = run.clone();
+            if stored.status == RunStatus::Cancelled {
+                cancelled(&mut run);
+            } else if stored.status == RunStatus::Paused && run.status == RunStatus::Active {
+                run.status = RunStatus::Paused;
+                run.stop_reason = stored.stop_reason;
+            }
+            Ok(run)
+        })
+    }
+
+    /// Read a run, change it and write it, with nothing in between.
+    fn change(
+        &self,
+        id: &str,
+        how: impl FnOnce(PersistentRun) -> Result<PersistentRun, OrganismError>,
+    ) -> Result<PersistentRun, OrganismError> {
+        self.store
             .with_conn(|conn| {
-                Ok(conn.execute(
+                let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+                let stored = match read_run(&tx, id)? {
+                    Ok(run) => run,
+                    Err(error) => return Ok(Err(error)),
+                };
+                let mut run = match how(stored) {
+                    Ok(run) => run,
+                    Err(error) => return Ok(Err(error)),
+                };
+                run.updated_at = now_ts();
+                let body = serde_json::to_string(&run)?;
+                tx.execute(
                     "UPDATE persistent_runs SET status=?, session_id=?, tainted=?, updated_at=?, body=? WHERE id=?",
-                    rusqlite::params![run.status.as_str(), run.session_id, run.tainted as i64, run.updated_at, body, run.id],
-                )?)
+                    rusqlite::params![run.status.as_str(), run.session_id, run.tainted as i64, run.updated_at, body, id],
+                )?;
+                tx.commit()?;
+                Ok(Ok(run))
             })
-            .map_err(store_err)?;
-        if changed == 0 {
-            return Err(OrganismError::NotFound);
-        }
-        Ok(())
+            .map_err(store_err)?
     }
 
     fn load(&self, id: &str) -> Result<PersistentRun, OrganismError> {
-        let body = self
-            .store
-            .with_conn(|conn| {
-                let mut statement = conn.prepare("SELECT body FROM persistent_runs WHERE id=?")?;
-                let mut rows = statement.query([id])?;
-                match rows.next()? {
-                    Some(row) => Ok(Some(row.get::<_, String>(0)?)),
-                    None => Ok(None),
-                }
-            })
-            .map_err(store_err)?;
-        let Some(body) = body else {
-            return Err(OrganismError::NotFound);
-        };
-        serde_json::from_str(&body).map_err(|error| {
-            OrganismError::Invalid(format!("persistent run {id} is damaged: {error}"))
-        })
+        self.store
+            .with_conn(|conn| read_run(conn, id))
+            .map_err(store_err)?
     }
 
     pub(crate) fn load_handoffs(&self, id: &str) -> Result<Vec<HandoffCapsule>, OrganismError> {

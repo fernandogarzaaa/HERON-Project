@@ -1,9 +1,9 @@
 //! A new team member drawn up from the owner's words: who it is and how it looks, for the owner to change
 //! or keep. Nothing here decides what it may do, and nothing is saved.
 
-use crate::agents::{checked_identity, id_from_name, Identity};
+use crate::agents::{checked_identity, same_name, Identity};
 use crate::llm::{ChatRequest, Llm, Message, Usage};
-use crate::looks::{answer, choices, dressed, Look};
+use crate::looks::{answer, choices, description_note, dressed, Look};
 use anyhow::{bail, Result};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -65,8 +65,9 @@ fn read(reply: &str, now: Option<&Draft>, words: &str, taken: &[String]) -> Opti
     let was = now.map(|d| d.identity.clone()).unwrap_or_default();
     let expertise = answer.get("expertise").and_then(Value::as_array).map(|list| list.iter().filter_map(Value::as_str).map(|v| short(v, 60)).filter(|v| !v.is_empty()).take(4).collect());
     let identity = Identity { title: text("title", 60).unwrap_or(was.title), personality: text("personality", 400).unwrap_or(was.personality), expertise: expertise.unwrap_or(was.expertise) };
-    let draft = Draft { name: free_name(&name, taken), identity: checked_identity(identity).ok()?, look: look.map(|l| dressed(&before, l).0).unwrap_or(before) };
-    Some((draft, crate::util::preview(answer["note"].as_str().unwrap_or("").trim(), 240)))
+    let (look, missed) = look.map(|parts| dressed(&before, parts)).unwrap_or((before, vec![]));
+    let draft = Draft { name: free_name(&name, taken), identity: checked_identity(identity).ok()?, look };
+    Some((draft, description_note(&answer, &missed)))
 }
 
 /// One line of at most `most` bytes.
@@ -80,7 +81,7 @@ fn short(text: &str, most: usize) -> String {
 
 /// `name`, with a number after it when another agent has it.
 fn free_name(name: &str, taken: &[String]) -> String {
-    let used = |name: &str| taken.iter().any(|t| id_from_name(t) == id_from_name(name));
+    let used = |name: &str| crate::agents::reserved(name) || taken.iter().any(|t| same_name(t, name));
     if !used(name) {
         return name.to_string();
     }
@@ -100,7 +101,8 @@ mod tests {
         assert_eq!((draft.name.as_str(), draft.identity.title.as_str(), draft.identity.personality.as_str()), ("Penny", "Money watcher", "Grumpy, but fair."));
         assert_eq!(draft.identity.expertise, ["spending", "bills"]);
         assert_eq!((draft.look.body.as_str(), draft.look.glasses.as_str()), ("cat", "eyepatch"));
-        assert!(draft.look.clone().checked().is_ok() && note.is_empty());
+        assert!(draft.look.clone().checked().is_ok());
+        assert_eq!(note, "Some options were unavailable (hat). Try describing them another way.");
         let sent = serde_json::to_value(&draft).unwrap();
         assert_eq!(sent.as_object().unwrap().keys().collect::<Vec<_>>(), ["identity", "look", "name"]);
     }
@@ -111,6 +113,14 @@ mod tests {
         let (next, _) = read(r#"{"name": "Max", "look": {"wear": "cape"}}"#, Some(&first), "call it Max, with a cape", &[]).unwrap();
         assert_eq!((next.name.as_str(), next.look.body.as_str(), next.look.wear.as_str()), ("Max", "cat", "cape"));
         assert_eq!(next.identity, first.identity);
+    }
+
+    #[test]
+    fn drafts_do_not_offer_a_reserved_name_after_the_main_bot_was_renamed() {
+        let taken = vec!["Kestrel".into(), "Heron 2".into()];
+        for (proposed, suggested) in [("Heron", "Heron 3"), ("all", "all 2"), ("hey", "hey 2"), ("Everyone", "Everyone 2")] {
+            assert_eq!(free_name(proposed, &taken), suggested);
+        }
     }
 
     #[test]

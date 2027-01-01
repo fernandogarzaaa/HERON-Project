@@ -366,17 +366,29 @@ pub fn condition(ctx: &Value, cond: &str) -> Result<bool> {
 
 // ---------------------------------------------------------------- validation and description
 
-fn references(text: &str) -> Vec<String> {
+/// What each `{{ }}` in `text` holds, as the renderer finds them.
+pub(crate) fn expressions(text: &str) -> Vec<&str> {
     let mut out = vec![];
     let mut rest = text;
-    while let Some(i) = rest.find("steps.") {
-        let id: String = rest[i + 6..].chars().take_while(|c| c.is_ascii_alphanumeric() || *c == '_').collect();
-        if !id.is_empty() {
-            out.push(id);
-        }
-        rest = &rest[i + 6..];
+    while let Some(start) = rest.find("{{") {
+        let Some(len) = rest[start..].find("}}") else { break };
+        out.push(&rest[start + 2..start + len]);
+        rest = &rest[start + len + 2..];
     }
     out
+}
+
+/// The path at the start of an expression, before its filters.
+pub(crate) fn path_of(expr: &str) -> Vec<&str> {
+    expr.split('|').next().unwrap_or("").split('.').map(str::trim).collect()
+}
+
+/// The steps whose results a text reads.
+fn references(text: &str) -> Vec<String> {
+    expressions(text).into_iter().filter_map(|e| match path_of(e)[..] {
+        ["steps", id, ..] if !id.is_empty() => Some(id.to_string()),
+        _ => None,
+    }).collect()
 }
 
 pub(crate) fn collect_strings(v: &Value, out: &mut Vec<String>) {
@@ -401,11 +413,14 @@ impl Workflow {
         if self.steps.is_empty() {
             bail!("an automation needs at least one step");
         }
-        fn walk(steps: &[Step], tools: &[String], known: &mut HashSet<String>, count: &mut usize) -> Result<()> {
+        fn walk(steps: &[Step], tools: &[String], known: &mut HashSet<String>, taken: &mut HashSet<String>) -> Result<()> {
             for step in steps {
-                *count += 1;
                 if step.id.is_empty() || !step.id.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') {
                     bail!("step ids use letters, digits and underscores only (got \"{}\")", step.id);
+                }
+                // One step's result would replace the other's, wherever they are.
+                if !taken.insert(step.id.clone()) {
+                    bail!("two steps are both called \"{}\"", step.id);
                 }
                 let mut texts = vec![];
                 match &step.kind {
@@ -439,24 +454,23 @@ impl Workflow {
                     StepKind::If { then, otherwise, .. } => {
                         // Steps inside a branch may not have run, so later steps cannot rely on them.
                         let mut inner = known.clone();
-                        walk(then, tools, &mut inner, count)?;
+                        walk(then, tools, &mut inner, taken)?;
                         let mut inner = known.clone();
-                        walk(otherwise, tools, &mut inner, count)?;
+                        walk(otherwise, tools, &mut inner, taken)?;
                     }
                     StepKind::ForEach { steps, .. } => {
                         let mut inner = known.clone();
-                        walk(steps, tools, &mut inner, count)?;
+                        walk(steps, tools, &mut inner, taken)?;
                     }
                     _ => {}
                 }
-                if !known.insert(step.id.clone()) {
-                    bail!("two steps are both called \"{}\"", step.id);
-                }
+                known.insert(step.id.clone());
             }
             Ok(())
         }
-        let mut count = 0;
-        walk(&self.steps, tools, &mut HashSet::new(), &mut count)?;
+        let mut taken = HashSet::new();
+        walk(&self.steps, tools, &mut HashSet::new(), &mut taken)?;
+        let count = taken.len();
         if count > 60 {
             bail!("that is {count} steps; keep an automation under 60");
         }
@@ -488,7 +502,7 @@ impl Workflow {
                     StepKind::Ask { prompt } => out.push(format!("{n} Ask the AI model: {}", crate::util::preview(prompt, usize::MAX))),
                     StepKind::Agent { prompt } => out.push(format!("{n} Let Heron work on: {}", crate::util::preview(prompt, usize::MAX))),
                     StepKind::If { condition, then, otherwise } => {
-                        out.push(format!("{n} If {condition}:"));
+                        out.push(format!("{n} If {}:", crate::util::preview(condition, usize::MAX)));
                         lines(then, indent + 1, out);
                         if !otherwise.is_empty() {
                             out.push(format!("{pad}   Otherwise:"));
@@ -496,12 +510,12 @@ impl Workflow {
                         }
                     }
                     StepKind::ForEach { items, steps, max } => {
-                        out.push(format!("{n} For each of {items} (at most {}):", max.unwrap_or(DEFAULT_LOOP_MAX)));
+                        out.push(format!("{n} For each of {} (at most {}):", crate::util::preview(items, usize::MAX), max.unwrap_or(DEFAULT_LOOP_MAX)));
                         lines(steps, indent + 1, out);
                     }
                     StepKind::Set { value } => out.push(format!("{n} Work out {}", crate::util::preview(&value.to_string(), usize::MAX))),
                     StepKind::Notify { text, .. } => out.push(format!("{n} Tell you: {}", crate::util::preview(text, usize::MAX))),
-                    StepKind::Stop { reason } => out.push(format!("{n} Stop{}", if reason.is_empty() { String::new() } else { format!(" ({reason})") })),
+                    StepKind::Stop { reason } => out.push(format!("{n} Stop{}", if reason.is_empty() { String::new() } else { format!(" ({})", crate::util::preview(reason, usize::MAX)) })),
                 }
             }
         }
@@ -784,6 +798,7 @@ impl Run<'_> {
                 );
             }
             self.current = Some((address.clone(), step.id.clone(), false));
+            let mut notice = None;
             let started = std::time::Instant::now();
             let external = matches!(
                 step.kind,
@@ -968,13 +983,21 @@ impl Run<'_> {
                     };
                     self.log(&step.id, "notify", "ok", &body, started);
                     self.set_out(&step.id, json!(body.clone()));
-                    self.record.notices.push((title, body));
+                    notice = Some((title, body));
                 }
                 StepKind::Stop { reason } => {
                     self.log(&step.id, "stop", "ok", reason, started);
                     self.record.status = "stopped".into();
                     self.frames.clear();
-                    self.checkpoint(None)?;
+                    let why = if reason.trim().is_empty() { "Stopped early.".into() } else { format!("Stopped early: {reason}") };
+                    self.checkpoint(Some(&crate::intelligence::Checkpoint {
+                        address,
+                        step_id: step.id.clone(),
+                        phase: crate::intelligence::StepPhase::Succeeded,
+                        output: crate::util::preview(&why, 400),
+                        evidence_ref: None,
+                        updated_at: chrono::Utc::now().timestamp(),
+                    }))?;
                     return Ok(Flow::Stop);
                 }
             }
@@ -983,15 +1006,27 @@ impl Run<'_> {
                 bail!("step output exceeds 64 KiB");
             }
             self.pending = None;
-            self.current = None;
-            self.checkpoint(Some(&crate::intelligence::Checkpoint {
+            let current = self.current.take();
+            let tells = notice.is_some();
+            self.record.notices.extend(notice);
+            let saved = self.checkpoint(Some(&crate::intelligence::Checkpoint {
                 address,
                 step_id: step.id.clone(),
                 phase: crate::intelligence::StepPhase::Succeeded,
                 output: crate::util::preview(&as_text(&output), 400),
                 evidence_ref: None,
                 updated_at: chrono::Utc::now().timestamp(),
-            }))?;
+            }));
+            if tells && saved.is_err() {
+                // The message is kept with the step or not at all, so this step did not happen.
+                self.record.notices.pop();
+                self.current = current;
+                if let (Some(logged), Err(e)) = (self.record.steps.last_mut(), &saved) {
+                    logged.status = "failed".into();
+                    logged.output = crate::util::preview(&format!("The message could not be saved: {e:#}"), 400);
+                }
+            }
+            saved?;
         }
         Ok(Flow::Continue)
     }
@@ -1524,6 +1559,24 @@ mod tests {
         ]))
         .contains("has not run by then"));
         assert!(Workflow::parse(&json!([{"id": "a", "do": "dance"}])).is_err());
+        // The results of all steps are kept under their names, those of a branch or a loop too.
+        let set = |id: &str| json!({"id": id, "do": "set", "value": 1});
+        for steps in [
+            json!([{"id": "c", "do": "if", "condition": "true", "then": [set("c")]}]),
+            json!([{"id": "c", "do": "if", "condition": "true", "then": [set("x")], "else": [set("x")]}]),
+            json!([{"id": "l", "do": "for_each", "items": "{{ steps.l }}", "steps": [set("x")]}, set("x")]),
+            json!([{"id": "c", "do": "if", "condition": "true", "then": [set("x")]}, set("x")]),
+        ] {
+            let steps = steps.to_string().replace("{{ steps.l }}", "a");
+            assert!(bad(serde_json::from_str(&steps).unwrap()).contains("both called"), "{steps}");
+        }
+        // A name is a reference only inside a template, where spaces around the dots change nothing.
+        for text in ["Review steps.md", "steps.later is only text", "{{ today }} steps.md"] {
+            wf(json!([{"id": "n", "do": "notify", "text": text}])).validate(&tools).unwrap();
+        }
+        for text in ["{{ steps . later . out }}", "{{ steps.later.out | upper }}", "{{today}}{{steps.later.out}}"] {
+            assert!(bad(json!([{"id": "n", "do": "notify", "text": text}])).contains("has not run by then"), "{text}");
+        }
     }
 }
 

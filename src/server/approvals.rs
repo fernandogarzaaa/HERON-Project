@@ -9,13 +9,16 @@ use super::*;
 pub(super) async fn list_grants(State(st): super::S) -> std::result::Result<Response, super::ApiError> {
     // Including what another Heron on this home granted or revoked since this one last looked.
     st.app.reload_rules();
+    // `given` (additive): when it was allowed, or null for one from the settings file or from before
+    // this was kept.
     // `last_used` (additive): when a call this rule covers last ran, from recent activity rows, or null.
     // The activity rows are read and opened only when there is a rule to date.
     let rules = st.app.policy.allow_rules();
     let recent = if rules.is_empty() { Vec::new() } else { st.app.store.audit_log(crate::grant_usage::RECENT_ROWS).unwrap_or_default() };
+    let since = if rules.is_empty() { Default::default() } else { st.app.rules_since() };
     let grants: Vec<Value> = rules.into_iter().map(|rule| {
         let last_used = crate::grant_usage::last_used(&recent, &rule, None);
-        json!({"kind": if rule.starts_with("read:") { "read" } else { "tool" }, "rule": rule, "last_used": last_used})
+        json!({"kind": if rule.starts_with("read:") { "read" } else { "tool" }, "text": crate::always::describe(&rule), "given": since.get(&rule).and_then(|at| chrono::DateTime::from_timestamp(*at, 0)).map(|at| at.to_rfc3339_opts(chrono::SecondsFormat::Secs, true)), "rule": rule, "last_used": last_used})
     }).collect();
     let mut response = Json(json!(grants)).into_response();
     if let Some(notice) = st.app.config_notice() {
@@ -75,7 +78,7 @@ pub(super) async fn list_skills(State(st): super::S) -> super::ApiResult {
 
 /// Delete one local skill file. This does not change what Heron is allowed to do.
 pub(super) async fn delete_skill(State(st): super::S, Path(name): Path<String>) -> super::ApiResult {
-    let removed = crate::skills::remove(&st.app.cfg().skills_dir(), &name)
+    let removed = crate::skill_export::delete_skill(&st.app.store, &st.app.cfg(), &name)
         .map_err(|err| super::ApiError(StatusCode::BAD_REQUEST, format!("{err:#}")))?;
     if !removed {
         return Err(super::ApiError(StatusCode::NOT_FOUND, "That skill is not on this computer.".into()));
@@ -125,7 +128,24 @@ pub(super) async fn remove_never(State(st): super::S, Json(b): Json<GrantBody>) 
 }
 
 pub(super) async fn list_approvals(State(st): super::S) -> super::ApiResult {
-    Ok(Json(json!(st.app.store.pending_approvals()?)))
+    st.app.reload_rules();
+    let items: Vec<Value> = st
+        .app
+        .store
+        .pending_approvals()?
+        .iter()
+        .map(|p| {
+            let mut shown = json!(p);
+            let rule = st.app.always_for_parked(p);
+            shown["card"] = json!(crate::app::App::card_with_offer(p, rule.as_deref()));
+            shown["always_text"] = json!(rule.as_deref().map(crate::always::describe));
+            let here = st.app.always_on_site_for_parked(p);
+            shown["always_site"] = json!(here.as_ref().map(|(site, _)| site));
+            shown["always_site_text"] = json!(here.as_ref().map(|(_, rule)| crate::always::describe(rule)));
+            shown
+        })
+        .collect();
+    Ok(Json(json!(items)))
 }
 
 /// The approvals runs are waiting on right now, each as its `approval` event with `session_id` and
@@ -216,10 +236,20 @@ pub(super) async fn answer_approval(State(st): super::S, peer: Option<axum::Exte
 /// Allow or dismiss a parked call.
 pub(super) async fn answer(st: &Arc<super::ServerState>, from: From, id: i64, b: &Value) -> super::ApiResult {
     use crate::app::By;
-    match b.get("action").and_then(|a| a.as_str()) {
+    let action = b.get("action").and_then(|a| a.as_str());
+    // Yes, and to every later one like it. Only this computer gives such a yes.
+    let always = match action {
+        Some("always") => Some(crate::app::Reach::Anywhere),
+        Some("always_site") => Some(crate::app::Reach::ThisSite),
+        _ => None,
+    };
+    if always.is_some() && !matches!(from, From::Mac) {
+        return Err(super::auth::approve_at_the_mac());
+    }
+    match action {
         // Carried out on its own task: a client that stops waiting (a timeout, a closed window) must
         // not cancel the action halfway and leave it marked as running.
-        Some("approve") => {
+        Some("approve" | "always" | "always_site") => {
             let (by, surface) = match from {
                 From::Mac => (By::Mac, crate::capability_gate::DESKTOP),
                 From::Device if !phone_may_allow_parked(st, id) => return Err(super::auth::approve_at_the_mac()),
@@ -232,7 +262,7 @@ pub(super) async fn answer(st: &Arc<super::ServerState>, from: From, id: i64, b:
             let signed = matches!(by, By::Signed(_));
             // The yes names the card it was given to. Another window may still show an older one.
             let card = b.get("card").and_then(|c| c.as_str()).unwrap_or_default().to_string();
-            if st.app.store.get_approval(id).is_some_and(|p| p.status == "new" && p.card != card) {
+            if st.app.store.get_approval(id).is_some_and(|p| p.status == "new" && card.split('.').next() != Some(&p.card)) {
                 let why = if card.is_empty() { "Heron can't tell which question this answers. Load the list again, then allow or dismiss it.".into() } else { crate::app::ApprovalChanged.to_string() };
                 return Err(super::ApiError(StatusCode::CONFLICT, why));
             }
@@ -255,12 +285,19 @@ pub(super) async fn answer(st: &Arc<super::ServerState>, from: From, id: i64, b:
             }
             match tokio::spawn({
             let app = st.app.clone();
-            async move { app.run_parked_as_shown(id, Some(&card), by).await }
+            async move {
+                if let Some(reach) = always {
+                    app.run_parked_always(id, &card, reach).await
+                } else {
+                    app.run_parked_as_shown(id, Some(&card), by).await.map(|text| crate::app::CarriedOut { text, notice: None })
+                }
+            }
         })
         .await
         .unwrap_or_else(|e| Err(anyhow::anyhow!("the approved action stopped unexpectedly: {e}")))
         {
-            Ok(result) => Ok(Json(json!({"result": result}))),
+            Ok(crate::app::CarriedOut { text, notice: None }) => Ok(Json(json!({"result": text}))),
+            Ok(crate::app::CarriedOut { text, notice }) => Ok(Json(json!({"result": text, "notice": notice}))),
             // It waits again, with a card that says what it would do now.
             Err(e) if e.downcast_ref::<crate::app::ApprovalChanged>().is_some() => Err(super::ApiError(StatusCode::CONFLICT, e.to_string())),
             // As for `/api/chat` (Q15): the request stays waiting until the notice is accepted.

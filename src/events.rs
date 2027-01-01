@@ -267,6 +267,12 @@ impl EventBus {
         last
     }
 
+    /// The team bots that took a turn in a run, by name, of the events kept.
+    pub fn took_turns(&self, run_id: &str) -> HashSet<String> {
+        let ring = self.0.ring.lock().unwrap_or_else(|e| e.into_inner());
+        ring.iter().filter(|e| e.run_id == run_id && e.kind() == "team_turn").filter_map(|e| e.json["bot"].as_str().map(str::to_string)).collect()
+    }
+
     /// The last `seq` issued, or the one before the first when there has been no event.
     pub fn last_seq(&self) -> u64 {
         self.0.next_seq.load(Ordering::SeqCst) - 1
@@ -352,6 +358,7 @@ pub fn event_json(e: Event) -> Value {
         Event::ToolEnd { id, name, ok, preview } => json!({"type": "tool_end", "id": id, "name": name, "ok": ok, "preview": preview}),
         Event::Card(card) => json!({"type": "call_card", "card": card}),
         Event::Notice(t) => json!({"type": "notice", "text": t}),
+        Event::Allowed { text, kept } => crate::always::notice(&text, kept),
         Event::MessageTaken { id, text } => json!({"type": "message_taken", "id": id, "text": text}),
         Event::Usage(u) => {
             let mut event = json!({"type": "usage", "prompt": u.prompt_tokens, "completion": u.completion_tokens});

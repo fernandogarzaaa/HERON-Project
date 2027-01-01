@@ -3,7 +3,7 @@
 //! ("… was interrupted. Run again?") instead of being silently repeated or forgotten.
 
 pub mod sql;
-mod lease;
+pub(crate) mod lease;
 
 pub use lease::{proc_id, sweep, Lease};
 

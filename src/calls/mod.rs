@@ -32,8 +32,8 @@ use std::sync::{Arc, Mutex, OnceLock, Weak};
 use std::time::Duration;
 
 const ORDER: &str = "calls:order";
-/// Calls kept in the list. The transcripts stay with the meetings.
-const KEEP: usize = 50;
+/// Calls kept. An older one is deleted with what was saved for it.
+const KEEP: usize = 100;
 /// How many calls may run at once.
 const MAX_LIVE: usize = 3;
 const PACE: Duration = Duration::from_millis(2500);
@@ -42,6 +42,7 @@ const PACE: Duration = Duration::from_millis(2500);
 const MAX_ANSWERS_PER_HOUR: usize = 40;
 const MAX_BRIEF: usize = 4000;
 const MAX_SAY: usize = 1000;
+const PAUSED_NOTE: &str = "Heron is paused, so it listens but does not answer.";
 /// The meeting's own limit is 200,000 bytes, so a call stops collecting a little before it.
 const MAX_HEARD_BYTES: usize = 180_000;
 /// What a line adds to the transcript besides its words and speaker: " (in the chat)", ": " and a line break.
@@ -202,7 +203,11 @@ fn add(store: &Store, call: &Call) -> Result<()> {
         order.join("\n")
     })?;
     for id in dropped {
-        store.kv_delete(&key(&id))?;
+        match get(store, &id) {
+            Ok(old) => remove(store, &old)?,
+            Err(_) => store.kv_delete(&key(&id))?,
+        }
+        crate::followups::forget_call(store, &id)?;
     }
     Ok(())
 }
@@ -664,7 +669,7 @@ impl Calls {
         let upto = call.lines.len();
         // Heron's pause stops what Heron does by itself, and answering strangers is that.
         if recent >= MAX_ANSWERS_PER_HOUR || app.paused() {
-            let note = if app.paused() { "Heron is paused, so it listens but does not answer." } else { "It has answered as often as it may in one hour." };
+            let note = if app.paused() { PAUSED_NOTE } else { "It has answered as often as it may in one hour." };
             let _ = change(&app.store, &call.id, |c| {
                 c.considered = upto;
                 c.note = note.into();
@@ -715,39 +720,68 @@ impl Calls {
         if !in_call(&call) {
             bail!("{} is not in the call.", call.agent_name);
         }
+        // Asked again before anything goes out: an answer takes a while to think of and to speak, and
+        // meanwhile the agent may have been sent away, or Heron paused. The owner's own words go out
+        // through a pause.
+        let hushed = || -> Result<bool> {
+            if who == "agent" && app.paused() {
+                change(&app.store, id, |c| c.note = PAUSED_NOTE.into())?;
+                return Ok(true);
+            }
+            Ok(!in_call(&get(&app.store, id)?))
+        };
+        if hushed()? {
+            return Ok(());
+        }
         let service = Service::open(&app.cfg(), &app.store)?;
         let audio = {
             let (speak, app, agent, text) = (self.speak.clone(), app.clone(), call.agent_id.clone(), text.to_string());
             tokio::task::spawn_blocking(move || speak(&app, &agent, &text)).await.ok().flatten()
         };
-        // Making speech takes a moment, and it may have been sent away meanwhile.
-        if !in_call(&get(&app.store, id)?) {
+        if hushed()? {
             return Ok(());
         }
-        let mut how = How::Written;
-        if let Some(audio) = audio {
-            let mut played = 0;
-            for piece in audio.chunks(SPEECH_PIECE * mpeg::SAMPLE_RATE) {
-                if service.play(&call.bot, &mpeg::encode(piece)).await.is_err() {
-                    break;
+        let audio = audio.unwrap_or_default();
+        let (mut played, mut left) = (0, audio.chunks(SPEECH_PIECE * mpeg::SAMPLE_RATE));
+        let mut stopped = false;
+        let whole = loop {
+            let Some(piece) = left.next() else { break played > 0 };
+            stopped = hushed()?;
+            if stopped || service.play(&call.bot, &mpeg::encode(piece)).await.is_err() {
+                break false;
+            }
+            played += 1;
+        };
+        stopped = stopped || (!whole && hushed()?);
+        if stopped && played == 0 {
+            return Ok(());
+        }
+        // The record holds what the room got, and no more.
+        let start_only = || format!("(Only the start of this was said.) {text}");
+        let mut trouble = None;
+        let (how, text) = if whole {
+            (How::Said, text.to_string())
+        } else if stopped {
+            (How::Said, start_only())
+        } else {
+            let all = if played > 0 { format!("My voice stopped partway. Here is all of it: {text}") } else { text.to_string() };
+            match service.write(&call.bot, &all).await {
+                Ok(()) => (How::Written, all),
+                Err(e) if played > 0 => {
+                    trouble = Some(e);
+                    (How::Said, start_only())
                 }
-                played += 1;
+                Err(e) => return Err(e.into()),
             }
-            if played > 0 {
-                how = How::Said;
-            }
-        }
-        if how == How::Written {
-            service.write(&call.bot, text).await?;
-        }
+        };
         egress(app, &call, text.len());
-        app.store.audit("calls", "call.say", id, who, text);
+        app.store.audit("calls", "call.say", id, who, &text);
         change(&app.store, id, |c| {
             // The line goes in after what was already looked at, and names nobody.
             let n = c.lines.len();
-            c.lines.push(Line { key: format!("own:{n}"), speaker: c.agent_name.clone(), text: text.into(), how, own: true });
+            c.lines.push(Line { key: format!("own:{n}"), speaker: c.agent_name.clone(), text, how, own: true });
         })?;
-        Ok(())
+        trouble.map_or(Ok(()), |e| Err(e.into()))
     }
 
     /// Take the agent out of the call.
@@ -833,7 +867,7 @@ impl Calls {
         let mut trouble = String::new();
         if call.meeting_id.is_some() && call.notes.is_empty() {
             if let Err(e) = self.write_notes(app, id).await {
-                trouble = format!("The transcript is saved, but the notes could not be written: {e:#}");
+                trouble = format!("{NO_NOTES}{e:#}");
             }
         }
         let call = change(store, id, |c| {
@@ -843,12 +877,13 @@ impl Calls {
             if !trouble.is_empty() {
                 c.note = trouble.chars().take(300).collect();
             } else if c.clipped {
-                c.note = "The call was longer than Heron can write down, so the transcript and the notes stop before its end.".into();
+                c.note = CLIPPED_NOTE.into();
             }
         })?;
         let promised = crate::followups::list(store).iter().filter(|f| f.reference == call.id && f.from_call()).count();
         let body = match (call.meeting_id.is_some(), call.suggestions.len()) {
             (false, _) => "Nobody said or wrote anything, so there are no notes.".to_string(),
+            (true, _) if call.notes.is_empty() => "The transcript is on the Calls screen. The notes could not be written. You can write them again there.".to_string(),
             (true, 0) => "The notes are on the Calls screen.".to_string(),
             (true, 1) => "The notes are on the Calls screen, with 1 suggested task.".to_string(),
             (true, n) => format!("The notes are on the Calls screen, with {n} suggested tasks."),
@@ -899,6 +934,9 @@ impl Calls {
         crate::followups::add(&app.store, promises)?;
         change(&app.store, id, |c| {
             c.notes = notes;
+            if c.note.starts_with(NO_NOTES) {
+                c.note = if c.clipped { CLIPPED_NOTE.into() } else { String::new() };
+            }
             c.suggestions.retain(|s| s.task.is_some());
             let kept: Vec<String> = c.suggestions.iter().map(|s| s.text.clone()).collect();
             c.suggestions.extend(tasks.into_iter().filter(|t| !kept.contains(t)).map(|text| Suggestion { text, task: None }));
@@ -938,6 +976,10 @@ impl Calls {
         Ok((crate::accounts::client(&cfg, &app.store)?, None))
     }
 }
+
+const CLIPPED_NOTE: &str = "The call was longer than Heron can write down, so the transcript and the notes stop before its end.";
+/// How the note of a call without its notes begins, before the reason.
+const NO_NOTES: &str = "The transcript is saved, but the notes could not be written: ";
 
 /// How far the loop has read, and how it stands with the server. Not kept: after a restart
 /// everything is read again, and lines already here are recognised.

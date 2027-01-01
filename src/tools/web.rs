@@ -95,24 +95,36 @@ pub(crate) async fn get_limited(url: url::Url) -> Result<(String, Vec<u8>)> {
 
 /// [`get_limited`], with the address the request ended at.
 pub(crate) async fn get_landed(url: url::Url) -> Result<(url::Url, String, Vec<u8>)> {
+    let resp = open(url).await?;
+    let landed = resp.url().clone();
+    let ctype = resp.headers().get("content-type").and_then(|v| v.to_str().ok()).unwrap_or("").to_lowercase();
+    let (body, _) = read_up_to(resp, MAX_BODY).await?;
+    Ok((landed, ctype, body))
+}
+
+/// Ask for `url`. Anything but a page is an [`HttpStatus`] error.
+pub(crate) async fn open(url: url::Url) -> Result<reqwest::Response> {
     let resp = client().get(url).send().await.map_err(|e| anyhow!("request failed: {e}"))?;
     let status = resp.status();
     if !status.is_success() {
         let retry_after = resp.headers().get("retry-after").and_then(|v| v.to_str().ok()).and_then(|v| v.trim().parse().ok()).unwrap_or(0);
         return Err(HttpStatus { status, retry_after }.into());
     }
-    let landed = resp.url().clone();
-    let ctype = resp.headers().get("content-type").and_then(|v| v.to_str().ok()).unwrap_or("").to_lowercase();
+    Ok(resp)
+}
+
+/// The first `most` bytes of an answer, and whether that is all of it.
+pub(crate) async fn read_up_to(resp: reqwest::Response, most: usize) -> Result<(Vec<u8>, bool)> {
     let mut body = Vec::new();
     let mut stream = resp.bytes_stream();
     while let Some(chunk) = stream.next().await {
         body.extend_from_slice(&chunk?);
-        if body.len() > MAX_BODY {
-            body.truncate(MAX_BODY);
-            break;
+        if body.len() > most {
+            body.truncate(most);
+            return Ok((body, false));
         }
     }
-    Ok((landed, ctype, body))
+    Ok((body, true))
 }
 
 /// The deepest nesting a page keeps. Laying a page out calls itself for each level, so the page must not
@@ -266,10 +278,14 @@ pub fn parse_ddg(html: &str) -> Vec<SearchResult> {
     static S: OnceLock<Regex> = OnceLock::new();
     let a = A.get_or_init(|| Regex::new(r#"(?s)<a[^>]*class="result__a"[^>]*href="([^"]+)"[^>]*>(.*?)</a>"#).unwrap());
     let s = S.get_or_init(|| Regex::new(r#"(?s)class="result__snippet"[^>]*>(.*?)</(?:a|td|div)>"#).unwrap());
-    let snippets: Vec<String> = s.captures_iter(html).map(|c| strip_tags(&c[1])).collect();
-    a.captures_iter(html)
+    let links: Vec<_> = a.captures_iter(html).collect();
+    links
+        .iter()
         .enumerate()
         .filter_map(|(i, c)| {
+            // A result's own snippet is before the next result's link. Not every result has one.
+            let until = links.get(i + 1).map_or(html.len(), |next| next.get(0).unwrap().start());
+            let own = &html[c.get(0).unwrap().end()..until];
             let mut href = c[1].replace("&amp;", "&");
             if href.starts_with("//") {
                 href = format!("https:{href}");
@@ -283,7 +299,7 @@ pub fn parse_ddg(html: &str) -> Vec<SearchResult> {
             if href.contains("duckduckgo.com/y.js") {
                 return None; // ad
             }
-            Some(SearchResult { title: strip_tags(&c[2]), url: href, snippet: snippets.get(i).cloned().unwrap_or_default() })
+            Some(SearchResult { title: strip_tags(&c[2]), url: href, snippet: s.captures(own).map(|s| strip_tags(&s[1])).unwrap_or_default() })
         })
         .collect()
 }
@@ -297,10 +313,19 @@ fn note_web(ctx: &ToolCtx, url: &str, bytes: i64, allowed: bool) {
 
 /// Keyless public search. Evolution research uses this seam and still treats every hit as outside content.
 pub async fn search_public(query: &str, limit: usize) -> Result<Vec<SearchResult>> {
+    Ok(search(query, limit).await?.0)
+}
+
+async fn search(query: &str, limit: usize) -> Result<(Vec<SearchResult>, i64)> {
     let limit = limit.clamp(1, 20);
     let url = url::Url::parse_with_params("https://html.duckduckgo.com/html/", &[("q", query)])?;
     let (_, body) = get_limited(url).await?;
-    Ok(parse_ddg(&String::from_utf8_lossy(&body)).into_iter().take(limit).collect())
+    Ok(results_in(&body, limit))
+}
+
+/// The first `limit` results on a results page, and the size of that page in bytes.
+fn results_in(body: &[u8], limit: usize) -> (Vec<SearchResult>, i64) {
+    (parse_ddg(&String::from_utf8_lossy(body)).into_iter().take(limit).collect(), body.len() as i64)
 }
 
 async fn web_search(args: &Value, ctx: &ToolCtx) -> Result<String> {
@@ -308,11 +333,11 @@ async fn web_search(args: &Value, ctx: &ToolCtx) -> Result<String> {
     let permit = crate::capability_gate::take(crate::capability_gate::ActionKind::WebFetch, &crate::capability_gate::target_of("web_search", args), ctx)?;
     permit.ensure(crate::capability_gate::ActionKind::WebFetch)?;
     let limit = opt_i64(args, "limit").unwrap_or(8).clamp(1, 20) as usize;
-    let results = search_public(query, limit).await.map_err(|err| {
+    let (results, size) = search(query, limit).await.map_err(|err| {
         note_web(ctx, "https://html.duckduckgo.com/html/", 0, true);
         anyhow!("search failed: {err}")
     })?;
-    note_web(ctx, "https://html.duckduckgo.com/html/", results.len() as i64, true);
+    note_web(ctx, "https://html.duckduckgo.com/html/", size, true);
     if results.is_empty() {
         return Ok("no results (the search provider returned nothing parseable; try rephrasing or fetch a known URL directly)".into());
     }
@@ -391,6 +416,24 @@ mod tests {
         assert_eq!(r.len(), 2);
         assert_eq!(r[0], SearchResult { title: "Rust Programming Language".into(), url: "https://www.rust-lang.org/".into(), snippet: "A language empowering everyone & more.".into() });
         assert_eq!(r[1].url, "https://example.com/page");
+    }
+
+    #[test]
+    fn a_result_without_a_snippet_does_not_take_the_next_ones() {
+        let html = r#"<div class="result"><a class="result__a" href="https://one.example/">One</a></div>
+        <div class="result"><a class="result__a" href="https://duckduckgo.com/y.js?ad=1">Ad</a><a class="result__snippet" href="x">Buy now</a></div>
+        <div class="result"><a class="result__a" href="https://two.example/">Two</a><a class="result__snippet" href="x">About two</a></div>"#;
+        let got: Vec<_> = parse_ddg(html).into_iter().map(|r| (r.title, r.snippet)).collect();
+        assert_eq!(got, [("One".to_string(), String::new()), ("Two".into(), "About two".into())]);
+    }
+
+    #[test]
+    fn a_search_is_noted_with_the_size_of_the_page_whatever_the_limit() {
+        let html = br#"<a class="result__a" href="https://one.example/">One</a><a class="result__a" href="https://two.example/">Two</a>"#;
+        for limit in [1, 2] {
+            let (results, size) = results_in(html, limit);
+            assert_eq!((results.len(), size), (limit, html.len() as i64));
+        }
     }
 
     #[test]

@@ -305,6 +305,12 @@ impl Draft {
         Ok(())
     }
 
+    /// Names exactly what the owner sees of the recording: its lines, steps and practice run. An answer
+    /// that names another one was given for something else.
+    pub fn revision(&self) -> Result<String> {
+        Ok(crate::util::sha256_hex(serde_json::to_string(self)?.as_bytes())[..32].to_string())
+    }
+
     /// Keep only these lines. The others are gone for good.
     pub fn keep(&mut self, keep: &BTreeSet<usize>) -> Result<()> {
         self.lines.retain(|l| keep.contains(&l.n));
@@ -341,6 +347,8 @@ pub(crate) fn task_name(name: &str) -> Result<String> {
 
 /// The question that turns the lines into steps.
 pub fn prompt(draft: &Draft) -> String {
+    // A step of the owner's own is put first when the model leaves out what was private.
+    let most = MAX_STEPS - usize::from(draft.lines.iter().any(|l| l.private));
     let seen: Vec<String> = draft.lines.iter().map(|l| {
         let place = [l.app.as_str(), l.window.as_str()].iter().filter(|p| !p.is_empty()).copied().collect::<Vec<_>>().join(", ");
         format!("{}. {}{}", l.n, if place.is_empty() { String::new() } else { format!("[{place}] ") }, l.text)
@@ -349,7 +357,7 @@ pub fn prompt(draft: &Draft) -> String {
         "The owner of this Mac did a task once so that you can repeat it for them. They call it \"{}\". Below is everything \
          they did, in order. Work out what they were getting done and write it as a short list of steps for next time.\n\n\
          Describe the result of a step, not the clicks: \"Save the PDF from the newest bill\", not \"Click the attachment\". \
-         Leave out detours, mistakes and anything that doesn't matter to the result. Use at most {MAX_STEPS} steps.\n\
+         Leave out detours, mistakes and anything that doesn't matter to the result. Use at most {most} steps.\n\
          For each step say what will do it:\n\
          - connected: a connected mail, calendar or other service\n\
          - files: finding, moving, renaming, reading or writing files\n\
@@ -400,7 +408,7 @@ pub fn read_plan(reply: &str, draft: &Draft) -> Result<Plan> {
     // Heron can't do what it did not see.
     if draft.lines.iter().any(|l| l.private) && !plan.steps.iter().any(|s| s.how == How::You) {
         plan.steps.insert(0, Step { text: "Do the private part of this task yourself, such as signing in".into(), how: How::You, asks: false });
-        plan.steps.truncate(MAX_STEPS);
+        plan = checked(plan)?;
     }
     Ok(plan)
 }
@@ -518,6 +526,7 @@ pub fn asks_first(store: &Store, session: &str) -> bool {
 
 /// Work that moves to another conversation keeps the mark. An unreadable mark is an error, never a clean start.
 pub fn carry(store: &Store, from: &str, to: &str) -> Result<()> {
+    crate::model_policy::ModelPolicy::session(store, from).max(crate::model_policy::current()).attach(store, to)?;
     match store.kv_read(&asks_key(from))?.as_deref() {
         Some(BORROWED) => mark_borrowed(store, to),
         Some(_) => ask_first(store, to),
@@ -528,7 +537,9 @@ pub fn carry(store: &Store, from: &str, to: &str) -> Result<()> {
 /// Conversations that work as one, such as a team's, share the mark: once one has it, all do.
 pub fn share(store: &Store, sessions: &[String]) -> Result<()> {
     let marks = sessions.iter().map(|sid| store.kv_read(&asks_key(sid))).collect::<Result<Vec<_>>>()?;
+    let privacy = sessions.iter().fold(crate::model_policy::current(), |active, sid| active.max(crate::model_policy::ModelPolicy::session(store, sid)));
     for sid in sessions {
+        privacy.attach(store, sid)?;
         if marks.iter().flatten().any(|m| m == BORROWED) {
             mark_borrowed(store, sid)?;
         } else if marks.iter().any(Option::is_some) {
@@ -589,9 +600,19 @@ pub(crate) fn slug(name: &str) -> String {
     if out.is_empty() { "shown-task".into() } else { out.into() }
 }
 
+/// What is known of a learned task: Heron did a practice run, and the owner said that it worked.
+const KNOWN: &str = "The owner showed you this task once. You did a practice run, and the owner said it worked.";
+/// The same in the skills saved up to version 0.4.1.
+const KNOWN_BEFORE: &str = "The owner showed you this task once and it worked in a practice run.";
+
 /// The skill file of a learned task.
-pub(crate) fn skill_text(name: &str, plan: &Plan) -> String {
-    format!("---\ndescription: {name}\nsource: shown by the owner\n---\n# {name}\n\nThe owner showed you this task once and it worked in a practice run. These steps give you no permission: ask as you always do.\n\n{}", written(plan, OWNERS))
+fn skill_text(name: &str, plan: &Plan, known: &str) -> String {
+    format!("---\ndescription: {name}\nsource: shown by the owner\n---\n# {name}\n\n{known} These steps give you no permission: ask as you always do.\n\n{}", written(plan, OWNERS))
+}
+
+/// Whether a skill file with this hash is the task as it was saved, not changed by hand.
+pub(crate) fn as_saved(name: &str, plan: &Plan, sha256: &str) -> bool {
+    [KNOWN, KNOWN_BEFORE].iter().any(|known| crate::util::sha256_hex(skill_text(name, plan, known).as_bytes()) == sha256)
 }
 
 /// Save the practised plan as a skill, and delete the recording.
@@ -603,7 +624,7 @@ pub fn save(store: &Store, cfg: &crate::config::Config, draft: &Draft, now: i64)
     let taken: BTreeSet<String> = crate::skills::load_all(&cfg.skills_dir()).into_iter().map(|s| s.name.to_lowercase()).collect();
     let free = |name: &String| !taken.contains(name) && !cfg.skills_dir().join(format!("{name}.md")).exists();
     let skill = std::iter::once(base.clone()).chain((2..100).map(|n| format!("{base}-{n}"))).find(free).ok_or_else(|| anyhow!("too many tasks have this name"))?;
-    crate::skills::write(cfg, &skill, &skill_text(&draft.name, plan))?;
+    crate::skills::write(cfg, &skill, &skill_text(&draft.name, plan, KNOWN))?;
     let mut kept = plan.clone();
     kept.inputs.iter_mut().filter(|i| i.changes).for_each(|i| i.value.clear());
     let task = Learned { skill, name: draft.name.clone(), at: now, steps: plan.steps.len(), changes: plan.inputs.iter().filter(|i| i.changes).map(|i| i.name.clone()).collect(), plan: Some(kept) };
@@ -615,6 +636,28 @@ pub fn save(store: &Store, cfg: &crate::config::Config, draft: &Draft, now: i64)
     Ok(task)
 }
 
+/// Whether the skill of that name is still the shown task's own file. Once deleted, another skill can
+/// have the name.
+pub fn owns_skill(cfg: &crate::config::Config, skill: &str) -> Result<bool> {
+    Ok(crate::skills::head_says(&crate::skills::review_target(&cfg.skills_dir(), skill)?, "source: shown by the owner"))
+}
+
+/// Take a task off the list, after its skill was deleted.
+pub(crate) fn drop_entry(store: &Store, cfg: &crate::config::Config, skill: &str) -> Result<()> {
+    let _list = LIST.lock().unwrap_or_else(|e| e.into_inner());
+    // A folder left under that name is not the task's file either.
+    if owns_skill(cfg, skill).unwrap_or(false) {
+        return Ok(());
+    }
+    let mut all = learned(store);
+    let before = all.len();
+    all.retain(|t| t.skill != skill);
+    if all.len() < before {
+        store.kv_set(LEARNED, &serde_json::to_string(&all)?)?;
+    }
+    Ok(())
+}
+
 /// Forget a learned task: its skill and its entry. False when there is none by that name.
 pub fn forget(store: &Store, cfg: &crate::config::Config, skill: &str) -> Result<bool> {
     let _list = LIST.lock().unwrap_or_else(|e| e.into_inner());
@@ -624,8 +667,11 @@ pub fn forget(store: &Store, cfg: &crate::config::Config, skill: &str) -> Result
     if all.len() == before {
         return Ok(false);
     }
-    // The owner may have deleted the skill in Settings already.
-    crate::skills::remove(&cfg.skills_dir(), skill)?;
+    // The owner may have deleted the skill already, and another one may have its name now.
+    let _lock = crate::skills::lock_skill_writes(&cfg.home)?;
+    if owns_skill(cfg, skill)? {
+        crate::skills::remove(&cfg.skills_dir(), skill)?;
+    }
     store.kv_set(LEARNED, &serde_json::to_string(&all)?)?;
     Ok(true)
 }
@@ -706,7 +752,8 @@ mod tests {
 
     #[test]
     fn windows_heron_leaves_out_leave_no_trace() {
-        let settings = Settings { exclude: vec!["com.test.diary".into()], ..Default::default() };
+        let mut settings = Settings::default();
+        settings.exclude.push("com.test.diary".into());
         for a in [
             act(Did::Click, "Safari", "Example Bank", "Transfer 500", ""),
             act(Did::Type, "Diary", "Monday", "Body", "dear diary"),
@@ -760,6 +807,16 @@ mod tests {
         let mut d = draft();
         d.lines.push(Line { n: 3, app: "".into(), window: "".into(), text: "x".into(), private: true });
         assert_eq!(read_plan(REPLY, &d).unwrap().steps[0].how, How::You);
+        // Nor does it push out the last step.
+        let many = |n: usize| {
+            let steps: Vec<Value> = (1..=n).map(|i| serde_json::json!({"text": if i == n { "Send [[total]]".into() } else { format!("Step {i}") }, "how": "files"})).collect();
+            serde_json::json!({"steps": steps, "inputs": [{"name": "total", "value": "9"}]}).to_string()
+        };
+        assert_eq!(read_plan(&many(MAX_STEPS), &draft()).unwrap().steps.len(), MAX_STEPS);
+        let full = read_plan(&many(MAX_STEPS - 1), &d).unwrap();
+        assert_eq!((full.steps.len(), full.steps[0].how, full.steps[MAX_STEPS - 1].text.as_str()), (MAX_STEPS, How::You, "Send [[total]]"));
+        assert!(read_plan(&many(MAX_STEPS), &d).unwrap_err().to_string().contains("more than 20 steps"));
+        assert!(prompt(&d).contains("at most 19 steps") && prompt(&draft()).contains("at most 20 steps"));
         // An input the steps name but nobody described.
         let p = checked(Plan { steps: vec![Step { text: "Open [[file]]\u{200b}\nnow".into(), how: How::Files, asks: false }], ..Default::default() }).unwrap();
         assert_eq!((p.steps[0].text.as_str(), p.inputs[0].name.as_str(), p.inputs[0].changes), ("Open [[file]] now", "file", true));
@@ -788,12 +845,30 @@ mod tests {
         assert!(!folder(dir.path()).exists(), "the recording is deleted");
         assert_eq!(learned(&store), std::slice::from_ref(&task));
         assert!(!store.kv_get(LEARNED).unwrap().contains("84.2"));
-        assert_eq!(skill.sha256, crate::util::sha256_hex(skill_text(&task.name, task.plan.as_ref().unwrap()).as_bytes()), "the kept plan gives the same skill");
+        let plan = task.plan.as_ref().unwrap();
+        assert!(as_saved(&task.name, plan, &skill.sha256), "the kept plan gives the same skill");
+        assert!(skill.body.contains("the owner said it worked") && !skill.body.contains("and it worked in"), "{}", skill.body);
+        // One saved before the wording changed can still be shared. One changed by hand can't.
+        let file = cfg.skills_dir().join(format!("{}.md", task.skill));
+        let saved = std::fs::read_to_string(&file).unwrap();
+        std::fs::write(&file, saved.replace(KNOWN, "The owner showed you this task once and it worked in a practice run.")).unwrap();
+        assert!(crate::share::find(&store, &cfg, &format!("shown:{}", task.skill)).is_ok());
+        std::fs::write(&file, saved.replace(KNOWN, "It always works.")).unwrap();
+        assert!(crate::share::find(&store, &cfg, &format!("shown:{}", task.skill)).is_err());
+        std::fs::write(&file, saved).unwrap();
         let ask = repeat_prompt(&task, &BTreeMap::from([("amount".into(), "90".into()), ("other".into(), "x".into())]));
         assert!(ask.contains("`file-the-power-bill-2`") && ask.contains("- amount: 90") && !ask.contains("other"), "{ask}");
         assert!(forget(&store, &cfg, &task.skill).unwrap());
         assert!(!forget(&store, &cfg, "file-the-power-bill").unwrap(), "only what was shown can be forgotten here");
         assert!(crate::skills::find(&cfg.skills_dir(), &task.skill).is_none() && learned(&store).is_empty());
+
+        // The skill was deleted and another one has its name now: only the entry goes.
+        d.save(dir.path()).unwrap();
+        let task = save(&store, &cfg, &d, 6).unwrap();
+        let file = cfg.skills_dir().join(format!("{}.md", task.skill));
+        std::fs::write(&file, "---\ndescription: another\n---\nanother skill").unwrap();
+        assert!(forget(&store, &cfg, &task.skill).unwrap() && learned(&store).is_empty());
+        assert!(std::fs::read_to_string(&file).unwrap().contains("another skill"));
     }
 
     #[test]

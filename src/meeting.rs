@@ -57,14 +57,14 @@ pub fn save(store: &Store, title: &str, transcript: &str) -> Result<Meeting> {
     let text = serde_json::to_string(&meeting)?;
     let mut order: Vec<String> = vec![];
     let mut full = false;
-    // The list first, so a meeting being saved is never taken for a leftover.
-    store.kv_update(INDEX, |old| {
+    // The list and the meeting together: one that cannot be saved puts no other off the list, and one
+    // being saved is never taken for a leftover.
+    store.kv_update_beside(INDEX, |old| {
         order = std::iter::once(id.clone()).chain(old.unwrap_or_default().lines().filter(|s| !s.is_empty()).map(str::to_string)).collect();
         full = order.len() > KEEP;
         order.truncate(KEEP);
         order.join("\n")
-    })?;
-    store.kv_set(&key(&id), &text)?;
+    }, (&key(&id), &text))?;
     if full {
         // What fell off the list goes for good, also what an older version left behind.
         for (k, _) in store.kv_with_prefix("meeting:")? {
@@ -72,6 +72,12 @@ pub fn save(store: &Store, title: &str, transcript: &str) -> Result<Meeting> {
             if !order.iter().any(|kept| kept == left) && !listed(store, left) {
                 store.delete_meeting(&k, left)?;
             }
+        }
+    }
+    if order.len() == KEEP {
+        if let Some(oldest) = order.last().and_then(|id| get(store, id).ok().flatten()) {
+            // Once, not at every meeting from here on.
+            let _ = store.add_inbox_once("meetings:full", "Your list of meetings is full", &format!("Heron keeps your newest {KEEP} meetings. Each one you save from now on replaces the oldest, with its transcript and notes. The next to go is \"{}\". Copy what you still need.", oldest.title));
         }
     }
     Ok(meeting)
@@ -88,7 +94,12 @@ fn listed(store: &Store, id: &str) -> bool {
 /// Delete one meeting: its transcript and notes.
 pub fn remove(store: &Store, id: &str) -> Result<()> {
     store.kv_update(INDEX, |old| old.unwrap_or_default().lines().filter(|l| *l != id).collect::<Vec<_>>().join("\n"))?;
-    store.delete_meeting(&key(id), id)
+    store.delete_meeting(&key(id), id)?;
+    if store.kv_get(INDEX).unwrap_or_default().lines().filter(|l| !l.is_empty()).count() < KEEP {
+        // There is room again, so a list that fills up later is worth saying again. The meeting is gone either way.
+        let _ = store.kv_set("meetings:full", "");
+    }
+    Ok(())
 }
 
 pub fn get(store: &Store, id: &str) -> Result<Option<Meeting>> {
@@ -212,12 +223,21 @@ mod tests {
             save(&store, &format!("Call {n}"), "Sam: hello").unwrap();
         }
         assert!(get(&store, &first.id).unwrap().is_some());
+        let told = store.inbox(true, 10).unwrap();
+        assert!(told.len() == 1 && told[0].body.contains("The next to go is \"First\""), "said before it goes: {told:?}");
         let last = save(&store, "Last", "Sam: hello").unwrap();
         assert!(get(&store, &first.id).unwrap().is_none());
+        assert_eq!(store.inbox(true, 10).unwrap().len(), 1, "told once, not at every meeting");
         assert_eq!(store.kv_with_prefix("meeting:").unwrap().len(), KEEP + 1, "the listed ones, and the key that is not ours");
+        // One that cannot be saved puts nothing off the list.
+        store.execute_batch_for_test("CREATE TRIGGER no_body BEFORE INSERT ON kv WHEN NEW.v LIKE '%Never kept%' BEGIN SELECT RAISE(ABORT, 'disk full'); END;");
+        assert!(save(&store, "Never kept", "Sam: hello").is_err());
+        assert_eq!(list(&store, 500).unwrap().len(), KEEP);
         remove(&store, &last.id).unwrap();
         assert!(get(&store, &last.id).unwrap().is_none());
         assert_eq!(list(&store, 500).unwrap().len(), KEEP - 1);
+        save(&store, "Full again", "Sam: hello").unwrap();
+        assert_eq!(store.inbox(true, 10).unwrap().len(), 2, "a list that filled up again is told again");
     }
 
     #[test]

@@ -240,7 +240,7 @@ fn run_script(code: &str, tools: &[String], limits: &Limits, tx: tokio::sync::mp
                     *denied.borrow_mut() = Some(text.clone());
                     Err(terminate(format!("denied: {text}")))
                 }
-                Settled::Failed => Err(format!("{name} failed: {}", unwrap_untrusted(text.strip_prefix("Error: ").unwrap_or(&text))).into()),
+                Settled::Failed | Settled::EndedInError => Err(format!("{name} failed: {}", unwrap_untrusted(text.strip_prefix("Error: ").unwrap_or(&text))).into()),
                 Settled::Ran => Ok(unwrap_untrusted(&text).to_string()),
             }
         })
@@ -338,7 +338,7 @@ impl Agent {
                 return (format!("Permission denied: {reason}. Do not retry or work around this; tell the user."), Settled::Refused, false);
             }
             Verdict::Ask => {
-                let req = ApprovalRequest { tool: RUN_PROGRAM.into(), summary: reveal(&summary).into_owned(), risk: Effect::LocalRead, detail: reveal(&crate::tools::card::whole(code)).into_owned(), tainted, args: args.clone(), session_id: ctx.session_id.clone(), always_rule: None, once_only: true };
+                let req = ApprovalRequest { tool: RUN_PROGRAM.into(), summary: reveal(&summary).into_owned(), risk: Effect::LocalRead, detail: reveal(&crate::tools::card::whole(code)).into_owned(), tainted, args: args.clone(), session_id: ctx.session_id.clone(), always_rule: None, always_site: None, once_only: true };
                 if let Approval::Deny(reason) = self.approver.approve(&req).await {
                     let reason = reason.unwrap_or_else(|| "the user declined this action".into());
                     refused("denied-by-user", &reason, "Not allowed, so this was not done.");
@@ -735,11 +735,12 @@ mod tests {
         (r, approver, s)
     }
 
-    fn assert_gated(r: &Rig, approver: &ReadsOnly, s: &Session) {
+    /// `offered`: the rule a yes for good would add, which only a card at the owner's own computer offers.
+    fn assert_gated(r: &Rig, approver: &ReadsOnly, s: &Session, offered: Option<&str>) {
         let asked = approver.asked.lock().unwrap();
         assert!(asked.iter().any(|q| q.tool == "read_file" && q.risk == Effect::SensitiveRead), "the credential read asked: {:?}", asked.iter().map(|q| &q.tool).collect::<Vec<_>>());
         let fetch = asked.iter().find(|q| q.tool == "web_fetch").expect("the fetch inside the program asked");
-        assert!(fetch.once_only && fetch.always_rule.is_none() && !fetch.can_session() && !fetch.can_always(), "once only: {fetch:?}");
+        assert!(fetch.once_only && fetch.always_rule.as_deref() == offered && !fetch.can_session(), "{fetch:?}");
         let out = tool_result(s);
         assert!(out.starts_with("Permission denied") && !out.contains("sent"), "{out}");
         let fetches: Vec<_> = audit(&r.agent.store).into_iter().filter(|e| e.tool == "web_fetch").collect();
@@ -750,13 +751,13 @@ mod tests {
     #[tokio::test]
     async fn a_program_meets_the_egress_gate_after_a_credential_read() {
         let (r, approver, s) = program_exfil(Mode::Ask, crate::agent::Origin::User).await;
-        assert_gated(&r, &approver, &s);
+        assert_gated(&r, &approver, &s, Some("always=egress+secret:web_fetch:*"));
     }
 
     #[tokio::test]
     async fn a_program_in_an_outside_channel_meets_the_egress_gate_in_auto_mode() {
         let (r, approver, s) = program_exfil(Mode::Auto, crate::agent::Origin::Telegram).await;
-        assert_gated(&r, &approver, &s);
+        assert_gated(&r, &approver, &s, None);
     }
 
     #[tokio::test]
@@ -873,6 +874,15 @@ mod tests {
         let log = r.agent.call_tool(&ctx, "read_log", &json!({})).await;
         assert_eq!(log, Ok("Error: this line is the file's own text".to_string()));
         assert!(matches!(r.agent.call_tool(&ctx, "read_broken", &json!({})).await, Err(crate::workflow::ToolError::Failed(m)) if m.contains("it broke")));
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_program_can_catch_a_command_that_failed() {
+        let r = rig(vec![], Mode::Yolo, Arc::new(AllowAll), true);
+        let (text, settled) = typed(&r, RUN_PROGRAM, json!({"code": "try { shell(#{command: \"echo half; exit 3\"}); print(\"went on\"); } catch(e) { print(\"caught \" + e); }"})).await;
+        assert!(text.contains("caught") && text.contains("half") && text.contains("[exit code 3]") && !text.contains("went on"), "{text}");
+        assert_eq!(settled, Settled::Ran);
     }
 
     #[tokio::test]
