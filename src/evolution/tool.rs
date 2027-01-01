@@ -95,7 +95,7 @@ fn offer_change(ctx: &ToolCtx, args: &Value, capability: &str, why: &str, change
     }
     let brief = format!("Heron can't do this yet: {capability}\nWhy: {why}\n\n{}", change.trim());
     let title = format!("Teach Heron to {}", crate::util::preview(capability, 60));
-    let id = crate::proactive::offer::save_own_code(&ctx.store, &ctx.session_id, &title, &crate::util::preview(why, 180), &brief, crate::util::now_ts())?;
+    let id = crate::proactive::offer::save_own_code(&ctx.store, (&ctx.session_id, &ctx.doer()), &title, &crate::util::preview(why, 180), &brief, crate::util::now_ts())?;
     Ok(format!("Offered as suggestion #{id}. Nothing starts until the user approves it on the card. The work is then done in a separate copy of Heron's code, and they review it before it goes anywhere. The Heron that is running does not change."))
 }
 
@@ -250,6 +250,7 @@ mod tests {
             tainted: Arc::new(AtomicBool::new(tainted)),
             seen_urls: Default::default(),
             from_phone: false,
+            handed: None,
         }
     }
 

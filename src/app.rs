@@ -1604,6 +1604,9 @@ impl App {
             model_pin: None,
             takes_messages: false,
             seat: None,
+            handed_to: vec![],
+            handed: None,
+            settings: None,
         }
     }
 
@@ -2684,6 +2687,10 @@ impl App {
         // there. It can also be a reply in the owner's conversation: its requests say so themselves.
         let own = crate::agent::Origin::Proactive.as_str();
         if parked.origin == own || self.store.session_origin(&parked.session_id).as_deref() == Some(own) {
+            return None;
+        }
+        // It may be from an agent the work was handed to, and a yes for good must not go to another one.
+        if !matches!(self.store.kv_read(&crate::agents::handed_out_key(&parked.session_id)), Ok(None)) {
             return None;
         }
         let tool = self.tools.get(&parked.tool).filter(|tool| !tool.changed_since_connected())?;
@@ -4803,6 +4810,9 @@ mod tests {
             assert_eq!(waiting.len(), usize::from(changed), "{changed}");
             let id = app.store.park_approval(&session.id, "mcp__shop__refund", "{}", "{}", "", "DANGEROUS", false, "a job").unwrap();
             assert_eq!(app.always_for_parked(&app.store.get_approval(id).unwrap()).is_some(), !changed);
+            // Another agent may have asked for it, so it can only be allowed this once.
+            app.store.kv_set(&crate::agents::handed_out_key(&session.id), "1").unwrap();
+            assert_eq!(app.always_for_parked(&app.store.get_approval(id).unwrap()), None);
         }
     }
 

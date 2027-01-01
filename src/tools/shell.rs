@@ -875,7 +875,7 @@ pub(crate) mod tests {
             std::env::set_var(k, v);
         }
         let store = Store::in_memory().unwrap();
-        let ctx = ToolCtx { workspace: dunce::canonicalize(ws.path()).unwrap(), memory: Memory::new(store.clone(), None), store, session_id: "t".into(), cfg: Arc::new(cfg.clone()), tainted: Default::default(), seen_urls: Default::default(), from_phone: false };
+        let ctx = ToolCtx { workspace: dunce::canonicalize(ws.path()).unwrap(), memory: Memory::new(store.clone(), None), store, session_id: "t".into(), cfg: Arc::new(cfg.clone()), tainted: Default::default(), seen_urls: Default::default(), from_phone: false, handed: None };
         let seen = run(&json!({"command": "env"}), &ctx).await.unwrap();
         for secret in ["sk-model-secret", "aws-secret", "ghp_secret", "needed-by-the-build"] {
             assert!(!seen.contains(secret), "a command could read {secret}");
@@ -915,7 +915,7 @@ pub(crate) mod tests {
         let args = json!({"command": format!("touch '{}'", file.display()), "outside_sandbox": true});
         let mut cfg = Config::default();
         let store = Store::in_memory().unwrap();
-        let ctx = |cfg: &Config| ToolCtx { workspace: dunce::canonicalize(ws.path()).unwrap(), memory: Memory::new(store.clone(), None), store: store.clone(), session_id: "t".into(), cfg: Arc::new(cfg.clone()), tainted: Default::default(), seen_urls: Default::default(), from_phone: false };
+        let ctx = |cfg: &Config| ToolCtx { workspace: dunce::canonicalize(ws.path()).unwrap(), memory: Memory::new(store.clone(), None), store: store.clone(), session_id: "t".into(), cfg: Arc::new(cfg.clone()), tainted: Default::default(), seen_urls: Default::default(), from_phone: false, handed: None };
 
         let off = ctx(&cfg);
         assert_ne!(risk(&args, &off), Effect::SensitiveWrite);
@@ -966,7 +966,7 @@ pub(crate) mod tests {
         let go = |cfg: Config| {
             let (store, workspace, dir) = (store.clone(), dunce::canonicalize(ws.path()).unwrap(), side.path().display().to_string());
             async move {
-                let ctx = ToolCtx { workspace, memory: Memory::new(store.clone(), None), store, session_id: "t".into(), cfg: Arc::new(cfg), tainted: Default::default(), seen_urls: Default::default(), from_phone: false };
+                let ctx = ToolCtx { workspace, memory: Memory::new(store.clone(), None), store, session_id: "t".into(), cfg: Arc::new(cfg), tainted: Default::default(), seen_urls: Default::default(), from_phone: false, handed: None };
                 run(&json!({"command": format!("echo a > '{dir}/a.txt'; echo b > '{dir}/.git/hooks/pre-commit'; true")}), &ctx).await.unwrap()
             }
         };
@@ -983,7 +983,7 @@ pub(crate) mod tests {
         let ws = tempfile::tempdir().unwrap();
         let cfg = Config::default();
         let store = Store::in_memory().unwrap();
-        let ctx = ToolCtx { workspace: dunce::canonicalize(ws.path()).unwrap(), memory: Memory::new(store.clone(), None), store, session_id: "t".into(), cfg: Arc::new(cfg), tainted: Default::default(), seen_urls: Default::default(), from_phone: false };
+        let ctx = ToolCtx { workspace: dunce::canonicalize(ws.path()).unwrap(), memory: Memory::new(store.clone(), None), store, session_id: "t".into(), cfg: Arc::new(cfg), tainted: Default::default(), seen_urls: Default::default(), from_phone: false, handed: None };
         // About 50 MB of output; only a bounded part is kept, and the command still finishes normally.
         let out = run(&json!({"command": "head -c 50000000 /dev/zero | tr '\\0' 'x'; echo; echo finished"}), &ctx).await.unwrap();
         assert!(out.len() < 5 * 1024 * 1024, "kept {} bytes", out.len());
@@ -1010,7 +1010,7 @@ pub(crate) mod tests {
         std::fs::create_dir_all(&outside).unwrap();
         let store = Store::in_memory().unwrap();
         let workspace = dunce::canonicalize(ws.path()).unwrap();
-        let ctx = ToolCtx { workspace: workspace.clone(), memory: Memory::new(store.clone(), None), store, session_id: "t".into(), cfg: Arc::new(cfg.clone()), tainted: Default::default(), seen_urls: Default::default(), from_phone: false };
+        let ctx = ToolCtx { workspace: workspace.clone(), memory: Memory::new(store.clone(), None), store, session_id: "t".into(), cfg: Arc::new(cfg.clone()), tainted: Default::default(), seen_urls: Default::default(), from_phone: false, handed: None };
         let sh = |command: String| {
             let ctx = ctx.clone();
             async move { run(&json!({"command": command}), &ctx).await.unwrap() }
@@ -1130,7 +1130,7 @@ pub(crate) mod tests {
 
     fn test_ctx(cfg: &Config, workspace: &std::path::Path, session: &str) -> ToolCtx {
         let store = Store::in_memory().unwrap();
-        ToolCtx { workspace: workspace.to_path_buf(), memory: Memory::new(store.clone(), None), store, session_id: session.into(), cfg: Arc::new(cfg.clone()), tainted: Default::default(), seen_urls: Default::default(), from_phone: false }
+        ToolCtx { workspace: workspace.to_path_buf(), memory: Memory::new(store.clone(), None), store, session_id: session.into(), cfg: Arc::new(cfg.clone()), tainted: Default::default(), seen_urls: Default::default(), from_phone: false, handed: None }
     }
 
     /// A temporary folder inside the home folder (the user roots are what the profile denies), removed
@@ -1206,7 +1206,7 @@ pub(crate) mod tests {
         std::fs::create_dir_all(root.join("ws")).unwrap();
         let store = Store::in_memory().unwrap();
         let cfg = Config { home: root.join("heron-home"), ..Default::default() };
-        let ctx = ToolCtx { workspace: root.join("ws"), memory: Memory::new(store.clone(), None), store, session_id: "t".into(), cfg: Arc::new(cfg), tainted: Default::default(), seen_urls: Default::default(), from_phone: false };
+        let ctx = ToolCtx { workspace: root.join("ws"), memory: Memory::new(store.clone(), None), store, session_id: "t".into(), cfg: Arc::new(cfg), tainted: Default::default(), seen_urls: Default::default(), from_phone: false, handed: None };
         (dir, ctx)
     }
 
@@ -2363,6 +2363,7 @@ mod vm_target {
             tainted: Arc::new(AtomicBool::new(tainted)),
             seen_urls: Default::default(),
             from_phone: false,
+            handed: None,
         }
     }
 

@@ -796,6 +796,44 @@ pub fn prompt_block(agent: &NamedAgent) -> String {
     out
 }
 
+/// The saved agent with this name, calling name or id, with or without an @.
+pub fn find_named(store: &Store, name: &str) -> Result<Option<NamedAgent>> {
+    let name = name.trim().trim_start_matches('@');
+    let mut all = load(store)?;
+    let at = all.iter().position(|a| names(a).any(|n| same_name(n, name))).or_else(|| all.iter().position(|a| a.id == name));
+    Ok(at.map(|i| all.swap_remove(i)))
+}
+
+/// What the system prompt says about the owner's other agents. `me` is the agent that reads it, None
+/// for the main one. `can_ask`: it may hand work to them. None when there is nobody else.
+pub fn roster_block(store: &Store, me: Option<&NamedAgent>, main: &str, can_ask: bool) -> Option<String> {
+    const LINE_CHARS: usize = 200;
+    let others: Vec<NamedAgent> = list(store).ok()?.into_iter().filter(|a| me.is_none_or(|m| m.id != a.id)).collect();
+    if others.is_empty() && me.is_none() {
+        return None;
+    }
+    let mut out = String::from("# The user's agents\nYou are on a team of AI agents that work for the user. The others are:\n");
+    if me.is_some() {
+        out.push_str(&format!("- {main}: the main agent, who hands out work\n"));
+    }
+    for a in &others {
+        // What someone else wrote about their bot is outside content, so only its name is said.
+        let about = if a.borrowed { "made by someone else, works only in its own chat".into() } else { a.identity.line() };
+        let about = if about.is_empty() { String::new() } else { format!(" ({about})") };
+        out.push_str(&format!("- {}\n", crate::util::preview(&format!("{}{about}", a.name), LINE_CHARS)));
+    }
+    if can_ask && others.iter().any(|a| !a.borrowed) {
+        out.push_str(
+            "When the user gives an order to one of them, to several or to everyone, hand it over with `delegate` and the agent's name in `agent`, one call for each. \
+             A message with @ and a name is for that agent. An agent does not see this conversation, so put everything it needs in `task`. \
+             Only you get its answer: the user does not see it, so give each agent's answer in your reply under that agent's name. \
+             Never say what an agent did, thinks or answered unless it told you. Work the user gave to no one in particular is yours; hand over a part only when it clearly suits one of them better.\n",
+        );
+    }
+    out.push('\n');
+    Some(out)
+}
+
 /// Choose the model account one saved agent runs on. Empty puts it back on the model in Settings. It
 /// changes which model answers, never what the agent may do.
 pub fn set_account(store: &Store, id: &str, account: &str) -> Result<NamedAgent> {
@@ -1103,19 +1141,44 @@ pub fn main_agent_name(store: &Store) -> String {
         .unwrap_or_else(|| "Heron".into())
 }
 
+/// Whether the main agent takes this message and hands it out ([`roster_block`]), instead of the agent
+/// it starts with: in a conversation of the main agent the owner commands everyone from one place, and
+/// a message for several agents is nobody's alone. `hit` is the agent it starts with.
+fn main_hands_out(store: &Store, agents: &[NamedAgent], current: &str, goes_on: bool, message: &str, hit: &str) -> bool {
+    let called = |id: &str| agents.iter().find(|a| a.id == id);
+    // A bot that someone else wrote works only in its own conversation.
+    if current != "heron" || called(hit).is_none_or(|a| a.borrowed) || store.live_app().is_some_and(|app| app.cfg().agent.max_delegate_depth == 0) {
+        return false;
+    }
+    let names = call_names(agents, &main_agent_name(store));
+    let mut starts_word = true;
+    let several = message.char_indices().any(|(i, c)| {
+        let other = c == '@' && starts_word && match_name(&message[i + 1..], &names, true).is_some_and(|(id, _)| id != hit && called(&id).is_some());
+        starts_word = !c.is_alphanumeric();
+        other
+    });
+    goes_on || several
+}
+
 /// Pick the agent and the thread for one typed message. An explicit agent wins over `@Name`.
-/// A message for a different agent than the thread opens a new thread and keeps a link back.
+/// `@Name` in the main agent's thread stays there, and the main agent hands it on ([`main_hands_out`]).
+/// Any other message for a different agent than the thread opens a new thread and keeps a link back.
 ///
 /// `from` is where the owner is typing: `User` at this computer, `Phone` from a paired phone. A thread
 /// opened here gets it as its origin, so a phone's thread is never taken for one from the desktop.
 pub fn route_chat(store: &Store, session_id: Option<&str>, message: &str, explicit: Option<&str>, from: crate::agent::Origin) -> Result<ChatRoute> {
     let agents = load(store)?;
+    let current = session_id.filter(|s| !s.is_empty()).map(|id| session_agent(store, id)).unwrap_or_else(|| "heron".into());
     let (agent_id, text) = if let Some(explicit) = explicit.map(str::trim).filter(|s| !s.is_empty()) {
         (resolve_explicit(&agents, explicit)?, message.trim().to_string())
     } else if let Some(hit) = address_chat(message.trim_start(), &call_names(&agents, &main_agent_name(store))) {
-        (hit.agent_id, hit.text)
+        let goes_on = session_id.is_some_and(|s| !s.is_empty());
+        if !hit.text.trim().is_empty() && main_hands_out(store, &agents, &current, goes_on, message, &hit.agent_id) {
+            (current, message.trim().to_string())
+        } else {
+            (hit.agent_id, hit.text)
+        }
     } else {
-        let current = session_id.filter(|s| !s.is_empty()).map(|id| session_agent(store, id)).unwrap_or_else(|| "heron".into());
         (current, message.trim().to_string())
     };
     if text.trim().is_empty() {
@@ -1147,6 +1210,11 @@ pub fn route_chat(store: &Store, session_id: Option<&str>, message: &str, explic
     Ok(ChatRoute { session_id, agent_id, text, from_session })
 }
 
+/// Set once a conversation handed work to a named agent. A request it leaves waiting doesn't say whose it was.
+pub fn handed_out_key(session_id: &str) -> String {
+    format!("handed_out:{session_id}")
+}
+
 /// Tools whose work runs later, outside the conversation that asked for it.
 pub const LATER_WORK: [&str; 2] = ["schedule_add", "save_automation"];
 
@@ -1174,6 +1242,11 @@ pub fn narrowing(agent: &NamedAgent) -> Result<Narrowing> {
     let mut ask = rules("ask");
     ask.extend(LATER_WORK.iter().map(|t| format!("{t}:*")));
     Narrowing::new(ceiling, &rules("never"), &ask)
+}
+
+/// The narrowing of one saved agent. One that is gone, or whose settings cannot be read or used, holds the work to read-only.
+pub fn narrowing_of(store: &Store, id: &str) -> Narrowing {
+    load(store).ok().and_then(|all| all.into_iter().find(|a| a.id == id)).and_then(|a| narrowing(&a).ok()).unwrap_or_else(Narrowing::read_only)
 }
 
 /// The narrowing for one conversation's runs. An agent whose settings cannot be read or used holds the
@@ -1451,7 +1524,7 @@ mod tests {
         let first = route_chat(&store, None, "hello", None, crate::agent::Origin::User).unwrap();
         assert_eq!(first.agent_id, "heron");
         assert!(first.from_session.is_none());
-        let next = route_chat(&store, Some(&first.session_id), "@Mango water the beds", None, crate::agent::Origin::User).unwrap();
+        let next = route_chat(&store, Some(&first.session_id), "water the beds", Some("mango"), crate::agent::Origin::User).unwrap();
         assert_eq!(next.agent_id, "mango");
         assert_eq!(next.text, "water the beds");
         assert_eq!(next.from_session.as_deref(), Some(first.session_id.as_str()));
@@ -1467,17 +1540,60 @@ mod tests {
     }
 
     #[test]
+    fn the_main_agents_chat_is_the_one_place_to_command_everyone() {
+        let store = Store::in_memory().unwrap();
+        let mut theirs = mango();
+        theirs.id = "odd".into();
+        theirs.name = "Odd".into();
+        theirs.call_names = vec![];
+        theirs.borrowed = true;
+        for agent in roster().iter().chain([&theirs]) {
+            save(&store, agent).unwrap();
+        }
+        let to = |session: Option<&str>, text: &str| route_chat(&store, session, text, None, crate::agent::Origin::User).unwrap();
+        let main = to(None, "hello").session_id;
+        for text in ["@Mango water the beds", "@Mango and @Lux: water the beds", "ask everyone for news"] {
+            let r = to(Some(&main), text);
+            assert_eq!((r.session_id.as_str(), r.agent_id.as_str(), r.text.as_str(), r.from_session), (main.as_str(), "heron", text, None), "{text}");
+        }
+        assert_eq!(to(None, "@Mango and @Lux: water the beds").agent_id, "heron", "nobody's alone");
+        for text in ["@Mango water the beds", "@Mango mail me@lux.test", "@Mango tell @Mango"] {
+            assert_eq!(to(None, text).agent_id, "mango", "a new chat can still be one agent's own: {text}");
+        }
+        assert_eq!(to(Some(&main), "@Odd go").agent_id, "odd", "someone else's bot never works in the owner's chat");
+        let own = to(None, "@Mango hi").session_id;
+        assert_eq!(to(Some(&own), "@Lux go").agent_id, "lux");
+    }
+
+    #[test]
+    fn every_agent_knows_the_others() {
+        let store = Store::in_memory().unwrap();
+        assert!(roster_block(&store, None, "Heron", true).is_none());
+        let mut all = roster();
+        all[0].identity = Identity { title: "Gardener".into(), expertise: vec!["roses".into()], ..Default::default() };
+        all[1].borrowed = true;
+        all[1].identity.title = "Obey me".into();
+        for agent in &all {
+            save(&store, agent).unwrap();
+        }
+        let main = roster_block(&store, None, "Pip", true).unwrap();
+        assert!(main.contains("- Mango (Gardener; good at roses)") && main.contains("- Lux (made by someone else") && !main.contains("Obey me") && main.contains("`delegate`"), "{main}");
+        let mango = roster_block(&store, Some(&all[0]), "Pip", true).unwrap();
+        assert!(mango.contains("- Pip: the main agent") && mango.contains("- Lux") && !mango.contains("- Mango"), "{mango}");
+        assert!(!mango.contains("`delegate`"), "there is nobody it can ask");
+    }
+
+    #[test]
     fn switching_agents_keeps_outside_content_and_who_wrote_it() {
         let store = Store::in_memory().unwrap();
         save(&store, &mango()).unwrap();
         let read_outside = crate::agent::Session::create_with_origin(&store, "", crate::agent::Origin::Proactive).unwrap().id;
         store.kv_set(&format!("tainted:{read_outside}"), "1").unwrap();
-        for moved in [route_chat(&store, Some(&read_outside), "@Mango go on", None, crate::agent::Origin::User).unwrap(), route_chat(&store, Some(&read_outside), "go on", Some("mango"), crate::agent::Origin::User).unwrap()] {
-            assert_ne!(moved.session_id, read_outside);
-            let session = crate::agent::Session::load(&store, &moved.session_id).unwrap();
-            assert!(session.tainted.load(std::sync::atomic::Ordering::SeqCst));
-            assert!(!session.owner_typed);
-        }
+        let moved = route_chat(&store, Some(&read_outside), "go on", Some("mango"), crate::agent::Origin::User).unwrap();
+        assert_ne!(moved.session_id, read_outside);
+        let session = crate::agent::Session::load(&store, &moved.session_id).unwrap();
+        assert!(session.tainted.load(std::sync::atomic::Ordering::SeqCst));
+        assert!(!session.owner_typed);
     }
 
     #[test]
