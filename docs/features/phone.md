@@ -380,7 +380,8 @@ are taken from that key, this computer's certificate, the phone's id and a rando
 key, so typing them at the Mac says that this key is yours. They wait five minutes and take three tries, and a phone
 can offer five keys in that time. A phone or a Mac from before this
 says that it needs an update. A phone that is already set up stays so.
-When you make new numbers, the key before goes on counting until the new one is on. The iPhone keeps both until then.
+When you make new numbers, the phone can't allow anything until they are typed at the Mac. If they are not typed
+in time, or are typed wrong three times, the key before counts again. The iPhone keeps both until then.
 
 For each question Heron draws up a card with the whole call: what Heron says it does, every argument, the folder, the file it would touch,
 who asked, and a plain sentence for what came from outside and for what it deletes, installs or sends. The

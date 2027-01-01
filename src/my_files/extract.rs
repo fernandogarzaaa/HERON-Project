@@ -262,6 +262,8 @@ fn decode(bytes: &[u8]) -> Result<String, Unread> {
     let text = match bytes {
         [0xff, 0xfe, rest @ ..] => utf16(rest, u16::from_le_bytes),
         [0xfe, 0xff, rest @ ..] => utf16(rest, u16::from_be_bytes),
+        // Not one character outside ASCII reads as UTF-8: an older file in Latin-1, as Windows writes it.
+        _ if std::str::from_utf8(bytes).is_err() && bytes.utf8_chunks().all(|c| c.valid().is_ascii()) => bytes.iter().map(|b| windows_1252(*b)).collect(),
         _ => String::from_utf8_lossy(bytes).into_owned(),
     };
     // A binary file with a text name.
@@ -269,6 +271,14 @@ fn decode(bytes: &[u8]) -> Result<String, Unread> {
         return Err(Unread::Damaged);
     }
     Ok(text.trim_start_matches('\u{feff}').to_string())
+}
+
+/// Latin-1, with the signs Windows puts where it has none.
+fn windows_1252(byte: u8) -> char {
+    match byte {
+        0x80..=0x9f => "€\u{81}‚ƒ„…†‡ˆ‰Š‹Œ\u{8d}Ž\u{8f}\u{90}‘’“”•–—˜™š›œ\u{9d}žŸ".chars().nth(usize::from(byte - 0x80)).unwrap_or('\u{fffd}'),
+        _ => char::from(byte),
+    }
 }
 
 fn utf16(bytes: &[u8], unit: fn([u8; 2]) -> u16) -> String {
@@ -640,6 +650,15 @@ fn sheet(bytes: &[u8]) -> Result<Vec<Block>, Unread> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_text_saved_as_latin_1_keeps_its_umlauts() {
+        let read = |bytes: &[u8]| super::decode(bytes).ok().unwrap();
+        assert_eq!(read(b"Gr\xfc\xdfe aus K\xf6ln \x96 5 \x80"), "Grüße aus Köln – 5 €");
+        assert_eq!(read("Grüße".as_bytes()), "Grüße");
+        // UTF-8 with one broken byte stays UTF-8.
+        assert_eq!(read(b"Gr\xc3\xbc\xc3\x9fe \xff"), "Grüße \u{fffd}");
+    }
+
     use super::*;
 
     #[test]

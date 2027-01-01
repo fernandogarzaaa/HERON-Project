@@ -1776,6 +1776,18 @@ use super::voice::MAX_SPEAK_CHARS;
     }
 
     #[tokio::test]
+    async fn a_second_opinion_says_in_plain_words_why_one_left() {
+        let h = harness(scripted(vec![]), true, |_| {}).await;
+        let gpt = Arc::new(ScriptedLlm::new(vec![Message::assistant("Rust.")]));
+        let broken = FailingLlm("[gemini-4-carbon] 401 Unauthorized from https://generativelanguage.googleapis.com/v1beta/openai: {\"error\":{\"message\":\"bad key\"}}\nCheck your API key (see `heron doctor`).");
+        let [a, b] = team_accounts(&h, gpt, Arc::new(broken)).await;
+        let made = h.json("POST", "/opinions", json!({"question": "Rust or Go?", "members": [{"account": a}, {"account": b}], "rounds": 1})).await;
+        let o = opinion_end(&h, made["id"].as_str().unwrap()).await;
+        let why = o["voices"][1]["left"].as_str().unwrap();
+        assert!(why.starts_with("Your API key was not accepted") && !why.contains("401") && !why.contains('{'), "{why}");
+    }
+
+    #[tokio::test]
     async fn several_ais_answer_argue_and_are_compared() {
         let h = harness(scripted(vec![]), true, |_| {}).await;
         let gpt = Arc::new(ScriptedLlm::new(vec![Message::assistant("Rust."), Message::assistant(format!("Still Rust, whatever [B] says.{ARGUED}")), Message::assistant(COMPARED)]));

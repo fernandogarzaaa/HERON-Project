@@ -68,6 +68,7 @@ mod tests {
             "Recovery phrase: apple river stone cloud table green house light paper music ocean tiger",
             "key eyJhbGciOiJIUzI1NiIsInR5.eyJzdWIiOiIxMjM0NTY3ODkw.abc",
             "postgres://ana:tea@db.example/shop",
+            "DB_PASSWORD='two words here'",
             "4111 1111 1111 1111 exp 04/29 CVV 123",
             "-----BEGIN OPENSSH PRIVATE KEY-----\nabc",
         ] {
@@ -79,6 +80,7 @@ mod tests {
             "The recovery phrase in physiotherapy lasts several weeks and needs patience, regular rest and careful daily movement",
             "Contact: ana@example.com, https://example.com/plan",
             "Invoice 2026-114, total 312.40, due 15 January",
+            "The secret: 'twas the cook's idea all along",
         ] {
             assert!(!in_text(text), "{text}");
         }

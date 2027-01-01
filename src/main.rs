@@ -1374,11 +1374,12 @@ async fn doctor(cfg: &Config) -> Result<()> {
             None => "login status not probed for this provider".to_string(),
         };
         println!(
-            "{} cli         {} — {} — version {}, {}",
+            "{} cli         {} — {} — version {}{}{}",
             ok(st.installed),
             spec.binary,
             login,
             st.version.as_deref().unwrap_or("unknown"),
+            if st.hint.is_empty() { "" } else { ", " },
             st.hint
         );
     }

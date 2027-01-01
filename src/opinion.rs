@@ -582,6 +582,13 @@ pub struct Runner<'a> {
     pub main: Arc<dyn Llm>,
 }
 
+/// Why a voice could not answer, without the provider's own text.
+fn reason(e: &anyhow::Error) -> String {
+    let raw = format!("{e:#}");
+    // The note about saying "continue" is about a conversation, and this is not one.
+    crate::llm::explain::plain(&raw).map_or(raw, |said| said.split(" Nothing is lost:").next().unwrap_or_default().to_string())
+}
+
 impl Runner<'_> {
     /// One call as this voice: what it wrote, and what it cost in dollars where that is known.
     async fn say(&self, v: &Voice, messages: Vec<Message>) -> Result<(String, f64)> {
@@ -627,7 +634,7 @@ impl Runner<'_> {
                     open |= position.disagree;
                     o.voices[i].said.push(Said { text, changed: position.changed.trim().to_string() });
                 }
-                Err(e) => o.voices[i].left = Some(format!("{e:#}")),
+                Err(e) => o.voices[i].left = Some(reason(&e)),
             }
             o.save(self.store)?;
         }
@@ -677,7 +684,7 @@ impl Runner<'_> {
                     }
                     why = format!("{} did not write it in a form Heron can read.", o.voices[i].name);
                 }
-                Err(e) => why = format!("{}: {e:#}", o.voices[i].name),
+                Err(e) => why = format!("{}: {}", o.voices[i].name, reason(&e)),
             }
         }
         o.stage = Stage::Done;
