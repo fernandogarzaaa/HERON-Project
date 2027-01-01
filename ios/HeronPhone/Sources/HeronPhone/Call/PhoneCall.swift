@@ -62,6 +62,8 @@ final class PhoneCall: AvatarVoice {
     @ObservationIgnored private var asking: Task<Void, Never>?
     /// The sentence being heard, and when its sound began.
     @ObservationIgnored private var heard: (motion: SpeechMotion, from: CFTimeInterval)?
+    /// iOS is saying a sentence in the owner's Personal Voice, whose sound the app never gets.
+    @ObservationIgnored private var isSpeakingUnheard = false
     @ObservationIgnored private var recentlySaid: [String] = []
     /// When the voice last went quiet, on the host clock.
     @ObservationIgnored private var voiceEndedMs: Int64?
@@ -93,7 +95,14 @@ final class PhoneCall: AvatarVoice {
 
     // MARK: What the avatar follows
 
-    func mouth(at time: CFTimeInterval) -> AvatarMouth? { heard.map { $0.motion.mouth(at: time - $0.from) } }
+    func mouth(at time: CFTimeInterval) -> AvatarMouth? { isSpeakingUnheard ? Self.talking(at: time) : heard.map { $0.motion.mouth(at: time - $0.from) } }
+
+    /// A mouth that only talks, for a voice it can't follow: the movement `characters.js` makes when it is given none.
+    static func talking(at time: CFTimeInterval) -> AvatarMouth {
+        AvatarMouth(open: Float(0.75 * abs(sin(time * 9) * sin(time * 3.7))), wide: Float(0.4 * sin(time * 5.3)),
+                    stress: Float(pow(max(0, sin(time * 2.6)), 6)))
+    }
+
     var ownerLevel: Float? { isOn ? ears?.level : nil }
 
     // MARK: The call
@@ -391,8 +400,13 @@ final class PhoneCall: AvatarVoice {
             guard spoken != nil || piece.personal != nil else { continue }
             isSpeaking = true
             recentlySaid = recentlySaid.suffix(2) + [piece.text]
-            if let own = piece.personal { await personal.say(piece.text, own) }
-            guard mine == turn else { return }
+            if let own = piece.personal {
+                isSpeakingUnheard = true
+                await personal.say(piece.text, own)
+                // A cut-off sentence was already ended by `hush`, and another may be under way.
+                guard mine == turn else { return }
+                isSpeakingUnheard = false
+            }
             guard let spoken else { continue }
             heard = (spoken.motion, CACurrentMediaTime() + sound.delay)
             await sound.play(spoken.samples)
@@ -410,6 +424,7 @@ final class PhoneCall: AvatarVoice {
         speaking?.cancel()
         if isSpeaking { voiceEndedMs = HostClock.nowMs() }
         (queue, speaking, isSpeaking, heard) = ([], nil, false, nil)
+        isSpeakingUnheard = false
         sound.silence()
         personal.stop()
     }

@@ -8,6 +8,7 @@
 - On a call in Mobile Office or an outdoor place, on Mac and iPhone, the character's mouth now opens and closes with the words instead of hanging half open.
 - On an iPhone call, Heron's own voice is not shown or sent as something you said.
 - On a call, saying "okay" or "thanks" while Heron works lets it go on.
+- On iPhone, the character's mouth moves while Heron speaks with your Personal Voice.
 
 ## 0.4.2 — 2027-01-01
 

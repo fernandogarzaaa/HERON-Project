@@ -1,3 +1,4 @@
+import HeronAvatar
 import XCTest
 @testable import HeronPhone
 
@@ -38,3 +39,16 @@ final class PhoneCallWordsTests: XCTestCase {
         XCTAssertTrue(CallWords.interrupt("can you move that to Friday", over: said, echoCancelled: false))
     }
 }
+
+#if os(iOS)
+/// The mouth shown for a Personal Voice, which has no sound to follow.
+@MainActor
+final class PhoneCallTalkingMouthTests: XCTestCase {
+    func testAVoiceWithoutSoundStillMovesTheMouth() {
+        let opened = (0..<120).map { PhoneCall.talking(at: Double($0) / 60).open }
+        XCTAssertGreaterThan(opened.max() ?? 0, 0.5)
+        XCTAssertLessThan(opened.min() ?? 1, 0.1)
+        XCTAssertTrue(opened.allSatisfy { $0 >= 0 && $0 <= 1 })
+    }
+}
+#endif

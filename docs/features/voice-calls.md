@@ -74,7 +74,8 @@ is not the same voice.
 - **Delete** removes the recording. Whoever spoke with it gets one of Heron's own voices.
 
 Your iPhone can also make a **Personal Voice** of you (Settings, Accessibility, Personal Voice). Heron speaks
-with it on that iPhone only, and the character's mouth stays still, because iOS gives no app its sound.
+with it on that iPhone only. The character's mouth moves while it speaks, but can't follow the words, because iOS gives no app
+its sound.
 
 ## For developers
 
