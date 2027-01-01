@@ -136,6 +136,164 @@ enum RealityAccessories {
         return root
     }
 
+    private typealias Front = (Float, Float) -> Float
+
+    private static func surface(_ entity: Entity, parts: [String], box: Bool, body: CompanionBody?) -> Front {
+        if let fit = body?.fit {
+            return { fit.front(at: [$0, $1]) }
+        }
+        let bounds = parts.compactMap { entity.findEntity(named: $0)?.visualBounds(relativeTo: entity) }
+        return { x, y in
+            var z: Float = 0
+            for shape in bounds {
+                let r = shape.extents * 0.5
+                guard r.min() > 0 else { continue }
+                let u = (x - shape.center.x) / r.x
+                let v = (y - shape.center.y) / r.y
+                guard abs(u) <= 1, abs(v) <= 1 else { continue }
+                let factor: Float = box ? 1 : max(0, 1 - u * u - v * v).squareRoot()
+                z = max(z, shape.center.z + r.z * factor)
+            }
+            return z
+        }
+    }
+
+    static func details(_ look: AgentLook, head: Entity?, torso: Entity, body: CompanionBody? = nil) {
+        let box = look.body == "robot"
+        if let head, look.face != "none" {
+            let depth = surface(head, parts: ["headMesh", "snout", "beakUpper"], box: box, body: body)
+            face(look, on: head, body: body, depth: depth)
+        }
+        guard look.mark != "none", AgentLook.marks.contains(look.mark) else { return }
+        let chest = body?.binding.chest ?? torso.findEntity(named: "body")?.position(relativeTo: torso)
+        guard let chest else { return }
+        let depth = surface(torso, parts: ["body", "belly"], box: box, body: body)
+        let offset = look.wear == "tie" || look.wear == "scarf"
+        let x = chest.x + (offset ? 0.094 : 0)
+        let y = chest.y - (body == .bear || body == .dog || body == .rabbit ? 0.061 : 0.014)
+        let normal = SIMD3(depth(x - 0.002, y) - depth(x + 0.002, y),
+                           depth(x, y - 0.002) - depth(x, y + 0.002), 0.004)
+        let pin = Entity()
+        pin.name = "badge"
+        pin.position = [x, y, depth(x, y) + 0.003]
+        pin.orientation = simd_quatf(from: [0, 0, 1], to: simd_normalize(normal))
+        pin.scale = SIMD3(repeating: offset ? 0.082 : 0.102)
+        pin.addChild(ball("backing", 0.58, [1, 1, 0.21], .zero, solid(.ink, 0.78)))
+        badge(look.mark, on: pin)
+        torso.addChild(pin)
+    }
+
+    private static func face(_ look: AgentLook, on head: Entity, body: CompanionBody?, depth: Front) {
+        let origin = body?.binding.head ?? .zero
+        let nose: SIMD3<Float> = body?.fit.nose ?? [0, -0.055, depth(0, -0.055)]
+        var mesh = OutdoorMesh()
+        var dye = look.body == "person" ? OfficeColor.named(look.color) : OfficeColor(0x59392C)
+        switch look.face {
+        case "blush", "freckles":
+            let blush = look.face == "blush"
+            let darkSkin = look.body == "person" && ["s4", "s5"].contains(look.skin)
+            dye = blush ? OfficeColor(0xE88380) : OfficeColor(darkSkin ? 0x321D15 : 0x603627)
+            let spots: [SIMD2<Float>] = blush ? [.zero] : [[-0.017, 0], [0, -0.008], [0.013, 0.006], [-0.005, 0.009]]
+            for side: Float in [-1, 1] {
+                let eye = side < 0 ? body?.fit.lensL : body?.fit.lensR
+                let eyeX: Float = eye?.x ?? side * (look.body == "owl" ? 0.092 : 0.07)
+                let cheekX = eyeX + side * 0.038
+                let cheekY = (eye?.y ?? 0.02) - (look.body == "owl" ? 0.093 : 0.068)
+                for spot in spots {
+                    mesh.grid(10, 8) { u, v in
+                        let a = 2 * u - 1, b = 2 * v - 1
+                        let width: Float = (blush ? 0.029 : 0.005) * (1.01 - b * b).squareRoot()
+                        let x = cheekX + side * spot.x + a * width
+                        let y: Float = cheekY + spot.y + b * (blush ? 0.014 : 0.005)
+                        let lift: Float = (1 - a * a) * (1 - b * b) * (blush ? 0.008 : 0.005)
+                        return ([x, y, depth(x, y) + (body == nil ? 0.0003 : 0.003) + lift], [u, v])
+                    }
+                }
+            }
+        case "moustache":
+            for side: Float in [-1, 1] {
+                mesh.grid(24, 14) { u, v in
+                    let t = side < 0 ? 1 - u : u
+                    let x = nose.x + side * (0.003 + t * 0.091)
+                    let taper = 0.08 + sin(.pi * t)
+                    let arc = nose.y - 0.008 - 0.014 * sin(.pi * t)
+                    let y = arc + 0.026 * (v - 0.5) * taper
+                    let level = depth(x, y)
+                    let root: Float = body == nil ? level : max(level, nose.z - 0.045 * t)
+                    let nap = 0.011 * sin(v * .pi) + 0.0018 * sin(v * 10 * .pi)
+                    return ([x, y, root + 0.004 + taper * nap], [u, v])
+                }
+            }
+        case "beard":
+            let chinY: Float = body?.visit.chinY ?? -0.117
+            mesh.grid(62, 10) { u, v in
+                let t = 2 * u - 1
+                let edge = abs(t)
+                let top = chinY + 0.06 * t * t
+                let x = nose.x + t * (0.116 + 0.006 * v)
+                let wave = 0.004 * cos(48 * t)
+                let y = top - (1 - v) * (0.072 - 0.035 * edge + wave)
+                let z: Float = depth(x, top) + (0.022 + wave) * sin(.pi * v) + 0.004
+                return ([x, y, z], [u, v])
+            }
+        default: return
+        }
+        mesh.place("face:" + look.face, in: head, material: solid(dye, 0.82), at: -origin)
+    }
+
+    private static func badge(_ kind: String, on pin: Entity) {
+        func enamel(_ x: Float, _ y: Float, rise: Float) -> SIMD3<Float> {
+            let base = 0.21 * max(0, 0.58 * 0.58 - x * x - y * y).squareRoot()
+            return [x, y, base - 0.002 + rise]
+        }
+        var mesh = OutdoorMesh()
+        if kind == "moon" {
+            mesh.grid(32, 6) { u, v in
+                let arc = sin(u * .pi)
+                let x: Float = 0.24 - 0.62 * arc + v * (0.008 + 0.36 * arc)
+                let y = 0.45 * cos(u * .pi)
+                return (enamel(x, y, rise: 0.03 * sin(v * .pi)), [u, v])
+            }
+        } else {
+            let outline: [SIMD2<Float>]
+            switch kind {
+            case "star":
+                outline = (0..<10).map { i in
+                    let angle = Float(i) * .pi / 5
+                    let radius: Float = i.isMultiple(of: 2) ? 0.51 : 0.235
+                    return [-sin(angle) * radius, cos(angle) * radius]
+                }
+            case "bolt":
+                outline = [[0.09, 0.49], [-0.28, -0.04], [-0.02, -0.04], [-0.12, -0.50],
+                           [0.28, 0.10], [0.07, 0.10], [0.24, 0.49]]
+            case "heart":
+                outline = (0..<48).map { i in
+                    let a = Float(i) * .pi / 24
+                    let s = sin(a)
+                    let x: Float = -0.48 * s * s * s
+                    var y: Float = 13 * cos(a) - 5 * cos(2 * a)
+                    y -= 2 * cos(3 * a) + cos(4 * a)
+                    return [x, 0.03 * y + 0.06]
+                }
+            case "leaf":
+                outline = (0..<40).map { i in
+                    let a = Float(i) * .pi / 20
+                    let x: Float = 0.30 * cos(a) * abs(cos(a)).squareRoot()
+                    let y: Float = 0.51 * sin(a)
+                    return [0.88 * x - 0.48 * y, 0.48 * x + 0.88 * y]
+                }
+            default: return
+            }
+            mesh.grid(outline.count, 5) { u, v in
+                let i = Int((u * Float(outline.count)).rounded()) % outline.count
+                let p = outline[i] * (1 - 0.99 * v)
+                let rise: Float = v == 0 ? 0 : 0.024 + 0.008 * v
+                return (enamel(p.x, p.y, rise: rise), [u, v])
+            }
+        }
+        mesh.place("mark:" + kind, in: pin, material: solid(OfficeColor(0xFFE4A3), 0.54))
+    }
+
     static func crown() -> Entity {
         let root = Entity()
         root.name = "crown"

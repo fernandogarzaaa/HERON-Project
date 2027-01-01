@@ -32,7 +32,7 @@ public enum AvatarPicture {
         if let known = ready(look: look, mood: mood, framing: framing, pixels: pixels) { return known }
         guard canDraw else { return nil }
         let light = isLight(side(pixels))
-        guard let model = await CharacterWorkshop.shared.made(look, light: light), !Task.isCancelled else { return nil }
+        guard let model = await CompanionLibrary.made(look, light: light), !Task.isCancelled else { return nil }
         return draw(look: look, mood: mood, framing: framing, pixels: pixels, model: model)
     }
 
@@ -63,11 +63,12 @@ public enum AvatarPicture {
     }
 
     /// Without a `model`, it is built here and now.
-    private static func draw(look: AgentLook, mood: AvatarMood, framing: AvatarFraming, pixels: Int, model: CharacterModel?) -> CGImage? {
+    static func draw(look: AgentLook, mood: AvatarMood, framing: AvatarFraming, pixels: Int, model: CharacterModel?) -> CGImage? {
         if let known = ready(look: look, mood: mood, framing: framing, pixels: pixels) { return known }
         guard canDraw else { return nil }
         let side = side(pixels), size = CGSize(width: side, height: side)
         let stage = AvatarStage(look: look, mood: mood, framing: framing, light: isLight(side), now: true, model: model)
+        guard stage.isReady else { return nil }
         stage.fit(size)
         stage.step(1, still: true)
         renderer.scene = stage.scene
@@ -90,8 +91,12 @@ public enum AvatarPicture {
 
 /// A still picture of a character that appears as soon as it is drawn. It is decoration, so say who it is in words beside it.
 public struct AvatarStill: View {
-    private struct Wish: Hashable {
+    struct Wish: Hashable {
         let look: AgentLook, mood: AvatarMood, framing: AvatarFraming, pixels: Int
+
+        func fallback(_ drawn: (wish: Wish, picture: CGImage)?) -> CGImage? {
+            drawn?.wish == self ? drawn?.picture : nil
+        }
     }
 
     private let wish: Wish
@@ -105,13 +110,15 @@ public struct AvatarStill: View {
     public var body: some View {
         ZStack {
             // The last picture stays until the next one is ready.
-            if let picture = AvatarPicture.ready(look: wish.look, mood: wish.mood, framing: wish.framing, pixels: wish.pixels) ?? drawn?.picture {
+            if let picture = AvatarPicture.ready(look: wish.look, mood: wish.mood, framing: wish.framing, pixels: wish.pixels) ?? wish.fallback(drawn) {
                 Image(decorative: picture, scale: 2).resizable().interpolation(.high)
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .task(id: wish) {
-            if let picture = await AvatarPicture.load(look: wish.look, mood: wish.mood, framing: wish.framing, pixels: wish.pixels) { drawn = (wish, picture) }
+            if let picture = await AvatarPicture.load(look: wish.look, mood: wish.mood, framing: wish.framing, pixels: wish.pixels), !Task.isCancelled {
+                drawn = (wish, picture)
+            }
         }
         .accessibilityHidden(true)
     }

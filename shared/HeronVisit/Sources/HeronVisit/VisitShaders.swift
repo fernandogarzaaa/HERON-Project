@@ -14,18 +14,24 @@ import AppKit
 
 /// Compiles the embedded Metal library once. Drawing uses PBR numbers from `PBRFinish`.
 public enum VisitShaders {
-    private static var library: MTLLibrary?
-    public private(set) static var compiled = false
+    private static let library = MTLCreateSystemDefaultDevice().flatMap {
+        try? $0.makeLibrary(source: VisitMetal.source, options: nil)
+    }
+    private static let post: MTLComputePipelineState? = {
+        guard let library, let function = library.makeFunction(name: VisitMetal.postName) else { return nil }
+        return try? library.device.makeComputePipelineState(function: function)
+    }()
 
-    public static func prepare() {
-        guard library == nil, let device = MTLCreateSystemDefaultDevice() else { return }
-        library = try? device.makeLibrary(source: VisitMetal.source, options: nil)
-        compiled = library != nil
+    public static var compiled: Bool { library != nil }
+    public static func prepare() { _ = library }
+
+    public static func postPipeline(for device: MTLDevice) -> MTLComputePipelineState? {
+        guard let post, post.device.registryID == device.registryID else { return nil }
+        return post
     }
 
     #if (os(iOS) || os(macOS)) && canImport(RealityKit)
     static func material(color: OfficeColor, finish: PBRFinish) -> any Material {
-        prepare()
         if finish == .glass, let custom = custom(named: VisitMetal.frostName, color: color, finish: finish) { return custom }
         if finish == .anodized, let custom = custom(named: VisitMetal.aluminumName, color: color, finish: finish) { return custom }
         var pbr = PhysicallyBasedMaterial()
@@ -56,13 +62,15 @@ public enum VisitShaders {
 
     /// CustomMaterial needs a RealityKit surface shader. When the compiled library cannot supply one, PBR still draws.
     private static func custom(named: String, color: OfficeColor, finish: PBRFinish) -> CustomMaterial? {
-        guard let library else { return nil }
+        // The runtime compiler may expose Metal without the RealityKit surface headers.
+        guard let library, library.functionNames.contains(named) else { return nil }
         do {
             let shader = CustomMaterial.SurfaceShader(named: named, in: library)
             var material = try CustomMaterial(surfaceShader: shader, lightingModel: .lit)
             material.baseColor = .init(tint: color.platformColor)
             material.roughness = .init(floatLiteral: finish.roughness)
             material.metallic = .init(floatLiteral: finish.metallic)
+            if finish == .glass { material.blending = .transparent(opacity: .init(floatLiteral: 1)) }
             return material
         } catch {
             return nil

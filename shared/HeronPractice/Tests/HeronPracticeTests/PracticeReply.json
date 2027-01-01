@@ -1,0 +1,65 @@
+{
+  "id": "p1",
+  "kind": "interview",
+  "person": "quill",
+  "about": "A design job",
+  "minutes": 10,
+  "started_at": 1000,
+  "ended_at": 1600,
+  "revision": 1,
+  "has_feedback": true,
+  "headline": "A specific example.",
+  "lines": [
+    { "you": false, "text": "Who helped?" },
+    { "you": true, "text": "I led nine people.", "cut_in": true },
+    { "you": false, "text": "What changed?" }
+  ],
+  "numbers": {
+    "your_words": 4,
+    "your_share": 50,
+    "longest_answer": 4,
+    "questions": 0,
+    "hedges": 0,
+    "cut_in": 1
+  },
+  "rubric": {
+    "earned": 2,
+    "possible": 4,
+    "criteria": [
+      {
+        "id": "example",
+        "title": "Give an example",
+        "tip": "Introduce one real situation with “for example” or “one time”.",
+        "met": false,
+        "evidence": null
+      },
+      {
+        "id": "role",
+        "title": "Name your role",
+        "tip": "Say what you did with words like “I led” or “I designed”.",
+        "met": true,
+        "evidence": "I led nine people."
+      },
+      {
+        "id": "result",
+        "title": "Describe a result",
+        "tip": "Try “as a result” or a change such as “reduced” or “improved”.",
+        "met": false,
+        "evidence": null
+      },
+      {
+        "id": "number",
+        "title": "Give a number",
+        "tip": "Try a count, cost or percentage. Use digits or say a number.",
+        "met": true,
+        "evidence": "I led nine people."
+      }
+    ]
+  },
+  "feedback": {
+    "summary": "A specific example.",
+    "good": [{ "quote": "I led nine people.", "note": "A clear role.", "instead": "" }],
+    "better": [],
+    "next": "Describe the result."
+  }
+}

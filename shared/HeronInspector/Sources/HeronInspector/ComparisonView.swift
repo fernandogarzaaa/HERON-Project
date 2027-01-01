@@ -154,7 +154,7 @@ public struct DebuggerEvalReplayView: View {
                     let item = replay.results[position]
                     Text("Item \(position + 1) of \(replay.results.count)").font(.headline)
                     Text(verbatim: item.itemId).textSelection(.enabled)
-                    Text("\(item.error == nil ? (item.passed ? "Passed" : "Failed") : "Error") · \(item.latencyMs) ms")
+                    Text("\(item.error == nil ? (item.passed ? "Passed" : "Failed") : "Error") · \(item.latencyText)")
                         .monospacedDigit()
                     if let error = item.error { Text(verbatim: error) }
                     ForEach(Array(item.scores.enumerated()), id: \.offset) { _, score in

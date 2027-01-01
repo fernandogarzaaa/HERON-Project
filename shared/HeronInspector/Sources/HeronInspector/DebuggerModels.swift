@@ -4,6 +4,8 @@ import Foundation
 public enum DebuggerJSON: Equatable, Sendable {
     case null
     case bool(Bool)
+    /// Whole numbers as they came: a Double doesn't hold every one of them.
+    case integer(Int64), unsigned(UInt64)
     case number(Double)
     case string(String)
     case array([DebuggerJSON])
@@ -13,6 +15,8 @@ public enum DebuggerJSON: Equatable, Sendable {
         switch self {
         case .null: return "null"
         case .bool(let value): return value ? "true" : "false"
+        case .integer(let value): return String(value)
+        case .unsigned(let value): return String(value)
         case .number(let value):
             if value.rounded() == value, let exact = Int64(exactly: value) { return String(exact) }
             return String(value)
@@ -47,6 +51,8 @@ extension DebuggerJSON: Codable {
         let container = try decoder.singleValueContainer()
         if container.decodeNil() { self = .null }
         else if let value = try? container.decode(Bool.self) { self = .bool(value) }
+        else if let value = try? container.decode(Int64.self) { self = .integer(value) }
+        else if let value = try? container.decode(UInt64.self) { self = .unsigned(value) }
         else if let value = try? container.decode(Double.self) { self = .number(value) }
         else if let value = try? container.decode(String.self) { self = .string(value) }
         else if let value = try? container.decode([DebuggerJSON].self) { self = .array(value) }
@@ -58,6 +64,8 @@ extension DebuggerJSON: Codable {
         switch self {
         case .null: try container.encodeNil()
         case .bool(let value): try container.encode(value)
+        case .integer(let value): try container.encode(value)
+        case .unsigned(let value): try container.encode(value)
         case .number(let value): try container.encode(value)
         case .string(let value): try container.encode(value)
         case .array(let value): try container.encode(value)
@@ -112,7 +120,8 @@ public struct DebuggerRunSummary: Codable, Equatable, Sendable, Identifiable {
 
     public var latencyMs: Int64? {
         guard let endedMs else { return nil }
-        return endedMs - startedMs
+        let (length, tooLong) = endedMs.subtractingReportingOverflow(startedMs)
+        return tooLong ? nil : length
     }
 }
 
@@ -170,6 +179,7 @@ public struct DebuggerStep: Codable, Equatable, Sendable, Identifiable {
     public var output: DebuggerJSON?
     public var spanId: String?
     public var error: String?
+    public var actions: DebuggerActions?
 
     enum CodingKeys: String, CodingKey {
         case id, seq, kind, name
@@ -178,8 +188,14 @@ public struct DebuggerStep: Codable, Equatable, Sendable, Identifiable {
         case latencyMs = "latency_ms"
         case status, tainted, decision, model, provider, usage, input, output
         case spanId = "span_id"
-        case error
+        case error, actions
     }
+}
+
+public struct DebuggerActions: Codable, Equatable, Sendable {
+    public let replies: Int
+    public let attempted: [String]
+    public let answered: Bool
 }
 
 /// Full run record from `GET /api/debug/runs/{id}` (`RunTrace`).
@@ -198,8 +214,12 @@ public struct DebuggerRunTrace: Codable, Equatable, Sendable, Identifiable {
     public var verification: String?
     public var spans: [DebuggerSpan]
     public var steps: [DebuggerStep]
+    public var modelAttempts: [DebuggerModelAttempt]?
+    public var approvalSessionId: String?
 
     enum CodingKeys: String, CodingKey {
+        case modelAttempts = "model_attempts"
+        case approvalSessionId = "approval_session_id"
         case id
         case otelTraceId = "otel_trace_id"
         case sessionId = "session_id"
@@ -219,26 +239,6 @@ public struct DebuggerRunTrace: Codable, Equatable, Sendable, Identifiable {
                            spanCount: spanCount, stepCount: stepCount, otelTraceId: otelTraceId,
                            verification: verification)
     }
-}
-
-/// `GET /api/debug/runs/{id}/spans`.
-public struct DebuggerSpanTreePayload: Codable, Equatable, Sendable {
-    public var id: String
-    public var otelTraceId: String
-    public var status: String
-    public var spans: [DebuggerSpan]
-
-    enum CodingKeys: String, CodingKey {
-        case id
-        case otelTraceId = "otel_trace_id"
-        case status, spans
-    }
-}
-
-/// `GET /api/debug/runs/{id}/steps`.
-public struct DebuggerStepListPayload: Codable, Equatable, Sendable {
-    public var id: String
-    public var steps: [DebuggerStep]
 }
 
 /// Replayable snapshot from `GET /api/debug/runs/{id}/snapshot`. No title, otel id, or counts.
@@ -303,6 +303,19 @@ public struct DebuggerEvalSummary: Codable, Equatable, Sendable, Identifiable {
     public var failed: Int
     public var errors: Int
     public var items: Int
+
+    public func comparisonLabel(in evals: [Self]) -> String {
+        guard !name.isEmpty else { return id }
+        var width = 8
+        while width < id.count && evals.contains(where: { $0.id != id && $0.id.suffix(width) == id.suffix(width) }) {
+            width += 1
+        }
+        return "\(id.suffix(width)) · \(name)"
+    }
+
+    public var comparisonAccessibilityLabel: String {
+        name.isEmpty ? id : "\(name), \(id)"
+    }
 }
 
 public struct DebuggerEvalScore: Codable, Equatable, Sendable {
@@ -317,7 +330,13 @@ public struct DebuggerEvalItemResult: Codable, Equatable, Sendable, Identifiable
     public var passed: Bool
     public var scores: [DebuggerEvalScore]
     public var latencyMs: UInt64
+    public var latencyRecorded: Bool?
     public var error: String?
+
+    public var latencyText: String {
+        let recorded = latencyRecorded ?? (latencyMs > 0)
+        return recorded ? "\(latencyMs) ms" : "Time unavailable"
+    }
 
     public var id: String { itemId }
 
@@ -325,6 +344,7 @@ public struct DebuggerEvalItemResult: Codable, Equatable, Sendable, Identifiable
         case itemId = "item_id"
         case passed, scores
         case latencyMs = "latency_ms"
+        case latencyRecorded = "latency_recorded"
         case error
     }
 }
@@ -362,11 +382,28 @@ public struct DebuggerEvalDiff: Codable, Equatable, Sendable {
     public var regressions: [DebuggerEvalItemDelta]
     public var improvements: [DebuggerEvalItemDelta]
     public var unchanged: Int
+    public var baselineOnly: [String]?
+    public var candidateOnly: [String]?
+    public var unscored: [String]?
+
+    public var coverageNotes: [String] {
+        guard let baselineOnly, let candidateOnly, let unscored else {
+            return ["This comparison has no coverage details."]
+        }
+        var notes = [String]()
+        for (label, ids) in [("only in baseline", baselineOnly), ("only in candidate", candidateOnly), ("without both verdicts", unscored)] where !ids.isEmpty {
+            let names = ids.prefix(3).joined(separator: ", ")
+            notes.append("\(ids.count) \(label) · \(names)\(ids.count > 3 ? "…" : "")")
+        }
+        return notes
+    }
 
     enum CodingKeys: String, CodingKey {
         case baselineId = "baseline_id"
         case candidateId = "candidate_id"
-        case regressions, improvements, unchanged
+        case regressions, improvements, unchanged, unscored
+        case baselineOnly = "baseline_only"
+        case candidateOnly = "candidate_only"
     }
 }
 
@@ -511,14 +548,13 @@ public enum DebuggerBadge {
 public enum DebuggerRequest: Sendable, Equatable {
     case listRuns
     case run(String)
-    case spans(String)
-    case steps(String)
     case step(runId: String, stepId: String)
     case snapshot(String)
     case replay(String)
     case runDiff(id: String, baseline: String)
     case otlp(String)
     case listEvals
+    case sharedTrial
     case eval(String)
     case evalDiff(id: String, baseline: String)
     case evalReplay(String)
@@ -533,8 +569,6 @@ public enum DebuggerRequest: Sendable, Equatable {
         switch self {
         case .listRuns: return ("GET", "/debug/runs", [])
         case .run(let id): return ("GET", "/debug/runs/\(segment(id))", [])
-        case .spans(let id): return ("GET", "/debug/runs/\(segment(id))/spans", [])
-        case .steps(let id): return ("GET", "/debug/runs/\(segment(id))/steps", [])
         case .step(let runId, let stepId):
             return ("GET", "/debug/runs/\(segment(runId))/steps/\(segment(stepId))", [])
         case .snapshot(let id): return ("GET", "/debug/runs/\(segment(id))/snapshot", [])
@@ -542,6 +576,7 @@ public enum DebuggerRequest: Sendable, Equatable {
         case .runDiff(let id, let baseline):
             return ("GET", "/debug/runs/\(segment(id))/diff", [URLQueryItem(name: "baseline", value: baseline)])
         case .otlp(let id): return ("GET", "/traces/\(segment(id))/otlp", [])
+        case .sharedTrial: return ("GET", "/evals/model-trial/latest", [])
         case .listEvals: return ("GET", "/evals", [])
         case .eval(let id): return ("GET", "/evals/\(segment(id))", [])
         case .evalReplay(let id): return ("GET", "/evals/\(segment(id))/replay", [])
@@ -552,6 +587,7 @@ public enum DebuggerRequest: Sendable, Equatable {
     }
 
     private func segment(_ value: String) -> String {
+        guard value != ".", value != ".." else { return "invalid" }
         let allowed = CharacterSet(charactersIn: "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-._~:")
         return value.addingPercentEncoding(withAllowedCharacters: allowed) ?? ""
     }
@@ -566,14 +602,6 @@ public enum DebuggerWire {
 
     public static func run(_ data: Data) throws -> DebuggerRunTrace {
         try decoder().decode(DebuggerRunTrace.self, from: data)
-    }
-
-    public static func spans(_ data: Data) throws -> DebuggerSpanTreePayload {
-        try decoder().decode(DebuggerSpanTreePayload.self, from: data)
-    }
-
-    public static func steps(_ data: Data) throws -> DebuggerStepListPayload {
-        try decoder().decode(DebuggerStepListPayload.self, from: data)
     }
 
     public static func step(_ data: Data) throws -> DebuggerStep {

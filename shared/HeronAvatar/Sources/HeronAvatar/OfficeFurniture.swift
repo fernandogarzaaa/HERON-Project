@@ -14,8 +14,11 @@ public final class OfficeFurniture {
     private var ticks: [(Float, Bool, Date) -> Void] = []
 
     /// `clay` is the room's surface, shared by all its pieces. `flat` pieces lie on the floor and cast no shadow.
-    public init(_ model: OfficeModel, clay: SCNMaterial, night: Bool, flat: Bool = false) {
-        if !model.parts.isEmpty {
+    /// `body` replaces the plain shapes of `parts`; what moves or glows stays.
+    public init(_ model: OfficeModel, clay: SCNMaterial, night: Bool, flat: Bool = false, body: SCNNode? = nil) {
+        if let body {
+            node.addChildNode(body)
+        } else if !model.parts.isEmpty {
             let shape = OfficeShape()
             for part in model.parts { shape.add(part) }
             let solid = shape.node(clay)
@@ -25,8 +28,8 @@ public final class OfficeFurniture {
         for one in model.live { bring(one, clay: clay, night: night) }
     }
 
-    public convenience init(_ piece: OfficeBuilt.Piece, clay: SCNMaterial, night: Bool) {
-        self.init(OfficeModel(parts: piece.parts, live: piece.live), clay: clay, night: night, flat: ["rug", "carpet", "stripes", "mat"].contains(piece.kind))
+    public convenience init(_ piece: OfficeBuilt.Piece, clay: SCNMaterial, night: Bool, body: SCNNode? = nil) {
+        self.init(OfficeModel(parts: piece.parts, live: piece.live), clay: clay, night: night, flat: ["rug", "carpet", "stripes", "mat"].contains(piece.kind), body: body)
         node.simdPosition = v3(piece.x, piece.y, piece.z)
         node.simdOrientation = simd_quatf(angle: piece.yaw, axis: v3(0, 1, 0))
         node.simdScale = SIMD3(repeating: piece.scale)
@@ -54,6 +57,18 @@ public final class OfficeFurniture {
             }
         }
         return Array(all.prefix(most))
+    }
+
+    /// How wide each board of the room's floor is. nil when the floor is not made of boards.
+    public static func boards(_ room: OfficeBuilt) -> Float? {
+        let wide = room.bounds.x1 - room.bounds.x0
+        // A board is a thin box as long as the room and less than a metre across.
+        let count = room.shell.parts.filter { part in
+            let n = part.numbers
+            guard part.kind == "box", n.count == 10 else { return false }
+            return abs(n[0] - wide) < 0.001 && abs(n[1] - 0.04) < 0.001 && n[2] < 1
+        }.count
+        return count > 0 ? (room.bounds.z1 - room.bounds.z0) / Float(count) : nil
     }
 
     // MARK: What moves or glows

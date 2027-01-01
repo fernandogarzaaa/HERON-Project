@@ -1,6 +1,7 @@
 import Foundation
 
-/// Smooths live voice amplitude into beak aperture and small head and crest motion.
+/// Smooths raw loudness into beak aperture and small head and crest motion. A mouth from `SpeechMotion` is already
+/// smooth and goes to the character as it is: a second spring here would leave it half open and behind the words.
 public struct LipSyncSmoother: Equatable, Sendable {
     /// 0 is closed, 1 is wide open.
     public private(set) var open: Float = 0
@@ -17,12 +18,16 @@ public struct LipSyncSmoother: Equatable, Sendable {
     public mutating func step(level: Float, dt: Float) {
         let target = min(1, max(0, level))
         let dt = min(max(dt, 0), 0.05)
-        // Critically damped spring: opens quickly, closes a little slower, never overshoots past 1.
-        let stiffness: Float = target > open ? 42 : 28
-        let damping: Float = 12
-        let accel = (target - open) * stiffness - velocity * damping
-        velocity += accel * dt
-        open = min(1, max(0, open + velocity * dt))
+        // A critically damped spring (stiffness 900, damping 60), half open in about 55 ms. It is solved exactly over
+        // the step, not added up, so a slow frame cannot make it unstable.
+        let rate: Float = 30 // The square root of the stiffness.
+        let gap = open - target
+        let pull = velocity + rate * gap
+        let decay = exp(-rate * dt)
+        let next = target + (gap + pull * dt) * decay
+        velocity = (velocity - rate * pull * dt) * decay
+        open = min(1, max(0, next))
+        if open != next { velocity = 0 }
         if abs(target - open) < 0.002, abs(velocity) < 0.01 {
             open = target
             velocity = 0
