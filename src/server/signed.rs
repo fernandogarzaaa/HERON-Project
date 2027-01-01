@@ -504,7 +504,9 @@ fn command_warnings(command: &str, folder: &std::path::Path, out: &mut Vec<Strin
         }
     }
     let lower = command.to_lowercase();
-    if (lower.contains("curl") || lower.contains("wget")) && command.split('|').skip(1).any(|p| matches!(p.split_whitespace().find(|w| *w != "sudo").unwrap_or_default().rsplit('/').next(), Some("sh" | "bash" | "zsh" | "python" | "python3" | "node"))) {
+    let shell = |w: &str| matches!(w.rsplit('/').next(), Some("sh" | "bash" | "zsh" | "python" | "python3" | "node"));
+    // The word after a pipe, also with `;`, `&` or `)` written right behind it.
+    if (lower.contains("curl") || lower.contains("wget")) && command.split('|').skip(1).filter_map(|p| p.split_whitespace().find(|w| *w != "sudo")).any(|w| shell(w) || w.split([';', '&', ')']).next().is_some_and(shell)) {
         add("This runs a program straight from the internet", command);
     }
 }
