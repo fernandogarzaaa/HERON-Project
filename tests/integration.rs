@@ -2095,8 +2095,9 @@ async fn api_look_at_this_end_to_end() {
 #[test]
 fn a_command_with_nothing_to_show_says_so_and_an_empty_memory_is_refused() {
     let dir = tempfile::tempdir().unwrap();
+    // The real home folder stays: without it macOS finds no Keychain for the database key.
     let heron = |args: &[&str]| {
-        std::process::Command::new(env!("CARGO_BIN_EXE_heron")).args(args).current_dir(dir.path()).env("HERON_HOME", dir.path().join("home")).env("HOME", dir.path()).env("USERPROFILE", dir.path()).env("HERON_TEST_ISOLATION", "1").env("HERON_BASE_URL", "demo").output().unwrap()
+        std::process::Command::new(env!("CARGO_BIN_EXE_heron")).args(args).current_dir(dir.path()).env("HERON_HOME", dir.path().join("home")).env("HERON_TEST_ISOLATION", "1").env("HERON_BASE_URL", "demo").output().unwrap()
     };
     for args in [&["sessions"][..], &["egress"], &["inherit", "tools"]] {
         let out = heron(args);
