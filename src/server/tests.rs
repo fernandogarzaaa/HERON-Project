@@ -1142,6 +1142,84 @@ use super::voice::MAX_SPEAK_CHARS;
         assert_eq!(h.send("GET", &format!("/accounts/{id}/login"), Value::Null).await.status, 404);
     }
 
+    /// A stand-in for Claude Code: signed out until a code arrives. Nothing here runs a real CLI.
+    #[cfg(unix)]
+    fn stand_in_claude(dir: &std::path::Path) -> String {
+        use std::os::unix::fs::PermissionsExt;
+        let path = dir.join("claude");
+        let body = r#"#!/bin/sh
+here=$(dirname "$0")
+case "$*" in
+  --version) echo "2.1.355 (Claude Code)" ;;
+  "auth status --text") if [ -f "$here/in" ]; then echo "Logged in as sam@example.com"; else echo "Not logged in"; exit 1; fi ;;
+  "auth login --claudeai") echo "visit: https://claude.ai/oauth/authorize?x=1"; echo started >> "$here/starts"; read -r c; [ "$c" = good ] && touch "$here/in" ;;
+  *) exit 2 ;;
+esac
+"#;
+        std::fs::write(&path, body).unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        path.to_string_lossy().into_owned()
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn settings_start_a_sign_in_only_where_nobody_is_signed_in() {
+        let bin = tempfile::tempdir().unwrap();
+        let claude = stand_in_claude(bin.path());
+        let h = harness(scripted(vec![]), true, |c| {
+            c.llm.provider = "claude-cli".into();
+            c.llm.cli_command = claude;
+        })
+        .await;
+        let login = "/providers/claude-cli/login";
+        let until = |phase: &'static str| {
+            let h = &h;
+            async move {
+                for _ in 0..400 {
+                    let s = h.json("GET", login, Value::Null).await;
+                    if s["phase"] == phase {
+                        return s;
+                    }
+                    tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+                }
+                panic!("never {phase}");
+            }
+        };
+        assert_eq!(h.send("GET", login, Value::Null).await.status, 404, "nothing has started");
+        assert_eq!(h.send("POST", login, Value::Null).await.status, 202);
+        let waiting = until("waiting").await;
+        assert_eq!((waiting["url"].as_str(), waiting["takes_code"].as_bool()), (Some("https://claude.ai/oauth/authorize?x=1"), Some(true)));
+        assert_eq!(h.send("POST", login, Value::Null).await.status, 409, "one at a time");
+        assert_eq!(h.json("DELETE", login, Value::Null).await["cancelled"], true);
+        assert_eq!(until("failed").await["error"], "Cancelled.");
+
+        assert_eq!(h.send("POST", login, Value::Null).await.status, 202);
+        until("waiting").await;
+        assert_eq!(h.send("POST", "/providers/claude-cli/login/code", json!({"code": "good"})).await.status, 200);
+        until("done").await;
+        assert!(h.json("GET", "/accounts", Value::Null).await["accounts"].as_array().unwrap().is_empty(), "Settings need no account");
+        assert!(!h.json("GET", "/audit", Value::Null).await.to_string().contains("good"));
+
+        let starts = || std::fs::read_to_string(bin.path().join("starts")).unwrap().lines().count();
+        let before = starts();
+        assert_eq!(h.send("POST", login, Value::Null).await.status, 409, "the login that exists stays");
+        assert_eq!(starts(), before, "the CLI's login did not run again");
+    }
+
+    #[tokio::test]
+    async fn settings_leave_every_other_providers_sign_in_alone() {
+        let h = harness(scripted(vec![]), true, |_| {}).await;
+        for method in ["POST", "GET", "DELETE"] {
+            assert_eq!(h.send(method, "/providers/antigravity-cli/login", Value::Null).await.status, 400, "{method}");
+            assert_eq!(h.send(method, "/providers/nope/login", Value::Null).await.status, 404, "{method}");
+        }
+        let far = harness(scripted(vec![]), true, |c| c.server.bind = "0.0.0.0".into()).await;
+        for method in ["POST", "GET", "DELETE"] {
+            assert_eq!(far.send(method, "/providers/claude-cli/login", Value::Null).await.status, 403, "{method}");
+        }
+        assert!(!super::auth::another_device_may_call(&axum::http::Method::POST, "/api/providers/claude-cli/login"));
+    }
+
     #[tokio::test]
     async fn a_key_entered_in_settings_is_the_one_used_and_stays_with_its_service() {
         let h = harness(scripted(vec![]), true, |_| {}).await;
