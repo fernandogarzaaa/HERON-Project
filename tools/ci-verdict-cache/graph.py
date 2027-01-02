@@ -201,6 +201,36 @@ def is_global_invalidation_path(rel_path: str) -> bool:
     return False
 
 
+_INCLUDE_RE = re.compile(r'include_(?:str|bytes)!\(\s*"([^"]+)"')
+
+
+def embedded_inputs(repo_root: Path, tree: MerkleTree) -> List[str]:
+    """Files outside src/ that Rust sources or tests pull in with include_str!/include_bytes!.
+
+    A change to one of them changes the compiled test binary, so every Rust unit
+    must treat it as an input. Missing this made a scripts/install.sh edit skip
+    tests/release_versions.rs.
+    """
+    found: Set[str] = set()
+    root = Path(repo_root).resolve()
+    for rel in list(tree.files_under("src")) + list(tree.files_under("tests")):
+        if not rel.endswith(".rs"):
+            continue
+        try:
+            text = (root / rel).read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            continue
+        for m in _INCLUDE_RE.finditer(text):
+            target = (root / rel).parent / m.group(1)
+            try:
+                trel = target.resolve().relative_to(root).as_posix()
+            except (OSError, ValueError):
+                continue
+            if trel in tree.file_hashes:
+                found.add(trel)
+    return sorted(found)
+
+
 def build_repo_graph(repo_root: Path, tree: MerkleTree) -> RepoGraph:
     """Construct the complete CI dependency graph for HERON-Project."""
     units: Dict[str, TestUnit] = {}
@@ -210,7 +240,7 @@ def build_repo_graph(repo_root: Path, tree: MerkleTree) -> RepoGraph:
     src_files = tree.files_under("src")
     fixture_files = tree.files_under("tests/fixtures")
     cargo_manifests = [p for p in ("Cargo.toml", "Cargo.lock", "build.rs") if p in tree.file_hashes]
-    rust_core_inputs = sorted(set(cargo_manifests + src_files + fixture_files))
+    rust_core_inputs = sorted(set(cargo_manifests + src_files + fixture_files + embedded_inputs(repo_root, tree)))
 
     # --- ALWAYS-RUN SECURITY INVARIANTS & BUG PROPERTIES (never cached away) ---
     units["rust:security_invariants"] = TestUnit(
