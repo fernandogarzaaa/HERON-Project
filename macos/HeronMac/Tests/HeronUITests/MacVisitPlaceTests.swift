@@ -91,6 +91,7 @@ final class MacVisitPlaceTests: XCTestCase {
             let canvas = MacVisitCanvas(visit: VisitPlace(kind: .office, id: "lakeside"), wardrobe: wardrobe, still: false)
             canvas.frame = size
             panel.contentView = canvas
+            panel.alphaValue = 0.01 // It draws only on a screen, but nobody should see it there.
             panel.orderBack(nil)
             canvas.layoutSubtreeIfNeeded()
             let view = try XCTUnwrap(canvas.subviews.compactMap { $0 as? ARView }.first)
@@ -136,6 +137,7 @@ final class MacVisitPlaceTests: XCTestCase {
                 let canvas = MacVisitCanvas(visit: VisitPlace(kind: .outdoor, id: floor.id), wardrobe: StageWardrobe(), still: true)
                 canvas.frame = size
                 panel.contentView = canvas
+                panel.alphaValue = 0.01 // It draws only on a screen, but nobody should see it there.
                 panel.orderBack(nil)
                 canvas.layoutSubtreeIfNeeded()
                 let view = try XCTUnwrap(canvas.subviews.compactMap { $0 as? ARView }.first)
