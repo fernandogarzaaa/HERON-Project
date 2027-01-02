@@ -22,6 +22,8 @@ struct TeamRoomStage: View {
     let marks: VisitMarks
     let handle: TeamRoomHandle
     var meter: StageIntervals?
+    /// A touch on somebody's name. False when there is none at that point.
+    let named: (CGPoint) -> Bool
     let tapped: (String?) -> Void
     let onProp: (OfficePropAction) -> Void
 
@@ -51,6 +53,7 @@ struct TeamRoomStage: View {
         private func apply(to view: TeamRoomCanvas) {
             stage.handle.canvas = view
             (view.tapped, view.onProp, view.marks, view.meter, view.isCovered) = (stage.tapped, stage.onProp, stage.marks, stage.meter, stage.covered)
+            view.named = stage.named
             view.show(stage.now, plan: stage.plan, night: stage.night, still: stage.still, away: stage.away, weather: stage.weather)
             view.select(stage.subject)
             view.cover(top: stage.handle.top, bottom: stage.handle.bottom)
@@ -78,6 +81,7 @@ final class TeamRoomCanvas: UIView, UIGestureRecognizerDelegate {
     let stage: OfficeStage
     var marks: VisitMarks?
     var meter: StageIntervals?
+    var named: (CGPoint) -> Bool = { _ in false }
     var tapped: (String?) -> Void = { _ in }
     var onProp: (OfficePropAction) -> Void = { _ in }
     var isCovered = false
@@ -209,6 +213,7 @@ final class TeamRoomCanvas: UIView, UIGestureRecognizerDelegate {
 
     @objc private func tap(_ touch: UITapGestureRecognizer) {
         let point = touch.location(in: self)
+        if named(point) { return }
         if let who = stage.person(at: point) { return tapped(who) }
         // With a panel open, a tap beside it closes the panel and does nothing else.
         if subject == nil, let id = stage.piece(at: point), let piece = stage.room.standing.first(where: { $0.id == id }),

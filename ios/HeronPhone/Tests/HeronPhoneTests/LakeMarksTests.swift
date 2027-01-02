@@ -73,4 +73,14 @@ final class LakeMarksTests: XCTestCase {
         let drifted = [wants[0], LakeMarks.Want(id: "reed", at: CGPoint(x: 140, y: 290), size: wants[1].size)]
         XCTAssertEqual(LakeMarks.settle(drifted, faces: [:], width: 400, last: first)["reed"], first["reed"])
     }
+
+    /// Zoomed in, six agents were out of sight behind one corner, and their names went under the cards.
+    func testNamesAtTheEdgeStackAboveTheCards() {
+        let wants = (0..<6).map { LakeMarks.Want(id: "\($0)", at: CGPoint(x: 60, y: 676), size: CGSize(width: 90, height: 31), atEdge: true) }
+        let all = Array(boxes(wants, LakeMarks.settle(wants, faces: [:], width: 393, floor: 690)).values)
+        for (i, box) in all.enumerated() {
+            XCTAssertLessThanOrEqual(box.maxY, 690)
+            for other in all[(i + 1)...] { XCTAssertFalse(box.intersects(other)) }
+        }
+    }
 }

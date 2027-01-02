@@ -387,7 +387,7 @@ struct LakeHome: View {
                 TeamRoomStage(now: officeNow, plan: TeamRoom.plan(model.officePlan, style: chosenVisit.id), night: isDark, still: still,
                               away: model.status != .awake && model.status != .connecting, subject: focus ?? (facesCaller ? call.agent : nil),
                               covered: !showsTeam || page != nil, weather: visitWeather, marks: visitMarks, handle: teamRoom, meter: meter,
-                              tapped: tapped, onProp: runOfficeProp)
+                              named: tappedName, tapped: tapped, onProp: runOfficeProp)
             }
                 .ignoresSafeArea()
                 .opacity(showsTeam ? 1 : 0)
@@ -428,9 +428,11 @@ struct LakeHome: View {
         }
     }
 
+    private var showsNames: Bool { !inCall && panel == nil && !call.isConnecting && LakeKeyboard.showsMarks(typing: typing) }
+
     @ViewBuilder private var lakeChrome: some View {
         if !inCall {
-            if panel == nil, !call.isConnecting, LakeKeyboard.showsMarks(typing: typing) {
+            if showsNames {
                 marks
                 let floating = model.pages.floating
                 // The boats stay on the lake.
@@ -742,6 +744,14 @@ struct LakeHome: View {
         world.isStale = true
     }
 
+    /// The names over the office let every touch through to the room, so a finger that starts on one still moves it.
+    /// The room asks here whether a tap meant a name.
+    private func tappedName(_ at: CGPoint) -> Bool {
+        guard showsNames, let id = markMemory.pills.first(where: { $0.value.contains(at) })?.key else { return false }
+        if model.needs(of: id).isEmpty { tapped(id) } else { openAsk(id) }
+        return true
+    }
+
     private func tapped(_ who: String?) {
         guard !inCall else { return }
         switch LakeKeyboard.tap(who: who, typing: typing) {
@@ -1033,6 +1043,7 @@ struct LakeHome: View {
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
+        .allowsHitTesting(!showsTeam)
         .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
         .ignoresSafeArea()
         .ignoresSafeArea(.keyboard)
@@ -1052,7 +1063,7 @@ struct LakeHome: View {
         func want(_ id: String, _ head: VisitMarks.Head, _ pill: CGSize) {
             // The top bar and the notice would hide it.
             let lift: CGFloat = head.away == nil ? 16 : 0, wide = head.away == nil ? pill : CGSize(width: pill.width + Self.arrowWidth, height: pill.height)
-            wants.append(.init(id: id, at: CGPoint(x: head.crown.x, y: max(head.crown.y - lift, hudEnd + pill.height / 2 + 4)), size: wide))
+            wants.append(.init(id: id, at: CGPoint(x: head.crown.x, y: max(head.crown.y - lift, hudEnd + pill.height / 2 + 4)), size: wide, atEdge: head.away != nil))
             guard head.away == nil else { return }
             let tall = max(0, head.chin.y - head.crown.y)
             faces[id] = CGRect(x: head.crown.x - tall / 2, y: head.crown.y, width: tall, height: tall)
@@ -1062,9 +1073,14 @@ struct LakeHome: View {
         for one in placed.sorted(by: { !model.needs(of: $0.id).isEmpty && model.needs(of: $1.id).isEmpty }) {
             guard let at = head(one.id) else { continue }
             let asks = !model.needs(of: one.id).isEmpty
-            want(one.id, at, markSize(asks || at.away != nil ? one.bot.name : one.bot.isBusy ? one.bot.detail ?? "Working" : one.bot.name, asks: asks))
+            want(one.id, at, markSize(asks || at.away != nil ? one.bot.name : one.bot.isBusy ? words(one.bot.name, one.bot.detail ?? "Working") : one.bot.name, asks: asks))
         }
-        return settled(wants, faces: faces)
+        let spots = settled(wants, faces: faces)
+        // As tall as a finger needs.
+        markMemory.pills = Dictionary(wants.compactMap { want in
+            spots[want.id].map { (want.id, CGRect(x: $0.x - want.size.width / 2, y: $0.y - 22, width: want.size.width, height: 44)) }
+        }, uniquingKeysWith: { first, _ in first })
+        return spots
     }
 
     /// The same for the names of those who stand together in a room. On the lake they have room enough.
@@ -1083,7 +1099,7 @@ struct LakeHome: View {
     private func settled(_ wants: [LakeMarks.Want], faces: [String: CGRect]) -> [String: CGPoint] {
         var faces = faces
         faces[Self.topBar] = CGRect(x: 0, y: 0, width: size.width, height: hudEnd)
-        let moved = LakeMarks.settle(wants, faces: faces, width: size.width, last: markMemory.last)
+        let moved = LakeMarks.settle(wants, faces: faces, width: size.width, floor: foothold.top > 0 ? foothold.top - 4 : .infinity, last: markMemory.last)
         markMemory.last = moved
         // A pill that just appeared starts where it belongs. One that is there glides. A room draws its names only when somebody moved,
         // so there they go at once.
@@ -1120,6 +1136,9 @@ struct LakeHome: View {
     private static let topBar = "top bar"
 
     /// The drawn size of a pill, from its text, which grows no further than the pill does. `mark` and `waits` set the fonts and paddings this repeats.
+    /// What someone does. In the office a whole team is at work, so it says who.
+    private func words(_ name: String, _ work: String) -> String { showsTeam ? "\(name): \(work)" : work }
+
     private func markSize(_ words: String, asks: Bool) -> CGSize {
         let style: UIFont.TextStyle = asks ? .subheadline : .footnote
         let font = UIFont.systemFont(ofSize: UIFont.preferredFont(forTextStyle: style, compatibleWith: .init(preferredContentSizeCategory: min(UIApplication.shared.preferredContentSizeCategory, .extraExtraExtraLarge))).pointSize, weight: asks ? .bold : .semibold)
@@ -1186,7 +1205,7 @@ struct LakeHome: View {
             HStack(spacing: 4) {
                 if let arrow = arrow(to: id) { Image(systemName: arrow).imageScale(.small).foregroundStyle(Look.ink2) }
                 // Out of sight, the name says more than the work.
-                Text(arrow(to: id) == nil ? work ?? name : name)
+                Text(arrow(to: id) == nil ? work.map { words(name, $0) } ?? name : name)
             }
                 .font(.footnote.weight(.semibold)).lineLimit(1)
                 .fixedSize(horizontal: true, vertical: false)
@@ -1575,6 +1594,8 @@ private final class MarkMemory {
     var last: [String: CGSize] = [:]
     /// Where each pill is drawn now, on its way to `last`.
     var shown: [String: CGSize] = [:]
+    /// Where the names over the office can be touched.
+    var pills: [String: CGRect] = [:]
 }
 
 private extension View {

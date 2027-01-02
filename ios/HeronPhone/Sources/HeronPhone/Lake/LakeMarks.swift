@@ -9,9 +9,12 @@ public enum LakeMarks {
         /// The middle of the pill when nothing is in its way.
         public let at: CGPoint
         public let size: CGSize
+        /// It names somebody out of sight, so it belongs to the edge of the screen and may go further along it.
+        public let atEdge: Bool
 
-        public init(id: String, at: CGPoint, size: CGSize) {
+        public init(id: String, at: CGPoint, size: CGSize, atEdge: Bool = false) {
             self.id = id
+            self.atEdge = atEdge
             self.at = at
             self.size = size
         }
@@ -35,6 +38,15 @@ public enum LakeMarks {
         return all.filter { hypot($0.width, $0.height) <= reach }.sorted { hypot($0.width, $0.height) < hypot($1.width, $1.height) }
     }()
 
+    /// The same for a name at the edge, where a whole team may be out of sight on one side.
+    private static let edgeMoves: [CGSize] = {
+        var all: [CGSize] = []
+        for across in stride(from: CGFloat(-240), through: 240, by: 2 * step) {
+            for up in stride(from: CGFloat(-280), through: 280, by: step) { all.append(CGSize(width: across, height: up)) }
+        }
+        return all.sorted { hypot($0.width, $0.height) < hypot($1.width, $1.height) }
+    }()
+
     /// One frame of a pill gliding to where it belongs now, so it never jumps when its place changes.
     public static func glide(from shown: CGSize?, to goal: CGSize, still: Bool) -> CGSize {
         guard let shown, !still else { return goal }
@@ -45,14 +57,16 @@ public enum LakeMarks {
     /// How far each pill moves from where it wants to be. The first in the list keep their places, so give the most
     /// important first. `faces` are the faces by character; a pill may touch only its own. `last` is the answer of the
     /// frame before: a pill that moved stays where it went while that is still free, so it doesn't jump back and forth.
-    public static func settle(_ wants: [Want], faces: [String: CGRect], width: CGFloat, last: [String: CGSize] = [:]) -> [String: CGSize] {
+    /// No pill goes below `floor`, where the cards and the field for a job begin.
+    public static func settle(_ wants: [Want], faces: [String: CGRect], width: CGFloat, floor: CGFloat = .infinity, last: [String: CGSize] = [:]) -> [String: CGSize] {
         var taken: [CGRect] = [], moved: [String: CGSize] = [:]
         for want in wants {
             let others = faces.filter { $0.key != want.id }.map(\.value)
             func box(_ move: CGSize) -> CGRect {
                 let half = want.size.width / 2
                 let x = min(max(want.at.x + move.width, half + 4), max(half + 4, width - half - 4))
-                return CGRect(x: x - half, y: want.at.y + move.height - want.size.height / 2, width: want.size.width, height: want.size.height)
+                let y = min(want.at.y + move.height - want.size.height / 2, floor - want.size.height)
+                return CGRect(x: x - half, y: y, width: want.size.width, height: want.size.height)
             }
             func covered(_ rect: CGRect) -> CGFloat {
                 let wide = rect.insetBy(dx: -gap, dy: -gap)
@@ -61,7 +75,7 @@ public enum LakeMarks {
             var tries: [CGSize] = [.zero]
             if let before = last[want.id], before != .zero { tries.append(before) }
             var best = CGSize.zero, least = CGFloat.infinity
-            for move in tries + moves {
+            for move in tries + (want.atEdge ? edgeMoves : moves) {
                 let over = covered(box(move))
                 if over < least { (best, least) = (move, over) }
                 if over == 0 { break }
