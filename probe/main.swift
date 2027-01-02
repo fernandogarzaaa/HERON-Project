@@ -18,22 +18,36 @@ struct Maybe: View {
     @ObservedObject var box: Box
     var body: some View { HPicker("Title here", selection: $box.maybe) { Text("Nobody").tag(Int?.none); Text("Plain tag").tag(3); Text("Optional tag").tag(Optional(4)) } }
 }
+@available(macOS 15, *) struct Plain: View {
+    @ObservedObject var box: Box
+    @ViewBuilder var choices: some View { Text(verbatim: words).tag(1); Text(verbatim: "Second choice, a little longer").tag(2) }
+    var body: some View {
+        LabeledContent {
+            Menu { Picker("Title here", selection: $box.value) { choices }.pickerStyle(.inline).labelsHidden() } label: {
+                Group(subviews: Group { choices }) { all in ForEach(all) { c in if let tag = c.containerValues.tag(for: Int.self), tag == box.value { c } } }
+            }.menuStyle(.button).buttonStyle(MenuFace(symbol: "chevron.down")).menuIndicator(.hidden)
+            .accessibilityLabel { existing in Text("Title here"); existing }
+        } label: { Text("Title here") }
+    }
+}
 @MainActor func cases() -> [Case] {
-    [
-        Case(name: "menu") { b in AnyView(HMenu(words) { Button("One") { b.pressed += 1 }; Button("Two") { b.pressed += 10 } }) },
-        Case(name: "menu bare") { b in AnyView(HMenu(words, bare: true) { Button("One") { b.pressed += 1 }; Button("Two") { b.pressed += 10 } }) },
-        Case(name: "menu symbol") { b in AnyView(HMenu { Button("One") { b.pressed += 1 }; Button("Two") { b.pressed += 10 } } label: { Label("Voice", systemImage: "waveform") }) },
-        Case(name: "menu off") { b in AnyView(HMenu(words) { Button("One") {} }.disabled(true)) },
-        Case(name: "popup") { b in AnyView(PopupOf(box: b).labelsHidden()) },
-        Case(name: "popup titled") { b in AnyView(PopupOf(box: b)) },
-        Case(name: "popup narrow") { b in AnyView(PopupOf(box: b).labelsHidden().frame(width: 130)) },
-        Case(name: "popup sections") { b in AnyView(Sectioned(box: b).labelsHidden()) },
-        Case(name: "popup none") { b in AnyView(Maybe(box: b).labelsHidden()) },
-        Case(name: "popup plain tag") { b in b.maybe = 3; return AnyView(Maybe(box: b).labelsHidden()) },
-        Case(name: "popup optional tag") { b in b.maybe = 4; return AnyView(Maybe(box: b).labelsHidden()) },
-        Case(name: "popup form") { b in AnyView(Form { PopupOf(box: b) }.formStyle(.grouped).frame(width: 380, height: 90)) },
-        Case(name: "radio") { b in AnyView(HRadios("T", selection: .constant(1)) { Text(words).tag(1); Text("Two").tag(2) }.labelsHidden()) },
+    guard #available(macOS 15, *) else { return [] }
+    return [
+        Case(name: "HPicker") { b in AnyView(PopupOf(box: b)) },
+        Case(name: "HPicker hidden outer") { b in AnyView(PopupOf(box: b).labelsHidden().accessibilityLabel("Outer")) },
+        Case(name: "Plain") { b in AnyView(Plain(box: b)) },
+        Case(name: "Plain hidden outer") { b in AnyView(Plain(box: b).labelsHidden().accessibilityLabel("Outer")) },
+        Case(name: "HMenu") { b in AnyView(HMenu("More") { Button("One") { b.pressed += 1 } }) },
+        Case(name: "HMenu outer") { b in AnyView(HMenu("More") { Button("One") { b.pressed += 1 } }.accessibilityLabel("Outer")) },
     ]
+}
+@MainActor func walk(_ e: Any, _ depth: Int, _ found: inout [NSObject]) {
+    guard let o = e as? NSObject else { return }
+    func get(_ s: String) -> Any? { o.responds(to: Selector(s)) ? o.value(forKey: s) : nil }
+    let role = get("accessibilityRole").map { "\($0)" } ?? "-"
+    print("CASE   ", String(repeating: "  ", count: depth), role, "label:", get("accessibilityLabel") ?? "-", "title:", get("accessibilityTitle") ?? "-", "value:", get("accessibilityValue") ?? "-", type(of: o))
+    if role.contains("PopUp") || role.contains("MenuButton") { found.append(o) }
+    for c in (get("accessibilityChildren") as? [Any]) ?? [] { walk(c, depth + 1, &found) }
 }
 @MainActor func titles(_ menu: NSMenu) -> String { menu.items.map { ($0.state == .on ? "✓" : "") + ($0.isSeparatorItem ? "---" : $0.title) }.joined(separator: " | ") }
 @MainActor func run() {
@@ -68,8 +82,19 @@ struct Maybe: View {
                 host.cacheDisplay(in: host.bounds, to: rep)
                 if let data = rep.representation(using: .png, properties: [:]) { print("PNG", "\(c.name) \(scale)\(tag)".replacingOccurrences(of: " ", with: "_"), data.base64EncodedString()) }
             }
-            picture("")
-            if scale > 1, c.name != "radio", c.name != "menu off" {
+            do {
+                print("CASE", c.name, scale)
+                var found: [NSObject] = []
+                walk(host, 0, &found)
+                for o in found {
+                    opened = "no"
+                    let sel = NSSelectorFromString("accessibilityPerformPress")
+                    if o.responds(to: sel) { DispatchQueue.main.async { _ = o.perform(sel) } }
+                    RunLoop.main.run(until: Date().addingTimeInterval(1.2))
+                    print("CASE    pressed by VoiceOver: opened [\(opened)] value \(box.value) pressed \(box.pressed)")
+                }
+            }
+            if false {
                 opened = ""
                 let at = NSPoint(x: fit.width - 30, y: fit.height / 2)
                 for type in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
