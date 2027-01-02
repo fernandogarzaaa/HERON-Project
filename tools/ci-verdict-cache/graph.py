@@ -454,6 +454,17 @@ def build_repo_graph(repo_root: Path, tree: MerkleTree) -> RepoGraph:
         description="Website JS unit tests",
     )
 
+    # Neural memory evaluation (cargo test --features neural --lib -- --ignored neural).
+    # Informational job, but it is still a CI verdict: reuse only when its inputs match.
+    units["rust:neural_eval"] = TestUnit(
+        unit_id="rust:neural_eval",
+        category="rust",
+        os_set=("linux", "macos", "windows"),
+        command=("cargo", "test", "--locked", "--features", "neural", "--lib", "--", "--ignored", "neural"),
+        input_paths=tuple(rust_core_inputs),
+        description="Memory evaluation with the neural model",
+    )
+
     unknown = detect_unknown_files(tree)
     global_files = sorted(p for p in tree.file_hashes if is_global_invalidation_path(p))
 

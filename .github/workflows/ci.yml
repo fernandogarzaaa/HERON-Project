@@ -114,6 +114,7 @@ jobs:
             echo "run_eval_replay=true" >> "$GITHUB_OUTPUT"
             echo "run_pkg_macos_unsigned=true" >> "$GITHUB_OUTPUT"
             echo "run_pkg_macos_upgrade=true" >> "$GITHUB_OUTPUT"
+            echo "run_neural_eval=true" >> "$GITHUB_OUTPUT"
           fi
       - name: CI verdict cache self-tests
         if: runner.os == 'Linux'
@@ -121,11 +122,44 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           shared-key: "ci-test"
+      # Content-keyed compiler cache. sccache hashes each rustc invocation's inputs
+      # (source, flags, deps, compiler), so an unchanged crate is reused across branches
+      # even when rust-cache restores a target/ built from different sources.
+      # If sccache cannot be installed, the build runs without it (same results, slower).
+      - name: Content-keyed compiler cache (sccache)
+        shell: bash
+        run: |
+          set -u
+          VER=v0.23.0
+          case "${{ runner.os }}-${{ runner.arch }}" in
+            Linux-X64) T=x86_64-unknown-linux-musl ;;
+            Linux-ARM64) T=aarch64-unknown-linux-musl ;;
+            macOS-ARM64) T=aarch64-apple-darwin ;;
+            macOS-X64) T=x86_64-apple-darwin ;;
+            Windows-X64) T=x86_64-pc-windows-msvc ;;
+            *) T="" ;;
+          esac
+          if [ -z "$T" ]; then echo "No sccache build for this runner; compiling without it."; exit 0; fi
+          DIR="$RUNNER_TEMP/sccache"
+          mkdir -p "$DIR"
+          if curl --silent --show-error --fail --location --retry 3 -o "$DIR/sccache.tgz" "https://github.com/mozilla/sccache/releases/download/$VER/sccache-$VER-$T.tar.gz" && tar -xzf "$DIR/sccache.tgz" -C "$DIR"; then
+            BIN=$(find "$DIR" -type f \( -name sccache -o -name sccache.exe \) | head -1)
+            if [ -n "$BIN" ] && "$BIN" --version; then
+              echo "$(dirname "$BIN")" >> "$GITHUB_PATH"
+              {
+                echo "RUSTC_WRAPPER=sccache"
+                echo "SCCACHE_GHA_ENABLED=true"
+                echo "CARGO_INCREMENTAL=0"
+              } >> "$GITHUB_ENV"
+            fi
+          else
+            echo "sccache download failed; compiling without it."
+          fi
       - name: Tests
         if: runner.os != 'Windows' && steps.verdicts.outputs.run_rust_all != 'false'
         run: |
           if [ "${{ steps.verdicts.outputs.run_rust_lib }}" != "false" ]; then
-            cargo test --locked
+            python3 tools/ci-verdict-cache/run_shards.py
             python3 tools/ci-verdict-cache/ci_verdict_cache.py record --repo . --cache-dir .ci-verdict-cache --verdict Pass --unit rust:lib --all-matching-prefix rust:test:
           else
             ARGS=()
@@ -135,7 +169,7 @@ jobs:
               UNITS+=(--unit "rust:test:$t")
             done
             if [ "${#ARGS[@]}" -gt 0 ]; then
-              cargo test --locked "${ARGS[@]}"
+              python3 tools/ci-verdict-cache/run_shards.py -- "${ARGS[@]}"
               python3 tools/ci-verdict-cache/ci_verdict_cache.py record --repo . --cache-dir .ci-verdict-cache --verdict Pass "${UNITS[@]}"
             fi
           fi
@@ -149,7 +183,7 @@ jobs:
         shell: bash
         run: |
           if [ "${{ steps.verdicts.outputs.run_rust_lib }}" != "false" ]; then
-            cargo test --locked
+            python tools/ci-verdict-cache/run_shards.py
             python tools/ci-verdict-cache/ci_verdict_cache.py record --repo . --cache-dir .ci-verdict-cache --os windows --verdict Pass --unit rust:lib --all-matching-prefix rust:test:
           else
             ARGS=()
@@ -159,7 +193,7 @@ jobs:
               UNITS+=(--unit "rust:test:$t")
             done
             if [ "${#ARGS[@]}" -gt 0 ]; then
-              cargo test --locked "${ARGS[@]}"
+              python tools/ci-verdict-cache/run_shards.py -- "${ARGS[@]}"
               python tools/ci-verdict-cache/ci_verdict_cache.py record --repo . --cache-dir .ci-verdict-cache --os windows --verdict Pass "${UNITS[@]}"
             fi
           fi
@@ -173,6 +207,7 @@ jobs:
         run: |
           curl --silent --show-error --fail --location --retry 3 -o "$RUNNER_TEMP/heron-0.4.2.zip" https://github.com/fernandogarzaaa/HERON-Project/releases/download/v0.4.2/Heron-macos-universal.zip
           mkdir "$RUNNER_TEMP/released" && ditto -x -k "$RUNNER_TEMP/heron-0.4.2.zip" "$RUNNER_TEMP/released"
+          if [ ! -x target/debug/heron ]; then cargo build --locked --bin heron; fi
           python3 packaging/macos/login-item-test.py "$RUNNER_TEMP/released" target/debug/heron
       - name: Real Claude Code and Codex in the lead
         if: runner.os == 'macOS'
@@ -208,42 +243,60 @@ jobs:
         # Keep this required: a locked/unavailable backend is not a passing gate.
         run: cargo test --locked --lib -- --ignored --exact config::tests::connector_vault_live_round_trip oauth::tests::reconnecting_the_same_account_keeps_its_data_vault_live
       - name: What Apple would refuse in the iPhone app
-        if: runner.os == 'Linux'
+        if: runner.os == 'Linux' && steps.verdicts.outputs.run_pkg_ios_review != 'false'
         run: |
           python3 packaging/ios/review_check.py
           python3 -m unittest discover -s packaging/ios
+          python3 tools/ci-verdict-cache/ci_verdict_cache.py record --repo . --cache-dir .ci-verdict-cache --verdict Pass --unit pkg:ios_review
       - name: Linux installer smoke test
-        if: runner.os == 'Linux'
-        run: bash tests/linux-install-smoke.sh
+        if: runner.os == 'Linux' && steps.verdicts.outputs.run_pkg_linux_install != 'false'
+        run: |
+          bash tests/linux-install-smoke.sh
+          python3 tools/ci-verdict-cache/ci_verdict_cache.py record --repo . --cache-dir .ci-verdict-cache --verdict Pass --unit pkg:linux_install_smoke
       - name: Server setup test
-        if: runner.os == 'Linux'
-        run: bash tests/server-setup-smoke.sh
+        if: runner.os == 'Linux' && steps.verdicts.outputs.run_pkg_server_setup != 'false'
+        run: |
+          bash tests/server-setup-smoke.sh
+          python3 tools/ci-verdict-cache/ci_verdict_cache.py record --repo . --cache-dir .ci-verdict-cache --verdict Pass --unit pkg:server_setup_smoke
       - name: Meeting server setup test
-        if: runner.os == 'Linux'
-        run: bash tests/meeting-server-smoke.sh
+        if: runner.os == 'Linux' && steps.verdicts.outputs.run_pkg_meeting_server != 'false'
+        run: |
+          bash tests/meeting-server-smoke.sh
+          python3 tools/ci-verdict-cache/ci_verdict_cache.py record --repo . --cache-dir .ci-verdict-cache --verdict Pass --unit pkg:meeting_server_smoke
       - name: Windows download installer
-        if: runner.os == 'Linux'
-        run: pwsh -NoProfile -File tests/windows-install-smoke.ps1
+        if: runner.os == 'Linux' && steps.verdicts.outputs.run_pkg_windows_install != 'false'
+        shell: bash
+        run: |
+          pwsh -NoProfile -File tests/windows-install-smoke.ps1
+          python3 tools/ci-verdict-cache/ci_verdict_cache.py record --repo . --cache-dir .ci-verdict-cache --verdict Pass --unit pkg:windows_install_smoke
       - name: Mac download installer and identity models
-        if: runner.os == 'Linux'
+        if: runner.os == 'Linux' && (steps.verdicts.outputs.run_pkg_mac_identity != 'false' || steps.verdicts.outputs.run_pkg_vm != 'false')
         run: |
           bash tests/mac-install-smoke.sh
           bash tests/release-feed-smoke.sh
           bash packaging/macos/check-identity-models.sh
           python3 -m pip install --quiet numpy==2.2.6 && python3 -m unittest discover -s packaging/macos/identity
           python3 -m unittest discover -s packaging/vm
+          python3 tools/ci-verdict-cache/ci_verdict_cache.py record --repo . --cache-dir .ci-verdict-cache --verdict Pass --unit pkg:mac_install_and_identity --unit pkg:vm
       - name: Linux server smoke test
-        if: runner.os == 'Linux'
+        if: runner.os == 'Linux' && steps.verdicts.outputs.run_pkg_linux_server != 'false'
         # Installs the service on this throwaway machine, checks it and removes it.
-        run: cargo build --locked --bin heron && sudo bash tests/linux-server-smoke.sh target/debug/heron
+        run: |
+          cargo build --locked --bin heron && sudo bash tests/linux-server-smoke.sh target/debug/heron
+          python3 tools/ci-verdict-cache/ci_verdict_cache.py record --repo . --cache-dir .ci-verdict-cache --verdict Pass --unit pkg:linux_server_smoke
       - name: Browser app wiring on scripted responses
-        if: runner.os == 'Linux'
-        run: env -u OPENROUTER_API_KEY -u TYPESAFE_API_KEY HERON_TEST_ISOLATION=1 node --test tests/browser_app.test.cjs
+        if: runner.os == 'Linux' && steps.verdicts.outputs.run_pkg_browser_app != 'false'
+        run: |
+          env -u OPENROUTER_API_KEY -u TYPESAFE_API_KEY HERON_TEST_ISOLATION=1 node --test tests/browser_app.test.cjs
+          python3 tools/ci-verdict-cache/ci_verdict_cache.py record --repo . --cache-dir .ci-verdict-cache --verdict Pass --unit pkg:browser_app
       - name: Crash report inbox tests
-        if: runner.os == 'Linux'
-        run: cd packaging/crash-inbox && npm ci --ignore-scripts && npm test
+        if: runner.os == 'Linux' && steps.verdicts.outputs.run_pkg_crash_inbox != 'false'
+        run: |
+          cd packaging/crash-inbox && npm ci --ignore-scripts && npm test
+          cd ../..
+          python3 tools/ci-verdict-cache/ci_verdict_cache.py record --repo . --cache-dir .ci-verdict-cache --verdict Pass --unit pkg:crash_inbox
       - name: Relay tests
-        if: runner.os == 'Linux'
+        if: runner.os == 'Linux' && (steps.verdicts.outputs.run_pkg_relay_js != 'false' || steps.verdicts.outputs.run_pkg_relay_rust != 'false')
         # The relay runs here in Cloudflare's own runtime, and Heron connects to it. Nothing leaves this machine.
         run: |
           (cd packaging/relay && npm ci --ignore-scripts && node --test push.test.mjs connect.test.mjs)
@@ -251,6 +304,7 @@ jobs:
           curl --silent --fail --retry 30 --retry-connrefused --retry-delay 1 http://127.0.0.1:8788/healthz
           HERON_TEST_RELAY=http://127.0.0.1:8788 cargo test --locked --lib through_the_relay
           kill %1
+          python3 tools/ci-verdict-cache/ci_verdict_cache.py record --repo . --cache-dir .ci-verdict-cache --verdict Pass --unit pkg:relay_js --unit pkg:relay_rust
       - name: Full history for the upgrade test
         if: runner.os == 'macOS' && (github.event_name != 'pull_request' || needs.changes.outputs.mac_packaging == 'true')
         run: git fetch --unshallow
@@ -259,6 +313,18 @@ jobs:
         run: |
           cargo clippy --locked --all-targets -- -D warnings
           python3 tools/ci-verdict-cache/ci_verdict_cache.py record --repo . --cache-dir .ci-verdict-cache --os macos --verdict Pass --unit rust:clippy
+      # Content-keyed Swift build reuse. The key is the hash of every Swift input, so a
+      # restored .build belongs to exactly these sources. No restore-keys: a partial
+      # match would restore another tree's build products. Tests still run in full.
+      - name: Restore content-keyed Swift build
+        if: runner.os == 'macOS' && steps.verdicts.outputs.run_swift != 'false' && (github.event_name != 'pull_request' || needs.changes.outputs.swift == 'true')
+        uses: actions/cache@v4
+        with:
+          path: |
+            shared/*/.build
+            macos/HeronMac/.build
+            ios/HeronPhone/.build
+          key: swift-build-v1-${{ runner.os }}-${{ runner.arch }}-xcode26.3-${{ hashFiles('shared/**', 'macos/**', 'ios/**', 'scripts/check-swift.sh', 'tests/check-swift.sh') }}
       - name: Build and test Swift on Mac and iPhone Simulator
         if: runner.os == 'macOS' && steps.verdicts.outputs.run_swift != 'false' && (github.event_name != 'pull_request' || needs.changes.outputs.swift == 'true')
         timeout-minutes: 60
@@ -277,12 +343,13 @@ jobs:
           bash packaging/macos/upgrade-test.sh
           python3 tools/ci-verdict-cache/ci_verdict_cache.py record --repo . --cache-dir .ci-verdict-cache --os macos --verdict Pass --unit pkg:macos_upgrade_test
       - name: Usability, verifier and spike tool tests
-        if: runner.os == 'Linux'
+        if: runner.os == 'Linux' && steps.verdicts.outputs.run_eval_python != 'false'
         working-directory: eval
         run: |
           python3 -m unittest discover -s usability/tests -t . -p 'test_*.py'
           python3 -m unittest genesis.test_json_verifier spike.test_spike tests.test_calibrate tests.test_eve_driver
           (cd ../bench/models && python3 -m unittest test_score) && (cd ../bench/tts && python3 -m unittest test_metrics)
+          python3 ../tools/ci-verdict-cache/ci_verdict_cache.py record --repo .. --cache-dir ../.ci-verdict-cache --verdict Pass --unit eval:python_usability
       - uses: actions/setup-python@v5
         if: runner.os == 'macOS'
         with:
@@ -298,10 +365,13 @@ jobs:
         working-directory: eval
         run: python -m unittest discover -s containment -t . -p 'test_*.py'
       - name: Memory evaluation with the neural model
-        if: runner.os == 'macOS' && github.event_name != 'pull_request'
+        if: runner.os == 'macOS' && github.event_name != 'pull_request' && steps.verdicts.outputs.run_neural_eval != 'false'
         # Informational, matching the Neural memory job. A failure here does not fail the test job.
         continue-on-error: true
-        run: cargo test --locked --features neural --lib -- --ignored neural --nocapture
+        shell: bash
+        run: |
+          cargo test --locked --features neural --lib -- --ignored neural --nocapture
+          python3 tools/ci-verdict-cache/ci_verdict_cache.py record --repo . --cache-dir .ci-verdict-cache --os macos --verdict Pass --unit rust:neural_eval
   neural:
     # The optional neural memory model. Informational for now: it tells us on which systems the
     # ONNX runtime builds and the model loads, without holding up everything else.
@@ -318,5 +388,35 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           shared-key: "ci-neural"
+      - name: Restore CI verdict cache
+        uses: actions/cache@v4
+        with:
+          path: .ci-verdict-cache
+          key: ci-verdict-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('Cargo.lock', '.github/workflows/ci.yml', 'tools/ci-verdict-cache/**') }}-${{ github.sha }}
+          restore-keys: |
+            ci-verdict-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('Cargo.lock', '.github/workflows/ci.yml', 'tools/ci-verdict-cache/**') }}-
+            ci-verdict-v1-${{ runner.os }}-${{ runner.arch }}-
+      - name: CI verdict cache plan (Layer 1)
+        id: verdicts
+        shell: bash
+        run: |
+          set -u
+          OS_NAME="linux"
+          if [ "${{ runner.os }}" = "Windows" ]; then OS_NAME="windows"; fi
+          PY="python3"
+          command -v python3 >/dev/null 2>&1 || PY="python"
+          if ! "$PY" tools/ci-verdict-cache/ci_verdict_cache.py plan \
+              --repo . \
+              --cache-dir .ci-verdict-cache \
+              --os "$OS_NAME" \
+              --github-output "$GITHUB_OUTPUT"; then
+            echo "Verdict planner failed; failing closed to full CI." >&2
+            echo "run_neural_eval=true" >> "$GITHUB_OUTPUT"
+          fi
       - name: Memory evaluation with the neural model
-        run: cargo test --locked --features neural --lib -- --ignored neural --nocapture
+        if: steps.verdicts.outputs.run_neural_eval != 'false'
+        shell: bash
+        run: |
+          cargo test --locked --features neural --lib -- --ignored neural --nocapture
+          PY="python3"; command -v python3 >/dev/null 2>&1 || PY="python"
+          "$PY" tools/ci-verdict-cache/ci_verdict_cache.py record --repo . --cache-dir .ci-verdict-cache --verdict Pass --unit rust:neural_eval

@@ -245,6 +245,7 @@ def make_plan(
         "run_pkg_macos_upgrade": _any_run(lambda u: u.unit_id == "pkg:macos_upgrade_test"),
         "run_eval_python": _any_run(lambda u: u.category == "eval"),
         "run_docs_website": _any_run(lambda u: u.unit_id == "docs:website"),
+        "run_neural_eval": _any_run(lambda u: u.unit_id == "rust:neural_eval"),
     }
 
     plan = ExecutionPlan(
