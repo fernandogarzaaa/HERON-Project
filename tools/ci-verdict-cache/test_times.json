@@ -1,0 +1,27 @@
+{
+  "seconds": {
+    "lib": 312,
+    "bin:heron": 0.85,
+    "axiom": 1.16,
+    "bug_properties": 0.05,
+    "check_own_work": 26.29,
+    "crash_reports": 0.16,
+    "debugger": 0.14,
+    "eval_replay": 0.94,
+    "exfil_gate": 0.38,
+    "injection": 22.68,
+    "integration": 3.05,
+    "intelligence_flows": 0.65,
+    "move_backup": 16.4,
+    "other_computers": 7.71,
+    "plan_propose_timeout": 1.61,
+    "project_copies": 1.81,
+    "read_document": 0.67,
+    "release_versions": 0.01,
+    "security_invariants": 23.48,
+    "server_mode": 0.01,
+    "short_path": 0.02,
+    "swift_dto_parity": 0.01
+  },
+  "source": "box Linux x86-64, cargo test --locked --no-fail-fast, warm build, CARGO_BUILD_JOBS=2, debug=0, 2027-01-02"
+}
